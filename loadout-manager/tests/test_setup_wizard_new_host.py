@@ -10,8 +10,6 @@ material here is public (RFC 7748) or made up.
 import base64
 import json
 import logging
-import re
-import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
