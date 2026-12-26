@@ -5,6 +5,13 @@ import './LLMTracesSection.css';
 
 export const TRACE_FILTER_DEBOUNCE_MS = 300;
 
+// GET /api/traces passes Langfuse's traces on: input and output are whatever was
+// logged, a text or JSON (chat messages).
+const asText = (value) => {
+  if (value === null || value === undefined) return '—';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+};
+
 export function LLMTracesSection() {
   const [traces, setTraces] = useState([]);
   const [unavailable, setUnavailable] = useState(null);
@@ -113,7 +120,9 @@ export function LLMTracesSection() {
                   }
                 >
                   <span className="toggle">{isExpanded ? '▾' : '▸'}</span>
-                  <span className="time">{trace.time}</span>
+                  <span className="time" title={trace.timestamp ? new Date(trace.timestamp).toLocaleString() : undefined}>
+                    {trace.timestamp ? new Date(trace.timestamp).toLocaleTimeString('en-US', { hour12: false }) : '—'}
+                  </span>
                   <span className="model">{trace.model}</span>
                   <span className="tokens" title="Prompt tokens">
                     {trace.prompt_tokens?.toLocaleString() ?? '—'} in
@@ -134,7 +143,7 @@ export function LLMTracesSection() {
                       <span className="detail-label">Prompt:</span>
                       <span className={`detail-value ${isRevealed ? 'revealed' : 'redacted'}`}>
                         {isRevealed
-                          ? trace.prompt
+                          ? asText(trace.input)
                           : '██████████████████ (hidden: press Reveal)'}
                       </span>
                       <button
@@ -149,7 +158,7 @@ export function LLMTracesSection() {
                       <span className="detail-label">Completion:</span>
                       <span className={`detail-value ${isRevealed ? 'revealed' : 'redacted'}`}>
                         {isRevealed
-                          ? trace.completion
+                          ? asText(trace.output)
                           : '██████████████████'}
                       </span>
                     </div>
