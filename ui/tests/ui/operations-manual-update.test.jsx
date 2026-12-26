@@ -21,7 +21,12 @@ async function open(...results) {
   };
   const banner = () => container.querySelector('.warning-banner[role="alert"]');
   const listed = () => (banner() ? within(banner()).getAllByRole('listitem').map((li) => li.textContent) : []);
-  return { container, update, listed };
+  const restart = async () => {
+    await click(screen.getByRole('tab', { name: /^Services/ }));
+    await click(screen.getAllByRole('button', { name: /^Restart/ })[0]);
+    await answer(api, 'Restart');
+  };
+  return { container, update, listed, restart };
 }
 
 it.each([
@@ -33,6 +38,14 @@ it.each([
   expect(listed()).toEqual([PG, QD]);
   expect(container.textContent).toContain(result);
   expect(notices()).toEqual([]);
+});
+
+it('they stay when a service is restarted afterwards', async () => {
+  const { container, update, listed, restart } = await open([manual(PG), 'Update complete']);
+  await update();
+  await restart();
+  expect(container.textContent).toMatch(/restarted \(running\)/);
+  expect(listed()).toEqual([PG]);
 });
 
 it('the next update starts with an empty list', async () => {

@@ -63,7 +63,7 @@ export function HelpOperations() {
           <p>Action cards for administrative operations:</p>
           <ul>
             <li><strong>System Backup</strong> — <strong>Start Backup</strong> starts a full backup to <span className="help-code">/data/backups</span> (volumes, service data, databases and configs, not model weights) and shows its output on the card.</li>
-            <li><strong>Image Update</strong> — <strong>Update Images</strong> pulls the container images and recreates the running services that changed, after you confirm. GPU services and databases are not recreated; a database with a new image is listed under <strong>manual update needed</strong>, with what to run on the host. OS packages and driver updates run on the host: <span className="help-code">bash scripts/update-system.sh</span>.</li>
+            <li><strong>Image Update</strong> — <strong>Update Images</strong> pulls the container images and recreates the running services that changed, after you confirm. GPU services and databases are not recreated; a database with a new image or a changed definition is listed under <strong>manual update needed</strong>, with what to run on the host. OS packages and driver updates run on the host: <span className="help-code">bash scripts/update-system.sh</span>.</li>
             <li><strong>Diagnostics</strong> — <strong>Run Diagnostics</strong> runs the checks again and opens the Diagnostics tab.</li>
             <li><strong>Documentation</strong> — <strong>Open Runbook</strong> opens the Runbook tab.</li>
           </ul>
