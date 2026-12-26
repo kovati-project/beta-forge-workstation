@@ -35,6 +35,17 @@ function listen(root, region) {
   return said;
 }
 
+// Every text that was in `region` at any time, also one replaced at once.
+function everyText(region) {
+  const seen = [];
+  new MutationObserver((records) => {
+    for (const r of records) {
+      seen.push(r.oldValue ?? '', r.target.textContent, ...[...r.addedNodes, ...r.removedNodes].map((n) => n.textContent));
+    }
+  }).observe(region, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
+  return seen;
+}
+
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('Service card log stream status for screen readers', () => {
@@ -104,7 +115,8 @@ describe('Service card log stream status for screen readers', () => {
 
   it('says nothing about a batch job that finishes before the next poll', async () => {
     const services = { n8n: row('running') };
-    const { api, el, said } = await card(services);
+    const { api, el, region, said } = await card(services);
+    const seen = everyText(region());
     await open('n8n');
     await advance(5000);
     const before = listReads(api);
@@ -113,6 +125,7 @@ describe('Service card log stream status for screen readers', () => {
     await advance(60000);
     expect(el.textContent).toMatch(/not following: stopped/);
     expect(said).toEqual([]);
+    expect(seen.filter(Boolean)).toEqual([]);
     expect(listReads(api)).toBeGreaterThan(before);
   });
 
@@ -303,6 +316,27 @@ describe('Live training view log stream', () => {
     await advance(6000);
     expect(header()).toBe('LOG OUTPUT');
     expect(said).toEqual([]);
+  });
+
+  it('says no "live again" for a second loss it never announced', async () => {
+    const { said } = await training({ axolotl: row('running') });
+    const recover = async () => {
+      await advance(2000);
+      await open('axolotl');
+      await advance(6000);
+    };
+    await open('axolotl');
+    await advance(5000);
+    await fail('axolotl');
+    await recover();
+    expect(said).toEqual([LOST, BACK]);
+    const fetchNow = window.fetch;
+    window.fetch = (url, init) => (String(url).endsWith('/api/services')
+      ? new Promise(() => {}) // too slow to matter
+      : fetchNow(url, init));
+    await fail('axolotl');
+    await recover();
+    expect(said).toEqual([LOST, BACK, '']);
   });
 
   it('asks again for each loss: a job that finishes after a recovered one ended', async () => {

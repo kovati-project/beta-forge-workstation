@@ -157,7 +157,7 @@ function ServiceCardExpanded({ service, serviceName }) {
   // Silent about a stream that ends because its service is being stopped or has
   // stopped (a finished job): the line in the header says it is not followed.
   const { news } = useConfirmedStreamNews(announcement, {
-    expected: service.status !== 'stopping',
+    expected: follow && service.status !== 'stopping',
     refresh: refreshServices,
   });
 

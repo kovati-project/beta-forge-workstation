@@ -49,8 +49,8 @@ export function useStreamAnnouncement() {
 // top of useStreamAnnouncement: a loss is only said once the service list has
 // been asked for again and `expected`, worked out from that answer, is still
 // true. `refresh()` asks and resolves when the answer is in (refreshServices,
-// which shares one request between callers); it is called once per loss, not per
-// retry. `checked`: it has answered for the loss that is going on. `lost`: that
+// whose callers during a request share the next one); it is called once per loss,
+// not per retry. `checked`: it has answered for the loss that is going on. `lost`: that
 // loss is real. `news` is the text to announce: "live again" only after a loss
 // that was said here.
 export function useConfirmedStreamNews(announcement, { expected, refresh }) {
