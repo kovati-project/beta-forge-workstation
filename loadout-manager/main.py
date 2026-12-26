@@ -8,9 +8,9 @@ Extends with Kovati OS backend API for all frontend operations.
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 import signal
 import subprocess
+import threading
 import yaml
 import asyncio
 import contextlib
@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 import config
 from api import create_router
 from api import access as api_access
+from api.ui_files import UIFiles
 from api import backup as backup_api
 from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
 from api.filecache import FileCache
@@ -48,6 +49,8 @@ from api import whisper_watch
 from api import service_probe
 from api import llm_proxy
 from api import optional_services
+from api import state_files
+from api.log_limit import warn_occasionally
 from api.activity import log_event
 
 # api/secrets.py reaches back for the switch/rotation slot and the active profile's
@@ -307,10 +310,28 @@ _PERSISTED_KEYS = ("active_profile", "last_switched", "last_stopped", "running_s
                    "skipped_services")
 
 
+# The state file is there and has not been read: save_state keeps a copy of it
+# before replacing it, and scheduler_loop tries to read it again. Once a save has
+# been tried, working or not, memory is the newer record and it is not read again.
+_state_unread = False
+_state_save_tried = False
+
+
 def save_state() -> None:
     """Persist state to disk. Never fatal — a failed write must not break a switch."""
+    global _state_unread, _state_save_tried
+    _state_save_tried = True
     try:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if _state_unread:
+            try:
+                kept = state_files.set_aside(STATE_PATH)
+                logger.warning(f"The state file that was not read is kept as {kept.name}" if kept
+                               else "Replacing the state file that was not read: every name "
+                                    "for a copy of it is taken")
+            except FileNotFoundError:
+                pass        # removed since
+            _state_unread = False
         payload = {k: state[k] for k in _PERSISTED_KEYS}
         # Write via a temp file in the same directory so a crash mid-write
         # cannot leave a truncated state.json behind.
@@ -324,12 +345,11 @@ def save_state() -> None:
 
 def load_state() -> None:
     """Restore state from disk at startup. Absent or corrupt file is not an error."""
-    if not STATE_PATH.exists():
-        logger.info(f"No persisted state at {STATE_PATH}; starting cold")
-        return
+    global _state_unread
     try:
-        with open(STATE_PATH) as f:
-            saved = json.load(f)
+        with open(STATE_PATH, "rb") as f:
+            raw = f.read()
+        saved = json.loads(raw) if raw.strip() else {}
         if not isinstance(saved, dict):
             raise ValueError("state file is not an object")
         for k in _PERSISTED_KEYS:
@@ -345,9 +365,22 @@ def load_state() -> None:
         state["switching"] = False
         state["rotating"] = False
         state["phase"] = None
+        _state_unread = False
         logger.info(f"Restored state: active_profile={state['active_profile']}")
+    except FileNotFoundError:
+        _state_unread = False
+        logger.info(f"No persisted state at {STATE_PATH}; starting cold")
     except Exception as e:
-        logger.warning(f"Ignoring unreadable state file {STATE_PATH}: {e}")
+        _state_unread = True
+        warn_occasionally(logger, "Ignoring unreadable state file %s (%s)",
+                          STATE_PATH, type(e).__name__)
+
+
+def _retry_state_read() -> None:
+    """Read a state file again that could not be read, while no save has been
+    tried since and no switch is under way."""
+    if _state_unread and not (_state_save_tried or state["switching"] or state["rotating"]):
+        load_state()
 
 
 load_state()
@@ -444,6 +477,7 @@ def reconcile_state() -> None:
     recorded profile is never overridden. Read-only towards docker: nothing
     is started or stopped.
     """
+    _retry_state_read()     # a record that could not be read comes first
     if state["active_profile"] or state["switching"]:
         return
     running = _running_containers()
@@ -761,7 +795,7 @@ def _busy_detail() -> str:
 
 def _vram_reserve_per_gpu() -> float:
     """GiB per GPU that NVML never reports as free on an otherwise empty card
-    (driver and context reservation, typically 0.3-0.5 GiB on a 24 GB card)."""
+    (driver and context reservation, typically 0.3-0.5 GiB on a 24 GiB card)."""
     raw = os.environ.get("LOADOUT_VRAM_RESERVE_GB_PER_GPU", "0.5")
     try:
         return max(0.0, float(raw))
@@ -918,8 +952,11 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
     plus any other GPU gpu_assignment puts a service on (vllm-embed on GPU1 in
     inference-pair-a); see _gpu_needs for what each is asked for.
 
+    Units: every figure here is GiB (2**30 bytes), as api/gpu.py reads it from
+    NVML and as profiles.yaml states vram_required_gb, despite the `_gb` names.
+
     Headroom: the requirements in profiles.yaml are whole-card figures (48 for
-    two 24 GB cards, 96 for four), but an empty card never reports all of its
+    two 24 GiB cards, 96 for four), but an empty card never reports all of its
     memory as free. The free-memory check therefore credits
     VRAM_RESERVE_GB_PER_GPU per GPU. Without that credit those profiles pass
     the capacity check, get the running profile torn down, and then are always
@@ -929,7 +966,7 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
 
     vLLM GPUs are the exception to those whole-card figures. vLLM starts only
     if utilization x card is free, so that is the requirement there (0.82 on a
-    24 GB card is 19.7 GB, not the 22 GB an even share of 88 would ask for),
+    24 GiB card is 19.7 GiB, not the 22 GiB an even share of 88 would ask for),
     and it needs no driver reserve: see _gpu_needs.
     """
     raw = profile.get("vram_required_gb")
@@ -941,7 +978,7 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
         return None
 
     if not telemetry["available"]:
-        # Fail closed, but say why: "0.0GB free" would be a false reading.
+        # Fail closed, but say why: "0.0GiB free" would be a false reading.
         return (f"Cannot verify VRAM for '{profile_name}': GPU telemetry "
                 f"unavailable ({telemetry['error']})")
     if required is None:
@@ -966,7 +1003,7 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
         return f"GPU(s) {missing} required by '{profile_name}' are not visible"
 
     # Per GPU, not summed: a tensor-parallel group needs its share on every
-    # card, so 24 GB free on GPU0 and 20 on GPU3 is not 44 for vllm-pair-a.
+    # card, so 24 GiB free on GPU0 and 20 on GPU3 is not 44 for vllm-pair-a.
     # On vLLM GPUs the share is what vLLM itself asks for (its utilization x the
     # card); elsewhere the requirement is split evenly over exclusive_gpus
     # (they are exclusive, so the profile owns each one whole).
@@ -977,18 +1014,18 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
         if small:
             share = max(needs[i][0] for i in small)
             return (f"Insufficient VRAM: GPU(s) {small} hold less than the "
-                    f"{share:.1f}GB per GPU that '{profile_name}' needs "
-                    f"({required:g}GB over GPUs {wanted})")
+                    f"{share:.1f}GiB per GPU that '{profile_name}' needs "
+                    f"({required:g}GiB over GPUs {wanted})")
         # Free memory now says nothing (the outgoing profile is about to go).
         return None
     short = [(g["index"], g["vram_free_gb"]) for g in gpus
              if g["vram_free_gb"] < needs[g["index"]][1]]
     if short:
-        detail = ", ".join(f"GPU{i} {free:.1f}GB free (needs {needs[i][1]:.1f})"
+        detail = ", ".join(f"GPU{i} {free:.1f}GiB free (needs {needs[i][1]:.1f})"
                            for i, free in short)
         return (f"Insufficient VRAM: {detail} for '{profile_name}' "
-                f"(vLLM GPUs: utilization x card; others: {required:g}GB over "
-                f"GPUs {wanted} less {VRAM_RESERVE_GB_PER_GPU:g}GB driver reserve each)")
+                f"(vLLM GPUs: utilization x card; others: {required:g}GiB over "
+                f"GPUs {wanted} less {VRAM_RESERVE_GB_PER_GPU:g}GiB driver reserve each)")
     return None
 
 
@@ -1589,7 +1626,9 @@ def get_status():
 
     `gpus` is always a list. `gpu_telemetry.available` is false (with `error`)
     when NVML could not be read; `gpus` is then [] because there is no data,
-    not because the hardware is idle.
+    not because the hardware is idle. Each GPU's `vram_used_gb`,
+    `vram_total_gb` and `vram_free_gb` are GiB (2**30 bytes) despite the
+    names, as is each profile's `vram_required_gb`.
     """
     # docker and NVML first, then one copy of the state: a switch that ends
     # while they answer must not leave the reply half before and half after it.
@@ -1745,9 +1784,10 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
     if op != "create" and (state["switching"] or name == state["active_profile"]):
         raise HTTPException(409, f"'{name}' is active or a switch is running; stop it "
                                  f"before changing it")
-    if op == "delete" and any(e.get("profile") == name for e in schedule):
-        raise HTTPException(409, f"'{name}' has schedule entries; remove them first")
     if op == "delete":
+        _require_schedule()         # whether it is scheduled must be known
+        if any(e.get("profile") == name for e in schedule):
+            raise HTTPException(409, f"'{name}' has schedule entries; remove them first")
         refs = custom_loadouts.referenced_by(name)
         if refs:
             raise HTTPException(409, f"'{name}' is listed in incompatible_with by {refs}; "
@@ -1987,9 +2027,9 @@ async def discover_assistant_backends():
     return {"servers": await assistant_api.discover_local()}
 
 
-async def _test_assistant(name: Optional[str], body: Optional[Dict]):
-    """Try a saved config, with any fields in `body` laid over it (an edited form
-    that is not saved yet). Nothing is saved.
+async def _test_assistant(build):
+    """Try the config ``build(services)`` returns: a form as saving or creating
+    it would store it. Nothing is saved.
 
     A stored key is only ever sent to the endpoint it was saved for: the same
     rule as saving, so a changed URL, region, provider or Bedrock auth is tried
@@ -1997,8 +2037,7 @@ async def _test_assistant(name: Optional[str], body: Optional[Dict]):
     to the stored key would hand it to whatever host was typed."""
     services = sorted(_loadout_catalog())
     try:
-        cfg = await asyncio.to_thread(
-            assistant_api.build_candidate, body or {}, services, name)
+        cfg = await asyncio.to_thread(build, services)
     except assistant_api.UnknownConfig as e:
         raise HTTPException(404, str(e))
     except ValueError as e:
@@ -2016,12 +2055,24 @@ async def _test_assistant(name: Optional[str], body: Optional[Dict]):
 @app.post("/api/assistant/test")
 async def test_assistant_backend(body: Optional[Dict] = None):
     """Test the active config, or the active config with body's fields applied."""
-    return await _test_assistant(None, body)
+    return await _test_assistant(
+        lambda services: assistant_api.build_candidate(body or {}, services))
+
+
+@app.post("/api/assistant/configs/test")
+async def test_new_assistant_config(body: Optional[Dict] = None):
+    """Test what POST /api/assistant/configs with this body would store, before
+    the config exists. No saved key is used; `name` and `activate` are ignored."""
+    fields = {k: v for k, v in (body or {}).items() if k not in ("name", "activate")}
+    return await _test_assistant(
+        lambda services: assistant_api.new_config(fields, services))
 
 
 @app.post("/api/assistant/configs/{name}/test")
 async def test_assistant_config(name: str, body: Optional[Dict] = None):
-    return await _test_assistant(name, body)
+    """Test what PUT /api/assistant/configs/{name} with this body would store."""
+    return await _test_assistant(
+        lambda services: assistant_api.build_candidate(body or {}, services, name))
 
 
 @app.post("/api/assistant/chat")
@@ -2197,6 +2248,10 @@ SCHEDULE_PATH = Path(os.environ.get("LOADOUT_SCHEDULE_PATH",
                                     str(STATE_PATH.parent / "schedule.json")))
 
 schedule: List[Dict] = []
+# The schedule file is there and could not be read: `schedule` is then empty and
+# is not what the file holds. Nothing runs from it and nothing is saved over it.
+_schedule_unreadable = False
+_schedule_lock = threading.Lock()
 _scheduler_task = None
 _last_fired: Dict[str, str] = {}
 # Strong references to in-flight switch tasks: the event loop only keeps weak
@@ -2277,26 +2332,59 @@ def _normalize_time(at) -> Optional[str]:
         return None
 
 
+def _is_schedule_entry(entry) -> bool:
+    """Can the scheduler and the routes handle this entry?"""
+    return (isinstance(entry, dict)
+            and all(isinstance(entry.get(k), str) for k in ("id", "profile", "time"))
+            and isinstance(entry.get("days"), (list, type(None))))
+
+
 def load_schedule() -> None:
-    global schedule
-    if not SCHEDULE_PATH.exists():
-        return
+    """Read the schedule file, all of it or nothing: with one entry unusable,
+    running the others could leave the wrong loadout up."""
+    global schedule, _schedule_unreadable
     try:
-        with open(SCHEDULE_PATH) as f:
-            loaded = json.load(f)
-        schedule = loaded if isinstance(loaded, list) else []
-        # Entries saved before times were normalized ("7:00") never matched.
-        for entry in schedule:
-            if isinstance(entry, dict) and _normalize_time(entry.get("time")):
-                entry["time"] = _normalize_time(entry.get("time"))
-            # A switch still "running" when the process stopped never finished.
-            if isinstance(entry, dict) and entry.get("last_status") == "running":
-                entry["last_status"] = "failed"
-                entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
-        logger.info(f"Loaded {len(schedule)} schedule entries")
-    except Exception as e:
-        logger.warning(f"Ignoring unreadable schedule {SCHEDULE_PATH}: {e}")
+        raw = SCHEDULE_PATH.read_bytes()
+        loaded = json.loads(raw) if raw.strip() else []
+        if not isinstance(loaded, list) or not all(map(_is_schedule_entry, loaded)):
+            raise ValueError("not a list of schedule entries")
+    except FileNotFoundError:
+        _schedule_unreadable = False
+        return
+    except (OSError, ValueError, RecursionError) as e:
         schedule = []
+        _schedule_unreadable = True
+        warn_occasionally(logger, "The schedule file %s cannot be read (%s): no scheduled "
+                          "switch runs, and it is not changed", SCHEDULE_PATH, type(e).__name__)
+        return
+    for entry in loaded:
+        # Entries saved before times were normalized ("7:00") never matched.
+        if _normalize_time(entry["time"]):
+            entry["time"] = _normalize_time(entry["time"])
+        # A switch still "running" when the process stopped never finished.
+        if entry.get("last_status") == "running":
+            entry["last_status"] = "failed"
+            entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
+    schedule = loaded
+    _schedule_unreadable = False
+    logger.info(f"Loaded {len(schedule)} schedule entries")
+
+
+def _schedule_readable() -> bool:
+    """Is `schedule` what the file holds? A failed read is tried again here."""
+    if _schedule_unreadable:
+        with _schedule_lock:        # a second reader would replace the first one's list
+            if _schedule_unreadable:
+                load_schedule()
+    return not _schedule_unreadable
+
+
+def _require_schedule() -> None:
+    """503 while the schedule file cannot be read."""
+    if not _schedule_readable():
+        raise api_errors.unavailable(
+            "The switch schedule file cannot be read, so it is left as it is and no scheduled "
+            "switch runs; see the loadout-manager log")
 
 
 def save_schedule() -> None:
@@ -2331,6 +2419,8 @@ async def scheduler_loop() -> None:
     """Check every 30s for entries due to fire."""
     while True:
         try:
+            _retry_state_read()
+            _schedule_readable()        # `schedule` is empty until a read succeeds
             now = _schedule_now()
             for entry in list(schedule):
                 if not _entry_due(entry, now):
@@ -2368,6 +2458,7 @@ async def scheduler_loop() -> None:
 
 @app.get("/schedule")
 async def list_schedule():
+    _require_schedule()         # an empty list would say there are none
     return {"schedule": schedule, "timezone": _schedule_tz_label()}
 
 
@@ -2394,6 +2485,7 @@ async def add_schedule(entry: Dict):
             raise HTTPException(400, "days must name at least one day; omit it to run daily")
         days = sorted(set(days))
 
+    _require_schedule()
     new = {
         "id": f"sch-{int(time.time() * 1000)}",
         "profile": profile,
@@ -2409,6 +2501,7 @@ async def add_schedule(entry: Dict):
 @app.delete("/schedule/{entry_id}")
 async def delete_schedule(entry_id: str):
     global schedule
+    _require_schedule()
     remaining = [e for e in schedule if e["id"] != entry_id]
     if len(remaining) == len(schedule):
         raise HTTPException(404, f"No schedule entry '{entry_id}'")
@@ -2513,7 +2606,7 @@ async def _stop_llm_proxy():
 STATIC_DIR = Path(os.getenv("LOADOUT_STATIC_DIR") or Path(__file__).parent / "static")
 if (STATIC_DIR / "index.html").exists():
     api_access.STATIC_DIR = STATIC_DIR   # these files stay readable without credentials
-    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    app.mount("/", UIFiles(directory=str(STATIC_DIR), html=True), name="static")
     logger.info(f"Serving React UI from {STATIC_DIR}")
 else:
     # React build not present — serve a minimal redirect page

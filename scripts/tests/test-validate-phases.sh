@@ -329,9 +329,9 @@ run 06 STUB_PS="$UP06"
 check "one shipped profile missing: fails"                says '✗ Every profile in profiles.yaml is listed'
 check "one shipped profile missing: named"                says 'missing from GET /loadouts: idle'
 check "...with nothing extra to list"                     lacks 'listed but not in profiles.yaml'
-jq 'del(.idle) | del(."dual-stack") + {"my-custom": {}}' "$WWW/loadouts.pristine" > "$WWW/loadouts"
+jq 'del(.idle) | del(."image-studio") + {"my-custom": {}}' "$WWW/loadouts.pristine" > "$WWW/loadouts"
 run 06 STUB_PS="$UP06"
-check "two missing: both named"                           says 'missing from GET /loadouts: dual-stack idle'
+check "two missing: both named"                           says 'missing from GET /loadouts: image-studio idle'
 check "...and the one not in the checkout"                says 'listed but not in profiles.yaml (custom, or another checkout): my-custom'
 run 06 STUB_PS="$UP06" STUB_DOWN=8800
 check "API down: says the list could not be read"         says 'could not be read from GET /loadouts'

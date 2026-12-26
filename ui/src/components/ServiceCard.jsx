@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Btn } from './Btn';
 import { useDialogs } from '../hooks/useDialogs';
@@ -8,13 +8,22 @@ import { Toggle } from './Toggle';
 import { LiveStatus } from './LiveStatus';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
-import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
+import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
 import { appendLines, createReplayFilter } from '../utils/logTail';
 import { downloadServiceLogs } from '../utils/logDownload';
 import { errorDetail } from '../utils/apiErrors';
+import {
+  TOOLS_RESTART, isPageActionRunning, pageActionProgress, pageActionsSnapshot, subscribeServiceProgress,
+} from '../utils/serviceActions';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
+
+// Statuses of a service whose container runs: "degraded" is a running container
+// whose probe failed, the case a restart is most often for.
+const RESTARTABLE = new Set(['running', 'degraded']);
+// It serves this page and cannot recreate itself (409 from restart-service).
+const SELF = 'loadout-manager';
 // "Max" is the backend's cap on `n` (MAX_LOG_LINES in api/services.py);
 // larger values are rejected with 400, not clamped.
 const EXPORT_OPTIONS = [
@@ -194,7 +203,8 @@ function ServiceCardExpanded({ service, serviceName }) {
         ) : logsError ? (
           <div className="logs-error">{logsError}</div>
         ) : (
-          <div className="logs-empty">No logs available</div>
+          // `logs` is null until the first answer.
+          <div className="logs-empty">{logs ? 'No logs available' : 'Loading logs…'}</div>
         )}
       </div>
     </div>
@@ -205,8 +215,10 @@ function ServiceCardInner({
   serviceName,
   service,
   onToggleService,
+  onRestartService,
   isManaged,
   pending,
+  switching,
 }) {
   // Opened from a Dashboard tile (#/tools?focus=<name>): this card starts
   // expanded and is scrolled into view. Under the HashRouter the query is part
@@ -228,9 +240,25 @@ function ServiceCardInner({
   const isBatch = BATCH_SERVICES.has(serviceName);
   // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
   const startRefused = Boolean(service.disabled_reason) && service.status !== 'running';
+  // Off on purpose (container not in use): shown gray, without an Open button.
+  const optedOut = isOptedOut(service);
   // Shown as text on the card: a disabled toggle takes no focus and a title is mouse only.
   const reasonId = service.disabled_reason ? `svc-${serviceName}-opted-out` : undefined;
   const managedId = isManaged ? `svc-${serviceName}-managed` : undefined;
+  // A restart is kept outside the card (utils/serviceActions.js), so it is still
+  // busy, with its latest line, after the card or the page is remounted.
+  const actions = useSyncExternalStore(subscribeServiceProgress, pageActionsSnapshot);
+  const restarting = isPageActionRunning(actions, TOOLS_RESTART, serviceName);
+  const restartLine = pageActionProgress(actions, TOOLS_RESTART, serviceName);
+  // POST /api/operations/restart-service recreates the container. Offered where
+  // the switch is (not system, batch or log-only services), and only for one
+  // that runs and that the server would restart: never a GPU service (the
+  // loadout owns it), an opted-out one, or loadout-manager itself.
+  const container = service.container || serviceName;
+  const restartable = Boolean(onRestartService) && !isAlwaysOn && !isBatch && !service.log_only_reason
+    && !service.disabled_reason && !isManaged && !service.gpu && !(service.gpus?.length > 0)
+    && container !== SELF && serviceName !== SELF;
+  const showRestart = restartable && (restarting || RESTARTABLE.has(service.status));
 
   useEffect(() => {
     if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
@@ -263,6 +291,24 @@ function ServiceCardInner({
     if (document.activeElement !== e.target) setHoldFocus(false);
   };
 
+  const handleRestart = async () => {
+    // aria-disabled while it runs, so the button keeps focus: ignore the click.
+    if (restarting) return;
+    if (!(await confirm({
+      title: `Restart ${serviceName}?`,
+      // restart-service never recreates a database (db_gate): `docker restart` only.
+      message: service.database
+        ? 'It holds a database, so its container is restarted as it is, not recreated: a new image or '
+          + 'docker/.env value is not applied. Anything using it is cut off until it is back.'
+        : 'Its container is recreated, so a new image or docker/.env value is applied. Anything using '
+          + 'it is cut off until it is back.',
+      confirmLabel: 'Restart',
+    }))) {
+      return;
+    }
+    await onRestartService(serviceName, container);
+  };
+
   const handleOpen = () => {
     const url = getServiceUrl(serviceName);
     if (url) window.open(url, '_blank');
@@ -275,7 +321,7 @@ function ServiceCardInner({
       ref={cardRef}
     >
       <div className="service-card-row">
-        <DotStatus status={service.status} />
+        <DotStatus status={optedOut ? 'gray' : service.status} />
 
         <span className="service-name">{serviceName}</span>
 
@@ -293,17 +339,19 @@ function ServiceCardInner({
           </div>
         )}
 
-        <Tag variant={statusColor(service.status)}>
+        {/* Off on purpose, not down (the OPTED OUT badge says why): gray, whatever the container's state. */}
+        <Tag variant={optedOut ? 'gray' : statusColor(service.status)}>
           {statusLabel(service.status)}
         </Tag>
 
-        {statusDetail(service) && (
+        {!optedOut && statusDetail(service) && (
           <span className="service-status-detail" title={statusDetail(service)}>
             {statusDetail(service)}
           </span>
         )}
 
-        {getServiceUrl(serviceName) && (
+        {/* Nothing serves an opted-out app: its Caddy route answers 502 after the login. */}
+        {getServiceUrl(serviceName) && !optedOut && (
           <Btn variant="gray" size="sm" onClick={handleOpen}>
             Open ↗
           </Btn>
@@ -334,9 +382,25 @@ function ServiceCardInner({
                 OPTED OUT
               </span>
             )}
+            {showRestart && (
+              <Btn
+                variant="gray"
+                size="sm"
+                onClick={handleRestart}
+                // Not `disabled` while it runs: the dialog has just given focus back
+                // to this button, and a disabled one drops it to <body>.
+                disabled={Boolean(switching) && !restarting}
+                aria-disabled={restarting || undefined}
+                aria-busy={restarting || undefined}
+                aria-label={restarting ? `Restarting ${serviceName}` : `Restart ${serviceName}`}
+                title={switching ? 'A loadout switch is running: restart once it is done' : undefined}
+              >
+                {restarting ? 'Restarting…' : 'Restart'}
+              </Btn>
+            )}
             <Toggle
               checked={service.status === 'running'}
-              disabled={isManaged || toggling || startRefused}
+              disabled={isManaged || toggling || restarting || startRefused}
               keepFocus={toggling || holdFocus}
               busy={toggling}
               onChange={handleToggle}
@@ -358,7 +422,9 @@ function ServiceCardInner({
         </button>
       </div>
 
-      <LiveStatus className="service-reason">{waitingFor}</LiveStatus>
+      <LiveStatus className="service-reason">
+        {waitingFor || restartLine || (restarting ? `Restarting ${serviceName}…` : null)}
+      </LiveStatus>
 
       {service.disabled_reason && (
         <div className="service-reason" id={reasonId}>

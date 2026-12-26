@@ -14,7 +14,7 @@ const PROFILES = [
   { id: 'inference-pair-a', name: 'NVLink Pair A', desc: '32B-40B models, fast inference' },
   { id: 'inference-pair-b', name: 'NVLink Pair B', desc: '32B-40B models, fast inference' },
   { id: 'inference-4gpu', name: 'All 4 GPUs', desc: 'Tensor parallel 70B+ models' },
-  { id: 'dual-stack', name: 'Dual Stack', desc: 'Two simultaneous 32B models' },
+  { id: 'inference-huihui-fp8-dual', name: 'Two Models', desc: 'Two 27B models at once; needs their converted FP8 copies' },
   { id: 'idle', name: 'Idle', desc: 'No model loaded; start one later from Loadout' },
 ];
 

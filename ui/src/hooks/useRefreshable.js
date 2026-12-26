@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { startPoll } from '../utils/poll';
+import { POLL_TIMEOUT_MS, SKIPPED, startDeadline, startPoll } from '../utils/poll';
 
 // Data for a panel that loads on mount and can be loaded again (#287).
 //
@@ -9,13 +9,18 @@ import { startPoll } from '../utils/poll';
 // instead of replacing a newer one.
 //
 // With `pollMs` the load also repeats on the shared poll loop (utils/poll.js:
-// one request at a time, nothing while the tab is hidden).
+// one request at a time, nothing while the tab is hidden). `load(isCurrent,
+// signal)` then gets a signal to give to fetch, on the poll and on reload()
+// alike: a load with no answer after `timeoutMs` fails (longer after timeouts of the
+// poll, for both). Without `pollMs` there is no deadline and `signal` is undefined.
 //
 // Returns { reload, refreshing }: `reload()` loads now and resolves when that
 // load has ended; `refreshing` is true while a reload() is running (use it to
 // disable a Refresh button; the first load is the panel's own `loading`).
-export function useRefreshable(load, { pollMs = null } = {}) {
+export function useRefreshable(load, { pollMs = null, timeoutMs = POLL_TIMEOUT_MS } = {}) {
   const loadRef = useRef(load);
+  const waiting = useRef(new Set()); // the reload()s under a deadline
+  const pollerRef = useRef(null);
   const seq = useRef(0);
   const mounted = useRef(true);
   const reloads = useRef(0);
@@ -25,12 +30,12 @@ export function useRefreshable(load, { pollMs = null } = {}) {
     loadRef.current = load;
   });
 
-  const run = useCallback(async () => {
+  const run = useCallback(async (signal) => {
     seq.current += 1;
     const id = seq.current;
     const isCurrent = () => mounted.current && seq.current === id;
     try {
-      await loadRef.current(isCurrent);
+      await loadRef.current(isCurrent, signal);
     } catch (err) {
       // A load reports its own failures; this is one it did not catch.
       if (isCurrent()) console.error('Failed to load panel data:', err);
@@ -39,25 +44,45 @@ export function useRefreshable(load, { pollMs = null } = {}) {
 
   useEffect(() => {
     mounted.current = true;
-    const poller = pollMs ? startPoll(run, pollMs) : null;
+    const reloading = waiting.current;
+    // No poll while a reload() is waiting: it would supersede the answer the user
+    // asked for, and against a backend that does not answer, every time.
+    const tick = ({ signal }) => (reloading.size ? SKIPPED : run(signal));
+    const poller = pollMs ? startPoll(tick, pollMs, { timeoutMs }) : null;
+    pollerRef.current = poller;
     if (!poller) run();
     return () => {
       mounted.current = false;
       seq.current += 1;
       poller?.stop();
+      reloading.forEach((request) => request.abort());
     };
-  }, [run, pollMs]);
+  }, [run, pollMs, timeoutMs]);
+
+  // At once, also while a poll is under way (whose older answer is then dropped).
+  const loadNow = useCallback(async () => {
+    if (!pollMs) return run();
+    const request = new AbortController();
+    const callOff = startDeadline(request, pollerRef.current?.allowedMs() ?? timeoutMs);
+    waiting.current.add(request);
+    try {
+      return await run(request.signal);
+    } finally {
+      callOff();
+      waiting.current.delete(request);
+    }
+  }, [run, pollMs, timeoutMs]);
 
   const reload = useCallback(async () => {
     reloads.current += 1;
     setRefreshing(true);
     try {
-      await run();
+      await loadNow();
     } finally {
       reloads.current -= 1;
       if (mounted.current && reloads.current === 0) setRefreshing(false);
     }
-  }, [run]);
+  }, [loadNow]);
 
   return { reload, refreshing };
 }

@@ -85,6 +85,14 @@ def test_invalid_names_are_rejected(lm, keys, name):
     assert lm.client.get("/api/keys").json()["count"] == 0
 
 
+def test_name_with_a_trailing_newline_is_rejected(lm, keys):
+    bad = _generate(lm, "has space")
+    r = _generate(lm, "mine\n")
+    assert r.status_code == bad.status_code == 400, r.text
+    assert r.json() == bad.json()
+    assert lm.client.get("/api/keys").json()["count"] == 0
+
+
 def test_verify_api_key(lm, keys):
     key = _generate(lm, "svc").json()["key"]
     assert keys.verify_api_key(key) == "svc"
@@ -109,10 +117,11 @@ def test_plaintext_store_from_old_version_is_upgraded(lm, keys):
     assert keys.verify_api_key(old_key) == "legacy"
 
 
-def test_corrupt_store_reads_as_empty(lm, keys):
+def test_corrupt_store_is_not_listed_as_empty(lm, keys):
     keys.path.parent.mkdir(parents=True)
     keys.path.write_text("{not json")
-    assert lm.client.get("/api/keys").json() == {"keys": [], "count": 0}
+    assert lm.client.get("/api/keys").status_code == 503
+    assert keys.key_count() is None         # no key of it is accepted
 
 
 # ── concurrent read-modify-write ─────────────────────────────────────────────

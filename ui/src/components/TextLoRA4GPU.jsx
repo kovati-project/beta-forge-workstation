@@ -18,7 +18,7 @@ export function TextLoRA4GPU({ onNext, onBack }) {
         </div>
         <div className="info-row">
           <span className="info-label">GPU Configuration:</span>
-          <span className="info-value">All 4 GPUs · FSDP · {profile.vram} GB VRAM</span>
+          <span className="info-value">All 4 GPUs · FSDP · {profile.vram} GiB VRAM</span>
         </div>
       </div>
 
