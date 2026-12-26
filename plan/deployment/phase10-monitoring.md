@@ -1,6 +1,6 @@
 # Phase 10 — Monitoring & Observability
 
-**Services:** Prometheus (`:9091`), Alertmanager (`:9093`), Grafana (`:3001`), DCGM Exporter (`:9400`), Node Exporter (`:9100`), cAdvisor (`:8989`); all but Grafana and Node Exporter are loopback only  
+**Services:** Prometheus (`:9091`), Alertmanager (`:9093`), Grafana (`:3001`), DCGM Exporter (`:9400`), Node Exporter (`:9100`), cAdvisor (`:8989`); all but Grafana are loopback only. Node Exporter runs in the host network and listens on `127.0.0.1:9100` and on the Docker bridge gateway (`NODE_EXPORTER_DOCKER_GATEWAY`), where Prometheus reaches it as `host.docker.internal:9100`  
 **Compose file:** `docker/compose.monitoring.yml`  
 **Scripts:** `deploy-phase10.sh`, `validate-phase10.sh`
 
@@ -9,9 +9,8 @@
 ## Prerequisites
 
 - [ ] Phase 03 deployed — vLLM running (Prometheus scrapes the vLLM servers)
-- [ ] Phase 05 deployed — Open WebUI running (scrapes container metrics)
 - [ ] Phase 06 deployed — Loadout Manager running at `:8800` (GPU orchestrator metrics; optional but recommended)
-- [ ] Config files exist on workstation: `configs/prometheus/prometheus.yml`, `configs/prometheus/alerts.yml`, `configs/grafana/provisioning/`
+- [ ] Config files exist on workstation: `configs/prometheus/prometheus.yml` and `configs/prometheus/alerts.yml` (the deploy script exits without them), `configs/grafana/provisioning/`, `configs/alertmanager/`
 
 **Browser steps that use `https://*.ai.local` need phase 13 first.** Only `deploy-phase13.sh` deploys Caddy, which serves those names. Do those steps after phase 13, once the client resolves the names and trusts Caddy's root CA and the Authentik forward-auth provider is in domain-level mode (no script sets that): [caddy-subpaths.md, "One-time host steps"](../../docs/runbooks/caddy-subpaths.md#one-time-host-steps) and [authentik-https.md](../../docs/runbooks/authentik-https.md).
 
@@ -30,11 +29,13 @@ ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/deploy-ph
 ```
 
 The script:
-1. Creates `configs/prometheus/` and `configs/grafana/provisioning/` directories
-2. Adds `ALERTMANAGER_WEBHOOK_TOKEN` to `docker/.env` if missing
-3. Starts the 6 monitoring containers
-4. Waits up to 120s for Prometheus and Grafana (`PHASE10_TIMEOUT`)
-5. Reports the status of each service
+1. Warns (and goes on) if the Loadout Manager does not answer on `:8800`
+2. Exits if `docker/compose.monitoring.yml`, `configs/prometheus/prometheus.yml` or `configs/prometheus/alerts.yml` is missing
+3. Creates `configs/prometheus/` and `configs/grafana/provisioning/{datasources,dashboards}` if missing
+4. Adds `ALERTMANAGER_WEBHOOK_TOKEN` to `docker/.env` if missing
+5. Starts the 6 monitoring containers (Prometheus, Alertmanager, Grafana, DCGM Exporter, Node Exporter, cAdvisor); compose runs the one-shot `alertmanager-init-permissions` before Alertmanager
+6. Waits up to 120s for Prometheus and Grafana (`PHASE10_TIMEOUT`)
+7. Reports the status of each service; it fails if Prometheus, Node Exporter or Grafana does not answer
 
 Expected output includes `✓ Prometheus running on :9091` and `✓ Grafana ready`.
 
@@ -86,7 +87,7 @@ Optional, for CPU, memory and network per container: **Dashboards → Import**, 
 
 In Prometheus: **Status → Targets** (`https://ai.local/prometheus/targets`; port 9091 is loopback only)
 
-The jobs are listed in `configs/prometheus/prometheus.yml`: Prometheus, DCGM, Node Exporter (`host.docker.internal:9100`), cAdvisor, Loadout Manager, Qdrant, Caddy and one per vLLM server. A vLLM target is `DOWN` while the active loadout does not run that server. Caddy has no target until phase 13 has started it. MinIO is optional and needs a token: see `configs/prometheus/optional/minio.yml`. There is no Ollama target. Alertmanager is where Prometheus sends alerts, not a scrape target.
+The jobs are listed in `configs/prometheus/prometheus.yml`: Prometheus, DCGM, Node Exporter (`host.docker.internal:9100`), cAdvisor, Loadout Manager, Qdrant, Caddy, Alertmanager and one per vLLM server. A vLLM target is `DOWN` while the active loadout does not run that server. Caddy has no target until phase 13 has started it. MinIO is optional and needs a token: see `configs/prometheus/optional/minio.yml`. There is no Ollama target, and none for Open WebUI or ComfyUI (their images serve no Prometheus endpoint; cAdvisor covers their containers). Alertmanager is both where Prometheus sends alerts and a scrape target (job `alertmanager`, its own metrics).
 
 If any show `DOWN`, check `docker logs <container>` for that service.
 
@@ -94,7 +95,7 @@ If any show `DOWN`, check `docker logs <container>` for that service.
 
 ## Step 7 — Alerts
 
-`configs/prometheus/alerts.yml` defines the rules (GPU temperature, errors and memory, host, services, vLLM, backups). Alertmanager is part of this phase. To set where alerts go, see [alert-notifications.md](../../docs/runbooks/alert-notifications.md).
+`configs/prometheus/alerts.yml` defines the rules (GPU temperature, errors and memory, host, services, vLLM, backups). Alertmanager is part of this phase. It reads its live config from `/data/loadout-manager/alertmanager/alertmanager.yml` on the host, not from the checkout: `alertmanager-init-permissions` (`configs/alertmanager/init.sh`) creates it from `configs/alertmanager/alertmanager.yml` and leaves an edited one alone (`configs/alertmanager/README.md`). To set where alerts go, see [alert-notifications.md](../../docs/runbooks/alert-notifications.md).
 
 ---
 
