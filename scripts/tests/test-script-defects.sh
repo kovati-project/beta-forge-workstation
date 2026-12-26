@@ -1330,6 +1330,8 @@ exit $rc
 DPKGEOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$DSTUB/dpkg"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$DSTUB/wget"
+# The stub wget writes nothing; the download checks have test-deploy-partial-installs.sh.
+printf '#!/usr/bin/env bash\nexit 0\n' > "$DSTUB/dpkg-deb"
 printf '#!/usr/bin/env bash\necho v22.0.0\n' > "$DSTUB/node"
 printf '#!/usr/bin/env bash\necho 10.0.0\n' > "$DSTUB/npm"
 printf '#!/usr/bin/env bash\necho adapress\n' > "$DSTUB/hostname"

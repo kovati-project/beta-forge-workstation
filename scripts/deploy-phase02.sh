@@ -57,6 +57,15 @@ source "$REPO_ROOT/scripts/lib/nvidia-driver.sh"
 # shellcheck source=lib/docker-logs.sh
 source "$REPO_ROOT/scripts/lib/docker-logs.sh"
 
+# Temporary download files, removed however the script ends.
+PARTIAL=""
+KEYRING_DIR=""
+remove_downloads() {
+  [[ -z "$KEYRING_DIR" ]] || rm -rf "$KEYRING_DIR"
+  [[ -z "$PARTIAL" ]] || sudo rm -f "$PARTIAL"
+}
+trap remove_downloads EXIT
+
 echo "╔══════════════════════════════════════════════════╗"
 echo "║        Phase 02 — Host OS & Driver Baseline      ║"
 if $POST_REBOOT; then
@@ -134,12 +143,15 @@ sudo update-initramfs -u -q
 ok "Nouveau blacklisted"
 
 # NVIDIA CUDA repo keyring
+# Downloaded into a private temporary folder. Reading the whole archive fails on
+# a cut-off download.
 KEYRING_DEB="cuda-keyring_1.1-1_all.deb"
-if [[ ! -f "/tmp/$KEYRING_DEB" ]]; then
-  wget -q -O "/tmp/$KEYRING_DEB" \
-    "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/$KEYRING_DEB"
-fi
-sudo dpkg -i "/tmp/$KEYRING_DEB"
+KEYRING_DIR=$(mktemp -d)
+wget -q -O "$KEYRING_DIR/$KEYRING_DEB" \
+  "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/$KEYRING_DEB" \
+  && dpkg-deb --fsys-tarfile "$KEYRING_DIR/$KEYRING_DEB" >/dev/null \
+  || fail "Could not download $KEYRING_DEB (failed or incomplete). Run this again"
+sudo dpkg -i "$KEYRING_DIR/$KEYRING_DEB"
 sudo apt-get update -q
 ok "NVIDIA CUDA repo added"
 
@@ -220,10 +232,17 @@ else
   ok "$USER already in docker group"
 fi
 
-# NVIDIA Container Toolkit (--yes: a run that was cut off may have left the keyring)
+# NVIDIA Container Toolkit
 if ! dpkg -l nvidia-container-toolkit &>/dev/null; then
+  # The keyring is replaced only by a complete one (--yes: mktemp made the file).
+  TOOLKIT_KEYRING=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+  PARTIAL=$(sudo mktemp "$TOOLKIT_KEYRING.XXXXXX")
   curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/gpgkey \
-    | sudo gpg --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+    | sudo gpg --yes --dearmor -o "$PARTIAL" \
+    || fail "Could not download the NVIDIA Container Toolkit key. Run this again"
+  sudo chmod 0644 "$PARTIAL"   # mktemp makes it 0600, and apt reads it as _apt
+  sudo mv -f "$PARTIAL" "$TOOLKIT_KEYRING"
+  PARTIAL=""
   curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
     | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
     | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list > /dev/null
