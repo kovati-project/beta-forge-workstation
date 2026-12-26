@@ -296,6 +296,21 @@ describe('Admin > Users: editing', () => {
       expect(sent).toHaveLength(2);
     });
 
+  it('a failed save of one user adds nothing to the save of another', async () => {
+    const bo = user(8, 'bo');
+    const sent = [];
+    const { api, view, rowOf } = await open('users', { ...usersAre(user(7, 'ana'), bo), ...patching(bo, sent),
+      'PATCH /api/admin/users/7': () => error(502, 'half done') });
+    const save = () => click(api, view.getByRole('button', { name: 'Save' }));
+    await edit(api, rowOf, 'ana');
+    await type(view.getByLabelText('Email'), 'new@example.org');
+    await save();
+    await edit(api, rowOf, 'bo');
+    await type(view.getByLabelText('Name'), 'Bo B');
+    await save();
+    expect(sent).toEqual([{ name: 'Bo B' }]);
+  });
+
   it('a failed save is not forgotten when a later one fails before it is put back', async () => {
     const ana = user(7, 'ana');
     const sent = [];
