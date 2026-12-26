@@ -202,6 +202,12 @@ check "join into an empty section" $CL changelog
 check "the link references stay below" same "$C/CHANGELOG.md" \
     "## [Unreleased]" "" "### Fixed" "" "- fix e" "" "[Unreleased]: https://example.invalid/"
 
+printf '## [Unreleased]\n\n### Fixed\n\n- one\n\n### Fixed\n\n- two\n' > "$C/CHANGELOG.md"
+entry e.fixed.md "- fix e"
+check "join where a group is there twice" $CL changelog
+check "the entry goes to the first of them" same "$C/CHANGELOG.md" \
+    "## [Unreleased]" "" "### Fixed" "" "- one" "- fix e" "" "### Fixed" "" "- two"
+
 changelog_start; cp "$C/CHANGELOG.md" "$WORK/before.md"
 # bad NAME REASON CONTENT: a good entry beside it must not be joined either
 bad() {
@@ -218,6 +224,10 @@ bad() {
 }
 bad x.improved.md "unknown group" '- x\n'
 bad x.md "not <topic>.<group>.md" '- x\n'
+bad "x.security added.md" "unknown group" '- x\n'
+bad "x y.changed.md" "not <topic>.<group>.md" '- x\n'
+bad .x.changed.md "not <topic>.<group>.md" '- x\n'
+bad -x.changed.md "not <topic>.<group>.md" '- x\n'
 bad x.changed.txt "not <topic>.<group>.md" '- x\n'
 bad x.changed.md "empty" ''
 bad x.changed.md "empty" '\n  \n'

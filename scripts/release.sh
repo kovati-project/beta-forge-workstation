@@ -39,11 +39,12 @@ changelog_top() {
     sed -n 's/^## \[\([0-9][0-9.]*\)\].*/\1/p' "$ROOT/CHANGELOG.md" | head -1
 }
 
-# Everything in changelog.d/ but its README (and hidden files), in C order.
+# Everything in changelog.d/ but its README, in C order. Of the hidden files only
+# the *.md: fragment_problem refuses those, so that no entry is overlooked.
 list_fragments() {
     local LC_ALL=C f
     FRAGMENTS=()
-    for f in "$ROOT"/changelog.d/*; do
+    for f in "$ROOT"/changelog.d/* "$ROOT"/changelog.d/.*.md; do
         [[ -e "$f" || -L "$f" ]] || continue          # nothing matched
         [[ "${f##*/}" == README.md ]] || FRAGMENTS+=("$f")
     done
@@ -51,10 +52,12 @@ list_fragments() {
 
 # Why this file cannot go into CHANGELOG.md; prints nothing when it can.
 fragment_problem() {
-    local name=${1##*/} group
+    local name=${1##*/} group g known=
     group=${name%.md}; group=${group##*.}
-    [[ "$name" == ?*.?*.md ]] || { echo "the name is not <topic>.<group>.md"; return; }
-    [[ " ${GROUPS_IN_ORDER[*]} " == *" $group "* ]] || { echo "unknown group '$group' (one of: ${GROUPS_IN_ORDER[*]})"; return; }
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.[^.]+\.md$ ]] \
+        || { echo "the name is not <topic>.<group>.md (letters, digits, '.', '_' and '-')"; return; }
+    for g in "${GROUPS_IN_ORDER[@]}"; do [[ "$g" != "$group" ]] || known=1; done
+    [[ -n "$known" ]] || { echo "unknown group '$group' (one of: ${GROUPS_IN_ORDER[*]})"; return; }
     [[ -f "$1" ]] || { echo "not a file"; return; }
     grep -q '[^[:space:]]' "$1" || { echo "empty"; return; }
     awk '
