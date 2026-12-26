@@ -847,8 +847,51 @@ def test_worker_refuses_when_the_list_came_only_after_the_start(dl, monkeypatch)
     assert not (dl.vllm / "qwen3").exists()
 
 
+def _during_the_check(monkeypatch, action):
+    """Run ``action()`` while the start lists the repo for its space check."""
+    answers = []
+
+    def listing(repo_id, token):
+        answers.append(action())
+        return _remote()
+    monkeypatch.setattr(hf_download, "list_files", listing)
+    return answers
+
+
 def test_no_second_download_or_delete_while_the_start_checks_space(dl, monkeypatch):
-    monkeypatch.setattr(dl.models, "_starting", "qwen3")
-    r = _post(dl, local_name="other")
-    assert r.status_code == 409 and "already in progress" in r.text, r.text
-    assert dl.models._is_downloading("qwen3")
+    _model(dl, marker=REPO)                       # an incomplete download, resumed
+    answers = _during_the_check(monkeypatch, lambda: (
+        _post(dl, local_name="other"), _delete(dl)))
+    assert _post(dl).status_code == 200
+    second, delete = answers[0]
+    assert second.status_code == 409 and "already in progress" in second.text, second.text
+    assert delete.status_code == 409 and "being downloaded" in delete.text, delete.text
+    assert (dl.vllm / "qwen3").is_dir() and len(dl.started) == 1
+
+
+def test_no_model_is_registered_under_the_name_while_the_start_checks_space(dl, monkeypatch):
+    src = dl.vllm.parent / "custom" / "mine"
+    src.mkdir(parents=True)
+    (src / "config.json").write_text("mine")
+    monkeypatch.setattr(dl.models, "MODELS_ROOT", dl.vllm.parent)
+    answers = _during_the_check(monkeypatch, lambda: dl.client.post(
+        "/api/models/local/register", json={"path": str(src), "name": "qwen3"}))
+    assert _post(dl).status_code == 200
+    assert answers[0].status_code == 409 and "being downloaded" in answers[0].text, answers[0].text
+    assert not (dl.vllm / "qwen3").is_symlink()
+    assert (src / "config.json").read_text() == "mine"
+
+
+def test_a_name_that_became_a_link_during_the_check_is_refused(dl, monkeypatch, symlinks):
+    """Whatever made the link (a register that raced the claim, a hand-made
+    link): the download must not write through it into another model."""
+    other = dl.vllm.parent / "custom" / "mine"
+    other.mkdir(parents=True)
+    (other / "config.json").write_text("mine")
+    _during_the_check(monkeypatch, lambda: (dl.vllm / "qwen3").symlink_to(
+        other, target_is_directory=True))
+    r = _post(dl)
+    assert r.status_code == 409 and "already a link" in r.text, r.text
+    assert dl.started == [] and dl.models._starting is None
+    assert sorted(p.name for p in other.iterdir()) == ["config.json"]
+    assert (other / "config.json").read_text() == "mine"

@@ -308,6 +308,10 @@ async def register_local_model(req: RegisterRequest) -> Dict:
     name = req.name.strip()
     if not _valid_local_name(name) or name in VLLM_SLOTS.values():
         raise HTTPException(status_code=400, detail="Invalid name")
+    if _is_downloading(name):
+        # Also while a download's start checks the free space: it would write
+        # through the new link into the registered model.
+        raise HTTPException(status_code=409, detail=f"{name} is being downloaded")
 
     try:
         src = Path(req.path).resolve(strict=True)
@@ -682,6 +686,34 @@ class DownloadRequest(BaseModel):
     overwrite: bool = False
 
 
+def _refuse_unusable_target(dest: Path, local_name: str, repo_id: str,
+                            overwrite: bool) -> None:
+    """409 when ``dest`` may not be downloaded into: a link (a registered
+    model, written through), a name being deleted, a file, another repo's
+    incomplete download, or a finished model without ``overwrite``."""
+    if dest.is_symlink():
+        raise HTTPException(status_code=409,
+                            detail=f"{local_name} is already a link; pick another name")
+    if local_name in _deleting:
+        raise HTTPException(status_code=409, detail=f"{local_name} is being deleted")
+    if dest.exists():
+        if not dest.is_dir():
+            raise HTTPException(status_code=409,
+                                detail=f"{local_name} is a file; pick another name")
+        if not _holds_nothing(dest):
+            if _is_partial(dest):
+                # overwrite does not apply: two repos' files would be mixed.
+                if _marker_repo_id(dest) != repo_id:
+                    source = _marker_repo_id(dest) or "an unknown repo"
+                    raise HTTPException(status_code=409, detail=(
+                        f"{local_name} is an incomplete download of {source}; resume it "
+                        "from that repo, delete it, or pick another name"))
+            elif not overwrite:
+                raise HTTPException(status_code=409, detail=(
+                    f"{local_name} already exists in the vLLM model directory; send "
+                    "overwrite: true to download into it, or pick another name"))
+
+
 @router.post("/models/vllm/download")
 async def download_vllm_model(req: DownloadRequest) -> Dict:
     """Download a HuggingFace model into /data/models/vllm/<local_name>.
@@ -712,33 +744,16 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     if not _valid_local_name(local_name) or local_name in VLLM_SLOTS.values():
         raise HTTPException(status_code=400, detail="Invalid local_name")
     dest = VLLM_MODEL_DIR / local_name
-    if dest.is_symlink():
-        raise HTTPException(status_code=409,
-                            detail=f"{local_name} is already a link; pick another name")
-    if local_name in _deleting:
-        raise HTTPException(status_code=409, detail=f"{local_name} is being deleted")
-    if dest.exists():
-        if not dest.is_dir():
-            raise HTTPException(status_code=409,
-                                detail=f"{local_name} is a file; pick another name")
-        if not _holds_nothing(dest):
-            if _is_partial(dest):
-                # overwrite does not apply: two repos' files would be mixed.
-                if _marker_repo_id(dest) != repo_id:
-                    source = _marker_repo_id(dest) or "an unknown repo"
-                    raise HTTPException(status_code=409, detail=(
-                        f"{local_name} is an incomplete download of {source}; resume it "
-                        "from that repo, delete it, or pick another name"))
-            elif not req.overwrite:
-                raise HTTPException(status_code=409, detail=(
-                    f"{local_name} already exists in the vLLM model directory; send "
-                    "overwrite: true to download into it, or pick another name"))
+    _refuse_unusable_target(dest, local_name, repo_id, req.overwrite)
 
     # Claimed before the first await: no second download, and no delete of
     # this name, while the repo is listed for the free space check.
     _starting = local_name
     try:
         prelisted, warnings = await _check_space_before_start(repo_id, dest)
+        # The check awaited (up to LIST_TIMEOUT): the name may have changed
+        # meanwhile, e.g. a model registered under it is a link now.
+        _refuse_unusable_target(dest, local_name, repo_id, req.overwrite)
     finally:
         _starting = None
 
