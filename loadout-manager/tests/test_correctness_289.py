@@ -496,7 +496,7 @@ def test_gpu_metrics_keep_placeholder_slots_when_nvml_is_down(lm):
 
 @pytest.mark.anyio
 async def test_teardown_failure_counts_the_managed_stacks(lm, monkeypatch):
-    monkeypatch.setattr(lm.main, "MANAGED_COMPOSE_FILES",
+    monkeypatch.setattr(lm.main.switch_steps, "MANAGED_COMPOSE_FILES",
                         ["compose.inference.yml", "compose.training.yml"])
     lm.make_active("inference-4gpu")
     lm.docker.rules.append(

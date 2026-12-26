@@ -66,7 +66,7 @@ describe('Dashboard > system metrics', () => {
       .querySelector('.metric-card-value'));
     expect(card('VRAM Used')).toBe('—');
     expect(card('CPU Load')).toBe('—');
-    expect(card('RAM')).toMatch(/^\d+ GB$/);
+    expect(card('RAM')).toMatch(/^\d+ GiB$/);
   });
 });
 

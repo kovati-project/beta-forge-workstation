@@ -1,0 +1,159 @@
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { getLocalModels, registerLocalModel } from '../../utils/resourcesAPI';
+import { Btn } from '../Btn';
+import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
+
+const FORMAT_LABELS = {
+  hf: 'HF',
+  adapter: 'LoRA adapter',
+  gguf: 'GGUF',
+  safetensors: 'safetensors',
+};
+
+export function LocalModelsSection({ refreshKey, onRegistered }) {
+  const [data, setData]         = useState(null);    // null until a scan is answered
+  const [scanFailed, setScanFailed] = useState(false);  // the last scan: `data` may be an older one
+  const [scannedFor, setScannedFor] = useState(null);  // refreshKey of the last finished scan
+  const [rescanning, setRescanning] = useState(false);
+  const [error, setError]       = useState(null);
+  const [names, setNames]       = useState({});      // { path: name to register as }
+  const [busy, setBusy]         = useState(null);    // path being registered
+  // An error that follows the user's action (Rescan, Register, a finished
+  // download) is an alert, read again when it repeats; the first scan's is page
+  // content.
+  const failed = useDeliveredFailure();
+  const { deliver, forget } = failed;
+
+  // The effect's scan sets no state synchronously (#288): "Scanning…" is derived
+  // from whether the scan for the current refreshKey has finished.
+  const scan = useCallback((key, asked) => getLocalModels().then(
+    (d) => { setData(d); setScanFailed(false); setError(null); forget(); },
+    (e) => {
+      setScanFailed(true);
+      setError(e.message);
+      if (asked) deliver('error');
+      else forget();
+    },
+  ).finally(() => setScannedFor(key)), [deliver, forget]);
+
+  const mountKey = useRef(refreshKey);
+  useEffect(() => { scan(refreshKey, refreshKey !== mountKey.current); }, [scan, refreshKey]);
+
+  const rescan = async () => {
+    setRescanning(true);
+    setError(null);
+    try {
+      await scan(refreshKey, true);
+    } finally {
+      setRescanning(false);
+    }
+  };
+  const scanning = rescanning || scannedFor !== refreshKey;
+
+  const handleRegister = async (m) => {
+    const name = (names[m.path] ?? m.name).trim();
+    setBusy(m.path);
+    setError(null);
+    try {
+      await registerLocalModel(m.path, name);
+      await rescan();
+      onRegistered?.();
+    } catch (e) {
+      setError(e.message);
+      deliver('error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const roots = data?.roots?.length ? data.roots : ['/data/models', '/data/checkpoints'];
+  let emptyText = `No models found under ${roots.join(' or ')}`;
+  if (scanning) emptyText = 'Scanning…';
+  else if (scanFailed) emptyText = 'Local models could not be read';
+
+  return (
+    <div className="vllm-section">
+      <div className="local-header">
+        <div className="vllm-section-header">Local Models</div>
+        <Btn size="sm" onClick={rescan} disabled={scanning}>
+          {scanning ? 'Scanning…' : 'Rescan'}
+        </Btn>
+      </div>
+
+      <div className="local-note">
+        Models already on the workstation, including fine-tuned checkpoints. To add your
+        own, copy the model folder onto the host (scp, rsync or a USB drive) under{' '}
+        <code>{roots[0]}/&lt;name&gt;/</code> or <code>{roots[1]}/&lt;run&gt;/</code>,
+        then press Rescan. A folder counts as a model when it holds{' '}
+        <code>config.json</code> (Hugging Face format), <code>*.safetensors</code> or{' '}
+        <code>*.gguf</code> files. Hugging Face format models can be registered for
+        vLLM: the entry links to the folder, so nothing is copied or downloaded.
+      </div>
+
+      {error && (
+        <div key={failed.key('error')} className="error-message" role={failed.role('error')}>{error}</div>
+      )}
+
+      <table className="models-table">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Format</th>
+            <th>Size</th>
+            <th>Use with vLLM</th>
+          </tr>
+        </thead>
+        <tbody>
+          {!data?.models.length ? (
+            <tr>
+              <td colSpan="4" className="empty">
+                {emptyText}
+              </td>
+            </tr>
+          ) : (
+            data.models.map((m) => (
+              <tr key={m.path}>
+                <td className="model-name">
+                  {m.name}
+                  <div className="model-path">{m.path}</div>
+                </td>
+                <td>{FORMAT_LABELS[m.format] || m.format}</td>
+                <td>{m.size_gb} GB</td>
+                <td>
+                  {m.registered_as ? (
+                    <span className="registered">Registered as {m.registered_as}</span>
+                  ) : m.registerable ? (
+                    <div className="load-row">
+                      <input
+                        className="register-name"
+                        type="text"
+                        value={names[m.path] ?? m.name}
+                        onChange={e => setNames(prev => ({ ...prev, [m.path]: e.target.value }))}
+                        disabled={busy !== null}
+                        aria-label={`Name to register ${m.name} as`}
+                      />
+                      <Btn
+                        size="sm"
+                        disabled={busy !== null || !(names[m.path] ?? m.name).trim()}
+                        onClick={() => handleRegister(m)}
+                      >
+                        {busy === m.path ? 'Registering…' : 'Register'}
+                      </Btn>
+                    </div>
+                  ) : (
+                    <span
+                      className="empty-slot"
+                      title="vLLM loads Hugging Face format (config.json) directories"
+                    >
+                      —
+                    </span>
+                  )}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
