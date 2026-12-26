@@ -629,7 +629,7 @@ async def _provision(job: Job) -> None:
 
             async def drain(proc=proc):
                 nonlocal tail
-                async for raw in proc.stdout:
+                async for raw in secrets_api.output_lines(proc.stdout):
                     line = raw.decode(errors="replace").strip()
                     if line:
                         tail = line
@@ -639,7 +639,7 @@ async def _provision(job: Job) -> None:
             except asyncio.TimeoutError:
                 await secrets_api.stop_process(proc)    # the compose plugin too
                 rc, tail = -1, f"timed out after {PULL_TIMEOUT_S}s"
-            except BaseException:       # a cancel, or a line too long to read
+            except BaseException:       # a cancel, or output that cannot be read
                 await secrets_api.stop_process(proc)
                 raise
         except EnvPendingError as e:

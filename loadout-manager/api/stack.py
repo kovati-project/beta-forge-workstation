@@ -225,7 +225,7 @@ async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
         yield "Could not run docker compose; see the loadout-manager log"
         return
     try:
-        async for line in proc.stdout:
+        async for line in secrets_api.output_lines(proc.stdout):
             text = line.decode("utf-8", errors="ignore").strip()
             if text:
                 # compose can quote docker/.env in an error (#480)

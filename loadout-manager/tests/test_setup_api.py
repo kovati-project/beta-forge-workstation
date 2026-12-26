@@ -920,13 +920,13 @@ class _GatedPull:
     def __init__(self, gate):
         self.gate, self.returncode = gate, None
         self.stdout = self
+        self._unread = [b"Pulling postgres...\n"]
 
-    def __aiter__(self):
-        return self._iter()
-
-    async def _iter(self):
-        yield b"Pulling postgres...\n"
+    async def read(self, n=-1):
+        if self._unread:
+            return self._unread.pop()
         await self.gate.wait()
+        return b""
 
     async def wait(self):
         self.returncode = 0
