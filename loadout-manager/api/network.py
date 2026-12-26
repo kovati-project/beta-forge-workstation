@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 from . import access as api_access
 from . import runtime
 from . import secrets as secrets_api  # owns ENV_FILE; _run for subprocesses
+from .log_limit import warn_occasionally
 
 router = APIRouter()
 
@@ -24,6 +25,11 @@ router = APIRouter()
 CADDY_SERVERS_URL = "http://127.0.0.1:2019/config/apps/http/servers/"
 
 
+def _how_it_ended(rc: int) -> str:
+    """How a failed command ended, for a reason: _run's time limit, or the exit code."""
+    return f"timed out after {secrets_api.COMMAND_TIMEOUT}s" if rc == 124 else f"exit {rc}"
+
+
 async def _get_wireguard_status() -> Dict:
     """WireGuard state from `wg show`: ``connected`` is True when a peer has
     completed a handshake. Unknown (None) when `wg` cannot be run here, which is
@@ -33,7 +39,10 @@ async def _get_wireguard_status() -> Dict:
         return {"connected": None, "peers": None,
                 "reason": "wg is not available in this container"}
     if rc != 0:
-        return {"connected": None, "peers": None, "reason": f"wg show failed: {secrets_api.redact(out)[-200:]}"}
+        warn_occasionally(logger, "Network status: wg show failed (exit %s): %s",
+                          rc, secrets_api.log_tail(out))
+        return {"connected": None, "peers": None,
+                "reason": f"wg show failed ({_how_it_ended(rc)}); see the loadout-manager log"}
     lines = [l.strip() for l in out.splitlines()]
     return {
         "connected": any(l.startswith("latest handshake:") for l in lines),
@@ -57,8 +66,10 @@ def _get_network_interfaces() -> Dict:
         addrs = psutil.net_if_addrs()
         stats = psutil.net_if_stats()
     except Exception as e:
-        return {"available": False, "reason": f"cannot read interfaces: {e or type(e).__name__}",
-                "scope": scope, "items": []}
+        warn_occasionally(logger, "Network status: cannot read interfaces: %s: %s",
+                          type(e).__name__, e)
+        return {"available": False, "scope": scope, "items": [],
+                "reason": f"cannot read interfaces: {type(e).__name__}; see the loadout-manager log"}
     items = []
     for name in sorted(addrs):
         if name.startswith(_VIRTUAL_PREFIXES):
@@ -79,7 +90,9 @@ async def _caddy_state() -> Dict:
     try:
         states = await runtime.container_states()
     except runtime.DockerUnavailable as e:
-        return {"running": None, "status": "unknown", "reason": str(e)}
+        warn_occasionally(logger, "Network status: Docker unavailable: %s", e)
+        return {"running": None, "status": "unknown",
+                "reason": f"{e.answer}; see the loadout-manager log"}
     st = states.get("caddy")
     if st is None:
         return {"running": False, "status": runtime.NOT_DEPLOYED, "reason": None}
@@ -170,12 +183,16 @@ async def _caddy_routes(caddy: Dict) -> Dict:
     rc, out = await secrets_api._run(
         ["docker", "exec", "caddy", "wget", "-q", "-O", "-", CADDY_SERVERS_URL])
     if rc != 0:
-        return nope(f"could not read Caddy's admin API in the caddy container (exit {rc}): "
-                    f"{secrets_api.redact(out)[-200:]}")
+        warn_occasionally(logger, "Network status: cannot read Caddy's admin API (exit %s): %s",
+                          rc, secrets_api.log_tail(out))
+        return nope(f"could not read Caddy's admin API in the caddy container "
+                    f"({_how_it_ended(rc)}); see the loadout-manager log")
     try:
         routes = _routes_from_servers(json.loads(out or "null"))
     except (ValueError, AttributeError, TypeError) as e:
-        return nope(f"Caddy's config has an unexpected shape: {e or type(e).__name__}")
+        warn_occasionally(logger, "Network status: Caddy's config has an unexpected shape: %s: %s",
+                          type(e).__name__, e)
+        return nope("Caddy's config has an unexpected shape; see the loadout-manager log")
     return {"available": True, "reason": None, "routes": routes}
 
 
