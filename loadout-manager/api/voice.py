@@ -545,7 +545,7 @@ async def _check() -> Tuple[Optional[bool], str]:
 async def _run_check() -> Tuple[Optional[bool], str]:
     try:
         result = await _check()
-    except Exception as e:  # never let a probe bug escape the shared task
+    except Exception:  # never let a probe bug escape the shared task
         logger.exception("whisper probe error")
         result = (None, "whisper probe error")
     # undecided results are cached too: a timeout must not trigger a new check
