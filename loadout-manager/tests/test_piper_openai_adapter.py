@@ -35,6 +35,56 @@ def _load_adapter():
     return mod
 
 
+# setting -> (module attribute, default, valid text, parsed, bad texts)
+NUMBERS = {
+    "PIPER_PORT": ("PIPER_PORT", 10200, " 10300 ", 10300, ["wyoming", "1.5", "0", "-1", "65536"]),
+    "PORT": ("LISTEN_PORT", 8000, "9000", 9000, ["http", "8000.0", "0", "65536"]),
+    "PIPER_TIMEOUT": ("TIMEOUT", 60.0, "2.5", 2.5, ["60s", "0", "-1", "inf", "nan", "3601"]),
+    "MAX_INPUT_CHARS": ("MAX_INPUT_CHARS", 4096, "10", 10, ["4k", "0", "-1", "1000001"]),
+    "MAX_BODY_BYTES": ("MAX_BODY_BYTES", 65536, "2048", 2048,
+                       ["64KiB", "1023", "-1", "104857601", "9" * 400]),
+    "CLIENT_TIMEOUT": ("CLIENT_TIMEOUT", 30.0, "5", 5.0, ["30s", "0", "-1", "inf", "nan", "3601"]),
+}
+
+
+@pytest.mark.parametrize("name, bad", [(n, b) for n, row in NUMBERS.items() for b in row[4]])
+def test_a_bad_number_gets_the_default_and_a_warning(monkeypatch, caplog, name, bad):
+    monkeypatch.setenv(name, bad)
+    mod = _load_adapter()
+    attr, default = NUMBERS[name][:2]
+    assert getattr(mod, attr) == default
+    assert [r.getMessage().split(" ", 1)[0] for r in caplog.records
+            if r.name == "piper-openai" and r.levelname == "WARNING"] == [name]
+
+
+@pytest.mark.parametrize("text", [None, "", "  "], ids=["unset", "empty", "blank"])
+def test_missing_numbers_get_the_defaults_without_a_warning(monkeypatch, caplog, text):
+    for name in NUMBERS:
+        if text is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, text)
+    mod = _load_adapter()
+    assert {n: getattr(mod, row[0]) for n, row in NUMBERS.items()} == \
+        {n: row[1] for n, row in NUMBERS.items()}
+    assert not [r for r in caplog.records if r.name == "piper-openai"]
+
+
+def test_valid_numbers_are_used(monkeypatch):
+    for name, row in NUMBERS.items():
+        monkeypatch.setenv(name, row[2])
+    mod = _load_adapter()
+    assert {n: getattr(mod, row[0]) for n, row in NUMBERS.items()} == \
+        {n: row[3] for n, row in NUMBERS.items()}
+    assert mod.Handler.timeout == 5.0
+
+
+def test_the_warning_does_not_repeat_the_value(monkeypatch, caplog):
+    monkeypatch.setenv("PIPER_PORT", "pasted-by-mistake")
+    _load_adapter()
+    assert "PIPER_PORT" in caplog.text and "pasted-by-mistake" not in caplog.text
+
+
 class FakeWyoming:
     """Minimal Wyoming piper: answers describe and synthesize."""
 

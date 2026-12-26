@@ -636,7 +636,7 @@ that service cannot be read. Until #289 they answered 200
 | `GET /api/operations/logs` | Docker cannot be queried, or the service's container does not exist |
 | `GET /api/metrics/containers` | Prometheus cannot be queried |
 | `GET /api/metrics/gpu/history`, `GET /api/metrics/system/history` | Prometheus is unreachable, times out, fails the query, or has no data for the range |
-| `GET /api/traces` | Langfuse keys are missing or rejected, or Langfuse is unreachable |
+| `GET /api/traces` | Langfuse keys are missing or rejected, Langfuse is unreachable, or it answers 200 with something that is not a list of traces |
 | `GET /api/admin/users`, `/api/admin/groups`, `/api/admin/oauth2-apps`, `/api/admin/auth-logs` | `AUTHENTIK_TOKEN` is not set, or Authentik refuses or cannot be reached |
 
 When Docker is the source the message is fixed (`Docker cannot be queried; see
@@ -649,6 +649,14 @@ are (`/status` `gpu_telemetry.available`, `GET /api/metrics/gpu` `available`,
 `GET /api/network` `routes_available` and `interfaces.available`), and so does
 `GET /api/training/status`, whose `available: false` means "this API does not
 track training jobs", not an outage.
+
+### A schedule change that cannot be saved is 500
+
+`POST /schedule` and `DELETE /schedule/{id}` answer **500** with the body above
+when the schedule file cannot be written. Nothing is changed: a new entry is not
+added, and a deleted one stays scheduled. A scheduled switch that cannot be
+started because of an error is listed by `GET /schedule` with `last_status`
+`failed`.
 
 ### Alert routing: one shape, secrets masked
 

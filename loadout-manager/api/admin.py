@@ -3,9 +3,9 @@ Admin API - Authentication & User Management
 Endpoints for Authentik integration and admin operations
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
-from typing import Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 import logging
 import asyncio
 import httpx
@@ -278,7 +278,7 @@ async def list_groups():
         raise
     except (AuthentikError, _HTTPError) as e:
         raise _read_unavailable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik group listing failed")
         raise HTTPException(status_code=500, detail="Group listing failed; see the loadout-manager log")
 
@@ -298,7 +298,7 @@ async def list_users():
         raise
     except (AuthentikError, _HTTPError) as e:
         raise _read_unavailable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik user listing failed")
         raise HTTPException(status_code=500, detail="User listing failed; see the loadout-manager log")
 
@@ -314,7 +314,7 @@ async def get_user(user_id: int):
         raise
     except (AuthentikError, _HTTPError) as e:
         raise _read_unavailable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik get user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not read the user; see the loadout-manager log")
 
@@ -426,7 +426,7 @@ async def create_user(payload: UserCreate):
         raise HTTPException(status_code=502, detail=str(e))
     except _HTTPError as e:
         raise _unreachable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik create user failed")
         raise HTTPException(status_code=500, detail="Could not create the user; see the loadout-manager log")
 
@@ -480,7 +480,7 @@ async def update_user(user_id: int, payload: UserUpdate):
         raise HTTPException(status_code=502, detail=str(e))
     except _HTTPError as e:
         raise _unreachable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik update user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not update the user; see the loadout-manager log")
 
@@ -544,7 +544,7 @@ async def delete_user(user_id: int):
         raise HTTPException(status_code=502, detail=str(e))
     except _HTTPError as e:
         raise _unreachable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik delete user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not delete the user; see the loadout-manager log")
 
@@ -739,11 +739,19 @@ async def get_security_policies():
     they are not listed rather than invented.
     """
     open_routes = sorted(access.OPEN_PATHS | access.OPEN_READ_PATHS | {access.BOOTSTRAP_PATH})
+    # The effective state the auth middleware applies: the switch, or appliance
+    # mode, which enforces sign-in whatever the switch says. The reason is read
+    # only when it is on, so a settings change between the two reads can never
+    # pair "off" with a reason (at worst "on" without one, shown as plain Yes).
+    require_auth = access.auth_enforced()
     return {
         "available": True,
-        "source": "loadout-manager configuration (LOADOUT_REQUIRE_AUTH, LOADOUT_TRUSTED_PROXIES)",
+        "source": "loadout-manager configuration (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, "
+                  "LOADOUT_TRUSTED_PROXIES)",
         "policies": {
-            "require_auth": access.require_auth_enabled(),
+            "require_auth": require_auth,
+            # "env", "appliance", "both", or None while auth is not enforced.
+            "require_auth_source": access.auth_enforcement_source() if require_auth else None,
             "trusted_proxies": [str(n) for n in access.trusted_proxies()],
             "identity_header": access.IDENTITY_HEADER,
             # Default-deny: everything not listed here needs credentials. The static
@@ -773,14 +781,19 @@ def _auth_event(event: Dict) -> Dict:
     }
 
 
+# Most auth events one GET /api/admin/auth-logs returns; also the page_size asked
+# of Authentik for each event type.
+MAX_AUTH_LOGS = 200
+
+
 @router.get("/admin/auth-logs")
-async def get_auth_logs(limit: int = 50):
+async def get_auth_logs(limit: Annotated[int, Query(ge=1, le=MAX_AUTH_LOGS)] = 50):
     """Recent authentication events (login, failed login, logout, application
     authorisation) from Authentik's event log, newest first. ``total`` is how
-    many such events Authentik holds, not how many are returned."""
+    many such events Authentik holds, not how many are returned. ``limit`` is
+    1..MAX_AUTH_LOGS, else 422 (it was clamped)."""
     if not _token():
         raise unavailable(_NO_TOKEN)
-    limit = max(1, min(limit, 200))
 
     async def fetch(client, action):
         resp = await client.get(f"{AUTHENTIK_URL}/api/v3/events/events/", headers=_auth_headers(),

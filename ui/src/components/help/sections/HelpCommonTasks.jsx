@@ -3,9 +3,9 @@ export function HelpCommonTasks({ onNavigate }) {
   const tasks = [
     {
       title: 'Run a large language model',
-      desc: 'Select the right GPU loadout for your model size, then start the vLLM service.',
+      desc: 'Activate the GPU loadout for your model size; its vLLM server starts with it.',
       section: 'loadout',
-      tags: [{ label: '/#/loadout', color: 'cyan' }, { label: '/#/tools', color: 'cyan' }],
+      tags: [{ label: '/#/loadout', color: 'cyan' }],
     },
     {
       title: 'Fine-tune a model with my own data',
@@ -21,13 +21,13 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: `Connect an AI client to ${PRODUCT_NAME}`,
-      desc: 'Copy the OpenAI-compatible endpoint URL and paste it into your client (e.g. Claude, Cursor, Open WebUI).',
+      desc: 'Copy the LAN base URL (https://ai.local/v1) and paste it into your client (e.g. Cursor, Open WebUI), with LLM_PROXY_LAN_API_KEY as the API key.',
       section: 'expose',
       tags: [{ label: '/#/expose', color: 'green' }],
     },
     {
       title: `Use ${PRODUCT_NAME} as an MCP server`,
-      desc: 'Start an MCP server and export its config to claude_desktop_config.json.',
+      desc: 'Start an MCP server and export the config of the running servers for claude_desktop_config.json.',
       section: 'expose',
       tags: [{ label: '/#/expose', color: 'green' }],
     },
@@ -39,25 +39,25 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Add a training dataset',
-      desc: 'On the workstation, copy text data to /data/datasets/text/formatted/train.jsonl, or images and captions to /data/datasets/images/tagged/10_myconcept/. Uploading through the browser is not available yet.',
+      desc: 'On the workstation, copy text data to /data/datasets/text/formatted/train.jsonl, or images and captions to /data/datasets/images/tagged/10_myconcept/.',
       section: 'resources',
       tags: [{ label: '/#/resources', color: 'amber' }],
     },
     {
       title: 'Run a ComfyUI image generation session',
-      desc: 'Switch to the image-studio loadout, then start ComfyUI from the Tools page.',
+      desc: 'Activate the image-studio loadout, which starts ComfyUI, then open it with Open ↗ on its Tools card.',
       section: 'loadout',
       tags: [{ label: '/#/loadout', color: 'cyan' }, { label: '/#/tools', color: 'cyan' }],
     },
     {
       title: 'View GPU usage and temperatures',
-      desc: 'Monitor real-time per-GPU metrics: temperature, VRAM, power draw, and clock speeds.',
+      desc: 'Monitor real-time per-GPU metrics: temperature, VRAM, power draw and utilization, with their history.',
       section: 'monitor',
       tags: [{ label: '/#/monitor', color: 'amber' }],
     },
     {
       title: 'Check why a service is not working',
-      desc: 'Check the service status under Operations → Services and view its log. Operations → Diagnostics checks the GPUs, Docker and disk space.',
+      desc: 'Check the service status under Operations → Services and read its log under Monitor → Logs. Operations → Diagnostics checks the GPUs, Docker and disk space.',
       section: 'operations',
       tags: [{ label: '/#/operations', color: 'amber' }],
     },
@@ -69,13 +69,13 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Add a new user to the system',
-      desc: 'Create a user account via the Authentik-backed user management panel.',
+      desc: 'Create a user account with + Create User under Admin → Users; the account is made in Authentik.',
       section: 'admin',
       tags: [{ label: '/#/admin/users', color: 'purple' }],
     },
     {
       title: 'Back up my configuration',
-      desc: 'Run a backup of volumes, service data, databases and configs from the Settings page.',
+      desc: 'Run a backup of volumes, service data, databases and configs with Run Backup Now under Settings → Backups.',
       section: 'settings',
       tags: [{ label: '/#/settings', color: 'green' }],
     },
@@ -106,7 +106,13 @@ export function HelpCommonTasks({ onNavigate }) {
             onClick={() => onNavigate(task.section)}
             role="button"
             tabIndex={0}
-            onKeyDown={(e) => e.key === 'Enter' && onNavigate(task.section)}
+            onKeyDown={(e) => {
+              // A button acts on Enter and on Space; Space must not scroll the page.
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onNavigate(task.section);
+              }
+            }}
           >
             <div className="help-task-card-title">
               <span>{task.title}</span>

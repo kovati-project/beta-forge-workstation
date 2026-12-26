@@ -9,8 +9,12 @@ Run everything by hand as `kasemo`, on the host. Run `git` and the repo scripts
 **without** `sudo` unless a command shows it.
 
 The commands were checked against the code at `5ab203c`. The host facts come from
-an earlier read-only check and were not re-checked: step 0 does that. None of
-the steps has been run on this host.
+an earlier read-only check and were not re-checked: step 0 does that.
+
+**Steps 0 to 14 are done on this host: do not run them again.** A
+[read-only host check on 2026-12-25 at 16:30 UTC](https://github.com/kovati-project/beta-forge-workstation/issues/75#issuecomment-8071143693)
+found it at `5ab203c`, with the browser account checks still open and steps 16 to 20
+not run.
 
 **After step 14**, continue with [the next deploy](adapress-next-deploy.md): it combines
 steps 15 to 20 with the update to current `main`.
@@ -684,12 +688,13 @@ Rollback: set `authentik_host` back.
 ## 12. Databases `[DATA]` `[IRREVERSIBLE]`
 
 Recreating them moves them to pinned images with healthchecks. Do them one at a
-time and check each.
+time and check each. Each one is stopped first with 60 s to shut down cleanly: the
+old containers have only 10 s.
 
 ```bash
-docker compose -f docker/compose.storage.yml up -d --no-deps postgres
-docker compose -f docker/compose.auth.yml    up -d --no-deps postgres
-docker compose -f docker/compose.agentic.yml up -d --no-deps dify-db
+docker stop -t 60 postgres && docker compose -f docker/compose.storage.yml up -d --no-deps postgres
+docker stop -t 60 authentik-postgres && docker compose -f docker/compose.auth.yml up -d --no-deps postgres
+docker stop -t 60 dify-db && docker compose -f docker/compose.agentic.yml up -d --no-deps dify-db
 sleep 30
 docker inspect postgres authentik-postgres dify-db --format '{{.Name}} {{.Config.Image}} {{.State.Health.Status}}'
 ```
@@ -713,7 +718,7 @@ Expect: both `1.18.x` and equal, and the collections from
 
 ```bash
 if [[ $now == 1.18.* ]]; then
-  QDRANT_TAG=v1.19.2-unprivileged docker compose -f docker/compose.storage.yml up -d qdrant
+  docker stop -t 60 qdrant && QDRANT_TAG=v1.19.2-unprivileged docker compose -f docker/compose.storage.yml up -d qdrant
 else
   echo "STOP: Qdrant is $now"
 fi
@@ -726,7 +731,7 @@ docker logs qdrant 2>&1 | grep -iE 'error|panic' | tail -5
 Expect: 1.19.2, `healthy`, the same four collections. **Only then:**
 
 ```bash
-docker compose -f docker/compose.storage.yml up -d qdrant
+docker stop -t 60 qdrant && docker compose -f docker/compose.storage.yml up -d qdrant
 sleep 30
 curl -s localhost:6333/; echo; curl -s localhost:6333/collections; echo
 ```
@@ -739,7 +744,7 @@ every new shell). The commands are chained, so Qdrant starts only if the restore
 worked:
 
 ```bash
-docker stop qdrant && restore qdrant \
+docker stop -t 60 qdrant && restore qdrant \
   && QDRANT_TAG="v$(cat "$BK/qdrant-version")-unprivileged" \
      docker compose -f docker/compose.storage.yml up -d qdrant
 ```
@@ -1233,7 +1238,7 @@ to read, hence the `chmod`:
   docker volume inspect ai-storage_postgres-data >/dev/null
   test ! -e "$BK/postgres-before-restore.tar.gz"   # never overwrite an earlier copy
   docker stop langfuse 2>/dev/null || true
-  docker stop postgres
+  docker stop -t 60 postgres
   docker run --rm -v ai-storage_postgres-data:/s:ro -v "$BK":/b alpine tar czf /b/postgres-before-restore.tar.gz -C /s .
   docker rm postgres
   docker volume rm ai-storage_postgres-data
@@ -1255,7 +1260,7 @@ counts postgres admin | diff - "$BK/postgres-counts.txt"
   dump="$BK/run2b/authentik-db-dump.sql.gz"
   gunzip -c "$dump" | tail -n 10 | grep -c 'database cluster dump complete' >/dev/null
   sudo test ! -e /data/authentik/postgres.before-restore
-  docker stop authentik authentik-worker authentik-postgres
+  docker stop -t 60 authentik authentik-worker authentik-postgres
   docker rm authentik-postgres
   sudo mv /data/authentik/postgres /data/authentik/postgres.before-restore
   sudo install -d -m 700 /data/authentik/postgres

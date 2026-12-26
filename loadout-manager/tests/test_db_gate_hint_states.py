@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from test_db_gate import (DOCKER, UNHEALTHY, _running, _says, _update, _ups, never_created,
-                          stack)  # noqa: F401  (fixtures)
+from test_db_gate import (DOCKER, UNHEALTHY, _running, _says, _update, _ups,  # noqa: F401
+                          never_created, stack)  # noqa: F401  (fixtures)
 from test_operations_api import dk  # noqa: F401  (fixture)
 
 OLD_PASSWORD = "fake-redis-running-pw"

@@ -14,6 +14,7 @@ import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { KEY_SCOPES, keyAccess } from '../utils/keyScopes';
 import { PageHeader } from './PageHeader';
+import { TabList, TabPanel } from './TabList';
 import './AdminPanel.css';
 
 const EMPTY_USER = { username: '', email: '', password: '', groups: [] };
@@ -633,7 +634,17 @@ export function AdminPanel() {
     writes_protected: 'Methods that need credentials',
   };
 
-  const policyValue = (value) => {
+  // Why require_auth is on (require_auth_source): appliance mode enforces sign-in
+  // whatever LOADOUT_REQUIRE_AUTH says (#723).
+  const AUTH_SOURCE_TEXT = {
+    env: 'LOADOUT_REQUIRE_AUTH',
+    appliance: 'appliance mode',
+    both: 'LOADOUT_REQUIRE_AUTH and appliance mode',
+  };
+
+  const policyValue = (key, value, all) => {
+    const why = key === 'require_auth' && value === true && AUTH_SOURCE_TEXT[all.require_auth_source];
+    if (why) return `Yes (${why})`;
     if (typeof value === 'boolean') return value ? 'Yes' : 'No';
     if (Array.isArray(value)) return value.join(', ') || 'none';
     return String(value);
@@ -649,11 +660,11 @@ export function AdminPanel() {
         <>
           <p className="muted">Enforced by loadout-manager: {policies.source}</p>
           <div className="policies-grid">
-            {Object.entries(policies.policies || {}).map(([key, value]) => (
+            {Object.entries(policies.policies || {}).filter(([key]) => key !== 'require_auth_source').map(([key, value]) => (
               <div className="policy-item" key={key}>
                 <span className="policy-key">{POLICY_LABELS[key] || key}</span>
                 <span className={`policy-value ${value === true ? 'yes' : value === false ? 'no' : ''}`}>
-                  {policyValue(value)}
+                  {policyValue(key, value, policies.policies)}
                 </span>
               </div>
             ))}
@@ -714,35 +725,31 @@ export function AdminPanel() {
         {error && <div role="alert" className="error-banner">{error}</div>}
       </PageHeader>
 
-      <div className="admin-tabs">
-        <button className={`tab ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
-          Overview
-        </button>
-        <button className={`tab ${tab === 'users' ? 'active' : ''}`} onClick={() => setTab('users')}>
-          Users ({usersReason ? '?' : users.length})
-        </button>
-        <button className={`tab ${tab === 'apps' ? 'active' : ''}`} onClick={() => setTab('apps')}>
-          OAuth2 Apps ({appsReason ? '?' : apps.length})
-        </button>
-        <button className={`tab ${tab === 'policies' ? 'active' : ''}`} onClick={() => setTab('policies')}>
-          Security Policies
-        </button>
-        <button className={`tab ${tab === 'logs' ? 'active' : ''}`} onClick={() => setTab('logs')}>
-          Auth Logs
-        </button>
-        <button className={`tab ${tab === 'keys' ? 'active' : ''}`} onClick={() => setTab('keys')}>
-          API Keys ({keysReason ? '?' : apiKeys.length})
-        </button>
-      </div>
+      <TabList
+        idBase="admin"
+        label="Admin sections"
+        className="admin-tabs"
+        tabClassName="tab"
+        active={tab}
+        onChange={setTab}
+        tabs={[
+          { id: 'overview', label: 'Overview' },
+          { id: 'users', label: `Users (${usersReason ? '?' : users.length})` },
+          { id: 'apps', label: `OAuth2 Apps (${appsReason ? '?' : apps.length})` },
+          { id: 'policies', label: 'Security Policies' },
+          { id: 'logs', label: 'Auth Logs' },
+          { id: 'keys', label: `API Keys (${keysReason ? '?' : apiKeys.length})` },
+        ]}
+      />
 
-      <div className="admin-content">
+      <TabPanel idBase="admin" id={tab} className="admin-content">
         {tab === 'overview' && renderOverview()}
         {tab === 'users' && renderUsers()}
         {tab === 'apps' && renderApps()}
         {tab === 'policies' && renderPolicies()}
         {tab === 'logs' && renderLogs()}
         {tab === 'keys' && renderApiKeys()}
-      </div>
+      </TabPanel>
     </div>
   );
 }

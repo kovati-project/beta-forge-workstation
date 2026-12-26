@@ -14,7 +14,9 @@ async function refused(route, clicks, banner = '.error-banner') {
     overrides: { [`POST ${route}`]: () => reply(403, { detail }) },
   });
   for (const name of clicks) {
-    const button = within(container).getAllByRole('button', { name }).find((b) => !b.disabled);
+    // A tab (Maintenance, Services) or a button in it
+    const button = ['tab', 'button'].flatMap((role) => within(container).queryAllByRole(role, { name }))
+      .find((b) => !b.disabled);
     await act(async () => { fireEvent.click(button); });
     await confirmIfAsked(api);   // Start Backup and Restart ask in the page first (#286)
   }

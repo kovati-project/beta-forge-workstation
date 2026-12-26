@@ -688,6 +688,21 @@ def test_provision_job_is_null_before_any_run(api):
     assert api.client.get("/api/setup/provision/job").json() == {"job": None}
 
 
+@pytest.mark.parametrize("n", [0, 200, 5000])
+def test_provision_job_n_in_range_is_accepted(api, n):
+    assert api.client.get("/api/setup/provision/job", params={"n": n}).status_code == 200
+
+
+@pytest.mark.parametrize("n, kind", [(5001, "less_than_equal"), (-1, "greater_than_equal")])
+def test_provision_job_n_out_of_range_is_422(api, n, kind):
+    """``n`` had no bounds; 0..MAX_DESCRIBE_LINES now, else 422."""
+    r = api.client.get("/api/setup/provision/job", params={"n": n})
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("n: ")
+    assert [(e["loc"], e["type"]) for e in detail["errors"]] == [(["query", "n"], kind)]
+
+
 def _compose_file_of(argv):
     return next(Path(a).name for i, a in enumerate(argv) if i and argv[i - 1] == "-f")
 

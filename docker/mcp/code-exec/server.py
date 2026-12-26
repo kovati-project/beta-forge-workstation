@@ -51,10 +51,27 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from bearer_auth import BearerAuthMiddleware, legacy_token_from_env, token_from_env
 
+def _env_int(name: str, default: int, maximum: int) -> int:
+    """``name`` as a whole number from 1 to ``maximum``. Unset or blank is the
+    default; so is anything else, with a warning. Never "no limit"."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if not 1 <= value <= maximum:
+        print(f"{name} is not a whole number from 1 to {maximum}; using {default}",
+              file=sys.stderr, flush=True)
+        return default
+    return value
+
+
 HOST = os.getenv("MCP_HOST", "0.0.0.0")
-PORT = int(os.getenv("MCP_PORT", "3102"))
-MAX_TIMEOUT = int(os.getenv("CODE_EXEC_MAX_TIMEOUT", "30"))
-MAX_OUTPUT = int(os.getenv("CODE_EXEC_MAX_OUTPUT_BYTES", str(64 * 1024)))
+PORT = _env_int("MCP_PORT", 3102, 65535)
+MAX_TIMEOUT = _env_int("CODE_EXEC_MAX_TIMEOUT", 30, 3600)
+MAX_OUTPUT = _env_int("CODE_EXEC_MAX_OUTPUT_BYTES", 64 * 1024, 16 * 1024 * 1024)
 MAX_CODE = 64 * 1024           # the run request is one SOCK_SEQPACKET message
 MAX_MSG = 200_000              # under the default socket send buffer (~208 KiB)
 DRAIN_GRACE = 5                # seconds to finish reading output after the sweep

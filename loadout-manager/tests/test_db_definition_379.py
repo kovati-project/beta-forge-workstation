@@ -188,11 +188,14 @@ def seeded(api):
     return api
 
 
-POSTGRES = {"container": "postgres", "command": "docker compose --env-file docker/.env "
+POSTGRES = {"container": "postgres", "command": "docker stop -t 60 postgres && "
+            "docker compose --env-file docker/.env "
             "-f docker/compose.storage.yml up -d --no-deps postgres"}
-DIFY = {"container": "dify-db", "command": "docker compose --env-file docker/.env "
+DIFY = {"container": "dify-db", "command": "docker stop -t 60 dify-db && "
+        "docker compose --env-file docker/.env "
         "-f docker/compose.agentic.yml up -d --no-deps dify-db"}
-AUTHENTIK = {"container": "authentik-postgres", "command": "docker compose --env-file docker/.env "
+AUTHENTIK = {"container": "authentik-postgres", "command": "docker stop -t 60 authentik-postgres && "
+             "docker compose --env-file docker/.env "
              "-f docker/compose.auth.yml up -d --no-deps postgres"}
 
 

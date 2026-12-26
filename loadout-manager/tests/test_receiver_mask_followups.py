@@ -6,11 +6,11 @@ cannot be read, and the live log stream. All values here are fake; the secrets c
 import logging
 import random
 import re
-import time
 from urllib.parse import urlsplit
 
 import pytest
 import yaml
+from linear_time import MOST, SHRINK, assert_linear, built, cpu_seconds
 
 from test_logs_and_storage_summary import (  # noqa: F401
     _no_leaked_stream_slots, _wait_streams_drained)
@@ -821,42 +821,55 @@ def test_a_secret_that_ends_a_value_does_not_leave_the_rest(api, tmp_path, secre
 
 # ── Time ─────────────────────────────────────────────────────────────────────
 # Alertmanager's answer to a reload is searched up to 100,000 characters, and a
-# log line has no limit: none of these may take more than a moment.
-@pytest.mark.parametrize("url,line", [
-    ("https://h.example/x?token=-ab1", "-ab1" * 25_000),        # each bounds the one before
-    ("https://h.example/x?token=ab1-", "ab1-" * 25_000),        # and the one after
-    ("https://h.example/x?token=abc1", "abc1" * 25_000),
-    ('https://h.example/a"b', "https%3A%2F%2Fh.example%2Fa%22b" * 3_300),
-    ("https://h.example/x?token=abc1", "a" * 100_000 + "://x"),
-    ("https://h.example/x?token=abc1", "token=" * 16_000),
-    ("https://h.example/x?token=abc1", "token=abc1&" * 9_000),
-    ("https://h.example/x?token=abc1", "https://h.example/x?token=abc1 " * 3_200),
-    ("https://h.example/x?token=abc1", "://u:abc1@h " * 8_000),     # many replacements
-    ("https://h.example/x?token=abc1", "!!str `abc1` " * 7_600),
+# log line has no limit: the time must grow with the line and no faster
+# (tests/linear_time.py).
+@pytest.mark.parametrize("url,parts", [
+    ("https://h.example/x?token=-ab1", (("-ab1", 25_000),)),    # each bounds the one before
+    ("https://h.example/x?token=ab1-", (("ab1-", 25_000),)),    # and the one after
+    ("https://h.example/x?token=abc1", (("abc1", 25_000),)),
+    ('https://h.example/a"b', (("https%3A%2F%2Fh.example%2Fa%22b", 3_300),)),
+    ("https://h.example/x?token=abc1", (("a", 100_000), "://x")),
+    ("https://h.example/x?token=abc1", (("a", 100_000), " ://x")),  # a long word, then no URL
+    ("https://h.example/x?token=abc1", (("token=", 16_000),)),
+    ("https://h.example/x?token=abc1", (("token=abc1&", 9_000),)),
+    ("https://h.example/x?token=abc1", (("https://h.example/x?token=abc1 ", 3_200),)),
+    ("https://h.example/x?token=abc1", (("://u:abc1@h ", 8_000),)),    # many replacements
+    ("https://h.example/x?token=abc1", (("!!str `abc1` ", 7_600),)),
 ])
-def test_a_long_line_is_scrubbed_in_time(api, url, line):
+def test_a_long_line_is_scrubbed_in_time(api, url, parts):
     from api import receiver_mask, secrets
     redact = secrets.redactor()
     scrub = receiver_mask.scrubber(_one(url))
-    start = time.perf_counter()
-    scrub.trace(line, redact).shown()
-    assert time.perf_counter() - start < 1.0
+    assert_linear(lambda line: scrub.trace(line, redact).shown(),
+                  built(parts), built(parts, SHRINK))
 
 
-@pytest.mark.parametrize("config,line", [
+@pytest.mark.parametrize("config,piece", [
     (lambda v: _one(basic_auth={"password": v}), "a"),
     (lambda v: _one(f"https://h.example/x?t={v}"), "a"),
     (lambda v: _one(f"https://h.example/x?t={v.replace('aaaa', '-ab1')}"), "-ab1"),
 ])
-def test_many_overlapping_secrets_are_scrubbed_in_time(api, config, line):
+def test_many_overlapping_secrets_are_scrubbed_in_time(api, config, piece):
     from api import receiver_mask, secrets
     redact = secrets.redactor()
-    values = ["a" * n for n in range(4, 64)]
-    scrub = receiver_mask.scrubber(*(config(v) for v in values))
-    line = line * (100_000 // len(line))
-    start = time.perf_counter()
-    scrub.trace(line, redact).shown()
-    assert time.perf_counter() - start < 2.0        # one by one they took up to 7 s
+    parts = ((piece, 100_000 // len(piece)),)
+    line = built(parts)
+
+    def scrubber_of(lengths):
+        return receiver_mask.scrubber(*(config("a" * n) for n in lengths))
+
+    def shown(scrub, text):
+        scrub.trace(text, redact).shown()
+
+    one, sixty = scrubber_of([4]), scrubber_of(range(4, 64))
+    # Sixty secrets that overlap all along the line may not cost sixty times one:
+    # not each of their occurrences is looked at. That took 13 to 50 times as long
+    # as one secret; as it is, it takes less than 5 times.
+    base, many = cpu_seconds(lambda: shown(one, line)), cpu_seconds(lambda: shown(sixty, line))
+    assert many < 9 * base, f"sixty secrets took {many / base:.0f} times as long as one"
+    # and the sixty take no more than the line's length allows
+    short = built(parts, SHRINK)
+    assert many < MOST * cpu_seconds(lambda: shown(sixty, short)), "the time is not linear"
 
 
 def test_overlapping_occurrences_are_covered_as_each_would_be():
@@ -890,7 +903,7 @@ def _by_frame(rewrite, frames):
 @pytest.mark.parametrize("chunks,shown", [
     ([f"{STAMP}token: =fake-9f3a ", f"{STAMP}next\n"],                # Docker's frames
      [f"{STAMP}token: *** {STAMP}next"]),
-    ([f"x\rtoken: =fake-9f3a ", "next\n"],                            # after a "\r"
+    (["x\rtoken: =fake-9f3a ", "next\n"],                            # after a "\r"
      ["x", "token: *** next"]),
     ([f"{STAMP}a\r{STAMP}token: =fake-9f3a ", f"{STAMP}next\r", "\n"],
      [f"{STAMP}a", f"{STAMP}token: *** {STAMP}next"]),
@@ -928,11 +941,11 @@ def test_one_byte_frames_of_a_long_line_are_scrubbed_in_time(api, tmp_path, doc)
     path = tmp_path / "am.yml"
     path.write_bytes(doc or yaml.safe_dump(_one(basic_auth={"password": "abc-9f3a"})).encode())
     view = receiver_mask.log_redactor("alertmanager", str(path))
-    line = f"{STAMP}" + "pw abc-9f3a ok " * 1000 + "\n"
-    start = time.perf_counter()
+    parts = (STAMP, ("pw abc-9f3a ok ", 1000), "\n")
+    line = built(parts)
     shown = view(*line)
-    assert time.perf_counter() - start < 2.0
     assert "9f3a" not in shown and ("pw" in shown) == (doc is None)
+    assert_linear(lambda text: view(*text), line, built(parts, SHRINK))
 
 
 def test_the_stream_hands_every_frame_over_whole(stream, monkeypatch):

@@ -4,3 +4,5 @@
 mcp==1.30.0
 mcp-proxy==0.14.0
 pytest
+# Coverage of the server code in the unit tests; settings and floor in .coveragerc.
+pytest-cov==7.1.0

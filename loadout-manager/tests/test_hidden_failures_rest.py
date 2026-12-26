@@ -7,7 +7,6 @@ Nothing from ``api`` is imported at module level.
 """
 
 import asyncio
-import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace

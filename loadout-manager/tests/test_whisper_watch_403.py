@@ -35,6 +35,7 @@ class Whisper:
 
     def restart(self, timeout=None):
         self.restarts += 1
+        self.restart_timeout = timeout
         if self.during_restart:
             self.during_restart()
         if self.server:
@@ -270,6 +271,15 @@ def test_memory_left_by_a_failed_load_restarts_after_a_while(watch):
     assert any("restarted" in e["detail"]
                for e in watch.lm.client.get("/api/activity").json()["events"])
     assert not watch.lm.main._maintenance      # claim released
+
+
+@pytest.mark.parametrize("configured,sent", [(None, 10), (60, 60)])
+def test_the_restart_keeps_the_containers_stop_grace_period(watch, configured, sent):
+    if configured is not None:
+        watch.container.attrs["Config"] = {"StopTimeout": configured}
+    _broken(watch)
+    watch.run(150)
+    assert watch.container.restarts == 1 and watch.container.restart_timeout == sent
 
 
 def test_no_restart_while_a_docker_env_write_is_unfinished(watch, caplog):

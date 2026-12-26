@@ -31,8 +31,8 @@ $env:WORKSTATION_HOST = 'kasemo@kovati.home.arpa'   # ssh target (user@host or a
 | `-RemoteDir` | `$env:WORKSTATION_REPO_DIR`, else `/srv/src/src/beta-workstation` | |
 | `-Method Pull` | yes | `git pull --ff-only` on the host; local uncommitted changes are not deployed |
 | `-Method Archive` | | streams `git archive HEAD` into `tar -x` on the host: committed files only, never `.env`, `init.sql` or other untracked files |
-| `-Method Rsync` | | sends the working tree (needs an `rsync` on PATH); skips everything `.gitignore` lists plus host-rendered files; `-Delete` removes host files deleted locally. Files go as checked out on Windows: with `core.autocrlf=true`, files without an `eol` attribute arrive with CRLF |
-| `-Force` | | Archive and Rsync refuse a target that is a git checkout without it: copied files leave it dirty and the next `git pull` fails |
+| `-Method Rsync` | | sends the working tree (needs an `rsync` on PATH); skips everything `.gitignore` lists plus host-rendered files; `-Delete` removes host files deleted locally (only in a directory that was new or empty before the first copy, else it needs `-Force`). Files go as checked out on Windows: with `core.autocrlf=true`, files without an `eol` attribute arrive with CRLF |
+| `-Force` | | Archive and Rsync refuse a target that is a git checkout without it: copied files leave it dirty and the next `git pull` fails. Also allows `-Delete` in a directory that held other files before |
 
 Every ssh, git, tar and rsync exit code is checked; the script stops at the first failure. It writes `scripts/.deployed-commit` on the host, which `healthcheck.sh` shows.
 
@@ -58,7 +58,7 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 
 ## Deployment scripts
 
-`bash scripts/<name>.sh --help` (or `-h`) prints a usage text and changes nothing. **Not in every script yet:** those in the `NOT_DONE` list of `scripts/tests/test-script-help.sh` do not look for it, so `--help` runs them. A new script uses `scripts/lib/args.sh`; CI runs that test over every `scripts/*.sh`.
+`bash scripts/<name>.sh --help` (or `-h`) prints a usage text and changes nothing. **Not in every script yet:** those in the `NOT_DONE` list of `scripts/tests/test-script-help.sh` do not look for it, so `--help` runs them. A new script uses `scripts/lib/args.sh`; CI runs that test over every `scripts/*.sh`. It also needs a test that runs it, named in `scripts/tests/check_scripts_tested.py`, or a line there saying why it has none.
 
 ### Orchestration
 
@@ -131,10 +131,10 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 
 | Script | Purpose |
 | ------ | ------- |
-| `start-all.sh` | Start all services in dependency order (called by systemd on boot). GPU services are not started directly: it re-activates the loadout that was active (from the loadout-manager `/status` or `state.json`), and starts nothing on the GPUs if none is recorded |
-| `update.sh` | `git pull`, or with `--to <tag or commit>` a fast-forward to exactly that commit (refused on a detached HEAD, an unknown ref, or a target that is not a descendant of HEAD); then apply what changed. Leaves stopped a stopped service that `start-all.sh` does not start (e.g. Dify), only pulling its image. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
+| `start-all.sh` | Start all services in dependency order (called by systemd on boot). GPU services are not started directly: it re-activates the loadout that was active (from the loadout-manager `/status` or `state.json`), and starts nothing on the GPUs if none is recorded. Starts Dify last and time-limited, only with `DIFY_AT_BOOT=true` in `docker/.env` |
+| `update.sh` | `git pull`, or with `--to <tag or commit>` a fast-forward to exactly that commit (refused on a detached HEAD, an unknown ref, or a target that is not a descendant of HEAD); then apply what changed. Leaves stopped a stopped service that `start-all.sh` does not start (e.g. Dify without `DIFY_AT_BOOT=true`), only pulling its image. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
 | `healthcheck.sh` | Check ~30 service endpoints and the Postgres app role passwords; print GPU status and active loadout profile; fail on a failed or overdue backup or a stopped backup timer |
-| `backup.sh` | Archive Docker volumes and configs to `/data/backups/YYYYMMDD-HHMMSS/` |
+| `backup.sh` | Archive Docker volumes and configs to `/data/backups/YYYYMMDD-HHMMSS/`; `/data/datasets` only with `BACKUP_INCLUDE_DATASETS=true` in `docker/.env` or in mode `datasets` |
 | `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first; keeps the open / proprietary kernel module flavour unless `--open` / `--proprietary`, `--dry-run` prints the package), `model-add` / `model-remove` |
 | `setup-systemd-service.sh` | Install systemd units for auto-start, daily backup, and 6-hourly health check *(sudo)* |
 | `security-hardening-audit.sh` | Audit container privileges, SSH config, UFW, and secret exposure |
@@ -144,7 +144,7 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` and the LoRAs in `/data/models/comfyui/loras/` to MinIO |
 | `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch; also reports Postgres roles that reject their `docker/.env` password. Exits 1 on an unfinished write of `docker/.env` (a `docker/.env.bak-write-*` that differs from it), as it does for a vLLM container that would be recreated, a project mismatch or a rejected password that a service uses; 2 on usage errors, an env file it cannot read or a missing docker |
 | `enable-gpu-persistence.sh` | Keep NVIDIA persistence mode on through the distro `nvidia-persistenced` with a drop-in. Dry run by default, `--apply` to change the host *(sudo)* |
-| `check-nvlink.sh` | Read-only: does every GPU have its 4 NVLink links up (`--links N` for another count)? Exits 0 when all are active, 1 when a link is down or a GPU's status cannot be read, 2 when nvidia-smi is missing, fails or lists no GPU. `deploy-phase02.sh --post-reboot` runs it and warns on a non-zero exit |
+| `check-nvlink.sh` | Read-only: does every GPU have its 4 NVLink links up (`--links N` for another count)? Exits 0 when all are active, 1 when a link is down or a GPU's status cannot be read, 2 when nvidia-smi is missing, fails or lists no GPU. `deploy-phase02.sh --post-reboot` runs it and warns on a non-zero exit; `configs/drivers/verify-drivers.sh` check [5] runs it and fails on any non-zero exit |
 | `install-backup-timer.sh` | Install the nightly `backup.sh` systemd timer (`--remove` to delete it) *(sudo)* |
 | `release.sh` | Release helper: `check`, `bump X.Y.Z`, `changelog` (joins `changelog.d/` into `CHANGELOG.md`), `notes`, `tag`; local only, see `docs/releasing.md` |
 
@@ -194,7 +194,7 @@ These steps cannot be automated — visit each URL after `deploy-all.sh` complet
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `https://ai.local/n8n/` | Complete first-run owner setup at once (needs the hosts entry, see the main README) |
 | Langfuse | `https://langfuse.ai.local` | Create the first account; sign-up is off by default ([how](../docs/runbooks/caddy-subpaths.md#langfuse-accounts)) |
-| Grafana | `http://<WORKSTATION_HOST>:3001` | Nothing required: the GPU (12239) and host (1860) dashboards are provisioned in the Kovati folder; import 893 if you want per-container panels |
+| Grafana | `http://<WORKSTATION_HOST>:3001` | Nothing required: the GPU (12239), host (1860) and vLLM dashboards are provisioned in the Kovati folder; import 893 if you want per-container panels |
 
 ---
 

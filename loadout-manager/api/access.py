@@ -344,6 +344,22 @@ def admin_group() -> str:
     return _setting(ADMIN_GROUP_SETTING, DEFAULT_ADMIN_GROUP)
 
 
+def auth_enforcement_source() -> Optional[str]:
+    """Why auth_enforced() is true: "env" (LOADOUT_REQUIRE_AUTH), "appliance"
+    (KOVATI_OS_MODE=appliance), "both", or None when it is off.
+
+    Built from the same two checks as auth_enforced(), so the Security Policies
+    report (api/admin.py) names the reason the middleware actually applies."""
+    env, appliance = require_auth_enabled(), appliance_mode()
+    if env and appliance:
+        return "both"
+    if env:
+        return "env"
+    if appliance:
+        return "appliance"
+    return None
+
+
 # ── Which requests need credentials ──────────────────────────────────────────
 
 def _norm(path: str) -> str:

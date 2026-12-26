@@ -99,7 +99,7 @@ describe('vector collection delete', () => {
 
   it('icon buttons have names, and the dialog survives a backdrop click but not Escape', async () => {
     const { container, api, dialog } = await openDelete();
-    expect(button(container, 'Re-embed docs')).toBeTruthy();
+    expect(button(container, 'Delete docs')).toBeTruthy();
     fireEvent.mouseDown(dialog.parentElement);
     expect(within(document.body).getByRole('dialog')).toBe(dialog);
     await act(async () => { fireEvent.keyDown(dialog, { key: 'Escape' }); });
@@ -194,7 +194,7 @@ describe('Admin deletes', () => {
     const native = vi.spyOn(window, 'confirm');
     const held = gate({ status: 'deleted' });
     const { container, api } = await renderPage('/admin', { overrides: { 'DELETE /api/admin/users/2': held.handler } });
-    await click(api, within(container).getByRole('button', { name: /^Users/ }));
+    await click(api, within(container).getByRole('tab', { name: /^Users/ }));
     const del = button(container, 'Delete user guest');
 
     await press(del);
@@ -216,7 +216,7 @@ describe('Admin deletes', () => {
   it('asks before deleting an API key', async () => {
     const native = vi.spyOn(window, 'confirm');
     const { container, api } = await renderPage('/admin');
-    await click(api, within(container).getByRole('button', { name: /^API Keys/ }));
+    await click(api, within(container).getByRole('tab', { name: /^API Keys/ }));
     await click(api, button(container, 'Revoke API key legacy'));
     await click(api, button(dialogNamed('Revoke API key "legacy"?'), 'Revoke'));
     expect(api.callsTo('/api/keys/legacy', 'DELETE')).toHaveLength(1);

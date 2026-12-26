@@ -63,7 +63,7 @@ function MetaCard({ type, meta }) {
 
   if (type === 'qdrant') {
     rows.push(['Status', meta.status ?? '—']);
-    rows.push(['Points', (meta.points_count ?? 0).toLocaleString()]);
+    rows.push(['Points', meta.points_count?.toLocaleString() ?? '—']);
     rows.push(['Segments', meta.segments_count ?? '—']);
     if (meta.vectors_config) {
       const cfg = meta.vectors_config;
@@ -141,8 +141,12 @@ function ItemsTable({ type, items }) {
       <tbody>
         {items.map((item, idx) => (
           <tr key={idx}>
-            {columns.map((c) => (
-              <td key={c.key}>{c.render ? c.render(item) : (item[c.key] ?? '—')}</td>
+            {columns.map((c, i) => (
+              <td key={c.key}>
+                {c.render ? c.render(item) : (item[c.key] ?? '—')}
+                {/* A directory whose size could not be read in full. */}
+                {i === 0 && item.error && <div className="row-error">{item.error}</div>}
+              </td>
             ))}
           </tr>
         ))}

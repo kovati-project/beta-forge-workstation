@@ -167,11 +167,37 @@ def test_logs_are_docker_logs_newest_first(dk):
     assert c.log_calls == [{"tail": 3, "timestamps": True, "stdout": True, "stderr": True}]
 
 
-def test_logs_for_a_named_service_and_a_clamped_limit(dk):
+def test_logs_for_a_named_service_at_the_maximum_limit(dk):
     c = dk.host.add("grafana", logs=b"")
-    body = dk.client.get("/api/operations/logs", params={"service": "grafana", "limit": 99999}).json()
+    body = dk.client.get("/api/operations/logs", params={"service": "grafana", "limit": 500}).json()
     assert body["available"] is True and body["logs"] == []
     assert c.log_calls[0]["tail"] == 500
+
+
+def test_logs_default_limit_is_50(dk):
+    c = dk.host.add("loadout-manager", logs=b"")
+    assert dk.client.get("/api/operations/logs").status_code == 200
+    assert c.log_calls[0]["tail"] == 50
+
+
+@pytest.mark.parametrize("limit, kind", [(501, "less_than_equal"), (99999, "less_than_equal"),
+                                         (0, "greater_than_equal"), (-5, "greater_than_equal")])
+def test_logs_limit_out_of_range_is_422_before_docker_is_asked(dk, limit, kind):
+    """It was clamped to 1..500; now refused, and `docker logs --tail` never runs."""
+    c = dk.host.add("grafana", logs=b"")
+    r = dk.client.get("/api/operations/logs", params={"service": "grafana", "limit": limit})
+    _out_of_range(r, "limit", kind)
+    assert c.log_calls == []
+
+
+def _out_of_range(r, param, kind):
+    """422 in the API's error shape, naming the query parameter and the bound."""
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith(f"{param}: ")
+    [err] = detail["errors"]
+    assert err["loc"] == ["query", param] and err["type"] == kind
+    assert set(err) == {"loc", "msg", "type"}           # not the submitted value
 
 
 def test_logs_by_container_name_for_the_service_name_clash(dk):
@@ -934,6 +960,59 @@ def test_security_policies_report_the_live_configuration(ak, monkeypatch):
     assert body["policies"]["trusted_proxies"] == ["10.1.0.0/16", "192.168.5.4/32"]
 
 
+# require_auth is the effective state: the switch or appliance mode (#723).
+AUTH_CASES = [
+    # (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, require_auth, require_auth_source)
+    (None, None, False, None),
+    ("false", "workstation", False, None),
+    ("true", None, True, "env"),
+    (None, "appliance", True, "appliance"),
+    ("true", "appliance", True, "both"),
+]
+
+
+def _auth_settings(ak, monkeypatch, switch, mode):
+    monkeypatch.setattr("api.access.ENV_FILE", ak.tmp / "none.env")
+    for name, value in (("LOADOUT_REQUIRE_AUTH", switch), ("KOVATI_OS_MODE", mode)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize("switch,mode,required,source", AUTH_CASES)
+def test_security_policies_report_the_effective_require_auth(ak, monkeypatch, switch, mode, required, source):
+    import asyncio
+    _auth_settings(ak, monkeypatch, switch, mode)
+    body = asyncio.run(ak.admin.get_security_policies())
+    assert body["policies"]["require_auth"] is required
+    assert body["policies"]["require_auth_source"] == source
+    assert "KOVATI_OS_MODE" in body["source"] and "LOADOUT_REQUIRE_AUTH" in body["source"]
+
+
+@pytest.mark.parametrize("switch,mode,required,source", AUTH_CASES)
+def test_security_policies_agree_with_the_middleware(ak, monkeypatch, switch, mode, required, source):
+    """The report and the auth middleware read the same helpers, and the HTTP
+    route itself is refused without credentials exactly when the report says so."""
+    import asyncio
+    from api import access
+    _auth_settings(ak, monkeypatch, switch, mode)
+    assert access.auth_enforced() is required
+    assert (access.auth_enforcement_source() is not None) is access.auth_enforced()
+    reported = asyncio.run(ak.admin.get_security_policies())["policies"]["require_auth"]
+    status = ak.client.get("/api/admin/security-policies").status_code
+    assert status == (401 if reported else 200)
+
+
+def test_security_policies_never_pair_off_with_a_reason(ak, monkeypatch):
+    """A settings change between the two reads must not report "off" with a source."""
+    import asyncio
+    monkeypatch.setattr(ak.admin.access, "auth_enforced", lambda: False)
+    monkeypatch.setattr(ak.admin.access, "auth_enforcement_source", lambda: "env")
+    policies = asyncio.run(ak.admin.get_security_policies())["policies"]
+    assert policies["require_auth"] is False and policies["require_auth_source"] is None
+
+
 def test_security_policies_have_none_of_the_old_constants(ak):
     text = json.dumps(ak.client.get("/api/admin/security-policies").json())
     for invented in ("password_min_length", "session_timeout_minutes", "login_attempts_limit",
@@ -972,6 +1051,22 @@ def test_auth_logs_limit_trims_the_merged_list_but_total_is_authentiks(ak):
     body = ak.client.get("/api/admin/auth-logs", params={"limit": 2}).json()
     assert len(body["logs"]) == 2 and body["total"] == 5
     assert body["logs"][0]["timestamp"] == "2026-11-28T09:04:00Z"
+
+
+def test_auth_logs_default_and_maximum_limit(ak):
+    ak.fake.events = [_event("login", f"2026-11-{1 + i // 24:02d}T{i % 24:02d}:00:00Z") for i in range(250)]
+    assert len(ak.client.get("/api/admin/auth-logs").json()["logs"]) == 50
+    body = ak.client.get("/api/admin/auth-logs", params={"limit": 200}).json()
+    assert len(body["logs"]) == 200 and body["total"] == 250
+
+
+@pytest.mark.parametrize("limit, kind", [(201, "less_than_equal"), (0, "greater_than_equal"),
+                                         (-1, "greater_than_equal")])
+def test_auth_logs_limit_out_of_range_is_422_and_authentik_is_not_asked(ak, limit, kind):
+    """It was clamped to 1..200; now refused."""
+    r = ak.client.get("/api/admin/auth-logs", params={"limit": limit})
+    _out_of_range(r, "limit", kind)
+    assert ak.fake.calls == []
 
 
 def test_auth_logs_unavailable_without_a_token(ak, monkeypatch):

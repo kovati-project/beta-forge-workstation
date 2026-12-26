@@ -18,9 +18,10 @@ gpu_assignment itself; the containers get the GPUs their compose entry
 reserves. Deriving the field from compose keeps the VRAM gate and the GPU
 claims honest no matter what a caller (or a model) writes.
 
-Services must come from the managed compose files (main.MANAGED_COMPOSE_FILES)
-because those are the only stacks a switch or /stop tears down. A loadout that
-started anything else would leave it holding VRAM behind the manager's back.
+Services must come from the managed compose files
+(switch_steps.MANAGED_COMPOSE_FILES) because those are the only stacks a switch
+or /stop tears down. A loadout that started anything else would leave it holding
+VRAM behind the manager's back.
 """
 
 import copy
@@ -34,23 +35,19 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
+from . import yaml_load
+from .env_number import env_number
+from .json_depth import TOO_DEEP, too_deep
+
 logger = logging.getLogger(__name__)
 
 CUSTOM_PATH = Path(os.environ.get("LOADOUT_CUSTOM_PROFILES_PATH",
                                   "/data/loadout-manager/custom-profiles.yaml"))
 
 
-def _env_number(name: str, default: float) -> float:
-    try:
-        return float(os.environ.get(name, default))
-    except ValueError:
-        logger.warning(f"Ignoring invalid {name}; using {default}")
-        return default
-
-
-GPU_COUNT = int(_env_number("LOADOUT_GPU_COUNT", 4))
+GPU_COUNT = int(env_number("LOADOUT_GPU_COUNT", 4, minimum=1, maximum=64))
 # GiB per card, the unit of vram_required_gb and of the GPU telemetry (api/gpu.py).
-CARD_VRAM_GB = _env_number("LOADOUT_GPU_VRAM_GB", 24)
+CARD_VRAM_GB = env_number("LOADOUT_GPU_VRAM_GB", 24, minimum=0.001, maximum=1_000_000)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$")
 SPEC_KEYS = {"description", "services", "vram_required_gb", "exclusive_gpus",
@@ -140,7 +137,7 @@ def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
         return cached
     catalog: Dict[str, Dict] = {}
     for f, path in zip(files, paths):
-        doc = yaml.safe_load(path.read_text()) or {}
+        doc = yaml_load.load(path) or {}
         for name, svc in (doc.get("services") or {}).items():
             svc = svc or {}
             catalog.setdefault(name, {
@@ -199,7 +196,11 @@ def _all_encodable(*values) -> bool:
 
 def _label(value) -> str:
     """``value`` as text that a response can always carry."""
-    return str(value).encode("utf-8", "backslashreplace").decode("utf-8")
+    try:
+        text = str(value)
+    except ValueError:      # an integer past Python's digit limit (hex in YAML)
+        text = hex(value)[:40] + "..."
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _profile_gpus(p: Dict) -> Set[str]:
@@ -356,7 +357,7 @@ def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
     path = path or CUSTOM_PATH
     if not path.exists():
         return {}
-    doc = yaml.safe_load(path.read_text())
+    doc = yaml_load.load(path)
     if doc is None:
         return {}
     # Anything else must not read as "no loadouts": the next save would replace it.
@@ -370,11 +371,35 @@ def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
     return specs
 
 
+class _Dumper(yaml.SafeDumper):
+    pass
+
+
+def _represent_int(dumper: yaml.SafeDumper, value: int) -> yaml.Node:
+    try:
+        return dumper.represent_int(value)
+    except ValueError:
+        # Past Python's digit limit: only a hand edit in hex (or octal, binary)
+        # gets here, and that entry must not stop every later save.
+        return dumper.represent_scalar("tag:yaml.org,2002:int", hex(value))
+
+
+_Dumper.add_representer(int, _represent_int)
+
+
 def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
+    try:
+        dumped = yaml.dump({"loadouts": specs}, Dumper=_Dumper, sort_keys=True)
+    except RecursionError:
+        # A hand-edited entry can load and still be too deep to write back.
+        # Refuse, rather than drop it; deleting that entry still works.
+        deep = sorted(_label(n) for n, sp in specs.items() if too_deep(sp))
+        raise LoadoutError([f"stored loadout(s) {deep} are {TOO_DEEP} and cannot be saved; "
+                            f"delete them or fix the custom loadouts file"])
     path.parent.mkdir(parents=True, exist_ok=True)
     body = ("# Custom loadouts written by Loadout Manager (GUI / assistant).\n"
             "# Built-in loadouts are in loadout-manager/profiles.yaml.\n"
-            + yaml.safe_dump({"loadouts": specs}, sort_keys=True))
+            + dumped)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(body)
     if path.exists():
@@ -462,6 +487,8 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
         if op == "update" and name not in specs:
             raise KeyError(name)
         catalog = compose_catalog(compose_dir, files)
+        if too_deep(spec):      # before anything recurses into it
+            raise LoadoutError([f"spec is {TOO_DEEP}"])
         clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}
         others = _others(specs, catalog, {name})
         profile, warnings = normalize(name, clean, builtins, catalog, others)

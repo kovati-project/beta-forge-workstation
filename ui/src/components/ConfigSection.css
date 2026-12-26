@@ -218,7 +218,6 @@
 
 .config-input:focus {
   border-color: var(--cyan);
-  box-shadow: 0 0 0 1px var(--cyan-a20);
 }
 
 .toggle-vis-btn {
