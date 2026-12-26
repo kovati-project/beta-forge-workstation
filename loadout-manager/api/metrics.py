@@ -43,6 +43,7 @@ def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
             "utilization":   g["utilization_pct"],
             "temp":          g["temp_c"],
             "power_w":       g["power_w"],
+            "power_limit_w": g["power_limit_w"],
         }
         for g in telemetry["gpus"]
     }
@@ -93,6 +94,7 @@ async def get_gpu_metrics() -> Dict:
                 "utilization":   None,
                 "temp":          None,
                 "power_w":       None,
+                "power_limit_w": None,
                 "active":        False,
             }
 
