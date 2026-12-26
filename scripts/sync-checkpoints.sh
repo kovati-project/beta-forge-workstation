@@ -1,9 +1,29 @@
 #!/bin/bash
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Sync training checkpoints to MinIO after each training run
-# Usage: ./sync-checkpoints.sh [optional: profile name]
+# Usage: ./sync-checkpoints.sh [profile]   (accepted and ignored; see --help)
 
 set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/sync-checkpoints.sh [profile] [-h|--help]
+
+Uploads /data/checkpoints/{axolotl,unsloth,kohya} and /data/models/comfyui/loras
+with mc to new timestamped folders in the MinIO bucket local/models. Sets up the
+mc alias `local` when it is missing.
+
+  profile  accepted and ignored: everything above is uploaded
+
+Environment:
+  MINIO_ROOT_PASSWORD  used when docker/.env has none
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+help_arg "$@"
+[[ "${1-}" != -* ]] || usage_error "unknown argument: $1"
+[ $# -le 1 ] || usage_error "unknown argument: $2"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHECKPOINT_DIR="/data/checkpoints"
@@ -12,6 +32,7 @@ TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 
 echo "=== Checkpoint Sync to MinIO ==="
 echo "Timestamp: $TIMESTAMP"
+[ $# -eq 0 ] || echo "NOTE: the argument '$1' is ignored: every checkpoint is uploaded" >&2
 
 # Check if mc (MinIO client) is installed
 if ! command -v mc &> /dev/null; then
