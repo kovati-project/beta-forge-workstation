@@ -376,6 +376,16 @@ const ACTIONS = [
     here: 'Update finished with errors: prometheus',
   },
   {
+    what: 'an image update from Operations, with a database to update by hand',
+    route: '/operations',
+    key: 'POST /api/stack/update',
+    result: sse(stackUpdate),
+    start: updateOnOperations,
+    error: ['Image update failed: Update finished with errors: prometheus'],
+    warning: ['Manual update needed: postgres has a new image'],
+    here: 'Update finished with errors: prometheus',
+  },
+  {
     what: 'an image update from Operations',
     route: '/operations',
     key: 'POST /api/stack/update',
@@ -612,7 +622,7 @@ describe('a backup followed from a second page', () => {
     const { api, run, follow } = await leftOnce('/operations', error(500, 'boom'), '✗ disk full');
     await click(api, screen.getByRole('tab', { name: 'Maintenance' }), { held: 2 });
     await follow.release(api, { held: 1 });
-    expect(screen.getByRole('alert').textContent).toContain('Backup not started: boom');
+    expect(screen.getByRole('alert').textContent).toContain('Could not follow the running backup: boom');
     await run.release(api);
 
     expect(notices()).toEqual(['Backup: disk full']);
@@ -627,11 +637,195 @@ describe('a backup followed from a second page', () => {
     expect(notices()).toEqual([]);
   });
 
+  // A reload keeps only the tab's storage, so each test starts from that.
+  describe('after a reload', () => {
+    const MINE = '2026-12-26T01:00:00+00:00';
+    const reloaded = async (started, reply = sse(['✗ Backup failed: disk full'])) => {
+      sessionStorage.setItem('backup_started', MINE);
+      const follow = held(reply);
+      const { api } = await renderPage('/settings', { held: 1, overrides: {
+        'GET /api/backup/job': () => ({ job: { status: 'running', started } }), 'GET /api/backup/job/stream': follow.reply } });
+      return { api, follow };
+    };
+
+    it('is reported when the user who started it leaves, once', async () => {
+      const { api, follow } = await reloaded(MINE);
+      await go(api, '/operations', { held: 2 });
+      await go(api, '/help', { held: 2 });
+      await follow.release(api);
+      expect(notices()).toEqual(['Backup failed: disk full']);
+    });
+
+    it('is not reported when it is a later run, which someone else started', async () => {
+      const { api, follow } = await reloaded('2026-12-26T02:00:00+00:00');
+      await go(api, '/help', { held: 1 });
+      await follow.release(api);
+      expect(notices()).toEqual([]);
+    });
+
+    it('that cannot be followed is not called "not started"', async () => {
+      const { api, follow } = await reloaded(MINE, error(502, 'bad gateway'));
+      await go(api, '/help', { held: 1 });
+      await follow.release(api);
+      expect(notices()).toEqual(['Backup: Could not follow the running backup: bad gateway']);
+    });
+  });
+
+  it.each([
+    ['is remembered for a reload while it runs', sse(['✓ Backup complete']), 'then'],
+    ['is not remembered when the start was refused', error(409, 'A backup is already running'), null],
+  ])('%s', async (_, reply, stored) => {
+    let job = null;
+    const { api } = await renderPage('/settings', { overrides: {
+      'GET /api/backup/job': () => ({ job }),
+      'POST /api/backup/run': () => { job = { status: 'running', started: 'then' }; return reply; },
+    } });
+    await click(api, button('Run Backup Now'));
+    await answer(api, 'Run backup');
+    expect(sessionStorage.getItem('backup_started')).toBe(stored);
+  });
+
   it('is reported once when that page is left as well', async () => {
     const { api, run, follow } = await leftOnce();
     await go(api, '/help', { held: 2 });
     await run.release(api, { held: 1 });
     await follow.release(api);
+
+    expect(notices()).toEqual(['Backup failed: disk full']);
+  });
+});
+
+// A page takes the result of the run it speaks for while it cannot show it yet: it
+// says only that it is loading, or the output is on a tab or view that is not open.
+describe('a backup that ends while its page does not show the output', () => {
+  const FAILED = sse(['✗ Backup failed: disk full']);
+  const MINE = '2026-12-26T01:00:00+00:00';
+  const maintenance = (api) => click(api, screen.getByRole('tab', { name: 'Maintenance' }));
+  // the last column: requests still held once the run has ended (Settings reads its
+  // config again then, which is the request held for its load)
+  const PAGES = [
+    ['Operations', '/operations', 'GET /api/operations/runbook', data.opsRunbook, maintenance, 1],
+    ['Settings > Backups', '/settings', 'GET /api/backup/config', data.backupConfig, async () => {}, 2],
+    ['Storage', '/resources?tab=storage', 'GET /api/storage/summary', data.storageSummary, async () => {}, 1],
+  ];
+  const output = () => screen.queryByTestId('backup-run');
+
+  // The page as a reload during the user's own run leaves it: it follows that run,
+  // and its load is held until `load.release()`.
+  async function reloaded(route, key, answered, result = FAILED, overrides = {}) {
+    sessionStorage.setItem('backup_started', MINE);
+    const load = held(answered());
+    const follow = held(result);
+    const { api } = await renderPage(route, { wait: false, overrides: {
+      ...overrides,
+      [key]: load.reply,
+      'GET /api/backup/job': () => ({ job: { status: 'running', started: MINE } }),
+      'GET /api/backup/job/stream': follow.reply,
+    } });
+    await settle(api, { held: 2 }); // the load and the followed run
+    return { api, load, follow };
+  }
+
+  it.each(PAGES)('%s, still loading: a failure is a notice once the page is left', async (_, route, key, answered, show, held) => {
+    const { api, follow } = await reloaded(route, key, answered);
+    await follow.release(api, { held });
+    expect(output()).toBeNull();
+    expect(notices()).toEqual([]); // the page can still show it
+
+    await go(api, '/help', { held });
+
+    expect(notices()).toEqual(['Backup failed: disk full']);
+  });
+
+  it.each(PAGES)('%s, still loading: shown once it has loaded, it is not said again', async (_, route, key, answered, show, held) => {
+    const { api, load, follow } = await reloaded(route, key, answered);
+    await follow.release(api, { held });
+    await load.release(api);
+    await show(api);
+    expect(output().textContent).toContain('Backup failed: disk full');
+
+    await go(api, '/help');
+
+    expect(notices()).toEqual([]);
+  });
+
+  it.each(PAGES)('%s, still loading: a run that worked is not said', async (_, route, key, answered, show, held) => {
+    const { api, follow } = await reloaded(route, key, answered, sse(['✓ Backup complete']),
+      { 'GET /api/backup/history': () => ({ backups: [data.backupHistory().backups[1]] }) });
+    await follow.release(api, { held });
+    await go(api, '/help', { held });
+
+    expect(notices()).toEqual([]);
+  });
+
+  it('Settings > Backups that cannot show the section: a failure is a notice once it is left', async () => {
+    const { api, load, follow } = await reloaded('/settings', 'GET /api/backup/config', () => error(500, 'boom'));
+    await load.release(api, { held: 1 });
+    await follow.release(api);
+    expect(output()).toBeNull();
+
+    await go(api, '/help');
+
+    expect(notices()).toEqual(['Backup failed: disk full']);
+  });
+
+  // The user's own click, then another tab or view of the same page.
+  async function startedAndHidden(route, start, hide) {
+    const run = held(FAILED);
+    const { api } = await renderPage(route, { overrides: { 'POST /api/backup/run': run.reply } });
+    const waiting = { ...api, get inflight() { return api.inflight - 1; } };
+    await start(api, waiting);
+    await hide(waiting);
+    expect(output()).toBeNull();
+    await run.release(api);
+    return api;
+  }
+  const HIDDEN = [
+    ['Operations with another tab open', '/operations',
+      async (api, waiting) => { await maintenance(api); await click(api, button('Start Backup')); await answer(waiting, 'Run backup'); },
+      (api) => click(api, screen.getByRole('tab', { name: 'Health' })),
+      maintenance],
+    ['Storage with an item open', '/resources?tab=storage',
+      async (api, waiting) => { await click(api, button('Run Backup Now')); await answer(waiting, 'Run backup'); },
+      (api) => go(api, '/resources?tab=storage&detail=postgres:langfuse'),
+      (api) => go(api, '/resources?tab=storage')],
+  ];
+
+  it.each(HIDDEN)('%s: a failure is a notice once the page is left', async (_, route, start, hide) => {
+    const api = await startedAndHidden(route, start, hide);
+    expect(notices()).toEqual([]);
+
+    await go(api, '/help');
+
+    expect(notices()).toEqual(['Backup failed: disk full']);
+  });
+
+  it.each(HIDDEN)('%s: opened again, the result is shown and not said', async (_, route, start, hide, show) => {
+    const api = await startedAndHidden(route, start, hide);
+    await show(api);
+    expect(output().textContent).toContain('Backup failed: disk full');
+
+    await go(api, '/help');
+
+    expect(notices()).toEqual([]);
+  });
+
+  it('is said once under StrictMode, which runs every effect twice', async () => {
+    const run = held(FAILED);
+    const api = createMockApi({ overrides: { 'POST /api/backup/run': run.reply } });
+    window.fetch = api.fetch;
+    globalThis.fetch = api.fetch;
+    window.location.hash = '#/operations';
+    render(<StrictMode><AppProvider><App /></AppProvider></StrictMode>);
+    await settle(api);
+    const waiting = { ...api, get inflight() { return api.inflight - 1; } };
+    await maintenance(api);
+    await click(api, button('Start Backup'));
+    await answer(waiting, 'Run backup');
+    await click(waiting, screen.getByRole('tab', { name: 'Health' }));
+    await run.release(api);
+
+    await go(api, '/help');
 
     expect(notices()).toEqual(['Backup failed: disk full']);
   });

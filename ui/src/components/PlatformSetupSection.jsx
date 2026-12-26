@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { getPlatformSetup } from '../utils/settingsAPI';
 import { setupAPI, clearWizardState } from '../utils/setupAPI';
 import { Unavailable } from './Unavailable';
+import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
 import './PlatformSetupSection.css';
 
@@ -97,9 +98,9 @@ export function PlatformSetupSection({ isAppliance }) {
       </div>
 
       {!isAppliance && setup.completed && (
-        <button className="rerun-wizard-btn" onClick={handleRerun} disabled={resetting}>
+        <BusyButton className="rerun-wizard-btn" onClick={handleRerun} busy={resetting}>
           {resetting ? 'Re-opening…' : 'Re-run First-Boot Wizard'}
-        </button>
+        </BusyButton>
       )}
       {resetError && <Unavailable what="wizard reset" reason={resetError} role="alert" />}
     </div>

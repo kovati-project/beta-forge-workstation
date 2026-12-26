@@ -2,7 +2,7 @@
 // read, what the user forms send, and what is kept when another tab is shown.
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { renderPage, settle } from './helpers.jsx';
+import { buttonState, renderPage, settle } from './helpers.jsx';
 import { answer, notices } from './dialogHelpers.jsx';
 import { createMockApi, error } from '../../tools/mock-api/index.js';
 
@@ -420,7 +420,7 @@ describe('Admin > API Keys: the list', () => {
     await answer(api, 'Cancel');
     expect(api.calls.filter((c) => c.method === 'DELETE')).toEqual([]);
     expect(rowOf('legacy')).toBeTruthy();
-    expect(view.getByRole('button', { name: 'Revoke API key legacy' }).disabled).toBe(false);
+    expect(buttonState(view.getByRole('button', { name: 'Revoke API key legacy' }))).toBe('ready');
   });
 });
 

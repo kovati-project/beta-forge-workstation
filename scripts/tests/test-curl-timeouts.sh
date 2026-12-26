@@ -2,7 +2,7 @@
 # A curl without --max-time waits for ever on a server that accepts the connection
 # and never answers (a frozen container behind docker's port proxy does that).
 #
-#   1. static: no script gains a curl without a bound. Bounds: --max-time / -m,
+#   1. static: no script has a curl without a bound. Bounds: --max-time / -m,
 #      --speed-limit / --speed-time (downloads), or `timeout N curl`. The option
 #      must be curl's own, not of a later command or in a comment.
 #   2. behaviour: copies of the real scripts run against a listener on 127.0.0.1
@@ -31,15 +31,6 @@ pass() { PASSES=$((PASSES + 1)); echo "  ok   $1"; }
 fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
 
 # ── 1. static check ──────────────────────────────────────────────────────────
-# Unbounded calls that are still there, as "<file> <how many>". Fix one and lower
-# the number; a new call belongs to no allowance: give it --max-time.
-ALLOWED='
-scripts/deploy-phase11.sh 7
-scripts/security-hardening-audit.sh 1
-scripts/start-all.sh 2
-scripts/validate-phase11.sh 5
-'
-
 # Prints "<line>: <text>" for every unbounded curl call of the file $1. Comments
 # and the text given to echo / warn / log_* are not calls; a "curl ..." string
 # that is run later (check "..." "curl ...") is one.
@@ -162,16 +153,13 @@ for f in "$REAL_ROOT"/scripts/*.sh "$REAL_ROOT"/scripts/lib/*.sh "$REAL_ROOT"/co
     if ! hits=$(python3 "$WORK/scan.py" "$f"); then fail "could not scan $rel"; bad=1; continue; fi
     have=0
     [[ -z "$hits" ]] || have=$(wc -l <<<"$hits")
-    may=$(awk -v f="$rel" '$1 == f { print $2 }' <<<"$ALLOWED")
-    if (( have > ${may:-0} )); then
-        fail "$rel: $have curl call(s) without --max-time, ${may:-0} allowed:"
+    if (( have )); then
+        fail "$rel: $have curl call(s) without --max-time:"
         sed "s|^|       $rel:|" <<<"$hits"
         bad=1
-    elif (( have < ${may:-0} )); then
-        echo "  note $rel: $have unbounded now, $may allowed: lower ALLOWED in this test"
     fi
 done
-if (( ! bad && scanned > 20 )); then pass "no new unbounded curl in $scanned scripts"; fi
+if (( ! bad && scanned > 20 )); then pass "no unbounded curl in $scanned scripts"; fi
 
 # ── 2. behaviour against a server that never answers ─────────────────────────
 python3 - "$WORK/port" <<'PY' &
@@ -205,6 +193,7 @@ cp "$REAL_ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
 for f in "$REAL_ROOT"/scripts/{deploy,validate}-phase*.sh; do
     sed "s#/data/#$DATA/#g" "$f" > "$REPO/scripts/${f##*/}"
 done
+cp "$REAL_ROOT"/scripts/{start-all,security-hardening-audit}.sh "$REPO/scripts/"
 cp "$REAL_ROOT/scripts/deploy-ui.sh" "$REPO/scripts/deploy-ui-real.sh"
 for s in deploy-ui.sh init-secrets.sh setup-storage-phase04.sh setup-storage-phase07.sh \
     setup-minio-buckets.sh; do
@@ -274,6 +263,7 @@ echo "docker $*" >> "$CALL_LOG"
 case "$1 ${2:-}" in
     "--version ") echo "Docker version 27.0.0, build stub" ;;
     "ps "*) printf '%s\n' ${STUB_PS:-} ;;
+    "exec openhands") echo fake-value ;;     # printenv LLM_MODEL / LLM_BASE_URL
     "exec "*) [[ "$*" == *pg_isready* ]] || exit 1 ;;
     "compose "*)
         file="" prev=""
@@ -283,6 +273,7 @@ case "$1 ${2:-}" in
     "inspect "*)
         grep -q '^docker compose .* up ' "$CALL_LOG" || exit 1
         case "$*" in
+            "inspect authentik "*) echo "${STUB_AUTHENTIK:-healthy}" ;;
             *State.Restarting*) echo "healthy true false t0" ;;
             *State.Running*) echo true ;;
         esac ;;
@@ -364,6 +355,10 @@ expect "phase 09" fail '✗ MinIO API not responding' '✗ Qdrant REST API not r
 run . validate-phase10.sh PHASE10_TIMEOUT=1
 expect "phase 10" fail '✗ Prometheus not responding' '✗ Node Exporter not responding' \
     '✗ Prometheus targets could not be read' '⊘ No alert rules loaded' 'Phase 10 has '
+run . validate-phase11.sh STUB_PS="openhands"
+expect "phase 11" fail '✗ vllm-4gpu not serving' '✗ vllm-embed not serving' '✗ OpenHands not responding' \
+    '⊘ FIM completion test failed' '⊘ Could not query vLLM models on :8003' 'Phase 11 has '
+limit_was 60 :8002/v1/completions
 run . validate-phase12.sh STUB_PS="whisper piper piper-openai"
 expect "phase 12" fail '✗ Piper API not responding' '⊘ Whisper API not responding' \
     '⊘ Whisper transcription test inconclusive' '⊘ Piper TTS test inconclusive' \
@@ -398,8 +393,23 @@ expect "phase 09: stores hung" fail '✗ MinIO not responding' '✗ Qdrant not r
 run . deploy-phase10.sh PHASE10_TIMEOUT=1
 expect "phase 10" fail 'WARNING: Loadout Manager not answering' '✗ Prometheus not responding' \
     '✗ Node Exporter not responding' '✗ Grafana not healthy'
+run . deploy-phase11.sh
+expect "phase 11: everything hung" 0 'WARNING: Loadout Manager not running' 'WARNING: vllm-4gpu is not serving' \
+    'WARNING: OpenHands still initializing' "could not read OpenHands' saved settings" 'Setup Complete'
+run '/api/settings$' deploy-phase11.sh
+expect "phase 11: only its settings hang" 0 '✓ OpenHands responding' "could not read OpenHands' saved settings"
 run . deploy-phase12.sh PHASE12_TIMEOUT=1
 expect "phase 12" fail 'WARNING: vllm-4gpu not answering' '⊘ Whisper STT not answering' 'Phase 12 FAILED'
+
+echo "start-all.sh and the security audit"
+run ':8800/' start-all.sh
+expect "start-all: manager hung" fail 'Authentik is ready' 'Loadout Manager failed to start'
+limit_was 5 :8800/health
+run ':9080/' start-all.sh STUB_AUTHENTIK=none AUTHENTIK_WAIT_TIMEOUT=10
+expect "start-all: Authentik without a health check hung" fail 'Authentik did not become healthy within 10s'
+limit_was 5 :9080/-/health/ready/
+run . security-hardening-audit.sh STUB_PS="authentik"
+expect "audit" fail 'Authentik API not responding on :9080'
 
 echo "deploy-ui.sh"
 run . deploy-ui-real.sh --docker-only

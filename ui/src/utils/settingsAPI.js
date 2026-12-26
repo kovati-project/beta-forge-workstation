@@ -76,6 +76,10 @@ export async function getStackImages() {
 export const IMAGE_UPDATE_CONFIRM = 'Pull the latest images and recreate running services whose image changed? '
   + 'GPU services are not touched.';
 
+// Start of an update stream line about a database to recreate by hand
+// (MANUAL_PREFIX in loadout-manager/api/stack.py).
+export const MANUAL_PREFIX = 'Manual update needed: ';
+
 export async function updateAllServices() {
   try {
     const response = await fetch('/api/stack/update', {

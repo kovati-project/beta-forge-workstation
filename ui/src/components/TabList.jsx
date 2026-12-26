@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 
 // An ARIA tablist (WAI-ARIA Authoring Practices "Tabs"): the selected tab is the
 // only one in the Tab order, the arrow keys move between tabs (Home and End go to
@@ -25,6 +25,18 @@ const MOVES = {
 export function TabList({ idBase, label, tabs, active, onChange, className = '', tabClassName = '' }) {
   const refs = useRef({});
 
+  const strip = useRef(null);
+
+  // A strip that scrolls sideways can open on a tab that is out of sight. Not
+  // scrollIntoView: that can scroll the page as well.
+  useEffect(() => {
+    const tab = refs.current[active]?.getBoundingClientRect();
+    if (!tab) return;
+    const seen = strip.current.getBoundingClientRect();
+    if (tab.right > seen.right) strip.current.scrollLeft += tab.right - seen.right;
+    else if (tab.left < seen.left) strip.current.scrollLeft -= seen.left - tab.left;
+  }, [active]);
+
   const onKeyDown = (e) => {
     // Alt+Left is Back, Ctrl+Home and the Meta arrows belong to the browser.
     if (e.altKey || e.ctrlKey || e.metaKey) return;
@@ -38,7 +50,7 @@ export function TabList({ idBase, label, tabs, active, onChange, className = '',
   };
 
   return (
-    <div role="tablist" aria-label={label} className={className} onKeyDown={onKeyDown}>
+    <div ref={strip} role="tablist" aria-label={label} className={className} onKeyDown={onKeyDown}>
       {tabs.map((t) => {
         const selected = t.id === active;
         return (

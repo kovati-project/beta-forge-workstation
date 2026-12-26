@@ -4,7 +4,7 @@
 // happens between sending a form and its answer.
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { renderPage, settle } from './helpers.jsx';
+import { buttonState, renderPage, settle } from './helpers.jsx';
 import { notices } from './dialogHelpers.jsx';
 import { error } from '../../tools/mock-api/index.js';
 
@@ -121,7 +121,7 @@ describe('Admin > Users: a save answered after its form was left', () => {
 
   it('a refusal is a notice naming the user, not an error in the other form', async () => {
     const { api, save, editForm, field } = await aliceThenBo();
-    expect(within(editForm()).getByRole('button', { name: 'Save' }).disabled).toBe(false);
+    expect(buttonState(within(editForm()).getByRole('button', { name: 'Save' }))).toBe('ready');
     await save.answer(api, error(400, 'email is taken'));
     expect(within(editForm()).queryByRole('alert')).toBeNull();
     expect(field('Email').value).toBe('half@example.org');
@@ -150,7 +150,7 @@ describe('Admin > Users: a save answered after its form was left', () => {
     type(field('Email'), 'new@example.org');
     await press('Save', 2);
     await first.answer(api, USER, 1);
-    expect(within(editForm()).getByRole('button', { name: 'Saving…' }).disabled).toBe(true);
+    expect(buttonState(within(editForm()).getByRole('button', { name: 'Saving…' }))).toBe('busy');
     await second.answer(api, BO);
     expect(editForm()).toBeNull();
   });
@@ -282,7 +282,7 @@ describe('Admin > Users: Create User and Cancel', () => {
     fillUser();
     await press('Create User', 2, within(createForm()));
     await create.answer(api, error(400, 'username is taken'), 1);
-    expect(within(createForm()).getByRole('button', { name: 'Creating…' }).disabled).toBe(true);
+    expect(buttonState(within(createForm()).getByRole('button', { name: 'Creating…' }))).toBe('busy');
     await create.answer(api, cy);
     expect(createForm()).toBeNull();
   });
@@ -294,7 +294,7 @@ describe('Admin > Users: Create User and Cancel', () => {
     const { api, create, press, createForm, field, typed } = await sendThenCancel();
     await press('+ Create User', 1);
     type(field('Username'), 'dee');
-    expect(within(createForm()).getByRole('button', { name: 'Create User' }).disabled).toBe(false);
+    expect(buttonState(within(createForm()).getByRole('button', { name: 'Create User' }))).toBe('ready');
     await create.answer(api, late);
     expect(typed()).toEqual(['dee', '', '']);
     expect(within(createForm()).queryByRole('alert')).toBeNull();
@@ -343,7 +343,7 @@ describe('Admin forms: sending', () => {
     await act(async () => { fireEvent.click(button); });
     await act(async () => { fireEvent.click(button); });
     await settle(page.api, { held: 1 });
-    expect(within(form()).getByRole('button', { name: busy }).disabled).toBe(true);
+    expect(buttonState(within(form()).getByRole('button', { name: busy }))).toBe('busy');
     const [method, path] = request.split(' ');
     expect(page.api.callsTo(path, method)).toHaveLength(1);
   });
