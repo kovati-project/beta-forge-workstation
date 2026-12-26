@@ -702,28 +702,65 @@ tests:
         alertname: SystemMemoryLow
         exp_alerts: []
 
-  # Only the NICs named in the rule count: a down veth or bridge does not page.
-  - name: network_interface_down_fires_for_named_nic_only
+  # A physical NIC that goes down pages. Virtual devices that do the same, and
+  # a port that was never up (unused or unplugged since boot), do not.
+  - name: network_interface_down_fires_for_physical_nic_that_was_up
     interval: 1m
     input_series:
-      - series: 'node_network_up{device="eno1", instance="node-exporter:9100", job="node-metrics"}'
-        values: '0+0x10'
+      - series: 'node_network_up{device="enp5s0f0", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="enp6s0", instance="node-exporter:9100", job="node-metrics"}'
+        values: '0+0x13'
+      - series: 'node_network_up{device="lo", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
       - series: 'node_network_up{device="docker0", instance="node-exporter:9100", job="node-metrics"}'
-        values: '0+0x10'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="br-0123456789ab", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="veth1a2b3c", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="virbr0", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="tun0", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="wg0", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
     alert_rule_test:
-      - eval_time: 5m
+      - eval_time: 8m
+        alertname: NetworkInterfaceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: network
+              device: enp5s0f0
+              instance: "node-exporter:9100"
+              job: node-metrics
+            exp_annotations:
+              summary: "Network interface enp5s0f0 down"
+              description: "Interface enp5s0f0 was up in the last 24 hours and has been down for 2 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
+
+  # A link left down is reported for a day after it was last up, then dropped.
+  - name: network_interface_down_stops_after_a_day
+    interval: 1m
+    input_series:
+      - series: 'node_network_up{device="eno1"}'
+        values: '1 0+0x1600'
+    alert_rule_test:
+      - eval_time: 23h
         alertname: NetworkInterfaceDown
         exp_alerts:
           - exp_labels:
               severity: critical
               component: network
               device: eno1
-              instance: "node-exporter:9100"
-              job: node-metrics
             exp_annotations:
               summary: "Network interface eno1 down"
-              description: "Interface eno1 is not operational"
+              description: "Interface eno1 was up in the last 24 hours and has been down for 2 minutes"
               runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
+      - eval_time: 25h
+        alertname: NetworkInterfaceDown
+        exp_alerts: []
 
   # Prometheus rejecting one sample a second. All five counters need a series:
   # the rule adds them, and a missing one would empty the sum.
@@ -1226,12 +1263,12 @@ tests:
     interval: 1m
     input_series:
       - series: 'node_network_up{device="eno1"}'
-        values: '0+0x10'
+        values: '1 0+0x10'   # down from 1m
     alert_rule_test:
-      - eval_time: 1m
+      - eval_time: 2m
         alertname: NetworkInterfaceDown
         exp_alerts: []
-      - eval_time: 2m
+      - eval_time: 3m
         alertname: NetworkInterfaceDown
         exp_alerts:
           - exp_labels:
@@ -1240,7 +1277,7 @@ tests:
               device: "eno1"
             exp_annotations:
               summary: "Network interface eno1 down"
-              description: "Interface eno1 is not operational"
+              description: "Interface eno1 was up in the last 24 hours and has been down for 2 minutes"
               runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
 
   - name: service_down_wait
@@ -1411,4 +1448,74 @@ tests:
     alert_rule_test:
       - eval_time: 18m
         alertname: BackupNoData
+        exp_alerts: []
+
+  # A notification given up on every 5 minutes (group_interval) from 5m on.
+  - name: alertmanager_notifications_failing
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_failed_total{instance="alertmanager:9093", job="alertmanager", integration="webhook", reason="other"}'
+        values: '0 0 0 0 0 1 1 1 1 1 2 2 2 2 2 3 3 3 3 3 4 4 4 4 4 5 5 5 5 5'
+      - series: 'alertmanager_notifications_failed_total{instance="alertmanager:9093", job="alertmanager", integration="slack", reason="other"}'
+        values: '0+0x29'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: alerting
+              instance: "alertmanager:9093"
+              integration: webhook
+            exp_annotations:
+              summary: "Alertmanager webhook notifications failing"
+              description: "Alertmanager has been failing to send webhook notifications for 15 minutes, so alerts may not reach you"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#alertmanagernotificationsfailing"
+
+  - name: alertmanager_single_lost_notification_is_quiet
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_failed_total{instance="alertmanager:9093", job="alertmanager", integration="webhook", reason="other"}'
+        values: '0 0 0 0 0 1+0x30'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts: []
+
+  - name: alertmanager_config_reload_failed
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_config_last_reload_successful{instance="alertmanager:9093", job="alertmanager"}'
+        values: '1 1 0+0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AlertmanagerConfigReloadFailed
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: AlertmanagerConfigReloadFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: alerting
+              instance: "alertmanager:9093"
+              job: alertmanager
+            exp_annotations:
+              summary: "Alertmanager config reload failed"
+              description: "Alertmanager could not load its config and is still running with the previous one"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#alertmanagerconfigreloadfailed"
+
+  - name: alertmanager_config_reload_quiet_once_fixed
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_config_last_reload_successful{instance="alertmanager:9093", job="alertmanager"}'
+        values: '0 0 0 1+0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AlertmanagerConfigReloadFailed
         exp_alerts: []

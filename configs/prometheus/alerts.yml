@@ -248,21 +248,32 @@ groups:
           description: "Filesystem {{ $labels.mountpoint }} is {{ $value | humanizePercentage }} full"
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#filesystemcritical"
 
-      # Network Interface Down
-      # node-exporter runs in the host network namespace since #290, so these are
-      # the host's NICs (before, it saw only the container's own eth0).
-      # UNVERIFIED: the device regex is a guess at the host NIC names (modern
-      # Ubuntu usually names NICs enp*/eno*np*/ens*, not eth0). Confirm with
-      # `ip -br link` on the host and list the NICs that should be up.
+      # Network Interface Down: a physical link that was up and went down.
+      # node-exporter runs in the host network namespace since #290, so it sees
+      # the host's NICs and also every virtual one.
+      # No interface is named, so nothing has to be looked up on the host:
+      # - `device` is limited to the prefixes systemd/udev and the kernel give
+      #   physical links: en* (wired: eno1, enp5s0f0, ens3, enx<mac>), eth*,
+      #   wl* (Wi-Fi), ww* (mobile), ib* (InfiniBand), bond*. An allow-list, so
+      #   lo, docker0, br-*, veth*, virbr*, tun/tap/wg and VPN or container
+      #   devices of any new kind cannot page. A NIC renamed by hand to
+      #   something else is not watched.
+      # - max_over_time(...[24h]) == 1 requires the link to have been up in the
+      #   last day, so a port that is unused or unplugged since boot never fires.
+      #   A link left down stops alerting about 24h after it was last up.
+      # A NIC that disappears altogether (no series) is not seen by this rule.
       - alert: NetworkInterfaceDown
-        expr: node_network_up{device=~"eth0|eno1"} == 0
+        expr: |
+          node_network_up{device=~"(en|eth|wl|ww|ib|bond).*"} == 0
+            and on (instance, device)
+          max_over_time(node_network_up[24h]) == 1
         for: 2m
         labels:
           severity: critical
           component: network
         annotations:
           summary: "Network interface {{ $labels.device }} down"
-          description: "Interface {{ $labels.device }} is not operational"
+          description: "Interface {{ $labels.device }} was up in the last 24 hours and has been down for 2 minutes"
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
 
   - name: service_alerts
@@ -480,3 +491,38 @@ groups:
           summary: "No backup data to read"
           description: "loadout-manager found no finished backup run under /data/backups, or reports no backup metrics at all, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh), check the loadout-manager log, or recreate loadout-manager if it is an older build."
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#backupnodata"
+
+  # Alertmanager itself (job alertmanager). These alerts go out through
+  # Alertmanager too, so while every channel fails they show only in Prometheus
+  # (/alerts). A stopped Alertmanager is ServiceDown's.
+  - name: alertmanager_alerts
+    interval: 30s
+    rules:
+      # Counts notifications given up on, after Alertmanager's own retries; a
+      # failing group is tried again every group_interval (5m). rate over 10m
+      # held for 15m: one lost notification does not fire, repeated ones do.
+      # Only Alertmanager's integrations: what loadout-manager forwards on
+      # (ntfy, Discord, email) is not counted here.
+      - alert: AlertmanagerNotificationsFailing
+        expr: sum by (instance, integration) (rate(alertmanager_notifications_failed_total[10m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+          component: alerting
+        annotations:
+          summary: "Alertmanager {{ $labels.integration }} notifications failing"
+          description: "Alertmanager has been failing to send {{ $labels.integration }} notifications for 15 minutes, so alerts may not reach you"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#alertmanagernotificationsfailing"
+
+      # Alertmanager keeps running with the old config after a failed reload, so
+      # nothing else shows that an edit did not take effect.
+      - alert: AlertmanagerConfigReloadFailed
+        expr: alertmanager_config_last_reload_successful == 0
+        for: 5m
+        labels:
+          severity: warning
+          component: alerting
+        annotations:
+          summary: "Alertmanager config reload failed"
+          description: "Alertmanager could not load its config and is still running with the previous one"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#alertmanagerconfigreloadfailed"
