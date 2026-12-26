@@ -92,7 +92,7 @@ export function HelpTraining() {
             <span className="help-step-number">5</span>
             <div className="help-step-body">
               <strong className="help-step-title">Follow the run</strong>
-              Open Monitor → Log Viewer and select <span className="help-code">axolotl</span> to read loss, progress and errors. Stopping the loadout stops the run.
+              Open Monitor → Logs and select <span className="help-code">axolotl</span> to read loss, progress and errors. Stopping the loadout stops the run.
             </div>
           </li>
         </ol>
