@@ -89,7 +89,7 @@ export function HelpTools() {
           </li>
         </ol>
         <div className="help-warn" style={{marginTop: 10}}>
-          <strong>Warning:</strong> Some cards have no toggle. <strong>SYSTEM</strong> services (for example Authentik and PostgreSQL) are required for core functionality. <strong>BATCH</strong> services (Axolotl, Unsloth) are training jobs run by their loadout. <strong>LOGS ONLY</strong> services (the Dify containers, the metrics exporters, Alertmanager, Authentik&apos;s worker and database, and the Loadout Manager) show their status and log but are not started or stopped here; open the card to see why. A service that uses a GPU (for example ComfyUI or JupyterLab) starts and stops only while the active loadout includes it; otherwise the switch is refused, and the message names the loadouts that include it. <strong>OPTED OUT</strong> services are listed in <span className="help-code">DISABLED_SERVICES</span> in docker/.env: they can be stopped here but not started, and a loadout is started without them.
+          <strong>Warning:</strong> Some cards have no toggle. <strong>SYSTEM</strong> services (for example Authentik and PostgreSQL) are required for core functionality. <strong>LOGS ONLY</strong> services (the Dify containers, the metrics exporters, Alertmanager, Authentik&apos;s worker and database, and the Loadout Manager) show their status and log but are not started or stopped here; open the card to see why. A service that uses a GPU (for example ComfyUI or JupyterLab) starts and stops only while the active loadout includes it. <strong>OPTED OUT</strong> services are listed in <span className="help-code">DISABLED_SERVICES</span> in docker/.env: they can be stopped here but not started, and a loadout is started without them.
         </div>
         <p style={{marginTop: 10}}>
           <strong>Restart</strong> recreates a running service&apos;s container, so a changed image or docker/.env value is picked up (a database is restarted as it is instead). It asks first, shows what it waits for on the card and says how it went at the top of the page. It is offered only where the toggle is, and not for a GPU service (activate its loadout again), an opted-out service, or while a loadout switch runs. System services are restarted from Operations → Services.
@@ -125,7 +125,9 @@ export function HelpTools() {
             <li><strong>Port</strong> — the host port this service is published on</li>
             <li><strong>GPU tags</strong> — the GPUs a GPU service uses</li>
             <li><strong>Open ↗</strong> — opens the app&apos;s web page, where it has one</li>
+            <li><strong>BATCH</strong> — Axolotl and Unsloth: training jobs that their loadout runs, with no switch</li>
           </ul>
+          <p>Starting a GPU service outside a loadout that includes it is refused, and the message names the loadouts that do.</p>
           <p>The details button (▸) shows the image, the uptime, CPU and memory where they are known (a dash otherwise), and the recent log, live while the service runs. <strong>Export</strong> saves the last lines of the log as a file; choose how many beside it.</p>
           <div className="help-tip">
             <strong>Tip:</strong> If a service fails to start, go to Monitor → Logs, select the failing service, and look for error messages near the bottom of the log.
