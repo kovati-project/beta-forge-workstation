@@ -291,9 +291,8 @@ Each change is in `configs/caddy/Caddyfile.security`; then copy and reload as in
 Removing the `Referrer-Policy` line does not help an app: the value is what browsers do
 without it, so a referrer check that fails is not caused by it.
 
-Apart from the named origin above, a header the app sends itself is not affected by any of this:
-change it in the app. For
-example Grafana stops sending `DENY` with `GF_SECURITY_ALLOW_EMBEDDING=true`, and then
+Apart from the named origin above, none of this affects a header the app sends itself:
+change it in the app. For example Grafana stops sending `DENY` with `GF_SECURITY_ALLOW_EMBEDDING=true`, and then
 gets Caddy's `SAMEORIGIN` unless its frame rule is turned off here too.
 
 `loadout-manager/tests/test_caddy_security_headers.py` expects the rules as they are in the
