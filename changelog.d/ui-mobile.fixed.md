@@ -1,6 +1,6 @@
 - The web UI on phones and tablets: the setup wizard fits the screen, with Back
   and Skip under the step where there is no room beside it; wide tables (Expose,
-  Monitor alerts, Settings, Help) scroll inside their panel instead of being cut
+  Settings, Help) scroll inside their panel instead of being cut
   off; the Storage tab, the last training steps and the values of an LLM trace
   are no longer off screen; the Cancel button of a setting being edited is no
   longer cut off; on a phone, and in any window 500 pixels high or less (a phone

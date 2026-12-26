@@ -360,7 +360,8 @@ describe('Tools', () => {
   const card = (container, name) => container.querySelector(`#svc-${name}`);
 
   it('starts a stopped service from its toggle and reads the list again', async () => {
-    const { container, api } = await renderPage('/tools');
+    // vllm-pair-a starts only while its loadout is the active one (api/services.py _gpu_gate)
+    const { container, api } = await renderPage('/tools', { mock: { activeProfile: 'inference-pair-a' } });
     const toggle = card(container, 'vllm-pair-a').querySelector('input[type="checkbox"]');
     expect(toggle.checked).toBe(false);
     await click(api, toggle);
@@ -369,14 +370,13 @@ describe('Tools', () => {
   });
 
   it('shows the reason when the API refuses (a GPU service outside the active loadout)', async () => {
-    const { container, api } = await renderPage('/tools', {
-      overrides: {
-        'POST /api/services/vllm-pair-a/start': () => reply(409, { detail: "vllm-pair-a belongs to loadout 'inference-pair-a'; activate it first" }),
-      },
-    });
+    // the mock's own 409, as api/services.py words it (inference-4gpu is active)
+    const { container, api } = await renderPage('/tools');
     await click(api, card(container, 'vllm-pair-a').querySelector('input[type="checkbox"]'));
-    expect(container.querySelector('.tools-error').textContent).toMatch(
-      /Error starting vllm-pair-a: vllm-pair-a belongs to loadout 'inference-pair-a'; activate it first/);
+    expect(container.querySelector('.tools-error').textContent).toContain(
+      'Error starting vllm-pair-a: vllm-pair-a uses GPUs and is only managed through loadouts '
+      + '(active profile: inference-4gpu). Activate a loadout that includes it with POST /activate/<profile> '
+      + '(inference-pair-a).');
   });
 
   it('opens a card to show its image, uptime and logs, and no CPU row: the API sends no such figure', async () => {

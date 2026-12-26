@@ -281,9 +281,40 @@ const ACTIONS = [
       await answer(api, 'Rotate All');
     },
     error: ['Rotation incomplete (not rotated: MCP_AUTH_TOKEN).'],
-    warning: ['postgres holds a database and was not recreated. On the host, in the repository directory, '
+    warning: ['A database password was rotated and already works. Not recreated, because they hold a database: postgres. On the host, in the repository directory, '
       + 'back up first (bash scripts/backup.sh volumes), then run: docker compose up -d postgres'],
     here: 'Rotation incomplete (not rotated: MCP_AUTH_TOKEN).',
+  },
+  {
+    what: 'a failed Rotate All',
+    route: '/settings',
+    key: 'POST /api/secrets/rotate-all',
+    result: error(500, 'compose failed'),
+    start: async (api) => {
+      await click(api, button('Rotate All Secrets'));
+      await typeInDialog('rotate all');
+      await answer(api, 'Rotate All');
+    },
+    error: ['Failed to rotate all secrets: compose failed'],
+    here: 'Failed to rotate all secrets: compose failed',
+  },
+  {
+    what: 'an image update from Settings that fails to start',
+    route: '/settings',
+    key: 'POST /api/stack/update',
+    result: error(500, 'no docker'),
+    start: press('Update Images', 'Update Images'),
+    error: ['Update failed: no docker'],
+    here: 'Update failed: no docker',
+  },
+  {
+    what: 'an image update from Settings without a result',
+    route: '/settings',
+    key: 'POST /api/stack/update',
+    result: sse([]),
+    start: press('Update Images', 'Update Images'),
+    error: ['Update failed: the stream ended without a result'],
+    here: 'Update failed: the stream ended without a result',
   },
   {
     what: 'a refused Rotate All',
@@ -368,7 +399,7 @@ const ACTIONS = [
     key: 'POST /api/backup/run',
     result: sse(['✗ Backup failed: disk full']),
     start: press('Run Backup Now', 'Run backup'),
-    error: ['Backup: Backup failed: disk full'],
+    error: ['Backup failed: disk full'],
     here: 'Backup failed: disk full',
   },
   {
@@ -377,7 +408,7 @@ const ACTIONS = [
     key: 'POST /api/backup/run',
     result: sse(['✓ Backup complete']),
     start: press('Run Backup Now', 'Run backup'),
-    warning: ['Backup: Backup completed with 2 skipped (not backed up): '
+    warning: ['Backup completed with 2 skipped (not backed up): '
       + 'langfuse-clickhouse (container not running); dify volumes (not present)'],
     here: 'Backup completed with 2 skipped',
   },
@@ -522,11 +553,11 @@ describe('a confirmed action still running when the user leaves', () => {
   });
 });
 
-// A page opened while a backup runs follows it too.
+// A page opened while a backup runs follows it too, on a tab or view of its own.
 describe('a backup followed from a second page', () => {
-  async function leftOnce() {
-    const run = held(sse(['✗ Backup failed: disk full']));
-    const follow = held(sse(['✗ Backup failed: disk full']));
+  async function leftOnce(to = '/operations', followed = sse(['✗ Backup failed: disk full']), result = '✗ Backup failed: disk full') {
+    const run = held(sse([result]));
+    const follow = held(followed);
     let job = null;
     const view = await renderPage('/settings', {
       overrides: {
@@ -538,18 +569,62 @@ describe('a backup followed from a second page', () => {
     await click(view.api, button('Run Backup Now'));
     await answer({ ...view.api, get inflight() { return view.api.inflight - 1; } }, 'Run backup');
     job = { status: 'running' };
-    await go(view.api, '/operations', { held: 2 });
+    await go(view.api, to, { held: 2 });
     return { ...view, run, follow };
   }
 
-  it('is reported by that page alone while it is open', async () => {
+  it('is reported by that page alone while the run is on screen there', async () => {
     const { api, run, follow } = await leftOnce();
+    await click(api, screen.getByRole('tab', { name: 'Maintenance' }), { held: 2 });
     await run.release(api, { held: 1 });
     await follow.release(api);
-    await click(api, screen.getByRole('tab', { name: 'Maintenance' }));
 
     expect(notices()).toEqual([]);
     expect(screen.getByRole('alert').textContent).toContain('Backup failed: disk full');
+  });
+
+  it.each([
+    ['Operations, with another tab open', '/operations'],
+    ['Storage, with an item open', '/resources?tab=storage&detail=postgres:langfuse'],
+  ])('is reported by a notice on %s, where the run is not on screen', async (_, to) => {
+    const { api, run, follow } = await leftOnce(to);
+    expect(screen.queryByTestId('backup-run')).toBeNull();
+    await run.release(api, { held: 1 });
+    await follow.release(api);
+
+    expect(notices()).toEqual(['Backup failed: disk full']);
+  });
+
+  it('is reported by a notice on a page whose backup output does not follow the run', async () => {
+    const run = held(sse(['✗ Backup failed: disk full']));
+    const { api } = await renderPage('/settings', { overrides: {
+      'POST /api/backup/run': run.reply, 'GET /api/backup/job': () => ({ job: null }),
+    } });
+    await click(api, button('Run Backup Now'));
+    await answer({ ...api, get inflight() { return api.inflight - 1; } }, 'Run backup');
+    await go(api, '/resources?tab=storage', { held: 1 });
+    expect(button(/Backup/)).toBeTruthy();
+    await run.release(api);
+    expect(notices()).toEqual(['Backup failed: disk full']);
+  });
+
+  it('is reported by a notice when the other page could not follow the run', async () => {
+    const { api, run, follow } = await leftOnce('/operations', error(500, 'boom'), '✗ disk full');
+    await click(api, screen.getByRole('tab', { name: 'Maintenance' }), { held: 2 });
+    await follow.release(api, { held: 1 });
+    expect(screen.getByRole('alert').textContent).toContain('Backup not started: boom');
+    await run.release(api);
+
+    expect(notices()).toEqual(['Backup: disk full']);
+  });
+
+  it('that nobody here asked for is not reported after leaving', async () => {
+    const follow = held(sse(['✗ Backup failed: disk full']));
+    const { api } = await renderPage('/settings', { held: 1,
+      overrides: { 'GET /api/backup/job': () => ({ job: { status: 'running' } }), 'GET /api/backup/job/stream': follow.reply } });
+    await go(api, '/help', { held: 1 });
+    await follow.release(api);
+    expect(notices()).toEqual([]);
   });
 
   it('is reported once when that page is left as well', async () => {
@@ -558,6 +633,21 @@ describe('a backup followed from a second page', () => {
     await run.release(api, { held: 1 });
     await follow.release(api);
 
-    expect(notices()).toEqual(['Backup: Backup failed: disk full']);
+    expect(notices()).toEqual(['Backup failed: disk full']);
   });
+});
+
+it('a question that is closed for the user answers "no" to the component that asked', async () => {
+  const answers = [];
+  function Asker() {
+    const { confirm } = useDialogs();
+    return <button onClick={async () => { answers.push(await confirm({ title: 'Sure?' })); }}>Ask</button>;
+  }
+  const page = (here) => <DialogProvider>{here ? <Asker /> : null}</DialogProvider>;
+  const { rerender } = render(page(true));
+  await act(async () => { fireEvent.click(button('Ask')); });
+  expect(openDialog('Sure?')).toBeTruthy();
+  await act(async () => { rerender(page(false)); });
+  expect(openDialog()).toBeNull();
+  expect(answers).toEqual([false]);
 });

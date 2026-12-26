@@ -34,8 +34,10 @@ router = APIRouter()
 
 VLLM_MODEL_DIR = Path("/data/models/vllm")
 # Roots scanned for models already on disk (custom, fine-tuned, copied in by hand).
-# Compose mounts both into the loadout-manager AND the vLLM containers at these
-# same paths, so a registered model's absolute symlink resolves everywhere.
+# Compose mounts both into the loadout-manager only. The vLLM containers see
+# VLLM_MODEL_DIR alone, as /models (compose.inference.yml; #84's mounts are held
+# back until a planned window), so a registered model's absolute symlink does not
+# resolve in them.
 MODELS_ROOT = Path(os.getenv("LOADOUT_MODELS_ROOT", "/data/models"))
 CHECKPOINTS_ROOT = Path(os.getenv("LOADOUT_CHECKPOINTS_ROOT", "/data/checkpoints"))
 ENV_FILE = Path(os.getenv("ENV_FILE", "/compose/.env"))
@@ -259,7 +261,10 @@ def _scan_local_models() -> Dict:
     registered = _registered_targets()
     models = discover_local_models([MODELS_ROOT, CHECKPOINTS_ROOT])
     for m in models:
-        m["registered_as"] = registered.get(str(Path(m["path"]).resolve()))
+        path = Path(m["path"]).resolve()
+        m["registered_as"] = registered.get(str(path))
+        unseen = m["registerable"] and not path.is_relative_to(VLLM_MODEL_DIR.resolve())
+        m["warning"] = _not_mounted_message(path) if unseen else None
     return {"roots": [str(MODELS_ROOT), str(CHECKPOINTS_ROOT)], "models": models}
 
 
@@ -268,8 +273,9 @@ async def list_local_models() -> Dict:
     """Models already on disk under the models and checkpoints roots.
 
     Rescanned on every call, so models copied onto the host out of band show up
-    without restarting anything. POST /models/local/register makes an HF-format
-    one loadable into a vLLM slot without copying or re-downloading it.
+    without restarting anything. POST /models/local/register only links an
+    HF-format one into VLLM_MODEL_DIR: the vLLM containers cannot load a model
+    from outside that directory, so it has to be moved under it first.
 
     The scan sizes every model directory with an rglob, which on a large model
     store takes long enough to stall the event loop, so it runs in a thread.
@@ -302,12 +308,16 @@ async def register_local_model(req: RegisterRequest) -> Dict:
     """Link an on-disk HF-format model into VLLM_MODEL_DIR as ``name``.
 
     The entry is an absolute symlink to the original directory: no copy, no
-    download. It resolves inside the vLLM containers because compose mounts
-    MODELS_ROOT and CHECKPOINTS_ROOT there at the same paths.
+    download. The vLLM containers do not mount that directory, so the answer
+    carries a ``warning`` and POST /models/vllm/activate refuses the entry.
     """
     name = req.name.strip()
     if not _valid_local_name(name) or name in VLLM_SLOTS.values():
         raise HTTPException(status_code=400, detail="Invalid name")
+    if _is_downloading(name):
+        # Also while a download's start checks the free space: it would write
+        # through the new link into the registered model.
+        raise HTTPException(status_code=409, detail=f"{name} is being downloaded")
 
     try:
         src = Path(req.path).resolve(strict=True)
@@ -333,7 +343,9 @@ async def register_local_model(req: RegisterRequest) -> Dict:
     except OSError:
         logger.exception("Registering model %s: symlink failed", name)
         raise HTTPException(status_code=500, detail="Symlink failed; see the loadout-manager log")
-    return {"status": "registered", "name": name, "path": str(src)}
+    # Always outside VLLM_MODEL_DIR: a source inside it was refused above.
+    return {"status": "registered", "name": name, "path": str(src),
+            "warning": _not_mounted_message(src)}
 
 
 def _running_vllm_endpoints() -> List[str]:
@@ -404,21 +416,47 @@ def _is_partial(d: Path) -> bool:
 
 
 def _leaves_model_dir(link: Path) -> bool:
-    """Whether a slot link leads out of VLLM_MODEL_DIR on its way to the model.
+    """Whether an entry of VLLM_MODEL_DIR fails to resolve inside that directory.
 
     The vLLM containers see that directory only, as /models (compose.inference.yml;
-    #84 is to mount the others), so an absolute target, as a registered model has,
-    resolves in this container and not in theirs."""
-    for _ in range(40):                 # a loop: os.stat has already refused it
-        if not link.is_symlink():
-            return False
-        target = os.readlink(link)
-        if os.path.isabs(target):
+    #84's mounts are held back until a planned window). So it is resolved as they
+    would, one component at a time: an absolute target, as a registered model has,
+    or a ``..`` above the directory leads nowhere there, even if it comes back in."""
+    pending = list(link.relative_to(VLLM_MODEL_DIR).parts)
+    inside: List[str] = []              # resolved components below /models
+    followed = 0
+    while pending:
+        part = pending.pop(0)
+        if part == "..":
+            if not inside:
+                return True
+            inside.pop()
+            continue
+        path = VLLM_MODEL_DIR.joinpath(*inside, part)
+        if not path.is_symlink():
+            inside.append(part)
+            continue
+        followed += 1
+        target = os.readlink(path)
+        if os.path.isabs(target) or followed > 40:
             return True
-        link = Path(os.path.normpath(link.parent / target))
-        if VLLM_MODEL_DIR not in link.parents:
-            return True
+        pending[:0] = Path(target).parts
     return False
+
+
+def _not_mounted_message(model: Path) -> str:
+    """For a model that _leaves_model_dir, or would once registered. The advice
+    depends on where ``model`` really is. Names the mounted directory only, not
+    the model's path (#364)."""
+    mounted = VLLM_MODEL_DIR.as_posix()
+    if model.resolve().is_relative_to(VLLM_MODEL_DIR.resolve()):
+        advice = ("Its files are already there, but a link on the way to them is absolute "
+                  "or leads out of the directory: replace it with a relative link that "
+                  "stays inside, or with a real folder, then load it")
+    else:
+        advice = (f"Remove the link to it first, if there is one (a registered model is a "
+                  f"link), then move the model folder under {mounted} and load it")
+    return f"vLLM cannot load this model: the vLLM containers mount only {mounted}. {advice}"
 
 
 def _slot_problem(link: Path) -> Optional[str]:
@@ -517,6 +555,7 @@ def _scan_vllm_local() -> Dict:
                 "name": entry.name,
                 "size_gb": _dir_size_gb(target),
                 "registered_from": str(target) if registered else None,
+                "warning": _not_mounted_message(entry) if _leaves_model_dir(entry) else None,
             })
 
     slots = {}
@@ -550,7 +589,10 @@ class ActivateRequest(BaseModel):
 
 @router.post("/models/vllm/activate")
 async def activate_vllm_model(req: ActivateRequest) -> Dict:
-    """Point a vLLM slot symlink at a local model directory (or a registered one)."""
+    """Point a vLLM slot symlink at a model directory in VLLM_MODEL_DIR.
+
+    409 for an entry that leads out of it (a registered model): the vLLM
+    container would find nothing there, so the slot is left as it is."""
     if req.slot not in VLLM_SLOTS:
         raise HTTPException(status_code=400, detail=f"Unknown slot: {req.slot}")
 
@@ -564,6 +606,8 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
     if _is_partial(target):
         raise HTTPException(status_code=409, detail=(
             f"{req.model} is an incomplete download; download it again first"))
+    if _leaves_model_dir(target):
+        raise HTTPException(status_code=409, detail=_not_mounted_message(target))
 
     link = VLLM_MODEL_DIR / VLLM_SLOTS[req.slot]
     tmp = link.parent / f".{link.name}.tmp"
@@ -573,8 +617,6 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
         # Relative target (basename only): the symlink lives in the same dir as the
         # model, so it resolves both on the host AND inside the vLLM container, which
         # mounts this dir at /models. An absolute target breaks inside the container.
-        # (A registered model is itself an absolute symlink to a path the vLLM
-        # containers mount at the same location, so the chain still resolves.)
         tmp.symlink_to(target.name)
         os.replace(tmp, link)
     except Exception:
@@ -586,11 +628,15 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
 
 # Incomplete downloads being deleted right now; a download may not start into one.
 _deleting: set = set()
+# local_name of a download whose start is checking the free space (the repo
+# is listed then), or None.
+_starting: Optional[str] = None
 
 
 def _is_downloading(name: str) -> bool:
-    return (_download_state.get("status") in ("running", "cancelling")
-            and _download_state.get("local_name") == name)
+    return (_starting == name
+            or (_download_state.get("status") in ("running", "cancelling")
+                and _download_state.get("local_name") == name))
 
 
 def _container_serving(name: str) -> Optional[str]:
@@ -678,29 +724,11 @@ class DownloadRequest(BaseModel):
     overwrite: bool = False
 
 
-@router.post("/models/vllm/download")
-async def download_vllm_model(req: DownloadRequest) -> Dict:
-    """Download a HuggingFace model into /data/models/vllm/<local_name>.
-
-    Runs in a thread; GET .../download/status reports its progress and
-    POST .../download/cancel stops it (#361). A name that already holds a model
-    is a 409 unless ``overwrite`` is set; an incomplete download is resumed by
-    the repo it came from only (#398)."""
-    if _download_state.get("status") in ("running", "cancelling"):
-        raise HTTPException(status_code=409, detail="A download is already in progress")
-
-    repo_id = req.repo_id.strip()
-    if not _valid_repo_id(repo_id):
-        raise HTTPException(status_code=400,
-                            detail="Invalid repo_id (expected owner/name)")
-
-    # Same rules as register/activate, plus: never a slot link name, and never a
-    # name that is already a symlink. The download writes THROUGH a symlink,
-    # so a registered model's name (or a slot's) would be overwritten in place.
-    local_name = req.local_name.strip()
-    if not _valid_local_name(local_name) or local_name in VLLM_SLOTS.values():
-        raise HTTPException(status_code=400, detail="Invalid local_name")
-    dest = VLLM_MODEL_DIR / local_name
+def _refuse_unusable_target(dest: Path, local_name: str, repo_id: str,
+                            overwrite: bool) -> None:
+    """409 when ``dest`` may not be downloaded into: a link (a registered
+    model, written through), a name being deleted, a file, another repo's
+    incomplete download, or a finished model without ``overwrite``."""
     if dest.is_symlink():
         raise HTTPException(status_code=409,
                             detail=f"{local_name} is already a link; pick another name")
@@ -718,12 +746,55 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
                     raise HTTPException(status_code=409, detail=(
                         f"{local_name} is an incomplete download of {source}; resume it "
                         "from that repo, delete it, or pick another name"))
-            elif not req.overwrite:
+            elif not overwrite:
                 raise HTTPException(status_code=409, detail=(
                     f"{local_name} already exists in the vLLM model directory; send "
                     "overwrite: true to download into it, or pick another name"))
 
-    global _download_cancel
+
+@router.post("/models/vllm/download")
+async def download_vllm_model(req: DownloadRequest) -> Dict:
+    """Download a HuggingFace model into /data/models/vllm/<local_name>.
+
+    Runs in a thread; GET .../download/status reports its progress and
+    POST .../download/cancel stops it (#361). A name that already holds a model
+    is a 409 unless ``overwrite`` is set; an incomplete download is resumed by
+    the repo it came from only (#398).
+
+    Before the start the repo is listed and the size still to fetch (files
+    already there and partial files count as fetched) is compared with the free
+    space on the model disk: 507 when it lacks the size plus a margin. When the
+    size or the free space cannot be determined the download starts anyway and
+    ``warnings`` (in the answer and the status) says the check was skipped."""
+    global _download_cancel, _starting
+    if _starting is not None or _download_state.get("status") in ("running", "cancelling"):
+        raise HTTPException(status_code=409, detail="A download is already in progress")
+
+    repo_id = req.repo_id.strip()
+    if not _valid_repo_id(repo_id):
+        raise HTTPException(status_code=400,
+                            detail="Invalid repo_id (expected owner/name)")
+
+    # Same rules as register/activate, plus: never a slot link name, and never a
+    # name that is already a symlink. The download writes THROUGH a symlink,
+    # so a registered model's name (or a slot's) would be overwritten in place.
+    local_name = req.local_name.strip()
+    if not _valid_local_name(local_name) or local_name in VLLM_SLOTS.values():
+        raise HTTPException(status_code=400, detail="Invalid local_name")
+    dest = VLLM_MODEL_DIR / local_name
+    _refuse_unusable_target(dest, local_name, repo_id, req.overwrite)
+
+    # Claimed before the first await: no second download, and no delete of
+    # this name, while the repo is listed for the free space check.
+    _starting = local_name
+    try:
+        prelisted, warnings = await _check_space_before_start(repo_id, dest)
+        # The check awaited (up to LIST_TIMEOUT): the name may have changed
+        # meanwhile, e.g. a model registered under it is a link now.
+        _refuse_unusable_target(dest, local_name, repo_id, req.overwrite)
+    finally:
+        _starting = None
+
     cancel = Event()
     with _download_lock:
         _download_cancel = cancel
@@ -740,6 +811,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             "files_total": None,
             "current_file": None,
             "files": [],
+            "warnings": list(warnings),
         })
 
     def _run():
@@ -753,7 +825,14 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             if created:
                 (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
             token = _hf_token()
-            files = hf_download.list_files(repo_id, token)
+            files = prelisted
+            if files is None:
+                # The list could not be had before the start: check the
+                # space now, before anything is written.
+                files = hf_download.list_files(repo_id, token)
+                refusal, _ = _space_verdict(repo_id, files, dest)
+                if refusal:
+                    raise hf_download.DownloadError(refusal["message"])
             if cancel.is_set():
                 raise hf_download.Cancelled()
             (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
@@ -790,7 +869,59 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             log_event("model", f"download of {repo_id} failed: {message}")
 
     threading.Thread(target=_run, daemon=True).start()
-    return {"status": "started", "repo_id": repo_id, "local_name": local_name}
+    return {"status": "started", "repo_id": repo_id, "local_name": local_name,
+            "warnings": list(warnings)}
+
+
+# How long the start waits for the Hub's file list before it starts without
+# the free space check (the download then lists the repo itself).
+LIST_TIMEOUT = 30.0
+SPACE_UNKNOWN = ("The download size or the free disk space could not be determined, so "
+                 "free space was not checked before the start")
+
+
+def _space_verdict(repo_id: str, files, dest: Path):
+    """(refusal, warning) for downloading ``files`` into ``dest``. ``refusal``
+    is the 507 ``detail`` when the disk lacks the space plus a margin; ``warning``
+    is set when the free space cannot be read. Never both."""
+    needed = hf_download.bytes_to_fetch(files, dest)
+    try:
+        free = hf_download.free_bytes(dest)
+    except OSError as e:
+        logger.warning("Cannot read the free space for the download of %s (%s); not checked",
+                       repo_id, type(e).__name__)
+        return None, SPACE_UNKNOWN
+    margin = hf_download.space_margin(needed)
+    if needed == 0 or needed + margin <= free:
+        return None, None
+    gib = hf_download.gib
+    return {"message": (f"Not enough free disk space to download {repo_id}: it needs "
+                        f"{gib(needed + margin)} ({gib(needed)} of files plus a "
+                        f"{gib(margin)} margin), and {gib(free)} is free on the model disk"),
+            "code": "insufficient_storage",
+            "needed_bytes": needed, "margin_bytes": margin, "free_bytes": free}, None
+
+
+async def _check_space_before_start(repo_id: str, dest: Path):
+    """List the repo and refuse (507) when its files do not fit on the disk.
+    Returns (files, warnings); files is None when the list could not be had in
+    time, and the download then starts unchecked (it lists the repo itself and
+    reports any error with the status, as before)."""
+    try:
+        token = _hf_token()
+        files = await asyncio.wait_for(
+            asyncio.to_thread(hf_download.list_files, repo_id, token), LIST_TIMEOUT)
+    except Exception as e:      # the Hub, the network, a timeout: unknown, not a refusal
+        logger.warning("Cannot list %s before the download (%s); free space not checked",
+                       repo_id, type(e).__name__)
+        return None, [SPACE_UNKNOWN]
+    refusal, warning = await asyncio.to_thread(_space_verdict, repo_id, files, dest)
+    if refusal:
+        log_event("model", f"download of {repo_id} refused: {refusal['message']}")
+        raise HTTPException(status_code=507, detail=refusal)
+    if warning:
+        return files, [warning]
+    return files, []
 
 
 def _set_file_list(files) -> None:

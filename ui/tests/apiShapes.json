@@ -80,7 +80,8 @@
     "registerable": "value",
     "registered_as": "value",
     "root": "value",
-    "size_gb": "value"
+    "size_gb": "value",
+    "warning": "value"
    }
   ],
   "roots": [
@@ -102,7 +103,8 @@
    {
     "name": "value",
     "registered_from": "value",
-    "size_gb": "value"
+    "size_gb": "value",
+    "warning": "value"
    }
   ],
   "slots": {

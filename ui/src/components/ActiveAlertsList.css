@@ -1,3 +1,14 @@
+/* A table wider than its panel (a very long instance name, say) scrolls it, at
+   any width: above 1024px the panel does not scroll by itself (Panel.css), and
+   what stuck out was cut off. The focus ring is drawn inside, as there. */
+:where(.panel-body):has(> .active-alerts-table) {
+  overflow-x: auto;
+}
+
+:where(.panel-body):has(> .active-alerts-table):focus-visible {
+  outline-offset: -2px;
+}
+
 .active-alerts-table {
   width: 100%;
   border-collapse: collapse;
@@ -29,6 +40,11 @@
 .active-alert-muted {
   color: var(--text3);
   white-space: nowrap;
+}
+
+.active-alert-unconfirmed {
+  color: var(--amber);
+  white-space: normal;
 }
 
 .active-alerts-empty {
