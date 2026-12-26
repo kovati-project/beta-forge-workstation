@@ -102,16 +102,40 @@ def test_batch_services_are_the_ones_that_run_to_completion(lm):
     assert batch == config.BATCH_SERVICES
 
 
-@pytest.mark.parametrize("name,key", [("redis", "AUTHENTIK_REDIS_PASSWORD"),
-                                      ("langfuse", "LANGFUSE_SALT")])
-def test_start_without_a_newly_listed_secret_is_424(lm, svc, name, key):
+def _refused_start(svc, name: str, env: str) -> str:
+    """The message of a start that is refused for a secret missing from ``env``."""
     import config
-    svc.mod._ENV_FILE.write_text("LANGFUSE_DB_PASSWORD=pw\nLANGFUSE_NEXTAUTH_SECRET=s\n")
+    svc.mod._ENV_FILE.write_text(env)
     c = FakeContainer(config.SERVICE_MAP[name], "exited")
     svc.install(c)
     r = start(svc.api, name)
-    assert r.status_code == 424 and key in r.json()["detail"]["message"]
+    assert r.status_code == 424, r.text
     assert c.started == 0
+    return r.json()["detail"]["message"]
+
+
+def test_a_missing_langfuse_salt_names_the_mode_that_only_adds_it(lm, svc):
+    message = _refused_start(
+        svc, "langfuse", "LANGFUSE_DB_PASSWORD=fake-pw\nLANGFUSE_NEXTAUTH_SECRET=fake-s\n")
+    assert "Missing in docker/.env: LANGFUSE_SALT." in message
+    assert message.endswith("bash scripts/init-secrets.sh --ensure-langfuse-salt")
+    assert message.count("init-secrets.sh") == 1
+    assert "fake-" not in message
+
+
+def test_a_missing_redis_password_is_added_by_hand(lm, svc):
+    message = _refused_start(svc, "redis", "")
+    assert "Missing in docker/.env: AUTHENTIK_REDIS_PASSWORD." in message
+    assert "by hand" in message and "docker/.env.example" in message
+    assert "init-secrets" not in message
+
+
+def test_the_other_missing_secrets_keep_the_generic_hint(lm, svc):
+    message = _refused_start(svc, "langfuse", "LANGFUSE_DB_PASSWORD=fake-pw\n")
+    assert "--ensure-langfuse-salt" in message
+    assert message.endswith("For LANGFUSE_NEXTAUTH_SECRET run: bash scripts/init-secrets.sh")
+    message = _refused_start(svc, "minio", "")
+    assert message.endswith("Run: bash scripts/init-secrets.sh")
 
 
 def test_an_unsloth_that_exits_on_start_is_reported(lm, svc, monkeypatch):
