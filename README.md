@@ -328,13 +328,28 @@ Its certificates and local CA are in `/data/caddy`, archived as `caddy`. Jupyter
 (`/data/notebooks`) are archived as `notebooks`; a host that has no such directory skips them.
 `/data/datasets` is **not** backed up by default (it can be large): each `all` run lists it as
 `SKIPPED datasets` with how to turn it on. Set `BACKUP_INCLUDE_DATASETS=true` in `docker/.env`
-(`true`/`false`; any other value marks the run FAILED) and `all` also writes `datasets.tar.gz`, after
-everything else; `bash scripts/backup.sh datasets` archives it alone whatever the setting.
-`volumes`, `configs` and `models` never include it. The archive is a full gzip copy with nothing
-excluded, pruned after 30 days like every run and copied to MinIO like the other archives, so plan
-for up to 30 copies under `/data/backups` plus as many in MinIO; `BACKUP_MIN_FREE_GB` (default 20)
-is only checked before the run starts and does not estimate the dataset size. Its restore command
-is in the run's `MANIFEST.txt`. `/data/configs` is no longer read:
+(`true`/`false`; any other value marks the run FAILED) and `all` also writes `datasets.tar.gz`;
+`bash scripts/backup.sh datasets` archives it alone whatever the setting. `volumes`, `configs` and
+`models` never include it.
+
+In an `all` run the datasets come last, after the other archives, `MANIFEST.txt`, the MinIO sync and
+the pruning of old runs, so an archive that takes hours or fills the disk costs none of those.
+Until the archive is made and verified, `MANIFEST.txt` lists the datasets as not finished and the
+API and health checks read the run as incomplete, never as a success (so also for good after a
+power loss or `SIGKILL`); then it is written again and copied to MinIO with `datasets.tar.gz`.
+
+A datasets step that fails (including the timer's 6 h timeout, or a setting that is neither `true`
+nor `false`) marks the run FAILED and leaves no partial `datasets.tar.gz`, but old runs are still
+pruned: only a failure in the rest of the backup stops that. So if the datasets keep failing, after
+30 days no copy of them is left. A run that is killed outright can leave `datasets.tar.gz.partial`
+in its directory, which is not a usable archive. In mode `datasets`, where they are the whole run,
+a failure prunes nothing.
+
+The archive is a full gzip copy with nothing excluded, pruned after 30 days like every run and
+copied to MinIO like the other archives, so plan for up to 30 copies under `/data/backups` plus as
+many in MinIO; `BACKUP_MIN_FREE_GB` (default 20) is only checked before the run starts and does not
+estimate the dataset size. Its restore command is in the run's `MANIFEST.txt`.
+`/data/configs` is no longer read:
 nothing writes there (training configs live in the repository's `configs/`, which is archived
 as `project-configs`).
 
