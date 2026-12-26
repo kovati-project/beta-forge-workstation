@@ -195,7 +195,7 @@ def test_gate_counts_only_the_profiles_exclusive_gpus(lm):
 
 
 @pytest.mark.parametrize("active,target", [
-    ("inference-pair-a", "image-studio"),        # inference -> image studio
+    ("inference-pair-a", "inference-pair-b"),    # one inference loadout -> another
     ("training-lora-text", "training-lora-text"),  # plain restart of the active profile
 ])
 def test_vram_held_by_the_outgoing_profile_does_not_block_the_switch(lm, active, target):
@@ -206,7 +206,7 @@ def test_vram_held_by_the_outgoing_profile_does_not_block_the_switch(lm, active,
     set_free_after_down(lm, 24)
     r = lm.activate(target)
     assert r.status_code == 200, "teardown would have freed this VRAM"
-    # One `up` per compose file of the target (image-studio has two).
+    # One `up` per compose file of the target.
     assert len(lm.docker.starts) == len(lm.profiles[target]["compose_files"])
     assert lm.state["active_profile"] == target
     assert lm.state["last_error"] is None
@@ -254,7 +254,7 @@ def test_outgoing_profile_still_holding_vram_after_teardown_aborts_the_start(lm)
     teardown. If the memory is still taken then, nothing is started."""
     lm.make_active("inference-pair-a")
     lm.set_free([1, 1, 1, 1])  # and it stays taken after `down`
-    assert lm.activate("image-studio").status_code == 200
+    assert lm.activate("inference-pair-b").status_code == 200
     assert len(lm.docker.downs) == 3
     assert lm.docker.starts == []
     assert lm.state["active_profile"] is None
