@@ -137,7 +137,7 @@
   font-size: var(--fs-base);
   background: var(--surface2);
   color: var(--text);
-  border: 1px solid var(--border2);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 5px 7px;
 }
