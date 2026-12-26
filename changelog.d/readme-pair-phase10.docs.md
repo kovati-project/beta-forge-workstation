@@ -1,0 +1,2 @@
+- `scripts/README.md` and `deploy-phase03.sh` suggested Qwen2.5-32B for pair A, which is too large for its two 24 GB cards. They now use the default Qwen3.8-27B-FP8, which is already downloaded and fits, and the README says what else does.
+- `plan/deployment/phase10-monitoring.md` no longer asks you to import dashboards that are installed automatically, and lists the Qdrant, Caddy and optional MinIO metrics too.

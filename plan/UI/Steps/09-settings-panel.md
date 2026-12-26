@@ -172,7 +172,7 @@ Source: `GET /api/auth/status` + `GET /api/auth/users`. **[Changed]** Settings >
 ```
 **[Not built]** The "Forward Auth enabled: ..." line: no issue.
 
-**[Changed]** The users table is on Admin > Users (`ui/src/components/AdminPanel.jsx`, #288); Settings > Auth links there.
+**[Changed]** The users table is on Admin > Users (`ui/src/components/admin/UsersSection.jsx` and `UsersTable.jsx`; page: `ui/src/components/AdminPanel.jsx`, #288); Settings > Auth links there.
 
 **"Open ↗"** → opens Authentik admin UI (`:9080`) in new tab. **[Built]** `ui/src/components/AuthSection.jsx`, using the service's address for this browser, not a fixed port
 
@@ -259,7 +259,9 @@ Source: `GET /api/backup/history` + `GET /api/backup/config`. **[Built]** `ui/sr
 ```
 **[Not built]** "Browse" for the destination: no issue.
 
-**"Edit Schedule":** Opens an inline cron editor: **[Not built]** The schedule is the host's systemd timer: `GET /api/backup/config` reports `schedule_editable: false`, so the UI hides Edit Schedule, and `PATCH /api/backup/config` answers 501 (fb3175ec). No issue.
+**[Changed]** The history shows 10 runs and "Show more" lists older ones, 10 at a time (`GET /api/backup/history?n=`, up to 1000).
+
+**"Edit Schedule":** Opens an inline cron editor: **[Not built]** The schedule is the host's systemd timer: `GET /api/backup/config` reports `schedule_editable: false`, and `PATCH /api/backup/config` answers 501 (fb3175ec). The UI has no editor; it says how to change the timer on the host. No issue.
 ```
 [0] [6] [*] [*] [*]  → daily at 06:00
 min  hr  dom  mon  dow
@@ -323,7 +325,7 @@ Shown only in specific conditions.
 | Rollback service | `POST /api/stack/rollback/{name}` | POST | **[Built]** |
 | Backup config | `GET /api/backup/config` | GET | Schedule + destination **[Built]** |
 | Update schedule | `PATCH /api/backup/config` | PATCH | **[Not built]** answers 501 |
-| Backup history | `GET /api/backup/history` | GET | Last 10 **[Built]** |
+| Backup history | `GET /api/backup/history` | GET | Last 10, older ones with `n` **[Built]** |
 | Run backup | `POST /api/backup/run` | POST | **[Built]** |
 | Delete backup | `DELETE /api/backup/{id}` | DELETE | **[Built]** |
 

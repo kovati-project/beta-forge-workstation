@@ -252,14 +252,22 @@ check "no curl: both API checks fail"                     rc_is 2
 
 # ── phase 05 ──────────────────────────────────────────────────────────────────
 echo "validate-phase05.sh"
-UP05="open-webui searxng"
+UP05="open-webui searxng comfyui"
 healthy; run 05 STUB_PS="$UP05" WORKSTATION_HOST=ws.example.test
 check "healthy: exits 0"                                  rc_is 0
 check "healthy: 10 checks, 6 manual"                      says 'Result: 10 passed, 0 failed, 6 manual checks'
 check "healthy: the manual check names WORKSTATION_HOST"  says 'http://ws.example.test:3000'
 check "healthy: the secret key is not printed"            lacks 'not-a-real-secret'
+check "healthy: the /image check is listed"               says '/image command produces output via ComfyUI'
 ARGS="--no-such-option" run 05 STUB_PS="$UP05"
 check "an unknown argument: exit 2, nothing checked"      eval 'rc_is 2 && says "unknown argument" && lacks "Result:" && [[ ! -s "$LOG" ]]'
+healthy; run 05 STUB_PS="open-webui searxng"
+check "ComfyUI stopped: still exits 0"                    rc_is 0
+check "ComfyUI stopped: skipped, not passed or failed"    says 'Result: 9 passed, 0 failed, 6 manual checks'
+check "ComfyUI stopped: says how to check it"             says 'SKIP ComfyUI checks: ComfyUI is not running (activate the image-studio loadout'
+check "ComfyUI stopped: its API is not asked"             log_lacks 'curl .*:8188'
+check "ComfyUI stopped: no reachability verdict"          lacks 'ComfyUI reachable'
+check "ComfyUI stopped: no /image check"                  lacks '/image command'
 run 05 STUB_PS=""
 check "containers stopped: two failures"                  rc_is 2
 for p in 3000:'Open WebUI HTTP' 8080:'SearXNG API' 8002:'vllm-4gpu reachable' 8188:'ComfyUI reachable'; do

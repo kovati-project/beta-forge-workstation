@@ -2,7 +2,7 @@
 // vram_required_gb. The labels next to them say GiB, not GB.
 // So are ram_*_gb (psutil bytes / 1024**3, api/metrics.py), storage_used_tb is TiB
 // (/ 1024**4) and the containers' memory_mb is MiB (cAdvisor bytes / 1024**2), #722.
-import { render, within } from '@testing-library/react';
+import { act, fireEvent, render, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { captureConsole, pageText, renderPage, settle } from './helpers.jsx';
@@ -13,8 +13,6 @@ import { Hotspots } from '../../src/components/Hotspots';
 import { MonitorTiles } from '../../src/components/MonitorTiles';
 import { ContainerHealthSection } from '../../src/components/ContainerHealthSection';
 import { LoadoutEditor } from '../../src/components/LoadoutEditor';
-import { TextLoRA2BaseModel } from '../../src/components/TextLoRA2BaseModel';
-import { TextLoRA4GPU } from '../../src/components/TextLoRA4GPU';
 import { HelpLoadout } from '../../src/components/help/sections/HelpLoadout';
 import { HelpDashboard } from '../../src/components/help/sections/HelpDashboard';
 
@@ -90,15 +88,25 @@ describe('VRAM labels say GiB', () => {
     expect(dialog.getByLabelText('VRAM required (GiB)')).toBeTruthy();
   });
 
-  it('in the text LoRA training steps', () => {
-    const noop = () => {};
-    const gpuStep = render(<TextLoRA4GPU onNext={noop} onBack={noop} />);
-    expect(pageText(gpuStep.container)).toMatch(/FSDP · \d+ GiB VRAM/);
-    gpuStep.unmount();
-    const model = render(<TextLoRA2BaseModel onNext={noop} onBack={noop} />);
-    const text = pageText(model.container);
+  it('in the text LoRA training steps', async () => {
+    const { api, container } = await renderPage('/training', {
+      overrides: { 'GET /loadouts': () => ({ 'training-lora-text': { exclusive_gpus: ['0', '1'], vram_required_gb: 90 } }) },
+    });
+    const click = async (name) => {
+      await act(async () => { fireEvent.click(within(container).getByRole('button', { name })); });
+      await settle(api);
+    };
+    await click(/Text Model/);
+    await click('train.jsonl');
+    await click(/^Next/);
+    let text = pageText(container);
     expect(text).toMatch(/~\d+ GiB for QLoRA/);
-    expect(text).toMatch(/96 GiB via training-lora-text/);
+    expect(text).toMatch(/96 GiB in total/);
+    expect(text).not.toMatch(/\d GB\b/);
+    await click(/^Next/);
+    await click(/^Next/);
+    text = pageText(container);
+    expect(text).toMatch(/needs 90 GiB free VRAM/);
     expect(text).not.toMatch(/\d GB\b/);
   });
 
@@ -107,7 +115,11 @@ describe('VRAM labels say GiB', () => {
     expect(loadout).toMatch(/96 GiB total NVLink VRAM/);
     expect(loadout).toMatch(/48 GiB unified memory/);
     expect(loadout).not.toMatch(/\d GB\b/);
-    expect(pageText(render(<HelpDashboard />).container)).toMatch(/24 GiB per A5500/);
+    const dashboard = pageText(render(<HelpDashboard />).container);
+    expect(dashboard).toMatch(/24 GiB per A5500/);
+    // RAM is psutil bytes / 1024**3: the help names GiB, not a GB figure.
+    expect(dashboard).toMatch(/RAM — memory in use vs\. total, in GiB/);
+    expect(dashboard).not.toMatch(/\d\s*(GB|TB)\b/);
   });
 });
 

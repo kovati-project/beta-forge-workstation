@@ -293,7 +293,7 @@ describe('Backups that completed with skipped parts', () => {
     const backups = container.querySelector('.backups-section');
     const text = pageText(backups);
     // last backup, and the history rows
-    expect(text).toMatch(/Last backup:.*2026-11-29 06:00.*12\.3 GB.*completed with 2 skipped/);
+    expect(text).toMatch(/Last backup:.*2026-11-29 06:00.*12\.3 GiB.*completed with 2 skipped/);
     expect(text).toMatch(/Skipped:langfuse-clickhouse \(container not running\)dify volumes \(not present\)/);
     const rows = [...backups.querySelectorAll('.history-table tbody tr')].map((r) => r.querySelector('.status').textContent);
     expect(rows[0]).toMatch(/^! completed with 2 skipped/);
