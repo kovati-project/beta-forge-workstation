@@ -11,7 +11,7 @@ import { confirmAssistantAction } from '../../src/utils/loadoutAPI';
 import { setupAPI } from '../../src/utils/setupAPI';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
 import { fakePollTimers, renderPage, settle } from './helpers.jsx';
-import { answer, confirmIfAsked, notices } from './dialogHelpers.jsx';
+import { answer, confirmIfAsked, notices, typeInDialog } from './dialogHelpers.jsx';
 
 const SWITCHING = 'Profile switch already in progress';
 const ROTATING = 'a secret rotation is already in progress; retry when it finishes';
@@ -123,11 +123,11 @@ describe('a switch, stop, rotation or save refused as busy', () => {
   });
 
   it('is amber for Rotate All', async () => {
-    vi.spyOn(window, 'prompt').mockReturnValue('rotate all');
     const { container, api } = await renderPage('/settings', {
       overrides: { 'POST /api/secrets/rotate-all': refuse(ROTATING) },
     });
     await click(api, within(container).getByRole('button', { name: 'Rotate All Secrets' }));
+    await typeInDialog('rotate all');
     await confirmIfAsked(api);
     expect(container.querySelector('.secrets-section .warning-banner').textContent).toBe(`Busy: ${ROTATING}`);
   });
