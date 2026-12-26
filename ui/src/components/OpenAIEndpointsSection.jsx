@@ -87,8 +87,9 @@ export function OpenAIEndpointsSection() {
             {OPENAI_ENDPOINTS.map((endpoint) => {
               const svc = services[endpoint.name];
               const url = getURL(endpoint);
-              // The real status (#246): "degraded" used to show as "stopped".
-              const status = svc?.status || 'stopped';
+              // The real status (#246): "degraded" used to show as "stopped". One the
+              // backend did not report is unknown, not stopped.
+              const status = svc?.status || 'unknown';
               const detail = statusDetail(svc);
 
               return (

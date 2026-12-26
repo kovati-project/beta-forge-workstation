@@ -720,7 +720,8 @@ _MODULE_LAUNCHERS = {
     "asyncio": frozenset({"run", "create_subprocess_exec", "create_subprocess_shell"}),
 }
 # take a callable (or a name), so a launcher can be run without being called here
-_INDIRECT = frozenset({"to_thread", "run_in_executor", "partial", "submit", "Thread", "Timer"})
+_INDIRECT = frozenset({"to_thread", "run_in_executor", "partial", "submit", "Thread", "Timer",
+                       "add_task", "map", "call_soon"})
 # `build` runs containers on these: docker's client.images.build() and client.api.build()
 _BUILDERS = frozenset({"images", "api"})
 # a request posted to the docker API by hand, where the path is written out
@@ -734,7 +735,8 @@ _REGEX = "a regex match position, starts nothing"
 _LOCKED = "service_locks.run: runs a coroutine under a lock; what that launches is listed or gated"
 LAUNCHES = {
     ("api/secrets.py", "start_process", "asyncio.create_subprocess_exec"): (1, _GATE),
-    ("main.py", "_run_blocking", "subprocess.run"): (1, _GATE),
+    ("main.py", "_run_in_group", "subprocess.Popen"):
+        (1, "the runner of _run_blocking, which asks first (checked below)"),
     ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
     ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
         (1, "SDK restart: asks first"),
@@ -767,8 +769,8 @@ def _launch_sites(source: str):
     A reference counts as much as a call, so a callable handed to to_thread,
     run_in_executor, partial, submit or Thread(target=) is seen. Known gaps:
 
-    - a method whose name is built at run time, unless it is used or handed on
-      where the getattr is;
+    - a method whose name is built at run time, unless what getattr returns is
+      called there, or is itself an argument of a call named in _INDIRECT;
     - exec/eval, __import__ and importlib;
     - a module aliased other than by `import as` or `name = module` (through a
       container, an attribute, a parameter or tuple unpacking);
@@ -880,6 +882,17 @@ def test_every_launch_site_is_listed():
     assert _launches() == {site: count for site, (count, _) in LAUNCHES.items()}
 
 
+def test_only_the_gated_runner_uses_the_switchs_process_runner():
+    """main._run_in_group has no gate of its own: nothing but _run_blocking,
+    which has, may name it."""
+    users = []
+    for path in [*sorted(LM_DIR.glob("*.py")), *sorted((LM_DIR / "api").rglob("*.py"))]:
+        for top in ast.parse(path.read_text(encoding="utf-8")).body:
+            users += [(path.name, getattr(top, "name", "")) for n in ast.walk(top)
+                      if getattr(n, "attr", getattr(n, "id", None)) == "_run_in_group"]
+    assert users == [("main.py", "_run_blocking")]
+
+
 @pytest.mark.parametrize("source", [
     "client.containers.run('x')",
     "client.containers.create('x')",
@@ -915,6 +928,9 @@ def test_every_launch_site_is_listed():
     "threading.Timer(1, getattr(c, a))",
     "pool.submit(getattr(c, a))",
     "asyncio.to_thread(func=getattr(c, a))",
+    "background_tasks.add_task(getattr(c, a))",
+    "pool.map(getattr(c, a), names)",
+    "loop.call_soon(getattr(c, a))",
     "import subprocess\nsp = subprocess\nsp.run(['docker'])",
     "import subprocess\nsp = subprocess\nsp.check_output(['docker'])",
     "import os\no: object = os\np = o\np.system('docker')",

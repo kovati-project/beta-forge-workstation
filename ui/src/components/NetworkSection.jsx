@@ -7,6 +7,7 @@ import { useSeen } from '../hooks/useSeen';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
+import { SLOW_POLL_TIMEOUT_MS } from '../utils/poll';
 import './NetworkSection.css';
 
 // WireGuard peers and Caddy come and go without anything done in this UI, so
@@ -19,8 +20,8 @@ export function NetworkSection({ isAppliance }) {
   const failed = useDeliveredFailure(); // what a Refresh found
   const asked = useRef(false); // the next answer is one the user asked for
   const alerted = useRef(null); // the reason the last alert gave
-  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
-    const data = await getNetwork();
+  const { reload, refreshing } = useRefreshable(async (isCurrent, signal) => {
+    const data = await getNetwork({ signal });
     if (!isCurrent()) return;
     setNetwork(data);
     setLoading(false);
@@ -36,7 +37,7 @@ export function NetworkSection({ isAppliance }) {
       failed.forget();
     }
     asked.current = false;
-  }, { pollMs: NETWORK_POLL_MS });
+  }, { pollMs: NETWORK_POLL_MS, timeoutMs: SLOW_POLL_TIMEOUT_MS }); // Docker and `wg`
   const reloadAndTell = () => {
     asked.current = true;
     return reload();

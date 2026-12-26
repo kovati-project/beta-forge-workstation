@@ -149,8 +149,9 @@ async def stop_process(proc) -> None:
 # do not (env_file_complete). The routes refuse before they change anything;
 # start_process (and main._run_blocking) refuse the command itself, so a new path
 # cannot miss it. Stopping is allowed: it applies nothing, and it is what an
-# operator may need to do meanwhile. A compose `down` still reads the file, so it
-# can fail by itself on one cut inside a quoted value; a Docker SDK stop does not.
+# operator may need to do meanwhile. A compose `down` still reads the file, and a
+# cut anywhere in it can make compose reject it, so it can fail by itself; a
+# Docker SDK stop does not.
 # tests/test_env_pending.py lists the places that launch a process.
 
 # The `docker compose` subcommands that stay: the read-only ones, and the stops.
@@ -410,8 +411,67 @@ def _blank_spans(text, spans: List[Tuple[int, int]]):
     return "***".join(kept)
 
 
-def redactor() -> Callable[[str], str]:
-    """redact() with the secret values read once, for many lines in a row."""
+def in_turn(text, forms: List[str]):
+    """``text``, a str or a traced.Traced, with one form replaced after another."""
+    for form in forms:
+        text = text.replace(form, "***")
+    return text
+
+
+def _same(a, b) -> bool:
+    """Whether two str, or two traced.Traced, show the same of the same places."""
+    return a == b if isinstance(a, str) else (a.text, a.at) == (b.text, b.at)
+
+
+def blank_forms(text, forms: List[str], rules: Callable, longest: Optional[int] = None,
+                more: List[str] = ()):
+    """``rules(text)`` with all that any of ``forms`` covers in ``text`` blanked.
+    Nothing is shown that ``rules`` would not show with the forms replaced one
+    after another, in their order. No form is empty; ``text`` is a str or a
+    traced.Traced, and ``rules`` takes either. ``more`` are forms that ``rules``
+    looks for itself: they are blanked as the others are, in the text as it
+    came, before it reads it.
+
+    Where forms overlap, that can take a second reading with tracked positions,
+    which costs time and memory: a ``text`` longer than ``longest`` is then all
+    "***"."""
+    # Every form is looked for in the text as it came: replaced one after
+    # another, one form breaks the match of another that overlaps it.
+    string = text if isinstance(text, str) else text.text
+    spans, turn_forms = _spans(string, forms)
+    if more:
+        spans = _spans(string, [*forms, *more])[0]
+    covered, turns = _blank_spans(text, spans), in_turn(text, turn_forms)
+    if _same(covered, turns):
+        return rules(covered)
+    # Forms overlap. What rules() blanks depends on what is blanked before it,
+    # so hide as well what it leaves hidden after one form at a time. That is
+    # nothing more where it changes nothing then, unless a form with a `*` took
+    # a "***" put in along.
+    read = turns if isinstance(text, str) else turns.text
+    if rules(read) == read and not any("*" in form for form in turn_forms):
+        return rules(covered)
+    # ``turns`` still holds ``more``: without an overlap rules() blanks them
+    # there, and the two come out the same
+    if more:
+        now = rules(covered)
+        if _same(now, rules(turns)):
+            return now
+    if longest is not None and len(string) > longest:
+        return _blank_spans(text, [(0, len(string))])
+    probe = Traced.of(string, bytearray(len(string)))
+    out = rules(_blank_spans(probe, spans))
+    shown = set(rules(in_turn(probe, turn_forms)).at)
+    gone = [at >= 0 and at not in shown for at in out.at]
+    result = out if isinstance(text, str) else rules(covered)      # the same text
+    if True in gone:
+        result = result.blank(gone)
+    return result.text if isinstance(text, str) else result
+
+
+def known_secrets() -> Tuple[List[str], Callable]:
+    """The forms of the secret values, longest first, and the rules that read a
+    text for what else to blank in it: what redact() is made of."""
     forms, fragments = set(), set()
     for v in _secret_values():
         # as it is, as compose writes it back (`$$`, quoted, URL-encoded), and
@@ -425,8 +485,8 @@ def redactor() -> Callable[[str], str]:
         names = "|".join(map(re.escape, sorted(fragments, key=len, reverse=True)))
         unset = re.compile(rf'(The \\?")(?:{names})(\\?" variable)')
 
-    # apply() and rules() are also given a traced.Traced (receiver_mask): change
-    # ``text`` only with its replace(), sub() and edit()
+    # rules() and redactor()'s apply() are also given a traced.Traced
+    # (receiver_mask): change ``text`` only with its replace(), sub() and edit()
     def rules(text):
         if unset:
             text = _sub(unset, r"\1***\2", text)
@@ -434,37 +494,15 @@ def redactor() -> Callable[[str], str]:
         text = _sub(_SIGNATURE_PARAM, r"\1***", text)
         return _sub(_YAML_VALUE, _blank_value, _sub(_NAMED_VALUE, _blank_value, text))
 
-    def in_turn(text, forms):
-        for form in forms:
-            text = text.replace(form, "***")
-        return text
+    return ordered, rules
+
+
+def redactor() -> Callable[[str], str]:
+    """redact() with the secret values read once, for many lines in a row."""
+    forms, rules = known_secrets()
 
     def apply(text: str) -> str:
-        # Every form is looked for in the text as it came: replaced one after
-        # another, one form breaks the match of another that overlaps it.
-        string = text if isinstance(text, str) else text.text
-        spans, forms = _spans(string, ordered)
-        covered, turns = _blank_spans(text, spans), in_turn(text, forms)
-        if isinstance(text, str):
-            if covered == turns:
-                return rules(covered)
-        elif (covered.text, covered.at) == (turns.text, turns.at):
-            return rules(covered)
-        # Forms overlap. What the rules blank depends on what is blanked before
-        # them, so hide as well what they leave hidden after one form at a time.
-        # That is nothing more where they find nothing then, unless a form with
-        # a `*` took a "***" put in along.
-        read = turns if isinstance(text, str) else turns.text
-        if rules(read) == read and not any("*" in form for form in forms):
-            return rules(covered)
-        probe = Traced.of(string, bytearray(len(string)))
-        out = rules(_blank_spans(probe, spans))
-        shown = set(rules(in_turn(probe, forms)).at)
-        gone = [at >= 0 and at not in shown for at in out.at]
-        result = out if isinstance(text, str) else rules(covered)      # the same text
-        if True in gone:
-            result = result.blank(gone)
-        return result.text if isinstance(text, str) else result
+        return blank_forms(text, forms, rules)
 
     return apply
 
@@ -520,13 +558,12 @@ def _redact_psql(out: str, *values: str) -> str:
     """psql echoes the failing statement (`LINE 1: ... PASSWORD '<new>'`), so its
     output is not safe to log or return as is. Drop the echoed context lines,
     blank any PASSWORD literal (to the end of its line, in case psql cut the
-    closing quote), and blank the given password values wherever they appear."""
+    closing quote), and blank the given password values wherever they appear, as
+    they are and with their quotes doubled, also where these overlap."""
     lines = [l for l in out.splitlines() if not _PSQL_CONTEXT.match(l)]
     text = _PASSWORD_LITERAL.sub(r"\1'***'", "\n".join(lines))
-    for v in values:
-        if v:
-            text = text.replace(v.replace("'", "''"), "***").replace(v, "***")
-    return text
+    forms = [form for v in values if v for form in (v.replace("'", "''"), v)]
+    return blank_forms(text, forms, lambda t: t)
 
 
 async def _set_role_password(container: str, user: str, db: str, role: str, value: str):
@@ -969,9 +1006,9 @@ async def rotate_secret(key: str) -> Dict:
             logger.exception("rotating %s failed: %s", key, e)
             raise HTTPException(status_code=e.status, detail=e.public)
         # before the recreate, which takes minutes: the value has changed already
-        rotation_times.record_rotated(key)
+        at = rotation_times.record_rotated(key)
         services = await recreate_consumers(_consumers([key]))
-        rotation_times.record_recreated(_all_recreated([key], services))
+        rotation_times.record_recreated({k: at for k in _all_recreated([key], services)})
     finally:
         _main()._release_rotation()
 
@@ -995,6 +1032,7 @@ async def rotate_all_secrets() -> Dict:
     try:
         env = read_env(ENV_FILE)
         rotated, failed, skipped, not_deployed = [], [], [], []
+        recorded = {}           # key -> rotation_times.record_rotated()
         for key, spec in MANAGED_SECRETS.items():
             if key not in env:
                 continue
@@ -1006,7 +1044,7 @@ async def rotate_all_secrets() -> Dict:
                     if container not in not_deployed:
                         not_deployed.append(container)
                 rotated.append(key)
-                rotation_times.record_rotated(key)
+                recorded[key] = rotation_times.record_rotated(key)
             except EnvPendingError as e:       # a host write failed since the check above
                 logger.error("rotating %s refused: %s", key, e)
                 failed.append({"key": key, "detail": str(e)})
@@ -1014,7 +1052,8 @@ async def rotate_all_secrets() -> Dict:
                 logger.exception("rotating %s failed: %s", key, e)
                 failed.append({"key": key, "detail": e.public})
         services = await recreate_consumers(_consumers(rotated))
-        rotation_times.record_recreated(_all_recreated(rotated, services))
+        rotation_times.record_recreated(
+            {k: recorded[k] for k in _all_recreated(rotated, services)})
     finally:
         _main()._release_rotation()
 

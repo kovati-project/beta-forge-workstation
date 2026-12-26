@@ -32,7 +32,6 @@ EXPECTED_FRACTIONS = {
     "inference-huihui-4gpu": {0: .82, 1: .90, 2: .82, 3: .82},
     "inference-huihui-coder-4gpu": {0: .82, 1: .90, 2: .82, 3: .82},
     "inference-huihui-fp8-dual": {0: .92, 3: .92, 1: .92, 2: .84},
-    "dual-stack": {0: .92, 1: .92, 2: .92, 3: .92},
     "image-studio": {1: .92, 2: .92},
 }
 VLLM_ONLY = [n for n in EXPECTED_FRACTIONS if n != "image-studio"]
@@ -40,7 +39,7 @@ VLLM_ONLY = [n for n in EXPECTED_FRACTIONS if n != "image-studio"]
 
 @pytest.fixture(autouse=True)
 def _pin_reserve(lm, monkeypatch):
-    monkeypatch.setattr(lm.main, "VRAM_RESERVE_GB_PER_GPU", RESERVE)
+    monkeypatch.setattr(lm.main.activation_gates, "VRAM_RESERVE_GB_PER_GPU", RESERVE)
 
 
 def set_free_after_down(h, free_gb):
@@ -54,14 +53,14 @@ def set_free_after_down(h, free_gb):
 
 @pytest.mark.parametrize("name", sorted(EXPECTED_FRACTIONS))
 def test_requirement_is_read_from_the_compose_utilization(lm, name):
-    got = lm.main._vllm_gpu_fractions(lm.profiles[name])
+    got = lm.main.activation_gates._vllm_gpu_fractions(lm.profiles[name])
     assert got == pytest.approx(EXPECTED_FRACTIONS[name])
 
 
 @pytest.mark.parametrize("name", ["training-lora-text", "training-lora-image",
                                   "training-unsloth", "idle"])
 def test_profiles_without_vllm_gpus_have_no_derived_requirement(lm, name):
-    assert lm.main._vllm_gpu_fractions(lm.profiles[name]) == {}
+    assert lm.main.activation_gates._vllm_gpu_fractions(lm.profiles[name]) == {}
 
 
 @pytest.mark.parametrize("command,expected", [
@@ -76,7 +75,7 @@ def test_profiles_without_vllm_gpus_have_no_derived_requirement(lm, name):
     (None, None),
 ])
 def test_utilization_parsing(lm, command, expected):
-    got = lm.main._command_utilization(command)
+    got = lm.main.activation_gates._command_utilization(command)
     assert got == (pytest.approx(expected) if expected is not None else None)
 
 
@@ -86,7 +85,7 @@ def test_every_vllm_gpu_in_a_profile_gets_a_derived_requirement(lm):
     for name, p in lm.profiles.items():
         vllm_gpus = {int(g) for svc, gpus in (p.get("gpu_assignment") or {}).items()
                      if svc.startswith("vllm-") for g in gpus}
-        assert vllm_gpus <= set(lm.main._vllm_gpu_fractions(p)), name
+        assert vllm_gpus <= set(lm.main.activation_gates._vllm_gpu_fractions(p)), name
 
 
 def free_at_boundary(h, name, delta):
@@ -98,13 +97,13 @@ def free_at_boundary(h, name, delta):
     fractions = EXPECTED_FRACTIONS[name]
     own = {int(i) for i in p["exclusive_gpus"]} | {
         int(i) for gpus in (p.get("gpu_assignment") or {}).values() for i in gpus}
-    fixed = h.main._fixed_vram_gb(p)
+    fixed = h.main.activation_gates._fixed_vram_gb(p)
     # NVML figures reach the gate rounded to 0.1 GiB, so the least a card can
     # report and be accepted is that figure rounded up to the next 0.1
     # (vllm-embed's 1.92 - 0.1 on GPU1 would round down to 1.8).
     return [0 if i not in own
             else (math.ceil(round((fractions[i] * CARD + fixed.get(i, 0.0)
-                                   - h.main.VLLM_ROUNDING_SLACK_GB) * 10, 6)) / 10 + delta)
+                                   - h.main.activation_gates.VLLM_ROUNDING_SLACK_GB) * 10, 6)) / 10 + delta)
             if i in fractions
             else CARD
             for i in range(4)]
@@ -143,10 +142,10 @@ def test_unreadable_compose_falls_back_to_the_whole_card_share(lm, monkeypatch, 
     rather than none."""
     monkeypatch.setattr(lm.main.secrets_api, "COMPOSE_DIR", tmp_path)
     profile = lm.profiles["inference-huihui-4gpu"]
-    assert lm.main._vllm_gpu_fractions(profile) == {}
+    assert lm.main.activation_gates._vllm_gpu_fractions(profile) == {}
     lm.set_free([24, 24, 21.0, 24])  # fine for vLLM (19.7), short of the 21.5 share
-    reason = lm.main._check_vram("inference-huihui-4gpu", profile, lm.main.get_gpu_telemetry(),
-                                 outgoing_running=False)
+    reason = lm.main.activation_gates._check_vram("inference-huihui-4gpu", profile, lm.main.get_gpu_telemetry(),
+                                                  outgoing_running=False)
     assert reason and "GPU2" in reason
 
 
@@ -164,19 +163,19 @@ def test_the_loadouts_with_room_include_whisper_on_gpu2(lm, name):
     assert p["gpu_assignment"]["whisper"] == ["2"]
     import config
     assert config.GPU_ASSIGNMENT["whisper-stt"] == [2]
-    assert lm.main._fixed_vram_gb(p) == {2: WHISPER_GB}
+    assert lm.main.activation_gates._fixed_vram_gb(p) == {2: WHISPER_GB}
 
 
-@pytest.mark.parametrize("name", ["inference-pair-a", "inference-pair-b", "dual-stack",
+@pytest.mark.parametrize("name", ["inference-pair-a", "inference-pair-b",
                                   "image-studio", "training-lora-text", "idle"])
 def test_the_other_loadouts_do_not_include_whisper(lm, name):
     p = lm.profiles[name]
     assert "whisper" not in (p.get("services") or [])
-    assert lm.main._fixed_vram_gb(p) == {}
+    assert lm.main.activation_gates._fixed_vram_gb(p) == {}
 
 
 def test_whisper_is_not_counted_as_vllm_and_the_fractions_are_unchanged(lm):
-    got = lm.main._vllm_gpu_fractions(lm.profiles["inference-huihui-fp8-dual"])
+    got = lm.main.activation_gates._vllm_gpu_fractions(lm.profiles["inference-huihui-fp8-dual"])
     assert got == pytest.approx(EXPECTED_FRACTIONS["inference-huihui-fp8-dual"])
 
 

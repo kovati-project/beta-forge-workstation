@@ -1,24 +1,6 @@
 import { Panel } from '../../Panel';
 
 export function HelpOperations() {
-  const diagnosticChecks = [
-    'CPU load within acceptable range',
-    'Available RAM above threshold',
-    'Disk usage below 90%',
-    'All required containers running',
-    'GPU temperatures normal',
-    'VRAM usage not critically high',
-    'Network interfaces reachable',
-    'MinIO (S3) accessible',
-    'Qdrant accessible',
-    'PostgreSQL accessible',
-    'Authentik accessible',
-    'Caddy reverse proxy healthy',
-    'Prometheus scraping endpoints',
-    'DCGM exporter active',
-    'vLLM endpoints responding',
-  ];
-
   return (
     <div className="help-section">
       <div className="help-section-header">
@@ -32,7 +14,7 @@ export function HelpOperations() {
         <div className="help-body">
           <p>A quick-glance summary of overall system state:</p>
           <ul>
-            <li><strong>Status indicator</strong> — green (healthy) or red (error). Driven by the diagnostic check results.</li>
+            <li><strong>Status indicator</strong> — Healthy when Docker answers and the data disk is less than 90% full; Degraded when one of those fails, and Unknown when the disk cannot be read. The reasons are listed under it.</li>
             <li><strong>Uptime</strong> — time since the workstation last booted, shown in days, hours, and minutes</li>
             <li><strong>Disk usage gauge</strong> — percentage of total storage consumed</li>
             <li><strong>Last updated</strong> — when the health status was last refreshed</li>
@@ -42,7 +24,7 @@ export function HelpOperations() {
 
       <Panel title="Services Tab">
         <div className="help-body">
-          <p>Lists all running services with per-service restart controls. Use this tab to restart a specific service without cycling it through the Tools page.</p>
+          <p>Lists every service the compose files define, with its status and a restart control. GPU services (run by loadouts) and the Loadout Manager itself cannot be restarted here. Use this tab to restart a specific service without cycling it through the Tools page.</p>
           <div className="help-tip">
             <strong>When to restart:</strong> If a service's log shows repeated errors, a crash loop, or if the service is responding slowly and you want to clear its state, a restart is the first remedy to try.
           </div>
@@ -52,31 +34,27 @@ export function HelpOperations() {
 
       <Panel title="Diagnostics Tab">
         <div className="help-body">
-          <p>Runs 25 automated health checks across the system and shows pass/fail status for each. Run diagnostics when something feels wrong but you don't know where to start.</p>
-          <p>Checks include:</p>
+          <p>Runs three checks and shows pass, fail or unknown for each:</p>
           <ul>
-            {diagnosticChecks.map((c) => (
-              <li key={c}>{c}</li>
-            ))}
-            <li>…and 10 more network and service-specific checks</li>
+            <li>GPU memory: the GPUs can be read</li>
+            <li>Docker daemon: it answers</li>
+            <li>Storage capacity: the data disk is less than 90% full</li>
           </ul>
-          <p>A failing check includes a brief explanation of what failed and how to resolve it. Fix the underlying issue and re-run diagnostics to verify.</p>
+          <p>Each line says what was measured, or why it failed. For the services, databases and backups, run <span className="help-code">bash scripts/healthcheck.sh</span> on the host.</p>
         </div>
       </Panel>
 
       <Panel title="Runbook Tab">
         <div className="help-body">
-          <p>Contains step-by-step recovery procedures for common failure scenarios. The runbook is pulled from <span className="help-code">docs/troubleshooting-runbook.md</span> and covers:</p>
+          <p>A short runbook for this host. The Loadout Manager writes it from <span className="help-code">loadout-manager/profiles.yaml</span> and the compose files, so loadouts, services and ports match what is deployed. It covers:</p>
           <ul>
-            <li>Service won't start</li>
-            <li>vLLM OOM (out of memory) errors</li>
-            <li>GPU not detected after reboot</li>
-            <li>Authentik login broken</li>
-            <li>MinIO unreachable</li>
-            <li>Training job crashed mid-run</li>
-            <li>Docker compose stack diverged from expected state</li>
+            <li>Startup sequence</li>
+            <li>Loadouts, with their services and GPUs</li>
+            <li>Services and their ports</li>
+            <li>Common tasks and maintenance</li>
+            <li>Troubleshooting, one line per problem</li>
           </ul>
-          <p>Each procedure is numbered and self-contained — follow the steps in order before escalating.</p>
+          <p>Step-by-step recovery procedures (a service that does not start, out of memory, an NVLink fault, a broken login) are in <span className="help-code">docs/troubleshooting-runbook.md</span> in the repository.</p>
         </div>
       </Panel>
 

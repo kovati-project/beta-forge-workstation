@@ -20,6 +20,7 @@ import pytest
 from conftest import ENV_SAMPLE
 
 OLD = {"at": "2026-01-02T03:04:05Z", "all_services_recreated": True}
+INCOMPLETE = {**OLD, "all_services_recreated": False}
 
 
 @pytest.fixture
@@ -51,9 +52,23 @@ def _stored(rot):
     return json.loads(rot.times.read_text()) if rot.times.exists() else {}
 
 
-def _seed_record(rot, *keys):
+def _seed_record(rot, *keys, record=OLD):
     rot.times.parent.mkdir(parents=True, exist_ok=True)
-    rot.times.write_text(json.dumps({k: OLD for k in keys}))
+    rot.times.write_text(json.dumps({k: record for k in keys}))
+
+
+def _fail_write(monkeypatch, rot, nth):
+    """The ``nth`` write of the times file (1-based) finds the disk full."""
+    real, writes = os.replace, []
+
+    def replace(src, dst):
+        if str(dst) == str(rot.times):
+            writes.append(dst)
+            if len(writes) == nth:
+                raise OSError(28, "No space left on device")
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
 
 
 def _env(rot):
@@ -286,3 +301,58 @@ def test_a_failed_write_keeps_the_old_file_and_the_rotation_succeeds(rot, monkey
     assert _env(rot)["MINIO_ROOT_PASSWORD"] != before
     assert _stored(rot) == {"MINIO_ROOT_PASSWORD": OLD}
     assert [p.name for p in rot.times.parent.iterdir() if p.name.endswith(".tmp")] == []
+
+
+# ── only the rotation a record belongs to may complete it ───────────────────
+
+@pytest.mark.parametrize("now", [None, OLD["at"]], ids=["later", "same second"])
+def test_an_unwritten_rotation_does_not_complete_the_previous_one(rot, monkeypatch, now):
+    """record_rotated cannot write, record_recreated could: the record left is
+    the previous rotation's, also when both fall in the same second."""
+    if now:
+        class Stopped(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.strptime(OLD["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=tz)
+        monkeypatch.setattr(rot.rotation_times, "datetime", Stopped)
+    _seed_record(rot, "MINIO_ROOT_PASSWORD", record=INCOMPLETE)
+    _fail_write(monkeypatch, rot, 1)
+    assert _rotate(rot, "MINIO_ROOT_PASSWORD")["status"] == "rotated"
+    assert _stored(rot) == {"MINIO_ROOT_PASSWORD": INCOMPLETE}
+
+
+def test_rotate_all_completes_only_the_records_it_wrote(rot, monkeypatch):
+    _seed_record(rot, *rot.secrets.MANAGED_SECRETS, record=INCOMPLETE)
+    _fail_write(monkeypatch, rot, 1)       # the first key's record_rotated
+    since = datetime.now(timezone.utc)
+    body = rot.client.post("/api/secrets/rotate-all").json()
+    assert body["status"] == "rotated"
+    first, *others = body["rotated"]
+    assert others
+    stored = _stored(rot)
+    assert stored[first] == INCOMPLETE
+    for key in others:
+        assert _is_recent(stored[key]["at"], since), key
+        assert stored[key]["all_services_recreated"] is True, key
+
+
+def test_a_record_replaced_during_the_recreate_is_left_alone(rot, monkeypatch):
+    """E.g. the file restored from a backup while the services were recreated."""
+    async def restored(consumers):
+        _seed_record(rot, "MINIO_ROOT_PASSWORD", record=INCOMPLETE)
+        return [{"service": service, "status": "recreated"} for _, service, _ in consumers]
+
+    monkeypatch.setattr(rot.secrets, "recreate_consumers", restored)
+    _rotate(rot, "MINIO_ROOT_PASSWORD")
+    assert _stored(rot) == {"MINIO_ROOT_PASSWORD": INCOMPLETE}
+
+
+def test_the_new_file_is_on_disk_before_it_replaces_the_old_one(rot, monkeypatch):
+    calls, fsync, replace = [], os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (calls.append(("fsync", os.fstat(fd).st_ino)),
+                                                 fsync(fd)))
+    monkeypatch.setattr(os, "replace", lambda src, dst: (
+        calls.append(("replace", os.stat(src).st_ino)) if str(dst) == str(rot.times) else None,
+        replace(src, dst)))
+    rot.rotation_times.record_rotated("MINIO_ROOT_PASSWORD")
+    assert calls == [("fsync", rot.times.stat().st_ino), ("replace", rot.times.stat().st_ino)]

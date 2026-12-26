@@ -1,10 +1,33 @@
 # TASK-114 — Validate Caddy forward-auth protects service endpoints end-to-end
 
+**Re-checked 2026-12-25 against main at `eb62b903`, from code only.** No host, docker or GPU
+was touched. "Fixed" means fixed in code (and covered by tests where named), not validated
+on the workstation. The current status is in the next section; everything from "Original
+findings" on is kept as history.
+
 **Issue:** #50
+
+## Current status (2026-12-25)
+
+| Item | Status | Fixed by | Code on main |
+|------|--------|----------|--------------|
+| TLS handshake on 443 fails (alert 80) | Fixed in code; **needs a host check** | `a5a82630` | `configs/caddy/Caddyfile.security` 19-20 (`default_sni`, `fallback_sni`), 66 (`ai.local, localhost`), 604-607 (HTTPS catch-all, 404); CI `.github/workflows/caddy.yml` runs `caddy validate` and route tests against real Caddy |
+| `deploy-phase13.sh` does not deploy the Caddyfile (#62) | Fixed | `a5a82630` (#62 closed) | `scripts/deploy-phase13.sh` 111-137 copies and validates it |
+| Forward-auth protects the endpoints | Fixed in code; **needs a host check** with real Authentik | `a5a82630`, later Caddy PRs (#192 and others) | `test_caddyfile_routes.py::test_every_proxied_route_still_requires_forward_auth`, `test_caddy_dify_routes.py`, `test_caddy_langfuse_routes.py`, `test_caddy_llm_routes.py`; #50 is still open for the live check |
+| Service ports reachable directly, bypassing Caddy | Partly fixed; the rest **needs a host check** | #257, #470 (#213), #476 (#474) | services without a login are on `127.0.0.1`; the rest wait on UFW (TASK-071, #33) |
+| Caddy version and `/data/caddy/certs` writable on the host | **Needs a host check** | - | compose pins `caddy:2.11.9-alpine` (`docker/compose.caddy.yml` 19) |
+
+---
+
+## Original findings (history)
+
+Written before the fixes above. Line numbers, counts and "defect" wording describe the
+code and the host at that time.
+
 **Result: FAIL** — forward-auth cannot be tested because **Caddy's TLS listener is
 broken**. The entire proxied surface is unreachable.
 
-## Evidence
+### Evidence
 
 Port 80 is alive and doing what it should — redirecting to HTTPS:
 
@@ -27,7 +50,7 @@ TLS alert 80 is `internal_error` — the server aborting the handshake itself, n
 certificate-trust rejection on the client side (which `-k` would have suppressed
 anyway).
 
-## Why this blocks the task
+### Why this blocks the task
 
 Every service Caddy fronts is reached over 443. With the handshake failing, no
 request ever reaches the forward-auth directive, so there is nothing to observe: no
@@ -39,7 +62,7 @@ entry point serves nothing at all, while the individual service ports remain dir
 reachable on the LAN (3000, 3001, 8800, 9091 and the rest are all listening). Whatever
 protection forward-auth is meant to provide, it is not currently in the path.
 
-## Relationship to the prior fix
+### Relationship to the prior fix
 
 `docs/authentik-caddy-debug-handoff.md` records Authentik and Caddy being
 root-caused and fixed on 2026-06-29 (`authentik` missing `command: server`,
@@ -51,12 +74,12 @@ Note also #62 — `deploy-phase13.sh` never copies `Caddyfile.security` to
 `/data/caddy/Caddyfile` — which means the running config may not be the hardened one
 at all. That is a plausible cause worth checking first.
 
-## Verdict
+### Verdict
 
 Fails, blocked. Fix the 443 handshake before this validation can proceed. Start with
 #62, since a config that was never deployed is the cheapest explanation.
 
-## Resolution
+### Resolution
 
 **Root cause (reproduced):** SNI mismatch, not a missing or undeployed config. The
 `301 ... Location: https://localhost/` in the evidence is the `permanent` redirect

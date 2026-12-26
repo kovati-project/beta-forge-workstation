@@ -29,7 +29,7 @@ RESERVE = 0.5
 
 @pytest.fixture(autouse=True)
 def _pin_reserve(lm, monkeypatch):
-    monkeypatch.setattr(lm.main, "VRAM_RESERVE_GB_PER_GPU", RESERVE)
+    monkeypatch.setattr(lm.main.activation_gates, "VRAM_RESERVE_GB_PER_GPU", RESERVE)
 
 
 def threshold(h, name, required):
@@ -49,7 +49,6 @@ GATED = [
     ("inference-pair-a", 44),
     ("inference-pair-b", 44),
     ("inference-4gpu", 88),
-    ("dual-stack", 96),
     ("image-studio", 72),
     ("training-lora-image", 48),
     ("training-lora-text", 90),
@@ -196,7 +195,7 @@ def test_gate_counts_only_the_profiles_exclusive_gpus(lm):
 
 
 @pytest.mark.parametrize("active,target", [
-    ("inference-pair-a", "image-studio"),        # inference -> image studio
+    ("inference-pair-a", "inference-pair-b"),    # one inference loadout -> another
     ("training-lora-text", "training-lora-text"),  # plain restart of the active profile
 ])
 def test_vram_held_by_the_outgoing_profile_does_not_block_the_switch(lm, active, target):
@@ -207,7 +206,7 @@ def test_vram_held_by_the_outgoing_profile_does_not_block_the_switch(lm, active,
     set_free_after_down(lm, 24)
     r = lm.activate(target)
     assert r.status_code == 200, "teardown would have freed this VRAM"
-    # One `up` per compose file of the target (image-studio has two).
+    # One `up` per compose file of the target.
     assert len(lm.docker.starts) == len(lm.profiles[target]["compose_files"])
     assert lm.state["active_profile"] == target
     assert lm.state["last_error"] is None
@@ -232,16 +231,21 @@ def test_whole_card_requirements_refuse_more_than_the_reserve_in_use(lm, name):
     assert lm.docker.writes == []
 
 
-def test_restart_of_a_96gb_profile_succeeds_with_realistic_free_memory(lm):
+def test_restart_of_a_96gb_profile_succeeds_with_realistic_free_memory(lm, monkeypatch):
     """Review item 5: the capacity pre-check and the post-teardown check must
     agree, or a 96 GB switch tears down the running profile and is then always
     refused."""
-    lm.make_active("dual-stack")
+    # Every GB of four cards. No built-in that starts vLLM on all of them asks for
+    # exactly that any more (`dual-stack` did, #18).
+    profiles = lm.main.load_profiles()
+    profiles["inference-huihui-fp8-dual"]["vram_required_gb"] = 96
+    monkeypatch.setattr(lm.main, "load_profiles", lambda: profiles)
+    lm.make_active("inference-huihui-fp8-dual")
     lm.set_free(1)
     set_free_after_down(lm, 23.6)  # what an empty 24 GB card typically reports
-    assert lm.activate("dual-stack").status_code == 200
+    assert lm.activate("inference-huihui-fp8-dual").status_code == 200
     assert len(lm.docker.starts) == 1
-    assert lm.state["active_profile"] == "dual-stack"
+    assert lm.state["active_profile"] == "inference-huihui-fp8-dual"
 
 
 def test_outgoing_profile_still_holding_vram_after_teardown_aborts_the_start(lm):
@@ -250,7 +254,7 @@ def test_outgoing_profile_still_holding_vram_after_teardown_aborts_the_start(lm)
     teardown. If the memory is still taken then, nothing is started."""
     lm.make_active("inference-pair-a")
     lm.set_free([1, 1, 1, 1])  # and it stays taken after `down`
-    assert lm.activate("image-studio").status_code == 200
+    assert lm.activate("inference-pair-b").status_code == 200
     assert len(lm.docker.downs) == 3
     assert lm.docker.starts == []
     assert lm.state["active_profile"] is None

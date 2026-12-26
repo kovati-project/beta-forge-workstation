@@ -14,7 +14,7 @@ PHASE13_NETWORKS=(ai-workstation ai-loadout ai-auth ai-auth-backend)
 PHASE13_INTERNAL_NETWORKS=(ai-auth-backend)
 # Dify's networks, only there when Dify is deployed; all must be internal. These are
 # the compose keys: the network is <project>_<key>, and COMPOSE_PROJECT_NAME changes
-# the project, so they are found by compose's label.
+# the project. Either one existing means Dify is deployed, so the other is expected.
 PHASE13_DIFY_NETWORKS=(dify-internal dify-backend)
 
 # network_listed <name> <list>: is exactly this name a line of
@@ -29,7 +29,31 @@ network_internal() {
 }
 
 # dify_network_names <compose key>: the names of the networks compose created for
-# it, one per line, none when there is no Dify; fails when docker cannot be asked.
+# it, one per line, none when there are none; fails when docker cannot be asked.
+# The label alone also matches another project's network that has this key under a
+# name of its own, so the name must be <project>_<key> too.
 dify_network_names() {
-    docker network ls --filter "label=com.docker.compose.network=$1" --format '{{.Name}}' 2>/dev/null
+    local listed name project
+    listed=$(docker network ls --filter "label=com.docker.compose.network=$1" \
+        --format '{{.Name}} {{.Label "com.docker.compose.project"}}' 2>/dev/null) || return 1
+    while read -r name project; do
+        if [[ -n "$project" && "$name" == "${project}_$1" ]]; then echo "$name"; fi
+    done <<< "$listed"
+}
+
+# find_dify_networks: sets DIFY_FOUND (network names), DIFY_MISSING (keys with no
+# network) and DIFY_UNKNOWN (keys docker could not be asked about). DIFY_FOUND empty
+# means Dify is not deployed; otherwise a missing key is a partly deployed Dify.
+find_dify_networks() {
+    local key names net
+    DIFY_FOUND=() DIFY_MISSING=() DIFY_UNKNOWN=()
+    for key in "${PHASE13_DIFY_NETWORKS[@]}"; do
+        if ! names=$(dify_network_names "$key"); then
+            DIFY_UNKNOWN+=("$key")
+        elif [[ -z "$names" ]]; then
+            DIFY_MISSING+=("$key")
+        else
+            while IFS= read -r net; do DIFY_FOUND+=("$net"); done <<< "$names"
+        fi
+    done
 }

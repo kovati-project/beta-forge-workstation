@@ -13,7 +13,7 @@ export function LLMTracesSection() {
   const [revealedId, setRevealedId] = useState(null);
   const [filters, setFilters] = useState({
     model: '',
-    latency_min: 0,
+    min_latency: 0,
   });
 
   // Typing in a filter box asks once the typing pauses (TRACE_FILTER_DEBOUNCE_MS),
@@ -82,7 +82,7 @@ export function LLMTracesSection() {
             onChange={(e) =>
               setFilters((p) => ({
                 ...p,
-                latency_min: parseFloat(e.target.value) || 0,
+                min_latency: parseFloat(e.target.value) || 0,
               }))
             }
           />

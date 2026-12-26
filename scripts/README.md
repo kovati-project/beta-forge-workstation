@@ -47,16 +47,18 @@ git clone git@github.com:kovati-project/beta-forge-workstation.git /srv/src/src/
 cd /srv/src/src/beta-workstation
 
 # 2. Run the three pre-flight steps in order
-bash scripts/init-secrets.sh      # generate all secrets, patch compose files
+bash scripts/init-secrets.sh      # write docker/.env, render init.sql and the SearXNG settings
 bash scripts/setup-storage.sh     # create /data/ directory tree (requires sudo)
 bash scripts/deploy-all.sh        # deploy phases 03–14
 ```
 
-`deploy-all.sh` guards itself — it exits with a clear error if secrets are still at defaults or `/data/` doesn't exist.
+`deploy-all.sh` guards itself: it exits with a clear error if `docker/.env` or `/data/models/vllm` does not exist.
 
 ---
 
 ## Deployment scripts
+
+`bash scripts/<name>.sh --help` (or `-h`) prints a usage text and changes nothing. **Not in every script yet:** those in the `NOT_DONE` list of `scripts/tests/test-script-help.sh` do not look for it, so `--help` runs them. A new script uses `scripts/lib/args.sh`; CI runs that test over every `scripts/*.sh`.
 
 ### Orchestration
 
@@ -108,13 +110,13 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | ----- | ------ | -------- |
 | 02 — Host OS & Driver Baseline | `deploy-phase02.sh`, reboot when it says so, then `deploy-phase02.sh --post-reboot`: packages, NVIDIA driver, CUDA, Docker with the NVIDIA toolkit, NCCL, storage layout | — |
 
-### Phase setup scripts (run automatically by deploy)
+### Phase setup scripts
 
 | Script | Purpose |
 | ------ | ------- |
-| `setup-storage-phase04.sh` | Create `/data/` subdirs for ComfyUI models |
-| `setup-storage-phase07.sh` | Create `/data/` subdirs for training checkpoints |
-| `setup-phase08.sh` | Pre-deploy setup for n8n and MCP servers |
+| `setup-storage-phase04.sh` | Create `/data/` subdirs for ComfyUI models; run by `deploy-phase04.sh` when they are missing |
+| `setup-storage-phase07.sh` | Create `/data/` subdirs for datasets, checkpoints and notebooks; run by `deploy-phase07.sh` |
+| `setup-phase08.sh` | Pre-deploy setup for n8n and MCP servers; no deploy script runs it, run it by hand before `deploy-phase08.sh` |
 
 ### Run by hand
 
@@ -139,11 +141,12 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | `deploy-ui.sh` | Build the React UI, then rebuild and restart the loadout-manager container (`--build-only`, `--docker-only`). Does not restart it while a loadout switch is running |
 | `test-coding-agent.ps1` | From a Windows client: smoke test of the coding stack (model and context window, tool calls, autocomplete, embeddings, speed, OpenHands settings) |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
-| `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` to MinIO |
+| `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` and the LoRAs in `/data/models/comfyui/loras/` to MinIO |
 | `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch; also reports Postgres roles that reject their `docker/.env` password. Exits 1 on an unfinished write of `docker/.env` (a `docker/.env.bak-write-*` that differs from it), as it does for a vLLM container that would be recreated, a project mismatch or a rejected password that a service uses; 2 on usage errors, an env file it cannot read or a missing docker |
 | `enable-gpu-persistence.sh` | Keep NVIDIA persistence mode on through the distro `nvidia-persistenced` with a drop-in. Dry run by default, `--apply` to change the host *(sudo)* |
+| `check-nvlink.sh` | Read-only: does every GPU have its 4 NVLink links up (`--links N` for another count)? Exits 0 when all are active, 1 when a link is down or a GPU's status cannot be read, 2 when nvidia-smi is missing, fails or lists no GPU. `deploy-phase02.sh --post-reboot` runs it and warns on a non-zero exit |
 | `install-backup-timer.sh` | Install the nightly `backup.sh` systemd timer (`--remove` to delete it) *(sudo)* |
-| `release.sh` | Release helper: `check`, `bump X.Y.Z`, `notes`, `tag`; local only, see `docs/releasing.md` |
+| `release.sh` | Release helper: `check`, `bump X.Y.Z`, `changelog` (joins `changelog.d/` into `CHANGELOG.md`), `notes`, `tag`; local only, see `docs/releasing.md` |
 
 ```bash
 # Common one-liners
@@ -174,7 +177,9 @@ python3 -m venv ~/.local/share/beta-forge/ingest-venv
 ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py                # ingest /data/documents/
 ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py notes.md report.pdf --collection documents
 
-pip3 install -q pyaudio websockets
+# whisper-realtime.py: distro packages (PEP 668 hosts refuse pip into the system Python).
+# From a client machine, open the SSH tunnel described at the top of the script first.
+sudo apt install -y python3-pyaudio python3-websockets
 python3 scripts/whisper-realtime.py      # live speech transcription
 ```
 
@@ -189,20 +194,27 @@ These steps cannot be automated — visit each URL after `deploy-all.sh` complet
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `https://ai.local/n8n/` | Complete first-run owner setup at once (needs the hosts entry, see the main README) |
 | Langfuse | `https://langfuse.ai.local` | Create the first account; sign-up is off by default ([how](../docs/runbooks/caddy-subpaths.md#langfuse-accounts)) |
-| Grafana | `http://<WORKSTATION_HOST>:3001` | Import dashboards 12239, 1860, 893 |
+| Grafana | `http://<WORKSTATION_HOST>:3001` | Nothing required: the GPU (12239) and host (1860) dashboards are provisioned in the Kovati folder; import 893 if you want per-container panels |
 
 ---
 
 ## Model downloads (run in background while services start)
 
+Ubuntu 26.04 refuses `pip install` into the system Python (PEP 668), so `huggingface-cli` comes from a private venv that `scripts/lib/hf-hub.sh` sets up. Source it in the shell you download from (it needs `python3-venv`):
+
 ```bash
+cd /srv/src/src/beta-workstation
+source scripts/lib/hf-hub.sh && ensure_hf_hub
+
 # vLLM — Qwen2.5 32B for pair A (GPU 0+3)
 huggingface-cli download Qwen/Qwen2.5-32B-Instruct \
   --local-dir /data/models/vllm/qwen2.5-32b --exclude '*.gguf'
-ln -sf /data/models/vllm/qwen2.5-32b /data/models/vllm/current
+ln -sfn qwen2.5-32b /data/models/vllm/current
 
 # vLLM — Qwen3.8-27B for the default 4-GPU stack (deploy-phase03.sh does this)
 huggingface-cli download Qwen/Qwen3.8-27B-FP8   --local-dir /data/models/vllm/qwen3.8-27b-fp8 --exclude '*.gguf'
 ln -sfn qwen3.8-27b-fp8 /data/models/vllm/large
 # nomic-embed-text (vllm-embed) downloads itself into /data/models/hf-cache
 ```
+
+`bash scripts/update-system.sh model-add <org/repo> [local-name]` does the venv setup and the download in one step.
