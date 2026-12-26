@@ -15,6 +15,7 @@ import { errorDetail } from '../utils/apiErrors';
 import {
   TOOLS_RESTART, isPageActionRunning, pageActionProgress, pageActionsSnapshot, subscribeServiceProgress,
 } from '../utils/serviceActions';
+import { scrollBehavior } from '../utils/motion';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
@@ -261,7 +262,7 @@ function ServiceCardInner({
   const showRestart = restartable && (restarting || RESTARTABLE.has(service.status));
 
   useEffect(() => {
-    if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: scrollBehavior() });
   }, [focused]);
 
   const handleToggle = async (checked) => {
