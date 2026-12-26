@@ -451,10 +451,16 @@ export const networkNoCaddy = () => ({
 
 // ── resources (api/models.py, api/storage.py, api/vectors.py) ───────────────
 
+// api/models.py _not_mounted_message, for a model outside the vLLM model directory
+export const NOT_MOUNTED = 'vLLM cannot load this model: the vLLM containers mount only /data/models/vllm. '
+  + 'Remove the link to it first, if there is one (a registered model is a link), '
+  + 'then move the model folder under /data/models/vllm and load it';
+
 export const vllmLocal = () => ({
   models: [
-    { name: 'qwen3.8-27b', size_gb: 54.2, registered_from: null },
-    { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: '/data/checkpoints/huihui' },
+    { name: 'qwen3.8-27b', size_gb: 54.2, registered_from: null, warning: null },
+    { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: null, warning: null },
+    { name: 'run-6-final', size_gb: 3.1, registered_from: '/data/checkpoints/run-6/final', warning: NOT_MOUNTED },
   ],
   slots: { 'pair-a': 'qwen3.8-27b', 'pair-b': null, '4gpu': 'qwen3.8-27b' },
   incomplete: [],
@@ -464,8 +470,9 @@ export const vllmLocal = () => ({
 export const localModels = () => ({
   roots: ['/data/models', '/data/checkpoints'],
   models: [
-    { name: 'vllm-qwen3.8-27b', path: '/data/models/vllm/qwen3.8-27b', root: '/data/models', format: 'hf', size_gb: 54.2, registerable: true, registered_as: 'qwen3.8-27b' },
-    { name: 'run-7-final', path: '/data/checkpoints/run-7/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: null },
+    { name: 'vllm-qwen3.8-27b', path: '/data/models/vllm/qwen3.8-27b', root: '/data/models', format: 'hf', size_gb: 54.2, registerable: true, registered_as: 'qwen3.8-27b', warning: null },
+    { name: 'run-6-final', path: '/data/checkpoints/run-6/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: 'run-6-final', warning: NOT_MOUNTED },
+    { name: 'run-7-final', path: '/data/checkpoints/run-7/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: null, warning: NOT_MOUNTED },
   ],
 });
 

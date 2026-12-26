@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { getLocalModels, registerLocalModel } from '../../utils/resourcesAPI';
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
+import { distinctWarnings } from '../../utils/models';
+import { WarningLine, WarningNotes } from './ModelWarnings';
 import { errorNotice } from '../../utils/apiErrors';
 import { useDialogs } from '../../hooks/useDialogs';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
@@ -63,7 +65,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
     try {
       const result = await registerLocalModel(m.path, name);
       const said = result?.warning ? `Registered "${name}". ${result.warning}` : null;
-      setWarning(said);
+      setWarning(said && { said, text: result.warning });
       await rescan();
       onRegistered?.();
       if (said) notifyIfGone(said, { kind: 'warning' });
@@ -76,6 +78,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
     }
   };
 
+  const warnings = distinctWarnings(data?.models);
   const roots = data?.roots?.length ? data.roots : ['/data/models', '/data/checkpoints'];
   let emptyText = `No models found under ${roots.join(' or ')}`;
   if (scanning) emptyText = 'Scanning…';
@@ -103,7 +106,9 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
       {error && (
         <div key={failed.key('error')} className="error-message" role={failed.role('error')}>{error}</div>
       )}
-      <LiveStatus className="warning-banner">{warning}</LiveStatus>
+      <LiveStatus className="warning-banner">{warning?.said}</LiveStatus>
+      {/* Not twice: Register's answer above may be saying the same. */}
+      <WarningNotes warnings={warnings} shown={warning?.text} />
 
       <table className="models-table">
         <thead>
@@ -160,6 +165,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
                       —
                     </span>
                   )}
+                  {m.warning && <WarningLine warnings={warnings} warning={m.warning} />}
                 </td>
               </tr>
             ))
