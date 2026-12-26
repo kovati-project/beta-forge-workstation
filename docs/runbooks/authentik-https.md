@@ -129,3 +129,226 @@ redirects to it.
   health and validation scripts probe `http://localhost:9080`.
 - The `/if/*` route on `ai.local` (initial setup without auth) is now redundant
   with `auth.ai.local` and can be removed in a later change.
+
+## Open WebUI single sign-on (OIDC, optional)
+
+**Tracks:** #452. **Off by default.** Without the `WEBUI_OIDC_*` keys in
+`docker/.env`, Open WebUI behaves as before.
+
+`webui.ai.local` asks for a login twice: Authentik (Caddy forward auth), then Open
+WebUI's own form. With OIDC, the form gets a **Continue with Authentik** button
+which uses the Authentik session you already have, with no second password. It is
+still one click: Open WebUI v0.13.5 only redirects by itself when the password form
+is disabled, and this setup keeps the form.
+
+No request header is trusted (`open-webui` shares the `ai-workstation` network, so
+any container there could send one). Caddy and the forward auth are unchanged.
+
+The variable names and the behaviour described here were read from the Open WebUI
+`v0.13.5` source. **The sign-in has not been run against a live Authentik**, so do
+the checks in step 6.
+
+Steps marked **[SECRETS]** show or handle a secret.
+
+### Before you start
+
+- The HTTPS procedure above is applied (the embedded outpost's `authentik_host` is
+  `https://auth.ai.local/`).
+- Clients open Open WebUI as `https://webui.ai.local`. SSO does not work through
+  `http://<host>:3000`; the password login there is unchanged.
+- In Open WebUI, **Admin Panel > Settings > General > WebUI URL** is empty or
+  `https://webui.ai.local`. A different saved value is where you land after SSO.
+
+### 1. Match the email addresses first
+
+SSO links accounts **by email address**. Note the address of your Open WebUI admin
+account (**Admin Panel > Users**; `WEBUI_ADMIN_EMAIL` is only what a fresh install
+used, default `admin@kovati.local`). Then give your Authentik user that address
+(**Directory > Users > edit**), or change the Open WebUI account's address to the
+Authentik one.
+
+Do this before step 5. With a different address you do not reach your account:
+sign-in is refused, or, with sign-up enabled, you get a second, empty, non-admin
+account. The password form keeps working, so you can sign in, delete that account
+(**Admin Panel > Users**) and fix the address.
+
+Linking by email trusts the address Authentik sends, and Open WebUI v0.13.5 does
+not check that it was verified. While `WEBUI_OIDC_MERGE_ACCOUNTS_BY_EMAIL` is on,
+any Authentik user who may use the application and has the address of an existing
+Open WebUI account gets that account, **also after its owner has linked it**.
+**Authentik does not require email addresses to be unique.** Before you turn it on:
+
+- In **Directory > Users**, search for your admin address (and the address of every
+  other Open WebUI account). No other user in a group you bind in step 2 may have it.
+- No enrollment flow (**Flows and Stages > Flows**, designation Enrollment) and no
+  social-login source (**Directory > Federation and Social login**) may put users
+  into those groups.
+- In **System > Settings**, **Allow users to change email** is off (Authentik's
+  default), or a user could set yours.
+
+Turn it off again as soon as the existing users have linked (step 7).
+
+### 2. [SECRETS] Authentik: provider and application
+
+In `https://auth.ai.local/if/admin/`:
+
+1. **Applications > Providers > Create > OAuth2/OpenID Provider**:
+
+   | Field | Value |
+   |---|---|
+   | Name | `Open WebUI` |
+   | Authorization flow | `default-provider-authorization-implicit-consent` |
+   | Client type | Confidential |
+   | Redirect URIs | mode **Strict**: `https://webui.ai.local/oauth/oidc/login/callback` |
+   | Signing Key | `authentik Self-signed Certificate` |
+   | Subject mode | based on the user's hashed ID (default). Changing it later unlinks every account |
+   | Scopes | `openid`, `email`, `profile` (default) |
+
+   Note the **Client ID** and the **Client Secret**.
+2. **Applications > Applications > Create**: name `Open WebUI`, slug `open-webui`,
+   provider `Open WebUI`.
+3. Open the application, **Policy / Group / User Bindings**, and bind the groups
+   that may use it (for example `User`, `Developer` and `Administrator`). **Add your
+   own user to one of them.** An application with no binding is open to every
+   Authentik user.
+
+### 3. Let the container reach and trust `auth.ai.local`
+
+Open WebUI fetches the discovery document and the token from the same
+`https://auth.ai.local` your browser uses. It needs the name (set in step 5) and
+Caddy's internal root certificate.
+
+**Side effect of `WEBUI_OIDC_HOST`:** it **removes the name `host.docker.internal`**
+from Open WebUI (the one `extra_hosts` entry then names `auth.ai.local` instead).
+Connections, Tools or Functions saved in the admin UI that use that name stop
+working. Look for it first (**Admin Panel > Settings**, the connection and tool
+pages; **Workspace > Tools** and **Admin Panel > Functions**) and put the address it
+stood for instead, normally `172.17.0.1`:
+`docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'`.
+
+Put a bundle of the image's public CAs plus Caddy's root into the `open-webui` volume
+(a certificate is not a secret):
+
+```bash
+cd ~/share/src/beta-workstation      # the repo checkout on the host
+tmp="$(mktemp -d)"
+docker exec open-webui cat /etc/ssl/certs/ca-certificates.crt > "$tmp/oidc-ca-bundle.pem"
+sudo cat /data/caddy/certs/caddy/pki/authorities/local/root.crt >> "$tmp/oidc-ca-bundle.pem"
+chmod 644 "$tmp/oidc-ca-bundle.pem"
+docker cp "$tmp/oidc-ca-bundle.pem" open-webui:/app/backend/data/oidc-ca-bundle.pem
+rm -r "$tmp"
+```
+
+Check from inside the container that Caddy and Authentik answer:
+
+```bash
+gw="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+docker exec open-webui curl -s --cacert /app/backend/data/oidc-ca-bundle.pem \
+  --resolve "auth.ai.local:443:$gw" \
+  https://auth.ai.local/application/o/open-webui/.well-known/openid-configuration
+# expect JSON whose "issuer" and endpoints all start with https://auth.ai.local/
+```
+
+The bundle is used through `SSL_CERT_FILE`, which replaces the default trust store of
+Python's `ssl` module. `httpx` (the OIDC sign-in) and `aiohttp` use that default, so
+the bundle holds the public CAs too and their other HTTPS calls keep working.
+`requests` is not affected: it keeps its own `certifi` roots, and does not trust
+Caddy's root. Repeat this step if Caddy's CA is ever recreated, and now and then
+after an Open WebUI image upgrade so the public CAs stay current.
+
+### 4. Back up
+
+```bash
+bash scripts/backup.sh      # includes the open-webui volume, where the accounts are
+```
+
+### 5. [SECRETS] Set the keys and recreate Open WebUI
+
+Add to `docker/.env` (mode 600; `docker/.env.example` describes each key). If the
+client secret contains a `$`, put it in single quotes.
+`WEBUI_OIDC_HOST` removes `host.docker.internal` from Open WebUI (step 3):
+
+```text
+WEBUI_OIDC_CLIENT_ID=<client id>
+WEBUI_OIDC_CLIENT_SECRET=<client secret>
+WEBUI_OIDC_PROVIDER_URL=https://auth.ai.local/application/o/open-webui/.well-known/openid-configuration
+WEBUI_OIDC_REDIRECT_URI=https://webui.ai.local/oauth/oidc/login/callback
+WEBUI_OIDC_PROVIDER_NAME=Authentik
+WEBUI_OIDC_MERGE_ACCOUNTS_BY_EMAIL=true
+WEBUI_OIDC_ENABLE_SIGNUP=false
+WEBUI_OIDC_HOST=auth.ai.local
+WEBUI_OIDC_CA_BUNDLE=/app/backend/data/oidc-ca-bundle.pem
+```
+
+```bash
+docker compose -f docker/compose.webui.yml up -d open-webui
+```
+
+### 6. Verify
+
+1. In a private window, open `https://webui.ai.local`, pass the Authentik login,
+   click **Continue with Authentik**. You are in your **existing** account: your
+   chats are there and **Admin Panel** is visible.
+2. A user outside the bound groups is refused by Authentik.
+3. A user in a bound group with no Open WebUI account is refused while
+   `WEBUI_OIDC_ENABLE_SIGNUP` is false.
+4. The password login still works, on `https://webui.ai.local` and on `:3000`.
+5. If you use Open WebUI API keys (off by default), they still work on `:3000`: they
+   are Open WebUI's own and do not involve OIDC. `https://webui.ai.local` asks for the
+   Authentik login first, with or without SSO.
+
+```bash
+docker logs open-webui 2>&1 | grep -iE 'oauth|oidc|ssl' | tail -20   # if a sign-in fails
+```
+
+### 7. Turn email merge off
+
+Do this once every existing account has signed in through Authentik. Do not leave
+merge on (step 1).
+
+1. Comment out `WEBUI_OIDC_MERGE_ACCOUNTS_BY_EMAIL` in `docker/.env`.
+2. `docker compose -f docker/compose.webui.yml up -d open-webui`
+3. Sign in with **Continue with Authentik** once more: linked accounts stay linked.
+
+An existing account that had not signed in by then cannot use SSO until merge is on
+again; its password login still works.
+
+### New accounts (optional)
+
+Set `WEBUI_OIDC_ENABLE_SIGNUP=true` only if new Authentik users should get accounts
+on their first sign-in. They get the **Default User Role** (**Admin Panel >
+Settings > General**; compose seeds `user`, which is active at once, no approval).
+
+### If the CA bundle is missing
+
+The bundle lives in the `open-webui` volume. After the volume is recreated, or
+restored from a backup taken before step 3, the file is gone while
+`WEBUI_OIDC_CA_BUNDLE` still names it: the SSO sign-in and other `httpx`/`aiohttp`
+HTTPS calls fail, and Open WebUI may not start. Comment out `WEBUI_OIDC_CA_BUNDLE`, recreate
+(`docker compose -f docker/compose.webui.yml up -d open-webui`), repeat step 3, then
+set the key again and recreate once more.
+
+### Logout and removing users
+
+- **Logout** in Open WebUI ends its own session and, after an SSO sign-in, sends the
+  browser to Authentik's end-session page for the application. Unless you also sign
+  out of Authentik there, its session survives and **Continue with Authentik** signs
+  you straight back in. To end everything, open
+  `https://auth.ai.local/if/flows/default-invalidation-flow/` (Authentik itself);
+  `https://ai.local/outpost.goauthentik.io/sign_out` ends the forward-auth session of
+  the proxied apps.
+- **Removing someone** from the group or from Authentik does not end their Open
+  WebUI session (4 weeks by default) or their API keys. Delete or deactivate the
+  account in **Admin Panel > Users** as well.
+
+### Roll back
+
+1. Comment out every `WEBUI_OIDC_*` line in `docker/.env`.
+2. `docker compose -f docker/compose.webui.yml up -d open-webui`
+3. In Authentik, delete the `Open WebUI` application and provider if you are done
+   with them. The CA bundle in the volume is then unused.
+
+The OAuth settings are read from the environment only (not saved in Open WebUI's
+database), so this removes the button. Linked accounts keep their password. Accounts
+that SSO created have a random one: set a password for them in **Admin Panel >
+Users**, or delete them. Sessions already signed in stay signed in until they expire.

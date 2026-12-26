@@ -81,6 +81,7 @@ services:
       # scripts/init-secrets.sh --ensure-webui-admin adds one). Trusted-header
       # (Authentik) login is deliberately NOT used: it only holds while :3000 is
       # unreachable except through Caddy, and it replaces the login of existing users.
+      # Single sign-on through Authentik is the opt-in OIDC block at the end of this list.
       - WEBUI_ADMIN_EMAIL=${WEBUI_ADMIN_EMAIL:-admin@kovati.local}
       - WEBUI_ADMIN_PASSWORD=${WEBUI_ADMIN_PASSWORD:-}
       - WEBUI_ADMIN_NAME=${WEBUI_ADMIN_NAME:-Admin}
@@ -116,10 +117,35 @@ services:
 
       # Features
       - ENABLE_CODE_EXECUTION=true
+
+      # Single sign-on through Authentik (native OIDC, #452). OFF unless the
+      # WEBUI_OIDC_* keys are set in docker/.env (docker/.env.example;
+      # docs/runbooks/authentik-https.md, "Open WebUI single sign-on"). The password
+      # login form stays either way.
+      # Each line reads "OPEN_WEBUI_NAME=<value>" when its key is set. When it is not,
+      # it is a throwaway ENABLE_COMMUNITY_SHARING value that the real entry below the
+      # block overrides, so with no key set the service is exactly what it was and an
+      # update does not even recreate it. The throwaway values must all differ, and
+      # differ from the real entry: Compose up to 2.24.1 refuses a file with two equal
+      # list items. Keep the real entry last
+      # (loadout-manager/tests/test_webui_oidc.py checks all of this).
+      - "${WEBUI_OIDC_CLIENT_ID:+OAUTH_CLIENT_ID=}${WEBUI_OIDC_CLIENT_ID:-ENABLE_COMMUNITY_SHARING=unset-CLIENT_ID}"
+      - "${WEBUI_OIDC_CLIENT_SECRET:+OAUTH_CLIENT_SECRET=}${WEBUI_OIDC_CLIENT_SECRET:-ENABLE_COMMUNITY_SHARING=unset-CLIENT_SECRET}"
+      - "${WEBUI_OIDC_PROVIDER_URL:+OPENID_PROVIDER_URL=}${WEBUI_OIDC_PROVIDER_URL:-ENABLE_COMMUNITY_SHARING=unset-PROVIDER_URL}"
+      - "${WEBUI_OIDC_REDIRECT_URI:+OPENID_REDIRECT_URI=}${WEBUI_OIDC_REDIRECT_URI:-ENABLE_COMMUNITY_SHARING=unset-REDIRECT_URI}"
+      - "${WEBUI_OIDC_PROVIDER_NAME:+OAUTH_PROVIDER_NAME=}${WEBUI_OIDC_PROVIDER_NAME:-ENABLE_COMMUNITY_SHARING=unset-PROVIDER_NAME}"
+      - "${WEBUI_OIDC_ENABLE_SIGNUP:+ENABLE_OAUTH_SIGNUP=}${WEBUI_OIDC_ENABLE_SIGNUP:-ENABLE_COMMUNITY_SHARING=unset-ENABLE_SIGNUP}"
+      - "${WEBUI_OIDC_MERGE_ACCOUNTS_BY_EMAIL:+OAUTH_MERGE_ACCOUNTS_BY_EMAIL=}${WEBUI_OIDC_MERGE_ACCOUNTS_BY_EMAIL:-ENABLE_COMMUNITY_SHARING=unset-MERGE_ACCOUNTS_BY_EMAIL}"
+      - "${WEBUI_OIDC_CA_BUNDLE:+SSL_CERT_FILE=}${WEBUI_OIDC_CA_BUNDLE:-ENABLE_COMMUNITY_SHARING=unset-CA_BUNDLE}"
+      # must stay below the SSO block: it overrides the block's throwaway values
       - ENABLE_COMMUNITY_SHARING=false
 
     extra_hosts:
-      - "host.docker.internal:host-gateway"
+      # WEBUI_OIDC_HOST (auth.ai.local) makes the container reach Caddy, and so
+      # Authentik, under the same name the browser uses: Authentik builds the OIDC
+      # discovery URLs from the requested host. It takes the place of
+      # host.docker.internal, which nothing in this stack uses from Open WebUI.
+      - "${WEBUI_OIDC_HOST:-host.docker.internal}:host-gateway"
 
   # ── SearXNG: self-hosted web search ────────────────────────────────────────
   searxng:
