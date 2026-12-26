@@ -69,16 +69,23 @@ class FakePyAudio:
 
 
 class FakeWS:
-    """Yields the scripted messages, then closes; send() fails once closed."""
+    """Yields the scripted messages, then closes; send() fails once closed.
 
-    def __init__(self, messages):
+    A message that is an exception instance is raised instead (the connection
+    breaks); send_error makes the next send() raise it.
+    """
+
+    def __init__(self, messages, send_error=None):
         self.messages = list(messages)
+        self.send_error = send_error
         self.sent = []
         self.closed = False
 
     async def send(self, data):
         if self.closed:
             raise ConnectionError("connection closed")
+        if self.send_error:
+            raise self.send_error
         self.sent.append(data)
 
     def __aiter__(self):
@@ -89,7 +96,11 @@ class FakeWS:
         if not self.messages:
             self.closed = True
             raise StopAsyncIteration
-        return self.messages.pop(0)
+        msg = self.messages.pop(0)
+        if isinstance(msg, BaseException):
+            self.closed = True
+            raise msg
+        return msg
 
 
 class FakeConnect:
@@ -114,7 +125,7 @@ def fake_modules(state):
 
     def connect(url, **kw):
         state["url"], state["kw"] = url, kw
-        state["ws"] = FakeWS(state.get("messages", []))
+        state["ws"] = FakeWS(state.get("messages", []), state.get("send_error"))
         return FakeConnect(state["ws"], state.get("connect_error"))
 
     ws.connect = connect
@@ -195,6 +206,30 @@ class WhisperRealtime(unittest.TestCase):
         self.assertTrue(FakePyAudio.last.stream.stopped)
         self.assertTrue(FakePyAudio.last.stream.closed)
         self.assertTrue(FakePyAudio.last.terminated)
+
+    def test_a_clean_close_is_not_reported_as_an_error(self):
+        mod = load(self.state)
+        self.state["messages"] = [final("bye")]
+        code, out = run_main(mod)
+        self.assertEqual(code, 0)
+        self.assertNotIn("ERROR", out)
+
+    def test_a_connection_lost_while_receiving_fails(self):
+        mod = load(self.state)
+        self.state["messages"] = [final("hello"), ConnectionResetError("connection lost")]
+        code, out = run_main(mod)
+        self.assertIn("[final] hello", out)
+        self.assertIn("ERROR in receive_transcriptions: connection lost", out)
+        self.assertEqual(code, 1, "a stream that broke must not exit 0")
+        self.assertIn("Audio stream closed", out)
+
+    def test_a_failed_send_fails(self):
+        mod = load(self.state)
+        self.state["messages"] = [partial("a"), final("b")]
+        self.state["send_error"] = ConnectionResetError("broken pipe")
+        code, out = run_main(mod)
+        self.assertIn("ERROR in send_audio: broken pipe", out)
+        self.assertEqual(code, 1)
 
     def test_an_empty_final_prints_nothing(self):
         mod = load(self.state)

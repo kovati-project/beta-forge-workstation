@@ -19,7 +19,15 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 SCRIPT="$ROOT/scripts/host-consolidate-checkouts.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d)" || exit 1
+[[ -n "$WORK" && -d "$WORK" ]] || { echo "mktemp -d gave no directory" >&2; exit 1; }
+# The script splits STALE_CHECKOUTS on whitespace: a scratch path with a space
+# would name directories outside $WORK for it to archive and remove.
+if [[ "$WORK" =~ [[:space:]] ]]; then
+    echo "FAIL: the scratch directory '$WORK' contains whitespace; set TMPDIR to a path without any" >&2
+    rm -rf "$WORK"
+    exit 1
+fi
 trap 'rm -rf "$WORK"' EXIT
 
 if [[ $EUID -eq 0 ]]; then
@@ -62,6 +70,19 @@ for c in sudo systemctl; do
 done
 chmod +x "$BIN"/*
 
+# tar: the real one, unless STUB_TAR_FAIL=create (making the archive fails) or
+# =verify (listing it back fails). Either must leave the copy in place.
+REAL_TAR=$(command -v tar)
+cat > "$BIN/tar" <<TAREOF
+#!/usr/bin/env bash
+case "\$1:\${STUB_TAR_FAIL:-}" in
+  -czf:create) echo "tar: write error: No space left on device" >&2; exit 2 ;;
+  -tzf:verify) echo "tar: Unexpected EOF in archive" >&2; exit 2 ;;
+esac
+exec "$REAL_TAR" "\$@"
+TAREOF
+chmod +x "$BIN/tar"
+
 # A PATH without docker, for "docker not available": wrappers for what the
 # script needs, nothing else.
 NODOCKER="$WORK/nodocker"
@@ -72,7 +93,8 @@ for t in bash git sed awk grep du cut find readlink mkdir chmod tar gzip date ba
 done
 chmod +x "$NODOCKER"/*
 
-export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid \
+# No system or user git settings (commit.gpgsign, hooks, ...) in the scratch repos.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid \
     GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 g() { git -c init.defaultBranch=main -c advice.detachedHead=false "$@" >/dev/null 2>&1; }
 
@@ -145,7 +167,8 @@ echo "host-consolidate-checkouts.sh: report (default)"
 fresh feature
 echo local > "$CANON/README"
 echo junk > "$CANON/untracked.txt"
-run STUB_PS="$(printf '%s\n' "webui $CANON/docker" "old-svc $STALE2/docker" "plain ")" --
+run STUB_PS="$(printf '%s\n' "webui $CANON/docker" "old-svc $STALE2/docker" "plain " \
+    "share-svc /home/kasemo/share/src/beta-workstation/docker")" --
 check "exits 0"                                    rc_is 0
 check "shows the canonical checkout"               says "== Canonical checkout: $CANON"
 check "shows its branch"                           says "branch:   feature"
@@ -157,6 +180,7 @@ check "marks a missing one absent"                 says "$WORK/home/never-existe
 check "lists a container from a stale directory"   says "old-svc $STALE2/docker"
 check "not one from the canonical checkout"        lacks "webui $CANON"
 check "not one without a compose directory"        lacks "plain"
+check "not one from the share path of the checkout" lacks "share-svc"
 check "says it is a report only"                   says "Report only. Re-run with --apply"
 check "stale copies kept"                          [ -d "$STALE1" ] && [ -d "$STALE2" ]
 check "no archive directory made"                  [ ! -e "$WORK/home/stale-checkouts" ]
@@ -208,6 +232,20 @@ else
     echo "  skip symlink case (ln -s made no symlink here)"
 fi
 check "no sudo or systemctl"                       log_lacks '^(sudo|systemctl) '
+
+echo "host-consolidate-checkouts.sh: a failed archive keeps the copy"
+STALE_LIST="$STALE1 $STALE2"
+fresh feature
+run STUB_TAR_FAIL=create -- --apply
+check "making the archive fails: exits non-zero"   [ "$RC" -ne 0 ]
+check "  the copy is kept"                         [ -f "$STALE1/docker/.env" ]
+check "  the next copy is not touched"             [ -f "$STALE2/file" ]
+check "  says no 'removing'"                       lacks "removing $STALE1"
+fresh feature
+run STUB_TAR_FAIL=verify -- --apply
+check "the archive does not list back: exits non-zero" [ "$RC" -ne 0 ]
+check "  the copy is kept"                         [ -f "$STALE1/docker/.env" ]
+check "  says no 'removing'"                       lacks "removing $STALE1"
 
 echo "host-consolidate-checkouts.sh: --switch-main"
 STALE_LIST="$STALE1 $STALE2"

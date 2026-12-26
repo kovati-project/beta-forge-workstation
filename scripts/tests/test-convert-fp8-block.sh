@@ -15,7 +15,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 SCRIPT="$ROOT/scripts/convert-fp8-block.sh"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d)" || exit 1
+[[ -n "$WORK" && -d "$WORK" ]] || { echo "mktemp -d gave no directory" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
 
 PASSES=0
@@ -156,6 +157,13 @@ check "  runs nothing"                       no_docker
 run REFERENCE=missing-ref -- qwen-bf16
 check "a missing reference: exit 1"          rc_is 1
 check "  says which"                         says "reference $MODELS/missing-ref not found"
+# The script wants 6/10 of the source's size free: one KiB more passes, exactly that fails.
+NEED_KB=$(( $(du -sk "$MODELS/qwen-bf16" | cut -f1) * 6 / 10 ))
+run STUB_FREE_KB=$((NEED_KB + 1)) -- qwen-bf16
+check "free space just over 6/10 of the source: runs" rc_is 0
+run STUB_FREE_KB="$NEED_KB" -- qwen-bf16
+check "free space of exactly 6/10: refused"        rc_is 1
+check "  runs nothing"                             no_docker
 run STUB_FREE_KB=4 -- qwen-bf16
 check "too little free space: exit 1"        rc_is 1
 check "  says so"                            says "GB free in $MODELS"

@@ -14,7 +14,8 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d)" || exit 1
+[[ -n "$WORK" && -d "$WORK" ]] || { echo "mktemp -d gave no directory" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
 
 PASSES=0
@@ -107,6 +108,7 @@ check "Ollama container removed"               says "✓ Ollama container remove
 check "pair A reported as not running"         says "vLLM pair A not running (opt-in profile: inference-pair-a)"
 check "model directories found"                says "✓ $DATA/models/hf-cache exists"
 check "asks the APIs with a time limit"        grep -q -- "curl -sf --max-time 10 http://localhost:8002/v1/models" "$LOG"
+check "  the embed API too"                    grep -q -- "curl -sf --max-time 10 http://localhost:8003/v1/models" "$LOG"
 check "only reads: no sudo, systemctl or nvidia-smi" log_lacks '^(sudo|systemctl|nvidia-smi) '
 check "only reads: no docker start/stop/rm/run" log_lacks '^docker (start|stop|rm|run|compose|kill|restart)'
 
@@ -159,11 +161,11 @@ check "  Ollama is not counted as removed"     says "✗ Ollama container remove
 check "  still prints the summary"             says "Result: 4 passed, 3 failed"
 check "  exit 3"                               rc_is 3
 
-rm -rf "$DATA/models/hf-cache"
+rm -rf "${DATA:?}/models/hf-cache"
 run
 check "hf-cache missing: reported"             says "✗ $DATA/models/hf-cache exists"
 check "  exit 1"                               rc_is 1
-rm -rf "$DATA/models"
+rm -rf "${DATA:?}/models"
 run
 check "both model directories missing: exit 2" rc_is 2
 mkdir -p "$DATA/models/vllm" "$DATA/models/hf-cache"

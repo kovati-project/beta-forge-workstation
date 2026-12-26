@@ -31,8 +31,8 @@ AUDIO_FORMAT = pyaudio.paInt16
 async def transcribe_realtime():
     """Stream audio from microphone to Whisper and display live transcription.
 
-    Returns the exit status: 0 when the stream ended, 1 when Whisper could not
-    be reached or the connection failed.
+    Returns the exit status: 0 when the server ended the stream, 1 when Whisper
+    could not be reached or the connection broke during the stream.
     """
     status = 0
 
@@ -76,9 +76,12 @@ async def transcribe_realtime():
             
             current_text = ""
             final_text = ""
-            
+            stream_failed = False   # the connection broke mid-stream
+            server_done = False     # the server ended the stream cleanly
+
             async def send_audio():
                 """Send audio chunks from microphone."""
+                nonlocal stream_failed
                 try:
                     while True:
                         data = stream.read(CHUNK_SIZE, exception_on_overflow=False)
@@ -87,11 +90,13 @@ async def transcribe_realtime():
                 except asyncio.CancelledError:
                     pass
                 except Exception as e:
-                    print(f"ERROR in send_audio: {e}")
+                    if not server_done:   # a send after a clean close is not an error
+                        print(f"ERROR in send_audio: {e}")
+                        stream_failed = True
             
             async def receive_transcriptions():
                 """Receive transcriptions from WebSocket."""
-                nonlocal current_text, final_text
+                nonlocal current_text, final_text, stream_failed, server_done
                 try:
                     async for message in ws:
                         try:
@@ -113,10 +118,12 @@ async def transcribe_realtime():
                                     current_text = ""
                         except json.JSONDecodeError:
                             print(f"ERROR: Could not parse message: {message}")
+                    server_done = True
                 except asyncio.CancelledError:
                     pass
                 except Exception as e:
                     print(f"ERROR in receive_transcriptions: {e}")
+                    stream_failed = True
             
             # Run both tasks concurrently
             send_task = asyncio.create_task(send_audio())
@@ -132,7 +139,9 @@ async def transcribe_realtime():
                     await asyncio.gather(send_task, recv_task)
                 except asyncio.CancelledError:
                     pass
-    
+            if stream_failed:
+                status = 1
+
     except ConnectionRefusedError:
         print(f"ERROR: Could not connect to Whisper WebSocket at {WHISPER_WS}")
         print("Make sure the SSH tunnel to the workstation is open (see the top of this script) "
