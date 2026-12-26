@@ -2,13 +2,13 @@
 
 Takes the host `adapress` from `5ab203c` (0.3.0) to current `main`, and finishes steps 15
 to 20 of the [catch-up runbook](adapress-catchup-2026-12.md) ("catch-up" below) in the
-same go. It replaces the order of those steps and of the Unreleased upgrade notes in
-`CHANGELOG.md`; both still hold the details.
+same go. It replaces the order of those steps and of the unreleased upgrade notes
+(`CHANGELOG.md` and `changelog.d/`); those still hold the details.
 
-Checked on paper against `main` at `8820566a` (2026-12-26). The host facts are from the
+Checked on paper against `main` at `e0a158a7` (2026-12-26). The host facts are from the
 read-only host check of 2026-12-25 16:30 UTC
 ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75)). **None of it
-has been run on the host.** The commit you deploy must contain `8820566a`: the expected
+has been run on the host.** The commit you deploy must contain `e0a158a7`: the expected
 outputs below assume it (part B). Run everything by hand as `kasemo`, from the checkout,
 without `sudo` unless shown. Read this page on GitHub: the checkout does not have it until
 step 2.
@@ -114,8 +114,8 @@ sudo du -sh /data/datasets                                       # only for the 
 ```bash
 git fetch origin
 git log --oneline -5 origin/main
-git merge-base --is-ancestor 8820566a origin/main && echo ok            # ok
-git diff 8820566a origin/main -- CHANGELOG.md changelog.d docker configs scripts \
+git merge-base --is-ancestor e0a158a7 origin/main && echo ok            # ok
+git diff e0a158a7 origin/main -- CHANGELOG.md changelog.d docker configs scripts \
   loadout-manager/main.py loadout-manager/api loadout-manager/profiles.yaml ui/package.json
 ```
 
@@ -123,6 +123,27 @@ Take a commit whose CI is green. The diff shows what was merged after this page 
 checked: read any new upgrade note in it, and add its step before you start. Notes of
 unreleased changes are files in `changelog.d/` (`*.upgrade-notes.md`), not yet lines in
 `CHANGELOG.md`.
+
+**If these merge first.** These pull requests were open, not decided, on 2026-12-26. Each
+line says what changes on this page if `git log --first-parent --oneline e0a158a7..origin/main`
+shows one:
+
+- #759 (ComfyUI, InvokeAI, JupyterLab state): a new step **before step 2** copies that state
+  out of the old containers, with the Loadout Manager stopped; follow its upgrade note.
+- #372 (non-root vLLM): before step 8, check that `sudo find /data/models/vllm ! -perm -o+r`
+  prints nothing; step 8's `up -d` fallback then runs without `--no-deps`.
+- #659 (MCP browser and fetch isolated): needs Docker 28 or newer; step 3 also builds
+  `mcp-relay` and `mcp-egress`, and the rollback removes both first.
+- #750 (memory limits): before step 4, compare `docker stats --no-stream` with its limits and
+  set the ones that are too low; step 4 also recreates more than
+  [What restarts](#what-restarts) lists.
+- #864 (four UIs only through Caddy): ports 3001, 8081, 8888 and 9001 also stop answering
+  the LAN; add them to the client decision above and to the check in step 9.
+- #824, then #861 (backup): a run without a MinIO copy exits 1 and the script restores the
+  `mc` alias itself (steps 3, 4, 13, 14); with #861, changing checkpoint files only warn.
+- #760 (Caddy response headers): after step 6, try the apps listed in the PR in a browser.
+- #370 (Authentik upgrade): this deploy stays on 2025.2.4; run its upgrade script later, in
+  a window of its own.
 
 ## C. The window
 
@@ -169,8 +190,9 @@ git rev-parse HEAD; cat scripts/.last-applied-commit
 
 Expect: `$TARGET`, and still `5ab203c`. Nothing has been applied yet.
 
-This is done by hand on purpose. The `update.sh` in `5ab203c` cannot be pinned and lacks
-later fixes. After this merge step 4 runs the new one, which applies everything since the
+This is done by hand on purpose. The `update.sh` in `5ab203c` cannot be pinned, lacks
+later fixes and would record some changed files as applied without acting on them. After
+this merge step 4 runs the new one, which applies everything since the
 recorded `5ab203c`.
 
 Undo: `git reset --keep "$(cat "$NBK/git-head")"`.
@@ -268,8 +290,8 @@ the default `32768` out is the whole window. If your override sets limits that a
 ([table in 13a](adapress-catchup-2026-12.md#13a-settings-in-dockerenv)). Leave
 `OPENHANDS_LLM_BASE_URL` unset.
 
-Build ahead and preview. The first two commands show a Node or download problem now,
-instead of in the middle of step 4:
+Build ahead and preview. The builds show a Node or download problem now, instead of in the
+middle of step 4:
 
 ```bash
 bash scripts/deploy-ui.sh --build-only                  # ends with "Deploy complete"
@@ -294,11 +316,7 @@ Its list of keys missing from `docker/.env` and its owner accounts section are f
 information. **STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE` or `NOT-CHECKED` (a compose
 file does not render, or `docker ps` failed: the check prints the command that shows why, and
 its error can quote secrets, so do not paste it). The expected exit 1 hides these, so look for
-the words.
-A `$TARGET` without that check (`grep -c NOT-CHECKED scripts/predeploy-check.sh` prints `0`)
-never prints `NOT-CHECKED`, here or in later steps: **STOP** instead on a
-`warning: ... does not render` line, or on an empty or cut-off table.
-For `UNFINISHED WRITE`, follow
+the words. For `UNFINISHED WRITE`, follow
 [A `docker/.env` Write Did Not Finish](../troubleshooting-runbook.md#a-dockerenv-write-did-not-finish).
 
 ### 4. Update `[DATA]`
@@ -314,7 +332,7 @@ Expect `exit=0`, `Update complete`, and `$TARGET` recorded. These warnings are e
 - near the start, `The last run did not finish cleanly; retrying everything since 5ab203c`,
   which shows that the whole range is being applied;
 - `Manual update needed` for `postgres`, `authentik-postgres`, `dify-db` and `qdrant`
-  (below);
+  (below), each with a line on recovering a failed recreate, which is for step 14;
 - the installed `ai-workstation.service` still removes the database containers at shutdown:
   step 5 fixes it;
 - services `not created, so not started here`, or `left stopped`, for ones you do not run;
@@ -342,14 +360,16 @@ docker ps --format '{{.Names}} {{.Status}}' | grep -iE 'unhealthy|restarting|sta
 docker port n8n; docker port langfuse                       # 127.0.0.1 only
 docker logs loadout-manager 2>&1 | grep 'LLM endpoint'      # on :8801/v1
 docker exec n8n wget -qO- http://loadout-manager:8801/v1/models | grep -o kovati-chat | head -1
-docker logs alertmanager-init-permissions
+docker logs alertmanager-init-permissions       # created the live config from configs/alertmanager/...
 curl -s localhost:8800/status | grep -oE '"env_write_pending":[^,}]*'    # null
 bash scripts/setup-minio-buckets.sh --check                  # [SECRETS] MinIO buckets: OK
 ```
 
 Open WebUI and Dify can stay `starting` for up to five minutes. Langfuse should now be
 healthy. Until step 6 the new Prometheus job `caddy` is down and `ServiceDown` fires for
-it. **STOP** if the Loadout Manager does not answer or a container keeps restarting.
+it. **STOP** if the Loadout Manager does not answer, a container keeps restarting, or the
+first command answers `503`
+([`docker/.env` cannot be read](../security-api-access.md#when-dockerenv-cannot-be-read-503)).
 
 The MinIO line is needed: this step recreates MinIO, which drops the `mc` alias `local`
 that `backup.sh` copies runs into MinIO with. Without it a backup still exits 0 and only
@@ -393,12 +413,12 @@ r="--resolve ai.local:443:127.0.0.1"
 curl -sk $r -o /dev/null -w '%{http_code}\n' https://ai.local/.health
 curl -sk $r -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer wrong' https://ai.local/v1/models
 sleep 60
-curl -sG http://localhost:9091/api/v1/query --data-urlencode 'query=up{job=~"qdrant|caddy"}'; echo
+curl -sG http://localhost:9091/api/v1/query --data-urlencode 'query=up{job=~"alertmanager|caddy|qdrant"}'; echo
 ```
 
 Expect `✓ Caddyfile.security validates`, `✓ Caddy configuration reloaded` and
-`=== Setup Complete ===`, then `same`, `200`, `401`, and two results (`caddy`, `qdrant`)
-whose value is `"1"`. The script also repeats `Manual update needed` for
+`=== Setup Complete ===`, then `same`, `200`, `401`, and three results (`alertmanager`,
+`caddy`, `qdrant`) whose value is `"1"`. The script also repeats `Manual update needed` for
 `authentik-postgres` (step 14), and its "Next steps" are for a fresh install: skip them.
 A warning that a directory `has files and is not owned by uid 1000` does not stop the
 deploy; see "Authentik cannot save uploads or read custom templates" in the
@@ -418,6 +438,8 @@ docker port openhands
 Expect `http://loadout-manager:8801/v1`, the coder model, `true`, `98304` and `32768` (or
 the limits you carried over), the same model and address in the saved settings, and
 `127.0.0.1:3003` only. The script's warnings about `vllm-4gpu` do not apply to this loadout.
+If it says that OpenHands has no saved settings yet, do what it prints, then look again; if
+it could not read them, run it again after a minute.
 **STOP** if anything differs: OpenHands would not reach the model, would have long
 conversations refused, or would be open to the network. From now on use only
 `compose.codegen.yml`, never the override as well.
@@ -534,8 +556,11 @@ not a deploy fault. Without the tunnel the check is skipped.
   an `@`").
 - `http://localhost:9091/rules` on the host lists `GPURowRemapFailure`; the Monitor page
   shows the alert receivers you expect (note #401).
-- `http://localhost:9091/rules` also lists `BackupLastRunFailed`, `BackupOverdue` and
-  `BackupNoData`, and `http://localhost:9091/alerts` shows none of them pending or firing (#583).
+- `http://localhost:9091/rules` also lists `BackupLastRunFailed`, `BackupOverdue`,
+  `BackupNoData`, `AlertmanagerNotificationsFailing` and `AlertmanagerConfigReloadFailed`,
+  and `http://localhost:9091/alerts` shows none of these five pending or firing (#583).
+  `NetworkInterfaceDown` now watches every wired or Wi-Fi port that was up in the last 7
+  days: for one you unplugged on purpose, silence it or wait.
 - `[DATA]` If `AUTHENTIK_TOKEN` is set, check Admin > Users against the real Authentik (#573,
   [#60](https://github.com/kovati-project/beta-forge-workstation/issues/60)): create a
   throwaway user and see it under Directory > Users in Authentik. Create it again with the same
@@ -833,9 +858,9 @@ cd /home/kasemo/share/src/beta-workstation
 **Recreate**, one block at a time. Go on only after its `ok` line. Otherwise **STOP** and read
 `docker logs <container>`. If `up -d` failed after the `docker stop`,
 `docker start <container>` brings the old container back, as long as it has not been replaced
-yet (if it has, this starts the new one). If there is no such container, it was removed; its
-data is kept outside it. Fix the error, then run the block again from its `docker compose`
-line, without the `docker stop`.
+yet (if it has, this starts the new one). If there is no such container, it was removed (its
+data is kept outside it) or `docker ps -a` lists it as `<hash>_<container>`. Fix the error,
+then run the block again from its `docker compose` line, without the `docker stop`.
 
 ```bash
 healthy() {
