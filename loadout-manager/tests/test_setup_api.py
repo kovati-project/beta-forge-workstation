@@ -328,6 +328,33 @@ def test_recommendation_leaves_out_disabled_services(api, disabled, indices, exp
     assert r["missing_gpus"].get("inference-pair-a") == pair_a_lacks, r
 
 
+@pytest.mark.parametrize("disabled, expected", [
+    ("vllm-4gpu", "inference-pair-a"),
+    ("vllm-4gpu,vllm-pair-a", "inference-pair-b"),
+    ("vllm-4gpu,vllm-pair-a,vllm-pair-b", "idle"),
+    ("vllm-embed", "inference-4gpu"),             # not the loadout's model
+    ("whisper", "inference-4gpu"),
+    ("vllm-embed,whisper", "inference-4gpu"),
+])
+def test_a_loadout_without_its_model_server_is_not_recommended(api, disabled, expected):
+    _disable(api, disabled)
+    r = api.client.post("/api/setup/recommend", json=_report(0, 1, 2, 3)).json()
+    assert r["recommended"] == expected, r
+
+
+def test_the_reason_names_the_disabled_model_server(api):
+    head = "4 GPU(s), no NVLink, 96GiB VRAM; "
+    four = "inference-4gpu would start without its model (vllm-4gpu is listed in DISABLED_SERVICES)"
+    _disable(api, "vllm-4gpu")
+    r = api.client.post("/api/setup/recommend", json=_report(0, 1, 2, 3)).json()
+    assert r["reason"] == head + four
+    _disable(api, "vllm-4gpu,vllm-pair-a,vllm-pair-b")
+    r = api.client.post("/api/setup/recommend", json=_report(0, 1, 2, 3)).json()
+    pairs = ", ".join(f"inference-pair-{x} would start without its model "
+                      f"(vllm-pair-{x} is listed in DISABLED_SERVICES)" for x in "ab")
+    assert r["reason"] == f"{head}no loadout with a language model can run here ({four}, {pairs})"
+
+
 def test_recommendation_with_an_unreadable_env_file(api):
     """None of the recommended loadouts has a service a host can opt out of, so
     activation does not refuse them then either."""
@@ -430,9 +457,9 @@ def test_short_memory_states_what_is_needed_and_what_was_found(api):
         "required_gb": 90, "gpus": [0, 1, 2, 3], "min_per_gpu_gb": 22,
         "short": [{"gpu": 3, "vram_gb": 8}]}
     assert r["reason"] == (
-        "4 GPU(s), NVLink, 80GiB VRAM; inference-4gpu needs 90GiB over GPUs 0 1 2 3, at least "
-        "22GiB on each (GPU 3 has 8GiB); inference-pair-a needs 44GiB over GPUs 0 3, at least "
-        "21.5GiB on each (GPU 3 has 8GiB)")
+        "4 GPU(s), NVLink, 80GiB VRAM; inference-4gpu needs at least 22GiB on each of GPUs "
+        "0 1 2 3 (GPU 3 has 8GiB); inference-pair-a needs at least 21.5GiB on each of GPUs "
+        "0 3 (GPU 3 has 8GiB)")
 
 
 def test_idle_says_which_obstacle_each_loadout_has(api):
@@ -441,7 +468,7 @@ def test_idle_says_which_obstacle_each_loadout_has(api):
     assert r["reason"] == (
         "2 GPU(s), no NVLink, 24GiB VRAM; no loadout with a language model can run here "
         "(inference-4gpu needs GPUs 0 1 2 3, inference-pair-a needs GPUs 0 1 3, "
-        "inference-pair-b needs 44GiB over GPUs 1 2, at least 21.5GiB on each "
+        "inference-pair-b needs at least 21.5GiB on each of GPUs 1 2 "
         "(GPU 1 has 8GiB, GPU 2 has 16GiB))")
 
 

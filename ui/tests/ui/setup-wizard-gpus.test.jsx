@@ -107,9 +107,9 @@ describe('loadout step', () => {
       },
     });
     expect(described('All 4 GPUs')).toBe(
-      'Not enough GPU memory: needs 90 GiB over GPUs 0, 1, 2, 3, at least 22 GiB on each; GPU 3 has 8 GiB.');
+      'Not enough GPU memory: needs at least 22 GiB on each of GPUs 0, 1, 2, 3; GPU 3 has 8 GiB.');
     expect(described('NVLink Pair A')).toBe(
-      'Not enough GPU memory: needs 44 GiB over GPUs 0, 3, at least 21.5 GiB on each; GPU 0 has 16 GiB, GPU 3 has 8 GiB.');
+      'Not enough GPU memory: needs at least 21.5 GiB on each of GPUs 0, 3; GPU 0 has 16 GiB, GPU 3 has 8 GiB.');
     expect(described('NVLink Pair B')).toBe('Cannot start here: GPU 2 was not found.');
     expect(described('Idle')).toBeNull();
     expect(screen.getByRole('radio', { name: 'All 4 GPUs' }).disabled).toBe(false);

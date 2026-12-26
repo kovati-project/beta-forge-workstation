@@ -21,15 +21,16 @@ from pydantic import BaseModel, Field, ValidationError
 import asyncio
 
 try:
-    from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+    from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
 except ImportError:
-    from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+    from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
 from . import activation_gates, limits, optional_services, runtime
 from .env_number import env_number
 from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env, refuse_pending,
                       set_env_values)
 from .errors import unavailable
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
+from .llm_proxy import EMBED_SERVICES
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
 router = APIRouter()
@@ -219,6 +220,7 @@ class _Needs(NamedTuple):
     gpus: Set[int]              # every GPU that has to be visible
     exclusive: List[int]        # the GPUs vram_gb is spread over
     vram_gb: Optional[float]    # vram_required_gb; None when not declared
+    no_model: List[str]         # its model servers, when DISABLED_SERVICES leaves none
 
 
 def _loadout_needs() -> Dict[str, _Needs]:
@@ -231,10 +233,15 @@ def _loadout_needs() -> Dict[str, _Needs]:
         try:
             skipped = optional_services.left_out(profile.get("services") or [], disabled)
             started = optional_services.without(profile, skipped)
+            # As llm_proxy tells them apart: a vLLM server that is not the embedder.
+            models = [s for s in profile.get("services") or []
+                      if s in VLLM_URLS and s not in EMBED_SERVICES]
+            left = models and {e["service"] for e in skipped}.issuperset(models)
             raw = started.get("vram_required_gb")
             needs[name] = _Needs(activation_gates.required_gpus(started),
                                  sorted({int(i) for i in started.get("exclusive_gpus") or []}),
-                                 None if raw is None else float(raw))
+                                 None if raw is None else float(raw),
+                                 models if left else [])
         except (TypeError, ValueError, AttributeError, OverflowError) as e:
             logger.warning("Cannot tell what loadout %s needs: %s", name, e)
     return needs
@@ -262,9 +269,10 @@ def _short_of_memory(needs: _Needs, memory: Dict[int, float]) -> Optional[Dict]:
     make up for a small one.
 
     Stricter on purpose than the activation gate, which asks a vLLM card only
-    for utilization x its own size and so passes a card of any size; vLLM then
-    fails while loading a model that does not fit. A card of unknown size is not
-    refused: nothing says it is too small."""
+    for a share of its own size (utilization x card, plus whisper's fixed share
+    where it runs), so it can pass cards too small for the model; vLLM then fails
+    while loading it. A card of unknown size is not refused: nothing says it is
+    too small."""
     if needs.vram_gb is None or needs.vram_gb <= 0 or not needs.exclusive:
         return None
     minimum = needs.vram_gb / len(needs.exclusive) - activation_gates.VRAM_RESERVE_GB_PER_GPU
@@ -278,15 +286,19 @@ def _short_of_memory(needs: _Needs, memory: Dict[int, float]) -> Optional[Dict]:
 
 def _memory_reason(name: str, entry: Dict) -> str:
     found = ", ".join(f"GPU {s['gpu']} has {s['vram_gb']:g}GiB" for s in entry["short"])
-    return (f"{name} needs {entry['required_gb']:g}GiB over GPUs "
-            f"{' '.join(map(str, entry['gpus']))}, at least {entry['min_per_gpu_gb']:g}GiB "
-            f"on each ({found})")
+    return (f"{name} needs at least {entry['min_per_gpu_gb']:g}GiB on each of GPUs "
+            f"{' '.join(map(str, entry['gpus']))} ({found})")
+
+
+def _no_model_reason(name: str, servers: List[str]) -> str:
+    return (f"{name} would start without its model ({', '.join(servers)} is listed in "
+            f"DISABLED_SERVICES)")
 
 
 @router.post("/setup/recommend")
 async def recommend_profile(hardware: HardwareReport) -> Dict:
     """Recommend a loadout the found GPUs can start and are large enough for,
-    else idle.
+    and whose model server DISABLED_SERVICES does not list, else idle.
 
     `missing_gpus` names, for each built-in loadout that cannot start here, the
     GPU indices it needs that the report does not have. `short_memory` names the
@@ -307,13 +319,18 @@ async def recommend_profile(hardware: HardwareReport) -> Dict:
         entry = None if name in missing else _short_of_memory(needs[name], memory)
         if entry:
             short[name] = entry
+    no_model = {name: _no_model_reason(name, needs[name].no_model)
+                for name in candidates if needs[name].no_model}
     profile = next((name for name in candidates
-                    if name not in missing and name not in short), "idle")
+                    if name not in missing and name not in short and name not in no_model),
+                   "idle")
 
     reason = f"{n_gpus} GPU(s), {'NVLink' if has_nvlink else 'no NVLink'}, {total_vram:g}GiB VRAM"
     if profile != "idle":
         for name in candidates[:candidates.index(profile)]:
-            if name in short:
+            if name in no_model:
+                reason += f"; {no_model[name]}"
+            elif name in short:
                 reason += f"; {_memory_reason(name, short[name])}"
         unknown = [i for i in needs[profile].exclusive if i not in memory]
         if unknown and needs[profile].vram_gb:
@@ -323,10 +340,11 @@ async def recommend_profile(hardware: HardwareReport) -> Dict:
         reason += "; the loadouts in profiles.yaml could not be read"
     else:
         wanted = ", ".join(
-            _memory_reason(name, short[name]) if name in short
+            no_model[name] if name in no_model
+            else _memory_reason(name, short[name]) if name in short
             else f"{name} needs GPUs {' '.join(map(str, sorted(needs[name].gpus)))}"
             for name in candidates)
-        why = ("can run here" if short else "has all of its GPUs here")
+        why = ("can run here" if short or no_model else "has all of its GPUs here")
         reason += f"; no loadout with a language model {why} ({wanted})"
 
     return {

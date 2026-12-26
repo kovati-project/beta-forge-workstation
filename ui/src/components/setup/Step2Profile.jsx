@@ -18,11 +18,10 @@ const PROFILES = [
   { id: 'idle', name: 'Idle', desc: 'No model loaded; start one later from Loadout' },
 ];
 
-// Activation does not refuse such a loadout (vLLM takes a fraction of whatever the
-// card has), so this does not say "Cannot start here".
-const memoryNote = ({ required_gb, gpus, min_per_gpu_gb, short }) =>
-  `Not enough GPU memory: needs ${required_gb} GiB over GPUs ${gpus.join(', ')}, `
-  + `at least ${min_per_gpu_gb} GiB on each; `
+// Activation asks a vLLM card only for a share of its own size, so it can accept a
+// loadout flagged here: this does not say "Cannot start here".
+const memoryNote = ({ gpus, min_per_gpu_gb, short }) =>
+  `Not enough GPU memory: needs at least ${min_per_gpu_gb} GiB on each of GPUs ${gpus.join(', ')}; `
   + `${short.map((s) => `GPU ${s.gpu} has ${s.vram_gb} GiB`).join(', ')}.`;
 
 export default function Step2Profile({ onComplete, onData, hardware, profile }) {
