@@ -504,8 +504,9 @@ groups:
   # A failure is one event, not a state: the 12h window keeps the alert up for 12
   # hours after the last failure, so a failure in the night still shows in the
   # morning, even if a later scheduled switch succeeded. Both series exist from the
-  # start, and a restart is a counter reset, which increase() handles; a run the
-  # restart interrupted is counted after /metrics has been scraped (main.py). A
+  # start, and a restart is a counter reset, which increase() handles; a run a
+  # restart interrupted (clean stop or hard kill) is counted by the next start,
+  # after its /metrics has been scraped (main.py). A
   # failure in the first seconds after a start, before the first scrape, can be
   # missed.
   - name: schedule_alerts

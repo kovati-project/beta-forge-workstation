@@ -160,6 +160,7 @@ def _restart_with_a_running_entry(schedule, monkeypatch, delay):
 
 
 @pytest.mark.anyio
+# A hard kill (OOM, SIGKILL): the entry is left "running" in the file.
 async def test_an_interrupted_run_is_saved_as_failed_and_counted_after_the_first_scrape(
         schedule, monkeypatch):
     before = dict(_results(_parse(schedule.main.render_metrics())))
@@ -214,3 +215,52 @@ async def test_an_interrupted_run_is_counted_once_when_it_cannot_be_saved(
 
     assert main.schedule[0]["last_status"] == "failed"
     assert _results(after)["failure"] == _results(before)["failure"] + 1
+
+
+@pytest.mark.anyio
+async def test_a_switch_cancelled_by_a_normal_restart_is_counted_once_by_the_next_start(
+        schedule, monkeypatch):
+    """docker restart, a deploy or a reboot: the switch task is cancelled while the
+    process ends. It must not record or count the failure then (that count would
+    die with the process); the next start counts it."""
+    main = schedule.main
+    _load(schedule, _entry(profile="image-studio"))
+    entry = main.schedule[0]
+    switching = asyncio.Event()
+
+    async def slow_switch(profile):
+        try:
+            switching.set()
+            await asyncio.Event().wait()
+        finally:
+            main.state["switching"] = False
+    monkeypatch.setattr(main, "do_switch", slow_switch)
+    _, before = await _metrics(schedule)
+
+    await main._run_due_entry(entry)
+    await asyncio.wait_for(switching.wait(), 5)
+    [task] = list(main._switch_tasks)
+    task.cancel()                       # what shutdown does to a pending task
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)              # let the done-callbacks run
+
+    assert entry["last_status"] == "running"
+    assert json.loads(schedule.path.read_text())[0]["last_status"] == "running"
+    _, ending = await _metrics(schedule)
+    assert _results(ending) == _results(before)
+    assert _failure_time(ending) == _failure_time(before)
+
+    # The next start.
+    monkeypatch.setattr(main, "_INTERRUPTED_COUNT_DELAY", 0)
+    monkeypatch.setattr(main, "_metrics_first_served", None)
+    monkeypatch.setattr(main, "_scheduled_switch_interrupted", 0)
+    main.load_schedule()
+    assert main.schedule[0]["last_status"] == "failed"
+    assert main.schedule[0]["last_error"].startswith("interrupted")
+    _, first = await _metrics(schedule)
+    assert _results(first) == _results(before)
+    _, second = await _metrics(schedule)
+    assert _results(second)["failure"] == _results(before)["failure"] + 1
+    assert _results(second)["success"] == _results(before)["success"]
+    _assert_new_failure_time(before, second)

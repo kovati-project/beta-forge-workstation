@@ -580,8 +580,9 @@ add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
 - `interrupted: loadout-manager restarted during the switch`: the container was
   restarted or recreated (a deploy, a crash, a host reboot) while the switch ran.
   Find out why in `docker ps -a` and the log, then start the loadout by hand if it
-  should be running. loadout-manager counts this failure about 30 seconds after it
-  is back, once Prometheus has scraped it.
+  should be running. A clean stop and a hard kill are counted the same way: by the
+  new loadout-manager, about 30 seconds after it is back, once Prometheus has
+  scraped it, so the alert comes after the restart, not before it.
 
 **Not seen by this alert:** a failure in the seconds between a start of
 loadout-manager and its first scrape, or just before it stops; and a switch whose

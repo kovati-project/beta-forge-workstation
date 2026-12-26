@@ -1919,10 +1919,19 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
         logger.warning(f"Could not persist schedule: {e}")
 
 
-def _record_switch_outcome(entry: Dict, profile: str) -> None:
+def _record_switch_outcome(entry: Dict, profile: str, task=None) -> None:
     """Done-callback of a scheduled switch: record what the switch did, not
     just that it was started (#289). do_switch never raises; its outcome is
-    in state."""
+    in state.
+
+    A cancelled switch (the process is shutting down: docker restart, a deploy,
+    a reboot) records nothing: a failure saved and counted here would be lost
+    with the process. The entry stays "running" in the schedule file, and the
+    next start records and counts it as interrupted (load_schedule)."""
+    if task is not None and task.cancelled():
+        logger.warning(f"Schedule {entry['id']}: switch to {profile} cancelled; "
+                       "the next start records it as interrupted")
+        return
     if state["active_profile"] == profile and not state.get("last_error"):
         _record_result(entry, "fired")
     else:
@@ -2115,7 +2124,7 @@ async def _run_due_entry(entry: Dict) -> None:
     _switch_tasks.add(task)
     task.add_done_callback(_switch_tasks.discard)
     task.add_done_callback(
-        lambda _t, e=entry, p=profile: _record_switch_outcome(e, p))
+        lambda t, e=entry, p=profile: _record_switch_outcome(e, p, t))
 
 
 async def scheduler_loop() -> None:
