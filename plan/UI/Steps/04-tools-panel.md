@@ -165,7 +165,7 @@ Clicking the `▸` chevron expands an additional detail section below the main r
 **Expanded fields:**
 - **Image**: full Docker image tag from `GET /api/services/{name}` **[Built]** read from the `GET /api/services` list
 - **Uptime**: formatted duration since container start **[Built]**
-- **CPU %**: from cAdvisor via Prometheus **[Not built]** the API sends no CPU figure and the card shows a dash (#20, closed without a fix)
+- **CPU %**: from cAdvisor via Prometheus **[Not built]** the API sends no CPU figure and the card has no CPU row (#20, closed without a fix)
 - **Memory**: container memory usage in GB **[Not built]** not sent by the API (#20)
 - **Log tail**: last 3 lines from `GET /api/services/{name}/logs?n=3` **[Changed]** the last 100 lines, then a live SSE stream (`/logs/stream?tail=100`), with an Export button
 
