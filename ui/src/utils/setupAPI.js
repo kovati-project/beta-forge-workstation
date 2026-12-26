@@ -98,6 +98,16 @@ export const setupAPI = {
     return json(res, 'Reading the stack status');
   },
 
+  // Why the loadout's vLLM services would find no model; [] when it cannot be asked.
+  async getModelWarnings(name) {
+    try {
+      const res = await fetch('/loadouts');
+      return (res.ok && (await res.json())?.[name]?.model_warnings) || [];
+    } catch {
+      return [];
+    }
+  },
+
   async activateProfile(name) {
     const res = await fetch(`/activate/${encodeURIComponent(name)}`, { method: 'POST' });
     if (!res.ok) throw await apiError(res, `Starting ${name} failed (HTTP ${res.status})`);

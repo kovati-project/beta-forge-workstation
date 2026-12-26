@@ -19,6 +19,7 @@ export const PROFILES = {
     nvlink_pairs: [[0, 3], [1, 2]],
     active: true,
     custom: false,
+    model_warnings: [],
   },
   'inference-pair-a': {
     description: 'NVLink pair A [GPU0,GPU3]: 32B-40B models, fast',
@@ -31,6 +32,7 @@ export const PROFILES = {
     nvlink_pairs: [[0, 3]],
     active: false,
     custom: false,
+    model_warnings: [],
   },
   'image-studio': {
     description: 'ComfyUI + InvokeAI on GPU 1 and 2',
@@ -43,6 +45,7 @@ export const PROFILES = {
     nvlink_pairs: [],
     active: false,
     custom: false,
+    model_warnings: [],
   },
   'my-coder-pair': {
     description: 'Custom: Huihui coder on pair B',
@@ -55,6 +58,7 @@ export const PROFILES = {
     nvlink_pairs: [[1, 2]],
     active: false,
     custom: true,
+    model_warnings: [],
   },
 };
 
@@ -78,12 +82,11 @@ export function status({ now = Date.now() } = {}) {
     skipped_services: [],
     last_error: null,
     env_write_pending: null,
-    whisper: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: true, error: null },
     gpus: GPU_ROWS.map((g, i) => ({
       index: i,
-      name: 'NVIDIA GeForce RTX 3090',
+      name: 'NVIDIA RTX A5500',
       temp_c: g.temp_c,
       utilization_pct: g.utilization_pct,
       vram_used_gb: g.vram_used_gb,
@@ -107,7 +110,6 @@ export function statusNoTelemetry() {
     running_services: [],
     skipped_services: [],
     last_error: null,
-    whisper: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' },
     gpus: [],
@@ -217,9 +219,9 @@ export function services() {
 
 export const activity = ({ now = Date.now() } = {}) => ({
   events: [
-    { ts: now / 1000 - 300, type: 'switch', detail: "Activated 'inference-4gpu'" },
-    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning): GPU 1 above 83 C' },
-    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created loadout 'my-coder-pair'" },
+    { ts: now / 1000 - 300, type: 'loadout', detail: "user confirmed assistant-proposed switch to 'inference-4gpu'" },
+    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning)' },
+    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created custom loadout 'my-coder-pair'" },
   ],
 });
 
@@ -372,13 +374,11 @@ export const traces = () => ({
     id: `tr-${1000 + i}`,
     timestamp: `2026-11-29T10:${10 + i}:00Z`,
     name: 'chat-completion',
-    model: i % 2 ? 'huihui-qwen3-coder' : 'qwen3-32b',
     latency: 1.2 + i * 0.7,
     totalCost: 0,
     input: 'Summarise the attached changelog in three bullet points.',
     output: 'Here are the three main points: ...',
     metadata: { user: 'kasem', session: `s-${i}` },
-    status: 'success',
   })),
   count: 4,
   total: 4,
@@ -586,9 +586,9 @@ export const adminApps = () => ({
 });
 export const adminPolicies = () => ({
   available: true,
-  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, LOADOUT_TRUSTED_PROXIES)',
+  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, LOADOUT_TRUSTED_PROXIES)',
   policies: {
-    require_auth: true, trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
+    require_auth: true, require_auth_source: 'env', trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
     open_without_credentials: ['/health', '/api/version'], writes_protected: ['DELETE', 'PATCH', 'POST', 'PUT'], admin_only_prefixes: ['/api/admin', '/api/keys'],
   },
   not_reported: 'Password rules, MFA and session lifetime are configured in Authentik.',

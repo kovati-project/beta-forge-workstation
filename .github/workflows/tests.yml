@@ -146,6 +146,10 @@ jobs:
       - run: bash scripts/tests/test-deploy-all-args.sh
       # migrate-network.sh, pull-voice-models.sh and setup-phase08.sh; docker, sudo and wget are stubs.
       - run: bash scripts/tests/test-setup-scripts.sh
+      # install-backup-timer.sh and stage-hf-upload.sh; systemctl and docker are stubs, /etc and
+      # /data are temp directories.
+      - run: bash scripts/tests/test-install-backup-timer.sh
+      - run: bash scripts/tests/test-stage-hf-upload.sh
       # #278: validate scripts run every check and exit non-zero on failures.
       - run: bash scripts/tests/test-validate-scripts.sh
       # Phase 08 checks the storage n8n really has; docker and curl are stubs.
@@ -158,6 +162,8 @@ jobs:
       - run: bash scripts/tests/test-phase-leftovers.sh
       # Phase 02 never chowns existing service data under /data; sudo is a stub.
       - run: bash scripts/tests/test-phase02-storage.sh
+      # Container log limits: phase 02 adds them to an existing daemon.json; sudo and docker are stubs.
+      - run: bash scripts/tests/test-docker-logs.sh
       # #280: phase 06 builds the UI before the loadout-manager image.
       - run: bash scripts/tests/test-deploy-phase06-ui.sh
       # Phase 13 gives Authentik's empty media/template dirs to uid 1000; docker and sudo are stubs.

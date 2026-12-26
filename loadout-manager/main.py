@@ -45,9 +45,11 @@ from api import hostpath
 from api import whisper_watch
 from api import service_probe
 from api import llm_proxy
+from api import models as models_api
 from api import optional_services
 from api import state_files
 from api import yaml_load
+from api import runtime
 from api.log_limit import warn_occasionally
 from api.activity import log_event
 
@@ -347,12 +349,12 @@ def left_out_now(services: List[str]) -> set:
     return set(disabled) & set(services)
 
 
-def _running_containers(timeout: int = 15, *filters: str) -> Optional[set]:
-    """Names of the containers `docker ps` lists (restarting ones included, unless
-    `filters` says otherwise), or None when docker cannot say. Blocking."""
+def _running_containers() -> Optional[set]:
+    """Names of the containers `docker ps` lists (restarting ones included), or
+    None when docker cannot say. Blocking."""
     try:
-        out = subprocess.run(["docker", "ps", "--format", "{{.Names}}", *filters],
-                             capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
+                             capture_output=True, text=True, timeout=15)
     except Exception as e:
         logger.warning(f"docker ps failed: {e}")
         return None
@@ -368,14 +370,19 @@ _skipped_ps_failed_at: Optional[float] = None
 def _running_for_skipped() -> Optional[set]:
     """What skipped_now() needs: docker is asked only if something was left out,
     as this is on the path of every /status. A crash-looping (restarting)
-    service is not running here: it has not been started. Blocking."""
+    service is not running here: it has not been started. Asked through the SDK:
+    a `docker ps` process on every /status cost far more. Blocking."""
     global _skipped_ps_failed_at
     if not state["skipped_services"]:
         return None
     if (_skipped_ps_failed_at is not None
             and time.monotonic() - _skipped_ps_failed_at < SKIPPED_PS_RETRY_S):
         return None
-    running = _running_containers(5, "--filter", "status=running")
+    try:
+        running = runtime.running_names(timeout=5)
+    except runtime.DockerUnavailable as e:
+        logger.warning(f"Could not ask Docker what is running: {e}")
+        running = None
     _skipped_ps_failed_at = time.monotonic() if running is None else None
     return running
 
@@ -975,6 +982,11 @@ async def do_switch(profile_name: str):
         profile = optional_services.without(profile, skipped)
         for entry in skipped:
             logger.info(f"Not starting {entry['service']}: {entry['reason']}")
+        # Here too (log and Activity feed), for a scheduled switch: nobody reads an
+        # answer to that one.
+        for warning in models_api.slot_warnings(profile.get("services") or []):
+            logger.warning(f"Loadout '{profile_name}': {warning}")
+            log_event("loadout", f"loadout '{profile_name}': {warning}")
 
         step = "compose files"
         try:
@@ -1162,6 +1174,8 @@ def list_loadouts():
             "nvlink_pairs": _profile_nvlink_pairs(p, pairs),
             "active": name == state["active_profile"],
             "custom": bool(p.get("custom")),
+            # Why its vLLM services would find no model (slot links); [] if none.
+            "model_warnings": models_api.slot_warnings(p.get("services") or []),
         }
         for name, p in profiles.items()
     }
@@ -1242,18 +1256,33 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
     return optional_services.left_out(services, disabled)
 
 
+def _model_warnings(profile_name: str) -> List[str]:
+    """models_api.slot_warnings() for a loadout; [] when it cannot be told. Never
+    raises: the switch slot is already claimed when this is asked."""
+    try:
+        return models_api.slot_warnings(load_profiles()[profile_name].get("services") or [])
+    except Exception:
+        logger.exception(f"Cannot check the model slots of '{profile_name}'")
+        return []
+
+
 def _switch_accepted(profile_name: str, skipped: List[Dict]) -> Dict:
     message = f"Switching to '{profile_name}'"
     if skipped:
         message += (f"; not starting {', '.join(e['service'] for e in skipped)} "
                     f"(DISABLED_SERVICES)")
-    return {"message": message, "status": "switching", "skipped_services": skipped}
+    warnings = _model_warnings(profile_name)
+    if warnings:
+        message += f". Warning: {'; '.join(warnings)}"
+    return {"message": message, "status": "switching", "skipped_services": skipped,
+            "model_warnings": warnings}
 
 
 @app.post("/activate/{profile_name}")
 async def activate_profile(profile_name: str, background_tasks: BackgroundTasks):
     """Activate a profile (background task). Services in DISABLED_SERVICES are
-    not started; `skipped_services` names them."""
+    not started; `skipped_services` names them. `model_warnings` says which vLLM
+    services have no model to load; the switch goes on."""
     skipped = await _claim_activation(profile_name)
     background_tasks.add_task(do_switch, profile_name)
     return _switch_accepted(profile_name, skipped)
@@ -1819,7 +1848,11 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
     entry["last_status"] = status
     entry["last_error"] = reason
     entry["last_run"] = time.time()
-    save_schedule()
+    try:
+        save_schedule(schedule)
+    except Exception as e:
+        # A switch must not fail because its result cannot be saved.
+        logger.warning(f"Could not persist schedule: {e}")
 
 
 def _record_switch_outcome(entry: Dict, profile: str) -> None:
@@ -1935,15 +1968,31 @@ def _require_schedule() -> None:
             "switch runs; see the loadout-manager log")
 
 
-def save_schedule() -> None:
+def save_schedule(entries: List[Dict]) -> None:
+    """Replace the schedule file with `entries`. Raises when it cannot, leaving
+    the file as it was."""
+    SCHEDULE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SCHEDULE_PATH.with_suffix(".json.tmp")
     try:
-        SCHEDULE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = SCHEDULE_PATH.with_suffix(".json.tmp")
         with open(tmp, "w") as f:
-            json.dump(schedule, f)
+            json.dump(entries, f)
         os.replace(tmp, SCHEDULE_PATH)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def _save_schedule_change(entries: List[Dict], not_done: str) -> None:
+    """Save a changed schedule before `schedule` takes it, so memory stays what
+    the file holds: 500 when it cannot be saved. The caller must not await
+    between building `entries` and taking them, or a change made in between is
+    lost."""
+    try:
+        save_schedule(entries)
     except Exception as e:
-        logger.warning(f"Could not persist schedule: {e}")
+        logger.error(f"Could not persist schedule: {e}")
+        raise HTTPException(500, f"Could not save the switch schedule, so {not_done}; {_SEE_LOG}")
 
 
 def _entry_due(entry: Dict, now) -> bool:
@@ -1963,6 +2012,39 @@ def _entry_due(entry: Dict, now) -> bool:
     return True
 
 
+async def _run_due_entry(entry: Dict) -> None:
+    """Start the switch of an entry that is due, or record why not."""
+    profile = entry.get("profile")
+    profiles = load_profiles()
+    if profile not in profiles:
+        logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
+        _record_result(entry, "failed", f"unknown profile '{profile}'")
+        return
+    # Same gates as POST /activate; no await between this and the claim.
+    telemetry = await _read_gpu_telemetry(profiles[profile])
+    reason = validate_activation(profile, profiles, telemetry)
+    if reason:
+        logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
+        _record_result(entry, "failed", f"refused: {reason}")
+        return
+    if not _claim_switch():
+        logger.warning(f"Schedule {entry['id']}: switch already in "
+                       f"progress, skipping {profile}")
+        _record_result(entry, "failed", "refused: switch already in progress")
+        return
+    try:
+        logger.info(f"Schedule {entry['id']} firing: activating {profile}")
+        _record_result(entry, "running")
+        task = asyncio.create_task(do_switch(profile))
+    except BaseException:
+        state["switching"] = False      # do_switch, which releases it, was not started
+        raise
+    _switch_tasks.add(task)
+    task.add_done_callback(_switch_tasks.discard)
+    task.add_done_callback(
+        lambda _t, e=entry, p=profile: _record_switch_outcome(e, p))
+
+
 async def scheduler_loop() -> None:
     """Check every 30s for entries due to fire."""
     while True:
@@ -1973,31 +2055,16 @@ async def scheduler_loop() -> None:
             for entry in list(schedule):
                 if not _entry_due(entry, now):
                     continue
-                profile = entry.get("profile")
-                profiles = load_profiles()
-                if profile not in profiles:
-                    logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
-                    _record_result(entry, "failed", f"unknown profile '{profile}'")
-                    continue
-                # Same gates as POST /activate; no await between this and the claim.
-                telemetry = await _read_gpu_telemetry(profiles[profile])
-                reason = validate_activation(profile, profiles, telemetry)
-                if reason:
-                    logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
-                    _record_result(entry, "failed", f"refused: {reason}")
-                    continue
-                if not _claim_switch():
-                    logger.warning(f"Schedule {entry['id']}: switch already in "
-                                   f"progress, skipping {profile}")
-                    _record_result(entry, "failed", "refused: switch already in progress")
-                    continue
-                logger.info(f"Schedule {entry['id']} firing: activating {profile}")
-                _record_result(entry, "running")
-                task = asyncio.create_task(do_switch(profile))
-                _switch_tasks.add(task)
-                task.add_done_callback(_switch_tasks.discard)
-                task.add_done_callback(
-                    lambda _t, e=entry, p=profile: _record_switch_outcome(e, p))
+                try:
+                    await _run_due_entry(entry)
+                except Exception as e:
+                    # The other due entries still run. This one is not tried
+                    # again: _entry_due() has marked its minute.
+                    logger.exception(f"Schedule {entry['id']}: could not start "
+                                     f"{entry.get('profile')}")
+                    # GET /schedule returns this: the kind of error, never its text.
+                    _record_result(entry, "failed",
+                                   f"not started ({switch_steps._error_kind(e)}); {_SEE_LOG}")
         except Exception as e:
             # A bad entry must never kill the loop.
             logger.error(f"Scheduler iteration failed: {e}")
@@ -2041,8 +2108,8 @@ async def add_schedule(entry: Dict):
         "days": days,
         "enabled": bool(entry.get("enabled", True)),
     }
+    _save_schedule_change(schedule + [new], "the entry was not added")
     schedule.append(new)
-    save_schedule()
     return new
 
 
@@ -2053,9 +2120,9 @@ async def delete_schedule(entry_id: str):
     remaining = [e for e in schedule if e["id"] != entry_id]
     if len(remaining) == len(schedule):
         raise HTTPException(404, f"No schedule entry '{entry_id}'")
+    _save_schedule_change(remaining, "the entry was not deleted")
     schedule = remaining
     _last_fired.pop(entry_id, None)
-    save_schedule()
     return {"message": f"Deleted {entry_id}"}
 
 
