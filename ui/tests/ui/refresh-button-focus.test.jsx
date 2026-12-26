@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { RefreshButton } from '../../src/components/RefreshButton';
 import { reply, sse } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
+import { style } from '../cssRules.mjs';
 import { renderPage, settle } from './helpers.jsx';
 
 const deferred = () => {
@@ -88,6 +89,17 @@ async function openHeld(route, endpoint, answer, overrides = {}) {
   });
 }
 
+// Without `disabled` the browser no longer greys a button out by itself.
+it.each([
+  ['components/Btn.css', '.btn'],
+  ['components/OperationsPanel.css', '.btn-action'],
+  ['components/BackupsSection.css', '.retry-btn'],
+])('%s: a button that does nothing for now looks it', (file, button) => {
+  const busy = style(file, `${button}[aria-disabled="true"]`, '1280');
+  expect(Number(busy.opacity)).toBeLessThan(1);
+  expect(busy.cursor).toBe('not-allowed');
+});
+
 describe('Refresh and Retry on the pages', () => {
   it.each([
     ['Operations', '/operations', 'GET /api/operations/health', d.opsHealth, 'Refresh', 'Refreshing...'],
@@ -104,6 +116,7 @@ describe('Refresh and Retry on the pages', () => {
     await twice(button);
     await settle(t.api, { held: 1 });
     expect(button.textContent).toBe(busy);
+    expect(button.getAttribute('aria-busy')).toBe('true');
     expectBusy(button);
     await act(async () => { fireEvent.click(button); });
     await settle(t.api, { held: 1 });

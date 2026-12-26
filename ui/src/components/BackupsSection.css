@@ -264,3 +264,8 @@
   color: var(--text);   /* red on this tint is under 4.5:1 */
 }
 
+.retry-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
