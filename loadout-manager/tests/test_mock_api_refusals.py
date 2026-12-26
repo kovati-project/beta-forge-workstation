@@ -5,12 +5,15 @@ body. Only refusals whose text depends on nothing the mock's made-up data and
 the real profiles.yaml disagree on are compared; the mock's own tests
 (ui/tests/mockApiRefusals.test.mjs) cover the rest.
 
-The mock is run with node (skipped without it: the UI job runs the mock's own
-tests). Each case is a request, the state it is sent in, and the mock options
+The mock is run with node. Without node the tests are skipped on a workstation
+and fail in CI (the CI variable), as in mcp-code-exec.yml: a runner image
+without node must not turn this into a silent skip. Each case is a request, the state it is sent in, and the mock options
 that give that state.
 """
 
 import json
+import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -24,6 +27,8 @@ REPO = Path(__file__).resolve().parents[2]
 MOCK = REPO / "ui" / "tools" / "mock-api" / "index.js"
 NODE = shutil.which("node")
 
+if NODE is None and os.environ.get("CI"):
+    raise RuntimeError("node is not installed; the mock API cannot be compared with the API")
 pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
 # Reads [{options, method, url, body}] on stdin, writes [{status, body}].
@@ -42,16 +47,21 @@ process.stdout.write(JSON.stringify(out));
 """
 
 
+def _node(script, stdin):
+    """Run `script` (an ES module) with the mock's path as its argument."""
+    # Popen: the lm fixture replaces subprocess.run with its fake docker
+    with subprocess.Popen([NODE, "--input-type=module", "-e", script, str(MOCK)],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, encoding="utf-8") as proc:
+        out, err = proc.communicate(json.dumps(stdin), timeout=60)
+    assert proc.returncode == 0, err
+    return json.loads(out)
+
+
 def mock(method, url, body=None, **options):
     """The mock's answer to one request, as (status, body)."""
     cases = [{"options": options, "method": method, "url": url, "body": body}]
-    # Popen: the lm fixture replaces subprocess.run with its fake docker
-    with subprocess.Popen([NODE, "--input-type=module", "-e", _RUN_MOCK, str(MOCK)],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, encoding="utf-8") as proc:
-        out, err = proc.communicate(json.dumps(cases), timeout=60)
-    assert proc.returncode == 0, err
-    (answer,) = json.loads(out)
+    (answer,) = _node(_RUN_MOCK, cases)
     return answer["status"], answer["body"]
 
 
@@ -125,3 +135,80 @@ def test_mock_refuses_a_restart_as_the_api(lm, dk):
     same(dk.client, "POST", "/api/operations/restart-service", {"service": "nosuch"})
     same(dk.client, "POST", "/api/operations/restart-service", {"service": "vllm-pair-a"},
          activeProfile="inference-4gpu")
+
+
+def test_mock_refuses_a_restart_during_a_switch_as_the_api(lm, dk):
+    dk.host.add("searxng", "running")
+    lm.state["switching"] = True
+    same(dk.client, "POST", "/api/operations/restart-service", {"service": "searxng"}, switching=True)
+
+
+# ── custom loadouts (main.py _write_loadout) and models ──────────────────────
+
+@pytest.mark.parametrize("method,url,body", [
+    ("PUT", "/loadouts/inference-4gpu", {}),
+    ("DELETE", "/loadouts/idle", None),
+    ("POST", "/loadouts", {"name": "image-studio"}),
+    ("PUT", "/loadouts/nosuch", {}),
+    ("DELETE", "/loadouts/nosuch", None),
+])
+def test_mock_refuses_a_loadout_write_as_the_api(lm, method, url, body):
+    same(lm.client, method, url, body)
+
+
+def test_mock_refuses_a_model_without_a_slot_as_the_api(api):
+    same(api.client, "POST", "/api/models/vllm/activate", {"model": "m"})
+
+
+# ── what the mock knows ──────────────────────────────────────────────────────
+
+_KNOWN = """
+import { pathToFileURL } from 'node:url';
+const root = pathToFileURL(process.argv[1]).href;
+const no = await import(new URL('./refusals.js', root).href);
+const d = await import(new URL('./data.js', root).href);
+for await (const _ of process.stdin) { /* none */ }
+const services = Object.fromEntries(Object.entries(no.knownServices())
+  .map(([n, s]) => [n, [s.container, s.gpu]]));
+const loadouts = Object.keys({ ...no.OTHER_LOADOUTS, ...d.PROFILES });
+const builtin = Object.keys(d.PROFILES).filter((n) => !d.PROFILES[n].custom);
+process.stdout.write(JSON.stringify({ services, loadouts, builtin, other: no.OTHER_LOADOUTS }));
+"""
+
+
+def test_the_mock_knows_every_service_and_loadout_of_the_api(lm):
+    """data.js plus refusals.js OTHER_SERVICES are config.SERVICE_MAP, with the
+    same containers and GPU flags; their built-in loadouts are profiles.yaml's."""
+    from api import services
+    from config import SERVICE_MAP
+    known = _node(_KNOWN, [])
+    profiles = lm.main.load_builtin_profiles()
+    gpu = services._gpu_services(profiles)
+    real = {n: [c, services._compose_service(n) in gpu or n in gpu] for n, c in SERVICE_MAP.items()}
+    assert known["services"] == real
+    assert set(known["builtin"]) | set(known["other"]) == set(profiles)
+    for name, listed in known["other"].items():
+        assert listed == profiles[name].get("services", []), name
+
+
+# ── roles (api/access.py) ────────────────────────────────────────────────────
+
+_REQUIRES_ADMIN = """
+import { pathToFileURL } from 'node:url';
+const no = await import(new URL('./refusals.js', pathToFileURL(process.argv[1]).href).href);
+let input = '';
+for await (const chunk of process.stdin) input += chunk;
+process.stdout.write(JSON.stringify(JSON.parse(input).map(([m, p]) => no.requiresAdmin(m, p))));
+"""
+
+
+def test_the_mock_asks_for_the_admin_role_where_the_api_does(main_module):
+    """requiresAdmin in refusals.js against api/access.py requires_admin, for
+    every route in the app's OpenAPI schema (a path parameter filled in as "x")."""
+    from api import access
+    routes = sorted({(m.upper(), re.sub(r"\{[^}]*\}", "x", path))
+                     for path, ops in main_module.app.openapi()["paths"].items() for m in ops})
+    assert len(routes) > 100
+    real = [access.requires_admin(m, p) for m, p in routes]
+    got = _node(_REQUIRES_ADMIN, routes)
+    assert [r for r, a, b in zip(routes, real, got) if a != b] == []

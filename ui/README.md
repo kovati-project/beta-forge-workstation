@@ -33,6 +33,18 @@ globalThis.fetch = api.fetch;          // api.calls, api.callsTo(path), api.unmo
 
 Modes: `normal`; `unavailable` (the answers the real API gives when Prometheus, Docker or Authentik are unreachable: 503 `{"detail": {"message": ...}}` where the API answers 503 since #289, else empty lists and the `available: false` fields of larger answers); `network` (connection refused), `401`, `500` (every request fails). A request to a path the backend does not serve gets the backend's 404 and is listed in `api.unmocked`.
 
+Refusals: like the API, the mock answers an unknown service, loadout, model, bucket or collection with a 404, and gives the 4xx of the real handlers with their status and message (a GPU service outside its loadout, an opted-out or log-only service, a built-in loadout written, a second switch, an out-of-range `limit` ...). They are in `tools/mock-api/refusals.js`. A test that needs a request to succeed sets the state the API would need, with these `createMockApi` options (`renderPage(route, { mock: {...} })`):
+
+| Option | Default | What it is |
+|---|---|---|
+| `activeProfile` | `'inference-4gpu'` | The active loadout: GET /status, GET /loadouts, `managed_by_loadout` and the GPU gates follow it. |
+| `disabledServices` | `[]` | Compose names in DISABLED_SERVICES: no start or restart, `disabled_reason` in the list. |
+| `switching` | `false` | A loadout switch is running (also `api.setSwitching()`). |
+| `holdSwitch` | `false` | An accepted activation leaves the switch running until `api.setSwitching(false)`. |
+| `role` | `'admin'` | `'user'` gets the API's 403 on admin routes. |
+
+`loadout-manager/tests/test_mock_api_refusals.py` compares refusals, the known names and the admin routes with the API.
+
 When a backend route changes shape, change it in `data.js`; the page tests then show which components depended on the old shape. Do not invent shapes: read the route.
 
 ### Page smoke tests (`tests/ui/pages.js`, `pages.smoke.test.jsx`)

@@ -51,20 +51,24 @@ test('a GPU service outside the active loadout is refused a start and a stop (40
   refused(await send(api, 'POST', '/api/services/vllm-pair-a/start'), 409, text);
   refused(await send(api, 'POST', '/api/services/vllm-pair-a/stop'), 409, text);
   // no loadout has it
+  refused(await send(api, 'POST', '/api/services/jupyterlab/start'), 409,
+    'jupyterlab uses GPUs and is only managed through loadouts (active profile: inference-4gpu). '
+    + 'Use POST /activate/<profile>.');
+  // a loadout data.js does not list still owns it
   refused(await send(api, 'POST', '/api/services/axolotl/start'), 409,
     'axolotl uses GPUs and is only managed through loadouts (active profile: inference-4gpu). '
-    + 'Use POST /activate/<profile>.');
+    + 'Activate a loadout that includes it with POST /activate/<profile> (training-lora-text).');
   // one of the active loadout is allowed, and so is a GPU service of another loadout once that is active
   assert.equal((await send(api, 'POST', '/api/services/vllm-4gpu/stop')).status, 200);
   const pairA = createMockApi({ activeProfile: 'inference-pair-a' });
   assert.equal((await send(pairA, 'POST', '/api/services/vllm-pair-a/start')).status, 200);
   refused(await send(pairA, 'POST', '/api/services/vllm-4gpu/start'), 409,
     'vllm-4gpu uses GPUs and is only managed through loadouts (active profile: inference-pair-a). '
-    + 'Activate a loadout that includes it with POST /activate/<profile> (inference-4gpu).');
+    + 'Activate a loadout that includes it with POST /activate/<profile> (inference-4gpu, inference-4gpu-large).');
   const none = createMockApi({ activeProfile: null });
   refused(await send(none, 'POST', '/api/services/vllm-4gpu/start'), 409,
     'vllm-4gpu uses GPUs and is only managed through loadouts (no active profile). '
-    + 'Activate a loadout that includes it with POST /activate/<profile> (inference-4gpu).');
+    + 'Activate a loadout that includes it with POST /activate/<profile> (inference-4gpu, inference-4gpu-large).');
 });
 
 test('the activeProfile option is what GET /status and GET /api/services report', async () => {
@@ -75,6 +79,11 @@ test('the activeProfile option is what GET /status and GET /api/services report'
   const services = (await send(api, 'GET', '/api/services')).body;
   assert.equal(services['vllm-pair-a'].managed_by_loadout, 'inference-pair-a');
   assert.equal(services['vllm-4gpu'].managed_by_loadout, null);
+  assert.deepEqual(Object.entries((await send(api, 'GET', '/loadouts')).body).filter(([, p]) => p.active).map(([n]) => n),
+    ['inference-pair-a']);
+  // GPU 0 and 3 are pair-a's, 1 and 2 nobody's
+  assert.deepEqual(status.gpus.map((g) => [g.claimed_by_profile, g.active_service]),
+    [['inference-pair-a', 'vllm-pair-a'], [null, 'vllm-embed'], [null, null], ['inference-pair-a', 'vllm-pair-a']]);
   assert.throws(() => createMockApi({ activeProfile: 'nosuch' }), /unknown loadout/);
 });
 
@@ -185,4 +194,53 @@ test('a user without the admin role gets the 403 on admin routes, and the rest a
   assert.equal((await send(api, 'GET', '/status')).status, 200);
   // the default is an admin
   assert.equal((await send(createMockApi(), 'GET', '/api/admin/users')).status, 200);
+});
+
+test('restart: refused during a switch, and for a service with no container (#765 review)', async () => {
+  const restart = (api, service) => send(api, 'POST', '/api/operations/restart-service', { service });
+  refused(await restart(createMockApi({ switching: true }), 'searxng'), 409,
+    'a profile switch is in progress; retry when it finishes', { code: 'busy' });
+  // the GPU check comes first, as in api/operations.py
+  assert.match((await restart(createMockApi({ switching: true }), 'vllm-pair-a')).body.detail.message, /is a GPU service/);
+  assert.equal((await restart(createMockApi(), 'searxng')).status, 200);
+});
+
+test('the key bootstrap is open to a user; the setup wizard is not (api/access.py BOOTSTRAP_PATH)', async () => {
+  const api = createMockApi({ role: 'user' });
+  assert.notEqual((await send(api, 'POST', '/api/keys/bootstrap')).status, 403);
+  refused(await send(api, 'POST', '/api/setup/bootstrap'), 403, ADMIN_ONLY);
+  refused(await send(api, 'POST', '/api/keys/generate'), 403, ADMIN_ONLY);
+});
+
+test('custom loadouts: built-ins are read-only, an unknown one is 404, the active one is not changed', async () => {
+  const api = createMockApi();
+  const readOnly = (n) => `'${n}' is a built-in loadout (profiles.yaml) and is read-only; create a custom loadout under a new name`;
+  refused(await send(api, 'PUT', '/loadouts/inference-4gpu', {}), 403, readOnly('inference-4gpu'));
+  refused(await send(api, 'DELETE', '/loadouts/idle'), 403, readOnly('idle'));
+  refused(await send(api, 'POST', '/loadouts', { name: 'image-studio' }), 403, readOnly('image-studio'));
+  refused(await send(api, 'PUT', '/loadouts/nosuch', {}), 404, "No custom loadout 'nosuch'");
+  refused(await send(api, 'DELETE', '/loadouts/nosuch'), 404, "No custom loadout 'nosuch'");
+  refused(await send(api, 'POST', '/loadouts', { name: 'my-coder-pair' }), 409, "A loadout named 'my-coder-pair' already exists");
+  assert.deepEqual((await send(api, 'DELETE', '/loadouts/my-coder-pair')).body, { name: 'my-coder-pair', deleted: true });
+  assert.equal((await send(api, 'POST', '/loadouts', { name: 'brand-new' })).status, 201);
+  const busy = "'my-coder-pair' is active or a switch is running; stop it before changing it";
+  refused(await send(createMockApi({ switching: true }), 'PUT', '/loadouts/my-coder-pair', {}), 409, busy);
+  refused(await send(createMockApi({ activeProfile: 'my-coder-pair' }), 'DELETE', '/loadouts/my-coder-pair'), 409, busy);
+});
+
+test('names the API has but data.js does not list are accepted', async () => {
+  const api = createMockApi();
+  assert.equal((await send(api, 'POST', '/api/services/mcp-fetch/start')).status, 200);
+  assert.equal((await send(api, 'GET', '/api/services/n8n/logs')).status, 200);
+  assert.equal((await send(api, 'POST', '/activate/inference-huihui-fp8-dual')).status, 200);
+  assert.equal((await send(api, 'POST', '/api/operations/restart-service', { service: 'n8n' })).status, 200);
+  // a GPU one is still gated
+  assert.equal((await send(api, 'POST', '/api/services/vllm-huihui/start')).status, 409);
+  // and they are not added to the list
+  assert.equal((await send(api, 'GET', '/api/services')).body.n8n, undefined);
+});
+
+test('loading a model without a slot or model is FastAPI\'s 422', async () => {
+  refused(await send(createMockApi(), 'POST', '/api/models/vllm/activate', { model: 'qwen3.8-27b' }), 422, 'slot: Field required',
+    { errors: [{ loc: ['body', 'slot'], msg: 'Field required', type: 'missing' }] });
 });

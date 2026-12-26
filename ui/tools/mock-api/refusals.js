@@ -82,11 +82,11 @@ const SERVICE_POWER = /^\/api\/services\/[^/]+\/(start|stop)$/;
 const WRITES = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const under = (path, prefix) => path === prefix || path.startsWith(`${prefix}/`);
 
-// api/access.py requires_admin (the setup bootstrap POST aside).
+// api/access.py requires_admin (BOOTSTRAP_PATH, which guards itself, aside).
 export function requiresAdmin(method, rawPath) {
   const path = rawPath.replace(/\/+$/, '') || '/';
   if (method === 'DELETE' && path === '/api/storage/file') return true;
-  if (method === 'POST' && path === '/api/setup/bootstrap') return false;
+  if (method === 'POST' && path === '/api/keys/bootstrap') return false;
   if (WRITES.has(method) && ADMIN_WRITE_PREFIXES.some((p) => under(path, p))) return true;
   if (WRITES.has(method) && SERVICE_POWER.test(path)) return true;
   if (method === 'DELETE' && ADMIN_DELETE_PREFIXES.some((p) => under(path, p))) return true;
@@ -98,19 +98,88 @@ export function checkRole(req, role) {
   return role !== 'admin' && requiresAdmin(req.method, req.path) ? error(403, ADMIN_ONLY) : null;
 }
 
-// ── loadouts (main.py _claim_activation, _claim_stop) ───────────────────────
+// ── names the API has that data.js does not list ────────────────────────────
+// data.js lists what the pages show; the API knows more. These are accepted
+// (start, stop, logs, restart; activate) but not listed, so a test that names
+// one in an override of the list is answered as by the API.
+// test_mock_api_refusals.py checks that data.js and these together are exactly
+// config.SERVICE_MAP (container, GPU or not) and profiles.yaml's built-ins.
+
+// UI name -> [container, uses a GPU]
+export const OTHER_SERVICES = {
+  'vllm-huihui': ['vllm-huihui', true],
+  'vllm-huihui-coder': ['vllm-huihui-coder', true],
+  'vllm-huihui-fp8': ['vllm-huihui-fp8', true],
+  'vllm-huihui-coder-fp8': ['vllm-huihui-coder-fp8', true],
+  kohya: ['kohya', true],
+  invokeai: ['invokeai', true],
+  rembg: ['rembg', false],
+  n8n: ['n8n', false],
+  'mcp-browser': ['mcp-browser', false],
+  'mcp-code-exec': ['mcp-code-exec', false],
+  'mcp-fetch': ['mcp-fetch', false],
+  redis: ['authentik-redis', false],
+  langfuse: ['langfuse', false],
+  caddy: ['caddy', false],
+};
+
+// built-in loadout -> its services (profiles.yaml)
+export const OTHER_LOADOUTS = {
+  'inference-pair-b': ['vllm-pair-b'],
+  'inference-huihui-4gpu': ['vllm-huihui', 'vllm-embed', 'whisper'],
+  'inference-huihui-coder-4gpu': ['vllm-huihui-coder', 'vllm-embed', 'whisper'],
+  'inference-huihui-fp8-dual': ['vllm-huihui-coder-fp8', 'vllm-huihui-fp8', 'vllm-embed', 'whisper'],
+  'training-lora-image': ['kohya', 'label-studio'],
+  'training-lora-text': ['axolotl'],
+  'training-unsloth': ['unsloth'],
+  'inference-4gpu-large': ['vllm-4gpu', 'whisper'],
+  idle: [],
+};
+
+// name -> services of every loadout the mock knows (data.js's first)
+const loadoutServices = () => ({
+  ...OTHER_LOADOUTS,
+  ...Object.fromEntries(Object.entries(d.PROFILES).map(([n, p]) => [n, p.services])),
+});
+
+// name -> {container, gpu, status, log_only_reason, compose_file} of every service the mock knows
+export function knownServices() {
+  const out = {};
+  for (const [name, [container, gpu]] of Object.entries(OTHER_SERVICES)) {
+    out[name] = { container, gpu, status: 'running', log_only_reason: null, compose_file: null };
+  }
+  return { ...out, ...d.services() };
+}
+
+// ── loadouts (main.py _claim_activation, _claim_stop, _write_loadout) ───────
 
 export const SWITCH_BUSY = 'Profile switch already in progress';
 
 // POST /activate/{name}: 404 for an unknown loadout, 409 busy during a switch.
 export function refuseActivation(name, { switching }) {
-  if (!Object.hasOwn(d.PROFILES, name)) return error(404, `Profile '${name}' not found`);
+  if (!Object.hasOwn(loadoutServices(), name)) return error(404, `Profile '${name}' not found`);
   if (switching) return busy(SWITCH_BUSY);
   return null;
 }
 
 // POST /stop during a switch (main.py _claim_stop drops the "already").
 export const refuseStopAll = ({ switching }) => (switching ? busy(SWITCH_BUSY.replace('already ', '')) : null);
+
+// POST /loadouts, PUT and DELETE /loadouts/{name}: built-ins are read-only (403),
+// the active one or any during a switch is not changed (409), an unknown one is 404.
+export function refuseLoadoutWrite(op, name, { switching, active }) {
+  const custom = Object.hasOwn(d.PROFILES, name) && d.PROFILES[name].custom;
+  if (Object.hasOwn(loadoutServices(), name) && !custom) {
+    return error(403, `'${name}' is a built-in loadout (profiles.yaml) and is read-only; `
+      + 'create a custom loadout under a new name');
+  }
+  if (op !== 'create' && (switching || name === active)) {
+    return error(409, `'${name}' is active or a switch is running; stop it before changing it`);
+  }
+  if (op === 'create' && custom) return error(409, `A loadout named '${name}' already exists`);
+  if (op !== 'create' && !custom) return error(404, `No custom loadout '${name}'`);
+  return null;
+}
 
 // ── services (api/services.py, api/operations.py) ───────────────────────────
 
@@ -122,7 +191,7 @@ export const optOutReason = (service, disabled) => (disabled.includes(service)
   ? `${service} is listed in DISABLED_SERVICES in docker/.env, so this host does not start it`
   : null);
 
-const serviceRow = (name) => (Object.hasOwn(d.services(), name) ? d.services()[name] : null);
+const serviceRow = (name) => knownServices()[name] ?? null;
 
 // services._gpu_gate: a GPU service outside the active loadout is refused, one
 // in it is refused while a switch runs. Compose names (row.container) are what
@@ -130,9 +199,10 @@ const serviceRow = (name) => (Object.hasOwn(d.services(), name) ? d.services()[n
 function gpuGate(name, row, { switching, active }) {
   if (!row.gpu) return null;
   const svc = row.container;
-  const members = new Set(active ? d.PROFILES[active]?.services ?? [] : []);
+  const all = loadoutServices();
+  const members = new Set(active ? all[active] ?? [] : []);
   if (!members.has(svc)) {
-    const owners = Object.keys(d.PROFILES).filter((p) => d.PROFILES[p].services.includes(svc)).sort();
+    const owners = Object.keys(all).filter((p) => all[p].includes(svc)).sort();
     const hint = owners.length
       ? `Activate a loadout that includes it with POST /activate/<profile> (${owners.join(', ')})`
       : 'Use POST /activate/<profile>';
@@ -190,12 +260,17 @@ export function refuseLogs(name, query, param) {
 const SELF_SERVICE = 'loadout-manager';
 function composeEntry(name) {
   const ops = d.opsServices().services.find((s) => s.name === name || s.container === name);
-  if (ops) return { name: ops.name, container: ops.container, compose_file: ops.compose_file, gpu: ops.gpu };
-  const row = Object.values(d.services()).find((s) => s.container === name);
-  return row ? { name: row.container, container: row.container, compose_file: row.compose_file, gpu: row.gpu } : null;
+  if (ops) {
+    return { name: ops.name, container: ops.container, compose_file: ops.compose_file, gpu: ops.gpu, status: ops.status };
+  }
+  const row = Object.values(knownServices()).find((s) => s.container === name);
+  return row ? {
+    name: row.container, container: row.container, compose_file: row.compose_file, gpu: row.gpu,
+    status: row.status, log_only_reason: row.log_only_reason,
+  } : null;
 }
 
-export function refuseRestart(service, { disabled, active }) {
+export function refuseRestart(service, { disabled, active, switching }) {
   const name = (service || '').trim();
   if (!name) return error(400, 'service is required');
   const entry = composeEntry(name);
@@ -211,15 +286,24 @@ export function refuseRestart(service, { disabled, active }) {
   if (optedOut) return error(409, `${optedOut}.`);
   if (entry.gpu) {
     const names = new Set([entry.name, entry.container]);
-    const loadouts = Object.keys(d.PROFILES).filter((p) => d.PROFILES[p].services.some((s) => names.has(s)));
+    const all = loadoutServices();
+    const loadouts = Object.keys(all).filter((p) => all[p].some((s) => names.has(s)));
     let hint = 'Activate a loadout that includes it.';
     if (loadouts.includes(active)) hint = `The loadout ${active} is active: stop it and activate it again.`;
     else if (loadouts.length) hint = `Activate one of: ${loadouts.join(', ')}.`;
     return error(409, `${label} is a GPU service, owned by the active loadout; restarting it on its own `
       + `can contend for VRAM. ${hint}`);
   }
-  return null;
+  // _restart: what Docker says of it, then the switch (secrets.outside_switch)
+  if (entry.status === 'not_deployed') {
+    return error(409, `${label} has no container on this host (not deployed); there is nothing to restart`);
+  }
+  if (entry.log_only_reason && !['running', 'restarting'].includes(entry.status)) {
+    return error(409, `${label} is ${entry.status} and is not started from here: ${entry.log_only_reason}.`);
+  }
+  return switching ? busy(RESTART_BUSY) : null;
 }
+export const RESTART_BUSY = 'a profile switch is in progress; retry when it finishes';
 
 // ── models, storage, vectors (api/models.py, api/storage.py, api/vectors.py) ─
 
@@ -229,6 +313,12 @@ const QDRANT_NAME = /^(?!\.+$)[A-Za-z0-9_.-]{1,64}$/;
 
 // POST /api/models/vllm/activate: a model the vLLM model directory has.
 export function refuseModelActivate(body) {
+  for (const field of ['slot', 'model']) {
+    if (typeof body?.[field] !== 'string') {
+      const [msg, type] = body?.[field] === undefined ? ['Field required', 'missing'] : ['Input should be a valid string', 'string_type'];
+      return reply(422, { detail: { message: `${field}: ${msg}`, errors: [{ loc: ['body', field], msg, type }] } });
+    }
+  }
   if (!VLLM_SLOTS.includes(body?.slot)) return error(400, `Unknown slot: ${body?.slot ?? 'None'}`);
   const models = d.vllmLocal().models.map((m) => m.name);
   return models.includes(body?.model) ? null : error(404, `Model directory not found: ${body?.model}`);

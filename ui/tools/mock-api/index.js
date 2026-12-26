@@ -56,10 +56,34 @@ const logsReply = (r, body) => (r.query.get('download')
   ? { __reply: true, status: 200, contentType: 'text/plain; charset=utf-8', text: body.logs.map((l) => `${l}\n`).join('') }
   : body);
 
-// GET /status's active_profile and running_services for the activeProfile option.
-const activeOf = (st) => (st.activeSet
-  ? { active_profile: st.active, running_services: st.active ? [...d.PROFILES[st.active].services] : [] }
-  : {});
+// GET /status's active_profile, running_services and GPU rows for the activeProfile
+// option: a GPU is claimed by the loadout when it is one of its exclusive_gpus,
+// and runs the first of its services that the catalog puts on that GPU.
+function activeOf(st) {
+  if (!st.activeSet) return {};
+  const profile = st.active ? d.PROFILES[st.active] : null;
+  const onGpu = (i) => (profile?.services ?? []).find((svc) => d.catalog().services[svc]?.gpus.includes(String(i))) ?? null;
+  return {
+    active_profile: st.active,
+    running_services: profile ? [...profile.services] : [],
+    gpus: d.status().gpus.map((g) => {
+      const service = onGpu(g.index);
+      return {
+        ...g,
+        claimed_by_profile: profile?.exclusive_gpus.includes(String(g.index)) ? st.active : null,
+        active_service: service,
+        service_type: service ? 'inference' : null,
+      };
+    }),
+  };
+}
+
+// GET /loadouts with `active` on the activeProfile option's loadout.
+function loadoutsOf(st) {
+  const all = d.loadouts();
+  if (st.activeSet) for (const [name, p] of Object.entries(all)) p.active = name === st.active;
+  return all;
+}
 
 // GET /api/services with the activeProfile and disabledServices options applied:
 // managed_by_loadout and disabled_reason as api/services.py sets them.
@@ -89,11 +113,12 @@ const ROUTES = [
   // core
   ['GET', '/status', (r) => ({ ...d.status({ now: r.now }), ...activeOf(r.state), switching: r.state.switching }),
     (r) => ({ ...d.statusNoTelemetry(), switching: r.state.switching })],
-  ['GET', '/loadouts', () => d.loadouts(), () => ({})],
+  ['GET', '/loadouts', (r) => loadoutsOf(r.state), () => ({})],
   ['GET', '/loadouts/catalog', () => d.catalog()],
-  ['POST', '/loadouts', () => reply(201, { name: 'new-loadout', created: true })],
-  ['PUT', '/loadouts/:name', (r) => ({ name: r.params.name, updated: true })],
-  ['DELETE', '/loadouts/:name', (r) => ({ name: r.params.name, deleted: true })],
+  ['POST', '/loadouts', (r) => (typeof r.body?.name === 'string' && no.refuseLoadoutWrite('create', r.body.name, r.state))
+    || reply(201, { name: 'new-loadout', created: true })],
+  ['PUT', '/loadouts/:name', (r) => no.refuseLoadoutWrite('update', r.params.name, r.state) ?? { name: r.params.name, updated: true }],
+  ['DELETE', '/loadouts/:name', (r) => no.refuseLoadoutWrite('delete', r.params.name, r.state) ?? { name: r.params.name, deleted: true }],
   ['POST', '/activate/:name', (r) => no.refuseActivation(r.params.name, r.state) ?? (() => {
     if (r.state.holdSwitch) r.state.switching = true;
     return { message: `Switching to '${r.params.name}'`, status: 'switching' };
