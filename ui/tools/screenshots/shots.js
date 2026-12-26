@@ -36,6 +36,7 @@ export const SHOTS = [
   { name: 'settings', route: '/settings' },
   { name: 'setup', route: '/setup', overrides: incompleteSetup },
   { name: 'help', route: '/help' },
+  { name: 'not-found', route: '/no-such-page' },
   // states
   { name: 'dashboard-unavailable', route: '/dashboard', mode: 'unavailable' },
   { name: 'dashboard-500', route: '/dashboard', mode: '500' },
