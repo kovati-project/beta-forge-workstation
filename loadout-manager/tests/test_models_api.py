@@ -11,6 +11,7 @@ mounts on a real host).
 
 import asyncio
 import os
+import types
 from pathlib import Path
 
 import httpx
@@ -293,7 +294,11 @@ def downloads(models_api, monkeypatch):
         def start(self):
             started.append(self.target)
 
-    monkeypatch.setattr(models.threading, "Thread", FakeThread)
+    # Only models.py's view of threading: asyncio.to_thread (the start's free
+    # space check) needs the real one.
+    monkeypatch.setattr(models, "threading", types.SimpleNamespace(Thread=FakeThread))
+    # The start lists the repo for its free space check: never the network here.
+    monkeypatch.setattr(models.hf_download, "list_files", lambda repo_id, token: [])
     models_api.started = started
     return models_api
 
@@ -307,7 +312,7 @@ def test_download_starts_for_a_valid_request(downloads):
     r = _download(downloads, "Qwen/Qwen3-8B", "qwen3.8b_v2")
     assert r.status_code == 200, r.text
     assert r.json() == {"status": "started", "repo_id": "Qwen/Qwen3-8B",
-                        "local_name": "qwen3.8b_v2"}
+                        "local_name": "qwen3.8b_v2", "warnings": []}
     assert len(downloads.started) == 1
     status = downloads.client.get("/api/models/vllm/download/status").json()
     assert status["status"] == "running" and status["local_name"] == "qwen3.8b_v2"
