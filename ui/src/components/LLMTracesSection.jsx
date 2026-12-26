@@ -4,6 +4,8 @@ import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './LLMTracesSection.css';
 
 export const TRACE_FILTER_DEBOUNCE_MS = 300;
+// Traces per page: GET /api/traces takes a limit of 1 to 500 (a 422 outside).
+export const TRACES_PAGE_SIZE = 50;
 
 // GET /api/traces passes Langfuse's traces on: input and output are whatever was
 // logged, a text or JSON (chat messages).
@@ -17,6 +19,24 @@ const dateOf = (trace) => {
   return Number.isNaN(date.getTime()) ? null : date;
 };
 
+// Whether a page follows the one answered. `total` counts every match, unless
+// total_is_lower_bound says the API stopped counting early (there may be more),
+// and Langfuse may leave it out: then a full page may have a next one.
+const hasMore = ({ page, total, lowerBound, count }) => {
+  if (typeof total === 'number' && page * TRACES_PAGE_SIZE < total) return true;
+  return (lowerBound || typeof total !== 'number') && count >= TRACES_PAGE_SIZE;
+};
+
+const pageSummary = ({ page, total, lowerBound, count }) => {
+  if (count === 0) return page > 1 ? `Showing 0 traces on page ${page}` : 'Showing 0 traces';
+  const first = (page - 1) * TRACES_PAGE_SIZE + 1;
+  const range = `${first}–${first + count - 1}`;
+  if (typeof total !== 'number') return `Showing ${range} · page ${page}`;
+  const of = `${total}${lowerBound ? '+' : ''}`;
+  const pages = lowerBound ? '' : ` of ${Math.max(1, Math.ceil(total / TRACES_PAGE_SIZE))}`;
+  return `Showing ${range} of ${of} traces · page ${page}${pages}`;
+};
+
 export function LLMTracesSection() {
   const [traces, setTraces] = useState([]);
   const [unavailable, setUnavailable] = useState(null);
@@ -27,26 +47,53 @@ export function LLMTracesSection() {
     model: '',
     min_latency: 0,
   });
+  const [page, setPage] = useState(1);
+  // The page the list on screen answers, with the API's count of all pages.
+  const [answer, setAnswer] = useState({ page: 1, total: null, lowerBound: false, count: 0 });
+  // A filter change starts again at page 1.
+  const changeFilter = (patch) => {
+    setFilters((p) => ({ ...p, ...patch }));
+    setPage(1);
+  };
+  const goTo = (next) => {
+    setPage(next);
+    setExpandedId(null);
+    setRevealedId(null);
+  };
 
   // Typing in a filter box asks once the typing pauses (TRACE_FILTER_DEBOUNCE_MS),
   // a newer request aborts the older one so a slow answer cannot replace a newer
-  // list, and the list on screen stays while the next one loads (#287).
-  // "Unavailable" after a filter change answers the user, so it is an alert, read
-  // again on a repeat; on the first load it is page content.
+  // list, and the list on screen stays while the next one loads (#287). Previous
+  // and Next ask at once.
+  // "Unavailable" after a filter change or a page change answers the user, so it
+  // is an alert, read again on a repeat; on the first load it is page content.
   const failed = useDeliveredFailure();
   const { deliver, forget } = failed;
   const firstLoad = useRef(true);
+  const askedFilters = useRef(filters);
   useEffect(() => {
     const controller = new AbortController();
     const asked = !firstLoad.current;
-    const wait = asked ? TRACE_FILTER_DEBOUNCE_MS : 0;
+    const typed = askedFilters.current !== filters;
+    askedFilters.current = filters;
+    const wait = asked && typed ? TRACE_FILTER_DEBOUNCE_MS : 0;
     firstLoad.current = false;
     const timer = setTimeout(async () => {
       try {
-        const data = await getTraces(filters, { signal: controller.signal });
+        const data = await getTraces(
+          { ...filters, page, limit: TRACES_PAGE_SIZE },
+          { signal: controller.signal },
+        );
         if (controller.signal.aborted) return;
         const down = data.available === false;
-        setTraces(data.traces || []);
+        const list = data.traces || [];
+        setTraces(list);
+        setAnswer({
+          page,
+          total: down ? null : data.total,
+          lowerBound: data.total_is_lower_bound === true,
+          count: list.length,
+        });
         setUnavailable(down ? data.reason || 'Langfuse is unavailable' : null);
         setLoading(false);
         if (down && asked) deliver('traces');
@@ -59,7 +106,7 @@ export function LLMTracesSection() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [filters, deliver, forget]);
+  }, [filters, page, deliver, forget]);
 
   const getLatencyColor = (latency) => {
     if (latency < 2) return '--cyan';
@@ -82,9 +129,7 @@ export function LLMTracesSection() {
             placeholder="Model filter..."
             aria-label="Filter by model"
             className="filter-input"
-            onChange={(e) =>
-              setFilters((p) => ({ ...p, model: e.target.value }))
-            }
+            onChange={(e) => changeFilter({ model: e.target.value })}
           />
           <input
             type="number"
@@ -92,10 +137,7 @@ export function LLMTracesSection() {
             aria-label="Minimum latency in seconds"
             className="filter-input"
             onChange={(e) =>
-              setFilters((p) => ({
-                ...p,
-                min_latency: parseFloat(e.target.value) || 0,
-              }))
+              changeFilter({ min_latency: parseFloat(e.target.value) || 0 })
             }
           />
         </div>
@@ -189,9 +231,27 @@ export function LLMTracesSection() {
         </div>
       )}
 
-      <div className="pagination">
-        Showing {traces.length} traces
-      </div>
+      <nav className="pagination" aria-label="Trace pages">
+        <button
+          type="button"
+          className="page-btn"
+          onClick={() => goTo(page - 1)}
+          disabled={page <= 1}
+        >
+          Previous
+        </button>
+        <span className="page-range" aria-live="polite">
+          {unavailable ? `Page ${page}` : pageSummary(answer)}
+        </span>
+        <button
+          type="button"
+          className="page-btn"
+          onClick={() => goTo(answer.page + 1)}
+          disabled={unavailable !== null || !hasMore(answer)}
+        >
+          Next
+        </button>
+      </nav>
     </div>
   );
 }

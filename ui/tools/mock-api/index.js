@@ -190,7 +190,7 @@ const ROUTES = [
   ['GET', '/api/alerts/channels', () => d.alertChannels(), () => d.alertChannelsNone()],
   ['POST', '/api/alerts/channels/test', () => d.alertChannelsTest(),
     () => error(409, 'No notification channel is configured (see docs/runbooks/alert-notifications.md)')],
-  ['GET', '/api/traces', () => d.traces(),
+  ['GET', '/api/traces', (r) => d.traces(r.query),
     () => error(503, 'Langfuse API keys are not configured')],
 
   // expose

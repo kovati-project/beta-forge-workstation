@@ -203,10 +203,35 @@
 }
 
 .pagination {
-  text-align: right;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: var(--fs-2xs);
   color: var(--text3);
   padding: 8px 0;
+}
+
+.page-btn {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 4px 10px;
+  font-size: var(--fs-2xs);
+  color: var(--text2);
+  cursor: pointer;
+}
+
+.page-btn:hover:not(:disabled) {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+.page-btn:disabled {
+  color: var(--text3);
+  cursor: default;
+  opacity: 0.5;
 }
 
 /* Phones: the seven fixed columns do not fit, so a row's values wrap. */

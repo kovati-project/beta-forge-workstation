@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 import { fakePollTimers, renderPage, settle } from './helpers.jsx';
-import { TRACE_FILTER_DEBOUNCE_MS } from '../../src/components/LLMTracesSection';
+import { TRACE_FILTER_DEBOUNCE_MS, TRACES_PAGE_SIZE } from '../../src/components/LLMTracesSection';
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -175,6 +175,127 @@ describe('a trace row', () => {
     await click(api, rows(container)[1]);
     expect(container.querySelector('.trace-details').textContent).not.toContain('Metadata');
     await click(api, rows(container)[1]);
+    expect(container.querySelector('.trace-details')).toBeNull();
+  });
+});
+
+describe('pages of traces', () => {
+  const pager = (container) => within(section(container)).getByRole('navigation', { name: 'Trace pages' });
+  const button = (container, name) => within(pager(container)).getByRole('button', { name });
+  const asked = (api) => api.callsTo('/api/traces').map((c) => new URLSearchParams(c.query));
+  const lastAsked = (api) => asked(api).at(-1);
+
+  // `total` traces, answered a page at a time as GET /api/traces does.
+  const paged = (total, patch = {}) => (req) => {
+    const page = Number(req.query.get('page'));
+    const limit = Number(req.query.get('limit'));
+    const first = (page - 1) * limit;
+    const traces = Array.from({ length: Math.max(0, Math.min(limit, total - first)) },
+      (_, i) => trace(`p${page}-${i}`));
+    return { available: true, traces, count: traces.length, total, total_is_lower_bound: false, page, ...patch };
+  };
+
+  it('asks for page 1 with a limit the API accepts', async () => {
+    const { api } = await open(paged(3));
+    expect(lastAsked(api).get('page')).toBe('1');
+    const limit = Number(lastAsked(api).get('limit'));
+    expect(limit).toBe(TRACES_PAGE_SIZE);
+    expect(limit).toBeGreaterThanOrEqual(1);
+    expect(limit).toBeLessThanOrEqual(500);
+  });
+
+  it('Next loads page 2 and Previous goes back to page 1', async () => {
+    const total = TRACES_PAGE_SIZE + 10;
+    const { container, api } = await open(paged(total));
+    expect(button(container, 'Previous').disabled).toBe(true);
+    expect(button(container, 'Next').disabled).toBe(false);
+    expect(shown(container)).toContain(`Showing 1–${TRACES_PAGE_SIZE} of ${total} traces · page 1 of 2`);
+
+    await click(api, button(container, 'Next'));
+    expect(lastAsked(api).get('page')).toBe('2');
+    expect(lastAsked(api).get('limit')).toBe(String(TRACES_PAGE_SIZE));
+    expect(rows(container)).toHaveLength(10);
+    expect(shown(container)).toContain('model-p2-0');
+    expect(shown(container)).toContain(`Showing ${TRACES_PAGE_SIZE + 1}–${total} of ${total} traces · page 2 of 2`);
+    // the last page: no Next
+    expect(button(container, 'Next').disabled).toBe(true);
+    expect(button(container, 'Previous').disabled).toBe(false);
+
+    await click(api, button(container, 'Previous'));
+    expect(lastAsked(api).get('page')).toBe('1');
+    expect(rows(container)).toHaveLength(TRACES_PAGE_SIZE);
+    expect(shown(container)).toContain('model-p1-0');
+    expect(button(container, 'Previous').disabled).toBe(true);
+  });
+
+  it('a single page has both buttons disabled', async () => {
+    const { container } = await open(paged(3));
+    expect(button(container, 'Previous').disabled).toBe(true);
+    expect(button(container, 'Next').disabled).toBe(true);
+    expect(shown(container)).toContain('Showing 1–3 of 3 traces · page 1 of 1');
+  });
+
+  it('a full page with a total that is a lower bound may have a next one', async () => {
+    const { container, api } = await open(paged(TRACES_PAGE_SIZE, { total_is_lower_bound: true }));
+    expect(shown(container)).toContain(`of ${TRACES_PAGE_SIZE}+ traces · page 1`);
+    expect(button(container, 'Next').disabled).toBe(false);
+    await click(api, button(container, 'Next'));
+    expect(lastAsked(api).get('page')).toBe('2');
+    // the API had no more after all
+    expect(shown(container)).toContain('No traces found');
+    expect(button(container, 'Next').disabled).toBe(true);
+    expect(button(container, 'Previous').disabled).toBe(false);
+  });
+
+  it('without a total, Next follows a full page and stops after a short one', async () => {
+    const { container, api } = await open(paged(TRACES_PAGE_SIZE + 1, { total: null }));
+    expect(shown(container)).toContain(`Showing 1–${TRACES_PAGE_SIZE} · page 1`);
+    await click(api, button(container, 'Next'));
+    expect(rows(container)).toHaveLength(1);
+    expect(button(container, 'Next').disabled).toBe(true);
+  });
+
+  it('a page that fails to load says why as an alert, and Previous still works', async () => {
+    let down = false;
+    const all = paged(TRACES_PAGE_SIZE * 3);
+    const { container, api } = await open((req) => (down
+      ? reply(503, { detail: { message: 'Langfuse is unreachable' } })
+      : all(req)));
+    down = true;
+    await click(api, button(container, 'Next'));
+    expect(lastAsked(api).get('page')).toBe('2');
+    expect(alerts(container).map((el) => el.textContent))
+      .toEqual(['Traces unavailable: Langfuse is unreachable']);
+    expect(rows(container)).toEqual([]);
+    expect(shown(container)).toContain('Page 2');
+    expect(button(container, 'Next').disabled).toBe(true);
+    expect(button(container, 'Previous').disabled).toBe(false);
+
+    down = false;
+    await click(api, button(container, 'Previous'));
+    expect(lastAsked(api).get('page')).toBe('1');
+    expect(alerts(container)).toEqual([]);
+    expect(rows(container)).toHaveLength(TRACES_PAGE_SIZE);
+    expect(button(container, 'Next').disabled).toBe(false);
+  });
+
+  it('a filter change goes back to page 1', async () => {
+    fakePollTimers();
+    const { container, api } = await open(paged(TRACES_PAGE_SIZE * 2));
+    await click(api, button(container, 'Next'));
+    expect(lastAsked(api).get('page')).toBe('2');
+    await filterModel(api, container, 'qwen');
+    expect(lastAsked(api).get('page')).toBe('1');
+    expect(lastAsked(api).get('model')).toBe('qwen');
+    expect(button(container, 'Previous').disabled).toBe(true);
+  });
+
+  it('closes an opened, revealed trace when the page changes', async () => {
+    const { container, api } = await open(paged(TRACES_PAGE_SIZE * 2));
+    await click(api, rows(container)[0]);
+    await click(api, within(container).getByRole('button', { name: 'Reveal' }));
+    await click(api, button(container, 'Next'));
+    await click(api, button(container, 'Previous'));
     expect(container.querySelector('.trace-details')).toBeNull();
   });
 });
