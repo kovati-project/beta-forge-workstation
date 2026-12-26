@@ -46,6 +46,11 @@
   color: var(--text);
 }
 
+/* Why a row has no figures: it takes the room of all four. */
+.hs-gpu > .hs-note {
+  grid-column: 2 / -1;
+}
+
 .hs-cell {
   display: flex;
   flex-direction: column;
@@ -145,7 +150,8 @@
   .hs-gpu {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .hs-gpu-name {
+  .hs-gpu-name,
+  .hs-gpu > .hs-note {
     grid-column: 1 / -1;
   }
 }
