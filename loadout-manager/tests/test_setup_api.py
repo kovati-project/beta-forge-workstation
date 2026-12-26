@@ -1,13 +1,14 @@
 """
 /api/setup/* — the first-boot wizard.
 
-nvidia-smi and wg go through FakeDocker (``api.docker``; it records every
+nvidia-smi goes through FakeDocker (``api.docker``; it records every
 subprocess.run), NVML is the conftest stub, .env and the completion flag are
 temp files.
 
 SET-4..SET-8 were strict xfails documenting defects; they are plain tests now.
 """
 
+import base64
 import json
 import re
 import subprocess
@@ -278,11 +279,11 @@ def test_generate_secrets_writes_strong_unique_values(api):
 
 def test_network_keeps_existing_entries_and_stores_pubkey(api):
     api.env_file.write_text(ENV_SAMPLE)
-    _reply(api, "wg", stdout="wg-key-material\n")
     r = api.client.post("/api/setup/network")
     assert r.status_code == 200
     env = _env(api)
-    assert env["WIREGUARD_PUBKEY"] == "wg-key-material"
+    assert env["WIREGUARD_PUBKEY"] == r.json()["wireguard_pubkey"]
+    assert env["WIREGUARD_PUBKEY"] == api.setup._public_key(api.setup._wg_key_file().read_text().strip())
     assert env["HUGGINGFACE_TOKEN"].startswith("hf_")
 
 
@@ -386,7 +387,9 @@ def test_probe_with_modern_nvidia_ml_py(api, monkeypatch):
 
 # SET-6 (fixed)
 def test_network_fails_when_wireguard_fails(api):
-    _reply(api, "wg", rc=1)
+    key = api.setup._wg_key_file()
+    key.parent.mkdir(parents=True)
+    key.write_text("not a key\n")
     r = api.client.post("/api/setup/network")
     assert r.status_code >= 500
     assert "WIREGUARD_PUBKEY=" not in (api.env_file.read_text() if api.env_file.exists() else "")
@@ -409,7 +412,6 @@ def test_provision_actually_pulls_images(api, no_sleep):
 
 def test_network_accepts_the_json_body_the_wizard_sends(api):
     api.env_file.write_text(ENV_SAMPLE)
-    _reply(api, "wg", stdout="wg-key-material\n")
     r = api.client.post("/api/setup/network",
                         json={"enable_caddy": False})
     assert r.status_code == 200, r.text
@@ -422,17 +424,15 @@ def test_network_accepts_the_json_body_the_wizard_sends(api):
 @pytest.mark.parametrize("bad", ["10.0.0.1\nPOSTGRES_ADMIN_PASSWORD=x", "not-an-ip", "10.0.0.256"])
 def test_network_rejects_a_non_ip_and_writes_nothing(api, bad):
     api.env_file.write_text(ENV_SAMPLE)
-    _reply(api, "wg", stdout="wg-key-material\n")
     r = api.client.post("/api/setup/network", json={"lan_ip": bad})
     assert r.status_code == 400
     assert api.env_file.read_text() == ENV_SAMPLE
-    assert not [c for c in api.docker.calls if c.cmd and c.cmd[0] == "wg"]
+    assert not api.setup._wg_key_file().exists()
 
 
 @pytest.mark.parametrize("value", ["10.8.0.1", "", "not-an-ip\nEVIL=1"])
 def test_network_ignores_jumpbox_ip_from_an_old_ui(api, value):
     api.env_file.write_text(ENV_SAMPLE)
-    _reply(api, "wg", stdout="wg-key-material\n")
     for kwargs in ({"json": {"jumpbox_ip": value}}, {"params": {"jumpbox_ip": value}}):
         r = api.client.post("/api/setup/network", **kwargs)
         assert r.status_code == 200, r.text
@@ -444,110 +444,117 @@ def test_network_ignores_jumpbox_ip_from_an_old_ui(api, value):
 
 def test_network_does_not_invent_a_lan_ip(api):
     api.env_file.write_text(ENV_SAMPLE)
-    _reply(api, "wg", stdout="wg-key-material\n")
     api.client.post("/api/setup/network", json={})
     assert "KOVATI_OS_LAN_IP" not in _env(api)
     api.client.post("/api/setup/network", json={"lan_ip": "192.168.1.20"})
     assert _env(api)["KOVATI_OS_LAN_IP"] == "192.168.1.20"
 
 
-def test_network_keeps_the_private_key_out_of_env_at_0600_and_reuses_it(api):
+# made-up keys, in the form `wg genkey` prints
+OLD_KEY = base64.b64encode(b"o" * 32).decode()
+NEW_KEY = base64.b64encode(b"n" * 32).decode()
+
+
+@pytest.fixture
+def genkeys(api, monkeypatch):
+    """The private keys generated during the test."""
+    made, real = [], api.setup._new_private_key
+
+    def new_key():
+        made.append(real())
+        return made[-1]
+    monkeypatch.setattr(api.setup, "_new_private_key", new_key)
+    return made
+
+
+def test_network_keeps_the_private_key_out_of_env_at_0600_and_reuses_it(api, genkeys):
     import stat
-    _reply(api, "wg", stdout="wg-key-material\n")
     assert api.client.post("/api/setup/network", json={}).status_code == 200
     key = api.setup._wg_key_file()
-    assert key.read_text().strip() == "wg-key-material"
+    assert genkeys == [key.read_text().strip()]
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
-    genkeys = lambda: [c for c in api.docker.calls if c.cmd[:2] == ["wg", "genkey"]]
-    assert len(genkeys()) == 1
+    assert genkeys[0] not in api.env_file.read_text()
     api.client.post("/api/setup/network", json={})
-    assert len(genkeys()) == 1, "a re-run must not rotate the tunnel key"
+    assert len(genkeys) == 1, "a re-run must not rotate the tunnel key"
 
 
-def _genkeys(api):
-    return [c for c in api.docker.calls if c.cmd[:2] == ["wg", "genkey"]]
-
-
-def test_network_migrates_a_key_from_the_old_location(api):
+def test_network_migrates_a_key_from_the_old_location(api, genkeys):
     import stat
     legacy = api.setup._legacy_wg_key_file()
     legacy.parent.mkdir(parents=True)
-    legacy.write_text("old-key-material\n")
-    _reply(api, "wg", stdout="pub\n")
+    legacy.write_text(OLD_KEY + "\n")
     assert api.client.post("/api/setup/network", json={}).status_code == 200
     key = api.setup._wg_key_file()
     assert key.parent != legacy.parent
-    assert key.read_text().strip() == "old-key-material"
+    assert key.read_text().strip() == OLD_KEY
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
     assert stat.S_IMODE(key.parent.stat().st_mode) == 0o700
-    assert not _genkeys(api), "the existing key must be reused, not replaced"
-    assert legacy.read_text().strip() == "old-key-material", "the old copy is left in place"
+    assert not genkeys, "the existing key must be reused, not replaced"
+    assert legacy.read_text().strip() == OLD_KEY, "the old copy is left in place"
 
 
-def test_startup_copies_the_old_key_without_the_wizard(api):
+def test_startup_copies_the_old_key_without_the_wizard(api, genkeys):
     legacy = api.setup._legacy_wg_key_file()
     legacy.parent.mkdir(parents=True)
-    legacy.write_text("old-key-material\n")
+    legacy.write_text(OLD_KEY + "\n")
     assert api.setup.migrate_wireguard_key() is True
-    assert api.setup._wg_key_file().read_text().strip() == "old-key-material"
+    assert api.setup._wg_key_file().read_text().strip() == OLD_KEY
     assert api.setup.migrate_wireguard_key() is False      # nothing left to do
-    assert not _genkeys(api)
+    assert not genkeys
 
 
-def test_startup_migration_never_raises_or_generates(api):
+def test_startup_migration_never_raises_or_generates(api, genkeys):
     assert api.setup.migrate_wireguard_key() is False       # no key anywhere
     legacy = api.setup._legacy_wg_key_file()
     legacy.parent.mkdir(parents=True)
-    legacy.write_text("old\n")
+    legacy.write_text(OLD_KEY + "\n")
     api.setup._wg_key_file().parent.parent.mkdir(parents=True, exist_ok=True)
     api.setup._wg_key_file().parent.write_text("not a directory")
     assert api.setup.migrate_wireguard_key() is False       # unwritable: logged, not raised
-    assert not _genkeys(api) and not api.setup._wg_key_file().exists()
+    assert not genkeys and not api.setup._wg_key_file().exists()
 
 
-def test_network_prefers_the_persisted_key_over_the_old_one(api):
-    for f, text in ((api.setup._wg_key_file(), "new\n"), (api.setup._legacy_wg_key_file(), "old\n")):
+def test_network_prefers_the_persisted_key_over_the_old_one(api, genkeys):
+    for f, text in ((api.setup._wg_key_file(), NEW_KEY), (api.setup._legacy_wg_key_file(), OLD_KEY)):
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(text)
-    _reply(api, "wg", stdout="pub\n")
-    assert api.client.post("/api/setup/network", json={}).status_code == 200
-    assert api.setup._wg_key_file().read_text().strip() == "new"
-    assert not _genkeys(api)
+        f.write_text(text + "\n")
+    r = api.client.post("/api/setup/network", json={})
+    assert r.status_code == 200
+    assert r.json()["wireguard_pubkey"] == api.setup._public_key(NEW_KEY)
+    assert api.setup._wg_key_file().read_text().strip() == NEW_KEY
+    assert not genkeys
 
 
-def test_network_generates_the_key_under_the_persisted_directory(api):
-    _reply(api, "wg", stdout="fresh\n")
+def test_network_generates_the_key_under_the_persisted_directory(api, genkeys):
     assert api.client.post("/api/setup/network", json={}).status_code == 200
     key = api.setup._wg_key_file()
-    assert key.read_text().strip() == "fresh"
+    assert genkeys == [key.read_text().strip()]
     assert key.parent == api.setup.SETUP_COMPLETE_FLAG.parent / "wireguard"
     assert not api.setup._legacy_wg_key_file().exists()
 
 
-def test_network_uses_the_old_key_when_it_cannot_be_copied(api, monkeypatch):
+def test_network_uses_the_old_key_when_it_cannot_be_copied(api, genkeys):
     legacy = api.setup._legacy_wg_key_file()
     legacy.parent.mkdir(parents=True)
-    legacy.write_text("old-key-material\n")
+    legacy.write_text(OLD_KEY + "\n")
     # a plain file where the persisted directory should be: mkdir fails
     api.setup._wg_key_file().parent.parent.mkdir(parents=True, exist_ok=True)
     api.setup._wg_key_file().parent.write_text("not a directory")
-    _reply(api, "wg", stdout="pub\n")
     r = api.client.post("/api/setup/network", json={})
     assert r.status_code == 200, r.text
-    assert not _genkeys(api)
+    assert r.json()["wireguard_pubkey"] == api.setup._public_key(OLD_KEY)
+    assert not genkeys
 
 
-def test_a_binary_garbage_old_key_neither_raises_nor_blocks_the_wizard(api):
+def test_a_binary_garbage_old_key_neither_raises_nor_blocks_the_wizard(api, genkeys):
     legacy = api.setup._legacy_wg_key_file()
     legacy.parent.mkdir(parents=True)
     legacy.write_bytes(b"\xff\xfe\x00\x80garbage\xc3\x28")
     assert api.setup.migrate_wireguard_key() is False
     assert not api.setup._wg_key_file().exists()
-    _reply(api, "wg", stdout="fresh\n")
     r = api.client.post("/api/setup/network", json={})
     assert r.status_code == 200, r.text
-    assert len(_genkeys(api)) == 1
-    assert api.setup._wg_key_file().read_text().strip() == "fresh"
+    assert genkeys == [api.setup._wg_key_file().read_text().strip()]
 
 
 def test_startup_hook_never_raises(api, lm, monkeypatch):
@@ -558,14 +565,12 @@ def test_startup_hook_never_raises(api, lm, monkeypatch):
     asyncio.run(lm.main._save_wireguard_key())      # must not raise
 
 
-def test_network_ignores_an_empty_old_key_file(api):
+def test_network_ignores_an_empty_old_key_file(api, genkeys):
     legacy = api.setup._legacy_wg_key_file()
     legacy.parent.mkdir(parents=True)
     legacy.write_text("")
-    _reply(api, "wg", stdout="fresh\n")
     assert api.client.post("/api/setup/network", json={}).status_code == 200
-    assert len(_genkeys(api)) == 1
-    assert api.setup._wg_key_file().read_text().strip() == "fresh"
+    assert genkeys == [api.setup._wg_key_file().read_text().strip()]
 
 
 # ── provision / validate ────────────────────────────────────────────────────
