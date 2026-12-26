@@ -149,6 +149,11 @@ if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<
     echo "Target health:"
     jq -r '.data.activeTargets[] | "  \(.labels.job): \(.health)"' <<< "$TARGETS"
 
+    # The minio job exists only with MINIO_PROMETHEUS_TOKEN (compose.monitoring.yml).
+    if ! jq -e '.data.activeTargets | any(.labels.job == "minio")' <<< "$TARGETS" > /dev/null 2>&1; then
+        check_warn "MinIO is not scraped: MINIO_PROMETHEUS_TOKEN is not set (docs/runbooks/metrics.md)"
+    fi
+
     # profile_gated targets (the vllm-* jobs) are down whenever their loadout is
     # not active, so they do not count here, as in the ServiceDown alert
     # (alerts.yml). The ones the active loadout expects are checked below.

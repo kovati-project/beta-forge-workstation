@@ -31,6 +31,31 @@ services:
       # read-only directory): remove this line together with it.
       - /dev/null:/etc/prometheus/alertmanager.yml:ro
       - prometheus-data:/prometheus
+    # /tmp: the MinIO token and the list of optional scrape jobs, written below.
+    tmpfs:
+      - /tmp:size=1m
+    environment:
+      # Optional. Bearer token for MinIO's metrics (docs/runbooks/metrics.md).
+      # Empty = MinIO is not scraped.
+      - MINIO_PROMETHEUS_TOKEN=${MINIO_PROMETHEUS_TOKEN:-}
+    # Prometheus cannot read env vars in its config, so the token goes into the file
+    # configs/prometheus/optional/minio.yml points at, and that job is linked into
+    # scrape_config_files (a link, so SIGHUP re-reads the file in the repo). Then
+    # the image's own entrypoint with the flags in `command`.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        umask 077
+        mkdir -p /tmp/scrape
+        if [ -n "$$MINIO_PROMETHEUS_TOKEN" ]; then
+          printf '%s' "$$MINIO_PROMETHEUS_TOKEN" > /tmp/minio-token
+          ln -sf /etc/prometheus/optional/minio.yml /tmp/scrape/minio.yml
+        else
+          rm -f /tmp/minio-token /tmp/scrape/minio.yml
+        fi
+        exec /bin/prometheus "$$@"
+      - prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'

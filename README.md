@@ -18,7 +18,7 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 | Agentic | n8n (`ai.local/n8n/`), Dify (`dify.ai.local`), MCP servers |
 | Training | Kohya_ss (7860), Axolotl, JupyterLab (8888), Label Studio (8081) |
 | Storage | MinIO (9000/9001), Qdrant (6333), PostgreSQL, Langfuse (`langfuse.ai.local`) |
-| Monitoring | Prometheus (9091), Grafana (3001), DCGM GPU metrics |
+| Monitoring | Prometheus (9091), Grafana (3001), DCGM GPU metrics ([what is collected](docs/runbooks/metrics.md)) |
 | Auth | Authentik (9080), Caddy reverse proxy |
 | Voice | Whisper STT (9099, only in loadouts that include it), Piper TTS (5000) |
 | Code | OpenHands (`https://openhands.ai.local`; port 3003 is loopback only), Continue.dev |
