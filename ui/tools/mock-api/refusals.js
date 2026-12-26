@@ -319,6 +319,42 @@ export function refuseRestart(service, { disabled, active, switching }) {
 }
 export const RESTART_BUSY = 'a profile switch is in progress; retry when it finishes';
 
+// ── stack rollback (api/stack.py _rollback) ─────────────────────────────────
+
+// A service GET /api/stack/images lists with a previous image can be rolled back.
+// Not copied: the API's answers for a lock-step companion and for a service the
+// stack update does not apply; here they are "No previous image".
+export function refuseRollback(service) {
+  const row = serviceRow(service);
+  if (!row) return error(404, `Service ${service} not found`);
+  if (row.database) return error(409, `${row.container} holds a database, so it is not rolled back here.`);
+  if (row.gpu) {
+    return error(409, `${row.container} is a GPU/loadout service; the active loadout owns it. Roll back its `
+      + 'image on the host, then stop the loadout and activate it again');
+  }
+  if (d.stackImages().images.some((i) => i.service === service && i.previous_digest)) return null;
+  // the mock does not know the compose file of every service
+  const key = row.compose_file ? ` (${row.compose_file}:${row.container})` : '';
+  return error(404, `No previous image is recorded for ${row.container}${key}: `
+    + 'POST /api/stack/update has not replaced its image since recording was added');
+}
+
+// ── voice (api/voice.py) ────────────────────────────────────────────────────
+
+// POST /api/voice/transcribe: 409 when the active loadout has no whisper.
+export function refuseTranscribe({ active, switching }) {
+  if (switching) return null;
+  const all = loadoutServices();
+  if (active && all[active]?.includes('whisper')) return null;
+  const owners = Object.keys(all).filter((p) => all[p].includes('whisper')).sort();
+  const where = active ? `not in the active loadout ('${active}')` : 'no loadout is active';
+  return error(409, `Whisper unavailable: ${where}; switch to one that includes it: ${owners.join(', ')}`);
+}
+
+// POST /api/voice/synthesize
+export const refuseSynthesize = (body) => (String(body?.text ?? '').trim()
+  ? null : error(400, 'text must not be empty'));
+
 // ── models, storage, vectors (api/models.py, api/storage.py, api/vectors.py) ─
 
 const VLLM_SLOTS = ['pair-a', 'pair-b', '4gpu'];

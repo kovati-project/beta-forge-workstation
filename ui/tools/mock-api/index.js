@@ -34,6 +34,7 @@
 // Requests to a path with no route get the backend's own 404 and are listed in
 // `api.unmocked`, so a page that calls an endpoint the backend does not have is visible.
 
+import * as admin from './admin.js';
 import * as d from './data.js';
 import * as assistant from './assistant.js';
 import * as no from './refusals.js';
@@ -124,6 +125,63 @@ function compile(path) {
     return '([^/]+)';
   });
   return { re: new RegExp(`^${src}$`), names };
+}
+
+// POST /api/secrets/rotate-all (api/secrets.py), of the secrets GET /api/secrets lists.
+function rotateAll() {
+  const { secrets } = d.secrets();
+  const rotatable = secrets.filter((s) => s.rotatable);
+  // a database is never recreated (#233)
+  const affects = [...new Set(rotatable.flatMap((s) => s.affects))].filter((n) => !d.services()[n]?.database);
+  return {
+    status: 'rotated', total: rotatable.length, rotated: rotatable.map((s) => s.key), failed: [],
+    skipped: secrets.filter((s) => !s.rotatable).map((s) => ({ key: s.key, reason: s.note })),
+    affects, services: affects.map((service) => ({ service, status: 'recreated' })),
+    not_deployed: [], recreate_by_hand: [],
+  };
+}
+
+// The setup streams (api/setup.py): the lines of a run, by which steps 5 and 6 of
+// the wizard decide that it worked.
+const STACK_FILES = ['agentic', 'auth', 'caddy', 'codegen', 'inference', 'loadout', 'monitoring', 'storage',
+  'studio', 'training', 'voice', 'webui'].map((n) => `compose.${n}.yml`);
+const DOCKER_DOWN = 'Cannot connect to the Docker daemon';
+
+const provision = (ok) => sse([
+  ...STACK_FILES.flatMap((file, i) => [
+    `Pulling ${file}...`,
+    ok ? `✓ ${file}` : `✗ ${file}: ${DOCKER_DOWN}`,
+    `Progress: ${i + 1}/${STACK_FILES.length}`,
+  ]),
+  ok ? '✓ All images provisioned'
+    : `✗ ${STACK_FILES.length} of ${STACK_FILES.length} stacks failed to pull: ${STACK_FILES.join(', ')}`,
+]);
+
+// CORE_STACKS, with some of their services.
+const CORE_STACKS = {
+  'compose.storage.yml': ['postgres', 'qdrant', 'minio'],
+  'compose.auth.yml': ['authentik', 'authentik-worker'],
+  'compose.monitoring.yml': ['prometheus', 'grafana'],
+  'compose.webui.yml': ['open-webui'],
+};
+
+function validate(ok) {
+  const checks = Object.entries(CORE_STACKS).flatMap(([file, services]) => [
+    `Checking ${file}...`,
+    ...(ok ? services.map((s) => `✓ ${s}`) : [`✗ ${file}: compose ps failed: ${DOCKER_DOWN}`]),
+  ]);
+  const total = 1 + checks.filter((l) => !l.startsWith('Checking')).length;
+  const passed = 1 + checks.filter((l) => l.startsWith('✓')).length;
+  return sse(['Checking secrets...', '✓ Secrets', ...checks, `Progress: ${passed}/${total}`,
+    passed === total ? '✓ Validation complete' : `✗ Validation failed: ${total - passed} of ${total} checks failed`]);
+}
+
+// A WAV file of a moment of silence, in bytes that survive as text (all below 128).
+function silentWav() {
+  const le = (value, bytes) => Array.from({ length: bytes }, (_, i) => String.fromCharCode((value >> (8 * i)) & 0xff)).join('');
+  const samples = '\x7f'.repeat(800);   // 0.1 s, 8 kHz, 8 bit, mono
+  return `RIFF${le(36 + samples.length, 4)}WAVEfmt ${le(16, 4)}${le(1, 2)}${le(1, 2)}${le(8000, 4)}${le(8000, 4)}`
+    + `${le(1, 2)}${le(8, 2)}data${le(samples.length, 4)}${samples}`;
 }
 
 // [method, path, normal, unavailable?]. `unavailable` defaults to `normal`.
@@ -243,6 +301,7 @@ const ROUTES = [
 
   // settings
   ['GET', '/api/secrets', () => d.secrets(), () => ({ secrets: [] })],
+  ['POST', '/api/secrets/rotate-all', () => rotateAll()],
   ['POST', '/api/secrets/:key/rotate', (r) => ({ status: 'rotated', key: r.params.key, affects: [], services: [] })],
   ['GET', '/api/config', () => d.config(), () => ({ config: [] })],
   ['PATCH', '/api/config/:key', (r) => ({ status: 'updated', key: r.params.key, affects: [], services: [] })],
@@ -252,12 +311,22 @@ const ROUTES = [
     'Manual update needed: postgres holds a database, so it was not recreated.',
     'Update complete',
   ])],
+  ['POST', '/api/stack/rollback/:service', (r) => no.refuseRollback(r.params.service) ?? (() => {
+    const image = d.stackImages().images.find((i) => i.service === r.params.service);
+    const row = no.knownServices()[image.service];
+    return {
+      status: 'rolled back', service: row.container, compose_file: row.compose_file, compose_service: row.container,
+      image: image.image, image_id: image.previous_digest, verified: true,
+    };
+  })()],
   ['GET', '/api/auth/status', () => d.authStatus(), () => ({ running: false, port: 9100 })],
 
   // admin
   ['GET', '/api/admin/status', () => d.adminStatus(),
     () => error(503, 'AUTHENTIK_TOKEN is not set', { authentik: 'token_not_configured', url: 'https://auth.ai.local' })],
   ['GET', '/api/admin/users', () => d.adminUsers(), () => error(503, d.NO_TOKEN)],
+  ['POST', '/api/admin/users', (r) => admin.createUser(r.store, r.body), () => error(503, d.NO_TOKEN)],
+  ['PATCH', '/api/admin/users/:id', (r) => admin.updateUser(r.store, r.params.id, r.body), () => error(503, d.NO_TOKEN)],
   ['DELETE', '/api/admin/users/:id', (r) => ({ status: 'deleted', user_id: Number(r.params.id) })],
   ['POST', '/api/admin/users/:id/promote', (r) => ({ status: 'promoted', user_id: Number(r.params.id), role: 'admin', group: 'authentik Admins' })],
   ['POST', '/api/admin/users/:id/demote', (r) => ({ status: 'demoted', user_id: Number(r.params.id), role: 'user' })],
@@ -283,6 +352,11 @@ const ROUTES = [
   ['GET', '/api/voice/status', () => d.voiceStatus(), () => reply(503, d.voiceNotReady())],
   ['GET', '/api/voice/voices', () => d.voiceVoices()],
   ['GET', '/api/voice/models', () => d.voiceModels()],
+  ['POST', '/api/voice/transcribe', (r) => no.refuseTranscribe(r.state) ?? { text: 'This is a mock transcription.' },
+    (r) => no.refuseTranscribe(r.state) ?? error(502, 'Whisper unreachable')],
+  ['POST', '/api/voice/synthesize', (r) => no.refuseSynthesize(r.body)
+    ?? { __reply: true, status: 200, contentType: 'audio/wav', text: silentWav() },
+    (r) => no.refuseSynthesize(r.body) ?? error(502, 'Piper unreachable')],
 
   // training
   ['GET', '/api/training/status', () => d.trainingStatus()],
@@ -301,8 +375,8 @@ const ROUTES = [
     wireguard_pubkey: 'mock-wireguard-public-key=',
     caddy_enabled: r.body?.enable_caddy !== false,
   })],
-  ['POST', '/api/setup/provision', () => sse(['Provisioning...', 'Provisioning complete'])],
-  ['POST', '/api/setup/validate', () => sse(['Validating...', 'Validation complete'])],
+  ['POST', '/api/setup/provision', () => provision(true), () => provision(false)],
+  ['POST', '/api/setup/validate', () => validate(true), () => validate(false)],
   ['POST', '/api/setup/complete', () => ({ status: 'complete' })],
   ['DELETE', '/api/setup/completion-flag', () => ({ status: 'deleted' })],
 ].map(([method, path, normal, unavailable]) => ({ method, path, ...compile(path), normal, unavailable: unavailable || normal }));

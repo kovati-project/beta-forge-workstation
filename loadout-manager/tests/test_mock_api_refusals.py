@@ -20,8 +20,11 @@ from pathlib import Path
 
 import pytest
 
+from conftest import ENV_SAMPLE
+from test_admin_api import ak  # noqa: F401  (a fixture)
 from test_no_fabricated_data import dk  # noqa: F401  (a fixture)
 from test_service_gates_and_storage_delete import FakeContainer, svc  # noqa: F401  (svc is a fixture)
+from test_stack_rollback import _healthy_rollback, _record, stack  # noqa: F401  (stack is a fixture)
 
 REPO = Path(__file__).resolve().parents[2]
 MOCK = REPO / "ui" / "tools" / "mock-api" / "index.js"
@@ -163,6 +166,73 @@ def test_mock_refuses_a_loadout_write_as_the_api(lm, method, url, body):
 
 def test_mock_refuses_a_model_without_a_slot_as_the_api(api):
     same(api.client, "POST", "/api/models/vllm/activate", {"model": "m"})
+
+
+# ── stack, voice, users and files ───────────────────────────────────────────
+
+@pytest.mark.parametrize("method,url,body", [
+    ("POST", "/api/stack/rollback/nosuch", None),
+    ("POST", "/api/voice/synthesize", {"text": " "}),
+    ("PATCH", "/api/admin/users/1", {}),
+    ("POST", "/api/admin/users", {"username": "a", "email": "a@b"}),
+])
+def test_mock_refuses_a_stack_voice_or_user_action_as_the_api(api, method, url, body):
+    same(api.client, method, url, body)
+
+
+def test_mock_refuses_a_transcription_without_whisper_as_the_api(lm):
+    r = lm.client.post("/api/voice/transcribe", files={"file": ("a.wav", b"x", "audio/wav")})
+    assert r.status_code == 409, r.text                 # no loadout is active
+    assert mock("POST", "/api/voice/transcribe", activeProfile=None) == (r.status_code, r.json())
+
+
+def test_mock_refuses_to_roll_back_a_database_as_the_api(stack):
+    r = stack.client.post("/api/stack/rollback/qdrant")
+    status, body = mock("POST", "/api/stack/rollback/qdrant")
+    assert (status, r.status_code) == (409, 409)
+    # the mock leaves out the API's how-to
+    assert r.json()["detail"]["message"].startswith(body["detail"]["message"].rstrip("."))
+
+
+# ── success answers ─────────────────────────────────────────────────────────
+
+# The mock sends no field the API does not. Of a user, Authentik sends more than
+# the mock does; the rest have the same fields.
+
+def test_mock_answers_a_user_write_with_fields_of_the_api(ak):
+    new = {"username": "carol", "email": "carol@x.test", "password": "pw-long-enough", "groups": ["Developer"]}
+    made = ak.client.post("/api/admin/users", json=new)
+    edited = ak.client.patch(f"/api/admin/users/{made.json()['pk']}", json={"name": "C"})
+    for r, request in [(made, ("POST", "/api/admin/users", dict(new, groups=["users"]))),
+                       (edited, ("PATCH", "/api/admin/users/2", {"name": "C"}))]:
+        assert r.status_code == 200, r.text
+        status, body = mock(*request)
+        assert status == 200, body
+        assert set(body) <= set(r.json())
+        assert {"pk", "username", "email", "is_active", "is_superuser", "group_names"} <= set(body)
+
+
+def test_mock_answers_a_rollback_with_the_fields_of_the_api(stack):
+    _record(stack)
+    _healthy_rollback(stack)
+    r = stack.client.post("/api/stack/rollback/grafana")
+    assert r.status_code == 200, r.text
+    status, body = mock("POST", "/api/stack/rollback/prometheus")
+    assert status == 200, body
+    assert set(body) == set(r.json())
+
+
+def test_mock_answers_rotate_all_with_the_fields_of_the_api(api):
+    api.env_file.write_text(ENV_SAMPLE)
+    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
+    r = api.client.post("/api/secrets/rotate-all")
+    assert r.status_code == 200, r.text
+    real, (status, body) = r.json(), mock("POST", "/api/secrets/rotate-all")
+    assert status == 200, body
+    assert set(body) == set(real)
+    for rows in ("services", "skipped"):
+        assert real[rows] and body[rows], rows
+        assert {k for row in body[rows] for k in row} <= {k for row in real[rows] for k in row}, rows
 
 
 # ── what the mock knows ──────────────────────────────────────────────────────
