@@ -25,9 +25,16 @@ const MOVES = {
 export function TabList({ idBase, label, tabs, active, onChange, className = '', tabClassName = '' }) {
   const refs = useRef({});
 
-  // A strip that scrolls sideways can open on a tab that is out of sight.
+  const strip = useRef(null);
+
+  // A strip that scrolls sideways can open on a tab that is out of sight. Not
+  // scrollIntoView: that can scroll the page as well.
   useEffect(() => {
-    refs.current[active]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    const tab = refs.current[active]?.getBoundingClientRect();
+    if (!tab) return;
+    const seen = strip.current.getBoundingClientRect();
+    if (tab.right > seen.right) strip.current.scrollLeft += tab.right - seen.right;
+    else if (tab.left < seen.left) strip.current.scrollLeft -= seen.left - tab.left;
   }, [active]);
 
   const onKeyDown = (e) => {
@@ -43,7 +50,7 @@ export function TabList({ idBase, label, tabs, active, onChange, className = '',
   };
 
   return (
-    <div role="tablist" aria-label={label} className={className} onKeyDown={onKeyDown}>
+    <div ref={strip} role="tablist" aria-label={label} className={className} onKeyDown={onKeyDown}>
       {tabs.map((t) => {
         const selected = t.id === active;
         return (
