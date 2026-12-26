@@ -168,22 +168,6 @@ describe('Resources > Models', () => {
   });
 });
 
-describe('Resources > Datasets', () => {
-  it('has a file picker and reports each file with the server\'s reason', async () => {
-    const { container, api } = await renderPage('/resources?tab=datasets', {
-      overrides: { 'POST /api/storage/upload': () => reply(404, { detail: 'Not Found' }) },
-    });
-    const input = container.querySelector('.datasets-tab input[type="file"]');
-    expect(input.multiple).toBe(true);
-    const files = [new File(['{}'], 'a.jsonl'), new File(['{}'], 'b.jsonl')];
-    await act(async () => { fireEvent.change(input, { target: { files } }); });
-    await settle(api);
-    const results = [...container.querySelectorAll('.upload-results li')].map((li) => li.textContent);
-    expect(results).toEqual(['✗ a.jsonl: Not Found', '✗ b.jsonl: Not Found']);
-    expect(pageText(container)).toMatch(/2 of 2 files failed to upload/);
-  });
-});
-
 describe('Top bar', () => {
   it('counts services in error apart from idle ones, and names the tab after the page', async () => {
     const services = {

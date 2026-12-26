@@ -39,7 +39,7 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Add a training dataset',
-      desc: 'On the workstation, copy text data to /data/datasets/text/formatted/train.jsonl, or images and captions to /data/datasets/images/tagged/10_myconcept/. Uploading through the browser is not available yet.',
+      desc: 'On the workstation, copy text data to /data/datasets/text/formatted/train.jsonl, or images and captions to /data/datasets/images/tagged/10_myconcept/.',
       section: 'resources',
       tags: [{ label: '/#/resources', color: 'amber' }],
     },

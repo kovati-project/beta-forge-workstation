@@ -6,7 +6,8 @@
 
 > **Design spec, not the current API** (checked 2026-12-25):
 > `/api/models`, dataset upload, bucket listing and re-embedding,
-> among others, were not built.
+> among others, were not built. The upload zone and the Re-embed button below are not
+> in the UI: copy datasets onto the workstation under `/data/datasets/`.
 > See [Routes as built](10-backend-api.md#routes-as-built).
 
 ## 1. Purpose
