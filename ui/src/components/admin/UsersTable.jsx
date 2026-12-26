@@ -20,7 +20,7 @@ function AccountBadge({ type }) {
 }
 
 export function UsersTable({ users, groups, groupsReason, deleting, actions }) {
-  const { editUser, setEditUser, startEditUser, handleDeleteUser, handleRoleChange } = actions;
+  const { editUser, closeEditUser, startEditUser, handleDeleteUser, handleRoleChange } = actions;
 
   return (
     <div className="users-table user-list">
@@ -39,6 +39,7 @@ export function UsersTable({ users, groups, groupsReason, deleting, actions }) {
             <span className="col-username">
               {user.username || 'N/A'}
               <AccountBadge type={user.type} />
+              {user.is_active === false && <>{' '}<span className="account-badge inactive">deactivated</span></>}
             </span>
             <span className="col-email">{user.email || 'N/A'}</span>
             <span className="col-role">
@@ -56,7 +57,7 @@ export function UsersTable({ users, groups, groupsReason, deleting, actions }) {
             <span className="col-actions">
               <button
                 className="btn-secondary-sm"
-                onClick={() => (editUser?.pk === user.pk ? setEditUser(null) : startEditUser(user))}
+                onClick={() => (editUser?.pk === user.pk ? closeEditUser() : startEditUser(user))}
                 title="Edit user"
               >
                 {editUser?.pk === user.pk ? 'Cancel' : 'Edit'}

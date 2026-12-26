@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
 import { useDialogs } from './useDialogs';
 
@@ -17,21 +17,52 @@ const ROLE_ACTIONS = {
   },
 };
 
+// Which opening of a form is on screen: null when it is closed, else a new number
+// each time. A request keeps the number of the form that sent it, so a late answer
+// cannot touch a form opened afterwards. Leaving the page closes the form.
+function useFormOpening() {
+  const [id, setId] = useState(null);
+  const current = useRef(null);
+  const last = useRef(0);
+  const set = (next) => { current.current = next; setId(next); };
+  useEffect(() => () => { current.current = null; }, []);
+  return {
+    id,
+    open: () => { last.current += 1; set(last.current); },
+    close: () => set(null),
+    isCurrent: (n) => current.current === n,
+  };
+}
+
 // The forms and row actions of Admin > Users. Called by AdminPanel, not by the
 // Users section: what was typed stays when another tab is shown.
-export function useAdminUsers({ setUsers, deleting, setError, reloadAndTell }) {
-  const { confirm } = useDialogs();
+export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTell }) {
+  const { confirm, notify } = useDialogs();
 
   // Create-user form state
-  const [showCreateUser, setShowCreateUser] = useState(false);
+  const createForm = useFormOpening();
   const [newUser, setNewUser] = useState(EMPTY_USER);
   const [userFormError, setUserFormError] = useState(null);
-  const [userFormBusy, setUserFormBusy] = useState(false);
+  const [creatingForm, setCreatingForm] = useState(null); // the form being sent
 
   // Edit-user form state (one user at a time)
+  const editForm = useFormOpening();
   const [editUser, setEditUser] = useState(null);
   const [editError, setEditError] = useState(null);
-  const [editBusy, setEditBusy] = useState(false);
+  const [savingForm, setSavingForm] = useState(null); // the form being sent
+
+  // Cancel drops what was typed, the password with it.
+  const closeCreateUser = () => {
+    createForm.close();
+    setNewUser(EMPTY_USER);
+    setUserFormError(null);
+  };
+
+  const toggleCreateUser = () => {
+    if (createForm.id !== null) return closeCreateUser();
+    createForm.open();
+    setUserFormError(null);
+  };
 
   const handleCreateUser = async (e) => {
     e.preventDefault();
@@ -39,21 +70,29 @@ export function useAdminUsers({ setUsers, deleting, setError, reloadAndTell }) {
       setUserFormError('All fields are required');
       return;
     }
-    setUserFormBusy(true);
+    const form = createForm.id;
+    const { username } = newUser;
+    setCreatingForm(form);
     setUserFormError(null);
     try {
       const created = await adminAPI.createUser(newUser);
       setUsers(prev => [...prev, created]);
-      setNewUser(EMPTY_USER);
-      setShowCreateUser(false);
+      if (createForm.isCurrent(form)) closeCreateUser();
     } catch (err) {
-      setUserFormError(err.message);
+      if (createForm.isCurrent(form)) setUserFormError(err.message);
+      else notify(`Could not create user ${username}: ${err.message}`, { kind: 'error' });
     } finally {
-      setUserFormBusy(false);
+      setCreatingForm(cur => (cur === form ? null : cur));
     }
   };
 
+  const closeEditUser = () => {
+    editForm.close();
+    setEditUser(null);
+  };
+
   const startEditUser = (user) => {
+    editForm.open();
     setEditError(null);
     setEditUser({
       pk: user.pk,
@@ -66,18 +105,21 @@ export function useAdminUsers({ setUsers, deleting, setError, reloadAndTell }) {
 
   const handleUpdateUser = async (e) => {
     e.preventDefault();
-    setEditBusy(true);
+    const form = editForm.id;
+    const username = users.find(u => u.pk === editUser.pk)?.username;
+    setSavingForm(form);
     setEditError(null);
     try {
       const { pk, ...payload } = editUser;
       if (!payload.name) delete payload.name;  // blank = leave unchanged
       const updated = await adminAPI.updateUser(pk, payload);
       setUsers(prev => prev.map(u => (u.pk === pk ? updated : u)));
-      setEditUser(null);
+      if (editForm.isCurrent(form)) closeEditUser();
     } catch (err) {
-      setEditError(err.message);
+      if (editForm.isCurrent(form)) setEditError(err.message);
+      else notify(`Could not save user ${username}: ${err.message}`, { kind: 'error' });
     } finally {
-      setEditBusy(false);
+      setSavingForm(cur => (cur === form ? null : cur));
     }
   };
 
@@ -118,13 +160,15 @@ export function useAdminUsers({ setUsers, deleting, setError, reloadAndTell }) {
   };
 
   return {
-    showCreateUser, setShowCreateUser,
+    showCreateUser: createForm.id !== null,
+    toggleCreateUser,
     newUser, setNewUser,
-    userFormError, setUserFormError,
-    userFormBusy,
+    userFormError,
+    userFormBusy: creatingForm !== null && creatingForm === createForm.id,
     handleCreateUser,
-    editUser, setEditUser,
-    editError, editBusy,
+    editUser, setEditUser, closeEditUser,
+    editError,
+    editBusy: savingForm !== null && savingForm === editForm.id,
     startEditUser, handleUpdateUser,
     handleDeleteUser, handleRoleChange,
   };
