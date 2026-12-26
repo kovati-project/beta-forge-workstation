@@ -194,7 +194,12 @@ const CONTAINER_NAMES = { 'whisper-stt': 'whisper', 'piper-tts': 'piper', redis:
 // db_gate.REPORT_ONLY: restarted as they are, never recreated.
 const DATABASES = new Set(['postgres', 'authentik-postgres', 'dify-db', 'qdrant']);
 
+// GET /api/services: managed_by_loadout names the active loadout (status()) on
+// the services its profile includes, null elsewhere (#705).
+const ACTIVE = 'inference-4gpu';
+
 export function services() {
+  const members = new Set(PROFILES[ACTIVE].services);
   return Object.fromEntries(Object.entries(SERVICE_ROWS).map(([name, [st, port, image, up, file, gpus]]) => [
     name,
     {
@@ -204,6 +209,7 @@ export function services() {
       container: CONTAINER_NAMES[name] ?? name,
       gpu: gpus.length > 0,
       database: DATABASES.has(name),
+      managed_by_loadout: members.has(name) ? ACTIVE : null,
     },
   ]));
 }
