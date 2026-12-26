@@ -2,7 +2,8 @@
 
 By default alerts go nowhere outside the box. Every Alertmanager receiver posts
 to the Loadout Manager webhook (`/api/alerts/webhook`), which records firing and
-resolved alerts in the alert history and activity feed on the Monitor page.
+resolved alerts in the alert history (Monitor → Alerts) and in the activity feed
+on the Dashboard.
 Nobody is paged.
 
 Three ways to get alerts out, all opt-in, none enabled by default. The
@@ -42,7 +43,7 @@ Sending runs in the background and cannot fail the Alertmanager webhook call. A
 delivery is tried up to 3 times in all for transient errors (5xx, 408, 429,
 connection problems) and only once for permanent ones (401, 403, 404,
 rejected SMTP login). The final failure is logged as an `alert_notify` event in
-the Monitor page activity feed, and shown by `GET /api/alerts/channels`.
+the Dashboard activity feed, and shown by `GET /api/alerts/channels`.
 Secrets, URLs and server messages are never logged or returned: only the
 exception class and the HTTP/SMTP status code.
 
@@ -141,6 +142,13 @@ together. Login is refused with `ALERT_SMTP_SECURITY=none`; use starttls or ssl.
 Without `ALERT_EMAIL_FROM` and with no `@` in the user name, the sender is
 `alerts@<container host name>`, which many mail servers reject.
 One mail is sent per notification, with the alert names in the subject.
+
+If the mail server refuses some of the recipients, the others still get the mail, and
+the last result is a failure with the number, for example
+`1 of 3 recipients not reached (SMTP 550)`. The addresses are not shown. A temporary
+refusal (4xx) is tried twice more within about 12 seconds, only for the recipients that
+don't have the mail yet. A server that wants a longer wait (greylisting) still ends in a
+failure.
 
 ### API (pull)
 

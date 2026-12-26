@@ -1,17 +1,19 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { getVllmLocalModels, activateVllmModel } from '../../utils/resourcesAPI';
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
 import { useDialogs } from '../../hooks/useDialogs';
 import { Unavailable } from '../Unavailable';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
-import { SLOT_LABELS } from '../../utils/models';
+import { SLOT_LABELS, distinctWarnings } from '../../utils/models';
+import { WarningLine, WarningNotes } from './ModelWarnings';
 import { VllmSlotsTable } from './VllmSlotsTable';
 import { IncompleteDownloads } from './IncompleteDownloads';
 import { DownloadByRepoForm } from './DownloadByRepoForm';
 import { DownloadStatus } from './DownloadStatus';
 
 export function VllmModelsSection({ refreshKey, dl }) {
+  const noteId = useId();
   const [vllmData, setVllmData]       = useState(null);           // null until the first answer
   const [vllmError, setVllmError]     = useState(null);
   const [loadError, setLoadError]     = useState(null);
@@ -55,9 +57,9 @@ export function VllmModelsSection({ refreshKey, dl }) {
     });
   }, [deliver, forget]);
 
-  // The first read is page content. A later refreshKey is a Register or a
-  // finished download: the user's action, so a failure is an alert, again on
-  // a repeat.
+  // The first read is page content. A later refreshKey is a Register, a Rescan
+  // or a finished download: the user's action, so a failure is an alert, again
+  // on a repeat.
   const mountKey = useRef(refreshKey);
   useEffect(() => { loadVllm(refreshKey !== mountKey.current); }, [loadVllm, refreshKey]);
 
@@ -102,6 +104,8 @@ export function VllmModelsSection({ refreshKey, dl }) {
   }, []);
   const loadedSlots = Object.keys(SLOT_LABELS).filter((slot) => loaded[slot]);
 
+  const warnings = distinctWarnings(vllmData?.models);
+
   const listNotice = vllmError && (
     <Unavailable key={failed.key('vllm')} role={failed.role('vllm')} what="vLLM models" reason={vllmError} />
   );
@@ -132,11 +136,15 @@ export function VllmModelsSection({ refreshKey, dl }) {
             <div>
               A vLLM server that is already running keeps its model until it restarts; one that
               is not running reads the slot when it starts. To restart a running one, use Restart
-              Service under Active Slots, or stop its loadout and activate it again.
+              Service under Active Slots, or stop its loadout and activate it again. The model name
+              clients ask for does not change: each server keeps the one set in{' '}
+              <code>docker/compose.inference.yml</code>. At <code>https://ai.local/v1</code>,{' '}
+              <code>kovati-chat</code> also reaches the active loadout&apos;s chat model.
             </div>
           </>
         )}
       </LiveStatus>
+      <WarningNotes warnings={warnings} idBase={noteId} />
       <table className="models-table">
         <thead>
           <tr>
@@ -149,7 +157,7 @@ export function VllmModelsSection({ refreshKey, dl }) {
           {(vllmData.models || []).length === 0 ? (
             <tr>
               <td colSpan="3" className="empty">
-                No models yet. Download one, or register one from Local Models below.
+                No models yet. Download one, or copy your own: see Local Models below.
               </td>
             </tr>
           ) : (
@@ -176,10 +184,12 @@ export function VllmModelsSection({ refreshKey, dl }) {
                         <option key={k} value={k}>{v}</option>
                       ))}
                     </select>
-                    <Btn size="sm" busy={loadingModel === m.name} disabled={activating !== null} onClick={() => handleLoad(m.name)} aria-label={`Load ${m.name}`}>
+                    <Btn size="sm" busy={loadingModel === m.name} disabled={activating !== null || Boolean(m.warning)} onClick={() => handleLoad(m.name)} aria-label={`Load ${m.name}`}
+                      aria-describedby={m.warning ? `${noteId}-${warnings.indexOf(m.warning)}` : undefined}>
                       {loadingModel === m.name ? 'Loading…' : 'Load'}
                     </Btn>
                   </div>
+                  {m.warning && <WarningLine warnings={warnings} warning={m.warning} />}
                 </td>
               </tr>
             ))

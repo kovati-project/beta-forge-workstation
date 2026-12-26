@@ -754,7 +754,8 @@ async def get_security_policies():
                   "LOADOUT_TRUSTED_PROXIES)",
         "policies": {
             "require_auth": require_auth,
-            # "env", "appliance", "both", or None while auth is not enforced.
+            # "env", "appliance", "both", "unreadable" (docker/.env cannot be
+            # read, so no setting is named), or None while auth is not enforced.
             "require_auth_source": access.auth_enforcement_source() if require_auth else None,
             "trusted_proxies": [str(n) for n in access.trusted_proxies()],
             "identity_header": access.IDENTITY_HEADER,

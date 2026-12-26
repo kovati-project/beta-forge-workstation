@@ -142,6 +142,88 @@ def test_unknown_server_is_404(lm, mcp):
     assert lm.client.get("/api/mcp/servers/nope/tools").status_code == 404
 
 
+# ── tools/list fails after a good start ──────────────────────────────────────
+
+UPSTREAM = "upstream-text-that-must-not-be-returned"
+FAILED = "The server started, but listing its tools failed: "
+
+
+def _raise(exc):
+    def reply(request, msg):
+        raise exc(UPSTREAM, request=request)
+    return reply
+
+
+def _reply(**fields):
+    return lambda request, msg: httpx.Response(200, json={"jsonrpc": "2.0", "id": msg["id"], **fields})
+
+
+def _break_tools_list(mcp, monkeypatch, reply):
+    """Answer tools/list with ``reply``; the handshake and DELETE stay as they are."""
+    real = FakeMCP.__call__
+
+    def handler(self, request):
+        if request.method == "POST":
+            msg = json.loads(request.content)
+            if msg["method"] == "tools/list":
+                return reply(request, msg)
+        return real(self, request)
+
+    monkeypatch.setattr(FakeMCP, "__call__", handler)
+
+
+@pytest.mark.parametrize("reply,reason", [
+    (_reply(error={"code": -32000, "message": UPSTREAM}), "JSON-RPC error -32000"),
+    (_raise(httpx.ReadTimeout), "Timeout after 5.0s"),
+    (_raise(httpx.ConnectError), "Connection refused"),
+    (_raise(httpx.ReadError), "Could not probe the MCP server"),
+    (lambda request, msg: httpx.Response(500, text=UPSTREAM), "HTTP 500 on tools/list"),
+    (lambda request, msg: httpx.Response(200, text=UPSTREAM), "unreadable response"),
+    (lambda request, msg: httpx.Response(200, text=f"data: {{{UPSTREAM}\n\n",
+                                         headers={"content-type": "text/event-stream"}),
+     "unreadable response"),
+    (_reply(), "no tool list"),
+    (_reply(result={}), "no tool list"),
+    (_reply(result=None), "no tool list"),
+    (_reply(result=[UPSTREAM]), "no tool list"),
+    (_reply(result={"tools": None}), "no tool list"),
+    (_reply(result={"tools": UPSTREAM}), "no tool list"),
+    (_reply(result={"tools": [UPSTREAM]}), "no tool list"),
+])
+def test_failed_tool_listing_is_not_reported_as_zero_tools(lm, mcp, monkeypatch, reply, reason):
+    _break_tools_list(mcp, monkeypatch, reply)
+    for r in (lm.client.post("/api/mcp/mcp-fetch/test"),
+              lm.client.post("/api/mcp/test", params={"name": "fetch"}),
+              lm.client.get("/api/mcp/servers/fetch/tools")):
+        assert r.status_code == 502
+        detail = r.json()["detail"]["message"]
+        assert detail.startswith(FAILED) and reason in detail
+        assert UPSTREAM not in r.text and TOKEN not in r.text
+    assert (3103, "DELETE") in mcp.calls      # the session is still closed
+
+
+def test_empty_tool_list_is_a_success(lm, mcp, monkeypatch):
+    _break_tools_list(mcp, monkeypatch, _reply(result={"tools": []}))
+    r = lm.client.post("/api/mcp/mcp-fetch/test")
+    assert r.status_code == 200
+    assert r.json()["message"] == "fake-3103 9.9: 0 tools"
+    assert lm.client.get("/api/mcp/servers/fetch/tools").json()["count"] == 0
+
+
+def test_unusable_initialize_result_is_not_reported_as_up(lm, mcp, monkeypatch):
+    from api import mcp as mod
+
+    async def odd(self):
+        return None
+
+    monkeypatch.setattr(mod.MCPSession, "initialize", odd)
+    r = lm.client.post("/api/mcp/mcp-fetch/test")
+    assert r.status_code == 502
+    assert "Could not probe" in r.json()["detail"]["message"]
+    servers = lm.client.get("/api/mcp/servers").json()["servers"]
+    assert {s["status"] for s in servers} == {"error"}
+
+
 def test_tools_list_with_json_responses(lm, mcp):
     mcp.json_response = True
     r = lm.client.get("/api/mcp/servers/mcp-filesystem/tools")

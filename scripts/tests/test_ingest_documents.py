@@ -270,6 +270,19 @@ class IngestTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.store.count("code"), 1)
 
+    def test_extension_in_capitals_is_ingested_and_others_are_not(self):
+        (self.dir / "research" / "sub").mkdir(parents=True)
+        self.write("research/REPORT.PDF", "")
+        self.write("research/sub/Notes.Md", "one")
+        self.write("research/plain.md", "two")
+        self.write("research/photo.JPG", "three")
+        self.write("research/README", "four")
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf_stub("page one")}):
+            rc, out = self.run_directories("research")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(sorted(p.payload["filename"] for p in self.store.data["research"].values()),
+                         ["Notes.Md", "REPORT.PDF", "plain.md"])
+
     @unittest.skipIf(os.geteuid() == 0, "root lists every directory")
     def test_folder_that_cannot_be_listed_exits_1(self):
         locked = self.dir / "research" / "locked"
