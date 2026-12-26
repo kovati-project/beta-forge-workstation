@@ -59,6 +59,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
   const [newUser, setNewUser] = useState(EMPTY_USER);
   const [userFormError, setUserFormError] = useState(null);
   const [creatingForm, setCreatingForm] = useState(null); // the form being sent
+  const sentForms = useRef(new Set()); // create forms with a request not answered yet
 
   // Edit-user form state (one user at a time)
   const editForm = useFormOpening();
@@ -89,6 +90,8 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
       return;
     }
     const form = createForm.id;
+    if (sentForms.current.has(form)) return;
+    sentForms.current.add(form);
     const { username } = newUser;
     setCreatingForm(form);
     setUserFormError(null);
@@ -101,6 +104,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
       if (createForm.isCurrent(form)) setUserFormError(err.message);
       else notify(`Could not create user ${username}: ${err.message}`, { kind: 'error' });
     } finally {
+      sentForms.current.delete(form);
       setCreatingForm(cur => (cur === form ? null : cur));
     }
   };
@@ -134,6 +138,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
     e.preventDefault();
     const form = editForm.id;
     const { pk } = editUser;
+    if (savingUsers.current.has(pk)) return;
     const username = users.find(u => u.pk === pk)?.username;
     const payload = fieldsToSend(openedUser, editUser, unsureFields.current.get(pk));
     if (Object.keys(payload).length === 0) {

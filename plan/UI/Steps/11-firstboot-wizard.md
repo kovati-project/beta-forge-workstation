@@ -246,7 +246,7 @@ def generate_secrets():
 │  ⚠ Secret values are shown only here and never again.          │
 │     Download a backup copy before continuing.                   │
 │                                                                 │
-│  [⬇ Download .env Backup]                                      │
+│  [⬇ Download New Secrets]                                      │
 │                                                                 │
 │  □ I have saved a secure backup of my secrets                  │
 │                                                                 │

@@ -16,7 +16,7 @@ const RERUN_WIZARD_CONFIRMATION = [
   '',
   'The wizard itself, if you go through it:',
   '- Secrets: only generates secrets that are missing; existing ones are kept.',
-  '- Network: writes CADDY_ENABLED (on by default) and the WireGuard public key to docker/.env; the existing WireGuard key is reused.',
+  '- Network: keeps the saved Caddy choice (CADDY_ENABLED; on when none is saved) unless you change it, and writes the WireGuard public key to docker/.env; the existing WireGuard key is reused.',
   '- Provision: pulls the images of every stack.',
   '',
   'Until it is finished (or you leave it), this page reports the wizard as pending. Needs the admin role when API enforcement is on.',

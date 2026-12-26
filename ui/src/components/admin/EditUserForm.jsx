@@ -34,7 +34,7 @@ export function EditUserForm({ user, groups, groupsReason, actions }) {
           onChange={sel => setEditUser(v => ({ ...v, groups: sel }))}
         />
       </fieldset>
-      <Btn type="submit" variant="cyan" disabled={editBusy}>
+      <Btn type="submit" variant="cyan" busy={editBusy}>
         {editBusy ? 'Saving…' : 'Save'}
       </Btn>
     </form>
