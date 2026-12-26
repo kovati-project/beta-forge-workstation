@@ -272,6 +272,8 @@ if [ "$method" = POST ]; then
     exit 0
   fi
 fi
+# STUB_URL_FAIL=<regex>: nothing answers at a url that matches
+if [ -n "${STUB_URL_FAIL:-}" ] && grep -Eq "$STUB_URL_FAIL" <<< "$url"; then exit 7; fi
 case "$url" in
   */status)
     # after an accepted POST /activate/<p> the switch has succeeded, unless
@@ -1906,6 +1908,21 @@ seed_env
 run deploy-phase05.sh STUB_STATUS_JSON="$NONE"
 check "token present: it is not rotated"                   token_kept
 check "token present: exits 0"                             rc_is 0
+P5="PHASE05_WEBUI_TIMEOUT=0 PHASE05_SEARXNG_TIMEOUT=0"
+complete() { grep -q 'Deploy complete' "$WORK/out"; }
+# shellcheck disable=SC2086  # P5 is two words on purpose
+p5_down() { run deploy-phase05.sh STUB_STATUS_JSON="$NONE" $P5 STUB_URL_FAIL="$1"; }
+p5_down ""
+check "phase05, both answer: complete"                     complete
+p5_down ":8080/"
+check "phase05, SearXNG down: exits non-zero"              rc_nonzero
+check "phase05, SearXNG down: named, Open WebUI is not"    err_has 'Phase 05 FAILED: not responding: searxng '
+check "phase05, SearXNG down: not reported as complete"    bash -c '! grep -q "Deploy complete" "$WORK/out"'
+p5_down ":3000/"
+check "phase05, Open WebUI down: fails, names it"          bash -c '[ "$RC" != 0 ] && grep -q "not responding: open-webui (" "$WORK/err"'
+check "phase05, Open WebUI down: SearXNG is still checked" out_has 'SearXNG running'
+p5_down ":3000/|:8080/"
+check "phase05, both down: names both"                     err_has 'not responding: open-webui searxng'
 rm -f "$REPO/docker/.env"
 run deploy-phase05.sh STUB_STATUS_JSON="$NONE"
 check "no docker/.env: exits non-zero"                     rc_nonzero

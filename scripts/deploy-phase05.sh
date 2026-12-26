@@ -10,10 +10,13 @@ Usage: bash scripts/deploy-phase05.sh [-h|--help]
 
 Deploys Phase 05, Open WebUI and SearXNG (docker/compose.webui.yml). Phase 03
 must be serving. Re-renders configs/searxng/settings.yml and adds MCP_AUTH_TOKEN
-and WEBUI_ADMIN_PASSWORD to docker/.env when they are missing.
+and WEBUI_ADMIN_PASSWORD to docker/.env when they are missing. Fails when Open
+WebUI or SearXNG does not answer in time.
 
 Environment:
   PHASE05_WEBUI_TIMEOUT  seconds to wait for Open WebUI (default 180)
+  PHASE05_SEARXNG_TIMEOUT
+                         seconds to wait for SearXNG after that (default 60)
   WORKSTATION_HOST       address clients use for this host (default: docker/.env)
   REMOVE_ORPHAN_FORCE=1  remove a running open-webui or searxng container that
                          belongs to another compose project
@@ -32,6 +35,7 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
 WEBUI_TIMEOUT="${PHASE05_WEBUI_TIMEOUT:-180}"
+SEARXNG_TIMEOUT="${PHASE05_SEARXNG_TIMEOUT:-60}"
 
 echo "=== Phase 05: Open WebUI Deploy ==="
 echo ""
@@ -96,11 +100,25 @@ remove_orphan open-webui ai-webui
 remove_orphan searxng ai-webui
 ensure_workstation_network
 docker compose -f "$REPO_ROOT/docker/compose.webui.yml" up -d
+down=()
 echo "  Waiting for Open WebUI (up to ${WEBUI_TIMEOUT}s)..."
 if wait_for_url http://localhost:3000/ "$WEBUI_TIMEOUT" 3; then
     echo "  ✓ Open WebUI running at http://${WORKSTATION_HOST}:3000"
 else
     echo "  ✗ Open WebUI not responding after ${WEBUI_TIMEOUT}s — check: docker logs open-webui"
+    down+=(open-webui)
+fi
+# Without it chat works, but every web search in Open WebUI fails.
+echo "  Waiting for SearXNG (up to ${SEARXNG_TIMEOUT}s)..."
+if wait_for_url http://localhost:8080/healthz "$SEARXNG_TIMEOUT" 3; then
+    echo "  ✓ SearXNG running (web search for Open WebUI)"
+else
+    echo "  ✗ SearXNG not responding after ${SEARXNG_TIMEOUT}s — check: docker logs searxng"
+    down+=(searxng)
+fi
+if (( ${#down[@]} )); then
+    echo "" >&2
+    echo "=== Phase 05 FAILED: not responding: ${down[*]} (the containers are left running) ===" >&2
     exit 1
 fi
 
