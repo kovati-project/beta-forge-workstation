@@ -88,6 +88,7 @@ services:
     image: danielgatis/rembg:${REMBG_TAG:-2.0.88}
     container_name: rembg
     restart: unless-stopped
+    mem_limit: ${REMBG_MEM_LIMIT:-4g}
     security_opt:
       - no-new-privileges:true
     # Still root (#43, #68): the image keeps its models in /root/.u2net (0700, one

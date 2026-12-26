@@ -19,6 +19,7 @@ services:
     image: caddy:2.11.9-alpine
     container_name: caddy
     restart: unless-stopped
+    mem_limit: ${CADDY_MEM_LIMIT:-1g}
     # Non-root (#43, #68): 10080 is a dedicated UID with no host account. Its state
     # (certs and the local CA in /data, autosave in /config, access logs) is chowned
     # by caddy-init-permissions below. /data/caddy/Caddyfile stays root-owned; it

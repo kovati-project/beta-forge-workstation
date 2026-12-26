@@ -13,6 +13,7 @@ services:
     image: ghcr.io/linuxserver/piper:${PIPER_TAG:-2.5.4-ls141}
     container_name: piper
     restart: unless-stopped
+    mem_limit: ${PIPER_MEM_LIMIT:-2g}
     security_opt:
       - no-new-privileges:true
     # No cap_drop yet (#68): linuxserver images start the s6-overlay supervisor as
@@ -53,6 +54,7 @@ services:
     image: python:3.12.16-slim
     container_name: piper-openai
     restart: unless-stopped
+    mem_limit: ${PIPER_OPENAI_MEM_LIMIT:-512m}
     command: ["python", "-u", "/app/piper_openai.py"]
     # Standard-library HTTP adapter on an unprivileged port: needs no root,
     # no capabilities and no writable filesystem (#68).
