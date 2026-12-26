@@ -142,6 +142,7 @@ services:
     image: heartexlabs/label-studio:${LABEL_STUDIO_TAG:-1.23.2}
     container_name: label-studio
     restart: unless-stopped
+    mem_limit: ${LABEL_STUDIO_MEM_LIMIT:-8g}
     security_opt:
       - no-new-privileges:true
     # TODO(#68): cap_drop needs on-host verification
