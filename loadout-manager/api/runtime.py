@@ -265,6 +265,47 @@ def running_names(timeout: float) -> Set[str]:
             pass
 
 
+def restart_counts(timeout: float) -> Dict[str, Optional[int]]:
+    """{container name: Docker's RestartCount, None if Docker did not say} for
+    every container on the host. ``timeout``: seconds Docker may take to answer
+    each request. Raises DockerUnavailable. Blocking.
+
+    One removed between the list and its inspect is left out, not an error:
+    loadout switches remove containers while this is read."""
+    client = _client(timeout=timeout)
+    try:
+        counts: Dict[str, Optional[int]] = {}
+        for c in list_inspected(client, lambda _name, _entry: True):
+            restarts = (getattr(c, "attrs", None) or {}).get("RestartCount")
+            counts[listed_name(c)] = restarts if isinstance(restarts, int) else None
+        return counts
+    except Exception as e:
+        raise DockerUnavailable(f"cannot list containers: {e or type(e).__name__}")
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def oom_event_stream(since: Optional[int], timeout: float) -> Tuple:
+    """(client, stream) of the daemon's container ``oom`` events: a blocking
+    iterator of event dicts, silent until something is killed (no read timeout).
+    ``stream.close()`` ends it, also from another thread; then close the client.
+    ``since`` (epoch seconds) first replays what the daemon still has from then
+    on. ``timeout`` is for the other requests. Raises DockerUnavailable."""
+    client = _client(timeout=timeout)
+    try:
+        return client, client.events(since=since, decode=True,
+                                     filters={"type": "container", "event": "oom"})
+    except Exception as e:
+        try:
+            client.close()
+        except Exception:
+            pass
+        raise DockerUnavailable(f"cannot follow Docker events: {e or type(e).__name__}")
+
+
 def _container_states_sync(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
     client = _client()
     try:
