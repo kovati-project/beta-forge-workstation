@@ -466,6 +466,13 @@ def _sdk_find(docker_name: str):
     return _find_exact(_list_named(docker_name), docker_name)
 
 
+def stop_grace(container) -> Optional[int]:
+    """The container's own stop grace period in seconds (compose
+    ``stop_grace_period``), None when it sets none. Passed to the SDK's stop and
+    restart, which also lengthens their HTTP timeout by it."""
+    return ((getattr(container, "attrs", None) or {}).get("Config") or {}).get("StopTimeout")
+
+
 def _refuse_log_only(name: str) -> None:
     """409 for a service that is listed for its status and logs only."""
     reason = LOG_ONLY_SERVICES.get(name)
@@ -637,7 +644,7 @@ async def _stop(name: str) -> Dict:
         raise HTTPException(status_code=404, detail=f"Container '{docker_name}' not found")
 
     try:
-        await asyncio.to_thread(container.stop, timeout=10)
+        await asyncio.to_thread(container.stop, timeout=stop_grace(container))
         return {"status": "stopping", "service": name}
     except docker.errors.APIError as e:
         logger.error("Stopping %s failed: %s", name, secrets_api.log_tail(str(e.explanation or e)))
