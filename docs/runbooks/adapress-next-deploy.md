@@ -150,7 +150,11 @@ install -m 600 docker/.env "$NBK/docker.env"
 cp docker/openhands.local-override.yml "$NBK/"
 docker tag loadout-manager:latest loadout-manager:pre-deploy
 ls -l "$NBK"; echo "$NBK"
+cat "$NBK/git-head"; docker image inspect -f ok loadout-manager:pre-deploy
 ```
+
+Expect five files, none of size 0, a commit that starts with `5ab203c`, and `ok`. **STOP**
+otherwise: the rollback needs all of them.
 
 Write that path down: a new shell, or one opened after midnight, needs exactly this `NBK`.
 
@@ -406,22 +410,44 @@ docker port openhands
 Expect `http://loadout-manager:8801/v1`, the coder model, `true`, `98304` and `32768` (or
 the limits you carried over), the same model and address in the saved settings, and
 `127.0.0.1:3003` only. The script's warnings about `vllm-4gpu` do not apply to this loadout.
-From now on use only `compose.codegen.yml`, never the override as well.
+**STOP** if anything differs: OpenHands would not reach the model, would have long
+conversations refused, or would be open to the network. From now on use only
+`compose.codegen.yml`, never the override as well.
 
-### 8. vLLM and whisper (catch-up 16)
+### 8. vLLM and whisper (catch-up 16) `[DATA]` `[IRREVERSIBLE]`
 
 The models are down while they reload. This moves their ports to loopback and starts
 whisper on GPU 2.
 
-A loadout switch also stops **everything** in the inference, training and studio stacks that
-the new loadout does not name, and does not start it again: ComfyUI, InvokeAI, rembg,
-JupyterLab, Kohya, Unsloth and the like. Look first, save open work, and start what you
-still need again from the Loadout Manager afterwards:
+A loadout switch also **removes** every container of the inference, training and studio
+stacks, running or stopped (`down --remove-orphans`), and starts only what the loadout names:
+ComfyUI, InvokeAI, rembg, JupyterLab, Kohya, Unsloth and the like are gone afterwards.
+**Only what is in a mounted directory or volume survives.** Anything else a container wrote
+is deleted, for example:
+
+- ComfyUI's `user/` directory, with your saved workflows (only models, output and custom
+  nodes are mounted), uploaded `input/` images, and Python packages its nodes installed;
+- in JupyterLab, `pip install`ed packages and every file outside `/home/jovyan/work`,
+  `models` and `datasets`.
+
+List those containers, and what one of them has written:
 
 ```bash
-docker ps --format '{{.Names}} {{.Label "com.docker.compose.project.config_files"}}' |
-  grep -E 'compose\.(training|studio)' | cut -d' ' -f1
+docker ps -a --format '{{.Names}} {{.Status}} {{.Label "com.docker.compose.project"}}' |
+  grep -E ' ai-(training|studio)$'
+docker diff <container> | less               # A = added, C = changed
 ```
+
+Copy out what you want to keep, running or not, for example:
+
+```bash
+docker cp comfyui:/opt/ComfyUI/user ~/comfyui-user
+docker cp jupyterlab:/home/jovyan/<file or directory> ~/
+```
+
+**STOP** here until the list is empty, or you have copied what you need and accept that the
+rest is deleted. Then switch; start what you still need again from the Loadout Manager
+afterwards.
 
 ```bash
 api -X POST http://localhost:8800/activate/inference-huihui-fp8-dual; echo
@@ -619,8 +645,12 @@ Docker keeps every line a container prints until the container is removed, unles
 Do it on a quiet day, in one sitting with step 14, before step 14.
 
 **What it costs:** Docker restarts, so every container stops; the models reload; the UI,
-sign-in and all apps are away meanwhile; OpenHands sandboxes, running n8n executions and
-running GPU tools stop; and **the old logs of every recreated container are deleted**.
+sign-in and all apps are away meanwhile; OpenHands sandboxes and running n8n executions
+stop. The training and studio containers are removed, as in
+[step 8](#8-vllm-and-whisper-catch-up-16-data-irreversible), and almost every other container
+is removed and created again. **Each one loses its old logs and everything else it wrote
+outside a mounted directory or volume.** Do step 8's copy and **STOP** again before you
+start; `docker diff <container>` shows what any container has written.
 
 **To skip it,** do nothing: no other step needs it. Logs keep growing. The largest ones:
 
@@ -649,11 +679,13 @@ which takes the stacks down and runs `start-all.sh`.
 
 Then run the backup block at the start of
 [step 14](#14-recreate-the-databases-and-qdrant-another-day-data-irreversible), with its
-**STOP** rules. Add the two settings, keeping everything else in the file:
+**STOP** rules. Add the two settings, keeping everything else in the file. A file that is
+there is backed up first, and a second run does not overwrite that backup:
 
 ```bash
-sudo test -f /etc/docker/daemon.json && sudo cp -p /etc/docker/daemon.json /etc/docker/daemon.json.bak-logs
-sudo python3 - <<'EOF'
+f=/etc/docker/daemon.json
+{ sudo test ! -f $f || sudo test -e $f.bak-logs || sudo cp -p $f $f.bak-logs; } &&
+sudo python3 - <<'EOF' &&
 import json, os
 path = "/etc/docker/daemon.json"
 conf = json.load(open(path)) if os.path.exists(path) else {}
@@ -663,23 +695,41 @@ if conf.setdefault("log-driver", "json-file") == "json-file":
     opts.setdefault("max-file", "3")
 with open(path, "w") as f:
     json.dump(conf, f, indent=2)
+    f.write("\n")
 EOF
-sudo cat /etc/docker/daemon.json
-sudo dockerd --validate --config-file=/etc/docker/daemon.json      # configuration OK
+sudo cat $f &&
+sudo dockerd --validate --config-file=$f || echo "FAILED: put the old file back"
 ```
 
-**STOP** if anything fails, and put the file back:
+**STOP** unless it ends with `configuration OK`, and put the file back:
 `sudo cp -p /etc/docker/daemon.json.bak-logs /etc/docker/daemon.json` (if there was no file
-before, `sudo rm` the new one).
+before, `sudo rm` the new one). A `dockerd` that does not know `--validate` counts too: put
+the file back and skip this step, rather than restart Docker with an unchecked file.
 
-Stop the models and the databases, then restart Docker. Define `api()` as in
-[part C](#c-the-window) first.
+Define `api()` as in [part C](#c-the-window). Note which loadout is active, then stop it:
 
 ```bash
-api -X POST http://localhost:8800/stop; echo
+curl -s http://localhost:8800/status | grep -oE '"active_profile":(null|"[^"]*")' |
+  cut -d'"' -f4 > ~/step13b-loadout
+echo "active loadout: $(cat ~/step13b-loadout)"        # empty: none is active
+api -X POST http://localhost:8800/stop; echo            # "status":"stopping"
+```
+
+**STOP** unless the answer has `"status":"stopping"`: `409` means a switch is running, `401`
+that the key is wrong. Going on would leave the old vLLM containers in place, and they would
+keep running without a log limit. Then wait for it:
+
+```bash
 sleep 10
 until curl -s http://localhost:8800/status | grep -q '"switching":false'; do sleep 10; done
 curl -s http://localhost:8800/status | grep -oE '"last_error":(null|"[^"]*")'    # null
+docker ps -a --format '{{.Names}}' | grep -E '^(vllm-|whisper$)'                 # nothing
+```
+
+**STOP** if `last_error` is not null or a container is listed. Otherwise stop the databases
+and restart Docker:
+
+```bash
 docker stop -t 60 postgres authentik-postgres dify-db qdrant
 sudo systemctl restart docker
 docker start postgres authentik-postgres dify-db qdrant     # stopped by hand: they stay down
@@ -689,10 +739,20 @@ If Docker does not come back, put the old file back, then
 `sudo systemctl reset-failed docker; sudo systemctl restart docker`, and run the
 `docker start` line.
 
-Now run the two code blocks of [step 8](#8-vllm-and-whisper-catch-up-16) that activate the
-loadout and wait for the models (name the loadout that was active, if it is another one by
-then). The vLLM containers and whisper are new, so they have the limit. A container keeps
-the log settings it was created with, so create the others again:
+Start the loadout you noted again (skip this if there was none):
+
+```bash
+active=$(cat ~/step13b-loadout)
+api -X POST "http://localhost:8800/activate/$active"; echo
+sleep 30
+until curl -s http://localhost:8800/status | grep -q '"switching":false'; do sleep 15; done
+curl -s http://localhost:8800/status | grep -oE '"(active_profile|last_error)":(null|"[^"]*")'
+```
+
+Then wait for the models with the last block of
+[step 8](#8-vllm-and-whisper-catch-up-16-data-irreversible); its ports are those of
+`inference-huihui-fp8-dual`. The vLLM containers and whisper are new, so they have the
+limit. A container keeps the log settings it was created with, so create the others again:
 
 ```bash
 skip='^(postgres|authentik-postgres|dify-db|qdrant|vllm-.*|whisper|openhands-runtime-.*)$'
@@ -827,11 +887,11 @@ bash scripts/predeploy-check.sh; echo "exit=$?"
 | Step 4 | `piper-openai`, if it runs | restarted by hand; no speech output for a moment |
 | Step 6 | `caddy` | reload only |
 | Step 8 | the vLLM containers, `whisper` | **no models until they have loaded** |
-| Step 8 | running training and studio containers (ComfyUI, JupyterLab, ...) | stopped, not started again |
+| Step 8 | every training and studio container (ComfyUI, JupyterLab, ...), stopped ones too | **removed**, with all it wrote outside mounted directories and volumes; not started again |
 | Step 10, only with `ALERT_WEBHOOK_URL` | `loadout-manager` | UI, API and `/v1` away until it is healthy |
 | Step 10, only with MinIO metrics | `prometheus` | short gap in graphs and alerts |
 | Step 10, only with catch-up 15b | `mcp-filesystem`, `mcp-browser`, `mcp-fetch`, and `mcp-code-exec` if you run it | restarted, then recreated; clients reconnect |
-| Step 13b, only if you choose it | every container | Docker restarts; **all apps and models away**, old logs deleted |
+| Step 13b, only if you choose it | every container | Docker restarts; **all apps and models away**; containers removed or recreated, so logs and other unmounted files are deleted |
 | Step 14 | `postgres`, `authentik-postgres`, `dify-db`, `qdrant` | each one down while it is recreated |
 | Not touched in the window | the databases, `qdrant` | not recreated |
 
