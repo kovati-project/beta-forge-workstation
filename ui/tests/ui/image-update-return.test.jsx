@@ -53,11 +53,25 @@ async function render(route) {
   const run = stream();
   const view = await renderPage(route);
   run.sent = 0;
+  run.asked = [];
   const { fetch } = window;
-  window.fetch = globalThis.fetch = (url, init) => {
+  const holds = new Map();
+  window.fetch = globalThis.fetch = function send(url, init) {
+    if (holds.has(String(url))) return holds.get(String(url)).then(() => send(url, init));
+    run.asked.push(String(url));
     if (String(url) !== '/api/stack/update') return fetch(url, init);
     run.sent += 1;
     return Promise.resolve(run.response);
+  };
+  // Holds the requests to `url` until the returned function is called.
+  run.hold = (url) => {
+    let release;
+    holds.set(url, new Promise((resolve) => { release = resolve; }));
+    return async () => {
+      holds.delete(url);
+      await act(async () => { release(); });
+      await settle(view.api);
+    };
   };
   return { ...view, run };
 }
@@ -180,4 +194,94 @@ it('is still running after a silence longer than the idle timeout', async () => 
   expect(buttonState(button())).toBe('busy');
   await run.end(api, 'Update complete');
   expect(main()).toContain('Update complete.');
+});
+
+// A request each page waits for before it shows anything but "Loading".
+const LOADS = { Operations: '/api/operations/runbook', Settings: '/api/stack/images' };
+const CROSS = [['Operations', 'Settings'], ['Settings', 'Operations']];
+const FAILED = 'Update finished with 1 error(s): x';
+const failureNotice = (from) => (from === 'Operations' ? `Image update failed: ${FAILED}` : FAILED);
+const alertsInPage = () => document.querySelectorAll('#main-content [role="alert"]').length;
+
+// Started on `from`; `to` is open but still loading when the run ends.
+async function endWhileLoading(from, to, ...lines) {
+  const { api, run } = await start(from);
+  const loaded = run.hold(LOADS[to]);
+  await go(api, PAGES[to]);
+  expect(main()).toMatch(/Loading (operations data|stack images)/);
+  await run.end(api, ...lines);
+  return { api, run, loaded };
+}
+
+it.each(CROSS)('started on %s, a failure while %s loads is in notices, also after leaving it', async (from, to) => {
+  const { api, loaded } = await endWhileLoading(from, to, MANUAL, FAILED);
+  const said = [failureNotice(from), MANUAL];
+  expect(notices()).toEqual(said);
+  await go(api, '/help');
+  await loaded();
+  await show(api, to);
+  expect(buttonState(button())).toBe('ready');
+  expect(alertsInPage()).toBe(0);
+  expect(notices()).toEqual(said);
+});
+
+it.each(CROSS)('started on %s, a failure before %s has loaded is not said again by the page', async (from, to) => {
+  const { loaded } = await endWhileLoading(from, to, MANUAL, FAILED);
+  await loaded();
+  expect(main()).not.toMatch(/Loading (operations data|stack images)/);
+  expect(alertsInPage()).toBe(0);
+  expect(notices()).toEqual([failureNotice(from), MANUAL]);
+});
+
+it.each(CROSS)('started on %s, a success while %s loads is kept when it is left before it loaded', async (from, to) => {
+  const { api, loaded } = await endWhileLoading(from, to, 'Update complete');
+  await go(api, '/help');
+  await loaded();
+  await show(api, to);
+  expect(main()).toMatch(/pdate complete \(finished at .+\)\./);
+  expect(notices()).toEqual([]);
+  await go(api, '/help');
+  await show(api, to);
+  expect(main()).not.toContain('pdate complete');
+});
+
+it.each(CROSS)('started on %s, a success before %s has loaded is shown once it has', async (from, to) => {
+  const { run, loaded } = await endWhileLoading(from, to, 'Update complete');
+  const before = run.asked.length;
+  await loaded();
+  expect(main()).toMatch(/pdate complete \(finished at .+\)\./);
+  expect(notices()).toEqual([]);
+  // the image list asked for during the run may be older than its end
+  if (to === 'Settings') {
+    expect(run.asked.slice(before).filter((url) => url === LOADS.Settings)).toHaveLength(2);
+  }
+});
+
+// A removed alert would be announced again, a removed log would lose its scroll position.
+it.each(Object.keys(PAGES).flatMap((page) => [[page, 'Update complete'], [page, FAILED]]))(
+  'on %s, the manual banner and the log stay the same elements at "%s"', async (page, last) => {
+    const { api, run } = await start(page);
+    await run.send(api, MANUAL);
+    const banner = () => document.querySelector('#main-content .warning-banner[role="alert"]');
+    const log = () => document.querySelector('.update-progress pre');
+    const was = { banner: banner(), log: log() };
+    expect(was.banner).not.toBeNull();
+    expect(was.log === null).toBe(page === 'Operations');
+    await run.end(api, last);
+    expect(buttonState(button())).toBe('ready');
+    expect(banner()).toBe(was.banner);
+    expect(log()).toBe(was.log);
+  },
+);
+
+it('on Operations, a refusal the API gave no text for is not worded twice', async () => {
+  const { api, run } = await render('/help');
+  run.response = new Response('', { status: 502 });
+  const answered = run.hold('/api/stack/update');
+  await show(api, 'Operations');
+  await click(api, button());
+  await answer(api, 'Update Images');
+  await go(api, '/help');
+  await answered();
+  expect(notices()).toEqual(['Image update failed: HTTP 502']);
 });

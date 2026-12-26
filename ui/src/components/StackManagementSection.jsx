@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { MANUAL_PREFIX, getStackImages, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
+import { getStackImages, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
 import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
@@ -19,8 +19,7 @@ export function StackManagementSection({ isAppliance }) {
   const [images, setImages] = useState([]);
   const [imagesError, setImagesError] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [endedLines, setEndedLines] = useState([]);  // the log of a finished update
-  const [manualHidden, setManualHidden] = useState(false); // said in notices
+  const [openedAt] = useState(() => new Date());
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(null);  // an update refused because one runs
@@ -53,20 +52,18 @@ export function StackManagementSection({ isAppliance }) {
     return message.startsWith('Update finished with') ? message : `Update did not finish: ${message}`;
   };
   const imageUpdate = useImageUpdate(async (result, outcome, late) => {
-    setEndedLines(result.refused ? [] : ['Starting update process...', ...result.lines]);
-    if (result.manualNoticed) setManualHidden(true);
     if (!result.noticed) {
       if (result.done) setNotice(`Update complete${lateNote(outcome, late)}.`);
       if (result.busy) setBusy(result.busy + lateNote(outcome, late));
       if (result.failed !== undefined) setError(failureText(result) + lateNote(outcome, late));
     }
     // Reload images, whatever the outcome: some services may have been updated.
-    // Not when the page was opened after it: it has just loaded them.
-    if (!late && !result.refused) await reloadAndTell();
-  }, { shown: !isAppliance });
+    // Not when it ended before the page was opened: the list loaded since has it.
+    // One that ended while the page was loading may be newer than that list.
+    if (outcome.finishedAt >= openedAt && !result.refused) await reloadAndTell();
+  }, { shown: !loading && !isAppliance });
   const updating = imageUpdate.running;
-  const updateLines = updating ? ['Starting update process...', ...imageUpdate.lines] : endedLines;
-  const manualLines = manualHidden ? [] : updateLines.filter((line) => line.startsWith(MANUAL_PREFIX));
+  const updateLines = imageUpdate.log ? ['Starting update process...', ...imageUpdate.log] : [];
 
   const handleUpdateAll = async () => {
     if (updating) return;
@@ -76,8 +73,6 @@ export function StackManagementSection({ isAppliance }) {
       confirmLabel: 'Update Images',
     }))) return;
 
-    setEndedLines([]);
-    setManualHidden(false);
     setError(null);
     setNotice(null);
     setBusy(null);
@@ -154,7 +149,7 @@ export function StackManagementSection({ isAppliance }) {
           <div key={id} className={`${tone}-banner`}>{text}</div>
         ))}
       </div>
-      <ManualUpdates lines={manualLines} />
+      <ManualUpdates lines={imageUpdate.manual} />
 
       <BusyButton
         className="update-all-btn"

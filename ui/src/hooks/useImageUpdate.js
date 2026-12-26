@@ -1,4 +1,4 @@
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { useDialogs } from './useDialogs';
 import { usePageActions } from './usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
@@ -8,6 +8,7 @@ import { readSSE } from '../utils/sse';
 
 const SCOPE = 'stack-update';
 const NAME = 'images';
+const NOTHING = { lines: [] }; // of a run that has not said anything yet
 
 // How many pages that show the update are on screen: with none, its end is said
 // in app-wide notices.
@@ -23,7 +24,7 @@ async function update(onProgress) {
     // The stream is HTTP 200 once it starts; its last line says how it went.
     await readSSE(response, (line) => {
       lines.push(line);
-      onProgress([...lines]);
+      onProgress({ lines: [...lines] });
     });
   } catch (error) {
     const busy = busyText(error);
@@ -40,7 +41,8 @@ async function update(onProgress) {
 // The image update of Settings > Stack and Operations: one for both, kept outside
 // the page (utils/serviceActions.js). `onEnd(result, outcome, late)` gets how it
 // ended, once. `noticed` results were already said in app-wide notices. A page
-// that does not show the update passes `shown: false` and takes no result.
+// that does not show the update, or not yet (it is still loading), passes
+// `shown: false`: it is not counted and takes no result.
 export function useImageUpdate(onEnd, { shown = true } = {}) {
   const { notify } = useDialogs();
   useLayoutEffect(() => {
@@ -48,8 +50,22 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
     shownOn += 1;
     return () => { shownOn -= 1; };
   }, [shown]);
-  const actions = usePageActions(shown ? SCOPE : null, (outcome, late) => onEnd(outcome.value, outcome, late));
-  const lines = pageActionProgress(actions, SCOPE, NAME) || [];
+  // The last run as this page knows it. The store lets go of a finished run before
+  // the page has set any state for it, and what shows the lines must stay on the
+  // page (a removed alert is announced again, a removed log loses its scroll).
+  const [kept, setKept] = useState(null);
+  const actions = usePageActions(shown ? SCOPE : null, (outcome, late) => {
+    setKept(outcome.value);
+    onEnd(outcome.value, outcome, late);
+  });
+  const running = isPageActionRunning(actions, SCOPE, NAME);
+  // The run as the store has it: its lines so far, or its result until a page takes it.
+  const stored = running
+    ? pageActionProgress(actions, SCOPE, NAME) || NOTHING
+    : actions.finished.find((o) => o.scope === SCOPE)?.value;
+  // during render, so that no commit is without it
+  if (stored && stored !== kept) setKept(stored);
+  const last = stored || kept;
 
   // `failureNotice(result)` words the notice of a failure.
   const start = (failureNotice) => runPageAction(SCOPE, NAME, async (onProgress) => {
@@ -62,5 +78,12 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
     return { ...result, noticed: Boolean(result.busy || result.failed !== undefined), manualNoticed: manual.length > 0 };
   });
 
-  return { running: isPageActionRunning(actions, SCOPE, NAME), lines, start };
+  return {
+    running,
+    // null: there is no log (no run, or it was refused)
+    log: last && !last.refused ? last.lines : null,
+    // the databases to do by hand that no notice has named
+    manual: last && !last.manualNoticed ? last.lines.filter((line) => line.startsWith(MANUAL_PREFIX)) : [],
+    start,
+  };
 }
