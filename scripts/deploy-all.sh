@@ -14,6 +14,10 @@
 # Phase numbers may be written with or without a leading zero (08 = 8).
 # Without a terminal, a failed phase stops the run unless --keep-going is given.
 # Phase 14 (systemd setup) calls sudo — run with a user that has sudo access.
+#
+# Exit: 0 every phase in the range ran (and passed --validate), 1 bad arguments or
+#       pre-flight, a phase failed or failed validation, or a phase was skipped
+#       because its script is missing
 
 set -euo pipefail
 
@@ -65,7 +69,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run)    DRY_RUN=true;    shift ;;
         --keep-going) KEEP_GOING=true; shift ;;
         --help|-h)
-            sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -266,6 +270,9 @@ else
     [[ ${#SKIPPED_PHASES[@]} -gt 0 ]] && echo "  Skipped: ${SKIPPED_PHASES[*]}"
     [[ ${#VALIDATION_FAILED[@]} -gt 0 ]] && echo "  Validation failed: phase ${VALIDATION_FAILED[*]}"
 fi
+if [[ ${#SKIPPED_PHASES[@]} -gt 0 ]]; then
+    err "Not deployed, deploy script missing: phase ${SKIPPED_PHASES[*]}. Restore the file (see git status) and run it with --phase."
+fi
 
 echo ""
 echo "Service URLs (if all phases deployed):"
@@ -280,5 +287,5 @@ echo "Run full health check:"
 echo "  bash scripts/healthcheck.sh"
 echo ""
 
-[[ ${#FAILED_PHASES[@]} -gt 0 || ${#VALIDATION_FAILED[@]} -gt 0 ]] && exit 1
+[[ ${#FAILED_PHASES[@]} -gt 0 || ${#SKIPPED_PHASES[@]} -gt 0 || ${#VALIDATION_FAILED[@]} -gt 0 ]] && exit 1
 exit 0

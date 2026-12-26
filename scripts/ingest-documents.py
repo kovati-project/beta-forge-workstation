@@ -11,15 +11,18 @@ Needs requests and qdrant-client, plus pypdf for PDF files (see INSTALL_HINT).
 Point IDs come from the file's path and the chunk number, so a re-run replaces a
 file's chunks instead of adding copies of them.
 
-Exit: 0 ok, 1 a service or package is missing or a named FILE was not ingested,
-      2 usage
+Exit: 0 ok, 1 a service or package is missing, a file was not ingested, or none of
+      the directories exists, 2 usage
+Without FILEs, empty directories and files without text are ok, and so is a missing
+directory while another one exists.
 """
 import argparse
+import os
 import sys
 import hashlib
 import uuid
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 
 # A venv, not pip into the system Python: PEP 668 hosts refuse that (#291).
 VENV = "~/.local/share/beta-forge/ingest-venv"
@@ -45,6 +48,13 @@ QDRANT_URL = "http://localhost:6333"
 EMBED_MODEL = "nomic-embed-text"
 CHUNK_SIZE = 512
 CHUNK_OVERLAP = 64
+# Ingested when no FILE is named: (directory, collection, extensions).
+# deploy-phase09.sh creates the directories.
+DIRECTORIES = [
+    ("/data/documents/research", "research", [".pdf", ".md", ".txt", ".html"]),
+    ("/data/documents/code", "code", [".py", ".js", ".ts", ".go", ".md"]),
+    ("/data/documents/security", "security", [".md", ".txt"]),
+]
 
 def get_embedding(text: str) -> List[float]:
     """Get embedding from vllm-embed."""
@@ -100,10 +110,9 @@ def delete_chunks(client, collection: str, source: str, first_index: int = 0):
 def ingest_file(filepath: Path, collection: str) -> int:
     """Ingest one file into Qdrant; returns the number of chunks (0: no text)."""
     client = QdrantClient(url=QDRANT_URL)
-    # Absolute, so the IDs do not depend on the directory the script is run from.
-    source = str(filepath.resolve())
-
     try:
+        # Absolute, so the IDs do not depend on the directory the script is run from.
+        source = str(filepath.resolve())  # RuntimeError on a symlink loop
         text = read_text(filepath)
     except IngestError:
         raise
@@ -157,32 +166,73 @@ def ingest_file(filepath: Path, collection: str) -> int:
     print(f"  ✓ {filepath.name}: {len(chunks)} chunks")
     return len(chunks)
 
-def ingest_directory(directory: str, collection: str, extensions: List[str]) -> int:
-    """Ingest all matching files from directory."""
+def ingest_directory(directory: str, collection: str, extensions: List[str]) -> Tuple[int, int]:
+    """Ingest all matching files; returns (chunks, files and folders that failed)."""
     dir_path = Path(directory)
     
     if not dir_path.exists():
-        print(f"ERROR: Directory not found: {directory}")
-        return 0
+        print(f"SKIP directory not found: {directory}")
+        return 0, 0
+    if not dir_path.is_dir():
+        print(f"ERROR not a directory: {directory}")
+        return 0, 1
     
     total = 0
     print(f"\nIngesting from: {directory}")
     print(f"Collection: {collection}")
     print(f"Extensions: {extensions}\n")
     
+    # rglob passes over a folder it may not list without a word.
+    unlisted = []
+    for _ in os.walk(dir_path, onerror=unlisted.append):
+        pass
+    for e in unlisted:
+        print(f"  ERROR reading {e.filename}: {e.strerror}")
+    failed = len(unlisted)
+
     for ext in extensions:
         for filepath in sorted(dir_path.rglob(f"*{ext}")):
+            # A package folder called chart.js, say. Not Path.is_dir(): it raises
+            # where the folder may be listed but not entered; the read reports that.
+            if os.path.isdir(filepath):
+                continue
             try:
                 total += ingest_file(filepath, collection)
             except IngestError as e:
                 print(f"  ERROR {e}")
+                failed += 1
     
     if total > 0:
         print(f"\n✓ Total: {total} chunks ingested into '{collection}'")
     else:
         print("\n⊘ No documents ingested")
     
-    return total
+    return total, failed
+
+def ingest_directories() -> int:
+    """Ingest DIRECTORIES; returns the exit status."""
+    if not any(Path(directory).exists() for directory, _, _ in DIRECTORIES):
+        print("ERROR: none of these directories exists (scripts/deploy-phase09.sh creates them):")
+        for directory, _, _ in DIRECTORIES:
+            print(f"  {directory}")
+        return 1
+
+    total = failed = 0
+    for directory, collection, extensions in DIRECTORIES:
+        chunks, errors = ingest_directory(directory, collection, extensions)
+        total += chunks
+        failed += errors
+
+    print("\n=== Summary ===")
+    print(f"Total documents ingested: {total} chunks")
+    if failed:
+        print(f"ERROR: {failed} file(s) or folder(s) not ingested, see above")
+        return 1
+    print("\nNext steps:")
+    print("  Open WebUI needs no Qdrant setting: docker/compose.webui.yml points it at")
+    print("  http://qdrant:6333. It does not read the collections filled here. To chat with")
+    print("  documents, add them to a knowledge base (Workspace → Knowledge) and use # in a chat.")
+    return 0
 
 def ingest_files(files: List[str], collection: str) -> int:
     """Ingest the named files; returns the exit status."""
@@ -247,25 +297,7 @@ def main(argv=None):
     
     if args.files:
         sys.exit(ingest_files(args.files, args.collection or "documents"))
-    
-    # Example ingestion patterns (customize as needed)
-    ingest_patterns = [
-        ("/data/documents/research", "research", [".pdf", ".md", ".txt", ".html"]),
-        ("/data/documents/code", "code", [".py", ".js", ".ts", ".go", ".md"]),
-        ("/data/documents/security", "security", [".md", ".txt"]),
-    ]
-    
-    total_ingested = 0
-    for directory, collection, extensions in ingest_patterns:
-        count = ingest_directory(directory, collection, extensions)
-        total_ingested += count
-    
-    print("\n=== Summary ===")
-    print(f"Total documents ingested: {total_ingested} chunks")
-    print("\nNext steps:")
-    print("  1. Open WebUI: Admin → Documents → Qdrant configuration")
-    print("  2. Create knowledge base and upload PDFs")
-    print("  3. Query: Use # to reference knowledge base in chat")
+    sys.exit(ingest_directories())
 
 if __name__ == "__main__":
     main()

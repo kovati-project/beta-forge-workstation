@@ -14,6 +14,7 @@ import signal
 from pathlib import Path
 
 import pytest
+from test_backup_api import _make_run
 
 pytestmark = pytest.mark.anyio
 
@@ -138,7 +139,7 @@ def _through_backup(api):
 
 
 def _through_backup_delete(api):
-    (api.backups / "20261001-020000").mkdir()
+    _make_run(api, "20261001-020000")
     return api.backup.delete_backup("20261001-020000")
 
 

@@ -475,21 +475,21 @@ export const hfSearch = (q) => ({
 
 export const storageSummary = () => ({
   partitions: [
-    { device: '/dev/nvme0n1p2', mountpoint: '/', fstype: 'ext4', total_human: '1.8 TB', used_human: '740 GB', free_human: '1.0 TB', percent: 41.2 },
-    { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TB', used_human: '5.2 TB', free_human: '2.1 TB', percent: 71.4 },
+    { device: '/dev/nvme0n1p2', mountpoint: '/', fstype: 'ext4', total_human: '1.8 TiB', used_human: '740.0 GiB', free_human: '1.0 TiB', percent: 41.2 },
+    { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
   ],
   collections: {
-    minio: [{ name: 'datasets', object_count: 12, size_bytes: 4294967296, size_human: '4.0 GB', created: '2026-09-01T00:00:00', mountpoint: '/data' }],
+    minio: [{ name: 'datasets', object_count: 12, size_bytes: 4294967296, size_human: '4.0 GiB', created: '2026-09-01T00:00:00', mountpoint: '/data' }],
     qdrant: [{ name: 'docs', points_count: 18234, vectors_config: { size: 768, distance: 'Cosine' }, size_bytes: 0, size_human: '—', mountpoint: '/data' }],
-    postgres: [{ name: 'postgres', size_bytes: 8388608, size_human: '8.0 MB', mountpoint: '/data' }],
-    filesystem: [{ name: 'models', path: '/data/models', size_bytes: 1.2e11, size_human: '120 GB', mountpoint: '/data' }],
+    postgres: [{ name: 'postgres', size_bytes: 8388608, size_human: '8.0 MiB', mountpoint: '/data' }],
+    filesystem: [{ name: 'models', path: '/data/models', size_bytes: 1.2e11, size_human: '111.8 GiB', mountpoint: '/data' }],
   },
 });
 
 export const storageDetail = (type, name) => ({
   type, name,
-  hardware: { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TB', used_human: '5.2 TB', free_human: '2.1 TB', percent: 71.4 },
-  items: [{ name: 'train.jsonl', size_human: '1.2 GB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00' }],
+  hardware: { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
+  items: [{ name: 'train.jsonl', size_human: '1.2 GiB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00' }],
   meta: { object_count: 1 },
 });
 
@@ -505,9 +505,9 @@ export const vectorCollections = () => ({
 // api/backup.py: MANIFEST-derived runs; the second one ran with skips.
 export const backupHistory = () => ({
   backups: [
-    { id: '20261129-060000', date: '2026-11-29 06:00', size: '12.3 GB', size_bytes: 13207024435, files: 14, status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'], path: '/data/backups/20261129-060000', restorable: false },
-    { id: '20261128-060000', date: '2026-11-28 06:00', size: '12.1 GB', size_bytes: 12992276275, files: 16, status: 'success', failed: [], skipped: [], path: '/data/backups/20261128-060000', restorable: false },
-    { id: '20261127-060000', date: '2026-11-27 06:00', size: '1.0 MB', size_bytes: 1048576, files: 2, status: 'fail', failed: ['postgres dump'], skipped: [], path: '/data/backups/20261127-060000', restorable: false },
+    { id: '20261129-060000', date: '2026-11-29 06:00', size: '12.3 GiB', size_bytes: 13207024435, files: 14, status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'], path: '/data/backups/20261129-060000', restorable: false },
+    { id: '20261128-060000', date: '2026-11-28 06:00', size: '12.1 GiB', size_bytes: 12992276275, files: 16, status: 'success', failed: [], skipped: [], path: '/data/backups/20261128-060000', restorable: false },
+    { id: '20261127-060000', date: '2026-11-27 06:00', size: '1.0 MiB', size_bytes: 1048576, files: 2, status: 'fail', failed: ['postgres dump'], skipped: [], path: '/data/backups/20261127-060000', restorable: false },
   ],
 });
 
@@ -515,7 +515,7 @@ export const backupConfig = () => ({
   timer: 'active', timer_enabled: 'enabled', schedule: '*-*-* 06:00:00',
   schedule_source: 'systemd ai-workstation-backup.timer (scripts/install-backup-timer.sh), read with systemctl',
   schedule_editable: false, destination: '/data/backups',
-  last_backup: { date: '2026-11-29 06:00', size: '12.3 GB', status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'] },
+  last_backup: { date: '2026-11-29 06:00', size: '12.3 GiB', status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'] },
   health: backupHealth(),
 });
 

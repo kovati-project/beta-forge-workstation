@@ -574,7 +574,7 @@ Data source: `GET /status` from Loadout Manager (wraps pynvml)
 
 **Auth:**
 - Authentik SSO: running / stopped
-- User list: username, email, last login, role (admin / user) **[Changed]** moved to Admin > Users (`ui/src/components/AdminPanel.jsx`, #288).
+- User list: username, email, last login, role (admin / user) **[Changed]** moved to Admin > Users (`ui/src/components/admin/UsersSection.jsx` and `UsersTable.jsx`; page: `ui/src/components/AdminPanel.jsx`, #288).
 - "Add User" button → opens Authentik admin in new tab
 - Forward auth toggle per service **[Not built]**
 
