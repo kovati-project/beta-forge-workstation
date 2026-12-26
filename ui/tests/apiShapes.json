@@ -308,6 +308,7 @@
    }
   ],
   "last_error": "value",
+  "last_error_at": "value",
   "last_stopped": "value",
   "last_switched": "value",
   "phase": "value",
