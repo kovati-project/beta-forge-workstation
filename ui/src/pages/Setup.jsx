@@ -60,8 +60,10 @@ export function Setup() {
     );
   } else if (isComplete === null) {
     content = (
-      <div className="setup-status">
+      <div className="setup-status" role="status">
         <div className="spinner"></div>
+        {/* The spinner alone says nothing to a screen reader, nor when motion is reduced. */}
+        <span className="visually-hidden">Checking setup status...</span>
       </div>
     );
   } else if (isComplete) {

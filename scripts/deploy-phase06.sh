@@ -3,6 +3,26 @@
 # Deploy Phase 06: Loadout Manager
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase06.sh [-h|--help]
+
+Deploys Phase 06, the loadout manager: builds the UI (needs node and npm) and the
+loadout-manager image, then starts it (docker/compose.loadout.yml). Creates
+/data/loadout-manager with sudo.
+
+Environment:
+  WORKSTATION_HOST       address printed for the UI (default: docker/.env)
+  LOADOUT_NET_SUBNET     subnet the ai-loadout network must have
+                         (default: docker/.env, else the compose default)
+  REMOVE_ORPHAN_FORCE=1  remove a running loadout-manager container that belongs
+                         to another compose project
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 export REPO_ROOT

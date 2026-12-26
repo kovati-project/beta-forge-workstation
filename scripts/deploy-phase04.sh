@@ -4,6 +4,25 @@
 # Run on the workstation as kasemo.
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase04.sh [-h|--help]
+
+Deploys Phase 04, image inference: starts rembg. When ComfyUI is running (the
+image-studio loadout) without ComfyUI-Manager, installs that and restarts it. Runs
+setup-storage-phase04.sh if the /data directories are missing, and removes a
+stopped comfyui or rembg container left by another compose project.
+
+Environment:
+  PHASE04_REMBG_TIMEOUT    seconds to wait for rembg (default 180)
+  PHASE04_COMFYUI_TIMEOUT  seconds to wait for ComfyUI after a restart (default 300)
+  REMOVE_ORPHAN_FORCE=1    also remove such a container while it is running
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh

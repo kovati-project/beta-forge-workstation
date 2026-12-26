@@ -35,6 +35,7 @@ from . import access
 from . import notify
 from . import state_files
 from .activity import log_event
+from .env_number import env_number
 from .errors import unavailable
 from .log_limit import warn_occasionally
 
@@ -55,7 +56,8 @@ HISTORY_MAX = 500
 # record not refreshed for longer than this is presumed over (the resolve was
 # missed, e.g. while loadout-manager was down) and is left out of the
 # Alertmanager-down fallback of GET /alerts (#289).
-FIRING_STALE_AFTER = timedelta(hours=float(os.getenv("ALERT_FIRING_STALE_HOURS", "8")))
+FIRING_STALE_AFTER = timedelta(hours=env_number("ALERT_FIRING_STALE_HOURS", 8,
+                                                minimum=0.001, maximum=1_000_000))
 
 # key ("<fingerprint>:<startsAt>") -> record. One record per alert occurrence:
 # Alertmanager re-sends a firing alert every repeat_interval, which updates the

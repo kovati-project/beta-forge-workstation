@@ -19,12 +19,12 @@ import re
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from .jobs import Job, launch
+from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from . import secrets as secrets_api  # _run: subprocesses that never raise
 
 logger = logging.getLogger(__name__)
@@ -307,9 +307,14 @@ async def update_backup_config() -> Dict:
                "BACKUP_ONCALENDAR set (it rewrites the unit; do not edit the unit by hand).")
 
 
+# Most runs one GET /api/backup/history lists (years of daily runs).
+MAX_HISTORY_RUNS = 1000
+
+
 @router.get("/backup/history")
-async def get_backup_history(n: int = 10) -> Dict:
-    return {"backups": _runs()[:max(n, 0)]}
+async def get_backup_history(n: Annotated[int, Query(ge=1, le=MAX_HISTORY_RUNS)] = 10) -> Dict:
+    """The last ``n`` runs, newest first; ``n`` is 1..MAX_HISTORY_RUNS, else 422."""
+    return {"backups": _runs()[:n]}
 
 
 _job: Optional[Job] = None           # the last backup started from the API
@@ -374,9 +379,10 @@ async def run_backup_now():
 
 
 @router.get("/backup/job")
-async def get_backup_job(n: int = 200) -> Dict:
+async def get_backup_job(n: Annotated[int, Query(ge=0, le=MAX_DESCRIBE_LINES)] = 200) -> Dict:
     """The last backup started from the API (since it started): status, result and
-    the last ``n`` log lines. ``{"job": null}`` when none has run."""
+    the last ``n`` log lines (0..MAX_DESCRIBE_LINES, else 422; 0: none).
+    ``{"job": null}`` when none has run."""
     return {"job": _job.describe(n) if _job else None}
 
 

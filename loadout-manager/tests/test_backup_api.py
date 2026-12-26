@@ -98,6 +98,31 @@ def test_history_honours_n(api):
     assert len(api.client.get("/api/backup/history", params={"n": 2}).json()["backups"]) == 2
 
 
+def test_history_n_default_and_maximum(api):
+    for day in range(1, 13):
+        _make_run(api, f"202610{day:02d}-020000")
+    assert len(api.client.get("/api/backup/history").json()["backups"]) == 10
+    r = api.client.get("/api/backup/history", params={"n": api.backup.MAX_HISTORY_RUNS})
+    assert r.status_code == 200 and len(r.json()["backups"]) == 12
+
+
+@pytest.mark.parametrize("n, kind", [(1001, "less_than_equal"), (0, "greater_than_equal"),
+                                     (-1, "greater_than_equal")])
+def test_history_n_out_of_range_is_422(api, n, kind):
+    """It had no maximum, and a negative n was an empty list."""
+    _out_of_range(api.client.get("/api/backup/history", params={"n": n}), "n", kind)
+
+
+def _out_of_range(r, param, kind):
+    """422 in the API's error shape, naming the query parameter and the bound."""
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith(f"{param}: ")
+    [err] = detail["errors"]
+    assert err["loc"] == ["query", param] and err["type"] == kind
+    assert set(err) == {"loc", "msg", "type"}           # not the submitted value
+
+
 def test_config_reports_the_real_schedule_and_last_run(api):
     _make_run(api, "20261002-020000")
     cfg = api.client.get("/api/backup/config").json()
@@ -198,6 +223,15 @@ def test_job_reports_the_finished_run_and_its_log(api):
     assert job["result"].startswith("✗ Backup failed (exit 1)")
     assert "=== Backup FAILED ===" in job["log"]
     assert api.client.get("/api/backup/job", params={"n": 1}).json()["job"]["log"] == [job["result"]]
+    # 0 (what the UI sends to poll the status) and the maximum are accepted
+    assert api.client.get("/api/backup/job", params={"n": 0}).json()["job"]["log"] == []
+    r = api.client.get("/api/backup/job", params={"n": 5000})
+    assert r.status_code == 200 and r.json()["job"]["log"] == job["log"]
+
+
+@pytest.mark.parametrize("n, kind", [(5001, "less_than_equal"), (-1, "greater_than_equal")])
+def test_job_n_out_of_range_is_422(api, n, kind):
+    _out_of_range(api.client.get("/api/backup/job", params={"n": n}), "n", kind)
 
 
 def test_helper_name_in_use_says_an_earlier_run_is_still_going(api):

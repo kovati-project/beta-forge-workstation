@@ -3,6 +3,27 @@
 # Deploy Phase 07: Training Pipeline
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase07.sh [-h|--help]
+
+Deploys Phase 07, training: runs setup-storage-phase07.sh (sudo), adds
+JUPYTER_TOKEN to docker/.env when it is missing, then starts Label Studio and,
+when the active loadout leaves GPU0 free, JupyterLab. Phase 06 must be running.
+
+Environment:
+  PHASE07_TIMEOUT             seconds to wait for each service (default 300)
+  PHASE07_FORCE_JUPYTERLAB=1  start JupyterLab without checking GPU0
+  DISABLED_SERVICES           label-studio in it: not started (default: docker/.env)
+  WORKSTATION_HOST            address printed for JupyterLab (default: docker/.env)
+  REMOVE_ORPHAN_FORCE=1       remove a running container of these names that
+                              belongs to another compose project
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh

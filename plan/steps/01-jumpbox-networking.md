@@ -224,12 +224,18 @@ The workstation 1GbE port and BMC should be on an isolated management VLAN or at
 
 ```bash
 # Access BMC web UI (default: DHCP or 192.168.0.x)
-# Change default credentials immediately
+# Change default credentials immediately. Supermicro factory user: ADMIN (upper
+# case, case-sensitive). Boards from about 2020 on have a unique password on a
+# label on the board or chassis; older ones use ADMIN. See Step 5 of
+# 13-security-hardening.md.
 # Disable IPMI-over-LAN if not needed
 # Enable SOL (Serial Over LAN) for headless recovery
 
-# From jumpbox, verify BMC access is only reachable via management network
-ipmitool -I lanplus -H <bmc-ip> -U admin -P <password> chassis status
+# From jumpbox, verify BMC access is only reachable via management network.
+# -a prompts for the password, so it does not end up in shell history or the
+# process list.
+sudo apt install ipmitool
+ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a chassis status
 ```
 
 ---

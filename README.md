@@ -218,13 +218,15 @@ curl http://localhost:8800/status
 
 The API controls Docker on the host. Turn on `LOADOUT_REQUIRE_AUTH=true` and
 create an API key (then add `-H "Authorization: Bearer nk_..."` to the writes above;
-`-H "X-API-Key: nk_..."` is accepted too). `/activate` and `/stop` are ordinary operator
-writes: any signed-in Authentik user may call them, but a read-only-scoped API key (any
-scope other than `admin`, which includes the UI's default selection) gets 403. Use an
-`admin`-scope (or legacy unscoped) key. Admin-only routes are `/loadouts` writes,
-`/api/keys`, `/api/config` and similar. See
-[docs/security-api-access.md](docs/security-api-access.md) for the lockout-safe
-steps, roles and CSRF rules.
+`-H "X-API-Key: nk_..."` is accepted too). `/activate` and `/stop` are admin-only, like
+the other routes that change what runs on the host: use an `admin`-scope (or legacy
+unscoped) API key, or sign in as a member of the admin group (`LOADOUT_ADMIN_GROUP`,
+default `authentik Admins`). A read-only-scoped key (any other scope, which includes the
+UI's default selection) and an ordinary Authentik user get 403. `/status` needs no
+credentials. See [docs/security-api-access.md](docs/security-api-access.md) for the
+lockout-safe steps, the full list of admin routes and the CSRF rules. A running loadout
+manager lists every route at `http://<WORKSTATION_HOST>:8800/docs` (OpenAPI JSON at
+`/openapi.json`; with enforcement on, both need credentials too).
 
 | Profile | GPUs | Use case |
 |---|---|---|
@@ -356,9 +358,8 @@ docker compose -f docker/compose.loadout.yml up -d     # loadout manager
 Client machines use two names for the workstation. The Continue.dev configs in
 `configs/continue/` and `scripts/test-coding-agent.ps1` reach the models at
 `https://ai.local/v1`, with an API key
-([stable LLM endpoint](docs/runbooks/stable-llm-endpoint.md)). The script's
-`-Server` (its OpenHands check) defaults to the client's `WORKSTATION_HOST`
-environment variable, else `kovati.lan`.
+([stable LLM endpoint](docs/runbooks/stable-llm-endpoint.md)). The script checks
+OpenHands only through an SSH tunnel to port 3003, as its header explains.
 Add one hosts entry per client, and an IP change is then a one-line edit there:
 
 ```text

@@ -9,9 +9,9 @@ import shutil
 import threading
 from threading import Event, Lock
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
@@ -83,11 +83,18 @@ def _hf_token() -> Optional[str]:
         return None
 
 
+# Most results one GET /api/models/hf/search asks the Hub for.
+MAX_HF_SEARCH_RESULTS = 50
+
+
 @router.get("/models/hf/search")
-async def search_huggingface(q: str = "", limit: int = 20, task: Optional[str] = None) -> Dict:
+async def search_huggingface(q: str = "",
+                             limit: Annotated[int, Query(ge=1, le=MAX_HF_SEARCH_RESULTS)] = 20,
+                             task: Optional[str] = None) -> Dict:
     """Search the Hugging Face Hub so a repo id does not have to be known up front.
 
     ``task`` is a pipeline tag (text-generation, automatic-speech-recognition, ...).
+    ``limit`` is 1..MAX_HF_SEARCH_RESULTS, else 422 (it was clamped).
     Proxied through the backend rather than called from the browser: the host has
     outbound access and the UI may not, and the HF token stays server-side.
     """
@@ -95,7 +102,6 @@ async def search_huggingface(q: str = "", limit: int = 20, task: Optional[str] =
     task = (task or "").strip() or None
     if not q and not task:
         raise HTTPException(status_code=400, detail="q or task is required")
-    limit = max(1, min(limit, 50))
 
     params = {"limit": limit, "sort": "downloads", "direction": -1}
     if q:
@@ -319,7 +325,7 @@ async def register_local_model(req: RegisterRequest) -> Dict:
     try:
         VLLM_MODEL_DIR.mkdir(parents=True, exist_ok=True)
         link.symlink_to(src, target_is_directory=True)
-    except OSError as e:
+    except OSError:
         logger.exception("Registering model %s: symlink failed", name)
         raise HTTPException(status_code=500, detail="Symlink failed; see the loadout-manager log")
     return {"status": "registered", "name": name, "path": str(src)}
@@ -494,7 +500,7 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
         # containers mount at the same location, so the chain still resolves.)
         tmp.symlink_to(target.name)
         os.replace(tmp, link)
-    except Exception as e:
+    except Exception:
         logger.exception("Updating the model symlink failed")
         raise HTTPException(status_code=500, detail="Symlink update failed; see the loadout-manager log")
 

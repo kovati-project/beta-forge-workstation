@@ -16,7 +16,7 @@ export function HelpTools() {
     {
       name: 'Training',
       services: ['Axolotl', 'Kohya SS', 'Unsloth', 'JupyterLab', 'Label Studio'],
-      desc: 'Model fine-tuning and dataset tooling. Axolotl handles text LoRA; Kohya handles image LoRA. JupyterLab provides interactive notebook access. Axolotl and Unsloth have no toggle: start a training run from the Training page.',
+      desc: 'Model fine-tuning and dataset tooling. Axolotl handles text LoRA; Kohya handles image LoRA. JupyterLab provides interactive notebook access. Axolotl and Unsloth have no toggle: they start when you activate their training loadout (Help → Training).',
     },
     {
       name: 'Agentic',
@@ -89,7 +89,7 @@ export function HelpTools() {
           </li>
         </ol>
         <div className="help-warn" style={{marginTop: 10}}>
-          <strong>Warning:</strong> Some cards have no toggle. <strong>SYSTEM</strong> services (for example Authentik and PostgreSQL) are required for core functionality. <strong>LOGS ONLY</strong> services (the Dify containers, the metrics exporters, Alertmanager, Authentik&apos;s worker and database, and the Loadout Manager) show their status and log but are not started or stopped here; open the card to see why. A service that uses a GPU (for example ComfyUI or JupyterLab) starts and stops only while the active loadout includes it. <strong>OPTED OUT</strong> services are listed in <span className="help-code">DISABLED_SERVICES</span> in docker/.env: they can be stopped here but not started, and a loadout is started without them.
+          <strong>Warning:</strong> Some cards have no toggle. <strong>SYSTEM</strong> services (for example Authentik and PostgreSQL) are required for core functionality. <strong>LOGS ONLY</strong> services (the Dify containers, the metrics exporters, Alertmanager, Authentik&apos;s worker and database, and the Loadout Manager) show their status and log but are not started or stopped here; open the card to see why. A service that uses a GPU (for example ComfyUI or JupyterLab) starts and stops only while the active loadout includes it. A card for a service the active loadout includes says <em>Part of loadout</em> and its name; that line changes nothing about what the card can do. <strong>OPTED OUT</strong> services are listed in <span className="help-code">DISABLED_SERVICES</span> in docker/.env: they can be stopped here but not started, and a loadout is started without them.
         </div>
         <p style={{marginTop: 10}}>
           <strong>Restart</strong> recreates a running service&apos;s container, so a changed image or docker/.env value is picked up (a database is restarted as it is instead). It asks first, shows what it waits for on the card and says how it went at the top of the page. It is offered only where the toggle is, and not for a GPU service (activate its loadout again), an opted-out service, or while a loadout switch runs. System services are restarted from Operations → Services.

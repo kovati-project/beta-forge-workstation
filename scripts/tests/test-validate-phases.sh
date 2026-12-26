@@ -216,7 +216,7 @@ check "healthy: exits 0"                                  rc_is 0
 check "healthy: says READY"                               says 'Phase 04 READY'
 check "healthy: 8 checks, 4 manual"                       says 'Result: 8 passed, 0 failed, 4 manual checks'
 ARGS="--no-such-option extra" run 04 STUB_PS="$UP04"
-check "arguments are ignored"                             rc_is 0
+check "an unknown argument: exit 2, nothing checked"      eval 'rc_is 2 && says "unknown argument" && lacks "Result:" && [[ ! -s "$LOG" ]]'
 RUN_DIR="$WORK/elsewhere" run 04 STUB_PS="$UP04"
 check "runs from any directory"                           rc_is 0
 healthy; run 04 STUB_PS=rembg
@@ -259,7 +259,7 @@ check "healthy: 10 checks, 6 manual"                      says 'Result: 10 passe
 check "healthy: the manual check names WORKSTATION_HOST"  says 'http://ws.example.test:3000'
 check "healthy: the secret key is not printed"            lacks 'not-a-real-secret'
 ARGS="--no-such-option" run 05 STUB_PS="$UP05"
-check "arguments are ignored"                             rc_is 0
+check "an unknown argument: exit 2, nothing checked"      eval 'rc_is 2 && says "unknown argument" && lacks "Result:" && [[ ! -s "$LOG" ]]'
 run 05 STUB_PS=""
 check "containers stopped: two failures"                  rc_is 2
 for p in 3000:'Open WebUI HTTP' 8080:'SearXNG API' 8002:'vllm-4gpu reachable' 8188:'ComfyUI reachable'; do
@@ -316,7 +316,7 @@ check "healthy, with the repo's profiles and UI: exits 0" rc_is 0
 check "healthy: 9 checks"                                says 'Result: 9 passed, 0 failed'
 check "healthy: says READY"                               says 'Phase 06 READY'
 ARGS="--no-such-option" run 06 STUB_PS="$UP06"
-check "arguments are ignored"                             rc_is 0
+check "an unknown argument: exit 2, nothing checked"      eval 'rc_is 2 && says "unknown argument" && lacks "Result:" && [[ ! -s "$LOG" ]]'
 jq '. + {"my-custom": {}}' "$WWW/loadouts.pristine" > "$WWW/loadouts"
 run 06 STUB_PS="$UP06"
 check "a custom profile on top: still passes"             rc_is 0
@@ -495,13 +495,17 @@ for state in '0 running unhealthy' '0 exited unhealthy' '0 exited starting' '0 r
     check "container '$state': fails"                     says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
     check "container '$state': exits 1"                   rc_is 1
 done
-for state in '7 running starting' '7 restarting starting'; do
+for state in '7 running starting' '7 restarting starting' '7 restarting unhealthy'; do
     echo "$state" > "$WWW/inspect.vllm-4gpu"
     run 10
-    check "crash loop '$state': fails"                    says '✗ vllm-4gpu keeps restarting (7 restarts) — check docker logs vllm-4gpu'
+    check "crash loop '$state': fails"                    says '✗ vllm-4gpu has restarted 7 times and is not healthy — check docker logs vllm-4gpu'
     check "crash loop '$state': not called loading"       lacks 'still loading'
     check "crash loop '$state': exits 1"                  rc_is 1
 done
+echo '1 running starting' > "$WWW/inspect.vllm-4gpu"
+run 10
+check "restarted once: says once, not a loop"             says '✗ vllm-4gpu has restarted 1 time and is not healthy'
+check "restarted once: exits 1"                           rc_is 1
 # healthy but down: one scrape interval, then one more look
 echo '0 running healthy' > "$WWW/inspect.vllm-4gpu"
 run 10 PHASE10_SCRAPE_WAIT=0
@@ -516,7 +520,36 @@ sed 's/"health":"down"/"health":"up"/g' "$WWW/targets" > "$WWW/targets.later"
 run 10 PHASE10_SCRAPE_WAIT=0
 check "healthy, up after the next scrape: passes"         rc_is 0
 check "...and says so"                                    says 'vllm-4gpu: up after the next scrape'
-rm "$WWW/targets.later" "$WWW/inspect.vllm-4gpu"
+# jq 1.6 exits 0 for `-e` on no input at all, 1.7 exits 4: an empty second
+# answer must not read as "up" with either
+mkdir -p "$WORK/jq16"
+cat > "$WORK/jq16/jq" <<'STUBEOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == -e ]] || exec "$REAL_JQ" "$@"
+input=$(cat)
+[[ -n "${input//[[:space:]]/}" ]] || exit 0
+exec "$REAL_JQ" "$@" <<<"$input"
+STUBEOF
+chmod +x "$WORK/jq16/jq"
+JQ16=(PATH="$WORK/jq16:$STUB:$PATH" REAL_JQ="$(command -v jq)")
+for v in installed 1.6; do
+    with=(); [[ "$v" == installed ]] || with=("${JQ16[@]}")
+    targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
+    : > "$WWW/targets.later"
+    run 10 PHASE10_SCRAPE_WAIT=0 "${with[@]}"
+    check "jq $v, empty answer after the scrape: fails"   says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
+    check "...not called up"                              lacks 'up after the next scrape'
+    rm "$WWW/targets.later"
+    : > "$WWW/targets"
+    run 10 "${with[@]}"
+    check "jq $v, empty first answer: no cAdvisor wait"   test "$(grep -c 'api/v1/targets' "$LOG")" -eq 1
+    check "...and said to be unreadable"                  says '✗ Prometheus targets could not be read'
+    printf '  \t ' > "$WWW/targets"
+    run 10 "${with[@]}"
+    check "jq $v, blank first answer: no cAdvisor wait"   test "$(grep -c 'api/v1/targets' "$LOG")" -eq 1
+    check "...and said to be unreadable"                  says '✗ Prometheus targets could not be read'
+done
+rm "$WWW/inspect.vllm-4gpu"
 targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
 run 10
 check "container missing: fails"                          says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
