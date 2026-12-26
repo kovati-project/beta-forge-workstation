@@ -2,9 +2,10 @@ import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
 import { ACTIVE_DL } from '../../utils/models';
 
+// Steps by 1024, so the units are binary: KiB, MiB, GiB, TiB.
 function formatBytes(n) {
   if (n == null) return '?';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   let v = n;
   let i = 0;
   while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
@@ -66,11 +67,15 @@ export function DownloadStatus({ dl }) {
               {status === 'cancelling' ? 'Cancelling' : 'Downloading'}{' '}
               <strong>{dlStatus.repo_id}</strong> → {dlStatus.local_name}…
             </span>
-            <Btn size="sm" onClick={dl.cancel} disabled={status === 'cancelling'}>
+            <Btn size="sm" onClick={dl.cancel} busy={status === 'cancelling'}>
               {status === 'cancelling' ? 'Cancelling…' : 'Cancel'}
             </Btn>
           </div>
           <DownloadProgress s={dlStatus} />
+          {/* e.g. the free disk space could not be checked before the start */}
+          {(dlStatus.warnings || []).map((w) => (
+            <div key={w} className="busy-message">{w}</div>
+          ))}
           <LiveStatus className="busy-message">
             {stale && 'The download status could not be read; this is the last progress received. Retrying.'}
           </LiveStatus>

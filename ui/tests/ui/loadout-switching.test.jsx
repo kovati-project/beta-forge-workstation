@@ -3,7 +3,7 @@
 // is marked once it is running.
 import { act, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fakePollTimers, renderPage, settle } from './helpers.jsx';
+import { buttonState, fakePollTimers, renderPage, settle } from './helpers.jsx';
 import * as d from '../../tools/mock-api/data.js';
 import { appReducer, initialState } from '../../src/context/appReducer';
 
@@ -192,7 +192,7 @@ describe('Loadout page cards', () => {
     }
     const free = cardOf(container, 'my-coder-pair');
     expect(free.querySelector('.profile-badge')).toBeNull();
-    expect(within(free).getByRole('button', { name: 'Activate' }).disabled).toBe(false);
+    expect(buttonState(within(free).getByRole('button', { name: 'Activate' }))).toBe('ready');
   });
 
   it('lock every Activate button while a switch is under way', async () => {

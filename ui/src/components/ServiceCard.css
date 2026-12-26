@@ -199,6 +199,24 @@
   opacity: 0.9;
 }
 
+/* The stream dropped (a restart, say) and waits for its next attempt. */
+.logs-reconnecting {
+  margin-left: 8px;
+  font-size: var(--fs-base);
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--amber);
+}
+
+/* The container is not up (stopped, a finished job): the lines are its last. */
+.logs-paused {
+  margin-left: 8px;
+  font-size: var(--fs-base);
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--text3);
+}
+
 .logs-export-group {
   float: right;
   display: inline-flex;
@@ -226,12 +244,13 @@
   cursor: pointer;
 }
 
-.logs-export:hover:not(:disabled) {
+.logs-export:hover:not(:disabled):not([aria-disabled="true"]) {
   color: var(--cyan);
   border-color: var(--cyan);
 }
 
-.logs-export:disabled {
+.logs-export:disabled,
+.logs-export[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;
 }

@@ -16,7 +16,7 @@ export function HelpAdmin() {
           <p>A status dashboard for the identity and access system:</p>
           <ul>
             <li><strong>Authentication Service</strong> — <strong>Ready</strong> (green) when Authentik answers; otherwise red, with the reason: <strong>Token not configured</strong> (no <span className="help-code">AUTHENTIK_TOKEN</span>), <strong>Unreachable</strong> or <strong>Not ready</strong>. If Authentik is down, nobody can sign in to the services behind it.</li>
-            <li><strong>Active Users</strong> — the number of accounts in Authentik</li>
+            <li><strong>Active Users</strong> — the number of accounts in Authentik that are not deactivated</li>
             <li><strong>OAuth2 Applications</strong> — the number of OAuth2 providers configured in Authentik</li>
             <li><strong>Recent Auth Events</strong> — how many of the latest sign-in events were read (the Auth Logs tab lists them)</li>
           </ul>
@@ -42,7 +42,7 @@ export function HelpAdmin() {
             </li>
           </ol>
           <h3 style={{marginTop: 12}}>Editing a user</h3>
-          <p><strong>Edit</strong> opens a form under the user&apos;s row: email, name, <strong>Active</strong> (an inactive account cannot sign in) and groups. A blank name is left as it was. <strong>Save</strong> writes the change to Authentik.</p>
+          <p><strong>Edit</strong> opens a form under the user&apos;s row: email, name, <strong>Active</strong> (an inactive account cannot sign in, and is marked <strong>deactivated</strong> in the table) and groups. A blank name is left as it was. <strong>Save</strong> writes only what you changed to Authentik; a change to the groups replaces the user&apos;s whole group list. While a save is running, the same user cannot be opened again.</p>
           <h3 style={{marginTop: 12}}>Admin role</h3>
           <p>The <strong>Role</strong> column shows <strong>admin</strong> for members of an Authentik superuser group. <strong>Promote</strong> adds a user to that group (<span className="help-code">AUTHENTIK_ADMIN_GROUP</span>, default "authentik Admins"); <strong>Demote</strong> removes them from every superuser group. Both ask first. The admin role of the Loadout Manager API is membership of <span className="help-code">LOADOUT_ADMIN_GROUP</span> (also "authentik Admins" by default): if the two settings name different groups, a user shown as admin here can still be refused there. The only active admin cannot be demoted, deleted, deactivated or edited out of the superuser group, so there is always someone who can undo a change.</p>
           <p>This is the only user-management screen; <Link to="/settings">Settings</Link> → Auth links here.</p>
@@ -107,7 +107,7 @@ export function HelpAdmin() {
       <Panel title="API Keys Tab">
         <div className="help-body">
           <p>The same keys as <Link to="/expose">Expose</Link> → API Keys, managed from here too. A key opens the Loadout Manager API (port 8800) only, not the model endpoints or the other services. Keys have no owner: every admin sees and manages every key.</p>
-          <p>Enter a key name, choose its access (<strong>Full access</strong> or <strong>Read-only</strong>) and click <strong>Generate</strong>. The key is shown once; copy it then. <strong>Revoke</strong> deletes a key after you confirm, and anything using it loses access at once.</p>
+          <p>Enter a key name, choose its access (<strong>Full access</strong> or <strong>Read-only</strong>) and click <strong>Generate</strong>. The key is shown once; copy it then. If you go to another page before it appears, a notice says so; after a reload of the browser page nothing does. Either way the key exists: revoke it and generate a new one. <strong>Revoke</strong> deletes a key after you confirm, and anything using it loses access at once.</p>
         </div>
       </Panel>
     </div>

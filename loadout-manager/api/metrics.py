@@ -4,7 +4,7 @@ import asyncio
 import logging
 import math
 import time
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 import httpx
 import psutil
 from fastapi import APIRouter
@@ -22,10 +22,36 @@ from .log_limit import warn_occasionally
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# Prime psutil's CPU counters once at import, so the first /metrics/system
-# request (interval=None, usage since the last call) reports a real value
-# instead of 0.0. Each later request reports usage since the previous one.
-psutil.cpu_percent(percpu=True)
+# One CPU reading for all clients. psutil (interval=None) measures since the
+# previous call, so a client polling a moment after another would get a few
+# milliseconds of noise: a reading this young is handed out again.
+_CPU_REUSE_SECONDS = 1.0
+# With nobody polling, "since the previous call" keeps growing and stops being
+# the current load: from this age on, take a new short sample instead.
+_CPU_STALE_SECONDS = 30.0
+_CPU_SAMPLE_SECONDS = 0.2
+_cpu_lock = asyncio.Lock()
+_cpu_reading: Optional[Tuple[float, List[float]]] = None   # (time.monotonic(), per core)
+
+
+async def _cpu_percent_per_core() -> List[float]:
+    """Per-core CPU load in percent, shared by all requests.
+
+    Covers the time since the previous reading, or a sample of
+    _CPU_SAMPLE_SECONDS for the first one and after a pause. Keep the psutil
+    calls on the event loop: psutil remembers its previous call per thread.
+    """
+    global _cpu_reading
+    async with _cpu_lock:           # requests that arrive together measure once
+        age = None if _cpu_reading is None else time.monotonic() - _cpu_reading[0]
+        if age is not None and age < _CPU_REUSE_SECONDS:
+            return _cpu_reading[1]
+        if age is None or age >= _CPU_STALE_SECONDS:
+            psutil.cpu_percent(interval=None, percpu=True)     # starts the sample
+            await asyncio.sleep(_CPU_SAMPLE_SECONDS)           # the loop keeps serving
+        cores = psutil.cpu_percent(interval=None, percpu=True)
+        _cpu_reading = (time.monotonic(), cores)
+        return cores
 
 
 def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
@@ -43,6 +69,7 @@ def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
             "utilization":   g["utilization_pct"],
             "temp":          g["temp_c"],
             "power_w":       g["power_w"],
+            "power_limit_w": g["power_limit_w"],
         }
         for g in telemetry["gpus"]
     }
@@ -93,6 +120,7 @@ async def get_gpu_metrics() -> Dict:
                 "utilization":   None,
                 "temp":          None,
                 "power_w":       None,
+                "power_limit_w": None,
                 "active":        False,
             }
 
@@ -110,6 +138,10 @@ async def get_system_metrics() -> Dict:
     1024**3) and `storage_used_tb` is TiB (bytes / 1024**4), despite the `_gb`
     and `_tb` in their names, which are kept because the UI and API clients read
     them. Label them GiB and TiB when showing them.
+
+    `cpu_load_pct` and `cpu_cores` are one reading shared by all clients, at most
+    1 s old: the load since the reading before it, or over a 0.2 s sample when
+    there was none in the last 30 s.
     """
     vm = psutil.virtual_memory()
 
@@ -124,11 +156,8 @@ async def get_system_metrics() -> Dict:
 
     vram_used_gb = await asyncio.to_thread(_nvml_gpu_vram_used_gb)
 
-    # No sampling window: interval=None reports usage since the last call (the
-    # counters were primed at import), so the async handler never stalls the
-    # event loop. The overall load is the mean of the cores (the value
-    # psutil.cpu_percent() gives).
-    cores = [round(c, 1) for c in psutil.cpu_percent(interval=None, percpu=True)]
+    # The overall load is the mean of the same cores, so the two always agree.
+    cores = [round(c, 1) for c in await _cpu_percent_per_core()]
     cpu_load = round(sum(cores) / len(cores), 1) if cores else None
 
     return {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { createReplayFilter, reconnectDelay } from '../utils/logTail';
+import { followLogStream } from '../utils/logTail';
 
 const LOG_STREAM_LINES = 200; // kept, and asked for on each (re)connect
 const NO_LINES = { lines: [], total: 0 };
@@ -23,51 +23,19 @@ export function useLogStream(serviceName) {
     if (!serviceName) return undefined;
     const setError = (error) => setErrorState({ service: serviceName, error });
 
-    let cancelled = false;
-    let source = null;
-    let timer = null;
-    let attempt = 0;
-    let shown = [];
-
-    const connect = () => {
-      if (cancelled) return;
-      const isReplay = createReplayFilter(shown);
-      const es = new EventSource(
-        `/api/services/${encodeURIComponent(serviceName)}/logs/stream?tail=${LOG_STREAM_LINES}`
-      );
-      source = es;
-      es.onopen = () => {
-        attempt = 0;
-        if (!cancelled) setError(null);
-      };
-      es.onmessage = (event) => {
-        if (cancelled || isReplay(event.data)) return;
-        shown = [...shown, event.data].slice(-LOG_STREAM_LINES);
-        setLog((prev) => {
-          const base = prev.service === serviceName ? prev : NO_LINES;
-          return {
-            service: serviceName,
-            lines: [...base.lines, event.data].slice(-LOG_STREAM_LINES),
-            total: base.total + 1,
-          };
-        });
-      };
-      es.onerror = () => {
-        es.close();
-        source = null;
-        if (cancelled) return;
-        setError('Log stream disconnected, reconnecting...');
-        timer = setTimeout(connect, reconnectDelay(attempt));
-        attempt += 1;
-      };
-    };
-
-    connect();
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-      if (source) source.close();
-    };
+    return followLogStream(serviceName, {
+      tail: LOG_STREAM_LINES,
+      keep: LOG_STREAM_LINES,
+      onLine: (line) => setLog((prev) => {
+        const base = prev.service === serviceName ? prev : NO_LINES;
+        return {
+          service: serviceName,
+          lines: [...base.lines, line].slice(-LOG_STREAM_LINES),
+          total: base.total + 1,
+        };
+      }),
+      onStatus: (status) => setError(status === 'live' ? null : 'Log stream disconnected, reconnecting...'),
+    });
   }, [serviceName]);
 
   // Keep the newest line in view unless the user scrolled up.

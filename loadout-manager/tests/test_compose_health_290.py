@@ -159,6 +159,19 @@ def test_prometheus_has_no_lifecycle_api():
     assert "--web.enable-lifecycle" not in _services("compose.monitoring.yml")["prometheus"]["command"]
 
 
+def test_a_slow_prometheus_start_does_not_count_as_unhealthy():
+    """Grafana depends on a healthy Prometheus, so an early "unhealthy" stops its start."""
+    services = _services("compose.monitoring.yml")
+    assert services["grafana"]["depends_on"]["prometheus"]["condition"] == "service_healthy"
+    assert int(services["prometheus"]["healthcheck"]["start_period"].rstrip("s")) >= 60
+
+
+def test_grafana_cannot_write_to_the_provisioning_files_in_the_checkout():
+    volumes = _services("compose.monitoring.yml")["grafana"]["volumes"]
+    assert [v for v in volumes if ":/etc/grafana/provisioning" in v] == [
+        "../configs/grafana/provisioning:/etc/grafana/provisioning:ro"]
+
+
 def test_grafana_installs_no_angular_plugins():
     assert "GF_INSTALL_PLUGINS" not in _env(_services("compose.monitoring.yml")["grafana"])
 

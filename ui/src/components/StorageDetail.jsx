@@ -1,5 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { getStorageDetail } from '../utils/resourcesAPI';
+import { useRefreshable } from '../hooks/useRefreshable';
+import { RefreshButton } from './RefreshButton';
 import { VBar } from './VBar';
 import './StorageDetail.css';
 
@@ -156,26 +158,29 @@ function ItemsTable({ type, items }) {
 }
 
 export function StorageDetail({ type, name, onBack }) {
-  // The answer is stored with the item it is for: while another item loads,
-  // `loading` is derived from the key, and a late answer for the previous item
-  // is dropped (#288: no setState straight from the effect).
-  const key = `${type}:${name}`;
-  const [result, setResult] = useState({ key: null, detail: null, error: null });
+  // StorageTab keys this by item, so another item is a new mount: an answer for
+  // the item left behind is dropped with it (#288), as is one superseded by a
+  // newer load (#287). The detail shown stays on screen while a Refresh runs,
+  // and after one that fails, next to the error.
+  const [detail, setDetail] = useState(null);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [errorKey, setErrorKey] = useState(0); // a new element for each failure, announced again
 
-  useEffect(() => {
-    let cancelled = false;
-    getStorageDetail(type, name)
-      .then(
-        (d) => ({ detail: d, error: null }),
-        (e) => ({ detail: null, error: e.message }),
-      )
-      .then((r) => { if (!cancelled) setResult({ key: `${type}:${name}`, ...r }); });
-    return () => { cancelled = true; };
-  }, [type, name]);
-
-  const loading = result.key !== key;
-  const detail = loading ? null : result.detail;
-  const error = loading ? null : result.error;
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    try {
+      const d = await getStorageDetail(type, name);
+      if (!isCurrent()) return;
+      setDetail(d);
+      setError(null);
+    } catch (e) {
+      if (!isCurrent()) return;
+      setError(e.message);
+      setErrorKey((n) => n + 1);
+    } finally {
+      if (isCurrent()) setLoading(false);
+    }
+  });
 
   return (
     <div className="storage-detail">
@@ -187,11 +192,16 @@ export function StorageDetail({ type, name, onBack }) {
           <span className={`type-badge type-badge--${type}`}>{TYPE_LABELS[type] ?? type}</span>
           <span className="detail-name">{name}</span>
         </div>
+        {!loading && (
+          <span className="detail-refresh">
+            <RefreshButton onClick={reload} refreshing={refreshing} retry={Boolean(error)} what={`${TYPE_LABELS[type] ?? type} ${name}`} />
+          </span>
+        )}
       </div>
 
       {loading && <div className="detail-loading">Loading…</div>}
 
-      {error && <div role="alert" className="detail-error">{error}</div>}
+      {error && <div key={errorKey} role="alert" className="detail-error">{error}</div>}
 
       {!loading && detail && (
         <div className="detail-body">

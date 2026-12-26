@@ -3,7 +3,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FakeEventSource } from './setup.js';
-import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { answer } from './dialogHelpers.jsx';
 import { error, sse } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
@@ -39,7 +39,7 @@ describe('Run Backup Now when the output stops without a result', () => {
     const result = section().querySelector(`.backup-run-result[role="${role}"]`);
     expect(result.textContent).toMatch(text);
     expect(result.textContent).not.toMatch(/Backup complete/);
-    expect(within(section()).getByRole('button', { name: 'Run Backup Now' }).disabled).toBe(false);
+    expect(buttonState(within(section()).getByRole('button', { name: 'Run Backup Now' }))).toBe('ready');
   });
 });
 
@@ -171,7 +171,7 @@ describe('a poll that fails and then works', () => {
     expect(badges()).toEqual(now ? [now] : []);
     const card = [...container.querySelectorAll('.profile-card')].find((c) => c.querySelector('.profile-name').textContent === before);
     expect(within(card).queryByRole('button', { name: '✓ Active' })).toBeNull();
-    if (!now) expect(within(card).getByRole('button', { name: 'Activate' }).disabled).toBe(false);
+    if (!now) expect(buttonState(within(card).getByRole('button', { name: 'Activate' }))).toBe('ready');
   });
 
   it('Loadout: a custom loadout cannot be edited from a list that is out of date', async () => {

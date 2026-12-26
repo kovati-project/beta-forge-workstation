@@ -85,6 +85,8 @@ bash scripts/deploy-all.sh --validate         # run validate-phaseNN.sh after ea
 bash scripts/deploy-all.sh --dry-run          # list phases that would run, no exec
 ```
 
+It exits 1 if a phase failed, failed `--validate`, or was skipped or not validated because its script is missing from the checkout. Phase 14 has no validate script.
+
 ### Per-phase deploy + validate
 
 Each phase has a pair of scripts. Run them directly to deploy or re-deploy a single phase.
@@ -132,7 +134,7 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | Script | Purpose |
 | ------ | ------- |
 | `start-all.sh` | Start all services in dependency order (called by systemd on boot). GPU services are not started directly: it re-activates the loadout that was active (from the loadout-manager `/status` or `state.json`), and starts nothing on the GPUs if none is recorded. Starts Dify last and time-limited, only with `DIFY_AT_BOOT=true` in `docker/.env` |
-| `update.sh` | `git pull`, or with `--to <tag or commit>` a fast-forward to exactly that commit (refused on a detached HEAD, an unknown ref, or a target that is not a descendant of HEAD); then apply what changed. Leaves stopped a stopped service that `start-all.sh` does not start (e.g. Dify without `DIFY_AT_BOOT=true`), only pulling its image. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
+| `update.sh` | `git pull`, or with `--to <tag or commit>` a fast-forward to exactly that commit (refused on a detached HEAD, an unknown ref, or a target that is not a descendant of HEAD); then apply what changed: rebuilds the loadout-manager, MCP and MinIO images when their sources or packages change, restarts a running container whose mounted file changed, and for copies of repo files (the Caddyfile, the systemd unit, the SearXNG and `init.sql` templates, the Open WebUI pipe) only says what to run, again in the summary. Leaves stopped a stopped service that `start-all.sh` does not start (e.g. Dify without `DIFY_AT_BOOT=true`), only pulling its image. Never starts or recreates GPU services (vLLM, training, studio, whisper); set `UPDATE_REACTIVATE_LOADOUT=1` to re-activate the active loadout through the API. Exits non-zero if any step failed |
 | `healthcheck.sh` | Check ~30 service endpoints and the Postgres app role passwords; print GPU status and active loadout profile; fail on a failed or overdue backup or a stopped backup timer |
 | `backup.sh` | Archive Docker volumes and configs to `/data/backups/YYYYMMDD-HHMMSS/`; `/data/datasets` only with `BACKUP_INCLUDE_DATASETS=true` in `docker/.env` or in mode `datasets` |
 | `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first; keeps the open / proprietary kernel module flavour unless `--open` / `--proprietary`, `--dry-run` prints the package), `model-add` / `model-remove` |
@@ -142,7 +144,7 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | `test-coding-agent.ps1` | From a Windows client: smoke test of the coding stack (model and context window, tool calls, autocomplete, embeddings, speed, OpenHands settings) |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
 | `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` and the LoRAs in `/data/models/comfyui/loras/` to MinIO |
-| `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch; also reports Postgres roles that reject their `docker/.env` password. Exits 1 on an unfinished write of `docker/.env` (a `docker/.env.bak-write-*` that differs from it), as it does for a vLLM container that would be recreated, a project mismatch or a rejected password that a service uses; 2 on usage errors, an env file it cannot read or a missing docker |
+| `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch; also reports Postgres roles that reject their `docker/.env` password. Exits 1 on an unfinished write of `docker/.env` (a `docker/.env.bak-write-*` that differs from it), as it does for a vLLM container that would be recreated, a project mismatch, a rejected password that a service uses, or anything listed as `NOT-CHECKED` (a compose file that does not render, or a failed `docker ps`); 2 on usage errors, an env file it cannot read or a missing docker |
 | `enable-gpu-persistence.sh` | Keep NVIDIA persistence mode on through the distro `nvidia-persistenced` with a drop-in. Dry run by default, `--apply` to change the host *(sudo)* |
 | `check-nvlink.sh` | Read-only: does every GPU have its 4 NVLink links up (`--links N` for another count)? Exits 0 when all are active, 1 when a link is down or a GPU's status cannot be read, 2 when nvidia-smi is missing, fails or lists no GPU. `deploy-phase02.sh --post-reboot` runs it and warns on a non-zero exit; `configs/drivers/verify-drivers.sh` check [5] runs it and fails on any non-zero exit |
 | `install-backup-timer.sh` | Install the nightly `backup.sh` systemd timer (`--remove` to delete it) *(sudo)* |
@@ -162,10 +164,10 @@ sudo bash scripts/setup-systemd-service.sh
 
 | Script | Purpose |
 | ------ | ------- |
-| `setup-minio-buckets.sh` | Create the 5 MinIO buckets and the 90-day expiry on `outputs` (idempotent; `--check` to verify only). Run by `deploy-phase09.sh` |
+| `setup-minio-buckets.sh` | Create the 5 MinIO buckets and the 90-day expiry on `outputs` (idempotent; `--check` to verify only). `OUTPUTS_EXPIRY_DAYS=N` changes the period; without it an existing rule, in days or by date, is kept. A rule added by hand with `mc` for the whole bucket with only a number of days looks like the script's own: with the variable set it is changed, or removed as an extra copy. Rules with a prefix, tags, size limits, an expiry date, other actions or a name of their own are never touched. Run by `deploy-phase09.sh` |
 | `setup-qdrant.py` | Create the 4 Qdrant collections (768-dim, `nomic-embed-text`); idempotent, standard library only, `--check` to verify. Run by `deploy-phase09.sh` |
-| `ingest-documents.py` | Chunk and embed documents into Qdrant: the `/data/documents/{research,code,security}` directories, or named files (`FILE... [--collection documents]`). A re-run replaces a file's chunks |
-| `whisper-realtime.py` | Stream microphone audio to Whisper over WebSocket |
+| `ingest-documents.py` | Chunk and embed documents into Qdrant: the `/data/documents/{research,code,security}` directories, or named files (`FILE... [--collection documents]`). A re-run replaces a file's chunks. Exits 1 if a file was not ingested, or if none of the three directories exists |
+| `whisper-realtime.py` | Stream microphone audio to Whisper over WebSocket. Records from the system's default input; `--list-devices` shows the inputs and `--device NUMBER_OR_NAME` picks one. Whisper ends the session after a pause of about 2.5 s; Ctrl+C stops earlier and waits for the last words (a second one quits without them, exit 130); exits 1 if the microphone or the connection fails |
 | `convert_labelstudio_to_alpaca.py` | Convert Label Studio JSON exports to Alpaca fine-tuning format. `--default-instruction TEXT` for exports without an instruction field (captioning); of several annotations on a task, the first non-cancelled one with textarea text is used; exits 1 if no record is produced. Needs write access to the output's directory (it writes a temporary file there and renames it); a read-only output file is refused |
 
 ```bash
@@ -180,7 +182,9 @@ python3 -m venv ~/.local/share/beta-forge/ingest-venv
 # whisper-realtime.py: distro packages (PEP 668 hosts refuse pip into the system Python).
 # From a client machine, open the SSH tunnel described at the top of the script first.
 sudo apt install -y python3-pyaudio python3-websockets
-python3 scripts/whisper-realtime.py      # live speech transcription
+python3 scripts/whisper-realtime.py      # live speech transcription, default microphone
+python3 scripts/whisper-realtime.py --list-devices
+python3 scripts/whisper-realtime.py --device usb   # or its number from the list
 ```
 
 ---
@@ -206,15 +210,21 @@ Ubuntu 26.04 refuses `pip install` into the system Python (PEP 668), so `hugging
 cd /srv/src/src/beta-workstation
 source scripts/lib/hf-hub.sh && ensure_hf_hub
 
-# vLLM — Qwen2.5 32B for pair A (GPU 0+3)
-huggingface-cli download Qwen/Qwen2.5-32B-Instruct \
-  --local-dir /data/models/vllm/qwen2.5-32b --exclude '*.gguf'
-ln -sfn qwen2.5-32b /data/models/vllm/current
-
 # vLLM — Qwen3.8-27B for the default 4-GPU stack (deploy-phase03.sh does this)
 huggingface-cli download Qwen/Qwen3.8-27B-FP8   --local-dir /data/models/vllm/qwen3.8-27b-fp8 --exclude '*.gguf'
 ln -sfn qwen3.8-27b-fp8 /data/models/vllm/large
+
+# vLLM — pair A (GPU 0+3, 2x24 GB): the same model fits, so there is nothing more to download.
+# This replaces the model pair A serves now, if there is one: readlink /data/models/vllm/current
+ln -sfn qwen3.8-27b-fp8 /data/models/vllm/current
 # nomic-embed-text (vllm-embed) downloads itself into /data/models/hf-cache
 ```
+
+Another model for pair A must meet all of these:
+- It is quantized in advance (FP8 or AWQ), or in bf16 has about 14B parameters or fewer. Qwen2.5-32B in bf16 is about 65 GB and does not load there.
+- Weights and KV cache fit together in the two 24 GB cards. About 30 GB of weights is the most, and only for a model with a small KV cache such as Qwen3.8.
+- It supports a context of 131,072 tokens. Otherwise vLLM does not start until you lower `--max-model-len`.
+
+`docker/compose.inference.yml` sets the context, the tool-call parser and the served names of `vllm-pair-a`. The first name there is that of the abliterated finetune, and any model you link is served under it. Change it to match, or use the alias `current-model`.
 
 `bash scripts/update-system.sh model-add <org/repo> [local-name]` does the venv setup and the download in one step.

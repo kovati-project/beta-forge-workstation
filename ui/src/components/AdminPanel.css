@@ -182,10 +182,6 @@
   top: 0;
 }
 
-:where(.admin-container) .logs-table .table-header {
-  grid-template-columns: 2fr 1fr 1.5fr 1.5fr 1.5fr;
-}
-
 :where(.admin-container) .table-row {
   display: grid;
   grid-template-columns: 2fr 2fr 1.5fr 1.5fr;
@@ -197,8 +193,9 @@
   color: var(--text);
 }
 
+:where(.admin-container) .logs-table .table-header,
 :where(.admin-container) .logs-table .table-row {
-  grid-template-columns: 2fr 1fr 1.5fr 1.5fr 1.5fr;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1.5fr) minmax(0, 1.5fr);
 }
 
 :where(.admin-container) .table-row:last-child {
@@ -243,10 +240,19 @@
   color: var(--text2);
 }
 
-/* User list: groups column, inline edit form (#54) */
+/* User list: groups column, inline edit form (#54).
+   The header and every row are grids of their own, so no track may take its
+   size from what is in it (no `auto`, no bare `fr`): the columns would differ
+   from line to line. */
 .user-list .table-header,
 .user-list .table-row {
-  grid-template-columns: 1.5fr 2fr 0.8fr 2fr 1fr 1.5fr auto;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 2.2fr) minmax(0, 0.8fr) minmax(0, 1.8fr) minmax(0, 1.2fr) minmax(0, 1.5fr) 12rem;
+}
+
+.users-table .table-row > span,
+.admin-section .logs-table .table-row > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Role (admin / user) and promote / demote, moved from Settings > Auth (#288) */
@@ -272,6 +278,11 @@
   color: var(--amber);
 }
 
+.account-badge.inactive {
+  background-color: var(--surface2);
+  color: var(--text2);
+}
+
 .user-list .table-row {
   border-bottom: 1px solid var(--border);
 }
@@ -284,6 +295,7 @@
 
 .col-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   justify-content: flex-end;
 }
@@ -291,7 +303,8 @@
 .group-chip {
   padding: 0.1rem 0.5rem;
   border: 1px solid var(--cyan);
-  border-radius: 999px;
+  /* a pill on one line, still a box when a long name wraps */
+  border-radius: 10px;
   color: var(--cyan);
   font-size: var(--fs-md);
   font-family: 'JetBrains Mono', monospace;
@@ -321,28 +334,107 @@
   align-items: center;
   gap: 0.35rem;
   cursor: pointer;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
+.group-option input {
+  flex: none;
+}
+
+/* Create user, edit user and generate key forms */
+.admin-section .section-header {
+  margin-bottom: 1rem;
+}
+
+.create-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+  margin-bottom: 1.5rem;
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+
+.create-form > label:not(.group-option) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  max-width: 24rem;
+}
+
+.create-form input:not([type="checkbox"]),
+.create-form select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 8px;
+  background: var(--surface2);
+  border: 1px solid var(--border-control);
+  border-radius: 3px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--fs-md);
+}
+
+/* a fieldset is otherwise never narrower than what is in it */
+.create-form .group-fieldset {
+  align-self: stretch;
+  min-width: 0;
+  margin: 0;
+}
+
+.inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  align-self: stretch;
+}
+
+.inline-form input {
+  flex: 1 1 12rem;
+}
+
+.inline-form select {
+  flex: 1 1 14rem;
+}
+
+.form-error {
+  align-self: stretch;
+  padding: 0.5rem 0.75rem;
+  background: var(--red-a10);
+  border: 1px solid var(--red);
+  border-radius: 4px;
+  color: var(--red);
+}
+
+.key-reveal {
+  align-self: stretch;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--amber);
+  border-radius: 4px;
+}
+
+.key-value {
+  display: block;
+  margin-top: 4px;
+  color: var(--cyan);
+  overflow-wrap: anywhere;
+}
+
+/* inside the table: a band under its row, not a card */
 .edit-user-form {
   margin: 0;
   padding: 1rem;
   background: var(--surface2);
-  border-bottom: 1px solid var(--border);
-}
-
-.btn-secondary-sm {
-  padding: 0.25rem 0.6rem;
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--text);
-  font-size: var(--fs-md);
-  cursor: pointer;
-}
-
-.btn-secondary-sm:hover {
-  border-color: var(--cyan);
-  color: var(--cyan);
+  border-width: 0 0 1px;
+  border-radius: 0;
 }
 
 /* OAuth2 Apps Grid */
@@ -433,6 +525,8 @@
   color: var(--text);
   flex: 1 1 10rem;
   min-width: 0;
+  /* A policy the UI has no label for yet is shown by its key, one long word. */
+  overflow-wrap: anywhere;
 }
 
 .policy-value {
@@ -465,12 +559,6 @@
 
 /* Responsive */
 @media (max-width: 1024px) {
-  :where(.admin-container) .table-header,
-  :where(.admin-container) .table-row {
-    grid-template-columns: 1fr 1fr !important;
-    gap: 0.75rem;
-  }
-
   .admin-tabs {
     padding: 0;
   }
@@ -482,20 +570,7 @@
   }
 
   .admin-tabs {
-    flex-direction: column;
     padding: 0;
-  }
-
-  :where(.admin-container) .tab {
-    width: 100%;
-    text-align: left;
-    border-bottom: none;
-    border-left: 3px solid transparent;
-  }
-
-  :where(.admin-container) .tab.active {
-    border-bottom: none;
-    border-left-color: var(--cyan);
   }
 
   .admin-content {
@@ -513,18 +588,25 @@
   .policies-grid {
     grid-template-columns: 1fr;
   }
+}
 
-  :where(.admin-container) .table-header,
-  :where(.admin-container) .table-row {
-    grid-template-columns: 1fr !important;
-    gap: 0.5rem;
+/* Phones: the tabs are one row that scrolls sideways, as on Resources and Monitor. */
+@media (max-width: 600px) {
+  .admin-tabs {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+
+  :where(.admin-container) .tab {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 }
 
 /* API keys: name, access, prefix, created, last used, actions (#269) */
 :where(.admin-container) .keys-table .table-header,
 :where(.admin-container) .keys-table .table-row {
-  grid-template-columns: 2fr 1.2fr 2fr 1.5fr 1.5fr auto;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 2fr) minmax(0, 1.5fr) minmax(0, 1.5fr) 6rem;
 }
 
 .col-access {
@@ -539,4 +621,60 @@
 
 .col-access.access-read-only {
   color: var(--text2);
+}
+
+/* Users, API keys and auth logs where the columns do not fit (phones, and windows up to
+   1199 px): each row stacks, its values with the column's name before them, as
+   the alert tables do (StackedAlerts.css). These are not table elements, so the
+   headers are only hidden from sight and the labels are read with the values. */
+@media (max-width: 1199px) {
+  .users-table .table-header,
+  .admin-section .logs-table .table-header {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .users-table .table-row,
+  .admin-section .logs-table .table-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 6px 1rem;
+    padding: 0.75rem;
+  }
+
+  .users-table .table-row > span,
+  .admin-section .logs-table .table-row > span {
+    flex: 1 1 16rem;
+  }
+
+  .users-table .table-row > .col-username,
+  .admin-section .logs-table .table-row > .col-time,
+  .users-table .table-row > .col-actions {
+    flex: 0 0 100%;
+  }
+
+  .users-table .col-groups {
+    align-items: baseline;
+  }
+
+  .users-table .col-actions {
+    justify-content: flex-start;
+  }
+
+  .users-table .table-row > span[data-label]::before,
+  .admin-section .logs-table .table-row > span[data-label]::before {
+    content: attr(data-label);
+    margin-right: 6px;
+    white-space: nowrap;
+    font-size: var(--fs-2xs);
+    font-weight: 600;
+    text-transform: uppercase;
+    color: var(--text3);
+  }
 }

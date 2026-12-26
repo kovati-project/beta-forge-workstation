@@ -3,7 +3,8 @@ import { Btn } from './Btn';
 import { AssistantSettings } from './AssistantSettings';
 import { LiveStatus } from './LiveStatus';
 import { HOSTED_NOTICE, PROVIDER_LABELS } from '../utils/assistantProviders';
-import { busyText } from '../utils/apiErrors';
+import { asSentence, busyText, errorNotice } from '../utils/apiErrors';
+import { useDialogs } from '../hooks/useDialogs';
 import {
   activateAssistantConfig,
   assistantChat,
@@ -19,6 +20,28 @@ const ACTION_LABELS = {
   activate_loadout: 'Proposed: activate',
   stop_loadouts: 'Proposed: stop all',
 };
+
+// The notice for an answer that arrives after the page was left: the reply and
+// its Confirm buttons are gone, so it says what was changed and what was not.
+function lateAnswer({ actions = [], proposals = [] }) {
+  const names = (tool) => [...new Set(actions.filter((a) => a.ok && a.tool === tool).map((a) => a.args?.name))];
+  const created = names('create_loadout');
+  const updated = names('update_loadout').filter((n) => !created.includes(n));
+  const list = (verb, of) => of.length > 0
+    && `It ${verb} loadout${of.length > 1 ? 's' : ''} ${of.map((n) => `"${n}"`).join(', ')}.`;
+  const dropped = [...new Set(proposals.map((p) => (p.action === 'stop' ? 'stopping every service' : `switching to loadout "${p.name}"`)))];
+  const facts = [
+    list('created', created),
+    list('updated', updated),
+    actions.some((a) => !a.ok) && 'Something it tried to do failed.',
+    dropped.length > 0
+      && `Not done without your confirmation: ${dropped.join(', ')}. Ask the assistant again if you still want it.`,
+  ].filter(Boolean);
+  return {
+    message: ['The loadout assistant answered after you left the page, and its answer was not kept.', ...facts].join(' '),
+    kind: facts.length ? 'warning' : 'info',
+  };
+}
 
 function ActionChip({ action }) {
   const target = action.args?.name ? ` ${action.args.name}` : '';
@@ -41,6 +64,7 @@ function ActionChip({ action }) {
 function Proposal({ proposal, onResolved }) {
   const [state, setState] = useState({ phase: 'pending', message: null });
   const workingRef = useRef(false);  // two clicks in one tick both see 'pending'
+  const { notifyIfGone } = useDialogs();
 
   const confirm = async () => {
     if (workingRef.current) return;
@@ -51,7 +75,10 @@ function Proposal({ proposal, onResolved }) {
       setState({ phase: 'done', message: r.message });
       onResolved(true);
     } catch (e) {
-      setState({ phase: 'failed', message: e.message, busy: busyText(e) });
+      const busy = busyText(e);
+      setState({ phase: 'failed', message: e.message, busy });
+      // The chat goes with the page: say it where the user is now.
+      notifyIfGone(`Assistant action failed (${proposal.summary}): ${busy || e.message}`, { kind: busy ? 'warning' : 'error' });
     } finally {
       workingRef.current = false;
     }
@@ -91,6 +118,8 @@ export function LoadoutAssistant({ onChanged }) {
   const busyRef = useRef(false);  // Enter + click in one tick both see busy === false
   const [error, setError] = useState(null);
   const logRef = useRef(null);
+  const inputRef = useRef(null);
+  const { notifyIfGone } = useDialogs();
 
   useEffect(() => {
     getAssistantConfig().then(setConfig).catch((e) => setError(e.message));
@@ -106,6 +135,7 @@ export function LoadoutAssistant({ onChanged }) {
       setConfig(await activateAssistantConfig(name));
     } catch (e) {
       setError(e.message);
+      notifyIfGone(errorNotice(`switching the assistant to config "${name}"`, e), { kind: 'error' });
     }
   };
 
@@ -123,8 +153,13 @@ export function LoadoutAssistant({ onChanged }) {
       setMessages([...next, { role: 'assistant', content: r.reply, actions: r.actions,
                               proposals: r.proposals }]);
       if (r.actions?.some((a) => a.ok)) onChanged?.();
+      const late = lateAnswer(r);
+      notifyIfGone(late.message, { kind: late.kind });
     } catch (e) {
       setError(e.message);
+      // it may have used its tools before the answer failed
+      notifyIfGone(`The loadout assistant did not answer: ${asSentence(e.message)} It may already have changed a loadout.`,
+        { kind: 'error' });
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -186,13 +221,17 @@ export function LoadoutAssistant({ onChanged }) {
       </div>
 
       <div className="la-input">
-        <textarea rows={2} value={input} placeholder="Ask about or change loadouts…"
+        <textarea ref={inputRef} rows={2} value={input} placeholder="Ask about or change loadouts…"
                   aria-label="Message to the loadout assistant"
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
                   }} />
-        <Btn variant="cyan" onClick={send} disabled={busy || !input.trim()}>Send</Btn>
+        {/* Send empties the field, which disables this button: focus goes to the field. */}
+        <Btn variant="cyan" disabled={busy || !input.trim()}
+             onClick={(e) => { if (document.activeElement === e.currentTarget) inputRef.current.focus(); send(); }}>
+          Send
+        </Btn>
       </div>
     </div>
   );

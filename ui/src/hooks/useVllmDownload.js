@@ -19,7 +19,7 @@ export function useVllmDownload(onDone) {
   const onDoneRef = useRef(onDone);
   // Updated after render, not during it (#288 lint: react-hooks/refs).
   useEffect(() => { onDoneRef.current = onDone; });
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
 
   const show = (status) => {
     setStale(false);
@@ -72,6 +72,7 @@ export function useVllmDownload(onDone) {
       return true;
     } catch (e) {
       setDlError(e.message);
+      notifyIfGone(`Download of ${repoId} not started: ${e.message}`, { kind: 'error' });
       return false;
     } finally {
       startingRef.current = false;

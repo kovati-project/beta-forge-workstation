@@ -3,13 +3,17 @@ import { useSharedServices } from '../hooks/useSharedServices';
 import { getInitialLogs } from '../utils/monitorAPI';
 import { downloadServiceLogs } from '../utils/logDownload';
 import {
-  BACKFILL_LINES, MAX_LINES, appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches,
+  BACKFILL_LINES, MAX_LINES, appendLines, compileGrep, followLogStream, splitMatches,
 } from '../utils/logTail';
+import { viewerLevel } from '../utils/logLevel';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './LogViewerSection.css';
 
-const DEFAULT_SERVICE = 'axolotl';
+// Shown first when it is running: it serves this page, so it has a container
+// whenever the page can load (the API's own default log, DEFAULT_LOG_SERVICE).
+const HOME_SERVICE = 'loadout-manager';
 
 // Offered until GET /api/services has answered, and when it cannot.
 const FALLBACK_SERVICES = [
@@ -28,13 +32,26 @@ const FALLBACK_SERVICES = [
 
 // The names the log endpoints accept are the ones GET /api/services reports (both
 // use the backend's SERVICE_MAP); `image` is null when a service has no container,
-// so there is no log to fetch. The default and the selected name are always offered:
-// they show as unavailable without a container, and axolotl, a batch job that often
-// has none, can still be chosen again after looking at another service.
+// so there is no log to fetch. The selected name is always offered: it shows as
+// unavailable once its container is gone.
+const withContainer = (services) => Object.keys(services).filter((name) => services[name]?.image).sort();
+
 function logServiceOptions(services, selected) {
-  const found = Object.keys(services).filter((name) => services[name].image);
+  const found = withContainer(services);
   const names = found.length > 0 ? found : FALLBACK_SERVICES;
-  return [...new Set([...names, DEFAULT_SERVICE, selected])].sort();
+  return [...new Set([...names, ...(selected ? [selected] : [])])].sort();
+}
+
+// The service shown first, once GET /api/services has answered: the Loadout
+// Manager when it is running, else the first running service in the list, else
+// the first with a container (a stopped one still has its last lines). Not a
+// service without a container, such as axolotl between training runs: it has no
+// log at all. When the list is unknown, the Loadout Manager.
+function defaultLogService(services) {
+  const found = withContainer(services || {});
+  const running = found.filter((name) => services[name].status === 'running');
+  if (running.includes(HOME_SERVICE)) return HOME_SERVICE;
+  return running[0] ?? found[0] ?? HOME_SERVICE;
 }
 
 const STATUS_TEXT = {
@@ -43,18 +60,18 @@ const STATUS_TEXT = {
   reconnecting: 'disconnected, reconnecting...',
 };
 
-// Parse log level from line
-const getLogLevel = (line) => {
-  if (line.toUpperCase().includes('ERROR') || line.includes('❌'))
-    return 'ERROR';
-  if (line.toUpperCase().includes('WARN') || line.includes('⚠')) return 'WARN';
-  if (line.toUpperCase().includes('INFO') || line.includes('ℹ'))
-    return 'INFO';
-  return 'DEBUG';
-};
+// What a screen reader hears. A stream has to stay live this long to count: the
+// one of a stopped container opens, sends its last lines and ends, every 2 s.
+const STEADY_MS = 5000;
+const LOST_TEXT = 'Log stream disconnected, reconnecting';
+const BACK_TEXT = 'Log stream live again';
+// Services whose stream should stay open. Not "starting": until the new container
+// runs, the old one's stream sends its last lines and ends.
+const STREAMING = new Set(['running', 'degraded']);
 
 export function LogViewerSection() {
-  const [serviceName, setServiceName] = useState(DEFAULT_SERVICE);
+  // null until GET /api/services has answered (or failed): then defaultLogService.
+  const [serviceName, setServiceName] = useState(null);
   const [logLines, setLogLines] = useState([]);
   const [loadError, setLoadError] = useState(null);
   const [logLevel, setLogLevel] = useState('ALL');
@@ -62,6 +79,7 @@ export function LogViewerSection() {
   const [autoScroll, setAutoScroll] = useState(true);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('connecting');
+  const [announcement, setAnnouncement] = useState(''); // only changes; '' is silent
   const [downloading, setDownloading] = useState(() => new Set()); // services being saved
   const [downloadErrors, setDownloadErrors] = useState({}); // service -> message
 
@@ -69,7 +87,14 @@ export function LogViewerSection() {
   const { deliver } = failed;
   const picked = useRef(false); // a service was chosen: a failed load is news
 
-  const { services } = useSharedServices(); // the app's /api/services poll
+  const { services, loading: servicesLoading } = useSharedServices(); // the app's /api/services poll
+  // Chosen once, from the first answer: a later poll does not move the panel.
+  if (serviceName === null && !servicesLoading) setServiceName(defaultLogService(services));
+  // For the stream's callback: a new poll must not reopen the stream.
+  const servicesRef = useRef(services);
+  useEffect(() => {
+    servicesRef.current = services;
+  }, [services]);
   const serviceOptions = logServiceOptions(services, serviceName);
 
   const logContainerRef = useRef(null);
@@ -79,7 +104,7 @@ export function LogViewerSection() {
   // logLines are { seq, text } (appendLines), so each line keeps its key.
   const filteredLines = useMemo(() => {
     let lines = logLines;
-    if (logLevel !== 'ALL') lines = lines.filter((line) => getLogLevel(line.text) === logLevel);
+    if (logLevel !== 'ALL') lines = lines.filter((line) => viewerLevel(line.text) === logLevel);
     if (grep) lines = lines.filter((line) => line.text.search(grep) !== -1);
     return lines;
   }, [logLines, logLevel, grep]);
@@ -87,62 +112,65 @@ export function LogViewerSection() {
   // Load the last lines (GET .../logs answers {logs: [...]}), then follow the SSE
   // stream (plain lines, each in `data:`). Each stream request replays the last
   // BACKFILL_LINES lines, so the ones already shown are dropped by timestamp.
-  // EventSource would reconnect by itself and replay that tail every time; instead
-  // an error closes it and a new one is opened after a back-off (2s, 4s ... 30s),
-  // filtered against what is on screen, so a reconnect never repeats lines (lines
-  // older than the replayed tail that were written during a long outage are lost).
+  // A dropped stream is reopened after a back-off (2s, 4s ... 30s) by
+  // followLogStream, filtered against what is on screen, so a reconnect never
+  // repeats lines (lines older than the replayed tail that were written during a
+  // long outage are lost).
   useEffect(() => {
+    if (serviceName === null) return undefined; // waiting for the service list
     let cancelled = false;
-    let source = null;
+    let stop = null;
+    let steady = false; // this stream has stayed live for STEADY_MS
+    let lost = false; // LOST_TEXT said, BACK_TEXT not yet
     let timer = null;
-    let attempt = 0;
-    let shown = []; // what is on screen, for the replay filter
 
-    const connect = () => {
-      if (cancelled) return;
-      const isReplay = createReplayFilter(shown);
-      const es = new EventSource(`/api/services/${encodeURIComponent(serviceName)}/logs/stream?tail=${BACKFILL_LINES}`);
-      source = es;
-      es.onopen = () => {
-        attempt = 0;
-        if (!cancelled) setStatus('live');
-      };
-      es.onmessage = (event) => {
-        if (cancelled || isReplay(event.data)) return;
-        shown = [...shown, event.data].slice(-MAX_LINES);
-        setLogLines((prev) => appendLines(prev, [event.data], MAX_LINES));
-      };
-      es.onerror = () => {
-        es.close();
-        source = null;
-        if (cancelled) return;
-        setStatus('reconnecting');
-        timer = setTimeout(connect, reconnectDelay(attempt));
-        attempt += 1;
-      };
+    // Silent: the first connect, each retry, and a stream that ends because its
+    // service is not running. A service that stops after a steady stream is news.
+    const announce = (next) => {
+      clearTimeout(timer);
+      if (next === 'live') {
+        timer = setTimeout(() => {
+          steady = true;
+          if (lost) setAnnouncement(BACK_TEXT);
+          lost = false;
+        }, STEADY_MS);
+      } else if (!lost && (steady || STREAMING.has(servicesRef.current?.[serviceName]?.status))) {
+        lost = true;
+        setAnnouncement(LOST_TEXT);
+      }
     };
 
     const load = async () => {
       setLoading(true);
       setLoadError(null);
       setStatus('connecting');
+      setAnnouncement('');
       const data = await getInitialLogs(serviceName, BACKFILL_LINES);
       if (cancelled) return;
       const lines = data.logs || [];
-      shown = lines.slice(-MAX_LINES);
+      const shown = lines.slice(-MAX_LINES);
       setLogLines(appendLines([], shown, MAX_LINES));
       setLoadError(data.error || null);
       setLoading(false);
       if (data.error && picked.current) deliver(serviceName);
       if (data.error) return; // nothing to follow
-      connect();
+      stop = followLogStream(serviceName, {
+        tail: BACKFILL_LINES,
+        keep: MAX_LINES,
+        shown,
+        onLine: (line) => setLogLines((prev) => appendLines(prev, [line], MAX_LINES)),
+        onStatus: (next) => {
+          setStatus(next);
+          announce(next);
+        },
+      });
     };
 
     load();
     return () => {
       cancelled = true;
-      if (timer) clearTimeout(timer);
-      if (source) source.close();
+      clearTimeout(timer);
+      if (stop) stop();
     };
   }, [serviceName, deliver]);
 
@@ -193,7 +221,8 @@ export function LogViewerSection() {
     <div className="log-viewer-section">
       <div className="log-controls">
         <select
-          value={serviceName}
+          value={serviceName ?? ''}
+          disabled={serviceName === null}
           onChange={(e) => selectService(e.target.value)}
           className="service-select"
           aria-label="Service"
@@ -241,7 +270,7 @@ export function LogViewerSection() {
           type="button"
           className="log-download"
           onClick={handleDownload}
-          disabled={isDownloading}
+          disabled={isDownloading || serviceName === null}
           title={`Save the last ${MAX_LINES} log lines of this service as a .log file`}
         >
           {isDownloading ? 'Downloading…' : 'Download'}
@@ -279,7 +308,7 @@ export function LogViewerSection() {
             </div>
           ) : (
             filteredLines.map(({ seq, text: line }) => {
-              const level = getLogLevel(line);
+              const level = viewerLevel(line);
               const levelClass = `level-${level.toLowerCase()}`;
               return (
                 <div key={seq} className={`log-line ${levelClass}`}>
@@ -303,6 +332,9 @@ export function LogViewerSection() {
           <span className={`log-status ${status}`}> · {STATUS_TEXT[status]}</span>
         )}
       </div>
+
+      {/* Not the footer itself: its line count changes with every log line. */}
+      <LiveStatus className="visually-hidden">{announcement}</LiveStatus>
     </div>
   );
 }

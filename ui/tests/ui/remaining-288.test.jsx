@@ -3,7 +3,7 @@
 // state straight from an effect (ModelsTab Rescan, StorageDetail).
 import { act, fireEvent, render, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { captureConsole, pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, captureConsole, pageText, renderPage, settle } from './helpers.jsx';
 import { PAGES } from './pages.js';
 import { createMockApi } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
@@ -52,8 +52,10 @@ describe('page headings', () => {
 
 describe('LiveTrainingView metrics', () => {
   const config = {
-    model: 'Qwen/Qwen2.5-7B-Instruct',
-    lora_config: { rank: 16, lr: '2e-4', epochs: 3 },
+    base_model: 'qwen2.5-7b-instruct',
+    lora_r: 16,
+    learning_rate: 2e-4,
+    num_epochs: 3,
   };
   const stream = () => globalThis.EventSource.instances.at(-1);
   // Lines that arrive together are rendered together: only the last of them
@@ -177,11 +179,11 @@ describe('ModelsTab local models scan', () => {
     held = deferred();
     await act(async () => { fireEvent.click(rescan); });
     expect(rescan.textContent).toBe('Scanning…');
-    expect(rescan.disabled).toBe(true);
+    expect(buttonState(rescan)).toBe('busy');
     held.resolve(d.localModels());
     await settle(api);
     expect(rescan.textContent).toBe('Rescan');
-    expect(rescan.disabled).toBe(false);
+    expect(buttonState(rescan)).toBe('ready');
   });
 
   it('says Scanning… during the first scan instead of "No models found"', async () => {
@@ -192,7 +194,7 @@ describe('ModelsTab local models scan', () => {
     });
     await settle(api, { held: 1 });
     expect(pageText(container)).not.toMatch(/No models found/);
-    expect(within(container).getByRole('button', { name: 'Scanning…' }).disabled).toBe(true);
+    expect(buttonState(within(container).getByRole('button', { name: 'Scanning…' }))).toBe('busy');
     held.resolve(d.localModels());
     await settle(api);
     expect(within(container).getByRole('button', { name: 'Rescan' })).toBeTruthy();

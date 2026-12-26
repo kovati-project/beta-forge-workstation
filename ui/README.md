@@ -18,7 +18,7 @@ npm run test:coverage  # test:ui with coverage of src/
 | `npm run test:node` | `tests/*.test.mjs`: pure helpers (`node --test`) | Node |
 | `npm run test:ui` | `tests/ui/*.test.jsx`: pages and interactions (Vitest, Testing Library, jsdom) | Node, no browser |
 | `npm run test:coverage` | `test:ui` with coverage of all of `src/`; fails below the floor in `vite.config.js`. Report in `coverage/`. What `test:node` covers is not counted | Node, no browser |
-| `npm run screenshots` | PNG of every page, 1440 and 900 px wide (opt-in, not in CI) | an installed Chrome/Chromium |
+| `npm run screenshots` | PNG of every page, 1440 and 900 px wide, `WIDTHS=` for others (opt-in, not in CI) | an installed Chrome/Chromium |
 
 CI (`.github/workflows/tests.yml`, job `ui`) runs lint, `test:node`, `test:coverage` and the build. `test:ui` takes about 15 s.
 
@@ -32,6 +32,18 @@ globalThis.fetch = api.fetch;          // api.calls, api.callsTo(path), api.unmo
 ```
 
 Modes: `normal`; `unavailable` (the answers the real API gives when Prometheus, Docker or Authentik are unreachable: 503 `{"detail": {"message": ...}}` where the API answers 503 since #289, else empty lists and the `available: false` fields of larger answers); `network` (connection refused), `401`, `500` (every request fails). A request to a path the backend does not serve gets the backend's 404 and is listed in `api.unmocked`.
+
+Refusals: like the API, the mock answers an unknown service, loadout, model, bucket or collection with a 404, and gives the 4xx of the real handlers with their status and message (a GPU service outside its loadout, an opted-out or log-only service, a built-in loadout written, a second switch, an out-of-range `limit` ...). They are in `tools/mock-api/refusals.js`. A test that needs a request to succeed sets the state the API would need, with these `createMockApi` options (`renderPage(route, { mock: {...} })`):
+
+| Option | Default | What it is |
+|---|---|---|
+| `activeProfile` | `'inference-4gpu'` | The active loadout: GET /status, GET /loadouts, `managed_by_loadout` and the GPU gates follow it. |
+| `disabledServices` | `[]` | Compose names in DISABLED_SERVICES: no start or restart, `disabled_reason` in the list. |
+| `switching` | `false` | A loadout switch is running (also `api.setSwitching()`). |
+| `holdSwitch` | `false` | An accepted activation leaves the switch running until `api.setSwitching(false)`. |
+| `role` | `'admin'` | `'user'` gets the API's 403 on admin routes. |
+
+`loadout-manager/tests/test_mock_api_refusals.py` compares refusals, the known names and the admin routes with the API.
 
 When a backend route changes shape, change it in `data.js`; the page tests then show which components depended on the old shape. Do not invent shapes: read the route.
 
@@ -49,7 +61,7 @@ Monitor tab routing and the 1h-24h range selector (and that it is remembered); t
 
 ## Screenshots (`npm run screenshots`)
 
-Starts the Vite dev server (with `CHOKIDAR_USEPOLLING=1`), opens each page of `tools/screenshots/shots.js` in a headless Chrome that is **already installed** (nothing is downloaded), answers every API request from the mock API, and writes `NN-name-WIDTH.png` plus `report.json` to `tools/screenshots/out/` (git-ignored). The shell scrolls inside `.main-content`, so each picture is taken at the page's full height. The summary lists pictures with notes: a `console.error` with a healthy backend, a sideways scrollbar, a request the backend does not serve.
+Starts the Vite dev server (with `CHOKIDAR_USEPOLLING=1`), opens each page of `tools/screenshots/shots.js` in a headless Chrome that is **already installed** (nothing is downloaded), answers every API request from the mock API, and writes `NN-name-WIDTH.png` plus `report.json` to `tools/screenshots/out/` (git-ignored). The shell scrolls inside `.main-content`, so each picture is taken at the page's full height. The summary lists pictures with notes: a `console.error` with a healthy backend, a sideways scrollbar, content cut off with nothing to scroll it (a control past the edge of a panel or of the screen), a request the backend does not serve. For phones and tablets run `WIDTHS=360,390,768,1024`.
 
 ```
 CHROME_PATH=/usr/bin/chromium npm run screenshots

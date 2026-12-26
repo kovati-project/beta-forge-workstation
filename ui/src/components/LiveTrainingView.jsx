@@ -5,6 +5,7 @@ import { VBar } from './VBar';
 import { useApp } from '../context/useApp';
 import { useLogStream } from '../hooks/useTraining';
 import { stopTraining, exportCheckpoint } from '../utils/trainingAPI';
+import { errorNotice } from '../utils/apiErrors';
 import { currentEpoch, parseTrainingMetrics } from '../utils/trainingMetrics';
 import './LiveTrainingView.css';
 
@@ -14,12 +15,12 @@ export function LiveTrainingView({ mode, config, onStop }) {
   const [stopping, setStopping] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(null);
-  const { confirm, notify } = useDialogs();
+  const { confirm, notify, notifyIfGone } = useDialogs();
 
   // Latest value of each metric across the shown lines, not just the last line;
   // null until the log reports it (#288).
   const metrics = useMemo(() => parseTrainingMetrics(lines), [lines]);
-  const epochs = config?.lora_config?.epochs || 1;
+  const epochs = config?.num_epochs || 1;
   const epoch = currentEpoch(metrics, epochs);
 
   const handleStop = async () => {
@@ -35,14 +36,12 @@ export function LiveTrainingView({ mode, config, onStop }) {
       await stopTraining();
       onStop?.();
     } catch (error) {
-      // 501: the API cannot stop jobs (none were started through it), so there is
-      // nothing to wait for; leave the view rather than trap the user in it.
-      if (error.status === 501) {
-        onStop?.();
-        return;
-      }
       console.error('Failed to stop training:', error);
-      setExportError(`Stop failed: ${error.message}`);
+      // 501: the API cannot stop jobs, so the run goes on. The view stays open:
+      // closing it would look like a stop.
+      const refused = error.status === 501 ? `The run was not stopped. ${error.message}` : null;
+      setExportError(refused ?? `Stop failed: ${error.message}`);
+      notifyIfGone(refused ?? errorNotice('stopping training', error), { kind: 'error' });
     } finally {
       setStopping(false);
     }
@@ -56,12 +55,13 @@ export function LiveTrainingView({ mode, config, onStop }) {
       notify(`Checkpoint exported to: ${result.path || '/data/checkpoints/'}`);
     } catch (error) {
       setExportError(`Export failed: ${error.message}`);
+      notifyIfGone(errorNotice('exporting the checkpoint', error), { kind: 'error' });
     } finally {
       setExporting(false);
     }
   };
 
-  const modelLabel = mode === 'text' ? config?.model || 'Model' : 'Image Model';
+  const modelLabel = mode === 'text' ? config?.base_model || 'Model' : 'Image Model';
   const epochProgress = metrics.totalSteps
     ? Math.min(100, Math.round((metrics.step / metrics.totalSteps) * 100))
     : 0;
@@ -70,7 +70,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
     <div className="live-training-view">
       <div className="training-header">
         <span className="training-title">
-          Training: {modelLabel} · LoRA rank {config?.lora_config?.rank || '—'}
+          Training: {modelLabel} · LoRA rank {config?.lora_r ?? config?.network_dim ?? '—'}
         </span>
         <span className="training-epoch">
           epoch {epoch ?? '—'} / {epochs}
@@ -118,7 +118,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
           <span className="metric-label">GRAD NORM:</span>
           <span className="metric-value">{metrics.gradNorm == null ? '—' : metrics.gradNorm.toFixed(3)}</span>
           <span className="metric-label">LR:</span>
-          <span className="metric-value">{config?.lora_config?.lr || '—'}</span>
+          <span className="metric-value">{config?.learning_rate ?? '—'}</span>
           <span className="metric-label">ETA:</span>
           <span className="metric-value">{metrics.eta ?? '—'}</span>
         </div>
@@ -142,7 +142,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
           variant="gray"
           size="sm"
           onClick={handleExport}
-          disabled={exporting}
+          busy={exporting}
         >
           {exporting ? 'Exporting...' : 'Export Checkpoint'}
         </Btn>
@@ -150,14 +150,14 @@ export function LiveTrainingView({ mode, config, onStop }) {
           variant="red"
           size="sm"
           onClick={handleStop}
-          disabled={stopping}
+          busy={stopping}
         >
           {stopping ? 'Stopping...' : 'Stop Training'}
         </Btn>
       </div>
 
       {exportError && (
-        <div className="export-error">
+        <div className="export-error" role="alert">
           ⚠ {exportError}
         </div>
       )}

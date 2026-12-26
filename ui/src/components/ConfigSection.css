@@ -122,9 +122,10 @@
   font-style: italic;
 }
 
+/* Save and Cancel stack when the column is too narrow for both; kept on one line
+   they were cut off by the table. */
 .config-actions {
   text-align: right;
-  white-space: nowrap;
 }
 
 :where(.config-section) .edit-btn {
@@ -139,11 +140,12 @@
   font-weight: 500;
 }
 
-:where(.config-section) .edit-btn:hover:not(:disabled) {
+:where(.config-section) .edit-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--cyan-a20);
 }
 
-:where(.config-section) .edit-btn:disabled {
+:where(.config-section) .edit-btn:disabled,
+:where(.config-section) .edit-btn[aria-disabled="true"] {
   opacity: 0.4;
   cursor: not-allowed;
 }
@@ -161,11 +163,12 @@
   transition: all 0.15s ease;
 }
 
-:where(.config-section) .save-btn:hover:not(:disabled) {
+:where(.config-section) .save-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--green-a20);
 }
 
-:where(.config-section) .save-btn:disabled {
+:where(.config-section) .save-btn:disabled,
+:where(.config-section) .save-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -213,7 +216,7 @@
   color: var(--text);
   font-family: 'JetBrains Mono', monospace;
   outline: none;
-  min-width: 180px;
+  min-width: 0;
 }
 
 .config-input:focus {
@@ -242,4 +245,28 @@
   padding: 4px 6px;
   font-size: var(--fs-2xs);
   color: var(--amber);
+}
+
+/* Phones: columns as wide as their content, not fixed shares that spill into
+   each other. */
+@media (max-width: 600px) {
+  .config-table {
+    table-layout: auto;
+    overflow: visible;
+  }
+
+  .config-table th:nth-child(n) {
+    width: auto;
+  }
+
+  .config-table th,
+  .config-table td {
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+
+  .config-table .config-input {
+    min-width: 96px;
+    width: 96px;
+  }
 }

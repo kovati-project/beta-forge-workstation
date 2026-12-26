@@ -195,11 +195,16 @@ is "an exported variable wins"     "other" "$(host 'WORKSTATION_HOST=h.lan\n' WO
 
 echo "MINIO_ROOT_PASSWORD (setup-minio-buckets.sh)"
 # docker: records what `exec -e MINIO_ROOT_PASSWORD` would hand to the container
+# and answers the listing of the lifecycle rules
 cat > "$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
   inspect) echo true ;;
-  exec) printf '%s' "$MINIO_ROOT_PASSWORD" > "$STUB_OUT" ;;
+  exec)
+    case "$*" in
+      *" sh -c "*) printf '%s' "$MINIO_ROOT_PASSWORD" > "$STUB_OUT" ;;
+      *" ilm rule ls "*) echo '{"status":"success","config":{"Rules":[{"Expiration":{"Days":90},"ID":"x","Status":"Enabled"}]}}' ;;
+    esac ;;
 esac
 STUB
 chmod +x "$BIN/docker"
@@ -898,7 +903,8 @@ rm -f "$E".bak-*
 echo "an unfinished write"
 rm -f "$E".bak-*
 sed 's#/dev/tty#/nonexistent/tty#g' "$R/scripts/init-secrets.sh" > "$R/scripts/init-secrets-notty.sh"
-full_run() { printf 'y\n\n\n' | WORKSTATION_HOST=fake.lan bash "$R/scripts/init-secrets-notty.sh"; }
+# "y" only when there is a docker/.env to confirm; then a blank GitHub username and PAT
+full_run() { { [[ ! -e "$E" ]] || echo y; printf '\n\n'; } | WORKSTATION_HOST=fake.lan bash "$R/scripts/init-secrets-notty.sh"; }
 stale=$E.bak-write-abc123
 complete="${dbpw}MCP_AUTH_TOKEN=fake-mcp\nHUGGINGFACE_TOKEN=fake-hf\nZ=fake-z\n"
 cut_short() { # docker/.env cut inside its second line, the complete content beside it

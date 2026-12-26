@@ -99,7 +99,10 @@ def test_the_longest_file_name_is_still_a_model_name(vllm, symlinks):
 
     r = vllm.client.post("/api/models/local/register", json={"path": str(src), "name": name})
     assert r.status_code == 200, r.text
-    r = vllm.client.post("/api/models/vllm/activate", json={"slot": "4gpu", "model": name})
+    downloaded = vllm.dir / ("d" * 255)
+    downloaded.mkdir()
+    r = vllm.client.post("/api/models/vllm/activate",
+                         json={"slot": "4gpu", "model": downloaded.name})
     assert r.status_code == 200, r.text
 
 
@@ -184,8 +187,7 @@ def test_oversized_setting_is_not_written(api):
 def test_an_ip_with_an_endless_zone_id_is_not_written(api):
     api.env_file.write_text("GHCR_USER=octocat\n")
     r = api.client.post("/api/setup/network", json={"lan_ip": "fe80::1%" + HUGE})
-    assert r.status_code == 400, r.text[:300]
-    assert r.json()["detail"]["message"] == "lan_ip is not an IP address"
+    _refused(r, "lan_ip")
     assert api.env_file.read_text() == "GHCR_USER=octocat\n"
 
 

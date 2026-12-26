@@ -21,6 +21,8 @@ from conftest import ENV_SAMPLE
 REPO = Path(__file__).resolve().parents[2]
 SECRET_WORDS = ("PASSWORD", "SECRET", "KEY", "TOKEN", "SALT")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+# psql that could not connect: nothing was sent (secrets._surely_not_changed)
+REFUSED = 'psql: error: connection to server at "localhost" (::1), port 5432 failed: Connection refused'
 
 
 def _env(api):
@@ -243,7 +245,7 @@ def test_failed_alter_role_leaves_env_and_services_alone(seeded, caplog):
     from api.secrets import ROTATION_ROLLED_BACK
     before = seeded.env_file.read_text()
     _running(seeded, "langfuse")
-    seeded.exec.on(_is_psql(), rc=2, lines=['psql: error: role "langfuse" does not exist'])
+    seeded.exec.on(_is_psql(), rc=3, lines=['ERROR:  role "langfuse" does not exist'])
     with caplog.at_level(logging.ERROR, logger="api.secrets"):
         r = seeded.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
     assert r.status_code == 502 and r.json()["detail"]["message"] == ROTATION_ROLLED_BACK
@@ -255,7 +257,7 @@ def test_failed_alter_role_leaves_env_and_services_alone(seeded, caplog):
 
 def test_second_instance_failure_reverts_the_first(seeded):
     """DIFY_DB_PASSWORD lives in the shared postgres AND dify-db."""
-    seeded.exec.on(_is_psql("dify-db"), rc=2, lines=["connection refused"])
+    seeded.exec.on(_is_psql("dify-db"), rc=2, lines=[REFUSED])
     before = seeded.env_file.read_text()
     r = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate")
     assert r.status_code == 502
@@ -268,7 +270,7 @@ def test_second_instance_failure_reverts_the_first(seeded):
 def test_failed_revert_is_reported(seeded, caplog):
     import logging
     from api.secrets import ROTATION_NOT_ROLLED_BACK
-    seeded.exec.on(_is_psql("dify-db"), rc=2, lines=["connection refused"])
+    seeded.exec.on(_is_psql("dify-db"), rc=2, lines=[REFUSED])
     calls = {"n": 0}
 
     def second_shared_call_fails(a):
@@ -345,7 +347,7 @@ def test_rotate_all_recreates_each_consumer_once(seeded):
 
 
 def test_rotate_all_continues_past_a_failure(seeded):
-    seeded.exec.on(_is_psql("dify-db"), rc=2, lines=["connection refused"])
+    seeded.exec.on(_is_psql("dify-db"), rc=2, lines=[REFUSED])
     before = _env(seeded)
     body = seeded.client.post("/api/secrets/rotate-all").json()
     assert body["status"] == "partial"

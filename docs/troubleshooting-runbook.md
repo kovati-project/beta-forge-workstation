@@ -43,6 +43,22 @@ journalctl -u ai-workstation -n 100 --no-pager   # the start at boot
 | `port already in use` | Service already running or port conflict | Find the holder: `docker ps --filter publish=<port>`, else `sudo ss -ltnp`; stop that one (`docker stop <name>`) |
 | `image not found` | Image pull failed (network) | `docker pull <image>` manually; MinIO, the MCP servers and Loadout Manager are built here: `docker compose -f docker/compose.<stack>.yml build <service>` |
 
+### Dify Is Down After a Reboot
+
+**Symptom:** after a reboot or a restart of `ai-workstation.service`, n8n and the MCP servers
+run but Dify does not.
+
+**Cause:** the unit's stop step stops Dify, and `start-all.sh` starts it again only with
+`DIFY_AT_BOOT=true` in `docker/.env` (see the README's start order before turning that on).
+
+**Fix:** start it by hand, from the checkout, with the command `deploy-phase08.sh` prints plus
+`--no-recreate`, so `dify-db` and `dify-redis` are not recreated if the compose file or `docker/.env`
+changed since the last deploy:
+
+```bash
+docker compose -f docker/compose.agentic.yml up -d --no-recreate dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox dify-ssrf-proxy dify-db dify-redis
+```
+
 ### Services Start But Don't Respond
 
 **Symptom:** Container running but HTTP checks timeout
@@ -433,10 +449,37 @@ nvidia-smi --query-gpu=index,fan.speed --format=csv,noheader
 
 **Fixes:**
 
-1. **Stop heavy workloads**
-   ```bash
-   curl -X POST http://localhost:8800/stop
-   ```
+1. **Ease the load, least disruptive step first**
+
+   a. If the temperature holds below 90 °C, improve airflow and room temperature
+      (step 3) and let a planned job finish.
+
+   b. Stop only the service on the hot card. `/status` names it per GPU:
+      ```bash
+      curl -s http://localhost:8800/status | jq '.gpus[] | {index, temp_c, active_service}'
+      # Stop that one service: Tools page → its card's on/off switch, or
+      curl -X POST http://localhost:8800/api/services/<service>/stop
+      ```
+      This stops only that container; whatever else the loadout runs keeps running.
+      It helps when the hot card has a service of its own (for example
+      `comfyui` on GPU 0 in `image-studio`, `vllm-embed` on GPU 1). In the 4-GPU
+      loadouts one vLLM server spans all four cards, so stopping it idles them all.
+      If that service is the training engine (`axolotl`, `unsloth`, `kohya`),
+      stopping it ends the training run as well. Start it again later with the same
+      switch or `POST /api/services/<service>/start`.
+
+   c. Only if the card keeps heating, stop the whole loadout.
+
+      > **Warning:** `/stop` (Dashboard → Stop All) takes down **every** GPU
+      > stack on all cards: inference, training and studio. **A training run
+      > ends**, and the containers are removed together with their logs. First
+      > note the active loadout and save the logs you need, as in
+      > [Before you stop or re-activate a loadout](runbooks/alerts.md#before-you-stop-or-re-activate-a-loadout).
+
+      ```bash
+      curl -s http://localhost:8800/status | jq -r .active_profile   # note it: /stop clears it
+      curl -X POST http://localhost:8800/stop
+      ```
 
 2. **Clean GPU heatsinks** (A5500 has passive/active cooling)
    ```bash
@@ -455,7 +498,8 @@ nvidia-smi --query-gpu=index,fan.speed --format=csv,noheader
    # Wait 30 minutes with system off (step 2 shut it down)
    # Power on manually and verify temps <70°C idle
    bash scripts/start-all.sh
-   # Step 1 stopped the loadout, so the GPUs stay idle until you activate one
+   # A stopped loadout (1c) stays stopped until you activate it again: use the
+   # profile you noted. A single service stopped in 1b: start it from its Tools card.
    curl -X POST http://localhost:8800/activate/<profile>
    ```
 
@@ -1197,7 +1241,13 @@ cat /tmp/logs.txt
 #    60 s (stop_grace_period in the compose files). Do not pass a shorter
 #    -t / --timeout. Recreating a database (postgres, qdrant, authentik-postgres,
 #    dify-db) by hand: back up first, then `docker stop -t 60 <container>` before
-#    the `up -d`, to give it the full time on this first recreate.
+#    the `up -d`, to give it the full time on this first recreate. If that `up -d`
+#    fails, the database stays down: `docker start <container>` brings the old
+#    container back. If compose had already created the new container, this starts
+#    that one: check `docker logs <container>`. If it was the old one, fix the
+#    error and redo the recreate. If there is no such container, it was removed,
+#    or `docker ps -a` shows it as `<hash>_<container>` (its data is kept outside
+#    it): fix the error and run the `up -d` again.
 for stack in webui codegen voice training studio inference loadout caddy monitoring; do
   docker compose -f docker/compose.$stack.yml --profile '*' down
 done

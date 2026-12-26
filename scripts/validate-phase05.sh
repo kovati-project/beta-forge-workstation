@@ -8,7 +8,8 @@ usage() {
     cat <<'USAGE'
 Usage: bash scripts/validate-phase05.sh [-h|--help]
 
-Checks Phase 05: Open WebUI, SearXNG, the model backends and the settings.
+Checks Phase 05: Open WebUI, SearXNG, the model backends, ComfyUI (only while
+it runs) and the settings.
 Changes nothing. Exit status: the number of failed checks.
 
 Environment:
@@ -54,7 +55,15 @@ check "SearXNG API responding"        "curl -sf --max-time 30 'http://localhost:
 echo ""
 check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
 check "vllm-embed has nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
-check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
+# ComfyUI is a loadout member (image-studio), not part of the phase deploy
+# (#406): it is checked only while it runs.
+COMFYUI=0
+container_running comfyui && COMFYUI=1
+if (( COMFYUI )); then
+    check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
+else
+    warn "SKIP ComfyUI checks: ComfyUI is not running (activate the image-studio loadout, then run this again)"
+fi
 
 # Config
 echo ""
@@ -71,7 +80,9 @@ echo ""
 warn "Admin account created and signup disabled — verify in browser"
 warn "qwen3.8-27b visible in model selector — check http://${WORKSTATION_HOST}:3000"
 warn "Chat response from qwen3.8-27b works end-to-end"
-warn "/image command produces output via ComfyUI (requires checkpoint downloaded)"
+if (( COMFYUI )); then
+    warn "/image command produces output via ComfyUI (requires checkpoint downloaded)"
+fi
 warn "Web search returns results in chat"
 warn "RAG document upload works — try uploading a PDF and querying it"
 

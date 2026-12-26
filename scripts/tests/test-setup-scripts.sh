@@ -208,8 +208,30 @@ check "exit 0" [ "$RC" -eq 0 ]
 check "writes both files" [ -s "$C" -a -s "$W" ]
 check "uses the default host" grep -qF "http://10.10.10.2:8800" "$C"
 check "points at the stable model endpoint" grep -qF "http://loadout-manager:8801/v1" "$C"
-check "gives no password, only where it is" bash -c 'grep -q "Password: DIFY_DB_PASSWORD from docker/.env" "$1" && ! grep -q "difypassword" "$1"' _ "$C"
-check "the folders belong to the user" logged "sudo chown -R $(id -u):$(id -g) $DATA/n8n-credentials $DATA/n8n-workflows"
+check "gives no password, only where it is" bash -c 'grep -q "Password: N8N_DB_PASSWORD from docker/.env" "$1" && ! grep -q "difypassword" "$1"' _ "$C"
+# n8n is not on Dify's database network, and mounts one shared folder (compose.agentic.yml).
+check "the database is one n8n can reach" bash -c 'grep -q "Host: postgres$" "$1" && ! grep -q "Host: dify-db" "$1"' _ "$C"
+check "...with a user that init.sql creates" grep -q "^CREATE DATABASE n8n OWNER n8n;" "$REPO/configs/postgres/init.sql.template"
+check "n8n mounts the folder the notes name" grep -qF -- "- /data/n8n-files:/files" "$REPO/docker/compose.agentic.yml"
+check "file triggers watch folders n8n has" bash -c 'grep -q "Trigger: Local File Trigger" "$1" && ! grep "Trigger: .*File" "$1" | grep -qv "watch /files/"' _ "$W"
+check "the workflow notes name no fixed model" bash -c 'grep -q kovati-chat "$1" && ! grep -qi qwen "$1"' _ "$W"
+check "training goes through a loadout" grep -q "POST /activate/training-lora-text" "$W"
+check "...that exists" grep -q "^  training-lora-text:" "$REPO/loadout-manager/profiles.yaml"
+check "...after a stop, and looks at the container only after the switch" bash -c '
+    [ "$(grep -oE "POST /stop|POST /activate/training-lora-text|\"switching\" is false|status=exited" "$1" | sed "/status=exited/q" | tr "\n" "|")" = \
+        "POST /stop|\"switching\" is false|POST /activate/training-lora-text|\"switching\" is false|status=exited|" ]' _ "$W"
+check "no step uses what the stack doesn't have" bash -c '! grep -E "Docker Run|Real-ESRGAN|LLM vision|training queue|/data/documents" "$1"' _ "$W"
+# Text in double braces is an expression to n8n when it is pasted into a node.
+check "no command has double braces" bash -c '! grep -F "{{" "$1"' _ "$W"
+N8N_DIRS="$DATA/n8n-credentials $DATA/n8n-workflows"
+run setup-phase08 SUDO_UID= SUDO_GID=
+if [ "$(id -u)" != 0 ]; then
+    check "the folders belong to the user" logged "sudo chown -R $(id -u):$(id -g) $N8N_DIRS"
+fi
+run setup-phase08 SUDO_UID=1234 SUDO_GID=1235
+check "under sudo, the folders belong to the user behind it" logged "sudo chown -R 1234:1235 $N8N_DIRS"
+run setup-phase08 SUDO_UID=0 SUDO_GID=0
+check "as plain root, ownership is left alone" not_logged "sudo chown"
 printf 'WORKSTATION_HOST=box.example\n' > "$COPY/docker/.env"
 run setup-phase08
 check "again, with a host in docker/.env: exit 0" [ "$RC" -eq 0 ]
@@ -484,6 +506,10 @@ check "a project path with a space is refused" ran 1 "contains whitespace"
 echo "set -u: deploy-phase09, 10, 12"
 rm -f "$T/docker/.env"
 urun deploy-phase09;                 check "09 without docker/.env: says what to run" ran 1 "init-secrets.sh"
+printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\nN8N_DB_PASSWORD=cccccccccccccccccccc\n' > "$T/docker/.env"
+mkdir "$T/configs/postgres/init.sql"
+urun deploy-phase09;                 check "09 with init.sql as a directory: warns against new secrets" ran 1 "Do not run init-secrets.sh without an"
+rmdir "$T/configs/postgres/init.sql"
 : > "$T/docker/.env"
 echo "-- fake" > "$T/configs/postgres/init.sql"
 urun deploy-phase09;                 check "09 with an empty docker/.env" ran 0 "Setup Complete"
@@ -515,6 +541,12 @@ check "10: a running container of another project is kept" ran 1 "REFUSING to re
 urun deploy-phase12 STUB_ORPHAN=piper REMOVE_ORPHAN_FORCE=1
 check "12: REMOVE_ORPHAN_FORCE removes it" ran 0 "Removing orphaned container piper"
 urun deploy-phase10;                 check "10 with an empty docker/.env" ran 0 "Setup Complete"
+# The GPU (12239) and Node Exporter Full (1860) dashboards are provisioned from
+# configs/grafana/provisioning/dashboards/json/; only 893 is a manual import.
+check "10: only dashboard 893 is to be imported by hand" has "Import → ID 893"
+check "...not 12239 or 1860" eval '! grep -qE "ID (12239|1860)" <<<"$OUT"'
+check "validate-phase10 asks to import only 893" eval \
+    '! grep -qE "ID (12239|1860)" "$REPO/scripts/validate-phase10.sh" && grep -qF "Import → ID 893" "$REPO/scripts/validate-phase10.sh"'
 urun deploy-phase10 PHASE10_TIMEOUT=soon
 check "10: a timeout that is a word is warned about" ran 0 "PHASE10_TIMEOUT is not a whole number"
 urun deploy-phase12;                 check "12 with an empty docker/.env" ran 0 "Setup Complete"

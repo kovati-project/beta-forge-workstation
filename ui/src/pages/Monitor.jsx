@@ -31,6 +31,8 @@ function Overview({ alerts }) {
     saveRange(window.localStorage, next);
   };
 
+  const vramTotal = Math.max(0, ...Object.values(live.gpu || {}).map((g) => g?.vram_total_gb || 0));
+
   return (
     <div className="monitor-overview">
       <AlertSummary alerts={alerts} />
@@ -40,7 +42,7 @@ function Overview({ alerts }) {
       </Panel>
 
       <Panel title="Resource history" subtitle="From Prometheus; one range for every graph">
-        <ResourceHistory range={range} onRangeChange={changeRange} />
+        <ResourceHistory range={range} onRangeChange={changeRange} vramTotal={vramTotal} />
       </Panel>
 
       <Panel title="Monitors" subtitle="Live status">

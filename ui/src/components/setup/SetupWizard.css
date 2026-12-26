@@ -8,16 +8,23 @@
   color: var(--text);
 }
 
+/* The step, with Back and Skip beside it. They go under it when they do not fit
+   there, at any width, so nothing is pushed off the screen. */
 .setup-wizard-main {
   flex: 1;
   display: flex;
+  flex-wrap: wrap;
+  align-content: center;
   align-items: center;
   justify-content: center;
   padding: 2rem;
 }
 
+/* The step needs 40rem for buttons to stay beside it. The large grow factor gives
+   it the spare room first, up to 700px; .step-back gets the rest. */
 .setup-step {
-  width: 100%;
+  flex: 100 1 40rem;
+  min-width: 0;
   max-width: 700px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -64,12 +71,13 @@
   border-color: var(--cyan);
 }
 
-.btn-primary:hover:not(:disabled) {
+.btn-primary:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--cyan-a80);
   transform: translateY(-1px);
 }
 
-.btn-primary:disabled {
+.btn-primary:disabled,
+.btn-primary[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -342,7 +350,8 @@
 
 .profiles-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  /* 250px holds a title beside the "Recommended" badge. */
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
   gap: 1rem;
   margin: 2rem 0;
 }
@@ -388,7 +397,11 @@
   outline-offset: 2px;
 }
 
+/* 20rem is what Back and Skip need beside the step, on two lines; they grow up
+   to one line when there is room. */
 .step-back {
+  flex: 1 1 20rem;
+  max-width: max-content;
   margin-top: 1rem;
 }
 
@@ -505,4 +518,38 @@
   padding: 0.75rem 1rem;
   margin: 1rem 0;
   word-break: break-word;
+}
+
+/* Phones: less space around the step, and a secret's value under its name. */
+@media (max-width: 600px) {
+  .setup-wizard-main {
+    padding: 1rem;
+  }
+
+  .setup-step {
+    padding: 1.25rem;
+  }
+
+  .step-actions {
+    flex-wrap: wrap;
+  }
+
+  .completion-banner {
+    margin: -1.25rem -1.25rem 1.25rem;
+    padding: 1.25rem;
+  }
+
+  .completion-banner h2 {
+    font-size: var(--fs-3xl);
+  }
+
+  .secret-item {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .secret-key {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
+  }
 }
