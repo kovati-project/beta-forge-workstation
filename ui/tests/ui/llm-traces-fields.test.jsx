@@ -36,4 +36,21 @@ describe('LLM traces fields', () => {
     expect(values).toEqual([JSON.stringify(messages), '—']);
     expect(item.querySelector('.time').textContent).toBe('—');
   });
+
+  it('a trace without a latency or with a time it cannot read still shows', async () => {
+    const { item, values } = await openTrace({ latency: null, timestamp: 'garbage' });
+    expect(item.querySelector('.latency').textContent).toBe('—');
+    expect(item.querySelector('.time').textContent).toBe('—');
+    expect(values[0]).toBe('What is new?');
+  });
+
+  it('hides a revealed prompt again when its row is closed', async () => {
+    const { item } = await openTrace();
+    expect(item.textContent).toContain('What is new?');
+    const row = item.querySelector('.trace-row');
+    await act(async () => { fireEvent.click(row); });
+    await act(async () => { fireEvent.click(row); });
+    expect(within(item).getByRole('button', { name: 'Reveal' })).toBeTruthy();
+    expect(item.textContent).not.toContain('What is new?');
+  });
 });
