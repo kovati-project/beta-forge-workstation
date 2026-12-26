@@ -10,12 +10,12 @@ Compared with `ui/src/` (router in `ui/src/App.jsx`, `ui/src/pages/Resources.jsx
 |---|---|---|---|---|
 | 2. Layout | 2 | 0 | 0 | 0 |
 | 3. Models tab | 0 | 5 | 4 | 0 |
-| 4. Datasets tab | 1 | 1 | 5 | 0 |
+| 4. Datasets tab | 0 | 0 | 7 | 0 |
 | 5. Checkpoints tab | 0 | 0 | 4 | 0 |
 | 6. Vectors tab | 3 | 1 | 2 | 0 |
 | 7. Storage tab | 3 | 4 | 0 | 0 |
 | 8. API dependencies | 5 | 2 | 5 | 0 |
-| **Total** | 14 | 13 | 20 | 0 |
+| **Total** | 13 | 12 | 22 | 0 |
 
 Not built:
 - Dataset and checkpoint listing (no route; the tabs say so, PR #240): no issue.
@@ -122,11 +122,11 @@ Source: `GET /api/storage/buckets/training` (MinIO bucket listing). **[Not built
 └──────────────────────────────────────────────────────────┘
 ```
 
-`border: 2px dashed --border2`, `border-radius: 6px`. Drag-over state: `border-color: --cyan`, `background: --cyan-dim`. **[Built]** drop zone plus a file picker for the keyboard (#288), `ui/src/components/DatasetsTab.jsx`
+`border: 2px dashed --border2`, `border-radius: 6px`. Drag-over state: `border-color: --cyan`, `background: --cyan-dim`. **[Not built]** the drop zone and file picker were removed in #709
 
 Upload uses multipart form to `POST /api/storage/upload` with a `path` parameter (user selects destination: text/formatted or images). **[Not built]** the route does not exist, and the Datasets tab no longer shows an upload control (removed in #709).
 
-Progress bar shown per file: `VBar` component at 0-100% driven by XHR `upload.onprogress`. **[Changed]** a spinner, then one result line per file (#288); no progress bar
+Progress bar shown per file: `VBar` component at 0-100% driven by XHR `upload.onprogress`. **[Not built]** the upload spinner and result lines were removed in #709
 
 ### File Browser
 
