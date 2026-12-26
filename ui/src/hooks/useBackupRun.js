@@ -6,6 +6,10 @@ export const BACKUP_CONFIRM_TITLE = 'Run a backup now?';
 export const BACKUP_CONFIRM = 'It backs up volumes, service data, databases '
   + 'and configs to the backup destination and can take several minutes.';
 
+// The caller that last followed a run. A page opened while one runs follows it
+// too: only the newest one reports, so the result is not said twice.
+let newest = null;
+
 // The state behind every "Run Backup" button: asks first, streams the run's log,
 // and keeps the log and its result ({ tone, text, items }) after it ends. If a
 // backup is already running on the server when the page opens, it follows that
@@ -18,11 +22,12 @@ export function useBackupRun({ onFinished } = {}) {
   useEffect(() => { finished.current = onFinished; }, [onFinished]);
   const busy = useRef(false);
   const alive = useRef(true);
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
 
   const go = useCallback(async (attach) => {
     if (busy.current) return;
     busy.current = true;
+    newest = alive;
     setRunning(true);
     setLines([]);
     setNotice(null);
@@ -31,11 +36,18 @@ export function useBackupRun({ onFinished } = {}) {
       onLine: (line) => { if (alive.current) setLines((prev) => [...prev, line]); },
     });
     busy.current = false;
-    if (!alive.current) return;
+    if (!alive.current) {
+      // null: the server's result line says neither way (backupRun.js).
+      const { tone, text, items = [] } = result.notice || {};
+      if (newest === alive && text && tone !== 'ok') {
+        notifyIfGone([`Backup: ${text}`, items.join('; ')].filter(Boolean).join(' '), { kind: tone === 'fail' ? 'error' : 'warning' });
+      }
+      return;
+    }
     setNotice(result.notice);
     setRunning(false);
     if (finished.current) await finished.current(result);
-  }, []);
+  }, [notifyIfGone]);
 
   const start = useCallback(async () => {
     if (busy.current) return;

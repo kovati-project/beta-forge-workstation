@@ -135,6 +135,8 @@ export function OperationsPanel() {
     setActionInProgress(null);
   };
 
+  const { confirm, notifyIfGone } = useDialogs();
+
   // Run one action; `notice` says what happened, `error` says what went wrong.
   // successMessage returns a string or { tone: 'ok' | 'warn' | 'fail', text, items }.
   const runAction = async (key, action, successMessage) => {
@@ -148,8 +150,13 @@ export function OperationsPanel() {
       setNotice(typeof msg === 'string' ? { tone: 'ok', text: msg, items: [] } : msg);
     } catch (err) {
       const busy = busyText(err);
-      if (busy) setNotice({ tone: 'warn', text: busy, items: [] });
-      else setError(err.message);
+      if (busy) {
+        setNotice({ tone: 'warn', text: busy, items: [] });
+        notifyIfGone(`Images were not updated. ${busy}`, { kind: 'warning' });
+      } else {
+        setError(err.message);
+        notifyIfGone(`Image update failed: ${err.message}`, { kind: 'error' });
+      }
     } finally {
       setActionInProgress(null);
     }
@@ -157,8 +164,6 @@ export function OperationsPanel() {
 
   // The same run, confirmation, log and result as the Backups and Storage pages.
   const backup = useBackupRun();
-
-  const { confirm } = useDialogs();
 
   const handleImageUpdate = async () => {
     if (!(await confirm({
