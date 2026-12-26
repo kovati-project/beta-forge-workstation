@@ -140,12 +140,14 @@ describe('Admin > Users: a save answered after its form was left', () => {
   it('the second form stays busy with its own save when the first one is answered', async () => {
     const first = held();
     const second = held();
-    const { api, press, row, editForm } = await open('users', {
+    const { api, press, row, editForm, field } = await open('users', {
       ...both, 'PATCH /api/admin/users/7': first.handler, 'PATCH /api/admin/users/8': second.handler,
     });
     await press('Edit', 0, row('alice'));
+    type(field('Email'), 'new@example.org');
     await press('Save', 1);
     await press('Edit', 1, row('bo'));
+    type(field('Email'), 'new@example.org');
     await press('Save', 2);
     await first.answer(api, USER, 1);
     expect(within(editForm()).getByRole('button', { name: 'Saving…' }).disabled).toBe(true);
@@ -153,10 +155,36 @@ describe('Admin > Users: a save answered after its form was left', () => {
     expect(editForm()).toBeNull();
   });
 
+  it('each user is blocked until their own save is answered', async () => {
+    const first = held();
+    const second = held();
+    const { api, press, row, editForm, field } = await open('users', {
+      ...both, 'PATCH /api/admin/users/7': first.handler, 'PATCH /api/admin/users/8': second.handler,
+    });
+    const opens = async (name, stillHeld) => {
+      await press('Edit', stillHeld, row(name));
+      return editForm()?.querySelector('h3').textContent === `Edit ${name}`;
+    };
+    await press('Edit', 0, row('alice'));
+    type(field('Email'), 'new@example.org');
+    await press('Save', 1);
+    await press('Edit', 1, row('bo'));
+    type(field('Email'), 'new-bo@example.org');
+    await press('Save', 2);
+    expect(await opens('alice', 2)).toBe(false);
+    await second.answer(api, BO, 1);
+    expect(await opens('alice', 1)).toBe(false);
+    expect(notices()).toEqual(['alice is still being saved. Try again in a moment.']); // once, not twice
+    expect(await opens('bo', 1)).toBe(true);
+    await first.answer(api, USER);
+    expect(await opens('alice', 0)).toBe(true);
+  });
+
   it('a refusal after Cancel is a notice', async () => {
     const save = held();
-    const { api, press, row, editForm } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
+    const { api, press, row, editForm, field } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
     await press('Edit', 0, row('alice'));
+    type(field('Email'), 'new@example.org');
     await press('Save', 1);
     await press('Cancel', 1, row('alice'));
     await save.answer(api, error(400, 'email is taken'));
@@ -183,8 +211,9 @@ describe('Admin > Users: a save answered after its form was left', () => {
 
   it('the same user can be opened again after a refusal, without the error in another form', async () => {
     const save = held();
-    const { api, press, row, editForm } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
+    const { api, press, row, editForm, field } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
     await press('Edit', 0, row('alice'));
+    type(field('Email'), 'new@example.org');
     await press('Save', 1);
     await save.answer(api, error(400, 'email is taken'));
     expect(within(editForm()).getByRole('alert').textContent).toBe('email is taken');
@@ -196,8 +225,9 @@ describe('Admin > Users: a save answered after its form was left', () => {
 
   it('a refusal after leaving the Admin page is still told', async () => {
     const save = held();
-    const { api, press, row } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
+    const { api, press, row, field } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
     await press('Edit', 0, row('alice'));
+    type(field('Email'), 'new@example.org');
     await press('Save', 1);
     await act(async () => { window.location.hash = '#/help'; });
     await settle(api, { held: 1 });
@@ -296,6 +326,7 @@ describe('Admin forms: sending', () => {
     }],
     ['Edit user', 'users', 'PATCH /api/admin/users/7', 'Saving…', async (p) => {
       await p.press('Edit', 0, p.row('alice'));
+      type(p.field('Email'), 'new@example.org');
       return { send: 'Save', form: p.editForm };
     }],
     ['Generate key', 'keys', 'POST /api/keys/generate', 'Generating…', async (p) => {
