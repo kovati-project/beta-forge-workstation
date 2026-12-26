@@ -316,6 +316,19 @@ def _clean_stored(raw: Dict) -> Dict:
     cfg = default_config(provider)
     allowed = set(COMMON_FIELDS) | set(PROVIDER_FIELDS[provider])
     cfg.update({k: v for k, v in raw.items() if k in allowed})
+    # A file written before _merge refused unpaired surrogates: no answer or
+    # request can be encoded with one. Replaced, so the config can be read and
+    # corrected; a key with characters replaced would be a different key, so it
+    # is dropped and api_key_set says to enter it again.
+    for field, value in cfg.items():
+        if not isinstance(value, str) or providers.well_formed(value) == value:
+            continue
+        if field == "api_key":
+            warn_occasionally(logger, "A saved assistant API key holds an unpaired surrogate "
+                                      "and is ignored; enter the API key again")
+            cfg[field] = ""
+        else:
+            cfg[field] = providers.well_formed(value)
     return cfg
 
 
@@ -559,6 +572,12 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
     unknown = set(update) - set(COMMON_FIELDS) - set(PROVIDER_FIELDS[provider])
     if unknown:
         raise ValueError(f"unknown setting(s) {sorted(unknown)} for provider '{provider}'")
+    # Half a surrogate pair parses from JSON but cannot be encoded again, so a
+    # saved one would fail every later read. The value is not repeated back.
+    for field, value in update.items():
+        if isinstance(value, str) and providers.well_formed(value) != value:
+            raise ValueError(f"{field} holds an unpaired surrogate (half of a character); "
+                             "enter it again")
     cfg["provider"] = provider
 
     if "base_url" in update:
