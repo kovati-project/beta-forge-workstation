@@ -167,16 +167,30 @@ def test_idle_is_not_blocked_by_missing_telemetry(lm):
     assert lm.activate("idle").status_code == 200
 
 
+def _undeclare(h, monkeypatch, name):
+    del h.profiles[name]["vram_required_gb"]
+    monkeypatch.setattr(h.main, "load_profiles", lambda: h.profiles)
+
+
 @pytest.mark.parametrize("name", ["inference-pair-a", "inference-pair-b"])
-def test_telemetry_unavailable_fails_closed_without_declared_requirement(lm, name):
+def test_telemetry_unavailable_fails_closed_without_declared_requirement(lm, monkeypatch, name):
+    """Nothing after the telemetry check refuses such a profile."""
+    _undeclare(lm, monkeypatch, name)
     lm.telemetry_down()
     r = lm.activate(name)
     assert is_4xx(r)
-    assert lm.docker.starts == []
+    assert_nothing_happened(lm)
 
 
 @pytest.mark.parametrize("name", ["inference-pair-a", "inference-pair-b"])
-def test_low_vram_refused_without_declared_requirement(lm, name):
+def test_without_declared_requirement_only_telemetry_is_checked(lm, monkeypatch, name):
+    _undeclare(lm, monkeypatch, name)
+    lm.set_free(0.5)
+    assert lm.activate(name).status_code == 200
+
+
+@pytest.mark.parametrize("name", ["inference-pair-a", "inference-pair-b"])
+def test_low_vram_refused_for_an_inference_pair(lm, name):
     lm.set_free(0.5)  # essentially no VRAM anywhere
     r = lm.activate(name)
     assert is_4xx(r)
