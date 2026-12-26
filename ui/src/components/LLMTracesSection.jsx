@@ -5,6 +5,18 @@ import './LLMTracesSection.css';
 
 export const TRACE_FILTER_DEBOUNCE_MS = 300;
 
+// GET /api/traces passes Langfuse's traces on: input and output are whatever was
+// logged, a text or JSON (chat messages).
+const asText = (value) => {
+  if (value === null || value === undefined) return '—';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+};
+
+const dateOf = (trace) => {
+  const date = new Date(trace.timestamp ?? NaN);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
 export function LLMTracesSection() {
   const [traces, setTraces] = useState([]);
   const [unavailable, setUnavailable] = useState(null);
@@ -101,6 +113,7 @@ export function LLMTracesSection() {
         <div className="traces-list">
           {traces.map((trace) => {
             const latencyColor = getLatencyColor(trace.latency);
+            const date = dateOf(trace);
             const isExpanded = expandedId === trace.id;
             const isRevealed = revealedId === trace.id;
 
@@ -108,12 +121,15 @@ export function LLMTracesSection() {
               <div key={trace.id} className="trace-item">
                 <button
                   className={`trace-row ${isExpanded ? 'expanded' : ''}`}
-                  onClick={() =>
-                    setExpandedId(isExpanded ? null : trace.id)
-                  }
+                  onClick={() => {
+                    setExpandedId(isExpanded ? null : trace.id);
+                    setRevealedId(null); // a row that is opened again starts hidden
+                  }}
                 >
                   <span className="toggle">{isExpanded ? '▾' : '▸'}</span>
-                  <span className="time">{trace.time}</span>
+                  <span className="time" title={date?.toLocaleString()}>
+                    {date ? date.toLocaleTimeString('en-US', { hour12: false }) : '—'}
+                  </span>
                   <span className="model">{trace.model}</span>
                   <span className="tokens" title="Prompt tokens">
                     {trace.prompt_tokens?.toLocaleString() ?? '—'} in
@@ -122,7 +138,7 @@ export function LLMTracesSection() {
                     {trace.completion_tokens?.toLocaleString() ?? '—'} out
                   </span>
                   <span className={`latency latency-${latencyColor.slice(2)}`}>
-                    {trace.latency.toFixed(2)}s
+                    {typeof trace.latency === 'number' ? `${trace.latency.toFixed(2)}s` : '—'}
                     {trace.latency > 5 ? ' ⚠' : ''}
                   </span>
                   <span className="score">{trace.score || '—'}</span>
@@ -134,7 +150,7 @@ export function LLMTracesSection() {
                       <span className="detail-label">Prompt:</span>
                       <span className={`detail-value ${isRevealed ? 'revealed' : 'redacted'}`}>
                         {isRevealed
-                          ? trace.prompt
+                          ? asText(trace.input)
                           : '██████████████████ (hidden: press Reveal)'}
                       </span>
                       <button
@@ -149,7 +165,7 @@ export function LLMTracesSection() {
                       <span className="detail-label">Completion:</span>
                       <span className={`detail-value ${isRevealed ? 'revealed' : 'redacted'}`}>
                         {isRevealed
-                          ? trace.completion
+                          ? asText(trace.output)
                           : '██████████████████'}
                       </span>
                     </div>

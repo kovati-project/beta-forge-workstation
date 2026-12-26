@@ -352,6 +352,14 @@ step in [docs/runbooks/caddy-subpaths.md](docs/runbooks/caddy-subpaths.md):
 
 ---
 
+## Configuration
+
+Settings and secrets live in `docker/.env`; [`docker/.env.example`](docker/.env.example)
+describes them. Environment settings of the Loadout Manager and MCP servers that
+`docker/.env` does not reach are listed in [docs/configuration.md](docs/configuration.md).
+
+---
+
 ## Changing the workstation host
 
 Every browser-facing URL that carries the host (the SearXNG `base_url`, OAuth
