@@ -58,7 +58,7 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 
 ## Deployment scripts
 
-`bash scripts/<name>.sh --help` (or `-h`) prints a usage text and changes nothing. **Not in every script yet:** those in the `NOT_DONE` list of `scripts/tests/test-script-help.sh` do not look for it, so `--help` runs them. A new script uses `scripts/lib/args.sh`; CI runs that test over every `scripts/*.sh`.
+`bash scripts/<name>.sh --help` (or `-h`) prints a usage text and changes nothing. **Not in every script yet:** those in the `NOT_DONE` list of `scripts/tests/test-script-help.sh` do not look for it, so `--help` runs them. A new script uses `scripts/lib/args.sh`; CI runs that test over every `scripts/*.sh`. It also needs a test that runs it, named in `scripts/tests/check_scripts_tested.py`, or a line there saying why it has none.
 
 ### Orchestration
 
