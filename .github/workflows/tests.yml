@@ -243,6 +243,21 @@ jobs:
         run: |
           docker run --rm --entrypoint amtool -v "$PWD/configs/alertmanager:/work:ro" \
             prom/alertmanager:v0.35.1 check-config /work/alertmanager.yml
+      # The optional collectors work with the container's dropped capabilities.
+      - name: node-exporter exports what the host dashboard needs
+        run: |
+          compose=(docker compose -f docker/compose.monitoring.yml)
+          "${compose[@]}" up -d --no-deps --wait --wait-timeout 90 node-exporter
+          curl -fsS --max-time 20 http://127.0.0.1:9100/metrics > metrics.txt
+          for metric in node_processes_state node_processes_pids node_processes_max_processes \
+              node_processes_threads node_processes_max_threads node_tcp_connection_states; do
+            grep -q "^$metric[{ ]" metrics.txt || { echo "missing: $metric"; exit 1; }
+          done
+          for collector in processes tcpstat; do
+            grep -qF "node_scrape_collector_success{collector=\"$collector\"} 1" metrics.txt ||
+              { echo "collector failed: $collector"; exit 1; }
+          done
+          "${compose[@]}" rm -sf node-exporter
 
   ui:
     name: ui (vite build)
