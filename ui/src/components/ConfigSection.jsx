@@ -16,7 +16,7 @@ const trainingJobs = (affects) => affects.filter((s) => TRAINING_JOBS.includes(s
 
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
   const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null);
@@ -91,8 +91,13 @@ export function ConfigSection({ isAppliance }) {
       await reloadAndTell();
     } catch (err) {
       const refused = busyText(err);
-      if (refused) setBusy(refused);
-      else setError(`Failed to save ${key}: ${err.message}`);
+      if (refused) {
+        setBusy(refused);
+        notifyIfGone(`${key} was not saved. ${refused}`, { kind: 'warning' });
+      } else {
+        setError(`Failed to save ${key}: ${err.message}`);
+        notifyIfGone(`Failed to save ${key}: ${err.message}`, { kind: 'error' });
+      }
     } finally {
       setSaving(null);
     }

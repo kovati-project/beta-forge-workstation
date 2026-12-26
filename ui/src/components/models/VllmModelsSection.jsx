@@ -18,7 +18,7 @@ export function VllmModelsSection({ refreshKey, dl }) {
   const [loadTarget, setLoadTarget]   = useState({});     // { modelName: slotKey }
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [loadingModel, setLoadingModel] = useState(null); // model being loaded (#288)
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
 
   const failed = useDeliveredFailure(); // the list, read again after an action
   const { deliver, forget } = failed;
@@ -78,7 +78,9 @@ export function VllmModelsSection({ refreshKey, dl }) {
       await activateVllmModel(slot, modelName);
       await loadVllm(true);
     } catch (e) {
-      setLoadError(`${modelName} → ${SLOT_LABELS[slot] || slot}: ${e.message}`);
+      const message = `${modelName} → ${SLOT_LABELS[slot] || slot}: ${e.message}`;
+      setLoadError(message);
+      notifyIfGone(`Load failed: ${message}`, { kind: 'error' });
     } finally {
       setActivating(null);
       setLoadingModel(null);
