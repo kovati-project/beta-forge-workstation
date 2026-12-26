@@ -171,6 +171,7 @@ def _build_pynvml_stub() -> types.ModuleType:
     m.nvmlDeviceGetTemperature = lambda h, kind: 40
     m.nvmlDeviceGetPowerUsage = lambda h: 100_000
     m.nvmlDeviceGetPciInfo = lambda h: SimpleNamespace(busId=b"0000:00:00.0")
+    m.nvmlDeviceGetName = lambda h: "NVIDIA RTX A5500"
     return m
 
 

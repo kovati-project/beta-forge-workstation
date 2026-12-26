@@ -33,6 +33,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
+from . import limits
 from .json_depth import MAX_DEPTH, too_deep
 from .secrets import blank_forms, in_turn, known_secrets
 from .url_mask import (echo_forms, parseable, request_logged_as, requestable,
@@ -124,7 +125,8 @@ def require_url(url: str) -> None:
 
 
 def validate_region(region: Any) -> str:
-    if not isinstance(region, str) or not REGION_RE.fullmatch(region.strip()):
+    if (not isinstance(region, str) or len(region) > limits.MAX_REGION
+            or not REGION_RE.fullmatch(region.strip())):
         raise ValueError("region must be an AWS region name such as us-east-1 or eu-central-1")
     return region.strip()
 

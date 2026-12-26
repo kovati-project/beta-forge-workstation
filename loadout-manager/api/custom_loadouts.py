@@ -35,7 +35,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
-from . import yaml_load
+from . import limits, yaml_load
 from .env_number import env_number
 from .json_depth import TOO_DEEP, too_deep
 
@@ -268,6 +268,9 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
     elif not isinstance(exclusive, list):
         errors.append("exclusive_gpus must be a list of GPU indices")
         exclusive_set = set(union)
+    elif len(exclusive) > limits.MAX_LIST_ITEMS:    # repeats would be saved as sent
+        errors.append(f"exclusive_gpus has more than {limits.MAX_LIST_ITEMS} entries")
+        exclusive_set = set(union)
     else:
         exclusive_set = {str(g) for g in exclusive}
         bad = sorted(exclusive_set - union, key=lambda g: (len(g), g))
@@ -305,6 +308,9 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
     declared = spec.get("incompatible_with") or []
     if not isinstance(declared, list) or not all(isinstance(n, str) for n in declared):
         errors.append("incompatible_with must be a list of loadout names")
+        declared = []
+    elif len(declared) > limits.MAX_LIST_ITEMS:     # repeats would be saved as sent
+        errors.append(f"incompatible_with has more than {limits.MAX_LIST_ITEMS} entries")
         declared = []
     declared = [n for n in declared if n not in RETIRED or n in builtins or n in others]
     all_names = set(builtins) | set(others)
