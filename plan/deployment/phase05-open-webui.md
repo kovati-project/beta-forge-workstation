@@ -41,7 +41,7 @@ The script:
 
 Open `http://10.10.10.2:3000` in a browser.
 
-Sign in as `WEBUI_ADMIN_EMAIL` (default `admin@kovati.local`) with the initial `WEBUI_ADMIN_PASSWORD` from `docker/.env`, or with your existing account. If no password was set, the first sign-up becomes admin, so register at once.
+Sign in as `WEBUI_ADMIN_EMAIL` (default `admin@kovati.local`) with the initial `WEBUI_ADMIN_PASSWORD` from `docker/.env`, or with your existing account. If no password was set, the first sign-up becomes admin, so register at once. After that, `ENABLE_SIGNUP=false` in `docker/compose.webui.yml` turns sign-up off: an admin creates further accounts in Admin Panel → Users.
 
 ---
 

@@ -36,7 +36,7 @@ jobs:
   attacks:
     name: build + attack tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       COMPOSE: docker compose -f docker/compose.agentic.yml --profile code-exec
       # Throwaway runner, not a secret: the token the containers and tests share.
@@ -60,12 +60,17 @@ jobs:
 
       # The browser proxy (docker/mcp/browser/auth-proxy.mjs) is node and its
       # tests skip without it, so a missing node must fail here.
+      # This run also records coverage of the Python server code (#682, settings
+      # and floor in docker/mcp/.coveragerc); the report is near the end of the job.
       - name: auth unit tests (no container)
+        id: unit
         run: |
           node --version
-          python -m pytest -v docker/mcp/fetch/tests docker/mcp/code-exec/tests/test_auth.py \
+          python -m pytest -v --cov --cov-config=docker/mcp/.coveragerc --cov-report= --cov-fail-under=0 \
+            docker/mcp/fetch/tests docker/mcp/code-exec/tests/test_auth.py \
             docker/mcp/code-exec/tests/test_sweep.py docker/mcp/code-exec/tests/test_run_limits.py \
-            docker/mcp/code-exec/tests/test_launcher.py \
+            docker/mcp/code-exec/tests/test_launcher.py docker/mcp/code-exec/tests/test_settings.py \
+            docker/mcp/code-exec/tests/test_sandbox.py \
             docker/mcp/browser/tests/test_browser_auth_proxy.py docker/mcp/browser/tests/test_browser_egress_proxy.py \
             docker/mcp/filesystem/tests
 
@@ -200,6 +205,27 @@ jobs:
               -e MCP_FILESYSTEM_TOKEN -e MCP_BROWSER_TOKEN -e MCP_CODE_EXEC_TOKEN -e MCP_FETCH_TOKEN \
               --entrypoint node kovati/mcp-browser:v0.0.83-auth2-egress2 - < docker/mcp/browser/tests/token_probe.js
           done
+
+      # After the container tests, so that a drop in coverage never stops them.
+      - name: coverage report and floor (unit tests)
+        id: coverage
+        if: ${{ !cancelled() && steps.unit.outcome == 'success' }}
+        run: |
+          mkdir -p mcp-coverage
+          rc=0
+          python -m coverage report --rcfile=docker/mcp/.coveragerc --format=markdown --sort=cover > mcp-coverage/summary.md || rc=$?
+          python -m coverage html --rcfile=docker/mcp/.coveragerc -q -d mcp-coverage/html --fail-under=0
+          cat mcp-coverage/summary.md
+          { echo '## MCP servers coverage (Python, unit tests only)'; cat mcp-coverage/summary.md; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" = 2 ]; then
+            echo '::error::MCP server coverage is below its floor (fail_under in docker/mcp/.coveragerc). Test what this change added or stopped testing; the least covered files are first in the table. Do not lower the floor.'
+          fi
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.coverage.outcome != 'skipped' }}
+        with:
+          name: coverage-mcp
+          path: mcp-coverage
 
       - name: logs
         if: always()

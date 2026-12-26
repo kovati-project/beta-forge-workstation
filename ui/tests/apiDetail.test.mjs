@@ -7,7 +7,7 @@ import { test } from 'node:test';
 
 // Imported for the side-effect-free helpers only; fetch is stubbed per test.
 import {
-  deleteStorageFile, deleteVectorCollection, reEmbedCollection, activateVllmModel,
+  deleteStorageFile, deleteVectorCollection, activateVllmModel,
 } from '../src/utils/resourcesAPI.js';
 import { setupAPI } from '../src/utils/setupAPI.js';
 
@@ -37,13 +37,6 @@ test('delete collection shows the server detail, with a status fallback', async 
   await assert.rejects(deleteVectorCollection('docs'), { message: 'Collection is in use by open-webui' });
   stubFetch(502, undefined);
   await assert.rejects(deleteVectorCollection('docs'), { message: 'Failed to delete collection (HTTP 502)' });
-  restore();
-});
-
-test('re-embed shows the server detail', async () => {
-  const restore = quiet();
-  stubFetch(503, { detail: 'Embedding service is not running' });
-  await assert.rejects(reEmbedCollection('docs'), { message: 'Embedding service is not running' });
   restore();
 });
 

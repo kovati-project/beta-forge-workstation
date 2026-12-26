@@ -17,8 +17,11 @@ import sys
 import seccomp
 
 MiB = 1024 * 1024
+MAX_CPU_SECONDS = 3600     # the largest CODE_EXEC_MAX_TIMEOUT server.py accepts
 
 cpu = int(os.environ.pop("SANDBOX_CPU_SECONDS", "10"))
+if not 1 <= cpu <= MAX_CPU_SECONDS:
+    sys.exit("CPU limit out of range")
 LIMITS = {
     resource.RLIMIT_CPU: cpu,
     resource.RLIMIT_AS: 512 * MiB,

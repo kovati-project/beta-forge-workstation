@@ -89,8 +89,25 @@ def _oldest_is_last_by_name(d: Path):
     _write(d / ".env.bak-write-aaa222", CUT, 1_700_000_100)
 
 
+def _api_copies(**copies):
+    """Copies in env-pending/, where the loadout manager keeps its own."""
+    def build(d: Path):
+        _write(d / ".env", CUT)
+        (d / "env-pending").mkdir()
+        for suffix, (content, mtime) in copies.items():
+            where = d if suffix.startswith("host") else d / "env-pending"
+            _write(where / f".env.bak-write-{suffix}", content, mtime)
+    return build
+
+
 CASES = {
     "nothing": (_case(CUT), []),
+    "a loadout-manager copy": (_api_copies(api1=(WHOLE, 1_700_000_000)),
+                               ["env-pending/.env.bak-write-api1"]),
+    "an equal loadout-manager copy": (_api_copies(api1=(CUT, 1_700_000_000)), []),
+    "copies in both places, oldest first": (
+        _api_copies(api1=(WHOLE, 1_700_000_000), host1=(CUT, 1_700_000_100)),
+        ["env-pending/.env.bak-write-api1", ".env.bak-write-host1"]),
     "differs": (_case(CUT, write_abc123=WHOLE), [COPY]),
     "equal": (_case(CUT, write_abc123=CUT), []),
     "two equal": (_case(CUT, write_a=CUT, write_b=CUT), []),
@@ -118,7 +135,7 @@ CASES = {
 def _shell_pending(env: Path):
     """env_file_pending: the copies it lists, oldest first ([] when not pending)."""
     script = ('source "$1"; rc=0; env_file_pending "$2" || rc=$?; '
-              '(( rc )) || printf "%s\\n" "${ENV_FILE_PENDING[@]##*/}"; exit $rc')
+              '(( rc )) || printf "%s\\n" "${ENV_FILE_PENDING[@]#"${2%/*}/"}"; exit $rc')
     run = subprocess.run(["bash", "-c", script, "_", str(LIB), str(env)],
                          capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
     names = run.stdout.split()
@@ -338,9 +355,11 @@ def test_the_compose_runner_of_the_switch_refuses_on_its_own(pending):
     main = pending.lm.main
     from api.envfile import EnvPendingError
     with pytest.raises(EnvPendingError):
-        asyncio.run(main._run_blocking(main._compose("compose.inference.yml") + ["up", "-d"]))
+        asyncio.run(main.switch_steps._run_blocking(
+            main.switch_steps._compose("compose.inference.yml") + ["up", "-d"]))
     assert pending.docker.calls == []
-    asyncio.run(main._run_blocking(main._compose("compose.inference.yml") + ["down"]))
+    asyncio.run(main.switch_steps._run_blocking(
+        main.switch_steps._compose("compose.inference.yml") + ["down"]))
     assert len(pending.docker.downs) == 1
 
 
@@ -634,7 +653,7 @@ def test_a_newer_last_error_is_not_overwritten_by_the_rewording(main_module, mon
     def meanwhile():
         main.state["last_error"] = newer
 
-    monkeypatch.setattr(main, "_env_write_pending_state", meanwhile)
+    monkeypatch.setattr(main.switch_steps, "_env_write_pending_state", meanwhile)
     main._supersede_pending_error()
     assert main.state["last_error"] is newer
 
@@ -717,7 +736,7 @@ _REGEX = "a regex match position, starts nothing"
 _LOCKED = "service_locks.run: runs a coroutine under a lock; what that launches is listed or gated"
 LAUNCHES = {
     ("api/secrets.py", "start_process", "asyncio.create_subprocess_exec"): (1, _GATE),
-    ("main.py", "_run_in_group", "subprocess.Popen"):
+    ("api/switch_steps.py", "_run_in_group", "subprocess.Popen"):
         (1, "the runner of _run_blocking, which asks first (checked below)"),
     ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
     ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
@@ -865,14 +884,14 @@ def test_every_launch_site_is_listed():
 
 
 def test_only_the_gated_runner_uses_the_switchs_process_runner():
-    """main._run_in_group has no gate of its own: nothing but _run_blocking,
+    """switch_steps._run_in_group has no gate of its own: nothing but _run_blocking,
     which has, may name it."""
     users = []
     for path in [*sorted(LM_DIR.glob("*.py")), *sorted((LM_DIR / "api").rglob("*.py"))]:
         for top in ast.parse(path.read_text(encoding="utf-8")).body:
             users += [(path.name, getattr(top, "name", "")) for n in ast.walk(top)
                       if getattr(n, "attr", getattr(n, "id", None)) == "_run_in_group"]
-    assert users == [("main.py", "_run_blocking")]
+    assert users == [("switch_steps.py", "_run_blocking")]
 
 
 @pytest.mark.parametrize("source", [

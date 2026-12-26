@@ -97,17 +97,9 @@ before working on one.
 - **Training jobs from the UI or API.** `POST /api/training/start`,
   `/api/training/stop` and `/api/training/export` answer 501, and the status route cannot say whether a job
   is running (`loadout-manager/api/training.py`).
-- **Dataset upload.** The Datasets tab calls `/api/storage/upload`, which does not
-  exist. It needs a decision on where files go and how large they may be.
-- **Re-embedding a collection.** The Vectors tab calls `/api/vectors/re-embed`,
-  which does not exist. It needs a decision on the model and its GPU memory. Both
-  calls are listed in `loadout-manager/tests/test_ui_api_contract.py`, and were part
-  of #243, which was closed without them.
 
 ### Wrong or incomplete
 
-- **Not in the backup.** `scripts/backup.sh` does not cover the `caddy-config`
-  volume, `/data/notebooks` or `/data/datasets`. Whether it should is undecided.
 - **GiB shown as GB.** `loadout-manager/api/gpu.py` divides by 1024³ and names the
   fields `_gb`. The VRAM gate is not affected.
 

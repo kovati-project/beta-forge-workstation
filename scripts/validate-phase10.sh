@@ -149,6 +149,11 @@ if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<
     echo "Target health:"
     jq -r '.data.activeTargets[] | "  \(.labels.job): \(.health)"' <<< "$TARGETS"
 
+    # The minio job exists only with MINIO_PROMETHEUS_TOKEN (compose.monitoring.yml).
+    if ! jq -e '.data.activeTargets | any(.labels.job == "minio")' <<< "$TARGETS" > /dev/null 2>&1; then
+        check_warn "MinIO is not scraped: MINIO_PROMETHEUS_TOKEN is not set (docs/runbooks/metrics.md)"
+    fi
+
     # profile_gated targets (the vllm-* jobs) are down whenever their loadout is
     # not active, so they do not count here, as in the ServiceDown alert
     # (alerts.yml). The ones the active loadout expects are checked below.
@@ -272,15 +277,15 @@ echo "[ ] GPU metrics present in Prometheus:"
 echo "    http://localhost:9091/graph?query=DCGM_FI_DEV_GPU_UTIL (loopback only; https://ai.local/prometheus/ from a client)"
 echo "    - Should show graphs for GPU0-3"
 echo ""
-echo "[ ] Grafana dashboard import:"
-echo "    Dashboards → Import → ID 12239 (NVIDIA DCGM)"
+echo "[ ] Grafana GPU dashboard (installed automatically):"
+echo "    Dashboards → Kovati → the NVIDIA DCGM dashboard"
 echo "    - Should display GPU metrics for 4 GPUs"
 echo ""
-echo "[ ] Grafana dashboard import (system):"
-echo "    Dashboards → Import → ID 1860 (Node Exporter Full)"
+echo "[ ] Grafana system dashboard (installed automatically):"
+echo "    Dashboards → Kovati → Node Exporter Full"
 echo "    - Should display CPU, RAM, disk, network metrics"
 echo ""
-echo "[ ] Grafana dashboard import (containers):"
+echo "[ ] Grafana container dashboard (optional, import it yourself):"
 echo "    Dashboards → Import → ID 893 (Docker Container Stats)"
 echo "    - Should display per-container resource usage"
 echo ""

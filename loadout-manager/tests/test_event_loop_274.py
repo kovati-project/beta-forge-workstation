@@ -133,7 +133,7 @@ async def test_storage_summary_does_not_block_the_loop(lm, async_client, monkeyp
     for name in ("_get_minio_collections", "_get_postgres_collections",
                  "_get_filesystem_collections"):
         monkeypatch.setattr(storage, name, slow)
-    monkeypatch.setattr(storage, "_get_partitions", lambda: [])
+    monkeypatch.setattr(storage, "_get_partitions", lambda errors=None: [])
 
     async def no_qdrant(partitions):
         return []

@@ -12,7 +12,8 @@
 #      Kohya, ComfyUI ...) and Caddy. The GPU loadout goes down with them.
 #   2. Copies docker/.env to docker/.env.bak-<timestamp>, then deletes it and
 #      configs/authentik/.env. Copies left by an unfinished write of docker/.env
-#      (.env.bak-write-*) are renamed to .env.bak-<timestamp>-write-*
+#      (.env.bak-write-*, in docker/ or docker/env-pending/) are renamed to
+#      docker/.env.bak-<timestamp>-write-*
 #   3. Deletes the rendered configs/postgres/init.sql and configs/searxng/settings.yml
 #   4. Leaves /data/ volumes untouched (PostgreSQL data, MinIO objects, etc.)
 
@@ -33,10 +34,11 @@ err()  { echo -e "${RED}[✗]${NC} $*" >&2; }
 echo ""
 warn "This will stop ALL services (including the GPU loadout) and delete docker/.env."
 warn "Run init-secrets.sh again afterwards to generate fresh secrets."
-# Copies kept by a write of docker/.env that did not finish (env_file_write). Left under
-# that name, the next init-secrets.sh would offer to restore the old secrets from them.
+# Copies kept by a write of docker/.env that did not finish (env_file_write; loadout-manager
+# keeps its own in docker/env-pending/). Left under that name, the next init-secrets.sh would
+# offer to restore the old secrets from them.
 PENDING=()
-for f in docker/.env.bak-write-*; do
+for f in docker/.env.bak-write-* docker/env-pending/.env.bak-write-*; do
     [[ -f "$f" ]] && PENDING+=("$f")
 done
 if (( ${#PENDING[@]} > 0 )); then
