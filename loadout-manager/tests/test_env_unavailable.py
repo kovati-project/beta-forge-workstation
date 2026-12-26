@@ -10,6 +10,7 @@ refused with 503.
 import errno
 import logging
 import os
+from pathlib import Path
 
 import pytest
 from fastapi import WebSocketDisconnect
@@ -206,6 +207,55 @@ def test_a_directory_in_its_place_is_unreadable_not_missing(lm, access):
     _assert_unavailable(access, _client(lm).post("/stop"))
 
 
+def test_exists_saying_no_does_not_make_an_unreadable_file_missing(lm, access, monkeypatch):
+    """Python 3.14: Path.exists() answers False where it used to raise."""
+    from api import envfile
+    access.ENV_FILE.write_text(ON)
+    real_exists = Path.exists
+    monkeypatch.setattr(Path, "exists",
+                        lambda self, *a, **kw: self != access.ENV_FILE and real_exists(self, *a, **kw))
+
+    def denied(file, *a, **kw):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(envfile, "open", denied, raising=False)
+    with pytest.raises(PermissionError):
+        envfile.read_env(access.ENV_FILE)
+    _assert_unavailable(access, _client(lm).post("/stop"))
+
+
+@pytest.mark.parametrize("left", ["", "# cut short\n"], ids=["empty", "comment-only"])
+def test_a_file_that_lost_its_settings_does_not_turn_sign_in_off(lm, access, caplog, left):
+    access.ENV_FILE.write_text(ON)
+    assert _client(lm).post("/stop").status_code == 401
+    access.ENV_FILE.write_text(left)
+    with caplog.at_level(logging.ERROR, logger="api.access"):
+        _assert_unavailable(access, _client(lm).post("/stop"))
+        _assert_unavailable(access, _client(lm).post("/stop"))
+    (line,) = _errors(caplog)
+    assert "(EmptyEnvFile)" in line
+    access.ENV_FILE.write_text(OFF)         # a file with settings is believed again
+    assert _client(lm).post("/stop").status_code == 200
+
+
+def test_an_emptied_file_keeps_the_webhook_token_and_the_model_keys(lm, access):
+    access.ENV_FILE.write_text(OFF + "ALERTMANAGER_WEBHOOK_TOKEN=fake-webhook-token\n"
+                                     "LLM_PROXY_API_KEY=sk-fake-docker\n")
+    assert access.webhook_token() == "fake-webhook-token"
+    access.ENV_FILE.write_text("")
+    assert _client(lm).post("/stop").status_code == 200         # sign-in was off
+    assert _client(lm).post("/api/alerts/webhook",
+                            json={"version": "4", "alerts": []}).status_code == 401
+    assert _llm(lm).status_code == 401
+
+
+def test_an_empty_file_on_a_new_install_refuses_nothing(lm, access, caplog):
+    access.ENV_FILE.write_text("")
+    with caplog.at_level(logging.ERROR, logger="api.access"):
+        assert _client(lm).post("/stop").status_code == 200
+    assert _errors(caplog) == []
+
+
 # ── what the process environment already settles ─────────────────────────────
 
 def test_switch_and_mode_off_in_the_environment_need_no_file(lm, access, break_env, monkeypatch):
@@ -213,6 +263,10 @@ def test_switch_and_mode_off_in_the_environment_need_no_file(lm, access, break_e
     monkeypatch.setenv("KOVATI_OS_MODE", "workstation")
     break_env("undecodable")
     assert _client(lm).post("/stop").status_code == 200
+    # the secrets only the file holds are still unknown
+    _assert_unavailable(access, _client(lm).post("/api/alerts/webhook",
+                                                 json={"version": "4", "alerts": []}))
+    assert _llm(lm).status_code == 503
 
 
 @pytest.mark.parametrize("name, value", [("LOADOUT_REQUIRE_AUTH", "false"),

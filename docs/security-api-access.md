@@ -302,8 +302,9 @@ does not use `/ws` today.
 ### When docker/.env cannot be read (503)
 
 The switches above live in `docker/.env`. If that file is there but cannot be
-read (no permission, an I/O error, bytes that are not UTF-8, or something that
-is not a file), the API cannot tell what they say and fails closed:
+read (no permission, an I/O error, bytes that are not UTF-8, something that is
+not a file, or a file that has lost every setting it had), the API cannot tell
+what they say and fails closed:
 
 | `docker/.env` | A request that needs sign-in |
 |---|---|
@@ -329,6 +330,9 @@ is not a file), the API cannot tell what they say and fails closed:
   that also makes the file unreadable, it is not on: check for the 401 below.
 * A missing file does not happen to a running container: compose will not start
   loadout-manager without `docker/.env`, and the mount keeps the file.
+* Not detected: a file that was cut short but still holds some settings, or that
+  is valid UTF-8 with wrong content, is read as it is. So is an empty file that
+  was never read with settings in it (defaults, sign-in off).
 
 **Getting back in.** All on the host, from the repository root. Confirm the
 cause first; the log names the type of error once, when it starts, and never
@@ -344,19 +348,57 @@ docker logs loadout-manager 2>&1 | grep 'Cannot read docker/.env'
    With Docker user namespaces or a network file system, root in the container
    may not be that owner; fix the mapping or the mount rather than making the
    file world-readable (it holds every secret).
-2. `UnicodeDecodeError`: print the numbers of the lines that are not UTF-8
+2. `UnicodeDecodeError`: find out what is in the file. `file docker/.env` names
+   the encoding, and this prints the numbers of the lines that are not UTF-8
    (numbers only, the lines can hold secrets):
-   `LC_ALL=C.UTF-8 grep -naxv '.*' docker/.env | cut -d: -f1`. Re-type those
-   values in an editor and save as UTF-8. A whole file saved as UTF-16 or
-   Latin-1 (`file docker/.env` says which) can be converted in place:
-   `(umask 077 && iconv -f utf-16 -t utf-8 docker/.env > docker/.env.bak-encoding)`,
-   check that it succeeded, then
-   `cat docker/.env.bak-encoding > docker/.env && rm docker/.env.bak-encoding`.
+   `LC_ALL=C.UTF-8 grep -naxv '.*' docker/.env | cut -d: -f1`.
+
+   **A few bad lines** in a file that is otherwise fine: copy the file first,
+   then re-type those values in an editor and save as UTF-8.
+
+   ```bash
+   (umask 077 && cp docker/.env "docker/.env.bak-encoding-$(date +%Y%m%d-%H%M%S)")
+   ```
+
+   **The whole file** in another encoding: run the block below from the
+   repository root, with `from=` set to what `file` said: `utf-16` for `UTF-16`,
+   `latin1` for `ISO-8859`, `cp1252` for `Non-ISO extended-ASCII`. For anything
+   else, restore a backup or re-type the file. Do not convert by hand: with the
+   wrong `-f`, `iconv` can report success and write garbage that is valid UTF-8,
+   which lifts the 503 with sign-in off. The block copies the file, converts into
+   a second file, and writes that into `docker/.env` only if it is valid UTF-8,
+   has no NUL bytes and has the same setting names as before. It refuses a
+   `latin1` / `cp1252` conversion of a file that already has UTF-8 text in it.
+
+   <!-- tests/test_env_encoding_doc.py runs this block -->
+   ```bash
+   from=CHANGE-ME
+   f=docker/.env
+   b=$f.bak-encoding-$(date +%Y%m%d-%H%M%S)
+   t=$f.bak-converted
+   names() { tr -d '\000\376\377' < "$1" | LC_ALL=C grep -a -o '^[A-Za-z_][A-Za-z0-9_]*='; }
+   mixed() { LC_ALL=C.UTF-8 grep -ax '.*' "$1" | LC_ALL=C grep -q '[^[:print:][:space:]]'; }
+   (umask 077 && cp "$f" "$b" && rm -f "$t" && iconv -f "$from" -t utf-8 "$b" > "$t") &&
+     { [ "$from" = utf-16 ] || ! mixed "$b"; } &&
+     iconv -f utf-8 -t utf-8 "$t" > /dev/null &&
+     [ "$(tr -dc '\000' < "$t" | wc -c)" -eq 0 ] &&
+     [ -n "$(names "$t")" ] &&
+     [ "$(names "$b")" = "$(names "$t")" ] &&
+     cat "$t" > "$f" && rm "$t" &&
+     echo "converted; the original is kept in $b" ||
+     echo "NOT converted; the original is in $b"
+   ```
+
+   `cat` writes into the same file, so its owner and mode stay and the container
+   sees the change. Keep the copy until the check at the end of this section has
+   passed.
 3. `IsADirectoryError`: something put a directory there. Remove it, restore
    the file from a backup (or create it with `bash scripts/init-secrets.sh`) and
    restart loadout-manager.
 4. `OSError`: an I/O error. Check `dmesg` and the disk before writing anything;
    restore the file from a backup if it is damaged.
+5. `EmptyEnvFile`: the file holds no settings, although it did when last read.
+   Restore it from a backup by writing into it (`cat <backup> > docker/.env`).
 
 **Restart or not.** A change of owner or mode, and an edit that writes into the
 same file, apply at the next request. loadout-manager mounts the file itself,
@@ -367,8 +409,12 @@ answers 503, and also if it was started while the file was unreadable: the CORS
 origins are built at start. Do not restart *before* the file is fixed: the
 settings as last read are lost and everything that needs sign-in is refused.
 
-Then check: `curl -i http://<host>:8800/api/secrets` answers 401 with sign-in
-on, not 503.
+**Then check** that the API answers normally:
+`curl -i http://<host>:8800/api/secrets` answers 401 with sign-in on, not 503.
+A 200 there means sign-in is now off: compare the sign-in lines with your copy
+(`grep -E '^(LOADOUT_REQUIRE_AUTH|KOVATI_OS_MODE)=' docker/.env`) and set them
+again. Only when the answer is right, remove the copies; each one holds every
+secret: `rm -f docker/.env.bak-encoding-* docker/.env.bak-converted`.
 
 ### Trusted proxy
 

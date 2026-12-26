@@ -40,10 +40,11 @@ default for LOADOUT_REQUIRE_AUTH is still off (see docs/security-api-access.md
 for why); startup logs a loud warning while it is.
 
 A docker/.env that exists but cannot be read (permissions, I/O error, not
-UTF-8) fails closed. The settings as last read stay in effect, and if sign-in
-is on in them, or the file was never read since this process started, every
-request that needs sign-in is refused with 503 (settings_unavailable). A
-missing file is not unreadable: it has no settings, so the defaults apply.
+UTF-8, emptied after it had settings) fails closed. The settings as last read
+stay in effect, and if sign-in is on in them, or the file was never read since
+this process started, every request that needs sign-in is refused with 503
+(settings_unavailable). A missing file is not unreadable: it has no settings,
+so the defaults apply.
 """
 
 import hmac
@@ -209,14 +210,24 @@ def _env_file_values() -> Dict[str, str]:
     return _env_cache.get([path], lambda: read_env(path))
 
 
+class EmptyEnvFile(OSError):
+    """docker/.env is there and holds no settings, although it did before."""
+
+
 def env_file_settings() -> Optional[Dict[str, str]]:
     """The settings of docker/.env: as it is now or, while it cannot be read, as
     last read. None when it has not been read since start. Callers must not
     modify the result. Logs when reading starts to fail, fails differently or
-    works again, not on every call."""
+    works again, not on every call.
+
+    A file that has lost every setting it had counts as unreadable: it holds all
+    secrets, so it is being rewritten or was cut short, and taking it at its word
+    would turn sign-in off."""
     global _last_read, _read_error
     try:
         values = _env_file_values()
+        if not values and _last_read and os.path.exists(ENV_FILE):
+            raise EmptyEnvFile()
     except (OSError, UnicodeError) as e:
         error = type(e).__name__    # the type only: the text can quote the file
         if error != _read_error:
