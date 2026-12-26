@@ -5,10 +5,9 @@
 // the movement goes; a script asks utils/motion.js before it scrolls smoothly.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prefersReducedMotion, scrollBehavior } from '../../src/utils/motion';
-import { renderPage } from './helpers.jsx';
+import { renderPage, settle } from './helpers.jsx';
 
 const SRC = join(process.cwd(), 'src'); // vitest runs from ui/
 const REDUCE = /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)\s*\{/g;
@@ -145,8 +144,9 @@ describe('a spinner never says "busy" on its own', () => {
 
   it('the setup page says what it is waiting for while it loads', async () => {
     const overrides = { 'GET /api/setup/status': () => new Promise(() => {}) };
-    const { container } = await renderPage('/setup', { overrides, wait: false });
-    await waitFor(() => expect(container.querySelector('.setup-status[role="status"]')).not.toBeNull());
+    const { container, api } = await renderPage('/setup', { overrides, wait: false });
+    await settle(api, { held: 1 }); // the page's code is loaded (it is lazy), the status request is not answered
+    expect(container.querySelector('.setup-status[role="status"]')).not.toBeNull();
     expect(container.querySelector('.setup-status').textContent).toMatch(/Checking setup status/);
   });
 });

@@ -23,6 +23,11 @@ read the new shape and would fall back to its defaults; to roll back, restore
 `assistant.json.v1.bak` over `assistant.json` (it holds only the config as it was
 before, so later edits are lost).
 
+`LOADOUT_ASSISTANT_BASE_URL` and `LOADOUT_ASSISTANT_MODEL` change the defaults
+of the OpenAI-compatible provider, and `LOADOUT_ASSISTANT_CONFIG_PATH` the file
+([configuration.md](../configuration.md#loadout-assistant)). A line in
+`docker/.env` does not set them.
+
 * To add one, pick **+ New config…** under **Saved config**, then **Create**.
   Creating does not activate it: choose it in the picker afterwards. **Save**,
   **Test** and **Delete** are in the same panel. The active config cannot be

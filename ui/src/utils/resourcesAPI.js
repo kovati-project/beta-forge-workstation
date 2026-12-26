@@ -175,21 +175,6 @@ export async function deleteVectorCollection(name) {
   }
 }
 
-export async function reEmbedCollection(name) {
-  try {
-    const response = await fetch('/api/vectors/re-embed', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ collection: name }),
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `Failed to re-embed collection (HTTP ${response.status})`));
-  } catch (error) {
-    console.error('Failed to re-embed collection:', error);
-    throw error;
-  }
-}
-
 export async function getStorageSummary() {
   try {
     const response = await fetch('/api/storage/summary');
