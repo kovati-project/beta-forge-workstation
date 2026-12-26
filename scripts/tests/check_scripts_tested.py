@@ -115,7 +115,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
 
 # Script -> why it has no test. This list only gets shorter.
 UNTESTED: dict[str, str] = {
-    ".github/requirements/lock.sh": "CI runs it to check two locks, but no test does",
+    ".github/requirements/lock.sh": "CI runs it to check three locks, but no test does",
     "docker/mcp/lock.sh": "regenerates the MCP dependency locks; tests only read lock files",
     "loadout-manager/lock.sh": "CI runs it to check the locks, but no test does",
     "scripts/archive/deploy-integration-2026-11.sh": "archived one-off deploy; a test only reads its text",

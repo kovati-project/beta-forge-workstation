@@ -216,15 +216,27 @@ def _workflow_commands():
 
 
 def test_ci_installs_no_python_package_without_a_version():
-    installs = [(name, line) for name, line in _workflow_commands() if re.search(r"\bpip3? install\b", line)]
+    # one entry per command, so a hashed install cannot cover for another on its line
+    commands = [(name, part.strip()) for name, line in _workflow_commands() for part in re.split(r"&&|\|\||;", line)]
+    installs = [(name, cmd) for name, cmd in commands
+                if re.search(r"\bpip[\d.]*\"?\s(.*\s)?install\b|\bpipx\s|\buvx\s|\buv\s+tool\s", cmd)]
     assert installs
-    for name, line in installs:
-        assert "--require-hashes" in line or re.search(r"install [\w.-]+==[\w.]+$", line), (name, line)
+    for name, cmd in installs:
+        assert "--require-hashes" in cmd or re.search(r"install [\w.-]+==[\w.]+$", cmd), (name, cmd)
+
+
+def test_ci_yaml_tests_run_on_the_locked_pyyaml():
+    job = _job("tests.yml", "scripts", "fp8-convert")
+    assert 'uv pip install --python "$RUNNER_TEMP/yaml/bin/python" --require-hashes' in job
+    for script in ("test-searxng-settings.sh", "test-phase13-networks.sh"):
+        assert f'PYTHON="$RUNNER_TEMP/yaml/bin/python" bash scripts/tests/{script}' in job
+        # the script must use $PYTHON, or the venv is ignored
+        assert "${PYTHON:-" in (REPO / "scripts/tests" / script).read_text(encoding="utf-8"), script
 
 
 def test_ci_checks_the_sha256_of_every_release_it_downloads():
     commands = list(_workflow_commands())
-    downloads = [(i, name, line) for i, (name, line) in enumerate(commands) if "/releases/download/" in line]
+    downloads = [(i, name, line) for i, (name, line) in enumerate(commands) if re.search(r"/releases/(latest/)?download/", line)]
     assert len(downloads) >= 4
     for i, name, line in downloads:
         saved = re.search(r'curl -fsSL -o ("\$RUNNER_TEMP/[\w.-]+")', line)
