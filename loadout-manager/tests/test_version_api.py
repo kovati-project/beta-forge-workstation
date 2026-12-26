@@ -11,9 +11,13 @@ module level, like the other test files.
 """
 
 import json
+import os
 import re
+import subprocess
 from pathlib import Path
 
+import pytest
+import yaml
 from test_api_access import LAN_IP, _client, _make_key, access, enforce  # noqa: F401
 
 REPO = Path(__file__).resolve().parents[2]
@@ -127,3 +131,44 @@ def test_top_changelog_entry_is_the_version():
     assert entries[0] == _file_version(), (
         f"top CHANGELOG entry is {entries[0]}, VERSION is {_file_version()}")
     assert len(entries) == len(set(entries)), "duplicate CHANGELOG version"
+
+
+# ── the release workflow ─────────────────────────────────────────────────────
+
+def _run_step(name, cwd, **env):
+    """Run one step of release.yml the way GitHub does (bash -e)."""
+    workflow = yaml.safe_load((REPO / ".github" / "workflows" / "release.yml").read_text())
+    step = next(s for s in workflow["jobs"]["release"]["steps"] if s.get("name") == name)
+    return subprocess.run(["bash", "-e", "-c", step["run"]], cwd=cwd, capture_output=True,
+                          text=True, env={**os.environ, "TAG": "v1.2.3", **env}, timeout=30)
+
+
+@pytest.mark.parametrize("tagged, ok", [("main~1", True), ("main", True), ("side", False)])
+@pytest.mark.parametrize("annotated", [True, False])
+def test_only_a_tag_on_main_is_released(tmp_path, tagged, ok, annotated):
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                       cwd=tmp_path, check=True, capture_output=True, timeout=30)
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    git("switch", "-q", "-c", "side")
+    git("commit", "-q", "--allow-empty", "-m", "not merged")
+    git("switch", "-q", "main")
+    git("commit", "-q", "--allow-empty", "-m", "two")
+    git("update-ref", "refs/remotes/origin/main", "main")
+    git("tag", *(["-a", "-m", "x"] if annotated else []), "v1.2.3", tagged)
+    done = _run_step("tag is on main", tmp_path)
+    assert (done.returncode == 0) is ok, done
+    assert ("is not on main" in done.stdout) is not ok
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_second_run_leaves_the_release_alone(tmp_path, exists):
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\necho "$2 $3" >> calls\n[ "$2" != view ] || exit "$MISSING"\n')
+    gh.chmod(0o755)
+    done = _run_step("create release", tmp_path, MISSING="0" if exists else "1",
+                     PATH=f"{tmp_path}:{os.environ['PATH']}")
+    assert done.returncode == 0, done
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls == ["view v1.2.3"] + ([] if exists else ["create v1.2.3"])
