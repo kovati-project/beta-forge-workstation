@@ -373,15 +373,38 @@ export const alertChannelsTest = () => ({
 
 // GET /api/traces pages its answer: `page` and `limit` (1-500, default 50; out of
 // range is a 422 from refusals.js), `total` the count of every page.
-const TRACE_LIST = Array.from({ length: 4 }, (_, i) => ({
+// Each trace with the fields GET /api/public/traces of Langfuse 2.95.11 sends
+// (its API definition and query), which GET /api/traces passes on: no model or
+// status, `name` may be null, `scores` are score ids. Check them on a Langfuse
+// upgrade (loadout-manager/tests/test_ui_api_shapes.py fails until then).
+const TRACE_LIST = [
+  { name: 'chat-completion', scores: ['sc-1'] },
+  { name: 'chat-completion', scores: [] },
+  { name: null, scores: [] },
+  { name: 'rag-answer', scores: ['sc-2', 'sc-3', 'sc-4'] },
+].map(({ name, scores }, i) => ({
   id: `tr-${1000 + i}`,
+  externalId: null,
   timestamp: `2026-11-29T10:${10 + i}:00Z`,
-  name: 'chat-completion',
-  latency: 1.2 + i * 0.7,
-  totalCost: 0,
+  name,
   input: 'Summarise the attached changelog in three bullet points.',
   output: 'Here are the three main points: ...',
   metadata: { user: 'kasem', session: `s-${i}` },
+  sessionId: `s-${i}`,
+  userId: 'kasem',
+  release: null,
+  version: null,
+  tags: [],
+  public: false,
+  bookmarked: false,
+  projectId: 'workstation',
+  createdAt: `2026-11-29T10:${10 + i}:00Z`,
+  updatedAt: `2026-11-29T10:${10 + i}:00Z`,
+  htmlPath: `/project/workstation/traces/tr-${1000 + i}`,
+  latency: 1.2 + i * 0.7,
+  totalCost: 0,
+  observations: [`obs-${i}`],
+  scores,
 }));
 
 export const traces = (query = new URLSearchParams()) => {

@@ -54,7 +54,7 @@
 }
 
 .level-btn:hover,
-.log-download:hover:not(:disabled) {
+.log-download:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--cyan);
   color: var(--cyan);
 }
@@ -65,7 +65,8 @@
   color: var(--cyan);
 }
 
-.log-download:disabled {
+.log-download:disabled,
+.log-download[aria-disabled="true"] {
   cursor: default;
   opacity: 0.6;
 }

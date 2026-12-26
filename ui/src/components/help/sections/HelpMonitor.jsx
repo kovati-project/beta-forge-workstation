@@ -81,13 +81,15 @@ export function HelpMonitor() {
 
       <Panel title="Traces tab">
         <div className="help-body">
-          <p>Shows inference request telemetry from Langfuse. Each trace represents one LLM call and includes:</p>
+          <p>Shows inference request telemetry from Langfuse. Each row is one trace and includes:</p>
           <ul>
-            <li><strong>Latency</strong> — total time of the call</li>
-            <li><strong>Token counts</strong> — prompt tokens in, completion tokens out</li>
+            <li><strong>Name</strong> — the name the trace was logged with; a dash if it has none</li>
+            <li><strong>Latency</strong> — total time of the trace</li>
+            <li><strong>Scores</strong> — how many scores the trace has, a dash for none; their names and values are in Langfuse</li>
             <li><strong>Prompt and completion</strong> — hidden until you expand a trace and press Reveal</li>
-            <li><strong>Model</strong> — which model served the request</li>
           </ul>
+          <p>The model that served a request and its token counts are not in Langfuse&apos;s list of traces: look them up in Langfuse.</p>
+          <p>The name filter shows the traces whose name is exactly what you type, capitals included; part of a name finds nothing. The latency filter shows the traces that took at least that many seconds.</p>
           <p>Traces come 50 to a page, newest first. Previous and Next below the list move between pages, and the line between them shows which traces are on screen and how many there are. Changing a filter goes back to the first page. When a page cannot be loaded, Retry asks for it again.</p>
           <p>Langfuse must be running (Storage & Vector group in Tools) for traces to appear. Configure your inference clients to send telemetry to the Langfuse endpoint.</p>
         </div>

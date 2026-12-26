@@ -112,6 +112,21 @@ describe('Expose > MCP servers: test results', () => {
   });
 });
 
+describe('Expose > MCP servers: a test result is announced', () => {
+  it.each([
+    ['success', (r) => d.mcpTest(r.query.get('name')), /up on port 3100/],
+    ['failure', () => reply(502, { detail: 'no answer from the server' }), /no answer from the server/],
+  ])('%s goes into a status region that was there before it', async (_, answer, said) => {
+    const t = await open({ [`POST ${TEST}`]: answer });
+    const regions = [...t.card('mcp-filesystem').querySelectorAll('[role="status"]')];
+    expect(regions).toHaveLength(1);
+    expect(regions[0].textContent).toBe('');
+    await click(t.api, t.testButton());
+    expect(regions[0].isConnected).toBe(true);
+    expect(regions[0].textContent).toMatch(said);
+  });
+});
+
 describe('Expose > MCP servers: busy buttons keep the focus', () => {
   it('Test is busy, not disabled, while its test runs; the other cards wait', async () => {
     const held = deferred();
