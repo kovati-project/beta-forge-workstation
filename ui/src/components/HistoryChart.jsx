@@ -20,6 +20,18 @@ const M = { left: 40, right: 10, top: 8, bottom: 20 };
 const PLOT_W = W - M.left - M.right;
 const PLOT_H = H - M.top - M.bottom;
 const SERIES_CLASSES = 4;
+const PAGE_POINTS = 10; // Page Up and Page Down
+
+// What a keyboard selection holds: the time and every series' value then. It is
+// kept as it was read, because the API counts its time steps back from "now": a
+// refresh recomputes them, and looking the time up again would change the figures
+// (and have a screen reader say them) without a key being pressed.
+const readingAt = (series, t, tolerance) => ({
+  t,
+  values: Object.fromEntries(Object.entries(series).map(
+    ([k, points]) => [k, nearestPoint(points, t, tolerance)?.[1] ?? null],
+  )),
+});
 
 /**
  * Props
@@ -34,6 +46,12 @@ const SERIES_CLASSES = 4;
  */
 export function HistoryChart({ title, metric, start, end, step, labelFor, floor = 0, colorFor }) {
   const [hoverT, setHoverT] = useState(null);
+  // The keyboard's selection: null while the chart has no focus.
+  const [picked, setPicked] = useState(null);
+  // The slider's numbers are seconds from here. Browsers hand them to a screen
+  // reader as 32-bit floats, which round a unix time by up to a minute. Fixed, so
+  // that a selection keeps its number when the window moves on.
+  const [origin] = useState(start);
 
   const unit = metric?.unit || '';
   const series = metric?.series || {};
@@ -50,6 +68,11 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
       {unit && <span className="hc-unit">{unit}</span>}
     </div>
   );
+
+  // Every time at which some series has a point: where the arrow keys stop.
+  const times = [...new Set(keys.flatMap((k) => series[k].map((p) => p[0])))].sort((a, b) => a - b);
+  // The data went away from under the focus, which fires no blur.
+  if (picked && !times.length) setPicked(null);
 
   if (!keys.length) {
     return (
@@ -73,13 +96,61 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
     setHoverT(start + Math.min(1, Math.max(0, frac)) * span);
   };
 
-  const hovered = hoverT === null ? null : keys.map((k, i) => ({
-    key: k,
-    cls: colorOf(k, i),
-    point: nearestPoint(series[k], hoverT, step * 1.5),
-  }));
-  const hoverPoints = hovered ? hovered.filter((h) => h.point) : [];
-  const hoverX = hoverPoints.length ? sx(hoverPoints[0].point[0]) : null;
+  const first = times[0];
+  const last = times[times.length - 1];
+  const read = (t) => readingAt(series, t, step / 2);
+  // What the slider says: the selection as it was read, also once its time has left
+  // the window, or the newest point while there is none.
+  const current = times.length ? picked ?? read(last) : null;
+
+  // The crosshair and tooltip: under the pointer, else at the keyboard's selection.
+  let cursor = null;
+  if (hoverT !== null) {
+    const near = keys
+      .map((k, i) => ({ key: k, cls: colorOf(k, i), point: nearestPoint(series[k], hoverT, step * 1.5) }))
+      .filter((h) => h.point);
+    if (near.length) cursor = { t: near[0].point[0], rows: near.map((h) => ({ ...h, value: h.point[1] })) };
+  } else if (picked?.shown) {
+    // The series that were read; a line that is still drawn keeps its colour.
+    const rows = Object.entries(picked.values)
+      .map(([k, value], i) => ({ key: k, cls: colorOf(k, keys.includes(k) ? keys.indexOf(k) : i), value }))
+      .filter((r) => r.value !== null);
+    if (rows.length) cursor = { t: picked.t, rows };
+  }
+  // A held time can be outside the window by now: it is drawn at that edge.
+  const cursorX = cursor ? Math.min(W - M.right, Math.max(M.left, sx(cursor.t))) : null;
+
+  const select = (t) => {
+    setHoverT(null);
+    setPicked({ ...read(t), shown: true });
+  };
+  const onKeyDown = (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return; // the browser's (Alt+Left goes Back)
+    if (e.key === 'Escape') {
+      // Hidden, not forgotten: the slider keeps saying the same reading.
+      setHoverT(null);
+      setPicked((p) => p && { ...p, shown: false });
+      return;
+    }
+    const at = times.reduce((best, t, i) => (Math.abs(t - current.t) < Math.abs(times[best] - current.t) ? i : best), 0);
+    const to = {
+      ArrowLeft: at - 1,
+      ArrowDown: at - 1,
+      ArrowRight: at + 1,
+      ArrowUp: at + 1,
+      PageDown: at - PAGE_POINTS,
+      PageUp: at + PAGE_POINTS,
+      Home: 0,
+      End: times.length - 1,
+    }[e.key];
+    if (to === undefined) return;
+    e.preventDefault(); // the page does not scroll
+    select(times[Math.min(times.length - 1, Math.max(0, to))]);
+  };
+  const valueText = current && `${formatTime(current.t, withDate)}: ${Object.entries(current.values)
+    .map(([k, v]) => `${labelFor(k)} ${v !== null ? formatValue(v, unit) : 'no data'}`)
+    .join(', ')}`;
+
   const latest = (k) => {
     const pts = series[k];
     return pts.length ? pts[pts.length - 1][1] : null;
@@ -155,8 +226,8 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
             );
           })}
 
-          {hoverX !== null && (
-            <line x1={hoverX} x2={hoverX} y1={M.top} y2={M.top + PLOT_H} className="hc-cursor" />
+          {cursorX !== null && (
+            <line x1={cursorX} x2={cursorX} y1={M.top} y2={M.top + PLOT_H} className="hc-cursor" />
           )}
 
           <rect
@@ -170,18 +241,40 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
           />
         </svg>
 
-        {hoverPoints.length > 0 && (
+        {/* For the keyboard and screen readers. A slider, so that a screen reader
+            passes the arrow keys on and reads the value as it changes: no live
+            region, and nothing is said when new data arrives. It covers the plot
+            for the focus ring and lets the pointer through (HistoryChart.css). */}
+        {current && (
+          <div
+            className="hc-slider"
+            role="slider"
+            tabIndex={0}
+            aria-label={`${title} history`}
+            // Widened to a held time that the data no longer reaches.
+            aria-valuemin={Math.min(first, current.t) - origin}
+            aria-valuemax={Math.max(last, current.t) - origin}
+            aria-valuenow={current.t - origin}
+            aria-valuetext={valueText}
+            onKeyDown={onKeyDown}
+            onFocus={() => { if (!picked) select(last); }}
+            // Switching to another window blurs too, and keeps the focus here.
+            onBlur={(e) => { if (document.activeElement !== e.currentTarget) setPicked(null); }}
+          />
+        )}
+
+        {cursor && (
           <div
             className="hc-tooltip"
-            style={{ left: `${(hoverX / W) * 100}%` }}
-            data-flip={hoverX > W * 0.6 ? 'left' : 'right'}
+            style={{ left: `${(cursorX / W) * 100}%` }}
+            data-flip={cursorX > W * 0.6 ? 'left' : 'right'}
           >
-            <div className="hc-tooltip-time">{formatTime(hoverPoints[0].point[0], withDate)}</div>
-            {hoverPoints.map((h) => (
-              <div key={h.key} className="hc-tooltip-row">
-                <span className={`hc-swatch hc-bg-s${h.cls}`} />
-                {labelFor(h.key)}
-                <span className="hc-legend-value">{formatValue(h.point[1], unit)}</span>
+            <div className="hc-tooltip-time">{formatTime(cursor.t, withDate)}</div>
+            {cursor.rows.map((r) => (
+              <div key={r.key} className="hc-tooltip-row">
+                <span className={`hc-swatch hc-bg-s${r.cls}`} />
+                {labelFor(r.key)}
+                <span className="hc-legend-value">{formatValue(r.value, unit)}</span>
               </div>
             ))}
           </div>

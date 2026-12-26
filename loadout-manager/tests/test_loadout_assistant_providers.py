@@ -184,10 +184,11 @@ def test_converse_reply_is_translated_to_a_canonical_message(lm):
         p.from_converse({"output": {}})
 
 
-def test_a_tool_call_without_an_id_gets_one(lm):
+def test_a_tool_call_without_an_id_is_left_for_the_tool_loop_to_name(lm):
+    # test_assistant_input_shapes.py: the ids it gets there differ from step to step
     p = lm.main.assistant_api.providers
     msg = p.from_anthropic({"content": [{"type": "tool_use", "name": "get_status", "input": {}}]})
-    assert msg["tool_calls"][0]["id"] == "call_0"
+    assert msg["tool_calls"][0]["id"] is None
 
 
 # ── Bedrock endpoint: derived from a validated region, never a URL ───────────
@@ -1166,3 +1167,72 @@ def test_a_lone_surrogate_in_a_discovered_model_id_is_replaced(lm, http):
     r = lm.client.get("/api/assistant/discover")
     assert r.status_code == 200, r.text
     assert {m for s in r.json()["servers"] for m in s["models"]} == {"m\ufffd"}
+
+
+# ── reply parts of the wrong shape ───────────────────────────────────────────
+
+NOT_TEXT = [7, 1.5, True, ["hello"], {"text": "hello"}]
+NOT_TEXT_IDS = ["int", "float", "bool", "list", "object"]
+
+
+def _block(provider, text):
+    return _text(text) if provider == "anthropic" else {"text": text}
+
+
+def _reply(provider, *blocks):
+    return (_anthropic_reply if provider == "anthropic" else _converse_reply)(*blocks)
+
+
+@pytest.mark.parametrize("text", NOT_TEXT, ids=NOT_TEXT_IDS)
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
+def test_an_answer_with_text_that_is_not_a_string_is_502(lm, http, provider, text):
+    _use(lm, provider)
+    # Beside good text too: the rest would pass for the whole answer.
+    http.script.append(_reply(provider, _block(provider, "Part."), _block(provider, text)))
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    assert "content that is not text" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("text", NOT_TEXT, ids=NOT_TEXT_IDS)
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
+def test_text_that_is_not_a_string_is_left_out_of_a_tool_turn(lm, http, provider, text):
+    _use(lm, provider)
+    tool = (_tool_use("get_status", {}) if provider == "anthropic" else
+            {"toolUse": {"toolUseId": "toolu_1", "name": "get_status", "input": {}}})
+    http.script += [_reply(provider, _block(provider, text), _block(provider, "Looking."), tool),
+                    _reply(provider, _block(provider, "Done."))]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == "Done."
+    turn = _body(http.requests[1])["messages"][1]["content"]
+    assert [b["text"] for b in turn if "text" in b] == ["Looking."]
+    assert len(turn) == 2       # the text and the call
+
+
+@pytest.mark.parametrize("text", [None, "", 0, False, [], {}],
+                         ids=["null", "empty", "zero", "false", "empty-list", "empty-object"])
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
+def test_an_empty_text_of_any_shape_is_no_reply(lm, http, provider, text):
+    _use(lm, provider)
+    http.script.append(_reply(provider, _block(provider, text)))
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == "(no reply)"
+
+
+@pytest.mark.parametrize("body", [
+    {"output": "hello"}, {"output": ["hello"]}, {"output": 7}, {"output": True},
+    {"output": {"message": "hello"}}, {"output": {"message": ["hello"]}},
+    {"output": {"message": 7}}],
+    ids=["output-string", "output-list", "output-number", "output-bool",
+         "message-string", "message-list", "message-number"])
+def test_a_converse_output_that_is_not_an_object_is_502(lm, http, body):
+    _use(lm, "bedrock")
+    http.script += [httpx.Response(200, json=body)] * 2
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    assert "converse returned an unexpected body" in r.json()["detail"]["message"]
+    r = lm.client.post("/api/assistant/test")
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is False and "unexpected body" in r.json()["error"]

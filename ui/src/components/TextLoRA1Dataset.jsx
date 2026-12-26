@@ -98,7 +98,11 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
   };
 
   const handleUpload = async (e) => {
-    const file = e.target.files?.[0];
+    const input = e.target;
+    const file = input.files?.[0];
+    // Empty the field so choosing the same file again (after fixing it) is a
+    // change too: the browser fires onChange only when the value differs.
+    input.value = '';
     if (!file) return;
 
     latestPreview.current += 1;
@@ -107,6 +111,8 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
     const text = await file.text();
     // A file picked meanwhile, or leaving the step, wins over a slow read.
     if (request !== latestPreview.current) return;
+    // The previous file's lines must not stay under this file's error.
+    setPreview(NO_PREVIEW);
     const lines = text.split('\n').filter((l) => l.trim());
     
     const previewLines = [];
@@ -153,7 +159,7 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
 
   return (
     <div className="text-lora-dataset">
-      <div className="dataset-header">DATASET SOURCE</div>
+      <h2 className="dataset-header" tabIndex={-1}>DATASET SOURCE</h2>
 
       <div className="dataset-mode-tabs">
         <button

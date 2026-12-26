@@ -1,6 +1,23 @@
+import { Fragment } from 'react';
 import { useApp } from '../context/useApp';
 import { Unavailable } from './Unavailable';
 import './NVLinkTopology.css';
+
+// The drawing as rows of GPU indices: first one per bridge (two known GPUs with
+// the same label, in label order), then the other GPUs two per row without one.
+// The labels come from the profiles file, so one of them may name a bridge whose
+// other GPU the host does not have: that draws nothing.
+function toRows(known, labels) {
+  const rows = [...new Set(known.map((i) => labels[i]).filter(Boolean))].sort()
+    .map((bridge) => ({ bridge, gpus: known.filter((i) => labels[i] === bridge) }))
+    .filter((row) => row.gpus.length === 2);
+  const bridged = rows.flatMap((row) => row.gpus);
+  const rest = known.filter((i) => !bridged.includes(i));
+  for (let i = 0; i < rest.length; i += 2) rows.push({ bridge: null, gpus: rest.slice(i, i + 2) });
+  return rows;
+}
+
+const ROW_HEIGHT = 70;
 
 export function NVLinkTopology() {
   const { state } = useApp();
@@ -27,15 +44,13 @@ export function NVLinkTopology() {
     );
   }
 
-  // Map GPUs by index for quick access
   const gpuMap = {};
   state.gpus.forEach((gpu) => {
     gpuMap[gpu.index] = gpu;
   });
-
-  // Get GPUs for each row (Bridge pairs)
-  const bridgeA = [gpuMap[0], gpuMap[3]]; // GPU 0 and 3
-  const bridgeB = [gpuMap[1], gpuMap[2]]; // GPU 1 and 2
+  // Every GPU reported since the page was loaded: one without a current reading
+  // keeps its box and its bridge.
+  const rows = toRows(state.knownGpus, state.gpuBridges);
 
   const getServiceType = (gpu) => {
     if (!gpu || gpu.vram_used_gb < 1) return null;
@@ -49,34 +64,46 @@ export function NVLinkTopology() {
     return serviceType ? 'inference' : 'idle';
   };
   const gpuTone = (gpu) => (!gpu || gpu.vram_used_gb < 5 ? 'idle' : toneOf(getServiceType(gpu)));
-  const bridgeTone = (bridgeGpus) => {
-    const activeGpu = bridgeGpus.find((g) => g && g.vram_used_gb > 1);
-    return activeGpu ? toneOf(getServiceType(activeGpu)) : 'idle';
-  };
-
   // What a GPU is doing, in words: the colour alone does not say it (#286).
   const gpuRole = (gpu) => (gpu.vram_used_gb < 5 ? 'idle' : getServiceType(gpu));
 
-  const describeGpu = (gpu) =>
-    `GPU ${gpu.index}: ${gpuRole(gpu)}, ${gpu.vram_used_gb.toFixed(1)} of ${gpu.vram_total_gb} GiB, `
-    + `${gpu.utilization_pct}% busy, ${gpu.temp_c}°C`;
-
-  const summary = 'NVLink topology. '
-    + [...bridgeA, ...bridgeB].filter(Boolean).map(describeGpu).join('; ')
-    + '. Bridge A joins GPU 0 and 3, bridge B joins GPU 1 and 2.';
-
-  const isActiveBridge = (bridgeGpus) => {
-    return bridgeGpus.some((g) => g && g.vram_used_gb > 1);
+  const describeGpu = (index) => {
+    const gpu = gpuMap[index];
+    if (!gpu) return `GPU ${index}: no reading, reported earlier, not now`;
+    return `GPU ${index}: ${gpuRole(gpu)}, ${gpu.vram_used_gb.toFixed(1)} of ${gpu.vram_total_gb} GiB, `
+      + `${gpu.utilization_pct}% busy, ${gpu.temp_c}°C`;
   };
 
-  const renderGpuBox = (gpu, x, y) => {
-    if (!gpu) return null;
+  const joins = rows.filter((row) => row.bridge)
+    .map(({ bridge, gpus: [a, b] }) => `${bridge} joins GPU ${a} and ${b}`);
+  const summary = 'NVLink topology. '
+    + rows.flatMap((row) => row.gpus).map(describeGpu).join('; ')
+    + (joins.length ? `. ${joins.join(', ')}.` : '.');
+
+  const renderGpuBox = (index, x, y) => {
+    const gpu = gpuMap[index];
+    if (!gpu) {
+      return (
+        <g key={`gpu-${index}`} className="nvl-tone--idle">
+          <title>{describeGpu(index)}</title>
+          <rect x={x} y={y} width="80" height="56" strokeWidth="1" rx="3" className="gpu-box" />
+          <text x={x + 40} y={y + 14} textAnchor="middle" className="gpu-label">GPU {index}</text>
+          {/* One line is wider than the box. */}
+          {['reported', 'earlier,', 'not now'].map((words, i) => (
+            <text key={words} x={x + 40} y={y + 27 + i * 11} textAnchor="middle" className="gpu-util">
+              {words}
+            </text>
+          ))}
+          <text x={x + 84} y={y + 54} className="gpu-role">no reading</text>
+        </g>
+      );
+    }
 
     const vramPct = (gpu.vram_used_gb / gpu.vram_total_gb) * 100;
 
     return (
       <g key={`gpu-${gpu.index}`} className={`nvl-tone--${gpuTone(gpu)}`}>
-        <title>{describeGpu(gpu)}</title>
+        <title>{describeGpu(index)}</title>
         {/* GPU Box */}
         <rect
           x={x}
@@ -140,64 +167,45 @@ export function NVLinkTopology() {
     );
   };
 
+  const renderRow = ({ bridge, gpus: [left, right] }, row) => {
+    const y = 10 + row * ROW_HEIGHT;
+    // In use only with a reading from both ends: otherwise nobody can say so.
+    const ends = [gpuMap[left], gpuMap[right]];
+    const activeGpu = ends.every(Boolean) ? ends.find((g) => g.vram_used_gb > 1) : undefined;
+    const tone = activeGpu ? toneOf(getServiceType(activeGpu)) : 'idle';
+
+    return (
+      <Fragment key={left}>
+        {renderGpuBox(left, 10, y)}
+        {bridge && (
+          <>
+            <line
+              x1="90"
+              y1={y + 28}
+              x2="270"
+              y2={y + 28}
+              strokeWidth="2"
+              strokeDasharray={activeGpu ? '6,3' : '4,4'}
+              className={`bridge-line nvl-tone--${tone} ${activeGpu ? 'bridge-active' : 'bridge-idle'}`}
+            />
+            <text x="180" y={y + 22} textAnchor="middle" className={`bridge-label nvl-tone--${tone}`}>
+              {bridge}
+            </text>
+          </>
+        )}
+        {right !== undefined && renderGpuBox(right, 270, y)}
+      </Fragment>
+    );
+  };
+
   return (
     <div className="nvlink-topology">
       {/* The sidebar announces a failed /status; this says what the diagram shows. */}
       {state.statusError && (
         <Unavailable what="GPU status refresh" reason={`${state.statusError}. The diagram shows the last reading received.`} />
       )}
-      <svg viewBox="0 0 680 160" className="nvlink-svg" role="img" aria-label={summary}>
-        {/* Bridge A Row */}
-        {renderGpuBox(bridgeA[0], 10, 10)}
-
-        {/* Bridge A Line */}
-        <line
-          x1="90"
-          y1="38"
-          x2="270"
-          y2="38"
-          strokeWidth="2"
-          strokeDasharray={isActiveBridge(bridgeA) ? '6,3' : '4,4'}
-          className={`bridge-line nvl-tone--${bridgeTone(bridgeA)} ${isActiveBridge(bridgeA) ? 'bridge-active' : 'bridge-idle'}`}
-        />
-
-        {/* Bridge A Label */}
-        <text
-          x="180"
-          y="32"
-          textAnchor="middle"
-          className={`bridge-label nvl-tone--${bridgeTone(bridgeA)}`}
-        >
-          Bridge A · 56.25 GB/s
-        </text>
-
-        {renderGpuBox(bridgeA[1], 270, 10)}
-
-        {/* Bridge B Row */}
-        {renderGpuBox(bridgeB[0], 10, 80)}
-
-        {/* Bridge B Line */}
-        <line
-          x1="90"
-          y1="108"
-          x2="270"
-          y2="108"
-          strokeWidth="2"
-          strokeDasharray={isActiveBridge(bridgeB) ? '6,3' : '4,4'}
-          className={`bridge-line nvl-tone--${bridgeTone(bridgeB)} ${isActiveBridge(bridgeB) ? 'bridge-active' : 'bridge-idle'}`}
-        />
-
-        {/* Bridge B Label */}
-        <text
-          x="180"
-          y="102"
-          textAnchor="middle"
-          className={`bridge-label nvl-tone--${bridgeTone(bridgeB)}`}
-        >
-          Bridge B · 56.25 GB/s
-        </text>
-
-        {renderGpuBox(bridgeB[1], 270, 80)}
+      <svg viewBox={`0 0 680 ${20 + rows.length * ROW_HEIGHT}`} className="nvlink-svg" role="img" aria-label={summary}>
+        {rows.map(renderRow)}
       </svg>
     </div>
   );

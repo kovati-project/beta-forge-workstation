@@ -51,7 +51,8 @@ main API's exception handlers are not used here.
   504 upstream_timeout    no byte from vLLM within LLM_PROXY_READ_TIMEOUT
 
 GPU rule: this module only forwards. It never starts a service or a loadout and
-never calls Docker; with nothing running it answers 503.
+never calls Docker; with nothing running it answers 503. A client that disconnects
+has its upstream request closed, so that vLLM can stop generating for it.
 """
 
 import asyncio
@@ -68,8 +69,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
-from starlette.background import BackgroundTask
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from . import access
 
@@ -158,13 +158,19 @@ def proxy_port() -> int:
 # Tests set TRANSPORT (an httpx.MockTransport) and reset _client.
 TRANSPORT: Optional[httpx.AsyncBaseTransport] = None
 _client: Optional[httpx.AsyncClient] = None
+_SSL_CONTEXT = httpx.create_ssl_context(trust_env=False)    # 3 ms to build, so shared
+
+
+def _new_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=timeouts(), transport=TRANSPORT, verify=_SSL_CONTEXT,
+                             follow_redirects=False, trust_env=False)
 
 
 def get_client() -> httpx.AsyncClient:
+    """The shared client, for served_models(). forward() takes one per request."""
     global _client
     if _client is None or _client.is_closed:
-        _client = httpx.AsyncClient(timeout=timeouts(), transport=TRANSPORT,
-                                    follow_redirects=False, trust_env=False)
+        _client = _new_client()
     return _client
 
 
@@ -458,6 +464,56 @@ def _plain_v1_path(request: Request) -> bool:
     return _PLAIN_V1_PATH.fullmatch(sent) is not None
 
 
+# A forwarded request has a client, so a connection pool, of its own: whatever a cancel
+# leaves behind in it goes when the client is closed, and nothing can add up.
+# Accepted: cancelled in a TLS handshake (https upstream only), a socket waits for the GC.
+
+async def _close(client: httpx.AsyncClient) -> None:
+    """Close a request's client. Safe to call twice; a cancel does not stop the close."""
+    await asyncio.shield(client.aclose())
+
+
+class _ClosingResponse(StreamingResponse):
+    """Closes the request's client however the response ends (a BackgroundTask is
+    skipped when the body raises)."""
+
+    def __init__(self, client: httpx.AsyncClient, content, **kwargs):
+        super().__init__(content, **kwargs)
+        self.client = client
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await _close(self.client)
+
+
+async def _client_gone(request: Request) -> None:
+    """Returns once the client has disconnected. Call only when the body is read."""
+    try:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass    # the empty body of a GET, which _read_body() did not read
+    except Exception as e:      # says nothing about the client: never give up on it
+        logger.warning("llm proxy: cannot watch for a disconnect: %s", type(e).__name__)
+        await asyncio.get_running_loop().create_future()
+
+
+async def _send_unless_gone(request: Request, client: httpx.AsyncClient,
+                            upstream_req: httpx.Request) -> Optional[httpx.Response]:
+    """client.send(stream=True); None if the client disconnects first. The caller then
+    closes `client`, and with it the request to the model server, so that it can stop
+    generating (it sends no headers for a non-streamed answer until that is complete)."""
+    send = asyncio.create_task(client.send(upstream_req, stream=True))
+    gone = asyncio.create_task(_client_gone(request))
+    try:
+        await asyncio.wait((send, gone), return_when=asyncio.FIRST_COMPLETED)
+        return None if gone.done() else send.result()
+    finally:
+        gone.cancel()
+        send.cancel()       # if already failed, this only keeps asyncio from logging it
+        await asyncio.wait((send, gone))    # over before StreamingResponse reads receive()
+
+
 @app.api_route("/v1/{path:path}", methods=["GET", "POST"])
 async def forward(path: str, request: Request):
     if not _authorized(request):
@@ -488,11 +544,12 @@ async def forward(path: str, request: Request):
 
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _DROP_REQUEST_HEADERS}
     target = f"{url}/v1/{path}"
-    client = get_client()
+    client = _new_client()
     upstream_req = client.build_request(request.method, target, params=request.url.query or None,
                                         headers=headers, content=body or None)
+    upstream = None
     try:
-        upstream = await client.send(upstream_req, stream=True)
+        upstream = await _send_unless_gone(request, client, upstream_req)
     except httpx.TimeoutException:
         return openai_error(504, f"The model server ({service}) did not answer in time.",
                             "upstream_timeout")
@@ -500,6 +557,12 @@ async def forward(path: str, request: Request):
         logger.info("llm proxy: %s unreachable: %s", service, type(e).__name__)
         return openai_error(503, f"The active loadout's model server ({service}) is not reachable; "
                                  "it may still be starting. Retry shortly.", "model_not_ready")
+    finally:
+        if upstream is None:    # an error, the client left, or this handler is cancelled
+            await _close(client)
+    if upstream is None:
+        logger.info("llm proxy: the client left before %s answered; request closed", service)
+        return Response(status_code=499)        # nobody receives it
     logger.debug("llm proxy: %s /v1/%s -> %s (%s)", request.method, path, service, upstream.status_code)
 
     async def body_iter():
@@ -523,8 +586,7 @@ async def forward(path: str, request: Request):
         out_headers["content-encoding"] = upstream.headers["content-encoding"]
     out_headers["X-Accel-Buffering"] = "no"
     out_headers["X-Kovati-Upstream"] = service
-    return StreamingResponse(body_iter(), status_code=upstream.status_code, headers=out_headers,
-                             background=BackgroundTask(upstream.aclose))
+    return _ClosingResponse(client, body_iter(), status_code=upstream.status_code, headers=out_headers)
 
 
 # ── listener ─────────────────────────────────────────────────────────────────

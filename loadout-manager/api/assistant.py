@@ -319,6 +319,44 @@ def _clean_stored(raw: Dict) -> Dict:
     return cfg
 
 
+def _readable(cfg: Dict) -> Dict:
+    """A stored config as it is shown and used. A file written before _merge
+    refused unpaired surrogates can hold them, and no answer or request can be
+    encoded with one: they are replaced, and a key with one is left out (with
+    characters replaced it would be a different key). A copy: the file keeps
+    what it holds (_keeping_stored)."""
+    out = dict(cfg)
+    for field, value in cfg.items():
+        if not isinstance(value, str) or providers.well_formed(value) == value:
+            continue
+        if field == "api_key":
+            warn_occasionally(logger, "A saved assistant API key holds an unpaired surrogate "
+                                      "and is ignored; enter the API key again")
+            out[field] = ""
+        else:
+            out[field] = providers.well_formed(value)
+    return out
+
+
+def _keeping_stored(new: Dict, stored: Dict, update: Dict) -> Dict:
+    """``new``, what `update` made of the readable form of ``stored``, as it is
+    to be written: a value _readable changed stays as the file has it unless the
+    update changed it. For the key that is a new one, or "" to clear it. For
+    another setting it is anything but what was shown, which the settings form
+    sends back untouched."""
+    shown = _readable(stored)
+    out = dict(new)
+    for field, value in stored.items():
+        if value == shown[field]:
+            continue
+        if field == "api_key":
+            if update.get("api_key") is None:
+                out[field] = value
+        elif new.get(field) == shown[field]:
+            out[field] = value
+    return out
+
+
 UNREADABLE = ("The assistant config file cannot be read, so it is left as it is; "
               "see the loadout-manager log")
 NOT_SAVED = ("The assistant config file holds a config that cannot be used, so nothing is "
@@ -425,13 +463,16 @@ def _open_store(path: Path):
 
 
 def load_store(path: Optional[Path] = None) -> Dict:
-    """{"active": name, "configs": {name: cfg}}. 503 when the file cannot be used."""
-    return _open_store(path or CONFIG_PATH)[0]
+    """{"active": name, "configs": {name: cfg}}, to read: each cfg is as _readable
+    gives it. 503 when the file cannot be used."""
+    store = _open_store(path or CONFIG_PATH)[0]
+    return {**store, "configs": {n: _readable(c) for n, c in store["configs"].items()}}
 
 
 def _store_to_change(path: Path) -> Dict:
-    """load_store for a change that is saved: also 503 when saving would drop
-    something the file holds. The caller holds _store_lock."""
+    """The store for a change that is saved, with its values as the file has them:
+    also 503 when saving would drop something it holds. The caller holds
+    _store_lock."""
     store, complete = _open_store(path)
     if not complete:
         _refuse(path, "a config in it cannot be used", NOT_SAVED)
@@ -559,6 +600,12 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
     unknown = set(update) - set(COMMON_FIELDS) - set(PROVIDER_FIELDS[provider])
     if unknown:
         raise ValueError(f"unknown setting(s) {sorted(unknown)} for provider '{provider}'")
+    # Half a surrogate pair parses from JSON but cannot be encoded again, so a
+    # saved one would fail every later read. The value is not repeated back.
+    for field, value in update.items():
+        if isinstance(value, str) and providers.well_formed(value) != value:
+            raise ValueError(f"{field} holds an unpaired surrogate (half of a character); "
+                             "enter it again")
     cfg["provider"] = provider
 
     if "base_url" in update:
@@ -639,9 +686,10 @@ def save_config(update: Dict, valid_services: List[str], path: Optional[Path] = 
         store = _store_to_change(path)
         if current["name"] not in store["configs"]:
             raise UnknownConfig(f"No saved config named '{current['name']}'")
-        store["configs"][current["name"]] = merged
+        saved = _keeping_stored(merged, store["configs"][current["name"]], update)
+        store["configs"][current["name"]] = saved
         _write_store(store, path)
-    return {"name": current["name"], **merged}
+    return {"name": current["name"], **_readable(saved)}
 
 
 def create_config(name: Any, update: Dict, valid_services: List[str],
@@ -672,7 +720,7 @@ def activate_config(name: str, path: Optional[Path] = None) -> Dict:
             raise UnknownConfig(f"No saved config named '{name}'")
         store["active"] = name
         _write_store(store, path)
-        return {"name": name, **store["configs"][name]}
+        return {"name": name, **_readable(store["configs"][name])}
 
 
 def delete_config(name: str, path: Optional[Path] = None) -> None:
@@ -867,9 +915,12 @@ async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
         raise AssistantUnavailable(f"chat/completions returned HTTP {r.status_code}: "
                                    f"{providers.scrub(r.text, cfg)}")
     try:
-        return r.json()["choices"][0]["message"]
+        msg = r.json()["choices"][0]["message"]
     except Exception:
+        msg = None
+    if not isinstance(msg, dict):
         raise AssistantUnavailable("chat/completions returned an unexpected body")
+    return msg
 
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
@@ -1018,11 +1069,37 @@ def _tool_args(raw: Any) -> Tuple[Dict, Optional[str]]:
 def _replayable(call: Dict, args: Dict, problem: Optional[str]) -> Dict:
     """The call as it goes back to the model server, which accepts only a JSON
     object in a string as arguments and would otherwise fail the next request."""
-    fn = call.get("function") or {}
+    fn = call["function"]
     raw = fn.get("arguments")
     if problem is None and isinstance(raw, str) and raw:
         return call
     return {**call, "function": {**fn, "arguments": json.dumps(args)}}
+
+
+def _read_call(call: Any, step: int, index: int) -> Tuple[Dict, Dict, Optional[str]]:
+    """One tool call as the server sent it: (the call to send back, its
+    arguments, None), or (..., {}, why it is not run). The call sent back always
+    has a non-empty string `id`, `type` "function" and a `function` object with
+    a non-empty string `name`: hosted APIs and proxies refuse anything less."""
+    shape = None
+    if not isinstance(call, dict):
+        call, shape = {}, "it must be a JSON object"
+    fn = call.get("function")
+    if not isinstance(fn, dict):
+        fn, shape = {}, shape or "its function must be a JSON object"
+    if not isinstance(fn.get("name"), str) or not fn["name"]:
+        shape = shape or "its function name must be a non-empty string"
+        fn = {**fn, "name": "invalid_tool_call"}
+    call_id = call.get("id")
+    if not isinstance(call_id, str) or not call_id:
+        call_id = f"call_{step}_{index}"        # not repeated by a later step
+    call = {**call, "id": call_id, "type": "function", "function": fn}
+    if shape:
+        args, error = {}, f"invalid tool call: {shape}"
+    else:
+        args, problem = _tool_args(fn.get("arguments"))
+        error = problem and f"invalid arguments: {problem}"
+    return _replayable(call, args, error), args, error
 
 
 def _sanitize_history(messages: Any) -> List[Dict]:
@@ -1035,7 +1112,10 @@ def _sanitize_history(messages: Any) -> List[Dict]:
             continue
         content = m.get("content")
         if isinstance(content, str) and content.strip():
-            out.append({"role": m["role"], "content": content[:MAX_MESSAGE_CHARS]})
+            # An unpaired surrogate cannot be sent on. Replaced, not refused: the
+            # UI sends the whole history again, so one would fail every later turn.
+            out.append({"role": m["role"],
+                        "content": providers.well_formed(content[:MAX_MESSAGE_CHARS])})
     if not out or out[-1]["role"] != "user":
         raise ValueError("the last message must be from the user")
     return out
@@ -1061,18 +1141,31 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
              *history]
     actions: List[Dict] = []
     proposals: List[Dict] = []
-    for _ in range(MAX_STEPS):
+    for step in range(MAX_STEPS):
         msg = await _complete(cfg, convo, TOOLS)
-        calls = msg.get("tool_calls") or []
-        parsed = [_tool_args((c.get("function") or {}).get("arguments")) for c in calls]
-        calls = [_replayable(c, *p) for c, p in zip(calls, parsed)]
+        sent_calls = msg.get("tool_calls") or []
+        if not isinstance(sent_calls, list):
+            raise AssistantUnavailable("the model's reply has tool_calls that are not a list")
+        read = [_read_call(c, step, i) for i, c in enumerate(sent_calls)]
+        calls = [call for call, _, _ in read]
+        content = msg.get("content")
         # Both go back to the model server as JSON. Arguments are strings by
-        # now; what was wrong with them is told to the model below.
-        if too_deep([msg.get("content"), calls]):
+        # now; what was wrong with a call is told to the model below.
+        if too_deep([content, calls]):
             raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
+        if not isinstance(content, str):
+            # Beside tool calls it can be left out; on its own it was the answer.
+            if content and not calls:
+                raise AssistantUnavailable("the model's reply has content that is not text")
+            content = None
+        try:        # fields beside the arguments are sent back too, as strict JSON
+            json.dumps(calls, allow_nan=False)
+        except ValueError:
+            raise AssistantUnavailable(
+                "the model's reply has a tool call holding NaN or an infinite number")
         # The text, tool names and ids are echoed to the client and the model
         # server. Arguments were judged above, as the model sent them.
-        content, calls = providers.well_formed([msg.get("content"), calls])
+        content, calls = providers.well_formed([content, calls])
         if not calls:
             return {"reply": _clean(content) or "(no reply)",
                     "actions": actions, "proposals": proposals,
@@ -1080,10 +1173,10 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
                     "self": self_info}
         convo.append({"role": "assistant", "content": content or "",
                       "tool_calls": calls})
-        for call, (args, problem) in zip(calls, parsed):
-            tname = (call.get("function") or {}).get("name", "")
-            if problem:
-                result = {"error": f"invalid arguments: {problem}"}
+        for call, (_, args, error) in zip(calls, read):
+            tname = call["function"]["name"]
+            if error:
+                result = {"error": error}
             else:
                 try:
                     result = await _run_tool(tname, args, ops, refusal)
@@ -1097,7 +1190,7 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
             if tname not in ("list_loadouts", "get_status"):
                 actions.append({"tool": tname, "args": args, "ok": "error" not in result,
                                 "result": result})
-            convo.append({"role": "tool", "tool_call_id": call.get("id", ""),
+            convo.append({"role": "tool", "tool_call_id": call["id"],
                           "content": json.dumps(result, default=str)[:12000]})
     return {"reply": "Stopped after too many steps; check the actions below.",
             "actions": actions, "proposals": proposals,

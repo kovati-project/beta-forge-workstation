@@ -60,6 +60,7 @@ export function UsersTable({ users, groups, groupsReason, deleting, actions }) {
                 size="sm"
                 onClick={() => (editUser?.pk === user.pk ? closeEditUser() : startEditUser(user))}
                 title="Edit user"
+                aria-label={`${editUser?.pk === user.pk ? 'Cancel editing' : 'Edit user'} ${user.username}`}
               >
                 {editUser?.pk === user.pk ? 'Cancel' : 'Edit'}
               </Btn>
