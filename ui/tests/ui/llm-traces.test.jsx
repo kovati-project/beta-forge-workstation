@@ -31,12 +31,9 @@ const filterModel = async (api, container, value, opts) => {
   await settle(api, opts);
 };
 
-// The text is under both names, so that these tests do not depend on which the
-// section reads (see the expected failure at the end).
 const trace = (id, patch = {}) => ({
-  id, time: '10:00:00', model: `model-${id}`, latency: 1,
-  prompt: `question ${id}`, input: `question ${id}`,
-  completion: `answer ${id}`, output: `answer ${id}`,
+  id, timestamp: '2026-11-29T10:00:00Z', model: `model-${id}`, latency: 1,
+  input: `question ${id}`, output: `answer ${id}`,
   ...patch,
 });
 const list = (...traces) => () => ({ available: true, traces });
@@ -180,15 +177,4 @@ describe('a trace row', () => {
     await click(api, rows(container)[1]);
     expect(container.querySelector('.trace-details')).toBeNull();
   });
-});
-
-// GET /api/traces hands on Langfuse's own trace objects (api/traces.py), which
-// call these `timestamp`, `input` and `output`, as the mock API does. The section
-// reads `time`, `prompt` and `completion`, so the time column is empty and Reveal
-// shows nothing. Model and token counts are not in Langfuse's trace list at all.
-it.fails('KNOWN BUG: shows the input and output of a trace as the API sends it', async () => {
-  const { container, api } = await open();
-  await click(api, rows(container)[0]);
-  await click(api, within(container).getByRole('button', { name: 'Reveal' }));
-  expect(container.textContent).toContain(d.traces().traces[0].input);
 });

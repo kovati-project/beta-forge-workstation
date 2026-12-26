@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getVectorCollections, deleteVectorCollection, reEmbedCollection } from '../utils/resourcesAPI';
+import { getVectorCollections, deleteVectorCollection } from '../utils/resourcesAPI';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { Modal } from './Modal';
@@ -10,7 +10,6 @@ export function VectorsTab() {
   const [collections, setCollections] = useState([]);
   const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [reEmbedding, setReEmbedding] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
   const [deleteInput, setDeleteInput] = useState('');
   const [deleting, setDeleting] = useState(false);
@@ -19,8 +18,7 @@ export function VectorsTab() {
   const { notify } = useDialogs();
 
   // Declared before the effect that calls it (#288). `loading` starts true and
-  // only covers the first load; a reload after re-embed or delete keeps the
-  // list on screen.
+  // only covers the first load; a reload after delete keeps the list on screen.
   const loadCollections = useCallback(() => getVectorCollections().then(
     (data) => {
       setCollections(data.collections || []);
@@ -37,19 +35,6 @@ export function VectorsTab() {
   }, [loadCollections]);
 
   const failed = useDeliveredFailure(); // the list, read again after an action
-
-  const handleReEmbed = async (name) => {
-    setReEmbedding(name);
-    try {
-      await reEmbedCollection(name);
-      await loadCollections();
-      failed.deliver('list');
-    } catch (error) {
-      notify(`Re-embed of ${name} failed: ${error.message}`, { kind: 'error' });
-    } finally {
-      setReEmbedding(null);
-    }
-  };
 
   const handleDeleteClick = (name) => {
     setDeleteConfirm(name);
@@ -104,15 +89,6 @@ export function VectorsTab() {
                 <td>{coll.count == null ? '—' : coll.count.toLocaleString()}</td>
                 <td>{coll.dimension ?? '—'}</td>
                 <td className="actions">
-                  <button
-                    className="action-btn"
-                    onClick={() => handleReEmbed(coll.name)}
-                    disabled={reEmbedding === coll.name}
-                    title="Re-embed collection"
-                    aria-label={`Re-embed ${coll.name}`}
-                  >
-                    {reEmbedding === coll.name ? '⟳' : '↻'}
-                  </button>
                   <button
                     className="action-btn delete"
                     onClick={() => handleDeleteClick(coll.name)}
