@@ -1216,9 +1216,10 @@ cat /tmp/logs.txt
 #    the `up -d`, to give it the full time on this first recreate. If that `up -d`
 #    fails, the database stays down: `docker start <container>` brings the old
 #    container back. If compose had already created the new container, this starts
-#    that one: check `docker logs <container>`. If there is no such container, it
-#    was removed (its data is kept outside it): fix the error and run the `up -d`
-#    again.
+#    that one: check `docker logs <container>`. If it was the old one, fix the
+#    error and redo the recreate. If there is no such container, it was removed,
+#    or `docker ps -a` shows it as `<hash>_<container>` (its data is kept outside
+#    it): fix the error and run the `up -d` again.
 for stack in webui codegen voice training studio inference loadout caddy monitoring; do
   docker compose -f docker/compose.$stack.yml --profile '*' down
 done

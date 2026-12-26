@@ -66,7 +66,7 @@ describe('secret rotation that leaves a database to recreate', () => {
   it('says how to recover once for several databases', async () => {
     const entry = (container) => ({
       container, command: `recreate ${container}`,
-      recovery: `Run \`docker start ${container}\`, then check \`docker logs ${container}\`.`,
+      recovery: `Run \`docker start ${container}\`, then check \`docker logs ${container}\` and \`<hash>_${container}\`.`,
     });
     globalThis.fetch = window.fetch = vi.fn(async (url) => {
       if (url === '/api/secrets/WEBUI_SECRET_KEY/rotate') {
@@ -79,7 +79,8 @@ describe('secret rotation that leaves a database to recreate', () => {
     await rotate(0);
     await vi.waitFor(() => expect(byHand()?.textContent).toContain('recreate dify-db'));
     expect(byHand().textContent.split('docker start')).toHaveLength(2);
-    expect(byHand().textContent).toContain('Run `docker start <container>`, then check `docker logs <container>`.');
+    expect(byHand().textContent).toContain(
+      'Run `docker start <container>`, then check `docker logs <container>` and `<hash>_<container>`.');
   });
 
   it('shows nothing for a secret no database holds', async () => {

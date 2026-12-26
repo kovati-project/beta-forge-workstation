@@ -275,7 +275,7 @@ configured_image() {
 # recovery_hint <container>: what to say with a printed stop-then-recreate command: the
 # stop may work and the recreate not. api/stack.py: recovery_hint.
 recovery_hint() {
-    printf '%s\n' "If the recreate fails after the stop, the database stays down: \`docker start $1\` brings the old container back. If compose had already created the new container, this starts that one: check \`docker logs $1\`. If there is no such container, it was removed (its data is kept outside it): fix the error, then run the \`docker compose\` part of the command again, in the repository directory."
+    printf '%s\n' "If the recreate fails after the stop, the database stays down: \`docker start $1\` brings the old container back. If compose had already created the new container, this starts that one: check \`docker logs $1\`. If it was the old one, the update is still not applied: fix the error and run the command again. If there is no such container, it was removed (its data is kept outside it), or \`docker ps -a\` shows it under a name like \`<hash>_$1\`: fix the error, then run the \`docker compose\` part of the command again, in the repository directory."
 }
 
 # report_database <compose file path> <service>: say whether the database container

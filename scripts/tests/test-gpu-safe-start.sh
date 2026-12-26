@@ -471,7 +471,7 @@ check "db: authentik-postgres: backup, stop, recreate"    prints_step authentik-
 # the stop may work and the recreate not: under the line and again in the summary
 for c in postgres qdrant dify-db authentik-postgres; do
     check "db: $c: says how to recover, twice" \
-        bash -c '[ "$(grep -Fc "\`docker start $1\` brings the old container back. If compose had already created the new container, this starts that one: check \`docker logs $1\`. If there is no such container, it was removed" "$0")" = 2 ]' "$WORK/out" "$c"
+        bash -c '[ "$(grep -Fc "\`docker start $1\` brings the old container back. If compose had already created the new container, this starts that one: check \`docker logs $1\`. If it was the old one, the update is still not applied" "$0")" = 2 ]' "$WORK/out" "$c"
 done
 run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE"
 check "db: a current database is not reported as behind"  bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"

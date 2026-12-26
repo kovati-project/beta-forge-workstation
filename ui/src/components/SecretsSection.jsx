@@ -26,8 +26,8 @@ function recoveryText(databases) {
   const entry = databases.find((d) => d.recovery);
   if (!entry) return '';
   if (databases.length === 1) return entry.recovery;
-  return ['start', 'logs'].reduce((text, verb) =>
-    text.replaceAll(`docker ${verb} ${entry.container}\``, `docker ${verb} <container>\``), entry.recovery);
+  return ['docker start ', 'docker logs ', '<hash>_'].reduce((text, before) =>
+    text.replaceAll(`${before}${entry.container}\``, `${before}<container>\``), entry.recovery);
 }
 
 export function SecretsSection({ isAppliance }) {

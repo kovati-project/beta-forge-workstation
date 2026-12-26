@@ -466,9 +466,11 @@ def recovery_hint(container: str) -> str:
     return (f"If the recreate fails after the stop, the database stays down: "
             f"`docker start {container}` brings the old container back. If compose had already "
             f"created the new container, this starts that one: check `docker logs {container}`. "
-            f"If there is no such container, it was removed (its data is kept outside it): fix "
-            f"the error, then run "
-            f"the `docker compose` part of the command again, in the repository directory.")
+            f"If it was the old one, the update is still not applied: fix the error and run the "
+            f"command again. If there is no such container, it was removed (its data is kept "
+            f"outside it), or `docker ps -a` shows it under a name like `<hash>_{container}`: fix "
+            f"the error, then run the `docker compose` part of the command again, in the "
+            f"repository directory.")
 
 
 async def _container_absent(container: str) -> bool:
@@ -782,8 +784,11 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                    f"upgrades are one-way). By hand, on the host: back up (bash scripts/backup.sh "
                    f"volumes), read the release notes, set the older version in "
                    f"docker/{compose_file} or docker/.env, restore data written by that version if "
-                   f"the newer one upgraded it. {recovery_hint(container)} The command, after those "
-                   f"steps: "
+                   f"the newer one upgraded it. If a step fails after the stop, the database stays "
+                   f"down. Once you have restored data, do not `docker start {container}`: the old "
+                   f"container runs the newer version, which may upgrade the restored data one-way, "
+                   f"or find it incomplete if the restore failed. Fix the error and repeat the step "
+                   f"that failed. The command, after those steps: "
                    f"{stop_then_recreate(container, compose_file, svc)}")
     owner = _lockstep_owner(compose_file, svc)
     if owner is not None:

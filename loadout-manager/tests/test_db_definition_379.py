@@ -192,9 +192,11 @@ def _recovery(container):
     return ("If the recreate fails after the stop, the database stays down: "
             f"`docker start {container}` brings the old container back. If compose had already "
             f"created the new container, this starts that one: check `docker logs {container}`. "
-            "If there is no such container, it was removed (its data is kept outside it): fix "
-            "the error, then run "
-            "the `docker compose` part of the command again, in the repository directory.")
+            "If it was the old one, the update is still not applied: fix the error and run the "
+            "command again. If there is no such container, it was removed (its data is kept "
+            f"outside it), or `docker ps -a` shows it under a name like `<hash>_{container}`: fix "
+            "the error, then run the `docker compose` part of the command again, in the "
+            "repository directory.")
 
 
 def _by_hand(container, compose_file, up):

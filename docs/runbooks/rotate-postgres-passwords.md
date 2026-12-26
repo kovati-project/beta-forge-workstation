@@ -91,7 +91,8 @@ missing from `docker/.env`, a failed pull), the database stays down.
 `docker start <container>` (`postgres`, `dify-db` or `authentik-postgres`) brings the old
 container back; fix the error and run the block again later. If compose had already made the
 new container, this starts that one: check `docker logs <container>`. If there is no such
-container, it was removed. Its data is kept outside it: fix the error, then run only the
+container, it was removed, or `docker ps -a` shows it as `<hash>_<container>` (an interrupted
+recreate). Its data is kept outside it: fix the error, then run only the
 `docker compose` part of the block (after `&&`), in the repository directory.
 
 `POSTGRES_ADMIN_PASSWORD`:
