@@ -16,8 +16,9 @@ nightly backup timer (install-backup-timer.sh), and writes and enables a timer
 that runs healthcheck.sh every 6 hours.
 
 Environment (with sudo, write them after it: sudo BACKUP_MODE=configs bash ...):
-  BACKUP_ONCALENDAR  systemd calendar time of the backup (default *-*-* 03:30:00)
-  BACKUP_MODE        all, volumes or configs (default all)
+  BACKUP_ONCALENDAR  systemd calendar time of the backup (first install: *-*-* 03:30:00)
+  BACKUP_MODE        all, volumes or configs (first install: all)
+A backup setting that is not given keeps its installed value.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -200,6 +201,6 @@ echo "1. Enable auto-start: sudo systemctl enable ai-workstation"
 echo "2. Test startup: sudo systemctl start ai-workstation"
 echo "3. Monitor: sudo journalctl -u ai-workstation -f"
 echo ""
-echo "Backup will run daily at ${BACKUP_ONCALENDAR:-*-*-* 03:30:00} (install-backup-timer.sh; set BACKUP_ONCALENDAR to change it)"
+echo "Backup will run daily at ${BACKUP_ONCALENDAR:-the installed time shown above} (install-backup-timer.sh; set BACKUP_ONCALENDAR to change it)"
 echo "Health check will run every 6 hours (starting 5 min after boot)"
 echo ""

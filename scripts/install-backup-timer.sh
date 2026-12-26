@@ -11,6 +11,8 @@
 # Environment:
 #   BACKUP_ONCALENDAR  systemd calendar spec      (default *-*-* 03:30:00)
 #   BACKUP_MODE        backup.sh argument          (default all; never models)
+# A setting that is not given keeps its installed value; the defaults are for the
+# first install.
 #
 # Runs as root: /data/backups is root-owned, earlier manual runs left root-owned
 # run directories that retention must be able to prune, and some volumes are
@@ -30,8 +32,9 @@ night. No backup is run now.
   --remove  disable the timer and delete both units
 
 Environment (with sudo, write them after it: sudo BACKUP_MODE=configs bash ...):
-  BACKUP_ONCALENDAR  systemd calendar time (default *-*-* 03:30:00)
-  BACKUP_MODE        all, volumes or configs (default all)
+  BACKUP_ONCALENDAR  systemd calendar time (first install: *-*-* 03:30:00)
+  BACKUP_MODE        all, volumes or configs (first install: all)
+A setting that is not given keeps its installed value.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -49,8 +52,8 @@ fi
 UNIT=ai-workstation-backup
 UNIT_DIR=/etc/systemd/system
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ONCALENDAR="${BACKUP_ONCALENDAR:-*-*-* 03:30:00}"
-MODE="${BACKUP_MODE:-all}"
+ONCALENDAR="${BACKUP_ONCALENDAR:-}"
+MODE="${BACKUP_MODE:-}"
 
 if [[ "$REMOVE" == true ]]; then
     systemctl disable --now "$UNIT.timer" 2>/dev/null || true
@@ -58,6 +61,47 @@ if [[ "$REMOVE" == true ]]; then
     systemctl daemon-reload
     echo "removed $UNIT.timer and $UNIT.service"
     exit 0
+fi
+
+# Print the value of KEY= in an installed unit. Fails unless there is exactly one.
+unit_value() { # FILE KEY
+    local line value="" count=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == "$2="* ]]; then value="${line#*=}"; count=$((count + 1)); fi
+    done < "$1"
+    [[ $count -eq 1 && -n "$value" ]] || return 1
+    printf '%s\n' "$value"
+}
+
+# A setting that is not given keeps what is installed. If that cannot be read, stop:
+# the default could move the backup or change what it saves without anyone noticing.
+KEPT=()
+if [[ -z "$ONCALENDAR" ]]; then
+    if [[ -e "$UNIT_DIR/$UNIT.timer" ]]; then
+        if ! ONCALENDAR="$(unit_value "$UNIT_DIR/$UNIT.timer" OnCalendar)" \
+            || ! systemd-analyze calendar "$ONCALENDAR" >/dev/null; then
+            echo "cannot read the backup time from $UNIT_DIR/$UNIT.timer; give it with BACKUP_ONCALENDAR (default: *-*-* 03:30:00)" >&2
+            exit 1
+        fi
+        KEPT+=("time $ONCALENDAR (change it with BACKUP_ONCALENDAR)")
+    else
+        ONCALENDAR="*-*-* 03:30:00"
+    fi
+fi
+if [[ -z "$MODE" ]]; then
+    if [[ -e "$UNIT_DIR/$UNIT.service" ]]; then
+        MODE="$(unit_value "$UNIT_DIR/$UNIT.service" ExecStart)" || MODE=""
+        MODE="${MODE##* }"
+        case "$MODE" in
+            all|volumes|configs) ;;
+            *)
+                echo "cannot read the backup mode from $UNIT_DIR/$UNIT.service; give it with BACKUP_MODE (default: all)" >&2
+                exit 1 ;;
+        esac
+        KEPT+=("mode $MODE (change it with BACKUP_MODE)")
+    else
+        MODE=all
+    fi
 fi
 
 case "$MODE" in
@@ -109,6 +153,7 @@ systemd-analyze verify "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT.timer"
 systemctl daemon-reload
 systemctl enable --now "$UNIT.timer"
 
+for kept in ${KEPT[@]+"${KEPT[@]}"}; do echo "kept as installed: $kept"; done
 echo "installed: $UNIT.timer ($ONCALENDAR) -> backup.sh $MODE in $PROJECT_DIR"
 systemctl list-timers "$UNIT.timer" --no-pager
 echo

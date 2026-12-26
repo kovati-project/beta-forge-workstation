@@ -130,6 +130,55 @@ check "...the time was checked as one argument" called "systemd-analyze calendar
 run BACKUP_MODE=volumes
 check "volumes is accepted" line_in "$SVC" "ExecStart=/usr/bin/bash \"$PROJ/scripts/backup.sh\" volumes"
 
+echo "a run without the settings keeps what is installed"
+MODE_LINE="ExecStart=/usr/bin/bash \"$PROJ/scripts/backup.sh\""
+clear_units
+run
+check "first install: nothing is reported as kept" lacks "kept as installed"
+run BACKUP_MODE=configs "BACKUP_ONCALENDAR=Sun *-*-* 01:00:00"
+check "both given: nothing is reported as kept" lacks "kept as installed"
+run
+check "exit 0" [ "$RC" -eq 0 ]
+check "the time stays" line_in "$TMR" "OnCalendar=Sun *-*-* 01:00:00"
+check "...and is reported" says "kept as installed: time Sun *-*-* 01:00:00 (change it with BACKUP_ONCALENDAR)"
+check "the mode stays" line_in "$SVC" "$MODE_LINE configs"
+check "...and is reported" says "kept as installed: mode configs (change it with BACKUP_MODE)"
+run "BACKUP_ONCALENDAR=*-*-* 04:00:00"
+check "a new time only: the time changes" line_in "$TMR" "OnCalendar=*-*-* 04:00:00"
+check "...the mode stays" line_in "$SVC" "$MODE_LINE configs"
+check "...only the mode is reported" eval 'says "installed: mode configs" && lacks "installed: time"'
+run BACKUP_MODE=all
+check "a new mode only: the mode changes" line_in "$SVC" "$MODE_LINE all"
+check "...the time stays" line_in "$TMR" "OnCalendar=*-*-* 04:00:00"
+run BACKUP_ONCALENDAR= BACKUP_MODE=
+check "empty settings count as not given" line_in "$TMR" "OnCalendar=*-*-* 04:00:00"
+run -- --remove
+run
+check "after --remove: the default time" line_in "$TMR" "OnCalendar=*-*-* 03:30:00"
+check "...and mode" line_in "$SVC" "$MODE_LINE all"
+
+echo "an installed value that cannot be read"
+TWO=$'[Timer]\nOnCalendar=*-*-* 01:00:00\nOnCalendar=*-*-* 13:00:00'
+for timer in "" "[Timer]" "OnCalendar=" "OnCalendar=nonsense" "$TWO"; do
+    clear_units
+    printf '%s\n' "$timer" > "$TMR"
+    run
+    check "timer '${timer//$'\n'/ | }': exit 1" [ "$RC" -eq 1 ]
+    check "...says what to give" says "give it with BACKUP_ONCALENDAR"
+    check "...the timer is unchanged" [ "$(cat "$TMR")" = "$timer" ]
+    check "...no service written, systemd not touched" eval '[ ! -e "$SVC" ] && not_called systemctl'
+done
+run "BACKUP_ONCALENDAR=*-*-* 05:00:00"
+check "with the time given it installs" eval '[ "$RC" -eq 0 ] && line_in "$TMR" "OnCalendar=*-*-* 05:00:00"'
+echo "ExecStart=/usr/bin/bash /opt/mine.sh" > "$SVC"
+run
+check "a service with another command: exit 1" [ "$RC" -eq 1 ]
+check "...says what to give" says "give it with BACKUP_MODE"
+check "...the service is unchanged" [ "$(cat "$SVC")" = "ExecStart=/usr/bin/bash /opt/mine.sh" ]
+check "...systemd not touched" not_called systemctl
+run BACKUP_MODE=volumes
+check "with the mode given it installs" eval '[ "$RC" -eq 0 ] && line_in "$SVC" "$MODE_LINE volumes"'
+
 echo "refused before anything is written"
 clear_units
 for mode in models ALL "all --x"; do
@@ -215,6 +264,9 @@ check "WorkingDirectory is the whole path" line_in "$SVC" "WorkingDirectory=$SPA
 second_word() { sed -n 's/^ExecStart=//p' "$SVC" | xargs printf '%s\n' | sed -n 2p; }
 check "the ExecStart line was read" [ -n "$(second_word)" ]
 check "ExecStart passes backup.sh to bash as one argument" [ "$(second_word)" = "$SPACED/scripts/backup.sh" ]
+run BACKUP_MODE=volumes
+run
+check "the mode is kept there too" line_in "$SVC" "ExecStart=/usr/bin/bash \"$SPACED/scripts/backup.sh\" volumes"
 
 echo
 echo "$PASSES passed, $FAILS failed"

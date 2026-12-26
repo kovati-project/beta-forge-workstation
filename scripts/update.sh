@@ -409,7 +409,7 @@ if $CADDY_CHANGED && ! caddy_disabled && [[ -f "$CADDYFILE" ]] && ! cmp -s confi
     notice "configs/caddy/Caddyfile.security changed and $CADDYFILE differs from it (look for local edits first: sudo diff $CADDYFILE configs/caddy/Caddyfile.security). Apply: sudo bash scripts/deploy-phase13.sh (validates it, saves the old file, copies and reloads; also re-runs the rest of phase 13)"
 fi
 if $UNIT_CHANGED && [[ -e "${SYSTEMD_UNIT_FILE:-/etc/systemd/system/ai-workstation.service}" ]]; then
-    notice "configs/systemd/ai-workstation.service.in changed; the installed unit is not rewritten. Apply: sudo bash scripts/setup-systemd-service.sh (it also reinstalls the backup timer: pass BACKUP_ONCALENDAR / BACKUP_MODE again if you changed them)"
+    notice "configs/systemd/ai-workstation.service.in changed; the installed unit is not rewritten. Apply: sudo bash scripts/setup-systemd-service.sh (it also reinstalls the backup timer, with the time and mode it has now)"
 fi
 if $SEARXNG_CHANGED && [[ -e configs/searxng/settings.yml ]]; then
     notice "configs/searxng/settings.yml.template changed; settings.yml is not re-rendered. Apply (keeps the key, drops other edits of settings.yml): bash scripts/init-secrets.sh --render-searxng && docker restart searxng"

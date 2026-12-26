@@ -244,7 +244,7 @@ describe('Settings > Backups schedule', () => {
     const change = t.section.querySelector('.schedule-change');
     expect(change.querySelector('code').textContent)
       .toBe("sudo BACKUP_ONCALENDAR='*-*-* 03:30:00' bash scripts/install-backup-timer.sh");
-    expect(change.textContent).toMatch(/installed with BACKUP_MODE, add it again/); // else it is reset
+    expect(change.textContent).toMatch(/\(BACKUP_MODE\) stays as installed/);
   });
 });
 
