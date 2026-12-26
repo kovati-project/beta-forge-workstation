@@ -3,6 +3,22 @@
 # Validate Phase 05: Open WebUI + SearXNG
 # Run on the workstation after deploy-phase05.sh completes.
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase05.sh [-h|--help]
+
+Checks Phase 05: Open WebUI, SearXNG, the model backends and the settings.
+Changes nothing. Exit status: the number of failed checks.
+
+Environment:
+  WORKSTATION_HOST  address named in the manual checks (default: docker/.env)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 

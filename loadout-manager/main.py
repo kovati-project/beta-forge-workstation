@@ -36,7 +36,6 @@ from api import backup as backup_api
 from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
 from api.filecache import FileCache
 from api import secrets as secrets_api
-from api import gpu as gpu_api
 from api import custom_loadouts
 from api import activation_gates
 from api import switch_steps

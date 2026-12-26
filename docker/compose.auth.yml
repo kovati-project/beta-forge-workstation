@@ -20,6 +20,12 @@ services:
       - FOWNER
       - SETGID
       - SETUID
+    # Read-only root (#68): PGDATA is the volume; the server also writes its socket
+    # and lock file, and /tmp (scripts/tests/test-readonly-rootfs.sh).
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:size=1m
+      - /tmp:size=64m
     environment:
       - POSTGRES_DB=authentik
       - POSTGRES_USER=authentik
@@ -54,6 +60,8 @@ services:
       - CHOWN
       - SETGID
       - SETUID
+    # Read-only root (#68): redis writes only to /data, the volume.
+    read_only: true
     command: redis-server --requirepass ${AUTHENTIK_REDIS_PASSWORD}
     # redis-cli reads the password from REDISCLI_AUTH. A bare `redis-cli ping` gets
     # NOAUTH, which never counts as healthy now that authentik waits for this check.

@@ -358,6 +358,7 @@ def test_no_docker_call_runs_on_the_event_loop(lm):
 def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
     """Every NVML read a request or the switch makes happens in a worker thread:
     the activation gate, the post-teardown VRAM check, /status and /health."""
+    from api import gpu as gpu_api
     real = lm.main.read_gpu_telemetry
     reads = []
 
@@ -371,7 +372,7 @@ def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
 
     monkeypatch.setattr(lm.main, "read_gpu_telemetry", spy)
     # /status and /health read through api/gpu.py's cached_gpu_telemetry (#274).
-    monkeypatch.setattr(lm.main.gpu_api, "read_gpu_telemetry", spy)
+    monkeypatch.setattr(gpu_api, "read_gpu_telemetry", spy)
     lm.make_active("inference-pair-b")
     assert lm.activate("training-unsloth").status_code == 200   # gate + post-teardown check
     assert lm.client.get("/status").status_code == 200

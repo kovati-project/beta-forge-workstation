@@ -5,6 +5,19 @@
 # Safe to re-run — uses mkdir -p throughout.
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/setup-storage.sh [-h|--help]
+
+Creates the base directories under /data with sudo (loadout-manager, models/vllm,
+models/hf-cache, docker, checkpoints, datasets) and gives models, checkpoints and
+datasets to the user running it, also under sudo. Safe to re-run.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 sudo mkdir -p /data/loadout-manager
 sudo mkdir -p /data/models/vllm
 sudo mkdir -p /data/models/hf-cache

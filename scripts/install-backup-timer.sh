@@ -19,6 +19,28 @@
 
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: sudo bash scripts/install-backup-timer.sh [--remove] [-h|--help]
+
+Installs or updates ai-workstation-backup.service and .timer in
+/etc/systemd/system and enables the timer, which runs scripts/backup.sh every
+night. No backup is run now.
+
+  --remove  disable the timer and delete both units
+
+Environment (with sudo, write them after it: sudo BACKUP_MODE=configs bash ...):
+  BACKUP_ONCALENDAR  systemd calendar time (default *-*-* 03:30:00)
+  BACKUP_MODE        all, volumes or configs (default all)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+help_arg "$@"
+REMOVE=false
+if [[ "${1-}" == --remove ]]; then REMOVE=true; shift; fi
+[ $# -eq 0 ] || usage_error "unknown argument: $1"
+
 if [[ $EUID -ne 0 ]]; then
     echo "run as root: sudo bash $0" >&2
     exit 1
@@ -30,7 +52,7 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ONCALENDAR="${BACKUP_ONCALENDAR:-*-*-* 03:30:00}"
 MODE="${BACKUP_MODE:-all}"
 
-if [[ "${1:-}" == "--remove" ]]; then
+if [[ "$REMOVE" == true ]]; then
     systemctl disable --now "$UNIT.timer" 2>/dev/null || true
     rm -f "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT.timer"
     systemctl daemon-reload

@@ -6,7 +6,6 @@ is (compose prints its progress lines first), and secret values are blanked.
 import logging
 import subprocess
 import time
-from types import SimpleNamespace
 
 import pytest
 
