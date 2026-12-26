@@ -452,7 +452,7 @@ Manage all stored artifacts.
 **Sub-tabs:** Models | Datasets | Checkpoints | Vectors | Storage **[Built]** `ui/src/components/ResourcesTabs.jsx`
 
 #### Models
-- Ollama models table: name, size, quantization, last used, "Delete" + "Set Default" buttons **[Changed]** vLLM model directories and downloads from Hugging Face (`ui/src/components/ModelsTab.jsx`); LoRA adapters not built.
+- Ollama models table: name, size, quantization, last used, "Delete" + "Set Default" buttons **[Changed]** vLLM model directories and downloads from Hugging Face (`ui/src/components/ModelsTab.jsx`, sections in `ui/src/components/models/`); LoRA adapters not built.
 - vLLM loaded models: endpoint, model ID, tensor-parallel config
 - Custom LoRA adapters in MinIO: filename, base model, training date, size
 

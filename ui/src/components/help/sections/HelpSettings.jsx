@@ -16,7 +16,7 @@ export function HelpSettings() {
           <p>The platform-managed secrets in <span className="help-code">docker/.env</span>: database and cache passwords, service keys and tokens. Only their names are listed. A value is never shown, and the page cannot download or export them. Needs the admin role when API enforcement is on.</p>
           <ul>
             <li><strong>Rotate</strong> — writes a new value and recreates the running services that use it. Some secrets cannot be rotated here.</li>
-            <li><strong>Rotate All</strong> — rotates every secret that can be, after you type a confirmation</li>
+            <li><strong>Rotate All Secrets</strong> — rotates every secret that can be, after you type a confirmation</li>
             <li><strong>Last Rotated</strong> — rotations made on this page or through the API. "Not recorded" does not mean never rotated.</li>
           </ul>
           <div className="help-warn">

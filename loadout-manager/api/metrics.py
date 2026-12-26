@@ -104,7 +104,13 @@ async def get_gpu_metrics() -> Dict:
 
 @router.get("/metrics/system")
 async def get_system_metrics() -> Dict:
-    """System metrics via psutil + nvml. No Prometheus dependency."""
+    """System metrics via psutil + nvml. No Prometheus dependency.
+
+    Units: `ram_used_gb`, `ram_total_gb` and `vram_used_gb` are GiB (bytes /
+    1024**3) and `storage_used_tb` is TiB (bytes / 1024**4), despite the `_gb`
+    and `_tb` in their names, which are kept because the UI and API clients read
+    them. Label them GiB and TiB when showing them.
+    """
     vm = psutil.virtual_memory()
 
     # Storage: prefer /data (mounted data volume), fall back to root
@@ -129,10 +135,10 @@ async def get_system_metrics() -> Dict:
         "uptime_seconds":  int(time.time() - psutil.boot_time()),
         "cpu_load_pct":    cpu_load,
         "cpu_cores":       cores,         # per-core percent, for the Monitor heatmap
-        "ram_used_gb":     round(vm.used  / 1024 ** 3, 1),
-        "ram_total_gb":    round(vm.total / 1024 ** 3, 1),
+        "ram_used_gb":     round(vm.used  / 1024 ** 3, 1),   # GiB
+        "ram_total_gb":    round(vm.total / 1024 ** 3, 1),   # GiB
         "vram_used_gb":    vram_used_gb,  # GiB; None when NVML telemetry unavailable
-        "storage_used_tb": round(disk.used  / 1024 ** 4, 2),
+        "storage_used_tb": round(disk.used  / 1024 ** 4, 2),  # TiB
         "storage_used_pct": round(disk.percent, 1),
     }
 
@@ -176,6 +182,8 @@ async def get_container_metrics() -> Dict:
     known to it); it is never filled with a default. Memory is the container list's
     source: when Prometheus cannot answer, 503 {"detail": {"message": ...}} (until
     #289, 200 {"available": false, "reason": ...}).
+
+    `memory_mb` is MiB (bytes / 1024**2) despite the name.
     """
     try:
         async with httpx.AsyncClient(timeout=5) as client:
@@ -206,7 +214,7 @@ async def get_container_metrics() -> Dict:
         st = (states or {}).get(name) or {}
         containers.append({
             "name": name,
-            "memory_mb": round(mem_bytes / 1024 ** 2, 1),
+            "memory_mb": round(mem_bytes / 1024 ** 2, 1),    # MiB
             "cpu_percent": round(cpu[name], 1) if cpu is not None and name in cpu else None,
             "restarts": st.get("restarts"),
             "oom_killed": st.get("oom_killed"),
