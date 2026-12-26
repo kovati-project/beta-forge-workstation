@@ -16,7 +16,7 @@ const read = (file) => fs.readFileSync(path.resolve(uiRoot, file), 'utf8');
 
 // The routes, tabs and sections as the app defines them (as routes.test.jsx reads App.jsx).
 const routes = [...read('src/App.jsx').matchAll(/<Route\s+path="([^"]+)"/g)]
-  .map((m) => m[1]).filter((p) => p !== '/*').map((p) => ({ path: p }));
+  .map((m) => m[1]).filter((p) => p !== '/*' && p !== '*').map((p) => ({ path: p }));
 const listIn = (file, name) => {
   const body = read(file).match(new RegExp(`const ${name} = \\[([^\\]]*)\\]`))[1];
   return [...body.matchAll(/'([a-z-]+)'/g)].map((m) => m[1]);

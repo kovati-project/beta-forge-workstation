@@ -15,6 +15,14 @@ describe('Resources > Vectors', () => {
     expect(headers).toEqual(['Collection', 'Points', 'Dimension', 'Actions']);
   });
 
+  it('offers Delete as the only action, no Re-embed button', async () => {
+    const { container } = await renderPage('/resources?tab=vectors');
+    const names = [...container.querySelectorAll('.vectors-table td.actions button')]
+      .map((b) => b.getAttribute('aria-label'));
+    expect(names).toEqual(['Delete docs', 'Delete code']);
+    expect(within(container).queryByRole('button', { name: /re-?embed/i })).toBeNull();
+  });
+
   it('shows the detail of a failed request, not "No vector collections"', async () => {
     const { container } = await renderPage('/resources?tab=vectors', {
       overrides: { 'GET /api/vectors/collections': () => reply(503, { detail: 'Qdrant unavailable: All connection attempts failed' }) },
@@ -66,6 +74,17 @@ describe('Resources > Datasets and Checkpoints', () => {
       expect(api.calls.filter((c) => c.path.startsWith('/api/storage/buckets/'))).toEqual([]);
       expect(api.unmocked).toEqual([]);
     });
+
+  it('offers no upload on the datasets tab: no file picker and no drop zone', async () => {
+    const { container, api } = await renderPage('/resources?tab=datasets');
+    const tab = container.querySelector('.datasets-tab');
+    expect(tab.querySelector('input, button, .upload-zone')).toBeNull();
+    expect(tab.textContent).not.toMatch(/upload|drop|choose files/i);
+    // A file dropped on the tab is not sent anywhere.
+    fireEvent.drop(tab.firstElementChild, { dataTransfer: { files: [new File(['{}'], 'a.jsonl')] } });
+    await settle(api);
+    expect(api.calls.filter((c) => c.method === 'POST')).toEqual([]);
+  });
 });
 
 describe('Resources > Storage', () => {
