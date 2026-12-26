@@ -1,0 +1,19 @@
+# Lint rules for the Python code; CI runs `ruff check` (.github/workflows/tests.yml).
+# Only rules that point at a likely mistake, none about style.
+target-version = "py311"    # the oldest Python that CI runs this code on
+
+[lint]
+select = [
+    "E9",       # syntax errors
+    "F",        # unused or undefined names, f-strings without a placeholder
+    "PLE",      # calls and definitions that fail when they run
+    "B006",     # a list or dict as a default value, shared by all calls
+    "B018",     # an expression whose value is thrown away
+    "B023",     # a function made in a loop that reads the loop's variable
+]
+
+[lint.per-file-ignores]
+# F811: a test takes an imported fixture as an argument of the same name.
+# test_no_duplicate_tests.py looks for tests that replace each other instead.
+# B023: the functions are called in the same turn of the loop.
+"loadout-manager/tests/*" = ["F811", "B023"]

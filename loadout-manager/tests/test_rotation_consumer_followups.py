@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from test_db_gate import DOCKER, HEALTHY, UNHEALTHY, _says, _state_checks
+from test_db_gate import DOCKER, UNHEALTHY, _says, _state_checks
 
 ENV = ("LANGFUSE_NEXTAUTH_SECRET=nextauth-old\n"
        "AUTHENTIK_PG_PASSWORD=ak-pg-old\n"

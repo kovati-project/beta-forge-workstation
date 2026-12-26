@@ -5,6 +5,7 @@ import {
   searchHuggingFace, getLocalModels, registerLocalModel,
 } from '../utils/resourcesAPI';
 import { Btn } from './Btn';
+import { TabList, TabPanel } from './TabList';
 import { LiveStatus } from './LiveStatus';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
@@ -931,33 +932,29 @@ export function ModelsTab() {
 
   return (
     <div className="models-tab">
-      <div className="models-mode" role="tablist">
-        <button
-          role="tab"
-          aria-selected={mode === 'installed'}
-          className={`models-mode-btn ${mode === 'installed' ? 'active' : ''}`}
-          onClick={() => setMode('installed')}
-        >
-          Installed
-        </button>
-        <button
-          role="tab"
-          aria-selected={mode === 'hf'}
-          className={`models-mode-btn ${mode === 'hf' ? 'active' : ''}`}
-          onClick={() => setMode('hf')}
-        >
-          Browse Hugging Face
-        </button>
-      </div>
+      <TabList
+        idBase="models-mode"
+        label="Models"
+        className="models-mode"
+        tabClassName="models-mode-btn"
+        active={mode}
+        onChange={setMode}
+        tabs={[
+          { id: 'installed', label: 'Installed' },
+          { id: 'hf', label: 'Browse Hugging Face' },
+        ]}
+      />
 
-      {mode === 'installed' ? (
-        <>
-          <VllmModelsSection refreshKey={`${refreshKey}.${registered}`} dl={dl} />
-          <LocalModelsSection refreshKey={refreshKey} onRegistered={onRegistered} />
-        </>
-      ) : (
-        <HfBrowseSection dl={dl} />
-      )}
+      <TabPanel idBase="models-mode" id={mode}>
+        {mode === 'installed' ? (
+          <>
+            <VllmModelsSection refreshKey={`${refreshKey}.${registered}`} dl={dl} />
+            <LocalModelsSection refreshKey={refreshKey} onRegistered={onRegistered} />
+          </>
+        ) : (
+          <HfBrowseSection dl={dl} />
+        )}
+      </TabPanel>
     </div>
   );
 }
