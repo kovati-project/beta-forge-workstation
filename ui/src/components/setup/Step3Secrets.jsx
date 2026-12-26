@@ -12,9 +12,14 @@ import { useStepFocus } from '../../hooks/useStepFocus';
 // and remembers that it did (`secretsGenerated`, #399).
 //
 // An empty answer alone does not mean nothing was generated: a request that
-// failed, or was left or reloaded, may have written the file, and the next one
-// then answers empty. So these flags are stored too (never the values), each
-// only ever set to true:
+// failed, or was left, reloaded or closed with its tab, may have written the
+// file, and the next one then answers empty. So the backup is confirmed after
+// every successful answer, empty ones too: it says the secrets are in
+// docker/.env, the server does not record whether anyone backed them up, and a
+// new tab has nothing this one stored.
+//
+// Flags stored for this tab (never the values), each only ever set to true,
+// choose the wording:
 //   secretsRequested  a request was sent
 //   secretsUncertain  one was sent while an earlier one had no recorded answer
 //   secretsCreated    an answer held new values
@@ -69,16 +74,15 @@ export default function Step3Secrets({
     setAttempt((n) => n + 1);
   };
   const count = Object.keys(secrets || {}).length;
-  // Only when this run is known to have generated nothing (a tab from an older
-  // version stored none of these, so it is still asked).
-  const nothingNew = Boolean(secretsNone && !secretsCreated && !secretsUncertain);
+  // As far as this tab knows: an earlier one may have generated them.
+  const noneNew = Boolean(secretsNone && !secretsCreated && !secretsUncertain);
   let description;
   if (count > 0) {
     description = `${count} new secrets were generated and written to docker/.env. Secrets already in the file were kept.`;
-  } else if (nothingNew) {
-    description = 'Every platform secret already exists in docker/.env; nothing was changed.';
+  } else if (noneNew) {
+    description = 'Every platform secret already exists in docker/.env, so none was generated now. Make sure you have a secure backup of that file.';
   } else if (secretsUncertain && !secretsCreated) {
-    description = 'An earlier request got no answer, so it is not known whether secrets were generated in this setup run. Any that were are in docker/.env on the host.';
+    description = 'No answer was recorded for an earlier request, so it is not known whether secrets were generated in this setup run. Any that were are in docker/.env on the host.';
   } else {
     description = 'Secrets were generated earlier in this setup run; the values are in docker/.env on the host.';
   }
@@ -138,22 +142,20 @@ export default function Step3Secrets({
             </>
           )}
 
-          {!nothingNew && (
-            <label className="checkbox-label">
-              <input
-                type="checkbox"
-                checked={checked}
-                onChange={(e) => setChecked(e.target.checked)}
-              />
-              I have saved a secure backup of my secrets
-            </label>
-          )}
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={(e) => setChecked(e.target.checked)}
+            />
+            I have saved a secure backup of my secrets
+          </label>
 
           <div className="step-actions">
             <button
               className="btn-primary"
               onClick={() => onComplete()}
-              disabled={!nothingNew && !checked}
+              disabled={!checked}
             >
               Next: Network →
             </button>

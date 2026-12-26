@@ -37,7 +37,7 @@ const ACTIONS = {
     load: '/api/stack/images',
     post: '/api/stack/rollback/prometheus',
     failure: { 'POST /api/stack/rollback/prometheus': () => error(500, 'boom') },
-    // the mock API has no rollback of its own
+    // its own image and digest, which the test looks for
     success: { 'POST /api/stack/rollback/prometheus': () => ({
       service: 'prometheus', image: 'prom/prometheus:v3.14.0', image_id: 'sha256:cccccccccccc3333', verified: true,
     }) },

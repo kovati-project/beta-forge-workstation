@@ -1,0 +1,1 @@
+- `deploy-phase05.sh` also waits for SearXNG (`PHASE05_SEARXNG_TIMEOUT`, 60 seconds), and fails and names the service when Open WebUI or SearXNG does not answer. Before, it printed "Deploy complete" with SearXNG down, and every web search failed.

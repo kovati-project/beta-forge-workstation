@@ -12,7 +12,9 @@ and one canonical tool list ({"type": "function", "function": {name, description
 parameters}}). An adapter here does exactly two things for its provider: translate
 that conversation and tool list into the provider's request, and translate the
 reply back into one canonical assistant message. The loop, the proposal/confirm
-flow and self-protection never see a provider-specific shape.
+flow and self-protection never see a provider-specific shape. In that reply a
+call's "id" is what the provider sent, None if it sent none; the tool loop names
+such a call.
 
 Nothing here follows redirects or logs a request body. Errors are
 AssistantUnavailable (the caller maps it to HTTP 502); whatever an upstream said
@@ -208,8 +210,14 @@ def _split_system(messages: List[Dict]) -> Tuple[str, List[Dict]]:
     return system, [m for m in messages if m.get("role") != "system"]
 
 
-def _canonical(text: str, calls: List[Dict]) -> Dict:
-    msg: Dict[str, Any] = {"role": "assistant", "content": text}
+def _canonical(texts: List[Any], calls: List[Dict]) -> Dict:
+    """``texts`` are the reply's text parts as they came. One that is not a string
+    is left out of a turn that also calls tools; on its own it was part of the
+    answer, so that is an error (as for an OpenAI-compatible server's content)."""
+    text = [t for t in texts if isinstance(t, str)]
+    if len(text) < len(texts) and not calls:
+        raise AssistantUnavailable("the model's reply has content that is not text")
+    msg: Dict[str, Any] = {"role": "assistant", "content": "\n".join(text)}
     if calls:
         msg["tool_calls"] = calls
     return msg
@@ -334,7 +342,7 @@ def from_anthropic(body: Dict) -> Dict:
             calls.append(_call(b.get("id"), b.get("name"), b.get("input")))
     if calls and body.get("stop_reason") == "max_tokens":
         raise _truncated()
-    return _canonical("\n".join(text), calls)
+    return _canonical(text, calls)
 
 
 async def anthropic_complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
@@ -411,7 +419,9 @@ def to_converse(messages: List[Dict], tools: List[Dict]) -> Dict:
 
 
 def from_converse(body: Dict) -> Dict:
-    content = ((body.get("output") or {}).get("message") or {}).get("content")
+    output = body.get("output")
+    message = output.get("message") if isinstance(output, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, list):
         raise AssistantUnavailable("converse returned an unexpected body")
     text, calls = [], []
@@ -425,7 +435,7 @@ def from_converse(body: Dict) -> Dict:
             calls.append(_call(tu.get("toolUseId"), tu.get("name"), tu.get("input")))
     if calls and body.get("stopReason") == "max_tokens":
         raise _truncated()
-    return _canonical("\n".join(text), calls)
+    return _canonical(text, calls)
 
 
 def _sigv4_headers(url: str, region: str, payload: bytes) -> Dict[str, str]:

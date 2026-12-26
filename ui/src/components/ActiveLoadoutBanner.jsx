@@ -5,6 +5,7 @@ import { useDialogs } from '../hooks/useDialogs';
 import { apiError, busyText } from '../utils/apiErrors';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
+import { LoadoutError } from './LoadoutError';
 import { Tag } from './Tag';
 import { switchPhaseText } from '../utils/switchPhase';
 import './ActiveLoadoutBanner.css';
@@ -91,10 +92,6 @@ export function ActiveLoadoutBanner() {
     );
   }
 
-  const lastError = state.lastError ? (
-    <div className="loadout-error" role="alert">⚠ {state.lastError}</div>
-  ) : null;
-
   // GET /status failed and no profile was ever received: "No active profile" would be a guess.
   if (!state.activeProfile && state.statusError) {
     return (
@@ -111,7 +108,7 @@ export function ActiveLoadoutBanner() {
           <div className="loadout-empty-text">
             No active loadout — select one to begin
           </div>
-          {lastError}
+          <LoadoutError />
           <Btn variant="cyan" onClick={() => navigate('/loadout')}>
             Go to Loadout
           </Btn>
@@ -148,7 +145,7 @@ export function ActiveLoadoutBanner() {
           </ul>
         )}
 
-        {lastError}
+        <LoadoutError />
 
 
         <div className="loadout-banner-buttons">
