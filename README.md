@@ -350,9 +350,8 @@ docker compose -f docker/compose.loadout.yml up -d     # loadout manager
 Client machines use two names for the workstation. The Continue.dev configs in
 `configs/continue/` and `scripts/test-coding-agent.ps1` reach the models at
 `https://ai.local/v1`, with an API key
-([stable LLM endpoint](docs/runbooks/stable-llm-endpoint.md)). The script's
-`-Server` (its OpenHands check) defaults to the client's `WORKSTATION_HOST`
-environment variable, else `kovati.lan`.
+([stable LLM endpoint](docs/runbooks/stable-llm-endpoint.md)). The script checks
+OpenHands only through an SSH tunnel to port 3003, as its header explains.
 Add one hosts entry per client, and an IP change is then a one-line edit there:
 
 ```text

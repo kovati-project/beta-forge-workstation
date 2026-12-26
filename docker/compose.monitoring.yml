@@ -180,7 +180,7 @@ services:
       - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
       # Off by default in node-exporter; the host dashboard's process and TCP state
       # panels need them. A panel for another optional collector (systemd,
-      # interrupts, ...) needs its flag here too: test_grafana_dashboards.py
+      # interrupts, ...) needs its flag here, and in test_grafana_dashboards.py
       - '--collector.processes'
       - '--collector.tcpstat'
     healthcheck:
