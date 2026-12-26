@@ -48,6 +48,7 @@ from api import llm_proxy
 from api import optional_services
 from api import state_files
 from api import yaml_load
+from api import runtime
 from api.log_limit import warn_occasionally
 from api.activity import log_event
 
@@ -347,12 +348,12 @@ def left_out_now(services: List[str]) -> set:
     return set(disabled) & set(services)
 
 
-def _running_containers(timeout: int = 15, *filters: str) -> Optional[set]:
-    """Names of the containers `docker ps` lists (restarting ones included, unless
-    `filters` says otherwise), or None when docker cannot say. Blocking."""
+def _running_containers() -> Optional[set]:
+    """Names of the containers `docker ps` lists (restarting ones included), or
+    None when docker cannot say. Blocking."""
     try:
-        out = subprocess.run(["docker", "ps", "--format", "{{.Names}}", *filters],
-                             capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
+                             capture_output=True, text=True, timeout=15)
     except Exception as e:
         logger.warning(f"docker ps failed: {e}")
         return None
@@ -368,14 +369,19 @@ _skipped_ps_failed_at: Optional[float] = None
 def _running_for_skipped() -> Optional[set]:
     """What skipped_now() needs: docker is asked only if something was left out,
     as this is on the path of every /status. A crash-looping (restarting)
-    service is not running here: it has not been started. Blocking."""
+    service is not running here: it has not been started. Asked through the SDK:
+    a `docker ps` process on every /status cost far more. Blocking."""
     global _skipped_ps_failed_at
     if not state["skipped_services"]:
         return None
     if (_skipped_ps_failed_at is not None
             and time.monotonic() - _skipped_ps_failed_at < SKIPPED_PS_RETRY_S):
         return None
-    running = _running_containers(5, "--filter", "status=running")
+    try:
+        running = runtime.running_names(timeout=5)
+    except runtime.DockerUnavailable as e:
+        logger.warning(f"Could not ask Docker what is running: {e}")
+        running = None
     _skipped_ps_failed_at = time.monotonic() if running is None else None
     return running
 

@@ -23,6 +23,14 @@ Not collected:
 * **Redis**, **ComfyUI**, **Open WebUI** and the other apps: no job. cadvisor
   still shows whether their containers run.
 
+## vLLM dashboard
+
+Grafana's **vLLM** dashboard (Kovati folder,
+`configs/grafana/provisioning/dashboards/json/vllm.json`) shows the request queue
+(running and waiting), prompt and generation tokens per second, time to first
+token, end-to-end latency and queue time (p50, p95, p99) and KV cache usage,
+filtered by instance and model. A server has data only while the loadout that owns it runs.
+
 ## MinIO
 
 MinIO's metrics are on the S3 port, `:9000`, which is published to the LAN, so
