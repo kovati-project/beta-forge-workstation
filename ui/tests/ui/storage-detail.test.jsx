@@ -81,9 +81,9 @@ describe('Qdrant collection', () => {
     expect(meta(container).Points).toBe('—');
   });
 
-  it('still shows 0 points for an empty collection', async () => {
-    const { container } = await open('qdrant', qdrant({ points_count: 0 }));
-    expect(meta(container).Points).toBe('0');
+  it('still shows 0 for the points and segments of an empty collection', async () => {
+    const { container } = await open('qdrant', qdrant({ points_count: 0, segments_count: 0 }));
+    expect(meta(container)).toMatchObject({ Points: '0', Segments: '0' });
   });
 
   it('with named vectors has no single size, and takes the distance beside them', async () => {
@@ -104,6 +104,7 @@ describe('Qdrant collection', () => {
 describe('the other stores', () => {
   it.each([
     ['minio', { object_count: 3 }, { Objects: '3' }],
+    ['minio', { object_count: 0 }, { Objects: '0' }],
     ['minio', {}, { Objects: '—' }],
     ['postgres', { table_count: 0 }, { Tables: '0' }],
     ['postgres', {}, { Tables: '—' }],

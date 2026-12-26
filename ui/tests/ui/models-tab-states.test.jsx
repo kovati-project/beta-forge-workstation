@@ -193,7 +193,7 @@ describe('Restart Service', () => {
   // Only slots that serve a model have a button: here Pair A and 4-GPU.
   const restarts = (container) => [...container.querySelectorAll('.restart-btn')];
   const confirmRestart = async (api, btn, opts) => {
-    await click(api, btn, opts);
+    await click(api, btn);
     const dialog = within(document.body).getByRole('dialog');
     await click(api, within(dialog).getByRole('button', { name: 'Restart' }), opts);
   };
