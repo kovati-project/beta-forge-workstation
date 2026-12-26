@@ -1076,6 +1076,7 @@ pycryptodome==4.8.0 \
     --hash=sha256:f848176dce9d687d53050bed3e7d20044da22ead6dfab2e1cfd320a65ae3833f
     # via
     #   -c requirements.txt
+    #   -r requirements.in
     #   minio
 pydantic==2.14.4 \
     --hash=sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc \

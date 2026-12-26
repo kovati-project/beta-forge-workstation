@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { getLocalModels, registerLocalModel } from '../../utils/resourcesAPI';
 import { Btn } from '../Btn';
+import { errorNotice } from '../../utils/apiErrors';
+import { useDialogs } from '../../hooks/useDialogs';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
 
 const FORMAT_LABELS = {
@@ -22,6 +24,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
   // download) is an alert, read again when it repeats; the first scan's is page
   // content.
   const failed = useDeliveredFailure();
+  const { notifyIfGone } = useDialogs();
   const { deliver, forget } = failed;
 
   // The effect's scan sets no state synchronously (#288): "Scanning…" is derived
@@ -61,6 +64,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
     } catch (e) {
       setError(e.message);
       deliver('error');
+      notifyIfGone(errorNotice(`registering "${name}"`, e), { kind: 'error' });
     } finally {
       setBusy(null);
     }

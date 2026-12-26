@@ -5,6 +5,7 @@ import { VBar } from './VBar';
 import { useApp } from '../context/useApp';
 import { useLogStream } from '../hooks/useTraining';
 import { stopTraining, exportCheckpoint } from '../utils/trainingAPI';
+import { errorNotice } from '../utils/apiErrors';
 import { currentEpoch, parseTrainingMetrics } from '../utils/trainingMetrics';
 import './LiveTrainingView.css';
 
@@ -14,7 +15,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
   const [stopping, setStopping] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(null);
-  const { confirm, notify } = useDialogs();
+  const { confirm, notify, notifyIfGone } = useDialogs();
 
   // Latest value of each metric across the shown lines, not just the last line;
   // null until the log reports it (#288).
@@ -35,14 +36,12 @@ export function LiveTrainingView({ mode, config, onStop }) {
       await stopTraining();
       onStop?.();
     } catch (error) {
-      // 501: the API cannot stop jobs (none were started through it), so there is
-      // nothing to wait for; leave the view rather than trap the user in it.
-      if (error.status === 501) {
-        onStop?.();
-        return;
-      }
       console.error('Failed to stop training:', error);
-      setExportError(`Stop failed: ${error.message}`);
+      // 501: the API cannot stop jobs, so the run goes on. The view stays open:
+      // closing it would look like a stop.
+      const refused = error.status === 501 ? `The run was not stopped. ${error.message}` : null;
+      setExportError(refused ?? `Stop failed: ${error.message}`);
+      notifyIfGone(refused ?? errorNotice('stopping training', error), { kind: 'error' });
     } finally {
       setStopping(false);
     }
@@ -56,6 +55,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
       notify(`Checkpoint exported to: ${result.path || '/data/checkpoints/'}`);
     } catch (error) {
       setExportError(`Export failed: ${error.message}`);
+      notifyIfGone(errorNotice('exporting the checkpoint', error), { kind: 'error' });
     } finally {
       setExporting(false);
     }
@@ -157,7 +157,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
       </div>
 
       {exportError && (
-        <div className="export-error">
+        <div className="export-error" role="alert">
           ⚠ {exportError}
         </div>
       )}

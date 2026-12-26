@@ -68,6 +68,13 @@ export async function apiError(response, fallback) {
 // A message about one service, naming it unless the text already does.
 export const namingService = (name, message) => (message.includes(name) ? message : `${name}: ${message}`);
 
+// The notice for an action that failed after the user had left; `doing` is
+// "deleting user ana". It does not say the action was not done: with no answer
+// (fetch rejects with a TypeError) it may have been.
+export const errorNotice = (doing, error) => (error instanceof TypeError
+  ? `Error ${doing}: ${asSentence(error.message)} It may or may not have been done.`
+  : `Error ${doing}: ${error.message}`);
+
 // The 409 of an action that is refused because one is already running: the claim
 // of a service (loadout-manager/api/service_locks.py), the stack lock
 // (api/stack.py), or a profile switch, stop or secret rotation (main.py,
