@@ -5,6 +5,7 @@
 import { useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { withoutSecrets, markGateDone } from '../../utils/setupAPI';
+import { useStepFocus } from '../../hooks/useStepFocus';
 import ProgressBar from './ProgressBar';
 import Step1Hardware from './Step1Hardware';
 import Step2Profile from './Step2Profile';
@@ -58,6 +59,10 @@ export default function SetupWizard() {
     return clean;
   });
 
+  // Next and Back take the pressed button off the page: the new step's heading
+  // takes the keyboard focus. Not on the step the page opens on.
+  const stepRef = useStepFocus(currentStep);
+
   const goTo = (step) => {
     setCurrentStep(step);
     sessionStorage.setItem('setup_step', step.toString());
@@ -98,7 +103,7 @@ export default function SetupWizard() {
     <div className="setup-wizard-container">
       <ProgressBar currentStep={currentStep} completed={completed} />
 
-      <div className="setup-wizard-main">
+      <div className="setup-wizard-main" ref={stepRef}>
         <CurrentStepComponent
           key={currentStep}
           onComplete={handleStepComplete}

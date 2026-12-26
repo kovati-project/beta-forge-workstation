@@ -56,7 +56,7 @@ export default function Step6Validate({ onComplete, onData, validated }) {
 
   return (
     <div className="setup-step">
-      <h2>Step 6: Stack Validation</h2>
+      <h2 tabIndex={-1}>Step 6: Stack Validation</h2>
       <p className="step-description">
         Checking secrets and the core services' health...
       </p>

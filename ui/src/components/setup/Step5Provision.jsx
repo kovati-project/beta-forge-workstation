@@ -57,7 +57,7 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
 
   return (
     <div className="setup-step">
-      <h2>Step 5: Container Provisioning</h2>
+      <h2 tabIndex={-1}>Step 5: Container Provisioning</h2>
       <p className="step-description">
         Pulling container images (~15–40 GB depending on configuration)...
       </p>

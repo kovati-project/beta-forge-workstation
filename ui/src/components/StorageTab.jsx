@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getStorageSummary, getBackupHistory } from '../utils/resourcesAPI';
 import { getBackupConfig } from '../utils/settingsAPI';
@@ -92,7 +92,9 @@ function CollectionTable({ type, columns, rows, onSelect, error, alert }) {
               <td className="col-arrow">
                 {/* The row is clickable with a mouse; this is the keyboard and
                     screen-reader way in (#286). The row handles the click. */}
-                {open && <button type="button" className="row-open" aria-label={`Open ${row.name}`}>›</button>}
+                {open && (
+                  <button type="button" className="row-open" data-item={`${type}:${row.name}`} aria-label={`Open ${row.name}`}>›</button>
+                )}
               </td>
             </tr>
           );
@@ -209,6 +211,20 @@ export function StorageTab() {
     detailType = detailParam.slice(0, sep);
     detailName = detailParam.slice(sep + 1);
   }
+
+  // Opening an item takes the list off the page, with the pressed button, and going
+  // back takes the detail: the keyboard focus goes to the item's name, then back to
+  // the button that opens it. Not on page load, nor when the focus is elsewhere.
+  const shown = useRef(detailParam);
+  useEffect(() => {
+    const before = shown.current;
+    shown.current = detailParam;
+    if (before === detailParam || document.activeElement !== document.body) return;
+    const target = detailParam
+      ? document.querySelector('.storage-detail .detail-name')
+      : [...document.querySelectorAll('.storage-tab .row-open')].find((b) => b.dataset.item === before);
+    target?.focus();
+  }, [detailParam]);
 
   // The history is read by a Refresh and, on its own, after a backup run. Each
   // read takes a number; only the answer to the latest one is shown, so a slow

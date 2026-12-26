@@ -198,7 +198,8 @@ export function StorageDetail({ type, name, onBack }) {
         </button>
         <div className="detail-title">
           <span className={`type-badge type-badge--${type}`}>{TYPE_LABELS[type] ?? type}</span>
-          <span className="detail-name">{name}</span>
+          {/* Takes the focus when the item is opened (StorageTab). */}
+          <h2 className="detail-name" tabIndex={-1}>{name}</h2>
         </div>
         {!loading && (
           <span className="detail-refresh">

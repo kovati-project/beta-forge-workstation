@@ -144,10 +144,12 @@ export default function Step7Handoff({ profile }) {
     return () => { cancelled = true; };
   }, [attempt]);
 
+  // The <div> around the heading is there as in the finished step, so that it
+  // stays the same element and keeps the focus Next gave it.
   if (phase === 'completing') {
     return (
       <div className="setup-step handoff">
-        <h2>Step 7: Finishing setup</h2>
+        <div><h2 tabIndex={-1}>Step 7: Finishing setup</h2></div>
         <p>Marking setup complete…</p>
       </div>
     );
@@ -156,7 +158,7 @@ export default function Step7Handoff({ profile }) {
   if (phase === 'failed') {
     return (
       <div className="setup-step handoff">
-        <h2>Step 7: Finishing setup</h2>
+        <div><h2 tabIndex={-1}>Step 7: Finishing setup</h2></div>
         <div className="step-error" role="alert">Could not mark setup complete: {error}</div>
         <div className="step-actions">
           <button className="btn-primary" onClick={() => setAttempt((n) => n + 1)}>Retry</button>
@@ -173,7 +175,7 @@ export default function Step7Handoff({ profile }) {
   return (
     <div className="setup-step handoff">
       <div className="completion-banner">
-        <h2>✓ Setup is complete.</h2>
+        <h2 tabIndex={-1}>✓ Setup is complete.</h2>
       </div>
 
       <div className="handoff-content">

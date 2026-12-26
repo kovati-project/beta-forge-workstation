@@ -58,7 +58,7 @@ export default function Step4Network({ onComplete, onData }) {
   if (pubkey) {
     return (
       <div className="setup-step">
-        <h2>Step 4: Network Configuration</h2>
+        <h2 tabIndex={-1}>Step 4: Network Configuration</h2>
         <p className="step-description">Network configured successfully</p>
 
         <div className="network-summary">
@@ -91,7 +91,7 @@ export default function Step4Network({ onComplete, onData }) {
 
   return (
     <div className="setup-step">
-      <h2>Step 4: Network Configuration</h2>
+      <h2 tabIndex={-1}>Step 4: Network Configuration</h2>
 
       <div className="network-form">
         <div className="form-group">

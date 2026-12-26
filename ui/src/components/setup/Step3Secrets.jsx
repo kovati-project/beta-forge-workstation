@@ -97,7 +97,7 @@ export default function Step3Secrets({
 
   return (
     <div className="setup-step">
-      <h2>Step 3: Secret Generation</h2>
+      <h2 tabIndex={-1}>Step 3: Secret Generation</h2>
 
       {loading ? (
         <p>Generating secrets...</p>
