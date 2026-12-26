@@ -24,15 +24,6 @@ set -euo pipefail
 
 CANONICAL="${WORKSTATION_REPO_DIR:-/srv/src/src/beta-workstation}"
 read -r -a STALE <<<"${STALE_CHECKOUTS:-/home/kasemo/ai-workstation-project /home/kasemo/ai-workstation}"
-# The real path of each entry, except that an entry which is a link stays that link. With
-# a slash at the end it would pass for a folder, and `rm -rf` would empty its target.
-for i in "${!STALE[@]}"; do
-    d=$(sed 's:/*$::' <<<"${STALE[i]}")
-    case "${d##*/}" in
-        ""|.|..) STALE[i]=$(realpath -m -- "${d:-/}") ;;
-        *) near=$(realpath -m -- "$(dirname -- "$d")"); STALE[i]="${near%/}/${d##*/}" ;;
-    esac
-done
 ARCHIVE_DIR="$HOME/stale-checkouts"
 APPLY=false
 SWITCH_MAIN=false
@@ -52,6 +43,16 @@ if [[ $EUID -eq 0 ]]; then
     echo "Do not run this with sudo: run it as the owner of $CANONICAL." >&2
     exit 1
 fi
+
+# The real path of each entry, except that an entry which is a link stays that link. With
+# a slash at the end it would pass for a folder, and `rm -rf` would empty its target.
+for i in "${!STALE[@]}"; do
+    d=$(sed 's:/*$::' <<<"${STALE[i]}")
+    case "${d##*/}" in
+        ""|.|..) STALE[i]=$(realpath -m -- "${d:-/}") ;;
+        *) near=$(realpath -m -- "$(dirname -- "$d")"); STALE[i]="${near%/}/${d##*/}" ;;
+    esac
+done
 
 echo "== Canonical checkout: $CANONICAL"
 if [[ ! -d "$CANONICAL/.git" ]]; then
