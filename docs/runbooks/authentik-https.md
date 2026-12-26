@@ -264,7 +264,8 @@ bash scripts/backup.sh      # includes the open-webui volume, where the accounts
 
 ### 5. [SECRETS] Set the keys and recreate Open WebUI
 
-Add to `docker/.env` (mode 600; `docker/.env.example` describes each key).
+Add to `docker/.env` (mode 600; `docker/.env.example` describes each key). If the
+client secret contains a `$`, put it in single quotes.
 `WEBUI_OIDC_HOST` removes `host.docker.internal` from Open WebUI (step 3):
 
 ```text
@@ -292,7 +293,9 @@ docker compose -f docker/compose.webui.yml up -d open-webui
 3. A user in a bound group with no Open WebUI account is refused while
    `WEBUI_OIDC_ENABLE_SIGNUP` is false.
 4. The password login still works, on `https://webui.ai.local` and on `:3000`.
-5. API keys still work: they are Open WebUI's own and do not involve OIDC.
+5. If you use Open WebUI API keys (off by default), they still work on `:3000`: they
+   are Open WebUI's own and do not involve OIDC. `https://webui.ai.local` asks for the
+   Authentik login first, with or without SSO.
 
 ```bash
 docker logs open-webui 2>&1 | grep -iE 'oauth|oidc|ssl' | tail -20   # if a sign-in fails
