@@ -144,8 +144,9 @@ def _read_catalog(compose_dir: Path) -> Tuple[List[Dict], List[str], bool]:
     for path in sorted(compose_dir.glob("compose.*.yml")):
         try:
             found = _compose_file_services(path)
-        # ValueError: not UTF-8. TypeError: the wrong shape.
-        except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+        # ValueError: not UTF-8. TypeError: the wrong shape. KeyError: `!!bool x`,
+        # and its text is the value.
+        except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as e:
             _warn_unreadable(path, "its services are missing from the compose catalog", e)
             unreadable.append(path.name)
             retry = retry or isinstance(e, OSError)
@@ -344,7 +345,7 @@ def _read_profiles() -> Dict[str, Dict]:
     try:
         data = _mapping(yaml.safe_load(PROFILES_PATH.read_text()))
         profiles = _mapping(data.get("profiles"))
-    except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as e:
         _warn_unreadable(PROFILES_PATH, "no loadouts are read from it", e)
         return {}
     _warned.pop(str(PROFILES_PATH), None)

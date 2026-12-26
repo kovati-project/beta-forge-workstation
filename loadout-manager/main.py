@@ -10,7 +10,6 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
 import subprocess
 import threading
-import yaml
 import asyncio
 import contextlib
 import copy
@@ -48,6 +47,7 @@ from api import service_probe
 from api import llm_proxy
 from api import optional_services
 from api import state_files
+from api import yaml_load
 from api.log_limit import warn_occasionally
 from api.activity import log_event
 
@@ -477,8 +477,7 @@ def reconcile_state() -> None:
 
 def load_builtin_profiles() -> Dict:
     """The built-in loadouts in profiles.yaml (read-only, shipped with the repo)."""
-    with open(CONFIG_PATH) as f:
-        profiles = yaml.safe_load(f)["profiles"]
+    profiles = yaml_load.load(CONFIG_PATH)["profiles"]
     # Normalise each profile's `environment:` (unquoted 4 -> "4").
     #
     # One bad profile must not take every other profile (and the startup

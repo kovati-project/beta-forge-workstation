@@ -70,7 +70,7 @@ export function HelpSettings() {
 
       <Panel title="Backups">
         <div className="help-body">
-          <p>Backups are made by <span className="help-code">scripts/backup.sh</span>: named volumes, service data, database dumps and configs, but not model weights. On the host, a systemd timer runs it nightly once <span className="help-code">scripts/install-backup-timer.sh</span> has installed it. This page shows:</p>
+          <p>Backups are made by <span className="help-code">scripts/backup.sh</span>: named volumes, service data, database dumps and configs, but not model weights. Datasets (<span className="help-code">/data/datasets</span>) are included only with <span className="help-code">BACKUP_INCLUDE_DATASETS=true</span> in <span className="help-code">docker/.env</span>; otherwise each run lists them as skipped. On the host, a systemd timer runs it nightly once <span className="help-code">scripts/install-backup-timer.sh</span> has installed it. This page shows:</p>
           <ul>
             <li><strong>Warnings</strong> — at the top of the section: the last finished run failed, no run has succeeded for more than 26 hours, or there is no finished run that can be read (no data is not a pass)</li>
             <li><strong>Last backup, schedule and destination</strong> — the schedule and timer state are shown where they can be read, and are not editable here</li>
