@@ -348,14 +348,16 @@ def _get_postgres_collections(partitions: List[Dict]) -> List[Dict]:
             database="postgres",
             connect_timeout=2,
         )
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT datname, pg_database_size(datname) FROM pg_database "
-            "WHERE datistemplate = false ORDER BY datname"
-        )
-        rows = cur.fetchall()
-        cur.close()
-        conn.close()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT datname, pg_database_size(datname) FROM pg_database "
+                "WHERE datistemplate = false ORDER BY datname"
+            )
+            rows = cur.fetchall()
+            cur.close()
+        finally:
+            conn.close()
         mp = _mountpoint_for(str(DATA_DIR), partitions)
         return [
             {
@@ -555,14 +557,16 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
                 database=name,
                 connect_timeout=2,
             )
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT tablename, pg_total_relation_size(quote_ident(tablename)) "
-                "FROM pg_tables WHERE schemaname = 'public' ORDER BY 2 DESC"
-            )
-            rows = cur.fetchall()
-            cur.close()
-            conn.close()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT tablename, pg_total_relation_size(quote_ident(tablename)) "
+                    "FROM pg_tables WHERE schemaname = 'public' ORDER BY 2 DESC"
+                )
+                rows = cur.fetchall()
+                cur.close()
+            finally:
+                conn.close()
             items = [
                 {"name": r[0], "size_human": _fmt(r[1] or 0), "size_bytes": r[1] or 0}
                 for r in rows
@@ -584,7 +588,7 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
 
     elif type == "filesystem":
         dir_path = _readable(name)
-        if not dir_path.exists():
+        if not dir_path.is_dir():     # missing, or a file
             raise HTTPException(status_code=404, detail=f"Directory not found: {name}")
         try:
             items = []
@@ -592,7 +596,10 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
                 size = 0
                 error = None
                 is_dir = follow and entry.is_dir()
-                info = entry.stat() if follow else entry.lstat()
+                try:
+                    info = entry.stat() if follow else entry.lstat()
+                except FileNotFoundError:
+                    continue             # removed since the directory was read
                 if follow and entry.is_file():
                     size = info.st_size
                 elif is_dir:
@@ -723,7 +730,10 @@ def list_storage(path: Annotated[str, Query(max_length=limits.MAX_PATH)] = "") -
             raise HTTPException(status_code=404, detail="Path not found")
         files = []
         for item, follow in _entries(full_path):
-            info = item.stat() if follow else item.lstat()
+            try:
+                info = item.stat() if follow else item.lstat()
+            except FileNotFoundError:
+                continue                 # removed since the directory was read
             files.append({
                 "name": item.name,
                 "size": info.st_size if follow and item.is_file() else 0,
@@ -741,7 +751,9 @@ def list_storage(path: Annotated[str, Query(max_length=limits.MAX_PATH)] = "") -
 @router.get("/storage/preview")
 def preview_file(path: Annotated[str, Query(max_length=limits.MAX_PATH)], n: int = 3) -> Dict:
     """Preview the first N lines of a file in a data directory, reading at most
-    PREVIEW_MAX_BYTES of it. ``truncated``: that limit cut the answer short."""
+    PREVIEW_MAX_BYTES of it. ``truncated``: that limit cut the answer short.
+    ``total_lines``: the number of lines in the file, or null when the file is
+    larger than that limit (the rest is not read, so the number is not known)."""
     try:
         full_path = _readable(path)
         if not full_path.is_file():
@@ -751,17 +763,15 @@ def preview_file(path: Annotated[str, Query(max_length=limits.MAX_PATH)], n: int
             head = f.read(PREVIEW_MAX_BYTES + 1)
         cut = len(head) > PREVIEW_MAX_BYTES
         lines = []
-        i = 0
-        truncated = False
+        count = 0
         text = io.TextIOWrapper(io.BytesIO(head[:PREVIEW_MAX_BYTES]), encoding="utf-8",
                                 errors="ignore")
-        for i, line in enumerate(text):
-            if i >= n:
-                break
-            lines.append(line.strip())
-        else:
-            truncated = cut
-        return {"path": path, "lines": lines, "total_lines": i + 1, "truncated": truncated}
+        for line in text:
+            if count < n:
+                lines.append(line.strip())
+            count += 1
+        return {"path": path, "lines": lines, "total_lines": None if cut else count,
+                "truncated": cut and count <= n}
     except HTTPException:
         raise
     except Exception:
