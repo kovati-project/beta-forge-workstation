@@ -5,17 +5,16 @@
 export const VRAM_ESTIMATES = {
   'qwen2.5-32b-instruct': 65,
   'qwen2.5-7b-instruct': 8,
-  'qwen3-30b-a3b': 20,
   'llama-70b': 80,
   'mistral-large': 50,
 };
 
+// Qwen3 is not here: the pinned trainer's transformers is older than that family.
 // `repo`: the model's Hugging Face name. `layerClass`: the layer FSDP wraps, which
 // configs/axolotl/qlora_4gpu.yml sets to Qwen2's (fsdp_transformer_layer_cls_to_wrap).
 export const BASE_MODELS_TEXT = [
   { id: 'qwen2.5-32b-instruct', label: 'Qwen2.5-32B (recommended)', repo: 'Qwen/Qwen2.5-32B-Instruct', layerClass: 'Qwen2DecoderLayer' },
   { id: 'qwen2.5-7b-instruct', label: 'Qwen2.5-7B', repo: 'Qwen/Qwen2.5-7B-Instruct', layerClass: 'Qwen2DecoderLayer' },
-  { id: 'qwen3-30b-a3b', label: 'Qwen3-30B-A3B', repo: 'Qwen/Qwen3-30B-A3B', layerClass: 'Qwen3MoeDecoderLayer' },
   { id: 'llama-70b', label: 'Llama 2 70B', repo: 'meta-llama/Llama-2-70b-hf', layerClass: 'LlamaDecoderLayer' },
   { id: 'mistral-large', label: 'Mistral Large', repo: 'mistralai/Mistral-Large-Instruct-2407', layerClass: 'MistralDecoderLayer' },
 ];

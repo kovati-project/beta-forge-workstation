@@ -38,7 +38,8 @@ export function axolotlSettings(values) {
   const model = BASE_MODELS_TEXT.find((m) => m.id === values.base_model);
   return [
     `# base model: ${model.repo} (Hugging Face)`,
-    `base_model: /workspace/models/${model.id}`,
+    // The folder name the Models tab suggests for a download.
+    `base_model: /workspace/models/${model.repo.split('/').pop().toLowerCase()}`,
     'datasets:',
     `  - path: ${path.slice(0, slash)}`,
     '    type: alpaca',
@@ -51,10 +52,8 @@ export function axolotlSettings(values) {
     `num_epochs: ${Number(values.num_epochs)}`,
     `micro_batch_size: ${Number(values.micro_batch_size)}`,
     `gradient_accumulation_steps: ${Number(values.gradient_accumulation_steps)}`,
-    ...(model.layerClass === 'Qwen2DecoderLayer' ? [] : [
-      '# inside fsdp_config, change this line:',
-      `#   fsdp_transformer_layer_cls_to_wrap: ${model.layerClass}`,
-    ]),
+    '# inside fsdp_config, this line has to read:',
+    `#   fsdp_transformer_layer_cls_to_wrap: ${model.layerClass}`,
   ].join('\n');
 }
 

@@ -83,7 +83,7 @@ Step state is local to the component (`useState`). Validation must pass before a
 │ DATASET SOURCE                                           │
 │                                                          │
 │  ○ Upload .jsonl file                                   │
-│  ● Browse MinIO /data/training/text/formatted/          │
+│  ● Browse /data/datasets/text/formatted/                │
 │                                                          │
 │ ┌──────────────────────────────────────────────────┐   │
 │ │  Name                  │  Records  │  Modified    │   │
@@ -126,7 +126,7 @@ Step state is local to the component (`useState`). Validation must pass before a
 
 Model list populated from `GET /api/models` (merged Ollama + vLLM + MinIO checkpoints). **[Changed]** a fixed list, `BASE_MODELS_TEXT` in `ui/src/utils/trainingConfig.js`; there is no `GET /api/models`, and Ollama was replaced by vLLM (PR #115).
 
-VRAM estimate is static per model (from a hardcoded map — not computed dynamically): **[Built]** `VRAM_ESTIMATES` in `ui/src/utils/trainingConfig.js`, shown in GiB as a rough figure. **[Changed]** "Available" is the total memory of the loadout's GPUs as `GET /status` reports it, "unknown" without a reading; the hint names the shipped config's base model (`qwen2.5-14b`)
+VRAM estimate is static per model (from a hardcoded map — not computed dynamically): **[Built]** `VRAM_ESTIMATES` in `ui/src/utils/trainingConfig.js`, shown in GiB as a rough figure, without Qwen3 (the pinned trainer's transformers is older than it). **[Changed]** "Available" is the total memory of the loadout's GPUs as `GET /status` reports it, "unknown" without a reading; the hint names the shipped config's base model (`qwen2.5-14b`)
 ```js
 const VRAM_ESTIMATES = {
   'qwen2.5-32b': 65,

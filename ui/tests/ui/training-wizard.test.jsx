@@ -74,6 +74,8 @@ const EXPECTED_YAML = [
   'num_epochs: 7',
   'micro_batch_size: 3',
   'gradient_accumulation_steps: 5',
+  '# inside fsdp_config, this line has to read:',
+  '#   fsdp_transformer_layer_cls_to_wrap: Qwen2DecoderLayer',
 ].join('\n');
 
 describe('Text LoRA wizard: what is chosen reaches the last step', () => {
@@ -132,11 +134,11 @@ describe('Text LoRA wizard: what is chosen reaches the last step', () => {
     await w.type('Epochs', '9');
     await w.type('LoRA Rank', '16');
     await w.back(); // not Next
-    await w.type('Base model', 'qwen3-30b-a3b');
+    await w.type('Base model', 'llama-70b');
     await w.back();
     await w.click('support chats: v2.jsonl');
     await w.next();
-    expect(w.field('Base model').value).toBe('qwen3-30b-a3b');
+    expect(w.field('Base model').value).toBe('llama-70b');
     await w.next();
     expect(w.field('Epochs').value).toBe('9');
     expect(w.field('LoRA Rank').value).toBe('16');
@@ -145,11 +147,11 @@ describe('Text LoRA wizard: what is chosen reaches the last step', () => {
     await w.next();
     const yaml = w.code(AXOLOTL);
     expect(yaml).toContain('      - "support chats: v2.jsonl"'); // quoted, or YAML reads a key
-    expect(yaml).toContain('base_model: /workspace/models/qwen3-30b-a3b');
+    expect(yaml).toContain('base_model: /workspace/models/llama-2-70b-hf');
     expect(yaml).toContain('num_epochs: 9');
     expect(yaml).toContain('lora_r: 16');
     // The shipped config wraps Qwen2's layer; another family needs its own.
-    expect(yaml).toContain('#   fsdp_transformer_layer_cls_to_wrap: Qwen3MoeDecoderLayer');
+    expect(yaml).toContain('#   fsdp_transformer_layer_cls_to_wrap: LlamaDecoderLayer');
   });
 
   it('shows the lines of the file chosen last, also when an older preview answers later', async () => {
@@ -266,6 +268,12 @@ describe('Text LoRA wizard: GPU facts come from this host', () => {
     expect(w.text()).toContain('96 GiB in total on GPU 0, 1, 2, 3 ✓');
   });
 
+  it('leaves out a GPU training does not take', async () => {
+    const extra = { ...status().gpus[0], index: 4 };
+    const w = await toModel(statusWith({ gpus: [...status().gpus, extra] }));
+    expect(w.text()).toContain('96 GiB in total on GPU 0, 1, 2, 3 ✓');
+  });
+
   it('blocks a model whose estimate is above what these GPUs have, and says why', async () => {
     const w = await toModel(statusWith({ gpus: status().gpus.slice(0, 2) }));
     expect(w.text()).toContain('48 GiB in total on GPU 0, 1 ✗');
@@ -348,6 +356,31 @@ describe('Text LoRA wizard: checking a local file', () => {
     await w.click(/Check a local/);
     await w.act(() => fireEvent.change(w.container.querySelector('input[type="file"]'), { target: { files: [local] } }));
   };
+
+  it.each(['on this step', 'on the next step'])('a slow check does not undo a file picked meanwhile, %s', async (where) => {
+    const w = await open('text');
+    let finish;
+    const slow = new File(['x'], 'slow.jsonl');
+    slow.text = () => new Promise((resolve) => { finish = resolve; });
+    await w.click('train.jsonl');
+    await w.click(/Check a local/);
+    await w.act(() => fireEvent.change(w.container.querySelector('input[type="file"]'), { target: { files: [slow] } }));
+    if (where === 'on this step') {
+      await w.click(/Browse/);
+      await w.click('support chats: v2.jsonl');
+    } else {
+      await w.next();
+    }
+    await w.act(() => finish(JSON.stringify({ instruction: 'a', input: '', output: 'b' })));
+    if (where === 'on the next step') await w.back();
+    expect(w.text()).not.toContain('looks valid');
+    expect(w.nextButton().disabled).toBe(false);
+  });
+
+  it('says to create the dataset folder when this host does not have it', async () => {
+    const w = await open('text', { 'GET /api/storage/list': () => reply(404, { detail: 'Path not found' }) });
+    expect(w.screen.getByRole('alert').textContent).toContain(`${DIR}/ does not exist on this host yet`);
+  });
 
   it('does not call an empty file valid', async () => {
     const w = await open('text');

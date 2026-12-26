@@ -50,7 +50,9 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
     let cancelled = false;
     getStorageList(TEXT_DATASET_DIR).then(({ files: list, error: failure }) => {
       if (cancelled) return;
-      setListError(failure ? `Failed to load files: ${failure}` : null);
+      setListError(!failure ? null : failure === 'Path not found'
+        ? `${TEXT_DATASET_DIR}/ does not exist on this host yet. Create it and put your .jsonl files there.`
+        : `Failed to load files: ${failure}`);
       setListFailed(Boolean(failure));
       setFiles(list.filter((f) => !f.is_dir));
       setLoading(false);
@@ -77,6 +79,8 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
     });
   }, []);
 
+  useEffect(() => () => { latestPreview.current += 1; }, []);
+
   // Coming back to this step: show the chosen file's lines again.
   const [chosenOnArrival] = useState(selected);
   useEffect(() => {
@@ -98,8 +102,11 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
     if (!file) return;
 
     latestPreview.current += 1;
+    const request = latestPreview.current;
     // Validate JSONL
     const text = await file.text();
+    // A file picked meanwhile, or leaving the step, wins over a slow read.
+    if (request !== latestPreview.current) return;
     const lines = text.split('\n').filter((l) => l.trim());
     
     const previewLines = [];
