@@ -57,7 +57,7 @@ function systemTile(system) {
     <Tile key="sys" title="Host">
       <div className="mt-big">{system.cpu_load_pct ?? '—'}% CPU</div>
       <div className="mt-sub">
-        RAM {system.ram_used_gb} / {system.ram_total_gb} GB · disk {system.storage_used_pct}%
+        RAM {system.ram_used_gb} / {system.ram_total_gb} GiB · disk {system.storage_used_pct}%
       </div>
     </Tile>
   );
@@ -74,11 +74,12 @@ function containerTile(containers) {
     );
   }
   const rows = containers.containers || [];
-  const totalGb = rows.reduce((sum, c) => sum + (c.memory_mb || 0), 0) / 1024;
+  // memory_mb is MiB (bytes / 1024**2, api/metrics.py), so / 1024 is GiB.
+  const totalGib = rows.reduce((sum, c) => sum + (c.memory_mb || 0), 0) / 1024;
   return (
     <Tile key="ctr" title="Containers" tone={rows.length ? 'neutral' : 'warn'}>
       <div className="mt-big">{rows.length || 'none reported'}</div>
-      <div className="mt-sub">{rows.length ? `${totalGb.toFixed(1)} GB memory in use` : 'is cAdvisor running?'}</div>
+      <div className="mt-sub">{rows.length ? `${totalGib.toFixed(1)} GiB memory in use` : 'is cAdvisor running?'}</div>
     </Tile>
   );
 }
