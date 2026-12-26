@@ -11,7 +11,11 @@ Deploys Phase 06, the loadout manager: builds the UI (needs node and npm) and th
 loadout-manager image, then starts it (docker/compose.loadout.yml). Creates
 /data/loadout-manager with sudo.
 
+A manager that is switching loadouts is not restarted: the script waits for the
+switch to end, and stops with an error if it takes too long.
+
 Environment:
+  DEPLOY_UI_SWITCH_WAIT  how many seconds to wait for a loadout switch (default 600)
   WORKSTATION_HOST       address printed for the UI (default: docker/.env)
   LOADOUT_NET_SUBNET     subnet the ai-loadout network must have
                          (default: docker/.env, else the compose default)
@@ -30,6 +34,8 @@ export REPO_ROOT
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-network.sh
 source "$REPO_ROOT/scripts/lib/loadout-network.sh"
+# shellcheck source=lib/loadout-state.sh
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"    # loadout_wait_idle (#405)
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
 LM_DIR="$REPO_ROOT/loadout-manager"
@@ -39,6 +45,7 @@ echo ""
 
 # Nothing is applied from a docker/.env that a failed write may have cut short.
 env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+loadout_idle_wait   # reads DEPLOY_UI_SWITCH_WAIT; before the build, so that a warning is seen early
 
 # ── 1. Verify files ───────────────────────────────────────────────────────────
 echo "[1/5] Verifying loadout manager files..."
@@ -80,6 +87,12 @@ docker build -f "$LM_DIR/Dockerfile" -t loadout-manager:latest "$LM_DIR"
 echo "  ✓ Image built"
 
 echo "[5/5] Starting loadout manager..."
+# Before anything is removed or recreated: never in the middle of a loadout switch (#405).
+if ! loadout_wait_idle; then
+    echo "  ✗ A loadout switch is still in progress after ${LOADOUT_IDLE_WAIT}s; not restarting loadout-manager."
+    echo "    The image is built: run this script again once the switch is done."
+    exit 1
+fi
 remove_orphan loadout-manager ai-loadout-mgr
 # ai-loadout has a pinned subnet now (#161): stop here, before anything is stopped,
 # if the network on this host still has the old one.

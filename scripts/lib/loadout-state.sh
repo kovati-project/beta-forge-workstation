@@ -82,6 +82,38 @@ loadout_read_state() {
     return 0
 }
 
+# loadout_idle_wait: set LOADOUT_IDLE_WAIT, the limit for loadout_wait_idle, from
+# DEPLOY_UI_SWITCH_WAIT (seconds, default 600, also used when the value is not a whole
+# number). Call it before a build: in (( )) "10m" is an error that counts as "not yet",
+# so the limit would never apply, and "0600" would be read as octal.
+loadout_idle_wait() {
+    LOADOUT_IDLE_WAIT="${DEPLOY_UI_SWITCH_WAIT:-600}"
+    if [[ ! "$LOADOUT_IDLE_WAIT" =~ ^[0123456789]{1,6}$ ]]; then
+        echo "  WARNING: DEPLOY_UI_SWITCH_WAIT is not a number of seconds; using 600" >&2
+        LOADOUT_IDLE_WAIT=600
+    fi
+    LOADOUT_IDLE_WAIT=$((10#$LOADOUT_IDLE_WAIT))
+}
+
+# loadout_wait_idle: before the manager is restarted, wait for a running loadout switch
+# to end (#405). A restart kills its background `down`/`up`, leaves the GPU stacks half
+# switched and the manager reporting the old profile. GET /status needs no API key. A
+# manager that cannot be reached is not switching anything. Returns
+#   0  no switch is running
+#   1  still switching after LOADOUT_IDLE_WAIT seconds: do not restart it
+loadout_wait_idle() {
+    local waited=0
+    while loadout_read_state && [[ "$LOADOUT_SWITCHING" == "true" ]]; do
+        (( waited < LOADOUT_IDLE_WAIT )) || return 1
+        if (( waited % 30 == 0 )); then
+            echo "  A loadout switch is in progress; waiting for it to finish before restarting loadout-manager (${waited}/${LOADOUT_IDLE_WAIT}s)..."
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    return 0
+}
+
 # container_running <name>: is a container with exactly this name running?
 # The list is captured first: `docker ps | grep -q` under pipefail reports
 # failure when grep exits on the first match and docker then dies of SIGPIPE,
