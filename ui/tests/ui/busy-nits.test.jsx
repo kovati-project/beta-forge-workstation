@@ -168,7 +168,7 @@ describe('a switch, stop, rotation or save refused as busy', () => {
 describe('Operations banners', () => {
   const openMaintenance = async (overrides) => {
     const view = await renderPage('/operations', { overrides });
-    await click(view.api, within(view.container).getByRole('button', { name: 'Maintenance' }));
+    await click(view.api, within(view.container).getByRole('tab', { name: 'Maintenance' }));
     await click(view.api, within(view.container).getByRole('button', { name: 'Update Images' }));
     await answer(view.api, 'Update Images');
     return view;
