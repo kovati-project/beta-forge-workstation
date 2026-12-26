@@ -3,6 +3,19 @@
 # Validate Phase 04: Image Inference Stack
 # Run on the workstation after deploy-phase04.sh and at least one model download.
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase04.sh [-h|--help]
+
+Checks Phase 04: rembg, ComfyUI (only while it runs) and the model directories.
+Changes nothing. Exit status: the number of failed checks.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 

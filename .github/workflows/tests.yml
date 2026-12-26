@@ -140,7 +140,8 @@ jobs:
       # configs, finds a literal one and prints no value; docker is a stub.
       - run: bash scripts/tests/test-audit-hardcoded-secrets.sh
       # Release plumbing: scripts/release.sh stub test, and VERSION, ui/package.json,
-      # the lockfile and the top CHANGELOG entry must agree (docs/releasing.md).
+      # the lockfile and the top CHANGELOG entry must agree, and the files in
+      # changelog.d/ must be well formed (docs/releasing.md).
       - run: bash scripts/tests/test-release.sh
       # #247: SearXNG settings template (json kept, flaky engines off, names exist upstream).
       - run: pip install pyyaml && bash scripts/tests/test-searxng-settings.sh
@@ -178,6 +179,9 @@ jobs:
       # Each phase script creates the external ai-workstation network when missing; docker is a stub.
       - run: bash scripts/tests/test-phase-network.sh
       - run: bash scripts/tests/test-curl-timeouts.sh
+      # Every scripts/*.sh (but those in its NOT_DONE list) answers --help and refuses an
+      # unknown argument before it does anything. Runs copies; docker, sudo, curl, git ... are stubs.
+      - run: bash scripts/tests/test-script-help.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)

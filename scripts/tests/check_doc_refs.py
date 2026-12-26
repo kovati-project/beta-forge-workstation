@@ -32,7 +32,10 @@ SKIP = {
     "CHANGELOG.md": "history: names files as they were then",
     "docs/validation/": "dated test reports",
     "plan/archive/": "history",
+    "changelog.d/": "CHANGELOG.md entries to be: may name files the change removes",
 }
+# Checked although it is in a skipped folder: it describes how things are now.
+NOT_SKIPPED = {"changelog.d/README.md"}
 
 # Reference (fnmatch pattern) -> why it is right although git has no such file.
 ALLOW = {
@@ -187,7 +190,8 @@ def check(root: Path, allow: dict[str, str]) -> list[str]:
             problems.append(f"{where}: {message}: {ref}")
 
     for doc in sorted(f for f in files if f.endswith(".md")):
-        if any(doc == s or (s.endswith("/") and doc.startswith(s)) for s in SKIP):
+        if doc not in NOT_SKIPPED and any(
+                doc == s or (s.endswith("/") and doc.startswith(s)) for s in SKIP):
             continue
         folder = os.path.dirname(doc)
         text = (root / doc).read_text(encoding="utf-8")

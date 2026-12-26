@@ -62,6 +62,7 @@ DATE=$(date +%Y%m%d-%H%M%S)
 BACKUP_DIR="$BACKUP_ROOT/$DATE"
 # shellcheck source=lib/optional-services.sh
 source "$SCRIPT_DIR/lib/optional-services.sh"   # service_disabled (DISABLED_SERVICES, #24)
+                                                # and env_file_pending, from env-file.sh
 
 # Results, reported in the summary and reflected in the exit code
 FAILED=()
@@ -79,7 +80,7 @@ Usage: bash scripts/backup.sh [all|volumes|configs|models]   (default: all)
 
   all      Docker volumes, bind-mounted service data, Postgres dumps and configs
   volumes  Docker volumes, bind-mounted service data and Postgres dumps only
-  configs  project configs, training configs, LoRA adapters, recent checkpoints
+  configs  project configs, docker/.env, LoRA adapters, recent checkpoints
   models   vLLM model weights (large; never part of 'all')
 
 BACKUP_PROMETHEUS=1 also archives the Prometheus TSDB (skipped by default: it
@@ -206,10 +207,11 @@ write_manifest() {
         echo "docker run --rm -v <volume-name>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
         echo ""
         echo "# To restore a bind-mounted dir (n8n, authentik, minio, loadout-manager,"
-        echo "# n8n-files, caddy; stop the containers first; the minio archive excludes the backups and models buckets):"
+        echo "# n8n-files, caddy, notebooks; stop the containers first; the minio archive excludes the backups and models buckets):"
         echo "docker run --rm -v /data/<dir>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
         echo "# openhands-state is the exception: its <dir> is openhands/state."
-        echo "# caddy, minio and the qdrant-data volume belong to non-root users (#68); an archive from"
+        echo "# caddy-config is the Docker volume ai-caddy_caddy-config (Caddy's autosave.json; optional)."
+        echo "# caddy, caddy-config, minio and the qdrant-data volume belong to non-root users (#68); an archive from"
         echo "# before that restores root-owned files. Start those three again WITHOUT --no-deps, so"
         echo "# their <service>-init-permissions container hands the files back first:"
         echo "#   docker compose --env-file docker/.env -f docker/compose.caddy.yml up -d caddy"
@@ -572,6 +574,37 @@ backup_postgres() {
     finish_archive "$file" "$name"
 }
 
+# Copy docker/.env to <dst>. It is rewritten in place, never renamed over (it is a
+# single-file bind mount), by the host scripts (env_file_write) and by the loadout
+# manager (set_env_values), so one read can catch part of a write. The copy is read
+# into a temporary file and kept only if the source did not change meanwhile and no
+# write is unfinished (env_file_pending); else it is tried again, as a running write
+# takes moments. Returns 0 copied, 1 could not copy, 2 unfinished write, 3 the file
+# kept changing.
+copy_env_file() {
+    local src=$1 dst=$2 tmp=$2.tmp try before after rc=3
+
+    IN_PROGRESS=$tmp
+    for try in 1 2 3 4 5; do
+        if [ "$try" -gt 1 ]; then sleep 1; fi
+        if env_file_pending "$src"; then continue; fi
+        if ! { before=$(stat -c '%i %s %y %z' "$src") && cat "$src" > "$tmp" \
+               && after=$(stat -c '%i %s %y %z' "$src"); }; then
+            rc=1
+            break
+        fi
+        if [ "$before" = "$after" ] && cmp -s "$src" "$tmp" && ! env_file_pending "$src"; then
+            rc=0
+            chmod 600 "$tmp" && mv -f "$tmp" "$dst" || rc=1
+            break
+        fi
+    done
+    rm -f "$tmp"
+    IN_PROGRESS=""
+    if [ "$rc" -eq 3 ] && env_file_pending "$src"; then rc=2; fi
+    return "$rc"
+}
+
 # Backup critical Docker volumes
 if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
     echo -e "${BLUE}Docker Volumes:${NC}"
@@ -603,6 +636,21 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         backup_service_dir "$DATA_ROOT/openhands/state" "openhands-state"
         # Caddy local CA and certs (compose.caddy.yml)
         backup_service_dir "$DATA_ROOT/caddy" "caddy"
+        # Caddy's /config: the caddy-config volume of compose.caddy.yml (Docker
+        # names it ai-caddy_caddy-config). It holds only autosave.json, the config
+        # Caddy last loaded, which Caddy writes again from /data/caddy/Caddyfile at
+        # every start; its certificates and local CA are in /data/caddy/certs (the
+        # caddy archive above). Regenerable, so optional: no volume, or only stale
+        # copies, is a skip with the reason, never a failure.
+        backup_volume "caddy-config" "caddy-config" optional
+        # JupyterLab notebooks (compose.training.yml bind-mounts /data/notebooks).
+        # JupyterLab is started by a loadout, never by start-all.sh, so a host may
+        # never have used it: no directory is a skip, not a failure. It is not in
+        # OPTIONAL_SERVICES, so DISABLED_SERVICES cannot opt out of it (#24): a
+        # directory that exists holds user work, and an archive of it that cannot be
+        # made fails the run like any other service directory.
+        backup_service_dir "$DATA_ROOT/notebooks" "notebooks"
+        # /data/datasets is deliberately NOT backed up yet (size; Kasem decides).
         # MinIO object data. Two top-level buckets are skipped:
         #   backups - holds the MinIO copies of these very runs (mc pipe ->
         #             local/backups/<run>/), so including it would nest every run
@@ -665,22 +713,34 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "configs" ]; then
     # docker/.env is the one secrets file a restore cannot do without (Authentik
     # secret key, DB passwords). It is copied on purpose, mode 600, into the
     # owner-only run directory, and kept out of the MinIO upload below.
-    if [ -f "$REPO_ROOT/docker/.env" ]; then
+    # While a write of it is unfinished it may be cut short or gone: saving it would
+    # report success for a backup that lost secrets, so docker-env is FAILED then.
+    env_file="$REPO_ROOT/docker/.env"
+    if [ -f "$env_file" ] || env_file_pending "$env_file"; then
         log_step "Backing up: docker-env (secrets, mode 600)..."
-        if cp "$REPO_ROOT/docker/.env" "$BACKUP_DIR/docker-env" && chmod 600 "$BACKUP_DIR/docker-env"; then
-            CREATED=$((CREATED + 1))
-        else
-            log_error "Failed to back up docker/.env"
-            rm -f "$BACKUP_DIR/docker-env"
-            FAILED+=("docker-env")
-        fi
+        env_rc=0
+        copy_env_file "$env_file" "$BACKUP_DIR/docker-env" || env_rc=$?
+        case "$env_rc" in
+            0) CREATED=$((CREATED + 1)) ;;
+            2)
+                log_error "docker/.env NOT backed up: a write of it did not finish, so it may be cut short or empty. Leftover:"
+                printf '  %s\n' "${ENV_FILE_PENDING[@]}" >&2
+                log_error "$(env_file_pending_note "$env_file")"
+                FAILED+=("docker-env")
+                ;;
+            3)
+                log_error "docker/.env NOT backed up: it kept changing while it was read. Run the backup again."
+                FAILED+=("docker-env")
+                ;;
+            *)
+                log_error "Failed to back up docker/.env"
+                FAILED+=("docker-env")
+                ;;
+        esac
     else
-        log_warn "File not found: $REPO_ROOT/docker/.env (skipping)"
-        SKIPPED+=("SKIPPED docker-env: $REPO_ROOT/docker/.env not present")
+        log_warn "File not found: $env_file (skipping)"
+        SKIPPED+=("SKIPPED docker-env: $env_file not present")
     fi
-
-    # Training configs in /data
-    backup_directory "$DATA_ROOT/configs" "training-configs"
 
     # LoRA adapters
     backup_directory "$DATA_ROOT/models/comfyui/loras" "lora-adapters"

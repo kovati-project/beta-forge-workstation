@@ -6,8 +6,12 @@ export function HelpTraining() {
       <div className="help-section-header">
         <h2 className="help-section-title">Training</h2>
         <p className="help-section-subtitle">
-          The Training page provides a guided wizard for fine-tuning models. Text LoRA uses Axolotl to fine-tune LLMs; Image LoRA uses Kohya to fine-tune diffusion models.
+          Text LoRA uses Axolotl (or Unsloth) to fine-tune LLMs; Image LoRA uses Kohya to fine-tune diffusion models. Jobs run inside the training containers: the Training page cannot start, stop or export one yet.
         </p>
+      </div>
+
+      <div className="help-warn">
+        <strong>Not available yet:</strong> <strong>Start Training</strong> on the Training page is disabled, and the training API answers <span className="help-code">501</span> to start, stop and export. The wizard only shows the steps; what you choose in it is not passed to any job.
       </div>
 
       <Panel title="Choosing a Training Mode">
@@ -38,95 +42,109 @@ export function HelpTraining() {
                   <td>Image folder + captions</td>
                   <td>LoRA adapter weights</td>
                 </tr>
+                <tr>
+                  <td><strong>Unsloth</strong></td>
+                  <td><span className="help-code">training-unsloth</span></td>
+                  <td>Unsloth Studio (GPU 0+3)</td>
+                  <td>Text dataset</td>
+                  <td>What you save in the Studio</td>
+                </tr>
               </tbody>
             </table>
           </div>
           <div className="help-warn" style={{marginTop: 10}}>
-            <strong>Prerequisite:</strong> Switch to the required loadout before launching a training job. Training uses all GPUs in the loadout — inference and image generation will not be available during training.
+            <strong>Before you start:</strong> training takes inference offline. The manager refuses to activate a training loadout while most other loadouts (the inference ones among them) are active, so stop the active one first: <strong>Stop All</strong> on the Dashboard, or activate <span className="help-code">idle</span>. A training loadout stays active after its job ends; stop it before you activate inference again.
           </div>
         </div>
       </Panel>
 
-      <Panel title="Text LoRA Wizard — Step by Step">
+      <Panel title="Running a Text LoRA Job">
         <ol className="help-steps">
           <li className="help-step">
             <span className="help-step-number">1</span>
             <div className="help-step-body">
               <strong className="help-step-title">Dataset</strong>
-              Select an existing dataset from <span className="help-code">/data/datasets/</span> or upload a new file. Supported formats: JSONL (instruction-tuning format), CSV. The file must be accessible in the Resources → Datasets browser before it appears here.
+              Put your instruction-tuning JSONL at <span className="help-code">/data/datasets/text/formatted/train.jsonl</span> on the workstation. The default config reads that file name only.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">2</span>
             <div className="help-step-body">
-              <strong className="help-step-title">Base Model</strong>
-              Choose the pretrained model to fine-tune. Models must already be downloaded into MinIO. Common choices: Mistral 7B, Qwen 2.5, Llama 3 8B, etc.
+              <strong className="help-step-title">Base model</strong>
+              The default config trains <span className="help-code">/data/models/vllm/qwen2.5-14b</span> (Hugging Face format), which must already be there. If it is not, download it under Resources → Models with the local name <span className="help-code">qwen2.5-14b</span>.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">3</span>
             <div className="help-step-body">
-              <strong className="help-step-title">LoRA Config</strong>
-              Set training hyperparameters:
-              <ul style={{marginTop: 6}}>
-                <li><strong>LoRA Rank (r)</strong> — controls adapter capacity. 8–32 for most tasks; 64+ for complex fine-tuning.</li>
-                <li><strong>LoRA Alpha</strong> — scaling factor, usually 2× the rank.</li>
-                <li><strong>Learning Rate</strong> — start with 2e-4; lower if training loss is unstable.</li>
-                <li><strong>Epochs</strong> — number of full passes over the dataset. 1–3 is typical for instruction tuning.</li>
-                <li><strong>Batch Size</strong> — set as high as VRAM allows without OOM errors.</li>
-              </ul>
+              <strong className="help-step-title">Config</strong>
+              Change base model, dataset, LoRA rank and alpha, learning rate, epochs or batch size in <span className="help-code">configs/axolotl/qlora_4gpu.yml</span>. To use another file in that folder, name it in <span className="help-code">AXOLOTL_CONFIG</span> in <span className="help-code">docker/.env</span>. Paths in the config are the container's: <span className="help-code">/data/models/vllm/</span> is <span className="help-code">/workspace/models/</span>.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">4</span>
             <div className="help-step-body">
-              <strong className="help-step-title">GPU Assignment</strong>
-              Select the loadout to use. Use <span className="help-code">training-lora-text</span> (all 4 GPUs) for maximum throughput. Ensure this loadout is active before launching.
+              <strong className="help-step-title">Stop, then activate</strong>
+              Stop the active loadout, then activate <span className="help-code">training-lora-text</span> on the Loadout page. It takes all four GPUs, so inference stops, and the Axolotl run starts at once.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">5</span>
             <div className="help-step-body">
-              <strong className="help-step-title">Launch</strong>
-              Review the configuration summary and click Launch. The training job starts and the Live Training View opens automatically.
+              <strong className="help-step-title">Follow the run</strong>
+              Open Monitor → Log Viewer and select <span className="help-code">axolotl</span> to read loss, progress and errors. Stopping the loadout stops the run.
             </div>
           </li>
         </ol>
       </Panel>
 
-      <Panel title="Reading the Live Training View">
+      <Panel title="Running an Image LoRA Job">
+        <ol className="help-steps">
+          <li className="help-step">
+            <span className="help-step-number">1</span>
+            <div className="help-step-body">
+              <strong className="help-step-title">Dataset</strong>
+              Put the images and their caption files (<span className="help-code">.txt</span>) in a folder named <span className="help-code">&lt;repeats&gt;_&lt;name&gt;</span>, for example <span className="help-code">/data/datasets/images/tagged/10_myconcept/</span> (each image used 10 times per epoch). Kohya trains only from such subfolders of <span className="help-code">tagged/</span>; images placed anywhere else are ignored.
+            </div>
+          </li>
+          <li className="help-step">
+            <span className="help-step-number">2</span>
+            <div className="help-step-body">
+              <strong className="help-step-title">Base model</strong>
+              The SDXL base checkpoint must be at <span className="help-code">/data/models/comfyui/checkpoints/sdxl-base/sd_xl_base_1.0.safetensors</span>.
+            </div>
+          </li>
+          <li className="help-step">
+            <span className="help-step-number">3</span>
+            <div className="help-step-body">
+              <strong className="help-step-title">Stop, then activate</strong>
+              Stop the active loadout, then activate <span className="help-code">training-lora-image</span> (GPU 1+2) on the Loadout page.
+            </div>
+          </li>
+          <li className="help-step">
+            <span className="help-step-number">4</span>
+            <div className="help-step-body">
+              <strong className="help-step-title">Start the job</strong>
+              Either run it with <span className="help-code">configs/kohya/sdxl_lora.toml</span> (its first lines give the command), or set it up in Kohya at <span className="help-code">https://kohya.ai.local</span>. Kohya runs in a container, so there the images are <span className="help-code">/dataset/tagged</span> (the parent folder), the base model is <span className="help-code">/models/checkpoints/sdxl-base/sd_xl_base_1.0.safetensors</span> and the output folder to enter is <span className="help-code">/output/loras</span>.
+            </div>
+          </li>
+        </ol>
+      </Panel>
+
+      <Panel title="Using Unsloth">
         <div className="help-body">
-          <p>Once a training job starts, the live view shows:</p>
-          <ul>
-            <li><strong>Step counter</strong> — current step / total steps</li>
-            <li><strong>Loss</strong> — training loss. Should decrease over time. Flat or increasing loss means the learning rate may need adjustment.</li>
-            <li><strong>Gradient norm</strong> — if this spikes above 1–2, the training may be unstable. Reduce the learning rate.</li>
-            <li><strong>ETA</strong> — estimated time to completion</li>
-            <li><strong>VRAM usage</strong> — per-GPU memory utilization during training</li>
-          </ul>
-          <p>The log stream shows raw Axolotl output. Filter for <strong>WARN</strong> or <strong>ERROR</strong> to spot issues quickly.</p>
+          <p>Stop the active loadout, activate <span className="help-code">training-unsloth</span> and open Unsloth Studio at <span className="help-code">https://unsloth.ai.local</span> (password: <span className="help-code">UNSLOTH_STUDIO_PASSWORD</span> in <span className="help-code">docker/.env</span>). Inside the container, <span className="help-code">/data/datasets/text/</span> is <span className="help-code">/workspace/host/datasets</span> and <span className="help-code">/data/models/vllm/</span> is <span className="help-code">/workspace/host/models</span>. Save results to <span className="help-code">/workspace/host/outputs</span>, which is <span className="help-code">/data/checkpoints/unsloth/</span> on the workstation.</p>
         </div>
       </Panel>
 
-      <Panel title="Stopping a Run and Exporting Checkpoints">
+      <Panel title="Using the Result">
         <div className="help-body">
-          <p>Click <strong>Stop</strong> in the Live Training View to halt training. The run saves the latest checkpoint before stopping.</p>
-          <p>After training completes (or is stopped), click <strong>Export Checkpoint</strong> to move the adapter weights to <span className="help-code">/data/checkpoints/</span>. From there it can be loaded in vLLM as an adapter on top of the base model.</p>
-          <div className="help-tip">
-            <strong>Tip:</strong> Find your checkpoints in Resources → Checkpoints after export. You can view the config and download the weights from there.
-          </div>
-        </div>
-      </Panel>
-
-      <Panel title="Image LoRA Workflow">
-        <div className="help-body">
-          <p>The Image LoRA wizard follows the same 5-step structure as Text LoRA, but inputs and outputs differ:</p>
+          <p>There is no export step; each mode writes to its own place on the workstation:</p>
           <ul>
-            <li><strong>Input:</strong> A folder of images with corresponding caption files (<span className="help-code">.txt</span>) or auto-generated captions via BLIP.</li>
-            <li><strong>Base Model:</strong> A Stable Diffusion checkpoint (SDXL, SD 1.5, etc.) stored in MinIO.</li>
-            <li><strong>Output:</strong> A <span className="help-code">.safetensors</span> LoRA adapter that can be loaded into ComfyUI or InvokeAI.</li>
+            <li><strong>Text LoRA</strong>: <span className="help-code">/data/checkpoints/axolotl/qlora-run-001/</span> (the config's <span className="help-code">output_dir</span>). vLLM cannot load an adapter at runtime: merge it into the base model, put the merged model in <span className="help-code">/data/models/vllm/</span> and load it into a slot under Resources → Models.</li>
+            <li><strong>Image LoRA</strong>: <span className="help-code">/data/models/comfyui/loras/</span>, the LoRA folder ComfyUI reads. Training logs go to <span className="help-code">/data/checkpoints/kohya/logs/</span>.</li>
+            <li><strong>Unsloth</strong>: <span className="help-code">/data/checkpoints/unsloth/</span>, if you saved to <span className="help-code">/workspace/host/outputs</span>.</li>
           </ul>
-          <p>Required loadout: <span className="help-code">training-lora-image</span> (uses GPU 1+2, leaving GPU 0 available for inference).</p>
         </div>
       </Panel>
     </div>
