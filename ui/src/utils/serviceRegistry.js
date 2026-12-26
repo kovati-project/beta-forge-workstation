@@ -126,8 +126,8 @@ export const ALWAYS_ON_SERVICES = new Set([
 // Training page cannot (the API answers 501). Axolotl trains on container start
 // and exits; Unsloth serves Studio, where the training is done.
 export const BATCH_HINTS = {
-  axolotl: 'No toggle: activate the training-lora-text loadout (Loadout page). It starts a run with the AXOLOTL_CONFIG file.',
-  unsloth: 'No toggle: activate the training-unsloth loadout (Loadout page), then train in Unsloth Studio.',
+  axolotl: 'No toggle: stop the active loadout, then activate training-lora-text. The run starts at once (AXOLOTL_CONFIG).',
+  unsloth: 'No toggle: stop the active loadout, then activate training-unsloth and train in Unsloth Studio.',
 };
 // A literal: loadout-manager/tests/test_ui_service_names.py reads it.
 export const BATCH_SERVICES = new Set(['axolotl', 'unsloth']);
