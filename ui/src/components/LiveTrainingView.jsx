@@ -142,7 +142,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
           variant="gray"
           size="sm"
           onClick={handleExport}
-          disabled={exporting}
+          busy={exporting}
         >
           {exporting ? 'Exporting...' : 'Export Checkpoint'}
         </Btn>
@@ -150,7 +150,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
           variant="red"
           size="sm"
           onClick={handleStop}
-          disabled={stopping}
+          busy={stopping}
         >
           {stopping ? 'Stopping...' : 'Stop Training'}
         </Btn>

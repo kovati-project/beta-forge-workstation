@@ -118,6 +118,7 @@ export function LoadoutAssistant({ onChanged }) {
   const busyRef = useRef(false);  // Enter + click in one tick both see busy === false
   const [error, setError] = useState(null);
   const logRef = useRef(null);
+  const inputRef = useRef(null);
   const { notifyIfGone } = useDialogs();
 
   useEffect(() => {
@@ -220,13 +221,17 @@ export function LoadoutAssistant({ onChanged }) {
       </div>
 
       <div className="la-input">
-        <textarea rows={2} value={input} placeholder="Ask about or change loadouts…"
+        <textarea ref={inputRef} rows={2} value={input} placeholder="Ask about or change loadouts…"
                   aria-label="Message to the loadout assistant"
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
                   }} />
-        <Btn variant="cyan" onClick={send} disabled={busy || !input.trim()}>Send</Btn>
+        {/* Send empties the field, which disables this button: focus goes to the field. */}
+        <Btn variant="cyan" disabled={busy || !input.trim()}
+             onClick={(e) => { if (document.activeElement === e.currentTarget) inputRef.current.focus(); send(); }}>
+          Send
+        </Btn>
       </div>
     </div>
   );

@@ -682,11 +682,15 @@ def test_a_printed_database_recreate_stops_it_cleanly_first(stack, container):
                f"-f docker/{compose_file} up -d {_deps(svc)}{svc}")
     assert note.endswith(command)
     assert r.json()["detail"]["message"].endswith(command)
-    # both say how to get the database back if only the stop works, before the command
-    for text in (note, r.json()["detail"]["message"]):
-        said = text[:-len(command)]
-        assert f"`docker start {container}` brings the old container back" in said
-        assert "If there is no such container, it was removed" in said
+    # the update line says how to get the database back if only the stop works
+    said = note[:-len(command)]
+    assert f"`docker start {container}` brings the old container back" in said
+    assert "If there is no such container, it was removed" in said
+    # after a restore the old container, with the newer version, must not be started
+    said = r.json()["detail"]["message"][:-len(command)]
+    assert f"Once you have restored data, do not `docker start {container}`" in said
+    assert "repeat the step that failed" in said
+    assert "brings the old container back" not in said
     assert not [c for c in stack.exec.calls if "stop" in c]     # printed, not run
 
 
