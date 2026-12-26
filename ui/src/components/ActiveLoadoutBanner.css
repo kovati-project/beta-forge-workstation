@@ -134,12 +134,6 @@
   }
 }
 
-.loadout-error {
-  font-size: var(--fs-base);
-  color: var(--red);
-  word-break: break-word;
-}
-
 /* Reduced motion: the border and the icon stand still, and the bar is a full
    striped bar (busy, no amount); the text still says SWITCHING and the phase. */
 @media (prefers-reduced-motion: reduce) {
