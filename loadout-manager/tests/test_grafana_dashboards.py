@@ -29,6 +29,11 @@ OPTIONAL = {
     "node_zoneinfo_": "zoneinfo",
     "node_ksmd_": "ksmd",
     "node_mountstats_": "mountstats",
+    "node_swap_": "swap",
+    "node_memory_numa_": "meminfo_numa",
+    "node_tainted_": "tainted",
+    "node_pcidevice_": "pcidevice",
+    "node_cgroups_": "cgroups",
 }
 # Asked of the host's Prometheus on 2026-12-25: the hardware or kernel lacks them.
 ABSENT = {
