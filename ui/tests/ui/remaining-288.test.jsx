@@ -190,7 +190,7 @@ describe('ModelsTab local models scan', () => {
       overrides: { 'GET /api/models/local': () => held.promise },
       wait: false,
     });
-    await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+    await settle(api, { held: 1 });
     expect(pageText(container)).not.toMatch(/No models found/);
     expect(within(container).getByRole('button', { name: 'Scanning…' }).disabled).toBe(true);
     held.resolve(d.localModels());
@@ -206,7 +206,7 @@ describe('StorageDetail', () => {
       overrides: { 'GET /api/storage/detail': () => held.promise },
       wait: false,
     });
-    await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+    await settle(api, { held: 1 });
     expect(pageText(container)).toMatch(/Loading…/);
     held.resolve(d.storageDetail('filesystem', 'data'));
     await settle(api);
