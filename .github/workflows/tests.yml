@@ -139,6 +139,8 @@ jobs:
       - run: bash scripts/tests/test-deploy-ui-switch.sh
       # #401: update.sh applies changed monitoring configs to the running services.
       - run: bash scripts/tests/test-update-monitoring.sh
+      # update.sh rebuilds, restarts or reports each kind of file a service uses.
+      - run: bash scripts/tests/test-update-paths.sh
       # #134: reset/init-secrets, systemd ExecStop, n8n key file, phase 13 paths,
       # update-system advice, runbook step 6.
       - run: bash scripts/tests/test-script-defects.sh
@@ -162,6 +164,8 @@ jobs:
       - run: bash scripts/tests/test-phase-leftovers.sh
       # Phase 02 never chowns existing service data under /data; sudo is a stub.
       - run: bash scripts/tests/test-phase02-storage.sh
+      # Container log limits: phase 02 adds them to an existing daemon.json; sudo and docker are stubs.
+      - run: bash scripts/tests/test-docker-logs.sh
       # #280: phase 06 builds the UI before the loadout-manager image.
       - run: bash scripts/tests/test-deploy-phase06-ui.sh
       # Phase 13 gives Authentik's empty media/template dirs to uid 1000; docker and sudo are stubs.
@@ -281,6 +285,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Real daemon; creates and removes only brc-test-* volumes (#59).
       - run: bash scripts/tests/test-backup-restore-cycle.sh
+      # Every other archive kind: bind-mounted dirs, volume copies, a pg_dumpall
+      # dump, host directories and docker-env, restored with the MANIFEST steps.
+      # Creates and removes only brc-test-<random> volumes and containers.
+      - run: bash scripts/tests/test-backup-restore-kinds.sh
 
   promtool:
     name: prometheus alert rules (promtool)

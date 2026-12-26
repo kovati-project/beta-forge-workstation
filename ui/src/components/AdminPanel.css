@@ -272,6 +272,11 @@
   color: var(--amber);
 }
 
+.account-badge.inactive {
+  background-color: var(--surface2);
+  color: var(--text2);
+}
+
 .user-list .table-row {
   border-bottom: 1px solid var(--border);
 }
@@ -422,13 +427,17 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 1rem;
+  /* A grid item: without this a long value widens the card past its column. */
+  min-width: 0;
 }
 
 .policy-key {
   font-weight: 500;
   color: var(--text);
-  flex: 1;
+  flex: 1 1 10rem;
+  min-width: 0;
 }
 
 .policy-value {
@@ -438,7 +447,11 @@
   font-weight: bold;
   font-size: var(--fs-lg);
   color: var(--text2);
-  white-space: nowrap;
+  /* Wrap rather than clip: "Yes (LOADOUT_REQUIRE_AUTH and appliance mode)" and the
+     route lists are longer than a card is wide (#723). */
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .policy-value.yes {

@@ -5,30 +5,22 @@ import { TextLoRA2BaseModel } from './TextLoRA2BaseModel';
 import { TextLoRA3Config } from './TextLoRA3Config';
 import { TextLoRA4GPU } from './TextLoRA4GPU';
 import { TextLoRA5Launch } from './TextLoRA5Launch';
+import { TEXT_LORA_INITIAL } from '../utils/trainingConfig';
 import './TextLoRAWorkflow.css';
 
 const STEPS = ['Dataset', 'Base Model', 'LoRA Config', 'GPU Assign', 'Launch'];
 
 export function TextLoRAWorkflow({ onSuccess, onBack }) {
   const [step, setStep] = useState(1);
-  const [config, setConfig] = useState({
-    dataset: null,
-    model: null,
-    lora_config: null,
-    profile: null,
-  });
+  // Everything chosen lives here and each step edits it directly, so leaving a
+  // step either way loses nothing.
+  const [values, setValues] = useState(TEXT_LORA_INITIAL);
 
-  const handleNext = (data) => {
-    setConfig((prev) => ({ ...prev, ...data }));
-    setStep((prev) => prev + 1);
-  };
-
-  const handleBack = () => {
-    setStep((prev) => Math.max(1, prev - 1));
-  };
-
-  const handleLaunchSuccess = (trainingConfig) => {
-    onSuccess?.(trainingConfig);
+  const stepProps = {
+    values,
+    onChange: (patch) => setValues((prev) => ({ ...prev, ...patch })),
+    onNext: () => setStep((prev) => Math.min(STEPS.length, prev + 1)),
+    onBack: () => setStep((prev) => Math.max(1, prev - 1)),
   };
 
   return (
@@ -36,35 +28,12 @@ export function TextLoRAWorkflow({ onSuccess, onBack }) {
       <ProgressIndicator currentStep={step} totalSteps={STEPS.length} stepNames={STEPS} />
 
       <div className="workflow-content">
-        {step === 1 && <TextLoRA1Dataset onNext={handleNext} initialValue={config} />}
-        {step === 2 && (
-          <TextLoRA2BaseModel
-            onNext={handleNext}
-            onBack={handleBack}
-            initialValue={config}
-          />
-        )}
-        {step === 3 && (
-          <TextLoRA3Config
-            onNext={handleNext}
-            onBack={handleBack}
-            initialValue={config}
-          />
-        )}
-        {step === 4 && (
-          <TextLoRA4GPU
-            onNext={handleNext}
-            onBack={handleBack}
-            initialValue={config}
-          />
-        )}
+        {step === 1 && <TextLoRA1Dataset {...stepProps} />}
+        {step === 2 && <TextLoRA2BaseModel {...stepProps} />}
+        {step === 3 && <TextLoRA3Config {...stepProps} />}
+        {step === 4 && <TextLoRA4GPU {...stepProps} />}
         {step === 5 && (
-          <TextLoRA5Launch
-            onNext={handleNext}
-            onBack={handleBack}
-            config={config}
-            onLaunchSuccess={handleLaunchSuccess}
-          />
+          <TextLoRA5Launch values={values} onBack={stepProps.onBack} onLaunchSuccess={onSuccess} />
         )}
       </div>
 

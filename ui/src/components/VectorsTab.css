@@ -116,7 +116,7 @@
 .delete-dialog input {
   width: 100%;
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 6px 8px;
   font-size: var(--fs-xs);

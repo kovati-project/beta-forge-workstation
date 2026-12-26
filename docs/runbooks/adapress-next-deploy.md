@@ -5,20 +5,24 @@ to 20 of the [catch-up runbook](adapress-catchup-2026-12.md) ("catch-up" below) 
 same go. It replaces the order of those steps and of the Unreleased upgrade notes in
 `CHANGELOG.md`; both still hold the details.
 
-Written against `main` at `ac67cdd` and the read-only host check of 2026-12-25 16:30 UTC
+Checked on paper against `main` at `8820566a` (2026-12-26). The host facts are from the
+read-only host check of 2026-12-25 16:30 UTC
 ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75)). **None of it
-has been run on the host.** Run it by hand as `kasemo`, from the checkout, without `sudo`
-unless shown. Read this page on GitHub: the checkout does not have it until step 2.
+has been run on the host.** The commit you deploy must contain `8820566a`: the expected
+outputs below assume it (part B). Run everything by hand as `kasemo`, from the checkout,
+without `sudo` unless shown. Read this page on GitHub: the checkout does not have it until
+step 2.
 
 Flags: `[DATA]` changes service data, `[SECRETS]` handles keys or passwords (do not paste
-the output anywhere). **STOP** means do not go on until it is explained.
+the output anywhere), `[IRREVERSIBLE]` deletes something that cannot be brought back.
+**STOP** means do not go on until it is explained.
 
 | Part | What | Interrupts |
 |---|---|---|
 | [A](#a-now-without-waiting-for-the-deploy) | n8n owner, API key, backup timer | nothing |
 | [B](#b-before-the-window) | checks and decisions | nothing |
 | [C](#c-the-window) | backup, update, OpenHands, vLLM | see [What restarts](#what-restarts) |
-| [D](#d-after-the-window) | accounts, firewall, timers, close | nothing, unless you take step 10's options: the webhook recreates `loadout-manager`, catch-up 15b restarts and recreates the MCP servers. Step 14, on another day, takes each database down while it is recreated |
+| [D](#d-after-the-window) | accounts, firewall, timers, close | nothing, unless you take step 10's options (webhook, MinIO metrics, catch-up 15b). Step 13b (your choice) restarts everything. Step 14, on another day, takes each database down while it is recreated |
 
 ## A. Now, without waiting for the deploy
 
@@ -42,13 +46,16 @@ These work on `5ab203c` and close the most urgent gaps.
    `curl -s http://localhost:5678/rest/settings | grep -o '"showSetupOnFirstLoad":[a-z]*'`
    prints `false`.
 
-3. **API authentication** `[SECRETS]`: do [catch-up step 17](adapress-catchup-2026-12.md#17-turn-on-api-authentication-secrets)
+3. **API authentication** `[SECRETS]`: first check that you can sign in at
+   `https://ai.local/loadout/` (catch-up step 11), then do
+   [catch-up step 17](adapress-catchup-2026-12.md#17-turn-on-api-authentication-secrets)
    as written. Expect `401` without the key and `200` with it.
 
-4. **Langfuse and Dify accounts**, only if you use them. Create the first Langfuse account
-   now at `https://langfuse.ai.local`: the update closes sign-up. (Later it needs
-   [an extra step](caddy-subpaths.md#langfuse-accounts).) Dify's admin is created at
-   `https://dify.ai.local/install`, before or after.
+4. **Langfuse and Dify accounts** `[SECRETS]`, only if you use them. Create the first
+   Langfuse account now at `https://langfuse.ai.local`: the update closes sign-up. (Later it
+   needs [an extra step](caddy-subpaths.md#langfuse-accounts).) Dify's admin is created at
+   `https://dify.ai.local/install`, before or after; the page first asks for
+   `DIFY_INIT_PASSWORD` from `docker/.env`, if that line is set.
 
 ## B. Before the window
 
@@ -59,6 +66,11 @@ These work on `5ab203c` and close the most urgent gaps.
 - Which LAN clients use a vLLM or whisper port, n8n webhooks or Langfuse directly. After
   the deploy those ports answer on the host only (step 9). An outside system that calls an
   n8n webhook has **no replacement route**: do not deploy until that is settled.
+- Whether backups include `/data/datasets` (#707). They do not unless you set it in step 3,
+  and they never did on this host. Each run then keeps a full copy for 30 days under
+  `/data/backups`, and a second one in MinIO.
+- Whether to limit container log size ([step 13b](#13b-optional-container-log-limit-kasems-choice-data-irreversible)).
+  It restarts Docker and every container, so it is not part of the window.
 
 **Check from your own machine:** `https://ai.local/n8n/`, `https://ai.local/loadout/` and
 `https://langfuse.ai.local` load and let you sign in. From step 4 on they are the only way in.
@@ -79,11 +91,15 @@ docker compose -f docker/compose.inference.yml --profile '*' config --images | s
 grep -nE '^LANGFUSE_URL=' docker/.env                            # expect nothing
 grep -E '^LOADOUT_.*( #|["'\''])' docker/.env | cut -d= -f1      # expect nothing
 grep -E '^ALERT_WEBHOOK_URL=.*(@|:5678)' docker/.env | cut -d= -f1   # expect nothing
+node --version                                                   # v20 or newer
+sudo du -sh /data/datasets                                       # only for the datasets decision
 ```
 
 **STOP** on:
 
 - modified tracked files, another commit, or a loadout switch in progress;
+- Node older than 20: the update builds the UI on the host, and `react-router` 7 declares
+  Node 20 or newer (`deploy-ui.sh` itself only refuses below 18). Update Node first;
 - a `STOP:` line. Set `GF_ADMIN_PASSWORD` by hand; never re-run `init-secrets.sh` in full,
   it replaces every secret;
 - `not here: <image>` for vLLM or whisper: `docker pull` it now, or step 8 fails;
@@ -98,12 +114,15 @@ grep -E '^ALERT_WEBHOOK_URL=.*(@|:5678)' docker/.env | cut -d= -f1   # expect no
 ```bash
 git fetch origin
 git log --oneline -5 origin/main
-git diff ac67cdd origin/main -- CHANGELOG.md docker configs scripts \
-  loadout-manager/main.py loadout-manager/api loadout-manager/profiles.yaml
+git merge-base --is-ancestor 8820566a origin/main && echo ok            # ok
+git diff 8820566a origin/main -- CHANGELOG.md changelog.d docker configs scripts \
+  loadout-manager/main.py loadout-manager/api loadout-manager/profiles.yaml ui/package.json
 ```
 
 Take a commit whose CI is green. The diff shows what was merged after this page was
-written: read any new upgrade note in it, and add its step before you start.
+checked: read any new upgrade note in it, and add its step before you start. Notes of
+unreleased changes are files in `changelog.d/` (`*.upgrade-notes.md`), not yet lines in
+`CHANGELOG.md`.
 
 ## C. The window
 
@@ -131,7 +150,11 @@ install -m 600 docker/.env "$NBK/docker.env"
 cp docker/openhands.local-override.yml "$NBK/"
 docker tag loadout-manager:latest loadout-manager:pre-deploy
 ls -l "$NBK"; echo "$NBK"
+cat "$NBK/git-head"; docker image inspect -f ok loadout-manager:pre-deploy
 ```
+
+Expect five files, none of size 0, a commit that starts with `5ab203c`, and `ok`. **STOP**
+otherwise: the rollback needs all of them.
 
 Write that path down: a new shell, or one opened after midnight, needs exactly this `NBK`.
 
@@ -199,6 +222,14 @@ later, remove `label-studio` from the line (delete the line if it was the only n
 follow the corrected steps in #24 (`LABEL_STUDIO_PASSWORD`, the old volumes, then
 `docker compose -f docker/compose.training.yml up -d --no-deps label-studio`).
 
+**Datasets**, only if you chose in part B to back them up. Set it now, so that the backup
+below already has them:
+
+```bash
+[ -z "$(tail -c1 docker/.env)" ] || echo >> docker/.env
+echo 'BACKUP_INCLUDE_DATASETS=true' >> docker/.env
+```
+
 The new `backup.sh` handles Label Studio's stale volumes and covers the volumes the old
 one missed. It stops nothing.
 
@@ -211,7 +242,9 @@ Expect `exit=0`. The console only counts what was skipped, so the `grep` lists t
 the manifest. A database container that is not running still gives `exit=0`, with a warning.
 **STOP** if anything failed, or if `n8n`, `authentik`, `postgres`, `loadout-manager`,
 `openhands-state`, `caddy`, `docker-env`, `qdrant`, `postgres-dump`, `dify-db-dump` or
-`authentik-db-dump` is listed. A `prometheus` line is normal.
+`authentik-db-dump` is listed. A `prometheus` line is normal, and so is a `datasets` line
+unless you turned datasets on: then the console says `Datasets:   included
+(datasets.tar.gz)`.
 
 Now the settings the new files read, in `docker/.env`. The OpenHands lines replace the
 override file (catch-up 13b); this keeps the coder model through the stable address:
@@ -224,30 +257,41 @@ addenv() { [ -z "$(tail -c1 docker/.env)" ] || echo >> docker/.env; printf '%s=%
 addenv LLM_PROXY_LAN_API_KEY "$(openssl rand -hex 32)"
 addenv OPENHANDS_LLM_MODEL openai/huihui-qwen3.8-27b-coder390-abliterated
 addenv OPENHANDS_LLM_NATIVE_TOOL_CALLING true
+addenv OPENHANDS_LLM_MAX_INPUT_TOKENS 98304
 ```
 
-If your override sets token limits, carry them over too
+The token limit matters. This model's window is 131,072 (`--max-model-len` of
+`vllm-huihui-coder-fp8`) and input plus output must fit in it. OpenHands' defaults are
+229,376 in and 32,768 out, so without a limit a long conversation is refused. `98304` plus
+the default `32768` out is the whole window. If your override sets limits that add up to
+131,072 or less, use those instead
 ([table in 13a](adapress-catchup-2026-12.md#13a-settings-in-dockerenv)). Leave
 `OPENHANDS_LLM_BASE_URL` unset.
 
-Build ahead and preview:
+Build ahead and preview. The first two commands show a Node or download problem now,
+instead of in the middle of step 4:
 
 ```bash
+bash scripts/deploy-ui.sh --build-only                  # ends with "Deploy complete"
+docker compose -f docker/compose.loadout.yml build loadout-manager
 docker compose -f docker/compose.agentic.yml --profile code-exec build \
   mcp-filesystem mcp-fetch mcp-browser mcp-code-exec
 bash scripts/predeploy-check.sh
 ```
 
-The check exits 1 here, because it also lists the vLLM containers as `RECREATE`: `update.sh`
-leaves those alone, step 8 does them. Expect the other `RECREATE` lines to be services from
-[What restarts](#what-restarts) and their one-shot containers. With the read-only root
-filesystem change (#639) in `TARGET`, that includes `minio-init-permissions`, where the
-container exists: it clears at step 4, when `update.sh` runs `up -d minio`. With #639 or the
-longer stop times (#643), `postgres`, `authentik-postgres`, `dify-db` and `qdrant` are listed
-too, and with #639 also `qdrant-init-permissions`: expected, `update.sh` does not recreate
-databases, [step 14](#14-recreate-the-databases-and-qdrant-another-day-data) does.
-**STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE`, or, with neither #639 nor #643, a
-database as `RECREATE`.
+**STOP** if a build fails. The check exits 1 here, because it also lists the vLLM
+containers as `RECREATE`: `update.sh` leaves those alone, step 8 does them. Expect the other
+`RECREATE` lines to be:
+
+- services from [What restarts](#what-restarts) and their one-shot containers
+  (`minio-init-permissions` among them);
+- `postgres`, `authentik-postgres`, `dify-db`, `qdrant` and `qdrant-init-permissions`:
+  `update.sh` does not recreate databases,
+  [step 14](#14-recreate-the-databases-and-qdrant-another-day-data-irreversible) does;
+- any `jupyterlab`, `kohya` or `unsloth` container: GPU services, left alone.
+
+Its list of keys missing from `docker/.env` and its owner accounts section are for
+information. **STOP** on `MISMATCH`, `STALE` or `UNFINISHED WRITE`.
 For `UNFINISHED WRITE`, follow
 [A `docker/.env` Write Did Not Finish](../troubleshooting-runbook.md#a-dockerenv-write-did-not-finish).
 
@@ -258,19 +302,31 @@ bash scripts/update.sh --to "$TARGET" 2>&1 | tee "$NBK/update.log"; echo "exit=$
 cat scripts/.last-applied-commit
 ```
 
-Expect `exit=0`, `Update complete`, and `$TARGET` recorded. Two warnings are
-expected: that GPU services were not restarted, and near the start `The last run did not
-finish cleanly; retrying everything since 5ab203c`. The second shows that the whole range is
-being applied.
+Expect `exit=0`, `Update complete`, and `$TARGET` recorded. These warnings are expected:
+
+- GPU stack files changed, and running GPU services were not restarted;
+- near the start, `The last run did not finish cleanly; retrying everything since 5ab203c`,
+  which shows that the whole range is being applied;
+- `Manual update needed` for `postgres`, `authentik-postgres`, `dify-db` and `qdrant`
+  (below);
+- the installed `ai-workstation.service` still removes the database containers at shutdown:
+  step 5 fixes it;
+- services `not created, so not started here`, or `left stopped`, for ones you do not run;
+- under `Changed, but not applied by this script`, files whose copies you update by hand.
+  Do not run those commands here: step 5 covers the systemd units and step 6 the
+  Caddyfile; for the Open WebUI pipe see [mcp-client-access.md](mcp-client-access.md).
 
 - **It finished with errors:** fix what it names and run the same command again. It
-  repeats the whole range: the Loadout Manager, n8n and Langfuse restart each time.
-- **It lists a database under "Manual update needed":** "Does not run the pulled image"
-  only means a newer build of the same tag was pulled; that can wait for another day. "Its
-  definition changed" is expected only with #639 or #643 in `TARGET`, for `postgres`,
-  `authentik-postgres`, `dify-db` and `qdrant`: do not run the printed command now,
-  [step 14](#14-recreate-the-databases-and-qdrant-another-day-data) covers it. Otherwise it is
-  unexpected: find out why before you run the command.
+  repeats the whole range: the Loadout Manager, n8n, Langfuse and Grafana restart each
+  time, and `piper-openai` and OpenHands if they run. That ends running OpenHands sessions.
+- **A database under "Manual update needed":** "it does not run the pulled image" only
+  means a newer build of the same tag was pulled. "its definition changed" is expected for
+  those four (read-only root and longer stop times). Do not run the printed command now,
+  [step 14](#14-recreate-the-databases-and-qdrant-another-day-data-irreversible) covers it.
+  Any other database there is unexpected: find out why before you run its command.
+
+The containers this step replaces are stopped with their old 10 s timeout one last time;
+the longer stop times apply to the new ones.
 
 Check:
 
@@ -282,10 +338,20 @@ docker logs loadout-manager 2>&1 | grep 'LLM endpoint'      # on :8801/v1
 docker exec n8n wget -qO- http://loadout-manager:8801/v1/models | grep -o kovati-chat | head -1
 docker logs alertmanager-init-permissions
 curl -s localhost:8800/status | grep -oE '"env_write_pending":[^,}]*'    # null
+bash scripts/setup-minio-buckets.sh --check                  # [SECRETS] MinIO buckets: OK
 ```
 
-Dify can stay `starting` for up to five minutes. Langfuse should now be healthy. **STOP** if
-the Loadout Manager does not answer or a container keeps restarting.
+Open WebUI and Dify can stay `starting` for up to five minutes. Langfuse should now be
+healthy. Until step 6 the new Prometheus job `caddy` is down and `ServiceDown` fires for
+it. **STOP** if the Loadout Manager does not answer or a container keeps restarting.
+
+The MinIO line is needed: this step recreates MinIO, which drops the `mc` alias `local`
+that `backup.sh` copies runs into MinIO with. Without it a backup still exits 0 and only
+warns `MinIO alias 'local' is not configured`. `--check` restores the alias and creates
+nothing else; if it cannot log in yet, run it again after a minute. If it says `MISSING`,
+running it without `--check` creates what is missing; `[DATA]` `[IRREVERSIBLE]` that
+includes a rule that deletes objects in the `outputs` bucket 90 days after they were
+written.
 
 **STOP** also if `env_write_pending` is not `null` (#577): a write of `docker/.env` did not
 finish. The new Loadout Manager then applies and starts nothing (`409 env_write_pending`, and a
@@ -305,43 +371,86 @@ systemctl list-timers 'ai-workstation-*' --no-pager         # backup and healthc
 
 Ignore its "Next steps" about enabling and starting `ai-workstation`; see catch-up 19 for why.
 
-### 6. Caddy
+### 6. Caddy (re-run of phase 13)
 
-Use `cp`. `install` or `mv` replaces the file, and the running container would keep
-reading the old one.
+`deploy-phase13.sh` installs the new Caddyfile, which adds Caddy's metrics listener (#713).
+It validates the file, saves the old one as `/data/caddy/Caddyfile.bak.<time>`, copies the
+new one into place and reloads Caddy. It also gives Authentik's empty media and template
+directories to uid 1000 (#627). If you ever copy the file by hand, use `cp`: `install` or
+`mv` replaces it, and the running container would keep reading the old one.
 
 ```bash
 sudo diff /data/caddy/Caddyfile configs/caddy/Caddyfile.security    # any local edits to keep?
-docker run --rm -v "$PWD/configs/caddy/Caddyfile.security:/etc/caddy/Caddyfile:ro" \
-  caddy:2.11.9-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
-sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile
+sudo bash scripts/deploy-phase13.sh
 docker exec caddy cat /etc/caddy/Caddyfile | cmp - configs/caddy/Caddyfile.security && echo same
-docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 r="--resolve ai.local:443:127.0.0.1"
 curl -sk $r -o /dev/null -w '%{http_code}\n' https://ai.local/.health
 curl -sk $r -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer wrong' https://ai.local/v1/models
+sleep 60
+curl -sG http://localhost:9091/api/v1/query --data-urlencode 'query=up{job=~"qdrant|caddy"}'; echo
 ```
 
-Expect `Valid configuration`, `same`, `200`, then `401`.
+Expect `✓ Caddyfile.security validates`, `✓ Caddy configuration reloaded` and
+`=== Setup Complete ===`, then `same`, `200`, `401`, and two results (`caddy`, `qdrant`)
+whose value is `"1"`. The script also repeats `Manual update needed` for
+`authentik-postgres` (step 14), and its "Next steps" are for a fresh install: skip them.
+A warning that a directory `has files and is not owned by uid 1000` does not stop the
+deploy; see "Authentik cannot save uploads or read custom templates" in the
+[troubleshooting runbook](../troubleshooting-runbook.md) later. **STOP** on `ERROR`, or if
+the script says Caddy was not started, failed to start or failed to reload.
 
 ### 7. OpenHands `[SECRETS]`
 
 ```bash
 bash scripts/deploy-phase11.sh      # writes the model and address into its saved settings
-docker exec openhands printenv LLM_BASE_URL LLM_MODEL LLM_NATIVE_TOOL_CALLING
+docker exec openhands printenv LLM_BASE_URL LLM_MODEL LLM_NATIVE_TOOL_CALLING \
+  LLM_MAX_INPUT_TOKENS LLM_MAX_OUTPUT_TOKENS
 sudo grep -oE '"llm_(model|base_url)": *"[^"]*"' /data/openhands/state/settings.json
 docker port openhands
 ```
 
-Expect `http://loadout-manager:8801/v1`, the coder model and `true`, the same model and
-address in the saved settings, and `127.0.0.1:3003` only. The script's warnings about
-`vllm-4gpu` do not apply to this loadout. From now on use only `compose.codegen.yml`,
-never the override as well.
+Expect `http://loadout-manager:8801/v1`, the coder model, `true`, `98304` and `32768` (or
+the limits you carried over), the same model and address in the saved settings, and
+`127.0.0.1:3003` only. The script's warnings about `vllm-4gpu` do not apply to this loadout.
+**STOP** if anything differs: OpenHands would not reach the model, would have long
+conversations refused, or would be open to the network. From now on use only
+`compose.codegen.yml`, never the override as well.
 
-### 8. vLLM and whisper (catch-up 16)
+### 8. vLLM and whisper (catch-up 16) `[DATA]` `[IRREVERSIBLE]`
 
 The models are down while they reload. This moves their ports to loopback and starts
 whisper on GPU 2.
+
+A loadout switch also **removes** every container of the inference, training and studio
+stacks, running or stopped (`down --remove-orphans`), and starts only what the loadout names:
+ComfyUI, InvokeAI, rembg, JupyterLab, Kohya, Unsloth and the like are gone afterwards.
+**Only what is in a mounted directory or volume survives.** Anything else a container wrote
+is deleted, for example:
+
+- ComfyUI's `user/` directory, with your saved workflows (only models, output and custom
+  nodes are mounted), uploaded `input/` images, and Python packages its nodes installed;
+- in JupyterLab, `pip install`ed packages and every file outside `/home/jovyan/work`,
+  `models` and `datasets`.
+
+List those containers, and what one of them has written:
+
+```bash
+docker ps -a --format '{{.Names}} {{.Status}} {{.Label "com.docker.compose.project"}}' |
+  grep -E ' ai-(training|studio)$'
+docker diff <container> | less               # A = added, C = changed
+```
+
+Copy out what you want to keep, running or not, for example:
+
+```bash
+docker cp comfyui:/opt/ComfyUI/user ~/comfyui-user
+# EDIT ME: put the path you want to keep in place of FILE_OR_DIRECTORY
+docker cp jupyterlab:/home/jovyan/FILE_OR_DIRECTORY ~/
+```
+
+**STOP** here until the list is empty, or you have copied what you need and accept that the
+rest is deleted. Then switch; start what you still need again from the Loadout Manager
+afterwards.
 
 ```bash
 api -X POST http://localhost:8800/activate/inference-huihui-fp8-dual; echo
@@ -397,8 +506,13 @@ answer.
 - **Open WebUI:** Admin Settings > Connections lists the models you expect.
 
 Check from another machine: `curl https://ai.local/v1/models -H "Authorization: Bearer <key>"`
-lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect for 8004,
-8005, 9099, 5678, 3002 and 8801.
+lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect for 8003,
+8004, 8005, 9099, 5678, 3002 and 8801.
+
+`scripts/test-coding-agent.ps1` (Windows client), with a tunnel to OpenHands open, is
+expected to fail its check 7 (`OpenHands LLM settings`) on this host: it wants
+`openai/kovati-chat`, and step 3 pins OpenHands to the coder model by name. That line is
+not a deploy fault. Without the tunnel the check is skipped.
 
 ### 10. Accounts and monitoring (catch-up 15) `[SECRETS]`
 
@@ -437,6 +551,27 @@ lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect 
   resumed. A backup started from the UI carries on in its helper container, but the page loses
   its output. So do it when no loadout switch, model download, OpenHands task or n8n execution
   is running. Once it is healthy, press **Send test** on the Monitor page.
+- Optional `[SECRETS]`: MinIO metrics in Prometheus (#713,
+  [metrics](metrics.md#minio)). This adds the token without printing it:
+
+  ```bash
+  grep -c '^MINIO_PROMETHEUS_TOKEN=.' docker/.env        # 0; if not, it is set: skip this
+  bash scripts/setup-minio-buckets.sh --check            # restores the mc alias used below
+  t=$(docker exec minio mc admin prometheus generate local | sed -n 's/^ *bearer_token: *//p')
+  if [ -n "$t" ]; then
+    [ -z "$(tail -c1 docker/.env)" ] || echo >> docker/.env
+    printf 'MINIO_PROMETHEUS_TOKEN=%s\n' "$t" >> docker/.env
+  else
+    echo "no token: copy it by hand, see the metrics runbook"
+  fi
+  unset t
+  docker compose --env-file docker/.env -f docker/compose.monitoring.yml up -d prometheus
+  sleep 60
+  curl -sG http://localhost:9091/api/v1/query --data-urlencode 'query=up{job="minio"}'; echo
+  ```
+
+  Expect one result with the value `"1"`. Without a token MinIO is simply not scraped. A new
+  `MINIO_ROOT_PASSWORD` needs a new token.
 - Optional: [catch-up 15b](adapress-catchup-2026-12.md#15b-retire-the-shared-mcp-token-secrets).
 
 ### 11. Firewall (catch-up 18)
@@ -471,9 +606,10 @@ sudo bash scripts/backup.sh; echo "exit=$?"
 systemctl list-timers 'ai-workstation-*' --no-pager
 ```
 
-Expect no failures, no `RECREATE` line, and `exit=0` twice. With #639 or #643, the three
-PostgreSQL containers and `qdrant` (with #639 also `qdrant-init-permissions`) stay `RECREATE`
-until step 14.
+Expect no failures and `exit=0` twice. The three PostgreSQL containers, `qdrant` and
+`qdrant-init-permissions` stay `RECREATE` until step 14; no other line says `RECREATE`. The
+backup prints `Synced to MinIO: local/backups/<run>/`; if it warns about the alias `local`
+instead, run `bash scripts/setup-minio-buckets.sh --check` and back up again.
 
 The health check's last section, just before its `Summary:`, is now `Backups:`. The check (also
 from its 6-hourly unit) fails on a failed or overdue backup or a stopped timer (#583). Expect
@@ -496,18 +632,159 @@ the next nightly run (it starts between 03:30 and about 03:40, step 1), read
 Then:
 
 - Remove the temporary sudo rule: `sudo rm /etc/sudoers.d/90-claude-temp`.
-- With #639 or #643: recreate the databases on another day
-  ([step 14](#14-recreate-the-databases-and-qdrant-another-day-data)).
+- Recreate the databases on another day
+  ([step 14](#14-recreate-the-databases-and-qdrant-another-day-data-irreversible)). If you
+  want the log limit, do [step 13b](#13b-optional-container-log-limit-kasems-choice-data-irreversible)
+  just before it.
 - The rotation of the three Postgres role passwords is still unproven
   ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75),
   [how](rotate-postgres-passwords.md)). Do it on another day, not in this window.
 - After some days without trouble, delete `$NBK` and the catch-up's `$BK`: both hold secrets.
 
-### 14. Recreate the databases and Qdrant, another day `[DATA]`
+### 13b. Optional: container log limit (Kasem's choice) `[DATA]` `[IRREVERSIBLE]`
 
-Only with #639 or #643 in `TARGET`. The three PostgreSQL containers and `qdrant` still have
-their old definitions, because no script recreates them (#233). This is the one step that
-replaces database containers. Each is down while it is recreated, and with it Langfuse
+Docker keeps every line a container prints until the container is removed, unless
+`/etc/docker/daemon.json` sets a size. This step sets 100 MB and three files per container.
+Do it on a quiet day, in one sitting with step 14, before step 14.
+
+**What it costs:** Docker restarts, so every container stops; the models reload; the UI,
+sign-in and all apps are away meanwhile; OpenHands sandboxes and running n8n executions
+stop. The training and studio containers are removed, as in
+[step 8](#8-vllm-and-whisper-catch-up-16-data-irreversible), and almost every other container
+is removed and created again. **Each one loses its old logs and everything else it wrote
+outside a mounted directory or volume.** Do step 8's copy and **STOP** again before you
+start; `docker diff <container>` shows what any container has written.
+
+**To skip it,** do nothing: no other step needs it. Logs keep growing. The largest ones:
+
+```bash
+sudo sh -c 'du -h "$(docker info -f "{{.DockerRootDir}}")"/containers/*/*-json.log* | sort -h | tail -5'
+```
+
+Check first, from the checkout:
+
+```bash
+cd /home/kasemo/share/src/beta-workstation
+docker info --format '{{.LoggingDriver}}'      # json-file; anything else: skip this step
+systemctl is-active ai-workstation.service     # inactive
+sudo cat /etc/docker/daemon.json               # what is there now
+# the running containers that have no size limit
+nolimit() {
+  docker ps --format '{{.Names}}' | while read -r c; do
+    [ "$(docker inspect -f '{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "max-size"}}' "$c")" = "json-file " ] && echo "$c"
+  done
+}
+nolimit                                        # nothing listed: nothing to do
+```
+
+**STOP** if `ai-workstation.service` is `active`: restarting Docker would restart it too,
+which takes the stacks down and runs `start-all.sh`.
+
+Then run the backup block at the start of
+[step 14](#14-recreate-the-databases-and-qdrant-another-day-data-irreversible), with its
+**STOP** rules. Add the two settings, keeping everything else in the file. A file that is
+there is backed up first, and a second run does not overwrite that backup:
+
+```bash
+f=/etc/docker/daemon.json
+{ sudo test ! -f $f || sudo test -e $f.bak-logs || sudo cp -p $f $f.bak-logs; } &&
+sudo python3 - <<'EOF' &&
+import json, os
+path = "/etc/docker/daemon.json"
+conf = json.load(open(path)) if os.path.exists(path) else {}
+if conf.setdefault("log-driver", "json-file") == "json-file":
+    opts = conf.setdefault("log-opts", {})
+    opts.setdefault("max-size", "100m")
+    opts.setdefault("max-file", "3")
+with open(path, "w") as f:
+    json.dump(conf, f, indent=2)
+    f.write("\n")
+EOF
+sudo cat $f &&
+sudo dockerd --validate --config-file=$f || echo "FAILED: put the old file back"
+```
+
+**STOP** unless it ends with `configuration OK`, and put the file back:
+`sudo cp -p /etc/docker/daemon.json.bak-logs /etc/docker/daemon.json` (if there was no file
+before, `sudo rm` the new one). A `dockerd` that does not know `--validate` counts too: put
+the file back and skip this step, rather than restart Docker with an unchecked file.
+
+Define `api()` as in [part C](#c-the-window). Note which loadout is active, then stop it:
+
+```bash
+active=$(curl -s http://localhost:8800/status | grep -oE '"active_profile":(null|"[^"]*")' |
+  cut -d'"' -f4)
+# a second run, with nothing active any more, keeps the name from the first
+[ -z "$active" ] && [ -e ~/step13b-loadout ] || echo "$active" > ~/step13b-loadout
+echo "recorded loadout: $(cat ~/step13b-loadout)"      # empty: none was active
+api -X POST http://localhost:8800/stop; echo            # "status":"stopping"
+```
+
+**STOP** unless the answer has `"status":"stopping"`: `409` means a switch is running, `401`
+that the key is wrong. Going on would leave the old vLLM containers in place, and they would
+keep running without a log limit. Then wait for it:
+
+```bash
+sleep 10
+until curl -s http://localhost:8800/status | grep -q '"switching":false'; do sleep 10; done
+curl -s http://localhost:8800/status | grep -oE '"last_error":(null|"[^"]*")'    # null
+docker ps -a --format '{{.Names}}' | grep -E '^(vllm-|whisper$)'                 # nothing
+```
+
+**STOP** if `last_error` is not null or a container is listed. Otherwise stop the databases
+and restart Docker:
+
+```bash
+docker stop -t 60 postgres authentik-postgres dify-db qdrant
+sudo systemctl restart docker
+docker start postgres authentik-postgres dify-db qdrant     # stopped by hand: they stay down
+```
+
+If Docker does not come back, put the old file back, then
+`sudo systemctl reset-failed docker; sudo systemctl restart docker`, and run the
+`docker start` line.
+
+Start the recorded loadout again (skip this only if the recorded name, in
+`~/step13b-loadout`, is empty):
+
+```bash
+active=$(cat ~/step13b-loadout)
+api -X POST "http://localhost:8800/activate/$active"; echo
+sleep 30
+until curl -s http://localhost:8800/status | grep -q '"switching":false'; do sleep 15; done
+curl -s http://localhost:8800/status | grep -oE '"(active_profile|last_error)":(null|"[^"]*")'
+```
+
+Then wait for the models with the last block of
+[step 8](#8-vllm-and-whisper-catch-up-16-data-irreversible); its ports are those of
+`inference-huihui-fp8-dual`. The vLLM containers and whisper are new, so they have the
+limit. A container keeps the log settings it was created with, so create the others again:
+
+```bash
+skip='^(postgres|authentik-postgres|dify-db|qdrant|vllm-.*|whisper|openhands-runtime-.*)$'
+for c in $(nolimit | grep -vE "$skip"); do
+  IFS='|' read -r files svc < <(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}|{{index .Config.Labels "com.docker.compose.service"}}' "$c")
+  # /compose/ is how the Loadout Manager sees docker/
+  case "$files" in "$PWD"/docker/*|/compose/*) ;; *) echo "SKIP $c: not from this checkout"; continue ;; esac
+  args=(); for f in ${files//,/ }; do args+=(-f "docker/$(basename "$f")"); done
+  docker compose --env-file docker/.env "${args[@]}" up -d --no-deps --force-recreate \
+    --no-build --pull never "$svc" || echo "FAILED $c"
+done
+sleep 60
+nolimit                                              # only the four databases
+bash scripts/setup-minio-buckets.sh --check          # MinIO was recreated
+docker ps --format '{{.Names}} {{.Status}}' | grep -iE 'unhealthy|restarting'
+```
+
+For a `SKIP` or `FAILED` line, create that container again the way it was made. Then do
+step 14, which gives the four databases the limit. If you did step 14 earlier, run its four
+blocks again with `--force-recreate` added to each `up -d`.
+
+### 14. Recreate the databases and Qdrant, another day `[DATA]` `[IRREVERSIBLE]`
+
+The three PostgreSQL containers and `qdrant` still have their old definitions, because no
+script recreates them (#233). This is the one step for the new ones (read-only root #639,
+longer stop times #643). Each is down while it is recreated, and with it Langfuse
 (`postgres`), sign-in through Caddy (`authentik-postgres`), Dify (`dify-db`) or the knowledge
 bases (`qdrant`), so do it while nobody is using them.
 
@@ -521,7 +798,7 @@ sudo grep '^SKIPPED' "$(sed -n 's/^Manifest: *//p' ~/step14-backup.log)"
 The `grep` lists what the backup skipped; a database container that is not running still gives
 `exit=0`. **STOP** if the two commits differ, unless `exit=0`, or if `postgres-dump`,
 `dify-db-dump`, `authentik-db-dump`, `authentik` or `qdrant` is listed. A `prometheus` line is
-normal.
+normal, and a `datasets` line is unless you turned datasets on.
 
 **Qdrant snapshots** made so far are inside the old container, not in the volume or the
 backup, and are lost with it. List them (`"result":[]` means none):
@@ -607,17 +884,22 @@ bash scripts/predeploy-check.sh; echo "exit=$?"
 | Step 4 | `authentik`, `authentik-worker` | no sign-in through Caddy until it is back |
 | Step 4 | `prometheus`, `alertmanager`, `grafana` | short gap in graphs and alerts |
 | Step 4 | `openhands` | settings and history are kept |
-| Step 4, with #639 or #643 | `authentik-redis`, `dify-redis` | brief Authentik and Dify interruption; data is kept |
-| Step 4, with #643 | `minio` | S3 API and console away briefly |
-| Step 4, with #639 | `node-exporter` | short gap in host metrics |
-| Step 4, with #639 | `searxng` | no web search until it is back |
-| Step 4, with #639 | `caddy` | every `ai.local` address away briefly |
+| Step 4 | `open-webui` | away, up to 5 minutes until healthy |
+| Step 4 | `searxng` | no web search until it is back |
+| Step 4 | `authentik-redis`, `dify-redis` | brief Authentik and Dify interruption; data is kept |
+| Step 4 | `minio` | S3 API and console away briefly |
+| Step 4 | `node-exporter` | short gap in host metrics |
+| Step 4 | `caddy` | every `ai.local` address away briefly |
+| Step 4 | `piper-openai`, if it runs | restarted; no speech output for a moment |
 | Step 6 | `caddy` | reload only |
 | Step 8 | the vLLM containers, `whisper` | **no models until they have loaded** |
+| Step 8 | every training and studio container (ComfyUI, JupyterLab, ...), stopped ones too | **removed**, with all it wrote outside mounted directories and volumes; not started again |
 | Step 10, only with `ALERT_WEBHOOK_URL` | `loadout-manager` | UI, API and `/v1` away until it is healthy |
+| Step 10, only with MinIO metrics | `prometheus` | short gap in graphs and alerts |
 | Step 10, only with catch-up 15b | `mcp-filesystem`, `mcp-browser`, `mcp-fetch`, and `mcp-code-exec` if you run it | restarted, then recreated; clients reconnect |
-| Step 14, with #639 or #643 | `postgres`, `authentik-postgres`, `dify-db`, `qdrant` | each one down while it is recreated |
-| Not touched in the window | the databases, `qdrant`, Open WebUI, and `minio` without #643 | not recreated |
+| Step 13b, only if you choose it | every container | Docker restarts; **all apps and models away**; containers removed or recreated, so logs and other unmounted files are deleted |
+| Step 14 | `postgres`, `authentik-postgres`, `dify-db`, `qdrant` | each one down while it is recreated |
+| Not touched in the window | the databases, `qdrant` | not recreated |
 
 ## Rollback
 
@@ -688,12 +970,12 @@ containers (with or without step 8), which makes it exit 1; and `alertmanager-in
   `cp "$NBK/git-head" scripts/.last-applied-commit; rm -f scripts/.last-applied-commit.running`.
 - The vLLM ports return to the LAN only when the loadout is activated again (step 8's
   command). Clients moved in step 9 must be moved back too.
-- With #639 or #643, the check also lists containers the block does not recreate, which keep
-  what those changes gave them: `authentik-redis` and `dify-redis`; with #639 also `caddy`,
-  `searxng`, `node-exporter`, `caddy-init-permissions`, `minio-init-permissions`,
-  `dify-init-permissions` and `dify-plugin-db-init`; with #643 also `minio`. After step 14 it
-  also lists `postgres`, `authentik-postgres`, `dify-db` and `qdrant` (with #639 also
-  `qdrant-init-permissions`).
+- The check also lists containers the block does not recreate, which keep their new
+  definitions: `authentik-redis`, `dify-redis`, `caddy`, `searxng`, `node-exporter`, `minio`,
+  `open-webui`, `caddy-init-permissions`, `minio-init-permissions`, `dify-init-permissions` and
+  `dify-plugin-db-init`. After step 14 it also lists `postgres`, `authentik-postgres`,
+  `dify-db`, `qdrant` and `qdrant-init-permissions`.
+- If step 4 restarted `piper-openai`, restart it again: it runs a file from the checkout.
 - Keep the new systemd units, the API key and the firewall. They work with the old code.
 - Do not run `update.sh` afterwards: the old one goes straight to the newest `main`.
 - Damaged data: restore that one archive from the step 3 run. Its `MANIFEST.txt` has the

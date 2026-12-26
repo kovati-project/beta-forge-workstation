@@ -43,6 +43,7 @@ def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
             "utilization":   g["utilization_pct"],
             "temp":          g["temp_c"],
             "power_w":       g["power_w"],
+            "power_limit_w": g["power_limit_w"],
         }
         for g in telemetry["gpus"]
     }
@@ -93,6 +94,7 @@ async def get_gpu_metrics() -> Dict:
                 "utilization":   None,
                 "temp":          None,
                 "power_w":       None,
+                "power_limit_w": None,
                 "active":        False,
             }
 
@@ -141,18 +143,6 @@ async def get_system_metrics() -> Dict:
         "storage_used_tb": round(disk.used  / 1024 ** 4, 2),  # TiB
         "storage_used_pct": round(disk.percent, 1),
     }
-
-
-async def _prometheus_scalar(query: str) -> float:
-    try:
-        async with httpx.AsyncClient(timeout=3) as client:
-            r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query})
-            data = r.json()
-            if data.get("data", {}).get("result"):
-                return float(data["data"]["result"][0]["value"][1])
-    except Exception:
-        pass
-    return 0.0
 
 
 async def _instant_by_name(client: httpx.AsyncClient, query: str) -> Dict[str, float]:

@@ -82,6 +82,10 @@ def test_a_finished_run_with_datasets_is_a_success(api):
     assert api.backup.health()["last_run_status"] == "success"
 
 
+def _after_the_timeout(api):
+    return api.backup.health(now=time.time() + api.backup.RUN_TIMEOUT_SECONDS + 60)
+
+
 def test_a_run_killed_during_the_datasets_is_never_a_success(api):
     hanging = api.tmp / "hanging"
     proc = _start_backup(api, STUB_HANG=str(hanging))
@@ -89,20 +93,28 @@ def test_a_run_killed_during_the_datasets_is_never_a_success(api):
         while not hanging.exists() and proc.poll() is None:
             time.sleep(0.05)
         assert hanging.exists(), (api.tmp / "backup.log").read_text()
+        # While backup.sh holds the run's lock it is no result, however old it looks
+        running = _newest(api)
+        assert running["status"] == "incomplete"
+        assert _after_the_timeout(api)["data_available"] is False
+        assert api.client.delete(f"/api/backup/{running['id']}").status_code == 409
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
 
     run = _newest(api)
-    manifest = (Path(run["path"]) / "MANIFEST.txt").read_text()
+    path = Path(run["path"])
+    while api.backup._locked(path):    # until the killed stub processes are gone
+        time.sleep(0.05)
+    manifest = (path / "MANIFEST.txt").read_text()
     assert "project-configs.tar.gz" in manifest            # the core backup is listed
-    assert "tar xzf <file>.tar.gz" in manifest             # and can still be restored
+    assert "docker volume create <volume-name>" in manifest     # with its restore steps
     assert run["status"] == "incomplete"
-    # While files may still be being written, it is neither a result nor a success
+    # Just written to, so maybe still running: neither a result nor a success
     now = api.backup.health()
     assert (now["data_available"], now["last_success_age_seconds"]) == (False, None)
     # Once nothing has been written for the unit's timeout, it counts as failed
-    later = api.backup.health(now=time.time() + api.backup.RUN_TIMEOUT_SECONDS + 60)
+    later = _after_the_timeout(api)
     assert (later["last_run_status"], later["failed"]) == ("incomplete", True)
     assert later["last_success_age_seconds"] is None

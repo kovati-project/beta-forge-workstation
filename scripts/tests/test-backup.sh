@@ -49,9 +49,15 @@ mkdir -p "$STUB"
 #   STUB_HANG_SOURCE=src      `docker run` for <src> writes half an archive, puts its pid
 #   STUB_HANG_PIDFILE=file    into <file> and hangs until `docker kill` ends it
 #   STUB_BLOCK_UPDATE=src     `docker run` for <src> makes the manifest unreplaceable
+#   STUB_LOCK_LOG=file        each `docker run` and `mc pipe` appends whether the run
+#                             directory is locked at that moment
 cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
 in_list() { local x; for x in $2; do [ "$x" = "$1" ] && return 0; done; return 1; }
+lock_state() { # lock_state <what> <run dir>
+  [ -n "${STUB_LOCK_LOG:-}" ] || return 0
+  if flock -n -s "$2" true; then echo "$1 free"; else echo "$1 held"; fi >> "$STUB_LOCK_LOG"
+}
 case "$1" in
   info)
     if [ -n "${STUB_DOCKER_DOWN:-}" ]; then
@@ -95,6 +101,7 @@ case "$1" in
           [ -z "${STUB_MC_RM_FAIL:-}" ] || exit 1
           rm -rf "$STUB_MINIO_STORE/${target%/}" ;;
         pipe)
+          lock_state pipe "$BACKUP_ROOT/$(basename "$(dirname "$3")")"
           if [ -n "${STUB_MC_PIPE_FAIL:-}" ] && [ "$(basename "$3")" = "$STUB_MC_PIPE_FAIL" ]; then
             echo "mc: <ERROR> Unable to write to bucket." >&2; cat > /dev/null; exit 1
           fi
@@ -124,6 +131,7 @@ case "$1" in
         *) shift ;;
       esac
     done
+    lock_state run "$dst"
     # remaining: sh -c '<script>' sh <name>.tar.gz   (script uses /source, /backup)
     script=$3 file=$5
     out="$dst/$file"
@@ -1075,7 +1083,7 @@ for value in true TRUE 1; do
     check "read from /data/datasets" grep -q -- "-v $DATA/datasets:/source:ro .* datasets\.tar\.gz" "$WORK/docker-run$N.log"
     check "manifest lists it" grep -q "  datasets.tar.gz$" "$RUN/MANIFEST.txt"
     check "manifest has its restore command" \
-        grep -qF "docker run --rm -v $DATA/datasets:/target -v \$(pwd):/source alpine tar xzf /source/datasets.tar.gz -C /target" "$RUN/MANIFEST.txt"
+        grep -qF "docker run --rm -v \"$DATA/datasets\":/target -v \"\$(pwd)\":/source alpine tar xzf /source/datasets.tar.gz -C /target" "$RUN/MANIFEST.txt"
     check "not listed as skipped" bash -c '! grep -q "^SKIPPED datasets" "$1"' _ "$RUN/MANIFEST.txt"
     check "summary says included" grep -q "^Datasets:   included" <<<"$OUT"
 done
@@ -1347,12 +1355,67 @@ check "manifest FAILED says nothing-backed-up" [ "$(manifest_failed)" = "nothing
 check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
 check "datasets are still archived" [ -s "$RUN/datasets.tar.gz" ]
 
+echo "backup.sh: the run directory is locked until the script ends (the API's delete goes by it)"
+new_env
+stamp
+STUB_LOCK_LOG="$WORK/lock$N.log" STUB_MINIO_STORE="$WORK/minio$N" STUB_MC_ALIAS=1 \
+STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "locked while archives are written" grep -qx "run held" "$WORK/lock$N.log"
+check "locked during the MinIO upload, after the manifest" grep -qx "pipe held" "$WORK/lock$N.log"
+check "never seen unlocked while the script ran" bash -c '! grep -q " free$" "$1"' _ "$WORK/lock$N.log"
+check "unlocked once it has ended" flock -n -x "$RUN" true
+
+echo "backup.sh: waits for its lock while the API is checking the run (a short shared lock)"
+new_env
+mkdir -p "$WORK/case$N/bin"
+# The first call finds the directory share-locked for another second, then is the real flock.
+cat > "$WORK/case$N/bin/flock" <<STUB
+#!/bin/sh
+if [ ! -e "$WORK/case$N/asked" ]; then
+  : > "$WORK/case$N/asked"
+  exec 8< "\$(readlink /proc/\$\$/fd/9)"
+  "$(command -v flock)" -s 8
+  sleep 1 9<&- > /dev/null 2>&1 &
+  exec 8<&-
+fi
+exec "$(command -v flock)" "\$@"
+STUB
+chmod +x "$WORK/case$N/bin/flock"
+stamp
+PATH="$WORK/case$N/bin:$PATH" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "was made to wait" [ -e "$WORK/case$N/asked" ]
+check "gets the lock" bash -c '! grep -q "Could not lock" <<<"$1"' _ "$OUT"
+
+echo "backup.sh: a run directory that cannot be locked is backed up all the same"
+new_env
+mkdir -p "$WORK/case$N/bin"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/case$N/bin/flock"
+chmod +x "$WORK/case$N/bin/flock"
+stamp
+PATH="$WORK/case$N/bin:$PATH" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "says so" grep -q "Could not lock $RUN" <<<"$OUT"
+check "writes the manifest" grep -q "## Restore Instructions" "$RUN/MANIFEST.txt"
+
 echo "backup.sh: footer matches the timer (03:30)"
 new_env
 stamp
 STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
 check "mentions 03:30" grep -q "03:30" <<<"$OUT"
 check "no longer says 2 AM or 0 2 * * *" bash -c '! grep -qE "2 AM|0 2 \* \* \*" <<<"$1"' _ "$OUT"
+
+echo "== the .env copy the restore steps save is ignored by git"
+# The repo is public: a saved copy of docker/.env must never be committable.
+saved_name=$(grep -o 'docker/\.env\.[A-Za-z-]*' "$SCRIPT" | grep -v '^docker/\.env\.$' | head -n 1)
+check "the restore steps save .env to a named copy ($saved_name)" [ -n "$saved_name" ]
+check "the restore steps say to move configs/ outside the repo" grep -q "Move <repo>/configs aside to a place OUTSIDE the repo" "$SCRIPT"
+if git -C "$HERE/../.." rev-parse --git-dir >/dev/null 2>&1; then
+    check "git ignores ${saved_name}20261226-090000" git -C "$HERE/../.." check-ignore -q --no-index "${saved_name}20261226-090000"
+else
+    echo "  skip not a git checkout"
+fi
 
 echo ""
 echo "backup.sh tests: $PASSES passed, $FAILS failed"

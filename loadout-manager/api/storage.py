@@ -7,14 +7,15 @@ import os
 import shutil
 from stat import S_ISREG
 from datetime import datetime
-from typing import Dict, Iterator, List, Optional, Tuple
-from fastapi import APIRouter, HTTPException
+from typing import Annotated, Dict, Iterator, List, Optional, Tuple
+from fastapi import APIRouter, HTTPException, Query
 from pathlib import Path
 
 try:
     from config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
 except ImportError:
     from ..config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
+from . import limits
 from .env_number import env_number
 from .envfile import read_env
 from . import services as services_api
@@ -104,11 +105,12 @@ from .vectors import _COLLECTION_RE as _QDRANT_COLLECTION_RE
 
 
 def _fmt(n: int) -> str:
-    for unit in ("B", "KB", "MB", "GB", "TB"):
+    """Bytes in binary units: each step divides by 1024, so KiB, MiB, GiB, TiB, PiB."""
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
         if n < 1024:
             return f"{n:.1f} {unit}"
         n /= 1024
-    return f"{n:.1f} PB"
+    return f"{n:.1f} PiB"
 
 
 # Filesystems that are not storage: kernel/pseudo, overlay and tmpfs-likes.
@@ -347,14 +349,16 @@ def _get_postgres_collections(partitions: List[Dict]) -> List[Dict]:
             database="postgres",
             connect_timeout=2,
         )
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT datname, pg_database_size(datname) FROM pg_database "
-            "WHERE datistemplate = false ORDER BY datname"
-        )
-        rows = cur.fetchall()
-        cur.close()
-        conn.close()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT datname, pg_database_size(datname) FROM pg_database "
+                "WHERE datistemplate = false ORDER BY datname"
+            )
+            rows = cur.fetchall()
+            cur.close()
+        finally:
+            conn.close()
         mp = _mountpoint_for(str(DATA_DIR), partitions)
         return [
             {
@@ -420,7 +424,8 @@ def _under_data(path: str, *, follow_symlinks: bool = True) -> Path:
 # copies docker/.env there), loadout-manager/ (assistant.json, the VPN key,
 # alertmanager.yml) and other services' own state. An allowlist, so that a new
 # directory under /data is private until somebody adds it here. training/ is what
-# the UI's Text LoRA dataset picker browses.
+# the UI's Text LoRA dataset picker browsed before it moved to datasets/, which
+# the trainers mount; it stays readable for files put there.
 READABLE_ROOTS = ("datasets", "outputs", "models", "checkpoints", "training")
 
 # models/hf-cache and models/whisper are HF_HOME of the model servers
@@ -554,14 +559,16 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
                 database=name,
                 connect_timeout=2,
             )
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT tablename, pg_total_relation_size(quote_ident(tablename)) "
-                "FROM pg_tables WHERE schemaname = 'public' ORDER BY 2 DESC"
-            )
-            rows = cur.fetchall()
-            cur.close()
-            conn.close()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT tablename, pg_total_relation_size(quote_ident(tablename)) "
+                    "FROM pg_tables WHERE schemaname = 'public' ORDER BY 2 DESC"
+                )
+                rows = cur.fetchall()
+                cur.close()
+            finally:
+                conn.close()
             items = [
                 {"name": r[0], "size_human": _fmt(r[1] or 0), "size_bytes": r[1] or 0}
                 for r in rows
@@ -583,7 +590,7 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
 
     elif type == "filesystem":
         dir_path = _readable(name)
-        if not dir_path.exists():
+        if not dir_path.is_dir():     # missing, or a file
             raise HTTPException(status_code=404, detail=f"Directory not found: {name}")
         try:
             items = []
@@ -591,7 +598,10 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
                 size = 0
                 error = None
                 is_dir = follow and entry.is_dir()
-                info = entry.stat() if follow else entry.lstat()
+                try:
+                    info = entry.stat() if follow else entry.lstat()
+                except FileNotFoundError:
+                    continue             # removed since the directory was read
                 if follow and entry.is_file():
                     size = info.st_size
                 elif is_dir:
@@ -623,7 +633,9 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
 
 
 @router.get("/storage/detail")
-async def get_storage_detail(type: str, name: str) -> Dict:
+async def get_storage_detail(
+        type: Annotated[str, Query(max_length=limits.MAX_ID)],
+        name: Annotated[str, Query(max_length=limits.MAX_PATH)]) -> Dict:
     """Get verbose detail for a specific collection."""
     partitions = await asyncio.to_thread(_get_partitions)
 
@@ -712,7 +724,7 @@ def list_buckets() -> Dict:
 
 
 @router.get("/storage/list")
-def list_storage(path: str = "") -> Dict:
+def list_storage(path: Annotated[str, Query(max_length=limits.MAX_PATH)] = "") -> Dict:
     """List files in a data directory (READABLE_ROOTS)."""
     try:
         full_path = _readable(path)
@@ -720,7 +732,10 @@ def list_storage(path: str = "") -> Dict:
             raise HTTPException(status_code=404, detail="Path not found")
         files = []
         for item, follow in _entries(full_path):
-            info = item.stat() if follow else item.lstat()
+            try:
+                info = item.stat() if follow else item.lstat()
+            except FileNotFoundError:
+                continue                 # removed since the directory was read
             files.append({
                 "name": item.name,
                 "size": info.st_size if follow and item.is_file() else 0,
@@ -736,9 +751,11 @@ def list_storage(path: str = "") -> Dict:
 
 
 @router.get("/storage/preview")
-def preview_file(path: str, n: int = 3) -> Dict:
+def preview_file(path: Annotated[str, Query(max_length=limits.MAX_PATH)], n: int = 3) -> Dict:
     """Preview the first N lines of a file in a data directory, reading at most
-    PREVIEW_MAX_BYTES of it. ``truncated``: that limit cut the answer short."""
+    PREVIEW_MAX_BYTES of it. ``truncated``: that limit cut the answer short.
+    ``total_lines``: the number of lines in the file, or null when the file is
+    larger than that limit (the rest is not read, so the number is not known)."""
     try:
         full_path = _readable(path)
         if not full_path.is_file():
@@ -748,17 +765,15 @@ def preview_file(path: str, n: int = 3) -> Dict:
             head = f.read(PREVIEW_MAX_BYTES + 1)
         cut = len(head) > PREVIEW_MAX_BYTES
         lines = []
-        i = 0
-        truncated = False
+        count = 0
         text = io.TextIOWrapper(io.BytesIO(head[:PREVIEW_MAX_BYTES]), encoding="utf-8",
                                 errors="ignore")
-        for i, line in enumerate(text):
-            if i >= n:
-                break
-            lines.append(line.strip())
-        else:
-            truncated = cut
-        return {"path": path, "lines": lines, "total_lines": i + 1, "truncated": truncated}
+        for line in text:
+            if count < n:
+                lines.append(line.strip())
+            count += 1
+        return {"path": path, "lines": lines, "total_lines": None if cut else count,
+                "truncated": cut and count <= n}
     except HTTPException:
         raise
     except Exception:
@@ -859,7 +874,7 @@ def _check_deletable(full_path: Path) -> None:
 
 
 @router.delete("/storage/file")
-def delete_file(path: str) -> Dict:
+def delete_file(path: Annotated[str, Query(max_length=limits.MAX_PATH)]) -> Dict:
     """Delete a file or directory under datasets/ or outputs/
     that no running container has mounted."""
     try:

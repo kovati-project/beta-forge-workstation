@@ -1,21 +1,44 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Btn } from './Btn';
 import { getStorageList } from '../utils/trainingAPI';
 import { alpacaRowProblem } from '../utils/alpaca';
 import { errorDetail } from '../utils/apiErrors';
+import { TEXT_DATASET_DIR } from '../utils/trainingHandover';
 import './TextLoRA1Dataset.css';
 
-const DATASET_DIR = '/data/training/text/formatted';
+// List items carry name/size/is_dir/modified (seconds since 1970), not a path.
+const filePath = (file) => `${TEXT_DATASET_DIR}/${file.name}`;
 
-// List items carry name/size/is_dir/modified, not a path.
-const filePath = (file) => `${DATASET_DIR}/${file.name}`;
+// The first lines of a file: { lines } or { error }.
+async function fetchPreview(path) {
+  try {
+    const response = await fetch(
+      `/api/storage/preview?path=${encodeURIComponent(path)}&n=3`
+    );
+    if (!response.ok) {
+      // A validation error's detail is an array: errorDetail makes it readable.
+      return { error: `Failed to load preview: ${await errorDetail(response, `HTTP ${response.status}`)}` };
+    }
+    const data = await response.json();
+    return { lines: data.lines || [] };
+  } catch (err) {
+    return { error: `Failed to load preview: ${err.message}` };
+  }
+}
 
-export function TextLoRA1Dataset({ onNext, initialValue }) {
+const NO_PREVIEW = { lines: [], columns: false };
+
+export function TextLoRA1Dataset({ values, onChange, onNext }) {
   const [mode, setMode] = useState('browse');
   const [files, setFiles] = useState([]);
-  const [selected, setSelected] = useState(initialValue?.path || null);
-  const [preview, setPreview] = useState([]);
+  const selected = values.dataset_path || null;
+  // `columns`: the lines are "instruction | input | output" (a checked local file)
+  // rather than the file's own lines.
+  const [preview, setPreview] = useState(NO_PREVIEW);
   const [error, setError] = useState(null);
+  const [listError, setListError] = useState(null);
+  // Only the newest preview may land: an older answer would show another file's lines.
+  const latestPreview = useRef(0);
   const [loading, setLoading] = useState(mode === 'browse');
   // The folder could not be listed: not the same as an empty one.
   const [listFailed, setListFailed] = useState(false);
@@ -25,10 +48,12 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
   useEffect(() => {
     if (mode !== 'browse') return undefined;
     let cancelled = false;
-    getStorageList(DATASET_DIR).then(({ files: list, error: listError }) => {
+    getStorageList(TEXT_DATASET_DIR).then(({ files: list, error: failure }) => {
       if (cancelled) return;
-      setError(listError ? `Failed to load files: ${listError}` : null);
-      setListFailed(Boolean(listError));
+      setListError(!failure ? null : failure === 'Path not found'
+        ? `${TEXT_DATASET_DIR}/ does not exist on this host yet. Create it and put your .jsonl files there.`
+        : `Failed to load files: ${failure}`);
+      setListFailed(Boolean(failure));
       setFiles(list.filter((f) => !f.is_dir));
       setLoading(false);
     });
@@ -40,39 +65,48 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
     if (mode === 'browse') return;
     setLoading(true);
     setError(null);
+    setListError(null);
     setMode('browse');
   };
 
-  const handleFileSelect = async (file) => {
+  const showPreview = useCallback((path) => {
+    latestPreview.current += 1;
+    const request = latestPreview.current;
+    fetchPreview(path).then(({ lines, error: failure }) => {
+      if (request !== latestPreview.current) return;
+      if (failure) setError(failure);
+      else setPreview({ lines, columns: false });
+    });
+  }, []);
+
+  useEffect(() => () => { latestPreview.current += 1; }, []);
+
+  // Coming back to this step: show the chosen file's lines again.
+  const [chosenOnArrival] = useState(selected);
+  useEffect(() => {
+    if (chosenOnArrival) showPreview(chosenOnArrival);
+  }, [chosenOnArrival, showPreview]);
+
+  const handleFileSelect = (file) => {
     const path = filePath(file);
-    setSelected(path);
+    onChange({ dataset_path: path });
     setError(null);
     // Drop the previous file's preview so a failed request can't leave stale
     // lines on screen next to the newly selected row.
-    setPreview([]);
-
-    try {
-      const response = await fetch(
-        `/api/storage/preview?path=${encodeURIComponent(path)}&n=3`
-      );
-      if (!response.ok) {
-        // A validation error's detail is an array: errorDetail makes it readable.
-        setError(`Failed to load preview: ${await errorDetail(response, `HTTP ${response.status}`)}`);
-        return;
-      }
-      const data = await response.json();
-      setPreview(data.lines || []);
-    } catch (err) {
-      setError(`Failed to load preview: ${err.message}`);
-    }
+    setPreview(NO_PREVIEW);
+    showPreview(path);
   };
 
   const handleUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    latestPreview.current += 1;
+    const request = latestPreview.current;
     // Validate JSONL
     const text = await file.text();
+    // A file picked meanwhile, or leaving the step, wins over a slow read.
+    if (request !== latestPreview.current) return;
     const lines = text.split('\n').filter((l) => l.trim());
     
     const previewLines = [];
@@ -98,17 +132,24 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
       setError(errors[0]);
       return;
     }
+    if (lines.length === 0) {
+      setError(`${file.name} has no rows.`);
+      return;
+    }
 
     // The file is only read here, never uploaded, so there is no server path to
     // select: a bare file name would reach the trainer as a path that doesn't exist.
-    setSelected(null);
-    setPreview(previewLines);
+    onChange({ dataset_path: '' });
+    setPreview({ lines: previewLines, columns: true });
+    const checked = previewLines.length === 1 ? 'row' : `${previewLines.length} rows`;
     setError(
-      `${file.name} looks valid, but uploading is not supported yet. Copy it to ${DATASET_DIR}/ and pick it under Browse.`
+      `${file.name} looks valid in its first ${checked}, but uploading is not supported yet. Copy it to ${TEXT_DATASET_DIR}/ and pick it under Browse.`
     );
   };
 
   const canNext = !!selected;
+  // A failed listing is Browse's business: it must not hide what a file check says.
+  const shownError = (mode === 'browse' && listError) || error;
 
   return (
     <div className="text-lora-dataset">
@@ -120,14 +161,14 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
           aria-pressed={mode === 'upload'}
           onClick={() => setMode('upload')}
         >
-          ○ Upload .jsonl file
+          {mode === 'upload' ? '●' : '○'} Check a local .jsonl file
         </button>
         <button
           className={`mode-tab ${mode === 'browse' ? 'active' : ''}`}
           aria-pressed={mode === 'browse'}
           onClick={showBrowse}
         >
-          ● Browse /data/training/text/formatted/
+          {mode === 'browse' ? '●' : '○'} Browse {TEXT_DATASET_DIR}/
         </button>
       </div>
 
@@ -135,7 +176,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         <div className="upload-zone">
           <label className="upload-input">
             <input type="file" accept=".jsonl" onChange={handleUpload} />
-            Click to select or drag & drop .jsonl file
+            Click to select a .jsonl file to check. It is not uploaded.
           </label>
         </div>
       ) : (
@@ -143,13 +184,12 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
           {loading ? (
             <div className="loading">Loading files...</div>
           ) : listFailed ? null : files.length === 0 ? (
-            <div className="empty">No files found in /data/training/text/formatted/</div>
+            <div className="empty">No files found in {TEXT_DATASET_DIR}/</div>
           ) : (
             <table className="files-table">
               <thead>
                 <tr>
                   <th>Name</th>
-                  <th>Records</th>
                   <th>Modified</th>
                 </tr>
               </thead>
@@ -172,8 +212,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
                         {file.name}
                       </button>
                     </td>
-                    <td>{file.records?.toLocaleString() || '—'}</td>
-                    <td>{file.modified || '—'}</td>
+                    <td>{file.modified ? new Date(file.modified * 1000).toLocaleString() : '—'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -182,14 +221,17 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         </div>
       )}
 
-      {error && <div className="error-message" role="alert">{error}</div>}
+      {shownError && <div className="error-message" role="alert">{shownError}</div>}
 
-      {preview.length > 0 && (
+      {preview.lines.length > 0 && (
         <div className="preview-section">
-          <div className="preview-header">FORMAT PREVIEW (first 3 rows):</div>
+          <div className="preview-header">
+            {preview.columns ? 'FORMAT PREVIEW' : 'FILE PREVIEW'} (first {preview.lines.length}{' '}
+            {preview.lines.length === 1 ? 'line' : 'lines'}):
+          </div>
           <div className="preview-table">
-            <div className="preview-header-row">instruction | input | output</div>
-            {preview.map((line, idx) => (
+            {preview.columns && <div className="preview-header-row">instruction | input | output</div>}
+            {preview.lines.map((line, idx) => (
               <div key={idx} className="preview-row">{line}</div>
             ))}
           </div>
@@ -200,7 +242,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
         <Btn
           variant="cyan"
           size="sm"
-          onClick={() => onNext({ path: selected })}
+          onClick={onNext}
           disabled={!canNext}
         >
           Next →

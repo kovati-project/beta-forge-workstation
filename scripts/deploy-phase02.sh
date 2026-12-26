@@ -54,6 +54,8 @@ log_warn()  { warn "$*"; }
 log_error() { echo -e "  ${RED}✗${NC} $*" >&2; }
 # shellcheck source=lib/nvidia-driver.sh
 source "$REPO_ROOT/scripts/lib/nvidia-driver.sh"
+# shellcheck source=lib/docker-logs.sh
+source "$REPO_ROOT/scripts/lib/docker-logs.sh"
 
 echo "╔══════════════════════════════════════════════════╗"
 echo "║        Phase 02 — Host OS & Driver Baseline      ║"
@@ -252,30 +254,41 @@ NCCL_MIN_NCHANNELS=4
 EOF
 ok "NCCL config written to /etc/nccl/nccl.conf"
 
-# Write Docker daemon.json (merge-safe: only write if not already present)
+# Docker daemon.json: add the nvidia default runtime and the log size limit. The
+# toolkit setup above has already created the file, and the owner may have settings
+# of their own in it, so missing keys are added and nothing else is changed.
 DAEMON_JSON=/etc/docker/daemon.json
-if [[ ! -f "$DAEMON_JSON" ]] || ! grep -q '"default-runtime"' "$DAEMON_JSON"; then
-  sudo mkdir -p /etc/docker
-  sudo tee "$DAEMON_JSON" > /dev/null <<'EOF'
-{
-  "default-runtime": "nvidia",
-  "runtimes": {
-    "nvidia": {
-      "path": "nvidia-container-runtime",
-      "runtimeArgs": []
-    }
-  },
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "100m",
-    "max-file": "3"
-  }
-}
-EOF
-  sudo systemctl restart docker
-  ok "Docker daemon.json written"
-else
+DAEMON_OLD=""
+if sudo test -f "$DAEMON_JSON"; then
+  DAEMON_OLD=$(sudo cat "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
+fi
+MERGE_RC=0
+DAEMON_NEW=$(docker_daemon_merge "$DAEMON_OLD") || MERGE_RC=$?
+if [[ $MERGE_RC -eq 3 ]]; then
   ok "Docker daemon.json already configured"
+elif [[ $MERGE_RC -ne 0 ]]; then
+  fail "$DAEMON_JSON is not valid, so it was left as it is. Correct it and run this again"
+else
+  sudo mkdir -p /etc/docker
+  DAEMON_BACKUP=""
+  if [[ -n "$DAEMON_OLD" ]]; then
+    DAEMON_BACKUP="$DAEMON_JSON.bak-$(date +%Y%m%d-%H%M%S)"
+    sudo cp -p "$DAEMON_JSON" "$DAEMON_BACKUP"
+  fi
+  sudo tee "$DAEMON_JSON" > /dev/null <<< "$DAEMON_NEW"
+  if ! sudo systemctl restart docker; then
+    if [[ -n "$DAEMON_BACKUP" ]]; then sudo cp -p "$DAEMON_BACKUP" "$DAEMON_JSON"
+    else sudo rm -f "$DAEMON_JSON"; fi
+    # systemd refuses more starts after several quick failures.
+    sudo systemctl reset-failed docker || true
+    sudo systemctl restart docker || true
+    fail "Docker did not start with the new $DAEMON_JSON, so the old one was put back. See: journalctl -u docker"
+  fi
+  ok "Docker daemon.json written${DAEMON_BACKUP:+ (previous version: $DAEMON_BACKUP)}"
+fi
+if NO_LIMIT=$(containers_without_log_limit) && [[ -n "$NO_LIMIT" ]]; then
+  warn "$(wc -l <<< "$NO_LIMIT") container(s) have no log size limit. They get it when they are created again:"
+  warn "  $(paste -sd' ' <<< "$NO_LIMIT")"
 fi
 
 # ── Step 7: NVLink validation script ─────────────────────────────────────────

@@ -14,6 +14,10 @@
 # Phase numbers may be written with or without a leading zero (08 = 8).
 # Without a terminal, a failed phase stops the run unless --keep-going is given.
 # Phase 14 (systemd setup) calls sudo — run with a user that has sudo access.
+#
+# Exit: 0 every phase in the range ran (and passed --validate), 1 bad arguments or
+#       pre-flight, a phase failed or failed validation, or a phase was skipped or
+#       not validated because its script is missing. Phase 14 has no validation script.
 
 set -euo pipefail
 
@@ -35,6 +39,7 @@ DRY_RUN=false
 FAILED_PHASES=()
 SKIPPED_PHASES=()
 VALIDATION_FAILED=()
+NOT_VALIDATED=()
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 # phase_number <option> <value>: the value as a decimal phase number. "08" is 8:
@@ -65,7 +70,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run)    DRY_RUN=true;    shift ;;
         --keep-going) KEEP_GOING=true; shift ;;
         --help|-h)
-            sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -187,8 +192,13 @@ for entry in "${PHASES[@]}"; do
     # Dry run — just list
     if [[ "$DRY_RUN" == true ]]; then
         echo "  Would run: bash $script"
-        [[ "$VALIDATE" == true && -n "${VALIDATE_SCRIPTS[$num]:-}" ]] && \
-            echo "  Would validate: bash ${VALIDATE_SCRIPTS[$num]}"
+        if [[ "$VALIDATE" == true ]]; then
+            if [[ -n "${VALIDATE_SCRIPTS[$num]:-}" ]]; then
+                echo "  Would validate: bash ${VALIDATE_SCRIPTS[$num]}"
+            else
+                echo "  No validation script for this phase"
+            fi
+        fi
         continue
     fi
 
@@ -217,7 +227,10 @@ for entry in "${PHASES[@]}"; do
         # Run validation if requested and validate script exists
         if [[ "$VALIDATE" == true && -n "${VALIDATE_SCRIPTS[$num]:-}" ]]; then
             local_validate="$REPO_ROOT/${VALIDATE_SCRIPTS[$num]}"
-            if [[ -f "$local_validate" ]]; then
+            if [[ ! -f "$local_validate" ]]; then
+                err "Validation script not found: ${VALIDATE_SCRIPTS[$num]}. Phase $num was not validated"
+                NOT_VALIDATED+=("$num")
+            else
                 echo ""
                 echo "  Running validation..."
                 if bash "$local_validate"; then
@@ -227,6 +240,8 @@ for entry in "${PHASES[@]}"; do
                     VALIDATION_FAILED+=("$num")
                 fi
             fi
+        elif [[ "$VALIDATE" == true ]]; then
+            log "Phase $num has no validation script"
         fi
     else
         EXIT_CODE=$?
@@ -252,10 +267,10 @@ echo ""
 echo -e "${BLUE}━━━ Deployment Summary ━━━${NC}"
 echo ""
 
-if [[ ${#FAILED_PHASES[@]} -eq 0 && ${#SKIPPED_PHASES[@]} -eq 0 && ${#VALIDATION_FAILED[@]} -eq 0 ]]; then
+if [[ ${#FAILED_PHASES[@]} -eq 0 && ${#SKIPPED_PHASES[@]} -eq 0 && ${#VALIDATION_FAILED[@]} -eq 0 && ${#NOT_VALIDATED[@]} -eq 0 ]]; then
     echo -e "${GREEN}✓ All phases completed successfully${NC}"
 elif [[ ${#FAILED_PHASES[@]} -eq 0 ]]; then
-    echo -e "${YELLOW}⚠ Completed with skipped phases or failed validation${NC}"
+    echo -e "${YELLOW}⚠ Completed, but some phases were skipped, failed validation or were not validated${NC}"
     [[ ${#SKIPPED_PHASES[@]} -gt 0 ]] && echo "  Skipped: ${SKIPPED_PHASES[*]}"
     [[ ${#VALIDATION_FAILED[@]} -gt 0 ]] && echo "  Validation failed: phase ${VALIDATION_FAILED[*]}"
 else
@@ -265,6 +280,12 @@ else
     done
     [[ ${#SKIPPED_PHASES[@]} -gt 0 ]] && echo "  Skipped: ${SKIPPED_PHASES[*]}"
     [[ ${#VALIDATION_FAILED[@]} -gt 0 ]] && echo "  Validation failed: phase ${VALIDATION_FAILED[*]}"
+fi
+if [[ ${#SKIPPED_PHASES[@]} -gt 0 ]]; then
+    err "Not deployed, deploy script missing: phase ${SKIPPED_PHASES[*]}. Restore the file (see git status) and run it with --phase."
+fi
+if [[ ${#NOT_VALIDATED[@]} -gt 0 ]]; then
+    err "Deployed but not validated, validation script missing: phase ${NOT_VALIDATED[*]}. Restore the file (see git status) and run it."
 fi
 
 echo ""
@@ -280,5 +301,5 @@ echo "Run full health check:"
 echo "  bash scripts/healthcheck.sh"
 echo ""
 
-[[ ${#FAILED_PHASES[@]} -gt 0 || ${#VALIDATION_FAILED[@]} -gt 0 ]] && exit 1
+[[ ${#FAILED_PHASES[@]} -gt 0 || ${#SKIPPED_PHASES[@]} -gt 0 || ${#VALIDATION_FAILED[@]} -gt 0 || ${#NOT_VALIDATED[@]} -gt 0 ]] && exit 1
 exit 0

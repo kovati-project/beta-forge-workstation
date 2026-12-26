@@ -52,8 +52,10 @@ describe('page headings', () => {
 
 describe('LiveTrainingView metrics', () => {
   const config = {
-    model: 'Qwen/Qwen2.5-7B-Instruct',
-    lora_config: { rank: 16, lr: '2e-4', epochs: 3 },
+    base_model: 'qwen2.5-7b-instruct',
+    lora_r: 16,
+    learning_rate: 2e-4,
+    num_epochs: 3,
   };
   const stream = () => globalThis.EventSource.instances.at(-1);
   // Lines that arrive together are rendered together: only the last of them

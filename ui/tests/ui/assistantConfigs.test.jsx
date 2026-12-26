@@ -4,6 +4,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { pageText, renderPage, settle } from './helpers.jsx';
+import { answer } from './dialogHelpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 
 const click = async (api, el) => {
@@ -271,6 +272,7 @@ describe('Assistant config editor', () => {
     expect(editor(view.container).queryByRole('button', { name: 'Delete' })).toBeNull();
     await pick(view, 'bedrock');
     await click(view.api, editor(view.container).getByRole('button', { name: 'Delete' }));
+    await answer(view.api, 'Delete');
     expect(view.api.callsTo('/api/assistant/configs/bedrock', 'DELETE')).toHaveLength(1);
     expect([...field(view.container, 'Active config').options].map((o) => o.value)).toEqual(['claude', 'default']);
     expect(field(view.container, 'Edit config').value).toBe('default');

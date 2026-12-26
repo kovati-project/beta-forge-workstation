@@ -33,6 +33,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_H
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/db-roles.sh"  # DB role passwords (#475)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/first-owner.sh"  # unclaimed apps, open API (#579)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/boot-services.sh"  # DIFY_AT_BOOT
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 STAMP_FILE="$SCRIPT_DIR/.deployed-commit"
 
@@ -59,7 +60,9 @@ check_service() {
     local method=${4:-GET}
 
     local result
-    result=$(curl -sf -o /dev/null -w "%{http_code}" -X "$method" "$url" 2>/dev/null)
+    # bounded: the boot runs this, and a service that accepts and never answers
+    # would otherwise hold it until systemd killed the start
+    result=$(curl -sf --max-time 10 -o /dev/null -w "%{http_code}" -X "$method" "$url" 2>/dev/null)
     # Normalise a missing code (e.g. curl itself absent) to curl's own "no response" value
     result=${result:-000}
 
@@ -96,6 +99,16 @@ check_optional() {
         echo -e "  ${YELLOW}◇${NC} $name (disabled)"
     else
         echo -e "  ${YELLOW}◇${NC} $name (not running)"
+    fi
+}
+
+# check_dify NAME CONTAINER URL [ALLOWED_CODES]: required when the boot starts Dify
+# (DIFY_AT_BOOT=true, DIFY_WANTED=1), so that a Dify that is down fails; else optional.
+check_dify() {
+    if [ "$DIFY_WANTED" -eq 1 ]; then
+        check_service "$1" "${@:3}"
+    else
+        check_optional "$@"
     fi
 }
 
@@ -523,11 +536,18 @@ echo ""
 echo -e "${BLUE}Agentic Services:${NC}"
 check_service "n8n" "http://localhost:5678" "200"
 check_optional "OpenHands" openhands "http://localhost:3003" "200"
-check_optional "Dify API" dify-api "http://localhost:5001/health" "200"
+DIFY_WANTED=0
+dify_at_boot "$REPO_DIR/docker/.env" && DIFY_WANTED=1
+dify_problem=$(dify_at_boot_problem "$REPO_DIR/docker/.env")
+if [ -n "$dify_problem" ]; then
+    echo -e "  ${YELLOW}⚠${NC} $dify_problem"
+    WARNINGS=$(( WARNINGS + 1 ))
+fi
+check_dify "Dify API" dify-api "http://localhost:5001/health" "200"
 # 200 only once the database is migrated (500 = MIGRATION_ENABLED missing, #244)
-check_optional "Dify console API (/console/api/setup)" dify-api "http://localhost:5001/console/api/setup" "200"
-check_optional "Dify Web" dify-web "http://localhost:3010" "200|307"
-if container_running dify-api; then
+check_dify "Dify console API (/console/api/setup)" dify-api "http://localhost:5001/console/api/setup" "200"
+check_dify "Dify Web" dify-web "http://localhost:3010" "200|307"
+if [ "$DIFY_WANTED" -eq 1 ] || container_running dify-api; then
     check_command "Dify worker" "container_running dify-worker"
     check_command "Dify beat" "container_running dify-beat"
     check_command "Dify plugin daemon" "container_running dify-plugin-daemon"
@@ -535,7 +555,7 @@ if container_running dify-api; then
     check_command "Dify SSRF proxy" "container_running dify-ssrf-proxy"
 fi
 # Dify has its own Postgres (not the storage one); checked when it is deployed
-if container_running dify-db; then
+if [ "$DIFY_WANTED" -eq 1 ] || container_running dify-db; then
     check_command "Dify PostgreSQL (pg_isready)" "docker exec dify-db pg_isready"
 else
     echo -e "  ${YELLOW}◇${NC} Dify PostgreSQL (not running)"
@@ -569,7 +589,7 @@ if command -v nvidia-smi &>/dev/null; then
         --format=csv,noheader,nounits 2>/dev/null | \
         while read -r line; do
             echo "    $line" | awk -F', ' '{printf "    GPU%s: %.2f°C | %s%% util | %s/%sM\n", $1,$3,$4,$5,$6}'
-        done || echo "    ${YELLOW}(nvidia-smi not available)${NC}"
+        done || echo -e "    ${YELLOW}(nvidia-smi not available)${NC}"
     
     # Persistence mode keeps the driver loaded between CUDA processes. The packaged
     # nvidia-persistenced unit starts the daemon with --no-persistence-mode, so the

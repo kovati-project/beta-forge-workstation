@@ -297,7 +297,7 @@ describe('Training > dataset list', () => {
     const button = (name) => within(container).getByRole('button', { name });
     await click(api, button(/Text Model/));
     answer = never;
-    await click(api, button(/Upload \.jsonl/));
+    await click(api, button(/Check a local/));
     await click(api, button(/Browse \/data/), { held: 1 });
     const shown = text(container.querySelector('.browse-list').parentElement);
     expect(shown).toMatch(/Loading files/);

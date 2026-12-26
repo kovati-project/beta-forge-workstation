@@ -100,12 +100,12 @@ cmd_check() {
                 if [ -n "$available" ]; then
                     echo "  Available: $available"
                 else
-                    echo "  Status: ${GREEN}Up to date${NC}"
+                    echo -e "  Status: ${GREEN}Up to date${NC}"
                 fi
             fi
         fi
     else
-        echo "  ${RED}nvidia-smi not available${NC}"
+        echo -e "  ${RED}nvidia-smi not available${NC}"
     fi
     
     # Docker images

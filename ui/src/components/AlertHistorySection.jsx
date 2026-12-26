@@ -1,57 +1,68 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { getAlertHistory } from '../utils/monitorAPI';
+import { severityVariant } from '../utils/severity';
+import { localTime } from '../utils/localTime';
+import { usePoll } from '../hooks/usePoll';
+import { useSeen } from '../hooks/useSeen';
+import { LiveStatus } from './LiveStatus';
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
 import './AlertHistorySection.css';
 
+export const ALERT_HISTORY_POLL_MS = 30000;
+
+const formatDuration = (seconds) => {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  return `${Math.floor(seconds / 3600)}h`;
+};
+
+// GET /api/alerts/history: a firing alert has duration null, a resolved one the
+// seconds it lasted, which can be 0. One still firing has lasted from fired_at
+// until the list was read.
+const durationText = (alert, readAt) => {
+  if (alert.status === 'firing') {
+    const seconds = Math.round((readAt - new Date(alert.fired_at)) / 1000);
+    return Number.isNaN(seconds) ? 'firing' : `firing (${formatDuration(Math.max(0, seconds))})`;
+  }
+  return typeof alert.duration === 'number' ? formatDuration(alert.duration) : '—';
+};
+
 export function AlertHistorySection() {
-  const [alerts, setAlerts] = useState([]);
+  // The last list that could be read, and when (reading the clock during render
+  // would make the render impure, #288). A failed refresh leaves it on screen.
+  const [list, setList] = useState(null); // { alerts, readAt }
   const [error, setError] = useState(null);
-  const [loading, setLoading] = useState(true);
-  // When the list was read: an alert still firing is shown as firing for this
-  // long. Reading the clock during render made the render impure (#288).
-  const [loadedAt, setLoadedAt] = useState(null);
+  const seen = useSeen(list !== null);
 
-  useEffect(() => {
-    const loadAlerts = async () => {
-      const data = await getAlertHistory();
-      setLoadedAt(Date.now());
-      setAlerts(data.alerts || []);
-      setError(data.error || null);
-      setLoading(false);
-    };
-    loadAlerts();
-  }, []);
+  usePoll(async ({ active, signal }) => {
+    const data = await getAlertHistory({ signal });
+    if (!active()) return;
+    if (!data.error) setList({ alerts: data.alerts || [], readAt: Date.now() });
+    setError(data.error || null);
+  }, ALERT_HISTORY_POLL_MS);
 
-  const getSeverityColor = (severity) => {
-    switch (severity?.toLowerCase()) {
-      case 'critical':
-      case 'crit':
-        return 'red';
-      case 'warning':
-      case 'warn':
-        return 'amber';
-      case 'info':
-        return 'cyan';
-      default:
-        return 'green';
-    }
-  };
-
-  const formatDuration = (seconds) => {
-    if (seconds < 60) return `${seconds}s`;
-    if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
-    return `${Math.floor(seconds / 3600)}h`;
-  };
-
-  if (loading) {
+  if (list === null && error === null) {
     return <div className="loading">Loading alert history...</div>;
   }
 
-  if (error) {
-    return <Unavailable what="alert history" reason={error} />;
-  }
+  const notice = error && (
+    <Unavailable
+      what="alert history"
+      reason={list ? `${error}. Showing the list read at ${new Date(list.readAt).toLocaleTimeString()}.` : error}
+    />
+  );
 
+  return (
+    <>
+      <LiveStatus>{seen && notice}</LiveStatus>
+      {!seen && notice}
+      {list && <HistoryTable alerts={list.alerts} readAt={list.readAt} />}
+    </>
+  );
+}
+
+function HistoryTable({ alerts, readAt }) {
   return (
     <div className="alert-history-section">
       <table className="alerts-table">
@@ -72,28 +83,23 @@ export function AlertHistorySection() {
               </td>
             </tr>
           ) : (
-            alerts.map((alert, idx) => {
-              const color = getSeverityColor(alert.severity);
-              const duration =
-                alert.duration || (loadedAt - new Date(alert.fired_at)) / 1000;
-
-              return (
-                <tr key={idx}>
-                  <td className="alert-name">{alert.name}</td>
-                  <td>
-                    <Tag variant={color}>{alert.severity?.toUpperCase()}</Tag>
-                  </td>
-                  <td className="timestamp">{alert.fired_at}</td>
-                  <td className="duration">
-                    {formatDuration(Math.round(duration))}
-                  </td>
-                  <td className="description">
-                    {alert.description?.substring(0, 60)}
-                    {alert.description?.length > 60 ? '...' : ''}
-                  </td>
-                </tr>
-              );
-            })
+            alerts.map((alert, idx) => (
+              <tr key={alert.id ?? idx}>
+                <td className="alert-name">{alert.name}</td>
+                <td>
+                  <Tag variant={severityVariant(alert.severity)}>{alert.severity?.toUpperCase()}</Tag>
+                </td>
+                <td className="timestamp">{localTime(alert.fired_at)}</td>
+                <td className="duration">
+                  {durationText(alert, readAt)}
+                  {/* A missed "resolved" leaves a record firing; this says how old the news is. */}
+                  {alert.status === 'firing' && (
+                    <div className="last-seen">Last seen {localTime(alert.last_seen)}</div>
+                  )}
+                </td>
+                <td className="description">{alert.description}</td>
+              </tr>
+            ))
           )}
         </tbody>
       </table>

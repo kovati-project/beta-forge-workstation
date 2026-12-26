@@ -6,6 +6,8 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 
 **Version:** see `VERSION`, [CHANGELOG.md](CHANGELOG.md) (what changed, and the upgrade notes for a running host) and [docs/releasing.md](docs/releasing.md) (a pull request adds its entry to [changelog.d/](changelog.d/README.md), not to `CHANGELOG.md`); a running host reports it at `GET /api/version`
 
+**Docs:** [docs/README.md](docs/README.md) lists the runbooks and other pages in `docs/`.
+
 ---
 
 ## What's running
@@ -112,7 +114,9 @@ curl -X POST http://localhost:8800/activate/<active-profile>
 bash scripts/start-all.sh
 ```
 
-Services start in dependency order: storage → monitoring → auth (Authentik) → loadout manager → Caddy (unless `CADDY_ENABLED=false` or its Caddyfile is not deployed yet) → the GPU loadout that was active before (re-activated through the loadout manager; no inference stack is started directly, and none if there was no active loadout) → Label Studio → Open WebUI and SearXNG → agentic (n8n, MCP servers) → code generation (OpenHands) → voice (Piper; Whisper comes with its loadout). Services listed in `DISABLED_SERVICES` are skipped. The script does not start Dify, and the systemd unit's stop step stops it, so after a reboot or a restart of `ai-workstation.service` start it again with the command `deploy-phase08.sh` prints (`docker compose -f docker/compose.agentic.yml up -d dify-api dify-worker …`).
+Services start in dependency order: storage → monitoring → auth (Authentik) → loadout manager → Caddy (unless `CADDY_ENABLED=false` or its Caddyfile is not deployed yet) → the GPU loadout that was active before (re-activated through the loadout manager; no inference stack is started directly, and none if there was no active loadout) → Label Studio → Open WebUI and SearXNG → agentic (n8n, MCP servers) → code generation (OpenHands) → voice (Piper; Whisper comes with its loadout) → Dify, only with `DIFY_AT_BOOT=true`. Services listed in `DISABLED_SERVICES` are skipped.
+
+The systemd unit's stop step stops Dify. To have it started again after a reboot or a restart of `ai-workstation.service`, set `DIFY_AT_BOOT=true` in `docker/.env`. Before turning it on, deploy Dify once by hand (the command below), or at least pull its images: the setting also creates a Dify that was never deployed, and a pull does not fit in the time the boot has. Its database is started but never recreated; if it (or Dify's Redis) is not healthy, the services that need it are not started. The Dify step is time-limited (300 s by default, less when the boot has used up most of the unit's 600 s). If Dify fails or has not started by then, services that were still waiting (on `dify-api`, say) stay stopped; the script says what to run, finishes with its health check and summary, and exits non-zero. Without the setting, start Dify by hand with the command `deploy-phase08.sh` prints (`docker compose -f docker/compose.agentic.yml up -d dify-api dify-worker …`).
 
 ### Restart a single stack
 
@@ -186,6 +190,10 @@ ln -sfn <name> /data/models/vllm/current     # pair A slot
 bash scripts/update-system.sh model-remove <old-name>
 ```
 
+A link must stay inside `/data/models/vllm/`, the only model directory the vLLM
+containers see. The Loadout page warns before a switch when a slot holds no model they
+can load.
+
 A slot's vLLM flags in `compose.inference.yml` are written for the model it holds now
 (see the comments on `vllm-pair-a` there): a pair slot fits a pre-quantized model or a
 bf16 one of about 14B or less, `--max-model-len` (131072 for the pair slots) must not be
@@ -215,6 +223,24 @@ The install scripts, `scripts/deploy-phase02.sh` and `configs/drivers/install-nv
 ```bash
 bash scripts/update-system.sh check
 ```
+
+### Dependency security scan
+
+`.github/workflows/dependency-scan.yml` checks the lock files for known advisories: `pip-audit` on every `requirements*.txt` (and any other `*.txt` lock with hashes), and `npm audit` on every `package-lock.json`. It runs weekly (Mondays), by hand (Actions → dependency scan → Run workflow) and on pull requests that change a `*requirements*.txt`, a file in `.github/requirements/`, a `package-lock.json` or the workflow. It blocks no merge: on a pull request, findings are a warning on the run and the jobs pass; the weekly and manual runs fail. The run's summary lists the results per file.
+
+`pip-audit` fails on any advisory, and on a pin it cannot audit (`--strict`); until such a pin is dealt with, it hides the other findings in its lock. `npm audit` fails on high or critical ones in the shipped dependencies; dev tools and lower severities are listed only.
+
+Limits:
+
+- Pins whose platform marker does not match the Linux runner (`sys_platform == 'win32'`, for example) are not audited.
+- The `npm install -g` in the MCP filesystem image (`docker/mcp/filesystem/Dockerfile`) has no lock file and is outside the scan.
+
+To act on a finding:
+
+1. Note the package, the advisory ID and the fixed version from the summary.
+2. Python: the lock scripts (`loadout-manager/lock.sh`, `docker/mcp/lock.sh`, `.github/requirements/lock.sh`) ignore releases newer than their `EXCLUDE_NEWER` date, so move that date past the fixed release, raise the version in the `.in` file if it is pinned there, run the script and commit the result. Never edit a lock by hand. `loadout-manager/requirements-uv.txt` is regenerated as its header describes.
+3. npm: in `ui/`, run `npm update <package>` (or `npm audit fix`) and commit `package-lock.json`.
+4. No fixed version, or the flaw cannot be reached from this code: record that in an issue. The weekly run stays red until it is fixed.
 
 ---
 
@@ -340,6 +366,12 @@ The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
 manual: follow the steps in the run's `MANIFEST.txt`, stopping the affected services first.
 
+Delete (Settings → Backups) removes the local run, not its MinIO copy. It is refused, with the
+reason, while the run may still be in use, also when the nightly timer started it: as long as
+`backup.sh` is working on it (it holds a lock on the run directory until it ends, MinIO sync
+included), and, for a run with no complete `MANIFEST.txt`, until nothing in it has been written
+for 6 hours. A link in place of a run directory is not deleted either.
+
 ---
 
 ## Manual browser steps after first deploy
@@ -351,7 +383,7 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `https://ai.local/n8n/` | Complete owner setup at once (needs the hosts entry below) |
 | Langfuse | `https://langfuse.ai.local` | Create the first account: sign-up is off by default, [open it first](docs/runbooks/caddy-subpaths.md#langfuse-accounts) (needs the hosts entry below) |
-| Grafana | `https://ai.local/grafana/` (port 3001 redirects there; needs the hosts entry below) | The GPU (12239) and Node Exporter Full (1860) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
+| Grafana | `https://ai.local/grafana/` (port 3001 redirects there; needs the hosts entry below) | The GPU (12239), Node Exporter Full (1860) and [vLLM](docs/runbooks/metrics.md#vllm-dashboard) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
 | Authentik | `https://auth.ai.local/if/admin/` | Set the embedded outpost's `authentik_host` to `https://auth.ai.local/` so the SSO login stays on HTTPS ([runbook](docs/runbooks/authentik-https.md)) |
 
 Clients reach the proxied services through Caddy by name. Add the names to the

@@ -19,6 +19,7 @@ try:
     from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+from . import limits
 from .env_number import env_number
 from .envfile import EnvFileError, EnvPendingError, read_env, set_env_values
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
@@ -341,10 +342,14 @@ def _wireguard_keypair() -> tuple:
 
 
 def _ip_or_400(field: str, value) -> str:
+    text = str(value).strip()
     try:
-        return str(ipaddress.ip_address(str(value).strip()))
+        # the length: an IPv6 zone id ("fe80::1%...") may be any text at all
+        if len(text) <= limits.MAX_IP:
+            return str(ipaddress.ip_address(text))
     except ValueError:
-        raise HTTPException(status_code=400, detail=f"{field} is not an IP address")
+        pass
+    raise HTTPException(status_code=400, detail=f"{field} is not an IP address")
 
 
 def _as_bool(value) -> bool:

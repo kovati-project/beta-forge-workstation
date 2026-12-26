@@ -97,7 +97,7 @@
 .text-input,
 .number-input {
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 8px;
   font-size: var(--fs-sm);
@@ -109,7 +109,6 @@
 .number-input:focus {
   outline: none;
   border-color: var(--cyan);
-  box-shadow: 0 0 0 1px var(--cyan-dim);
 }
 
 .effective-batch {
@@ -146,5 +145,13 @@
 @media (max-width: 768px) {
   .config-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Touch screens: the 4px track stays, the area that takes the finger is 24px. */
+@media (max-width: 1024px) {
+  .slider {
+    height: 24px;
+    background: linear-gradient(to right, var(--cyan), var(--cyan-dim)) center / 100% 4px no-repeat;
   }
 }

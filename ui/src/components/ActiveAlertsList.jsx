@@ -2,16 +2,9 @@ import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
 import { LiveStatus } from './LiveStatus';
 import { useSeen } from '../hooks/useSeen';
+import { severityVariant } from '../utils/severity';
+import { localTime } from '../utils/localTime';
 import './ActiveAlertsList.css';
-
-const severityVariant = (s) => {
-  switch (String(s || '').toLowerCase()) {
-    case 'critical': return 'red';
-    case 'warning': return 'amber';
-    case 'info': return 'cyan';
-    default: return 'gray';
-  }
-};
 
 // Active alerts in full (the Overview only shows a one-line summary).
 export function ActiveAlertsList({ alerts }) {
@@ -49,7 +42,13 @@ function AlertTable({ alerts }) {
           <tr key={`${a.name}-${a.instance}-${a.starts_at}-${i}`}>
             <td className="active-alert-name">{a.name}</td>
             <td><Tag variant={severityVariant(a.severity)}>{String(a.severity || 'info').toUpperCase()}</Tag></td>
-            <td className="active-alert-muted">{a.starts_at || '—'}</td>
+            <td className="active-alert-muted">
+              {localTime(a.starts_at)}
+              {/* Alertmanager did not answer: this is what the webhook last recorded. */}
+              {a.source === 'history' && (
+                <div className="active-alert-unconfirmed">Not confirmed. Last seen {localTime(a.last_seen)}</div>
+              )}
+            </td>
             <td className="active-alert-muted">{a.instance || '—'}</td>
             <td>{a.description || a.summary}</td>
           </tr>
