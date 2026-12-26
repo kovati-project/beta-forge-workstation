@@ -26,6 +26,26 @@ output of `bash scripts/healthcheck.sh`, `nvidia-smi` and the relevant `docker l
 Read logs before sharing them: they can hold secrets. More background is in
 [the troubleshooting runbook](../troubleshooting-runbook.md).
 
+### Before you stop or re-activate a loadout
+
+`/stop` (Dashboard → Stop All, or `curl -X POST http://localhost:8800/stop`) and
+`/activate/<profile>` take down **every** GPU stack: inference, training and studio, on
+all cards, not only the one that alerted. A training run ends, and the containers are
+removed together with their logs. So first:
+
+1. Note the active loadout: `curl -s http://localhost:8800/status | jq -r .active_profile`
+   (`/stop` clears it).
+2. Save the logs you may need:
+   `docker logs <container> > ~/<container>-$(date +%F-%H%M).log 2>&1`.
+3. If a training run is going, decide whether it may end now; when it saves
+   checkpoints, it can resume from the last one.
+
+The Activate button is disabled for the loadout that is already active: to restart
+it, stop it, wait until `/status` shows `switching: false`, then activate it again.
+With `LOADOUT_REQUIRE_AUTH=true` both calls need an admin API key
+(`-H "Authorization: Bearer $LOADOUT_API_KEY"`). A process started by hand outside
+these stacks is not stopped by either call.
+
 ---
 
 ## GPUHighTemperature
@@ -42,9 +62,10 @@ Dashboard → GPU status row shows the same per card.
 
 **Causes and fix:** heavy sustained load (training, a long batch) with warm room
 air, a slow or stopped fan, dust in the heatsink, blocked airflow between adjacent
-cards. Lower the load (stop the loadout from the Loadout page, or
-`curl -X POST http://localhost:8800/stop`), improve airflow, clean the cooler at the
-next shutdown. See "GPU Temperature Issues" in the troubleshooting runbook.
+cards. First improve airflow and let a planned job finish if the temperature holds;
+stop the loadout only if it keeps climbing, after the steps in
+[Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout)
+(stopping ends a training run). Clean the cooler at the next shutdown. See "GPU Temperature Issues" in the troubleshooting runbook.
 
 **Escalate:** if one card stays hot at idle or its fan reads 0 % while others spin:
 a fan or cooler fault.
@@ -59,7 +80,9 @@ will shut the card down if it keeps rising. While it fires, `GPUHighTemperature`
 and whether the fan of that card spins.
 
 **Causes and fix:** as for GPUHighTemperature, but act now: stop the GPU work
-(`curl -X POST http://localhost:8800/stop`, or Stop on the Loadout page), then find the
+(Dashboard → Stop All; see
+[Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout)),
+then find the
 cause before activating a loadout again. If the temperature does not fall with the
 GPUs idle, shut the host down and let it cool.
 
@@ -81,9 +104,12 @@ curl -s http://localhost:8800/status | jq '{active_profile, running_services}'
 **Causes and fix:** two services on one card (a loadout plus something started by
 hand, or whisper next to a vLLM on the same GPU), a `--gpu-memory-utilization` set too
 high in `docker/compose.inference.yml`, a training run with too large a batch, or
-memory left by a process that crashed. Stop what does not belong to the active
-loadout, or re-activate the loadout so only its services run
-(`curl -X POST http://localhost:8800/activate/<profile>`). See "GPU Out of Memory
+memory left by a process that crashed. First stop the process that does not belong
+to the active loadout (its PID is in the query above; `docker ps` shows whether it is a
+container): a loadout activation does not stop it, and its VRAM check then fails. If
+the loadout's own services are what fills the card, stop and re-activate the loadout,
+after the steps in
+[Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout). See "GPU Out of Memory
 (CUDA OOM)" in the troubleshooting runbook.
 
 **Escalate:** if VRAM stays used with no process listed by `nvidia-smi`: a driver
@@ -105,7 +131,8 @@ capping is not this alert (230 W at full load is normal for the A5500).
 ## GPUXidError
 
 **Means:** the NVIDIA driver reported a new XID error on a GPU in the last 15
-minutes. XIDs range from an application fault (13, 31, 43) to a card that fell off
+minutes. A repeat of the same code does not fire it again, so read `dmesg` for
+repeats. XIDs range from an application fault (13, 31, 43) to a card that fell off
 the bus (79) or a memory fault (48, 63, 64, 94, 95).
 
 **Check:**
@@ -135,8 +162,10 @@ nvidia-smi -q -d ROW_REMAPPER -i <gpu>
 sudo dmesg -T | grep -i xid | tail
 ```
 
-**Causes and fix:** failing VRAM. Stop the workloads on that card
-(`curl -X POST http://localhost:8800/stop`). A reboot resets the volatile counter and
+**Causes and fix:** failing VRAM. Stop the work using that card. `/stop` stops all
+cards, not only this one (see
+[Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout));
+keep the card out of the loadouts until it is checked. A reboot resets the volatile counter and
 applies a pending row remap; if the errors come back, the card is failing. The
 counter only exists with ECC on (`docs/runbooks/dcgm-counters.md`).
 
@@ -154,8 +183,10 @@ nvidia-smi -q -d ROW_REMAPPER -i <gpu>
 nvidia-smi -q -d ECC -i <gpu>
 ```
 
-**Causes and fix:** worn or failing VRAM. Stop the workloads on that card and keep
-it out of the loadouts until it is replaced.
+**Causes and fix:** worn or failing VRAM. Stop the work using that card (`/stop`
+stops all cards: see
+[Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout))
+and keep it out of the loadouts until it is replaced.
 
 **Escalate:** always: replace the card.
 
@@ -204,7 +235,7 @@ been above 85 °C for 5 minutes.
 **Check:**
 ```bash
 sensors                                    # lm-sensors, if installed
-uptime; top -o %CPU -n 1 | head -20
+uptime; top -b -o %CPU -n 1 | head -20
 ```
 Monitor → Overview shows CPU load and its history.
 
@@ -222,7 +253,7 @@ minutes. Processes wait for CPU or for disk I/O (I/O wait counts in the load too
 **Check:**
 ```bash
 uptime
-top -o %CPU -n 1 | head -20
+top -b -o %CPU -n 1 | head -20
 docker stats --no-stream
 vmstat 1 5                                 # a high "wa" column = waiting for disk
 ```
@@ -249,7 +280,8 @@ sudo dmesg -T | grep -i -E 'out of memory|oom' | tail
 
 **Causes and fix:** a training run with many data-loader workers, a model loaded
 into RAM (CPU offload), a leaking container. Stop or restart the container that
-grew (`docker restart <container>`, or Tools → Restart).
+grew (`docker restart <container>`, or Tools → Restart), unless it is a trainer
+(the run ends) or a database (let its clients finish first).
 
 **Escalate:** if the OOM killer has already killed loadout-manager, a database or
 Docker itself, or memory grows again after every restart.
@@ -296,7 +328,10 @@ list needs changing, not the host. Otherwise reseat the cable and check the swit
 
 **Means:** Prometheus has not been able to scrape an always-on target (`job` label)
 for 1 minute: the container is stopped, crash-looping or not answering on its
-metrics port.
+metrics port. The job is not always the container name: `gpu-dcgm` is
+`dcgm-exporter`, `node-metrics` is `node-exporter`, `docker-containers` is `cadvisor`
+(`configs/prometheus/prometheus.yml`). While `loadout-manager` is down no alert
+notification leaves the host: check Prometheus `http://localhost:9091/alerts`.
 
 **Check:**
 ```bash
@@ -331,8 +366,9 @@ nvidia-smi
 
 **Causes and fix:** vLLM failed to load the model (out of memory, a missing or wrong
 model directory, a bad flag), or the container exited. The log says which. Fix the
-cause, then re-activate the loadout from the Loadout page or with
-`curl -X POST http://localhost:8800/activate/<profile>`. For out of memory, see
+cause, then stop the loadout and activate it again (the Activate button is disabled
+for the active loadout); see
+[Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout). For out of memory, see
 [GPUVRAMCritical](#gpuvramcritical).
 
 **Escalate:** if the same profile fails again after a clean activate with the
@@ -410,7 +446,7 @@ and stop it.
 
 **Means:** a service is running but cannot do its job, as loadout-manager sees it:
 whisper's model did not load, a vLLM server does not list its model on `/v1/models`,
-or piper returns no audio. The `service` label is the container.
+or piper returns no audio, for 5 minutes. The `service` label is the container.
 
 **Check:**
 ```bash
@@ -422,15 +458,19 @@ Dashboard → Service health shows the service's status detail.
 **Causes and fix:** a model that failed to load (wrong name, missing files, out of
 GPU memory), a crash loop, or a hung server. The troubleshooting runbook has a
 section for each: "Speech-to-text fails or whisper shows degraded" and "A vLLM
-service or piper shows degraded". A restart (`docker restart <service>`) clears a
-hang; a load failure needs its cause fixed first.
+service or piper shows degraded". For whisper or piper, `docker restart <service>`
+clears a hang; a vLLM service is not restarted on its own (the GPUs are shared), so
+stop and re-activate the loadout instead
+([Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout)).
+A load failure needs its cause fixed first.
 
 **Escalate:** if the model loads and works by hand but the service still reports
 degraded.
 
 ## BackupLastRunFailed
 
-**Means:** the last finished backup run failed or stopped before the end.
+**Means:** the last finished backup run failed or stopped before the end (for 5
+minutes).
 
 **Check:**
 ```bash
@@ -440,8 +480,8 @@ sudo ls -lt /data/backups | head          # the run's MANIFEST.txt lists what fa
 ```
 Settings → Backups shows the same verdict.
 
-**Causes and fix:** a container or volume that could not be archived, too little
-free space ([FilesystemCritical](#filesystemcritical)), Docker not reachable. Fix
+**Causes and fix:** a container or volume that could not be archived, or a disk
+that filled up during the run ([FilesystemCritical](#filesystemcritical)). Fix
 the cause named under `## FAILED` in the run's `MANIFEST.txt`, then start a run:
 `sudo systemctl start ai-workstation-backup.service`. "Backup alerts" in the
 troubleshooting runbook has more.
@@ -451,7 +491,7 @@ troubleshooting runbook has more.
 ## BackupOverdue
 
 **Means:** no backup run has succeeded for more than 26 hours, or none of the runs on
-disk ever succeeded.
+disk ever succeeded (for 5 minutes).
 
 **Check:**
 ```bash
@@ -459,7 +499,11 @@ systemctl list-timers ai-workstation-backup.timer --no-pager   # no line: stoppe
 journalctl -u ai-workstation-backup -n 50 --no-pager
 ```
 
-**Causes and fix:** the timer was stopped (e.g. after maintenance): start it with
+**Causes and fix:** a run that stopped before it made its directory: Docker not
+reachable, or too little free space at the start
+([FilesystemCritical](#filesystemcritical)). It leaves no `MANIFEST.txt`; only
+`journalctl -u ai-workstation-backup` says why. Or the timer was stopped (e.g. after
+maintenance): start it with
 `sudo systemctl start ai-workstation-backup.timer`; not installed:
 `sudo bash scripts/install-backup-timer.sh`. Runs that keep failing: see
 [BackupLastRunFailed](#backuplastrunfailed).
@@ -471,7 +515,7 @@ above.
 
 **Means:** loadout-manager found no finished backup run under `/data/backups`, or it
 is up but exports no backup metrics at all, so nothing shows that the data is backed
-up.
+up (for 15 minutes).
 
 **Check:**
 ```bash
@@ -483,7 +527,9 @@ docker logs --since 1h loadout-manager 2>&1 | grep -i backup | tail
 **Causes and fix:** backups never ran (install the timer:
 `sudo bash scripts/install-backup-timer.sh`), `/data/backups` is not mounted into
 loadout-manager or not readable, or loadout-manager is an older build without the
-backup metrics: recreate it with `docker compose -f docker/compose.loadout.yml up -d`.
+backup metrics. Its code is a bind mount, so a plain `up -d` keeps the old process
+running: check that `/status` shows `switching: false`, then
+`docker compose -f docker/compose.loadout.yml up -d --force-recreate loadout-manager`.
 
 **Escalate:** if runs exist under `/data/backups` and loadout-manager still reports
 none.

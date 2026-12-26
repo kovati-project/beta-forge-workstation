@@ -28,15 +28,20 @@ def _github_anchor(heading: str) -> str:
     return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
 
 
-def _sections():
-    """Level-2 headings of the runbook, outside code blocks."""
+def _headings(level="## "):
+    """Headings of the runbook at one level, outside code blocks."""
     headings, fenced = [], False
     for line in (REPO / RUNBOOK).read_text(encoding="utf-8").splitlines():
         if line.startswith("```"):
             fenced = not fenced
-        elif not fenced and line.startswith("## "):
-            headings.append(line[3:].strip())
+        elif not fenced and line.startswith(level):
+            headings.append(line[len(level):].strip())
     return headings
+
+
+def _sections():
+    """The alert sections: the level-2 headings."""
+    return _headings("## ")
 
 
 def test_rules_are_found():
@@ -66,6 +71,6 @@ def test_section_headings_are_unique():
 
 def test_runbook_links_inside_the_runbook_resolve():
     text = (REPO / RUNBOOK).read_text(encoding="utf-8")
-    anchors = {_github_anchor(h) for h in _sections()}
+    anchors = {_github_anchor(h) for level in ("## ", "### ") for h in _headings(level)}
     for target in re.findall(r"\]\(#([^)]+)\)", text):
         assert target in anchors, f"#{target} in {RUNBOOK} points to no section"
