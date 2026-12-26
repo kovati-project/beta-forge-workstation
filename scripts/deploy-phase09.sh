@@ -224,7 +224,8 @@ fi
 echo "Waiting for services to initialize..."
 STORAGE_TIMEOUT="${PHASE09_TIMEOUT:-120}"
 # set -u takes a word in an arithmetic context for a variable name and ends the script
-if [[ "$STORAGE_TIMEOUT" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then
+# ([0-9] would match more than ASCII digits in some locales)
+if [[ "$STORAGE_TIMEOUT" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
     STORAGE_TIMEOUT=$((10#${BASH_REMATCH[1]}))
 else
     echo "WARNING: PHASE09_TIMEOUT is not a whole number of seconds; using 120"

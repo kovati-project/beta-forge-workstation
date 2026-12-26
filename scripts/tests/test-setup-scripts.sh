@@ -390,6 +390,8 @@ if [ ! -e /usr/bin/huggingface-cli ] && [ ! -e /bin/huggingface-cli ]; then   # 
     urun update-system VLLM_MODELS="$WORK/models" HF_VENV="$WORK/hf-venv" -- model-add org/repo
     check "model-add without huggingface-cli: the venv's" ran 0 "Model 'org/repo' is in"
 fi
+# only sourced: ensure_hf_hub would create that directory
+check "lib/hf-hub.sh without HOME or HF_VENV" env -i PATH=/usr/bin:/bin bash -uc '. "$0"' "$T/scripts/lib/hf-hub.sh"
 urun update-system VLLM_MODELS="$WORK/models" -- model-remove
 check "model-remove without a name" ran 1 "Local model name required"
 urun update-system VLLM_MODELS="$WORK/models" -- model-remove --force
@@ -410,6 +412,11 @@ urun update-system -- driver --open --dry-run 595; check "driver --open" ran 0 "
 urun update-system -- driver --proprietary --dry-run 595; check "driver --proprietary" ran 0 "nvidia-driver-595"
 urun update-system -- driver;                check "driver without a version, nothing newer" ran 0 "Already on latest driver"
 urun update-system -- driver 595;            check "driver: no answer on stdin cancels" ran 0 "Cancelled"
+OUT=$(cd "$T" && env -i PATH="$S:/usr/bin:/bin" STUB_LOG="$WORK/log" NVIDIA_PROC_VERSION="$WORK/none" \
+    NVIDIA_PCI_DIR="$WORK/none" LOADOUT_STATE_FILE="$WORK/none" \
+    bash "$T/scripts/update-system.sh" driver 595 2>&1 <&-)
+RC=$?
+check "driver with stdin closed cancels" ran 0 "Cancelled"
 IN=$'yes\n'
 urun update-system STUB_backup_RC=1 -- driver 595
 check "driver: a failed backup aborts" ran 1 "Backup failed"
@@ -513,6 +520,8 @@ check "10: a timeout that is a word is warned about" ran 0 "PHASE10_TIMEOUT is n
 urun deploy-phase12;                 check "12 with an empty docker/.env" ran 0 "Setup Complete"
 urun deploy-phase12 PHASE12_TIMEOUT=never
 check "12: a timeout that is a word is warned about" ran 0 "PHASE12_TIMEOUT is not a whole number"
+urun deploy-phase12 PHASE12_TIMEOUT=99999999999999999999
+check "12: so is one that is far too large" ran 0 "PHASE12_TIMEOUT is not a whole number"
 urun deploy-phase12 PHASE12_TIMEOUT=09
 check "12: a leading zero is not octal" ran 0 "up to 9s"
 urun deploy-phase12 STUB_BAD_COMPOSE=compose.voice.yml

@@ -10,7 +10,7 @@
 #
 # Usage: source "$REPO_ROOT/scripts/lib/hf-hub.sh"; ensure_hf_hub || exit 1
 
-HF_VENV="${HF_VENV:-$HOME/.local/share/beta-forge/hf-venv}"
+HF_VENV="${HF_VENV:-${HOME:-}/.local/share/beta-forge/hf-venv}"
 HF_PYTHON="${HF_PYTHON:-python3}"
 
 ensure_hf_hub() {
