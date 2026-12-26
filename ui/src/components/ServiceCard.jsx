@@ -9,7 +9,7 @@ import { LiveStatus } from './LiveStatus';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES, BATCH_HINTS } from '../utils/serviceRegistry';
-import { appendLines, createReplayFilter } from '../utils/logTail';
+import { appendLines, followLogStream } from '../utils/logTail';
 import { downloadServiceLogs } from '../utils/logDownload';
 import { errorDetail } from '../utils/apiErrors';
 import {
@@ -37,16 +37,18 @@ const EXPORT_OPTIONS = [
 function ServiceCardExpanded({ service, serviceName }) {
   const [logs, setLogs] = useState(null);
   const [logsError, setLogsError] = useState(null);
-  const [streaming, setStreaming] = useState(false);
+  // null until the stream first opens (or when there is none), then 'live' or
+  // 'reconnecting' while a dropped stream waits for its next attempt.
+  const [streamStatus, setStreamStatus] = useState(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(null);
   const [exportLines, setExportLines] = useState(5000);
-  const sourceRef = useRef(null);
   // /api/services gives no image while the service has no container.
   const hasContainer = Boolean(service.image);
 
   useEffect(() => {
     let cancelled = false;
+    let stopStream = null;
 
     const backfillThenStream = async () => {
       // Backfill the last 100 lines so the panel is populated immediately,
@@ -79,38 +81,26 @@ function ServiceCardExpanded({ service, serviceName }) {
 
       if (cancelled) return;
 
-      const isReplay = createReplayFilter(backfilled);
-      const source = new EventSource(`/api/services/${serviceName}/logs/stream?tail=100`);
-      sourceRef.current = source;
-
-      source.onopen = () => {
-        if (!cancelled) setStreaming(true);
-      };
-
-      source.onmessage = (event) => {
-        if (cancelled || isReplay(event.data)) return;
+      // The stream dies with the container, so a restart drops it: it is
+      // reopened after a back-off (2s, 4s ... 30s, as in the log viewer) and
+      // the replayed tail is filtered against what is on screen. The lines
+      // already shown stay up while it reconnects.
+      stopStream = followLogStream(serviceName, {
+        tail: 100,
+        keep: MAX_LOG_LINES,
+        shown: backfilled,
         // { seq, text } lines: each keeps its key as the window slides (#287).
-        setLogs((prev) => appendLines(prev || [], [event.data], MAX_LOG_LINES));
-      };
-
-      // The stream dies with the container. Fall back to the backfilled
-      // lines rather than surfacing an error over content we already have.
-      source.onerror = () => {
-        if (!cancelled) setStreaming(false);
-        source.close();
-        sourceRef.current = null;
-      };
+        onLine: (line) => setLogs((prev) => appendLines(prev || [], [line], MAX_LOG_LINES)),
+        onStatus: setStreamStatus,
+      });
     };
 
     backfillThenStream();
 
     return () => {
       cancelled = true;
-      setStreaming(false);
-      if (sourceRef.current) {
-        sourceRef.current.close();
-        sourceRef.current = null;
-      }
+      setStreamStatus(null);
+      if (stopStream) stopStream();
     };
   }, [serviceName, hasContainer]);
 
@@ -159,7 +149,10 @@ function ServiceCardExpanded({ service, serviceName }) {
       <div className="expanded-logs">
         <div className="expanded-logs-header">
           Recent logs:
-          {streaming && <span className="logs-live">● live</span>}
+          {streamStatus === 'live' && <span className="logs-live">● live</span>}
+          {streamStatus === 'reconnecting' && (
+            <span className="logs-reconnecting">disconnected, reconnecting…</span>
+          )}
           <span className="logs-export-group">
             <select
               className="logs-export-select"
