@@ -41,7 +41,7 @@ def compose_dir(lm, monkeypatch, tmp_path):
     """A copy of the managed compose files that a test may break."""
     directory = tmp_path / "compose"
     directory.mkdir()
-    for name in lm.main.MANAGED_COMPOSE_FILES:
+    for name in lm.main.switch_steps.MANAGED_COMPOSE_FILES:
         shutil.copy(lm.main.secrets_api.COMPOSE_DIR / name, directory / name)
     monkeypatch.setattr(lm.main.secrets_api, "COMPOSE_DIR", directory)
     return directory
@@ -137,8 +137,8 @@ def test_loaders_raise_without_the_content(lm, compose_dir, monkeypatch, tmp_pat
     profiles.write_text(text)
     monkeypatch.setattr(main, "CONFIG_PATH", profiles)
     calls = [
-        lambda: main._start_plan("p", {"compose_files": ["compose.studio.yml"],
-                                       "services": ["a"]}),
+        lambda: main.switch_steps._start_plan("p", {"compose_files": ["compose.studio.yml"],
+                                                    "services": ["a"]}),
         main.load_builtin_profiles,
     ]
     for call in calls:

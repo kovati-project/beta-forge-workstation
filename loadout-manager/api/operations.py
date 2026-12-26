@@ -44,8 +44,9 @@ from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
 from .log_limit import warn_env_unreadable
 # _mask_url is not used here; the tests call it as operations._mask_url
+from .receiver_mask import mask_url as _mask_url  # noqa: F401
 from .receiver_mask import (RECEIVER_SECRET_MASK, mask_secrets as _mask_secrets,
-                            mask_url as _mask_url, mask_value as _mask_value,
+                            mask_value as _mask_value,
                             receiver_values as _receiver_values, child_kind as _child_kind)
 from .url_mask import misread_userinfo
 
@@ -899,7 +900,7 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
 
         try:
             _write_atomic(ALERTMANAGER_CONFIG, new_text)
-        except OSError as e:
+        except OSError:
             logger.exception("Failed to write the Alertmanager config")
             raise HTTPException(status_code=500, detail="Failed to write the Alertmanager config; see the loadout-manager log")
 

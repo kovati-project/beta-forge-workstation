@@ -32,7 +32,7 @@ for arg in "$@"; do
     case "$arg" in
         --apply)       APPLY=true ;;
         --switch-main) SWITCH_MAIN=true; APPLY=true ;;
-        -h|--help)     sed -n '2,21p' "$0"; exit 0 ;;
+        -h|--help)     sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -92,6 +92,14 @@ if ! $APPLY; then
     exit 0
 fi
 
+# Refuse --switch-main before anything is archived or removed, not after.
+if $SWITCH_MAIN && [[ "$branch" != "main" && -n "$tracked" ]]; then
+    echo
+    echo "Tracked files are modified in $CANONICAL; commit or discard them, then re-run." >&2
+    echo "Nothing was archived or removed." >&2
+    exit 1
+fi
+
 echo
 for d in "${found[@]}"; do
     if [[ -L "$d" ]]; then
@@ -115,10 +123,6 @@ done
 
 if $SWITCH_MAIN && [[ "$branch" != "main" ]]; then
     echo
-    if [[ -n "$tracked" ]]; then
-        echo "Tracked files are modified in $CANONICAL; commit or discard them, then re-run." >&2
-        exit 1
-    fi
     echo "== Switching $CANONICAL from $branch to main"
     git fetch origin
     git switch main

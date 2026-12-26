@@ -12,7 +12,6 @@ import re
 import threading
 
 import pytest
-from fastapi.testclient import TestClient
 
 from test_api_access import CADDY_IP, LAN_IP, _client, _make_key, access, enforce  # noqa: F401
 

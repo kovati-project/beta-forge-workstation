@@ -14,6 +14,8 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
+import docker_fakes
+
 
 class FakeProm:
     def __init__(self):
@@ -53,14 +55,20 @@ def cm(lm, monkeypatch):
     real = httpx.AsyncClient
     monkeypatch.setattr(metrics.httpx, "AsyncClient",
                         lambda **kw: real(transport=httpx.MockTransport(prom.handler), **kw))
-    docker = SimpleNamespace(error=None, containers=[
+    docker = SimpleNamespace(error=None, lists=[], gets=[], containers=[
         FakeContainer("vllm-4gpu", 3, True), FakeContainer("grafana", 0, False)])
 
     def from_env():
         if docker.error:
             raise docker.error
-        return SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: docker.containers),
-                               close=lambda: None)
+        def listed(all=False, sparse=False):
+            docker.lists.append(sparse)
+            return docker_fakes.listed(docker.containers, all, sparse)
+
+        def get(cid):
+            docker.gets.append(cid)
+            return docker_fakes.by_id(docker.containers, cid)
+        return SimpleNamespace(containers=SimpleNamespace(list=listed, get=get), close=lambda: None)
 
     monkeypatch.setattr(runtime, "docker", SimpleNamespace(from_env=from_env))
     prom.docker = docker
@@ -126,3 +134,15 @@ def test_prometheus_down_is_unavailable_not_an_empty_list(cm):
 def test_no_containers_reported_is_available_and_empty(cm):
     cm.memory = {}
     assert cm.client.get("/api/metrics/containers").json() == {"available": True, "containers": []}
+
+
+def test_only_the_containers_prometheus_reported_are_inspected(cm):
+    """One sparse list, then one inspect per container in the answer: a stopped
+    container (no memory series) or one cAdvisor does not report is not
+    inspected. docker-py's plain list(all=True) inspected every container on the
+    host, one Docker API call each, on every 15 s poll."""
+    cm.docker.containers += [FakeContainer(f"stopped-{i}", 0, False) for i in range(20)]
+    c = _by_name(cm.client.get("/api/metrics/containers").json())
+    assert c["vllm-4gpu"]["restarts"] == 3 and c["grafana"]["restarts"] == 0
+    assert cm.docker.lists == [True]
+    assert sorted(cm.docker.gets) == ["grafana", "vllm-4gpu"]

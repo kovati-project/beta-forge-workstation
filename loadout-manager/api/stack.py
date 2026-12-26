@@ -9,7 +9,7 @@ import re
 import tempfile
 from datetime import datetime
 from typing import AsyncIterator, Callable, Dict, List, Optional, Tuple
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 import docker
 import yaml
@@ -932,7 +932,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                            f"was recreated and "
                            + ("could not be read back" if c_running is None
                               else f"runs {c_running[0][:19]}, not {image_id[:19]}")
-                           + f". The two now differ; run the rollback again.")
+                           + ". The two now differ; run the rollback again.")
         for c_svc, _c in companions:
             try:
                 _clear_previous(_key(compose_file, c_svc))

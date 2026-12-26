@@ -134,8 +134,8 @@ could never fire. Checked statically (promtool, dcgm-exporter 3.3.6
 | --- | --- | --- |
 | `vLLMHighLatency` | `vllm_request_duration_seconds` does not exist; `histogram_quantile` was fed a raw series | Rewritten on `vllm:e2e_request_latency_seconds_bucket` with `rate()` and `sum by (le, ...)` |
 | `OllamaQueueBuildup` | `ollama_queue_size`: stock Ollama exports no metrics | Disabled (commented, with what an exporter would need) |
-| `TrainingCheckpointError` | `training_checkpoint_errors_total`: nothing in the repo emits it | Disabled (commented, with how to enable) |
-| `PrometheusStorageHigh` | `mountpoint="/prometheus"` exists only inside the prometheus container | Disabled; `FilesystemCritical` covers the backing host filesystem |
+| `TrainingCheckpointError` | `training_checkpoint_errors_total`: nothing in the repo emits it | Disabled at first, then removed: nothing can feed it |
+| `PrometheusStorageHigh` | `mountpoint="/prometheus"` exists only inside the prometheus container | Disabled at first, then removed: `FilesystemCritical` covers the backing host filesystem |
 | `NVLinkErrors` | wrong field name (`..._ERR_COUNT_TOTAL`); field also commented out in the default counters CSV | Name corrected; still needs a custom counters CSV to be exported |
 | `GPUECCDoublebitError` | valid name, but commented out in the default counters CSV | Unchanged; documented as requiring a counters CSV (and ECC enabled on the card) |
 | `CPUHighTemperature` | matched `chip=~".*coretemp.*"`; host is AMD (`k10temp`) and `chip` is a sysfs path | Selects by driver name through `node_hwmon_chip_names` |

@@ -8,7 +8,6 @@ Extends with Kovati OS backend API for all frontend operations.
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
-import signal
 import subprocess
 import threading
 import asyncio
@@ -36,14 +35,12 @@ from api import backup as backup_api
 from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
 from api.filecache import FileCache
 from api import secrets as secrets_api
-from api import services as services_api
-from api import gpu as gpu_api
 from api import custom_loadouts
 from api import activation_gates
+from api import switch_steps
 from api import assistant as assistant_api
 from api import version as version_api
 from api import errors as api_errors
-from api.envfile import EnvPendingError
 from api import hostpath
 from api import whisper_watch
 from api import service_probe
@@ -133,35 +130,6 @@ app.include_router(api_router)
 
 # ── Configuration ────────────────────────────────────────────────────────────
 CONFIG_PATH = Path(__file__).parent / "profiles.yaml"
-# Compose files are reached the same way api/secrets.py reaches them: the
-# directory mounted at /compose (COMPOSE_DIR), with --project-directory set to
-# the host path (HOST_COMPOSE_DIR) so relative bind mounts resolve on the host,
-# and --env-file so ${VAR} substitution sees docker/.env. The old
-# Path(__file__).parent.parent / "docker" resolved to /docker inside the
-# container, so every teardown failed and every switch aborted.
-MANAGED_COMPOSE_FILES = ["compose.inference.yml", "compose.training.yml", "compose.studio.yml"]
-
-
-def _env_seconds(name: str, default: int) -> int:
-    raw = os.environ.get(name, str(default))
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        logger.warning(f"Ignoring invalid {name}={raw!r}; using {default}")
-        return default
-
-
-# `up` no longer has to cover image downloads (do_switch pulls first), but a
-# cold vLLM container can still take a while to be created and started.
-UP_TIMEOUT_S = _env_seconds("LOADOUT_UP_TIMEOUT", 300)
-DOWN_TIMEOUT_S = _env_seconds("LOADOUT_DOWN_TIMEOUT", 120)
-PULL_TIMEOUT_S = _env_seconds("LOADOUT_PULL_TIMEOUT", 1800)
-
-
-def _compose(compose_file: str) -> List[str]:
-    """`docker compose ... -f <file>` for one managed stack (basename only)."""
-    return secrets_api._compose(compose_file.split("/")[-1])
-
 
 # Profile `environment:` keys that reach `docker compose`, each with the
 # pattern its whole value must match. They are interpolated into compose
@@ -240,29 +208,6 @@ def active_profile_compose_env() -> Optional[Dict[str, str]]:
         return None
 
 
-def _start_plan(profile_name: str, profile: Dict) -> List[tuple]:
-    """[(compose_file, [services])] for a profile: one `up` per compose file.
-
-    Each file declares its own project name (ai-inference, ai-studio, ...).
-    Merging two files into one `up` put every container under the first file's
-    project, so image-studio's vllm-pair-b ran as ai-studio and the per-file
-    teardown never saw it. Starting each file on its own keeps containers in
-    the project that stop_all_services() takes down.
-    """
-    files = [cf.split("/")[-1] for cf in profile.get("compose_files") or []]
-    remaining = list(profile.get("services") or [])
-    plan = []
-    for cf in files:
-        doc = yaml_load.load(secrets_api.COMPOSE_DIR / cf) or {}
-        defined = set((doc.get("services") or {}).keys())
-        mine = [s for s in remaining if s in defined]
-        remaining = [s for s in remaining if s not in defined]
-        if mine:
-            plan.append((cf, mine))
-    if remaining:
-        raise ValueError(f"Profile '{profile_name}' lists services {remaining} that "
-                         f"are not defined in {files}")
-    return plan
 REPO_ROOT = Path(__file__).parent
 
 # ── State ────────────────────────────────────────────────────────────────────
@@ -554,12 +499,13 @@ def _profile_sources() -> List[Path]:
     """Every file load_profiles() reads: profiles.yaml, the custom loadouts
     file and the managed compose files (read when custom loadouts exist)."""
     return ([CONFIG_PATH, Path(custom_loadouts.CUSTOM_PATH)]
-            + [Path(secrets_api.COMPOSE_DIR) / f for f in MANAGED_COMPOSE_FILES])
+            + [Path(secrets_api.COMPOSE_DIR) / f
+               for f in switch_steps.MANAGED_COMPOSE_FILES])
 
 
 def _load_profiles_uncached() -> Dict:
     return custom_loadouts.merge(load_builtin_profiles(), secrets_api.COMPOSE_DIR,
-                                 MANAGED_COMPOSE_FILES)
+                                 switch_steps.MANAGED_COMPOSE_FILES)
 
 
 def load_profiles() -> Dict:
@@ -806,7 +752,7 @@ def validate_activation(profile_name: str, profiles: Dict,
     event loop while the gate itself (which looks at ``state``) still runs with
     no await between it and the claim. Without ``telemetry`` it is read here,
     synchronously, which is only appropriate from a worker thread or a test."""
-    pending = _env_pending_refusal(profiles[profile_name])
+    pending = switch_steps._env_pending_refusal(profiles[profile_name])
     if pending:
         return str(pending)
     try:
@@ -843,105 +789,17 @@ async def _read_gpu_telemetry(profile: Optional[Dict] = None) -> Dict:
     return await asyncio.to_thread(_gate_telemetry, profile)
 
 
-def _run_in_group(cmd: List[str], *, timeout: Optional[float] = None,
-                  capture_output: bool = False, **kwargs) -> subprocess.CompletedProcess:
-    """subprocess.run for `docker compose`, in a session of its own. On timeout
-    subprocess.run kills the `docker` CLI alone and leaves the compose plugin
-    under it running: an `up` given up on could go on starting containers, also
-    after the cleanup's `down`. Here the whole group is stopped before
-    TimeoutExpired is raised.
-
-    Only _run_blocking calls this; it asks the docker/.env gate first."""
-    if capture_output:
-        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
-    with subprocess.Popen(cmd, start_new_session=True, **kwargs) as proc:
-        try:
-            out, err = proc.communicate(timeout=timeout)
-        except BaseException:
-            # Unset returncode: not reaped, so the group id is still this
-            # command's, also when the CLI exited and only the plugin is left.
-            if proc.returncode is None:
-                _stop_group(proc)
-            raise
-    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
-
-
-def _stop_group(proc) -> None:
-    """secrets_api.stop_process for the Popen of _run_in_group: SIGTERM to the
-    group, then SIGKILL."""
-    for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
-        secrets_api._signal_group(proc, sig)
-        try:
-            # reads both pipes to their end: whoever held one is gone then
-            proc.communicate(timeout=secrets_api.STOP_GRACE)
-            return
-        except subprocess.TimeoutExpired:
-            pass
-        except UnicodeDecodeError:  # cut inside a character; all of it was read
-            return
-    logger.warning("A command did not exit after SIGKILL")
-
-
-async def _run_blocking(*args, **kwargs):
-    """_run_in_group in a worker thread. docker compose calls take up to
-    minutes; on the event loop they would stall /status, /health and /ws.
-    Only for `docker compose`: its env= is filled in by secrets_api.compose_env.
-    Raises EnvPendingError for a command start_process would refuse too.
-
-    Cancelling the caller does not stop the command, on purpose: a switch gives
-    up its slot as the cancellation goes up, and an `up` or `down` cut off half
-    way would leave containers the recorded state says nothing about. Only the
-    command's own timeout stops it."""
-    secrets_api.refuse_if_env_pending(args[0])
-    kwargs["env"] = secrets_api.compose_env(kwargs.get("env"))
-    return await asyncio.to_thread(_run_in_group, *args, **kwargs)
-
-
-LEGACY_WHISPER_PROJECT = "ai-voice"
-
-
-def _remove_legacy_whisper() -> Optional[str]:
-    """Remove a `whisper` container left by compose.voice.yml (project ai-voice),
-    where whisper lived before #250: it sits outside every loadout, holds GPU
-    memory and would clash with the loadout's own `whisper` (same container
-    name). A whisper created from compose.inference.yml (project ai-inference)
-    is left to the stack teardown. Returns an error description, or None.
-    Blocking (docker SDK); call from a worker thread."""
-    try:
-        container = services_api._sdk_find(config.SERVICE_MAP["whisper-stt"])
-        if container is None:
-            return None
-        labels = (getattr(container, "labels", None)
-                  or (getattr(container, "attrs", None) or {}).get("Config", {}).get("Labels") or {})
-        if labels.get("com.docker.compose.project") != LEGACY_WHISPER_PROJECT:
-            return None
-        container.remove(force=True)
-        logger.info("Removed the legacy whisper container (project ai-voice); whisper now "
-                    "starts with the loadouts that include it")
-        return None
-    except Exception as e:
-        logger.error(f"Cannot remove the legacy whisper container: {e}")
-        return f"legacy whisper container (ai-voice): {_error_kind(e)}"
-
+# ── Switch and stop ──────────────────────────────────────────────────────────
+# The compose calls and their timeouts, the teardown and the docker/.env refusal
+# are in api/switch_steps.py; what reads or changes `state` is here.
 
 # last_error goes out on /status, which needs no credentials (#434): it says
-# which step failed and how (_error_kind, an exit code), never an exception's or
-# compose's own text, which can name host paths, containers and commands. That
-# goes to the log, which every last_error points to.
+# which step failed and how (switch_steps._error_kind, an exit code), never an
+# exception's or compose's own text, which can name host paths, containers and
+# commands. That goes to the log, which every last_error points to.
 _SEE_LOG = "see the loadout-manager log"
 
-
-# What last_error said about an unfinished docker/.env write, kept so that it can
-# be superseded once the write is no longer pending.
-_pending_said = set()
 _ROLLBACK_PENDING = "as a write of docker/.env did not finish"
-
-
-def _pending_text(e: EnvPendingError) -> str:
-    """``e`` as last_error words it: it names docker/.env copies only."""
-    text = str(e).rstrip(".")
-    _pending_said.add(text)
-    return text
 
 
 def _supersede_pending_error() -> None:
@@ -952,98 +810,14 @@ def _supersede_pending_error() -> None:
     if not said:
         return
     now = said.replace(_ROLLBACK_PENDING, "as a write of docker/.env was unfinished (resolved since)")
-    for text in _pending_said:
+    for text in switch_steps._pending_said:
         now = now.replace(text, "a write of docker/.env was unfinished (resolved since)")
-    if now == said or _env_write_pending_state() is not None:
+    if now == said or switch_steps._env_write_pending_state() is not None:
         return
     # /status runs this in a worker thread: a switch or stop may have set a new
     # value while docker/.env was read, and that one stays.
     if state["last_error"] is said:
         state["last_error"] = now
-
-
-def _error_kind(e: BaseException) -> str:
-    """What last_error may say about an exception."""
-    if isinstance(e, EnvPendingError):
-        return _pending_text(e)
-    return "timed out" if isinstance(e, subprocess.TimeoutExpired) else type(e).__name__
-
-
-async def stop_all_services() -> List[str]:
-    """Stop all managed Docker Compose stacks. Returns a description of each
-    stack that could not be confirmed stopped (empty list = all stopped)."""
-    failures = []
-    for cf in MANAGED_COMPOSE_FILES:
-        # --profile '*': services behind a compose profile (vllm-pair-b,
-        # vllm-4gpu, axolotl, unsloth, invokeai) are invisible to a plain
-        # `down` and kept running. --remove-orphans: containers left in this
-        # project by an older merged-file `up`.
-        try:
-            result = await _run_blocking(
-                _compose(cf) + ["--profile", "*", "down", "--remove-orphans"],
-                capture_output=True,
-                text=True,
-                timeout=DOWN_TIMEOUT_S
-            )
-        except subprocess.TimeoutExpired:
-            logger.warning(f"Timeout stopping {cf}")
-            failures.append(f"{cf}: timed out")
-            continue
-        except Exception as e:
-            logger.error(f"Error stopping {cf}: {e}")
-            failures.append(f"{cf}: {_error_kind(e)}")
-            continue
-        if result.returncode != 0:
-            logger.error(f"Stopping {cf} failed (exit {result.returncode}): "
-                         f"{secrets_api.log_tail(result.stderr)}")
-            failures.append(f"{cf}: exit {result.returncode}")
-        else:
-            logger.info(f"Stopped {cf}")
-    legacy = await asyncio.to_thread(_remove_legacy_whisper)
-    if legacy:
-        failures.append(legacy)
-    return failures
-
-
-class _SwitchAborted(Exception):
-    """The switch stopped; last_error gets the message as is."""
-
-
-class _StartFailed(Exception):
-    """Starting a profile failed. `running`: the cleanup failed too, so some of
-    it may still be up."""
-
-    def __init__(self, message: str, running: bool = False):
-        super().__init__(message)
-        self.running = running
-
-
-def _env_pending_refusal(profile: Dict) -> Optional[EnvPendingError]:
-    """Why ``profile`` may not be started while a write of docker/.env is
-    unfinished, else None. One without services (idle) starts nothing: switching
-    to it is a stop, which stays possible."""
-    if not (profile.get("services") or []):
-        return None
-    try:
-        secrets_api.refuse_if_env_pending()
-    except EnvPendingError as e:
-        return e
-    return None
-
-
-def _env_write_pending_state() -> Optional[Dict]:
-    """For /status: the unfinished docker/.env write the UI warns about."""
-    try:
-        secrets_api.refuse_if_env_pending()
-    except EnvPendingError as e:
-        return api_errors.env_pending_state(e)
-    return None
-
-
-def _abort_if_env_pending(profile_name: str, profile: Dict) -> None:
-    pending = _env_pending_refusal(profile)
-    if pending:
-        raise _SwitchAborted(f"Not switching to '{profile_name}': {_pending_text(pending)}")
 
 
 async def _set_phase(phase: Optional[str]) -> None:
@@ -1066,7 +840,7 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
     telemetry = await _read_gpu_telemetry(profile)
     reason = activation_gates._check_vram(profile_name, profile, telemetry, outgoing_running=False)
     if reason:
-        raise _StartFailed(reason)
+        raise switch_steps._StartFailed(reason)
 
     # A profile with no services (idle) has nothing to start: no `up` at all,
     # since a bare `docker compose up` would pick up whatever compose file
@@ -1080,9 +854,9 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
         for cf, svcs in plan:
             # No --remove-orphans: the profile's other files are separate
             # projects now, and teardown already emptied them.
-            result = await _run_blocking(
-                _compose(cf) + ["up", "-d"] + svcs,
-                capture_output=True, text=True, timeout=UP_TIMEOUT_S,
+            result = await switch_steps._run_blocking(
+                switch_steps._compose(cf) + ["up", "-d"] + svcs,
+                capture_output=True, text=True, timeout=switch_steps.UP_TIMEOUT_S,
                 env=compose_env)
             if result.returncode != 0:
                 exited = f"exit {result.returncode}"
@@ -1092,13 +866,14 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
         # `up` may have started some containers before failing (or the CLI was
         # killed mid-start). Take them down again.
         logger.error(f"Starting {profile_name} failed, cleaning up: {e}")
-        why = f"docker compose up for {cf}: {exited or _error_kind(e)}"
+        why = f"docker compose up for {cf}: {exited or switch_steps._error_kind(e)}"
         await _set_phase("cleaning_up")
-        leftover = await stop_all_services()
+        leftover = await switch_steps.stop_all_services()
         if leftover:
-            raise _StartFailed(f"Starting '{profile_name}' failed ({why}) and cleanup also "
-                               f"failed: {'; '.join(leftover)}", running=True)
-        raise _StartFailed(f"Starting '{profile_name}' failed: {why}")
+            raise switch_steps._StartFailed(
+                f"Starting '{profile_name}' failed ({why}) and cleanup also "
+                f"failed: {'; '.join(leftover)}", running=True)
+        raise switch_steps._StartFailed(f"Starting '{profile_name}' failed: {why}")
 
 
 def _record_running(profile_name: str, profile: Dict, skipped: List[Dict]) -> None:
@@ -1129,7 +904,7 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
     if not isinstance(outgoing_profile, dict):
         return (f"'{outgoing}' was running before but is no longer defined, so it was "
                 f"not restarted; nothing is running now")
-    if _env_pending_refusal(outgoing_profile):
+    if switch_steps._env_pending_refusal(outgoing_profile):
         return (f"'{outgoing}' was not restarted, {_ROLLBACK_PENDING}; "
                 f"nothing is running now")
     await _set_phase("rolling_back")
@@ -1139,11 +914,11 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
     skipped = optional_services.left_out(outgoing_profile.get("services") or [], disabled)
     outgoing_profile = optional_services.without(outgoing_profile, skipped)
     try:
-        plan = _start_plan(outgoing, outgoing_profile)
+        plan = switch_steps._start_plan(outgoing, outgoing_profile)
         compose_env = _profile_compose_env(outgoing, outgoing_profile)
         await asyncio.sleep(3)  # Allow GPU memory from the failed start to release
         await _start_profile(outgoing, outgoing_profile, plan, compose_env, rolling_back=True)
-    except _StartFailed as e:
+    except switch_steps._StartFailed as e:
         if e.running:
             _record_running(outgoing, outgoing_profile, skipped)
             return (f"Rolling back to '{outgoing}' failed too ({e}). '{outgoing}' is "
@@ -1151,7 +926,7 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
         return f"Rolling back to '{outgoing}' failed too ({e}); nothing is running now"
     except Exception as e:
         logger.error(f"Rolling back to {outgoing} failed: {e}")
-        return (f"Rolling back to '{outgoing}' failed too ({_error_kind(e)}); "
+        return (f"Rolling back to '{outgoing}' failed too ({switch_steps._error_kind(e)}); "
                 f"nothing is running now")
     _record_running(outgoing, outgoing_profile, skipped)
     _log_skipped(outgoing, skipped)
@@ -1183,10 +958,11 @@ async def do_switch(profile_name: str):
         except Exception as e:
             # Nothing has been stopped yet, so the state still describes reality.
             logger.exception(f"Cannot load profile '{profile_name}'")
-            raise _SwitchAborted(f"Cannot load profile '{profile_name}' ({_error_kind(e)})")
+            raise switch_steps._SwitchAborted(
+                f"Cannot load profile '{profile_name}' ({switch_steps._error_kind(e)})")
         outgoing_profile = profiles.get(outgoing) if outgoing else None
         logger.info(f"Switching to profile: {profile_name}")
-        _abort_if_env_pending(profile_name, profile)
+        switch_steps._abort_if_env_pending(profile_name, profile)
 
         # One reading for the whole switch: the plan, the gates, the rollback
         # and what gets recorded agree.
@@ -1194,7 +970,7 @@ async def do_switch(profile_name: str):
         services = profile.get("services") or []
         reason = optional_services.unverifiable_reason(profile_name, services, disabled)
         if reason:
-            raise _SwitchAborted(reason)
+            raise switch_steps._SwitchAborted(reason)
         skipped = optional_services.left_out(services, disabled)
         profile = optional_services.without(profile, skipped)
         for entry in skipped:
@@ -1202,14 +978,15 @@ async def do_switch(profile_name: str):
 
         step = "compose files"
         try:
-            plan = _start_plan(profile_name, profile)
+            plan = switch_steps._start_plan(profile_name, profile)
             # Validated again here: this is where the values reach compose,
             # and `profile` need not have come through load_profiles().
             step = "environment"
             compose_env = _profile_compose_env(profile_name, profile)
         except Exception as e:
             logger.exception(f"Cannot plan '{profile_name}'")
-            raise _SwitchAborted(f"Cannot plan '{profile_name}' ({step}: {_error_kind(e)})")
+            raise switch_steps._SwitchAborted(
+                f"Cannot plan '{profile_name}' ({step}: {switch_steps._error_kind(e)})")
 
         # Download images while the old profile is still serving, so `up`
         # does not have to fit a multi-GB pull inside its timeout and a failed
@@ -1220,10 +997,10 @@ async def do_switch(profile_name: str):
             await _set_phase("pulling")
         for cf, svcs in plan:
             try:
-                pulled = await _run_blocking(
-                    _compose(cf) + ["pull", "--policy", "missing", "--ignore-buildable",
-                                    "--quiet"] + svcs,
-                    capture_output=True, text=True, timeout=PULL_TIMEOUT_S,
+                pulled = await switch_steps._run_blocking(
+                    switch_steps._compose(cf)
+                    + ["pull", "--policy", "missing", "--ignore-buildable", "--quiet"] + svcs,
+                    capture_output=True, text=True, timeout=switch_steps.PULL_TIMEOUT_S,
                     env=compose_env)
                 if pulled.returncode != 0:
                     logger.warning(f"Pre-pull for {cf} failed (exit {pulled.returncode}): "
@@ -1238,14 +1015,14 @@ async def do_switch(profile_name: str):
         # last_error says which stacks did not stop.
         # Last look before the running loadout is taken down: a host write can
         # have failed during the pull, and the new one could not be started.
-        _abort_if_env_pending(profile_name, profile)
+        switch_steps._abort_if_env_pending(profile_name, profile)
         await _set_phase("stopping")
-        failures = await stop_all_services()
+        failures = await switch_steps.stop_all_services()
         if failures:
-            raise _SwitchAborted(
+            raise switch_steps._SwitchAborted(
                 f"Teardown partly failed, not starting '{profile_name}'. "
-                f"{len(MANAGED_COMPOSE_FILES) - len(failures)} of "
-                f"{len(MANAGED_COMPOSE_FILES)} stacks stopped; possibly still running: "
+                f"{len(switch_steps.MANAGED_COMPOSE_FILES) - len(failures)} of "
+                f"{len(switch_steps.MANAGED_COMPOSE_FILES)} stacks stopped; possibly still running: "
                 f"{'; '.join(failures)}. '{state['active_profile']}' is still "
                 f"recorded as active until a /stop succeeds")
 
@@ -1258,18 +1035,20 @@ async def do_switch(profile_name: str):
 
         try:
             await _start_profile(profile_name, profile, plan, compose_env)
-        except _StartFailed as e:
+        except switch_steps._StartFailed as e:
             if e.running:
                 # Some of the new profile may be running and holding VRAM.
                 # Record it as active so the gates keep treating it as
                 # running, rather than claiming nothing is up; no rollback on
                 # top of it.
                 _record_running(profile_name, profile, skipped)
-                raise _SwitchAborted(f"{e}. '{profile_name}' is recorded as active "
-                                     f"because some of it may be running; /stop it")
+                raise switch_steps._SwitchAborted(
+                    f"{e}. '{profile_name}' is recorded as active "
+                    f"because some of it may be running; /stop it")
             logger.error(f"Switch to {profile_name} failed: {e}")
-            raise _SwitchAborted(f"Switch to '{profile_name}' failed: {e}. "
-                                 f"{await _roll_back(outgoing, outgoing_profile, disabled)}")
+            raise switch_steps._SwitchAborted(
+                f"Switch to '{profile_name}' failed: {e}. "
+                f"{await _roll_back(outgoing, outgoing_profile, disabled)}")
 
         _record_running(profile_name, profile, skipped)
         state["last_switched"] = time.time()
@@ -1278,7 +1057,7 @@ async def do_switch(profile_name: str):
         _log_skipped(profile_name, skipped)
         logger.info(f"Successfully activated profile: {profile_name}")
 
-    except _SwitchAborted as e:
+    except switch_steps._SwitchAborted as e:
         logger.error(f"Profile switch aborted: {e}")
         state["last_error"] = f"{e}; {_SEE_LOG}"
     except Exception as e:
@@ -1287,7 +1066,8 @@ async def do_switch(profile_name: str):
         state["running_services"] = []
         state["skipped_services"] = []
         state["last_error"] = (f"Switch to '{profile_name}' failed during "
-                               f"{state['phase'] or 'preparation'} ({_error_kind(e)}); {_SEE_LOG}")
+                               f"{state['phase'] or 'preparation'} "
+                               f"({switch_steps._error_kind(e)}); {_SEE_LOG}")
         save_state()
     finally:
         state["switching"] = False
@@ -1418,7 +1198,7 @@ def get_status():
         "gpu_telemetry": _telemetry_summary(telemetry),
         # An unfinished docker/.env write ({message, copies, command}), else null:
         # nothing is applied or started until it is resolved on the host.
-        "env_write_pending": _env_write_pending_state(),
+        "env_write_pending": switch_steps._env_write_pending_state(),
         # KOVATI_OS_MODE as the API applies it (environment, else docker/.env);
         # the UI switches between workstation and appliance views on it.
         "system_mode": api_access.system_mode(),
@@ -1437,7 +1217,7 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
     if state["switching"] or state["rotating"] or _maintenance:
         raise api_errors.busy(_busy_detail())
 
-    pending = _env_pending_refusal(profiles[profile_name])
+    pending = switch_steps._env_pending_refusal(profiles[profile_name])
     if pending:
         raise api_errors.env_write_pending(pending)
 
@@ -1499,7 +1279,7 @@ async def do_stop() -> None:
     last_error (and /status, /ws), as a failed switch is."""
     await broadcast_state()
     try:
-        failures = await stop_all_services()
+        failures = await switch_steps.stop_all_services()
         if failures:
             # Something may still be running: do not claim otherwise.
             state["last_error"] = f"Stop failed: {'; '.join(failures)}; {_SEE_LOG}"
@@ -1511,7 +1291,7 @@ async def do_stop() -> None:
             save_state()
     except Exception as e:
         logger.exception("Stop failed")
-        state["last_error"] = f"Stop failed: {_error_kind(e)}; {_SEE_LOG}"
+        state["last_error"] = f"Stop failed: {switch_steps._error_kind(e)}; {_SEE_LOG}"
     finally:
         state["switching"] = False
         state["phase"] = None
@@ -1534,7 +1314,8 @@ async def stop_all(background_tasks: BackgroundTasks, keep_resume: bool = False)
 
 def _loadout_catalog() -> Dict[str, Dict]:
     try:
-        return custom_loadouts.compose_catalog(secrets_api.COMPOSE_DIR, MANAGED_COMPOSE_FILES)
+        return custom_loadouts.compose_catalog(secrets_api.COMPOSE_DIR,
+                                               switch_steps.MANAGED_COMPOSE_FILES)
     except Exception:
         # OS/YAML errors name the compose paths (#364): log them, do not return them.
         logger.exception("Cannot read the managed compose files")
@@ -1560,7 +1341,8 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
                                      f"update those first, or they would become invalid and disappear")
     try:
         profile, warnings = custom_loadouts.write(
-            op, name, spec, builtins, secrets_api.COMPOSE_DIR, MANAGED_COMPOSE_FILES)
+            op, name, spec, builtins, secrets_api.COMPOSE_DIR,
+            switch_steps.MANAGED_COMPOSE_FILES)
     except custom_loadouts.LoadoutError as e:
         raise HTTPException(422, {"message": "Invalid loadout", "errors": e.errors})
     except FileExistsError:
