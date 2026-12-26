@@ -164,6 +164,13 @@ mkdir -p "$BACKUP_DIR" || {
 # the mode of BACKUP_ROOT and the umask of the caller.
 chmod 700 "$BACKUP_DIR"
 
+# A lock on the run directory, held until this script exits. The loadout-manager
+# API (loadout-manager/api/backup.py) does not delete a run while it is held. File
+# times alone cannot tell: the MinIO sync below writes nothing here.
+if ! { exec 9< "$BACKUP_DIR" && flock -x -w 10 9; }; then
+    log_warn "Could not lock $BACKUP_DIR; the backup goes on. Do not delete this run before it has ended"
+fi
+
 if [ "$BACKUP_MIN_FREE_GB" -gt 0 ]; then
     free_kb=$(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}')
     if [ "$((free_kb / 1024 / 1024))" -lt "$BACKUP_MIN_FREE_GB" ]; then
