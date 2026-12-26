@@ -439,26 +439,34 @@ def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
     return merged
 
 
+def _safe(e: BaseException) -> bool:
+    """Whether str(e) can be served: a YamlParseError is written to be (#688)."""
+    return isinstance(e, yaml_load.YamlParseError)
+
+
 def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
            path: Optional[Path], skipped: Dict[str, str]) -> Dict:
     # The reasons in `skipped` are served (GET /loadouts/catalog, the switch
-    # refusal). OS and YAML errors name paths and parser internals: they go to
-    # the log, and the reason is a fixed text. Only LoadoutError, which describes
-    # the stored spec itself, is passed on.
+    # refusal). OS errors and the rest name paths and internals: they go to the
+    # log, and the reason is a fixed text. Passed on are only LoadoutError, which
+    # describes the stored spec itself, and YamlParseError, which names just the
+    # error kind, the file name and the position (#688).
     merged = dict(builtins)
     try:
         specs = load_specs(path)
-    except Exception:
+    except Exception as e:
         logger.exception(f"Ignoring unreadable custom loadouts ({path or CUSTOM_PATH})")
-        skipped["(custom loadouts file)"] = UNREADABLE_FILE
+        skipped["(custom loadouts file)"] = (f"unreadable: {e}" if _safe(e)
+                                             else UNREADABLE_FILE)
         return merged
     if not specs:
         return merged
     try:
         catalog = compose_catalog(compose_dir, files)
-    except Exception:
+    except Exception as e:
         logger.exception("Custom loadouts not loaded: cannot read compose files")
-        skipped["(custom loadouts)"] = UNREADABLE_COMPOSE
+        skipped["(custom loadouts)"] = (f"cannot read the compose files: {e}" if _safe(e)
+                                        else UNREADABLE_COMPOSE)
         return merged
     others = _others(specs, catalog, builtins)
     for name, spec in specs.items():

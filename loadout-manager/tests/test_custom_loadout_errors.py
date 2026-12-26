@@ -144,14 +144,16 @@ def test_unreadable_custom_file_reason_is_fixed_and_logged(lm, monkeypatch, capl
     assert MARKER in caplog.text
 
 
-def test_unparsable_custom_file_reason_has_no_parser_text(lm, caplog):
+def test_unparsable_custom_file_reason_names_only_the_file_and_position(lm, caplog):
+    """The redacted YamlParseError (#688) is still served; the directory is not."""
     custom = lm.main.custom_loadouts
     _stored(lm, f"loadouts: [{MARKER}\n")
     with caplog.at_level(logging.ERROR, logger=custom.__name__):
         skipped, raw = _skipped_served(lm)
-    assert skipped == {"(custom loadouts file)": custom.UNREADABLE_FILE}
-    assert MARKER not in raw and str(custom.CUSTOM_PATH) not in raw
-    assert str(custom.CUSTOM_PATH) in caplog.text
+    why = skipped["(custom loadouts file)"]
+    assert why.startswith("unreadable: ") and "custom-profiles.yaml at line" in why
+    assert MARKER not in raw and str(custom.CUSTOM_PATH.parent) not in raw
+    assert str(custom.CUSTOM_PATH.parent) in caplog.text
 
 
 def test_unreadable_compose_reason_is_fixed_and_logged(lm, monkeypatch, caplog):
