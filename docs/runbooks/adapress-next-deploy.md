@@ -317,7 +317,8 @@ Expect `exit=0`, `Update complete`, and `$TARGET` recorded. These warnings are e
   Caddyfile; for the Open WebUI pipe see [mcp-client-access.md](mcp-client-access.md).
 
 - **It finished with errors:** fix what it names and run the same command again. It
-  repeats the whole range: the Loadout Manager, n8n and Langfuse restart each time.
+  repeats the whole range: the Loadout Manager, n8n, Langfuse, and `piper-openai` and
+  OpenHands if they run, restart each time. That ends running OpenHands sessions.
 - **A database under "Manual update needed":** "it does not run the pulled image" only
   means a newer build of the same tag was pulled. "its definition changed" is expected for
   those four (read-only root and longer stop times). Do not run the printed command now,

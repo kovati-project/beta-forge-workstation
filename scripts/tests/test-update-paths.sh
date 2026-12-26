@@ -179,6 +179,11 @@ for f in docker/mcp/common/bearer_auth.py docker/mcp/fetch/requirements.txt \
     check "n8n is not force-recreated"           did_not 'force-recreate'
     check "recorded as applied"                  recorded
 done
+# git lists a moved file only under its new name unless told otherwise
+move_out() { git -C "$ORIGIN" mv docker/mcp/fetch/requirements.txt moved-away.txt; }
+SEED=move_out run mcpmoved "docs/notes.md" STUB_CONTAINERS="mcp-fetch" STUB_RUNNING="mcp-fetch"
+check "a source moved out of docker/mcp: rebuilt" did 'compose.agentic.yml build mcp-fetch$'
+
 echo "an MCP image fails to build"
 run mcpfail "docker/mcp/fetch/egress_guard.py" STUB_BUILD_FAIL=1 STUB_CONTAINERS="mcp-fetch" STUB_RUNNING="mcp-fetch"
 check "exit non-zero"                            [ "$RC" -ne 0 ]
@@ -229,6 +234,7 @@ run nccl "configs/nccl/nccl.conf" STUB_CONTAINERS="vllm-huihui" STUB_RUNNING="vl
 check "exit 0"                                   [ "$RC" -eq 0 ]
 check "no GPU container is touched"              did_not '^docker (restart|stop|start|kill|rm)| (up|pull) '
 check "the operator is told"                     said "Running GPU services were NOT restarted"
+check "no rerun is advised: it would do nothing" bash -c '! grep -q "or rerun with" "$1"' _ "$OUT"
 
 # ── copies of repo files: reported, never written ────────────────────────────
 CADDY=configs/caddy/Caddyfile.security
