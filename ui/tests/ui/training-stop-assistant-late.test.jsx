@@ -61,6 +61,7 @@ describe('Stop on a training API that cannot stop jobs', () => {
 
     expect(onStop).not.toHaveBeenCalled();
     expect(pageText(container)).toContain(SAID);
+    expect(screen.getByRole('alert').textContent).toContain(SAID);
     expect(button(/Stop Training/).disabled).toBe(false);
     expect(notices()).toEqual([]);
   });
@@ -95,7 +96,8 @@ describe('an assistant answer', () => {
       what: 'with proposals to confirm',
       result: answer(
         [ok('activate_loadout', 'night'), ok('stop_loadouts')],
-        [{ id: 'p1', action: 'activate', name: 'night', summary: 's' }, { id: 'p2', action: 'stop', name: null, summary: 's' }],
+        [{ id: 'p1', action: 'activate', name: 'night', summary: 's' },
+          { id: 'p3', action: 'activate', name: 'night', summary: 'asked twice' }, { id: 'p2', action: 'stop', name: null, summary: 's' }],
       ),
       kind: 'warning',
       notice: `${HEAD} Not done without your confirmation: switching to loadout "night", stopping every service. `

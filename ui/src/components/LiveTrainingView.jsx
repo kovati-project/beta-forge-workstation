@@ -157,7 +157,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
       </div>
 
       {exportError && (
-        <div className="export-error">
+        <div className="export-error" role="alert">
           ⚠ {exportError}
         </div>
       )}

@@ -29,7 +29,7 @@ function lateAnswer({ actions = [], proposals = [] }) {
   const updated = names('update_loadout').filter((n) => !created.includes(n));
   const list = (verb, of) => of.length > 0
     && `It ${verb} loadout${of.length > 1 ? 's' : ''} ${of.map((n) => `"${n}"`).join(', ')}.`;
-  const dropped = proposals.map((p) => (p.action === 'stop' ? 'stopping every service' : `switching to loadout "${p.name}"`));
+  const dropped = [...new Set(proposals.map((p) => (p.action === 'stop' ? 'stopping every service' : `switching to loadout "${p.name}"`)))];
   const facts = [
     list('created', created),
     list('updated', updated),
