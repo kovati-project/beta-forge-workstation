@@ -26,6 +26,9 @@ export function StackManagementSection({ isAppliance }) {
   const { confirm } = useDialogs();
   // One banner per rollback outcome: several can arrive together.
   const [rollbackResults, setRollbackResults] = useState([]);
+  // Outcomes are taken only when they can be rendered: one taken while loading
+  // would be dropped by leaving then.
+  const shown = !loading && !isAppliance;
   // the status regions come with the loaded section
   const announce = useLiveRegionReady(!loading);
   const quietResults = announce ? rollbackResults.filter((r) => r.tone !== 'error') : [];
@@ -61,7 +64,7 @@ export function StackManagementSection({ isAppliance }) {
     // Not when it ended before the page was opened: the list loaded since has it.
     // One that ended while the page was loading may be newer than that list.
     if (outcome.finishedAt >= openedAt && !result.refused) await reloadAndTell();
-  }, { shown: !loading && !isAppliance });
+  }, { shown });
   const updating = imageUpdate.running;
   const updateLines = imageUpdate.log ? ['Starting update process...', ...imageUpdate.log] : [];
 
@@ -82,7 +85,7 @@ export function StackManagementSection({ isAppliance }) {
 
   // A rollback is kept outside the page (utils/serviceActions.js), so it is still
   // busy, and its outcome still shown, after leaving and coming back.
-  const rollbacks = usePageActions('rollback', async (outcome, late) => {
+  const rollbacks = usePageActions(shown ? 'rollback' : null, async (outcome, late) => {
     const { id, name, value: result, error: failure } = outcome;
     let tone = 'success';
     let text;
