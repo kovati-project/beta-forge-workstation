@@ -209,7 +209,16 @@ check "writes both files" [ -s "$C" -a -s "$W" ]
 check "uses the default host" grep -qF "http://10.10.10.2:8800" "$C"
 check "points at the stable model endpoint" grep -qF "http://loadout-manager:8801/v1" "$C"
 check "gives no password, only where it is" bash -c 'grep -q "Password: DIFY_DB_PASSWORD from docker/.env" "$1" && ! grep -q "difypassword" "$1"' _ "$C"
-check "the folders belong to the user" logged "sudo chown -R $(id -u):$(id -g) $DATA/n8n-credentials $DATA/n8n-workflows"
+check "the workflow notes name no fixed model" bash -c 'grep -q kovati-chat "$1" && ! grep -qi qwen "$1"' _ "$W"
+N8N_DIRS="$DATA/n8n-credentials $DATA/n8n-workflows"
+run setup-phase08 SUDO_UID= SUDO_GID=
+if [ "$(id -u)" != 0 ]; then
+    check "the folders belong to the user" logged "sudo chown -R $(id -u):$(id -g) $N8N_DIRS"
+fi
+run setup-phase08 SUDO_UID=1234 SUDO_GID=1235
+check "under sudo, the folders belong to the user behind it" logged "sudo chown -R 1234:1235 $N8N_DIRS"
+run setup-phase08 SUDO_UID=0 SUDO_GID=0
+check "as plain root, ownership is left alone" not_logged "sudo chown"
 printf 'WORKSTATION_HOST=box.example\n' > "$COPY/docker/.env"
 run setup-phase08
 check "again, with a host in docker/.env: exit 0" [ "$RC" -eq 0 ]

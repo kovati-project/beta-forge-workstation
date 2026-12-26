@@ -589,7 +589,7 @@ if command -v nvidia-smi &>/dev/null; then
         --format=csv,noheader,nounits 2>/dev/null | \
         while read -r line; do
             echo "    $line" | awk -F', ' '{printf "    GPU%s: %.2f°C | %s%% util | %s/%sM\n", $1,$3,$4,$5,$6}'
-        done || echo "    ${YELLOW}(nvidia-smi not available)${NC}"
+        done || echo -e "    ${YELLOW}(nvidia-smi not available)${NC}"
     
     # Persistence mode keeps the driver loaded between CUDA processes. The packaged
     # nvidia-persistenced unit starts the daemon with --no-persistence-mode, so the
