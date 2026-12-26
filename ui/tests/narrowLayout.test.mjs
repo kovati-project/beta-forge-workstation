@@ -179,6 +179,7 @@ test('Admin users and API keys are stacked where the columns do not fit', () => 
     const cell = style(file, '.users-table .table-row > span', size);
     assert.equal(cell['overflow-wrap'], 'anywhere', size);
     assert.ok(['0', '0px'].includes(cell['min-width']), size);
+    assert.equal(style(file, '.users-table .table-row > .col-actions', size)['flex-basis'], '100%', size);
     assert.equal(style(file, '.users-table .table-header', size)['clip-path'], 'inset(50%)', size);
     assert.equal(style(file, '.users-table .table-row > span[data-label]::before', size).content, 'attr(data-label)', size);
   }

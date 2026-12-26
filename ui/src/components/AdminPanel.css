@@ -249,7 +249,7 @@
    from line to line. */
 .user-list .table-header,
 .user-list .table-row {
-  grid-template-columns: minmax(0, 1.5fr) minmax(0, 2fr) minmax(0, 0.8fr) minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1.5fr) 12rem;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 2.2fr) minmax(0, 0.8fr) minmax(0, 1.8fr) minmax(0, 1.2fr) minmax(0, 1.5fr) 12rem;
 }
 
 .users-table .table-row > span {
@@ -667,6 +667,10 @@
   .users-table .table-row > .col-username,
   .users-table .table-row > .col-actions {
     flex: 0 0 100%;
+  }
+
+  .users-table .col-groups {
+    align-items: baseline;
   }
 
   .users-table .col-actions {
