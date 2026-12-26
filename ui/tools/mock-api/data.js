@@ -293,7 +293,7 @@ export function gpuHistory(range = '1h', now = Date.now()) {
     available: true, range, step: base.step, start: base.start, end: base.end,
     metrics: {
       utilization: metric('Utilization', '%', 'avg', (g, i, n) => Math.max(0, Math.min(100, wave(i, n, 55 + g * 8, 35, g)))),
-      vram_used: metric('VRAM used', 'GB', 'max', (g, i, n) => Math.max(0, Math.min(24, wave(i, n, 17 + g, 4, g * 2)))),
+      vram_used: metric('VRAM used', 'GiB', 'max', (g, i, n) => Math.max(0, Math.min(24, wave(i, n, 17 + g, 4, g * 2)))),
       temperature: metric('Temperature', '°C', 'max', (g, i, n) => wave(i, n, 70 + g * 5, 9, g), [
         { value: 83, label: 'GPUHighTemperature 83 °C', severity: 'warning' },
         { value: 90, label: 'GPUCriticalTemperature 90 °C', severity: 'critical' },

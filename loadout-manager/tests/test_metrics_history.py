@@ -128,8 +128,8 @@ def test_default_range_is_one_hour(prom):
 
 def test_metrics_are_reshaped_with_units_and_thresholds(prom):
     m = prom.client.get("/api/metrics/gpu/history?range=1h").json()["metrics"]
-    assert m["vram_used"]["unit"] == "GB"
-    assert m["vram_used"]["series"]["0"][0][1] == 2.0           # 2048 MiB -> 2 GB
+    assert m["vram_used"]["unit"] == "GiB"
+    assert m["vram_used"]["series"]["0"][0][1] == 2.0           # 2048 MiB -> 2 GiB
     assert m["utilization"]["series"]["3"][0][1] == 53.0       # string values become numbers
     assert m["temperature"]["series"]["1"][0][1] == 61.0
     assert m["power"]["unit"] == "W" and m["power"]["series"]["2"][0][1] == 122.0
