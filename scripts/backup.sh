@@ -69,6 +69,11 @@ FAILED=()
 SKIPPED=()
 COPIES=()   # "<archive> <- volume <name>" where one source has several volumes
 CREATED=0
+# Why this run has no docker-env, for the manifest's Secrets note
+case "$BACKUP_MODE" in
+    all|configs) NO_ENV_COPY="the run stopped before copying it" ;;
+    *)           NO_ENV_COPY="mode '$BACKUP_MODE' does not copy it" ;;
+esac
 
 log_step() { echo -e "${GREEN}[$(date +%H:%M:%S)]${NC} $1"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $1" >&2; }
@@ -192,11 +197,15 @@ write_manifest() {
         fi
         echo ""
         echo "## Secrets"
-        echo "# docker-env is a copy of docker/.env (Authentik secret key, DB passwords). It is"
-        echo "# mode 600 inside this owner-only (700) run directory and is NOT uploaded to MinIO."
-        echo "# The other archives (n8n, authentik, databases) also hold credentials. Treat the whole"
+        if [ -f "$BACKUP_DIR/docker-env" ]; then
+            echo "# docker-env is a copy of docker/.env (Authentik secret key, DB passwords). It is"
+            echo "# mode 600 inside this owner-only (700) run directory and is NOT uploaded to MinIO."
+            echo "# Restore docker-env to <repo>/docker/.env with mode 600."
+        else
+            echo "# This backup has no copy of docker/.env: $NO_ENV_COPY."
+        fi
+        echo "# The archives (n8n, authentik, databases) hold credentials. Treat the whole"
         echo "# run as secret: do not copy it to shared or unencrypted storage."
-        echo "# Restore docker-env to <repo>/docker/.env with mode 600."
         echo ""
         echo "## Restore Instructions"
         echo "# Run every restore command below from inside this backup directory (the one that"
@@ -727,19 +736,23 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "configs" ]; then
                 printf '  %s\n' "${ENV_FILE_PENDING[@]}" >&2
                 log_error "$(env_file_pending_note "$env_file")"
                 FAILED+=("docker-env")
+                NO_ENV_COPY="docker-env FAILED, a write of docker/.env did not finish"
                 ;;
             3)
                 log_error "docker/.env NOT backed up: it kept changing while it was read. Run the backup again."
                 FAILED+=("docker-env")
+                NO_ENV_COPY="docker-env FAILED, docker/.env kept changing while it was read"
                 ;;
             *)
                 log_error "Failed to back up docker/.env"
                 FAILED+=("docker-env")
+                NO_ENV_COPY="docker-env FAILED, it could not be copied (see the log)"
                 ;;
         esac
     else
         log_warn "File not found: $env_file (skipping)"
         SKIPPED+=("SKIPPED docker-env: $env_file not present")
+        NO_ENV_COPY="docker/.env was not present"
     fi
 
     # LoRA adapters
