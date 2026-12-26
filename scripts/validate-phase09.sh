@@ -3,7 +3,20 @@
 # Phase 09 validation: Verify storage stack deployment
 # Checks: MinIO, Qdrant, PostgreSQL, Langfuse, buckets, collections
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase09.sh [-h|--help]
+
+Checks Phase 09: MinIO, Qdrant, PostgreSQL, Langfuse, the compose file and the
+directories. Changes nothing. Run it from the repository root.
+Exit status: 1 if a check failed.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
 
 echo "=== Phase 09 Validation ==="
 echo ""

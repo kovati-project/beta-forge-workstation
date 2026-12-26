@@ -1006,9 +1006,9 @@ async def rotate_secret(key: str) -> Dict:
             logger.exception("rotating %s failed: %s", key, e)
             raise HTTPException(status_code=e.status, detail=e.public)
         # before the recreate, which takes minutes: the value has changed already
-        rotation_times.record_rotated(key)
+        at = rotation_times.record_rotated(key)
         services = await recreate_consumers(_consumers([key]))
-        rotation_times.record_recreated(_all_recreated([key], services))
+        rotation_times.record_recreated({k: at for k in _all_recreated([key], services)})
     finally:
         _main()._release_rotation()
 
@@ -1032,6 +1032,7 @@ async def rotate_all_secrets() -> Dict:
     try:
         env = read_env(ENV_FILE)
         rotated, failed, skipped, not_deployed = [], [], [], []
+        recorded = {}           # key -> rotation_times.record_rotated()
         for key, spec in MANAGED_SECRETS.items():
             if key not in env:
                 continue
@@ -1043,7 +1044,7 @@ async def rotate_all_secrets() -> Dict:
                     if container not in not_deployed:
                         not_deployed.append(container)
                 rotated.append(key)
-                rotation_times.record_rotated(key)
+                recorded[key] = rotation_times.record_rotated(key)
             except EnvPendingError as e:       # a host write failed since the check above
                 logger.error("rotating %s refused: %s", key, e)
                 failed.append({"key": key, "detail": str(e)})
@@ -1051,7 +1052,8 @@ async def rotate_all_secrets() -> Dict:
                 logger.exception("rotating %s failed: %s", key, e)
                 failed.append({"key": key, "detail": e.public})
         services = await recreate_consumers(_consumers(rotated))
-        rotation_times.record_recreated(_all_recreated(rotated, services))
+        rotation_times.record_recreated(
+            {k: recorded[k] for k in _all_recreated(rotated, services)})
     finally:
         _main()._release_rotation()
 
