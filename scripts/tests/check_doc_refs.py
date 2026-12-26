@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Fail when a doc names a repo file that is not there.
 
-Three checks, standard library only:
+Four checks, standard library only:
 
 1. Every repo path a doc names exists. Looked at: markdown links (from the doc's
    folder), and words in backticks or code blocks that start with a top-level
    directory (TOP_DIRS). Plain prose is not looked at.
 2. Every file directly in scripts/ is named in a table of scripts/README.md.
 3. Every script that scripts/README.md names still exists.
+4. The #section of a markdown link to a doc is a heading there (or an id="...").
 
 A glob or a placeholder (phaseNN, <name>, $stack, {a,b}) must match something.
 A reference that is right although no such file is in git goes in ALLOW, with the
@@ -76,6 +77,8 @@ COMMAND_SUBSTITUTION = re.compile(r"\$\((?!pwd\))[^()]*\)")
 WINDOWS_PATH = re.compile(r"^(?:\.\\|(?:%s)\\)" % "|".join(re.escape(d[:-1]) for d in TOP_DIRS))
 ACTION = re.compile(r"^docker/[\w-]+@")  # a GitHub action, docker/build-push-action@v6
 BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
+HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+HTML_ID = re.compile(r"<[a-z][^>]*\s(?:id|name)=[\"']([^\"']+)[\"']", re.I)
 SCRIPT_NAME = re.compile(r"^(?:(?:lib|tests)/)?[\w.*<>${}-]+\.(?:sh|py|ps1)$")
 
 
@@ -175,6 +178,50 @@ def parse(text: str):
             yield number, "link", target, table
 
 
+def slug(heading: str) -> str:
+    """The #anchor GitHub gives a heading, before numbering repeated ones."""
+    parts = []
+    last = 0
+    for span in CODE_SPAN.finditer(heading):  # code is taken as it is
+        parts += [plain(heading[last:span.start()]), span.group(2)]
+        last = span.end()
+    parts.append(plain(heading[last:]))
+    text = "".join(parts).strip().lower()
+    return re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+
+
+def plain(text: str) -> str:
+    """Heading text without link targets, HTML tags and emphasis marks."""
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"</?[a-zA-Z][^>]*>", "", text)
+    return re.sub(r"(?<!\w)_+(?=\S)|(?<=\S)_+(?!\w)", "", text)
+
+
+def anchors(text: str) -> set[str]:
+    """Every #anchor of a doc: its headings and the ids it sets."""
+    found: set[str] = set()
+    fence = None
+    for line in text.splitlines():
+        mark = FENCE.match(line)
+        if fence:
+            if mark and mark.group(1).startswith(fence) and line.strip() == mark.group(1):
+                fence = None
+            continue
+        if mark:
+            fence = mark.group(1)
+            continue
+        found.update(HTML_ID.findall(CODE_SPAN.sub("", line)))
+        heading = HEADING.match(line)
+        if heading:
+            base = name = slug(heading.group(1))
+            again = 0
+            while name in found:
+                again += 1
+                name = f"{base}-{again}"
+            found.add(name)
+    return found
+
+
 def check(root: Path, allow: dict[str, str]) -> list[str]:
     """Return one line per problem."""
     files = repo_files(root)
@@ -182,6 +229,12 @@ def check(root: Path, allow: dict[str, str]) -> list[str]:
     used: set[str] = set()
     problems: list[str] = []
     listed: set[str] = set()
+    sections: dict[str, set[str]] = {}
+
+    def has_section(doc: str, section: str) -> bool:
+        if doc not in sections:
+            sections[doc] = anchors((root / doc).read_text(encoding="utf-8"))
+        return section in sections[doc]
 
     def report(where: str, ref: str, message: str) -> None:
         hits = [p for p in allow if fnmatchcase(ref, p)]
@@ -199,14 +252,21 @@ def check(root: Path, allow: dict[str, str]) -> list[str]:
             where = f"{doc}:{number}"
             if kind == "link":
                 target = unquote(re.split(r"[#?]", value, maxsplit=1)[0])
-                if not target or re.match(r"[a-z][a-z0-9+.-]*:", value, re.I):
+                section = unquote(value.partition("#")[2])
+                if re.match(r"[a-z][a-z0-9+.-]*:", value, re.I):
                     continue
-                if target.startswith("/"):
+                if not target:
+                    ref = doc
+                elif target.startswith("/"):
                     ref = os.path.normpath(target.lstrip("/"))
                 else:
                     ref = os.path.normpath(os.path.join(folder, target))
                 if ref not in paths:
                     report(where, target, "broken link")
+                elif section and ref in files and ref.endswith(".md") and not has_section(ref, section):
+                    report(where, f"{target}#{section}", "no such section")
+                if not target:
+                    continue
                 value = ref
             elif value.startswith(TOP_DIRS):
                 if not (exists(value, paths) or exists(os.path.join(folder, value), paths)):

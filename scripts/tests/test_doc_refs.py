@@ -65,7 +65,36 @@ class CheckDocRefs(unittest.TestCase):
 [relative](guide.md#part), [root](/configs/a.yml), [web](https://example.org/x.md),
 plain prose may say scripts/gone.sh, and `other/gone.sh` is no top-level directory.
 """
-        self.assertEqual(self.problems(files={"docs/new.md": text}), [])
+        files = {"docs/new.md": text, "docs/guide.md": "## Part\n"}
+        self.assertEqual(self.problems(files=files), [])
+
+    def test_anchors_are_the_ones_github_makes(self):
+        for heading, anchor in (
+                ("## Key ports: reference", "key-ports-reference"),
+                ("# C. The window (`[SECRETS]`) ##", "c-the-window-secrets"),
+                ("### A `docker/.env` Write Did Not Finish", "a-dockerenv-write-did-not-finish"),
+                ("## 13a — Settings", "13a--settings"),
+                ("## `LOADOUT_API_KEY` and _more_", "loadout_api_key-and-more"),
+                ("## See [the **guide**](guide.md#x)", "see-the-guide"),
+                ("## Über uns", "über-uns"),
+                ('<a id="Own"></a>', "Own")):
+            with self.subTest(heading):
+                self.assertEqual(check_doc_refs.anchors(heading), {anchor})
+        self.assertEqual(check_doc_refs.anchors("# A\n## A\n## A\n"), {"a", "a-1", "a-2"})
+        self.assertEqual(check_doc_refs.anchors("```bash\n# a comment\n```\n#no-heading\n"), set())
+
+    def test_dead_section(self):
+        guide = {"docs/guide.md": "# Guide\n\n## Part one\n"}
+        for text in ("[x](guide.md#part)", "[x](/docs/guide.md#part)", "[x](#part-one)",
+                     "[x]: guide.md#Part-one"):
+            with self.subTest(text):
+                self.one_problem(["docs/new.md:1", "no such section", "#"],
+                                 files={**guide, "docs/new.md": text})
+        good = ("# Here\n[a](guide.md#part-one) [b](#here) [c](../docs/guide.md#guide)\n"
+                "[code](../scripts/run.sh#L3) [web](https://example.org/x.md#nowhere)\n")
+        self.assertEqual(self.problems(files={**guide, "docs/new.md": good}), [])
+        # a missing file is one problem, not two
+        self.one_problem(["broken link"], files={"docs/new.md": "[x](gone.md#part)"})
 
     def test_glob_and_placeholder_must_match(self):
         for ref in ("configs/*.json", "scripts/validate-phaseNN.sh", "configs/{a,b}.yml"):
