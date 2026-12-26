@@ -3,7 +3,7 @@ import { Btn } from './Btn';
 import { AssistantSettings } from './AssistantSettings';
 import { LiveStatus } from './LiveStatus';
 import { HOSTED_NOTICE, PROVIDER_LABELS } from '../utils/assistantProviders';
-import { busyText, errorNotice } from '../utils/apiErrors';
+import { asSentence, busyText, errorNotice } from '../utils/apiErrors';
 import { useDialogs } from '../hooks/useDialogs';
 import {
   activateAssistantConfig,
@@ -132,7 +132,9 @@ export function LoadoutAssistant({ onChanged }) {
       if (r.actions?.some((a) => a.ok)) onChanged?.();
     } catch (e) {
       setError(e.message);
-      notifyIfGone(`The loadout assistant did not answer: ${e.message}`, { kind: 'error' });
+      // it may have used its tools before the answer failed
+      notifyIfGone(`The loadout assistant did not answer: ${asSentence(e.message)} It may already have changed a loadout.`,
+        { kind: 'error' });
     } finally {
       busyRef.current = false;
       setBusy(false);

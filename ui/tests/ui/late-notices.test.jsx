@@ -130,7 +130,7 @@ const ACTIONS = [
     key: 'POST /api/assistant/chat',
     result: error(502, 'Assistant backend unavailable'),
     start: assistantSend,
-    error: 'The loadout assistant did not answer: Assistant backend unavailable',
+    error: 'The loadout assistant did not answer: Assistant backend unavailable. It may already have changed a loadout.',
     here: 'Assistant backend unavailable',
   },
   {
