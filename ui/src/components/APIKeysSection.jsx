@@ -6,6 +6,7 @@ import { Btn } from './Btn';
 import { Modal } from './Modal';
 import { useDialogs } from '../hooks/useDialogs';
 import { copyText } from '../utils/clipboard';
+import { localTime } from '../utils/localTime';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { KEY_SCOPES as SCOPES } from '../utils/keyScopes';
@@ -149,8 +150,8 @@ export function APIKeysSection() {
                 <tr key={key.name}>
                   <td className="key-name">{key.name}</td>
                   <td>{key.scope || (key.access ? `${key.access} (no scope)` : '—')}</td>
-                  <td>{key.created}</td>
-                  <td>{key.last_used || '—'}</td>
+                  <td>{localTime(key.created)}</td>
+                  <td>{localTime(key.last_used)}</td>
                   <td>
                     <button
                       className="revoke-btn"

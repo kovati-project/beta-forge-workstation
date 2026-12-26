@@ -1,9 +1,9 @@
 // Settings and the setup wizard when a change to secrets or configuration fails,
 // or a result cannot be read: the reason is shown and nothing is claimed.
 import { act, fireEvent, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { pageText, renderPage, settle } from './helpers.jsx';
-import { answer } from './dialogHelpers.jsx';
+import { answer, typeInDialog } from './dialogHelpers.jsx';
 import { error, sse } from '../../tools/mock-api/index.js';
 import { config } from '../../tools/mock-api/data.js';
 
@@ -58,7 +58,6 @@ describe('Settings > Secrets', () => {
   });
 
   it('Rotate All names what was not rotated and what was not recreated', async () => {
-    vi.spyOn(window, 'prompt').mockReturnValue('rotate all');
     const { container, api } = await renderPage('/settings', {
       overrides: {
         'POST /api/secrets/rotate-all': () => ({
@@ -72,7 +71,8 @@ describe('Settings > Secrets', () => {
       },
     });
     await click(api, within(secrets(container)).getByRole('button', { name: 'Rotate All Secrets' }));
-    await answer(api, 'Continue');
+    await typeInDialog('rotate all');
+    await answer(api, 'Rotate All');
     expect(within(secrets(container)).getByRole('alert').textContent).toBe(
       'Rotation incomplete (not rotated: MCP_AUTH_TOKEN; recreate failed: langfuse; langfuse: compose up timed out).');
   });

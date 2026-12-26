@@ -9,7 +9,7 @@
 //   CHROME_PATH=/path/to/chrome   which browser (default: google-chrome, chromium ... on PATH)
 //   OUT=dir                       where the PNGs go (default tools/screenshots/out, git-ignored)
 //   ONLY=monitor,settings         only the shots whose name starts with one of these
-//   WIDTHS=1440,900               viewport widths
+//   WIDTHS=1440,900               viewport widths (phones and tablets: 360,390,768,1024)
 //   BASE=http://127.0.0.1:5173    use a dev server that is already running
 //   PORT=5199                     port for the dev server this script starts
 import { spawn } from 'node:child_process';
@@ -182,7 +182,25 @@ try {
       }
       const layout = await page.evaluate(() => {
         const main = document.querySelector('.main-content');
+        // Controls and cells that stick out of the screen or of a parent that clips,
+        // with nothing to scroll them back: a phone user cannot reach or read them.
+        // The page itself need not scroll sideways for this (a panel clips).
+        const cutOff = [];
+        for (const el of document.querySelectorAll('a[href], button, input, select, textarea, th, td, h1, h2, h3, label')) {
+          const box = el.getBoundingClientRect();
+          if (box.width < 2 || box.right < 0 || getComputedStyle(el).visibility === 'hidden'
+            || el.closest('.visually-hidden, .skip-link')) continue;
+          let out = box.right > document.documentElement.clientWidth + 1 || box.left < -1;
+          for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+            const overflow = getComputedStyle(a).overflowX;
+            if (/auto|scroll/.test(overflow) && a.scrollWidth > a.clientWidth + 1) { out = false; break; }
+            const clip = a.getBoundingClientRect();
+            if (/hidden|clip/.test(overflow) && (box.right > clip.right + 1 || box.left < clip.left - 1)) out = true;
+          }
+          if (out) cutOff.push((el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 30));
+        }
         return {
+          cutOff,
           topbar: document.querySelector('.topbar-page-name')?.textContent || null,
           pageOverflowsX: document.documentElement.scrollWidth > document.documentElement.clientWidth,
           mainOverflowsX: main ? main.scrollWidth > main.clientWidth : null,
@@ -206,6 +224,7 @@ for (const r of report) {
     ...r.problems,
     ...(r.pageOverflowsX ? ['page scrolls sideways'] : []),
     ...(r.mainOverflowsX ? ['content wider than its column'] : []),
+    ...(r.cutOff.length ? [`cut off: ${r.cutOff.slice(0, 5).join(', ')}${r.cutOff.length > 5 ? ` (+${r.cutOff.length - 5})` : ''}`] : []),
     ...r.unmocked.map((u) => `request the backend does not serve: ${u}`),
   ];
   if (notes.length) flagged += 1;

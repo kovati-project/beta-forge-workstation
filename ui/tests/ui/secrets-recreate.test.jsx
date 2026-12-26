@@ -136,11 +136,11 @@ describe('secret rotation of stopped services', () => {
   });
 
   it('says why in a rotate-all too', async () => {
-    const asked = answer({ status: 'partial', failed: [], services: [failed] });
-    vi.spyOn(window, 'prompt').mockReturnValue('rotate all');
+    answer({ status: 'partial', failed: [], services: [failed] });
+    const prompted = vi.spyOn(window, 'prompt').mockReturnValue('rotate all');
     fireEvent.click(await screen.findByRole('button', { name: /rotate all/i }));
     const alert = (await screen.findByRole('alert')).textContent;
-    expect(asked.mock.calls[0].join(' ')).toMatch(/stopped ones stay stopped\. Their old container logs are lost/);
+    expect(prompted.mock.calls[0][0]).toMatch(/stopped ones stay stopped\. Their old container logs are lost/);
     expect(alert).toContain('recreate failed: authentik');
     expect(alert).toContain(`authentik: ${failed.detail}`);
   });
