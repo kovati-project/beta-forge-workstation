@@ -979,7 +979,8 @@ check "caddy is started with an absolute compose path"       log_has "compose -f
 check "no cwd-relative compose path remains"                 bash -c '! grep -Eq "compose -f docker/" "$0"' "$STUB_DOCKER_LOG"
 # A running caddy from another compose project is reported, not fatal (the step is
 # documented as non-fatal), and is not removed.
-run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_ORPHANS="caddy:other-project:true"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_ORPHANS="caddy:other-project:true" DEPLOY_WARNINGS_FILE="$WORK/warnings13"
+check "a Caddy that was not started is noted for deploy-all.sh" grep -q "Caddy not (re)started" "$WORK/warnings13"
 check "foreign running caddy: the phase still exits 0"       rc_is 0
 check "foreign running caddy: it is not removed"             bash -c '! grep -q "docker rm" "$STUB_DOCKER_LOG"'
 check "foreign running caddy: the refusal is shown"          err_has 'REFUSING to remove running container caddy'

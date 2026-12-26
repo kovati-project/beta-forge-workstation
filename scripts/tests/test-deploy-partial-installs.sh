@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Stub test for partial installs: deploy-phase02.sh keeps no half-downloaded
-# keyring and recovers from one, and deploy-phase04.sh does not print "Deploy
-# complete" when ComfyUI-Manager failed to install. Runs copies of the scripts;
+# keyring or package list and recovers from one, and deploy-phase04.sh does not
+# print "Deploy complete" when ComfyUI-Manager failed to install, tells a complete
+# install from a half one and keeps what a half one held. Runs copies of the scripts;
 # sudo, wget, curl, gpg, docker, git and pip are stubs, dpkg-deb is real. PATH
 # holds the stubs and links to the few real tools listed below, nothing else.
 # No root, network or daemon needed.
@@ -31,7 +32,7 @@ stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$1"; chmod +x "$1"; }
 REAL="$WORK/real"
 mkdir -p "$REAL"
 for c in bash env dirname readlink cat cp mv rm mkdir chmod mktemp head tail tr wc grep sed awk cut \
-    paste date stat python3 dpkg-deb tar gzip xz zstd; do
+    paste date stat python3 dpkg-deb tar gzip xz zstd tee; do
     ln -s "$(command -v "$c")" "$REAL/$c" || exit 1
 done
 # Stops the test before a script could reach a real command that is stubbed.
@@ -86,7 +87,12 @@ case "$1" in
   dpkg)   # keeps what was installed, and the mode of its folder
     cp "${*: -1}" "$STUB_WORK/installed.deb"
     stat -c %a "$(dirname "${*: -1}")" > "$STUB_WORK/installed.mode" ;;
-  tee) cat > /dev/null ;;
+  tee)   # only the apt lists are written; STUB_TEE=fail stops half way
+    case "${*: -1}" in "$STUB_WORK"/etc/apt/*)
+      [ "${STUB_TEE:-ok}" = ok ] || { printf 'deb ' > "${*: -1}"; exit 1; }
+      exec "$@" ;;
+    esac
+    cat > /dev/null ;;
 esac
 exit 0
 EOF
@@ -103,10 +109,19 @@ case "${STUB_WGET:-ok}" in
 esac
 EOF
 # curl fails for the key when STUB_CURL_KEY=fail, after sending a part of it.
+# STUB_CURL_LIST, the toolkit's package list: ok, fail (a part, then an error),
+# empty or page (both exit 0: nothing, or a web page).
 cat > "$STUB/curl" <<'EOF'
 #!/usr/bin/env bash
-case "$*" in *gpgkey*)
-  echo "new key"; [ "${STUB_CURL_KEY:-ok}" = ok ] || exit 18 ;;
+case "$*" in
+  *gpgkey*) echo "new key"; [ "${STUB_CURL_KEY:-ok}" = ok ] || exit 18 ;;
+  *nvidia-container-toolkit.list*)
+    case "${STUB_CURL_LIST:-ok}" in
+      ok) echo 'deb https://nvidia.example/stable/deb/$(ARCH) /'
+          echo '#deb https://nvidia.example/experimental/deb/$(ARCH) /' ;;
+      fail) printf 'deb https://nvid'; exit 18 ;;
+      page) echo '<html><a href="https://example.com">sign in</a></html>' ;;
+    esac ;;
 esac
 exit 0
 EOF
@@ -170,6 +185,9 @@ for run in first second; do
 done
 
 KEY="$KEYS/nvidia-container-toolkit-keyring.gpg"
+LISTS="$WORK/etc/apt/sources.list.d"
+LIST="$LISTS/nvidia-container-toolkit.list"
+mkdir -p "$LISTS"
 echo "deploy-phase02.sh: the toolkit key download fails"
 echo "old key" > "$KEY"
 run_phase02 --post-reboot STUB_CURL_KEY=fail
@@ -186,10 +204,35 @@ check "the new keyring is in place"                 test "$(cat "$KEY")" = "new 
 check "apt can read it"                             test "$(stat -c %a "$KEY")" = 644
 check "no temporary file is left"                   test "$(find "$KEYS" -type f | wc -l)" = 1
 
+one_list() { [ "$(find "$LISTS" -type f | wc -l)" = 1 ]; }
+for bad in STUB_CURL_LIST=fail STUB_CURL_LIST=empty STUB_CURL_LIST=page STUB_TEE=fail; do
+    echo "deploy-phase02.sh: the toolkit package list, $bad"
+    echo "old list" > "$LIST"
+    run_phase02 --post-reboot "$bad"
+    check "exits non-zero"                          test "$RC" != 0
+    check "the list is left as it was"              test "$(cat "$LIST")" = "old list"
+    check "no temporary file is left"               one_list
+    [ "$bad" = STUB_TEE=fail ] \
+        || check "says what failed"                 out_has "Could not download the NVIDIA Container Toolkit package list"
+done
+
+echo "deploy-phase02.sh: the toolkit package list, the next run"
+rm -f "$LIST"
+run_phase02 --post-reboot
+[ "$RC" = 0 ] || echo "$OUT"
+check "exits 0"                                     test "$RC" = 0
+check "the list names the keyring"                  grep -qF "deb [signed-by=$KEYS/nvidia-container-toolkit-keyring.gpg] https://nvidia.example/" "$LIST"
+check "apt can read it"                             test "$(stat -c %a "$LIST")" = 644
+# apt reads *.list in that folder: the temporary file must not be one
+check "written as a file apt does not read"         grep -qE "^sudo mktemp $LIST\.X+\$" "$STUB_LOG"
+check "no temporary file is left"                   one_list
+
 # ── deploy-phase04.sh ─────────────────────────────────────────────────────────
 STUB="$WORK/bin4"
 COPY="$WORK/repo4"
 NODES="$WORK/custom_nodes"   # stands for the container's custom_nodes volume
+PKGS="$WORK/site-packages"   # there while the requirements are installed in the container
+MANAGER="$NODES/ComfyUI-Manager"
 mkdir -p "$STUB" "$COPY/scripts/lib" "$COPY/docker" "$NODES" \
     "$DATA/models/comfyui/checkpoints" "$DATA/outputs/comfyui" "$DATA/comfyui/user" \
     "$DATA/comfyui/input" "$DATA/invokeai"
@@ -210,19 +253,41 @@ sed "s#/data/#$DATA/#g" "$REPO/scripts/deploy-phase04.sh" > "$COPY/scripts/deplo
 # "docker exec comfyui bash -c <script>" runs the script here, in $NODES.
 cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
+echo "docker $1 $2" >> "$STUB_LOG"
 case "$*" in
   "exec comfyui test -d "*) [ -d "$NODES/ComfyUI-Manager" ] ;;
   "exec comfyui bash -c "*) bash -c "${5//\/opt\/ComfyUI\/custom_nodes/$NODES}" ;;
 esac
 EOF
-stub "$STUB/git" '[ "${STUB_GIT:-ok}" = ok ] || exit 128; mkdir ComfyUI-Manager'
-stub "$STUB/pip" '[ "${STUB_PIP:-ok}" = ok ]'
+# STUB_OFFLINE=1: neither the clone nor a download works.
+cat > "$STUB/git" <<'EOF'
+#!/usr/bin/env bash
+echo "git $*" >> "$STUB_LOG"
+[ "${STUB_GIT:-ok}" = ok ] && [ -z "${STUB_OFFLINE:-}" ] || exit 128
+mkdir ComfyUI-Manager ComfyUI-Manager/.git || exit 128
+: > ComfyUI-Manager/__init__.py
+: > ComfyUI-Manager/requirements.txt
+: > ComfyUI-Manager/.git/index
+EOF
+# With --no-index, pip succeeds only if everything is installed already.
+cat > "$STUB/pip" <<'EOF'
+#!/usr/bin/env bash
+echo "pip $*" >> "$STUB_LOG"
+case " $* " in *" --no-index "*) [ -e "$PKGS" ]; exit ;; esac
+[ "${STUB_PIP:-ok}" = ok ] && [ -z "${STUB_OFFLINE:-}" ] || exit 1
+: > "$PKGS"
+EOF
 only_stubs "$STUB" docker git pip
 
 run_phase04() {   # run_phase04 [VAR=value]...
-    OUT=$(env PATH="$STUB:$REAL" NODES="$NODES" "$@" bash "$COPY/scripts/deploy-phase04.sh" 2>&1)
+    : > "$STUB_LOG"
+    OUT=$(env PATH="$STUB:$REAL" NODES="$NODES" PKGS="$PKGS" "$@" \
+        bash "$COPY/scripts/deploy-phase04.sh" 2>&1)
     RC=$?
 }
+downloaded() { grep -qE '^(git|pip) ' < <(grep -v -- --no-index "$STUB_LOG"); }
+not_downloaded() { ! downloaded; }
+aside() { find "$NODES" -maxdepth 1 -name 'ComfyUI-Manager.incomplete-*.disabled'; }
 warned() {
     check "exits 0 (the Manager is optional)"       test "$RC" = 0
     check "no 'Deploy complete'"                    out_lacks "=== Deploy complete ==="
@@ -231,8 +296,10 @@ warned() {
 }
 
 echo "deploy-phase04.sh: the clone fails"
-run_phase04 STUB_GIT=fail
+run_phase04 STUB_GIT=fail DEPLOY_WARNINGS_FILE="$WORK/warnings"
 warned
+check "the warning is noted for deploy-all.sh"      grep -qF "ComfyUI Manager install failed" "$WORK/warnings"
+check "once"                                        test "$(wc -l < "$WORK/warnings")" = 1
 
 echo "deploy-phase04.sh: pip fails"
 run_phase04 STUB_PIP=fail
@@ -240,15 +307,81 @@ warned
 check "the half install is removed"                 test ! -e "$NODES/ComfyUI-Manager"
 
 echo "deploy-phase04.sh: the next run installs it"
-run_phase04
+rm -f "$WORK/warnings"
+run_phase04 DEPLOY_WARNINGS_FILE="$WORK/warnings"
+check "nothing is noted for deploy-all.sh"          test ! -s "$WORK/warnings"
 [ "$RC" = 0 ] || echo "$OUT"
 check "exits 0"                                     test "$RC" = 0
 check "says it is installed"                        out_has "✓ ComfyUI Manager installed"
 check "prints 'Deploy complete'"                    out_has "=== Deploy complete ==="
 check "no warning"                                  out_lacks "WARNING: ComfyUI Manager"
 
+echo "deploy-phase04.sh: a complete install, no network"
+run_phase04 STUB_OFFLINE=1
+check "exits 0"                                     test "$RC" = 0
+check "says it is already installed"                out_has "✓ ComfyUI Manager already installed"
+check "prints 'Deploy complete'"                    out_has "=== Deploy complete ==="
+check "downloads nothing"                           not_downloaded
+check "does not restart ComfyUI"                    not_logged "docker restart"
+
+# What a loadout switch or Stop leaves: the volume, a container without the packages.
+echo "deploy-phase04.sh: the container was recreated, no network"
+echo "mine" > "$MANAGER/config.ini"
+rm -f "$PKGS"
+run_phase04 STUB_OFFLINE=1
+warned
+check "the folder and its settings stay"            test "$(cat "$MANAGER/config.ini")" = mine
+check "it is not moved aside"                       test -z "$(aside)"
+
+echo "deploy-phase04.sh: the container was recreated"
+run_phase04
+[ "$RC" = 0 ] || echo "$OUT"
+check "says it is installed"                        out_has "✓ ComfyUI Manager installed"
+check "installs the requirements"                   test -e "$PKGS"
+check "restarts ComfyUI"                            logged "docker restart"
+check "does not clone again"                        not_logged "git "
+check "the settings stay"                           test "$(cat "$MANAGER/config.ini")" = mine
+
+echo "deploy-phase04.sh: a folder copied in without git"
+rm -rf "$MANAGER/.git"
+run_phase04 STUB_OFFLINE=1
+check "counts as installed"                         out_has "✓ ComfyUI Manager already installed"
+check "it is not moved aside"                       test -z "$(aside)"
+
+# No .git/index: the clone was interrupted during the checkout.
+interrupted() {
+    rm -rf "$NODES" "$PKGS"
+    mkdir -p "$MANAGER/.git" "$MANAGER/snapshots"
+    : > "$MANAGER/__init__.py"
+    : > "$MANAGER/requirements.txt"
+    echo "mine" > "$MANAGER/snapshots/one.json"
+}
+echo "deploy-phase04.sh: an interrupted clone"
+interrupted
+run_phase04
+[ "$RC" = 0 ] || echo "$OUT"
+check "exits 0"                                     test "$RC" = 0
+check "says it is installed"                        out_has "✓ ComfyUI Manager installed"
+check "says where the old folder went"              out_has "Unfinished install kept as custom_nodes/ComfyUI-Manager.incomplete-"
+check "a fresh clone is in place"                   test -e "$MANAGER/.git/index"
+check "with its requirements"                       test -e "$PKGS"
+check "what the old folder held is kept"            test "$(cat "$(aside)/snapshots/one.json")" = mine
+
+echo "deploy-phase04.sh: an interrupted clone, no network"
+interrupted
+run_phase04 STUB_OFFLINE=1
+warned
+check "what the old folder held is kept"            test "$(cat "$(aside)/snapshots/one.json")" = mine
+
+echo "deploy-phase04.sh: an interrupted clone before any file"
+rm -rf "$NODES" "$PKGS"
+mkdir -p "$MANAGER/.git"
+run_phase04
+check "says it is installed"                        out_has "✓ ComfyUI Manager installed"
+check "a fresh clone is in place"                   test -e "$MANAGER/__init__.py"
+
 echo "deploy-phase04.sh: ComfyUI does not come back"
-rm -rf "$NODES/ComfyUI-Manager"
+rm -rf "$MANAGER" "$PKGS"
 run_phase04 STUB_COMFY_BACK=0
 warned
 
