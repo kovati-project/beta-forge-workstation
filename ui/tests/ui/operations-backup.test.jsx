@@ -21,7 +21,7 @@ async function startBackup(overrides, { confirm = true } = {}) {
   const native = vi.spyOn(window, 'confirm');
   const view = await renderPage('/operations', { overrides });
   const { container, api } = view;
-  await act(async () => { fireEvent.click(within(container).getByRole('button', { name: /Maintenance/ })); });
+  await act(async () => { fireEvent.click(within(container).getByRole('tab', { name: /Maintenance/ })); });
   await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Start Backup' })); });
   await settle(api);
   const asked = await confirmIfAsked(api, { yes: confirm });

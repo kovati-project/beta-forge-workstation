@@ -400,7 +400,6 @@ def test_record_is_written_atomically(stack, monkeypatch):
     """A failure while writing leaves the old file intact and no temp files behind."""
     _record(stack)
     before = stack.record_path.read_text()
-    import os as _os
     monkeypatch.setattr(stack.stack.os, "replace",
                         lambda *a: (_ for _ in ()).throw(OSError("disk full")))
     with pytest.raises(OSError):
@@ -636,6 +635,22 @@ def test_update_never_recreates_a_database_and_reports_each_one_behind(stack):
                              f"up -d {_deps(svc)}{svc}")
     # the redis containers are not databases in this sense and are still applied
     assert ("compose.auth.yml", "redis") in ups
+
+
+@pytest.mark.parametrize("container", sorted(DATABASES))
+def test_a_printed_database_recreate_stops_it_cleanly_first(stack, container):
+    """A recreate alone gives a container made before #643 only 10 s to stop."""
+    compose_file, svc, _ref = DATABASES[container]
+    _db_fake(stack)
+    (note,) = [l for l in _post_update(stack)
+               if l.startswith(f"Manual update needed: {container} ")]
+    r = _rollback(stack, container)
+    assert r.status_code == 409
+    command = (f"docker stop -t 60 {container} && docker compose --env-file docker/.env "
+               f"-f docker/{compose_file} up -d {_deps(svc)}{svc}")
+    assert note.endswith(command)
+    assert r.json()["detail"]["message"].endswith(command)
+    assert not [c for c in stack.exec.calls if "stop" in c]     # printed, not run
 
 
 def test_current_databases_are_not_reported(stack):

@@ -109,7 +109,7 @@ def test_a_loadout_reduced_to_nothing_runs_no_up(lm):
 def test_the_vram_gate_does_not_ask_for_room_for_an_opted_out_service(lm):
     """inference-4gpu with whisper opted out: GPU2 needs vllm-4gpu's share only."""
     profile = lm.profiles["inference-4gpu"]
-    needed = lm.main._vllm_gpu_fractions(profile)[2] * 24.0
+    needed = lm.main.activation_gates._vllm_gpu_fractions(profile)[2] * 24.0
     lm.set_free([24, 24, needed, 24])
     assert lm.activate("inference-4gpu").status_code == 409
 
@@ -628,7 +628,7 @@ def test_no_loadout_service_depends_on_one_that_could_be_listed(lm):
     service of the managed files."""
     from api.optional_services import OPTIONAL_SERVICES
     specs = {}
-    for name in lm.main.MANAGED_COMPOSE_FILES:
+    for name in lm.main.switch_steps.MANAGED_COMPOSE_FILES:
         specs.update(yaml.safe_load((REPO / "docker" / name).read_text())["services"])
     in_loadouts = {s for p in lm.profiles.values() for s in p.get("services") or []}
     assert in_loadouts and in_loadouts <= set(specs)

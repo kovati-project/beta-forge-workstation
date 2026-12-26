@@ -495,13 +495,17 @@ for state in '0 running unhealthy' '0 exited unhealthy' '0 exited starting' '0 r
     check "container '$state': fails"                     says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
     check "container '$state': exits 1"                   rc_is 1
 done
-for state in '7 running starting' '7 restarting starting'; do
+for state in '7 running starting' '7 restarting starting' '7 restarting unhealthy'; do
     echo "$state" > "$WWW/inspect.vllm-4gpu"
     run 10
-    check "crash loop '$state': fails"                    says '✗ vllm-4gpu keeps restarting (7 restarts) — check docker logs vllm-4gpu'
+    check "crash loop '$state': fails"                    says '✗ vllm-4gpu has restarted 7 times and is not healthy — check docker logs vllm-4gpu'
     check "crash loop '$state': not called loading"       lacks 'still loading'
     check "crash loop '$state': exits 1"                  rc_is 1
 done
+echo '1 running starting' > "$WWW/inspect.vllm-4gpu"
+run 10
+check "restarted once: says once, not a loop"             says '✗ vllm-4gpu has restarted 1 time and is not healthy'
+check "restarted once: exits 1"                           rc_is 1
 # healthy but down: one scrape interval, then one more look
 echo '0 running healthy' > "$WWW/inspect.vllm-4gpu"
 run 10 PHASE10_SCRAPE_WAIT=0
@@ -516,7 +520,36 @@ sed 's/"health":"down"/"health":"up"/g' "$WWW/targets" > "$WWW/targets.later"
 run 10 PHASE10_SCRAPE_WAIT=0
 check "healthy, up after the next scrape: passes"         rc_is 0
 check "...and says so"                                    says 'vllm-4gpu: up after the next scrape'
-rm "$WWW/targets.later" "$WWW/inspect.vllm-4gpu"
+# jq 1.6 exits 0 for `-e` on no input at all, 1.7 exits 4: an empty second
+# answer must not read as "up" with either
+mkdir -p "$WORK/jq16"
+cat > "$WORK/jq16/jq" <<'STUBEOF'
+#!/usr/bin/env bash
+[[ "${1:-}" == -e ]] || exec "$REAL_JQ" "$@"
+input=$(cat)
+[[ -n "${input//[[:space:]]/}" ]] || exit 0
+exec "$REAL_JQ" "$@" <<<"$input"
+STUBEOF
+chmod +x "$WORK/jq16/jq"
+JQ16=(PATH="$WORK/jq16:$STUB:$PATH" REAL_JQ="$(command -v jq)")
+for v in installed 1.6; do
+    with=(); [[ "$v" == installed ]] || with=("${JQ16[@]}")
+    targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
+    : > "$WWW/targets.later"
+    run 10 PHASE10_SCRAPE_WAIT=0 "${with[@]}"
+    check "jq $v, empty answer after the scrape: fails"   says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
+    check "...not called up"                              lacks 'up after the next scrape'
+    rm "$WWW/targets.later"
+    : > "$WWW/targets"
+    run 10 "${with[@]}"
+    check "jq $v, empty first answer: no cAdvisor wait"   test "$(grep -c 'api/v1/targets' "$LOG")" -eq 1
+    check "...and said to be unreadable"                  says '✗ Prometheus targets could not be read'
+    printf '  \t ' > "$WWW/targets"
+    run 10 "${with[@]}"
+    check "jq $v, blank first answer: no cAdvisor wait"   test "$(grep -c 'api/v1/targets' "$LOG")" -eq 1
+    check "...and said to be unreadable"                  says '✗ Prometheus targets could not be read'
+done
+rm "$WWW/inspect.vllm-4gpu"
 targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
 run 10
 check "container missing: fails"                          says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'

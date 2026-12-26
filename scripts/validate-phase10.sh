@@ -127,6 +127,8 @@ read_targets
 # A target keeps its old health until the next scrape (15s), so a cAdvisor that
 # has only just started still reads as down: give it two scrapes.
 cadvisor_target_pending() {
+    # an empty answer is checked here: jq 1.6 exits 0 for `-e` on no input
+    [[ "$TARGETS" == *[![:space:]]* ]] &&
     jq -e '.data.activeTargets[]? | select(.labels.job == "docker-containers" and .health != "up")' \
         <<< "$TARGETS" > /dev/null 2>&1
 }
@@ -138,7 +140,7 @@ if (( CADVISOR_UP )); then
     done
 fi
 
-if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /dev/null; then
+if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /dev/null; then
     echo "Active targets: $(jq '.data.activeTargets | length' <<< "$TARGETS")"
     echo "Dropped targets: $(jq '.data.droppedTargets | length' <<< "$TARGETS")"
 
@@ -213,7 +215,7 @@ if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /d
                 sleep "${PHASE10_SCRAPE_WAIT:-$interval}"
                 read_targets
                 for job in $HEALTHY_DOWN; do
-                    if jq -e --arg job "$job" '.data.activeTargets[]? | select(.labels.job == $job and .health == "up")' \
+                    if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e --arg job "$job" '.data.activeTargets[]? | select(.labels.job == $job and .health == "up")' \
                             <<< "$TARGETS" > /dev/null 2>&1; then
                         echo "  $job: up after the next scrape"
                     else
@@ -223,7 +225,9 @@ if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /d
             fi
             while read -r service restarts; do
                 [ -n "$service" ] || continue
-                check_fail "$service keeps restarting ($restarts restarts) — check docker logs $service"
+                times="times"
+                [ "$restarts" != 1 ] || times="time"
+                check_fail "$service has restarted $restarts $times and is not healthy — check docker logs $service"
             done <<< "$CRASH_LOOPS"
             if [ -n "$EXPECTED_DOWN" ]; then
                 check_fail "Gated targets down that the active loadout should be running:$EXPECTED_DOWN (check: docker logs <container>, then run this again)"

@@ -8,7 +8,7 @@ import { Toggle } from './Toggle';
 import { LiveStatus } from './LiveStatus';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
-import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
+import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES, BATCH_HINTS } from '../utils/serviceRegistry';
 import { appendLines, createReplayFilter } from '../utils/logTail';
 import { downloadServiceLogs } from '../utils/logDownload';
 import { errorDetail } from '../utils/apiErrors';
@@ -367,7 +367,7 @@ function ServiceCardInner({
         ) : isBatch ? (
           <span
             className="service-badge-batch"
-            title="Batch training job — launch from the Training page, not via toggle"
+            title={BATCH_HINTS[serviceName]}
           >
             BATCH
           </span>

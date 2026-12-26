@@ -890,7 +890,7 @@ def _by_frame(rewrite, frames):
 @pytest.mark.parametrize("chunks,shown", [
     ([f"{STAMP}token: =fake-9f3a ", f"{STAMP}next\n"],                # Docker's frames
      [f"{STAMP}token: *** {STAMP}next"]),
-    ([f"x\rtoken: =fake-9f3a ", "next\n"],                            # after a "\r"
+    (["x\rtoken: =fake-9f3a ", "next\n"],                            # after a "\r"
      ["x", "token: *** next"]),
     ([f"{STAMP}a\r{STAMP}token: =fake-9f3a ", f"{STAMP}next\r", "\n"],
      [f"{STAMP}a", f"{STAMP}token: *** {STAMP}next"]),

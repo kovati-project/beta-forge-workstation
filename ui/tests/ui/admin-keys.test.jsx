@@ -17,7 +17,7 @@ const generated = (api) => api.callsTo('/api/keys/generate', 'POST')
 
 async function openAdminKeys() {
   const view = await renderPage('/admin');
-  await click(view.api, within(view.container).getByRole('button', { name: /^API Keys/ }));
+  await click(view.api, within(view.container).getByRole('tab', { name: /^API Keys/ }));
   return view;
 }
 
