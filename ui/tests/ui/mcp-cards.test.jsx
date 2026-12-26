@@ -1,0 +1,177 @@
+// Expose > MCP servers: a test result stays until its own timer, not an older
+// test's; no timer of the panel outlives it; busy buttons keep the focus.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { act, fireEvent, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buttonState, fakePollTimers, renderPage, settle } from './helpers.jsx';
+import { reply } from '../../tools/mock-api/index.js';
+import * as d from '../../tools/mock-api/data.js';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+const RESULT_MS = 10000;
+const TEST = '/api/mcp/test';
+
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+};
+
+async function open(overrides) {
+  const view = await renderPage('/expose', { overrides });
+  const card = (name = 'mcp-filesystem') => [...view.container.querySelectorAll('.mcp-card')]
+    .find((c) => c.textContent.includes(name));
+  const testButton = (name) => within(card(name)).getByRole('button', { name: /^(Test|Testing…)$/ });
+  const result = (name) => card(name).querySelector('.test-result')?.textContent ?? null;
+  const toggle = (name) => card(name).querySelector('.toggle-btn');
+  return { ...view, card, testButton, result, toggle };
+}
+
+const click = async (api, el) => {
+  await act(async () => { fireEvent.click(el); });
+  await settle(api);
+};
+
+const advance = async (ms) => {
+  await act(async () => { vi.advanceTimersByTime(ms); });
+};
+
+describe('Expose > MCP servers: test results', () => {
+  it("an older test's timer does not clear a newer result", async () => {
+    fakePollTimers();
+    let n = 0;
+    const t = await open({
+      [`POST ${TEST}`]: (r) => {
+        n += 1;
+        return n === 1 ? d.mcpTest(r.query.get('name')) : reply(502, { detail: 'second test failed' });
+      },
+    });
+    await click(t.api, t.testButton());
+    expect(t.result()).toMatch(/up on port 3100/);
+
+    await advance(6000);
+    await click(t.api, t.testButton());
+    expect(t.result()).toMatch(/second test failed/);
+
+    // The first test's timer was due here.
+    await advance(5000);
+    expect(t.result()).toMatch(/second test failed/);
+
+    // The second test's own timer clears it.
+    await advance(RESULT_MS);
+    expect(t.result()).toBeNull();
+  });
+
+  it('a new test drops the last result while it runs', async () => {
+    const held = deferred();
+    let n = 0;
+    const t = await open({
+      [`POST ${TEST}`]: (r) => {
+        n += 1;
+        return n === 1 ? d.mcpTest(r.query.get('name')) : held.promise;
+      },
+    });
+    await click(t.api, t.testButton());
+    expect(t.result()).toMatch(/up on port 3100/);
+    await act(async () => { fireEvent.click(t.testButton()); });
+    expect(t.result()).toBeNull();
+    expect(t.testButton().textContent).toBe('Testing…');
+    await act(async () => { held.resolve({ ...d.mcpTest('mcp-filesystem'), message: 'second' }); });
+    await settle(t.api);
+    expect(t.result()).toMatch(/second/);
+  });
+
+  it('clears its result timer on unmount', async () => {
+    const t = await open();
+    const set = vi.spyOn(globalThis, 'setTimeout');
+    await click(t.api, t.testButton());
+    expect(t.result()).toMatch(/up on port 3100/);
+    const ids = set.mock.results
+      .filter((_, i) => set.mock.calls[i][1] === RESULT_MS)
+      .map((r) => r.value);
+    expect(ids).toHaveLength(1);
+    const cleared = vi.spyOn(globalThis, 'clearTimeout');
+    t.unmount();
+    expect(cleared.mock.calls.map((c) => c[0])).toContain(ids[0]);
+  });
+
+  it('a test that answers after unmount starts no timer', async () => {
+    const held = deferred();
+    const t = await open({ [`POST ${TEST}`]: () => held.promise });
+    await act(async () => { fireEvent.click(t.testButton()); });
+    t.unmount();
+    const set = vi.spyOn(globalThis, 'setTimeout');
+    await act(async () => { held.resolve(d.mcpTest('mcp-filesystem')); });
+    await act(async () => { await new Promise((r) => { setTimeout(r, 50); }); });
+    expect(set.mock.calls.filter((c) => c[1] === RESULT_MS)).toHaveLength(0);
+  });
+});
+
+describe('Expose > MCP servers: busy buttons keep the focus', () => {
+  it('Test is busy, not disabled, while its test runs; the other cards wait', async () => {
+    const held = deferred();
+    const t = await open({ [`POST ${TEST}`]: () => held.promise });
+    const button = t.testButton();
+    button.focus();
+    await act(async () => { fireEvent.click(button); });
+    expect(buttonState(button)).toBe('busy');
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(document.activeElement).toBe(button);
+    expect(buttonState(t.testButton('mcp-fetch'))).toBe('disabled');
+    // A click while busy sends nothing more.
+    await act(async () => { fireEvent.click(button); });
+    expect(t.api.callsTo(TEST, 'POST')).toHaveLength(1);
+
+    await act(async () => { held.resolve(d.mcpTest('mcp-filesystem')); });
+    await settle(t.api);
+    expect(buttonState(button)).toBe('ready');
+    expect(buttonState(t.testButton('mcp-fetch'))).toBe('ready');
+  });
+
+  it('the switch is busy, not disabled, while its stop runs', async () => {
+    const STOP = '/api/services/mcp-filesystem/stop';
+    const held = deferred();
+    const t = await open({ [`POST ${STOP}`]: () => held.promise });
+    const toggle = t.toggle();
+    toggle.focus();
+    await click(t.api, toggle);
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Stop mcp-filesystem?' }))
+        .getByRole('button', { name: 'Stop' }));
+    });
+    expect(buttonState(toggle)).toBe('busy');
+    expect(toggle.getAttribute('aria-busy')).toBe('true');
+    await act(async () => { fireEvent.click(toggle); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(t.api.callsTo(STOP, 'POST')).toHaveLength(1);
+
+    await act(async () => { held.resolve({ status: 'stopping' }); });
+    await settle(t.api);
+    expect(buttonState(toggle)).toBe('ready');
+  });
+});
+
+// A busy switch is aria-disabled, not :disabled (it keeps the focus), so the
+// styles that mark it as not clickable must match aria-disabled too.
+describe('MCP switch styles', () => {
+  const css = readFileSync(join(process.cwd(), 'src/components/MCPServersSection.css'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map((m) => ({ selectors: m[1].split(',').map((x) => x.trim()), body: m[2] }));
+
+  it('a busy switch looks unavailable and does not light up on hover', () => {
+    const off = rules.find((r) => r.selectors.includes('.toggle-btn[aria-disabled="true"]'));
+    expect(off?.body).toMatch(/opacity\s*:/);
+    expect(off?.body).toMatch(/cursor\s*:\s*not-allowed/);
+    const hover = rules.filter((r) => r.selectors.some((x) => x.startsWith('.toggle-btn:hover')));
+    expect(hover.length).toBeGreaterThan(0);
+    for (const r of hover) {
+      for (const x of r.selectors) expect(x).toContain(':not([aria-disabled="true"])');
+    }
+  });
+});

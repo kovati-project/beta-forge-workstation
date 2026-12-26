@@ -93,13 +93,14 @@ describe('Expose > MCP servers: Test', () => {
       .filter((b) => /^Test(ing…)?$/.test(b.textContent));
 
     await click(api, within(card('mcp-fetch')).getByRole('button', { name: 'Test' }), { held: 1 });
-    expect(testButtons().map((b) => b.disabled)).toEqual([true, true, true, true]);
+    // The running one is busy and keeps the focus; the others wait.
+    expect(testButtons().map(buttonState)).toEqual(['disabled', 'disabled', 'disabled', 'busy']);
 
     await answerHeld(api, held, error(502, 'HTTP 401: the server rejected MCP_FETCH_TOKEN'));
     expect(card('mcp-fetch').querySelector('.test-result.error').textContent)
       .toBe('✗ HTTP 401: the server rejected MCP_FETCH_TOKEN');
     expect(container.querySelectorAll('.test-result')).toHaveLength(1);
-    expect(testButtons().map((b) => b.disabled)).toEqual([false, false, false, false]);
+    expect(testButtons().map(buttonState)).toEqual(['ready', 'ready', 'ready', 'ready']);
   });
 });
 

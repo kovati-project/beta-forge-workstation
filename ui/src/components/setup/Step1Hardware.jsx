@@ -55,7 +55,7 @@ export default function Step1Hardware({ onComplete, onData, hardware: stored }) 
       <div className="setup-step">
         <h2>Step 1: Hardware Detection</h2>
         <div className="error-box">
-          <p>⚠ GPU detection failed: {error}</p>
+          <p role="alert">⚠ GPU detection failed: {error}</p>
           <button onClick={() => setAttempt((n) => Math.max(n, 0) + 1)}>Retry</button>
         </div>
       </div>
@@ -87,7 +87,7 @@ export default function Step1Hardware({ onComplete, onData, hardware: stored }) 
             <h3>NVLink Topology</h3>
             {hardware.nvlink_pairs.map((pair, i) => (
               <p key={i} className="nvlink-item">
-                GPU {pair[0]} ↔ GPU {pair[1]} (56.25 GB/s)
+                GPU {pair[0]} ↔ GPU {pair[1]}
               </p>
             ))}
           </div>

@@ -274,7 +274,7 @@ def test_recommend_takes_the_whole_probe_answer(api):
     r = api.client.post("/api/setup/recommend", json=probed)
     assert r.status_code == 200, r.text
     assert r.json() == {"recommended": "inference-4gpu",
-                        "reason": "4 GPU(s), no NVLink, 96GiB VRAM"}
+                        "reason": "4 GPU(s), no NVLink, 96GiB VRAM", "missing_gpus": {}}
 
 
 @pytest.mark.parametrize("body, field", [

@@ -70,10 +70,14 @@ export const namingService = (name, message) => (message.includes(name) ? messag
 
 // The notice for an action that failed after the user had left; `doing` is
 // "deleting user ana". It does not say the action was not done: with no answer
-// (fetch rejects with a TypeError) it may have been.
-export const errorNotice = (doing, error) => (error instanceof TypeError
-  ? `Error ${doing}: ${asSentence(error.message)} It may or may not have been done.`
-  : `Error ${doing}: ${error.message}`);
+// (fetch rejects with a TypeError) it may have been. A save given up on
+// (`unanswered`, utils/saveLimit.js) is not called an error.
+export const errorNotice = (doing, error) => {
+  if (error.unanswered) return `Not confirmed, ${doing}: ${error.message}`;
+  return error instanceof TypeError
+    ? `Error ${doing}: ${asSentence(error.message)} It may or may not have been done.`
+    : `Error ${doing}: ${error.message}`;
+};
 
 // The 409 of an action that is refused because one is already running: the claim
 // of a service (loadout-manager/api/service_locks.py), the stack lock

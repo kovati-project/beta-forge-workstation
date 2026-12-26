@@ -119,7 +119,7 @@
   transition: all 0.15s ease;
 }
 
-.toggle-btn:hover:not(:disabled) {
+.toggle-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--cyan);
   color: var(--cyan);
 }
@@ -129,7 +129,9 @@
   color: var(--green);
 }
 
-.toggle-btn:disabled {
+/* aria-disabled: busy (a confirm, start or stop runs); it keeps the focus (BusyButton). */
+.toggle-btn:disabled,
+.toggle-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
