@@ -58,6 +58,16 @@ function addresses(container) {
   return [...links, ...written];
 }
 
+/** The addresses a section gives, rendered on its own. */
+function addressesOf(Section) {
+  const { container, unmount } = render(
+    <MemoryRouter><Section onNavigate={() => {}} /></MemoryRouter>,
+  );
+  const found = addresses(container);
+  unmount();
+  return found;
+}
+
 afterEach(cleanup);
 
 describe('help links', () => {
@@ -77,15 +87,8 @@ describe('help links', () => {
     expect(problem('/storage')).toBe('no route');
   });
 
-  const found = [];
   it.each(sections)('%s gives only addresses that open a page', (_name, Section) => {
-    const { container } = render(
-      <MemoryRouter><Section onNavigate={() => {}} /></MemoryRouter>,
-    );
-    for (const address of addresses(container)) {
-      found.push(address);
-      expect(problem(address), address).toBeNull();
-    }
+    for (const address of addressesOf(Section)) expect(problem(address), address).toBeNull();
   });
 
   it('Common Tasks cards open Help sections that exist', () => {
@@ -104,6 +107,7 @@ describe('help links', () => {
 
   it('found addresses to check', () => {
     // Common Tasks alone has a tag on every card.
+    const found = sections.flatMap(([, Section]) => addressesOf(Section));
     expect(found.length).toBeGreaterThanOrEqual(15);
   });
 });
