@@ -1696,7 +1696,7 @@ for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID= SUDO_GID=
     check "$s: as plain root, ownership is left alone"       bash -c '[ "$RC" = 0 ] && ! grep "chown" "$STUB_DOCKER_LOG" | grep -qv " 1000:1000 .*/data/n8n "'
 done
-run_in "$REPO" '' setup-storage-phase07.sh "PATH=$ISTUB:$STUB:$PATH"
+run_in "$REPO" '' setup-storage-phase07.sh "PATH=$ISTUB:$STUB:$PATH" SUDO_UID= SUDO_GID=
 check "phase07 storage: n8n belongs to uid 1000 only"        bash -c 'grep "chown.*/n8n" "$STUB_DOCKER_LOG" | grep -qv "^sudo chown -R 1000:1000 "; [ $? = 1 ]'
 check "phase07 storage: n8n does belong to uid 1000"         log_has "^sudo chown -R 1000:1000 $WORK/data/n8n $WORK/data/n8n-files\$"
 check "phase07 storage: the user gets every other folder"    log_has "^sudo chown -R 4242:4343 $WORK/data/datasets $WORK/data/checkpoints $WORK/data/notebooks $WORK/data/models $WORK/data/outputs $WORK/data/audio\$"
