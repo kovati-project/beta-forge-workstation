@@ -166,6 +166,72 @@ describe('Step 3: secrets are asked for once', () => {
     expect(api.callsTo(SECRETS, 'POST')).toHaveLength(1);
   });
 
+  const EMPTY = { keys: [], secrets: {}, kept: [], file: '/compose/.env' };
+  const stillAsked = (container) => {
+    const q = within(container);
+    expect(pageText(container)).not.toMatch(/nothing was changed/);
+    expect(q.getByRole('button', { name: /Next: Network/ }).disabled).toBe(true);
+    expect(q.getByRole('checkbox').checked).toBe(false);
+    expect(sessionStorage.getItem('setup_data')).not.toMatch(/mock-generated-secret/);
+  };
+
+  it('failure, then Retry returns empty: the backup is still asked for', async () => {
+    let calls = 0;
+    atStep(2, { profile: 'inference-huihui-fp8-dual' });
+    const { container, api } = await renderPage('/setup', {
+      overrides: {
+        ...incomplete,
+        [`POST ${SECRETS}`]: () => { calls += 1; return calls === 1 ? reply(502, { detail: 'bad gateway' }) : EMPTY; },
+      },
+    });
+    await click(api, within(container).getByRole('button', { name: 'Retry' }));
+    expect(pageText(container)).toMatch(/not known whether secrets were generated/);
+    stillAsked(container);
+  });
+
+  it.each([
+    ['before', [0, 1]],
+    ['after', [1, 0]],
+  ])('Back and forward during the request, the first answer %s the empty one', async (_name, order) => {
+    const release = [];
+    atStep(2, { profile: 'inference-huihui-fp8-dual' });
+    const api = createMockApi({
+      overrides: {
+        ...incomplete,
+        [`POST ${SECRETS}`]: () => {
+          const answer = release.length === 0 ? d.setupSecrets() : EMPTY;
+          return new Promise((resolve) => { release.push(() => resolve(answer)); });
+        },
+      },
+    });
+    window.fetch = api.fetch;
+    globalThis.fetch = api.fetch;
+    window.location.hash = '#/setup';
+    captureConsole();
+    const { container } = render(<AppProvider><App /></AppProvider>);
+    const press = async (name, held) => {
+      await act(async () => { fireEvent.click(within(container).getByRole('button', { name })); });
+      await settle(api, { held });
+    };
+    await settle(api, { held: 1 });
+    await press(/Back: Loadout/, 1);
+    await press(/Next: Secrets/, 2);
+    expect(release).toHaveLength(2);
+    for (const [done, i] of order.entries()) {
+      await act(async () => { release[i](); });
+      await settle(api, { held: 1 - done });
+    }
+    stillAsked(container);
+  });
+
+  it('a reload during the request: the empty answer does not drop the prompt', async () => {
+    atStep(2, { profile: 'inference-huihui-fp8-dual', secretsRequested: true });
+    const { container } = await renderPage('/setup', {
+      overrides: { ...incomplete, [`POST ${SECRETS}`]: () => EMPTY },
+    });
+    stillAsked(container);
+  });
+
   it('names the download after what it holds: the new values only', async () => {
     const blobs = [];
     const names = [];
