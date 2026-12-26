@@ -5,7 +5,7 @@ Current pages first; [historical](#historical) ones, whose commands you should n
 ## Deploying and upgrading
 
 - [Adapress: next deploy](runbooks/adapress-next-deploy.md): update the host from `5ab203c` to current `main` (one-time).
-- [Adapress catch-up upgrade](runbooks/adapress-catchup-2026-12.md): take the host to `5ab203c`; the next deploy continues from its step 14 (one-time).
+- [Adapress catch-up upgrade](runbooks/adapress-catchup-2026-12.md): steps 0–14 are done on `adapress`, do not re-run them; kept for the details of steps 15–20, which the next deploy cites.
 - [Releasing](releasing.md): versions, tags and changelog entries.
 
 ## Day-to-day operations
@@ -34,7 +34,7 @@ Current pages first; [historical](#historical) ones, whose commands you should n
 
 ## Reference
 
-- [Architecture diagram](kovati-architecture.drawio): open with draw.io.
+- [Architecture diagram](kovati-architecture.drawio): open with draw.io. Some labels are dated (Ollama, Authentik "planned", OpenHands "planned").
 - [Validation reports](validation/): dated `TASK-NNN` check results; records, not instructions.
 
 ## Historical

@@ -9,8 +9,12 @@ Run everything by hand as `kasemo`, on the host. Run `git` and the repo scripts
 **without** `sudo` unless a command shows it.
 
 The commands were checked against the code at `5ab203c`. The host facts come from
-an earlier read-only check and were not re-checked: step 0 does that. None of
-the steps has been run on this host.
+an earlier read-only check and were not re-checked: step 0 does that.
+
+**Steps 0 to 14 are done on this host: do not run them again.** A
+[read-only host check on 2026-12-25 at 16:30 UTC](https://github.com/kovati-project/beta-forge-workstation/issues/75#issuecomment-8071143693)
+found it at `5ab203c`, with the browser account checks still open and steps 16 to 20
+not run.
 
 **After step 14**, continue with [the next deploy](adapress-next-deploy.md): it combines
 steps 15 to 20 with the update to current `main`.
