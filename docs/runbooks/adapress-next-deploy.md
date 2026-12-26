@@ -614,8 +614,9 @@ systemctl list-timers 'ai-workstation-*' --no-pager
 
 Expect no failures and `exit=0` twice. The three PostgreSQL containers, `qdrant` and
 `qdrant-init-permissions` stay `RECREATE` until step 14; no other line says `RECREATE`. The
-backup prints `Synced to MinIO: local/backups/<run>/`; if it warns about the alias `local`
-instead, run `bash scripts/setup-minio-buckets.sh --check` and back up again.
+backup prints `Synced to MinIO: local/backups/<run>/`. It saves a lost alias `local` again by
+itself; if it says there is `NO MinIO copy`, run `bash scripts/setup-minio-buckets.sh --check`
+and back up again.
 
 The health check's last section, just before its `Summary:`, is now `Backups:`. The check (also
 from its 6-hourly unit) fails on a failed or overdue backup or a stopped timer (#583). Expect

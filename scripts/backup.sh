@@ -24,6 +24,11 @@
 #                 still archived (each copy separately when there are several),
 #                 and a missing volume or an archive that cannot be made is
 #                 listed as skipped, with the reason.
+#                 The MinIO copy of a run is judged like a core volume: once the
+#                 minio container exists (any state), a copy that cannot be made is
+#                 a failure (minio-sync); without one it is SKIPPED. A lost mc
+#                 alias (recreating the container drops it) is saved again. A
+#                 minio-sync failure does not stop the pruning of old local runs.
 #             1 = at least one backup/verification step failed, or nothing was
 #                 backed up at all
 #             2 = bad usage / missing prerequisite (docker, free disk space)
@@ -63,6 +68,9 @@
 # datasets archive and the new manifest are copied to MinIO. A failed datasets
 # step (or an invalid setting) still ends in exit 1 but does not stop the
 # pruning; in mode 'datasets', where it is the whole run, it does.
+#
+# While files are being copied to MinIO, in any mode, the manifest reads as
+# "incomplete" too, so a run killed outright then is never a success.
 
 set -Eeuo pipefail
 
@@ -88,6 +96,7 @@ source "$SCRIPT_DIR/lib/optional-services.sh"   # service_disabled (DISABLED_SER
 # Results, reported in the summary and reflected in the exit code
 FAILED=()
 SKIPPED=()
+WARNINGS=() # "WARNING <name>: <what>": archived, but not exactly as on disk (not a failure)
 COPIES=()   # "<archive> <- volume <name>" where one source has several volumes
 CREATED=0
 # The datasets step of mode 'all', which runs after everything else (see below)
@@ -95,6 +104,8 @@ DATASETS_PENDING=""   # the manifest's Skipped line while the archive is not mad
 DATASETS_STEP=""      # "archive", "upload" or "report" while that step runs; read by on_exit
 DATASETS_INVALID=0    # 1: BACKUP_INCLUDE_DATASETS has an unusable value
 DATASETS_CONTAINER="ai-backup-datasets-$DATE-$$"
+# "files" while this run's MinIO copy is owed, "report" while its manifest is uploaded
+MINIO_STEP=""
 # Why this run has no docker-env, for the manifest's Secrets note
 case "$BACKUP_MODE" in
     all|configs) NO_ENV_COPY="the run stopped before copying it" ;;
@@ -123,7 +134,9 @@ BACKUP_PROMETHEUS=1 also archives the Prometheus TSDB (skipped by default: it
 is the bulk of every nightly backup, and a tar of a live TSDB is not
 crash-consistent).
 
-Writes $BACKUP_ROOT/<YYYYmmdd-HHMMSS>/: one archive per source plus MANIFEST.txt.
+Writes $BACKUP_ROOT/<YYYYmmdd-HHMMSS>/: one archive per source plus MANIFEST.txt,
+and copies them to the MinIO bucket 'backups' when the minio container exists (its
+mc alias is saved again if it was lost). A copy that cannot be made is a failure.
 Exit: 0 ok, 1 something failed, 2 bad usage or missing prerequisite.
 USAGE
 }
@@ -230,6 +243,11 @@ manifest_body() {
             if [ "${#SKIPPED[@]}" -gt 0 ]; then printf '%s\n' "${SKIPPED[@]}"; fi
             if [ -n "$DATASETS_PENDING" ]; then echo "$DATASETS_PENDING"; fi
         fi
+        if [ "${#WARNINGS[@]}" -gt 0 ]; then
+            echo ""
+            echo "## Warnings (not a failure)"
+            printf '%s\n' "${WARNINGS[@]}"
+        fi
         if [ "${#FAILED[@]}" -gt 0 ]; then
             echo ""
             echo "## FAILED"
@@ -255,10 +273,12 @@ manifest_body() {
         echo ""
         # The API and health checks (loadout-manager/api/backup.py) count a run as a
         # success only with this exact heading, else as incomplete. So while the
-        # datasets are owed it is worded differently: a run killed outright then
-        # (power loss, OOM, SIGKILL) never reads as a success.
-        if [ -n "$DATASETS_PENDING" ]; then
+        # datasets or a MinIO copy are owed it is worded differently: a run killed
+        # outright then (power loss, OOM, SIGKILL) never reads as a success.
+        if [ -n "$DATASETS_PENDING" ] || [ "$DATASETS_STEP" = "upload" ]; then
             echo "## Restore steps (run NOT finished: the datasets are still owed)"
+        elif [ "$MINIO_STEP" = "files" ]; then
+            echo "## Restore steps (run NOT finished: the MinIO copy is still owed)"
         else
             echo "## Restore Instructions"
         fi
@@ -331,8 +351,8 @@ write_manifest() {
 }
 
 # Replace a manifest that is already in place, and only by a complete one. The
-# datasets step needs this: the disk it may have filled must not cost the core
-# backup its manifest, as writing over the file would.
+# MinIO and datasets steps need this: a disk that is full by then must not cost the
+# core backup its manifest, as writing over the file would.
 update_manifest() {
     local tmp="$BACKUP_DIR/.MANIFEST.txt.new" body
     body=$(manifest_body)
@@ -340,44 +360,54 @@ update_manifest() {
         return 0
     fi
     rm -f "$tmp" || true
-    log_error "Could not update $manifest; it still describes the run before the datasets step ended"
+    log_error "Could not update $manifest; it still describes the run as it was before the last step"
     return 1
 }
 
-# The script stopped (timeout, Ctrl-C, an unexpected error) while the datasets
-# were still owed: before their step or during it. The core backup and its
-# manifest stay; the datasets are marked FAILED.
-abort_datasets_step() {
-    local name=datasets
+# The script stopped (timeout, Ctrl-C, an unexpected error) after the manifest was
+# written, with a MinIO copy or the datasets still owed. The core backup and its
+# manifest stay; what was not finished is marked FAILED. Nothing is removed from
+# MinIO: a cut-off upload never becomes an object (MC_PIPE_SH), so one that is
+# there is complete, also when the signal only reached this script and the upload
+# went on to its end.
+abort_unfinished_run() {
+    local names=() name
     trap '' INT TERM    # a second signal must not stop the cleanup
+    if [ -n "$MINIO_STEP" ]; then names+=(minio-sync); fi
     if [ "$DATASETS_STEP" = "upload" ] || [ "$DATASETS_STEP" = "report" ]; then
-        name=datasets-minio-sync
-    else
+        names+=(datasets-minio-sync)
+    elif [ -n "$DATASETS_PENDING$DATASETS_STEP" ]; then
         # The container runs under dockerd and would go on filling the disk
         docker kill "$DATASETS_CONTAINER" >/dev/null 2>&1 || true
         rm -f "$BACKUP_DIR/datasets.tar.gz.partial"
+        names+=(datasets)
     fi
-    log_error "backup.sh stopped before the datasets step finished ($name marked FAILED)"
+    MINIO_STEP=""
     DATASETS_PENDING=""
-    [[ " ${FAILED[*]} " == *" $name "* ]] || FAILED+=("$name")
+    DATASETS_STEP=""
+    for name in "${names[@]}"; do
+        log_error "backup.sh stopped before it finished ($name marked FAILED)"
+        [[ " ${FAILED[*]} " == *" $name "* ]] || FAILED+=("$name")
+    done
     update_manifest || true
-    # A cut-off upload can leave a shorter object under the archive's name. Done
-    # last, so a MinIO that hangs cannot keep the failure out of the manifest.
-    if [ "$DATASETS_STEP" = "upload" ]; then
-        docker exec "$MINIO_CONTAINER" mc rm --force "local/backups/$DATE/datasets.tar.gz" >/dev/null 2>&1 || true
-    fi
 }
 
 # If anything aborts the script from here on (an unexpected error under set -e,
 # SIGTERM from systemd, Ctrl-C), remove the archive that was being written and
 # still leave a MANIFEST.txt marking the run FAILED, so a partial run never
 # looks like a good backup and retention never runs. Once the manifest is written,
-# only the datasets of mode 'all' can still be left undone.
+# only the MinIO copy and the datasets of mode 'all' can still be left undone.
 IN_PROGRESS=""
+CHECKPOINTS_TMP=""
 ERR_LINE=""
 on_exit() {
     local rc=$?
     trap - EXIT
+    if [ -n "$CHECKPOINTS_TMP" ]; then
+        # stopped while archiving the checkpoints: show what find and tar said
+        cat "$CHECKPOINTS_TMP/find.err" "$CHECKPOINTS_TMP/tar.err" >&2 2>/dev/null || true
+        rm -rf "${CHECKPOINTS_TMP:?}"
+    fi
     if [ "$MANIFEST_WRITTEN" -eq 0 ]; then
         [ "$rc" -eq 0 ] && rc=1
         log_error "backup.sh aborted (exit $rc${ERR_LINE:+, near line $ERR_LINE}); marking this run FAILED"
@@ -386,9 +416,9 @@ on_exit() {
         fi
         FAILED+=("aborted")
         write_manifest || log_error "Could not write $manifest"
-    elif [ -n "$DATASETS_PENDING$DATASETS_STEP" ]; then
+    elif [ -n "$MINIO_STEP$DATASETS_PENDING$DATASETS_STEP" ]; then
         [ "$rc" -eq 0 ] && rc=1
-        abort_datasets_step
+        abort_unfinished_run
     fi
     exit "$rc"
 }
@@ -719,11 +749,126 @@ backup_directory() {
     # tar exit 1 = "file changed as we read it": archive is usable
     if [ "$rc" -eq 1 ]; then
         log_warn "Files changed while archiving $name"
+        WARNINGS+=("WARNING $name: files changed while being read (tar exit 1); their archived copy may be inconsistent")
     elif [ "$rc" -ne 0 ]; then
         log_error "Failed to backup directory: $name"
         rm -f "$file"
         FAILED+=("$name")
         return 0
+    fi
+
+    finish_archive "$file" "$name"
+}
+
+# Recent training checkpoints: the files under $DATA_ROOT/checkpoints changed in
+# the last 7 days. A training job may write them, or rotate (remove or rename)
+# old ones, while this runs. Neither fails the backup; both go to "## Warnings"
+# in the manifest:
+#   tar exit 1 ("file changed as we read it"): the archive is usable, as in
+#     backup_directory, but that file's copy may be inconsistent.
+#   a file find listed that tar no longer finds ("Cannot stat: No such file or
+#     directory", tar exit 2; "File removed before we read it", exit 1): it is
+#     not in the archive (it was removed, or renamed after it was listed).
+# An exit other than 0 is accepted only with the messages that prove it was
+# one of those (an exit with no messages, e.g. because the temporary
+# filesystem was full, fails). Any other error, tar's "File shrank ...; padding
+# with zeros" included, fails the source, and so does an archive that holds
+# none of the listed files.
+backup_checkpoints() {
+    local src="$DATA_ROOT/checkpoints" name=recent-checkpoints
+    local file="$BACKUP_DIR/recent-checkpoints.tar.gz"
+    local list find_err tar_err find_rc=0 tar_rc=0 listed changed removed what=""
+    local why=""
+
+    [ -d "$src" ] || return 0
+    if [ -z "$(find "$src" -type f -mtime -7 -print -quit 2>/dev/null)" ]; then
+        log_warn "No checkpoints modified in the last 7 days (skipping)"
+        SKIPPED+=("SKIPPED $name: none modified in the last 7 days")
+        return 0
+    fi
+
+    log_step "Backing up recent training checkpoints..."
+    if ! CHECKPOINTS_TMP=$(mktemp -d); then
+        CHECKPOINTS_TMP=""
+        log_error "Failed to backup checkpoints: could not create a temporary directory"
+        FAILED+=("$name")
+        return 0
+    fi
+    list="$CHECKPOINTS_TMP/list"
+    find_err="$CHECKPOINTS_TMP/find.err"
+    tar_err="$CHECKPOINTS_TMP/tar.err"
+    IN_PROGRESS=$file
+    # C locale: the messages below are matched as text
+    LC_ALL=C find "$src" -type f -mtime -7 -print0 > "$list" 2> "$find_err" || find_rc=$?
+    LC_ALL=C tar czf "$file" --null -T "$list" 2> "$tar_err" || tar_rc=$?
+    cat "$find_err" "$tar_err" >&2
+
+    # tar and find may print themselves with their path (e.g. /usr/bin/tar:)
+    local re_gone=': Cannot stat: No such file or directory$'
+    local re_removed=': File removed before we read it$'
+    local re_changed=': file changed as we read it$'
+    local re_find_gone='^[^ ]*find: .*: No such file or directory$'
+    local re_leading='^[^ ]*tar: Removing leading .* from [a-z ]*$'
+    local re_exiting='^[^ ]*tar: Exiting with failure status due to previous errors$'
+    changed=$(grep -c -e "$re_changed" "$tar_err" || true)
+    removed=$(grep -c -e "$re_gone" -e "$re_removed" "$tar_err" || true)
+    listed=$(($(tr -cd '\0' < "$list" | wc -c)))
+
+    if [ "$find_rc" -eq 1 ]; then
+        # only "No such file or directory" (a directory rotated away while listed)
+        if ! grep -q -e "$re_find_gone" "$find_err" ||
+           grep -q -v -e "$re_find_gone" "$find_err"; then
+            why="find exit 1 without only 'No such file or directory' messages"
+        fi
+    elif [ "$find_rc" -ne 0 ]; then
+        why="find exit $find_rc"
+    fi
+    # The list is whole only if it ends with a NUL (a full disk cuts it off)
+    if [ -z "$why" ] && [ -s "$list" ] && [ "$(tail -c 1 "$list" | tr '\0' 'z')" != z ]; then
+        why="the file list was cut off"
+    fi
+    if [ -z "$why" ]; then
+        case "$tar_rc" in
+            0|1) ;;
+            2)
+                if [ "$(grep -c -e "$re_gone" "$tar_err" || true)" -eq 0 ] ||
+                   grep -q -v -e "$re_gone" -e "$re_removed" -e "$re_changed" \
+                           -e "$re_leading" -e "$re_exiting" "$tar_err" ||
+                   ! grep -q -e "$re_exiting" <<<"$(tail -n 1 "$tar_err")"; then
+                    why="tar exit 2 not explained by files removed while it ran"
+                fi ;;
+            *) why="tar exit $tar_rc" ;;
+        esac
+    fi
+    if [ -z "$why" ] && [ "$removed" -ge "$listed" ]; then
+        why="none of the $listed listed files was archived (moved or removed during the backup)"
+    fi
+
+    rm -rf "${CHECKPOINTS_TMP:?}"
+    CHECKPOINTS_TMP=""
+
+    if [ -n "$why" ]; then
+        log_error "Failed to backup checkpoints: $why"
+        rm -f "$file"
+        IN_PROGRESS=""
+        FAILED+=("$name")
+        return 0
+    fi
+
+    if [ "$changed" -gt 0 ]; then
+        what="$changed file(s) changed while being read, their archived copy may be inconsistent"
+    elif [ "$tar_rc" -eq 1 ] && [ "$removed" -eq 0 ]; then
+        what="files changed while being read (tar exit 1), their archived copy may be inconsistent"
+    fi
+    if [ "$removed" -gt 0 ]; then
+        what="${what:+$what; }$removed file(s) removed or renamed after they were listed, not in the archive"
+    fi
+    if [ "$find_rc" -eq 1 ]; then
+        what="${what:+$what; }a directory was removed or renamed while being listed, its files are not in the archive"
+    fi
+    if [ -n "$what" ]; then
+        log_warn "Checkpoints changed during the backup: $what"
+        WARNINGS+=("WARNING $name: $what")
     fi
 
     finish_archive "$file" "$name"
@@ -939,22 +1084,7 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "configs" ]; then
     backup_directory "$DATA_ROOT/models/comfyui/loras" "lora-adapters"
 
     # Training checkpoints (selective — last 7 days only)
-    if [ -d "$DATA_ROOT/checkpoints" ]; then
-        if [ -n "$(find "$DATA_ROOT/checkpoints" -type f -mtime -7 -print -quit 2>/dev/null)" ]; then
-            log_step "Backing up recent training checkpoints..."
-            IN_PROGRESS="$BACKUP_DIR/recent-checkpoints.tar.gz"
-            if find "$DATA_ROOT/checkpoints" -type f -mtime -7 -print0 | tar czf "$BACKUP_DIR/recent-checkpoints.tar.gz" --null -T -; then
-                finish_archive "$BACKUP_DIR/recent-checkpoints.tar.gz" "recent-checkpoints"
-            else
-                log_error "Failed to backup checkpoints (they may be large)"
-                rm -f "$BACKUP_DIR/recent-checkpoints.tar.gz"
-                FAILED+=("recent-checkpoints")
-            fi
-        else
-            log_warn "No checkpoints modified in the last 7 days (skipping)"
-            SKIPPED+=("SKIPPED recent-checkpoints: none modified in the last 7 days")
-        fi
-    fi
+    backup_checkpoints
 
     echo ""
 fi
@@ -1033,54 +1163,159 @@ if [ "$CREATED" -eq 0 ] && [ "${#FAILED[@]}" -eq 0 ]; then
 fi
 if [ "$DATASETS_INVALID" -eq 1 ]; then FAILED+=("datasets"); fi
 
-# Generate backup manifest (before the MinIO sync so it is mirrored too)
-write_manifest
-
-# Sync backups to MinIO (if available). The only mc is the one inside the minio
-# container (docker/minio/Dockerfile; there is no host install), with an alias
-# named "local" that scripts/setup-minio-buckets.sh sets up. Archives are
+# Sync backups to MinIO. The only mc is the one inside the minio container
+# (docker/minio/Dockerfile; there is no host install), with an alias named "local"
+# (scripts/setup-minio-buckets.sh; saved again here when lost). Archives are
 # streamed in with `mc pipe` rather than docker-cp'd: a copy would first land
 # in the container's writable layer, doubling the disk a large run needs.
-# The MinIO password is never read or printed here; mc uses its saved alias.
+# The MinIO password is never read or printed here.
 MINIO_CONTAINER="${MINIO_CONTAINER:-minio}"
 MINIO_AVAILABLE=0   # the sync can be tried (the datasets step uses it again)
 MINIO_SYNCED=0
 
+# The alias lives in the container (MC_CONFIG_DIR=/tmp/.mc), so recreating MinIO
+# drops it. It is saved again from the keys the server itself runs with: they stay
+# inside the container and reach mc on stdin, never on a command line (#407).
+read -r -d '' MC_ALIAS_SH <<'SH' || true
+mc alias set local http://localhost:9000 >/dev/null 2>&1 <<KEYS
+$MINIO_ROOT_USER
+$MINIO_ROOT_PASSWORD
+KEYS
+SH
+
+# Runs inside the minio container: <target> <size in bytes>, the file on stdin.
+# `mc pipe` completes the object when its input ends, also when only the docker CLI
+# died (Ctrl-C, systemd stop), as the process in the container lives on. So mc reads
+# a fifo that this shell holds open: it sees the end only after the whole size has
+# arrived, and is killed first when it has not.
+read -r -d '' MC_PIPE_SH <<'SH' || true
+d=$(mktemp -d) || exit 1
+trap 'rm -rf "$d"' EXIT
+mkfifo "$d/in" || exit 1
+mc pipe "$1" < "$d/in" &
+pid=$!
+trap 'kill -9 "$pid" 2>/dev/null; exit 1' HUP INT TERM
+exec 3> "$d/in"
+# tee writes to fd 3, never opening the fifo again (that open would hang if mc had
+# already given up); /dev/fd/4 is the pipe to wc
+n=$(tee /dev/fd/4 4>&1 >&3 3>&- | wc -c)
+if ! [ "$n" -eq "$2" ]; then
+    # The docker CLI is usually gone by now: a write to it must not end this shell,
+    # which would skip the EXIT trap and leave the temporary directory behind
+    trap '' PIPE
+    kill -9 "$pid" 2>/dev/null
+    wait "$pid"
+    echo "upload stopped after $n of $2 bytes; no object was stored" >&2
+    exit 1
+fi
+exec 3>&-
+wait "$pid"
+SH
+
 # Stream one file of this run into MinIO
 minio_upload() {
-    docker exec -i "$MINIO_CONTAINER" mc pipe "local/backups/$DATE/$(basename "$1")" < "$1"
+    local size
+    size=$(stat -c %s "$1") || return 1
+    docker exec -i "$MINIO_CONTAINER" sh -c "$MC_PIPE_SH" sh "local/backups/$DATE/$(basename "$1")" "$size" < "$1"
+}
+
+minio_skip() {
+    log_warn "$1 (skipping sync)"
+    SKIPPED+=("SKIPPED minio-sync: $1")
+}
+
+# Is MinIO part of this backup? Judged like a core volume: a container that exists,
+# in any state, means MinIO is deployed, so a copy that cannot be made fails the
+# run; a host that never created it has nothing to copy to. Sets MINIO_STEP=files
+# when the copy is to be made.
+check_minio_container() {
+    local deployed=0
+
+    if ! command -v docker &>/dev/null; then
+        minio_skip "docker is not installed"
+    elif [ "$(docker inspect -f '{{.State.Running}}' "$MINIO_CONTAINER" 2>/dev/null || true)" = "true" ]; then
+        MINIO_STEP=files
+    else
+        container_exists_any "$MINIO_CONTAINER" || deployed=$?
+        if [ "$deployed" -eq 1 ]; then
+            minio_skip "MinIO container '$MINIO_CONTAINER' is not running: it was never created (service not deployed)"
+        elif [ "$deployed" -eq 2 ] && { [ "$BACKUP_MODE" = "configs" ] || [ "$BACKUP_MODE" = "models" ]; } \
+                && ! docker info &>/dev/null; then
+            # These two modes work without docker
+            minio_skip "docker cannot be reached, so MinIO was not looked for"
+        else
+            log_error "MinIO container '$MINIO_CONTAINER' is not running (or docker could not say): this run has NO MinIO copy (local backup is intact)"
+            FAILED+=("minio-sync")
+        fi
+    fi
+}
+
+# Does mc's alias work? If not, save it again and look once more. mc's own output
+# is dropped: it is about keys.
+minio_alias_ready() {
+    docker exec "$MINIO_CONTAINER" mc ls local &>/dev/null && return 0
+    log_warn "MinIO alias 'local' does not work in '$MINIO_CONTAINER' (recreating the container drops it): saving it again"
+    docker exec "$MINIO_CONTAINER" sh -c "$MC_ALIAS_SH" \
+        && docker exec "$MINIO_CONTAINER" mc ls local &>/dev/null
 }
 
 echo -e "${BLUE}MinIO Sync:${NC}"
 if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
     log_warn "BACKUP_ONLY_VOLUMES is set (skipping MinIO sync)"
-elif ! command -v docker &>/dev/null \
-   || [ "$(docker inspect -f '{{.State.Running}}' "$MINIO_CONTAINER" 2>/dev/null || true)" != "true" ]; then
-    log_warn "MinIO container '$MINIO_CONTAINER' is not running (skipping sync)"
-elif ! docker exec "$MINIO_CONTAINER" mc ls local &>/dev/null; then
-    log_warn "MinIO alias 'local' is not configured in '$MINIO_CONTAINER' (skipping sync; run scripts/setup-minio-buckets.sh)"
 else
-    log_step "Syncing backup to MinIO..."
-    MINIO_AVAILABLE=1
+    check_minio_container
+fi
+
+# Generate backup manifest, before anything is asked of MinIO, so that a MinIO
+# that hangs cannot cost the run its manifest
+write_manifest
+
+if [ "$MINIO_STEP" = "files" ]; then
     minio_failed=()
-    for f in "$BACKUP_DIR"/*; do
-        [ -f "$f" ] || continue
-        # Secrets stay out of the object store (see the manifest's Secrets note)
-        [ "$(basename "$f")" = "docker-env" ] && continue
-        if ! minio_upload "$f"; then
-            log_error "  MinIO upload failed: $(basename "$f")"
-            minio_failed+=("$(basename "$f")")
-        fi
-    done
-    if [ "${#minio_failed[@]}" -eq 0 ]; then
-        log_step "  → Synced to MinIO: local/backups/$DATE/"
-        MINIO_SYNCED=1
+    minio_problem=""   # why nothing can be copied at all
+    if ! minio_alias_ready; then
+        minio_problem="MinIO alias 'local' could not be saved in '$MINIO_CONTAINER': this run has NO MinIO copy (local backup is intact; 'bash scripts/setup-minio-buckets.sh --check' shows why)"
+    elif ! docker exec "$MINIO_CONTAINER" mc ls local/backups &>/dev/null; then
+        # Every upload would fail, one "upload failed" line each, without saying why
+        minio_problem="MinIO bucket 'backups' is missing or cannot be listed in '$MINIO_CONTAINER': this run has NO MinIO copy (local backup is intact). Create it with: bash scripts/setup-minio-buckets.sh"
+    fi
+    if [ -z "$minio_problem" ]; then
+        log_step "Syncing backup to MinIO..."
+        MINIO_AVAILABLE=1
+        for f in "$BACKUP_DIR"/*; do
+            [ -f "$f" ] || continue
+            # Secrets stay out of the object store (see the manifest's Secrets note).
+            # The manifest goes last, when it says how the others went.
+            case "$(basename "$f")" in docker-env|MANIFEST.txt) continue ;; esac
+            if ! minio_upload "$f"; then
+                log_error "  MinIO upload failed: $(basename "$f")"
+                minio_failed+=("$(basename "$f")")
+            fi
+        done
+        if [ "${#minio_failed[@]}" -gt 0 ]; then FAILED+=("minio-sync"); fi
+        MINIO_STEP=report
     else
-        # mc is configured, so a failed upload means no offsite copy: not a silent warning
-        log_error "MinIO sync failed for ${#minio_failed[@]} file(s) (local backup is intact)"
+        log_error "$minio_problem"
         FAILED+=("minio-sync")
-        # Re-write the local manifest so the run is recorded as failed
-        write_manifest
+        MINIO_STEP=""
+    fi
+    update_manifest || FAILED+=("manifest")
+
+    if [ "$MINIO_STEP" = "report" ]; then
+        if ! minio_upload "$manifest"; then
+            log_error "  MinIO upload failed: MANIFEST.txt"
+            minio_failed+=("MANIFEST.txt")
+            [[ " ${FAILED[*]} " == *" minio-sync "* ]] || FAILED+=("minio-sync")
+            update_manifest || true
+        fi
+        if [ "${#minio_failed[@]}" -eq 0 ]; then
+            log_step "  → Synced to MinIO: local/backups/$DATE/"
+            MINIO_SYNCED=1
+        else
+            # mc works, so a failed upload means no offsite copy: not a silent warning
+            log_error "MinIO sync failed for ${#minio_failed[@]} file(s) (local backup is intact)"
+        fi
+        MINIO_STEP=""
     fi
 fi
 
@@ -1088,14 +1323,20 @@ echo ""
 
 # Cleanup old local backups (keep last 30 days). Only timestamped run
 # directories directly under BACKUP_ROOT are eligible, and nothing is pruned
-# when this run failed (don't trade good old backups for a bad new one). The
-# optional datasets of mode 'all' are not part of that: keeping every old run
-# because of them would leave a full disk full.
+# when this run failed to back something up (don't trade good old backups for a
+# bad new one). The optional datasets of mode 'all' are not part of that, and
+# neither is the MinIO copy (minio-sync), which leaves the local run complete:
+# keeping every old run because of them would fill the disk. The MinIO copies are
+# pruned only after a complete sync, below.
 echo -e "${BLUE}Cleanup:${NC}"
 RUN_DIR_GLOB='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
+local_failures=0
+for name in "${FAILED[@]}"; do
+    [ "$name" = "minio-sync" ] || local_failures=$((local_failures + 1))
+done
 if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
     log_warn "BACKUP_ONLY_VOLUMES is set (skipping pruning)"
-elif [ "$((${#FAILED[@]} - DATASETS_INVALID))" -eq 0 ]; then
+elif [ "$((local_failures - DATASETS_INVALID))" -eq 0 ]; then
     log_step "Removing backups older than 30 days..."
     # -mindepth 1: never BACKUP_ROOT itself; -name: only <YYYYmmdd-HHMMSS> run
     # directories; never this run's directory.
@@ -1142,6 +1383,8 @@ elif [ "$((${#FAILED[@]} - DATASETS_INVALID))" -eq 0 ]; then
         else
             log_warn "Could not list local/backups in MinIO (skipping MinIO cleanup)"
         fi
+    elif [[ " ${FAILED[*]} " == *" minio-sync "* ]]; then
+        log_warn "Old MinIO backups are kept: this run has no complete copy there"
     fi
 else
     log_warn "Skipping cleanup because this run had failures"
@@ -1161,16 +1404,20 @@ if [ -n "$DATASETS_PENDING" ]; then
     else
         DATASETS_STATUS="NOT included (see the skipped or failed list)"
     fi
+    # The copy of the archive in MinIO is owed until it is uploaded
+    if [ "$MINIO_AVAILABLE" -eq 1 ] && [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
+        DATASETS_STEP=upload
+    fi
     update_manifest || FAILED+=("manifest")
 
     if [ "$MINIO_AVAILABLE" -eq 1 ]; then
-        if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
-            DATASETS_STEP=upload
+        if [ "$DATASETS_STEP" = "upload" ]; then
             if ! minio_upload "$BACKUP_DIR/datasets.tar.gz"; then
                 log_error "  MinIO upload failed: datasets.tar.gz (local backup is intact)"
                 FAILED+=("datasets-minio-sync")
-                update_manifest || true
             fi
+            DATASETS_STEP=report
+            update_manifest || FAILED+=("manifest")
         fi
         # Last, so that the copy in MinIO says how the datasets step went
         DATASETS_STEP=report
