@@ -17,7 +17,8 @@ const runs = (n) => Array.from({ length: n }, (_, i) => {
 });
 
 // The Backups section over `count` runs. `t.backups` is what the server has;
-// `t.fail` makes the history answer 500; `t.hold()` holds the next history request.
+// `t.fail` makes the history answer 500; `t.hold()` holds the next history request
+// until it is released, and `t.hold(true)` makes that one fail then.
 async function open(count, overrides = {}) {
   const server = { backups: runs(count), fail: false, held: null };
   const view = await renderPage('/settings', {
@@ -26,9 +27,9 @@ async function open(count, overrides = {}) {
         if (server.fail) return reply(500, { detail: 'backup root unreadable' });
         const body = { backups: server.backups.slice(0, Number(r.query.get('n') || 10)) };
         if (!server.held) return body;
-        const { wait } = server.held;
+        const { wait, fails } = server.held;
         server.held = null;
-        return wait.then(() => body);
+        return wait.then(() => (fails ? reply(500, { detail: 'backup root unreadable' }) : body));
       },
       'DELETE /api/backup/run-0': () => {
         server.backups = server.backups.slice(1);
@@ -54,9 +55,9 @@ async function open(count, overrides = {}) {
       button.focus();
       await click(view.api, button);
     },
-    hold: () => {
+    hold: (fails = false) => {
       let release;
-      server.held = { wait: new Promise((r) => { release = r; }) };
+      server.held = { fails, wait: new Promise((r) => { release = r; }) };
       return release;
     },
     queries: () => view.api.callsTo('/api/backup/history').map((c) => c.query),
@@ -128,6 +129,7 @@ describe('Settings > Backups history', () => {
     await t.remove('2026-11-28 06:00');
     expect(t.dates()).toHaveLength(10);
     expect(within(t.section).queryByRole('alert')).toBeNull();
+    expect(t.section.textContent).not.toMatch(/older backups/);
 
     await t.showMore();
     expect(t.dates()).toHaveLength(20);
@@ -184,6 +186,48 @@ describe('Settings > Backups history', () => {
     expect(t.dates()).toHaveLength(20);
   });
 
+  // Show more fails while the re-read after a delete is still loading.
+  const failWhileRereading = async () => {
+    const t = await open(24);
+    const failMore = t.hold(true);
+    await act(async () => { fireEvent.click(t.more()); });
+    await act(async () => {
+      fireEvent.click(within(t.section).getByRole('button', { name: 'Delete backup from 2026-11-28 06:00' }));
+    });
+    const answerReread = t.hold();
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+    });
+    await settle(t.api, { held: 2 });
+    return { t, failMore, answerReread };
+  };
+
+  it('keeps the length of a re-read that answers after Show more has failed', async () => {
+    const { t, failMore, answerReread } = await failWhileRereading();
+    await act(async () => { failMore(); });
+    await settle(t.api, { held: 1 });
+    expect(t.section.textContent).toMatch(/older backups/);
+    await act(async () => { answerReread(); });
+    await settle(t.api);
+    expect(t.dates()).toHaveLength(20);
+
+    await click(t.api, within(t.section).getByRole('button', { name: 'Run Backup Now' }));
+    await click(t.api, within(screen.getByRole('dialog')).getByRole('button', { name: 'Run backup' }));
+    expect(t.queries().at(-1)).toBe('?n=21');
+    expect(t.dates()).toHaveLength(20);
+  });
+
+  it('does not report a failed Show more when a re-read has already listed the runs', async () => {
+    const { t, failMore, answerReread } = await failWhileRereading();
+    await act(async () => { answerReread(); });
+    await settle(t.api, { held: 1 });
+    expect(t.dates()).toHaveLength(20);
+    await act(async () => { failMore(); });
+    await settle(t.api);
+    expect(t.section.textContent).not.toMatch(/older backups/);
+    expect(t.dates()).toHaveLength(20);
+  });
+
   it('shows the whole message of a refused delete', async () => {
     const message = 'Backup run-0 is still being written by scripts/backup.sh on the host; '
       + 'wait until that run has finished, then delete it.';
@@ -197,8 +241,10 @@ describe('Settings > Backups history', () => {
 describe('Settings > Backups schedule', () => {
   it('says how to change it on the host', async () => {
     const t = await open(1);
-    expect(t.section.querySelector('.schedule-view').textContent)
-      .toMatch(/BACKUP_ONCALENDAR=.* bash scripts\/install-backup-timer\.sh/);
+    const change = t.section.querySelector('.schedule-change');
+    expect(change.querySelector('code').textContent)
+      .toBe("sudo BACKUP_ONCALENDAR='*-*-* 03:30:00' bash scripts/install-backup-timer.sh");
+    expect(change.textContent).toMatch(/installed with BACKUP_MODE, add it again/); // else it is reset
   });
 });
 

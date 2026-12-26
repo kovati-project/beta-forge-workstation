@@ -103,7 +103,7 @@ export function BackupsSection({ isAppliance }) {
       showHistory(answer);
       return;
     }
-    wanted.current = before;
+    if (answer.seq === asked.current) wanted.current = before; // else a re-read has asked for them too
     setMoreError(answer.error);
     failed.deliver('more');
   });
@@ -211,7 +211,7 @@ export function BackupsSection({ isAppliance }) {
               <span className="value"> · {config.schedule_source}</span>
             )}
             <span className="schedule-change">
-              To change the time, run this in the repo on the host with the time you want: <code>sudo BACKUP_ONCALENDAR=&apos;*-*-* 03:30:00&apos; bash scripts/install-backup-timer.sh</code>
+              To change the time, run this in the repo on the host with the time you want: <code>sudo BACKUP_ONCALENDAR=&apos;*-*-* 03:30:00&apos; bash scripts/install-backup-timer.sh</code>. If the timer was installed with <code>BACKUP_MODE</code>, add it again: without it, every run backs up everything.
             </span>
           </div>
         </div>
