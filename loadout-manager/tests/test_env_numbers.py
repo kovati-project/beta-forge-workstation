@@ -73,7 +73,7 @@ def test_valid_values_are_used(main_module):
 # ── read per request ─────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("text, slots", [
-    (None, 4), ("", 4), ("four", 4), ("-1", 4), ("0", 4), ("1000000000", 4), ("2", 2),
+    (None, 4), ("", 4), ("four", 4), ("-1", 4), ("0", 4), ("1000", 4), ("2", 2),
 ])
 def test_gpu_slots_without_telemetry(api, monkeypatch, text, slots):
     from api import metrics
