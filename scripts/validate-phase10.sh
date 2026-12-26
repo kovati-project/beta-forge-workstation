@@ -7,6 +7,8 @@ set -e
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/wait-helpers.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"      # wait_for_url (#291)
+# shellcheck source=lib/loadout-state.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"     # container_running
 MONITORING_TIMEOUT="${PHASE10_TIMEOUT:-120}"                      # as deploy-phase10.sh
 
 echo "=== Phase 10 Validation ==="
@@ -103,11 +105,15 @@ for file in configs/prometheus/prometheus.yml configs/prometheus/alerts.yml conf
     fi
 done
 
-# 10. Prometheus config valid
-if docker run --rm -v "$(pwd)/configs/prometheus:/etc/prometheus" prom/prometheus:latest promtool check config /etc/prometheus/prometheus.yml > /dev/null 2>&1; then
+# 10. Prometheus config and alert rules valid: promtool of the running container,
+# which mounts configs/prometheus (as update.sh)
+if ! container_running prometheus; then
+    check_warn "Prometheus configuration not checked: the prometheus container is not running"
+elif PROMTOOL_OUT=$(docker exec prometheus promtool check config /etc/prometheus/prometheus.yml 2>&1); then
     check_pass "Prometheus configuration valid (promtool check)"
 else
-    check_warn "Prometheus config validation skipped (requires promtool container)"
+    check_fail "Prometheus configuration not valid (promtool check):"
+    sed 's/^/    /' <<< "$PROMTOOL_OUT"
 fi
 
 echo ""

@@ -117,7 +117,7 @@ if (( ! LABEL_STUDIO_SKIP )); then
     warn "Label Studio login works with admin@local.dev and LABEL_STUDIO_PASSWORD from docker/.env"
     warn "Can access uploaded dataset files from Label Studio UI"
 fi
-warn "JupyterLab token accessible in docker logs jupyterlab"
+warn "JupyterLab login works with JUPYTER_TOKEN from docker/.env"
 warn "PyTorch and CUDA available in JupyterLab container"
 warn "Kohya and Unsloth images can be pulled (on-demand)"
 warn "Axolotl image can be pulled (on-demand)"
