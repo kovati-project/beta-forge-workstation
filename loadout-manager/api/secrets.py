@@ -871,7 +871,7 @@ def _recreate_by_hand(keys: List[str], not_deployed: List[str]) -> List[Dict]:
 
     superusers = {container for k in keys
                   for container, admin, _db, role in MANAGED_SECRETS[k]["db_roles"] if admin == role}
-    return [{"container": c, "command": stack.recreate_command(f, s)}
+    return [{"container": c, "command": stack.stop_then_recreate(c, f, s)}
             for c, (f, s) in stack.REPORT_ONLY.items() if c in superusers and c not in not_deployed]
 
 
