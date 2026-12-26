@@ -348,8 +348,9 @@ def _sent(lf):
     (101, 1, 0, 101, [1, 2]),
     (250, 1, 0, 250, [1, 2, 3]),
     (150, 2, 150, 300, [2, 3]),           # starts in the middle of Langfuse's page 2
+    (180, 2, 180, 360, [2, 3, 4]),        # from the middle, over three of them
     (500, 2, 500, 620, [6, 7]),           # the last, short page
-], ids=["101", "250", "from the middle", "the end"])
+], ids=["101", "250", "from the middle", "three pages", "the end"])
 def test_a_limit_above_100_is_read_in_pages_of_100(api, lf, limit, page, first, last, asked):
     lf.state["handler"] = _paged(_rows(620))
 
