@@ -40,6 +40,32 @@
   white-space: pre-line;
 }
 
+.confirm-type label {
+  display: block;
+  font-size: var(--fs-md);
+  color: var(--text);
+  margin-bottom: 6px;
+}
+
+.confirm-type input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--surface2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  padding: 8px;
+  font-size: var(--fs-md);
+  color: var(--text);
+}
+
+.confirm-hint {
+  min-height: 1.5em;
+  font-size: var(--fs-md);
+  color: var(--amber);
+  line-height: 1.5;
+  margin: 4px 0 8px;
+}
+
 .confirm-actions {
   display: flex;
   justify-content: flex-end;
