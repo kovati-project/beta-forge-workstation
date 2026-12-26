@@ -1,7 +1,7 @@
 // Resources > Storage, a storage item and Expose > External Access load once:
 // each has Refresh to load again, and after a failed load the same control is
 // Retry. What is on screen stays there while a Refresh runs.
-import { act, fireEvent, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
@@ -106,6 +106,192 @@ describe('Resources > Storage', () => {
     expect(pageText(tab(container))).not.toMatch(/Unavailable: backup history/);
     expect(pageText(tab(container))).toMatch(/2026-11-29 06:00/);
   });
+  it('reads Retrying… while a Retry runs', async () => {
+    let held = null;
+    const { container, api } = await renderPage('/resources?tab=storage', {
+      overrides: { [SUMMARY]: () => (held ? held.promise : reply(500, { detail: 'backend down' })) },
+    });
+    held = deferred();
+    await act(async () => { fireEvent.click(button(tab(container), 'Retry storage')); });
+    await settle(api, { held: 1 });
+    const retrying = button(tab(container), 'Retry storage');
+    expect(retrying.textContent).toBe('Retrying…');
+    expect(retrying.disabled).toBe(true);
+    expect(retrying.getAttribute('aria-busy')).toBe('true');
+    held.resolve(d.storageSummary());
+    await settle(api);
+    expect(button(tab(container), 'Refresh storage').textContent).toBe('Refresh');
+  });
+
+  it('a failure on opening the tab is page content, not an alert', async () => {
+    const summary = switchable(() => d.storageSummary());
+    summary.down = true;
+    const { container } = await renderPage('/resources?tab=storage', { overrides: { [SUMMARY]: summary.answer } });
+    expect(within(tab(container)).queryByRole('alert')).toBeNull();
+  });
+
+  it('announces a second identical failure again: a new element each time', async () => {
+    const summary = switchable(() => d.storageSummary());
+    const { container, api } = await renderPage('/resources?tab=storage', { overrides: { [SUMMARY]: summary.answer } });
+    summary.down = true;
+    await click(api, button(tab(container), 'Refresh storage'));
+    const first = within(tab(container)).getByRole('alert');
+    await click(api, button(tab(container), 'Retry storage'));
+    const second = within(tab(container)).getByRole('alert');
+    expect(second.textContent).toBe(first.textContent);
+    expect(second).not.toBe(first);
+    expect(first.isConnected).toBe(false);
+  });
+
+  it('a backup history that fails on a Refresh is an alert, announced again each time', async () => {
+    const history = switchable(() => d.backupHistory());
+    const { container, api } = await renderPage('/resources?tab=storage', { overrides: { [HISTORY]: history.answer } });
+    history.down = true;
+    await click(api, button(tab(container), 'Refresh storage'));
+    const first = within(tab(container)).getByRole('alert');
+    expect(first.textContent).toMatch(/backup history.*backend down/);
+    await click(api, button(tab(container), 'Retry storage'));
+    const second = within(tab(container)).getByRole('alert');
+    expect(second.textContent).toBe(first.textContent);
+    expect(second).not.toBe(first);
+  });
+
+  it('offers Retry when one source of the summary or the backup schedule could not be read, and says so on a Refresh', async () => {
+    const summary = switchable(() => d.storageSummary(), () => ({ ...d.storageSummary(), errors: { minio: 'MinIO unavailable' } }));
+    const config = switchable(() => d.backupConfig(), () => reply(503, { detail: 'systemctl failed' }));
+    const { container, api } = await renderPage('/resources?tab=storage', {
+      overrides: { [SUMMARY]: summary.answer, 'GET /api/backup/config': config.answer },
+    });
+    summary.down = true;
+    await click(api, button(tab(container), 'Refresh storage'));
+    expect(within(tab(container)).getByRole('alert').textContent).toMatch(/MinIO collections.*MinIO unavailable/);
+    expect(button(tab(container), 'Retry storage')).toBeTruthy();
+
+    summary.down = false;
+    config.down = true;
+    await click(api, button(tab(container), 'Retry storage'));
+    expect(within(tab(container)).getByRole('alert').textContent).toMatch(/Unavailable: systemctl failed/);
+    expect(button(tab(container), 'Retry storage')).toBeTruthy();
+
+    config.down = false;
+    await click(api, button(tab(container), 'Retry storage'));
+    expect(within(tab(container)).queryByRole('alert')).toBeNull();
+    expect(button(tab(container), 'Refresh storage')).toBeTruthy();
+  });
+});
+
+describe('Resources > Storage: a backup run and a Refresh', () => {
+  const SUMMARY = 'GET /api/storage/summary';
+  const HISTORY = 'GET /api/backup/history';
+  const tab = (container) => container.querySelector('.storage-tab');
+  const dates = (container) => [...tab(container).querySelectorAll('.backups-table tbody tr td:first-child')]
+    .map((td) => td.textContent);
+  const runs = (...when) => ({ backups: when.map((date) => ({ ...d.backupHistory().backups[0], date })) });
+  const runBackup = async (api) => {
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Run Backup Now' })); });
+    await click(api, within(screen.getByRole('dialog')).getByRole('button', { name: 'Run backup' }));
+  };
+
+  it('a slow Refresh that asked before a run ended does not put back the history from before it', async () => {
+    let history = runs('before');
+    let held = null;
+    const { container, api } = await renderPage('/resources?tab=storage', {
+      overrides: {
+        [SUMMARY]: () => (held ? held.promise : d.storageSummary()),
+        [HISTORY]: () => history,
+      },
+    });
+    expect(dates(container)).toEqual(['before']);
+
+    held = deferred();
+    await act(async () => { fireEvent.click(button(tab(container), 'Refresh storage')); });
+    await settle(api, { held: 1 }); // the history has answered; the summary has not
+    history = runs('the new run', 'before');
+    await runBackup(api);
+    await settle(api, { held: 1 });
+    expect(dates(container)).toEqual(['the new run', 'before']);
+
+    held.resolve(d.storageSummary());
+    await settle(api);
+    expect(dates(container)).toEqual(['the new run', 'before']);
+  });
+
+  it('the reload after a run does not replace the history of a Refresh that asked later', async () => {
+    // GET /api/backup/history, in the order asked: the tab opening, the run
+    // reading its own result, the tab's reload after the run (held, then
+    // answered last), the Refresh.
+    const late = deferred();
+    const answers = [() => runs('before'), () => runs('before'), () => late.promise, () => runs('newer', 'before')];
+    let asked = 0;
+    const { container, api } = await renderPage('/resources?tab=storage', {
+      overrides: { [HISTORY]: () => answers[Math.min(asked++, answers.length - 1)]() },
+    });
+    await runBackup(api);
+    await settle(api, { held: 1 }); // the reload after the run is waiting
+    expect(asked).toBe(3);
+    await click(api, button(tab(container), 'Refresh storage'));
+    expect(asked).toBe(4);
+    expect(dates(container)).toEqual(['newer', 'before']);
+
+    late.resolve(runs('older'));
+    await settle(api);
+    expect(dates(container)).toEqual(['newer', 'before']);
+  });
+
+  it('a history that fails after a run is an alert, announced again after the next run', async () => {
+    const history = switchable(() => d.backupHistory());
+    const { container, api } = await renderPage('/resources?tab=storage', { overrides: { [HISTORY]: history.answer } });
+    history.down = true;
+    await runBackup(api);
+    const first = within(tab(container)).getByRole('alert');
+    expect(first.textContent).toMatch(/backup history.*backend down/);
+    await runBackup(api);
+    const second = within(tab(container)).getByRole('alert');
+    expect(second.textContent).toBe(first.textContent);
+    expect(second).not.toBe(first);
+  });
+
+  it('a failed Refresh is not announced again after opening an item and going Back', async () => {
+    const history = switchable(() => d.backupHistory());
+    const { container, api } = await renderPage('/resources?tab=storage', { overrides: { [HISTORY]: history.answer } });
+    history.down = true;
+    await click(api, button(tab(container), 'Refresh storage'));
+    expect(within(tab(container)).getByRole('alert')).toBeTruthy();
+
+    await click(api, screen.getByRole('button', { name: 'Open datasets' }));
+    await click(api, screen.getByRole('button', { name: '← Storage' }));
+    expect(pageText(tab(container))).toMatch(/Unavailable: backup history/);
+    expect(within(tab(container)).queryByRole('alert')).toBeNull();
+  });
+
+  it('a history that failed after a run is not announced again after opening an item and going Back', async () => {
+    const history = switchable(() => d.backupHistory());
+    const { container, api } = await renderPage('/resources?tab=storage', { overrides: { [HISTORY]: history.answer } });
+    history.down = true;
+    await runBackup(api);
+    expect(within(tab(container)).getByRole('alert').textContent).toMatch(/backup history/);
+
+    await click(api, screen.getByRole('button', { name: 'Open datasets' }));
+    await click(api, screen.getByRole('button', { name: '← Storage' }));
+    expect(pageText(tab(container))).toMatch(/Unavailable: backup history/);
+    expect(within(tab(container)).queryByRole('alert')).toBeNull();
+  });
+
+  it('a Refresh that fails while an item is open is not announced on coming Back', async () => {
+    let held = null;
+    const { container, api } = await renderPage('/resources?tab=storage', {
+      overrides: { [HISTORY]: () => (held ? held.promise : d.backupHistory()) },
+    });
+    held = deferred();
+    await act(async () => { fireEvent.click(button(tab(container), 'Refresh storage')); });
+    await settle(api, { held: 1 });
+    await click(api, screen.getByRole('button', { name: 'Open datasets' }));
+    held.resolve(reply(500, { detail: 'backend down' }));
+    await settle(api);
+    await click(api, screen.getByRole('button', { name: '← Storage' }));
+    expect(pageText(tab(container))).toMatch(/Unavailable: backup history/);
+    expect(within(tab(container)).queryByRole('alert')).toBeNull();
+  });
 });
 
 describe('a storage item', () => {
@@ -165,6 +351,31 @@ describe('a storage item', () => {
     expect(detail(container).textContent).toContain('first.jsonl');
     expect(button(detail(container), 'Retry MinIO datasets')).toBeTruthy();
   });
+  it('reads Retrying… while a Retry runs', async () => {
+    let held = null;
+    const { container, api } = await renderPage(ROUTE, {
+      overrides: { [DETAIL]: () => (held ? held.promise : reply(500, { detail: 'scan failed' })) },
+    });
+    held = deferred();
+    await act(async () => { fireEvent.click(button(detail(container), 'Retry MinIO datasets')); });
+    await settle(api, { held: 1 });
+    expect(button(detail(container), 'Retry MinIO datasets').textContent).toBe('Retrying…');
+    held.resolve(answer('first.jsonl')());
+    await settle(api);
+    expect(detail(container).textContent).toContain('first.jsonl');
+  });
+
+  it('announces a second identical failure again: a new element each time', async () => {
+    const item = switchable(answer('first.jsonl'), () => reply(500, { detail: 'scan failed' }));
+    const { container, api } = await renderPage(ROUTE, { overrides: { [DETAIL]: item.answer } });
+    item.down = true;
+    await click(api, button(detail(container), 'Refresh MinIO datasets'));
+    const first = within(detail(container)).getByRole('alert');
+    await click(api, button(detail(container), 'Retry MinIO datasets'));
+    const second = within(detail(container)).getByRole('alert');
+    expect(second.textContent).toBe(first.textContent);
+    expect(second).not.toBe(first);
+  });
 });
 
 describe('Expose > External Access', () => {
@@ -223,5 +434,36 @@ describe('Expose > External Access', () => {
     await click(api, button(section(container), 'Refresh Caddy routes'));
     expect(within(section(container)).getByRole('alert').textContent).toMatch(/Caddy routes.*HTTP 503/);
     expect(button(section(container), 'Retry Caddy routes')).toBeTruthy();
+  });
+  it('reads Retrying… while a Retry runs', async () => {
+    let held = null;
+    const { container, api } = await renderPage('/expose', {
+      overrides: { [NETWORK]: () => (held ? held.promise : reply(503, { detail: 'down' })) },
+    });
+    held = deferred();
+    await act(async () => { fireEvent.click(button(section(container), 'Retry Caddy routes')); });
+    await settle(api, { held: 1 });
+    expect(button(section(container), 'Retry Caddy routes').textContent).toBe('Retrying…');
+    held.resolve(d.network());
+    await settle(api);
+    expect(hosts(container)).toHaveLength(3);
+  });
+
+  it('a failure on opening the page is page content, not an alert', async () => {
+    const { container } = await renderPage('/expose', { overrides: { [NETWORK]: () => reply(503, { detail: 'down' }) } });
+    expect(pageText(section(container))).toMatch(/Unavailable: Caddy routes/);
+    expect(within(section(container)).queryByRole('alert')).toBeNull();
+  });
+
+  it('announces a second identical failure again: a new element each time', async () => {
+    const network = switchable(() => d.network(), () => reply(503, { detail: 'down' }));
+    const { container, api } = await renderPage('/expose', { overrides: { [NETWORK]: network.answer } });
+    network.down = true;
+    await click(api, button(section(container), 'Refresh Caddy routes'));
+    const first = within(section(container)).getByRole('alert');
+    await click(api, button(section(container), 'Retry Caddy routes'));
+    const second = within(section(container)).getByRole('alert');
+    expect(second.textContent).toBe(first.textContent);
+    expect(second).not.toBe(first);
   });
 });

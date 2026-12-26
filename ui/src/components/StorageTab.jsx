@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getStorageSummary, getBackupHistory } from '../utils/resourcesAPI';
 import { getBackupConfig } from '../utils/settingsAPI';
@@ -50,9 +50,10 @@ function PartitionCard({ partition }) {
 
 // The summary names a source it could not read in `errors` ({source: message})
 // and leaves its list empty: that is "could not ask", not "none found".
-function CollectionTable({ type, columns, rows, onSelect, error }) {
+// `alert` ({ key, role }) is what a Refresh found: see useDeliveredFailure.
+function CollectionTable({ type, columns, rows, onSelect, error, alert }) {
   if (error) {
-    return <Unavailable what={`${TYPE_LABELS[type]} collections`} reason={error} />;
+    return <Unavailable key={alert.key} role={alert.role} what={`${TYPE_LABELS[type]} collections`} reason={error} />;
   }
   if (!rows || rows.length === 0) {
     return (
@@ -104,9 +105,11 @@ function CollectionTable({ type, columns, rows, onSelect, error }) {
 // What GET /api/backup/config says about the schedule. The schedule is the host's systemd
 // timer (scripts/install-backup-timer.sh); the backend does not store one and refuses to
 // change it (PATCH /api/backup/config is 501), so it is shown, never edited, here.
-function ScheduleValue({ config }) {
+function ScheduleValue({ config, alert }) {
   if (!config) return <span className="schedule-note">Loading…</span>;
-  if (config.unavailable) return <span className="schedule-note">Unavailable: {config.unavailable}</span>;
+  if (config.unavailable) {
+    return <span key={alert.key} role={alert.role} className="schedule-note">Unavailable: {config.unavailable}</span>;
+  }
   const state = [config.timer, config.timer_enabled].filter(Boolean).join(', ');
   let headline;
   if (config.timer === 'not_installed') headline = <strong>Not installed</strong>;
@@ -121,7 +124,7 @@ function ScheduleValue({ config }) {
   );
 }
 
-function BackupSection({ backupConfig, backups, historyError, failed, backup }) {
+function BackupSection({ backupConfig, backups, historyError, historyAlert, loadAlert, backup }) {
   return (
     <>
       <section className="storage-section">
@@ -130,7 +133,7 @@ function BackupSection({ backupConfig, backups, historyError, failed, backup }) 
           <div className="backup-row">
             <div className="label">Schedule:</div>
             <div className="value" data-testid="backup-schedule">
-              <ScheduleValue config={backupConfig} />
+              <ScheduleValue config={backupConfig} alert={loadAlert} />
             </div>
           </div>
         </div>
@@ -147,8 +150,8 @@ function BackupSection({ backupConfig, backups, historyError, failed, backup }) 
         <h3>Backup History</h3>
         {historyError ? (
           <Unavailable
-            key={`${failed.key('load')}:${failed.key('history')}`}
-            role={failed.role('history') || failed.role('load')}
+            key={historyAlert.key}
+            role={historyAlert.role}
             what="backup history"
             reason={historyError}
           />
@@ -207,33 +210,53 @@ export function StorageTab() {
     detailName = detailParam.slice(sep + 1);
   }
 
+  // The history is read by a Refresh and, on its own, after a backup run. Each
+  // read takes a number; only the answer to the latest one is shown, so a slow
+  // Refresh that asked before a run ended cannot put back the history from
+  // before that run, nor a run's reload replace a Refresh that asked later.
+  const historySeq = useRef(0);
+  // Which read the history shown came from, for the alert that goes with it.
+  const [historyFrom, setHistoryFrom] = useState('load');
+
   // On mount and on Refresh (or Retry). What was shown stays on screen while it
   // reloads; a late or superseded answer is dropped (#287).
   const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    historySeq.current += 1;
+    const asked = historySeq.current;
     const [summary, history, cfg] = await Promise.all([
       settle(getStorageSummary()), settle(getBackupHistory()), getBackupConfig(),
     ]);
     if (!isCurrent()) return;
     setData(summary.value ?? null);
     setSummaryError(reasonOf(summary));
-    setBackups(history.value?.backups ?? []);
-    setHistoryError(reasonOf(history));
+    if (asked === historySeq.current) {
+      setBackups(history.value?.backups ?? []);
+      setHistoryError(reasonOf(history));
+      setHistoryFrom('load');
+    }
     setBackupConfig(cfg);
     setLoading(false);
   });
 
-  // 'load': what a Refresh found; 'history': the reload after a backup run.
-  const failed = useDeliveredFailure();
+  // What a Refresh found, and what the reload after a backup run found: two,
+  // so that neither takes the other's announcement away. Opening an item (or
+  // going Back) forgets both, so coming back does not announce them again.
+  const loadFailed = useDeliveredFailure(detailParam);
+  const historyFailed = useDeliveredFailure(detailParam);
   const reloadAndTell = async () => {
     await reload();
-    failed.deliver('load');
+    loadFailed.deliver('load');
   };
   // After a run: the history only, so the page does not blank out to "Loading".
   const reloadHistory = async () => {
+    historySeq.current += 1;
+    const asked = historySeq.current;
     const history = await settle(getBackupHistory());
+    if (asked !== historySeq.current) return; // a Refresh asked since
     setBackups(history.value?.backups ?? []);
     setHistoryError(reasonOf(history));
-    failed.deliver('history');
+    setHistoryFrom('history');
+    historyFailed.deliver('history');
   };
   const backup = useBackupRun({ onFinished: reloadHistory });
 
@@ -263,6 +286,12 @@ export function StorageTab() {
   const collections = data?.collections ?? {};
   const partitions = data?.partitions ?? [];
   const sourceErrors = data?.errors ?? {};
+  // What a Refresh found is announced (role="alert"); a new key each time makes
+  // a second identical failure a new element, announced again.
+  const loadAlert = { key: loadFailed.key('load'), role: loadFailed.role('load') };
+  const historyAlert = historyFrom === 'history'
+    ? { key: `run-${historyFailed.key('history')}`, role: historyFailed.role('history') }
+    : { key: `load-${loadFailed.key('load')}`, role: loadFailed.role('load') };
 
   const minioColumns = [
     { key: 'name', label: 'Bucket' },
@@ -297,18 +326,23 @@ export function StorageTab() {
         row
         onClick={reloadAndTell}
         refreshing={refreshing}
-        retry={Boolean(summaryError || historyError)}
+        retry={Boolean(summaryError || historyError || Object.keys(sourceErrors).length || backupConfig?.unavailable)}
         what="storage"
       />
       {summaryError && (
-        <Unavailable key={failed.key('load')} role={failed.role('load')} what="storage summary" reason={summaryError} />
+        <Unavailable key={loadAlert.key} role={loadAlert.role} what="storage summary" reason={summaryError} />
       )}
 
       {!summaryError && (<>
       <section className="storage-section">
         <h3>Hardware / Partitions</h3>
         {sourceErrors.partitions && (
-          <Unavailable what={partitions.length ? 'some partitions' : 'partitions'} reason={sourceErrors.partitions} />
+          <Unavailable
+            key={loadAlert.key}
+            role={loadAlert.role}
+            what={partitions.length ? 'some partitions' : 'partitions'}
+            reason={sourceErrors.partitions}
+          />
         )}
         {partitions.length === 0 ? (
           !sourceErrors.partitions &&
@@ -332,6 +366,7 @@ export function StorageTab() {
           rows={collections.minio}
           error={sourceErrors.minio}
           onSelect={handleSelect}
+          alert={loadAlert}
         />
       </section>
 
@@ -345,6 +380,7 @@ export function StorageTab() {
           rows={collections.qdrant}
           error={sourceErrors.qdrant}
           onSelect={handleSelect}
+          alert={loadAlert}
         />
       </section>
 
@@ -358,6 +394,7 @@ export function StorageTab() {
           rows={collections.postgres}
           error={sourceErrors.postgres}
           onSelect={handleSelect}
+          alert={loadAlert}
         />
       </section>
 
@@ -371,6 +408,7 @@ export function StorageTab() {
           rows={collections.filesystem}
           error={sourceErrors.filesystem}
           onSelect={handleSelect}
+          alert={loadAlert}
         />
       </section>
 
@@ -379,7 +417,8 @@ export function StorageTab() {
       <BackupSection
         backupConfig={backupConfig}
         historyError={historyError}
-        failed={failed}
+        historyAlert={historyAlert}
+        loadAlert={loadAlert}
         backups={backups}
         backup={backup}
       />
