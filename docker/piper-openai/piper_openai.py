@@ -33,6 +33,11 @@ voice in its catalog (#290). GET /v1/audio/voices lists the same set.
 Limits (#290): request bodies over MAX_BODY_BYTES get a 413 without being read,
 and a client that stops sending is dropped after CLIENT_TIMEOUT seconds
 (Handler.timeout), so a slow or oversized request cannot hold a thread forever.
+
+Connections are reused (HTTP/1.1), so every body is read before the answer, also
+for an unknown path. When that is not possible (no usable length, or too large)
+the answer says `Connection: close` and the connection is closed: otherwise the
+rest of the body would be read as the next request.
 """
 
 import io
@@ -90,6 +95,8 @@ OPENAI_VOICES = {
     "alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx",
     "sage", "shimmer", "verse",
 }
+# No event of a working Piper comes near this; a larger length is a broken answer.
+MAX_EVENT_BYTES = 64 * 1024 * 1024
 VOICE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 
 
@@ -106,22 +113,45 @@ def _send_event(sock, event_type, data=None):
     sock.sendall((json.dumps(header) + "\n").encode("utf-8"))
 
 
+def _json_object(raw, what):
+    """``raw`` as a dict; anything else is a WyomingError that names ``what``."""
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError) as e:
+        raise WyomingError(f"bad {what} from piper: {raw[:80]!r}") from e
+    if not isinstance(value, dict):
+        raise WyomingError(f"bad {what} from piper: {raw[:80]!r}")
+    return value
+
+
+def _is_int(value, minimum, maximum):
+    return type(value) is int and minimum <= value <= maximum
+
+
+def _read_part(stream, header, key):
+    """The bytes whose number is in ``header[key]`` (none if it is absent)."""
+    size = header.get(key) or 0
+    if not _is_int(size, 0, MAX_EVENT_BYTES):
+        raise WyomingError(f"bad {key} from piper")
+    part = stream.read(size) if size else b""
+    if len(part) != size:
+        raise WyomingError("piper closed the connection in the middle of an event")
+    return part
+
+
 def _read_event(stream):
     """Read one Wyoming event. Returns (type, data, payload) or None at EOF."""
     line = stream.readline()
     if not line:
         return None
-    try:
-        header = json.loads(line)
-    except ValueError as e:
-        raise WyomingError(f"bad event header from piper: {line[:80]!r}") from e
-    data = dict(header.get("data") or {})
-    if header.get("data_length"):
-        data.update(json.loads(stream.read(header["data_length"])))
-    payload = b""
-    if header.get("payload_length"):
-        payload = stream.read(header["payload_length"])
-    return header.get("type"), data, payload
+    header = _json_object(line, "event header")
+    data = header.get("data") or {}
+    if not isinstance(data, dict):
+        raise WyomingError("bad event data from piper")
+    raw = _read_part(stream, header, "data_length")
+    if raw:
+        data = {**data, **_json_object(raw, "event data")}
+    return header.get("type"), data, _read_part(stream, header, "payload_length")
 
 
 def _connect():
@@ -154,7 +184,11 @@ def synthesize(text, voice=None):
                 raise WyomingError(edata.get("text") or "piper returned an error")
     if not fmt:
         raise WyomingError("piper sent no audio format")
-    return bytes(pcm), int(fmt["rate"]), int(fmt["width"]), int(fmt["channels"])
+    rate, width, channels = (fmt.get(k) for k in ("rate", "width", "channels"))
+    # what the wave module can write
+    if not (_is_int(rate, 1, 1_000_000) and _is_int(width, 1, 4) and _is_int(channels, 1, 64)):
+        raise WyomingError("piper sent an unusable audio format")
+    return bytes(pcm), rate, width, channels
 
 
 def describe():
@@ -170,14 +204,19 @@ def describe():
             if etype == "info":
                 break
     voices = []
-    for program in edata.get("tts") or []:
-        for v in program.get("voices") or []:
-            voices.append({
-                "name": v.get("name"),
-                "languages": v.get("languages") or [],
-                "description": v.get("description") or "",
-                "installed": bool(v.get("installed")),
-            })
+    try:
+        for program in edata.get("tts") or []:
+            for v in program.get("voices") or []:
+                if not isinstance(v.get("name"), str):
+                    raise TypeError("a voice without a name")
+                voices.append({
+                    "name": v["name"],
+                    "languages": v.get("languages") or [],
+                    "description": v.get("description") or "",
+                    "installed": bool(v.get("installed")),
+                })
+    except (AttributeError, TypeError) as e:
+        raise WyomingError("bad voice list from piper") from e
     return voices
 
 
@@ -246,13 +285,44 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
     def _error(self, status, message, etype="invalid_request_error"):
         self._send(status, {"error": {"message": message, "type": etype}})
 
+    def _refuse_unread(self, status, message):
+        """Answer without reading the body, and close: its rest is no request."""
+        self.close_connection = True
+        self._error(status, message)
+
+    def _read_body(self):
+        """The request body (b"" without one), or None if this answered already."""
+        if self.headers.get("Transfer-Encoding"):
+            self._refuse_unread(411, "send the body with a Content-Length, not chunked")
+            return None
+        lengths = {v.strip() for v in self.headers.get_all("Content-Length") or ["0"]}
+        text = lengths.pop()
+        # Digits only: int() also takes "+5" and "1_0", which others read differently.
+        if lengths or not re.fullmatch(r"[0-9]+", text):
+            self._refuse_unread(400, "invalid Content-Length")
+            return None
+        # By digits first: int() refuses a number of thousands of them.
+        text = text.lstrip("0") or "0"
+        if len(text) > 18 or int(text) > MAX_BODY_BYTES:
+            self._refuse_unread(413, f"request body is larger than {MAX_BODY_BYTES} bytes")
+            return None
+        body = self.rfile.read(int(text))
+        if len(body) != int(text):
+            self._refuse_unread(400, "the request body is shorter than its Content-Length")
+            return None
+        return body
+
     def do_GET(self):
+        if self._read_body() is None:
+            return
         path = self.path.split("?", 1)[0].rstrip("/")
         if path == "/health":
             if piper_alive():
@@ -275,28 +345,18 @@ class Handler(BaseHTTPRequestHandler):
             self._error(404, f"no route for GET {path}")
 
     def do_POST(self):
+        raw = self._read_body()
+        if raw is None:
+            return
         path = self.path.split("?", 1)[0].rstrip("/")
         if path != "/v1/audio/speech":
             self._error(404, f"no route for POST {path}")
             return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            self._error(400, "invalid Content-Length")
-            return
-        if length < 0:
-            self._error(400, "invalid Content-Length")
-            return
-        if length > MAX_BODY_BYTES:
-            # Not read: close the connection instead of draining it.
-            self.close_connection = True
-            self._error(413, f"request body is larger than {MAX_BODY_BYTES} bytes")
-            return
-        try:
-            body = json.loads(self.rfile.read(length) or b"{}")
+            body = json.loads(raw or b"{}")
             if not isinstance(body, dict):
                 raise ValueError("body must be a JSON object")
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:
             self._error(400, f"invalid JSON body: {e}")
             return
 
@@ -306,6 +366,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if len(text) > MAX_INPUT_CHARS:
             self._error(400, f"'input' is longer than {MAX_INPUT_CHARS} characters")
+            return
+        response_format = body.get("response_format") or ""
+        if not isinstance(response_format, str):
+            self._error(400, "'response_format' must be a string")
             return
         try:
             voice = resolve_voice(body.get("voice"))
@@ -320,7 +384,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(502, f"piper synthesis failed: {e}", "upstream_error")
             return
 
-        if (body.get("response_format") or "").lower() == "pcm":
+        if response_format.lower() == "pcm":
             self._send(200, pcm, f"audio/pcm;rate={rate};channels={channels}")
         else:
             self._send(200, to_wav(pcm, rate, width, channels), "audio/wav")
