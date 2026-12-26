@@ -201,6 +201,8 @@ blocked_by() {
 # definition for the operator to apply after a backup; a start must not do it instead.
 # Redis (WAIT_ONLY_SERVICES) is brought up like any service, but ahead of the rest.
 # When one of either does not get healthy, the services that depend on it are not started.
+# Among the services named on one `up`, compose still waits for their depends_on
+# conditions, --no-deps or not (Dify: dify-api healthy before worker, beat and web).
 up_keeping_databases() {
     local file="$1" full="$REPO_ROOT/docker/$1" all svc container why
     local -a kept_dbs=() new_dbs=() wait_only=() with_init=() others=() start_init=() start=()

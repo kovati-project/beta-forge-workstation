@@ -106,6 +106,9 @@ mkdir -p "$STUB"
 #                           (verb is up, pull, build or config)
 #   STUB_KILL="verb:file"   the same call kills the script that made it (SIGKILL)
 #   STUB_FAIL_UP_SVC=name   `docker compose up` naming that service exits 1
+#   STUB_HANG_UP_SVC=name   `docker compose up` naming that service takes 60 s, as
+#                           while it waits for a health condition; the pid of
+#                           what it waits on goes to $WORK/hang.pid
 #   STUB_FULL_ON_UP=path    an `up` turns that path into /dev/full (disk full from
 #                           then on for whatever is written there)
 #   STUB_LOGIN_FAIL=1       `docker login` fails (expired PAT, ghcr down; #405)
@@ -191,6 +194,9 @@ case "$1" in
     fi
     if [ "$verb" = up ] && [ -n "${STUB_FAIL_UP_SVC:-}" ] && [[ " $* " == *" $STUB_FAIL_UP_SVC "* ]]; then
       echo "stub: compose up failed for $STUB_FAIL_UP_SVC" >&2; exit 1
+    fi
+    if [ "$verb" = up ] && [ -n "${STUB_HANG_UP_SVC:-}" ] && [[ " $* " == *" $STUB_HANG_UP_SVC "* ]]; then
+      command -p sleep 60 & echo $! > "$WORK/hang.pid"; wait    # the real sleep
     fi
     # the containers an `up` made, under the name the file gives the service
     if [ "$verb" = up ]; then
@@ -1647,7 +1653,8 @@ dify_env() { seed_env; [ $# -eq 0 ] || printf 'DIFY_AT_BOOT=%s\n' "$1" >> "$REPO
 DIFY_ALL=$(awk '/^services:/{s=1;next} /^[a-z]/{s=0} s && /^  dify-[a-z-]+:[[:space:]]*$/{gsub(/[: ]/,""); print}' \
     "$REPO/docker/compose.agentic.yml")
 DIFY_HAVE="n8n dify-db dify-redis dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox dify-ssrf-proxy"
-no_dify_call() { ! grep -q dify "$STUB_COMPOSE_LOG" "$STUB_DOCKER_LOG"; }
+# a Dify service or container as an argument (not "dify" in a path)
+no_dify_call() { ! grep -Eq '(^| )dify-' "$STUB_COMPOSE_LOG" "$STUB_DOCKER_LOG"; }
 all_dify_upped() {
     local s
     [ "$(wc -w <<< "$DIFY_ALL")" -ge 11 ] || return 1
@@ -1756,6 +1763,98 @@ check "update, false: nothing said about the value"         eval '! out_has DIFY
 # off is not opted out: a running Dify is still updated
 run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="$STOPPED_DIFY" STUB_RUNNING="dify-db dify-redis dify-api" STUB_STATUS_JSON="$NONE"
 check "update, false, running Dify: still applied"          upped_in agentic dify-api
+
+# compose waits for health between the services of one up (--no-deps or not), so the
+# whole step is time-limited. The limit is real time: these take a few seconds.
+unit_limit=$(sed -n 's/^TimeoutStartSec=\([0-9]*\)$/\1/p' "$REAL_ROOT/configs/systemd/ai-workstation.service.in")
+script_limit=$(sed -n 's/^UNIT_START_TIMEOUT=\([0-9]*\)$/\1/p' "$REAL_ROOT/scripts/start-all.sh")
+check "UNIT_START_TIMEOUT is the unit's TimeoutStartSec"    eval '[ -n "$unit_limit" ] && [ "$script_limit" = "$unit_limit" ]'
+# what compose was waiting on is gone (give the signal a moment)
+hang_gone() {
+    local pid i
+    pid=$(cat "$WORK/hang.pid" 2>/dev/null) || return 1
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$pid" 2>/dev/null || return 0
+        command -p sleep 0.2
+    done
+    return 1
+}
+boot_went_on() { out_has "Running health check" && err_has "Dify is NOT fully running" && err_has "Startup finished with errors"; }
+
+dify_env true
+rm -f "$WORK/hang.pid"
+began=$SECONDS
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="$DIFY_HAVE" STUB_RUNNING="" STUB_HANG_UP_SVC=dify-api DIFY_START_TIMEOUT=3
+check "hanging up: cut off"                                 test $((SECONDS - began)) -lt 40
+check "hanging up: exits 1"                                 rc_is 1
+check "...says it did not start in time"                    err_has 'Dify did not start within 3s; it may still be starting'
+check "...and that waiting services are not started"        err_has 'still waiting .* are NOT started'
+check "...and what to run"                                  err_has 'bash scripts/start-all.sh'
+check "...what compose was waiting on is stopped"           hang_gone
+check "...the boot goes on to health check and summary"     boot_went_on
+
+# the database wait counts too (DB_WAIT_TIMEOUT alone would allow an hour)
+began=$SECONDS
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="$DIFY_HAVE" STUB_RUNNING="" STUB_UNHEALTHY=dify-db DB_WAIT_TIMEOUT=3600 DIFY_START_TIMEOUT=3
+check "hanging database wait: cut off"                      test $((SECONDS - began)) -lt 40
+check "hanging database wait: exits 1, says so"             eval 'rc_is 1 && err_has "Dify did not start within 3s"'
+check "...the boot goes on to health check and summary"     boot_went_on
+
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="$DIFY_HAVE" STUB_RUNNING=""
+check "time limit: 300s at most by default"                 out_has 'Starting Dify \(DIFY_AT_BOOT=true, at most 300s\)'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="$DIFY_HAVE" STUB_RUNNING="" DIFY_START_TIMEOUT=5m
+check "time limit: a bad DIFY_START_TIMEOUT is reported"    err_has 'DIFY_START_TIMEOUT is not a whole number'
+check "...and 300s used"                                    out_has 'at most 300s'
+# SECONDS from the environment stands for the time the script has already run
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="$DIFY_HAVE" STUB_RUNNING="" SECONDS=430
+check "time limit: no more than the unit has left"          out_has 'at most (7[0-9]|80)s'
+check "...and Dify is started"                              eval 'rc_is 0 && all_dify_upped'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="$DIFY_HAVE" STUB_RUNNING="" SECONDS=480
+check "too little time left: Dify is not started"           no_dify_call
+check "too little time left: exits 1, says so"              eval 'rc_is 1 && err_has "Dify not started: the start has taken"'
+check "...and what to run"                                  err_has 'bash scripts/start-all.sh'
+check "...the boot goes on to health check and summary"     boot_went_on
+
+# a resumed loadout's switch is waited for, and its record dropped, before Dify
+marker inference-huihui-4gpu 1700000000.25
+run start-all.sh STUB_STATUS_JSON="$STOPPED" STUB_CONTAINERS="$DIFY_HAVE" STUB_RUNNING="" STUB_HANG_UP_SVC=dify-api DIFY_START_TIMEOUT=3
+poll_line=$(grep -n '^status-poll' "$STUB_COMPOSE_LOG" | head -n1 | cut -d: -f1)
+dify_line=$(agentic_up_line dify-db)
+check "resume: the switch is waited for before Dify starts" eval '[ -n "$poll_line" ] && [ -n "$dify_line" ] && [ "$poll_line" -lt "$dify_line" ]'
+check "resume: the record is gone although Dify hung"       test ! -e "$RESUME"
+
+# Ctrl-C in a terminal: the step runs in timeout's own process group, so start-all.sh
+# passes it on. `set -m` gives the script a group of its own, with SIGINT as a
+# terminal would leave it.
+rm -f "$WORK/hang.pid"
+(
+    set -m
+    env PATH="$STUB:$PATH" STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="$DIFY_HAVE" STUB_RUNNING="" \
+        STUB_HANG_UP_SVC=dify-api DIFY_START_TIMEOUT=30 \
+        bash "$REPO/scripts/start-all.sh" > "$WORK/out" 2> "$WORK/err" < /dev/null &
+    pid=$!
+    for _ in $(seq 300); do [ -s "$WORK/hang.pid" ] && break; command -p sleep 0.1; done
+    kill -INT -- "-$pid"
+    rc=0
+    wait "$pid" || rc=$?
+    echo "$rc" > "$WORK/int.rc"
+) 2> /dev/null
+check "Ctrl-C during the Dify step: the script exits 130"   test "$(cat "$WORK/int.rc")" = 130
+check "Ctrl-C: the step is stopped with it"                 hang_gone
+check "Ctrl-C: it does not go on"                           eval '! out_has "Startup Complete"'
+
+# a Dify name in DISABLED_SERVICES: not optional, so ignored by all three alike
+for how in env dotenv; do
+    dify_env true
+    if [ "$how" = env ]; then off=(DISABLED_SERVICES=dify-web)
+    else off=(); echo 'DISABLED_SERVICES=dify-web' >> "$REPO/docker/.env"; fi
+    run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="$DIFY_HAVE" STUB_RUNNING="" ${off[@]+"${off[@]}"}
+    check "disabled dify-web ($how): reported as not optional" err_has 'names no optional service: dify-web'
+    check "disabled dify-web ($how): started all the same"  eval 'rc_is 0 && all_dify_upped'
+    run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="$STOPPED_DIFY dify-web" STUB_RUNNING="" STUB_STATUS_JSON="$NONE" ${off[@]+"${off[@]}"}
+    check "disabled dify-web ($how): update.sh starts it too" upped_in agentic dify-web
+done
+check "disabled dify-web: boot_starts matches start-all.sh" boot_parity
 seed_env
 
 # ── deploy-phase03.sh ─────────────────────────────────────────────────────────

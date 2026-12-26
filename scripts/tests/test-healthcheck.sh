@@ -521,6 +521,16 @@ done
 run_hc STUB_RUNNING="$HUIHUI_RUN $DIFY_UP" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?
 check "on, Dify up: exit 0"                                  test "$rc" -eq 0
+# DIFY_AT_BOOT does not stop for a Dify name in DISABLED_SERVICES: it is not optional
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_DOWN_PORTS="5001 3010" STUB_PG_DOWN=dify-db DISABLED_SERVICES=dify-web
+check "on, dify-web in DISABLED_SERVICES, down: still a failure" \
+    bash -c 'grep -F "Dify Web (HTTP 000" "$0" | grep -q "✗"' "$WORK/out"
+# off, but Dify is running: its worker being down is still a failure
+printf 'A=fake\n' > "$R/docker/.env"
+run_hc STUB_RUNNING="$HUIHUI_RUN ${DIFY_UP/ dify-worker/}" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "off, Dify running, worker down: fails"                test "$rc" -ne 0
+check "off, Dify running, worker down: named"                bash -c 'grep -F "Dify worker" "$0" | grep -q "✗"' "$WORK/out"
 printf 'DIFY_AT_BOOT=maybe-s3cret\n' > "$R/docker/.env"
 dify_down
 check "invalid value: treated as off, exit 0"                test "$rc" -eq 0

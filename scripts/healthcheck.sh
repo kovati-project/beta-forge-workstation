@@ -60,7 +60,9 @@ check_service() {
     local method=${4:-GET}
 
     local result
-    result=$(curl -sf -o /dev/null -w "%{http_code}" -X "$method" "$url" 2>/dev/null)
+    # bounded: the boot runs this, and a service that accepts and never answers
+    # would otherwise hold it until systemd killed the start
+    result=$(curl -sf --max-time 10 -o /dev/null -w "%{http_code}" -X "$method" "$url" 2>/dev/null)
     # Normalise a missing code (e.g. curl itself absent) to curl's own "no response" value
     result=${result:-000}
 

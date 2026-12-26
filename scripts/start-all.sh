@@ -436,23 +436,6 @@ if [ -f "$BASE/compose.voice.yml" ]; then
     sleep 2
 fi
 
-# 11. Dify, only with DIFY_AT_BOOT=true. It is part of compose.agentic.yml but starts
-# last: its database wait (up to DB_WAIT_TIMEOUT) comes out of the systemd unit's
-# TimeoutStartSec, and nothing else needs Dify. Its database and Redis come first and
-# the database is never recreated; what depends on an unhealthy one is not started.
-# (Its keys were added by the MCP_AUTH_TOKEN pre-flight above.)
-DIFY_FAILED=0
-if dify_at_boot; then
-    log_step "Starting Dify (DIFY_AT_BOOT=true)..."
-    up_keeping_databases compose.agentic.yml dify- || DIFY_FAILED=1
-    [ -z "$UNHEALTHY_DBS" ] || DIFY_FAILED=1
-    if [ "$DIFY_FAILED" = 1 ]; then
-        log_error "Dify did not start completely; continuing"
-        log_error "  Inspect with: docker compose -f docker/compose.agentic.yml ps  (and: docker logs <service>)"
-        START_FAILED=1
-    fi
-fi
-
 # The resumed loadout's switch (#406): the record is dropped only once it succeeded.
 if [ -n "${RESUME_ACCEPTED:-}" ]; then
     log_step "Waiting for the switch to '$RESUME_ACCEPTED'..."
@@ -467,6 +450,63 @@ if [ -n "${RESUME_ACCEPTED:-}" ]; then
         *) log_step "The switch to '$RESUME_ACCEPTED' has not finished; check $LOADOUT_API/status. The record is kept."
            GPU_NOTE="loadout '$RESUME_ACCEPTED' still switching" ;;
     esac
+fi
+
+# 11. Dify, only with DIFY_AT_BOOT=true. Last, after the resumed loadout's wait, and
+# time-limited: compose waits for the health conditions between the services named on
+# one `up` (dify-api -> worker, beat, web), --no-deps or not, and a dify-api that never
+# gets healthy would hold it until systemd killed this script. Its database and Redis
+# come first and the database is never recreated; what depends on an unhealthy one is
+# not started. (Its keys were added by the MCP_AUTH_TOKEN pre-flight above.)
+DIFY_FAILED=0
+# The unit kills this script after TimeoutStartSec (a test keeps the two in step).
+UNIT_START_TIMEOUT=600
+DIFY_TIME_RESERVE=90   # kept back for the health check and the summary
+DIFY_MIN_TIME=60       # with less left than this, Dify is not started at all
+if dify_at_boot; then
+    # SECONDS: how long this script has run
+    dify_left=$((UNIT_START_TIMEOUT - DIFY_TIME_RESERVE - SECONDS))
+    # the most the step may take, whatever is left (database wait included)
+    dify_budget=$(db_wait_seconds DIFY_START_TIMEOUT 300 1 3600)
+    if [ "$dify_left" -lt "$DIFY_MIN_TIME" ]; then
+        log_error "Dify not started: the start has taken ${SECONDS}s, too close to the boot unit's ${UNIT_START_TIMEOUT}s limit"
+        log_error "  Start it with: bash scripts/start-all.sh  (safe to run again)"
+        DIFY_FAILED=1
+    else
+        [ "$dify_budget" -le "$dify_left" ] || dify_budget=$dify_left
+        log_step "Starting Dify (DIFY_AT_BOOT=true, at most ${dify_budget}s)..."
+        dify_rc=0
+        # `timeout` cannot run a shell function, so a child shell loads what the step
+        # needs. DISABLED_SERVICES="": Dify has no optional service; a name listed
+        # there is reported above, and update.sh and healthcheck.sh ignore it too.
+        # In the background, with the trap: `timeout` puts the step in a process group
+        # of its own (to stop all of it), which Ctrl-C at a terminal does not reach.
+        (
+            export -f log_step log_error
+            export RED GREEN NC
+            DISABLED_SERVICES="" exec timeout --kill-after=10 "$dify_budget" bash -c '
+                for lib in loadout-state optional-services databases; do
+                    source "$REPO_ROOT/scripts/lib/$lib.sh"
+                done
+                up_keeping_databases compose.agentic.yml dify- && [ -z "$UNHEALTHY_DBS" ]'
+        ) &
+        dify_pid=$!
+        trap 'kill "$dify_pid" 2>/dev/null; exit 130' INT
+        wait "$dify_pid" || dify_rc=$?
+        trap - INT
+        case "$dify_rc" in
+            0) ;;
+            124|137)   # stopped by timeout (137: it needed SIGKILL)
+                log_error "Dify did not start within ${dify_budget}s; it may still be starting"
+                log_error "  Services that were still waiting (on dify-api, say) are NOT started."
+                log_error "  Check: docker logs dify-api (and dify-db). Once healthy: bash scripts/start-all.sh"
+                DIFY_FAILED=1 ;;
+            *)  log_error "Dify did not start completely; continuing"
+                log_error "  Inspect with: docker compose -f docker/compose.agentic.yml ps  (and: docker logs <service>)"
+                DIFY_FAILED=1 ;;
+        esac
+    fi
+    [ "$DIFY_FAILED" = 0 ] || START_FAILED=1
 fi
 
 echo ""
