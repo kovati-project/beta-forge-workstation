@@ -8,8 +8,9 @@ import { setupAPI } from '../../utils/setupAPI';
 // The generated secrets live in this step's state only: they are not handed to the
 // wizard (which stored them in sessionStorage and spread them into steps 4-7).
 // The backend returns new values only once, so the step asks once per wizard run
-// and remembers that it did (`secretsGenerated`, #399).
-export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
+// and remembers that it did (`secretsGenerated`, #399), and how many values that
+// gave (`newSecretCount`): with none there is nothing to back up.
+export default function Step3Secrets({ onComplete, onData, secretsGenerated, newSecretCount }) {
   const [earlier] = useState(Boolean(secretsGenerated));   // as of this mount
   const [loading, setLoading] = useState(!earlier);
   const [secrets, setSecrets] = useState(null);
@@ -26,7 +27,8 @@ export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
     if (earlier) return undefined;
     let cancelled = false;
     requestRef.current ??= setupAPI.generateSecrets().then((data) => {
-      onData({ secretsGenerated: true });   // also when the step has been left
+      // also when the step has been left
+      onData({ secretsGenerated: true, newSecretCount: Object.keys(data.secrets || {}).length });
       return data;
     });
     requestRef.current.then((data) => {
@@ -49,6 +51,8 @@ export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
     setAttempt((n) => n + 1);
   };
   const count = Object.keys(secrets || {}).length;
+  // A tab from an older version stored no count: keep asking.
+  const nothingNew = earlier ? newSecretCount === 0 : count === 0;
 
   const downloadSecrets = () => {
     const content = Object.entries(secrets)
@@ -59,7 +63,8 @@ export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = '.env.backup';
+    // Only the values generated now, not a copy of docker/.env.
+    a.download = 'kovati-new-secrets.env';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -80,11 +85,11 @@ export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
       ) : (
         <>
           <p className="step-description">
-            {earlier
-              ? 'Secrets were generated earlier in this setup run; the values are in docker/.env on the host.'
-              : count > 0
-                ? `${count} new secrets were generated and written to docker/.env. Secrets already in the file were kept.`
-                : 'Every platform secret already exists in docker/.env; nothing was changed.'}
+            {nothingNew
+              ? 'Every platform secret already exists in docker/.env; nothing was changed.'
+              : earlier
+                ? 'Secrets were generated earlier in this setup run; the values are in docker/.env on the host.'
+                : `${count} new secrets were generated and written to docker/.env. Secrets already in the file were kept.`}
           </p>
 
           {count > 0 && (
@@ -105,25 +110,27 @@ export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
               </button>
 
               <button className="btn-secondary" onClick={downloadSecrets}>
-                ⬇ Download .env Backup
+                ⬇ Download New Secrets
               </button>
             </>
           )}
 
-          <label className="checkbox-label">
-            <input
-              type="checkbox"
-              checked={checked}
-              onChange={(e) => setChecked(e.target.checked)}
-            />
-            I have saved a secure backup of my secrets
-          </label>
+          {!nothingNew && (
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={(e) => setChecked(e.target.checked)}
+              />
+              I have saved a secure backup of my secrets
+            </label>
+          )}
 
           <div className="step-actions">
             <button
               className="btn-primary"
               onClick={() => onComplete()}
-              disabled={!checked}
+              disabled={!nothingNew && !checked}
             >
               Next: Network →
             </button>

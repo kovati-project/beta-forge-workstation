@@ -133,7 +133,7 @@ describe('Step 3: secrets are asked for once', () => {
     await click(api, q.getByRole('button', { name: /Back: Secrets/ }));
     expect(api.callsTo(SECRETS, 'POST')).toHaveLength(1);
     expect(pageText(container)).toMatch(/generated earlier in this setup run; the values are in docker\/\.env on the host/);
-    expect(q.queryByRole('button', { name: /Download \.env Backup/ })).toBeNull();
+    expect(q.queryByRole('button', { name: /Download New Secrets/ })).toBeNull();
     // and the wizard can be continued
     await click(api, q.getByRole('checkbox'));
     expect(q.getByRole('button', { name: /Next: Network/ }).disabled).toBe(false);
@@ -146,12 +146,47 @@ describe('Step 3: secrets are asked for once', () => {
     expect(pageText(container)).toMatch(/generated earlier/);
   });
 
-  it('offers no backup file when nothing new was generated', async () => {
+  it('neither offers a backup file nor asks for one when nothing new was generated', async () => {
     atStep(2, { profile: 'inference-huihui-fp8-dual' });
-    const { container } = await renderPage('/setup', {
+    const { container, api } = await renderPage('/setup', {
       overrides: { ...incomplete, [`POST ${SECRETS}`]: () => ({ keys: [], secrets: {} }) },
     });
-    expect(pageText(container)).toMatch(/nothing was changed/);
-    expect(within(container).queryByRole('button', { name: /Download \.env Backup/ })).toBeNull();
+    const q = within(container);
+    const nothingToSave = () => {
+      expect(pageText(container)).toMatch(/nothing was changed/);
+      expect(q.queryByRole('button', { name: /Download New Secrets/ })).toBeNull();
+      expect(q.queryByRole('checkbox')).toBeNull();
+      expect(q.getByRole('button', { name: /Next: Network/ }).disabled).toBe(false);
+    };
+    nothingToSave();
+    // and the same on coming back to the step
+    await click(api, q.getByRole('button', { name: /Next: Network/ }));
+    await click(api, q.getByRole('button', { name: /Back: Secrets/ }));
+    nothingToSave();
+    expect(api.callsTo(SECRETS, 'POST')).toHaveLength(1);
+  });
+
+  it('names the download after what it holds: the new values only', async () => {
+    const blobs = [];
+    const names = [];
+    const { createObjectURL, revokeObjectURL } = URL;
+    URL.createObjectURL = (blob) => { blobs.push(blob); return 'blob:secrets'; };
+    URL.revokeObjectURL = () => {};
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () { names.push(this.download); });
+    try {
+      atStep(2, { profile: 'inference-huihui-fp8-dual' });
+      const { container, api } = await renderPage('/setup', { overrides: incomplete });
+      await click(api, within(container).getByRole('button', { name: /Download New Secrets/ }));
+      expect(names).toEqual(['kovati-new-secrets.env']);
+      const text = await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.readAsText(blobs[0]);
+      });
+      expect(text).toBe('POSTGRES_PASSWORD=mock-generated-secret');
+    } finally {
+      Object.assign(URL, { createObjectURL, revokeObjectURL });
+      vi.restoreAllMocks();
+    }
   });
 });
