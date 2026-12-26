@@ -104,14 +104,23 @@ function CpuHeatmap({ system }) {
   }
   const cores = Array.isArray(system.cpu_cores) ? system.cpu_cores : [];
   if (!cores.length) return <Unavailable what="per-core CPU load" reason="/api/metrics/system returned no per-core data" />;
+  const coreLoad = (pct, i) => `CPU ${i}: ${pct.toFixed(0)}%`;
   return (
     <>
       <div className="hs-heading">CPU cores ({cores.length}){system.cpu_load_pct != null && ` · ${system.cpu_load_pct}% overall`}</div>
-      <div className="hs-heatmap">
+      {/* Colour, and a title for the pointer. The keyboard, screen readers and
+          touch get the figures from the list below: one Tab stop, not one per core. */}
+      <div className="hs-heatmap" aria-hidden="true">
         {cores.map((pct, i) => (
-          <div key={i} className="hs-core" style={{ backgroundColor: cpuCellColor(pct) }} title={`CPU ${i}: ${pct.toFixed(0)}%`} />
+          <div key={i} className="hs-core" style={{ backgroundColor: cpuCellColor(pct) }} title={coreLoad(pct, i)} />
         ))}
       </div>
+      <details className="hs-core-list">
+        <summary>Load per core as a list</summary>
+        <ul>
+          {cores.map((pct, i) => <li key={i}>{coreLoad(pct, i)}</li>)}
+        </ul>
+      </details>
     </>
   );
 }

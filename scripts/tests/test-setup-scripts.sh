@@ -348,7 +348,7 @@ case "$url" in
     */status) body="{\"active_profile\": null, \"switching\": ${STUB_SWITCHING:-false}, \"running_services\": []}" ;;
     *) body='{"status":"ok"}' ;;
 esac
-if [ -n "$out" ]; then [ "$out" = /dev/null ] || echo "$body" > "$out"; fi
+if [ -n "$out" ]; then [ "$out" = /dev/null ] || echo "$body" > "$out" || exit 23; fi
 if [ -n "$code" ]; then printf 200; elif [ -z "$out" ]; then echo "$body"; fi
 EOF
 # sudo records and runs nothing: `sudo apt`, `sudo reboot`, `sudo mkdir` stay away.
@@ -577,6 +577,15 @@ mkdir -p "$D/models/whisper/hub/models--Systran--faster-whisper-large-v3/snapsho
 urun validate-phase12 STUB_PS="whisper piper piper-openai"
 check "12 with everything passing, no docker/.env" ran 0 "Phase 12 READY"
 check "...the round trip too" has "Round trip transcribed: The quick brown fox"
+# Folders stand in for another user's files of an earlier run: neither can be written.
+rm -rf "$WORK/tmp"; mkdir -p "$WORK"/tmp/test_{tone,tts,roundtrip}.wav
+urun validate-phase12 STUB_PS="whisper piper piper-openai"
+check "12 with another user's test files in /tmp" ran 0 "Piper TTS API working"
+check "...the round trip too" has "Round trip transcribed: The quick brown fox"
+check "...and it leaves nothing behind" [ "$(cd "$WORK/tmp" && echo *)" = "test_roundtrip.wav test_tone.wav test_tts.wav" ]
+rm -rf "$WORK/tmp"; mkdir "$WORK/tmp"
+urun validate-phase12 TMPDIR="$WORK/none"
+check "12 without a place for the test audio: says so" ran 1 "cannot create a temporary folder"
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

@@ -33,7 +33,7 @@ export function TextLoRA2BaseModel({ values, onChange, onNext, onBack }) {
 
   return (
     <div className="text-lora-base-model">
-      <div className="model-header">BASE MODEL</div>
+      <h2 className="model-header" tabIndex={-1}>BASE MODEL</h2>
 
       <div className="model-select-wrapper">
         <select

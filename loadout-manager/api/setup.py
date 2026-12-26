@@ -11,7 +11,7 @@ import secrets as pysecrets
 import psutil
 import shutil
 from pathlib import Path
-from typing import Annotated, Dict, List, Optional
+from typing import Annotated, Dict, List, NamedTuple, Optional, Set
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
@@ -21,15 +21,16 @@ from pydantic import BaseModel, Field, ValidationError
 import asyncio
 
 try:
-    from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+    from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
 except ImportError:
-    from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
-from . import limits
+    from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
+from . import activation_gates, limits, optional_services, runtime
 from .env_number import env_number
 from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env, refuse_pending,
                       set_env_values)
 from .errors import unavailable
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
+from .llm_proxy import EMBED_SERVICES
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
 router = APIRouter()
@@ -210,28 +211,147 @@ class HardwareReport(BaseModel):
     total_vram_gb: float = Field(0, ge=0, allow_inf_nan=False)
 
 
+# The loadouts the wizard recommends, best first: inference-4gpu is the default
+# stack (Qwen3.8-27B for every LLM client), then one NVLink pair.
+RECOMMENDED_IN_ORDER = ("inference-4gpu", "inference-pair-a", "inference-pair-b")
+
+
+class _Needs(NamedTuple):
+    gpus: Set[int]              # every GPU that has to be visible
+    exclusive: List[int]        # the GPUs vram_gb is spread over
+    vram_gb: Optional[float]    # vram_required_gb; None when not declared
+    no_model: List[str]         # its model servers, when DISABLED_SERVICES leaves none
+
+
+def _loadout_needs() -> Dict[str, _Needs]:
+    """What each built-in loadout needs, from profiles.yaml, as a switch would
+    start it here: without the DISABLED_SERVICES ones, as activation checks it
+    (main.validate_activation). A loadout whose entry cannot be read is left out."""
+    disabled = optional_services.disabled_services_or_none(secrets_api.ENV_FILE)
+    needs = {}
+    for name, profile in runtime.load_profiles().items():
+        try:
+            skipped = optional_services.left_out(profile.get("services") or [], disabled)
+            started = optional_services.without(profile, skipped)
+            # As llm_proxy tells them apart: a vLLM server that is not the embedder.
+            models = [s for s in profile.get("services") or []
+                      if s in VLLM_URLS and s not in EMBED_SERVICES]
+            left = models and {e["service"] for e in skipped}.issuperset(models)
+            raw = started.get("vram_required_gb")
+            needs[name] = _Needs(activation_gates.required_gpus(started),
+                                 sorted({int(i) for i in started.get("exclusive_gpus") or []}),
+                                 None if raw is None else float(raw),
+                                 models if left else [])
+        except (TypeError, ValueError, AttributeError, OverflowError) as e:
+            logger.warning("Cannot tell what loadout %s needs: %s", name, e)
+    return needs
+
+
+def _reported_memory(gpus: List[Dict]) -> Dict[int, float]:
+    """GPU index -> memory in GiB (`vram_gb`, as the probe sends it). The report
+    comes from the client: an entry without a positive, finite number is left
+    out, which means unknown."""
+    memory = {}
+    for gpu in gpus:
+        index, vram = gpu.get("index"), gpu.get("vram_gb")
+        if type(index) is int and type(vram) in (int, float) and 0 < vram < float("inf"):
+            memory[index] = vram
+    return memory
+
+
+def _short_of_memory(needs: _Needs, memory: Dict[int, float]) -> Optional[Dict]:
+    """The exclusive GPUs too small for the loadout, or None.
+
+    profiles.yaml states vram_required_gb as a whole-card figure: an even share
+    per exclusive GPU, less the driver reserve (activation_gates._gpu_needs).
+    Here each card's total has to cover that share. It is per card because a
+    tensor-parallel group needs its share on every one, so a large card does not
+    make up for a small one.
+
+    Stricter on purpose than the activation gate, which asks a vLLM card only
+    for a share of its own size (utilization x card, plus whisper's fixed share
+    where it runs), so it can pass cards too small for the model; vLLM then fails
+    while loading it. A card of unknown size is not refused: nothing says it is
+    too small."""
+    if needs.vram_gb is None or needs.vram_gb <= 0 or not needs.exclusive:
+        return None
+    minimum = needs.vram_gb / len(needs.exclusive) - activation_gates.VRAM_RESERVE_GB_PER_GPU
+    short = [{"gpu": i, "vram_gb": memory[i]}
+             for i in needs.exclusive if i in memory and memory[i] < minimum]
+    if not short:
+        return None
+    return {"required_gb": needs.vram_gb, "gpus": needs.exclusive,
+            "min_per_gpu_gb": round(minimum, 2), "short": short}
+
+
+def _memory_reason(name: str, entry: Dict) -> str:
+    found = ", ".join(f"GPU {s['gpu']} has {s['vram_gb']:g}GiB" for s in entry["short"])
+    return (f"{name} needs at least {entry['min_per_gpu_gb']:g}GiB on each of GPUs "
+            f"{' '.join(map(str, entry['gpus']))} ({found})")
+
+
+def _no_model_reason(name: str, servers: List[str]) -> str:
+    return (f"{name} would start without its model ({', '.join(servers)} is listed in "
+            f"DISABLED_SERVICES)")
+
+
 @router.post("/setup/recommend")
 async def recommend_profile(hardware: HardwareReport) -> Dict:
-    """Recommend profile based on hardware."""
+    """Recommend a loadout the found GPUs can start and are large enough for,
+    and whose model server DISABLED_SERVICES does not list, else idle.
+
+    `missing_gpus` names, for each built-in loadout that cannot start here, the
+    GPU indices it needs that the report does not have. `short_memory` names the
+    loadouts of RECOMMENDED_IN_ORDER that have their GPUs here but not the memory
+    (see _short_of_memory)."""
     n_gpus = len(hardware.gpus)
     has_nvlink = len(hardware.nvlink_pairs) > 0
     total_vram = hardware.total_vram_gb
+    # an entry without a whole-number index names no GPU (the probe sends one)
+    found = {g["index"] for g in hardware.gpus if type(g.get("index")) is int}
+    memory = _reported_memory(hardware.gpus)
 
-    # inference-4gpu is the default stack (Qwen3.8-27B for every LLM client);
-    # inference-huihui-fp8-dual runs two models instead. Below two GPUs there is no
-    # LLM profile: every vLLM service needs a GPU pair or all four.
-    if n_gpus == 4:
-        profile = "inference-4gpu"
-    elif n_gpus == 2 and has_nvlink:
-        profile = "inference-pair-a"
-    elif n_gpus == 2:
-        profile = "inference-pair-b"
+    needs = _loadout_needs()
+    missing = {name: sorted(n.gpus - found) for name, n in needs.items() if n.gpus - found}
+    candidates = [name for name in RECOMMENDED_IN_ORDER if name in needs]
+    short = {}
+    for name in candidates:
+        entry = None if name in missing else _short_of_memory(needs[name], memory)
+        if entry:
+            short[name] = entry
+    no_model = {name: _no_model_reason(name, needs[name].no_model)
+                for name in candidates if needs[name].no_model}
+    profile = next((name for name in candidates
+                    if name not in missing and name not in short and name not in no_model),
+                   "idle")
+
+    reason = f"{n_gpus} GPU(s), {'NVLink' if has_nvlink else 'no NVLink'}, {total_vram:g}GiB VRAM"
+    if profile != "idle":
+        for name in candidates[:candidates.index(profile)]:
+            if name in no_model:
+                reason += f"; {no_model[name]}"
+            elif name in short:
+                reason += f"; {_memory_reason(name, short[name])}"
+        unknown = [i for i in needs[profile].exclusive if i not in memory]
+        if unknown and needs[profile].vram_gb:
+            reason += (f"; memory not checked for GPU(s) {' '.join(map(str, unknown))}: "
+                       f"the report has no usable vram_gb")
+    elif not candidates:
+        reason += "; the loadouts in profiles.yaml could not be read"
     else:
-        profile = "idle"
-    
+        wanted = ", ".join(
+            no_model[name] if name in no_model
+            else _memory_reason(name, short[name]) if name in short
+            else f"{name} needs GPUs {' '.join(map(str, sorted(needs[name].gpus)))}"
+            for name in candidates)
+        why = ("can run here" if short or no_model else "has all of its GPUs here")
+        reason += f"; no loadout with a language model {why} ({wanted})"
+
     return {
         "recommended": profile,
-        "reason": f"{n_gpus} GPU(s), {'NVLink' if has_nvlink else 'no NVLink'}, {total_vram:g}GiB VRAM"
+        "reason": reason,
+        "missing_gpus": missing,
+        "short_memory": short,
     }
 
 

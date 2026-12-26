@@ -273,6 +273,22 @@ def test_memory_left_by_a_failed_load_restarts_after_a_while(watch):
     assert not watch.lm.main._maintenance      # claim released
 
 
+def test_a_malformed_ps_answer_neither_clears_a_failure_nor_restarts(watch):
+    _broken(watch)
+    watch.run(90)
+    assert watch.metric() == DEGRADED
+    _ps(watch, httpx.Response(200, json={"models": "abc"}))
+    watch.run(3600)
+    assert watch.metric() == DEGRADED and watch.container.restarts == 0
+    assert len(watch.probe.posts()) == 1       # no transcription on such an answer
+
+
+def test_malformed_ps_answers_never_read_healthy(watch):
+    _ps(watch, httpx.Response(200, json=["abc"]))
+    watch.run(1800)
+    assert watch.metric() == [] and watch.probe.posts() == [] and watch.queries() == []
+
+
 @pytest.mark.parametrize("configured,sent", [(None, 10), (60, 60)])
 def test_the_restart_keeps_the_containers_stop_grace_period(watch, configured, sent):
     if configured is not None:

@@ -122,6 +122,15 @@ text.hc-threshold-info { fill: var(--text3); }
   cursor: crosshair;
 }
 
+/* The keyboard's way into the chart: over the plot, so the focus ring goes round
+   it; the pointer goes through to the chart below. */
+.hc-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 4px;
+  pointer-events: none;
+}
+
 .hc-tooltip {
   position: absolute;
   top: 6px;

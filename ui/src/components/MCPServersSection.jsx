@@ -1,7 +1,9 @@
-import { useState, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { testMCP, toggleMCPService } from '../utils/exposeAPI';
 import { DotStatus } from './DotStatus';
+import { isSwitchedOn, statusDetail, statusLabel } from '../utils/statusColor';
 import { Btn } from './Btn';
+import { BusyButton } from './BusyButton';
 import { Unavailable } from './Unavailable';
 import { RefreshButton } from './RefreshButton';
 import { useDialogs } from '../hooks/useDialogs';
@@ -17,6 +19,9 @@ import './MCPServersSection.css';
 // container name on the ai-workstation network, with `Authorization: Bearer
 // <token>`, each server its own (`tokenVar` in docker/.env, #215). The token
 // itself is never put in the UI or in exported files.
+// How long a test result stays on its card.
+const RESULT_MS = 10000;
+
 const MCP_SERVERS = [
   {
     name: 'mcp-filesystem',
@@ -54,6 +59,21 @@ export function MCPServersSection() {
   const { state, serviceActionStarted, serviceActionEnded } = useApp();
   const [testing, setTesting] = useState(null);
   const testingRef = useRef(false);  // a double click lands before the re-render
+  // A test result is shown for RESULT_MS. Its timer is kept per server and keyed
+  // to the test's number, so an older test's timer cannot clear a newer result.
+  const testSeq = useRef(0);
+  const clearTimers = useRef({});
+  const copiedTimer = useRef(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    const timers = clearTimers.current;
+    return () => {
+      mounted.current = false;
+      Object.values(timers).forEach(clearTimeout);
+      clearTimeout(copiedTimer.current);
+    };
+  }, []);
   const { confirm, notify } = useDialogs();
 
   // The export lists the running servers: without their status it would be empty.
@@ -69,49 +89,56 @@ export function MCPServersSection() {
 
   const handleCopyConnection = async (server) => {
     if (await copyText(getConnectionString(server))) {
+      if (!mounted.current) return;
       setCopied(server.name);
-      setTimeout(() => setCopied(null), 2000);
+      clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => setCopied(null), 2000);
     } else {
       notify(`Could not copy the ${server.name} connection string. Select it on the card and copy it by hand.`, { kind: 'error' });
     }
   };
 
+  const dropResult = (name) => {
+    clearTimeout(clearTimers.current[name]);
+    delete clearTimers.current[name];
+  };
+
+  const showResult = (name, seq, result) => {
+    if (!mounted.current) return;
+    dropResult(name);
+    setTestResults((prev) => ({ ...prev, [name]: { ...result, seq } }));
+    clearTimers.current[name] = setTimeout(() => {
+      delete clearTimers.current[name];
+      setTestResults((prev) => {
+        if (prev[name]?.seq !== seq) return prev;
+        const copy = { ...prev };
+        delete copy[name];
+        return copy;
+      });
+    }, RESULT_MS);
+  };
+
   const handleTest = async (name) => {
-    if (testingRef.current) return;  // one test at a time; the button is disabled meanwhile
+    if (testingRef.current) return;  // one test at a time; the button is busy meanwhile
     testingRef.current = true;
+    const seq = ++testSeq.current;
+    // A new test replaces the last result, and the last result's timer with it.
+    dropResult(name);
+    setTestResults((prev) => {
+      if (!(name in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[name];
+      return copy;
+    });
     setTesting(name);
     try {
       const result = await testMCP(name);
-      setTestResults((prev) => ({
-        ...prev,
-        [name]: { success: true, message: result.message || `up on port ${result.port}` },
-      }));
-      setTimeout(
-        () =>
-          setTestResults((prev) => {
-            const copy = { ...prev };
-            delete copy[name];
-            return copy;
-          }),
-        10000
-      );
+      showResult(name, seq, { success: true, message: result.message || `up on port ${result.port}` });
     } catch (error) {
-      setTestResults((prev) => ({
-        ...prev,
-        [name]: { success: false, message: error.message },
-      }));
-      setTimeout(
-        () =>
-          setTestResults((prev) => {
-            const copy = { ...prev };
-            delete copy[name];
-            return copy;
-          }),
-        10000
-      );
+      showResult(name, seq, { success: false, message: error.message });
     } finally {
       testingRef.current = false;
-      setTesting(null);
+      if (mounted.current) setTesting(null);
     }
   };
 
@@ -183,7 +210,7 @@ export function MCPServersSection() {
         <div className="mcp-cards">
           {MCP_SERVERS.map((server) => {
             const svc = services[server.name];
-            const isRunning = svc?.status === 'running';
+            const isOn = isSwitchedOn(svc?.status);
             // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
             const optedOut = svc?.disabled_reason;
             const reasonId = optedOut ? `${server.name}-opted-out` : undefined;
@@ -193,7 +220,7 @@ export function MCPServersSection() {
             return (
               <div key={server.name} className="mcp-card">
                 <div className="card-header">
-                  <DotStatus status={state.pendingServices[server.name] || (isRunning ? 'running' : 'stopped')} />
+                  <DotStatus status={state.pendingServices[server.name] || (isOn ? svc.status : 'stopped')} />
                   <span className="card-name">{server.name}</span>
                   <span className="card-port">:{server.port}</span>
                 </div>
@@ -204,6 +231,10 @@ export function MCPServersSection() {
 
                 <div className="card-role">Role: {server.role}</div>
                 {optedOut && <div className="card-role" id={reasonId}>Opted out: {optedOut}</div>}
+                {/* The card has no status text: a red dot alone would not say it. */}
+                {svc?.status === 'crash_loop' && (
+                  <div className="card-role">{statusLabel(svc.status)}: {statusDetail(svc)}</div>
+                )}
 
                 {testResult && (
                   <div className={`test-result ${testResult.success ? 'success' : 'error'}`}>
@@ -219,24 +250,26 @@ export function MCPServersSection() {
                   >
                     {copied === server.name ? '✓ Copied' : 'Copy'}
                   </button>
+                  {/* Busy, not disabled, while its own action runs: it keeps the focus. */}
                   <Btn
                     label={testing === server.name ? 'Testing…' : 'Test'}
                     onClick={() => handleTest(server.name)}
+                    busy={testing === server.name}
                     disabled={testing !== null}
                     size="sm"
                   />
-                  <button
-                    className={`toggle-btn ${isRunning ? 'active' : ''}`}
-                    onClick={() => handleToggle(server.name, isRunning ? 'running' : 'stopped')}
-                    disabled={toggles.isBusy(server.name) || Boolean(state.pendingServices[server.name]) || Boolean(optedOut && !isRunning)}
-                    aria-busy={Boolean(state.pendingServices[server.name]) || undefined}
-                    title={isRunning ? 'Stop' : optedOut || 'Start'}
+                  <BusyButton
+                    className={`toggle-btn ${isOn ? 'active' : ''}`}
+                    onClick={() => handleToggle(server.name, isOn ? 'running' : 'stopped')}
+                    busy={toggles.isBusy(server.name) || Boolean(state.pendingServices[server.name])}
+                    disabled={Boolean(optedOut && !isOn)}
+                    title={isOn ? 'Stop' : optedOut || 'Start'}
                     aria-label={`${server.name} running`}
-                    aria-pressed={isRunning}
+                    aria-pressed={isOn}
                     aria-describedby={reasonId}
                   >
-                    {isRunning ? '●' : '○'}
-                  </button>
+                    {isOn ? '●' : '○'}
+                  </BusyButton>
                 </div>
               </div>
             );
