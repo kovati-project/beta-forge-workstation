@@ -63,9 +63,11 @@ These work on `5ab203c` and close the most urgent gaps.
 
 - When vLLM may restart (step 8). Until then the models keep serving on the old, LAN-wide
   ports.
-- Which LAN clients use a vLLM or whisper port, n8n webhooks or Langfuse directly. After
-  the deploy those ports answer on the host only (step 9). An outside system that calls an
-  n8n webhook has **no replacement route**: do not deploy until that is settled.
+- Which LAN clients use a vLLM or whisper port, n8n webhooks, Langfuse, Grafana's API
+  (`:3001`), Label Studio (`:8081`), JupyterLab (`:8888`) or the MinIO console (`:9001`)
+  directly. After the deploy those ports answer on the host only (step 9). An outside
+  system that calls an n8n webhook has **no replacement route**: do not deploy until that
+  is settled.
 - Whether backups include `/data/datasets` (#707). They do not unless you set it in step 3,
   and they never did on this host. Each run then keeps a full copy for 30 days under
   `/data/backups`, and a second one in MinIO.
@@ -513,7 +515,7 @@ answer.
 
 Check from another machine: `curl https://ai.local/v1/models -H "Authorization: Bearer <key>"`
 lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect for 8003,
-8004, 8005, 9099, 5678, 3002 and 8801.
+8004, 8005, 9099, 5678, 3002, 8801, 3001, 9001, 8081 and 8888.
 
 `scripts/test-coding-agent.ps1` (Windows client), with a tunnel to OpenHands open, is
 expected to fail its check 7 (`OpenHands LLM settings`) on this host: it wants
@@ -890,12 +892,12 @@ bash scripts/predeploy-check.sh; echo "exit=$?"
 | Step 4 | Dify (at least the web, sandbox and plugin containers) | short outage, up to 5 minutes until healthy |
 | Step 4 | the MCP servers | clients reconnect |
 | Step 4 | `authentik`, `authentik-worker` | no sign-in through Caddy until it is back |
-| Step 4 | `prometheus`, `alertmanager`, `grafana` | short gap in graphs and alerts |
+| Step 4 | `prometheus`, `alertmanager`, `grafana` | short gap in graphs and alerts; Grafana's port becomes loopback |
 | Step 4 | `openhands` | settings and history are kept |
 | Step 4 | `open-webui` | away, up to 5 minutes until healthy |
 | Step 4 | `searxng` | no web search until it is back |
 | Step 4 | `authentik-redis`, `dify-redis` | brief Authentik and Dify interruption; data is kept |
-| Step 4 | `minio` | S3 API and console away briefly |
+| Step 4 | `minio` | S3 API and console away briefly; the console's port becomes loopback |
 | Step 4 | `node-exporter` | short gap in host metrics |
 | Step 4 | `caddy` | every `ai.local` address away briefly |
 | Step 4 | `piper-openai`, if it runs | restarted; no speech output for a moment |

@@ -47,8 +47,8 @@ LAN client -> workstation:<published port> -> service     (no gate)
   and dify-web the API, by container name). Since #68 also Grafana `:3001`, Label Studio
   `:8081`, JupyterLab `:8888` and the MinIO console `:9001`, all under `https://ai.local/`.
   Still on `0.0.0.0`, besides Caddy: Open WebUI `:3000`, loadout-manager `:8800`, MinIO's S3
-  API `:9000` (no Caddy route) and Authentik `:9080`/`:9443` (loadout-manager reaches it
-  through the host).
+  API `:9000` (no Caddy route) and Authentik `:9080`/`:9443` (loadout-manager reaches
+  `:9080` through the host, and first-time setup opens it in a browser).
   node-exporter `:9100` runs in the host network namespace since #290 (accurate host
   network stats) and listens on `127.0.0.1` and the docker0 gateway
   (`NODE_EXPORTER_DOCKER_GATEWAY`, default `172.17.0.1`) only, where Prometheus reaches

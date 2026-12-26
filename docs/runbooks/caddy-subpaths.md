@@ -144,7 +144,9 @@ Things that moved as a side effect:
   were updated.
 * **Prometheus's direct port**: the UI is at `http://<host>:9091/query` (its bare `/`
   redirects to the prefixed URL). `/-/healthy`, `/metrics` and the API are unchanged.
-* **Grafana's direct port** (loopback only, #68) redirects to `https://ai.local/grafana/`.
+* **Grafana's direct port** (loopback only, #68) redirects to `https://ai.local/grafana/`,
+  except for `/grafana/` and `/api`, which it serves itself. On the workstation or through
+  an SSH tunnel, use `http://localhost:3001/grafana/`.
 * **n8n webhooks** are advertised under `https://ai.local/n8n/` since #474 and sit behind
   forward auth: see [n8n webhooks](#n8n-webhooks).
 * The `dify-web` env lines `NEXT_PUBLIC_API_PREFIX` / `NEXT_PUBLIC_APP_API_PREFIX` were
