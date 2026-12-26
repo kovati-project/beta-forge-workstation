@@ -39,6 +39,7 @@ from . import receiver_mask
 from . import runtime
 from . import service_locks
 from . import yaml_load
+from .activity import log_event
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
@@ -319,6 +320,7 @@ async def _recreate_and_verify(entry: Dict, previous_status: str,
     doing, done = ("Restarting", "restarted") if database else ("Recreating", "recreated")
     if rc != 0:
         logger.error("%s %s failed (exit %s): %s", doing, label, rc, secrets_api.log_tail(out))
+        log_event("service", f"{doing.lower()} {label} failed (exit {rc})")
         raise HTTPException(status_code=502,
                             detail=f"{doing} {label} failed (exit {rc}); see the loadout-manager log")
     try:
@@ -326,11 +328,13 @@ async def _recreate_and_verify(entry: Dict, previous_status: str,
     except runtime.DockerUnavailable:
         after = None
     if after is not None and after != "running":
+        log_event("service", f"{label} was {done} but is {after}")
         raise HTTPException(status_code=502,
                             detail=f"{label} was {done} but is {after}; see its logs "
                                    f"(GET /api/operations/logs?service={label})")
     result = {"status": "restarted", "service": label, "container": entry["container"],
               "previous_status": previous_status, "current_status": after or "unknown"}
+    log_event("service", f"{label} {done} (was {previous_status})")
     if database:
         result["note"] = ("It holds a database, so it was not recreated: a new image or "
                           "definition is not applied by a restart.")

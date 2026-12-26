@@ -16,6 +16,7 @@ try:
 except ImportError:
     from ..config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
 from . import limits
+from .activity import log_event
 from .env_number import env_number
 from .envfile import read_env
 from . import services as services_api
@@ -872,10 +873,19 @@ def delete_file(path: Annotated[str, Query(max_length=limits.MAX_PATH)]) -> Dict
         _check_deletable(full_path)
         if not full_path.exists() and not full_path.is_symlink():
             raise HTTPException(status_code=404, detail="File not found")
-        if full_path.is_symlink() or full_path.is_file():
-            full_path.unlink()
-        else:
-            shutil.rmtree(full_path)
+        # Relative to the data dir, never the host path the caller may have sent.
+        shown = full_path.relative_to(DATA_DIR.resolve()).as_posix()
+        kind = "file" if full_path.is_symlink() or full_path.is_file() else "folder"
+        try:
+            if kind == "file":
+                full_path.unlink()
+            else:
+                shutil.rmtree(full_path)
+        except Exception:
+            # Not the exception: its text names the host path.
+            log_event("storage", f"delete of {kind} {shown} failed")
+            raise
+        log_event("storage", f"deleted {kind} {shown}")
         return {"status": "deleted", "path": path}
     except HTTPException:
         raise

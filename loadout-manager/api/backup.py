@@ -31,6 +31,7 @@ from fastapi.responses import StreamingResponse
 
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from . import secrets as secrets_api  # _run: subprocesses that never raise
+from .activity import log_event
 
 try:
     import fcntl
@@ -522,6 +523,8 @@ async def delete_backup(backup_id: str) -> Dict:
         # The helper's output names host paths (#364): log it, do not return it.
         logger.error("Deleting backup %s failed (exit %s): %s", backup_id, proc.returncode,
                      secrets_api.log_tail((out or b"").decode(errors="replace")))
+        log_event("backup", f"delete of backup {backup_id} failed (exit {proc.returncode})")
         raise HTTPException(status_code=500, detail=f"Deleting backup {backup_id} failed; "
                                                     "see the loadout-manager log")
+    log_event("backup", f"deleted backup {backup_id}")
     return {"status": "deleted", "backup_id": backup_id}
