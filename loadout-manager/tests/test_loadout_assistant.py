@@ -158,6 +158,56 @@ def test_invalid_tool_args_go_back_to_the_model(lm, model):
     assert "solo-pair-b" not in lm.main.load_profiles()
 
 
+def _raw_call(name, arguments, cid="c1"):
+    return {"id": cid, "type": "function",
+            "function": {"name": name, "arguments": arguments}}
+
+
+def _replayed(model):
+    """The arguments of the calls as the model server gets them back."""
+    [turn] = [m for m in model.seen[-1] if m.get("tool_calls")]
+    return [c["function"]["arguments"] for c in turn["tool_calls"]]
+
+
+def test_tool_args_may_be_an_object(lm, model):
+    model.script += [[_raw_call("create_loadout", dict(PAIR_B))], "Created solo-pair-b."]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    [action] = r.json()["actions"]
+    assert action["ok"] and action["args"] == PAIR_B
+    assert lm.main.load_profiles()["solo-pair-b"]["custom"] is True
+    [replayed] = _replayed(model)
+    assert json.loads(replayed) == PAIR_B
+
+
+@pytest.mark.parametrize("arguments", [{}, "", None])
+def test_tool_args_may_be_empty(lm, model, arguments):
+    model.script += [[_raw_call("get_status", arguments)], "Idle."]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert "error" not in json.loads(model.seen[-1][-1]["content"])
+    assert _replayed(model) == ["{}"]
+
+
+@pytest.mark.parametrize("arguments", [
+    "{not json", '["a"]', '"text"', "null", ["a"], [], 7, 0, True, False])
+def test_unusable_tool_args_fail_only_that_call(lm, model, arguments):
+    model.script += [[_raw_call("create_loadout", arguments, "bad"),
+                      _raw_call("create_loadout", json.dumps(PAIR_B), "good")], "Done."]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == "Done."
+    bad, good = r.json()["actions"]
+    assert not bad["ok"] and bad["args"] == {}
+    assert bad["result"]["error"].startswith("invalid arguments: ")
+    assert good["ok"]
+    told = model.seen[-1][-2]
+    assert told["tool_call_id"] == "bad"
+    assert json.loads(told["content"]) == bad["result"]
+    # the server is sent something it can read; a good string is left as it was
+    assert _replayed(model) == ["{}", json.dumps(PAIR_B)]
+
+
 def test_cannot_touch_builtins(lm, model):
     model.script += [[_call("update_loadout", {**PAIR_B, "name": "inference-4gpu"})], "No."]
     body = _chat(lm).json()

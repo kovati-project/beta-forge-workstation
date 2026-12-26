@@ -64,7 +64,7 @@ import socket
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -990,6 +990,35 @@ async def _run_tool(name: str, args: Dict, ops, refusal: Optional[str]) -> Dict:
     raise ToolRefused(f"Unknown tool '{name}'")
 
 
+def _tool_args(raw: Any) -> Tuple[Dict, Optional[str]]:
+    """(arguments, None), or ({}, why they cannot be used). OpenAI sends them as
+    a JSON string; some compatible servers send the object itself."""
+    try:
+        if raw is None or raw == "":
+            args: Any = {}
+        else:
+            args = json.loads(raw) if isinstance(raw, str) else raw
+    except RecursionError:          # too deep for the parser itself
+        return {}, f"arguments are {TOO_DEEP}"
+    except ValueError as e:
+        return {}, str(e)
+    if too_deep(args):
+        return {}, f"arguments are {TOO_DEEP}"
+    if not isinstance(args, dict):
+        return {}, "arguments must be a JSON object"
+    return args, None
+
+
+def _replayable(call: Dict, args: Dict, problem: Optional[str]) -> Dict:
+    """The call as it goes back to the model server, which accepts only a JSON
+    object in a string as arguments and would otherwise fail the next request."""
+    fn = call.get("function") or {}
+    raw = fn.get("arguments")
+    if problem is None and isinstance(raw, str) and raw:
+        return call
+    return {**call, "function": {**fn, "arguments": json.dumps(args)}}
+
+
 def _sanitize_history(messages: Any) -> List[Dict]:
     """Only user/assistant text turns from the client; tool results come from us."""
     if not isinstance(messages, list):
@@ -1029,8 +1058,10 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
     for _ in range(MAX_STEPS):
         msg = await _complete(cfg, convo, TOOLS)
         calls = msg.get("tool_calls") or []
-        # Both go back to the model server as JSON. Arguments are a string here
-        # and are checked below, where the model can be told.
+        parsed = [_tool_args((c.get("function") or {}).get("arguments")) for c in calls]
+        calls = [_replayable(c, *p) for c, p in zip(calls, parsed)]
+        # Both go back to the model server as JSON. Arguments are strings by
+        # now; what was wrong with them is told to the model below.
         if too_deep([msg.get("content"), calls]):
             raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
         if not calls:
@@ -1040,20 +1071,10 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
                     "self": self_info}
         convo.append({"role": "assistant", "content": msg.get("content") or "",
                       "tool_calls": calls})
-        for call in calls:
-            fn = (call.get("function") or {})
-            tname = fn.get("name", "")
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
-                if too_deep(args):
-                    raise ValueError(f"arguments are {TOO_DEEP}")
-                if not isinstance(args, dict):
-                    raise ValueError("arguments must be a JSON object")
-            except (ValueError, RecursionError) as e:
-                # RecursionError: too deep for the parser itself
-                reason = f"arguments are {TOO_DEEP}" if isinstance(e, RecursionError) else e
-                result = {"error": f"invalid arguments: {reason}"}
-                args = {}
+        for call, (args, problem) in zip(calls, parsed):
+            tname = (call.get("function") or {}).get("name", "")
+            if problem:
+                result = {"error": f"invalid arguments: {problem}"}
             else:
                 try:
                     result = await _run_tool(tname, args, ops, refusal)
