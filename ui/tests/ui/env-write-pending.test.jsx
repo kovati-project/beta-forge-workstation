@@ -173,7 +173,9 @@ describe('Restart Service on the Models tab, which stops and then starts', () =>
   it('restarts when /status cannot be read and nothing was pending', async () => {
     let down = false;
     const view = await renderPage('/resources', {
-      overrides: { 'GET /status': () => (down ? error(500, 'no status') : status()) },
+      // the first slot is vllm-pair-a, which the API stops and starts only in its own loadout
+      mock: { activeProfile: 'inference-pair-a' },
+      overrides: { 'GET /status': () => (down ? error(500, 'no status') : { ...status(), active_profile: 'inference-pair-a' }) },
     });
     await click(view.api, within(view.container).getAllByRole('button', { name: 'Restart Service' })[0]);
     down = true;

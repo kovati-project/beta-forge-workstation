@@ -36,7 +36,7 @@ describe('alert history', () => {
       record({ id: 'c', duration: 1320 }),
     ];
     const { container } = await renderPage('/monitor/alerts', { overrides: { [ROUTE]: () => ({ alerts }) } });
-    expect(historyRows(container).map((r) => r[3].textContent)).toEqual(['0s', 'firing (2h)', '22m']);
+    expect(historyRows(container).map((r) => r[3].textContent)).toEqual(['0s', expect.stringMatching(/^firing \(2h\)Last seen /), '22m']);
   });
 
   it('shows local times, a dash for a missing or unreadable one, and the whole description', async () => {

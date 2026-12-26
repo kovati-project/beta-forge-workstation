@@ -5,7 +5,7 @@
 #
 # The scripts run in a throwaway repo against stub `docker` and `curl`; /data is
 # rewritten to a scratch directory. jq is the real one (validate-phase06/10
-# parse with it); `pg_isready` is stubbed too. Nothing touches Docker or the network.
+# parse with it). Nothing touches Docker or the network.
 #
 # `known_gap` asserts the behaviour a script should have and does not yet: it
 # passes while the assertion fails, and fails once the gap is fixed.
@@ -95,13 +95,13 @@ healthy() { # restore every answer and file to the healthy state
 STUB="$WORK/bin"
 LOG="$WORK/calls.log"
 mkdir -p "$STUB"
-# docker: STUB_PS = running containers; `compose config` indents services by two
+# docker: STUB_PS = running containers (prometheus when unset); `compose config` indents services by two
 # spaces, as compose prints it.
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$LOG"
 case "$1" in
-  ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
+  ps) for n in ${STUB_PS-prometheus}; do echo "$n"; done ;;
   inspect)
     if [[ "${!#}" != comfyui ]]; then cat "$WWW/inspect.${!#}" 2>/dev/null || exit 1; exit 0; fi
     # gpus.comfyui holds the reserved device IDs, one per line
@@ -115,8 +115,7 @@ case "$1" in
         ' "HostConfig": {"PortBindings": {"8188/tcp": [{"HostPort": "0"}]},' \
         "  \"DeviceRequests\": [{\"Count\": 0, \"DeviceIDs\": [$ids]}]}}]"
     fi ;;
-  exec) exit "${STUB_EXEC_RC:-0}" ;;
-  run) exit "${STUB_RUN_RC:-0}" ;;
+  exec) echo "${STUB_EXEC_OUT:-}"; exit "${STUB_EXEC_RC:-0}" ;;
   compose)
     [[ -z "${STUB_COMPOSE_RC:-}" ]] || exit "$STUB_COMPOSE_RC"
     [[ " $* " == *" config"* ]] || exit 0
@@ -135,6 +134,7 @@ STUBEOF
 # curl: answers by URL. STUB_DOWN = "port ..." refuses those ports.
 cat > "$STUB/curl" <<'STUBEOF'
 #!/usr/bin/env bash
+# Qdrant has no /health: it answers 404 there.
 url=""
 for a in "$@"; do [[ "$a" == http* ]] && url=$a; done
 echo "curl $url" >> "$LOG"
@@ -145,6 +145,8 @@ if [[ -n "${STUB_SLOW_CADVISOR:-}" && "$port" == 8989 ]]; then
   (( $(grep -c ':8989/' "$LOG") > STUB_SLOW_CADVISOR )) || exit 7
 fi
 case "$url" in
+  *:6333/health) exit 22 ;;
+  *:6333/healthz) exit "${STUB_QDRANT_HEALTH_RC:-0}" ;;
   *:8800/metrics)  cat "$WWW/metrics" ;;
   *:8800/loadouts) cat "$WWW/loadouts" ;;
   *:8800/status)   cat "$WWW/status" ;;
@@ -158,7 +160,8 @@ case "$url" in
 esac
 exit 0
 STUBEOF
-printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/pg_isready"
+# the host need not have the PostgreSQL client: using it fails here
+printf '#!/usr/bin/env bash\necho "pg_isready $*" >> "$LOG"\nexit 127\n' > "$STUB/pg_isready"
 # the waits count their sleeps, so they still end
 printf '#!/usr/bin/env bash\necho "sleep $*" >> "$LOG"\n' > "$STUB/sleep"
 chmod +x "$STUB"/*
@@ -382,6 +385,16 @@ check "healthy: says READY"                               says 'Phase 09 READY'
 for s in minio qdrant postgres langfuse; do
     check "healthy: $s is found"                          says "✓ Service defined: $s"
 done
+check "healthy: PostgreSQL is asked in its container"     log_has '^docker exec postgres pg_isready -h 127\.0\.0\.1 -U admin$'
+check "healthy: PostgreSQL passes"                        says '✓ PostgreSQL accepting connections'
+check "healthy: the host's pg_isready is not used"        log_lacks '^pg_isready'
+check "healthy: the Qdrant health check passes"           says '✓ Qdrant health check passing'
+run 09 STUB_EXEC_RC=2
+check "PostgreSQL not ready: fails"                       says '✗ PostgreSQL not accepting connections'
+check "PostgreSQL not ready: exits 1"                     rc_is 1
+run 09 STUB_QDRANT_HEALTH_RC=22
+check "Qdrant not healthy: fails"                         says '✗ Qdrant health check failing'
+check "Qdrant not healthy: exits 1"                       rc_is 1
 run 09 STUB_SERVICES="minio qdrant postgres langfuse-worker"
 check "a service gone from compose: named"                says '✗ Service not defined: langfuse'
 check "a service gone from compose: exits 1"              rc_is 1
@@ -424,9 +437,16 @@ run 10
 check "cAdvisor target stays down: fails"                 says '✗ Prometheus targets down: docker-containers'
 check "...after a bounded wait"                           test "$(grep -c 'api/v1/targets' "$LOG")" -eq 7
 healthy
-run 10 STUB_RUN_RC=1
-check "promtool unavailable: a warning only"              says '⊘ Prometheus config validation skipped'
-check "promtool unavailable: exits 0"                     rc_is 0
+run 10
+check "promtool runs in the prometheus container"         log_has '^docker exec prometheus promtool check config /etc/prometheus/prometheus.yml$'
+check "...and no other container is started for it"       log_lacks '^docker run'
+run 10 STUB_EXEC_RC=1 STUB_EXEC_OUT="FAILED: parsing YAML file"
+check "invalid Prometheus config: fails"                  says '✗ Prometheus configuration check failed'
+check "invalid Prometheus config: promtool's reason shown" says '    FAILED: parsing YAML file'
+check "invalid Prometheus config: exits 1"                rc_is 1
+run 10 STUB_PS=grafana
+check "Prometheus not running: config not checked"        says '⊘ Prometheus configuration not checked'
+check "Prometheus not running: promtool is not run"       log_lacks 'promtool'
 run 10 STUB_SERVICES="prometheus grafana dcgm-exporter node-exporter"
 check "a service gone from compose: named"                says '✗ Service not defined: cadvisor'
 check "a service gone from compose: exits 1"              rc_is 1
