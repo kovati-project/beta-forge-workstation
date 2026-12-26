@@ -10,8 +10,8 @@ import secrets as pysecrets
 import psutil
 import shutil
 from pathlib import Path
-from typing import Dict, List, Optional
-from fastapi import APIRouter, HTTPException, Request
+from typing import Annotated, Dict, List, Optional
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 import asyncio
 
@@ -20,7 +20,7 @@ try:
 except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 from .envfile import EnvFileError, EnvPendingError, read_env, set_env_values
-from .jobs import Job, launch
+from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
 router = APIRouter()
@@ -496,9 +496,10 @@ async def provision_stack():
 
 
 @router.get("/setup/provision/job")
-async def get_provision_job(n: int = 200) -> Dict:
+async def get_provision_job(n: Annotated[int, Query(ge=0, le=MAX_DESCRIBE_LINES)] = 200) -> Dict:
     """The last image pull started from the wizard: status, result and the last
-    ``n`` lines. ``{"job": null}`` when none has run."""
+    ``n`` lines (0..MAX_DESCRIBE_LINES, else 422; 0: none). ``{"job": null}``
+    when none has run."""
     return {"job": _provision_job.describe(n) if _provision_job else None}
 
 

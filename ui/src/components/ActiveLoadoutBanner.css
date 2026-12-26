@@ -139,3 +139,18 @@
   color: var(--red);
   word-break: break-word;
 }
+
+/* Reduced motion: the border and the icon stand still, and the bar is a full
+   striped bar (busy, no amount); the text still says SWITCHING and the phase. */
+@media (prefers-reduced-motion: reduce) {
+  .loadout-banner-switching,
+  .loadout-switching-icon {
+    animation: none;
+  }
+
+  .loadout-progress-fill {
+    animation: none;
+    width: 100%;
+    background: repeating-linear-gradient(-45deg, var(--cyan) 0 6px, var(--cyan-a50) 6px 12px);
+  }
+}
