@@ -1787,22 +1787,26 @@ def render_metrics() -> str:
            [({"service": svc}, value)
             for svc, value in {**service_probe.degraded(), **whisper_watch.degraded()}.items()])
 
-    # Docker's restart counts and OOM flags (api/container_watch.py).
-    containers = container_watch.states()
+    # Docker's restart counts and OOM events (api/container_watch.py).
+    restarts = container_watch.restarts()
     metric("loadout_container_state_available",
-           "1 if the containers' restart counts and OOM flags were read from Docker "
-           "recently, 0 if not (no series of the two below then).",
-           [({}, 0 if containers is None else 1)])
+           "1 if the containers' restart counts were read from Docker recently, 0 if "
+           "not (no restart series then).",
+           [({}, 0 if restarts is None else 1)])
     metric("loadout_container_restarts_total",
            "Docker's RestartCount: restarts by the restart policy since the container "
            "was created or last started by hand.",
-           [({"name": name}, c["restarts"]) for name, c in (containers or {}).items()
-            if c["restarts"] is not None], "counter")
-    metric("loadout_container_oom_killed",
-           "1 if Docker reports the container as OOM-killed (until it starts again or "
-           "is removed).",
-           [({"name": name}, int(c["oom_killed"])) for name, c in (containers or {}).items()
-            if c["oom_killed"] is not None])
+           [({"name": name}, count) for name, count in (restarts or {}).items()
+            if count is not None], "counter")
+    metric("loadout_container_oom_events_available",
+           "1 while Docker's oom events are being followed.",
+           [({}, int(container_watch.following_oom_events()))])
+    # 0 for every other container, so that a first event shows as an increase.
+    metric("loadout_container_oom_events_total",
+           "oom events Docker reported for the container since loadout-manager started.",
+           [({"name": name}, count) for name, count in
+            {**dict.fromkeys(restarts or {}, 0), **container_watch.oom_events()}.items()],
+           "counter")
 
     # The nightly backup (#578), from the runs' manifests (api/backup.py).
     backups = backup_api.health()
@@ -2201,7 +2205,7 @@ async def _stop_service_probe():
 
 @app.on_event("startup")
 async def _start_container_watch():
-    """Restart counts and OOM flags for /metrics; detection only."""
+    """Restart counts and OOM events for /metrics; detection only."""
     container_watch.start()
 
 

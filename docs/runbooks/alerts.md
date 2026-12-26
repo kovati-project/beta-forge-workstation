@@ -491,19 +491,27 @@ model or file, a port already taken, a database it cannot reach, or out of memor
 stop the loop meanwhile, `docker stop <name>`; for a GPU service of the active loadout,
 stop the loadout instead
 ([Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout)).
-Right after a boot, a service can restart a few times while its database comes up: if
+Right after a boot, a service can restart many times while its database comes up: if
 it is healthy now and its log shows only that, there is nothing to do, and the alert
 clears 20 minutes after the last restart.
+
+**Limits:** a loop that restarts every 20 to 30 minutes makes the alert come and go,
+and one slower than that never raises it. Restarts from before Prometheus first saw the
+container are not counted.
 
 **Escalate:** if it keeps restarting and the log shows no cause.
 
 ## ContainerOOMKilled
 
-**Means:** in the last 15 minutes the kernel killed a process of a container (`name`
-label) for lack of memory. Either the container died of it (Docker's `OOMKilled`), or a
-process inside it was killed and the container runs on (cAdvisor). The alert clears by
-itself after 15 minutes; that does not mean the service recovered. This is host
-memory, not GPU memory (for that see [GPUVRAMCritical](#gpuvramcritical)).
+**Means:** in the last 15 minutes Docker sent an `oom` event for a container (`name`
+label), or cAdvisor counted a kill in it: the kernel killed one of its processes for
+lack of memory. That may have been the main process, and the container is then usually
+running again already, or a child, and it ran on. The alert clears by itself after 15
+minutes; that does not mean the service recovered. This is host memory, not GPU memory
+(for that see [GPUVRAMCritical](#gpuvramcritical)).
+
+It does not catch every kill: not one while loadout-manager was down, nor one that
+neither Docker nor cAdvisor reports. [HostOOMKill](#hostoomkill) counts them all.
 
 **Check:**
 ```bash
@@ -511,6 +519,7 @@ docker inspect -f 'status={{.State.Status}} oom={{.State.OOMKilled}} limit={{.Ho
 journalctl -k --since '1 hour ago' | grep -iE 'out of memory|oom-kill'
 free -h
 ```
+`oom=false` proves nothing: Docker clears it when the container starts again.
 
 **Causes and fix:** a `limit` above 0 is the container's own `mem_limit` in its compose
 file: it was reached, so reduce the work (a smaller page, batch or input) or raise the
@@ -522,9 +531,10 @@ Then start the container again if it did not come back.
 ## HostOOMKill
 
 **Means:** the kernel's OOM killer killed at least one process on the host in the last
-15 minutes, in a container or outside one. A container's kill normally raises
-[ContainerOOMKilled](#containeroomkilled) as well; alone, this one is a host process, or
-a kill the other could not attribute.
+15 minutes, in a container or outside one. When Docker or cAdvisor reports a
+container's kill, [ContainerOOMKilled](#containeroomkilled) fires too and names it.
+Neither is certain to, so this alert alone does not mean that no container was hit:
+check the log.
 
 **Check:**
 ```bash
@@ -543,17 +553,18 @@ hit its own memory limit.
 
 ## ContainerStateNoData
 
-**Means:** for 15 minutes loadout-manager has not been able to read the containers from
-Docker, or it is up but exports no container metrics at all. Restart loops are not
-alerted meanwhile, and containers that died of out of memory are not named.
+**Means:** for 15 minutes loadout-manager has not been able to read the containers or
+follow their `oom` events from Docker, or it is up but exports no container metrics at
+all. Restart loops or out-of-memory containers go unreported meanwhile.
 
 **Check:**
 ```bash
-curl -s http://localhost:8800/metrics | grep '^loadout_container_state_available'
+curl -s http://localhost:8800/metrics | grep -E '^loadout_container_(state|oom_events)_available'
 docker logs --since 1h loadout-manager 2>&1 | grep -i 'container' | tail
 ```
 
-**Causes and fix:** `0` means Docker did not answer: check
+**Causes and fix:** `0` means Docker did not answer (`state`: restart counts,
+`oom_events`: the event stream): check
 `systemctl status docker` and the log line. No line at all means loadout-manager is an
 older build. Its code is a bind mount, so a plain `up -d` keeps the old process
 running: check that `/status` shows `switching: false`, then

@@ -265,17 +265,8 @@ def running_names(timeout: float) -> Set[str]:
             pass
 
 
-def _restarts_and_oom(attrs: Dict) -> Dict:
-    """Restart count and OOM flag from an inspected container's attributes."""
-    restarts = attrs.get("RestartCount")
-    oom = (attrs.get("State") or {}).get("OOMKilled")
-    # None when Docker did not say (never guessed as 0 / False)
-    return {"restarts": restarts if isinstance(restarts, int) else None,
-            "oom_killed": oom if isinstance(oom, bool) else None}
-
-
-def restarts_and_oom(timeout: float) -> Dict[str, Dict]:
-    """{container name: {"restarts": int|None, "oom_killed": bool|None}} for
+def restart_counts(timeout: float) -> Dict[str, Optional[int]]:
+    """{container name: Docker's RestartCount, None if Docker did not say} for
     every container on the host. ``timeout``: seconds Docker may take to answer
     each request. Raises DockerUnavailable. Blocking.
 
@@ -283,8 +274,11 @@ def restarts_and_oom(timeout: float) -> Dict[str, Dict]:
     loadout switches remove containers while this is read."""
     client = _client(timeout=timeout)
     try:
-        return {listed_name(c): _restarts_and_oom(getattr(c, "attrs", None) or {})
-                for c in list_inspected(client, lambda _name, _entry: True)}
+        counts: Dict[str, Optional[int]] = {}
+        for c in list_inspected(client, lambda _name, _entry: True):
+            restarts = (getattr(c, "attrs", None) or {}).get("RestartCount")
+            counts[listed_name(c)] = restarts if isinstance(restarts, int) else None
+        return counts
     except Exception as e:
         raise DockerUnavailable(f"cannot list containers: {e or type(e).__name__}")
     finally:
@@ -292,6 +286,24 @@ def restarts_and_oom(timeout: float) -> Dict[str, Dict]:
             client.close()
         except Exception:
             pass
+
+
+def oom_event_stream(since: Optional[int], timeout: float) -> Tuple:
+    """(client, stream) of the daemon's container ``oom`` events: a blocking
+    iterator of event dicts, silent until something is killed (no read timeout).
+    ``stream.close()`` ends it, also from another thread; then close the client.
+    ``since`` (epoch seconds) first replays what the daemon still has from then
+    on. ``timeout`` is for the other requests. Raises DockerUnavailable."""
+    client = _client(timeout=timeout)
+    try:
+        return client, client.events(since=since, decode=True,
+                                     filters={"type": "container", "event": "oom"})
+    except Exception as e:
+        try:
+            client.close()
+        except Exception:
+            pass
+        raise DockerUnavailable(f"cannot follow Docker events: {e or type(e).__name__}")
 
 
 def _container_states_sync(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
@@ -305,9 +317,13 @@ def _container_states_sync(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
         for c in containers:
             state = (getattr(c, "attrs", None) or {}).get("State") or {}
             attrs = getattr(c, "attrs", None) or {}
+            restarts = attrs.get("RestartCount")
+            oom = state.get("OOMKilled")
             states[c.name] = {"status": c.status,
                               "health": (state.get("Health") or {}).get("Status"),
-                              **_restarts_and_oom(attrs)}
+                              # None when Docker did not say (never guessed as 0 / False)
+                              "restarts": restarts if isinstance(restarts, int) else None,
+                              "oom_killed": oom if isinstance(oom, bool) else None}
         return states
     except DockerUnavailable:
         raise

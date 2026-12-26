@@ -739,6 +739,8 @@ LAUNCHES = {
     ("api/secrets.py", "start_process", "asyncio.create_subprocess_exec"): (1, _GATE),
     ("api/switch_steps.py", "_run_in_group", "subprocess.Popen"):
         (1, "the runner of _run_blocking, which asks first (checked below)"),
+    ("api/container_watch.py", "start", "_thread.start"):
+        (1, "a thread in this process that reads Docker's oom events"),
     ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
     ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
         (1, "SDK restart: asks first"),
