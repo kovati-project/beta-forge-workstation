@@ -114,3 +114,38 @@ test('nothing is cut off or runs out of its box just above the phone widths', ()
       `a long path wraps at ${size}`);
   }
 });
+
+// Five columns in 260 to 700 px: what did not fit was off to the side, one row
+// several lines high for each long value.
+test('an alert is stacked, not a table row, on phones and narrow windows', () => {
+  const file = 'components/StackedAlerts.css';
+  const table = 'table.stacked-alerts';
+  for (const size of ['320', '360', '390', '667x375', '768x1024']) {
+    const row = style(file, `${table} tbody tr`, size);
+    assert.equal(row.display, 'flex', size);
+    assert.ok(WRAPS.includes(row['flex-wrap']), size);
+    const cell = style(file, `${table} tbody td`, size);
+    assert.equal(cell['white-space'], 'normal', `a time or an instance wraps at ${size}`);
+    assert.equal(cell['overflow-wrap'], 'anywhere', `a long name or path wraps at ${size}`);
+    assert.ok(['0', '0px'].includes(cell['min-width']), size);
+    const text = style('components/AlertHistorySection.css', 'table.alerts-table td.description', size);
+    assert.equal(text['white-space'], 'pre-wrap', `a description keeps its line breaks at ${size}`);
+    // Hidden from sight only: a screen reader still needs the column headers.
+    const head = style(file, `${table} thead`, size);
+    assert.equal(head['clip-path'], 'inset(50%)', size);
+    assert.notEqual(head.display, 'none', size);
+  }
+  for (const size of ['769', '1024x768', ...DESKTOP]) {
+    for (const part of ['thead', 'tbody tr', 'tbody td']) {
+      assert.deepEqual(style(file, `${table} ${part}`, size), {}, `${part} stays a table's at ${size}`);
+    }
+  }
+});
+
+// Above 1024px the panel clipped a table made wide by a long instance name.
+test('the active alerts can be scrolled to at any width', () => {
+  for (const size of ['800', '1280x800', '1920x1080']) {
+    const body = style('components/ActiveAlertsList.css', ':where(.panel-body):has(> .active-alerts-table)', size);
+    assert.ok(SCROLLS.includes(body['overflow-x']), size);
+  }
+});

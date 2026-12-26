@@ -236,6 +236,30 @@ def test_postgres_failure_is_named(api, storage, monkeypatch, caplog, connect, m
     assert SECRET not in str(body) and SECRET in caplog.text
 
 
+@pytest.mark.parametrize("url", [
+    "/api/storage/summary",
+    "/api/storage/detail?type=postgres&name=app",
+])
+@pytest.mark.parametrize("failing", ["cursor", "execute", "fetchall", None])
+def test_postgres_connection_is_closed(api, storage, monkeypatch, url, failing):
+    closed = []
+
+    def step(name, result=None):
+        def run(*_a):
+            if name == failing:
+                _boom()
+            return result
+        return run
+
+    cur = SimpleNamespace(execute=step("execute"), fetchall=step("fetchall", []),
+                          close=lambda: None)
+    conn = SimpleNamespace(cursor=step("cursor", cur), close=lambda: closed.append(True))
+    monkeypatch.setattr(storage, "psycopg2", SimpleNamespace(connect=lambda **_k: conn),
+                        raising=False)
+    api.client.get(url)
+    assert closed == [True]
+
+
 def test_no_psycopg2_is_named(api, storage, monkeypatch):
     monkeypatch.setattr(storage, "_have_psycopg2", False)
     assert _summary(api)["errors"]["postgres"] == "psycopg2 not installed"

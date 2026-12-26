@@ -65,17 +65,18 @@ else
 fi
 
 # 4. Qdrant health check
-if curl -sf --max-time 10 http://localhost:6333/health > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:6333/healthz > /dev/null 2>&1; then
     check_pass "Qdrant health check passing"
 else
-    check_warn "Qdrant health check not available"
+    check_fail "Qdrant health check failing (:6333/healthz)"
 fi
 
-# 5. PostgreSQL responding
-if pg_isready -h localhost -p 5432 -U admin > /dev/null 2>&1; then
-    check_pass "PostgreSQL responding on :5432"
+# 5. PostgreSQL responding: asked inside the container, as the host need not have
+# the PostgreSQL client (as deploy-phase09.sh)
+if docker exec postgres pg_isready -h 127.0.0.1 -U admin > /dev/null 2>&1; then
+    check_pass "PostgreSQL accepting connections"
 else
-    check_fail "PostgreSQL not responding on :5432"
+    check_fail "PostgreSQL not accepting connections (check: docker logs postgres)"
 fi
 
 # 6. Langfuse responding
@@ -130,7 +131,7 @@ echo "[ ] MinIO buckets created:"
 echo "    - mc ls local/ (should show: models, loras, datasets, outputs, backups)"
 echo ""
 echo "[ ] PostgreSQL databases created:"
-echo "    - psql -U admin -h localhost -d postgres -c '\\l' | grep -E 'langfuse|n8n|dify'"
+echo "    - docker exec postgres psql -U admin -d postgres -c '\\l' | grep -E 'langfuse|n8n|dify'"
 echo ""
 echo "[ ] Qdrant collections created:"
 echo "    - curl http://localhost:6333/collections | jq"
@@ -145,7 +146,7 @@ echo "    - python3 scripts/setup-qdrant.py (initialize collections)"
 echo "    - python3 -m venv ~/.local/share/beta-forge/ingest-venv"
 echo "    - ~/.local/share/beta-forge/ingest-venv/bin/pip install requests qdrant-client pypdf"
 echo "    - ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py (ingest sample docs)"
-echo "    - curl http://localhost:6333/collections | jq '.collections[0].points_count'"
+echo "    - curl http://localhost:6333/collections/research | jq '.result.points_count' (or code, security)"
 echo ""
 echo "[ ] Checkpoint sync working:"
 echo "    - bash scripts/sync-checkpoints.sh (should complete without errors)"

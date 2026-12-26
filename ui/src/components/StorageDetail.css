@@ -218,3 +218,8 @@
   flex-direction: column;
   gap: 16px;
 }
+
+/* Refresh (or Retry), at the right end of the nav row. */
+.detail-refresh {
+  margin-left: auto;
+}

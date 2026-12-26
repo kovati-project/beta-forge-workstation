@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getBackupJob, runBackup } from '../utils/backupRun.js';
 import { useDialogs } from './useDialogs.js';
 
@@ -6,9 +6,19 @@ export const BACKUP_CONFIRM_TITLE = 'Run a backup now?';
 export const BACKUP_CONFIRM = 'It backs up volumes, service data, databases '
   + 'and configs to the backup destination and can take several minutes.';
 
-// The caller that last followed a run. A page opened while one runs follows it
-// too: only the newest one reports, so the result is not said twice.
-let newest = null;
+// The run outputs (BackupRunOutput) with a run in them that are on screen now. The
+// page that asked for a run says how it ended also after the user left it, unless
+// the run is on screen elsewhere: another page follows a run too, but may have its
+// output on a tab that is not open.
+const onScreen = new Set();
+export function useRunOnScreen(shown) {
+  useLayoutEffect(() => {
+    if (!shown) return undefined;
+    const me = {};
+    onScreen.add(me);
+    return () => { onScreen.delete(me); };
+  }, [shown]);
+}
 
 // The state behind every "Run Backup" button: asks first, streams the run's log,
 // and keeps the log and its result ({ tone, text, items }) after it ends. If a
@@ -27,7 +37,6 @@ export function useBackupRun({ onFinished } = {}) {
   const go = useCallback(async (attach) => {
     if (busy.current) return;
     busy.current = true;
-    newest = alive;
     setRunning(true);
     setLines([]);
     setNotice(null);
@@ -39,8 +48,9 @@ export function useBackupRun({ onFinished } = {}) {
     if (!alive.current) {
       // null: the server's result line says neither way (backupRun.js).
       const { tone, text, items = [] } = result.notice || {};
-      if (newest === alive && text && tone !== 'ok') {
-        notifyIfGone([`Backup: ${text}`, items.join('; ')].filter(Boolean).join(' '), { kind: tone === 'fail' ? 'error' : 'warning' });
+      if (!attach && onScreen.size === 0 && text && tone !== 'ok') {
+        const what = /^(the )?backup\b/i.test(text) ? text : `Backup: ${text}`;
+        notifyIfGone([what, items.join('; ')].filter(Boolean).join(' '), { kind: tone === 'fail' ? 'error' : 'warning' });
       }
       return;
     }

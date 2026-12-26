@@ -30,7 +30,9 @@ const type = async (el, value) => {
   await act(async () => { fireEvent.change(el, { target: { value } }); });
 };
 
-const open = (overrides = {}) => renderPage('/resources?tab=models', { overrides });
+// The loadout of vllm-pair-a, the first slot, is active: the API refuses to stop or
+// start a GPU service outside the active loadout.
+const open = (overrides = {}) => renderPage('/resources?tab=models', { overrides, mock: { activeProfile: 'inference-pair-a' } });
 const button = (container, name) => within(container).getByRole('button', { name });
 const repoInput = (container) => within(container).getByLabelText('Repo ID');
 const nameInput = (container) => within(container).getByLabelText('Save as');
