@@ -322,13 +322,15 @@ jobs:
           docker run --rm --entrypoint amtool -v "$PWD/configs/alertmanager:/work:ro" \
             prom/alertmanager:v0.35.1 check-config /work/alertmanager.yml
       # The optional collectors work with the container's dropped capabilities.
+      # node_vmstat_oom_kill is what HostOOMKill (alerts.yml) reads.
       - name: node-exporter exports what the host dashboard needs
         run: |
           compose=(docker compose -f docker/compose.monitoring.yml)
           "${compose[@]}" up -d --no-deps --wait --wait-timeout 90 node-exporter
           curl -fsS --max-time 20 http://127.0.0.1:9100/metrics > metrics.txt
           for metric in node_processes_state node_processes_pids node_processes_max_processes \
-              node_processes_threads node_processes_max_threads node_tcp_connection_states; do
+              node_processes_threads node_processes_max_threads node_tcp_connection_states \
+              node_vmstat_oom_kill; do
             grep -q "^${metric}[{ ]" metrics.txt || { echo "missing: $metric"; exit 1; }
           done
           for collector in processes tcpstat; do
@@ -336,6 +338,21 @@ jobs:
               { echo "collector failed: $collector"; exit 1; }
           done
           "${compose[@]}" rm -sf node-exporter
+      # ContainerOOMKilled (alerts.yml) reads cAdvisor's OOM counter by container name.
+      - name: cAdvisor exports the OOM counter with container names
+        run: |
+          compose=(docker compose -f docker/compose.monitoring.yml)
+          docker network create ai-workstation
+          "${compose[@]}" up -d --no-deps --wait --wait-timeout 90 cadvisor
+          pattern='^container_oom_events_total[{].*name="cadvisor"'
+          for _ in $(seq 30); do
+            curl -fsS --max-time 20 http://127.0.0.1:8989/metrics > cadvisor.txt || true
+            grep -q "$pattern" cadvisor.txt && break
+            sleep 2
+          done
+          grep -q "$pattern" cadvisor.txt ||
+            { echo "missing: container_oom_events_total by name"; "${compose[@]}" logs --tail 50 cadvisor; exit 1; }
+          "${compose[@]}" rm -sf cadvisor
 
   ui:
     name: ui (vite build)

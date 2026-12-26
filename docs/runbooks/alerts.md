@@ -472,6 +472,96 @@ A load failure needs its cause fixed first.
 **Escalate:** if the model loads and works by hand but the service still reports
 degraded.
 
+## ContainerRestartLoop
+
+**Means:** Docker's restart policy has restarted a container (`name` label) 3 or more
+times in the last hour, the last time less than 20 minutes ago. A manual start,
+`docker restart` or a recreate does not count.
+
+**Check:**
+```bash
+docker ps -a --filter name=<name>
+docker inspect -f 'restarts={{.RestartCount}} status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' <name>
+docker logs --since 1h <name> 2>&1 | tail -50
+```
+
+**Causes and fix:** the log usually names the cause: a bad setting or secret, a missing
+model or file, a port already taken, a database it cannot reach, or out of memory (see
+[ContainerOOMKilled](#containeroomkilled)). Fix it, then start the service again. To
+stop the loop meanwhile, `docker stop <name>`; for a GPU service of the active loadout,
+stop the loadout instead
+([Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout)).
+Right after a boot, a service can restart a few times while its database comes up: if
+it is healthy now and its log shows only that, there is nothing to do, and the alert
+clears 20 minutes after the last restart.
+
+**Escalate:** if it keeps restarting and the log shows no cause.
+
+## ContainerOOMKilled
+
+**Means:** in the last 15 minutes the kernel killed a process of a container (`name`
+label) for lack of memory. Either the container died of it (Docker's `OOMKilled`), or a
+process inside it was killed and the container runs on (cAdvisor). The alert clears by
+itself after 15 minutes; that does not mean the service recovered. This is host
+memory, not GPU memory (for that see [GPUVRAMCritical](#gpuvramcritical)).
+
+**Check:**
+```bash
+docker inspect -f 'status={{.State.Status}} oom={{.State.OOMKilled}} limit={{.HostConfig.Memory}} restarts={{.RestartCount}}' <name>
+journalctl -k --since '1 hour ago' | grep -iE 'out of memory|oom-kill'
+free -h
+```
+
+**Causes and fix:** a `limit` above 0 is the container's own `mem_limit` in its compose
+file: it was reached, so reduce the work (a smaller page, batch or input) or raise the
+limit. With no limit the host itself ran out: see [SystemMemoryLow](#systemmemorylow).
+Then start the container again if it did not come back.
+
+**Escalate:** if it is killed again with memory free on the host and no limit set.
+
+## HostOOMKill
+
+**Means:** the kernel's OOM killer killed at least one process on the host in the last
+15 minutes, in a container or outside one. A container's kill normally raises
+[ContainerOOMKilled](#containeroomkilled) as well; alone, this one is a host process, or
+a kill the other could not attribute.
+
+**Check:**
+```bash
+journalctl -k --since '1 hour ago' | grep -iE 'killed process|oom-kill'
+free -h
+ps -eo pid,rss,comm --sort=-rss | head
+```
+The `oom-kill:` line names the cgroup (`task_memcg`); `docker-<id>.scope` there is a
+container (`docker ps --no-trunc | grep <id>`).
+
+**Causes and fix:** the host ran out of memory (stop what is using it: training,
+converting or downloading a model, a stray process), or one container or systemd unit
+hit its own memory limit.
+
+**Escalate:** if kills continue with memory free.
+
+## ContainerStateNoData
+
+**Means:** for 15 minutes loadout-manager has not been able to read the containers from
+Docker, or it is up but exports no container metrics at all. Restart loops are not
+alerted meanwhile, and containers that died of out of memory are not named.
+
+**Check:**
+```bash
+curl -s http://localhost:8800/metrics | grep '^loadout_container_state_available'
+docker logs --since 1h loadout-manager 2>&1 | grep -i 'container' | tail
+```
+
+**Causes and fix:** `0` means Docker did not answer: check
+`systemctl status docker` and the log line. No line at all means loadout-manager is an
+older build. Its code is a bind mount, so a plain `up -d` keeps the old process
+running: check that `/status` shows `switching: false`, then
+`docker compose -f docker/compose.loadout.yml up -d --force-recreate loadout-manager`.
+
+**Escalate:** if Docker answers on the host and the log still shows that it cannot be
+read.
+
 ## BackupLastRunFailed
 
 **Means:** the last finished backup run failed or stopped before the end (for 5

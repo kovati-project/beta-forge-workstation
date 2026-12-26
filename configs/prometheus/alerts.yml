@@ -448,6 +448,82 @@ groups:
           description: "{{ $labels.service }} has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs {{ $labels.service }}."
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#loadoutservicedegraded"
 
+  # Containers that keep restarting or run out of memory. No scraped exporter counts
+  # restarts, so loadout-manager exports Docker's RestartCount and OOM flag of every
+  # container (api/container_watch.py). OOM kills also come from cAdvisor (a process
+  # killed in a container that lives on) and node-exporter (every one on the host).
+  - name: container_alerts
+    interval: 30s
+    rules:
+      # 3 or more restarts in an hour (> 2.5: increase() extrapolates, so it is
+      # not a whole number), which also catches a slow loop such as a model load
+      # that dies every 15 minutes. The second clause ends the alert 20 minutes
+      # after the last restart instead of an hour after. The count is the
+      # debounce, so there is no `for:`.
+      - alert: ContainerRestartLoop
+        expr: |
+          max by (name) (
+            increase(loadout_container_restarts_total[1h]) > 2.5
+              and increase(loadout_container_restarts_total[20m]) > 0
+          )
+        for: 0m
+        labels:
+          severity: warning
+          component: containers
+        annotations:
+          summary: "Container {{ $labels.name }} keeps restarting"
+          description: "Docker restarted {{ $labels.name }} {{ $value | printf \"%.0f\" }} times in the last hour, the last time less than 20 minutes ago"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerrestartloop"
+
+      # Docker's flag stays set on a container that died until it is started again
+      # or removed, so only a newly set one alerts. cAdvisor's counter is lost with
+      # the cgroup of a container that died, and sees the other case: a child
+      # process killed while the container keeps running. `max by (name)` makes
+      # one alert when both see it.
+      - alert: ContainerOOMKilled
+        expr: |
+          max by (name) (
+            (loadout_container_oom_killed == 1 unless loadout_container_oom_killed offset 15m == 1)
+            or
+            (increase(container_oom_events_total{name!=""}[15m]) > 0)
+          )
+        for: 0m
+        labels:
+          severity: warning
+          component: containers
+        annotations:
+          summary: "Container {{ $labels.name }} ran out of memory"
+          description: "The kernel killed a process of {{ $labels.name }} for lack of memory in the last 15 minutes"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
+
+      # The kernel's own count, containers included: the one that cannot miss a
+      # kill, but it does not say what was killed.
+      - alert: HostOOMKill
+        expr: increase(node_vmstat_oom_kill[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          component: system
+        annotations:
+          summary: "The kernel OOM-killed a process"
+          description: "OOM kills on the host in the last 15 minutes: {{ $value | printf \"%.0f\" }} (containers included). `journalctl -k` names the processes."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#hostoomkill"
+
+      # As BackupNoData: Docker not read, or a scraped loadout-manager without the
+      # series (an older build still running), must not read as "nothing restarts".
+      - alert: ContainerStateNoData
+        expr: |
+          loadout_container_state_available == 0
+            or (up{job="loadout-manager"} == 1 unless on(job, instance) loadout_container_state_available)
+        for: 15m
+        labels:
+          severity: warning
+          component: containers
+        annotations:
+          summary: "No container restart or OOM data"
+          description: "loadout-manager cannot read the containers from Docker, or reports no container metrics at all, so restart loops are not alerted. Check its log, or restart loadout-manager if it is an older build."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerstatenodata"
+
   # The nightly backup (#578). loadout-manager reads the manifests of the runs under
   # /data/backups (api/backup.py health()) and exports the verdict on /metrics. A run
   # in progress does not change it. While loadout-manager is down there are no series:

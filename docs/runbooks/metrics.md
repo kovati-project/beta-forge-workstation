@@ -9,7 +9,7 @@ container ports on the `ai-workstation` network.
 | `gpu-dcgm` | `dcgm-exporter:9400` | GPU load, memory, temperature, power, errors |
 | `node-metrics` | `host.docker.internal:9100` | host CPU, memory, disks, network |
 | `docker-containers` | `cadvisor:8080` | per-container resource use and liveness |
-| `loadout-manager` | `loadout-manager:8800` | loadout state, expected services, backups |
+| `loadout-manager` | `loadout-manager:8800` | loadout state, expected services, backups, container restart counts and OOM flags |
 | `vllm-*` | `vllm-*:8000` | inference; only while the loadout that owns them runs |
 | `qdrant` | `qdrant:6333` | collections, REST and gRPC requests, memory |
 | `caddy` | `caddy:2021` | requests, latency and status codes, upstream health |

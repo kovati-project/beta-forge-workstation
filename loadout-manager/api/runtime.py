@@ -265,6 +265,35 @@ def running_names(timeout: float) -> Set[str]:
             pass
 
 
+def _restarts_and_oom(attrs: Dict) -> Dict:
+    """Restart count and OOM flag from an inspected container's attributes."""
+    restarts = attrs.get("RestartCount")
+    oom = (attrs.get("State") or {}).get("OOMKilled")
+    # None when Docker did not say (never guessed as 0 / False)
+    return {"restarts": restarts if isinstance(restarts, int) else None,
+            "oom_killed": oom if isinstance(oom, bool) else None}
+
+
+def restarts_and_oom(timeout: float) -> Dict[str, Dict]:
+    """{container name: {"restarts": int|None, "oom_killed": bool|None}} for
+    every container on the host. ``timeout``: seconds Docker may take to answer
+    each request. Raises DockerUnavailable. Blocking.
+
+    One removed between the list and its inspect is left out, not an error:
+    loadout switches remove containers while this is read."""
+    client = _client(timeout=timeout)
+    try:
+        return {listed_name(c): _restarts_and_oom(getattr(c, "attrs", None) or {})
+                for c in list_inspected(client, lambda _name, _entry: True)}
+    except Exception as e:
+        raise DockerUnavailable(f"cannot list containers: {e or type(e).__name__}")
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
 def _container_states_sync(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
     client = _client()
     try:
@@ -276,13 +305,9 @@ def _container_states_sync(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
         for c in containers:
             state = (getattr(c, "attrs", None) or {}).get("State") or {}
             attrs = getattr(c, "attrs", None) or {}
-            restarts = attrs.get("RestartCount")
-            oom = state.get("OOMKilled")
             states[c.name] = {"status": c.status,
                               "health": (state.get("Health") or {}).get("Status"),
-                              # None when Docker did not say (never guessed as 0 / False)
-                              "restarts": restarts if isinstance(restarts, int) else None,
-                              "oom_killed": oom if isinstance(oom, bool) else None}
+                              **_restarts_and_oom(attrs)}
         return states
     except DockerUnavailable:
         raise
