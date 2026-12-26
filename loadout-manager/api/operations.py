@@ -43,8 +43,9 @@ from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
 from .log_limit import warn_env_unreadable
 # _mask_url is not used here; the tests call it as operations._mask_url
+from .receiver_mask import mask_url as _mask_url  # noqa: F401
 from .receiver_mask import (RECEIVER_SECRET_MASK, mask_secrets as _mask_secrets,
-                            mask_url as _mask_url, mask_value as _mask_value,
+                            mask_value as _mask_value,
                             receiver_values as _receiver_values, child_kind as _child_kind)
 from .url_mask import misread_userinfo
 
@@ -127,8 +128,11 @@ async def service_status():
     restarting, ...) or ``not_deployed`` when it was never created on this host.
     When Docker cannot be queried nothing is guessed: 503
     ``{"detail": {"message": ...}}`` (until #289, 200 ``{"available": false}``).
+
+    ``unreadable_compose_files`` names the compose files that could not be read
+    (the log says why). Their services are missing from the list and the counts.
     """
-    catalog = runtime.compose_catalog()
+    catalog, unreadable = runtime.catalog_state()
     try:
         states = await runtime.container_states()
     except runtime.DockerUnavailable as e:
@@ -152,6 +156,7 @@ async def service_status():
         "services": services,
         "total": len(services),
         "running": len([s for s in services if s["status"] == "running"]),
+        "unreadable_compose_files": unreadable,
         "timestamp": datetime.utcnow().isoformat(),
     }
 
@@ -205,8 +210,9 @@ async def restart_service(
       restarting: restarting one in place is allowed, starting one is not.
     * a service another action is running on (api/service_locks.py).
 
-    404 for a name that is not in the compose files, 502 when compose fails or
-    the container is not running afterwards.
+    404 for a name that is not in the compose files, 500 when a compose file that
+    could hold it cannot be read, 502 when compose fails or the container is not
+    running afterwards.
 
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py).
@@ -367,7 +373,7 @@ async def run_diagnostics():
         total = sum(g["vram_total_gb"] for g in gpus)
         used = sum(g["vram_used_gb"] for g in gpus)
         checks.append(_check("GPU Memory", "pass",
-                             f"{len(gpus)} GPU(s) visible, {total:.1f} GB VRAM total, {used:.1f} GB in use"))
+                             f"{len(gpus)} GPU(s) visible, {total:.1f} GiB VRAM total, {used:.1f} GiB in use"))
     else:
         checks.append(_check("GPU Memory", "fail", f"GPU telemetry unavailable: {telemetry['error']}"))
 
@@ -411,7 +417,7 @@ def build_runbook() -> List[Dict]:
     """The runbook for this host, generated from profiles.yaml and the compose
     files, so loadout names, services and ports cannot drift from what is deployed."""
     host = _workstation_host() or "<WORKSTATION_HOST>"
-    catalog = runtime.compose_catalog()
+    catalog, unreadable = runtime.catalog_state()
     by_name = {s["name"]: s for s in catalog}
     lm_port = (by_name.get("loadout-manager") or {}).get("port")
     api = f"http://localhost:{lm_port}" if lm_port else "http://localhost:<loadout-manager port>"
@@ -423,7 +429,7 @@ def build_runbook() -> List[Dict]:
         gpus = sorted({str(g) for ids in (p.get("gpu_assignment") or {}).values() for g in ids})
         gpu_text = f"GPUs {','.join(gpus)}" if gpus else "no GPUs"
         vram = p.get("vram_required_gb")
-        vram_text = f", needs {vram} GB free VRAM" if vram else ""
+        vram_text = f", needs {vram} GiB free VRAM" if vram else ""
         loadout_lines.append(f"{name}: {p.get('description', '')} ({services}; {gpu_text}{vram_text})")
 
     by_file: Dict[str, List[str]] = {}
@@ -431,6 +437,8 @@ def build_runbook() -> List[Dict]:
         gate = f" [profile {','.join(s['profiles'])}]" if s["profiles"] else ""
         by_file.setdefault(s["compose_file"], []).append(f"{s['name']} {_fmt_ports(s)}{gate}")
     service_lines = [f"{f}: {'; '.join(items)}" for f, items in by_file.items()]
+    service_lines += [f"{f}: could not be read, so its services are not listed "
+                      f"(see the loadout-manager log)" for f in unreadable]
 
     first = next(iter(profiles), None)
     startup = [
@@ -532,6 +540,7 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
 
     503 ``{"detail": {"message": ...}}`` when Docker cannot be queried or the
     container does not exist (until #289, 200 ``{"available": false}``).
+    500 when a compose file that could hold the service cannot be read.
     """
     service = (service or DEFAULT_LOG_SERVICE).strip()
     entry = runtime.find_service(service)
@@ -890,7 +899,7 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
 
         try:
             _write_atomic(ALERTMANAGER_CONFIG, new_text)
-        except OSError as e:
+        except OSError:
             logger.exception("Failed to write the Alertmanager config")
             raise HTTPException(status_code=500, detail="Failed to write the Alertmanager config; see the loadout-manager log")
 

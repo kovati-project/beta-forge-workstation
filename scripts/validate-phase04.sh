@@ -3,6 +3,19 @@
 # Validate Phase 04: Image Inference Stack
 # Run on the workstation after deploy-phase04.sh and at least one model download.
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase04.sh [-h|--help]
+
+Checks Phase 04: rembg, ComfyUI (only while it runs) and the model directories.
+Changes nothing. Exit status: the number of failed checks.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 
@@ -40,12 +53,12 @@ echo ""
 COMFYUI=0
 container_running comfyui && COMFYUI=1
 if (( COMFYUI )); then
-    check "ComfyUI API responding"     "curl -sf http://localhost:8188/system_stats"
+    check "ComfyUI API responding"     "curl -sf --max-time 10 http://localhost:8188/system_stats"
 else
     warn "ComfyUI is not running (activate the image-studio loadout, then run this again)"
 fi
 check "Rembg container running"        "container_running rembg"
-check "Rembg API responding"           "curl -sf -o /dev/null http://localhost:8190/api"  # as compose's healthcheck
+check "Rembg API responding"           "curl -sf --max-time 10 -o /dev/null http://localhost:8190/api"  # as compose's healthcheck
 check "Upscale model present (ComfyUI)" "output_has '.' ls /data/models/comfyui/upscale_models/"
 
 # Models

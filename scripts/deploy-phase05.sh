@@ -4,6 +4,25 @@
 # Run on the workstation as kasemo.
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase05.sh [-h|--help]
+
+Deploys Phase 05, Open WebUI and SearXNG (docker/compose.webui.yml). Phase 03
+must be serving. Re-renders configs/searxng/settings.yml and adds MCP_AUTH_TOKEN
+and WEBUI_ADMIN_PASSWORD to docker/.env when they are missing.
+
+Environment:
+  PHASE05_WEBUI_TIMEOUT  seconds to wait for Open WebUI (default 180)
+  WORKSTATION_HOST       address clients use for this host (default: docker/.env)
+  REMOVE_ORPHAN_FORCE=1  remove a running open-webui or searxng container that
+                         belongs to another compose project
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174, #188)
@@ -27,13 +46,13 @@ fi
 echo "[1/3] Checking prerequisites..."
 # grep reads a here-string, not a pipe: with pipefail, grep -q exiting early
 # could fail the pipeline (SIGPIPE to curl) although the model is listed.
-if ! grep -q '"qwen3.8-27b"' <<< "$(curl -sf http://localhost:8002/v1/models || true)"; then
+if ! grep -q '"qwen3.8-27b"' <<< "$(curl -sf --max-time 10 http://localhost:8002/v1/models || true)"; then
     echo "  ✗ vllm-4gpu is not serving qwen3.8-27b — run Phase 03 first"
     exit 1
 fi
 echo "  ✓ vllm-4gpu serving qwen3.8-27b"
 
-if ! grep -q '"nomic-embed-text"' <<< "$(curl -sf http://localhost:8003/v1/models || true)"; then
+if ! grep -q '"nomic-embed-text"' <<< "$(curl -sf --max-time 10 http://localhost:8003/v1/models || true)"; then
     echo "  ✗ vllm-embed is not serving nomic-embed-text (required for RAG) — run Phase 03 first"
     exit 1
 fi

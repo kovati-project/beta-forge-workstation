@@ -33,13 +33,23 @@ def is_4xx(resp):
 
 # Pairs must not be declared incompatible: the incompatibility gate (#16)
 # refuses those before any teardown (see test_incompatibility_gate.py).
+def _undeclared(lm, monkeypatch, name):
+    """``name`` without any incompatibility, for a case no two built-ins offer."""
+    profiles = lm.main.load_profiles()
+    for other, p in profiles.items():
+        p["incompatible_with"] = [] if other == name else [n for n in p.get("incompatible_with", []) if n != name]
+    monkeypatch.setattr(lm.main, "load_profiles", lambda: profiles)
+
+
 @pytest.mark.parametrize("a,b", [
     ("inference-pair-b", "training-unsloth"),    # inference -> training
     ("training-unsloth", "inference-pair-b"),    # training  -> inference
     ("image-studio", "training-unsloth"),        # 2-compose-file outgoing profile
     ("inference-pair-a", "inference-pair-b"),    # multi-service outgoing profile
 ])
-def test_switch_stops_previous_stacks_before_starting_the_new_profile(lm, a, b):
+def test_switch_stops_previous_stacks_before_starting_the_new_profile(lm, monkeypatch, a, b):
+    if a == "image-studio":        # the only built-in with two files; it clashes with every other one
+        _undeclared(lm, monkeypatch, a)
     lm.make_active(a)
     r = lm.activate(b)
     assert r.status_code == 200, r.text
@@ -348,6 +358,7 @@ def test_no_docker_call_runs_on_the_event_loop(lm):
 def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
     """Every NVML read a request or the switch makes happens in a worker thread:
     the activation gate, the post-teardown VRAM check, /status and /health."""
+    from api import gpu as gpu_api
     real = lm.main.read_gpu_telemetry
     reads = []
 
@@ -361,7 +372,7 @@ def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
 
     monkeypatch.setattr(lm.main, "read_gpu_telemetry", spy)
     # /status and /health read through api/gpu.py's cached_gpu_telemetry (#274).
-    monkeypatch.setattr(lm.main.gpu_api, "read_gpu_telemetry", spy)
+    monkeypatch.setattr(gpu_api, "read_gpu_telemetry", spy)
     lm.make_active("inference-pair-b")
     assert lm.activate("training-unsloth").status_code == 200   # gate + post-teardown check
     assert lm.client.get("/status").status_code == 200

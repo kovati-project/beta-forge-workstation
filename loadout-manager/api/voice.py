@@ -253,7 +253,7 @@ async def list_models():
 # CUDA still reports healthy (#246). The probe must not make things worse:
 # faster-whisper-server loads the model on demand and unloads it after
 # WHISPER__TTL (300 s), so a probe that transcribes on every poll would keep
-# ~2 GB resident on a GPU shared with vLLM (#131) and defeat the VRAM gate.
+# ~2 GiB resident on a GPU shared with vLLM (#131) and defeat the VRAM gate.
 #
 # /api/ps does not say that a model is loaded (#463): v0.5.0 lists a model from
 # the moment it is asked for, so also while it loads or downloads, and after the
@@ -545,7 +545,7 @@ async def _check() -> Tuple[Optional[bool], str]:
 async def _run_check() -> Tuple[Optional[bool], str]:
     try:
         result = await _check()
-    except Exception as e:  # never let a probe bug escape the shared task
+    except Exception:  # never let a probe bug escape the shared task
         logger.exception("whisper probe error")
         result = (None, "whisper probe error")
     # undecided results are cached too: a timeout must not trigger a new check

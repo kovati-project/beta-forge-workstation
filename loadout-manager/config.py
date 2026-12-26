@@ -4,7 +4,7 @@ import logging
 import os
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict
 
 # Paths
 BASE_DIR = Path(__file__).parent.parent
@@ -253,7 +253,7 @@ SERVICE_PROFILES = {
 
 
 # whisper (compose.inference.yml) is pinned to GPU 2 there; the loadouts that
-# include it place it on GPU 2 too (profiles.yaml). It uses ~2 GB of VRAM once
+# include it place it on GPU 2 too (profiles.yaml). It uses ~2 GiB of VRAM once
 # its model is loaded.
 WHISPER_GPU = 2
 
@@ -275,8 +275,8 @@ def _env_gb(name: str, default: float) -> float:
 # Compose service -> GiB of VRAM it holds on each GPU it is assigned in a
 # loadout, for services that have no --gpu-memory-utilization (not vLLM). The
 # activation gate adds it to what the loadout needs on that GPU. whisper:
-# faster-whisper large-v3 at int8_float16 is ~1.6 GB plus working memory
-# (compose.inference.yml); 2 GB is an estimate, not a measurement. Override
+# faster-whisper large-v3 at int8_float16 is ~1.6 GiB plus working memory
+# (compose.inference.yml); 2 GiB is an estimate, not a measurement. Override
 # with WHISPER_VRAM_GB.
 FIXED_VRAM_GB: dict[str, float] = {"whisper": _env_gb("WHISPER_VRAM_GB", 2.0)}
 

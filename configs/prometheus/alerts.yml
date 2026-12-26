@@ -2,9 +2,9 @@
 # Monitors GPU, system, and service health
 #
 # Every metric referenced below must be produced by something this estate
-# actually scrapes (see prometheus.yml). Rules whose metric has no producer are
-# NOT kept active -- they are listed, commented out, with what would be needed
-# (search for "DISABLED"). A rule that can never fire is not protection.
+# actually scrapes (see prometheus.yml). A rule that can never fire is not
+# protection, so do not keep one here, not even commented out: add it together
+# with whatever produces its metric.
 #
 # GPU metric names come from dcgm-exporter 3.3.6-3.4.2's built-in
 # default-counters.csv (docker/compose.monitoring.yml). Counters that CSV ships
@@ -232,7 +232,9 @@ groups:
       # Filesystem Critical (> 90% full), including the root filesystem.
       # The previous expression excluded mountpoint="/" despite being described
       # as the root-filesystem alert, so the filesystem holding /var/lib/docker
-      # (and the prometheus-data volume) was never checked.
+      # (and the prometheus-data volume) was never checked. This is also the
+      # alert for Prometheus's own storage: it keeps 90 days with no size limit,
+      # so there is no limit to measure its use against.
       - alert: FilesystemCritical
         expr: |
           ((node_filesystem_size_bytes{fstype=~"ext4|xfs"} - node_filesystem_free_bytes)
@@ -314,25 +316,6 @@ groups:
           description: "{{ $labels.service }} should be running for loadout profile {{ $labels.profile }} but has not answered a scrape for 10 minutes"
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#profileservicedown"
 
-      # DISABLED -- Prometheus Storage Warning (> 80% used)
-      # This used node_filesystem_*{mountpoint="/prometheus"}, but /prometheus is
-      # a mount point only inside the prometheus container (a named docker
-      # volume); node-exporter sees the host mount table, so that series never
-      # exists and the rule could never fire. The host filesystem that backs the
-      # prometheus-data volume is already covered by FilesystemCritical.
-      # To get a real TSDB-size alert, set --storage.tsdb.retention.size in
-      # compose.monitoring.yml and then enable:
-      #   expr: prometheus_tsdb_storage_blocks_bytes / (prometheus_tsdb_retention_limit_bytes > 0) > 0.8
-      # - alert: PrometheusStorageHigh
-      #   expr: prometheus_tsdb_storage_blocks_bytes / (prometheus_tsdb_retention_limit_bytes > 0) > 0.8
-      #   for: 10m
-      #   labels:
-      #     severity: warning
-      #     component: prometheus
-      #   annotations:
-      #     summary: "Prometheus storage usage high"
-      #     description: "Prometheus TSDB is {{ $value | humanizePercentage }} of its size-retention limit"
-
       # High Scrape Failure Rate
       # Previously used prometheus_sd_failed_configs, a *gauge* of service-
       # discovery configs that failed to load (always 0 with static_configs);
@@ -410,24 +393,6 @@ groups:
   - name: training_alerts
     interval: 30s
     rules:
-      # DISABLED -- Training Checkpoint Save Failure
-      # training_checkpoint_errors_total is not emitted by anything in this repo
-      # (searched configs/, scripts/, docker/, loadout-manager/, ui/: no
-      # prometheus client, pushgateway, or node-exporter textfile collector
-      # writes it) and the training containers expose no scrape target. To
-      # enable, the training job must publish this counter, e.g. via a
-      # pushgateway or a node-exporter textfile-collector .prom file, and be
-      # scraped by Prometheus.
-      # - alert: TrainingCheckpointError
-      #   expr: increase(training_checkpoint_errors_total[5m]) > 0
-      #   for: 1m
-      #   labels:
-      #     severity: critical
-      #     component: training
-      #   annotations:
-      #     summary: "Training checkpoint save failed"
-      #     description: "Training process unable to save checkpoints ({{ $value }} failures in 5m)"
-
       # GPU Pressure During Training
       # The previous expression also required rate(DCGM_FI_DEV_PCIE_RX_THROUGHPUT[1m]) > 0.
       # That field is an instantaneous KB/s throughput sample (the exporter's

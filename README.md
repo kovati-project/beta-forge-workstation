@@ -218,20 +218,22 @@ curl http://localhost:8800/status
 
 The API controls Docker on the host. Turn on `LOADOUT_REQUIRE_AUTH=true` and
 create an API key (then add `-H "Authorization: Bearer nk_..."` to the writes above;
-`-H "X-API-Key: nk_..."` is accepted too). `/activate` and `/stop` are ordinary operator
-writes: any signed-in Authentik user may call them, but a read-only-scoped API key (any
-scope other than `admin`, which includes the UI's default selection) gets 403. Use an
-`admin`-scope (or legacy unscoped) key. Admin-only routes are `/loadouts` writes,
-`/api/keys`, `/api/config` and similar. See
-[docs/security-api-access.md](docs/security-api-access.md) for the lockout-safe
-steps, roles and CSRF rules.
+`-H "X-API-Key: nk_..."` is accepted too). `/activate` and `/stop` are admin-only, like
+the other routes that change what runs on the host: use an `admin`-scope (or legacy
+unscoped) API key, or sign in as a member of the admin group (`LOADOUT_ADMIN_GROUP`,
+default `authentik Admins`). A read-only-scoped key (any other scope, which includes the
+UI's default selection) and an ordinary Authentik user get 403. `/status` needs no
+credentials. See [docs/security-api-access.md](docs/security-api-access.md) for the
+lockout-safe steps, the full list of admin routes and the CSRF rules. A running loadout
+manager lists every route at `http://<WORKSTATION_HOST>:8800/docs` (OpenAPI JSON at
+`/openapi.json`; with enforcement on, both need credentials too).
 
 | Profile | GPUs | Use case |
 |---|---|---|
 | `inference-4gpu` | all | **Default.** Qwen3.8-27B (coding + chat) + embeddings |
 | `inference-pair-a` | GPU 0+3 | 34B–40B vLLM TP=2 (+ embeddings on GPU 1) |
 | `inference-pair-b` | GPU 1+2 | Second parallel model |
-| `image-studio` | GPU 0 | ComfyUI, frees 1/2/3 for LLM |
+| `image-studio` | GPU 0 / 1+2 | ComfyUI on GPU 0, the pair B model on GPU 1+2 |
 | `training-lora-image` | GPU 1+2 | Kohya image LoRA |
 | `training-lora-text` | all | Axolotl FSDP fine-tune |
 | `inference-huihui-fp8-dual` | 0+3 / 1+2 | Two models at once, one per NVLink pair (+ embeddings, speech-to-text) |
@@ -271,6 +273,14 @@ none of them); several `invokeai-db` copies are all archived whether mounted or 
 `comfyui-custom-nodes`) are `SKIPPED`. `MANIFEST.txt` says which volume each copy holds. The MinIO archive leaves out the `backups` bucket (the copies of these runs) and
 the `models` bucket (weights are not part of `all`). Dify's database gets a logical dump
 (`dify-db-dump.sql.gz`) next to its volume copy, like the other Postgres instances.
+Caddy's `caddy-config` volume (`ai-caddy_caddy-config`, only Caddy's `autosave.json`, which it
+writes again at every start) is optional: a missing volume, or only stale copies, is `SKIPPED`.
+Its certificates and local CA are in `/data/caddy`, archived as `caddy`. JupyterLab's notebooks
+(`/data/notebooks`) are archived as `notebooks`; a host that has no such directory skips them.
+`/data/datasets` is deliberately **not** backed up yet (it can be large; the decision is open),
+so keep your own copy of datasets you cannot fetch again. `/data/configs` is no longer read:
+nothing writes there (training configs live in the repository's `configs/`, which is archived
+as `project-configs`).
 
 **Backups contain secrets and must be stored accordingly.** `docker/.env` (Authentik secret key,
 database passwords, API keys) is copied to `docker-env` in every run, and the n8n, Authentik

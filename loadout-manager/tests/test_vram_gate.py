@@ -29,7 +29,7 @@ RESERVE = 0.5
 
 @pytest.fixture(autouse=True)
 def _pin_reserve(lm, monkeypatch):
-    monkeypatch.setattr(lm.main, "VRAM_RESERVE_GB_PER_GPU", RESERVE)
+    monkeypatch.setattr(lm.main.activation_gates, "VRAM_RESERVE_GB_PER_GPU", RESERVE)
 
 
 def threshold(h, name, required):
@@ -167,16 +167,30 @@ def test_idle_is_not_blocked_by_missing_telemetry(lm):
     assert lm.activate("idle").status_code == 200
 
 
+def _undeclare(h, monkeypatch, name):
+    del h.profiles[name]["vram_required_gb"]
+    monkeypatch.setattr(h.main, "load_profiles", lambda: h.profiles)
+
+
 @pytest.mark.parametrize("name", ["inference-pair-a", "inference-pair-b"])
-def test_telemetry_unavailable_fails_closed_without_declared_requirement(lm, name):
+def test_telemetry_unavailable_fails_closed_without_declared_requirement(lm, monkeypatch, name):
+    """Nothing after the telemetry check refuses such a profile."""
+    _undeclare(lm, monkeypatch, name)
     lm.telemetry_down()
     r = lm.activate(name)
     assert is_4xx(r)
-    assert lm.docker.starts == []
+    assert_nothing_happened(lm)
 
 
 @pytest.mark.parametrize("name", ["inference-pair-a", "inference-pair-b"])
-def test_low_vram_refused_without_declared_requirement(lm, name):
+def test_without_declared_requirement_only_telemetry_is_checked(lm, monkeypatch, name):
+    _undeclare(lm, monkeypatch, name)
+    lm.set_free(0.5)
+    assert lm.activate(name).status_code == 200
+
+
+@pytest.mark.parametrize("name", ["inference-pair-a", "inference-pair-b"])
+def test_low_vram_refused_for_an_inference_pair(lm, name):
     lm.set_free(0.5)  # essentially no VRAM anywhere
     r = lm.activate(name)
     assert is_4xx(r)
@@ -195,7 +209,7 @@ def test_gate_counts_only_the_profiles_exclusive_gpus(lm):
 
 
 @pytest.mark.parametrize("active,target", [
-    ("inference-pair-a", "image-studio"),        # inference -> image studio
+    ("inference-pair-a", "inference-pair-b"),    # one inference loadout -> another
     ("training-lora-text", "training-lora-text"),  # plain restart of the active profile
 ])
 def test_vram_held_by_the_outgoing_profile_does_not_block_the_switch(lm, active, target):
@@ -206,7 +220,7 @@ def test_vram_held_by_the_outgoing_profile_does_not_block_the_switch(lm, active,
     set_free_after_down(lm, 24)
     r = lm.activate(target)
     assert r.status_code == 200, "teardown would have freed this VRAM"
-    # One `up` per compose file of the target (image-studio has two).
+    # One `up` per compose file of the target.
     assert len(lm.docker.starts) == len(lm.profiles[target]["compose_files"])
     assert lm.state["active_profile"] == target
     assert lm.state["last_error"] is None
@@ -254,7 +268,7 @@ def test_outgoing_profile_still_holding_vram_after_teardown_aborts_the_start(lm)
     teardown. If the memory is still taken then, nothing is started."""
     lm.make_active("inference-pair-a")
     lm.set_free([1, 1, 1, 1])  # and it stays taken after `down`
-    assert lm.activate("image-studio").status_code == 200
+    assert lm.activate("inference-pair-b").status_code == 200
     assert len(lm.docker.downs) == 3
     assert lm.docker.starts == []
     assert lm.state["active_profile"] is None

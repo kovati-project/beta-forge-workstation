@@ -35,35 +35,35 @@ echo "Automated checks:"
 echo ""
 
 # 1. Prometheus responding
-if curl -sf http://localhost:9091/-/healthy > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9091/-/healthy > /dev/null 2>&1; then
     check_pass "Prometheus health check passing on :9091"
 else
     check_fail "Prometheus not responding on :9091"
 fi
 
 # 2. Prometheus metrics endpoint
-if curl -sf http://localhost:9091/metrics > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9091/metrics > /dev/null 2>&1; then
     check_pass "Prometheus /metrics endpoint available"
 else
     check_fail "Prometheus /metrics endpoint not responding"
 fi
 
 # 3. Grafana responding
-if curl -sf http://localhost:3001/api/health > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:3001/api/health > /dev/null 2>&1; then
     check_pass "Grafana API responding on :3001"
 else
     check_fail "Grafana not responding on :3001"
 fi
 
 # 4. DCGM exporter responding
-if curl -sf http://localhost:9400/metrics > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9400/metrics > /dev/null 2>&1; then
     check_pass "DCGM Exporter metrics on :9400"
 else
     check_fail "DCGM Exporter not responding on :9400"
 fi
 
 # 5. Node exporter responding
-if curl -sf http://localhost:9100/metrics > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9100/metrics > /dev/null 2>&1; then
     check_pass "Node Exporter metrics on :9100"
 else
     check_fail "Node Exporter not responding on :9100"
@@ -120,13 +120,15 @@ echo ""
 
 # Query Prometheus for all targets
 read_targets() {
-    TARGETS=$(curl -s http://localhost:9091/api/v1/targets) || TARGETS=""
+    TARGETS=$(curl -s --max-time 10 http://localhost:9091/api/v1/targets) || TARGETS=""
 }
 read_targets
 
 # A target keeps its old health until the next scrape (15s), so a cAdvisor that
 # has only just started still reads as down: give it two scrapes.
 cadvisor_target_pending() {
+    # an empty answer is checked here: jq 1.6 exits 0 for `-e` on no input
+    [[ "$TARGETS" == *[![:space:]]* ]] &&
     jq -e '.data.activeTargets[]? | select(.labels.job == "docker-containers" and .health != "up")' \
         <<< "$TARGETS" > /dev/null 2>&1
 }
@@ -138,7 +140,7 @@ if (( CADVISOR_UP )); then
     done
 fi
 
-if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /dev/null; then
+if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /dev/null; then
     echo "Active targets: $(jq '.data.activeTargets | length' <<< "$TARGETS")"
     echo "Dropped targets: $(jq '.data.droppedTargets | length' <<< "$TARGETS")"
 
@@ -213,7 +215,7 @@ if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /d
                 sleep "${PHASE10_SCRAPE_WAIT:-$interval}"
                 read_targets
                 for job in $HEALTHY_DOWN; do
-                    if jq -e --arg job "$job" '.data.activeTargets[]? | select(.labels.job == $job and .health == "up")' \
+                    if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e --arg job "$job" '.data.activeTargets[]? | select(.labels.job == $job and .health == "up")' \
                             <<< "$TARGETS" > /dev/null 2>&1; then
                         echo "  $job: up after the next scrape"
                     else
@@ -223,7 +225,9 @@ if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /d
             fi
             while read -r service restarts; do
                 [ -n "$service" ] || continue
-                check_fail "$service keeps restarting ($restarts restarts) — check docker logs $service"
+                times="times"
+                [ "$restarts" != 1 ] || times="time"
+                check_fail "$service has restarted $restarts $times and is not healthy — check docker logs $service"
             done <<< "$CRASH_LOOPS"
             if [ -n "$EXPECTED_DOWN" ]; then
                 check_fail "Gated targets down that the active loadout should be running:$EXPECTED_DOWN (check: docker logs <container>, then run this again)"
@@ -249,7 +253,7 @@ echo ""
 echo "Alert rules:"
 echo ""
 
-ALERTS=$(curl -s http://localhost:9091/api/v1/rules | jq '.data.groups[].rules | length' | awk '{sum+=$1} END {print sum}')
+ALERTS=$(curl -s --max-time 10 http://localhost:9091/api/v1/rules | jq '.data.groups[].rules | length' | awk '{sum+=$1} END {print sum}')
 if [ -n "$ALERTS" ] && [ "$ALERTS" -gt 0 ]; then
     check_pass "Alert rules loaded: $ALERTS rules"
 else

@@ -11,6 +11,8 @@ The VRAM gate is made irrelevant here (all GPUs fully free) so that any refusal
 could only come from a compatibility check.
 """
 
+import itertools
+
 import pytest
 
 
@@ -59,6 +61,8 @@ def test_listing_marks_only_the_active_profile(lm):
     ("training-unsloth", "inference-pair-a"),
     ("inference-huihui-fp8-dual", "training-lora-image"),
     ("training-lora-image", "inference-pair-b"),   # shared GPU1/GPU2
+    ("inference-pair-a", "image-studio"),          # shared GPU0/GPU1
+    ("training-unsloth", "image-studio"),          # shared GPU0
 ])
 def test_incompatible_activation_is_refused_and_starts_nothing(lm, active, target):
     lm.make_active(active)
@@ -144,6 +148,39 @@ def test_incompatible_with_is_symmetric(lm):
             if not (a in lm.profiles[b].get("incompatible_with", [])
                     and b in lm.profiles[a].get("incompatible_with", []))]
     assert asym == []
+
+
+# Built-in pairs that share a GPU and may still follow each other directly, with the
+# GPU and the reason. A switch stops the old loadout first either way.
+ALLOWED_OVERLAPS = {
+    # vllm-embed is small and not in inference-pair-a's exclusive_gpus; the VRAM
+    # gate counts it.
+    frozenset({"inference-pair-a", "inference-pair-b"}): {"1"},
+}
+
+
+def _gpus(profile):
+    """Every GPU the loadout uses, exclusively or not."""
+    assigned = {str(g) for gpus in (profile.get("gpu_assignment") or {}).values() for g in gpus or []}
+    return assigned | {str(g) for g in profile.get("exclusive_gpus") or []}
+
+
+def test_every_built_in_pair_that_shares_a_gpu_declares_it(lm):
+    """Custom loadouts get this automatically (api/custom_loadouts.py); the built-ins
+    are written by hand, and image-studio was missing from two of them."""
+    undeclared, allowed = [], {}
+    for a, b in itertools.combinations(lm.profiles, 2):
+        shared = _gpus(lm.profiles[a]) & _gpus(lm.profiles[b])
+        declared = (b in lm.profiles[a].get("incompatible_with", []),
+                    a in lm.profiles[b].get("incompatible_with", []))
+        if not shared or declared == (True, True):
+            continue
+        if ALLOWED_OVERLAPS.get(frozenset({a, b})) == shared:
+            allowed[frozenset({a, b})] = shared
+        else:
+            undeclared.append((a, b, sorted(shared), declared))
+    assert undeclared == []
+    assert allowed == ALLOWED_OVERLAPS, "an exception that is no longer needed"
 
 
 def test_compatible_with_pairs_do_not_share_exclusive_gpus(lm):

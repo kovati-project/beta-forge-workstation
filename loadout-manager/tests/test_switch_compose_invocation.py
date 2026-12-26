@@ -13,7 +13,6 @@ How a switch invokes docker compose.
 
 from pathlib import Path
 
-import pytest
 
 
 def _f_args(call):
@@ -41,7 +40,6 @@ def test_teardown_includes_profiled_services_and_orphans(lm):
 
 
 def test_multi_file_profile_starts_each_file_in_its_own_project(lm):
-    lm.make_active("inference-pair-a")
     assert lm.activate("image-studio").status_code == 200, lm.state["last_error"]
     ups = lm.docker.starts
     assert [(c.compose_files, c.cmd[c.cmd.index("-d") + 1:]) for c in ups] == [
@@ -74,7 +72,6 @@ def test_second_file_failing_to_start_cleans_up(lm):
             import subprocess
             return subprocess.CompletedProcess(c.cmd, 1, "", "port already allocated")
     lm.docker.rules.append(rule)
-    lm.make_active("inference-pair-a")
     lm.activate("image-studio")
     first_up = lm.docker.starts[0]
     assert [c for c in lm.docker.downs if c.seq > first_up.seq], "cleanup must run"

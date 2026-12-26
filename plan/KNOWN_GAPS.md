@@ -106,12 +106,6 @@ before working on one.
 
 ### Wrong or incomplete
 
-- **Built-in loadouts that share a GPU without saying so.** `image-studio` overlaps
-  `inference-pair-a` (GPUs 0 and 1) and `training-unsloth` (GPU 0), but neither
-  side lists the other as incompatible. A switch stops the old loadout first, so
-  they do not run together; the UI only fails to warn. Custom loadouts get this
-  automatically. See
-  [TASK-025-026-027](../docs/validation/TASK-025-026-027-loadout-gating.md).
 - **Not in the backup.** `scripts/backup.sh` does not cover the `caddy-config`
   volume, `/data/notebooks` or `/data/datasets`. Whether it should is undecided.
 - **GiB shown as GB.** `loadout-manager/api/gpu.py` divides by 1024³ and names the
