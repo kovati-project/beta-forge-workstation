@@ -3,3 +3,5 @@
   stops, and says how to finish without generating new secrets.
 - `init-secrets.sh` dropped the saved registry token when only a GitHub username was
   entered. It now asks again when one of the two answers is missing.
+- `init-secrets.sh` and `deploy-phase09.sh` no longer advise a full `init-secrets.sh`
+  run, which replaces every secret, when only a rendered file is missing.

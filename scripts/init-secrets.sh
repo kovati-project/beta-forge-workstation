@@ -184,7 +184,8 @@ render_postgres_init() {
     # not exist. mv would then drop the rendered file INSIDE it and report success.
     if [[ -d "$PG_INIT_OUT" ]]; then
         err "$PG_INIT_OUT is a directory (Docker created it for a bind mount of a missing file)."
-        err "  fix: sudo rmdir $PG_INIT_OUT   (only removes an empty one), then run this again"
+        err "  fix: sudo rmdir $PG_INIT_OUT   (only removes an empty one), then"
+        err "  bash scripts/init-secrets.sh --render-postgres-init"
         return 1
     fi
 
@@ -276,7 +277,7 @@ render_postgres_init() {
         || { err "could not create a file in $(dirname "$PG_INIT_OUT") - $PG_INIT_OUT not written"; return 1; }
     if ! printf '%s' "$content" > "$tmp" || ! chmod "$mode" "$tmp"; then
         rm -f "$tmp"
-        err "could not write $PG_INIT_OUT (is the disk full?) - it is as it was before"
+        err "could not write $PG_INIT_OUT (is the disk full?) - an existing one is unchanged"
         return 1
     fi
 
@@ -299,7 +300,7 @@ render_postgres_init() {
 
     if ! mv -f "$tmp" "$PG_INIT_OUT"; then
         rm -f "$tmp"
-        err "could not replace $PG_INIT_OUT - it is as it was before"
+        err "could not replace $PG_INIT_OUT - an existing one is unchanged"
         return 1
     fi
     log "$PG_INIT_OUT rendered from template (mode $mode)"
@@ -319,7 +320,8 @@ render_searxng_settings() {
     fi
     if [[ -d "$dst" ]]; then
         err "$dst is a directory (Docker created it for a bind mount of a missing file)."
-        err "  fix: sudo rmdir $dst   (only removes an empty one), then run this again"
+        err "  fix: sudo rmdir $dst   (only removes an empty one), then"
+        err "  bash scripts/init-secrets.sh --render-searxng"
         return 1
     fi
     local secret=""
@@ -1155,9 +1157,11 @@ else
     ( umask 077; : > "$ENV_FILE" ) || { err "could not create $ENV_FILE"; exit 1; }
     ENV_IS_NEW=1
 fi
+DB_EXISTS_HINT="  If Postgres already has its data, its roles keep the old passwords: docs/runbooks/rotate-postgres-passwords.md"
 if ! env_file_write "$ENV_FILE" "$ENV_CONTENT"; then
     if [[ -n "$ENV_FILE_DAMAGED" ]]; then
-        err "After restoring it, also run scripts/init-secrets.sh with --render-postgres-init, then with --render-searxng"
+        err "After restoring it, also run scripts/init-secrets.sh with --render-postgres-init --force, then with --render-searxng"
+        err "$DB_EXISTS_HINT"
     elif (( ENV_IS_NEW )); then
         rm -f "$ENV_FILE"   # the empty file made above: nothing to keep
     fi
@@ -1176,6 +1180,7 @@ if ! render_postgres_init; then
     err "  this again without an argument: it would make new ones. Fix the cause, then run:"
     err "  bash scripts/init-secrets.sh --render-postgres-init --force"
     err "  bash scripts/init-secrets.sh --render-searxng"
+    err "$DB_EXISTS_HINT"
     exit 1
 fi
 

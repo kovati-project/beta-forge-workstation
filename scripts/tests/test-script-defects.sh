@@ -724,6 +724,8 @@ check "full disk, full run: init.sql is not called rendered" bash -c '! grep -q 
 check "full disk, full run: no init.sql, nothing left over"  bash -c '[ ! -e "$0/configs/postgres/init.sql" ]' "$REPO"
 check "full disk, full run: no temporary file left"          no_leftover
 check "full disk, full run: says what to run next"           err_has 'init-secrets.sh --render-postgres-init --force'
+check "full disk, full run: ...the SearXNG settings too"     err_has 'init-secrets.sh --render-searxng'
+check "full disk, full run: ...and the roles of an existing database" err_has 'docs/runbooks/rotate-postgres-passwords.md'
 cp "$REPO/docker/.env" "$WORK/env.before"
 run_in "$WORK/elsewhere" '' init-secrets-full.sh --render-postgres-init
 check "full disk, render only: exits 1 and says so"          bash -c '[ "$0" = 1 ] && grep -q "could not write configs/postgres/init.sql" "$1"' "$RC" "$WORK/err"
@@ -754,11 +756,14 @@ mkdir "$REPO/configs/postgres/init.sql"
 run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
 check "init.sql is a directory: render fails"                rc_nonzero
 check "init.sql is a directory: says so and how to fix it"   err_has 'is a directory.*|sudo rmdir'
+# "run this again" would mean new secrets when it was the full run
+check "init.sql is a directory: names the command to run"    err_has 'init-secrets.sh --render-postgres-init$'
 check "init.sql is a directory: nothing is moved inside it"  bash -c '[ -z "$(ls -A "$0")" ]' "$REPO/configs/postgres/init.sql"
 rmdir "$REPO/configs/postgres/init.sql"
 mkdir "$REPO/configs/searxng/settings.yml"
 run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-searxng
 check "settings.yml is a directory: render fails"            rc_nonzero
+check "settings.yml is a directory: names the command to run" err_has 'init-secrets.sh --render-searxng$'
 check "settings.yml is a directory: nothing moved inside it" bash -c '[ -z "$(ls -A "$0")" ]' "$REPO/configs/searxng/settings.yml"
 rmdir "$REPO/configs/searxng/settings.yml"
 run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
