@@ -134,7 +134,7 @@ Role: Read/write /data/ directory tree
 - `POST /api/mcp/{name}/test`
 - Sends a ping/capabilities request to the MCP server
 - Shows inline result: `✓ connected — 4 tools available` or `✗ error: connection refused`
-- Result persists for 10 seconds, then fades **[Changed]** the UI calls `POST /api/mcp/test?name=` (the planned `POST /api/mcp/{name}/test` also exists); success reads "up on port N", not a tool count; the result is cleared after 10 s
+- Result persists for 10 seconds, then fades **[Changed]** the UI calls `POST /api/mcp/test?name=` (the planned `POST /api/mcp/{name}/test` also exists); success shows the API's message, "<server>: N tools" (`loadout-manager/api/mcp.py`), with "up on port N" only as a fallback; the result is cleared after 10 s
 
 **Toggle (enable/disable):**
 - Calls `POST /api/services/{name}/start` or `/stop`

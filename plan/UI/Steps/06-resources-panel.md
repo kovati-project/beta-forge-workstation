@@ -19,8 +19,8 @@ Compared with `ui/src/` (router in `ui/src/App.jsx`, `ui/src/pages/Resources.jsx
 
 Not built:
 - Dataset and checkpoint listing (no route; the tabs say so, PR #240): no issue.
-- Dataset upload: the Datasets tab has a drop zone and file picker, but they post to `POST /api/storage/upload`, which does not exist, so every upload fails. No issue.
-- Re-embed: the Vectors tab shows a Re-embed button, but it posts to `POST /api/vectors/re-embed`, which does not exist. No issue.
+- Dataset upload: the Datasets tab has a drop zone and file picker, but they post to `POST /api/storage/upload`, which does not exist, so every upload fails. A known gap in `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
+- Re-embed: the Vectors tab shows a Re-embed button, but it posts to `POST /api/vectors/re-embed`, which does not exist. A known gap in `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
 - LoRA adapters and loading a LoRA (`POST /api/models/load-lora` answers 501), "Merge & Pull", creating a vector collection, Set Default and Copy model ID: no issue.
 - Previewing or deleting a dataset file from this panel: the routes exist (`GET /api/storage/preview`, `DELETE /api/storage/file`) but nothing in this panel calls them. No issue.
 
@@ -123,7 +123,7 @@ Source: `GET /api/storage/buckets/training` (MinIO bucket listing). **[Not built
 
 `border: 2px dashed --border2`, `border-radius: 6px`. Drag-over state: `border-color: --cyan`, `background: --cyan-dim`. **[Built]** drop zone plus a file picker for the keyboard (#288), `ui/src/components/DatasetsTab.jsx`
 
-Upload uses multipart form to `POST /api/storage/upload` with a `path` parameter (user selects destination: text/formatted or images). **[Not built]** the UI posts there (destination picked from the extension), but the route does not exist, so uploads fail. No issue.
+Upload uses multipart form to `POST /api/storage/upload` with a `path` parameter (user selects destination: text/formatted or images). **[Not built]** the UI posts there (destination picked from the extension), but the route does not exist, so uploads fail. Known gap: `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
 
 Progress bar shown per file: `VBar` component at 0-100% driven by XHR `upload.onprogress`. **[Changed]** a spinner, then one result line per file (#288); no progress bar
 
@@ -191,7 +191,7 @@ Source: `GET /api/vectors/collections` (Qdrant REST API proxied). **[Built]** `u
 
 **Vector counts:** Formatted with `toLocaleString()`. **[Built]**
 
-**Re-embed action:** `POST /api/vectors/re-embed {collection}` — triggers re-ingestion pipeline (runs nomic-embed-text via Ollama, re-populates Qdrant). Shows progress indicator. **[Not built]** the button is shown and posts there, but the route does not exist, so it always fails. No issue.
+**Re-embed action:** `POST /api/vectors/re-embed {collection}` — triggers re-ingestion pipeline (runs nomic-embed-text via Ollama, re-populates Qdrant). Shows progress indicator. **[Not built]** the button is shown and posts there, but the route does not exist, so it always fails. Known gap: `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
 
 **Delete action:** Two-step confirmation (type collection name to confirm) → `DELETE /api/vectors/collections/{name}`. **[Built]**
 

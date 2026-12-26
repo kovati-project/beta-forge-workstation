@@ -11,12 +11,12 @@ Compared with `ui/src/pages/Loadout.jsx`, the components it renders, `ui/src/hoo
 | 2. Layout | 0 | 1 | 0 | 0 |
 | 3. NVLink Topology Diagram | 7 | 0 | 0 | 0 |
 | 4. Profile Cards Grid | 8 | 4 | 1 | 0 |
-| 5. Activate Flow | 2 | 1 | 0 | 0 |
+| 5. Activate Flow | 1 | 2 | 0 | 0 |
 | 6. Switching Banner | 2 | 1 | 2 | 0 |
 | 7. `GET /loadouts` Response Schema | 0 | 1 | 0 | 0 |
 | 8. API Calls | 2 | 2 | 0 | 0 |
 | 9. Edge Cases | 2 | 2 | 0 | 0 |
-| **Total** | 23 | 12 | 3 | 0 |
+| **Total** | 22 | 13 | 3 | 0 |
 
 Not built (no issue for any of them): the VRAM breakdown tooltip on the Activate button, the GPU box pulse during the VRAM drain, and the static "~3–5 seconds" estimate.
 
@@ -70,7 +70,7 @@ Each GPU box (`80×56px` SVG rect):
 - **VRAM text**: `{used}/{total} GB` — 9px, `--text2`
 - **Utilization + Temp**: `{util}% · {temp}°C` — 8px, `--text3`
 
-### Color States **[Built]** as CSS classes in `ui/src/components/NVLinkTopology.css` (#354)
+### Color States **[Built]** as CSS classes in `ui/src/components/NVLinkTopology.css` (#354); idle means under 5 GiB used (`ui/src/components/NVLinkTopology.jsx`), not under 5%
 
 | State | Box Fill | Box Stroke | Bridge Line |
 |-------|----------|------------|-------------|
@@ -198,7 +198,7 @@ ACTIVE
   │ - Poll drops back to 3s
 ```
 
-**[Built]** `ui/src/components/ProfileGrid.jsx` posts `/activate/{name}`; `ui/src/hooks/useGpuStatus.js` polls 1 s while switching; `loadout-manager/api/activity.py` logs the switch.
+**[Changed]** `ui/src/components/ProfileGrid.jsx` posts `/activate/{name}` and `ui/src/hooks/useGpuStatus.js` polls 1 s while switching, but the activity feed gets the switch only when services were skipped or the assistant proposed it (`loadout-manager/main.py`).
 
 ### Confirmation Required For **[Changed]** a confirmation is asked before every switch while a loadout is active (or while `/status` is unknown), whatever the profile; there is no exclusive-profile rule
 

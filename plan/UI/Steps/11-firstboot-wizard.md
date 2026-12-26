@@ -437,6 +437,7 @@ HEALTH_CHECKS = [
 └─────────────────────────────────────────────────────────────────┘
 ```
 **[Changed]** `ui/src/components/setup/Step7Handoff.jsx` shows the active loadout from `/status` and offers to start the one chosen in Step 2, with links to Open WebUI, Grafana and the Dashboard; no service counts or completion time
+
 **[Changed]** Export claude_desktop_config.json is on Expose > MCP servers (`ui/src/components/MCPServersSection.jsx`), not in the wizard
 
 **"Go to Dashboard"** → writes a `setup_complete` flag to a local file (`/data/loadout-manager/.kovati-setup-complete`, the persisted directory; an older `/data/.kovati-setup-complete` is still honoured) → redirects to `/#/dashboard`. The flag prevents the wizard from running again on next boot; re-run requires deletion of this file or the Settings > Re-run button. **[Changed]** The flag is written by `POST /api/setup/complete` when Step 7 opens, before Go to Dashboard

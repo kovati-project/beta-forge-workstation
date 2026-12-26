@@ -8,19 +8,19 @@ Compared with `ui/src/pages/Dashboard.jsx`, the components it renders, the polli
 
 | Section | Built | Changed | Not built | Unclear |
 |---|---|---|---|---|
-| 1. Purpose | 5 | 0 | 0 | 0 |
+| 1. Purpose | 4 | 1 | 0 | 0 |
 | 2. Layout | 1 | 0 | 0 | 0 |
-| 3. GPU Status Row | 9 | 2 | 0 | 0 |
+| 3. GPU Status Row | 8 | 3 | 0 | 0 |
 | 4. Active Loadout Banner | 6 | 2 | 0 | 0 |
-| 5. System Metrics Panel | 5 | 0 | 0 | 0 |
-| 6. Service Health Grid | 4 | 0 | 0 | 0 |
-| 7. Activity Feed | 4 | 0 | 0 | 0 |
+| 5. System Metrics Panel | 4 | 1 | 0 | 0 |
+| 6. Service Health Grid | 3 | 1 | 0 | 0 |
+| 7. Activity Feed | 2 | 2 | 0 | 0 |
 | 8. API Dependencies | 5 | 0 | 0 | 0 |
 | 9. Empty / Error States | 3 | 0 | 0 | 0 |
 | 10. Performance Notes | 3 | 0 | 0 | 0 |
-| **Total** | 45 | 4 | 0 | 0 |
+| **Total** | 39 | 10 | 0 | 0 |
 
-Not built: nothing. The changes are small: the active loadout banner has no NVLink tag, description or VRAM figure, and an idle GPU gets no gray tag.
+Not built as a UI element: nothing. But the activity feed does not get the events the plan lists: the API logs `loadout`, `model`, `service`, `alert` and `alert_notify` events; a normal loadout switch is logged only when services were skipped or the assistant proposed it, and training runs and backups log nothing (no issue). Smaller changes: the feed's tag colours never match an event type, the active loadout banner has no NVLink tag, description or VRAM figure, an idle GPU gets no gray tag, the temperature colours differ, system metrics come from psutil, and the health tiles have their own order.
 
 ---
 
@@ -31,7 +31,7 @@ The Dashboard is the default landing view (`/#/dashboard`). An operator opening 
 1. The health and load of all four GPUs **[Built]** `ui/src/components/GpuStatusRow.jsx`
 2. Which loadout profile is active and for how long **[Built]** `ui/src/components/ActiveLoadoutBanner.jsx`
 3. The health status of every service in the stack **[Built]** `ui/src/components/ServiceHealthGrid.jsx`
-4. What has happened recently (profile switches, training completions, backup runs) **[Built]** `ui/src/components/ActivityFeed.jsx`
+4. What has happened recently (profile switches, training completions, backup runs) **[Changed]** `ui/src/components/ActivityFeed.jsx` shows `GET /api/activity`, but training and backups log no events, and a switch is logged only when services were skipped or the assistant proposed it (`loadout-manager/main.py`)
 5. Key system metrics (CPU, RAM, total VRAM in use, storage) **[Built]** `ui/src/components/SystemMetrics.jsx`
 
 No action is required from the Dashboard — it is read-only except for the "Switch Profile" shortcut button.
@@ -85,7 +85,7 @@ Four equal-width cards, one per GPU. Source: `GET /status` every 3s.
 - **GPU name**: `RTX A5500` — 11px, font-weight 500, `--text` **[Built]** fixed text, not read from the GPU
 - **VRAM bar**: `VBar` component, pct = `vram_used_gb / vram_total_gb * 100`. Label: `{used} / {total} GB` right-aligned **[Built]**
 - **Utilization bar**: `VBar` component, pct = `utilization_pct` **[Built]**
-- **Temperature**: No bar. Color: green <60°C, amber 60–75°C, red >75°C **[Built]** amber from 76 °C, red above 85 °C
+- **Temperature**: No bar. Color: green <60°C, amber 60–75°C, red >75°C **[Changed]** green under 60 °C, plain text from 60 to 75 °C, amber above 75 °C, red above 85 °C (`ui/src/components/GpuCard.jsx`)
 - **Power draw**: Watts. Color: always `--text` (no threshold coloring) **[Built]**
 - **Active service tag**: `Tag` component. Color: cyan if inference, amber if training, purple if image. Gray/"idle" if `vram_used_gb < 1.0` **[Changed]** no gray "idle" tag; the tag is left out when no service holds the GPU
 
@@ -147,7 +147,7 @@ Background pulses with `animation: borderPulse 1s ease-in-out infinite` on the p
 
 ## 5. System Metrics Panel
 
-Source: `GET /api/metrics/system` (Prometheus, 10s poll). **[Built]** `ui/src/hooks/useSystemMetrics.js`
+Source: `GET /api/metrics/system` (Prometheus, 10s poll). **[Changed]** polled every 10 s (`ui/src/hooks/useSystemMetrics.js`), but the route reads the host with psutil, not Prometheus
 
 Four metric cards in a 2×2 grid:
 
@@ -187,7 +187,7 @@ A CSS grid of small service tiles: `grid-template-columns: repeat(auto-fill, min
 
 **Hover:** background `--surface3`, border `--border2`
 
-**Tile order:** Grouped by category (inference first, then image, training, agentic, etc.) — same order as the Tools panel accordion. **[Built]**
+**Tile order:** Grouped by category (inference first, then image, training, agentic, etc.) — same order as the Tools panel accordion. **[Changed]** grouped by category, but by the map in `ui/src/components/ServiceHealthGrid.jsx`, not the Tools order; services missing from that map (n8n, InvokeAI and the MCP servers, for example) come last
 
 ---
 
@@ -215,7 +215,7 @@ Source: `GET /api/activity` — last 10 events, newest first. Polled every 30s. 
 - Yesterday: `Yest`
 - Older: `{N}d`
 
-**Event type tags:** `Tag` component, 9px **[Built]**
+**Event type tags:** `Tag` component, 9px **[Changed]** `ui/src/components/ActivityFeed.jsx` colours only these names, and the API never sends them, so every event gets the default tag
 - SWITCH → `tag-cyan`
 - BACKUP → `tag-green`
 - TRAIN → `tag-amber`
@@ -223,7 +223,7 @@ Source: `GET /api/activity` — last 10 events, newest first. Polled every 30s. 
 - RESTART → `tag-gray`
 - ERROR → `tag-red`
 
-**Backend event schema:** **[Built]**
+**Backend event schema:** **[Changed]** `ts`, `type` and `detail` as planned, but `type` is `loadout`, `model`, `service`, `alert` or `alert_notify` (`loadout-manager/api/activity.py`)
 ```json
 {
   "events": [

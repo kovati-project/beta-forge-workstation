@@ -79,7 +79,7 @@ Two-column top row (Secrets left, Network + Auth stacked right). Single-column b
 
 ## 3. Secrets
 
-Source: `GET /api/secrets` — returns key **names only**, never values. **[Built]** `ui/src/components/SecretsSection.jsx`: key, Last Rotated (recorded since #580; "Not recorded" otherwise), Affects, Rotate
+Source: `GET /api/secrets` — returns key **names only**, never values. **[Built]** `ui/src/components/SecretsSection.jsx`: key, Last Rotated (recorded since #580; "Not recorded" otherwise), Affects, Rotate; the first 8 keys show, with Show All for the rest
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
@@ -114,7 +114,7 @@ Source: `GET /api/secrets` — returns key **names only**, never values. **[Buil
 - Step 1: `"Rotate all 14 secrets? All services will restart."`
 - Step 2: type "rotate all" in text input to confirm
 
-**Appliance mode:** Rotate buttons hidden (not just disabled). "Secrets managed by administrator" label in place of the table. **[Built]** (the first 8 keys show, with Show All for the rest)
+**Appliance mode:** Rotate buttons hidden (not just disabled). "Secrets managed by administrator" label in place of the table. **[Built]** only the sentence is shown, no keys (`ui/src/components/SecretsSection.jsx`)
 
 ---
 
@@ -171,6 +171,7 @@ Source: `GET /api/auth/status` + `GET /api/auth/users`. **[Changed]** Settings >
 └──────────────────────────────────────────────────────────────┘
 ```
 **[Not built]** The "Forward Auth enabled: ..." line: no issue.
+
 **[Changed]** The users table is on Admin > Users (`ui/src/components/AdminPanel.jsx`, #288); Settings > Auth links there.
 
 **"Open ↗"** → opens Authentik admin UI (`:9080`) in new tab. **[Built]** `ui/src/components/AuthSection.jsx`, using the service's address for this browser, not a fixed port
@@ -300,6 +301,7 @@ Shown only in specific conditions.
 └──────────────────────────────────────────────────────────────┘
 ```
 **[Changed]** `ui/src/components/PlatformSetupSection.jsx` is always shown and says only whether setup is complete, what decided it and where the completion marker is; no completion time, hardware, profile, secrets, network or stack summary.
+
 **[Built]** Re-run First-Boot Wizard, after a confirmation that says what it does (`DELETE /api/setup/completion-flag`).
 
 **Appliance mode:** "Re-run" button hidden. **[Built]**

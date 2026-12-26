@@ -21,7 +21,7 @@ Compared with `ui/src/pages/Tools.jsx`, `ui/src/components/ServiceGroup.jsx`, `u
 | 11. Performance | 3 | 0 | 0 | 0 |
 | **Total** | 32 | 15 | 4 | 0 |
 
-Not built: per-container CPU and memory on the expanded card (#20, closed without a fix), log level colours, and the "View full logs" link to Monitor (no issue). Worth noting: the "managed by loadout" lock is in the UI but the API never sends the `managed_by_loadout` field it reads, so it never shows (no issue).
+Not built: per-container CPU and memory on the expanded card (#20, closed without a fix), log level colours, and the "View full logs" link to Monitor (no issue). Worth noting: the "managed by loadout" lock is in the UI but the API never sends the `managed_by_loadout` field it reads, so it never shows (#705).
 
 ---
 
@@ -128,7 +128,7 @@ const SERVICE_URLS = {
 
 ## 5. Loadout Dependency Warning
 
-When a service is part of the currently active loadout profile, its toggle is **disabled** and shows a tooltip: **[Changed]** the UI has the lock (`isManaged` in `ui/src/components/ServiceGroup.jsx`), but `GET /api/services` never sends `managed_by_loadout`, so it is never shown. Instead the backend refuses to start a GPU service outside the active loadout (`_gpu_gate` in `loadout-manager/api/services.py`). No issue
+When a service is part of the currently active loadout profile, its toggle is **disabled** and shows a tooltip: **[Changed]** the UI has the lock (`isManaged` in `ui/src/components/ServiceGroup.jsx`), but `GET /api/services` never sends `managed_by_loadout`, so it is never shown. Instead the backend refuses to start a GPU service outside the active loadout (`_gpu_gate` in `loadout-manager/api/services.py`). #705
 
 ```
 Managed by loadout [inference-pair-a]

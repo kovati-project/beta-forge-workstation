@@ -29,8 +29,8 @@ This brief was turned into the step specs in `plan/UI/Steps/` (00 to 12), which 
 Not built, with no issue unless named:
 
 - Training jobs from the UI: start, stop and export answer 501 (#267 disabled Launch).
-- Dataset and checkpoint listing; dataset upload (the Datasets tab posts to `POST /api/storage/upload`, which does not exist); Re-embed (posts to `POST /api/vectors/re-embed`, which does not exist); LoRA adapters and loading them.
-- The "Managed by loadout" lock on Tools cards: the UI reads `managed_by_loadout`, which `GET /api/services` never sends.
+- Dataset and checkpoint listing; dataset upload (the Datasets tab posts to `POST /api/storage/upload`, which does not exist); Re-embed (posts to `POST /api/vectors/re-embed`, which does not exist); both are known gaps in `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`); LoRA adapters and loading them.
+- The "Managed by loadout" lock on Tools cards: the UI reads `managed_by_loadout`, which `GET /api/services` never sends (#705).
 - The VRAM tooltip on Activate and the GPU pulse during a switch; turning Caddy routes on and off; disk I/O and network throughput on Monitor; a forward-auth toggle per service.
 - Tiers, license, ISO, air-gap mode and signed update snapshots (see 12).
 
@@ -370,7 +370,7 @@ Browse and control all services grouped by category.
 - Expand chevron → shows: container image, uptime, CPU %, memory usage, last log lines (3 lines)
 
 **Loadout Dependency Warning:**
-- If a service is part of the active loadout profile, disable the toggle and show: "Managed by loadout — switch profile to change" **[Not built]** the UI reads `managed_by_loadout`, which the API never sends; the API refuses to start a GPU service outside the active loadout instead.
+- If a service is part of the active loadout profile, disable the toggle and show: "Managed by loadout — switch profile to change" **[Not built]** the UI reads `managed_by_loadout`, which the API never sends (#705); the API refuses to start a GPU service outside the active loadout instead.
 
 ---
 

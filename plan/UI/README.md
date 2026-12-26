@@ -16,8 +16,8 @@ specs describe item by item, so the total counts some items more than once.
 | `plan/UI/ui-design-brief.md` | 45 | 22 | 15 | 0 |
 | `plan/UI/Steps/00-master-spec.md` | 66 | 25 | 3 | 0 |
 | `plan/UI/Steps/01-frontend-shell.md` | 37 | 11 | 1 | 0 |
-| `plan/UI/Steps/02-dashboard.md` | 45 | 4 | 0 | 0 |
-| `plan/UI/Steps/03-loadout-manager.md` | 23 | 12 | 3 | 0 |
+| `plan/UI/Steps/02-dashboard.md` | 39 | 10 | 0 | 0 |
+| `plan/UI/Steps/03-loadout-manager.md` | 22 | 13 | 3 | 0 |
 | `plan/UI/Steps/04-tools-panel.md` | 32 | 15 | 4 | 0 |
 | `plan/UI/Steps/05-training-workflows.md` | 15 | 8 | 13 | 0 |
 | `plan/UI/Steps/06-resources-panel.md` | 14 | 13 | 20 | 0 |
@@ -27,7 +27,7 @@ specs describe item by item, so the total counts some items more than once.
 | `plan/UI/Steps/10-backend-api.md` | 12 | 17 | 6 | 0 |
 | `plan/UI/Steps/11-firstboot-wizard.md` | 21 | 15 | 2 | 0 |
 | `plan/UI/Steps/12-distro-productization.md` | 6 | 13 | 24 | 0 |
-| **Total** | 389 | 192 | 111 | 0 |
+| **Total** | 382 | 199 | 111 | 0 |
 
 In short:
 
@@ -41,9 +41,13 @@ In short:
   dataset and checkpoint listing; LoRA loading; Caddy route toggles; and nearly all of
   the distro phase (tiers, license, ISO, air-gap, signed update snapshots, branding).
 - **UI calls with no route behind them:** dataset upload (`POST /api/storage/upload`)
-  and Re-embed (`POST /api/vectors/re-embed`) on the Resources page, and the Tools
+  and Re-embed (`POST /api/vectors/re-embed`) on the Resources page, known gaps in
+  `MISSING` in `loadout-manager/tests/test_ui_api_contract.py`; and the Tools
   "Managed by loadout" lock, which reads a `managed_by_loadout` field that
-  `GET /api/services` does not send.
+  `GET /api/services` does not send (#705).
+- **The activity feed** gets none of the events the Dashboard plan lists: training and
+  backups log nothing, and a loadout switch is logged only when services were skipped
+  or the assistant proposed it.
 
 `plan/UI/Steps/10-backend-api.md` also lists route by route where the specs differ from
 the API, under "Routes as built".

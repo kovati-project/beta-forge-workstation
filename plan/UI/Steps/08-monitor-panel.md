@@ -218,6 +218,7 @@ Source: `GET /api/traces` (Langfuse API proxied, paginated).
 └──────────────────────────────────────────────────────────────────┘
 ```
 **[Built]** Traces tab, `ui/src/components/LLMTracesSection.jsx`: time, model, prompt and completion tokens, latency, score.
+
 **[Not built]** "Load More": the list shows one page and "Showing N traces". No issue.
 
 **Latency coloring:** green <2s, amber 2–5s, red >5s. ⚠ glyph added for red rows. **[Built]** (under 2 s is cyan, not green)
@@ -292,7 +293,7 @@ Full interactive log tail for any running container. **[Built]** Logs tab, `ui/s
 
 **Log level filter:** ALL / INFO / WARN / ERROR. Applied client-side (filter rendered lines by detected level prefix `[INFO]`, `[WARN]`, `[ERROR]`). **[Built]**
 
-**Grep filter:** Client-side text filter. Applied in real-time on `oninput`. Matching text highlighted in `--cyan`. **[Built]** also takes `/regex/`
+**Grep filter:** Client-side text filter. Applied in real-time on `oninput`. Matching text highlighted in `--cyan`. **[Built]** also takes `/regex/`; the highlight is amber, not cyan (`ui/src/components/LogViewerSection.css`)
 
 **Scroll lock:** Auto-scroll to bottom when new lines arrive, unless user has scrolled up. "Scroll Lock" button at top-right toggles auto-scroll. Clicking "↓ Jump to Bottom" re-enables auto-scroll. **[Changed]** an Auto-scroll checkbox, turned off when you scroll up; no Jump to Bottom button
 
