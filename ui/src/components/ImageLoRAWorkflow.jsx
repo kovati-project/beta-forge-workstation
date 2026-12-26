@@ -20,7 +20,8 @@ const NUMBER_FIELDS = [
 
 export function ImageLoRAWorkflow({ onSuccess, onBack }) {
   const [step, setStep] = useState(1);
-  const stepsRef = useStepFocus(step);
+  // The wizard is only ever opened by choosing its mode, whose button is gone now.
+  const stepsRef = useStepFocus(step, { opening: true });
   const [values, setValues] = useState(IMAGE_LORA_INITIAL);
   const change = (patch) => setValues((prev) => ({ ...prev, ...patch }));
   const problems = fieldProblems(values, IMAGE_LORA_LIMITS);
