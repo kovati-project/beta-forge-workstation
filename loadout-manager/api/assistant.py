@@ -319,22 +319,33 @@ def _clean_stored(raw: Dict) -> Dict:
     return cfg
 
 
+# What no HTTP header can carry: httpx encodes a value as ASCII, and the client
+# refuses NUL, line breaks, vertical tab, form feed, and a space or tab at the
+# end. The same for every provider: a key that is left out stays on disk when the
+# endpoint changes (_keeping_stored), and must not become one that is sent to the
+# new endpoint.
+_UNSENDABLE_KEY = re.compile(r"[^\x01-\x09\x0e-\x7f]|[ \t]\Z")
+
+
+def _sendable_key(key: Any) -> bool:
+    return isinstance(key, str) and not _UNSENDABLE_KEY.search(key)
+
+
 def _readable(cfg: Dict) -> Dict:
     """A stored config as it is shown and used. A file written before _merge
     refused unpaired surrogates can hold them, and no answer or request can be
-    encoded with one: they are replaced, and a key with one is left out (with
-    characters replaced it would be a different key). A copy: the file keeps
-    what it holds (_keeping_stored)."""
+    encoded with one: they are replaced. A stored key that cannot be sent is
+    left out and marked `api_key_unusable` (with characters replaced it would be
+    a different key). A copy: the file keeps what it holds (_keeping_stored)."""
     out = dict(cfg)
     for field, value in cfg.items():
-        if not isinstance(value, str) or providers.well_formed(value) == value:
-            continue
-        if field == "api_key":
-            warn_occasionally(logger, "A saved assistant API key holds an unpaired surrogate "
-                                      "and is ignored; enter the API key again")
-            out[field] = ""
-        else:
+        if field != "api_key" and isinstance(value, str):
             out[field] = providers.well_formed(value)
+    if cfg.get("api_key") and not _sendable_key(cfg["api_key"]):
+        warn_occasionally(logger, "A saved assistant API key cannot be sent in an HTTP header "
+                                  "and is ignored; enter the API key again")
+        out["api_key"] = ""
+        out["api_key_unusable"] = True
     return out
 
 
@@ -596,7 +607,7 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
         cfg = default_config(provider)
         cfg["runs_on"], cfg["timeout_s"] = base.get("runs_on", "auto"), base.get("timeout_s", 120)
     else:
-        cfg = {k: v for k, v in base.items() if k != "name"}
+        cfg = {k: v for k, v in base.items() if k not in ("name", "api_key_unusable")}
     unknown = set(update) - set(COMMON_FIELDS) - set(PROVIDER_FIELDS[provider])
     if unknown:
         raise ValueError(f"unknown setting(s) {sorted(unknown)} for provider '{provider}'")
@@ -637,7 +648,11 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
         key = update["api_key"]
         if not isinstance(key, str) or len(key) > 4096 or re.search(r"[\x00-\x1f\x7f]", key):
             raise ValueError("api_key must be a single-line string")
-        cfg["api_key"] = key.strip()
+        key = key.strip()
+        if not _sendable_key(key):          # here: a character outside ASCII
+            raise ValueError("api_key holds a character that cannot be sent in an HTTP header, "
+                             "such as an accented letter or a curly quote; enter it again")
+        cfg["api_key"] = key
     if "runs_on" in update:
         if update["runs_on"] not in ["auto", "external", *valid_services]:
             raise ValueError("runs_on must be 'auto', 'external' or a managed service name")
@@ -665,7 +680,11 @@ def build_candidate(update: Any, valid_services: List[str], name: Optional[str] 
                     path: Optional[Path] = None) -> Dict:
     """What save_config would store for the named (default: active) config,
     unsaved: what Test tries for an edited form."""
-    return {"name": name or "", **_merge(load_config(path, name), update, valid_services)}
+    current = load_config(path, name)
+    cfg = _merge(current, update, valid_services)
+    if current.get("api_key_unusable") and update.get("api_key") is None:
+        cfg["api_key_unusable"] = True          # so a failed Test can say why
+    return {"name": name or "", **cfg}
 
 
 def new_config(update: Any, valid_services: List[str]) -> Dict:
@@ -748,11 +767,13 @@ def _is_shown_mask(url: Any, stored: Optional[str]) -> bool:
 
 def public_config(cfg: Dict) -> Dict:
     """For the UI and any caller who may read: never the key, and no credential
-    that is part of the URL."""
+    that is part of the URL. `api_key_unusable`: a key is stored that is not
+    used (_readable)."""
     out = {k: v for k, v in cfg.items() if k != "api_key"}
     if "base_url" in out:
         out["base_url"] = _mask_url(out["base_url"] or "")
     out["api_key_set"] = bool(cfg.get("api_key"))
+    out["api_key_unusable"] = bool(cfg.get("api_key_unusable"))
     out["hosted"] = is_hosted(cfg)
     out["endpoint"] = _mask_url(describe_endpoint(cfg))
     return out

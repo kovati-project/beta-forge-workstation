@@ -284,8 +284,10 @@ def _error_text(r: httpx.Response, host: str, cfg: Dict, headers: Dict[str, str]
 # ── Anthropic: Messages API ──────────────────────────────────────────────────
 
 def anthropic_headers(cfg: Dict) -> Dict[str, str]:
+    # The key is the whole value here, and a value cannot start with a space or a
+    # tab. A stored key can; after "Bearer " it is sent as it is.
     return {"content-type": "application/json", "anthropic-version": ANTHROPIC_VERSION,
-            "x-api-key": cfg.get("api_key") or ""}
+            "x-api-key": (cfg.get("api_key") or "").lstrip(" \t")}
 
 
 def to_anthropic(messages: List[Dict], tools: List[Dict]) -> Dict:
@@ -468,7 +470,9 @@ def _sigv4_headers(url: str, region: str, payload: bytes) -> Dict[str, str]:
 async def bedrock_headers(cfg: Dict, url: str, payload: bytes) -> Dict[str, str]:
     if cfg.get("auth") == "api_key":
         if not cfg.get("api_key"):
-            raise AssistantUnavailable("No Bedrock API key is set for this config.")
+            raise AssistantUnavailable(
+                "The stored API key cannot be used; enter it again." if cfg.get("api_key_unusable")
+                else "No Bedrock API key is set for this config.")
         return {"Content-Type": "application/json", "Authorization": f"Bearer {cfg['api_key']}"}
     return await asyncio.to_thread(_sigv4_headers, url, cfg["region"], payload)
 
