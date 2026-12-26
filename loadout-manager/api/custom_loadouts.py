@@ -18,9 +18,10 @@ gpu_assignment itself; the containers get the GPUs their compose entry
 reserves. Deriving the field from compose keeps the VRAM gate and the GPU
 claims honest no matter what a caller (or a model) writes.
 
-Services must come from the managed compose files (main.MANAGED_COMPOSE_FILES)
-because those are the only stacks a switch or /stop tears down. A loadout that
-started anything else would leave it holding VRAM behind the manager's back.
+Services must come from the managed compose files
+(switch_steps.MANAGED_COMPOSE_FILES) because those are the only stacks a switch
+or /stop tears down. A loadout that started anything else would leave it holding
+VRAM behind the manager's back.
 """
 
 import copy
