@@ -297,8 +297,30 @@ for file in configs/postgres/init.sql configs/searxng/settings.yml; do
     check "  nor that the reset is complete"                 bash -c '! grep -q "Reset complete" "$0"' "$WORK/out"
     check "  names it, with the reason from rm"              bash -c 'grep -qx "      $1" "$0" && grep -q "^rm: .*$1" "$0"' "$WORK/err" "$file"
     check "  the rest is done, the next steps are shown"     bash -c '[ ! -e "$1/docker/.env" ] && grep -q "bash scripts/deploy-all.sh" "$0"' "$WORK/out" "$REPO"
+    check "  gives the command for a folder"                 bash -c 'grep -qF "sudo rmdir $1" "$0"' "$WORK/err" "$REPO/$file"
     rmdir "$REPO/$file"
 done
+# A folder this user can't look into: the file is there, but no test can see it.
+if [[ $EUID -ne 0 ]]; then
+    for file in configs/postgres/init.sql configs/searxng/settings.yml; do
+        seed_secret_files
+        chmod 000 "$REPO/${file%/*}"
+        run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh
+        chmod 755 "$REPO/${file%/*}"
+        check "$file in a closed folder: exits 1"            rc_is 1
+        check "  is not reported as removed or complete"     bash -c '! grep -Eq "$1 removed|Reset complete" "$0"' "$WORK/out" "$file"
+        check "  is the only one named, with the command"    bash -c '[ "$(grep -c "^      configs/" "$0")" = 1 ] && grep -qx "      $1" "$0" && grep -qF "sudo rm -f $2/$1" "$0"' "$WORK/err" "$file" "$REPO"
+    done
+else
+    echo "  skip closed folders (root can look into them)"
+fi
+
+# Copies left by an interrupted render hold the same secrets.
+seed_secret_files
+echo x > "$REPO/configs/searxng/settings.yml.tmp.123"
+echo x > "$REPO/configs/postgres/.init.sql.abc"
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh
+check "copies of an interrupted render are removed too"      bash -c '[ ! -e "$0/configs/searxng/settings.yml.tmp.123" ] && [ ! -e "$0/configs/postgres/.init.sql.abc" ]' "$REPO"
 
 seed_secret_files
 run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh STUB_VOLUMES=""

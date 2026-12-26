@@ -119,13 +119,16 @@ NOT_REMOVED=()
 remove_rendered() {
     local again=$1 f left=()
     shift
-    if rm -f -- "$@"; then
+    # One at a time, going by what rm says: in a folder this user can't look into, a file
+    # that is still there doesn't seem to exist.
+    for f in "$@"; do
+        [[ "$f" != *'.*' ]] || continue     # a pattern that matched nothing
+        rm -f -- "$f" || left+=("$f")
+    done
+    if (( ${#left[@]} == 0 )); then
         log "$1 removed (re-render: $again)"
         return
     fi
-    for f in "$@"; do
-        if [[ -e "$f" || -L "$f" ]]; then left+=("$f"); fi
-    done
     err "could not remove ${left[*]} (see above; it may belong to another user)"
     NOT_REMOVED+=("${left[@]}")
 }
@@ -135,15 +138,19 @@ echo "Removing rendered configs/postgres/init.sql..."
 remove_rendered "bash scripts/init-secrets.sh" configs/postgres/init.sql configs/postgres/.init.sql.*
 
 echo "Removing generated configs/searxng/settings.yml..."
-remove_rendered "bash scripts/init-secrets.sh --render-searxng" configs/searxng/settings.yml
+remove_rendered "bash scripts/init-secrets.sh --render-searxng" configs/searxng/settings.yml configs/searxng/settings.yml.tmp.*
 
 # ── 3. Done ───────────────────────────────────────────────────────────────────
 echo ""
 if (( ${#NOT_REMOVED[@]} > 0 )); then
-    err "Reset NOT complete. These files still hold old secrets:"
+    err "Reset NOT complete. These are still there and may hold old secrets:"
     printf '      %s\n' "${NOT_REMOVED[@]}" >&2
     err "Delete them before you run init-secrets.sh:"
-    err "  (cd $(printf '%q' "$REPO_ROOT") && sudo rm -f$(printf ' %q' "${NOT_REMOVED[@]}"))"
+    for f in "${NOT_REMOVED[@]}"; do
+        # Docker makes an empty folder when it mounts a file that isn't there.
+        if [[ -d "$f" && ! -L "$f" ]]; then how="sudo rmdir"; else how="sudo rm -f"; fi
+        err "  $how $(printf '%q' "$REPO_ROOT/$f")"
+    done
 else
     echo "Reset complete."
 fi
