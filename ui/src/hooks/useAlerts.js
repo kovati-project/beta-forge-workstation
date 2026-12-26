@@ -11,9 +11,9 @@ export const ALERTS_POLL_MS = 30000;
 export function useAlerts() {
   const { setAlertCount, setAlerts } = useApp();
 
-  usePoll(async ({ active }) => {
+  usePoll(async ({ active, signal }) => {
     try {
-      const response = await fetch('/api/alerts');
+      const response = await fetch('/api/alerts', { signal });
       if (!active()) return;
       if (response.ok) {
         const data = await response.json();

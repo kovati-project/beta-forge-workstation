@@ -1,6 +1,8 @@
 # Phase 01 — Jumpbox & Networking
 [← Project Plan](../PROJECT_PLAN.md) | [Next: Host Baseline →](02-host-baseline.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. No jumpbox layer was built: Caddy runs on the workstation itself ([`docker/compose.caddy.yml`](../../docker/compose.caddy.yml), [`configs/caddy/Caddyfile.security`](../../configs/caddy/Caddyfile.security)). See [docs/security/access-model.md](../../docs/security/access-model.md), [docs/runbooks/authentik-https.md](../../docs/runbooks/authentik-https.md) and [docs/runbooks/caddy-subpaths.md](../../docs/runbooks/caddy-subpaths.md).
+
 ---
 
 ## Objective

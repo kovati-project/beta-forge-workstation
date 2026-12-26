@@ -81,6 +81,11 @@ def read_gpu_telemetry() -> Dict:
     is [] and `error` says why. Zero visible devices is also reported as
     unavailable: on this workstation it means the container cannot see the GPUs.
     `power_w` is None when the power sensor is unsupported (unknown, not 0 W).
+
+    Units: `vram_used_gb`, `vram_total_gb` and `vram_free_gb` are GiB
+    (bytes / 1024**3, rounded to 0.1) despite the `_gb` in their names, which
+    are kept because the UI and API clients read them. Label them GiB when
+    showing them. `vram_*_bytes` are the unrounded byte counts.
     """
     try:
         pynvml.nvmlInit()

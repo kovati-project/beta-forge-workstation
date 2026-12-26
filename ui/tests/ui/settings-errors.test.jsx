@@ -143,7 +143,7 @@ describe('Settings > Configuration', () => {
 describe('Setup wizard > Validate', () => {
   const atValidate = () => {
     sessionStorage.setItem('setup_step', '5');
-    sessionStorage.setItem('setup_data', JSON.stringify({ profile: 'dual-stack', provisioned: true }));
+    sessionStorage.setItem('setup_data', JSON.stringify({ profile: 'inference-huihui-fp8-dual', provisioned: true }));
   };
   const incomplete = { 'GET /api/setup/status': () => ({ complete: false, source: 'none', flag_path: '/data/.setup-complete' }) };
 

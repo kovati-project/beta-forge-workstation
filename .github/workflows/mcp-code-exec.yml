@@ -134,7 +134,7 @@ jobs:
       - name: mcp-fetch image starts with the token and refuses without it
         run: |
           $COMPOSE up -d --build mcp-fetch
-          for i in $(seq 60); do
+          for _ in $(seq 60); do
             docker exec mcp-fetch python3 -c "import socket; socket.create_connection(('localhost', 3103), 1)" 2>/dev/null && break
             sleep 1
           done

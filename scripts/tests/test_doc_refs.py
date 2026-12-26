@@ -73,8 +73,11 @@ plain prose may say scripts/gone.sh, and `other/gone.sh` is no top-level directo
                 self.one_problem(["docs/new.md:1", ref], files={"docs/new.md": f"`{ref}`"})
 
     def test_skipped_docs(self):
-        files = {"CHANGELOG.md": "`scripts/gone.sh`", "plan/archive/old.md": "`scripts/gone.sh`"}
+        files = {"CHANGELOG.md": "`scripts/gone.sh`", "plan/archive/old.md": "`scripts/gone.sh`",
+                 "changelog.d/x.removed.md": "- `scripts/gone.sh`"}
         self.assertEqual(self.problems(files=files), [])
+        self.one_problem(["changelog.d/README.md:1", "gone"],
+                         files={"changelog.d/README.md": "`scripts/gone.sh`"})
 
     def test_missing_readme_entry(self):
         # A mention in prose is not an entry: it takes a table row.

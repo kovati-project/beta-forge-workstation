@@ -67,7 +67,7 @@ NVLink pairs for tensor parallelism:
 | `image-studio` | [0] | ComfyUI | SDXL/image gen, frees 1/2/3 for LLM |
 | `training-lora-image` | [1, 2] | Kohya_ss | Image LoRA, pair B NVLink |
 | `training-lora-text` | [0,1,2,3] | Axolotl FSDP | Full fine-tune, all GPUs |
-| `dual-stack` | [0,3]+[1,2] | vLLM×2 | Two simultaneous models |
+| `inference-huihui-fp8-dual` | [0,3]+[1,2] | vLLM×2 | Two simultaneous models |
 
 ---
 

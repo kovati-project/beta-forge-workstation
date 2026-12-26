@@ -17,6 +17,7 @@ except ImportError:
 from . import runtime
 from .errors import unavailable
 from .gpu import cached_gpu_telemetry
+from .log_limit import warn_occasionally
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -49,7 +50,7 @@ def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
 
 
 def _nvml_gpu_vram_used_gb() -> Optional[float]:
-    """Return total VRAM used (GB) across all GPUs, or None when unavailable."""
+    """Return total VRAM used (GiB) across all GPUs, or None when unavailable."""
     gpus, _ = _read_gpus()
     if not gpus:
         return None
@@ -61,6 +62,8 @@ async def get_gpu_metrics() -> Dict:
     """Per-GPU live telemetry: VRAM, utilization, temp, power.
 
     History lives in GET /api/metrics/gpu/history (Prometheus, api/metrics_history.py).
+
+    `vram_used_gb` and `vram_total_gb` are GiB (2**30 bytes) despite the names.
 
     Top-level `available` says whether NVML telemetry could be read. When it
     could not, `error` says why and every GPU reports null metrics rather than
@@ -106,7 +109,10 @@ async def get_system_metrics() -> Dict:
     # Storage: prefer /data (mounted data volume), fall back to root
     try:
         disk = psutil.disk_usage("/data")
-    except Exception:
+    except Exception as e:
+        if not isinstance(e, FileNotFoundError):    # no /data is expected outside the box
+            warn_occasionally(logger, "Cannot read the usage of /data (%s); the storage figures "
+                              "are those of the root filesystem", type(e).__name__)
         disk = psutil.disk_usage("/")
 
     vram_used_gb = await asyncio.to_thread(_nvml_gpu_vram_used_gb)
@@ -124,7 +130,7 @@ async def get_system_metrics() -> Dict:
         "cpu_cores":       cores,         # per-core percent, for the Monitor heatmap
         "ram_used_gb":     round(vm.used  / 1024 ** 3, 1),
         "ram_total_gb":    round(vm.total / 1024 ** 3, 1),
-        "vram_used_gb":    vram_used_gb,  # None when NVML telemetry unavailable
+        "vram_used_gb":    vram_used_gb,  # GiB; None when NVML telemetry unavailable
         "storage_used_tb": round(disk.used  / 1024 ** 4, 2),
         "storage_used_pct": round(disk.percent, 1),
     }

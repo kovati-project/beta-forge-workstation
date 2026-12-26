@@ -71,7 +71,10 @@ export default function Step6Validate({ onComplete, onData, validated }) {
 
       {/* Resumed after a pass: no counts from this visit to show. */}
       {!(status === 'ok' && total === 0) && <div className="validation-summary">
-        <p>{status === 'running' ? 'Checking…' : `${passed} / ${total} checks passing`}</p>
+        {/* No total: the run stopped before it counted anything. */}
+        <p>{status === 'running' ? 'Checking…'
+          : total === 0 ? 'The checks did not finish.'
+            : `${passed} / ${total} checks passing`}</p>
         <div className="progress-dots">
           {Array.from({ length: total }).map((_, i) => (
             <span key={i} className={i < passed ? 'dot passed' : 'dot pending'}></span>

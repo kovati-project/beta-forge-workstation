@@ -273,26 +273,18 @@ else
         # A missing one is already reported above.
         if network_listed "$net" "$NET_NAMES"; then ISOLATED+=("$net"); fi
     done
-    DIFY_FOUND=()
-    DIFY_ABSENT=()
-    for key in "${PHASE13_DIFY_NETWORKS[@]}"; do
-        if ! names=$(dify_network_names "$key"); then
-            check_warn "Network '$key' not checked: cannot query docker"
-        elif [ -z "$names" ]; then
-            DIFY_ABSENT+=("$key")
-        else
-            DIFY_FOUND+=("$key")
-            while IFS= read -r net; do ISOLATED+=("$net"); done <<< "$names"
-        fi
+    find_dify_networks
+    for key in "${DIFY_UNKNOWN[@]}"; do
+        check_warn "Network '$key' not checked: cannot query docker"
     done
-    # Neither network: no Dify. One without the other: Dify is only partly there.
-    for key in "${DIFY_ABSENT[@]}"; do
+    for key in "${DIFY_MISSING[@]}"; do
         if [ "${#DIFY_FOUND[@]}" -eq 0 ]; then
             echo "Network '$key' not present (Dify not deployed): not checked"
         else
             check_warn "Network '$key' missing: Dify is partly deployed (${DIFY_FOUND[*]} exists)"
         fi
     done
+    ISOLATED+=("${DIFY_FOUND[@]}")
     for net in "${ISOLATED[@]}"; do
         case $(network_internal "$net") in
             true)  check_pass "Network '$net' is internal" ;;
@@ -501,7 +493,11 @@ echo "    3. sudo bash scripts/setup-ufw.sh --check --allow-from <your managemen
 echo "    4. From outside that network, the published ports must not answer"
 echo ""
 echo "[ ] BMC Hardening:"
-echo "    1. Change BMC password: ipmitool -I lanplus -H <bmc-ip> -U admin -P admin user set password 1 <new-pass>"
+echo "    1. Change BMC password. The factory user is ADMIN; newer boards have a unique"
+echo "       password on the board or chassis label. Look up the admin user id (often 2, not 1),"
+echo "       then set the password (both commands prompt; 16 characters or fewer):"
+echo "       ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a user list 1"
+echo "       ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a user set password <user-id>"
 echo "    2. Verify HTTPS-only in BMC web UI"
 echo "    3. Restrict BMC access to management VLAN"
 echo ""
