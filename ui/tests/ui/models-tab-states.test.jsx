@@ -93,10 +93,11 @@ describe('loading a model into a slot', () => {
     // pair-b is empty, so nothing is replaced and nothing is asked
     await type(within(container).getByLabelText('Slot to load huihui-qwen3-coder into'), 'pair-b');
     await click(api, button(container, 'Load huihui-qwen3-coder'), { held: 1 });
-    expect(loads().map((b) => [buttonState(b), b.textContent])).toEqual([['disabled', 'Load'], ['busy', 'Loading…']]);
+    expect(loads().map((b) => [buttonState(b), b.textContent])).toEqual([['disabled', 'Load'], ['busy', 'Loading…'], ['disabled', 'Load']]);
     gate.resolve({ status: 'active' });
     await settle(api);
-    expect(loads().map(buttonState)).toEqual(['ready', 'ready']);
+    // run-6-final: the API would refuse it
+    expect(loads().map(buttonState)).toEqual(['ready', 'ready', 'disabled']);
   });
 
   it('removes the last failure when the next load starts', async () => {
