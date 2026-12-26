@@ -15,6 +15,7 @@ services:
     image: kovati/minio:RELEASE.2025-10-15T17-29-55Z
     container_name: minio
     restart: unless-stopped
+    stop_grace_period: 30s  # lets in-flight uploads and requests finish
     # Non-root (#43, #68): 10900 is a dedicated UID with no host account; the image
     # still defaults to root, so this is set here and needs no rebuild. /data/minio
     # is chowned to it by minio-init-permissions below. `docker exec minio mc ...`
@@ -54,11 +55,19 @@ services:
     image: qdrant/qdrant:${QDRANT_TAG:-v1.20.2-unprivileged}
     container_name: qdrant
     restart: unless-stopped
+    stop_grace_period: 60s  # drains requests, then flushes segments and WAL
     user: "1000:1000"
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Read-only root (#68). Outside the volume Qdrant writes a start-up marker and
+    # its snapshots (by default in /qdrant, which is now read-only), so both are
+    # moved below: the marker to the tmpfs, snapshots into the volume. Snapshots
+    # were lost on every recreate before; now they stay, and backup.sh includes them.
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
     ports:
       - "127.0.0.1:6333:6333"      # REST API
       - "127.0.0.1:6334:6334"      # gRPC
@@ -68,6 +77,8 @@ services:
       - QDRANT__SERVICE__HTTP_PORT=6333
       - QDRANT__SERVICE__GRPC_PORT=6334
       - QDRANT__LOG_LEVEL=INFO
+      - QDRANT__STORAGE__SNAPSHOTS_PATH=/qdrant/storage/snapshots
+      - QDRANT_INIT_FILE_PATH=/tmp/.qdrant-initialized
     depends_on:
       qdrant-init-permissions:
         condition: service_completed_successfully
@@ -84,6 +95,7 @@ services:
     image: postgres:16.16-alpine
     container_name: postgres
     restart: unless-stopped
+    stop_grace_period: 60s  # shutdown checkpoint
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -96,6 +108,12 @@ services:
       - FOWNER
       - SETGID
       - SETUID
+    # Read-only root (#68): PGDATA is the volume; the server also writes its socket
+    # and lock file, and /tmp.
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:size=1m
+      - /tmp:size=64m
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -187,6 +205,7 @@ services:
     restart: "no"
     user: "0:0"
     network_mode: none
+    read_only: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -217,6 +236,7 @@ services:
     restart: "no"
     user: "0:0"
     network_mode: none
+    read_only: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
