@@ -34,6 +34,7 @@ Current pages first; [historical](#historical) ones, whose commands you should n
 
 ## Reference
 
+- [Environment settings](configuration.md): variables of the Loadout Manager, MCP servers and host scripts that `docker/.env.example` does not list to fill in, and how to set them.
 - [Architecture diagram](kovati-architecture.drawio): open with draw.io. Some labels are dated (Ollama, Authentik "planned", OpenHands "planned").
 - [Validation reports](validation/): dated `TASK-NNN` check results; records, not instructions.
 
