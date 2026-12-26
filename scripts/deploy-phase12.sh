@@ -15,7 +15,8 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
 PIPER_TIMEOUT="${PHASE12_TIMEOUT:-300}"
 # set -u takes a word in an arithmetic context for a variable name and ends the script
-if [[ "$PIPER_TIMEOUT" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then
+# ([0-9] would match more than ASCII digits in some locales)
+if [[ "$PIPER_TIMEOUT" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
     PIPER_TIMEOUT=$((10#${BASH_REMATCH[1]}))
 else
     echo "WARNING: PHASE12_TIMEOUT is not a whole number of seconds; using 300"
