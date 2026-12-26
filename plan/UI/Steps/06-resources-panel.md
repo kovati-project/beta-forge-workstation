@@ -59,7 +59,7 @@ URL state: `/#/resources?tab=models` (or datasets, checkpoints, vectors, storage
 
 ## 3. Models Tab
 
-Source: `GET /api/models` — merged from Ollama API (`GET :11434/api/tags`) and vLLM loaded models. **[Changed]** no `GET /api/models`; Ollama is gone (PR #115). The tab reads `GET /api/models/vllm/local` and `GET /api/models/local`, `ui/src/components/ModelsTab.jsx`.
+Source: `GET /api/models` — merged from Ollama API (`GET :11434/api/tags`) and vLLM loaded models. **[Changed]** no `GET /api/models`; Ollama is gone (PR #115). The tab reads `GET /api/models/vllm/local` and `GET /api/models/local`, `ui/src/components/models/VllmModelsSection.jsx` and `LocalModelsSection.jsx` (tab: `ui/src/components/ModelsTab.jsx`).
 
 ### Ollama Models Table
 

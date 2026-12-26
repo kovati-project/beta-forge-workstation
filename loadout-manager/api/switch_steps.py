@@ -13,11 +13,10 @@ import signal
 import subprocess
 from typing import Dict, List, Optional
 
-import yaml
-
 from . import errors as api_errors
 from . import secrets as secrets_api
 from . import services as services_api
+from . import yaml_load
 from .envfile import EnvPendingError
 
 try:
@@ -70,7 +69,7 @@ def _start_plan(profile_name: str, profile: Dict) -> List[tuple]:
     remaining = list(profile.get("services") or [])
     plan = []
     for cf in files:
-        doc = yaml.safe_load((secrets_api.COMPOSE_DIR / cf).read_text()) or {}
+        doc = yaml_load.load(secrets_api.COMPOSE_DIR / cf) or {}
         defined = set((doc.get("services") or {}).keys())
         mine = [s for s in remaining if s in defined]
         remaining = [s for s in remaining if s not in defined]

@@ -272,14 +272,6 @@
 
 /* Common tasks landing */
 
-.help-common-tasks-intro {
-  font-size: var(--fs-base);
-  color: var(--text2);
-  line-height: 1.6;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--border);
-}
-
 .help-tasks-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -357,20 +349,6 @@
 .help-tag-green {
   background: var(--green-dim);
   color: var(--green);
-}
-
-/* Route chip */
-
-.help-route-chip {
-  display: inline-flex;
-  align-items: center;
-  background: var(--surface2);
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 1px 7px;
-  font-size: var(--fs-xs);
-  color: var(--cyan);
-  font-family: var(--mono);
 }
 
 /* Code inline */

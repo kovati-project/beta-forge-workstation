@@ -35,23 +35,18 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
+from . import yaml_load
+from .env_number import env_number
+
 logger = logging.getLogger(__name__)
 
 CUSTOM_PATH = Path(os.environ.get("LOADOUT_CUSTOM_PROFILES_PATH",
                                   "/data/loadout-manager/custom-profiles.yaml"))
 
 
-def _env_number(name: str, default: float) -> float:
-    try:
-        return float(os.environ.get(name, default))
-    except ValueError:
-        logger.warning(f"Ignoring invalid {name}; using {default}")
-        return default
-
-
-GPU_COUNT = int(_env_number("LOADOUT_GPU_COUNT", 4))
+GPU_COUNT = int(env_number("LOADOUT_GPU_COUNT", 4, minimum=1, maximum=64))
 # GiB per card, the unit of vram_required_gb and of the GPU telemetry (api/gpu.py).
-CARD_VRAM_GB = _env_number("LOADOUT_GPU_VRAM_GB", 24)
+CARD_VRAM_GB = env_number("LOADOUT_GPU_VRAM_GB", 24, minimum=0.001, maximum=1_000_000)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$")
 SPEC_KEYS = {"description", "services", "vram_required_gb", "exclusive_gpus",
@@ -144,7 +139,7 @@ def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
         return cached
     catalog: Dict[str, Dict] = {}
     for f, path in zip(files, paths):
-        doc = yaml.safe_load(path.read_text()) or {}
+        doc = yaml_load.load(path) or {}
         for name, svc in (doc.get("services") or {}).items():
             svc = svc or {}
             catalog.setdefault(name, {
@@ -378,7 +373,7 @@ def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
     path = path or CUSTOM_PATH
     if not path.exists():
         return {}
-    doc = yaml.safe_load(path.read_text())
+    doc = yaml_load.load(path)
     if doc is None:
         return {}
     # Anything else must not read as "no loadouts": the next save would replace it.

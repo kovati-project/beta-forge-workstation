@@ -40,8 +40,32 @@ jobs:
       - run: pip install --require-hashes -r loadout-manager/requirements-dev.txt
       # Strict xfails document known bugs; a fix makes its test XPASS and fails
       # the run until the marker is removed.
-      - run: python -m pytest -q -rxXs
+      # This run also records coverage (#682; pytest-reverse runs the same tests
+      # without it). The floor is checked in the next step, so that a failed test
+      # and a drop in coverage show up apart.
+      # Four processes (pytest-xdist), one for each CPU of the runner, because
+      # measuring slows the tests down. pytest-reverse stays in one process.
+      - run: python -m pytest -q -rxXs -n 4 --cov --cov-report= --cov-fail-under=0
         working-directory: loadout-manager
+      - name: coverage report and floor
+        id: coverage
+        working-directory: loadout-manager
+        run: |
+          mkdir -p coverage-report
+          rc=0
+          python -m coverage report --format=markdown --sort=cover > coverage-report/summary.md || rc=$?
+          python -m coverage html -q -d coverage-report/html --fail-under=0
+          cat coverage-report/summary.md
+          { echo '## loadout-manager coverage'; cat coverage-report/summary.md; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" = 2 ]; then
+            echo '::error::loadout-manager coverage is below its floor (fail_under in loadout-manager/.coveragerc). Test what this change added or stopped testing; the least covered files are first in the table. Do not lower the floor.'
+          fi
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.coverage.outcome != 'skipped' }}
+        with:
+          name: coverage-loadout-manager
+          path: loadout-manager/coverage-report
 
   image:
     name: loadout-manager (docker build)
@@ -102,7 +126,7 @@ jobs:
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
-      # scripts/check-nvlink.sh (deploy-phase02.sh runs it); nvidia-smi is a stub.
+      # scripts/check-nvlink.sh (deploy-phase02.sh and verify-drivers.sh run it); nvidia-smi is a stub.
       - run: bash scripts/tests/test-check-nvlink.sh
       - run: bash scripts/tests/test-enable-gpu-persistence.sh
       - run: bash scripts/tests/test-update-system-model-remove.sh
@@ -183,6 +207,9 @@ jobs:
       - run: bash scripts/tests/test-convert-labelstudio.sh
       # Docs name only repo files that exist; scripts/README.md lists every script.
       - run: python3 scripts/tests/test_doc_refs.py
+      # #682: every shipped shell/PowerShell script has a test or is listed as having none.
+      - run: python3 scripts/tests/check_scripts_tested.py
+      - run: python3 scripts/tests/test_scripts_tested.py
       # validate-phase13.sh and the security audit check the networks compose
       # defines, by exact name; docker is a stub. PyYAML reads the compose files.
       - run: pip install pyyaml && bash scripts/tests/test-phase13-networks.sh
@@ -301,8 +328,36 @@ jobs:
         working-directory: ui
       # Page smoke tests and interactions: Vitest + jsdom against the mock API, no
       # browser. Known gaps run as it.fails (see ui/tests/ui/pages.js).
-      - run: npm run test:ui
+      # Also records coverage of src/ and checks its floor (#682, vite.config.js).
+      - name: UI tests with coverage
+        id: ui-tests
         working-directory: ui
+        shell: bash   # pipefail: tee must not hide a failure
+        run: |
+          rc=0
+          npm run test:coverage 2>&1 | tee "$RUNNER_TEMP/vitest.log" || rc=$?
+          # No report is written when a test fails.
+          if [ -f coverage/coverage.txt ]; then
+            cat coverage/coverage.txt
+            {
+              echo '## UI coverage (ui/src, Vitest tests only; node --test is not counted)'
+              echo '```'
+              sed -n '/Coverage summary/,/^Lines/p' "$RUNNER_TEMP/vitest.log"
+              echo
+              cat coverage/coverage.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if grep -q 'does not meet global threshold' "$RUNNER_TEMP/vitest.log"; then
+            echo '::error::UI coverage is below its floor (coverage.thresholds in ui/vite.config.js). Test what this change added or stopped testing; see the table above. Do not lower the floor.'
+          fi
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.ui-tests.outcome != 'skipped' }}
+        with:
+          name: coverage-ui
+          path: ui/coverage
+          if-no-files-found: ignore
       # Fails on errors only; warnings are tracked, not blocking.
       - run: npm run lint
         working-directory: ui

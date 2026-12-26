@@ -8,13 +8,14 @@ import { Toggle } from './Toggle';
 import { LiveStatus } from './LiveStatus';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
-import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
+import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES, BATCH_HINTS } from '../utils/serviceRegistry';
 import { appendLines, createReplayFilter } from '../utils/logTail';
 import { downloadServiceLogs } from '../utils/logDownload';
 import { errorDetail } from '../utils/apiErrors';
 import {
   TOOLS_RESTART, isPageActionRunning, pageActionProgress, pageActionsSnapshot, subscribeServiceProgress,
 } from '../utils/serviceActions';
+import { scrollBehavior } from '../utils/motion';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
@@ -216,7 +217,6 @@ function ServiceCardInner({
   service,
   onToggleService,
   onRestartService,
-  isManaged,
   pending,
   switching,
 }) {
@@ -244,7 +244,11 @@ function ServiceCardInner({
   const optedOut = isOptedOut(service);
   // Shown as text on the card: a disabled toggle takes no focus and a title is mouse only.
   const reasonId = service.disabled_reason ? `svc-${serviceName}-opted-out` : undefined;
-  const managedId = isManaged ? `svc-${serviceName}-managed` : undefined;
+  // The active loadout's profile includes this service (GET /api/services,
+  // #705). Said on the card only: start, stop and restart are gated as for any
+  // other service (a GPU service is refused outside its loadout by the server).
+  const loadout = service.managed_by_loadout || null;
+  const loadoutId = loadout ? `svc-${serviceName}-loadout` : undefined;
   // A restart is kept outside the card (utils/serviceActions.js), so it is still
   // busy, with its latest line, after the card or the page is remounted.
   const actions = useSyncExternalStore(subscribeServiceProgress, pageActionsSnapshot);
@@ -256,12 +260,12 @@ function ServiceCardInner({
   // loadout owns it), an opted-out one, or loadout-manager itself.
   const container = service.container || serviceName;
   const restartable = Boolean(onRestartService) && !isAlwaysOn && !isBatch && !service.log_only_reason
-    && !service.disabled_reason && !isManaged && !service.gpu && !(service.gpus?.length > 0)
+    && !service.disabled_reason && !service.gpu && !(service.gpus?.length > 0)
     && container !== SELF && serviceName !== SELF;
   const showRestart = restartable && (restarting || RESTARTABLE.has(service.status));
 
   useEffect(() => {
-    if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: scrollBehavior() });
   }, [focused]);
 
   const handleToggle = async (checked) => {
@@ -316,7 +320,7 @@ function ServiceCardInner({
 
   return (
     <div
-      className={`service-card ${expanded ? 'expanded' : ''} ${isManaged ? 'managed' : ''}`}
+      className={`service-card ${expanded ? 'expanded' : ''}`}
       id={`svc-${serviceName}`}
       ref={cardRef}
     >
@@ -367,7 +371,7 @@ function ServiceCardInner({
         ) : isBatch ? (
           <span
             className="service-badge-batch"
-            title="Batch training job — launch from the Training page, not via toggle"
+            title={BATCH_HINTS[serviceName]}
           >
             BATCH
           </span>
@@ -400,14 +404,14 @@ function ServiceCardInner({
             )}
             <Toggle
               checked={service.status === 'running'}
-              disabled={isManaged || toggling || restarting || startRefused}
+              disabled={toggling || restarting || startRefused}
               keepFocus={toggling || holdFocus}
               busy={toggling}
               onChange={handleToggle}
               onFocus={handleToggleFocus}
               onBlur={handleToggleBlur}
               aria-label={`${serviceName} running`}
-              aria-describedby={[reasonId, managedId].filter(Boolean).join(' ') || undefined}
+              aria-describedby={[reasonId, loadoutId].filter(Boolean).join(' ') || undefined}
             />
           </>
         )}
@@ -432,9 +436,9 @@ function ServiceCardInner({
         </div>
       )}
 
-      {isManaged && (
-        <div className="service-reason" id={managedId}>
-          Managed by loadout {service.managed_by_loadout}. Switch loadout to change.
+      {loadout && (
+        <div className="service-reason service-loadout" id={loadoutId}>
+          Part of loadout {loadout}
         </div>
       )}
 

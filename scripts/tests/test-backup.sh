@@ -191,12 +191,18 @@ make_repo() {
 }
 
 # run_backup <args...>: runs backup.sh; sets RC and OUT, and RUN to the new run dir.
-# DISABLED_SERVICES is passed on, empty by default, so the checkout's own docker/.env
-# is never read; DISABLED_FROM_FILE=1 unsets it, so the script reads docker/.env.
+# DISABLED_SERVICES and BACKUP_INCLUDE_DATASETS are passed on, empty by default, so the
+# checkout's own docker/.env is never read; DISABLED_FROM_FILE=1 / DATASETS_FROM_FILE=1
+# unset one, so the script reads it from docker/.env.
 run_backup() {
-    local disabled=(DISABLED_SERVICES="${DISABLED_SERVICES:-}")
-    [ -z "${DISABLED_FROM_FILE:-}" ] || disabled=(-u DISABLED_SERVICES)
-    OUT=$(env "${disabled[@]}" \
+    # `env` wants its -u options before the first NAME=value
+    local unset=() set=()
+    if [ -n "${DISABLED_FROM_FILE:-}" ]; then unset+=(-u DISABLED_SERVICES)
+    else set+=(DISABLED_SERVICES="${DISABLED_SERVICES:-}"); fi
+    # same for BACKUP_INCLUDE_DATASETS / DATASETS_FROM_FILE=1
+    if [ -n "${DATASETS_FROM_FILE:-}" ]; then unset+=(-u BACKUP_INCLUDE_DATASETS)
+    else set+=(BACKUP_INCLUDE_DATASETS="${BACKUP_INCLUDE_DATASETS:-}"); fi
+    OUT=$(env ${unset[@]+"${unset[@]}"} ${set[@]+"${set[@]}"} \
           PATH="$STUB:$PATH" DATA_ROOT="$DATA" BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 \
           bash "${BACKUP_SH:-$SCRIPT}" "$@" 2>&1)
     RC=$?
@@ -772,6 +778,8 @@ check "run directory is mode 700" [ "$(stat -c %a "$RUN")" = "700" ]
 check "project-configs still excludes .env" \
     bash -c '! tar tzf "$1" | grep -q "\.env$"' _ "$RUN/project-configs.tar.gz"
 check "manifest documents the secrets file" grep -q "docker-env is a copy of docker/.env" "$RUN/MANIFEST.txt"
+check "manifest says how to restore it" grep -q "Restore docker-env to <repo>/docker/.env" "$RUN/MANIFEST.txt"
+check "manifest does not say the copy is missing" bash -c '! grep -q "has no copy of docker/.env" "$0"' "$RUN/MANIFEST.txt"
 check "docker-env is not uploaded to MinIO" \
     bash -c '[ ! -e "$1/local/backups/$(basename "$2")/docker-env" ] && [ -f "$1/local/backups/$(basename "$2")/project-configs.tar.gz" ]' _ "$WORK/minio$N" "$RUN"
 
@@ -814,6 +822,10 @@ BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
 unset BACKUP_SH
 check "exits 0" [ "$RC" -eq 0 ]
 check "manifest SKIPPED line for docker-env" grep -q "^SKIPPED docker-env:" "$RUN/MANIFEST.txt"
+check "manifest says there is no copy, and why" \
+    grep -qx "# This backup has no copy of docker/.env: docker/.env was not present." "$RUN/MANIFEST.txt"
+check "manifest does not describe a docker-env file" \
+    bash -c '! grep -qE "docker-env is a copy|Restore docker-env" "$0"' "$RUN/MANIFEST.txt"
 
 echo "backup.sh: unfinished write of docker/.env -> docker-env FAILED, the rest backed up (exit 1)"
 new_env
@@ -828,6 +840,10 @@ check "no docker-env, no temporary file" bash -c '! compgen -G "$0/docker-env*"'
 check "manifest lists docker-env as FAILED, only it" \
     [ "$(sed -n '/^## FAILED$/,/^$/p' "$RUN/MANIFEST.txt" | sed '1d;/^$/d')" = docker-env ]
 check "the rest is backed up" [ -f "$RUN/project-configs.tar.gz" ]
+check "manifest says there is no copy, and why" \
+    grep -qx "# This backup has no copy of docker/.env: docker-env FAILED, a write of docker/.env did not finish." "$RUN/MANIFEST.txt"
+check "manifest does not describe a docker-env file" \
+    bash -c '! grep -qE "docker-env is a copy|Restore docker-env" "$0"' "$RUN/MANIFEST.txt"
 check "names the leftover file" grep -q "$REPO/docker/.env.bak-write-abc123" <<<"$OUT"
 check "prints no value" bash -c '! grep -qE "fake-key|fake-pw" <<<"$1" && ! grep -qE "fake-key|fake-pw" "$2"' _ "$OUT" "$RUN/MANIFEST.txt"
 check "does not say Backup Complete" bash -c '! grep -q "Backup Complete" <<<"$1"' _ "$OUT"
@@ -862,9 +878,9 @@ cat > "$REWRITE/cat" <<EOF
 #!/usr/bin/env bash
 if [[ "\${1:-}" == */docker/.env ]] && { [ "\$STUB_REWRITE" = always ] || [ ! -e "$WORK/rewritten" ]; }; then
     touch "$WORK/rewritten"
-    head -c 10 "\$1"                      # what was read before the write
+    "$(command -v cat)" "\$1"             # the reader gets the content from before the write
     echo "ADDED=fake-added" >> "\$1"
-    exec tail -c +11 "\$1"
+    exit 0
 fi
 exec "$(command -v cat)" "\$@"
 EOF
@@ -889,6 +905,21 @@ check "exits 1" [ "$RC" -eq 1 ]
 check "no docker-env, no temporary file" bash -c '! compgen -G "$0/docker-env*"' "$RUN"
 check "manifest lists docker-env as FAILED" grep -qx "docker-env" "$RUN/MANIFEST.txt"
 check "says why" grep -q "kept changing" <<<"$OUT"
+check "manifest says why there is no copy" \
+    grep -qx "# This backup has no copy of docker/.env: docker-env FAILED, docker/.env kept changing while it was read." "$RUN/MANIFEST.txt"
+
+echo "backup.sh: mode 'volumes' -> the manifest says it has no copy of docker/.env"
+new_env
+make_repo
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" BACKUP_SH="$REPO/scripts/backup.sh" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "no docker-env" [ ! -e "$RUN/docker-env" ]
+check "manifest says there is no copy, and why" \
+    grep -qx "# This backup has no copy of docker/.env: mode 'volumes' does not copy it." "$RUN/MANIFEST.txt"
+check "manifest does not describe a docker-env file" \
+    bash -c '! grep -qE "docker-env is a copy|Restore docker-env" "$0"' "$RUN/MANIFEST.txt"
+check "manifest still says to treat the run as secret" grep -q "run as secret" "$RUN/MANIFEST.txt"
 
 echo "backup.sh: a write that finishes while the backup waits -> backed up"
 new_env
@@ -980,6 +1011,100 @@ STUB_VOLUMES="$ALL_VOLUMES" STUB_FAIL_SOURCES="$DATA/notebooks" run_backup volum
 check "exits 1" [ "$RC" -eq 1 ]
 check "manifest FAILED lists notebooks" [ "$(manifest_failed)" = "notebooks" ]
 check "leaves no partial archive" [ ! -e "$RUN/notebooks.tar.gz" ]
+
+# ── /data/datasets: BACKUP_INCLUDE_DATASETS and mode 'datasets' ──────────────
+# new_datasets_env: new_env with a dataset on disk
+new_datasets_env() {
+    new_env
+    mkdir -p "$DATA/datasets"
+    echo "x" > "$DATA/datasets/big.bin"
+    stamp
+}
+off_line="^SKIPPED datasets: not included in this backup (set BACKUP_INCLUDE_DATASETS=true in docker/.env"
+
+for value in "" false 0; do
+    echo "backup.sh: BACKUP_INCLUDE_DATASETS='$value' -> not archived, and the report says so"
+    new_datasets_env
+    BACKUP_INCLUDE_DATASETS="$value" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+    check "exits 0" [ "$RC" -eq 0 ]
+    check "no datasets archive" [ ! -e "$RUN/datasets.tar.gz" ]
+    check "manifest says not included and how to turn it on" grep -q "$off_line" "$RUN/MANIFEST.txt"
+    check "summary says the same" grep -q "^Datasets:   NOT included (set BACKUP_INCLUDE_DATASETS=true" <<<"$OUT"
+    check "no datasets restore step" bash -c '! grep -q "datasets.tar.gz" "$1"' _ "$RUN/MANIFEST.txt"
+done
+
+for value in true TRUE 1; do
+    echo "backup.sh: BACKUP_INCLUDE_DATASETS=$value -> archived, with restore steps"
+    new_datasets_env
+    BACKUP_INCLUDE_DATASETS="$value" STUB_DOCKER_LOG="$WORK/docker-run$N.log" \
+    STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+    check "exits 0" [ "$RC" -eq 0 ]
+    check "datasets archive exists" [ -s "$RUN/datasets.tar.gz" ]
+    check "read from /data/datasets" grep -q -- "-v $DATA/datasets:/source:ro .* datasets\.tar\.gz" "$WORK/docker-run$N.log"
+    check "manifest lists it" grep -q "  datasets.tar.gz$" "$RUN/MANIFEST.txt"
+    check "manifest has its restore command" \
+        grep -qF "docker run --rm -v $DATA/datasets:/target -v \$(pwd):/source alpine tar xzf /source/datasets.tar.gz -C /target" "$RUN/MANIFEST.txt"
+    check "not listed as skipped" bash -c '! grep -q "^SKIPPED datasets" "$1"' _ "$RUN/MANIFEST.txt"
+    check "summary says included" grep -q "^Datasets:   included" <<<"$OUT"
+done
+
+echo "backup.sh: invalid BACKUP_INCLUDE_DATASETS -> datasets FAILED, the rest is backed up"
+new_datasets_env
+make_old "$ROOT/20200101-000000"
+BACKUP_INCLUDE_DATASETS=yess STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists datasets only" [ "$(manifest_failed)" = "datasets" ]
+check "says what is allowed" grep -q "BACKUP_INCLUDE_DATASETS must be true or false" <<<"$OUT"
+check "no datasets archive" [ ! -e "$RUN/datasets.tar.gz" ]
+check "the other sources are archived" [ -f "$RUN/qdrant.tar.gz" ]
+check "retention is skipped" [ -d "$ROOT/20200101-000000" ]
+
+for value in true false; do
+    echo "backup.sh: BACKUP_INCLUDE_DATASETS=$value is read from docker/.env"
+    new_datasets_env
+    make_repo
+    printf 'BACKUP_INCLUDE_DATASETS="%s"   # comment\n' "$value" >> "$REPO/docker/.env"
+    DATASETS_FROM_FILE=1 BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+    check "exits 0" [ "$RC" -eq 0 ]
+    if [ "$value" = true ]; then
+        check "datasets archive exists" [ -s "$RUN/datasets.tar.gz" ]
+    else
+        check "no datasets archive" [ ! -e "$RUN/datasets.tar.gz" ]
+    fi
+done
+
+echo "backup.sh: an exported BACKUP_INCLUDE_DATASETS wins over docker/.env"
+new_datasets_env
+make_repo
+echo "BACKUP_INCLUDE_DATASETS=true" >> "$REPO/docker/.env"
+BACKUP_INCLUDE_DATASETS=false BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+check "no datasets archive" [ ! -e "$RUN/datasets.tar.gz" ]
+
+echo "backup.sh: included but /data/datasets absent -> SKIPPED, run succeeds"
+new_env
+stamp
+BACKUP_INCLUDE_DATASETS=true STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest SKIPPED datasets" grep -qx "SKIPPED datasets: $DATA/datasets not present" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: datasets cannot be archived -> FAILED, no partial file"
+new_datasets_env
+BACKUP_INCLUDE_DATASETS=true STUB_FAIL_SOURCES="$DATA/datasets" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists datasets" [ "$(manifest_failed)" = "datasets" ]
+check "no partial archive" [ ! -e "$RUN/datasets.tar.gz" ]
+
+echo "backup.sh: mode 'datasets' archives only the datasets, whatever the setting"
+new_datasets_env
+BACKUP_INCLUDE_DATASETS=false run_backup datasets
+check "exits 0" [ "$RC" -eq 0 ]
+check "datasets is the only archive" [ "$(find "$RUN" -name '*.gz' -printf '%f')" = "datasets.tar.gz" ]
+
+echo "backup.sh: mode 'volumes' does not include datasets, even when on"
+new_datasets_env
+BACKUP_INCLUDE_DATASETS=true STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "no datasets archive" [ ! -e "$RUN/datasets.tar.gz" ]
 
 echo "backup.sh: footer matches the timer (03:30)"
 new_env
