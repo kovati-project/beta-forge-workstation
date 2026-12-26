@@ -5,4 +5,5 @@
   no microphone, microphone in use by another application, a page that is not
   served over HTTPS or localhost, or the recorder, upload or API error, with the
   API's message. Record and Speak keep the keyboard focus while their action
-  runs, and an entry cut off by another one can be spoken again.
+  runs. A Speak on another entry stops the one that is loading or playing,
+  and an emptied text box stays, with the entry's text kept, so it can be retyped.

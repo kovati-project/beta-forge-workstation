@@ -32,21 +32,22 @@ export function VoiceChat() {
   const [transcriptOf, setTranscriptOf] = useState(null);
 
   // The recording in progress ({ recorder, result, cancel } from voiceAPI) and
-  // the audio playing ({ audio, stop }), kept in refs so leaving the page can
-  // release the microphone and stop playback.
+  // the Speak in progress ({ cancel, playback }), kept in refs so leaving the
+  // page can release the microphone and stop playback.
   const recordingRef = useRef(null);
-  const playbackRef = useRef(null);
+  const speakingRef = useRef(null);
   const mountedRef = useRef(true);
   const hadStatus = useRef(false);
   const voicesListed = useRef(false);
 
-  // Pauses what is playing and ends the speakText() waiting for it (a paused
-  // audio never ends by itself).
-  const stopPlayback = () => {
-    const playback = playbackRef.current;
-    playbackRef.current = null;
-    playback?.audio.pause();
-    playback?.stop();
+  // Ends the Speak in progress: its audio stops and is released, its speakText()
+  // returns at once (a paused audio never ends by itself), and a synthesis still
+  // under way is dropped when it answers.
+  const stopSpeaking = () => {
+    const speaking = speakingRef.current;
+    speakingRef.current = null;
+    speaking?.playback?.stop();
+    speaking?.cancel();
   };
 
   useEffect(() => {
@@ -55,7 +56,7 @@ export function VoiceChat() {
       mountedRef.current = false;
       recordingRef.current?.cancel();
       recordingRef.current = null;
-      stopPlayback();
+      stopSpeaking();
     };
   }, []);
 
@@ -123,7 +124,7 @@ export function VoiceChat() {
         recording.recorder.stop();
         audioBlob = await recording.result;
       } catch (err) {
-        if (mountedRef.current) setError(micErrorText(err)) // "Recording failed: ...";
+        if (mountedRef.current) setError(micErrorText(err)); // "Recording failed: ..."
         return;
       }
       if (!audioBlob.size) {
@@ -154,34 +155,44 @@ export function VoiceChat() {
     }
   };
 
-  const speakText = async (text, id) => {
+  // One Speak at a time: a Speak on another entry stops the one in progress
+  // (loading or playing) and starts its own, so every other Speak button is
+  // ready and does what it says. Resolves when this Speak has ended or was stopped.
+  const speakText = (text, id) => {
+    stopSpeaking();
+    let cancel;
+    const cancelled = new Promise((resolve) => { cancel = resolve; });
+    const speaking = { cancel, playback: null };
+    speakingRef.current = speaking;
+    const current = () => mountedRef.current && speakingRef.current === speaking;
     setError(null);
     setPlayingId(id);
-    try {
-      const audioBlob = await voiceAPI.synthesizeSpeech(text, selectedVoice);
-      if (!mountedRef.current) return;
-      stopPlayback();
-      const { audio, done } = voiceAPI.playAudio(audioBlob);
-      let stop;
-      const stopped = new Promise((resolve) => { stop = resolve; });
-      const playback = { audio, stop };
-      playbackRef.current = playback;
+
+    const run = async () => {
       try {
-        await Promise.race([done, stopped]);
+        const audioBlob = await voiceAPI.synthesizeSpeech(text, selectedVoice);
+        if (!current()) return; // stopped meanwhile: this answer is not played
+        speaking.playback = voiceAPI.playAudio(audioBlob);
+        await speaking.playback.done;
+      } catch (err) {
+        if (current()) setError(`Text-to-speech failed: ${err.message}`);
       } finally {
-        if (playbackRef.current === playback) playbackRef.current = null;
+        if (current()) {
+          speakingRef.current = null;
+          setPlayingId(null);
+        }
       }
-    } catch (err) {
-      if (mountedRef.current) setError(`Text-to-speech failed: ${err.message}`);
-    } finally {
-      if (mountedRef.current) setPlayingId((current) => (current === id ? null : current));
-    }
+    };
+    return Promise.race([run(), cancelled]);
   };
 
-  // An edit of the transcript is the text of its history entry: Speak says it.
+  // The text Speak says for an entry: the transcript box's, as edited, for the
+  // entry it shows. The entry keeps what Whisper heard.
+  const spokenText = (item) => (item.edited ?? item.text);
+
   const editTranscript = (text) => {
     setTranscript(text);
-    setHistory(prev => prev.map(item => (item.id === transcriptOf ? { ...item, text } : item)));
+    setHistory(prev => prev.map(item => (item.id === transcriptOf ? { ...item, edited: text } : item)));
   };
 
   const clearHistory = () => {
@@ -264,7 +275,7 @@ export function VoiceChat() {
         </button>
       </div>
 
-      {transcript && (
+      {transcriptOf !== null && (
         <div className="voice-transcript">
           <label htmlFor={transcriptId}>Transcribed Text</label>
           <textarea
@@ -285,13 +296,13 @@ export function VoiceChat() {
           history.map(item => (
             <div key={item.id} className={`history-item ${item.type}`}>
               <span className="timestamp">{item.timestamp}</span>
-              <p>{item.text}</p>
+              <p>{spokenText(item).trim() ? spokenText(item) : item.text}</p>
               {item.type === 'user' && (
                 <BusyButton
                   className="btn-speak"
-                  onClick={() => speakText(item.text, item.id)}
+                  onClick={() => speakText(spokenText(item), item.id)}
                   busy={playingId === item.id}
-                  disabled={status?.piper !== 'ready' || !item.text.trim()}
+                  disabled={status?.piper !== 'ready' || !spokenText(item).trim()}
                 >
                   {playingId === item.id ? '🔊 Playing...' : '🔊 Speak'}
                 </BusyButton>

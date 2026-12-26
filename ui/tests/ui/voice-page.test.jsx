@@ -115,6 +115,21 @@ describe('Voice: Speak', () => {
     expect(speakButtons(container)[0].disabled).toBe(true);
   });
 
+  it('keeps the box and the entry when the box is emptied to retype', async () => {
+    const { api, container } = await renderVoice();
+    await record(api, container);
+    const box = within(container).getByLabelText('Transcribed Text');
+    await act(async () => { fireEvent.change(box, { target: { value: '' } }); });
+    expect(within(container).getByLabelText('Transcribed Text')).toBe(box);
+    expect(container.querySelector('.history-item p').textContent).toBe('hello from the microphone');
+    expect(speakButtons(container)[0].disabled).toBe(true);
+
+    await act(async () => { fireEvent.change(box, { target: { value: 'typed again' } }); });
+    expect(speakButtons(container)[0].disabled).toBe(false);
+    await click(api, speakButtons(container)[0]);
+    expect(api.callsTo('/api/voice/synthesize')[0].body.text).toBe('typed again');
+  });
+
   it('keeps the focus on Speak while it plays, and plays once for two clicks', async () => {
     const { api, container } = await renderVoice();
     await record(api, container);
@@ -146,6 +161,65 @@ describe('Voice: Speak', () => {
     expect(buttonState(first)).toBe('ready');
     await click(api, first);
     expect(api.callsTo('/api/voice/synthesize')).toHaveLength(3);
+  });
+
+  it('a Speak while another plays stops that one, and the other buttons stay usable', async () => {
+    const { api, container } = await renderVoice();
+    await record(api, container);
+    await record(api, container);
+    const [first, second] = speakButtons(container);
+    await click(api, first);
+    await click(api, second);
+    // The first is ready and says so; a click on it stops the second and plays it.
+    expect(buttonState(first)).toBe('ready');
+    expect(first.getAttribute('aria-busy')).toBeNull();
+    expect(buttonState(second)).toBe('busy');
+    await click(api, first);
+    expect(api.callsTo('/api/voice/synthesize')).toHaveLength(3);
+    expect(played).toHaveLength(3);
+    expect(played[1].paused).toBe(true);
+    expect(played[2].paused).toBe(false);
+    expect(buttonState(first)).toBe('busy');
+    expect(buttonState(second)).toBe('ready');
+    // Stopped audio is released.
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops the late answer of a Speak that another one replaced while it loaded', async () => {
+    const answers = [];
+    const { api, container } = await renderVoice({
+      'POST /api/voice/synthesize': () => new Promise((resolve) => { answers.push(resolve); }),
+    });
+    await record(api, container);
+    await record(api, container);
+    const [first, second] = speakButtons(container);
+    const audio = { __reply: true, status: 200, contentType: 'audio/wav', text: 'RIFF' };
+    await act(async () => { fireEvent.click(first); });
+    await act(async () => { fireEvent.click(second); });
+    expect(buttonState(first)).toBe('ready');
+    expect(buttonState(second)).toBe('busy');
+    // The second answers first, then the first one's late answer arrives.
+    await act(async () => { answers[1](audio); });
+    await settle(api, { held: 1 });
+    await act(async () => { answers[0](audio); });
+    await settle(api);
+    expect(played).toHaveLength(1);
+    expect(played[0].paused).toBe(false);
+    expect(buttonState(second)).toBe('busy');
+    expect(buttonState(first)).toBe('ready');
+    await act(async () => { fireEvent.click(first); });
+    await settle(api, { held: 1 });
+    expect(api.callsTo('/api/voice/synthesize')).toHaveLength(3);
+    expect(played[0].paused).toBe(true);
+  });
+
+  it('stops and releases the audio when the page is left during playback', async () => {
+    const { api, container, unmount } = await renderVoice();
+    await record(api, container);
+    await click(api, speakButtons(container)[0]);
+    unmount();
+    expect(played[0].paused).toBe(true);
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
   });
 
   it('shows the API\'s message when synthesis fails', async () => {

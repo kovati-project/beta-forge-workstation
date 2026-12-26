@@ -134,9 +134,10 @@ export const voiceAPI = {
   },
 
   /**
-   * Play an audio blob. Returns { audio, done }: `done` resolves when playback
-   * ends and rejects when it cannot play; the object URL is revoked either way.
-   * Pause `audio` to stop early (done then never settles).
+   * Play an audio blob. Returns { audio, done, stop }: `done` resolves when
+   * playback ends and rejects when it cannot play; the object URL is revoked
+   * either way. `stop()` ends it early: it pauses and revokes the URL (done then
+   * never settles).
    */
   playAudio(blob) {
     const url = URL.createObjectURL(blob);
@@ -152,6 +153,12 @@ export const voiceAPI = {
       audio.onerror = () => finish(reject, new Error('the audio could not be played'));
       Promise.resolve(audio.play()).catch((err) => finish(reject, err));
     });
-    return { audio, done };
+    const stop = () => {
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      URL.revokeObjectURL?.(url);
+    };
+    return { audio, done, stop };
   },
 };
