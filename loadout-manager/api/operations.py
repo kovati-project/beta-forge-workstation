@@ -5,7 +5,7 @@ Endpoints for diagnostics, backups, service control, and operations
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Optional, Tuple
 import logging
 import asyncio
@@ -83,6 +83,11 @@ def _read_disk() -> Optional[Dict]:
     return {"path": data_dir, "total": usage.total, "used": usage.used}
 
 
+def _utc_now() -> str:
+    """Now in UTC, with the Z: a browser reads a time without a zone as local."""
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 @router.get("/operations/health")
 async def system_health():
     """System health, from what can be measured here.
@@ -114,7 +119,7 @@ async def system_health():
     return {
         "status": status,
         "reasons": reasons + unknown,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": _utc_now(),
         "uptime_seconds": uptime_sec,
         "disk_path": disk["path"] if disk else None,
         "disk_total_gb": round(disk["total"] / 1e9, 2) if disk else None,
@@ -159,7 +164,7 @@ async def service_status():
         "total": len(services),
         "running": len([s for s in services if s["status"] == "running"]),
         "unreadable_compose_files": unreadable,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": _utc_now(),
     }
 
 @router.post("/operations/backup")
@@ -396,7 +401,7 @@ async def run_diagnostics():
 
     statuses = {c["status"] for c in checks}
     overall = "fail" if "fail" in statuses else ("unknown" if "unknown" in statuses else "pass")
-    return {"diagnostics": checks, "overall": overall, "timestamp": datetime.utcnow().isoformat()}
+    return {"diagnostics": checks, "overall": overall, "timestamp": _utc_now()}
 
 
 def _workstation_host() -> str:
