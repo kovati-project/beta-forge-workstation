@@ -41,6 +41,8 @@ source "$REPO_ROOT/scripts/lib/optional-services.sh"    # DISABLED_SERVICES (#38
 
 unknown_disabled=$(unknown_disabled_services)
 [ -z "$unknown_disabled" ] || log_error "DISABLED_SERVICES names no optional service: $unknown_disabled (optional: $OPTIONAL_SERVICES)"
+dify_problem=$(dify_at_boot_problem)
+[ -z "$dify_problem" ] || log_error "$dify_problem"
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -434,6 +436,23 @@ if [ -f "$BASE/compose.voice.yml" ]; then
     sleep 2
 fi
 
+# 11. Dify, only with DIFY_AT_BOOT=true. It is part of compose.agentic.yml but starts
+# last: its database wait (up to DB_WAIT_TIMEOUT) comes out of the systemd unit's
+# TimeoutStartSec, and nothing else needs Dify. Its database and Redis come first and
+# the database is never recreated; what depends on an unhealthy one is not started.
+# (Its keys were added by the MCP_AUTH_TOKEN pre-flight above.)
+DIFY_FAILED=0
+if dify_at_boot; then
+    log_step "Starting Dify (DIFY_AT_BOOT=true)..."
+    up_keeping_databases compose.agentic.yml dify- || DIFY_FAILED=1
+    [ -z "$UNHEALTHY_DBS" ] || DIFY_FAILED=1
+    if [ "$DIFY_FAILED" = 1 ]; then
+        log_error "Dify did not start completely; continuing"
+        log_error "  Inspect with: docker compose -f docker/compose.agentic.yml ps  (and: docker logs <service>)"
+        START_FAILED=1
+    fi
+fi
+
 # The resumed loadout's switch (#406): the record is dropped only once it succeeded.
 if [ -n "${RESUME_ACCEPTED:-}" ]; then
     log_step "Waiting for the switch to '$RESUME_ACCEPTED'..."
@@ -467,6 +486,7 @@ log_step "GPU loadout: ${GPU_NOTE}"
 if [ "${START_FAILED:-0}" = "1" ]; then
     [ -n "$STORAGE_DB_DOWN" ] && log_error "  Unhealthy database(s): $STORAGE_DB_DOWN. Storage services that depend on them were not started."
     [ "${AGENTIC_FAILED:-0}" = "1" ] && log_error "  The agentic stack (n8n, MCP servers) is NOT running."
+    [ "$DIFY_FAILED" = "1" ] && log_error "  Dify is NOT fully running."
     log_error "Startup finished with errors (see above)."
     exit 1
 fi

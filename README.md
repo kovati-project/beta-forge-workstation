@@ -112,7 +112,9 @@ curl -X POST http://localhost:8800/activate/<active-profile>
 bash scripts/start-all.sh
 ```
 
-Services start in dependency order: storage → monitoring → auth (Authentik) → loadout manager → Caddy (unless `CADDY_ENABLED=false` or its Caddyfile is not deployed yet) → the GPU loadout that was active before (re-activated through the loadout manager; no inference stack is started directly, and none if there was no active loadout) → Label Studio → Open WebUI and SearXNG → agentic (n8n, MCP servers) → code generation (OpenHands) → voice (Piper; Whisper comes with its loadout). Services listed in `DISABLED_SERVICES` are skipped. The script does not start Dify, and the systemd unit's stop step stops it, so after a reboot or a restart of `ai-workstation.service` start it again with the command `deploy-phase08.sh` prints (`docker compose -f docker/compose.agentic.yml up -d dify-api dify-worker …`).
+Services start in dependency order: storage → monitoring → auth (Authentik) → loadout manager → Caddy (unless `CADDY_ENABLED=false` or its Caddyfile is not deployed yet) → the GPU loadout that was active before (re-activated through the loadout manager; no inference stack is started directly, and none if there was no active loadout) → Label Studio → Open WebUI and SearXNG → agentic (n8n, MCP servers) → code generation (OpenHands) → voice (Piper; Whisper comes with its loadout) → Dify, only with `DIFY_AT_BOOT=true`. Services listed in `DISABLED_SERVICES` are skipped.
+
+The systemd unit's stop step stops Dify. To have it started again after a reboot or a restart of `ai-workstation.service`, set `DIFY_AT_BOOT=true` in `docker/.env`. Its database is started but never recreated; if it (or Dify's Redis) is not healthy, the services that need it are not started, the rest of the boot goes on and the script exits non-zero. Without the setting, start Dify by hand with the command `deploy-phase08.sh` prints (`docker compose -f docker/compose.agentic.yml up -d dify-api dify-worker …`).
 
 ### Restart a single stack
 
