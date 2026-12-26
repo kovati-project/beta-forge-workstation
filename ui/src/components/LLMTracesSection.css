@@ -213,6 +213,16 @@
   padding: 8px 0;
 }
 
+.traces-failed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.traces-failed .empty {
+  flex: 1;
+}
+
 .page-btn {
   background: none;
   border: 1px solid var(--border);
@@ -223,12 +233,12 @@
   cursor: pointer;
 }
 
-.page-btn:hover:not(:disabled) {
+.page-btn:hover:not([aria-disabled='true']) {
   border-color: var(--cyan);
   color: var(--cyan);
 }
 
-.page-btn:disabled {
+.page-btn[aria-disabled='true'] {
   color: var(--text3);
   cursor: default;
   opacity: 0.5;

@@ -88,7 +88,7 @@ export function HelpMonitor() {
             <li><strong>Prompt and completion</strong> — hidden until you expand a trace and press Reveal</li>
             <li><strong>Model</strong> — which model served the request</li>
           </ul>
-          <p>Traces come 50 to a page, newest first. Previous and Next below the list move between pages, and the line between them shows which traces are on screen and how many there are. Changing a filter goes back to the first page.</p>
+          <p>Traces come 50 to a page, newest first. Previous and Next below the list move between pages, and the line between them shows which traces are on screen and how many there are. Changing a filter goes back to the first page. When a page cannot be loaded, Retry asks for it again.</p>
           <p>Langfuse must be running (Storage & Vector group in Tools) for traces to appear. Configure your inference clients to send telemetry to the Langfuse endpoint.</p>
         </div>
       </Panel>

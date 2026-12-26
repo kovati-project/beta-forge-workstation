@@ -28,7 +28,7 @@ const hasMore = ({ page, total, lowerBound, count }) => {
 };
 
 const pageSummary = ({ page, total, lowerBound, count }) => {
-  if (count === 0) return page > 1 ? `Showing 0 traces on page ${page}` : 'Showing 0 traces';
+  if (count === 0) return page > 1 ? `No more traces · page ${page}` : 'Showing 0 traces';
   const first = (page - 1) * TRACES_PAGE_SIZE + 1;
   const range = `${first}–${first + count - 1}`;
   if (typeof total !== 'number') return `Showing ${range} · page ${page}`;
@@ -48,8 +48,21 @@ export function LLMTracesSection() {
     min_latency: 0,
   });
   const [page, setPage] = useState(1);
-  // The page the list on screen answers, with the API's count of all pages.
-  const [answer, setAnswer] = useState({ page: 1, total: null, lowerBound: false, count: 0 });
+  // Retry asks for the same filters and page again.
+  const [tries, setTries] = useState(0);
+  // The request the list on screen answers (filters, page, tries), with the API's
+  // count of all pages.
+  const [answer, setAnswer] = useState({
+    filters: null, page: 1, tries: 0, total: null, lowerBound: false, count: 0,
+  });
+  // Until the answer to the current filters, page and try is in, the list on
+  // screen is an older one: Next would count from the wrong page (a page 3 of a
+  // new filter, or page 4 after Previous from 3), so it waits, and a double
+  // click moves one page.
+  const current = answer.filters === filters && answer.page === page && answer.tries === tries;
+  const busy = !current;
+  const canPrevious = page > 1;
+  const canNext = current && unavailable === null && hasMore(answer);
   // A filter change starts again at page 1.
   const changeFilter = (patch) => {
     setFilters((p) => ({ ...p, ...patch }));
@@ -59,6 +72,15 @@ export function LLMTracesSection() {
     setPage(next);
     setExpandedId(null);
     setRevealedId(null);
+  };
+  // After a Retry that worked its button goes away: focus moves to the heading
+  // rather than to <body>.
+  const heading = useRef(null);
+  const retryButton = useRef(null);
+  const focusAfterRetry = useRef(false);
+  const retry = () => {
+    focusAfterRetry.current = document.activeElement === retryButton.current;
+    setTries((n) => n + 1);
   };
 
   // Typing in a filter box asks once the typing pauses (TRACE_FILTER_DEBOUNCE_MS),
@@ -89,7 +111,9 @@ export function LLMTracesSection() {
         const list = data.traces || [];
         setTraces(list);
         setAnswer({
+          filters,
           page,
+          tries,
           total: down ? null : data.total,
           lowerBound: data.total_is_lower_bound === true,
           count: list.length,
@@ -98,6 +122,8 @@ export function LLMTracesSection() {
         setLoading(false);
         if (down && asked) deliver('traces');
         else forget();
+        if (!down && focusAfterRetry.current) heading.current?.focus();
+        focusAfterRetry.current = false;
       } catch {
         // aborted: a newer request (or unmount) replaced this one
       }
@@ -106,7 +132,7 @@ export function LLMTracesSection() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [filters, page, deliver, forget]);
+  }, [filters, page, tries, deliver, forget]);
 
   const getLatencyColor = (latency) => {
     if (latency < 2) return '--cyan';
@@ -121,7 +147,7 @@ export function LLMTracesSection() {
   return (
     <div className="llm-traces-section">
       <div className="section-header">
-        <h3>LLM Traces</h3>
+        <h3 ref={heading} tabIndex={-1}>LLM Traces</h3>
         <span className="source">from Langfuse</span>
         <div className="filter-controls">
           <input
@@ -146,13 +172,24 @@ export function LLMTracesSection() {
       {loading && traces.length === 0 ? (
         <div className="loading">Loading traces...</div>
       ) : unavailable ? (
-        <div key={failed.key('traces')} className="empty" role={failed.role('traces')}>
-          Traces unavailable: {unavailable}
+        <div className="traces-failed">
+          <div key={failed.key('traces')} className="empty" role={failed.role('traces')}>
+            Traces unavailable: {unavailable}
+          </div>
+          <button
+            type="button"
+            ref={retryButton}
+            className="page-btn"
+            onClick={() => { if (!busy) retry(); }}
+            aria-disabled={busy || undefined}
+          >
+            {busy ? 'Loading…' : 'Retry'}
+          </button>
         </div>
       ) : traces.length === 0 ? (
-        <div className="empty">No traces found</div>
+        <div className="empty">{answer.page > 1 ? 'No more traces' : 'No traces found'}</div>
       ) : (
-        <div className="traces-list">
+        <div className="traces-list" aria-busy={busy || undefined}>
           {traces.map((trace) => {
             // Langfuse can leave the latency out: a dash, not a crashed page.
             const timed = typeof trace.latency === 'number';
@@ -231,23 +268,25 @@ export function LLMTracesSection() {
         </div>
       )}
 
+      {/* aria-disabled, not disabled, so a button that turns off keeps focus */}
       <nav className="pagination" aria-label="Trace pages">
         <button
           type="button"
           className="page-btn"
-          onClick={() => goTo(page - 1)}
-          disabled={page <= 1}
+          onClick={() => { if (canPrevious) goTo(page - 1); }}
+          aria-disabled={!canPrevious || undefined}
         >
           Previous
         </button>
         <span className="page-range" aria-live="polite">
-          {unavailable ? `Page ${page}` : pageSummary(answer)}
+          {busy && !loading ? `Loading page ${page}…`
+            : unavailable ? `Page ${page}` : pageSummary(answer)}
         </span>
         <button
           type="button"
           className="page-btn"
-          onClick={() => goTo(answer.page + 1)}
-          disabled={unavailable !== null || !hasMore(answer)}
+          onClick={() => { if (canNext) goTo(page + 1); }}
+          aria-disabled={!canNext || undefined}
         >
           Next
         </button>
