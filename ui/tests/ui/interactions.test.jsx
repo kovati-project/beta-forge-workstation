@@ -8,6 +8,10 @@ import { FakeEventSource } from './setup.js';
 import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
 import { confirmIfAsked, notices } from './dialogHelpers.jsx';
+// Loaded up front. The setup page is lazy, and "does not redirect away after it
+// has been left" has to see it before its redirect timer fires: fetching its
+// code must not be part of that wait.
+import '../../src/pages/Setup';
 
 const click = async (api, el) => {
   await act(async () => { fireEvent.click(el); });
