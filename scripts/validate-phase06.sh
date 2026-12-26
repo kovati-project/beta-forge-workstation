@@ -2,6 +2,19 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Validate Phase 06: Loadout Manager
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase06.sh [-h|--help]
+
+Checks Phase 06: the loadout manager, its API, UI, profiles and Docker access.
+Changes nothing. Exit status: the number of failed checks.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'

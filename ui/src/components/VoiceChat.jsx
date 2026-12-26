@@ -2,13 +2,14 @@
  * Voice Chat Panel - Speech-to-Text & Text-to-Speech
  */
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useId, useRef } from 'react';
 import { voiceAPI } from '../utils/voiceAPI';
 import { sttState, voiceProblems } from '../utils/voiceStatus';
 import { LiveStatus } from './LiveStatus';
 import './VoiceChat.css';
 
 export function VoiceChat() {
+  const transcriptId = useId();
   const [status, setStatus] = useState(null);
   const [isRecording, setIsRecording] = useState(false);
   const [transcript, setTranscript] = useState('');
@@ -181,6 +182,7 @@ export function VoiceChat() {
         </button>
 
         <select
+          aria-label="Voice"
           value={selectedVoice}
           onChange={(e) => setSelectedVoice(e.target.value)}
           className="voice-select"
@@ -204,8 +206,9 @@ export function VoiceChat() {
 
       {transcript && (
         <div className="voice-transcript">
-          <label>Transcribed Text</label>
+          <label htmlFor={transcriptId}>Transcribed Text</label>
           <textarea
+            id={transcriptId}
             value={transcript}
             onChange={(e) => setTranscript(e.target.value)}
             placeholder="Your speech will appear here..."

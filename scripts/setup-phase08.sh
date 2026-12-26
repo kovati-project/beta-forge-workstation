@@ -2,6 +2,22 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Setup Phase 08: n8n workflows and MCP configuration
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/setup-phase08.sh [-h|--help]
+
+Writes /data/n8n-credentials/README.md and /data/n8n-workflows/README.md with
+sudo, replacing them, and gives both directories to the user running it.
+
+Environment:
+  WORKSTATION_HOST  address written into the credentials notes (default: docker/.env)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 
 echo "=== Phase 08: Setup Agentic Configuration ==="

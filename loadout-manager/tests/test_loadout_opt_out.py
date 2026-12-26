@@ -109,7 +109,7 @@ def test_a_loadout_reduced_to_nothing_runs_no_up(lm):
 def test_the_vram_gate_does_not_ask_for_room_for_an_opted_out_service(lm):
     """inference-4gpu with whisper opted out: GPU2 needs vllm-4gpu's share only."""
     profile = lm.profiles["inference-4gpu"]
-    needed = lm.main._vllm_gpu_fractions(profile)[2] * 24.0
+    needed = lm.main.activation_gates._vllm_gpu_fractions(profile)[2] * 24.0
     lm.set_free([24, 24, needed, 24])
     assert lm.activate("inference-4gpu").status_code == 409
 

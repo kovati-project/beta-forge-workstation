@@ -4,6 +4,11 @@
 
 ---
 
+> **Design spec, not the current API** (checked 2026-12-25):
+> Caddy routes are read-only; `PATCH /api/network/routes/{service}`
+> was not built.
+> See [Routes as built](10-backend-api.md#routes-as-built).
+
 ## 1. Purpose
 
 The Expose panel manages all outward-facing surface area of the platform: which inference endpoints are reachable, how Claude Desktop / Claude Code connect to the MCP servers, which services are reverse-proxied beyond localhost, and which API tokens are active.
