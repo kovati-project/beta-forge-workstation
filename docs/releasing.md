@@ -14,6 +14,7 @@ notes in the CHANGELOG entry).
 | `VERSION` | Single source of truth, one line, `X.Y.Z`. |
 | `ui/package.json`, `ui/package-lock.json` | Must equal `VERSION` (top-level version and `packages[""]`). |
 | `CHANGELOG.md` | The newest `## [X.Y.Z] - date` entry must equal `VERSION`. |
+| `changelog.d/` | Entries not yet in `CHANGELOG.md`; empty (but for its README) at a release. |
 | `loadout-manager` | Reads `VERSION` at runtime: `GET /api/version`, FastAPI `version`, the UI sidebar. |
 
 `scripts/release.sh check` verifies all of it (it also runs in CI, and
@@ -31,18 +32,29 @@ While the project is pre-1.0 the version is `0.MINOR.PATCH`:
 compatibility. Tags are `vX.Y.Z`, annotated, on a commit that is already on
 `main`.
 
+## Changelog entries
+
+A pull request does not edit `CHANGELOG.md`; it adds a file
+`changelog.d/<topic>.<group>.md` with its bullets, so that two pull requests do
+not conflict. Groups and format: [changelog.d/README.md](../changelog.d/README.md).
+`bash scripts/release.sh check` (also in CI) rejects a malformed file. To correct
+an entry that is already in `CHANGELOG.md`, edit `CHANGELOG.md`.
+
 ## Procedure
 
 1. Branch from current `main`: `git switch -c release/X.Y.Z origin/main`.
 2. `bash scripts/release.sh bump X.Y.Z` (writes `VERSION`, `ui/package.json` and the lockfile).
-3. Add the entry to `CHANGELOG.md`, above the previous one, headed
-   `## [X.Y.Z] - YYYY-MM-DD`. Keep a Changelog groups: Security, Added, Changed,
-   Fixed, plus Operations/Scripts, Monitoring and **Upgrade notes** (host steps
-   the operator has to take). Reference PR numbers. Update the compare links at
-   the bottom. The log since the last release:
+3. `bash scripts/release.sh changelog` moves the files in `changelog.d/` to the
+   `## [Unreleased]` section of `CHANGELOG.md` and removes them. Then head that
+   section `## [X.Y.Z] - YYYY-MM-DD` (above the previous release) and tidy it up:
+   Keep a Changelog groups Security, Added, Changed, Removed, Fixed, plus Docs,
+   Operations / Scripts, Monitoring and **Upgrade notes** (host steps the
+   operator has to take). Reference PR numbers. Update the compare links at the
+   bottom. The log since the last release:
    `git log vPREV..origin/main --merges --first-parent`.
-4. `bash scripts/release.sh check` and `bash scripts/tests/test-release.sh`, then
-   open a PR and merge it once CI is green.
+4. `bash scripts/release.sh check --release` and
+   `bash scripts/tests/test-release.sh`, then open a PR and merge it once CI is
+   green.
 5. On the merged `main` commit:
    ```
    git switch main && git pull --ff-only
@@ -50,6 +62,11 @@ compatibility. Tags are `vX.Y.Z`, annotated, on a commit that is already on
    git push origin vX.Y.Z
    ```
    (`git tag -a vX.Y.Z -m "Release X.Y.Z"` does the same by hand.)
+   `tag` and the release workflow refuse while `changelog.d/` has entries, as
+   they would be missing from the release notes. If a pull request merged after
+   the release PR added one, tag the release PR's merge commit
+   (`git switch --detach <commit>`). If that commit has one itself, run step 3
+   again in a new PR, adding to the `## [X.Y.Z]` section.
 6. The `release` workflow verifies that the tag equals `v$(cat VERSION)` and that
    the files agree, then creates the GitHub release. If it fails, fix on `main`
    and move the tag: delete the tag locally and on the remote, and tag again.
