@@ -1,6 +1,8 @@
 # Phase 04 — Image Inference Stack
 [← Text Inference](03-inference-text.md) | [Next: Open WebUI →](05-open-webui.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. The compose file below no longer matches the repository (there is no Real-ESRGAN service, and ports are loopback only). Use [`docker/compose.studio.yml`](../../docker/compose.studio.yml), [`scripts/deploy-phase04.sh`](../../scripts/deploy-phase04.sh) and [plan/deployment/phase04-image-inference.md](../deployment/phase04-image-inference.md).
+
 ---
 
 ## Objective
@@ -256,6 +258,6 @@ Open WebUI → Settings → Images
 
 ## Notes
 - FLUX.1-dev requires ~24GB VRAM — it fills GPU0 completely. Use this when LLM inference is idle, or switch to SDXL for simultaneous operation
-- ComfyUI workflows are JSON files — version-control your production workflows in the repository under `configs/comfyui-workflows/`
+- ComfyUI workflows are JSON files — keep your production workflows under version control
 - InvokeAI and ComfyUI should not run simultaneously on GPU0 — the loadout manager handles this in Phase 06
 - Real-ESRGAN can run on CPU for low-volume use; move to GPU only if upscaling becomes a bottleneck

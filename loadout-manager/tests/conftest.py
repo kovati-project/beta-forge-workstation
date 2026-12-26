@@ -5,11 +5,17 @@ Nothing here talks to a GPU, a Docker daemon, or the live workstation:
 
 * ``pynvml`` and ``docker`` are replaced with stubs in ``sys.modules`` BEFORE
   ``main`` is imported, so importing the app has no host side effects.
-* ``subprocess.run`` (what ``main`` uses for ``docker compose``) is replaced by
-  a recorder, ``FakeDocker``, that never executes anything.
+* ``main._run_in_group`` (what ``main`` uses for ``docker compose``) and
+  ``subprocess.run`` are replaced by a recorder, ``FakeDocker``, that never
+  executes anything.
 * ``asyncio.sleep`` as seen by ``main`` is replaced so the 3 s GPU-release
   pause costs nothing (and so tests can park a switch mid-transition).
 * State/schedule files are redirected into a temp dir; ``/data`` is never touched.
+
+Tests must not depend on the order they run in. Check with
+``pytest --order=reverse`` (CI runs it) or ``--order=random``. Before every
+test the app's module state is restored (pristine.py) and the scratch host
+directory is emptied, so a test starts from a freshly imported app.
 
 What this can NOT prove: that real ``docker compose`` honours the command lines
 we assert on, that real NVML reports what the stub reports, or any timing of the
@@ -19,6 +25,9 @@ real stack. See docs/validation/TASK-025-026-027-loadout-gating.md.
 import asyncio
 import importlib
 import os
+import pickle
+import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,6 +38,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import yaml
+
+import pristine
 
 LM_DIR = Path(__file__).resolve().parents[1]
 
@@ -37,6 +49,60 @@ LM_DIR = Path(__file__).resolve().parents[1]
 # tests/test_event_loop_274.py turns the cache on where it is under test.
 os.environ.setdefault("LOADOUT_GPU_TELEMETRY_TTL", "0")
 GIB = 1024 ** 3
+
+
+# ── YAML ─────────────────────────────────────────────────────────────────────
+# The app rightly reads the compose files again after a change, and tests drop its
+# caches all the time, so the suite spent most of its time parsing the same few
+# texts. Remember what a text parses to: same input, same result, and a fresh
+# object each time (unpickled), so one caller's edits never reach another.
+
+_yaml_safe_load = yaml.safe_load
+_yaml_parsed = {}       # text -> its pickled document
+
+
+def _safe_load_once(stream):
+    text = stream.read() if hasattr(stream, "read") else stream
+    if text not in _yaml_parsed:
+        if text is not stream:
+            stream.seek(0)      # parse the file itself: an error names it
+        _yaml_parsed[text] = pickle.dumps(_yaml_safe_load(stream))      # an error is not kept
+    return pickle.loads(_yaml_parsed[text])
+
+
+yaml.safe_load = _safe_load_once
+
+# ── test order ───────────────────────────────────────────────────────────────
+# A test that passes only because of what ran before it is a bug. --order runs
+# the collected tests in another order; a shuffle prints its seed so that a
+# failure can be repeated.
+
+def pytest_addoption(parser):
+    parser.addoption("--order", default="default",
+                     help="order to run the tests in: default, reverse, random (new seed) "
+                          "or seed:N (repeat a shuffle)")
+
+
+def pytest_configure(config):
+    order = config.getoption("--order", default="default")
+    if order == "random":
+        order = f"seed:{random.randrange(1_000_000)}"
+    if order not in ("default", "reverse") and not (order.startswith("seed:") and order[5:].isdigit()):
+        raise pytest.UsageError(f"--order={order}: use default, reverse, random or seed:N")
+    config._test_order = order
+
+
+def pytest_collection_modifyitems(config, items):
+    order = config._test_order
+    if order == "reverse":
+        items.reverse()
+    elif order != "default":
+        random.Random(int(order[5:])).shuffle(items)
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    if config._test_order != "default":      # printed with -q too, unlike the header
+        terminalreporter.write_line(f"tests ran with --order={config._test_order}")
 
 
 # ── pynvml stub ──────────────────────────────────────────────────────────────
@@ -126,7 +192,7 @@ def _build_docker_stub() -> None:
 
 
 # ── real docker CLI guard (#361) ─────────────────────────────────────────────
-# FakeDocker (subprocess.run) and FakeExec/_no_real_docker (asyncio subprocesses)
+# FakeDocker (subprocess.run, main._run_in_group) and FakeExec/_no_real_docker (asyncio subprocesses)
 # replace docker inside the `lm`/`api` fixtures, but a test that runs without
 # them, or a new code path that spawns docker another way, would reach the real
 # CLI. On a CI runner that has a daemon, that pulled images until the disk was
@@ -194,7 +260,7 @@ def _stub_if_missing(name: str) -> None:
 # ── subprocess recorder ──────────────────────────────────────────────────────
 
 class Call:
-    """One recorded ``subprocess.run`` invocation."""
+    """One recorded ``subprocess.run`` or ``main._run_in_group`` invocation."""
 
     START_VERBS = {"up", "start", "run", "create"}
 
@@ -234,7 +300,8 @@ class Call:
 
 
 class FakeDocker:
-    """Replacement for subprocess.run. Records every call, never executes."""
+    """Replacement for subprocess.run and main._run_in_group. Records every
+    call, never executes."""
 
     def __init__(self, main):
         self._main = main
@@ -384,9 +451,12 @@ def anyio_backend():
     return "asyncio"
 
 
-@pytest.fixture(scope="session")
-def main_module():
-    """Import loadout-manager/main.py once, with every host dependency stubbed."""
+def _isolate_from_host() -> Path:
+    """Stub the host libraries and point every host path at a scratch dir.
+
+    Runs when conftest is imported, before any test: api/* binds pynvml, docker
+    and these paths at import, so a test that imported one of them before the
+    app did would otherwise leave the real ones there for every later test."""
     tmp = tempfile.mkdtemp(prefix="loadout-tests-")
     os.environ["LOADOUT_STATE_PATH"] = str(Path(tmp) / "state.json")
     os.environ["LOADOUT_SCHEDULE_PATH"] = str(Path(tmp) / "schedule.json")
@@ -405,6 +475,7 @@ def main_module():
     os.environ["ALERT_HISTORY_PATH"] = str(Path(tmp) / "alert-history.json")
     os.environ["ACTIVITY_LOG_PATH"] = str(Path(tmp) / "activity.jsonl")
     os.environ["API_KEYS_FILE"] = str(Path(tmp) / "api_keys.json")
+    os.environ["SECRET_ROTATIONS_PATH"] = str(Path(tmp) / "secret_rotations.json")
     os.environ["SYSTEMD_UNIT_DIR"] = str(Path(tmp) / "systemd")
     # The rest of the host paths read or written outside a fixture that
     # redirects them: backups, models, checkpoints, the stack's rollback
@@ -424,9 +495,44 @@ def main_module():
         _stub_if_missing(dep)
 
     sys.path.insert(0, str(LM_DIR))
+    return Path(tmp)
+
+
+_SCRATCH = _isolate_from_host()
+
+
+@pytest.fixture(scope="session")
+def main_module():
+    """Import loadout-manager/main.py once, with every host dependency stubbed."""
     main = importlib.import_module("main")
-    _redirect_fixed_host_paths(Path(tmp) / "data")
+    _redirect_fixed_host_paths(_SCRATCH / "data")
     return main
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _as_imported(main_module):
+    """The app's state right after import. Autouse, so that every test sees the
+    app imported and its fixed paths redirected, whichever test runs first."""
+    # The compose scans are part of that state: taken warm, so that restoring
+    # it does not make every test parse the repo's compose files again.
+    from api import custom_loadouts, runtime, secrets, services
+    custom_loadouts.compose_catalog(secrets.COMPOSE_DIR, main_module.MANAGED_COMPOSE_FILES)
+    runtime.compose_catalog()
+    services._gpu_services({})
+    return pristine.Snapshot()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_app_state(_as_imported):
+    """Undo what earlier tests left in the app: module state, the fake NVML and
+    the files under the scratch host paths (schedule, alert history, keys, ...)."""
+    _as_imported.restore()
+    NVML.reset()
+    for left in _SCRATCH.iterdir():
+        if left.is_dir() and not left.is_symlink():
+            shutil.rmtree(left, ignore_errors=True)
+        else:
+            left.unlink(missing_ok=True)
 
 
 def _redirect_fixed_host_paths(data: Path) -> None:
@@ -517,6 +623,7 @@ def lm(main_module, monkeypatch, tmp_path):
 
     docker = FakeDocker(main)
     monkeypatch.setattr(main.subprocess, "run", docker)
+    monkeypatch.setattr(main, "_run_in_group", docker)     # the switch's compose calls
     monkeypatch.setattr(asyncio, "create_subprocess_exec",
                         _no_real_docker(asyncio.create_subprocess_exec))
     # Per test: an endpoint that writes docker/.env (generate-secrets, a config
@@ -601,6 +708,9 @@ class FakeExec:
         # the fake host's databases and Redis are healthy unless a rule says otherwise
         if argv[:2] == ["docker", "inspect"] and "State.Health" in argv[-2]:
             return self._keep(argv, FakeProc(0, ["healthy true false 2026-01-01T00:00:00Z"]))
+        # and every container asked for its status runs (db_gate.how_to_recreate)
+        if argv[:3] == ["docker", "container", "inspect"] and "State.Status" in argv[-2]:
+            return self._keep(argv, FakeProc(0, ["running"]))
         return self._keep(argv, FakeProc(0, []))
 
     def _keep(self, argv, proc):

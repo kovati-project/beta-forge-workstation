@@ -29,7 +29,8 @@ def host(api, monkeypatch):
     """Every database container exists and runs; no wait unless a test sets one."""
     monkeypatch.setenv("DB_WAIT_TIMEOUT", "0")
     monkeypatch.setattr(api.secrets, "COMPOSE_DIR", DOCKER)
-    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
+    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"] and "Running" in a[-2],
+                lines=["true"])
     api.env_file.write_text(ENV)
     return api
 
@@ -40,6 +41,10 @@ def _running(api, *services):
 
 def _up_at(api, service):
     return next(i for i, c in enumerate(api.exec.calls) if "up" in c and c[-1] == service)
+
+
+def _commands(*services):
+    return " && ".join(_command(s) for s in services)
 
 
 def _by_service(body):
@@ -83,7 +88,7 @@ def test_authentik_is_held_back_while_its_redis_is_unhealthy(host, monkeypatch):
         assert services[name]["status"] == "held back"
         detail = services[name]["detail"]
         assert "authentik-redis" in detail and "old value" in detail
-        assert f"compose.auth.yml up -d --no-deps {name})" in detail
+        assert detail.endswith(f"compose.auth.yml up -d --no-deps {name}`")
     assert "ak-redis-old" not in host.env_file.read_text()
     assert slept == [2, 2]      # waited for once, not once per service
 
@@ -137,8 +142,8 @@ def test_the_hint_says_to_recreate_the_redis_first(host):
     services = _by_service(_rotate(host, "AUTHENTIK_REDIS_PASSWORD"))
     for name in ("authentik", "authentik-worker"):
         detail = services[name]["detail"]
-        assert "recreate authentik-redis first and only then " + name in detail
-        assert f"{_command('redis')} && {_command(name)}" in detail
+        assert "recreate authentik-redis first and only then authentik and authentik-worker" in detail
+        assert _commands("redis", "authentik", "authentik-worker") in detail
 
 
 def test_a_failed_redis_recreate_is_still_seen_by_the_next_rotation(host, caplog):
@@ -154,7 +159,7 @@ def test_a_failed_redis_recreate_is_still_seen_by_the_next_rotation(host, caplog
         s = _by_service(body)[name]
         assert s["status"] == "held back"
         assert "authentik-redis, which it depends on, still has another password" in s["detail"]
-        assert f"{_command('redis')} && {_command(name)}" in s["detail"]
+        assert _commands("redis", "authentik", "authentik-worker") in s["detail"]
     new = host.secrets.read_env(host.env_file)["AUTHENTIK_REDIS_PASSWORD"]
     for secret in ("ak-redis-old", new):
         assert secret not in str(body) and secret not in caplog.text
@@ -194,10 +199,10 @@ def test_a_redis_password_only_compose_resolves_is_not_compared(host, value):
 
 def test_every_waited_for_redis_has_its_password_compared(api):
     from api import db_gate
-    assert set(api.secrets.REDIS_PASSWORD_KEYS) == {
+    assert set(db_gate.REDIS_PASSWORD_KEYS) == {
         db_gate.container_of(DOCKER, f, s) for f, s in db_gate.WAIT_ONLY}
     for f, s in db_gate.WAIT_ONLY:
-        key = api.secrets.REDIS_PASSWORD_KEYS[db_gate.container_of(DOCKER, f, s)]
+        key = db_gate.REDIS_PASSWORD_KEYS[db_gate.container_of(DOCKER, f, s)]
         env = yaml.safe_load((DOCKER / f).read_text())["services"][s]["environment"]
         assert any(e.startswith(f"REDISCLI_AUTH=${{{key}") for e in env)
 

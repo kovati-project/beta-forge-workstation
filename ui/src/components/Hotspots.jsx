@@ -1,6 +1,8 @@
 import { GPU_LIMITS } from '../utils/historyChart';
 import { VBar } from './VBar';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
+import { useSeen } from '../hooks/useSeen';
 import './Hotspots.css';
 
 const GPU_IDS = [0, 1, 2, 3];
@@ -70,14 +72,14 @@ function GpuRows({ gpu }) {
             </Cell>
             <Cell label="Util" pct={g.utilization ?? 0} variant="cyan">{g.utilization ?? '—'}%</Cell>
             <Cell label="VRAM" pct={vramPct} variant={vramVariant(g.vram_used_gb, g.vram_total_gb)}>
-              {g.vram_used_gb.toFixed(1)} / {g.vram_total_gb} GB
+              {g.vram_used_gb.toFixed(1)} / {g.vram_total_gb} GiB
             </Cell>
           </div>
         );
       })}
       <div className="hs-note">
         Bars: temperature in °C (amber above {GPU_LIMITS.tempWarn}, red above {GPU_LIMITS.tempCrit}),
-        power against the {GPU_LIMITS.powerLimit} W limit, util and VRAM in percent (VRAM red under 1 GB free).
+        power against the {GPU_LIMITS.powerLimit} W limit, util and VRAM in percent (VRAM red under 1 GiB free).
       </div>
     </div>
   );
@@ -131,32 +133,38 @@ function TopList({ heading, rows, valueOf, format, empty }) {
 const formatMemory = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
 
 function TopContainers({ containers }) {
+  const down = containers?.available === false;
+  const seen = useSeen(containers && !down);
   if (!containers) return <div className="hs-note">Loading containers...</div>;
-  if (containers.available === false) {
-    return (
-      <>
-        <div className="hs-heading">Top containers</div>
-        <Unavailable what="container metrics" reason={containers.reason} />
-      </>
-    );
-  }
+  const notice = down && (
+    <>
+      <div className="hs-heading">Top containers</div>
+      <Unavailable what="container metrics" reason={containers.reason} />
+    </>
+  );
   const rows = containers.containers || [];
   return (
     <>
-      <TopList
-        heading="Top containers by memory"
-        rows={[...rows]}
-        valueOf={(c) => c.memory_mb}
-        format={formatMemory}
-        empty="No container metrics reported (is cAdvisor running?)"
-      />
-      <TopList
-        heading="Top containers by CPU (% of one core)"
-        rows={[...rows]}
-        valueOf={(c) => c.cpu_percent}
-        format={(v) => `${v.toFixed(1)}%`}
-        empty="CPU not reported"
-      />
+      {/* cAdvisor can go away while the backend is fine: nothing else says so. */}
+      <LiveStatus>{seen && notice}</LiveStatus>
+      {down ? !seen && notice : (
+        <>
+          <TopList
+            heading="Top containers by memory"
+            rows={[...rows]}
+            valueOf={(c) => c.memory_mb}
+            format={formatMemory}
+            empty="No container metrics reported (is cAdvisor running?)"
+          />
+          <TopList
+            heading="Top containers by CPU (% of one core)"
+            rows={[...rows]}
+            valueOf={(c) => c.cpu_percent}
+            format={(v) => `${v.toFixed(1)}%`}
+            empty="CPU not reported"
+          />
+        </>
+      )}
     </>
   );
 }

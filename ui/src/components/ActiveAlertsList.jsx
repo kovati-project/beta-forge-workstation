@@ -1,5 +1,7 @@
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
+import { useSeen } from '../hooks/useSeen';
 import './ActiveAlertsList.css';
 
 const severityVariant = (s) => {
@@ -13,10 +15,21 @@ const severityVariant = (s) => {
 
 // Active alerts in full (the Overview only shows a one-line summary).
 export function ActiveAlertsList({ alerts }) {
+  const down = alerts?.available === false;
+  const seen = useSeen(alerts && !down);
   if (!alerts) return <div className="loading">Loading active alerts...</div>;
-  if (alerts.available === false) {
-    return <Unavailable what="active alerts" reason="Could not read /api/alerts (Alertmanager or the API is unreachable)" />;
-  }
+  const notice = down && (
+    <Unavailable what="active alerts" reason="Could not read /api/alerts (Alertmanager or the API is unreachable)" />
+  );
+  return (
+    <>
+      <LiveStatus>{seen && notice}</LiveStatus>
+      {down ? !seen && notice : <AlertTable alerts={alerts} />}
+    </>
+  );
+}
+
+function AlertTable({ alerts }) {
   if (alerts.active.length === 0) {
     return <div className="active-alerts-empty">No active alerts</div>;
   }

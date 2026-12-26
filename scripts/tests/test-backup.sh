@@ -182,16 +182,22 @@ new_env() {
 # so a test can control REPO_ROOT, which backup.sh derives from its own path.
 make_repo() {
     REPO="$WORK/case$N/repo"
-    mkdir -p "$REPO/scripts" "$REPO/configs" "$REPO/docker"
+    mkdir -p "$REPO/scripts/lib" "$REPO/configs" "$REPO/docker"
     cp "$SCRIPT" "$REPO/scripts/backup.sh"
+    cp -R "$(dirname "$SCRIPT")/lib" "$REPO/scripts/"
     echo "x: 1" > "$REPO/configs/a.yml"
     printf 'AUTHENTIK_SECRET_KEY=s3cret\n' > "$REPO/docker/.env"
     chmod 644 "$REPO/docker/.env"
 }
 
-# run_backup <args...>: runs backup.sh; sets RC and OUT, and RUN to the new run dir
+# run_backup <args...>: runs backup.sh; sets RC and OUT, and RUN to the new run dir.
+# DISABLED_SERVICES is passed on, empty by default, so the checkout's own docker/.env
+# is never read; DISABLED_FROM_FILE=1 unsets it, so the script reads docker/.env.
 run_backup() {
-    OUT=$(PATH="$STUB:$PATH" DATA_ROOT="$DATA" BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 \
+    local disabled=(DISABLED_SERVICES="${DISABLED_SERVICES:-}")
+    [ -z "${DISABLED_FROM_FILE:-}" ] || disabled=(-u DISABLED_SERVICES)
+    OUT=$(env "${disabled[@]}" \
+          PATH="$STUB:$PATH" DATA_ROOT="$DATA" BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 \
           bash "${BACKUP_SH:-$SCRIPT}" "$@" 2>&1)
     RC=$?
     RUN=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" 2>/dev/null | head -1)
@@ -490,7 +496,8 @@ echo "lr: 1e-4" > "$DATA/configs/train.yaml"
 stamp
 STUB_DOCKER_DOWN=1 run_backup configs
 check "exits 0" [ "$RC" -eq 0 ]
-check "archives training configs" [ -f "$RUN/training-configs.tar.gz" ]
+check "no longer reads /data/configs (nothing writes there)" \
+    bash -c '[ ! -e "$1/training-configs.tar.gz" ] && ! grep -q "training-configs" "$1/MANIFEST.txt"' _ "$RUN"
 check "excludes .env from project configs" \
     bash -c '! tar tzf "$1" | grep -q "/\.env$"' _ "$RUN/project-configs.tar.gz"
 
@@ -586,6 +593,92 @@ check "the other copy is archived" [ -f "$RUN/label-studio.ai-training_label-stu
 check "no manifest mapping for the failed copy" \
     bash -c '! grep -q "^label-studio.docker_label-studio-data.tar.gz <- " "$1"' _ "$RUN/MANIFEST.txt"
 
+# ── DISABLED_SERVICES (#24): an opted-out service's volume never fails the run ──
+LS_COPIES="docker_label-studio-data ai-training_label-studio-data"
+OTHER_CORE="ai-webui_open-webui-data ai-storage_postgres-data ai-storage_qdrant-data"
+
+echo "backup.sh: label-studio disabled, stale copies, its container exists -> copies archived, run succeeds"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
+DISABLED_SERVICES="label-studio" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$LS_COPIES $OTHER_CORE" STUB_VOLUMES_IN_USE="$OTHER_CORE" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+for v in $LS_COPIES; do
+    check "archives $v" [ -f "$RUN/label-studio.$v.tar.gz" ]
+    check "manifest records which volume $v's archive holds" \
+        grep -qx "label-studio.$v.tar.gz <- volume $v (not mounted)" "$RUN/MANIFEST.txt"
+done
+check "says why it cannot fail" grep -q "label-studio is in DISABLED_SERVICES" <<<"$OUT"
+check "retention still runs" [ ! -e "$ROOT/20200101-000000" ]
+
+echo "backup.sh: label-studio disabled, its container exists but no volume -> SKIPPED, run succeeds"
+new_env
+stamp
+DISABLED_SERVICES="langfuse, label-studio" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$OTHER_CORE" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest says it is skipped because it is disabled" \
+    grep -qx "SKIPPED label-studio: label-studio is disabled (DISABLED_SERVICES) and has no volume" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: label-studio disabled, one volume -> archived as label-studio.tar.gz"
+new_env
+stamp
+DISABLED_SERVICES="label-studio" STUB_VOLUMES="ai-training_label-studio-data $OTHER_CORE" \
+STUB_DOCKER_LOG="$WORK/docker-run$N.log" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "archives label-studio" [ -f "$RUN/label-studio.tar.gz" ]
+check "from its volume" grep -q -- "-v ai-training_label-studio-data:/source:ro .* label-studio\.tar\.gz" "$WORK/docker-run$N.log"
+
+echo "backup.sh: label-studio disabled, one copy cannot be archived -> SKIPPED with the reason, run succeeds"
+new_env
+stamp
+DISABLED_SERVICES="label-studio" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$LS_COPIES $OTHER_CORE" STUB_FAIL_SOURCES="docker_label-studio-data" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest names the copy under Skipped" \
+    grep -q "^SKIPPED label-studio.docker_label-studio-data: could not be archived" "$RUN/MANIFEST.txt"
+check "no partial archive is left" [ ! -e "$RUN/label-studio.docker_label-studio-data.tar.gz" ]
+check "the other copy is archived" [ -f "$RUN/label-studio.ai-training_label-studio-data.tar.gz" ]
+
+echo "backup.sh: other failures still fail the run while label-studio is disabled"
+new_env
+stamp
+DISABLED_SERVICES="label-studio" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$LS_COPIES $OTHER_CORE" STUB_FAIL_SOURCES="ai-storage_qdrant-data docker_label-studio-data" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists only qdrant" [ "$(manifest_failed)" = "qdrant" ]
+
+echo "backup.sh: DISABLED_SERVICES does not turn off a core service that is not optional"
+new_env
+stamp
+DISABLED_SERVICES="open-webui" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="ai-training_label-studio-data ai-storage_postgres-data ai-storage_qdrant-data" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists open-webui" [ "$(manifest_failed)" = "open-webui" ]
+
+echo "backup.sh: label-studio not disabled -> its stale copies still fail the run while its container exists"
+new_env
+stamp
+DISABLED_SERVICES="langfuse" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$LS_COPIES $OTHER_CORE" STUB_VOLUMES_IN_USE="$OTHER_CORE" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists label-studio" [ "$(manifest_failed)" = "label-studio" ]
+
+echo "backup.sh: DISABLED_SERVICES is read from docker/.env"
+new_env
+make_repo
+printf 'DISABLED_SERVICES=openhands,label-studio  # not on this host\n' >> "$REPO/docker/.env"
+stamp
+DISABLED_FROM_FILE=1 BACKUP_SH="$REPO/scripts/backup.sh" STUB_CONTAINERS="$CORE_CONTAINERS" \
+STUB_VOLUMES="$LS_COPIES $OTHER_CORE" STUB_VOLUMES_IN_USE="$OTHER_CORE" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "both copies archived" \
+    bash -c '[ -f "$1/label-studio.docker_label-studio-data.tar.gz" ] && [ -f "$1/label-studio.ai-training_label-studio-data.tar.gz" ]' _ "$RUN"
+
 echo "backup.sh: invokeai-db, comfyui-custom-nodes and alertmanager-data are archived (#382)"
 new_env
 stamp
@@ -639,6 +732,10 @@ check "exits 0" [ "$RC" -eq 0 ]
 for n in minio loadout-manager openhands-state n8n-files caddy dify-db; do
     check "archives $n" [ -f "$RUN/$n.tar.gz" ]
 done
+check "the restore text names the folder openhands-state came from (#591)" \
+    grep -q "openhands-state .*<dir> is openhands/state" "$RUN/MANIFEST.txt"
+check "...and does not list it with the archives named like their folder" \
+    bash -c '! grep "To restore a bind-mounted dir" -A1 "$1" | grep -q openhands-state' _ "$RUN/MANIFEST.txt"
 check "minio archive excludes the backups bucket (anchored)" \
     bash -c 'grep -q -- "--exclude=./backups" "$1"' _ "$WORK/docker-run$N.log"
 check "minio archive excludes the models bucket (anchored)" \
@@ -718,6 +815,100 @@ unset BACKUP_SH
 check "exits 0" [ "$RC" -eq 0 ]
 check "manifest SKIPPED line for docker-env" grep -q "^SKIPPED docker-env:" "$RUN/MANIFEST.txt"
 
+echo "backup.sh: unfinished write of docker/.env -> docker-env FAILED, the rest backed up (exit 1)"
+new_env
+make_repo
+printf 'AUTHENTIK_SECRET_KEY=fake-key\nDB_PASSWORD=fake-pw\n' > "$REPO/docker/.env.bak-write-abc123"
+head -c 30 "$REPO/docker/.env.bak-write-abc123" > "$REPO/docker/.env"
+mkdir -p "$ROOT/20200101-000000"; touch -d '60 days ago' "$ROOT/20200101-000000"
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 1" [ "$RC" -eq 1 ]
+check "no docker-env, no temporary file" bash -c '! compgen -G "$0/docker-env*"' "$RUN"
+check "manifest lists docker-env as FAILED, only it" \
+    [ "$(sed -n '/^## FAILED$/,/^$/p' "$RUN/MANIFEST.txt" | sed '1d;/^$/d')" = docker-env ]
+check "the rest is backed up" [ -f "$RUN/project-configs.tar.gz" ]
+check "names the leftover file" grep -q "$REPO/docker/.env.bak-write-abc123" <<<"$OUT"
+check "prints no value" bash -c '! grep -qE "fake-key|fake-pw" <<<"$1" && ! grep -qE "fake-key|fake-pw" "$2"' _ "$OUT" "$RUN/MANIFEST.txt"
+check "does not say Backup Complete" bash -c '! grep -q "Backup Complete" <<<"$1"' _ "$OUT"
+check "old runs are not pruned" [ -d "$ROOT/20200101-000000" ]
+check "env file and copy untouched" [ "$(wc -c < "$REPO/docker/.env") $(ls "$REPO/docker/.env.bak-write-abc123")" = "30 $REPO/docker/.env.bak-write-abc123" ]
+
+echo "backup.sh: unfinished write and no docker/.env at all -> FAILED, not SKIPPED"
+new_env
+make_repo
+mv "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest lists docker-env as FAILED" grep -qx "docker-env" "$RUN/MANIFEST.txt"
+check "not listed as skipped" bash -c '! grep -q "^SKIPPED docker-env" "$0"' "$RUN/MANIFEST.txt"
+
+echo "backup.sh: a leftover copy equal to docker/.env is not a pending write"
+new_env
+make_repo
+cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 0" [ "$RC" -eq 0 ]
+check "docker-env is the file" cmp -s "$REPO/docker/.env" "$RUN/docker-env"
+check "the copy is left alone" [ -f "$REPO/docker/.env.bak-write-abc123" ]
+
+# cat stub for the rewrite cases: while docker/.env is being read, rewrite it in place
+# (as set_env_values does, with no .bak-write-* copy). STUB_REWRITE=once|always.
+REWRITE="$WORK/rewrite-bin"
+mkdir -p "$REWRITE"
+cat > "$REWRITE/cat" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == */docker/.env ]] && { [ "\$STUB_REWRITE" = always ] || [ ! -e "$WORK/rewritten" ]; }; then
+    touch "$WORK/rewritten"
+    head -c 10 "\$1"                      # what was read before the write
+    echo "ADDED=fake-added" >> "\$1"
+    exec tail -c +11 "\$1"
+fi
+exec "$(command -v cat)" "\$@"
+EOF
+chmod +x "$REWRITE/cat"
+
+echo "backup.sh: docker/.env rewritten while it is read -> read again"
+new_env
+make_repo
+stamp
+PATH="$REWRITE:$PATH" STUB_REWRITE=once BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "the stub rewrote it" [ -e "$WORK/rewritten" ]
+check "exits 0" [ "$RC" -eq 0 ]
+check "docker-env is the file after the write" cmp -s "$REPO/docker/.env" "$RUN/docker-env"
+check "docker-env is mode 600" [ "$(stat -c %a "$RUN/docker-env")" = "600" ]
+
+echo "backup.sh: docker/.env never stops changing -> docker-env FAILED"
+new_env
+make_repo
+stamp
+PATH="$REWRITE:$PATH" STUB_REWRITE=always BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 1" [ "$RC" -eq 1 ]
+check "no docker-env, no temporary file" bash -c '! compgen -G "$0/docker-env*"' "$RUN"
+check "manifest lists docker-env as FAILED" grep -qx "docker-env" "$RUN/MANIFEST.txt"
+check "says why" grep -q "kept changing" <<<"$OUT"
+
+echo "backup.sh: a write that finishes while the backup waits -> backed up"
+new_env
+make_repo
+printf 'A=fake-new\n' > "$REPO/docker/.env.bak-write-abc123"
+mkdir -p "$WORK/case$N/bin"
+cat > "$WORK/case$N/bin/sleep" <<EOF
+#!/usr/bin/env bash
+if [ -f "$REPO/docker/.env.bak-write-abc123" ]; then
+    cat "$REPO/docker/.env.bak-write-abc123" > "$REPO/docker/.env"
+    rm "$REPO/docker/.env.bak-write-abc123"
+fi
+EOF
+chmod +x "$WORK/case$N/bin/sleep"
+stamp
+PATH="$WORK/case$N/bin:$PATH" BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 0" [ "$RC" -eq 0 ]
+check "docker-env has the finished content" grep -qx "A=fake-new" "$RUN/docker-env"
+unset BACKUP_SH
+
 echo "backup.sh: MinIO copies are pruned like local runs"
 new_env
 STORE="$WORK/minio$N"
@@ -742,6 +933,53 @@ STUB_MINIO_STORE="$STORE" STUB_MC_ALIAS=1 STUB_VOLUMES="$ALL_VOLUMES" \
 STUB_FAIL_SOURCES="ai-storage_postgres-data" STUB_PG_RUNNING="minio" run_backup volumes
 check "exits 1" [ "$RC" -eq 1 ]
 check "old MinIO run is kept" [ -d "$STORE/local/backups/20200101-000000" ]
+
+# ── caddy-config volume, /data/notebooks; /data/datasets left out ─────────────
+echo "backup.sh: caddy-config volume and /data/notebooks are archived"
+new_env
+mkdir -p "$DATA/notebooks" "$DATA/datasets"
+echo "{}" > "$DATA/notebooks/a.ipynb"
+echo "x" > "$DATA/datasets/big.bin"
+stamp
+STUB_DOCKER_LOG="$WORK/docker-run$N.log" STUB_VOLUMES="$ALL_VOLUMES ai-caddy_caddy-config" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "archives caddy-config" [ -s "$RUN/caddy-config.tar.gz" ]
+check "from the compose-prefixed volume" \
+    grep -q -- "-v ai-caddy_caddy-config:/source:ro .* caddy-config\.tar\.gz" "$WORK/docker-run$N.log"
+check "archives notebooks" [ -s "$RUN/notebooks.tar.gz" ]
+check "from /data/notebooks" grep -q -- "-v $DATA/notebooks:/source:ro .* notebooks\.tar\.gz" "$WORK/docker-run$N.log"
+check "manifest lists both" bash -c 'grep -q "  caddy-config.tar.gz$" "$1" && grep -q "  notebooks.tar.gz$" "$1"' _ "$RUN/MANIFEST.txt"
+check "restore steps name notebooks and caddy-config" \
+    bash -c 'grep -q "n8n-files, caddy, notebooks;" "$1" && grep -q "ai-caddy_caddy-config" "$1"' _ "$RUN/MANIFEST.txt"
+check "does not archive /data/datasets" \
+    bash -c '! grep -q -- "$1/datasets" "$2" && [ -z "$(find "$3" -name "*datasets*")" ]' _ "$DATA" "$WORK/docker-run$N.log" "$RUN"
+
+echo "backup.sh: no caddy-config volume, no /data/notebooks -> both SKIPPED, run succeeds"
+new_env
+stamp
+STUB_CONTAINERS="$CORE_CONTAINERS caddy jupyterlab" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest SKIPPED caddy-config" grep -qx "SKIPPED caddy-config: volume not found" "$RUN/MANIFEST.txt"
+check "manifest SKIPPED notebooks" grep -qx "SKIPPED notebooks: $DATA/notebooks not present" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: stale caddy-config copies, none mounted -> SKIPPED (regenerable), run succeeds"
+new_env
+stamp
+STUB_VOLUMES="$ALL_VOLUMES docker_caddy-config ai-caddy_caddy-config" \
+STUB_VOLUMES_IN_USE="$CORE_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest SKIPPED caddy-config" \
+    grep -qx "SKIPPED caddy-config: several stale volumes match, none in use" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: /data/notebooks exists but cannot be archived -> notebooks FAILED (user work)"
+new_env
+mkdir -p "$DATA/notebooks"
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" STUB_FAIL_SOURCES="$DATA/notebooks" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists notebooks" [ "$(manifest_failed)" = "notebooks" ]
+check "leaves no partial archive" [ ! -e "$RUN/notebooks.tar.gz" ]
 
 echo "backup.sh: footer matches the timer (03:30)"
 new_env

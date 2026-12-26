@@ -1,10 +1,10 @@
 // Settings API utilities
-import { errorDetail } from './apiErrors';
+import { apiError, errorDetail } from './apiErrors';
 import { fetchWithProgress } from './progress.js';
 
 export async function getSecrets() {
   const response = await fetch('/api/secrets');
-  if (!response.ok) throw new Error(`Failed to fetch secrets: ${response.status}`);
+  if (!response.ok) throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   return response.json();
 }
 
@@ -14,7 +14,7 @@ export async function rotateSecret(key) {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    throw await apiError(response, `HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to rotate secret:', error);
     throw error;
@@ -27,7 +27,7 @@ export async function rotateAllSecrets() {
       method: 'POST',
     });
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    throw await apiError(response, `HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to rotate all secrets:', error);
     throw error;
@@ -36,13 +36,13 @@ export async function rotateAllSecrets() {
 
 // Resolves to the network config, or {unavailable: reason} when it cannot be
 // read: the caller shows the reason instead of blank or default values.
-export async function getNetwork() {
+export async function getNetwork({ signal } = {}) {
   try {
-    const response = await fetch('/api/network');
+    const response = await fetch('/api/network', { signal });
     if (response.ok) return await response.json();
     return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
   } catch (error) {
-    console.error('Failed to fetch network config:', error);
+    if (error?.name !== 'AbortError') console.error('Failed to fetch network config:', error);
     return { unavailable: error.message };
   }
 }
@@ -82,7 +82,7 @@ export async function updateAllServices() {
       method: 'POST',
     });
     if (response.ok) return response; // Return response for streaming
-    throw new Error(await errorDetail(response, `Update failed: HTTP ${response.status}`));
+    throw await apiError(response, `Update failed: HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to update services:', error);
     throw error;
@@ -90,13 +90,14 @@ export async function updateAllServices() {
 }
 
 // `onProgress` gets a line while the rollback waits for a database.
-export async function rollbackService(serviceName, onProgress) {
+export async function rollbackService(serviceName, onProgress, signal) {
   try {
     const response = await fetchWithProgress(`/api/stack/rollback/${encodeURIComponent(serviceName)}`, {
       method: 'POST',
+      signal,
     }, onProgress);
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `Rollback failed: HTTP ${response.status}`));
+    throw await apiError(response, `Rollback failed: HTTP ${response.status}`);
   } catch (error) {
     console.error('Failed to rollback service:', error);
     throw error;
@@ -192,7 +193,7 @@ export async function updateConfig(key, value) {
       body: JSON.stringify({ value }),
     });
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `Failed to update config (HTTP ${response.status})`));
+    throw await apiError(response, `Failed to update config (HTTP ${response.status})`);
   } catch (error) {
     console.error('Failed to update config:', error);
     throw error;

@@ -7,10 +7,16 @@ import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
+import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
+import { lateNote, usePageActions } from '../hooks/usePageActions';
+import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
+import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
 import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { PageHeader } from './PageHeader';
+import { LiveStatus } from './LiveStatus';
 import './OperationsPanel.css';
 
 const LOG_ROWS = 50; // log lines the Logs tab asks for and lists (operationsAPI.getLogs limit)
@@ -31,15 +37,34 @@ export function OperationsPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [actionInProgress, setActionInProgress] = useState(null);
-  // Per container: what a restart in flight is waiting for (a database).
-  const [restartProgress, setRestartProgress] = useState({});
   const [notice, setNotice] = useState(null);
+  // One banner per restart outcome: several can arrive together.
+  const [restartResults, setRestartResults] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
+  // A section that a Refresh, a run or a selection replaced with "Unavailable".
+  const failed = useDeliveredFailure(tab);
+  // the status regions come with the loaded page
+  const announce = useLiveRegionReady(!loading);
 
   // Answers that arrive after unmount are dropped; so is a log answer for a
   // service that is no longer the one selected (#287).
   const mounted = useRef(true);
   const logServiceRef = useRef(logService);
+  // Log requests are numbered: an older answer never replaces a newer one. Only
+  // the newest pick, or Refresh clicked on the Logs tab, may raise the logs alert.
+  const logRequested = useRef(0);
+  const logShown = useRef(0);
+  const logAlerter = useRef(0);
+  const logPicked = useRef(0);
+  // What a pick said while a Refresh was still running: {refresh, reason}.
+  const logSaid = useRef(null);
+  const tabRef = useRef(tab);
+  useEffect(() => { tabRef.current = tab; }, [tab]);
+  const takeLogAnswer = useCallback((request, service) => {
+    if (logServiceRef.current !== service || request < logShown.current) return false;
+    logShown.current = request;
+    return true;
+  }, []);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -47,8 +72,10 @@ export function OperationsPanel() {
 
   // Load (or reload, with the Refresh button) every section. Each section loads
   // on its own: one endpoint failing leaves the others showing.
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (alertsLogs = false) => {
     const service = logServiceRef.current;
+    const request = ++logRequested.current;
+    if (alertsLogs) logAlerter.current = request;
     const [he, sv, di, rb, lg] = await Promise.all([
       settle(operationsAPI.getHealth()),
       settle(operationsAPI.getServices()),
@@ -66,12 +93,13 @@ export function OperationsPanel() {
     setDiagnosticsReason(di.reason ?? null);
     setRunbook(rb.value?.runbook || []);
     setRunbookReason(rb.reason ?? null);
-    if (logServiceRef.current === service) {
+    if (takeLogAnswer(request, service)) {
       setLogs(lg.value?.logs || []);
       setLogsReason(reasonOf(lg));
     }
     setLoading(false);
-  }, []);
+    return { request, logsReason: reasonOf(lg) };
+  }, [takeLogAnswer]);
 
   useEffect(() => {
     loadAll();
@@ -80,7 +108,15 @@ export function OperationsPanel() {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await loadAll();
+      const loaded = await loadAll(tab === 'logs');
+      if (!mounted.current) return;
+      // Another service picked meanwhile: the reason shown is not this Refresh's,
+      // and that pick delivers its own.
+      const overtaken = tab === 'logs' && logAlerter.current !== loaded.request;
+      // A pick pending at the click has already said this: not twice.
+      const said = logSaid.current?.refresh === loaded.request
+        && logSaid.current.reason === loaded.logsReason;
+      if (!overtaken && !said) failed.deliver(tab);
     } finally {
       if (mounted.current) setRefreshing(false);
     }
@@ -94,6 +130,7 @@ export function OperationsPanel() {
     if (!mounted.current) return;
     setDiagnostics(di.value ?? null);
     setDiagnosticsReason(di.reason ?? null);
+    failed.deliver('diagnostics');
     setActionInProgress(null);
   };
 
@@ -103,12 +140,15 @@ export function OperationsPanel() {
     setActionInProgress(key);
     setNotice(null);
     setError(null);
+    setRestartResults([]);
     try {
       const result = await action();
       const msg = successMessage(result);
       setNotice(typeof msg === 'string' ? { tone: 'ok', text: msg, items: [] } : msg);
     } catch (err) {
-      setError(err.message);
+      const busy = busyText(err);
+      if (busy) setNotice({ tone: 'warn', text: busy, items: [] });
+      else setError(err.message);
     } finally {
       setActionInProgress(null);
     }
@@ -132,50 +172,80 @@ export function OperationsPanel() {
     );
   };
 
+  // A restart is kept outside the page (utils/serviceActions.js), so it is still
+  // busy, and its outcome still shown, after leaving and coming back.
+  const restarts = usePageActions('restart', async (outcome, late) => {
+    const { id, name, value: r, error: failure } = outcome;
+    let tone = 'ok';
+    let text;
+    if (!failure) {
+      // note: a database container is restarted, not recreated
+      text = [`${r.service} restarted (${r.current_status}).`, r.note].filter(Boolean).join(' ');
+    } else if (isBusyRefusal(failure)) {
+      tone = 'warn';
+      text = busyText(failure, name);
+    } else {
+      tone = 'fail';
+      text = namingService(name, failure.message);
+    }
+    setRestartResults((prev) => [...prev, { id, tone, text: text + lateNote(outcome, late) }]);
+    // Show the status Docker reports now, whether or not the restart worked.
+    try {
+      const serviceData = await operationsAPI.getServices();
+      if (!mounted.current) return;
+      setServices(serviceData.services || []);
+      setServicesReason(serviceData.available === false ? serviceData.reason : null);
+      if (serviceData.available === false) failed.deliver('services');
+    } catch {
+      // keep the list we have
+    }
+  });
+
   const handleRestartService = async (service) => {
     const note = service === 'caddy'
       ? 'This UI is served through Caddy: the connection will drop while it restarts. '
         + 'The restart still completes; reload the page afterwards.'
       : undefined;
     if (!(await confirm({ title: `Restart ${service}?`, message: note, confirmLabel: 'Restart' }))) return;
-    const showProgress = (line) => setRestartProgress((prev) => ({ ...prev, [service]: line }));
-    await runAction(
-      `restart-${service}`,
-      () => operationsAPI.restartService(service, showProgress),
-      // note: a database container is restarted, not recreated
-      (r) => [`${r.service} restarted (${r.current_status}).`, r.note].filter(Boolean).join(' ')
-    );
-    showProgress(null);
-    // Show the status Docker reports now, whether or not the restart worked.
-    try {
-      const serviceData = await operationsAPI.getServices();
-      setServices(serviceData.services || []);
-      setServicesReason(serviceData.available === false ? serviceData.reason : null);
-    } catch {
-      // keep the list we have
-    }
+    setNotice(null);
+    setError(null);
+    setRestartResults([]);
+    await runPageAction('restart', service,
+      (onProgress, signal) => operationsAPI.restartService(service, onProgress, signal));
   };
 
   const handleLogService = async (service) => {
     setLogService(service);
     logServiceRef.current = service;
-    try {
-      const data = await operationsAPI.getLogs(service);
-      // A slower answer for a service picked earlier must not replace this one.
-      if (!mounted.current || logServiceRef.current !== service) return;
-      setLogs(data.logs || []);
-      setLogsReason(data.available === false ? data.reason : null);
-    } catch (err) {
-      if (!mounted.current || logServiceRef.current !== service) return;
-      setLogs([]);
-      setLogsReason(err.message);
+    // The reason still shown is the last service's: not an alert under this name.
+    failed.forget();
+    const request = ++logRequested.current;
+    logAlerter.current = request;
+    logPicked.current = request;
+    const answer = await settle(operationsAPI.getLogs(service));
+    // A slower answer for a service picked earlier must not replace this one.
+    if (!mounted.current || logServiceRef.current !== service) return;
+    const taken = takeLogAnswer(request, service);
+    if (taken) {
+      setLogs(answer.value?.logs || []);
+      setLogsReason(reasonOf(answer));
+    }
+    // Also when a Refresh from another tab has answered already: it alerts no
+    // logs.
+    if (logAlerter.current === request) {
+      failed.deliver('logs');
+    } else if (taken && logPicked.current === request && tabRef.current === 'logs') {
+      // A Refresh clicked on the Logs tab is still running. Say it now: by the
+      // time that one answers the user may have left, and would never be told.
+      logSaid.current = { refresh: logAlerter.current, reason: reasonOf(answer) };
+      failed.deliver('logs');
     }
   };
 
   const renderHealth = () => (
     <div className="ops-section">
       <h2>System Health</h2>
-      {healthReason && <Unavailable what="system health" reason={healthReason} />}
+      {healthReason && <Unavailable key={failed.key('health')} role={failed.role('health')} what="system health" reason={healthReason} />}
       
       {health && (
         <div className="health-grid">
@@ -237,13 +307,12 @@ export function OperationsPanel() {
       <h2>Services Status</h2>
 
       {servicesReason ? (
-        <Unavailable what="service status" reason={servicesReason} />
+        <Unavailable key={failed.key('services')} role={failed.role('services')} what="service status" reason={servicesReason} />
       ) : (
         <div className="services-grid">
           {services.map((svc) => {
-            const waitingFor = restartProgress[svc.container];
-            // still busy when a restart of another service has started meanwhile
-            const restarting = Boolean(waitingFor) || actionInProgress === `restart-${svc.container}`;
+            const waitingFor = pageActionProgress(restarts, 'restart', svc.container);
+            const restarting = isPageActionRunning(restarts, 'restart', svc.container);
             return (
             <div key={svc.container} className="service-card">
               <div className="service-header">
@@ -256,12 +325,12 @@ export function OperationsPanel() {
                 onClick={() => handleRestartService(svc.container)}
                 disabled={svc.status !== 'running' || svc.gpu || svc.container === 'loadout-manager'
                   || restarting}
-                title={svc.gpu ? 'GPU services belong to the active loadout; activate a loadout instead'
+                title={svc.gpu ? 'GPU services are run by loadouts: activate one that includes it. If the active one does, stop it and activate it again'
                   : svc.container === 'loadout-manager' ? 'loadout-manager cannot restart itself' : undefined}
               >
                 {restarting ? 'Restarting...' : 'Restart'}
               </button>
-              {waitingFor && <p className="restart-progress" role="status">{waitingFor}</p>}
+              <LiveStatus className="restart-progress">{waitingFor}</LiveStatus>
             </div>
             );
           })}
@@ -273,7 +342,7 @@ export function OperationsPanel() {
   const renderDiagnostics = () => (
     <div className="ops-section">
       <h2>System Diagnostics</h2>
-      {diagnosticsReason && <Unavailable what="diagnostics" reason={diagnosticsReason} />}
+      {diagnosticsReason && <Unavailable key={failed.key('diagnostics')} role={failed.role('diagnostics')} what="diagnostics" reason={diagnosticsReason} />}
       
       {diagnostics && (
         <>
@@ -302,7 +371,7 @@ export function OperationsPanel() {
   const renderRunbook = () => (
     <div className="ops-section">
       <h2>Operations Runbook</h2>
-      {runbookReason && <Unavailable what="runbook" reason={runbookReason} />}
+      {runbookReason && <Unavailable key={failed.key('runbook')} role={failed.role('runbook')} what="runbook" reason={runbookReason} />}
       
       <div className="runbook-sections">
         {runbook.map((section, idx) => (
@@ -389,7 +458,7 @@ export function OperationsPanel() {
       </label>
 
       {logsReason ? (
-        <Unavailable what={`logs of ${logService}`} reason={logsReason} />
+        <Unavailable key={failed.key('logs')} role={failed.role('logs')} what={`logs of ${logService}`} reason={logsReason} />
       ) : logs.length === 0 ? (
         <p className="empty">{logService} has written no log lines.</p>
       ) : (
@@ -430,23 +499,40 @@ export function OperationsPanel() {
     );
   }
 
+  const noticeClass = `notice-banner${!notice || notice.tone === 'ok' ? '' : ` ${notice.tone}`}`;
+  const noticeBody = notice && (
+    <>
+      {notice.text}
+      {notice.items?.length > 0 && (
+        <ul className="notice-list">
+          {notice.items.map((item) => <li key={item}>{item}</li>)}
+        </ul>
+      )}
+    </>
+  );
+
   return (
     <div className="ops-container">
       <PageHeader title="Operations & Maintenance" className="ops-header">
         <button className="btn-action btn-refresh" onClick={handleRefresh} disabled={refreshing}>
           {refreshing ? 'Refreshing...' : 'Refresh'}
         </button>
-        {error && <div className="error-banner">{error}</div>}
-        {notice && (
-          <div className={`notice-banner${notice.tone === 'ok' ? '' : ` ${notice.tone}`}`}>
-            {notice.text}
-            {notice.items?.length > 0 && (
-              <ul className="notice-list">
-                {notice.items.map((item) => <li key={item}>{item}</li>)}
-              </ul>
-            )}
-          </div>
-        )}
+        {error && <div className="error-banner" role="alert">{error}</div>}
+        {/* The status regions are always there, so that what arrives in them is
+            announced; a failure is an alert of its own, outside them. */}
+        <LiveStatus className={noticeClass}>{notice?.tone === 'fail' ? null : noticeBody}</LiveStatus>
+        {notice?.tone === 'fail' && <div className={noticeClass} role="alert">{noticeBody}</div>}
+        {/* Restart outcomes: the failures first, each an alert. The region for the
+            others is not atomic, so only the one just added is read. An outcome that
+            is there when the page opens goes in after the region (`announce`). */}
+        {restartResults.filter((r) => r.tone === 'fail').map(({ id, text }) => (
+          <div key={id} className="error-banner" role="alert">{text}</div>
+        ))}
+        <div role="status" aria-atomic="false">
+          {announce && restartResults.filter((r) => r.tone !== 'fail').map(({ id, tone, text }) => (
+            <div key={id} className={`notice-banner${tone === 'ok' ? '' : ` ${tone}`}`}>{text}</div>
+          ))}
+        </div>
       </PageHeader>
 
       <div className="ops-tabs">

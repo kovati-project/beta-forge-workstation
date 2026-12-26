@@ -296,6 +296,31 @@ check "a failing down names the stack"                       err_has 'could not 
 check "the other stacks are still stopped"                   log_has 'compose.storage.yml --profile \* down'
 check "the summary lists the stack that did not stop"        out_has 'did not stop cleanly: docker/compose.webui.yml'
 
+# copies kept by a write that did not finish: init-secrets.sh must not offer the old
+# secrets from them after the reset
+seed_secret_files
+cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+printf 'GHCR_TOKEN=ghp_older\n' > "$REPO/docker/.env.bak-write-def456"
+chmod 600 "$REPO"/docker/.env.bak-write-*
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh
+check "pending copies: exits 0"                              rc_is 0
+check "pending copies: none left under the restore name"     bash -c '! compgen -G "$0/docker/.env.bak-write-*"' "$REPO"
+check "pending copies: kept under another name, mode 600"    bash -c 'set -- "$0"/docker/.env.bak-*-write-def456; grep -qx GHCR_TOKEN=ghp_older "$1" && [ "$(stat -c %a "$1")" = 600 ] && [ -e "${1%def456}abc123" ]' "$REPO"
+check "pending copies: named before the question and after"  bash -c 'grep -q "docker/.env.bak-write-def456" "$0" && grep -Eq "bak-write-def456 renamed to docker/.env.bak-[0-9-]+-write-def456" "$0"' "$WORK/out"
+check "pending copies: no value is printed"                  bash -c '! grep -q "ghp_\|tok-keep-me" "$0" "$1"' "$WORK/out" "$WORK/err"
+check "pending copies: a later write is not refused"         bash -c 'printf "A=fake\n" > "$0/docker/.env"; source "$0/scripts/lib/env-file.sh"; env_file_complete "$0/docker/.env"' "$REPO"
+
+seed_secret_files
+rm "$REPO/docker/.env"
+printf 'GHCR_TOKEN=ghp_older\n' > "$REPO/docker/.env.bak-write-def456"
+run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh
+check "no docker/.env, a pending copy: renamed all the same" bash -c '! compgen -G "$0/docker/.env.bak-write-*" && compgen -G "$0/docker/.env.bak-*-write-def456"' "$REPO"
+
+seed_secret_files
+cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
+check "answering n keeps a pending copy as it is"            test -f "$REPO/docker/.env.bak-write-abc123"
+
 seed_secret_files
 run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
 check "answering n stops nothing"                            bash -c '! grep -q "compose" "$0"' "$STUB_DOCKER_LOG"
@@ -340,7 +365,7 @@ check "ALERTMANAGER_WEBHOOK_TOKEN is new and written once (#330)" bash -c '[ "$(
 check "no key is written twice (GENERATED_KEYS is in step)"  bash -c '[ -z "$(grep -E "^[A-Za-z_][A-Za-z0-9_]*=" "$0" | cut -d= -f1 | sort | uniq -d)" ]' "$REPO/docker/.env"
 check "the new .env is mode 600"                             bash -c '[ "$(stat -c %a "$0" 2>/dev/null || stat -f %Lp "$0")" = 600 ]' "$REPO/docker/.env"
 check "init.sql was rendered with the new passwords"         bash -c '! grep -q "@[A-Z0-9_]*_PASSWORD@" "$0"' "$REPO/configs/postgres/init.sql"
-check "the backup name is gitignored"                        grep -q '^\.env\.bak-\*' "$REAL_ROOT/.gitignore"
+check "the backup names are gitignored"                      bash -c 'd=$(mktemp -d) && git init -q "$d" && cp "$0/.gitignore" "$d" && cd "$d" && git check-ignore -q docker/.env.bak-20260101 && git check-ignore -q docker/.env.bak.20260101; rc=$?; rm -rf "$d"; exit $rc' "$REAL_ROOT"
 check "tells the user where the backup is"                   out_has 'saved to docker/.env.bak-'
 
 fresh_init_repo
@@ -634,6 +659,23 @@ run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
 check "render: a reference to a set variable: exits 0"         rc_is 0
 check "render: ...docker/.env is byte-identical"               cmp -s "$WORK/env.before" "$REPO/docker/.env"
 check "render: ...init.sql gets what compose reads, unprinted" bash -c 'grep -q "fake-referenced-password" "$0/configs/postgres/init.sql" && ! grep -q fake-ref "$1/out" "$1/err"' "$REPO" "$WORK"
+# one only compose reads that init.sql cannot take does not stop the deploy: a new one is
+# added after it, as for a missing one
+for row in 'a short KEY: line|N8N_DB_PASSWORD: fake-short\n' \
+           'a short second assignment|A="x" N8N_DB_PASSWORD=fake-short\n' \
+           'a value over several lines|N8N_DB_PASSWORD: "fake-short\nfake-rest-of-the-value"\n' \
+           'a shell variable|N8N_DB_PASSWORD: ${SHLVL}\n'; do
+    rm -f "$REPO/configs/postgres/init.sql"
+    # shellcheck disable=SC2059
+    printf "${pw}${row#*|}" > "$REPO/docker/.env"
+    cp "$REPO/docker/.env" "$WORK/env.before"
+    run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+    check "render, ${row%%|*}: exits 0"                          rc_is 0
+    check "render, ${row%%|*}: the earlier lines are intact"     bash -c 'head -c "$(stat -c %s "$0")" "$1" | cmp -s - "$0"' "$WORK/env.before" "$REPO/docker/.env"
+    check "render, ${row%%|*}: a new password is the last line"  bash -c 'tail -n 1 "$0" | grep -Eqx "N8N_DB_PASSWORD=[0-9a-f]{32}"' "$REPO/docker/.env"
+    check "render, ${row%%|*}: init.sql gets it"                 bash -c 'grep -qF "$(tail -n 1 "$0" | cut -d= -f2)" "$1"' "$REPO/docker/.env" "$REPO/configs/postgres/init.sql"
+    check "render, ${row%%|*}: no value is printed"              bash -c '! grep -Eq "fake-short|[0-9a-f]{32}" "$0/out" "$0/err"' "$WORK"
+done
 
 # A directory where a rendered file belongs (Docker's bind-mount of a missing file).
 fresh_init_repo
@@ -883,6 +925,10 @@ check "driver: ...and reports the manager's last_error"     err_has 'stop failed
 driver_run STUB_STOP_STATUS='{"active_profile": "inference-4gpu", "switching": true, "last_error": null}' LOADOUT_STOP_WAIT=4
 check "driver: a stop that never finishes aborts before apt" bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo (apt|reboot)" "$STUB_DOCKER_LOG"'
 check "driver: ...and says it did not finish"                err_has 'did not report it finished within 4s'
+driver_run STUB_STOP_STATUS='{"active_profile": "inference-4gpu", "switching": true, "last_error": null}' LOADOUT_STOP_WAIT=soon
+check "driver: a LOADOUT_STOP_WAIT that is a word: the default" err_has 'did not report it finished within 420s'
+check "driver: ...with a warning"                            err_has 'LOADOUT_STOP_WAIT is not a number'
+check "driver: ...and the compose stacks are still brought down" log_has 'compose.inference.yml --profile \* down'
 driver_run STUB_STOP_UNREACH=1
 check "driver: manager not running is only a warning"        bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
 check "driver: ...and says so"                               out_has 'Loadout Manager not reachable'
@@ -1537,6 +1583,8 @@ ph deploy-phase07.sh STUB_DOWN=8081 DISABLED_SERVICES=label-studio
 check "phase07: label-studio disabled: exits 0"              rc_is 0
 check "phase07: label-studio disabled: not started"          log_lacks 'up -d.*label-studio'
 check "phase07: label-studio disabled: jupyterlab starts"    log_has 'up -d jupyterlab$'
+check "phase07: label-studio disabled: next steps say it is off" out_has 'Off on this host \(DISABLED_SERVICES'
+check "phase07: label-studio disabled: no login steps"       bash -c '! grep -q "admin@local.dev" "$WORK/out"'
 ph deploy-phase07.sh DISABLED_SERVICES=label-studio STUB_PS=jupyterlab
 check "phase07: disabled + jupyter running: no bare up -d"   log_lacks 'compose.training.yml up'
 ph_env changeme
@@ -1551,10 +1599,14 @@ ph_env
 ph deploy-phase07.sh STUB_DOWN=8888 STUB_PS=jupyterlab
 check "phase07: running with a good token but down: fails"   rc_nonzero
 
-ph validate-phase07.sh DISABLED_SERVICES=label-studio
+ph validate-phase07.sh DISABLED_SERVICES=label-studio STUB_DOWN=8081
 check "validate-phase07: a disabled label-studio is not checked" bash -c '! grep -q "Label Studio container running" "$WORK/out"'
+check "validate-phase07: ...nor its volume or port"          bash -c '! grep -qE "Label Studio (volume mounted|HTTP responding)" "$WORK/out"'
+check "validate-phase07: ...and no manual Label Studio checks" bash -c '! grep -q "Label Studio login works\|from Label Studio UI" "$WORK/out"'
+check "validate-phase07: ...and says so"                     out_has 'Label Studio is in DISABLED_SERVICES; not checked'
 ph validate-phase07.sh
 check "validate-phase07: otherwise it is"                    out_has 'Label Studio container running'
+check "validate-phase07: ...with its manual checks"          out_has 'Label Studio login works'
 
 ph deploy-phase12.sh
 check "phase12: Piper answers: exits 0"                      rc_is 0
@@ -1575,6 +1627,16 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/binph/python3"
 cp "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
 chmod +x "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
 check "phase03: the printed venv command runs"               bash -c '[ -n "$1" ] && PATH="$2:$PATH" bash -c "$1"' _ "$hint" "$WORK/binph"
+rm -f "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+
+sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase04.sh" > "$REPO/scripts/deploy-phase04.sh"
+touch "$REPO/docker/compose.studio.yml"
+mkdir -p "$WORK/data/models/comfyui/checkpoints" "$WORK/data/outputs/comfyui"
+ph deploy-phase04.sh
+check "phase04: exits 0"                                     rc_is 0
+check "phase04: sets up hf-hub before any huggingface-cli"   bash -c '[ "$(grep -m1 -E "ensure_hf_hub|huggingface-cli (download|login)" "$0" | grep -c ensure_hf_hub)" = 1 ]' "$WORK/out"
+hint4=$(sed -n 's/^ *\(source ".*hf-hub.sh" && ensure_hf_hub\)$/\1/p' "$WORK/out")
+check "phase04: prints the same venv command as phase 03"    test "$hint4" = "$hint"
 rm -f "$REPO/docker/.env"
 
 # ══ runbook ═══════════════════════════════════════════════════════════════════

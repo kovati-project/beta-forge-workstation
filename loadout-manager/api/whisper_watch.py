@@ -74,6 +74,8 @@ from . import service_locks
 from . import services as services_api
 from . import voice
 from .activity import log_event
+from .envfile import EnvPendingError
+from .log_limit import warn_occasionally
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +203,9 @@ async def _models():
 def _leak_threshold() -> float:
     try:
         return float(api_access._setting("LOADOUT_WHISPER_LEAK_GB", str(DEFAULT_LEAK_GB)))
-    except ValueError:
+    except ValueError:      # the name only: the value may be anything
+        warn_occasionally(logger, "LOADOUT_WHISPER_LEAK_GB cannot be read as a number; using %s",
+                          DEFAULT_LEAK_GB)
         return DEFAULT_LEAK_GB
 
 
@@ -452,6 +456,12 @@ async def _restart_to_free_memory() -> None:
         busy = _busy(lm, label)
         if busy:
             _held_back(busy)
+            return
+        try:
+            # a Docker SDK restart, so no command is refused for it
+            secrets_api.refuse_if_env_pending()
+        except EnvPendingError:
+            _held_back("a write of docker/.env did not finish")
             return
         if voice.probe_age() is not None or voice.proven():
             return

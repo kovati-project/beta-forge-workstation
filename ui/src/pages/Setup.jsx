@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageHeader } from '../components/PageHeader';
+import { EnvWriteBanner } from '../components/EnvWriteBanner';
 import SetupWizard from '../components/setup/SetupWizard';
 import { setupAPI } from '../utils/setupAPI';
+import { useGpuStatus } from '../hooks/useGpuStatus';
 import './Setup.css';
 
 // /setup sits outside the shell (no top bar), so it renders its own page <h1>
@@ -11,6 +13,9 @@ const SETUP_TITLE = 'First-boot setup';
 
 export function Setup() {
   const navigate = useNavigate();
+  // The wizard writes docker/.env, pulls and activates: /status is polled here
+  // too (the Shell's poll does not run), for the unfinished-write banner.
+  useGpuStatus();
   const [isComplete, setIsComplete] = useState(null);
   const [error, setError] = useState(null);
   // Retry asks again in place; it used to reload the whole app (#288).
@@ -72,6 +77,7 @@ export function Setup() {
   return (
     <>
       <PageHeader title={SETUP_TITLE} hidden />
+      <EnvWriteBanner />
       {content}
     </>
   );

@@ -255,7 +255,7 @@ switch ($Method) {
             "--exclude=__pycache__/",
             "--exclude=.env",
             "--exclude=*.env",
-            "--exclude=.env.bak-*",
+            "--exclude=.env.bak*",
             "--exclude=*.bak-*",
             "--exclude=plan/",
             "--exclude=distro/",

@@ -17,6 +17,9 @@ cd "$REPO_ROOT"
 echo "=== Phase 11: Code Generation ==="
 echo ""
 
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+
 # Verify Phase 06 (Loadout Manager) is running
 echo "Checking Phase 06 (Loadout Manager)..."
 if ! curl -sf http://localhost:8800/health > /dev/null 2>&1; then
@@ -66,6 +69,7 @@ else
     # Start OpenHands service
     echo "Starting OpenHands..."
     remove_orphan openhands ai-codegen
+    ensure_workstation_network
     docker compose -f docker/compose.codegen.yml up -d openhands
     echo "✓ OpenHands container started"
     echo ""

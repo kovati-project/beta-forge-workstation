@@ -142,7 +142,7 @@ def test_gpu_and_loadout_services_are_refused_with_409(stack, name):
     _record(stack, service=name)
     r = _rollback(stack, name)
     assert r.status_code == 409
-    assert "loadout" in r.json()["detail"]["message"]
+    assert "then stop the loadout and activate it again" in r.json()["detail"]["message"]
     assert stack.exec.calls == []
 
 
@@ -263,6 +263,7 @@ def test_rollback_and_update_do_not_overlap(stack):
     try:
         r = _rollback(stack)
         assert r.status_code == 409 and "already running" in r.json()["detail"]["message"]
+        assert r.json()["detail"]["code"] == "busy"
         assert stack.exec.calls == []
         assert stack.client.post("/api/stack/update").status_code == 409
     finally:
@@ -399,7 +400,6 @@ def test_record_is_written_atomically(stack, monkeypatch):
     """A failure while writing leaves the old file intact and no temp files behind."""
     _record(stack)
     before = stack.record_path.read_text()
-    import os as _os
     monkeypatch.setattr(stack.stack.os, "replace",
                         lambda *a: (_ for _ in ()).throw(OSError("disk full")))
     with pytest.raises(OSError):
@@ -444,7 +444,7 @@ def test_lock_is_held_until_a_detached_caddy_apply_finishes(stack, monkeypatch):
     import asyncio
     gate = {}
 
-    async def fake_apply(name, compose_file, report=None):
+    async def fake_apply(name, compose_file, report=None, changing=None):
         if name == "caddy":
             await gate["ev"].wait()
         return ([f"✓ {name} is up to date"], None)

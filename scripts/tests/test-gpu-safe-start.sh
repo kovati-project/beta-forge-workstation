@@ -446,7 +446,18 @@ check "db: authentik-redis is still applied"              up_names '^compose.aut
 for c in postgres qdrant dify-db authentik-postgres; do
     check "db: $c behind is reported"                     out_has "Manual update needed: $c: it does not run"
 done
-check "db: the report gives the backup and the command"   out_has 'backup.sh volumes ; then: docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres'
+# prints_step <container> <compose file> <up arguments>: a line ends in exactly this step
+prints_step() {
+    local line want="Back up first: bash scripts/backup.sh volumes ; then: docker stop -t 60 $1 && docker compose --env-file docker/.env -f docker/$2 up -d $3"
+    while IFS= read -r line; do
+        [[ "$line" != *"$want" ]] || return 0
+    done < "$WORK/out"
+    return 1
+}
+check "db: postgres: backup, stop, recreate"              prints_step postgres compose.storage.yml '--no-deps postgres'
+check "db: qdrant: backup, stop, recreate"                prints_step qdrant compose.storage.yml qdrant
+check "db: dify-db: backup, stop, recreate"               prints_step dify-db compose.agentic.yml '--no-deps dify-db'
+check "db: authentik-postgres: backup, stop, recreate"    prints_step authentik-postgres compose.auth.yml '--no-deps postgres'
 run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE"
 check "db: a current database is not reported as behind"  bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
 check "db: a current database prints nothing about itself" bash -c '! grep -Eq "not recreated|could not be checked" "$0"' "$WORK/out"
@@ -721,7 +732,7 @@ for unknown in STUB_NO_LABEL=1 STUB_LATEST_IMAGE=; do
     run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE" "$unknown"
     check "db: $unknown: says it could not be checked, for both" \
         bash -c '[ "$(grep -Ec "(postgres|qdrant) was not recreated \(database\), and whether it is current could not be checked" "$0")" = 2 ]' "$WORK/out"
-    check "db: $unknown: gives the command"                out_has 'could not be checked. To apply after a backup: docker compose --env-file docker/.env -f docker/compose.storage.yml up -d'
+    check "db: $unknown: gives the command"                out_has 'could not be checked. To apply after a backup: docker stop -t 60 qdrant && docker compose --env-file docker/.env -f docker/compose.storage.yml up -d qdrant'
     check "db: $unknown: claims no change"                 bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
     check "db: $unknown: exits 0"                          rc_is 0
 done
@@ -1853,6 +1864,89 @@ printf 'LOADOUT_API_KEY=%s\n' "$KEY394" >> "$REPO/docker/.env"
 run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING=""
 check "auth off, key in docker/.env: activation works"            bash -c 'grep -qx "/activate/inference-huihui-4gpu auth=yes" "$STUB_AUTH_LOG" && [ "$RC" = 0 ]'
 seed_env
+
+# ── a write of docker/.env that did not finish stops the run (#555 follow-up) ──
+# The fake cat fails part-way through the copy over docker/.env, as a full disk
+# does, so the recovery copy is kept and docker/.env is cut short. Without the
+# stop, later steps (new processes) added new secrets to it and applied stacks.
+echo "an unfinished write of docker/.env"
+mkdir -p "$WORK/badcopy" "$WORK/badmktemp"
+cat > "$WORK/badcopy/cat" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" == *.bak-write-* ]] || exec "$(command -v cat)" "\$@"
+head -c 5 "\$1"
+exit 1
+EOF
+cat > "$WORK/badmktemp/mktemp" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" != *.bak-n8n-* ]] || { echo "mktemp: failed to create file" >&2; exit 1; }
+exec "$(command -v mktemp)" "\$@"
+EOF
+chmod +x "$WORK/badcopy/cat" "$WORK/badmktemp/mktemp"
+BADCOPY="PATH=$WORK/badcopy:$STUB:$PATH"
+env_clean()  { rm -f "$REPO"/docker/.env.bak-*; }
+copies()     { compgen -G "$REPO/docker/.env.bak-write-*" | wc -l; }
+# docker/.env is what the failed copy left: the first 5 bytes, nothing added since
+left_cut()   { [ "$(cat "$REPO/docker/.env")" = "$1" ] && [ "$(copies)" = 1 ]; }
+no_stack()   { ! grep -Eq '\|(up|pull)\|' "$STUB_COMPOSE_LOG"; }
+# every key the pre-flight steps write, but the ones named
+full_env() {
+    local k
+    printf 'FOO=1\n'
+    for k in MCP_AUTH_TOKEN MCP_{FILESYSTEM,BROWSER,CODE_EXEC,FETCH}_TOKEN DIFY_INNER_API_KEY \
+             DIFY_PLUGIN_DAEMON_KEY DIFY_SANDBOX_API_KEY DIFY_REDIS_PASSWORD DIFY_INIT_PASSWORD \
+             JUPYTER_TOKEN LANGFUSE_SALT WEBUI_ADMIN_PASSWORD; do
+        [[ " $* " == *" $k "* ]] || printf '%s=fake-not-a-secret\n' "$k"
+    done
+}
+
+# the write fails in the first, a middle and the last pre-flight step
+for missing in MCP_AUTH_TOKEN JUPYTER_TOKEN WEBUI_ADMIN_PASSWORD; do
+    env_clean; full_env "$missing" > "$REPO/docker/.env"
+    run update.sh "$BADCOPY" STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+    check "update, $missing write fails: exits non-zero"       rc_nonzero
+    check "update, $missing: no stack is pulled or applied"    no_stack
+    check "update, $missing: nothing added to the cut file"    left_cut "FOO=1"
+    check "update, $missing: says it stopped"                  err_has 'Update stopped'
+    check "update, $missing: says how to restore"              err_has '^ +test -s .*\.env\.bak-write-.* && rm '
+    check "update, $missing: not recorded as applied"          state_is aaaaaaa1111
+done
+# the next run, with the copy still there: stops before the pull
+cp "$REPO/docker/.env" "$WORK/env.before"
+run update.sh STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_STATUS_JSON="$NONE"
+check "update, leftover copy: exits non-zero"                  rc_nonzero
+check "update, leftover copy: nothing pulled or applied"       bash -c 'grep -q "nothing was pulled" "$WORK/err" && ! grep -q "Updated:" "$WORK/out"'
+check "update, leftover copy: docker/.env as it was"           env_unchanged
+check "update, leftover copy: names it and the restore"        err_has '^ +test -s .*\.env\.bak-write-.* && rm '
+check "update, leftover copy: no value is printed"             bash -c '! grep -q fake-not-a-secret "$WORK/out" "$WORK/err"'
+# a copy equal to docker/.env (run stopped after the copy) does not block
+env_clean; full_env > "$REPO/docker/.env"; cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-same01"
+run update.sh STUB_CHANGED="docker/compose.voice.yml" STUB_CONTAINERS="piper" STUB_STATUS_JSON="$NONE"
+check "update, identical copy: exits 0, applies"               bash -c '[ "$RC" = 0 ] && grep -q "compose.voice.yml|up" "$STUB_COMPOSE_LOG"'
+check "update, identical copy: removed"                        test "$(copies)" = 0
+
+env_clean; full_env JUPYTER_TOKEN > "$REPO/docker/.env"
+run start-all.sh "$BADCOPY" STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "start-all, write fails: exits non-zero, starts nothing" bash -c '[ "$RC" != 0 ] && ! grep -Eq "\|(up|pull)\|" "$STUB_COMPOSE_LOG"'
+check "start-all: nothing added to the cut file"               left_cut "FOO=1"
+env_clean; full_env JUPYTER_TOKEN > "$REPO/docker/.env"
+run deploy-phase07.sh "$BADCOPY" STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "phase07, write fails: exits non-zero, starts nothing"   bash -c '[ "$RC" != 0 ] && ! grep -Eq "\|up\|" "$STUB_COMPOSE_LOG"'
+check "phase07: nothing added to the cut file"                 left_cut "FOO=1"
+env_clean; full_env WEBUI_ADMIN_PASSWORD > "$REPO/docker/.env"
+run deploy-phase05.sh "$BADCOPY" STUB_STATUS_JSON="$NONE"
+check "phase05, write fails: exits non-zero, starts nothing"   bash -c '[ "$RC" != 0 ] && ! grep -Eq "\|up\|" "$STUB_COMPOSE_LOG"'
+
+# the n8n line cannot be removed (no file can be made): warned, the run goes on
+env_clean; printf '{"encryptionKey":"abc123"}' > "$N8N_CONFIG_FILE"
+for script in update.sh start-all.sh; do
+    { full_env; echo N8N_ENCRYPTION_KEY=abc123; } > "$REPO/docker/.env"
+    run "$script" PATH="$WORK/badmktemp:$STUB:$PATH" STUB_CHANGED="docker/compose.voice.yml" \
+        STUB_CONTAINERS="piper" STUB_STATUS_JSON="$NONE"
+    check "$script, n8n temp file fails: goes on and applies"  bash -c '[ "$RC" = 0 ] && grep -q "|up|" "$STUB_COMPOSE_LOG"'
+    check "$script, n8n temp file fails: says the line stays"  err_has 'N8N_ENCRYPTION_KEY was not removed'
+done
+n8n_clean
 
 # ── container_running under pipefail ──────────────────────────────────────────
 # `docker ps | grep -q` died of SIGPIPE under pipefail when the output was larger

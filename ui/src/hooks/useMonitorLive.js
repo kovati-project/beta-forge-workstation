@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from 'react';
 import { getContainerMetrics, getGPUMetrics } from '../utils/monitorAPI';
 import { systemMetricsPoll } from './useSystemMetrics';
+import { SLOW_POLL_TIMEOUT_MS } from '../utils/poll';
 import { usePoll } from './usePoll';
 
 const GPU_POLL_MS = 5000;
@@ -19,15 +20,15 @@ export function useMonitorLive() {
   const sys = useSyncExternalStore(systemMetricsPoll.subscribe, systemMetricsPoll.getSnapshot);
   const system = sys.error ? {} : sys.data;
 
-  usePoll(async ({ active }) => {
-    const data = await getGPUMetrics();
+  usePoll(async ({ active, signal }) => {
+    const data = await getGPUMetrics({ signal });
     if (active()) setGpu(data);
   }, GPU_POLL_MS);
 
-  usePoll(async ({ active }) => {
-    const data = await getContainerMetrics();
+  usePoll(async ({ active, signal }) => {
+    const data = await getContainerMetrics({ signal });
     if (active()) setContainers(data);
-  }, HOST_POLL_MS);
+  }, HOST_POLL_MS, { timeoutMs: SLOW_POLL_TIMEOUT_MS }); // Prometheus, then Docker
 
   return { gpu, system, containers };
 }

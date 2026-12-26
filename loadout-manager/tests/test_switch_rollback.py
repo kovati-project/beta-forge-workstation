@@ -176,8 +176,8 @@ def test_gate_accepts_room_for_the_assigned_gpu(lm):
 def test_assigned_gpu_that_is_not_visible_is_refused(lm, monkeypatch):
     profile = dict(lm.profiles["inference-pair-a"])
     profile["gpu_assignment"] = {**profile["gpu_assignment"], "vllm-embed": ["7"]}
-    reason = lm.main._check_vram("inference-pair-a", profile, lm.main.get_gpu_telemetry(),
-                                 outgoing_running=False)
+    reason = lm.main.activation_gates._check_vram("inference-pair-a", profile, lm.main.get_gpu_telemetry(),
+                                                  outgoing_running=False)
     assert reason and "[7]" in reason
 
 
@@ -276,6 +276,7 @@ def test_config_update_is_refused_while_switching(lm, cfg):
     lm.state["switching"] = True
     r = cfg.client.patch("/api/config/HUGGINGFACE_TOKEN", json={"value": "new"})
     assert r.status_code == 409
+    assert r.json()["detail"]["code"] == "busy"
     assert cfg.env_file.read_text() == "HUGGINGFACE_TOKEN=old\n"     # nothing saved
     assert cfg.exec.calls == []
     lm.state["switching"] = False

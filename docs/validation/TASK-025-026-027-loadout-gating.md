@@ -1,7 +1,106 @@
 # TASK-025 / TASK-026 / TASK-027 (+ TASK-013 backend) — Loadout Manager switching gates
 
+**Re-checked 2026-12-25 against main at `ac67cdd`, from code only.** No host, docker or GPU
+was touched. "Fixed" means fixed in code and covered by the mocked tests, not validated on the
+workstation. The current status is in the next section; everything from "Original findings" on
+is kept as history.
+
 **Issues:** #15 (VRAM conflict gate), #16 (training-vs-inference incompatibility gate),
-#17 (switch tears down previous services), #8 (switching-state flag, backend side)
+#17 (switch tears down previous services), #8 (switching-state flag, backend side).
+All four were still open on 2026-12-25 (label `needs:profile-switch`).
+
+## Current status (2026-12-25)
+
+Line numbers are `loadout-manager/main.py` at `ac67cdd` unless another file is named.
+
+| Item | Status | Fixed by | Code on main |
+|------|--------|----------|--------------|
+| BUG-1 incompatibility not enforced | Fixed | #88 | `_incompatible` 876, `_check_incompatibility` 882, `validate_activation` 994; `list_loadouts` 1521 (`main.py:287` in the original finding) is no longer the only reader |
+| BUG-2a one-way declarations | Fixed | #88 | `profiles.yaml` has none; the check reads both directions anyway (876) |
+| BUG-2b `compatible_with` pair sharing GPU0 | Fixed | #88 | no built-in profile declares `compatible_with` |
+| BUG-3 free VRAM summed over all GPUs | Fixed | #88, then per GPU in #112 | `_check_vram` 903, `_gpu_needs` 841 |
+| BUG-4 gate ran before teardown | Fixed | #88; rollback added in #341 | capacity pre-check in `_check_vram`; re-check in `_start_profile` 1206; `_roll_back` 1273 |
+| BUG-5 profiles without `vram_required_gb` | Fixed | #88 | every profile in `profiles.yaml` declares it |
+| BUG-6 scheduler bypassed the gate | Fixed | #88 | `scheduler_loop` 2283 calls `validate_activation` |
+| BUG-7 failed `down` ignored | Fixed | #88; `--profile '*'` in #112 | `stop_all_services` 1124; `do_switch` 1316 aborts on failures |
+| BUG-8 failed `up` left orphans | Fixed | #88; rollback in #341 | `_start_profile` 1206, `_roll_back` 1273, `last_error` |
+| BUG-9 `idle` could not be activated | Fixed | #88 | `_start_profile` returns before `up` when `services` is empty |
+| BUG-10 blocking docker calls | Fixed | #71 | `_run_blocking` 1042 |
+| BUG-11 two activations both accepted | Fixed | #71 | `_claim_switch` 701, `_claim_activation` 1577 |
+| Observation: `active_profile` shows the outgoing profile during a switch | Fixed | #88; `phase` added in #341 | `do_switch` clears it at 1405, after teardown succeeds |
+| Observation: 96 GB profiles need every byte | Fixed in code; **needs a host check** | #88 (driver reserve), #193 (vLLM utilization) | `_vram_reserve_per_gpu` 761, `_vllm_gpu_fractions` 794 |
+| Observation: GPU overlap not declared incompatible | Fixed (no issue) | - | `test_every_built_in_pair_that_shares_a_gpu_declares_it` checks every built-in pair |
+| Minor: GiB values labelled `_gb` | **Still open** (no issue) | - | `api/gpu.py` 102-104 divides by `1024**3` |
+| Real `compose` command lines, partial-start behaviour, real NVML figures, switching on hardware | **Needs a host check** | - | only partly covered by the host checklists on #75 and #220; tracked by #15, #16, #17 and #8 (open, `needs:profile-switch`) |
+
+Notes on the open and changed items:
+
+- **GPU overlap.** `image-studio` now lists `inference-pair-a` and `training-unsloth`, and they
+  list it, so a direct switch is refused until the active loadout is stopped. Custom loadouts get
+  this automatically (`api/custom_loadouts.py`); for the built-ins a test checks every pair.
+  The third pair in the original row (`inference-small`/`image-studio`) is gone with that
+  profile. `vllm-embed` on GPU1 is still outside `inference-pair-a.exclusive_gpus`, but the
+  VRAM gate now counts it (`_check_vram`, `shared`).
+- **GiB labels.** No effect on the gate. It compares NVML figures, which are GiB, with numbers
+  it treats as GiB too. On a GPU whose services are all vLLM (whisper aside) it asks for
+  `--gpu-memory-utilization` x that GPU's total memory, plus whisper's fixed share there. That
+  needs a readable number: with a `${VAR}` value or an unreadable compose file
+  (`_vllm_gpu_fractions`), the GPU is treated like the others. On the other `exclusive_gpus` it
+  asks for an even share of `vram_required_gb`, less the driver
+  reserve (`_gpu_needs`). Only the `_gb` names are imprecise.
+- **What changed since the 2026-11-14 fix section at the end.** A switch that fails after
+  teardown (VRAM refusal or failed `up`) now starts the previous profile again (#341), so the
+  "trade-off" and "`active_profile` is `null`" wording there applies only when there was
+  nothing to roll back to or the rollback also failed. `/stop` no longer returns 502 on a
+  failed teardown: since #341 it runs in the background (`main.py` 1671-1680), answers 200
+  `{"status": "stopping"}`, and reports the failure in `last_error` (`do_stop` 1646).
+- **When the previous profile is not started again** (`do_switch`, `_roll_back`):
+  - The switch is refused before teardown (profile cannot be loaded or planned, a `docker/.env`
+    write is unfinished, or the disabled services cannot be verified): nothing was stopped.
+  - Teardown partly fails: the new profile is not started, and the previous one stays recorded
+    as active, although some of it may be stopped.
+  - The new profile's `up` fails and so does the cleanup `down`: the new profile is recorded as
+    active, and nothing is started on top of it.
+  - Nothing was running before the switch (no active profile, or one with no services, such as
+    `idle`).
+  - The previous profile is no longer defined.
+  - A `docker/.env` write is unfinished by the time of the rollback.
+  - An unexpected error outside the handled start failures: no rollback, and the state records
+    nothing as running.
+  - The Loadout Manager restarts or dies mid-switch: nothing is rolled back. Once teardown is
+    done the saved state records nothing running (before that, still the previous profile). At
+    start it may adopt a loadout whose services are running (`reconcile_state`).
+
+  A rollback that is attempted can itself fail; `last_error` then says so. It leaves out the
+  services in `DISABLED_SERVICES` as read when the switch began; if that read failed, it leaves
+  out every optional service.
+- **Profiles.** `inference-small` no longer exists (vLLM migration, on main since #106). There
+  are 13 built-in profiles now, not 11: see `loadout-manager/profiles.yaml`.
+- **UI.** `ui/src/components/ProfileGrid.jsx` 136-141 decides incompatibility, symmetrically,
+  like the backend. `ProfileCard.jsx` then dims the card, adds a lock badge and hover text,
+  and disables its **Activate** button (also disabled on the active loadout and during a
+  switch). Incompatibility does not disable a custom loadout's Edit and Delete buttons. The
+  card's VRAM line with its check or cross (`VramCheck`) disables nothing: it sums free memory
+  over the loadout's GPUs, not per GPU, so it can disagree with the backend's answer.
+- **Coverage of #75** (the deploy issue). This page covers only the code side of one host item
+  there: "profile switching end to end, including the 96 GB profiles and the 0.5 GiB/GPU
+  reserve (#88)" (comment of 2026-11-15). That test is not done here. Nothing else in #75
+  (the deploy itself, password rotation, UFW, API authentication, backup timer) is covered.
+- **Teardown today** is `docker compose --profile '*' down --remove-orphans` for each of the
+  three files in `MANAGED_COMPOSE_FILES`; starting is one `up -d` per compose file, after a
+  best-effort `pull` while the old profile is still running.
+
+Mocked tests run for this re-check (Linux, no host): `test_vram_gate.py`,
+`test_vram_gate_vllm_and_whisper.py`, `test_incompatibility_gate.py`,
+`test_switch_teardown.py`, `test_switch_rollback.py`, `test_switch_compose_invocation.py`,
+`test_event_loop_274.py`, `test_docs_stale_facts_386.py`: 237 passed.
+
+---
+
+## Original findings (history)
+
+Written before the fixes above. Profile names, counts, line numbers and "defect" wording
+describe the code at that time.
 
 **Result: MIXED — validated by mocked test, not against the live workstation.**
 
@@ -12,7 +111,10 @@
 | TASK-027 teardown on switch | #17 | **PASS with defects** — order and state are right on the happy path; failed stop/start handling is not |
 | TASK-013 `switching` flag (backend) | #8 | **PASS** for flag logic (never stuck); was not observable by polling during a switch (BUG-10, fixed 2026-10-16 with BUG-11) |
 
-## How this was tested
+### How this was tested
+
+*Today: the `xfail` markers for BUG-1 to BUG-11 are gone and these are plain tests; the counts
+below are the original ones.*
 
 `loadout-manager/tests/` (pytest, 102 tests): `python -m pytest loadout-manager/tests -q`
 
@@ -35,7 +137,7 @@ Mocking (all in `tests/conftest.py`):
 - State and schedule files are redirected to a temp dir. Nothing touches `/data`.
 - Assertions are on status codes and "was anything started / stopped", never on message text.
 
-### What this cannot prove
+#### What this cannot prove
 
 - That real `docker compose` accepts the exact command lines (`up -d --remove-orphans <svc>`).
 - BUG-9 (idle) models `docker compose up` with no `-f` and no compose file in cwd as exit 1.
@@ -47,7 +149,7 @@ Mocking (all in `tests/conftest.py`):
 - Anything about the UI beyond reading `ProfileCard.jsx`/`ProfileGrid.jsx`.
 - Real timings, load, or multi-worker deployments.
 
-## 1. VRAM gate (#15 / TASK-025)
+### 1. VRAM gate (#15 / TASK-025)
 
 Gate lives in `activate_profile` (`main.py`): if `vram_required_gb` is present, sum
 `vram_free_gb` over **all** GPUs and return 409 if below the requirement.
@@ -81,7 +183,7 @@ forever. Worth measuring on the host (`nvidia-smi` free on an idle card) before 
 Minor: `get_gpu_info` divides by `1024**3` but labels the result `_gb`; the YAML requirements
 are presumably GB. On 24 GB cards the units differ by ~7%.
 
-## 2. Incompatibility gate (#16 / TASK-026)
+### 2. Incompatibility gate (#16 / TASK-026)
 
 **Key finding: `incompatible_with` is exposed as data only. Nothing in `main.py` or `api/`
 reads it except `list_loadouts` (`main.py:287`).** The only "enforcement" is client-side:
@@ -127,7 +229,7 @@ sensible reading, subject to BUG-4.
 `incompatible_with` plus any `exclusive_gpus` overlap, evaluate it in the same shared
 `validate_activation()` used by the endpoint and scheduler, return 409.
 
-## 3. Teardown on switch and the `switching` flag (#17 / TASK-027, #8 / TASK-013)
+### 3. Teardown on switch and the `switching` flag (#17 / TASK-027, #8 / TASK-013)
 
 Passing (happy path):
 
@@ -167,7 +269,7 @@ reports the *outgoing* profile, even though its stacks were already stopped. A U
 "A active, switching" is momentarily untrue. Consider reporting `active_profile: null` (or a
 `switching_to` field) once teardown begins.
 
-## Findings summary
+### Findings summary
 
 1. **#16 incompatibility gate does not exist server-side.** Highest-severity item; only the
    UI hides the buttons.
@@ -189,7 +291,7 @@ Test-to-source coupling (so a refactor knows what these tests depend on): routes
 / `create_task` / `to_thread`; `main.stop_all_services`; `main.STATE_PATH`, `load_state`, `scheduler_loop`, `schedule`, `_last_fired`,
 `datetime`, `_ws_clients`. Message strings are deliberately not asserted.
 
-## Verdict
+### Verdict
 
 #16 fails (not implemented), #15 is partial, #17 and the #8 backend flag pass their core
 behaviour but with 5 defects around failure handling and loop blocking. None of this was
@@ -197,7 +299,7 @@ exercised on the live workstation: the mock results justify the proposed fixes b
 hardware smoke test (activate each profile from each other, with a deliberate `down`
 failure and a deliberate port conflict on `up`) is still required to close the issues.
 
-## Fixes for BUG-1 to BUG-9 (2026-11-14, branch `fix/loadout-gating`)
+### Fixes for BUG-1 to BUG-9 (2026-11-14, branch `fix/loadout-gating`, PR #88)
 
 Mocked suite after the fix and the review follow-up: `300 passed, 16 xfailed` (was `245 passed, 42 xfailed`; the
 remaining xfails are OPS/SET/UI items outside this document). Still **not** run on the host.
@@ -229,7 +331,8 @@ remaining xfails are OPS/SET/UI items outside this document). Still **not** run 
   telemetry is down, not limited otherwise.
 - **Teardown (BUG-7).** `stop_all_services()` returns the stacks it could not stop (non-zero
   exit, timeout, exception). A switch then aborts before `up` with state unchanged and
-  `last_error` set; `/stop` returns 502.
+  `last_error` set; `/stop` returns 502. *[Annotation 2026-12-25: no longer true of `/stop`
+  since #341, see "Current status".]*
 - **Failed start (BUG-8).** A failed or timed-out `up` is followed by `stop_all_services()`;
   `last_error` records the failure. `last_error` is in `/status` and the `/ws` events.
 - **idle (BUG-9).** A profile with no services issues no `up` at all and becomes the active

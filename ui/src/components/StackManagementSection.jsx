@@ -1,11 +1,16 @@
 import { Fragment, useState } from 'react';
 import { getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
+import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useDialogs } from '../hooks/useDialogs';
-import { useInFlight } from '../hooks/useInFlight';
+import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
+import { lateNote, usePageActions } from '../hooks/usePageActions';
+import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
+import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
 import './StackManagementSection.css';
 
 // Start of an update stream line about a database to recreate by hand
@@ -20,10 +25,13 @@ export function StackManagementSection({ isAppliance }) {
   const [updateLines, setUpdateLines] = useState([]);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [busy, setBusy] = useState(null);  // an update refused because one runs
   const { confirm } = useDialogs();
-  const rollingBack = useInFlight();
-  // Per service: what a rollback in flight is waiting for (a database).
-  const [rollbackProgress, setRollbackProgress] = useState({});
+  // One banner per rollback outcome: several can arrive together.
+  const [rollbackResults, setRollbackResults] = useState([]);
+  // the status regions come with the loaded section
+  const announce = useLiveRegionReady(!loading);
+  const quietResults = announce ? rollbackResults.filter((r) => r.tone !== 'error') : [];
 
   // Databases the update pulled a new image for but never recreates (#233).
   const manualLines = updateLines
@@ -40,6 +48,13 @@ export function StackManagementSection({ isAppliance }) {
     setLoading(false);
   });
 
+  // A reload that replaces the table with "Unavailable" says so.
+  const failed = useDeliveredFailure();
+  const reloadAndTell = async () => {
+    await reload();
+    failed.deliver('images');
+  };
+
   const handleUpdateAll = async () => {
     if (updating) return;
     if (!(await confirm({
@@ -52,6 +67,8 @@ export function StackManagementSection({ isAppliance }) {
     setUpdateLines(['Starting update process...']);
     setError(null);
     setNotice(null);
+    setBusy(null);
+    setRollbackResults([]);
 
     try {
       const response = await updateAllServices();
@@ -62,6 +79,8 @@ export function StackManagementSection({ isAppliance }) {
         setError('Update failed: the stream ended without a result');
       } else if (last === 'Update complete') {
         setNotice('Update complete.');
+      } else if (isBusyRefusal(new Error(last))) {
+        setBusy(busyText(new Error(last)));
       } else if (last.startsWith('Update finished with')) {
         setError(last);
       } else {
@@ -70,15 +89,41 @@ export function StackManagementSection({ isAppliance }) {
 
       // Reload images, whatever the outcome: some services may have been updated
       await reload();
+      failed.deliver('images');
     } catch (err) {
-      setError(`Update failed: ${err.message}`);
+      if (isBusyRefusal(err)) {
+        setBusy(busyText(err));
+        setUpdateLines([]);  // nothing was started
+      } else {
+        setError(`Update failed: ${err.message}`);
+      }
     } finally {
       setUpdating(false);
     }
   };
 
+  // A rollback is kept outside the page (utils/serviceActions.js), so it is still
+  // busy, and its outcome still shown, after leaving and coming back.
+  const rollbacks = usePageActions('rollback', async (outcome, late) => {
+    const { id, name, value: result, error: failure } = outcome;
+    let tone = 'success';
+    let text;
+    if (!failure) {
+      text = `${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`;
+    } else if (isBusyRefusal(failure)) {
+      tone = 'warning';
+      text = busyText(failure, name);
+    } else {
+      tone = 'error';
+      text = `Rollback failed: ${namingService(name, failure.message)}`;
+    }
+    setRollbackResults((prev) => [...prev, { id, tone, text: text + lateNote(outcome, late) }]);
+    if (!failure) await reloadAndTell();
+  });
+  const rollingBack = (serviceName) => isPageActionRunning(rollbacks, 'rollback', serviceName);
+
   const handleRollback = async (serviceName) => {
-    if (rollingBack.isBusy(serviceName)) return;
+    if (rollingBack(serviceName)) return;
     if (!(await confirm({
       title: `Roll back ${serviceName}?`,
       message: 'It is recreated from its previous image.',
@@ -86,20 +131,12 @@ export function StackManagementSection({ isAppliance }) {
       danger: true,
     }))) return;
 
-    await rollingBack.run(serviceName, async () => {
-      setError(null);
-      setNotice(null);
-      const showProgress = (line) => setRollbackProgress((prev) => ({ ...prev, [serviceName]: line }));
-      try {
-        const result = await rollbackService(serviceName, showProgress);
-        setNotice(`${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`);
-        await reload();
-      } catch (err) {
-        setError(`Rollback failed: ${err.message}`);
-      } finally {
-        showProgress(null);
-      }
-    });
+    setError(null);
+    setNotice(null);
+    setBusy(null);
+    setRollbackResults([]);
+    await runPageAction('rollback', serviceName,
+      (onProgress, signal) => rollbackService(serviceName, onProgress, signal));
   };
 
   if (loading) {
@@ -122,7 +159,18 @@ export function StackManagementSection({ isAppliance }) {
   return (
     <div className="stack-section">
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {notice && <div className="success-banner" role="status">{notice}</div>}
+      <LiveStatus className="success-banner">{notice}</LiveStatus>
+      <LiveStatus className="warning-banner">{busy}</LiveStatus>
+      {/* Rollback outcomes: the failures first, each an alert. The region for the
+          others is not atomic, so only the one just added is read. */}
+      {rollbackResults.filter((r) => r.tone === 'error').map(({ id, text }) => (
+        <div key={id} className="error-banner" role="alert">{text}</div>
+      ))}
+      <div role="status" aria-atomic="false" className={quietResults.length ? 'stack-results' : 'live-empty'}>
+        {quietResults.map(({ id, tone, text }) => (
+          <div key={id} className={`${tone}-banner`}>{text}</div>
+        ))}
+      </div>
       {manualLines.length > 0 && (
         <div className="warning-banner" role="alert">
           <strong>Databases not recreated, manual update needed</strong>
@@ -140,7 +188,7 @@ export function StackManagementSection({ isAppliance }) {
         {updating ? '⟳ Updating images...' : 'Update Images'}
       </button>
       {' '}
-      <RefreshButton onClick={reload} refreshing={refreshing} disabled={updating} what="image list" />
+      <RefreshButton onClick={reloadAndTell} refreshing={refreshing} disabled={updating} what="image list" />
 
       {updateLines.length > 0 && (
         <div className="update-progress">
@@ -148,7 +196,7 @@ export function StackManagementSection({ isAppliance }) {
         </div>
       )}
 
-      {imagesError && <Unavailable what="image list" reason={imagesError} />}
+      {imagesError && <Unavailable key={failed.key('images')} role={failed.role('images')} what="image list" reason={imagesError} />}
 
       {!imagesError && (
       <table className="stack-table">
@@ -181,19 +229,19 @@ export function StackManagementSection({ isAppliance }) {
                       <button
                         className="rollback-btn"
                         onClick={() => handleRollback(image.service)}
-                        disabled={rollingBack.isBusy(image.service)}
+                        disabled={rollingBack(image.service)}
                         title="Roll back to the previous image"
                         aria-label={`Roll back ${image.service}`}
                       >
-                        {rollingBack.isBusy(image.service) ? 'Rolling back…' : 'Roll back'}
+                        {rollingBack(image.service) ? 'Rolling back…' : 'Roll back'}
                       </button>
                     )}
                   </td>
                 </tr>
-                {rollbackProgress[image.service] && (
+                {pageActionProgress(rollbacks, 'rollback', image.service) && (
                   <tr className="rollback-progress">
                     <td colSpan="4">
-                      <div role="status">{rollbackProgress[image.service]}</div>
+                      {pageActionProgress(rollbacks, 'rollback', image.service)}
                     </td>
                   </tr>
                 )}
@@ -203,6 +251,14 @@ export function StackManagementSection({ isAppliance }) {
         </tbody>
       </table>
       )}
+
+      {/* Says the progress lines shown in the table. A region in a row of its own
+          would arrive with its text, and an empty row would take space. */}
+      <div role="status" aria-atomic="false" className="rollback-announcer live-empty">
+        {announce && images.map(({ service }) => (
+          <div key={service}>{pageActionProgress(rollbacks, 'rollback', service)}</div>
+        ))}
+      </div>
     </div>
   );
 }

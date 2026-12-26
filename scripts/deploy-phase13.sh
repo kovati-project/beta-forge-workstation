@@ -33,6 +33,9 @@ CADDY_COMPOSE="$REPO_ROOT/docker/compose.caddy.yml"
 echo "=== Phase 13: Security Hardening ==="
 echo ""
 
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+
 # Verify dependencies
 echo "Checking dependencies..."
 
@@ -49,6 +52,18 @@ sudo mkdir -p /data/authentik/{postgres,redis,media,custom-templates}
 # Not recursive: /data/authentik/postgres is PGDATA, which PostgreSQL keeps at 0700
 # (it refuses to start on a group/world-readable data directory) (#291).
 sudo chmod 755 /data/authentik
+# The server and worker run as uid 1000 (the image's `authentik` user; no `user:` in
+# compose.auth.yml, and cap_drop ALL), so they cannot write a root-owned /media.
+# Only an empty directory is re-owned, never recursively: one with files keeps its
+# owner. -H: an operator's symlink to another disk is looked into, not taken as empty.
+for _dir in /data/authentik/media /data/authentik/custom-templates; do
+    _entry="$(sudo find -H "$_dir" -mindepth 1 -maxdepth 1 -print -quit)"
+    if [ -z "$_entry" ]; then
+        sudo chown 1000:1000 "$_dir"
+    elif [ "$(sudo stat -L -c %u "$_dir")" != 1000 ]; then
+        warn "$_dir has files and is not owned by uid 1000 (Authentik); owner left as is. See docs/troubleshooting-runbook.md, \"Authentik cannot save uploads or read custom templates\"."
+    fi
+done
 echo "✓ Authentik directories created"
 echo ""
 
@@ -169,7 +184,9 @@ if [ -f "$CADDY_SRC" ]; then
         # compose project is reported (remove_orphan explains it) and left alone,
         # instead of aborting the phase under `set -e` after Authentik started.
         if remove_orphan caddy ai-caddy; then
-            if docker compose -f "$CADDY_COMPOSE" up -d; then
+            if ! ensure_workstation_network; then
+                echo "⚠ Caddy not started: the ai-workstation network is missing — fix that and re-run"
+            elif docker compose -f "$CADDY_COMPOSE" up -d; then
                 echo "✓ Caddy started"
                 if [ -n "$CADDY_WAS_RUNNING" ] && [ "$CADDY_CHANGED" -eq 1 ]; then
                     if docker exec caddy caddy reload --config /etc/caddy/Caddyfile > /dev/null 2>&1; then
@@ -216,8 +233,7 @@ echo ""
 echo "2. Audit existing services for security:"
 echo "   bash scripts/security-hardening-audit.sh"
 echo ""
-echo "3. Configure Authentik applications (manual):"
-echo "   Visit http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
+echo "3. Set up Authentik (manual; steps 1 and 2 under \"Next steps\" below)"
 echo ""
 
 # Firewall: scripts/setup-ufw.sh adds the SSH allow rules before it enables UFW
@@ -249,13 +265,15 @@ echo "   Visit: http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
 echo "   Create admin account"
 echo "   Log in with your credentials"
 echo ""
-echo "2. Configure Applications in Authentik:"
-echo "   Admin → Applications → Create:"
-echo "   - Open WebUI (OAuth2/OIDC, launch URL: https://webui.ai.local/)"
-echo "   - Grafana (OAuth2/OIDC, launch URL: https://ai.local/grafana)"
-echo "   - n8n (OAuth2/OIDC, launch URL: https://ai.local/n8n)"
-echo "   - JupyterLab (OAuth2/OIDC, launch URL: https://ai.local/jupyter)"
-echo "   - Loadout Manager (OAuth2/OIDC)"
+echo "2. Set up forward auth in Authentik:"
+echo "   One proxy provider and one application cover every app: Caddy asks Authentik"
+echo "   before it passes a request on (forward auth). No OAuth2 provider per app."
+echo "   - Applications → Providers → Create → Proxy Provider, 'Forward auth (domain level)':"
+echo "     Authentication URL https://ai.local, cookie domain ai.local"
+echo "   - Applications → Applications → Create: any name, with that provider"
+echo "   - Applications → Outposts → authentik Embedded Outpost → Edit: select the application"
+echo "   Then docs/runbooks/authentik-https.md (login address) and"
+echo "   docs/runbooks/caddy-subpaths.md (names the clients need)."
 echo ""
 echo "3. User Groups (created automatically):"
 echo "   configs/authentik/blueprints/kovati-rbac-groups.yaml creates the"

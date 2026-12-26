@@ -33,13 +33,23 @@ def is_4xx(resp):
 
 # Pairs must not be declared incompatible: the incompatibility gate (#16)
 # refuses those before any teardown (see test_incompatibility_gate.py).
+def _undeclared(lm, monkeypatch, name):
+    """``name`` without any incompatibility, for a case no two built-ins offer."""
+    profiles = lm.main.load_profiles()
+    for other, p in profiles.items():
+        p["incompatible_with"] = [] if other == name else [n for n in p.get("incompatible_with", []) if n != name]
+    monkeypatch.setattr(lm.main, "load_profiles", lambda: profiles)
+
+
 @pytest.mark.parametrize("a,b", [
     ("inference-pair-b", "training-unsloth"),    # inference -> training
     ("training-unsloth", "inference-pair-b"),    # training  -> inference
     ("image-studio", "training-unsloth"),        # 2-compose-file outgoing profile
     ("inference-pair-a", "inference-pair-b"),    # multi-service outgoing profile
 ])
-def test_switch_stops_previous_stacks_before_starting_the_new_profile(lm, a, b):
+def test_switch_stops_previous_stacks_before_starting_the_new_profile(lm, monkeypatch, a, b):
+    if a == "image-studio":        # the only built-in with two files; it clashes with every other one
+        _undeclared(lm, monkeypatch, a)
     lm.make_active(a)
     r = lm.activate(b)
     assert r.status_code == 200, r.text
@@ -183,7 +193,7 @@ def test_failed_switch_can_be_retried(lm):
 @pytest.mark.parametrize("mode", ["up_nonzero_rc", "up_timeout"])
 def test_failed_start_triggers_cleanup_of_partially_started_services(lm, mode):
     FAILURES[mode](lm.docker)
-    lm.activate("dual-stack")
+    lm.activate("inference-huihui-fp8-dual")
     (up,) = lm.docker.starts
     cleanup = [c for c in lm.docker.downs if c.seq > up.seq]
     assert cleanup, "state was reset to 'nothing running' but no `down` followed the failed `up`"
@@ -219,11 +229,11 @@ def test_failed_start_with_failed_cleanup_keeps_the_new_profile_recorded(lm):
             return subprocess.CompletedProcess(c.cmd, 1, "", "cannot stop container")
     lm.docker.rules.append(cleanup_down_fails)
 
-    assert lm.activate("dual-stack").status_code == 200
+    assert lm.activate("inference-huihui-fp8-dual").status_code == 200
     (up,) = lm.docker.starts
     assert [c for c in lm.docker.downs if c.seq > up.seq], "cleanup must be attempted"
-    assert lm.state["active_profile"] == "dual-stack"
-    assert lm.state["running_services"] == lm.profiles["dual-stack"]["services"]
+    assert lm.state["active_profile"] == "inference-huihui-fp8-dual"
+    assert lm.state["running_services"] == lm.profiles["inference-huihui-fp8-dual"]["services"]
     assert lm.state["last_error"]
     assert lm.state["switching"] is False
     # ...so the incompatibility gate still sees it as running.
@@ -348,6 +358,7 @@ def test_no_docker_call_runs_on_the_event_loop(lm):
 def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
     """Every NVML read a request or the switch makes happens in a worker thread:
     the activation gate, the post-teardown VRAM check, /status and /health."""
+    from api import gpu as gpu_api
     real = lm.main.read_gpu_telemetry
     reads = []
 
@@ -361,7 +372,7 @@ def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
 
     monkeypatch.setattr(lm.main, "read_gpu_telemetry", spy)
     # /status and /health read through api/gpu.py's cached_gpu_telemetry (#274).
-    monkeypatch.setattr(lm.main.gpu_api, "read_gpu_telemetry", spy)
+    monkeypatch.setattr(gpu_api, "read_gpu_telemetry", spy)
     lm.make_active("inference-pair-b")
     assert lm.activate("training-unsloth").status_code == 200   # gate + post-teardown check
     assert lm.client.get("/status").status_code == 200
@@ -413,12 +424,15 @@ def test_activate_while_switching_flag_set_is_409_and_starts_nothing(lm):
     lm.state["switching"] = True
     r = lm.activate("inference-pair-a")
     assert r.status_code == 409
+    assert r.json()["detail"] == {"message": "Profile switch already in progress", "code": "busy"}
     assert lm.docker.calls == []
 
 
 def test_stop_while_switching_is_409(lm):
     lm.state["switching"] = True
-    assert lm.client.post("/stop").status_code == 409
+    r = lm.client.post("/stop")
+    assert r.status_code == 409
+    assert r.json()["detail"] == {"message": "Profile switch in progress", "code": "busy"}
     assert lm.docker.calls == []
 
 

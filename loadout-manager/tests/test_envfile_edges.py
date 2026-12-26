@@ -192,6 +192,12 @@ def test_what_compose_accepts_after_a_closing_quote_is_not_refused(tmp_path, res
     assert _set(tmp_path, before, {"K": "new"}) == b'A="x"' + rest + b"\nK=new\n"
 
 
+@pytest.mark.parametrize("name", [b"a[0]", b"1N", b"-n", b".n", b"[b]"])
+def test_a_line_inside_the_quoted_value_of_any_name_is_left(tmp_path, name):
+    block = name + b'="x\nK=inner\n"\n'
+    assert _set(tmp_path, block + b"K=old\n", {"K": "new"}) == block + b"K=new\n"
+
+
 @pytest.mark.parametrize("content", [
     BOM + b"export\tK=one\n", b"  export \t K = one\r\n", b"export\t\tK='one'\n"])
 def test_export_followed_by_any_blank(tmp_path, content):

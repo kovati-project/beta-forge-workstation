@@ -3,7 +3,20 @@
 # Phase 09 validation: Verify storage stack deployment
 # Checks: MinIO, Qdrant, PostgreSQL, Langfuse, buckets, collections
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase09.sh [-h|--help]
+
+Checks Phase 09: MinIO, Qdrant, PostgreSQL, Langfuse, the compose file and the
+directories. Changes nothing. Run it from the repository root.
+Exit status: 1 if a check failed.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
 
 echo "=== Phase 09 Validation ==="
 echo ""
@@ -31,28 +44,28 @@ echo "Automated checks:"
 echo ""
 
 # 1. MinIO API responding
-if curl -sf http://localhost:9000/minio/health/live > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9000/minio/health/live > /dev/null 2>&1; then
     check_pass "MinIO API responding on :9000"
 else
     check_fail "MinIO API not responding on :9000"
 fi
 
 # 2. MinIO console responding
-if curl -sf http://localhost:9001 > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9001 > /dev/null 2>&1; then
     check_pass "MinIO Console responding on :9001"
 else
     check_warn "MinIO Console not responding (takes time to initialize)"
 fi
 
 # 3. Qdrant REST API responding
-if curl -sf http://localhost:6333/collections > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:6333/collections > /dev/null 2>&1; then
     check_pass "Qdrant REST API responding on :6333"
 else
     check_fail "Qdrant REST API not responding on :6333"
 fi
 
 # 4. Qdrant health check
-if curl -sf http://localhost:6333/health > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:6333/health > /dev/null 2>&1; then
     check_pass "Qdrant health check passing"
 else
     check_warn "Qdrant health check not available"
@@ -66,7 +79,7 @@ else
 fi
 
 # 6. Langfuse responding
-if curl -sf http://localhost:3002 > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:3002 > /dev/null 2>&1; then
     check_pass "Langfuse responding on :3002"
 else
     check_warn "Langfuse not responding (might still be initializing)"
@@ -81,7 +94,7 @@ fi
 
 # 8. All services defined in compose
 for service in minio qdrant postgres langfuse; do
-    if docker compose -f docker/compose.storage.yml config | grep -q "^    $service:"; then
+    if docker compose -f docker/compose.storage.yml config --services 2>/dev/null | grep -qx "$service"; then
         check_pass "Service defined: $service"
     else
         check_fail "Service not defined: $service"

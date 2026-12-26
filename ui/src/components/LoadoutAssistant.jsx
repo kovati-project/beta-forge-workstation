@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Btn } from './Btn';
 import { AssistantSettings } from './AssistantSettings';
+import { LiveStatus } from './LiveStatus';
 import { HOSTED_NOTICE, PROVIDER_LABELS } from '../utils/assistantProviders';
+import { busyText } from '../utils/apiErrors';
 import {
   activateAssistantConfig,
   assistantChat,
@@ -49,7 +51,7 @@ function Proposal({ proposal, onResolved }) {
       setState({ phase: 'done', message: r.message });
       onResolved(true);
     } catch (e) {
-      setState({ phase: 'failed', message: e.message });
+      setState({ phase: 'failed', message: e.message, busy: busyText(e) });
     } finally {
       workingRef.current = false;
     }
@@ -72,7 +74,10 @@ function Proposal({ proposal, onResolved }) {
       {state.phase === 'working' && <div className="la-muted">Working…</div>}
       {state.phase === 'done' && <div className="la-action ok">✓ {state.message}</div>}
       {state.phase === 'dismissed' && <div className="la-muted">Dismissed</div>}
-      {state.phase === 'failed' && <div role="alert" className="la-action-error">{state.message}</div>}
+      <LiveStatus className="la-action-warn">{state.busy}</LiveStatus>
+      {state.phase === 'failed' && !state.busy && (
+        <div role="alert" className="la-action-error">{state.message}</div>
+      )}
     </div>
   );
 }
@@ -150,7 +155,8 @@ export function LoadoutAssistant({ onChanged }) {
               {config.configs.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
             </select>
           )}
-          <Btn variant="gray" size="sm" onClick={() => setShowSettings((s) => !s)}>
+          {/* The settings are built from the config: without it there is nothing to open. */}
+          <Btn variant="gray" size="sm" disabled={!config} onClick={() => setShowSettings((s) => !s)}>
             {showSettings ? 'Close' : 'Configs'}
           </Btn>
         </div>

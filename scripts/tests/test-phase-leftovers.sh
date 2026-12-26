@@ -278,6 +278,16 @@ run validate-phase12.sh STUB_PS=whisper-watch
 check "phase 12: another name is not Whisper"       says 'Whisper container not running'
 run validate-phase12.sh STUB_PS=whisper
 check "phase 12: whisper is"                        says '✓ Whisper container running'
+
+# ── phase 12 without a working Whisper (#591) ────────────────────────────────
+echo "validate-phase12.sh: the round trip never ends the script"
+run validate-phase12.sh STUB_PS="piper piper-openai" STUB_DOWN=9099
+check "Whisper not running: the round trip is skipped" says 'Round trip skipped (Whisper is not running)'
+check "...and the summary is printed"               says 'Automated checks:'
+check "...and the manual checklist"                 says 'Manual verification checklist:'
+run validate-phase12.sh STUB_PS="piper piper-openai whisper" STUB_DOWN=9099
+check "Whisper running but not answering: a failure" says '✗ Round trip mismatch: no response'
+check "...and the summary is printed"               bash -c 'grep -Eq "^Automated checks: [0-9]+ passed, [1-9][0-9]* failed" <<<"$0"' "$OUT"
 for s in validate-phase13.sh security-hardening-audit.sh; do
     run "$s" STUB_PS="authentik-postgres authentik-redis authentik-worker"
     check "$s: postgres and redis alone are not the Authentik server" \
@@ -407,6 +417,7 @@ check "...they are only started"                            has_up storage '-d -
 check "...no database can be recreated"                     no_db_recreate
 check "...says how to recreate postgres"                    says 'compose.storage.yml up -d --no-deps postgres'
 check "...and qdrant, with its init"                        says 'compose.storage.yml up -d qdrant'
+check "...stopping it first, with 60 s"                    says 'docker stop -t 60 qdrant && docker compose'
 check "...after a backup"                                   says 'Back up first: bash scripts/backup.sh volumes'
 check "...the other services are still applied"             has_up storage '-d --no-deps langfuse'
 
@@ -474,6 +485,14 @@ for v in 3601 99999999999999999999; do
     check "phase09, PHASE09_PG_TIMEOUT=$v: cut to 3600"    says 'PHASE09_PG_TIMEOUT is over 3600; using 3600.'
     check "...for the first-init wait too"                  says 'PostgreSQL not ready after 3600s'
     check "...with no word about DB_WAIT_TIMEOUT"           lacks 'DB_WAIT_TIMEOUT is not'
+done
+# zero-padded, as for every wait setting: one to four digits, else not a number
+db deploy-phase09.sh PHASE09_PG_TIMEOUT=0090 STUB_PG_DOWN=1
+check "phase09, PHASE09_PG_TIMEOUT=0090 is 90"              says 'PostgreSQL not ready after 90s'
+for v in 00090 05000 009999; do
+    db deploy-phase09.sh PHASE09_PG_TIMEOUT=$v STUB_PG_DOWN=1
+    check "phase09, PHASE09_PG_TIMEOUT=$v is not a number"  says 'PHASE09_PG_TIMEOUT is not a whole number from 0 to 3600; using 180.'
+    check "...so it is not said to be over 3600"            lacks 'is over 3600'
 done
 db deploy-phase09.sh PHASE09_PG_TIMEOUT=soon
 check "phase09, PHASE09_PG_TIMEOUT that is no number: 180"  says 'PHASE09_PG_TIMEOUT is not a whole number from 0 to 3600; using 180.'
@@ -599,18 +618,18 @@ check "cannot be inspected: fails"                          rc_is 1
 check "...and says so"                                      says 'Cannot inspect the container db'
 waits 10 '' "$UP"
 check "no healthcheck, running: passes"                     rc_is 0
-check "...after a second look"                              looks 2
-check "...5 seconds later"                                  slept 5
+check "...after three more looks"                           looks 4
+check "...2 seconds apart, until 5 have passed"             slept '2 2 2'
 waits 10 3 "$UP"
-check "DB_STABLE_INTERVAL sets the gap"                     slept 3
+check "DB_STABLE_INTERVAL sets how long"                    slept '2 2'
 waits 1 5 "$UP"
 check "a limit below the gap still gets its second look"    rc_is 0
 waits 10 0 "$UP"
-check "an interval of 0 is not taken"                       slept 5
+check "an interval of 0 is not taken"                       slept '2 2 2'
 waits 60 '' 'none true false t1' 'none true false t2' 'none true false t3' 'none true false t4' \
     'none true false t5' 'none true false t6' 'none true false t7' 'none true false t8'
-check "no healthcheck, restarted between looks: passes only once steady" looks 9
-waits 12 '' 'none true false t1' 'none true false t2' 'none true false t3' 'none true false t4'
+check "no healthcheck, restarted between looks: passes only once steady" looks 11
+waits 12 '' 'none true false t'{1,2,3,4,5,6,7}
 check "no healthcheck, crash loop: fails at the limit"      rc_is 1
 waits 10 '' 'none true true t1'
 check "no healthcheck, restarting: fails"                   rc_is 1
@@ -618,15 +637,15 @@ waits 10 '' 'none false false t1'
 check "no healthcheck, stopped: fails"                      rc_is 1
 waits 20 '' 'none true true t1' "$UP"
 check "no healthcheck, steady after a restart: passes"      rc_is 0
-check "...on two looks at the same start"                   looks 3
+check "...on looks at the same start"                       looks 5
 total_slept() { [[ $(($(tr ' ' '+' <<< "${SLEPT:-0}"))) -eq "$1" ]]; }
 ignored() { says "$1 is not a whole number from" && ! says "$2"; }
 waits 10 100000 "$UP"
-check "an interval over 300 is not taken"                   slept 5
+check "an interval over 300 is not taken"                   slept '2 2 2'
 check "...and the warning names only the variable"          ignored DB_STABLE_INTERVAL 100000
 LONG=$(printf '9%.0s' {1..400})
 waits 10 "$LONG" "$UP"
-check "nor one of 400 digits"                               slept 5
+check "nor one of 400 digits"                               slept '2 2 2'
 waits 3601 '' 'unhealthy true false t1'
 check "a limit over 3600 is the default"                    total_slept 180
 check "...with a warning"                                   ignored DB_WAIT_TIMEOUT 3601
@@ -636,16 +655,29 @@ waits hunter2 '' 'unhealthy true false t1'
 check "a limit that is no number is the default"            total_slept 180
 check "...and is not printed"                               ignored DB_WAIT_TIMEOUT hunter2
 waits 010 08 "$UP"
-check "leading zeros are decimal"                           slept 8
+check "leading zeros are decimal"                           total_slept 8
 waits 10 300 "$UP"
-check "no pause goes past the limit"                        slept 10
-check "...and the second look is at the limit"              rc_is 0
+check "an interval over the limit passes at the limit"      slept '2 2 2 2 2'
+check "...with the last look there"                         rc_is 0
 waits 5 '' 'starting true false t1'
 check "...nor an odd limit with 2 second pauses"            slept '2 2 1'
-waits 12 '' 'none true false t1' 'none true false t2' 'none true false t3' 'none true false t3'
-check "the short last pause does not pass a new start"      rc_is 1
+waits 12 '' 'none true false t'{1,2,3,4,5,6,6}
+check "the last look does not pass a new start"             rc_is 1
 
 same_as() { [[ "$OUT" == "$1" ]]; }
+# the verdicts the API is checked against too (test_db_gate.py)
+ran=0
+while IFS='|' read -r limit gap states verdict count seconds; do
+    [[ -n "$limit$gap$states" && "$limit" != "#"* ]] || continue
+    IFS=';' read -r -a seq <<< "$states"
+    waits "$limit" "$gap" "${seq[@]}"
+    got="$([[ $RC == 0 ]] && echo pass || echo fail) $LOOKS $(($(tr ' ' '+' <<< "${SLEPT:-0}")))"
+    check "wait cases, $limit|$gap|${seq[*]:0:1}...: $verdict, $count looks, $seconds s" \
+        eval '[[ "$got" == "$verdict $count $seconds" ]]'
+    ran=$((ran + 1))
+done < "$ROOT/scripts/tests/db-wait-verdicts.cases"
+check "all the wait cases ran"                              eval '[[ $ran -ge 14 ]]'
+
 # the values the API is checked against too (test_db_gate.py), whatever the locale
 # cases <locale>: db_wait_seconds on every line; prints the lines that differ
 cases() {
@@ -718,7 +750,12 @@ check "a slow one next to an unhealthy one: passes"         unhealthy_are 'postg
 check "...within the same timeout"                          total 10
 SLOW=authentik-redis BARE=authentik-postgres group 30 postgres redis
 check "with and without a healthcheck together: all pass"   unhealthy_are '|'
-check "...looking at the one without again 5 seconds later" total 10
+check "...the one without once 5 seconds have passed"       total 6
+# a long interval does not set how often the other is looked at
+DB_STABLE_INTERVAL=300 SLOW=authentik-redis BARE=authentik-postgres group 180 postgres redis
+check "with an interval of 300 s: all pass"                 unhealthy_are '|'
+check "...the one with a healthcheck on its third look"     eval '[[ $(grep -cx authentik-redis "$SEQ.looks") -eq 3 ]]'
+check "...and no pause is longer than 2 seconds"            eval '[[ $(sort -u "$SEQ.sleeps") == 2 ]]'
 group 10
 check "nothing to wait for: passes at once"                 unhealthy_are '|'
 
@@ -765,6 +802,36 @@ timed wait_for_containers 6 nothing
 check "wait_for_containers: gives up"              rc_is 1
 check "wait_for_containers: near its 6 s limit"    test "$TOOK" -le 12
 
+# ── a write of docker/.env that did not finish: no phase applies it (#555) ───
+echo "an unfinished write of docker/.env"
+cp "$ROOT"/scripts/{deploy-phase10,deploy-all}.sh "$REPO/scripts/"
+mkdir -p "$REPO/configs/prometheus"
+: > "$REPO/configs/prometheus/prometheus.yml"; : > "$REPO/configs/prometheus/alerts.yml"
+env_token tok-not-a-real-secret
+printf 'JUPYTER_TOKEN=fake-complete-content\n' > "$REPO/docker/.env.bak-write-abc123"
+for script in deploy-phase09.sh deploy-phase10.sh deploy-all.sh; do
+    db "$script"
+    check "$script, unfinished write: fails"           rc_is 1
+    check "$script: says how to restore"               says 'docker/.env && rm '
+    check "$script: applies nothing"                   log_lacks 'compose .* up '
+done
+
+# the phases deploy-all runs, when run on their own. The model and the directories
+# they look for are there, so a phase that goes on downloads and creates nothing.
+for p in 03 04 06 12 13; do
+    sed "s#/data/#$WORK/data/#g" "$ROOT/scripts/deploy-phase$p.sh" > "$REPO/scripts/deploy-phase$p.sh"
+done
+cp "$ROOT/scripts/deploy-ui.sh" "$REPO/scripts/"
+mkdir -p "$WORK"/data/models/{vllm/qwen3.8-27b-fp8,hf-cache,comfyui/checkpoints} "$WORK/data/outputs/comfyui"
+: > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
+for n in 03 04 06 11 12 13; do
+    db "deploy-phase$n.sh"
+    check "phase$n on its own, unfinished write: fails"    rc_is 1
+    check "phase$n: says how to restore"                   says 'docker/.env && rm '
+    check "phase$n: starts, removes and applies nothing"   log_lacks '^(docker|sudo) '
+done
+rm -f "$REPO/docker/.env.bak-write-abc123"
+
 # ── phase 09 when init.sql cannot be rendered ────────────────────────────────
 # A line of docker/.env in the way is for the operator to edit: a new full set of
 # secrets is not the advice. The real init-secrets.sh, on the temp docker/.env.
@@ -772,7 +839,7 @@ echo "phase 09 and a docker/.env line in the way"
 cp "$ROOT/scripts/init-secrets.sh" "$REPO/scripts/"
 cp "$ROOT/configs/postgres/init.sql.template" "$REPO/configs/postgres/"
 pw='LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n'
-for case in "a second assignment|${pw}A=\"x\" N8N_DB_PASSWORD=fake-pw\n" \
+for case in 'a second assignment|LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nA="x" DIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n' \
             "an unclosed quote|${pw}A=\"fake-open\n" \
             'a password the scripts do not read|LANGFUSE_DB_PASSWORD: aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n'; do
     # shellcheck disable=SC2059

@@ -77,6 +77,7 @@ export function status({ now = Date.now() } = {}) {
     running_services: ['vllm-4gpu', 'vllm-embed'],
     skipped_services: [],
     last_error: null,
+    env_write_pending: null,
     whisper: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: true, error: null },
@@ -187,6 +188,12 @@ const LOG_ONLY = {
   'loadout-manager': 'it is the Loadout Manager, which serves this page',
 };
 
+// config.SERVICE_MAP where the container is not called like the UI's name.
+const CONTAINER_NAMES = { 'whisper-stt': 'whisper', 'piper-tts': 'piper', redis: 'authentik-redis' };
+
+// db_gate.REPORT_ONLY: restarted as they are, never recreated.
+const DATABASES = new Set(['postgres', 'authentik-postgres', 'dify-db', 'qdrant']);
+
 export function services() {
   return Object.fromEntries(Object.entries(SERVICE_ROWS).map(([name, [st, port, image, up, file, gpus]]) => [
     name,
@@ -194,6 +201,9 @@ export function services() {
       status: st, status_detail: null, port, image, uptime_seconds: up, compose_file: file, gpus,
       log_only_reason: LOG_ONLY[name] ?? null,
       disabled_reason: null,
+      container: CONTAINER_NAMES[name] ?? name,
+      gpu: gpus.length > 0,
+      database: DATABASES.has(name),
     },
   ]));
 }
@@ -283,7 +293,7 @@ export function gpuHistory(range = '1h', now = Date.now()) {
     available: true, range, step: base.step, start: base.start, end: base.end,
     metrics: {
       utilization: metric('Utilization', '%', 'avg', (g, i, n) => Math.max(0, Math.min(100, wave(i, n, 55 + g * 8, 35, g)))),
-      vram_used: metric('VRAM used', 'GB', 'max', (g, i, n) => Math.max(0, Math.min(24, wave(i, n, 17 + g, 4, g * 2)))),
+      vram_used: metric('VRAM used', 'GiB', 'max', (g, i, n) => Math.max(0, Math.min(24, wave(i, n, 17 + g, 4, g * 2)))),
       temperature: metric('Temperature', '°C', 'max', (g, i, n) => wave(i, n, 70 + g * 5, 9, g), [
         { value: 83, label: 'GPUHighTemperature 83 °C', severity: 'warning' },
         { value: 90, label: 'GPUCriticalTemperature 90 °C', severity: 'critical' },
@@ -499,21 +509,33 @@ export const backupConfig = () => ({
   schedule_source: 'systemd ai-workstation-backup.timer (scripts/install-backup-timer.sh), read with systemctl',
   schedule_editable: false, destination: '/data/backups',
   last_backup: { date: '2026-11-29 06:00', size: '12.3 GB', status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'] },
+  health: backupHealth(),
+});
+
+// api/backup.py health(): what is wrong with the backups, if anything.
+export const backupHealth = (over = {}) => ({
+  data_available: true, last_run_status: 'success', last_run_age_seconds: 7200,
+  last_success_age_seconds: 7200, failed: false, overdue: false, overdue_after_seconds: 93600,
+  unreadable_runs: 0,
+  ...over,
 });
 
 export const backupConfigNoTimer = () => ({
   timer: 'unknown', schedule: null,
   schedule_source: 'unknown: the host\'s systemd is not visible from this container.',
   schedule_editable: false, destination: '/data/backups', last_backup: null,
+  health: backupHealth({
+    data_available: false, last_run_status: null, last_run_age_seconds: null, last_success_age_seconds: null,
+  }),
 });
 
 // ── settings (api/secrets.py, api/config.py, api/stack.py, api/auth.py) ─────
 
 export const secrets = () => ({
   secrets: [
-    { key: 'POSTGRES_PASSWORD', last_rotated: null, affects: ['postgres', 'langfuse'], rotatable: true, note: null },
-    { key: 'MCP_AUTH_TOKEN', last_rotated: null, affects: ['mcp-filesystem', 'mcp-fetch'], rotatable: true, note: null },
-    { key: 'MINIO_ROOT_PASSWORD', last_rotated: null, affects: ['minio'], rotatable: false, note: 'rotate it in the MinIO console first' },
+    { key: 'POSTGRES_PASSWORD', last_rotated: '2026-07-14T09:30:00Z', rotation_record: 'recorded', all_services_recreated: true, affects: ['postgres', 'langfuse'], rotatable: true, note: null },
+    { key: 'MCP_AUTH_TOKEN', last_rotated: '2026-07-10T16:05:00Z', rotation_record: 'recorded', all_services_recreated: false, affects: ['mcp-filesystem', 'mcp-fetch'], rotatable: true, note: null },
+    { key: 'MINIO_ROOT_PASSWORD', last_rotated: null, rotation_record: 'not_recorded', all_services_recreated: null, affects: ['minio'], rotatable: false, note: 'rotate it in the MinIO console first' },
   ],
 });
 
@@ -542,8 +564,8 @@ export const adminStatusNoToken = () => ({
 });
 export const adminUsers = () => ({
   users: [
-    { pk: 1, username: 'kasem', name: 'Kasem', email: 'kasem@example.org', is_active: true, is_superuser: true, last_login: '2026-11-29T08:00:00Z', group_names: ['authentik Admins'] },
-    { pk: 2, username: 'guest', name: 'Guest', email: 'guest@example.org', is_active: true, is_superuser: false, last_login: null, group_names: [] },
+    { pk: 1, username: 'kasem', name: 'Kasem', email: 'kasem@example.org', type: 'internal', is_active: true, is_superuser: true, last_login: '2026-11-29T08:00:00Z', group_names: ['authentik Admins'] },
+    { pk: 2, username: 'guest', name: 'Guest', email: 'guest@example.org', type: 'internal', is_active: true, is_superuser: false, last_login: null, group_names: [] },
   ],
   count: 2,
 });

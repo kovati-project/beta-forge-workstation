@@ -41,9 +41,12 @@ from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
+from .log_limit import warn_env_unreadable
+# _mask_url is not used here; the tests call it as operations._mask_url
+from .receiver_mask import mask_url as _mask_url  # noqa: F401
 from .receiver_mask import (RECEIVER_SECRET_MASK, mask_secrets as _mask_secrets,
-                            mask_url as _mask_url, mask_value as _mask_value,
-                            receiver_values as _receiver_values, secret_kind as _secret_kind)
+                            mask_value as _mask_value,
+                            receiver_values as _receiver_values, child_kind as _child_kind)
 from .url_mask import misread_userinfo
 
 router = APIRouter(tags=["operations"])
@@ -125,8 +128,11 @@ async def service_status():
     restarting, ...) or ``not_deployed`` when it was never created on this host.
     When Docker cannot be queried nothing is guessed: 503
     ``{"detail": {"message": ...}}`` (until #289, 200 ``{"available": false}``).
+
+    ``unreadable_compose_files`` names the compose files that could not be read
+    (the log says why). Their services are missing from the list and the counts.
     """
-    catalog = runtime.compose_catalog()
+    catalog, unreadable = runtime.catalog_state()
     try:
         states = await runtime.container_states()
     except runtime.DockerUnavailable as e:
@@ -150,6 +156,7 @@ async def service_status():
         "services": services,
         "total": len(services),
         "running": len([s for s in services if s["status"] == "running"]),
+        "unreadable_compose_files": unreadable,
         "timestamp": datetime.utcnow().isoformat(),
     }
 
@@ -197,13 +204,15 @@ async def restart_service(
     * loadout-manager itself (it cannot recreate its own container).
     * a service the host opted out of (DISABLED_SERVICES).
     * a service with no container on this host (never deployed): nothing to restart.
-    * a service whose database or Redis is not running and healthy.
+    * a service whose database or Redis is not running and healthy, or whose Redis
+      still has another password than docker/.env (recreate the Redis first).
     * a log-only service (config.LOG_ONLY_SERVICES) that is not running or
       restarting: restarting one in place is allowed, starting one is not.
     * a service another action is running on (api/service_locks.py).
 
-    404 for a name that is not in the compose files, 502 when compose fails or
-    the container is not running afterwards.
+    404 for a name that is not in the compose files, 500 when a compose file that
+    could hold it cannot be read, 502 when compose fails or the container is not
+    running afterwards.
 
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py).
@@ -221,6 +230,7 @@ async def _restart_request(body: Optional[RestartRequest], service: Optional[str
     if entry is None:
         raise HTTPException(status_code=404, detail=f"{name!r} is not a service in the compose files")
     label = entry["name"]
+    secrets_api.refuse_if_env_pending()
     if label == SELF_SERVICE or entry["container"] == SELF_SERVICE:
         raise HTTPException(
             status_code=409,
@@ -231,10 +241,22 @@ async def _restart_request(body: Optional[RestartRequest], service: Optional[str
     optional_services.refuse_if_opted_out(secrets_api.ENV_FILE, label)
     if runtime.is_gpu_service(entry):
         names = {entry["name"], entry["container"]}
-        loadouts = [n for n, p in runtime.load_profiles().items()
+        host = secrets_api._main()
+        try:
+            profiles = host.load_profiles()         # custom loadouts included
+        except Exception as e:
+            logger.warning("Cannot read the loadouts: %s", e)
+            profiles = {}
+        loadouts = [n for n, p in profiles.items()
                     if names & set(p.get("gpu_assignment") or {})]
-        hint = (f"Activate one of: {', '.join(loadouts)}." if loadouts
-                else "Activate a loadout that includes it.")
+        active = host.state["active_profile"]
+        if active in loadouts:
+            # the UI's Activate button is disabled for the active loadout
+            hint = f"The loadout {active} is active: stop it and activate it again."
+        elif loadouts:
+            hint = f"Activate one of: {', '.join(loadouts)}."
+        else:
+            hint = "Activate a loadout that includes it."
         raise HTTPException(
             status_code=409,
             detail=f"{label} is a GPU service, owned by the active loadout; restarting it on its own "
@@ -274,12 +296,16 @@ async def _recreate_and_verify(entry: Dict, previous_status: str,
     if database:
         argv = ["docker", "restart", entry["container"]]
     else:
-        blocked = await progress.wait_for_databases(
+        held = await progress.wait_for_databases(
             secrets_api.COMPOSE_DIR, entry["compose_file"], label, report,
             f"What {label} depends on is healthy; recreating it…")
-        if blocked:
-            raise HTTPException(status_code=409,
-                                detail=f"{label} was not recreated, {db_gate.why_held(blocked)}")
+        if held:
+            detail = f"{label} was not recreated, {held.why}"
+            if held.first:
+                hint = db_gate.how_to_recreate(
+                    secrets_api.COMPOSE_DIR, entry["compose_file"], label, held.first)
+                detail += f". Once that is fixed, {hint}"
+            raise HTTPException(status_code=409, detail=detail)
         argv = secrets_api._compose(entry["compose_file"], profile) \
             + ["up", "-d", *secrets_api.deps_flag(entry["compose_file"], label),
                "--force-recreate", label]
@@ -347,7 +373,7 @@ async def run_diagnostics():
         total = sum(g["vram_total_gb"] for g in gpus)
         used = sum(g["vram_used_gb"] for g in gpus)
         checks.append(_check("GPU Memory", "pass",
-                             f"{len(gpus)} GPU(s) visible, {total:.1f} GB VRAM total, {used:.1f} GB in use"))
+                             f"{len(gpus)} GPU(s) visible, {total:.1f} GiB VRAM total, {used:.1f} GiB in use"))
     else:
         checks.append(_check("GPU Memory", "fail", f"GPU telemetry unavailable: {telemetry['error']}"))
 
@@ -377,7 +403,8 @@ def _workstation_host() -> str:
     Empty when neither is set: the runbook then shows a placeholder."""
     try:
         value = read_env(secrets_api.ENV_FILE).get("WORKSTATION_HOST")
-    except OSError:
+    except OSError as e:
+        warn_env_unreadable(e)
         value = None
     return (value or os.getenv("WORKSTATION_HOST") or "").strip()
 
@@ -390,7 +417,7 @@ def build_runbook() -> List[Dict]:
     """The runbook for this host, generated from profiles.yaml and the compose
     files, so loadout names, services and ports cannot drift from what is deployed."""
     host = _workstation_host() or "<WORKSTATION_HOST>"
-    catalog = runtime.compose_catalog()
+    catalog, unreadable = runtime.catalog_state()
     by_name = {s["name"]: s for s in catalog}
     lm_port = (by_name.get("loadout-manager") or {}).get("port")
     api = f"http://localhost:{lm_port}" if lm_port else "http://localhost:<loadout-manager port>"
@@ -402,7 +429,7 @@ def build_runbook() -> List[Dict]:
         gpus = sorted({str(g) for ids in (p.get("gpu_assignment") or {}).values() for g in ids})
         gpu_text = f"GPUs {','.join(gpus)}" if gpus else "no GPUs"
         vram = p.get("vram_required_gb")
-        vram_text = f", needs {vram} GB free VRAM" if vram else ""
+        vram_text = f", needs {vram} GiB free VRAM" if vram else ""
         loadout_lines.append(f"{name}: {p.get('description', '')} ({services}; {gpu_text}{vram_text})")
 
     by_file: Dict[str, List[str]] = {}
@@ -410,6 +437,8 @@ def build_runbook() -> List[Dict]:
         gate = f" [profile {','.join(s['profiles'])}]" if s["profiles"] else ""
         by_file.setdefault(s["compose_file"], []).append(f"{s['name']} {_fmt_ports(s)}{gate}")
     service_lines = [f"{f}: {'; '.join(items)}" for f, items in by_file.items()]
+    service_lines += [f"{f}: could not be read, so its services are not listed "
+                      f"(see the loadout-manager log)" for f in unreadable]
 
     first = next(iter(profiles), None)
     startup = [
@@ -511,6 +540,7 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
 
     503 ``{"detail": {"message": ...}}`` when Docker cannot be queried or the
     container does not exist (until #289, 200 ``{"available": false}``).
+    500 when a compose file that could hold the service cannot be read.
     """
     service = (service or DEFAULT_LOG_SERVICE).strip()
     entry = runtime.find_service(service)
@@ -568,8 +598,9 @@ class AlertRoutingUpdate(BaseModel):
 #
 # * a value under a key that names a secret (token, secret, password, key,
 #   credential: api_key, bot_token, app_token, token_id, alert_source_token,
-#   auth_password, credentials, client_secret, ...) and every string of
-#   http_headers' `values` and `secrets` lists becomes RECEIVER_SECRET_MASK;
+#   auth_password, credentials, client_secret, ...), every value of http_headers'
+#   `values` and `secrets` lists and every value in proxy_connect_header and
+#   oauth2.endpoint_params, numbers included, becomes RECEIVER_SECRET_MASK;
 # * a URL (`url`, `api_url`, `webhook_url`, `proxy_url`, ...) that carries
 #   userinfo, a path, a query or a fragment keeps only scheme://host[:port] and
 #   becomes `https://host/••••••` (ntfy topics, Slack/Discord/Teams webhook
@@ -629,7 +660,9 @@ def _match_list(new: list, old: Any, kind: Optional[str]) -> List[Any]:
         masked = [(p, k, v) for p, k, v in _receiver_values(n, kind) if RECEIVER_SECRET_MASK[0] in v]
         same = [] if _typed_misread(n, kind) else [j for j, s in enumerate(shown) if s == dump(look(n))]
         # The different real values that n's masked ones are shown for.
-        sources = {dump([_at(o, p) for p, _, _ in masked]) for o in old
+        # (numbers as written: the secrets 007 and 7 are two)
+        written = lambda x: getattr(x, "written", x)    # noqa: E731
+        sources = {dump([written(_at(o, p)) for p, _, _ in masked]) for o in old
                    if all(_mask_value(k, _at(o, p)) == _mask_value(k, v) for p, k, v in masked)}
         match = None
         if len(sources) <= 1:
@@ -654,7 +687,8 @@ def _restore_secrets(new: Any, old: Any, kind: Optional[str], path: str, problem
                 return new
         if kind is None or RECEIVER_SECRET_MASK[0] not in new:
             return new
-        if isinstance(old, str) and old and (_is_mask(new) or _mask_url(old) == new):
+        stored = old not in (None, "") and not isinstance(old, (bool, dict, list))  # or a number
+        if stored and (_is_mask(new) or _mask_value(kind, old) == new):
             return old
         problems.append(f"{path} is masked but cannot be matched to a stored value: its entry was "
                         "edited, or nothing is stored there, or several entries have URLs or "
@@ -664,7 +698,7 @@ def _restore_secrets(new: Any, old: Any, kind: Optional[str], path: str, problem
         return new
     if isinstance(new, dict):
         return {k: _restore_secrets(v, old.get(k) if isinstance(old, dict) else None,
-                                    _secret_kind(k), f"{path}.{k}", problems)
+                                    _child_kind(kind, k), f"{path}.{k}", problems)
                 for k, v in new.items()}
     if isinstance(new, list):
         return [_restore_secrets(v, o, kind, f"{path}[{i}]", problems)
@@ -677,12 +711,15 @@ def _restore_receivers(new: Any, stored: Any) -> Tuple[Any, List[str]]:
     the same name."""
     if not isinstance(new, list):
         return new, []
-    by_name = {r.get("name"): r for r in (stored or []) if isinstance(r, dict)}
+    # a stored file may be broken: what cannot be matched by name matches nothing
+    by_name = {r["name"]: r for r in (stored if isinstance(stored, list) else [])
+               if isinstance(r, dict) and isinstance(r.get("name"), str)}
     problems: List[str] = []
     out = []
     for i, r in enumerate(new):
         name = r.get("name") if isinstance(r, dict) else None
-        out.append(_restore_secrets(r, by_name.get(name), None, f"receivers[{i}]", problems))
+        old = by_name.get(name) if isinstance(name, str) else None
+        out.append(_restore_secrets(r, old, None, f"receivers[{i}]", problems))
     return out, problems
 
 
@@ -710,7 +747,7 @@ async def get_alert_routing():
         raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
     try:
         with open(ALERTMANAGER_CONFIG, "r") as f:
-            config = yaml.safe_load(f) or {}
+            config = receiver_mask.load_config(f) or {}
         return {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
     except Exception as e:
         logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
@@ -832,9 +869,9 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
         try:
             with open(ALERTMANAGER_CONFIG, "r") as f:
                 original = f.read()
-            config = yaml.safe_load(original) or {}
-            stored = yaml.safe_load(original) or {}     # as it was, for the scrub
-        except (OSError, yaml.YAMLError) as e:
+            config = receiver_mask.load_config(original) or {}
+            stored = receiver_mask.load_config(original) or {}      # as it was, for the scrub
+        except Exception as e:      # any: a ValueError's traceback would quote the value
             logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
             raise HTTPException(status_code=500, detail="Failed to read the current Alertmanager config; see the loadout-manager log")
         if not isinstance(config, dict):
@@ -856,13 +893,13 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
             raise HTTPException(status_code=422, detail={"message": "Invalid Alertmanager config; nothing was written",
                                                          "errors": problems})
         try:
-            new_text = yaml.safe_dump(config, default_flow_style=False, allow_unicode=True, sort_keys=False)
+            new_text = receiver_mask.dump_config(config)
         except yaml.YAMLError as e:
             raise HTTPException(status_code=422, detail=f"Config cannot be serialized as YAML: {e}")
 
         try:
             _write_atomic(ALERTMANAGER_CONFIG, new_text)
-        except OSError as e:
+        except OSError:
             logger.exception("Failed to write the Alertmanager config")
             raise HTTPException(status_code=500, detail="Failed to write the Alertmanager config; see the loadout-manager log")
 

@@ -11,15 +11,15 @@ import psutil
 import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 import asyncio
 
 try:
-    from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+    from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 except ImportError:
-    from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
-from .envfile import EnvFileError, read_env, set_env_values
+    from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+from .envfile import EnvFileError, EnvPendingError, read_env, set_env_values
 from .jobs import Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
@@ -88,13 +88,17 @@ def _parse_nvlink_pairs(topo: str) -> List[List[int]]:
 
 
 def _detect_nvlink_pairs() -> List[List[int]]:
-    """Detect NVLink connected GPU pairs ([] when nvidia-smi is unusable)."""
+    """Detect NVLink connected GPU pairs ([], with a warning in the log, when
+    nvidia-smi is unusable)."""
     try:
         result = subprocess.run(["nvidia-smi", "topo", "-m"],
                                 capture_output=True, text=True, timeout=10)
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError) as e:  # ValueError: not text
+        logger.warning("NVLink detection failed, reporting no NVLink: %s", e)
         return []
     if result.returncode != 0:
+        logger.warning("NVLink detection failed, reporting no NVLink: nvidia-smi exit %s: %s",
+                       result.returncode, (result.stderr or result.stdout or "").strip()[:200])
         return []
     return _parse_nvlink_pairs(result.stdout or "")
 
@@ -124,8 +128,8 @@ def _probe_gpus() -> tuple:
     finally:
         try:
             pynvml.nvmlShutdown()
-        except Exception:
-            pass
+        except Exception as e:  # must not replace the probe's result or error
+            logger.warning("nvmlShutdown failed after the hardware probe: %s", e)
 
 
 def _probe_blocking() -> Dict:
@@ -177,7 +181,7 @@ async def recommend_profile(hardware: Dict) -> Dict:
     total_vram = hardware.get("total_vram_gb", 0)
     
     # inference-4gpu is the default stack (Qwen3.8-27B for every LLM client);
-    # dual-stack trades it for two unrelated models. Below two GPUs there is no
+    # inference-huihui-fp8-dual runs two models instead. Below two GPUs there is no
     # LLM profile: every vLLM service needs a GPU pair or all four.
     if n_gpus == 4:
         profile = "inference-4gpu"
@@ -229,10 +233,12 @@ async def generate_secrets() -> Dict:
             "kept": [k for k in GENERATED_SECRETS if k not in new],
             "file": str(ENV_FILE),
         }
+    except EnvPendingError:
+        raise
     except EnvFileError as e:              # names keys and lines only, never a value
         logger.error("Secret generation refused: %s", e)
         raise HTTPException(status_code=409, detail=str(e))
-    except OSError as e:
+    except OSError:
         logger.exception("Secret generation failed")
         raise HTTPException(status_code=500, detail="Secret generation failed; see the loadout-manager log")
 
@@ -378,10 +384,12 @@ async def setup_network(request: Request) -> Dict:
     try:
         ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
         set_env_values(ENV_FILE, updates)
+    except EnvPendingError:
+        raise
     except EnvFileError as e:              # names keys and lines only, never a value
         logger.error("Network setup refused: %s", e)
         raise HTTPException(status_code=409, detail=str(e))
-    except OSError as e:
+    except OSError:
         logger.exception("Network setup failed")
         raise HTTPException(status_code=500, detail="Network setup failed; see the loadout-manager log")
     result = {"wireguard_pubkey": pubkey, "caddy_enabled": enable_caddy}
@@ -423,12 +431,12 @@ async def _provision(job: Job) -> None:
         job.add(f"Pulling {cf}...")
         cmd = secrets_api._compose(cf) + ["--profile", "*", "pull", "--ignore-buildable"]
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await secrets_api.start_process(
                 *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                 env=secrets_api.compose_env())
             tail = ""
 
-            async def drain():
+            async def drain(proc=proc):
                 nonlocal tail
                 async for raw in proc.stdout:
                     line = raw.decode(errors="replace").strip()
@@ -438,8 +446,14 @@ async def _provision(job: Job) -> None:
             try:
                 rc = await asyncio.wait_for(drain(), PULL_TIMEOUT_S)
             except asyncio.TimeoutError:
-                proc.kill()
+                await secrets_api.stop_process(proc)    # the compose plugin too
                 rc, tail = -1, f"timed out after {PULL_TIMEOUT_S}s"
+            except BaseException:       # a cancel, or a line too long to read
+                await secrets_api.stop_process(proc)
+                raise
+        except EnvPendingError as e:
+            job.finish("fail", f"✗ {e}")
+            return
         except Exception as e:
             logger.exception("Pulling %s failed", cf)
             rc, tail = -1, f"{type(e).__name__}; see the loadout-manager log"
@@ -474,6 +488,8 @@ async def provision_stack():
     """
     global _provision_job, _provision_task
     if _provision_job is None or not _provision_job.running:
+        # a run already going is only followed
+        secrets_api.refuse_if_env_pending()
         _provision_job = Job()
         _provision_task = launch(_provision_job, _provision)
     return StreamingResponse(_provision_job.follow(), media_type="text/event-stream")
@@ -491,21 +507,21 @@ COMPOSE_CHECK_TIMEOUT_S = 30
 
 async def _compose_output(cf: str, args: List[str]) -> tuple:
     """(exit code, stdout, stderr) of a read-only compose command. On timeout
-    the CLI is killed and reaped (it used to be left running) and (124, "",
-    "timed out after 30s") is returned (#289)."""
-    proc = await asyncio.create_subprocess_exec(
-        *(secrets_api._compose(cf) + args),
+    it is stopped, the compose plugin too, and (124, "", "timed out after 30s")
+    is returned (#289). It is stopped as well when cancelled or when reading
+    its output fails."""
+    proc = await secrets_api.start_process(     # `config` and `ps` pass its .env gate
+        *secrets_api._compose(cf), *args,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         env=secrets_api.compose_env())
     try:
         out, err = await asyncio.wait_for(proc.communicate(), COMPOSE_CHECK_TIMEOUT_S)
     except asyncio.TimeoutError:
-        proc.kill()
-        try:
-            await asyncio.wait_for(proc.wait(), 10)
-        except (asyncio.TimeoutError, ProcessLookupError):
-            pass
+        await secrets_api.stop_process(proc)
         return 124, "", f"timed out after {COMPOSE_CHECK_TIMEOUT_S}s"
+    except BaseException:
+        await secrets_api.stop_process(proc)
+        raise
     return proc.returncode, (out or b"").decode(errors="replace"), (err or b"").decode(errors="replace")
 
 
@@ -559,7 +575,7 @@ async def _check_stack(cf: str) -> List[tuple]:
 async def validate_stack():
     """Check that the platform is actually up (SSE stream).
 
-    Every generated secret must be set in docker/.env, and every default
+    Every generated secret must be set in docker/.env (OPTIONAL_SECRETS aside), and every default
     service of the core stacks must be running (and healthy, where it has a
     healthcheck). Lines: "Checking ...", "✓ <name>" or "✗ <name>: <why>",
     "Progress: passed/total", then "✓ Validation complete" or a "✗" summary.

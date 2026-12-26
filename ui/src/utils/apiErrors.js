@@ -51,3 +51,44 @@ export async function unavailableFrom(response, empty = {}) {
   const reason = await errorDetail(response, `HTTP ${response.status}`);
   return { ...empty, available: false, reason };
 }
+
+// errorDetail() as an Error that also carries the body's `code`, when it has one.
+export async function apiError(response, fallback) {
+  let detail;
+  try {
+    detail = (await response.json()).detail;
+  } catch {
+    // body was not JSON
+  }
+  const error = new Error(formatDetail(detail) || fallback);
+  if (detail?.code) error.code = detail.code;
+  return error;
+}
+
+// A message about one service, naming it unless the text already does.
+export const namingService = (name, message) => (message.includes(name) ? message : `${name}: ${message}`);
+
+// The 409 of an action that is refused because one is already running: the claim
+// of a service (loadout-manager/api/service_locks.py), the stack lock
+// (api/stack.py), or a profile switch, stop or secret rotation (main.py,
+// api/secrets.py). The page can have lost track of its own request (a reload).
+// An older server sends no `code`, so the text of the first two is matched too.
+// An update that lost the race for a lock says so as a line of its stream.
+export const isBusyRefusal = (error) => error.code === 'busy'
+  || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running|^ERROR: a profile switch is in progress;/.test(error.message);
+
+// `text` with a period if it has no closing punctuation, so that another sentence
+// can follow it. Server messages often come without one. Closing quotes and
+// brackets may follow the punctuation; a trailing colon or semicolon, which led to
+// something that is not there, gives way to the period.
+export const asSentence = (text) => {
+  const body = text.trim().replace(/[\s:;]+$/, '');
+  return /[.!?…]["'”’»)\]}]*$/.test(body) ? body : `${body}.`;
+};
+
+// The text every screen shows, in amber, for a busy refusal; null for any other
+// error. `name` is the service the action was for, if there is one.
+export function busyText(error, name = '') {
+  if (!isBusyRefusal(error)) return null;
+  return `Busy: ${namingService(name, error.message.replace(/^ERROR: /, ''))}`;
+}

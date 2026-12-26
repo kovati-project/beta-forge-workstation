@@ -1,9 +1,13 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { getNetwork } from '../utils/settingsAPI';
 import { DotStatus } from './DotStatus';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
+import { useSeen } from '../hooks/useSeen';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
+import { SLOW_POLL_TIMEOUT_MS } from '../utils/poll';
 import './NetworkSection.css';
 
 // WireGuard peers and Caddy come and go without anything done in this UI, so
@@ -13,26 +17,59 @@ const NETWORK_POLL_MS = 30000;
 export function NetworkSection({ isAppliance }) {
   const [network, setNetwork] = useState(null);
   const [loading, setLoading] = useState(true);
-  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
-    const data = await getNetwork();
+  const failed = useDeliveredFailure(); // what a Refresh found
+  const asked = useRef(false); // the next answer is one the user asked for
+  const alerted = useRef(null); // the reason the last alert gave
+  const { reload, refreshing } = useRefreshable(async (isCurrent, signal) => {
+    const data = await getNetwork({ signal });
     if (!isCurrent()) return;
     setNetwork(data);
     setLoading(false);
-  }, { pollMs: NETWORK_POLL_MS });
-  const refresh = <RefreshButton row onClick={reload} refreshing={refreshing} what="network status" />;
+    if (!data || data.unavailable) {
+      const reason = data?.unavailable;
+      if (asked.current) {
+        alerted.current = reason;
+        failed.deliver('network');
+      } else if (reason !== alerted.current) {
+        failed.forget(); // a poll's new reason is not an alert: the status region
+      }
+    } else {
+      failed.forget();
+    }
+    asked.current = false;
+  }, { pollMs: NETWORK_POLL_MS, timeoutMs: SLOW_POLL_TIMEOUT_MS }); // Docker and `wg`
+  const reloadAndTell = () => {
+    asked.current = true;
+    return reload();
+  };
+  const refresh = <RefreshButton row onClick={reloadAndTell} refreshing={refreshing} what="network status" />;
+
+  const down = !network || Boolean(network.unavailable);
+  const seen = useSeen(!loading && !down);
 
   if (loading) {
     return <div className="network-section loading">Loading network config...</div>;
   }
 
-  if (!network || network.unavailable) {
-    return (
-      <div className="network-section">
-        {refresh}
-        <Unavailable what="network configuration" reason={network?.unavailable || 'no data returned'} />
-      </div>
-    );
-  }
+  const notice = down && (
+    <Unavailable
+      key={failed.key('network')}
+      role={failed.role('network')}
+      what="network configuration"
+      reason={network?.unavailable || 'no data returned'}
+    />
+  );
+  // A poll's news goes in the status region; a Refresh's is an alert, outside it.
+  const polled = seen && !failed.role('network');
+  // One frame for both states, so the status region is there before a poll fails.
+  const frame = (content) => (
+    <div className="network-section">
+      {refresh}
+      <LiveStatus>{polled && notice}</LiveStatus>
+      {content}
+    </div>
+  );
+  if (down) return frame(!polled && notice);
 
   // null means "could not be determined": shown as unknown, never as down.
   const wireGuardText = network.wireguard_connected === null
@@ -46,9 +83,8 @@ export function NetworkSection({ isAppliance }) {
   const caddyDot = network.caddy_running === null ? 'gray' : network.caddy_running ? 'green' : 'red';
   const interfaces = network.interfaces || {};
 
-  return (
-    <div className="network-section">
-      {refresh}
+  return frame(
+    <>
       <div className="config-item">
         <span className="label">WireGuard</span>
         <span className="status">
@@ -94,6 +130,6 @@ export function NetworkSection({ isAppliance }) {
           [{isAppliance ? 'appliance' : 'workstation'}]
         </span>
       </div>
-    </div>
+    </>
   );
 }

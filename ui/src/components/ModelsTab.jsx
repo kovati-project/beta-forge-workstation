@@ -5,13 +5,15 @@ import {
   searchHuggingFace, getLocalModels, registerLocalModel,
 } from '../utils/resourcesAPI';
 import { Btn } from './Btn';
+import { LiveStatus } from './LiveStatus';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
 import { useApp } from '../context/useApp';
 import { withService } from '../utils/serviceActions';
 import { usePoll } from '../hooks/usePoll';
-import { errorDetail } from '../utils/apiErrors';
+import { apiError, asSentence, busyText } from '../utils/apiErrors';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './ModelsTab.css';
 
 const SLOT_LABELS = {
@@ -25,6 +27,21 @@ const SLOT_TO_SERVICE = {
   'pair-b': 'vllm-pair-b',
   '4gpu':   'vllm-4gpu',
 };
+
+// /status env_write_pending as it is now; `lastPolled` when it cannot be read
+// (the API still refuses the start then).
+async function readEnvWritePending(lastPolled) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 5000);
+  try {
+    const res = await fetch('/status', { signal: abort.signal });
+    return res.ok ? (await res.json()).env_write_pending : lastPolled;
+  } catch {
+    return lastPolled;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Hugging Face pipeline tags offered as a task filter ('' = any task).
 const HF_TASKS = [
@@ -78,6 +95,7 @@ function formatBytes(n) {
 function useVllmDownload(onDone) {
   const [dlStatus, setDlStatus] = useState({});
   const [dlError, setDlError]   = useState(null);
+  const [stale, setStale]       = useState(false);  // the last status poll failed
   const [starting, setStarting] = useState(false);
   const startingRef = useRef(false);  // two clicks in one tick both see the old state
   const statusRef = useRef(null);     // the last status; null until the backend has answered
@@ -88,19 +106,24 @@ function useVllmDownload(onDone) {
   const { confirm } = useDialogs();
 
   const show = (status) => {
+    setStale(false);
     statusRef.current = status;
     setDlStatus(status);
   };
 
   // Asks until the first answer (a download may have been started before this
   // page was opened), then only while one is active.
-  usePoll(async ({ active }) => {
+  usePoll(async ({ active, signal }) => {
     const before = statusRef.current;
     if (before && !ACTIVE_DL.has(before.status)) return;
     const writes = writesRef.current;
-    const s = await getVllmDownloadStatus();
-    // A failed poll (null) keeps the last status: the next one tries again.
-    if (!s || !active() || writes !== writesRef.current) return;
+    const s = await getVllmDownloadStatus({ signal });
+    if (!active() || writes !== writesRef.current) return;
+    // A failed poll (null) keeps the last status and says it is old: the next one tries again.
+    if (!s) {
+      setStale(true);
+      return;
+    }
     show(s);
     // done, error or cancelled: the model lists have changed
     if (before && !ACTIVE_DL.has(s.status)) onDoneRef.current?.();
@@ -156,7 +179,7 @@ function useVllmDownload(onDone) {
 
   const running = ACTIVE_DL.has(dlStatus?.status);
   // `busy`: no other download can be started.
-  return { dlStatus, dlError, start, cancel, running, starting, busy: running || starting };
+  return { dlStatus, dlError, stale, start, cancel, running, starting, busy: running || starting };
 }
 
 function DownloadProgress({ s }) {
@@ -202,7 +225,7 @@ function DownloadProgress({ s }) {
 }
 
 function DownloadStatus({ dl }) {
-  const { dlStatus, dlError } = dl;
+  const { dlStatus, dlError, stale } = dl;
   const status = dlStatus?.status;
   return (
     <>
@@ -219,6 +242,9 @@ function DownloadStatus({ dl }) {
             </Btn>
           </div>
           <DownloadProgress s={dlStatus} />
+          <LiveStatus className="busy-message">
+            {stale && 'The download status could not be read; this is the last progress received. Retrying.'}
+          </LiveStatus>
         </div>
       )}
       {status === 'done' && (
@@ -246,7 +272,7 @@ function VllmModelsSection({ refreshKey, dl }) {
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [restarting, setRestarting]   = useState(null);   // slotKey being restarted
   const [loadingModel, setLoadingModel] = useState(null); // model being loaded (#288)
-  const [restartError, setRestartError] = useState(null);
+  const [restartError, setRestartError] = useState(null);  // { text, busy }
   const restartingRef = useRef(false);  // two clicks in one tick both see the old state
   const deletion = useInFlight();
   const [deleteError, setDeleteError] = useState(null);
@@ -255,27 +281,50 @@ function VllmModelsSection({ refreshKey, dl }) {
   const nameId = useId();
   // A start/stop of a slot's service this tab has in flight, from any page.
   const { state, serviceActionStarted, serviceActionEnded, refreshServices } = useApp();
+  // A ref: the answer to the confirm dialog comes after the render that asked.
+  const envPendingRef = useRef(null);
+  useEffect(() => { envPendingRef.current = state.envWritePending; }, [state.envWritePending]);
   const [dlRepo, setDlRepo]           = useState('');
   const [dlName, setDlName]           = useState('');
 
-  // A promise chain, so the effect below sets no state synchronously (#288).
-  const loadVllm = useCallback(() => getVllmLocalModels().then((data) => {
-    setVllmError(null);
-    setVllmData(data);
-    // initialise load-target dropdowns to first slot
-    setLoadTarget(prev => {
-      const next = { ...prev };
-      for (const m of data.models || []) {
-        if (!next[m.name]) next[m.name] = 'pair-a';
-      }
-      return next;
-    });
-  }, (e) => {
-    // Keep what was last shown (if anything); say the refresh failed.
-    setVllmError(e.message);
-  }), []);
+  const failed = useDeliveredFailure(); // the list, read again after an action
+  const { deliver, forget } = failed;
+  const latest = useRef(0);                                      // the newest read of the list
 
-  useEffect(() => { loadVllm(); }, [loadVllm, refreshKey]);
+  // A promise chain, so the effect below sets no state synchronously (#288).
+  // `asked`: the user's action reads it again, so a failure is an alert.
+  // Only the newest read is shown: an older one answering late, failed or not,
+  // is dropped, so a stale failure never alerts after a newer success.
+  const loadVllm = useCallback((asked) => {
+    latest.current += 1;
+    const read = latest.current;
+    return getVllmLocalModels().then((data) => {
+      if (read !== latest.current) return;
+      forget();
+      setVllmError(null);
+      setVllmData(data);
+      // initialise load-target dropdowns to first slot
+      setLoadTarget(prev => {
+        const next = { ...prev };
+        for (const m of data.models || []) {
+          if (!next[m.name]) next[m.name] = 'pair-a';
+        }
+        return next;
+      });
+    }, (e) => {
+      if (read !== latest.current) return;
+      // Keep what was last shown (if anything); say the refresh failed.
+      setVllmError(e.message);
+      // Only the first read is not asked for, and nothing has been delivered then.
+      if (asked) deliver('vllm');
+    });
+  }, [deliver, forget]);
+
+  // The first read is page content. A later refreshKey is a Register or a
+  // finished download: the user's action, so a failure is an alert, again on
+  // a repeat.
+  const mountKey = useRef(refreshKey);
+  useEffect(() => { loadVllm(refreshKey !== mountKey.current); }, [loadVllm, refreshKey]);
 
   const handleLoad = async (modelName) => {
     const slot = loadTarget[modelName] || 'pair-a';
@@ -294,7 +343,7 @@ function VllmModelsSection({ refreshKey, dl }) {
     setLoadError(null);
     try {
       await activateVllmModel(slot, modelName);
-      await loadVllm();
+      await loadVllm(true);
     } catch (e) {
       setLoadError(`${modelName} → ${SLOT_LABELS[slot] || slot}: ${e.message}`);
     } finally {
@@ -318,21 +367,36 @@ function VllmModelsSection({ refreshKey, dl }) {
     try {
       // One hold for both requests, so nothing else starts or stops it in between.
       await withService(svc, async (send) => {
+        let stopped = false;
         // A refused stop/start (409 gate, 5xx) must not look like success: show
         // the backend's detail.
         const call = async (action) => {
           serviceActionStarted(svc, action === 'start' ? 'starting' : 'stopping');
           const res = await send(action);
           if (!res.ok) {
-            throw new Error(`${action} failed: ${await errorDetail(res, `HTTP ${res.status}`)}`);
+            const error = await apiError(res, `HTTP ${res.status}`);
+            error.action = action;
+            throw error;
           }
         };
+        // The start would be refused (409) after the stop had been done: do neither.
+        // Asked now, as the last poll may be from before a write failed.
+        const pending = await readEnvWritePending(envPendingRef.current);
+        if (pending) {
+          setRestartError({ text: `Restart of ${svc} refused: ${pending.message}`, busy: false });
+          return;
+        }
         try {
           await call('stop');
+          stopped = true;
           await new Promise(r => setTimeout(r, 1000));
           await call('start');
         } catch (e) {
-          setRestartError(`Restart of ${svc} failed: ${e.message}`);
+          const busy = busyText(e, svc);
+          const why = e.action ? `${e.action} failed: ${e.message}` : e.message;
+          // Not "has not been started": whoever holds the service may be starting it.
+          const left = stopped ? ` This restart stopped ${svc} but did not start it.` : '';
+          setRestartError({ text: busy ? (left ? asSentence(busy) + left : busy) : `Restart of ${svc} failed: ${why}`, busy: Boolean(busy) });
         } finally {
           await refreshServices();
           serviceActionEnded(svc);
@@ -357,7 +421,7 @@ function VllmModelsSection({ refreshKey, dl }) {
     } catch (e) {
       setDeleteError(`${d.name}: ${e.message}`);
     }
-    await loadVllm();
+    await loadVllm(true);
   });
 
   // The download in progress has its own progress box, not a row here.
@@ -371,16 +435,25 @@ function VllmModelsSection({ refreshKey, dl }) {
     }
   };
 
+  const listNotice = vllmError && (
+    <Unavailable key={failed.key('vllm')} role={failed.role('vllm')} what="vLLM models" reason={vllmError} />
+  );
+  // Above a list already shown it is news: in the status region, or an alert of
+  // its own after an action. Instead of the list it is the content.
+  const inRegion = vllmData && !failed.role('vllm');
+
   return (
     <div className="vllm-section">
       <div className="vllm-section-header">vLLM Models</div>
 
-      {vllmError && <Unavailable what="vLLM models" reason={vllmError} />}
+      <LiveStatus>{inRegion && listNotice}</LiveStatus>
+      {!inRegion && listNotice}
       {!vllmData ? (!vllmError && <div className="loading">Loading models…</div>) : (
       <>
       {/* Active Slots */}
       <div className="vllm-subsection-label">Active Slots</div>
-      {restartError && <div className="error-message" role="alert">{restartError}</div>}
+      {restartError && !restartError.busy && <div className="error-message" role="alert">{restartError.text}</div>}
+      <LiveStatus className="busy-message">{restartError?.busy ? restartError.text : null}</LiveStatus>
       <table className="models-table">
         <thead>
           <tr>
@@ -570,27 +643,39 @@ function VllmModelsSection({ refreshKey, dl }) {
 }
 
 function LocalModelsSection({ refreshKey, onRegistered }) {
-  const [data, setData]         = useState({ roots: [], models: [] });
+  const [data, setData]         = useState(null);    // null until a scan is answered
+  const [scanFailed, setScanFailed] = useState(false);  // the last scan: `data` may be an older one
   const [scannedFor, setScannedFor] = useState(null);  // refreshKey of the last finished scan
   const [rescanning, setRescanning] = useState(false);
   const [error, setError]       = useState(null);
   const [names, setNames]       = useState({});      // { path: name to register as }
   const [busy, setBusy]         = useState(null);    // path being registered
+  // An error that follows the user's action (Rescan, Register, a finished
+  // download) is an alert, read again when it repeats; the first scan's is page
+  // content.
+  const failed = useDeliveredFailure();
+  const { deliver, forget } = failed;
 
   // The effect's scan sets no state synchronously (#288): "Scanning…" is derived
   // from whether the scan for the current refreshKey has finished.
-  const scan = useCallback((key) => getLocalModels().then(
-    (d) => { setData(d); setError(null); },
-    (e) => setError(e.message),
-  ).finally(() => setScannedFor(key)), []);
+  const scan = useCallback((key, asked) => getLocalModels().then(
+    (d) => { setData(d); setScanFailed(false); setError(null); forget(); },
+    (e) => {
+      setScanFailed(true);
+      setError(e.message);
+      if (asked) deliver('error');
+      else forget();
+    },
+  ).finally(() => setScannedFor(key)), [deliver, forget]);
 
-  useEffect(() => { scan(refreshKey); }, [scan, refreshKey]);
+  const mountKey = useRef(refreshKey);
+  useEffect(() => { scan(refreshKey, refreshKey !== mountKey.current); }, [scan, refreshKey]);
 
   const rescan = async () => {
     setRescanning(true);
     setError(null);
     try {
-      await scan(refreshKey);
+      await scan(refreshKey, true);
     } finally {
       setRescanning(false);
     }
@@ -607,12 +692,16 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
       onRegistered?.();
     } catch (e) {
       setError(e.message);
+      deliver('error');
     } finally {
       setBusy(null);
     }
   };
 
-  const roots = data.roots?.length ? data.roots : ['/data/models', '/data/checkpoints'];
+  const roots = data?.roots?.length ? data.roots : ['/data/models', '/data/checkpoints'];
+  let emptyText = `No models found under ${roots.join(' or ')}`;
+  if (scanning) emptyText = 'Scanning…';
+  else if (scanFailed) emptyText = 'Local models could not be read';
 
   return (
     <div className="vllm-section">
@@ -633,7 +722,9 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
         vLLM: the entry links to the folder, so nothing is copied or downloaded.
       </div>
 
-      {error && <div className="error-message">{error}</div>}
+      {error && (
+        <div key={failed.key('error')} className="error-message" role={failed.role('error')}>{error}</div>
+      )}
 
       <table className="models-table">
         <thead>
@@ -645,10 +736,10 @@ function LocalModelsSection({ refreshKey, onRegistered }) {
           </tr>
         </thead>
         <tbody>
-          {data.models.length === 0 ? (
+          {!data?.models.length ? (
             <tr>
               <td colSpan="4" className="empty">
-                {scanning ? 'Scanning…' : `No models found under ${roots.join(' or ')}`}
+                {emptyText}
               </td>
             </tr>
           ) : (
@@ -706,6 +797,7 @@ function HfBrowseSection({ dl }) {
   const [searching, setSearching] = useState(false);
   const [error, setError]         = useState(null);
   const [note, setNote]           = useState(null);
+  const failed = useDeliveredFailure(); // a failed Search is an alert, again on a repeat
 
   const canSearch = Boolean(query.trim() || task) && !searching;
 
@@ -719,6 +811,7 @@ function HfBrowseSection({ dl }) {
       setResults(data.results || []);
     } catch (err) {
       setError(err.message);
+      failed.deliver('search');
       setResults(null);
     } finally {
       setSearching(false);
@@ -758,7 +851,9 @@ function HfBrowseSection({ dl }) {
         </Btn>
       </div>
 
-      {error && <div className="error-message">{error}</div>}
+      {error && (
+        <div key={failed.key('search')} className="error-message" role={failed.role('search')}>{error}</div>
+      )}
       {note && <div className="dl-status">{note}</div>}
       <DownloadStatus dl={dl} />
 
@@ -828,6 +923,10 @@ export function ModelsTab() {
   const [mode, setMode] = useState('installed');   // 'installed' | 'hf'
   const [refreshKey, setRefreshKey] = useState(0);
   const refresh = useCallback(() => setRefreshKey(k => k + 1), []);
+  // A Register changes only the vLLM list: the local list has been scanned again
+  // by the Register itself, and a second scan would repeat its error.
+  const [registered, setRegistered] = useState(0);
+  const onRegistered = useCallback(() => setRegistered(k => k + 1), []);
   const dl = useVllmDownload(refresh);
 
   return (
@@ -853,8 +952,8 @@ export function ModelsTab() {
 
       {mode === 'installed' ? (
         <>
-          <VllmModelsSection refreshKey={refreshKey} dl={dl} />
-          <LocalModelsSection refreshKey={refreshKey} onRegistered={refresh} />
+          <VllmModelsSection refreshKey={`${refreshKey}.${registered}`} dl={dl} />
+          <LocalModelsSection refreshKey={refreshKey} onRegistered={onRegistered} />
         </>
       ) : (
         <HfBrowseSection dl={dl} />

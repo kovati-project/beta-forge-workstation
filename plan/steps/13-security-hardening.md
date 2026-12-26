@@ -22,27 +22,19 @@ Given the workstation's role:
 
 Authentik is a self-hosted IdP providing SSO, MFA, OAuth2/OIDC, and LDAP. Replaces Caddy's basic auth with proper identity management.
 
+Use the repo's `docker/compose.auth.yml`. Do not download the upstream compose file over it.
+
+The secrets are in `docker/.env`, which `scripts/init-secrets.sh` writes. Then deploy:
+
 ```bash
-# Download Authentik docker-compose
-wget -O ~/ai-workstation/docker/compose.auth.yml \
-  https://goauthentik.io/docker-compose.yml
-
-# Generate secrets
-echo "PG_PASS=$(openssl rand -base64 36 | tr -d '\n')" > .env
-echo "AUTHENTIK_SECRET_KEY=$(openssl rand -base64 60 | tr -d '\n')" >> .env
-
-docker compose -f ~/ai-workstation/docker/compose.auth.yml \
-  --env-file .env up -d
-
-# Access at http://10.10.10.2:9000/if/flow/initial-setup/
+cd ~/share/src/beta-workstation && bash scripts/deploy-phase13.sh
+# Access at http://10.10.10.2:9080/if/flow/initial-setup/
 # Create admin account, then configure:
 ```
 
-**Configure Authentik applications:**
-1. Applications → Create → Open WebUI
-   - Launch URL: `https://ai.local`
-   - Provider: OAuth2/OIDC
-2. Repeat for Grafana, n8n, JupyterLab, Loadout Manager
+**Set up Authentik:**
+1. Forward auth: one proxy provider in domain mode, one application, selected in the embedded outpost. No OAuth2 provider per app. Steps: [phase 13 guide, step 6](../deployment/phase13-security-hardening.md)
+2. Login address: [authentik-https runbook](../../docs/runbooks/authentik-https.md)
 3. Create groups: `admins`, `users`, `readonly`
 4. Enable MFA: TOTP required for admin group
 
@@ -71,74 +63,25 @@ ai.local {
 
 ## Step 2 — Secrets Management
 
-Replace all hardcoded credentials in compose files with Docker secrets or a vault:
+The secrets are in `docker/.env` (mode `600`), which the compose files read. `scripts/init-secrets.sh` writes it on a fresh install; do not run that on an installed host to change one secret. To rotate, use Settings > Secrets in the UI ([rotate-postgres-passwords.md](../../docs/runbooks/rotate-postgres-passwords.md)).
 
-```bash
-# Option A: Docker secrets (simplest)
-echo "changeme-strong-password" | docker secret create minio_password -
-echo "change-this-secret" | docker secret create webui_secret_key -
-echo "change-this-random-key" | docker secret create n8n_encryption_key -
-
-# Reference in compose files:
-# environment:
-#   - MINIO_ROOT_PASSWORD_FILE=/run/secrets/minio_password
-# secrets:
-#   - minio_password
-
-# Option B: HashiCorp Vault (more complex, more powerful)
-docker run -d \
-  --name vault \
-  --cap-add=IPC_LOCK \
-  -p 8200:8200 \
-  -e 'VAULT_DEV_ROOT_TOKEN_ID=root-token' \
-  hashicorp/vault:latest
-
-# Access at http://10.10.10.2:8200
-# Store all service credentials, API keys, and tokens here
-# Applications retrieve secrets at runtime via Vault API
-```
+No Docker secrets or Vault are set up, and nothing reads them.
 
 ---
 
-## Step 3 — Network Segmentation
+## Step 3 — Networks
 
-```bash
-# Create isolated Docker networks per service tier
-docker network create --driver bridge ai-inference    # inference services
-docker network create --driver bridge ai-training     # training services
-docker network create --driver bridge ai-storage      # storage services
-docker network create --driver bridge ai-monitoring   # metrics services
-docker network create --driver bridge ai-agents       # agentic services
+There are no networks to create by hand. The compose files and deploy scripts set them up:
 
-# Rule: services only on networks they need
-# e.g., Label Studio only on ai-training
-#       Grafana on ai-monitoring (read access to other nets)
-#       Open WebUI on ai-inference + ai-storage (needs both)
-```
+| Network | Created by | Used by |
+| ------- | ---------- | ------- |
+| `ai-workstation` | the deploy scripts, when missing | the service stacks |
+| `ai-loadout` | `docker/compose.loadout.yml` | Loadout Manager, Caddy |
+| `ai-auth` | `docker/compose.auth.yml` | Authentik server and worker, Caddy |
+| `ai-auth-backend` (internal) | `docker/compose.auth.yml` | Authentik and its Postgres and Redis |
+| `dify-internal`, `dify-backend` (internal) | `docker/compose.agentic.yml` | Dify |
 
-Update compose files to assign networks:
-
-```yaml
-services:
-  open-webui:
-    networks:
-      - ai-inference
-      - ai-storage
-  
-  ollama:
-    networks:
-      - ai-inference
-
-  qdrant:
-    networks:
-      - ai-storage
-
-networks:
-  ai-inference:
-    external: true
-  ai-storage:
-    external: true
-```
+Segmentation per service tier is not in place: the service stacks share `ai-workstation` (#68).
 
 ---
 
@@ -201,26 +144,55 @@ Document each exception explicitly in compose comments.
 ## Step 5 — BMC Hardening (M12SWA-TF IPMI)
 
 ```bash
-# Access BMC web UI at its management IP
-# Supermicro default: admin / admin  ← change immediately
+# Access BMC web UI at its management IP and change the password immediately.
+# Supermicro factory user: ADMIN (upper case, case-sensitive). Boards from about
+# 2020 on, including the M12SWA-TF, ship with a unique password on a label on the
+# board or chassis; older ones use ADMIN. Check the board label and manual.
 
-# Via ipmitool from jumpbox:
-ipmitool -I lanplus -H <bmc-ip> -U admin -P admin user set password 1 <new-password>
+# Via ipmitool from jumpbox. -a prompts for the login password, so it does not
+# end up in shell history or the process list.
+# 1. Look up the admin account's user id. It is often 2 (id 1 is often the
+#    anonymous/NULL user), but do not assume: read it from the list.
+ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a user list 1
+#    Set the new password. Without a password argument ipmitool prompts for it.
+#    Use 16 characters or fewer: some IPMI tools and BMCs do not accept more.
+ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a user set password <user-id>
 
-# Disable IPMI cipher suite 0 (no-auth vulnerability)
-ipmitool -I lanplus -H <bmc-ip> -U admin -P <password> \
-  raw 0x06 0x40 0x01 0x01 0x00
+# 2. Disable IPMI cipher suite 0 (no-auth vulnerability).
+#    Read the current settings. "RMCP+ Cipher Suites" lists suite ids, and the
+#    Nth character of "Cipher Suite Priv Max" belongs to the Nth id in that list,
+#    not to suite number N (X = disabled). The channel is often 1; check your
+#    board's manual.
+ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a lan print <channel>
+#    Many BMCs (Supermicro included) do not list suite 0 at all: then there is
+#    nothing to change. If 0 is listed, put X at its position only.
+#
+#    Before changing anything, note the current string, and keep the suite your
+#    own client connects with enabled or you lose IPMI-over-LAN access. To test
+#    that your client can use suite 17 (HMAC-SHA256 with AES-128-CBC):
+ipmitool -I lanplus -C 17 -H <bmc-ip> -U ADMIN -a lan print <channel>
+#    Recovery if locked out: run "sudo ipmitool lan set <channel> cipher_privs
+#    <old-string>" on the workstation itself (in-band), or use the BMC web UI.
+#    In-band needs ipmitool installed there and the kernel modules loaded:
+#    "sudo modprobe ipmi_si" and "sudo modprobe ipmi_devintf" (an SSIF BMC may
+#    need ipmi_ssif instead of ipmi_si).
+#
+#    The new string must be exactly 15 characters. Start from the current value
+#    and copy the other characters, including the trailing ones, unchanged.
+ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a lan set <channel> cipher_privs <privlist>
+#    Verify. BMC vendors differ: if the string did not change, check your
+#    board's manual.
+ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a lan print <channel>
 
-# Enable only specific cipher suites (17 = AES-128-CBC with HMAC-SHA256)
+# 3. To enable only the suites you need, set the others to X the same way, with
+#    the same precautions.
 # Disable unused BMC services in web UI:
 #   - Disable Telnet
 #   - Disable IKVM if not needed
 #   - Enable only HTTPS for web UI (disable HTTP)
 #   - Restrict IPMI LAN access to management VLAN IP range
 
-# Set BMC to log all authentication events
-ipmitool -I lanplus -H <bmc-ip> -U admin -P <password> \
-  sel clear    # start fresh
+# Do not clear the event log (`ipmitool ... sel clear`): that erases the audit history.
 ```
 
 **Network isolation for BMC:**
@@ -252,19 +224,9 @@ SMB, NFS, ...): `ufw allow` those before `--apply`.
 
 ## Step 7 — Audit Logging
 
-```bash
-# Enable Docker daemon logging
-sudo tee -a /etc/docker/daemon.json <<EOF
-{
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "100m",
-    "max-file": "5",
-    "labels": "service,version"
-  }
-}
-EOF
+Docker log rotation is set up by phase 02: `scripts/deploy-phase02.sh` writes `/etc/docker/daemon.json` with the `json-file` driver, `max-size` 100m and `max-file` 3 (it leaves a file that already sets `default-runtime` as it is). Do not append to that file by hand: a second JSON object makes it invalid, and Docker then fails on its next restart.
 
+```bash
 # Enable auditd for system-level events
 sudo apt install -y auditd
 sudo auditctl -w /var/run/docker.sock -p rwa -k docker_socket

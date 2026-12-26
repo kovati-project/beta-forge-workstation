@@ -12,9 +12,12 @@ import { usePoll } from '../../hooks/usePoll';
 import { STATUS_POLL_MS, STATUS_POLL_SWITCHING_MS } from '../../hooks/useGpuStatus';
 import { setupAPI, clearWizardState } from '../../utils/setupAPI';
 import { withBase } from '../../utils/basePath';
+import { busyText } from '../../utils/apiErrors';
 import { getServiceUrl } from '../../utils/serviceRegistry';
+import { LiveStatus } from '../LiveStatus';
 
-// The wizard is outside the Shell, so nothing else polls /status here (#399).
+// The wizard is outside the Shell, so the handoff has its own /status poll (#399);
+// the one in pages/Setup.jsx only feeds the docker/.env banner.
 function LoadoutHandoff({ profile }) {
   const [status, setStatus] = useState(null);
   const [statusError, setStatusError] = useState(null);
@@ -23,9 +26,9 @@ function LoadoutHandoff({ profile }) {
   const startingRef = useRef(false);   // two clicks in one tick both see old state
   const { confirm } = useDialogs();
 
-  const refresh = usePoll(async ({ active }) => {
+  const refresh = usePoll(async ({ active, signal }) => {
     try {
-      const data = await setupAPI.getLoadoutStatus();
+      const data = await setupAPI.getLoadoutStatus({ signal });
       if (!active()) return;
       setStatus(data);
       setStatusError(null);
@@ -55,7 +58,7 @@ function LoadoutHandoff({ profile }) {
       }
       await refresh();
     } catch (err) {
-      setStartError(err.message);
+      setStartError({ message: err.message, busy: busyText(err) });
     } finally {
       startingRef.current = false;
       setStarting(false);
@@ -89,7 +92,10 @@ function LoadoutHandoff({ profile }) {
           {starting ? 'Starting…' : `Start ${profile}`}
         </button>
       )}
-      {startError && <div className="step-error" role="alert">Could not start {profile}: {startError}</div>}
+      <LiveStatus className="step-busy">{startError?.busy}</LiveStatus>
+      {startError && !startError.busy && (
+        <div className="step-error" role="alert">Could not start {profile}: {startError.message}</div>
+      )}
     </div>
   );
 }

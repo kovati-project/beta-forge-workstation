@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { getAuthStatus } from '../utils/settingsAPI';
 import { DotStatus } from './DotStatus';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { RefreshButton } from './RefreshButton';
 import './AuthSection.css';
@@ -22,6 +23,12 @@ export function AuthSection() {
     setLoading(false);
   });
 
+  const failed = useDeliveredFailure();
+  const reloadAndTell = async () => {
+    await reload();
+    failed.deliver('auth');
+  };
+
   // Where Authentik is served for this browser, not localhost:9080 on the
   // viewer's own machine (#288).
   const authentikUrl = getServiceUrl('authentik');
@@ -32,9 +39,9 @@ export function AuthSection() {
 
   return (
     <div className="auth-section">
-      <RefreshButton row onClick={reload} refreshing={refreshing} what="auth status" />
+      <RefreshButton row onClick={reloadAndTell} refreshing={refreshing} what="auth status" />
       {authStatus?.unavailable ? (
-        <Unavailable what="Authentik status" reason={authStatus.unavailable} />
+        <Unavailable key={failed.key('auth')} role={failed.role('auth')} what="Authentik status" reason={authStatus.unavailable} />
       ) : (
         <div className="auth-status">
           <span className="label">Authentik SSO</span>

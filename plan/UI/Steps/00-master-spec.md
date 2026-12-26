@@ -4,6 +4,11 @@
 
 ---
 
+> **Design spec, not the current API** (checked 2026-12-25):
+> there is no `/api/models`, GPU history has its own route, and the jumpbox IP
+> setting is gone.
+> See [Routes as built](10-backend-api.md#routes-as-built).
+
 ## 1. Platform Identity & Vision
 
 ### What This Is
@@ -384,7 +389,7 @@ The UI requires a lightweight aggregation backend extending the existing Loadout
 | Real-time | Polling for MVP; SSE for training logs | WebSocket adds complexity for marginal gain at 3s polling |
 | Charts | Vanilla canvas charts (no library for MVP) | Lightweight; recharts as upgrade path |
 | State management | React Context + useReducer | No Redux overhead needed for single-operator tool |
-| Routing | React Router v6, hash-mode | Works without server-side route config |
+| Routing | React Router v7, hash-mode | Works without server-side route config |
 | Build output | Static files served by FastAPI `/static` | Single deployment unit, no separate static server |
 | MCP connection string format | `{"type":"streamable_http","url":"http://host:{port}/mcp"}` | Confirmed 2025-03 MCP spec |
 | External service links | New tab (not iframe) for v1 | Avoids CSP issues with ComfyUI, Grafana, etc. |
@@ -455,14 +460,15 @@ ai-workstation-project/
 │       ├── metrics.py
 │       ├── storage.py
 │       ├── training.py
-│       └── settings.py
+│       └── secrets.py
 ├── ui/                          # New: React frontend
 │   ├── src/
 │   │   ├── main.jsx
 │   │   ├── App.jsx
 │   │   ├── tokens.css           # CSS custom property tokens
 │   │   ├── components/
-│   │   │   ├── Shell.jsx        # Sidebar + topbar layout
+│   │   │   └── Shell.jsx        # Sidebar + topbar layout
+│   │   ├── pages/
 │   │   │   ├── Dashboard.jsx
 │   │   │   ├── Loadout.jsx
 │   │   │   ├── Tools.jsx
@@ -475,8 +481,7 @@ ai-workstation-project/
 │   │   └── hooks/
 │   │       ├── useGpuStatus.js
 │   │       ├── useServices.js
-│   │       └── useTrainingLog.js
-│   ├── public/
+│   │       └── useTraining.js
 │   └── vite.config.js
 ├── docker/
 │   ├── compose.inference.yml
@@ -495,7 +500,7 @@ ai-workstation-project/
 │   └── update-system.sh
 └── configs/
     ├── prometheus/prometheus.yml
-    └── caddy/Caddyfile
+    └── caddy/Caddyfile.security
 ```
 
 ---

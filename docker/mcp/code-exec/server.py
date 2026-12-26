@@ -191,8 +191,9 @@ class Launcher:
                 out, err, out_trunc, err_trunc = b"", b"<output unavailable>", True, True
 
             if not sweep["ok"]:
-                # A sandbox process survived SIGKILL; do not run anything else
-                # in a dirty sandbox. Exiting makes the container restart.
+                # A sandbox process survived SIGKILL, or files could not be
+                # removed; do not run anything else in a dirty sandbox. Exiting
+                # makes the container restart.
                 print("sweep failed; exiting", file=sys.stderr, flush=True)
                 loop.call_later(0.5, os._exit, 1)
             return {

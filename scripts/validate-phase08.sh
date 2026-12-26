@@ -79,7 +79,7 @@ opted_out() {
 
 # Services running
 check "n8n container running" "container_running n8n"
-check "n8n HTTP responding" "curl -sf http://localhost:5678/"
+check "n8n HTTP responding" "curl -sf --max-time 10 http://localhost:5678/"
 opted_out mcp-filesystem || check "MCP filesystem: initialize with the token works, without it 401 (3100, not published)" "mcp_auth_init mcp-filesystem 3100"
 opted_out mcp-fetch || check "MCP fetch: initialize with the token works, without it 401 (3103, not published)" "mcp_auth_init mcp-fetch 3103"
 opted_out mcp-browser || check "MCP browser: initialize with the token works, without it 401 (3101, not published)" "mcp_auth_init mcp-browser 3101 node"
@@ -97,7 +97,8 @@ check "MCP services defined" "output_has 'mcp-filesystem' docker compose -f dock
 
 # Configuration files
 echo ""
-check "n8n data volume mounted" "output_has n8n-data docker inspect n8n"
+# A bind mount (compose.agentic.yml), not a named volume.
+check "n8n data directory /data/n8n mounted" "output_has '^/data/n8n /home/node/\\.n8n\$' docker inspect --type container --format '{{range .Mounts}}{{.Source}} {{.Destination}}{{println}}{{end}}' n8n"
 check "n8n files directory exists" "[[ -d /data/n8n-files ]]"
 
 # Manual checks

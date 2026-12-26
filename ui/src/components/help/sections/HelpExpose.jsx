@@ -102,12 +102,12 @@ export function HelpExpose() {
 
       <Panel title="API Keys">
         <div className="help-body">
-          <p>API keys protect programmatic access to the {PRODUCT_NAME} API and inference endpoints.</p>
+          <p>API keys give programs access to the {PRODUCT_NAME} API (port 8800). They are checked only when API enforcement (<span className="help-code">LOADOUT_REQUIRE_AUTH</span>, off by default) or appliance mode is on. They are not the key for the model endpoint: that is <span className="help-code">LLM_PROXY_LAN_API_KEY</span> (above). With enforcement on, creating, listing and deleting keys needs the admin role.</p>
           <h3>Generating a key</h3>
           <ol className="help-steps" style={{marginTop: 6}}>
             <li className="help-step">
               <span className="help-step-number">1</span>
-              <div className="help-step-body">Enter a descriptive name for the key (e.g., <span className="help-code">cursor-integration</span>).</div>
+              <div className="help-step-body">Enter a descriptive name for the key (e.g., <span className="help-code">monitoring-script</span>) and choose a scope: <strong>read-only</strong> can only read, <strong>admin</strong> can change anything.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">2</span>
@@ -126,15 +126,9 @@ export function HelpExpose() {
 
       <Panel title="External Access">
         <div className="help-body">
-          <p>Controls which services are accessible from outside the local network via the Caddy reverse proxy:</p>
-          <ul>
-            <li><strong>Enable Caddy</strong> — toggle the reverse proxy on or off</li>
-            <li><strong>Public routing</strong> — expose specific services at a public domain</li>
-            <li><strong>TLS</strong> — Caddy automatically provisions and renews Let's Encrypt certificates</li>
-            <li><strong>IP whitelist</strong> — restrict external access to specific IP ranges</li>
-          </ul>
+          <p>Shows whether the Caddy reverse proxy is running and the routes it is configured to serve: host, path, target and whether Authentik sign-in applies. It is read from Caddy and cannot be changed here; to change a route, edit the Caddyfile (<span className="help-code">/data/caddy/Caddyfile</span>) on the workstation.</p>
           <div className="help-warn">
-            <strong>Security note:</strong> Only expose services that require external access. Always use TLS and an API key or Authentik authentication when exposing inference endpoints publicly.
+            <strong>Security note:</strong> Only expose services that require external access, and only behind TLS with Authentik sign-in or a key.
           </div>
         </div>
       </Panel>

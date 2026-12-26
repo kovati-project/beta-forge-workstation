@@ -71,17 +71,19 @@ db_wait_seconds() {
 
 # wait_db_healthy <container>...: give databases (and Redis) that were just started
 # their healthchecks before their clients start (they are started with --no-deps, so
-# compose does not wait for them). All are looked at in turn until each is healthy or
-# one shared deadline passes: several that fail cost one timeout together, not one
-# each, which keeps a boot within the systemd unit's TimeoutStartSec.
+# compose does not wait for them). All are looked at in turn, every 2 seconds, until
+# each is healthy or one shared deadline passes: several that fail cost one timeout
+# together, not one each, which keeps a boot within the systemd unit's TimeoutStartSec.
 # A container without a healthcheck (a database made before the compose file had one,
 # and never recreated) has to be running, not restarting and have kept one start
 # time for DB_STABLE_INTERVAL seconds (default 5, 1 to 300; for DB_WAIT_TIMEOUT
-# when that is shorter), so that a crash loop does not pass. A container that cannot
-# be inspected is not healthy. The deadline is DB_WAIT_TIMEOUT seconds (default 180,
-# 0 to 3600) of pauses, none of which passes it. The same rules and ranges as
-# loadout-manager/api/db_gate.py. Returns 1 if any is not healthy; NOT_HEALTHY
-# names those.
+# when that is shorter), so that a crash loop does not pass. The interval does not
+# change how often anything is looked at, so a long one neither delays the others nor
+# hides a restart. A container that cannot be inspected is not healthy. The deadline is
+# DB_WAIT_TIMEOUT seconds (default 180, 0 to 3600) of pauses, none of which passes
+# it. The same rules and ranges as loadout-manager/api/db_gate.py, and both are checked
+# against scripts/tests/db-wait-verdicts.cases. Returns 1 if any is not healthy;
+# NOT_HEALTHY names those.
 wait_db_healthy() {
     local waited=0 limit gap need
     local name state health running restarting started pause
@@ -93,7 +95,6 @@ wait_db_healthy() {
     need=$((gap < limit ? gap : limit))
     while [ "${#pending[@]}" -gt 0 ]; do
         still=()
-        pause=2
         for name in "${pending[@]}"; do
             if ! state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.Running}} {{.State.Restarting}} {{.State.StartedAt}}' "$name"); then
                 echo "Cannot inspect the container $name, so it does not count as healthy." >&2
@@ -104,7 +105,6 @@ wait_db_healthy() {
             case "$health" in
                 healthy) continue ;;
                 none)
-                    pause=$gap
                     if [[ "$running" == true && "$restarting" == false ]]; then
                         if [[ -z "${seen[$name]:-}" || "$started" != "${seen[$name]}" ]]; then
                             seen[$name]=$started
@@ -120,7 +120,7 @@ wait_db_healthy() {
         done
         pending=(${still[@]+"${still[@]}"})
         [ "${#pending[@]}" -gt 0 ] && [ "$waited" -lt "$limit" ] || break
-        [ "$pause" -le $((limit - waited)) ] || pause=$((limit - waited))
+        pause=$((limit - waited < 2 ? limit - waited : 2))
         sleep "$pause"
         waited=$((waited + pause))
     done
@@ -278,6 +278,9 @@ report_database() {
     if grep -qx -- "$svc-init-permissions" < <(docker compose -f "$full" config --services 2>/dev/null); then
         cmd="docker compose --env-file docker/.env -f docker/$file up -d $svc"
     fi
+    # A recreate stops the old container with its old stop timeout (10 s unless set),
+    # so stop it first and give the database 60 s to shut down cleanly.
+    cmd="docker stop -t 60 $container && $cmd"
     running=$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || running=""
     ref=$(configured_image "$full" "$svc") || ref=""
     latest=""

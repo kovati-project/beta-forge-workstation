@@ -2,7 +2,7 @@
  * Setup Wizard API - First-boot configuration
  */
 
-import { errorDetail } from './apiErrors.js';
+import { apiError, errorDetail } from './apiErrors.js';
 
 // The wizard keeps its step, the steps it finished and what the steps returned in
 // sessionStorage so a reload resumes. All of it must be dropped when the wizard is
@@ -92,14 +92,16 @@ export const setupAPI = {
   },
 
   // What is really running, for the Complete screen (not an invented summary).
-  async getLoadoutStatus() {
-    const res = await fetch('/status');
+  // `signal` (optional): the Complete screen's poll gives one.
+  async getLoadoutStatus({ signal } = {}) {
+    const res = await fetch('/status', { signal });
     return json(res, 'Reading the stack status');
   },
 
   async activateProfile(name) {
     const res = await fetch(`/activate/${encodeURIComponent(name)}`, { method: 'POST' });
-    return json(res, `Starting ${name}`);
+    if (!res.ok) throw await apiError(res, `Starting ${name} failed (HTTP ${res.status})`);
+    return res.json();
   },
 
   async deleteCompletionFlag() {

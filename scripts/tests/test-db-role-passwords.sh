@@ -281,6 +281,41 @@ check "dify-db stopped: warned"               '[ "$rc" = 0 ] && said "dify-db is
 sync_roles STUB_RUNNING=dify-db
 check "postgres absent: exit 1, dify-db done" '[ "$rc" = 1 ] && said "container postgres is absent" && [ "$(role dify-db/dify)" = $DF ]'
 
+echo "-- a value that cannot be read is not an unset one"
+roles stale stale ok ok
+cp "$R/docker/.env" "$TMP/before"
+# a sed that fails only on the value read of N8N_DB_PASSWORD (env_file_value returns 2)
+mkdir -p "$TMP/badsed"
+cat > "$TMP/badsed/sed" <<STUB
+#!/usr/bin/env bash
+[[ "\$*" != *N8N_DB_PASSWORD*'/=/p'* ]] || exit 1
+exec "$(command -v sed)" "\$@"
+STUB
+chmod +x "$TMP/badsed/sed"
+unread="not tested: could not read N8N_DB_PASSWORD from docker/.env"
+sync_roles PATH="$TMP/badsed:$BIN:$PATH"
+check "sync: says so, fails, does not skip it as unset" \
+    '[ "$rc" = 1 ] && said "n8n: $unread - left unchanged" && ! said "N8N_DB_PASSWORD is not set|skipped"'
+check "sync: the other role is still set"     '[ "$(role postgres/langfuse)" = $LF ] && [ "$(role postgres/n8n)" = oldpassword ]'
+run predeploy-check.sh PATH="$TMP/badsed:$BIN:$PATH"
+check "predeploy: unknown, not unset"         'said "unknown +postgres/n8n: $unread" && ! said "N8N_DB_PASSWORD is not set"'
+run healthcheck.sh PATH="$TMP/badsed:$BIN:$PATH"
+check "healthcheck: warns, not unset"         'said "⚠.*DB role n8n.*$unread" && ! said "N8N_DB_PASSWORD is not set"'
+
+echo "-- an unfinished write of docker/.env"
+roles stale ok ok ok
+cp "$R/docker/.env" "$R/docker/.env.bak-write-abc123"
+head -c 45 "$R/docker/.env.bak-write-abc123" > "$R/docker/.env"   # cut inside a password
+sync_roles
+check "sync: refuses, no role is set from a cut value" \
+    '[ "$rc" = 1 ] && [ "$(altered)" = 0 ] && [ -z "$(backups)" ] && said "did not finish" && no_secrets'
+run healthcheck.sh
+check "healthcheck: read-only, warns and still reports the roles" 'said "DB role langfuse" && said "did not finish"'
+run predeploy-check.sh
+check "predeploy: read-only, fails and still reports the roles"   '[ "$rc" = 1 ] && said "postgres/langfuse" && said "UNFINISHED WRITE"'
+check "...the copy is still there"                                '[ -f "$R/docker/.env.bak-write-abc123" ]'
+rm "$R/docker/.env.bak-write-abc123"
+
 echo "-- the role list matches the loadout manager's"
 out="$(python3 - "$REAL/loadout-manager/config.py" "$REAL/scripts/lib/db-roles.sh" 2>&1 <<'PY'
 import ast, re, sys

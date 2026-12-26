@@ -23,12 +23,20 @@ export function backupState(backup) {
     }
     return { kind: 'success', icon: '✓', label: 'success', title: undefined };
   }
+  if (status === 'unreadable') {
+    return {
+      kind: 'unreadable',
+      icon: '✗',
+      label: 'unreadable',
+      title: 'The run could not be read: see the loadout-manager log',
+    };
+  }
   if (status === 'incomplete') {
     return {
       kind: 'incomplete',
       icon: '✗',
       label: 'incomplete',
-      title: 'No manifest: still running, or the script died before the end',
+      title: 'No complete manifest: still running, or the script died before the end',
     };
   }
   return {
@@ -37,6 +45,52 @@ export function backupState(backup) {
     label: status && status !== 'fail' ? String(status) : 'failed',
     title: failed.length > 0 ? `Failed: ${failed.join(', ')}` : undefined,
   };
+}
+
+const HOUR = 3600;
+
+const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
+
+// "20 minutes", "5 hours", "3 days": how long ago, rounded down. Hours round up once
+// past `limit`, so an age over the limit never reads as the limit itself.
+function duration(seconds, limit = Infinity) {
+  if (seconds < 60) return 'less than a minute';
+  if (seconds < HOUR) return count(Math.floor(seconds / 60), 'minute');
+  if (seconds >= 48 * HOUR) return count(Math.floor(seconds / (24 * HOUR)), 'day');
+  return count((seconds > limit ? Math.ceil : Math.floor)(seconds / HOUR), 'hour');
+}
+
+// What is wrong with the backups, from GET /api/backup/config's `health` (the verdict the
+// Prometheus alerts and healthcheck.sh also go by). [] when all is well, or when the API
+// does not report it. Each item: { key, title, text }.
+export function backupProblems(health) {
+  if (!health) return [];
+  if (!health.data_available) {
+    return [{
+      key: 'no_data',
+      title: 'No backup data',
+      text: 'No finished backup run could be read, so nothing shows that the data is backed up.',
+    }];
+  }
+  const problems = [];
+  if (health.failed) {
+    problems.push({
+      key: 'failed',
+      title: 'Backup failed',
+      text: `The last finished run, ${duration(health.last_run_age_seconds, health.overdue_after_seconds)} ago, did not succeed. See its MANIFEST.txt.`,
+    });
+  }
+  if (health.overdue) {
+    const limit = duration(health.overdue_after_seconds);
+    problems.push({
+      key: 'overdue',
+      title: 'Backup overdue',
+      text: health.last_success_age_seconds === null
+        ? 'No backup run has succeeded.'
+        : `The last successful run was ${duration(health.last_success_age_seconds, health.overdue_after_seconds)} ago; the limit is ${limit}.`,
+    });
+  }
+  return problems;
 }
 
 // What the Operations panel says when "Start Backup" finishes. The run's stream
@@ -64,6 +118,9 @@ export function backupResultNotice(run) {
       text: `Backup completed with ${skipped.length} skipped (not backed up):`,
       items: skipped,
     };
+  }
+  if (st.kind === 'unreadable') {
+    return { tone: 'warn', text: `Backup finished, but its run could not be read. ${seeManifest}`, items: [] };
   }
   if (st.kind === 'incomplete') {
     return { tone: 'warn', text: `Backup finished, but its run has no manifest yet. ${seeManifest}`, items: [] };

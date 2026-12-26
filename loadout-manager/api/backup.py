@@ -16,6 +16,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -49,6 +50,14 @@ TIMER_UNIT = "ai-workstation-backup.timer"
 SYSTEMD_UNIT_DIR = Path(os.getenv("SYSTEMD_UNIT_DIR", "/etc/systemd/system"))
 INSTALLED_BY = "installed by scripts/install-backup-timer.sh"
 
+# The backup is nightly: it is overdue when no run has succeeded for this long (a day,
+# plus room for the timer's random delay and a longer run). configs/prometheus/alerts.yml
+# (BackupOverdue) and scripts/healthcheck.sh use the same number.
+OVERDUE_AFTER_SECONDS = 26 * 3600
+# TimeoutStartSec of scripts/install-backup-timer.sh. A run with no complete manifest
+# that has written nothing for this long has died; a younger one is still running.
+RUN_TIMEOUT_SECONDS = 6 * 3600
+
 _run_lock = asyncio.Lock()
 
 
@@ -73,7 +82,10 @@ def _describe(run: Path) -> Dict:
         if "## FAILED" in text:
             failed = [l.strip() for l in text.split("## FAILED", 1)[1].split("##", 1)[0]
                       .splitlines() if l.strip()]
-        status = "fail" if failed else "success"
+        # write_manifest ends with the restore steps: without them the manifest is
+        # half written (now, or for good on a full disk) and "## FAILED" may be missing.
+        status = ("fail" if failed else
+                  "success" if "## Restore Instructions" in text else "incomplete")
         # Sources backup.sh left out on purpose (not present, container down, ...).
         # Not a failure, so `status` stays "success"; this is what lets a caller
         # tell "everything was backed up" from "backed up, minus these".
@@ -96,11 +108,119 @@ def _describe(run: Path) -> Dict:
     }
 
 
-def _runs() -> List[Dict]:
+def _run_dirs() -> List[Path]:
+    """The run directories, newest name first."""
     if not BACKUP_ROOT.is_dir():
         return []
-    runs = [d for d in BACKUP_ROOT.iterdir() if d.is_dir() and RUN_ID.match(d.name)]
-    return [_describe(d) for d in sorted(runs, key=lambda d: d.name, reverse=True)]
+    runs = [d for d in BACKUP_ROOT.iterdir() if RUN_ID.fullmatch(d.name) and _may_be_dir(d)]
+    return sorted(runs, key=lambda d: d.name, reverse=True)
+
+
+def _may_be_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return True     # cannot tell: whoever reads it reports it as unreadable
+
+
+def _unreadable(run: Path) -> Dict:
+    """A run that is there but cannot be read, so it is listed and not left out."""
+    return {
+        "id": run.name,
+        "date": datetime.strptime(run.name, "%Y%m%d-%H%M%S").strftime("%Y-%m-%d %H:%M"),
+        "size": "unknown",
+        "size_bytes": None,
+        "files": None,
+        "status": "unreadable",
+        "failed": [],
+        "skipped": [],
+        "path": str(run),
+        "restorable": False,
+    }
+
+
+def _runs() -> List[Dict]:
+    """Every run, the one that ran last first: by _ended_at, as health() judges, not by
+    name (which mixes the host's local time and UTC)."""
+    runs = []       # (time it ended, run)
+    for path in _run_dirs():
+        try:
+            try:
+                run = _describe(path)
+                at = _ended_at(path, run["status"])
+            except FileNotFoundError:
+                raise
+            except OSError:
+                logger.warning("Cannot read the backup run %s", path, exc_info=True)
+                run = _unreadable(path)
+                try:
+                    at = path.stat().st_mtime
+                except OSError:
+                    at = 0.0
+        except (FileNotFoundError, ValueError):
+            continue    # deleted while being read, or a name that is no date
+        runs.append((at, run))
+    return [run for _, run in sorted(runs, key=lambda r: r[0], reverse=True)]
+
+
+def _ended_at(run: Path, status: str) -> float:
+    """When a run ended (or last wrote something), from file times: the run's name is
+    local time on the host but UTC for a run started from the API."""
+    if status != "incomplete":
+        return (run / "MANIFEST.txt").stat().st_mtime
+    return max(p.stat().st_mtime for p in [run, *run.iterdir()])
+
+
+def health(now: Optional[float] = None) -> Dict:
+    """Whether the backups are all right: the last finished run and the last successful
+    one. GET /api/backup/config, GET /metrics (the alerts) and, through /metrics,
+    scripts/healthcheck.sh all go by this.
+
+    A run still in progress does not count, so the previous result stands until it ends.
+    With no finished run to read, ``data_available`` is False: that is not a pass.
+    A run that cannot be read is left out and counted in ``unreadable_runs``.
+    """
+    now = time.time() if now is None else now
+    ended = []      # (time it ended, status)
+    unreadable, error = 0, None
+    try:
+        dirs = _run_dirs()
+    except OSError:
+        logger.warning("Cannot read the backup runs under %s", BACKUP_ROOT, exc_info=True)
+        dirs = []
+    for run in dirs:
+        try:
+            status = _describe(run)["status"]
+            at = _ended_at(run, status)
+        except (FileNotFoundError, ValueError):
+            continue    # deleted while being read, or a name that is no date
+        except OSError as e:
+            unreadable, error = unreadable + 1, e
+            continue    # the other runs still count
+        if status == "incomplete" and now - at < RUN_TIMEOUT_SECONDS:
+            continue    # still running
+        ended.append((at, status))
+    if unreadable:
+        logger.warning("Cannot read the backup runs under %s: %d skipped", BACKUP_ROOT,
+                       unreadable, exc_info=error)
+
+    def age(at: float) -> int:
+        return max(int(now - at), 0)
+
+    last = max(ended, key=lambda r: r[0], default=None)
+    successes = [at for at, status in ended if status == "success"]
+    success_age = age(max(successes)) if successes else None
+    return {
+        "data_available": last is not None,
+        "last_run_status": last[1] if last else None,
+        "last_run_age_seconds": age(last[0]) if last else None,
+        "last_success_age_seconds": success_age,
+        "failed": last is not None and last[1] != "success",
+        "overdue": last is not None
+                   and (success_age is None or success_age > OVERDUE_AFTER_SECONDS),
+        "overdue_after_seconds": OVERDUE_AFTER_SECONDS,
+        "unreadable_runs": unreadable,
+    }
 
 
 def _host_repo() -> Optional[str]:
@@ -109,7 +229,9 @@ def _host_repo() -> Optional[str]:
 
 def _helper_command(repo: str) -> List[str]:
     return [
-        "docker", "run", "--rm", "--name", HELPER_NAME,
+        # --sig-proxy=false: stopping the CLI (the API shutting down) must not
+        # reach the container. backup.sh would end there and mark the run FAILED.
+        "docker", "run", "--rm", "--sig-proxy=false", "--name", HELPER_NAME,
         "-v", "/var/run/docker.sock:/var/run/docker.sock",
         "-v", f"{DATA_ROOT}:{DATA_ROOT}",
         "-v", f"{repo}:{repo}:ro",
@@ -172,6 +294,7 @@ async def get_backup_config() -> Dict:
         "last_backup": ({"date": last["date"], "size": last["size"], "status": last["status"],
                          "failed": last["failed"], "skipped": last["skipped"]}
                         if last else None),
+        "health": health(),
     }
 
 
@@ -196,17 +319,24 @@ _job_task: Optional["asyncio.Task"] = None
 async def _execute(job: Job, repo: str) -> None:
     """Run backup.sh in the helper container (jobs.launch ends the job on errors)."""
     job.add("Running scripts/backup.sh in a helper container...")
-    proc = await asyncio.create_subprocess_exec(
-        *_helper_command(repo),
+    # env_gate=False: applies no stack, and matters while something is broken
+    proc = await secrets_api.start_process(
+        *_helper_command(repo), env_gate=False,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     name_in_use = False
-    async for line in proc.stdout:
-        text = ANSI.sub("", line.decode(errors="replace")).rstrip()
-        if text:
-            name_in_use = name_in_use or (HELPER_NAME in text and "already in use" in text)
-            # the script's tools can name credentials in their errors (#480)
-            job.add(secrets_api.redact_log(text))
-    rc = await proc.wait()
+    try:
+        async for line in proc.stdout:
+            text = ANSI.sub("", line.decode(errors="replace")).rstrip()
+            if text:
+                name_in_use = name_in_use or (HELPER_NAME in text and "already in use" in text)
+                # the script's tools can name credentials in their errors (#480)
+                job.add(secrets_api.redact_log(text))
+        rc = await proc.wait()
+    except BaseException:
+        # The CLI and what it started here; the backup itself runs in the helper
+        # container and goes on (see _helper_command).
+        await secrets_api.stop_process(proc)
+        raise
     job.rc = rc
     if rc == 0:
         job.finish("success", "✓ Backup complete")
@@ -269,7 +399,7 @@ async def restore_backup(backup_id: str):
 
 @router.delete("/backup/{backup_id}")
 async def delete_backup(backup_id: str) -> Dict:
-    if not RUN_ID.match(backup_id):
+    if not RUN_ID.fullmatch(backup_id):
         raise HTTPException(status_code=400, detail="Invalid backup id")
     if not (BACKUP_ROOT / backup_id).is_dir():
         raise HTTPException(status_code=404, detail=f"Backup {backup_id} not found")
@@ -278,11 +408,15 @@ async def delete_backup(backup_id: str) -> Dict:
     # Run files are root-owned mode 600 and BACKUP_ROOT is read-only here, so
     # the delete runs as root in a throwaway container.
     root = BACKUP_ROOT.as_posix()
-    proc = await asyncio.create_subprocess_exec(
+    proc = await secrets_api.start_process(
         "docker", "run", "--rm", "-v", f"{root}:{root}", "alpine",
-        "rm", "-rf", f"{root}/{backup_id}",
+        "rm", "-rf", f"{root}/{backup_id}", env_gate=False,     # applies no stack
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    out, _ = await proc.communicate()
+    try:
+        out, _ = await proc.communicate()
+    except BaseException:
+        await secrets_api.stop_process(proc)
+        raise
     if proc.returncode != 0:
         # The helper's output names host paths (#364): log it, do not return it.
         logger.error("Deleting backup %s failed (exit %s): %s", backup_id, proc.returncode,

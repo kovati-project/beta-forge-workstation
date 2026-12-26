@@ -9,6 +9,8 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
 source "$REPO_ROOT/scripts/lib/ssh-access.sh"        # sshd_ports, ufw_ssh_rule
+# shellcheck source=lib/phase13-networks.sh
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"  # the networks compose defines
 # The checks below read docker/, configs/ and .gitignore relative to the repo.
 cd "$REPO_ROOT"
 
@@ -58,7 +60,7 @@ else
 fi
 
 # 4. Authentik API health check
-if curl -sf http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
     check_pass "Authentik API responding on :9080"
 else
     check_fail "Authentik API not responding on :9080"
@@ -77,17 +79,44 @@ echo ""
 echo "Network Segmentation:"
 echo ""
 
-NETWORKS_OK=0
-for net in ai-inference ai-training ai-storage ai-monitoring ai-agents ai-auth; do
-    if docker network ls | grep -q "$net"; then
-        NETWORKS_OK=$(( NETWORKS_OK + 1 ))
-    fi
-done
-
-if [ "$NETWORKS_OK" -eq 6 ]; then
-    check_pass "All security networks created (6/6)"
+if ! NET_NAMES=$(docker network ls --format '{{.Name}}' 2>/dev/null); then
+    check_fail "Docker networks not checked: cannot query docker"
 else
-    check_fail "Missing networks: $((6 - NETWORKS_OK)) not found"
+    MISSING=()
+    for net in "${PHASE13_NETWORKS[@]}"; do
+        network_listed "$net" "$NET_NAMES" || MISSING+=("$net")
+    done
+    if [ "${#MISSING[@]}" -eq 0 ]; then
+        check_pass "All required networks exist (${#PHASE13_NETWORKS[@]}/${#PHASE13_NETWORKS[@]})"
+    else
+        check_fail "Missing networks: ${MISSING[*]}"
+    fi
+
+    # Isolation: the database networks must have no route outside.
+    ISOLATED=()
+    for net in "${PHASE13_INTERNAL_NETWORKS[@]}"; do
+        # A missing one is already reported above.
+        if network_listed "$net" "$NET_NAMES"; then ISOLATED+=("$net"); fi
+    done
+    find_dify_networks
+    for key in "${DIFY_UNKNOWN[@]}"; do
+        check_fail "Network '$key' not checked: cannot query docker"
+    done
+    for key in "${DIFY_MISSING[@]}"; do
+        if [ "${#DIFY_FOUND[@]}" -eq 0 ]; then
+            echo "Network '$key' not present (Dify not deployed): not checked"
+        else
+            check_fail "Network '$key' missing: Dify is partly deployed (${DIFY_FOUND[*]} exists)"
+        fi
+    done
+    ISOLATED+=("${DIFY_FOUND[@]}")
+    for net in "${ISOLATED[@]}"; do
+        if [ "$(network_internal "$net")" = "true" ]; then
+            check_pass "Network '$net' is internal"
+        else
+            check_fail "Network '$net' is not confirmed internal (compose defines it with internal: true)"
+        fi
+    done
 fi
 
 echo ""
@@ -303,12 +332,11 @@ echo "1. Initial Authentik Setup (FIRST TIME):"
 echo "   Visit: http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
 echo "   Create admin account"
 echo ""
-echo "2. Configure Applications in Authentik:"
-echo "   [ ] Open WebUI (OAuth2)"
-echo "   [ ] Grafana"
-echo "   [ ] n8n"
-echo "   [ ] JupyterLab"
-echo "   [ ] Loadout Manager"
+echo "2. Set up forward auth in Authentik (one provider for every app, none per app):"
+echo "   [ ] Proxy provider, 'Forward auth (domain level)': https://ai.local, cookie domain ai.local"
+echo "   [ ] An application with that provider"
+echo "   [ ] The application selected in the authentik Embedded Outpost"
+echo "   [ ] The login address moved to HTTPS: docs/runbooks/authentik-https.md"
 echo ""
 echo "3. Role Groups (created by configs/authentik/blueprints/kovati-rbac-groups.yaml):"
 echo "   [ ] Administrator (with MFA)"

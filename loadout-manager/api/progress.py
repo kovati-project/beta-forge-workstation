@@ -18,13 +18,14 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Awaitable, Callable, Dict, List, Optional
+from typing import Awaitable, Callable, Dict, Optional
 
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from . import db_gate
 from . import errors
+from .envfile import EnvPendingError
 
 logger = logging.getLogger(__name__)
 
@@ -35,12 +36,12 @@ _running: set = set()   # strong refs: the loop keeps only weak ones
 
 
 async def wait_for_databases(compose_dir: Path, compose_file: str, service: str,
-                             report: Optional[Report], then: str) -> List[str]:
-    """db_gate.unhealthy_dependencies, with ``then`` as a last progress line when
+                             report: Optional[Report], then: str) -> Optional[db_gate.Held]:
+    """db_gate.held_back, with ``then`` as a last progress line when
     a wait that was reported ends well, so the stream does not keep saying
     "waiting" while the action itself runs."""
     if report is None:
-        return await db_gate.unhealthy_dependencies(compose_dir, compose_file, service)
+        return await db_gate.held_back(compose_dir, compose_file, service)
     waited = False
 
     def note(line: str) -> None:
@@ -48,10 +49,10 @@ async def wait_for_databases(compose_dir: Path, compose_file: str, service: str,
         waited = True
         report(line)
 
-    blocked = await db_gate.unhealthy_dependencies(compose_dir, compose_file, service, note)
-    if waited and not blocked:
+    held = await db_gate.held_back(compose_dir, compose_file, service, note)
+    if waited and not held:
         report(then)
-    return blocked
+    return held
 
 
 def _finished(task: "asyncio.Task") -> None:
@@ -60,13 +61,17 @@ def _finished(task: "asyncio.Task") -> None:
         return
     # read here too: nothing else does when the client has gone away
     error = task.exception()
-    if error is not None and not isinstance(error, HTTPException):
-        logger.error("A streamed action failed", exc_info=error)
+    if error is not None and not isinstance(error, (HTTPException, EnvPendingError)):
+        # the type only: the text can quote compose or docker/.env (service_locks.py)
+        logger.error("A streamed action failed: %s", type(error).__name__)
 
 
 def _outcome(task: "asyncio.Task") -> Dict:
     try:
-        return {"status": 200, "body": task.result()}
+        try:
+            return {"status": 200, "body": task.result()}
+        except EnvPendingError as e:
+            raise errors.env_write_pending(e)
     except HTTPException as e:
         return {"status": e.status_code, "detail": errors.normalize_detail(e.detail, e.status_code)}
     except Exception:

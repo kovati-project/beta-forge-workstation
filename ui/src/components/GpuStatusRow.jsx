@@ -35,6 +35,8 @@ export function GpuStatusRow() {
             gpu={null}
             index={i}
             telemetryError={message}
+            // Four cards, one failure; a failed /status is said by the sidebar.
+            announce={i === 0 && !failure}
             activeProfile={null}
           />
         ))}

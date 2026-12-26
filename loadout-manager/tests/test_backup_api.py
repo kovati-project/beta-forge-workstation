@@ -8,6 +8,7 @@ the host, or that the helper's mounts match the host's paths.
 """
 
 import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -125,6 +126,8 @@ def test_run_executes_backup_sh_in_a_helper_with_host_paths(api):
     assert "/var/run/docker.sock:/var/run/docker.sock" in cmd
     assert f"BACKUP_ROOT={api.backups.as_posix()}" in cmd
     assert cmd[cmd.index("--name") + 1] == "loadout-backup"
+    # the API stopping its CLI must not end the backup in the container
+    assert "--sig-proxy=false" in cmd[:cmd.index("--entrypoint")]
     assert _sse(r)[-1] == "✓ Backup complete"
 
 
@@ -230,7 +233,10 @@ async def test_a_client_that_disconnects_does_not_stop_or_orphan_the_run(api, mo
     first = await body.__anext__()
     assert "helper container" in first
     await body.aclose()                       # the browser tab was closed
-    await asyncio.sleep(0)
+    for _ in range(100):                      # until the run has read its first line
+        if len(api.backup._job.lines) > 1:
+            break
+        await asyncio.sleep(0)
 
     # The run goes on: still locked, a second run is refused, its state is readable.
     assert api.backup._run_lock.locked()
@@ -290,6 +296,23 @@ def test_delete_removes_the_run_via_a_root_helper(api):
 def test_delete_rejects_anything_but_a_run_id(api, bad):
     assert api.client.delete(f"/api/backup/{bad}").status_code in (400, 404, 405)
     assert api.exec.calls == []
+
+
+def test_delete_rejects_a_run_id_with_a_trailing_newline(api):
+    _make_run(api, "20261001-020000")
+    bad = api.client.delete("/api/backup/x")
+    r = api.client.delete("/api/backup/20261001-020000%0A")
+    assert r.status_code == bad.status_code == 400, r.text
+    assert r.json() == bad.json()
+    assert api.exec.calls == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no newlines in Windows file names")
+def test_a_directory_named_with_a_trailing_newline_is_not_a_run(api):
+    from api import backup as backup_mod
+    _make_run(api, "20261001-020000")
+    _make_run(api, "20261002-020000\n")
+    assert [d.name for d in backup_mod._run_dirs()] == ["20261001-020000"]
 
 
 def test_delete_unknown_run_is_404(api):

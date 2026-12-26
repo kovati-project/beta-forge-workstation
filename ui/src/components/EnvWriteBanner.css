@@ -1,0 +1,16 @@
+/* On top of .warning-banner (tokens.css). */
+.env-write-banner {
+  margin-bottom: 12px;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.env-write-banner p {
+  margin: 4px 0 0;
+}
+
+.env-write-command {
+  display: block;
+  margin-top: 4px;
+  user-select: all;
+}

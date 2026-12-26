@@ -7,6 +7,7 @@ import { Modal } from './Modal';
 import { useDialogs } from '../hooks/useDialogs';
 import { copyText } from '../utils/clipboard';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { KEY_SCOPES as SCOPES } from '../utils/keyScopes';
 import './APIKeysSection.css';
 
@@ -42,6 +43,13 @@ export function APIKeysSection() {
     if (isCurrent()) showKeys(data);
   });
 
+  // Refresh, and the reload after a create or revoke.
+  const failed = useDeliveredFailure();
+  const reloadAndTell = async () => {
+    await loadKeys();
+    failed.deliver('keys');
+  };
+
   const handleCreateKey = async () => {
     if (!newKeyName.trim() || creatingRef.current) return;
 
@@ -55,7 +63,7 @@ export function APIKeysSection() {
       setShowModal(false);
       setNewKeyName('');
       setNewKeyScope('read-only');
-      await loadKeys();
+      await reloadAndTell();
     } catch (error) {
       notify(`Failed to create key: ${error.message}`, { kind: 'error' });
     } finally {
@@ -90,7 +98,7 @@ export function APIKeysSection() {
     setRevoking(name);
     try {
       await revokeAPIKey(name);
-      await loadKeys();
+      await reloadAndTell();
     } catch (error) {
       notify(`Failed to revoke key: ${error.message}`, { kind: 'error' });
     } finally {
@@ -104,7 +112,7 @@ export function APIKeysSection() {
       <div className="section-header">
         <h3>API Keys</h3>
         <span>
-          <RefreshButton onClick={loadKeys} refreshing={refreshing} what="API keys" />{' '}
+          <RefreshButton onClick={reloadAndTell} refreshing={refreshing} what="API keys" />{' '}
           <Btn
             label="+ Create New Key"
             onClick={() => setShowModal(true)}
@@ -117,7 +125,7 @@ export function APIKeysSection() {
       {loading ? (
         <div className="loading">Loading API keys...</div>
       ) : loadError ? (
-        <Unavailable what="API keys" reason={loadError} />
+        <Unavailable key={failed.key('keys')} role={failed.role('keys')} what="API keys" reason={loadError} />
       ) : (
         <table className="keys-table">
           <thead>

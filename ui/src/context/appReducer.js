@@ -20,6 +20,7 @@ export const initialState = {
   serverServices: null,      // the last GET /api/services answer, before pendingServices is laid over it
   pendingServices: {},       // { [name]: 'starting' | 'stopping' } — a start/stop this UI has in flight
   statusError: null,         // string | null — why the last GET /status failed (cleared by the next good poll)
+  envWritePending: null,     // {message, copies, command} | null — /status: an unfinished docker/.env write
   alertCount: 0,             // int — drives Monitor badge
   alerts: null,              // { active: [...], available } — firing alerts from /api/alerts; null until the first poll
   systemMode: 'workstation', // 'workstation' | 'appliance'
@@ -58,6 +59,7 @@ export function appReducer(state, action) {
       const skippedServices = pick('skipped_services', 'skippedServices');
       const gpuTelemetry = pick('gpu_telemetry', 'gpuTelemetry');
       const lastError = pick('last_error', 'lastError');
+      const envWritePending = pick('env_write_pending', 'envWritePending');
       const phase = p.phase;
       const serverSwitching = p.switching !== undefined ? Boolean(p.switching) : state.switching;
 
@@ -83,6 +85,7 @@ export function appReducer(state, action) {
         switchTarget,
         lastSwitched: lastSwitched !== undefined ? lastSwitched : state.lastSwitched,
         lastError: lastError !== undefined ? lastError : state.lastError,
+        envWritePending: envWritePending !== undefined ? envWritePending : state.envWritePending,
         gpus: Array.isArray(p.gpus) ? p.gpus : state.gpus,
         gpuTelemetry: gpuTelemetry !== undefined ? gpuTelemetry : state.gpuTelemetry,
         runningServices: Array.isArray(runningServices) ? runningServices : state.runningServices,

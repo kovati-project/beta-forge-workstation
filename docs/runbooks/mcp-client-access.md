@@ -29,9 +29,10 @@ separated once that is switched off. `init-secrets.sh` writes
 `MCP_ACCEPT_LEGACY_TOKEN=0` on a fresh install; on an upgraded host, migrate:
 
 1. Give each client the token of the server it uses, one per server:
-   `grep '^MCP_FETCH_TOKEN=' docker/.env`. Open WebUI needs two things: paste
-   the current `configs/open-webui/mcp-pipe.py` over the installed pipe, and in
-   Admin Settings -> External Tools put each server's token in its connection.
+   `grep '^MCP_FETCH_TOKEN=' docker/.env` (this prints the secret). Open WebUI
+   needs two things: paste the current `configs/open-webui/mcp-pipe.py` over the
+   installed pipe, and in Admin Settings -> External Tools put each server's token
+   in its connection.
 2. Check who still uses the shared token. Each server logs a line per client
    address the first time it sees it (since the server last started):
 
@@ -41,19 +42,33 @@ separated once that is switched off. `init-secrets.sh` writes
    done
    ```
 
-3. Set `MCP_ACCEPT_LEGACY_TOKEN=0` in `docker/.env` and recreate the servers:
+3. Set `MCP_ACCEPT_LEGACY_TOKEN=0` in `docker/.env` and recreate the servers. Name
+   only the ones this host runs (`up -d` also starts a stopped one):
 
    ```bash
    docker compose -f docker/compose.agentic.yml up -d mcp-filesystem mcp-browser mcp-fetch
-   # only if you run code execution:
+   ```
+
+   Only if you run code execution:
+
+   ```bash
    docker compose -f docker/compose.agentic.yml --profile code-exec up -d mcp-code-exec
    ```
 
+   Open WebUI holds the tokens it was created with. If this host runs it, recreate
+   it too, so that it has the own token of each server (nothing happens if its
+   settings are already current):
+
+   ```bash
+   docker compose -f docker/compose.webui.yml up -d --no-deps open-webui
+   ```
+
 Setting it back to `1` (or removing the line) and recreating restores the old
-behaviour. Any other value counts as `0`.
+behaviour. `true`, `yes`, `on` and an empty value count as `1`; any other value
+counts as `0`.
 
 `start-all.sh` does not recreate `mcp-code-exec`. If you upgrade without
-`update.sh`, recreate it once with the second command above; until then
+`update.sh`, recreate it once with the code execution command above; until then
 Loadout Manager reports HTTP 401 for it.
 
 ## Rotating
@@ -89,9 +104,26 @@ clients (loadout-manager `/api/mcp/servers`, Open WebUI's MCP pipe,
       ports: ["127.0.0.1:3100:3100"]
   ```
 
+  Compose does not pick this file up by itself; pass both files:
+
+  ```bash
+  docker compose -f docker/compose.agentic.yml -f docker/compose.agentic.override.yml up -d --no-deps mcp-filesystem
+  ```
+
+  The host scripts and the Loadout Manager use `compose.agentic.yml` alone, so
+  whenever they recreate the server (`start-all.sh`, `update.sh`, a token
+  rotation) the port is gone: run the command again. git does not ignore the
+  file, so take care not to add it. On the laptop, open the tunnel and point the
+  client at `http://127.0.0.1:3100/mcp`:
+
+  ```bash
+  ssh -N -L 3100:127.0.0.1:3100 <user>@<workstation>
+  ```
+
   Never publish on `0.0.0.0` or on a docker0 address. The Host header check
-  still applies: only `mcp-browser` also accepts `localhost`/`127.0.0.1`; for
-  the others the client must send `Host: mcp-<name>:<port>`.
+  still applies, and all four accept `localhost` and `127.0.0.1`, so the client
+  needs no extra header. `mcp-browser` accepts them with port 3101 only: keep
+  that port number on both ends of its tunnel.
 - Treat a client config that holds a token like `docker/.env`.
 
 ## What `mcp-fetch` and `mcp-browser` can reach (#272)

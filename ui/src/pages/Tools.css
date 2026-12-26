@@ -25,7 +25,8 @@
   color: var(--text3);
 }
 
-.tools-error {
+.tools-error,
+.tools-busy {
   background-color: var(--red-a10);
   border: 1px solid var(--red);
   border-radius: var(--radius);
@@ -36,13 +37,23 @@
   margin-bottom: 12px;
 }
 
+.tools-busy {
+  background-color: var(--amber-a10);
+  border-color: var(--amber);
+}
+
 .error-icon {
   color: var(--red);
   font-weight: 600;
   font-size: var(--fs-md);
 }
 
-.tools-error button {
+.tools-busy .error-icon {
+  color: var(--amber);
+}
+
+.tools-error button,
+.tools-busy button {
   background: none;
   border: none;
   color: var(--text3);
@@ -57,11 +68,12 @@
   transition: color 0.15s ease;
 }
 
-.tools-error button:hover {
+.tools-error button:hover,
+.tools-busy button:hover {
   color: var(--text);
 }
 
-.tools-page > .unavailable {
+.tools-page > .tools-notice {
   margin-bottom: 12px;
 }
 
@@ -78,4 +90,26 @@
     flex-direction: column;
     align-items: flex-start;
   }
+}
+
+/* A restart that worked: same box as the notices above, in green. */
+.tools-ok {
+  background-color: var(--green-a10);
+  border: 1px solid var(--green);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.tools-ok button {
+  background: none;
+  border: none;
+  color: var(--text3);
+  cursor: pointer;
+  font-size: var(--fs-lg);
+  padding: 0;
+  margin-left: auto;
 }

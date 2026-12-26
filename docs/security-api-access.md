@@ -94,7 +94,11 @@ These need the admin role on top of authentication: `/api/admin/*`,
 * user management is all under `/api/admin/users` (list, create, edit, delete,
   and `POST /api/admin/users/{id}/promote|demote`), so the `/api/admin` prefix
   above covers it. The `/api/auth/users` routes Settings > Auth used were removed
-  in #288 and answer 404; `GET /api/auth/status` stays open (see above),
+  in #288 and answer 404; `GET /api/auth/status` stays open (see above).
+  `DELETE /api/admin/users/{id}` also refuses (409), even for an admin, the only
+  active admin and (#607) any account whose Authentik `type` is not `internal` or
+  `external`: service accounts, or a type that is missing or unknown. Delete
+  those in Authentik,
 * every write under `/loadouts` (custom loadouts) and `/api/assistant` (saved
   configs and their keys, activating a config, probing URLs, and chat, whose
   tools edit loadouts without a confirmation step),
@@ -194,8 +198,9 @@ and a URL the test refuses cannot be saved either:
 * redirects are not followed;
 * the stored API key is only sent to the endpoint it was saved for (#140): a
   changed base URL, region, provider or Bedrock authentication drops it unless
-  the same request brings a new one, and a test of an edited form uses the stored
-  key only while the endpoint is unchanged;
+  the same request brings a new one. A test of an edited form uses that config's
+  stored key only while the endpoint is unchanged, and a test of a config not yet
+  created (`POST /api/assistant/configs/test`) uses no stored key;
 * the same rules apply to every saved config (`/api/assistant/configs*`) and to
   the Anthropic provider's base URL, which must also be `https` unless the host
   is local, on the LAN or a single-label container name (the key travels in the
@@ -520,8 +525,9 @@ are masked:
 * the value under any key that names a secret (`token`, `secret`, `password`,
   `key`, `credential` anywhere in the name: `api_key`, `bot_token`,
   `app_token`, `token_id`, `alert_source_token`, `auth_password`,
-  `credentials`, `client_secret`, ...), and every string of the `values` and
-  `secrets` lists of `http_headers`, reads `••••••`;
+  `credentials`, `client_secret`, ...), every value of the `values` and
+  `secrets` lists of `http_headers`, and every value in `proxy_connect_header`
+  and `oauth2.endpoint_params`, numbers included, reads `••••••`;
 * a URL (`url`, `api_url`, `webhook_url`, `proxy_url`, ...) that carries
   userinfo, a path, a query or a fragment keeps only scheme, host and port:
   `https://ntfy.sh/••••••`, `http://proxy.example:3128/••••••`. Where a
@@ -558,3 +564,13 @@ body is not echoed back.
 | `LOADOUT_ALLOWED_ORIGINS` | empty | extra browser origins for writes and CORS |
 | `LOADOUT_ALLOWED_HOSTS` | empty | extra Host names accepted (DNS-rebinding allowlist) |
 | `WORKSTATION_HOST` | `10.10.10.2` | also added to the allowed origins |
+
+A value saved on the Settings page (`PATCH /api/config/<key>`) is taken as typed: compose does
+not expand a `$NAME` or `${NAME}` in it, nor cut it at ` #`. One that holds either is written
+quoted in `docker/.env`. A value with `$` or ` #` that also holds a `'` or ends in a single
+`\\` needs double quotes with escapes: compose and the loadout manager read it as typed, but the
+host scripts (`scripts/lib/env-file.sh`) keep the escapes. So editing a value that refers to a variable, say
+`http://${WORKSTATION_HOST}:5173`, makes the reference plain text; only a value sent back
+unchanged stays as it was. The loadout manager does not expand references in the variables
+above anyway; for a setting that compose reads and should follow another variable, edit
+`docker/.env` on the host.

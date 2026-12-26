@@ -32,7 +32,7 @@ from .compose_deps import deps_flag  # noqa: E402
 from . import db_gate  # noqa: E402
 from . import progress  # noqa: E402
 from . import service_locks  # noqa: E402
-from .errors import DOCKER_UNAVAILABLE, unavailable  # noqa: E402
+from .errors import DOCKER_UNAVAILABLE, busy, unavailable  # noqa: E402
 from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
 from . import receiver_mask  # noqa: E402
 from . import operations as operations_api  # noqa: E402  (ALERTMANAGER_CONFIG)
@@ -78,15 +78,19 @@ def _missing_secrets(service_name: str) -> list:
         return []
     try:
         env_vars = read_env(_ENV_FILE)      # {} when there is no file
-    except Exception:
-        return required
+    except (OSError, ValueError) as e:      # ValueError: not UTF-8
+        # Not "missing": that sends the user to init-secrets.sh for secrets that
+        # may well be there.
+        logger.error("Cannot read docker/.env to check the secrets of %s: %s", service_name, e)
+        raise unavailable("docker/.env cannot be read, so the required secrets cannot be "
+                          "checked; see the loadout-manager log")
     return [k for k in required if not env_vars.get(k)]
 
 try:
     docker_client = docker.from_env()
 except Exception as e:
     docker_client = None
-    print(f"Warning: Docker client not available: {e}")
+    logger.warning("Docker client not available: %s", e)
 
 
 def _active_profile_env():
@@ -117,7 +121,7 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
         cmd += ["--profile", profile]
     cmd += ["-f", str(_COMPOSE_DIR / compose_file), subcommand, *args]
     logger.info("compose cmd: %s", " ".join(cmd))
-    proc = await asyncio.create_subprocess_exec(
+    proc = await secrets_api.start_process(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
@@ -125,12 +129,11 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
     )
     try:
         stdout, _ = await asyncio.wait_for(proc.communicate(), COMPOSE_TIMEOUT_S)
+    except asyncio.CancelledError:
+        await secrets_api.stop_process(proc)    # before the claim on it is released
+        raise
     except asyncio.TimeoutError:
-        proc.kill()
-        try:
-            await asyncio.wait_for(proc.wait(), 10)
-        except asyncio.TimeoutError:
-            pass
+        await secrets_api.stop_process(proc)
         logger.error("compose %s %s timed out after %ss", subcommand, compose_file, COMPOSE_TIMEOUT_S)
         return 124, f"timed out after {COMPOSE_TIMEOUT_S}s"
     output = stdout.decode(errors="replace") if stdout else ""
@@ -216,6 +219,17 @@ def _loadout_main():
         return None
 
 
+def _profiles_for_list() -> Dict:
+    """The loadouts, for marking GPU services in GET /api/services. Without them
+    the list still answers: compose and config.GPU_ASSIGNMENT still mark most."""
+    lm = _loadout_main()
+    try:
+        return lm.load_profiles() if lm is not None else {}
+    except Exception as e:
+        logger.warning("Service list: cannot read the loadouts: %s", e)
+        return {}
+
+
 def _gpu_gate(name: str, action: str):
     """Refuse (409) a GPU service outside the active profile, or while a switch
     is running. Returns (main module, label) when the operation was registered
@@ -247,7 +261,7 @@ def _gpu_gate(name: str, action: str):
                     + f". {hint}."))
     label = f"{action} {name}"
     if not lm._claim_maintenance(label):
-        raise HTTPException(status_code=409, detail="Profile switch in progress")
+        raise busy("Profile switch in progress")
     return lm, label
 
 
@@ -386,6 +400,7 @@ async def list_services() -> Dict:
 
     by_name = {_container_name(c): c for c in containers}
     opted_out = _opted_out()
+    gpu = _gpu_services(_profiles_for_list())
 
     for svc_name, docker_name in SERVICE_MAP.items():
         container = by_name.get(docker_name)
@@ -405,6 +420,14 @@ async def list_services() -> Dict:
             "gpus": GPU_ASSIGNMENT.get(svc_name, []),
             "log_only_reason": LOG_ONLY_SERVICES.get(svc_name),
             "disabled_reason": optional_services.opt_out_reason(_compose_service(svc_name), opted_out),
+            # What POST /api/operations/restart-service needs: the container name is
+            # unambiguous (whisper-stt is the container whisper), and a GPU service
+            # is refused there, so the Tools page offers no Restart for one.
+            "container": docker_name,
+            "gpu": svc_name in gpu or _compose_service(svc_name) in gpu,
+            # A database is restarted as it is (docker restart), never recreated,
+            # so a new image or docker/.env value is not applied (db_gate).
+            "database": db_gate.is_database(COMPOSE_FILES.get(svc_name), _compose_service(svc_name)),
         }
     
     return result
@@ -464,6 +487,7 @@ async def start_service(name: str, request: Request = None) -> Dict:
     of (DISABLED_SERVICES) always. One that is not running is also refused (409)
     while a database or Redis it depends on is not running and healthy, and any
     start while another action on the service runs (api/service_locks.py).
+    503 when docker/.env cannot be read to check the secrets it requires.
 
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py)."""
@@ -476,6 +500,7 @@ async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     _refuse_log_only(name)
+    secrets_api.refuse_if_env_pending()     # before the opt-out list is read from it
     optional_services.refuse_if_opted_out(_ENV_FILE, _compose_service(name))
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
@@ -516,16 +541,28 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
     # crash-loops. Neither `docker start` nor `up --no-deps` looks. A running one
     # is not changed by a start, so it is not waited for.
     if compose_file and (container is None or container.status != "running"):
-        blocked = await progress.wait_for_databases(
+        held = await progress.wait_for_databases(
             _COMPOSE_DIR, compose_file, svc, report,
             f"What {name} depends on is healthy; starting it…")
-        if blocked:
+        if held:
+            if held.first:
+                # An existing container keeps the password it was created with, so it
+                # is recreated; one that was never created can only be started.
+                hint = db_gate.how_to_recreate(
+                    _COMPOSE_DIR, compose_file, svc, held.first,
+                    then=None if container else f"start {name}")
+                todo = f"Once that is fixed, {hint}"
+            else:
+                # `why` has the commands. Not start-all.sh: it also starts what
+                # the user has stopped
+                todo = "Try again once that is fixed."
             raise HTTPException(status_code=409,
-                                detail=f"Cannot start {name}, {db_gate.why_held(blocked)}. "
-                                       f"Start that first; bash scripts/start-all.sh starts "
-                                       f"the databases before their clients.")
+                                detail=f"Cannot start {name}, {held.why}. {todo}")
 
     if container:
+        # a Docker SDK start, so no command is refused for it; asked again here
+        # as the database wait above can take minutes
+        secrets_api.refuse_if_env_pending()
         try:
             await asyncio.to_thread(container.start)
             # Batch jobs exit immediately by design — skip liveness check
@@ -622,11 +659,11 @@ async def _stop(name: str) -> Dict:
 MAX_LOG_LINES = 20000
 
 
-def _redact_logs_of(name: str, text: str) -> str:
-    """A service's container log as a response may hold it (secrets blanked).
-    Blocking."""
+def _redact_logs_of(name: str, *frames: str) -> str:
+    """A service's container log as a response may hold it (secrets blanked):
+    the text, or the frames of a stream. Blocking."""
     return receiver_mask.log_redactor(SERVICE_MAP.get(name),
-                                      operations_api.ALERTMANAGER_CONFIG)(text)
+                                      operations_api.ALERTMANAGER_CONFIG)(*frames)
 
 
 def _log_lines(text: str) -> list:
@@ -676,6 +713,11 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
     return {"logs": _log_lines(logs)}
 
 
+# A stream holds an unfinished line back until its newline or carriage return
+# (progress bars), so that a secret cut in two by the chunking is still found. A
+# longer one is sent in pieces.
+MAX_HELD_LOG_BYTES = 64 * 1024
+
 # Each open log stream parks one worker thread in a blocking Docker read for as
 # long as it is open, even on an idle container. On the default executor (about
 # 32 threads, shared by every asyncio.to_thread in the app) a few browser tabs
@@ -723,6 +765,9 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
     unboundedly). On client disconnect or cancellation the docker stream is
     closed, which unblocks and ends the worker thread. At most MAX_LOG_STREAMS
     streams are open at once; more get 429.
+
+    Only whole lines are redacted and sent (see MAX_HELD_LOG_BYTES): Docker need
+    not end a chunk where a line ends. A carriage return ends one here too.
     """
     from fastapi.responses import StreamingResponse
 
@@ -748,15 +793,52 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
         pending = None
         job = None            # the concurrent future of the thread call in flight
 
+        held: list = []       # the unfinished line, as the frames that hold it
+        size = 0              # their bytes
+        failed = []           # the read error to raise once ``held`` is sent
+        after_cr = False      # the last piece sent ended in "\r"
+
         def next_line(it):
-            """The next chunk's lines, redacted and split as for GET /logs (the UI
+            """The next whole lines, redacted and split as for GET /logs (the UI
             compares the two); blocking, so it runs in the pool."""
-            chunk = next(it, _end)
-            if chunk is _end:
-                return _end
-            # no strip(): "<timestamp> " (an empty line) must keep its space, or
-            # the timestamp is not recognised and can be redacted (#480)
-            return _log_lines(_redact_logs_of(name, chunk.decode('utf-8', errors='ignore')))
+            nonlocal after_cr, size
+            if failed:
+                raise failed[0]
+            while True:
+                try:
+                    chunk = next(it, _end)
+                except Exception as e:
+                    if not held:
+                        raise
+                    failed.append(e)        # first what is held, then the error
+                    chunk = _end
+                if chunk is _end:
+                    if not held:
+                        return _end
+                    ready, rest = held[:], b""      # the last line has no newline
+                    break
+                if after_cr and chunk:
+                    after_cr = False
+                    chunk = chunk.removeprefix(b"\n")   # of a "\r\n": that line is sent
+                end = max(chunk.rfind(b"\n"), chunk.rfind(b"\r"))
+                if end >= 0:
+                    ready, rest = held + [chunk[:end + 1]], chunk[end + 1:]
+                    break
+                if chunk:
+                    held.append(chunk)
+                    size += len(chunk)
+                if size > MAX_HELD_LOG_BYTES:
+                    ready, rest = held[:], b""
+                    break
+            held[:] = [rest] if rest else []
+            size = len(rest)
+            after_cr = ready[-1].endswith(b"\r") and not rest
+            # Each frame is decoded and handed over on its own: the redaction
+            # reads it as a line's end too. No strip(): "<timestamp> " (an empty
+            # line) must keep its space, or the timestamp is not recognised and
+            # can be redacted (#480)
+            frames = [frame.decode('utf-8', errors='ignore') for frame in ready]
+            return _log_lines(_redact_logs_of(name, *frames))
 
         try:
             job = _log_stream_pool.submit(
@@ -789,7 +871,8 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
                 try:
                     close()
                 except Exception:
-                    logger.debug("closing log stream failed", exc_info=True)
+                    # the reader thread and its slot may now stay busy
+                    logger.warning("Closing the log stream of %s failed", name, exc_info=True)
             if pending is not None:
                 pending.cancel()     # nobody awaits it now; keeps the loop quiet
             if job is not None and not job.done():

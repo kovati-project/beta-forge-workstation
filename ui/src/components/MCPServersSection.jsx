@@ -10,6 +10,7 @@ import { useInFlight } from '../hooks/useInFlight';
 import { useApp } from '../context/useApp';
 import { copyText } from '../utils/clipboard';
 import { withService } from '../utils/serviceActions';
+import { busyText } from '../utils/apiErrors';
 import './MCPServersSection.css';
 
 // None of the four is published on the host (#138, #164): they are reachable by
@@ -54,6 +55,9 @@ export function MCPServersSection() {
   const [testing, setTesting] = useState(null);
   const testingRef = useRef(false);  // a double click lands before the re-render
   const { confirm, notify } = useDialogs();
+
+  // The export lists the running servers: without their status it would be empty.
+  const reported = MCP_SERVERS.some((server) => services[server.name]);
 
   const getServerEntry = (server) => ({
     type: 'streamable_http',
@@ -126,7 +130,9 @@ export function MCPServersSection() {
         await toggleMCPService(name, start, send);
       } catch (error) {
         console.error('Toggle failed:', error);
-        notify(`Failed to ${start ? 'start' : 'stop'} ${name}: ${error.message}`, { kind: 'error' });
+        const busy = busyText(error, name);
+        if (busy) notify(busy, { kind: 'warning' });
+        else notify(`Failed to ${start ? 'start' : 'stop'} ${name}: ${error.message}`, { kind: 'error' });
       } finally {
         await refresh();
         serviceActionEnded(name);
@@ -165,6 +171,8 @@ export function MCPServersSection() {
         <span>MCP spec 2025-03 · streamable_http</span>
         <RefreshButton onClick={refresh} refreshing={refreshing} what="MCP server status" />
       </div>
+      {/* Not a status region: on Expose the endpoints panel above announces the
+          same /api/services failure. */}
       {staleReason && <Unavailable what="MCP server status" reason={staleReason} />}
 
       {loading ? (
@@ -239,6 +247,7 @@ export function MCPServersSection() {
       <Btn
         label="Export claude_desktop_config.json"
         onClick={handleExportConfig}
+        disabled={!reported}
         variant="amber"
       />
     </div>

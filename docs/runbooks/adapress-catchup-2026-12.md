@@ -12,6 +12,9 @@ The commands were checked against the code at `5ab203c`. The host facts come fro
 an earlier read-only check and were not re-checked: step 0 does that. None of
 the steps has been run on this host.
 
+**After step 14**, continue with [the next deploy](adapress-next-deploy.md): it combines
+steps 15 to 20 with the update to current `main`.
+
 Read this file from `main` on GitHub, or a copy of that. The checkout you move to
 holds an older version of it.
 
@@ -73,7 +76,8 @@ expected outputs below. To take a newer commit, read its upgrade notes first.
 
 ## Window
 
-Plan **1.5 to 2 hours**. The nightly backup runs at about 03:30 UTC, so do not
+Plan **1.5 to 2 hours**. The nightly backup starts between 03:30 and about 03:40 in the
+host's time zone (03:30 plus up to 10 minutes of random delay; read it as UTC here), so do not
 start between 02:00 and 04:00 UTC. Web apps restart several times. vLLM keeps
 serving until step 16.
 
@@ -980,7 +984,10 @@ for p in 8003 8004 8005 9099; do echo "$p $(curl -s -o /dev/null -w '%{http_code
 nvidia-smi --query-gpu=index,memory.used,memory.free --format=csv
 ```
 
-Expect: the same profile, `last_error` null or absent, `200` on 8003 to 8005 and on
+The models load for minutes after `switching` turns false: repeat the `for` line until it
+settles, `000` just means not ready yet.
+
+Expect: the same profile, `last_error` null or absent, and in the end `200` on 8003 to 8005 and on
 9099 (whisper, which shares GPU 2; if only it fails, the models still serve).
 
 ## 17. Turn on API authentication `[SECRETS]`
@@ -1034,7 +1041,8 @@ sudo ufw status verbose
 ```
 
 Check from **another machine**: a new SSH session opens, `https://ai.local/` loads.
-Check on the host that Prometheus targets are up (`http://localhost:9091/targets`).
+Check on the host that `http://localhost:9091/targets` is unchanged: vLLM services that are
+not in the active loadout are always down there.
 
 Rollback: `sudo ufw disable`, then `sudo iptables -F DOCKER-USER`.
 

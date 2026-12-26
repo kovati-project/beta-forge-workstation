@@ -5,7 +5,26 @@
 # Whisper uses GPU memory, so it is part of the loadouts (compose.inference.yml)
 # and starts with a loadout that includes it, never from here (#250).
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase12.sh [-h|--help]
+
+Deploys Phase 12, voice: starts Piper TTS and its OpenAI-compatible adapter
+(docker/compose.voice.yml). Whisper is not started here; loadouts include it.
+Creates /data/models/whisper, /data/models/piper and /data/audio with sudo, sets
+/data/audio to mode 755 (recursively), and removes a stopped whisper, piper or
+piper-openai container left by another compose project.
+
+Environment:
+  PHASE12_TIMEOUT        seconds to wait for Piper (default 300)
+  REMOVE_ORPHAN_FORCE=1  also remove such a container while it is running
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
@@ -14,23 +33,34 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
 PIPER_TIMEOUT="${PHASE12_TIMEOUT:-300}"
+# set -u takes a word in an arithmetic context for a variable name and ends the script
+# ([0-9] would match more than ASCII digits in some locales)
+if [[ "$PIPER_TIMEOUT" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
+    PIPER_TIMEOUT=$((10#${BASH_REMATCH[1]}))
+else
+    echo "WARNING: PHASE12_TIMEOUT is not a whole number of seconds; using 300"
+    PIPER_TIMEOUT=300
+fi
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 
 echo "=== Phase 12: Voice I/O ==="
 echo ""
 
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+
 # Verify Phase 03 (vLLM) and Phase 05 (Open WebUI) for context
 echo "Checking dependencies..."
 
-if ! curl -sf http://localhost:8002/v1/models > /dev/null 2>&1; then
-    echo "WARNING: vllm-4gpu not running (optional, but recommended for voice agent)"
+if ! curl -sf --max-time 10 http://localhost:8002/v1/models > /dev/null 2>&1; then
+    echo "WARNING: vllm-4gpu not answering on :8002 (optional, but recommended for voice agent)"
 else
     echo "✓ vllm-4gpu running"
 fi
 
-if ! curl -sf http://localhost:3000 > /dev/null 2>&1; then
-    echo "WARNING: Open WebUI not running (needed for voice integration)"
+if ! curl -sf --max-time 10 http://localhost:3000 > /dev/null 2>&1; then
+    echo "WARNING: Open WebUI not answering on :3000 (needed for voice integration)"
 else
     echo "✓ Open WebUI running"
 fi
@@ -81,6 +111,7 @@ echo "Starting Piper (TTS)..."
 remove_orphan whisper ai-inference
 remove_orphan piper ai-voice
 remove_orphan piper-openai ai-voice
+ensure_workstation_network
 docker compose -f docker/compose.voice.yml up -d
 echo "✓ Piper TTS starting (Whisper STT is not started here: it comes with a loadout that includes it)"
 echo ""
@@ -94,10 +125,10 @@ wait_for_url http://localhost:5000/health "$PIPER_TIMEOUT" 2 && PIPER_UP=1
 echo ""
 echo "Verifying services..."
 # Whisper is not this phase's to start, so its absence is not a failure.
-if curl -sf http://localhost:9099/health > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9099/health > /dev/null 2>&1; then
     echo "✓ Whisper STT responding on :9099 (the active loadout includes it)"
 else
-    echo "⊘ Whisper STT not running: it only runs in loadouts that include it (inference-4gpu, huihui, ...)"
+    echo "⊘ Whisper STT not answering on :9099: it only runs in loadouts that include it (inference-4gpu, huihui, ...)"
 fi
 
 if [ "$PIPER_UP" -eq 1 ]; then

@@ -2,8 +2,23 @@ import { useState } from 'react';
 import { getSecrets, rotateSecret, rotateAllSecrets } from '../utils/settingsAPI';
 import { useDialogs } from '../hooks/useDialogs';
 import { useRefreshable } from '../hooks/useRefreshable';
+import { busyText } from '../utils/apiErrors';
 import { RefreshButton } from './RefreshButton';
+import { LiveStatus } from './LiveStatus';
 import './SecretsSection.css';
+
+// No time means there is no record, not that the secret was never rotated (#580).
+function LastRotated({ secret }) {
+  if (!secret.last_rotated) return 'Not recorded';
+  return (
+    <>
+      <time dateTime={secret.last_rotated}>{new Date(secret.last_rotated).toLocaleString()}</time>
+      {secret.all_services_recreated === false && (
+        <span className="rotation-incomplete">Not every service confirmed recreated</span>
+      )}
+    </>
+  );
+}
 
 export function SecretsSection({ isAppliance }) {
   const [secrets, setSecrets] = useState([]);
@@ -11,6 +26,7 @@ export function SecretsSection({ isAppliance }) {
   const [showAll, setShowAll] = useState(false);
   const [rotating, setRotating] = useState(null);
   const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(null);  // a rotation refused because something runs
   const [loadError, setLoadError] = useState(null);
   const [byHand, setByHand] = useState([]);
   const { confirm } = useDialogs();
@@ -31,7 +47,11 @@ export function SecretsSection({ isAppliance }) {
   });
 
   const failedServices = (result) =>
-    (result.services || []).filter((s) => s.status === 'error').map((s) => s.service);
+    (result.services || []).filter((s) => s.status === 'error');
+  const names = (services) => services.map((s) => s.service).join(', ');
+  // What failed and how to go on: a stopped service must not just be started.
+  const withDetail = (services) =>
+    services.filter((s) => s.detail).map((s) => `${s.service}: ${s.detail}`);
 
   // Running services left alone because their database or Redis is not ready;
   // `detail` says which, and how to apply the new value afterwards.
@@ -53,26 +73,29 @@ export function SecretsSection({ isAppliance }) {
     if (rotating) return;
     if (!(await confirm({
       title: `Rotate ${key}?`,
-      message: 'Running services that use it will be recreated with the new value.',
+      message: 'Services that use it are recreated with the new value: a running one restarts, a stopped one stays stopped. Their old container logs are lost.',
       confirmLabel: 'Rotate',
       danger: true,
     }))) return;
 
     setRotating(key);
     setError(null);
+    setBusy(null);
     try {
       const result = await rotateSecret(key);
       addByHand(result);
       if (result.status !== 'rotated') {
         const failed = failedServices(result);
         const parts = [`${key} was rotated, but not every service has the new value.`];
-        if (failed.length) parts.push(`Recreating ${failed.join(', ')} failed; recreate manually.`);
+        if (failed.length) parts.push(`Recreating ${names(failed)} failed.`, ...withDetail(failed));
         parts.push(...heldBack(result));
         setError(parts.join(' '));
       }
       await reload();
     } catch (err) {
-      setError(`Failed to rotate ${key}: ${err.message}`);
+      const refused = busyText(err);
+      if (refused) setBusy(refused);
+      else setError(`Failed to rotate ${key}: ${err.message}`);
     } finally {
       setRotating(null);
     }
@@ -83,7 +106,7 @@ export function SecretsSection({ isAppliance }) {
     if (rotating) return;
     if (!(await confirm({
       title: `Rotate ${rotatable.length} secrets?`,
-      message: 'Running services that use them will be recreated with the new values.',
+      message: 'Services that use them are recreated with the new values: running ones restart, stopped ones stay stopped. Their old container logs are lost.',
       confirmLabel: 'Continue',
       danger: true,
     }))) return;
@@ -95,6 +118,7 @@ export function SecretsSection({ isAppliance }) {
 
     setRotating('all');
     setError(null);
+    setBusy(null);
     try {
       const result = await rotateAllSecrets();
       addByHand(result);
@@ -102,13 +126,16 @@ export function SecretsSection({ isAppliance }) {
         const failedKeys = (result.failed || []).map((f) => f.key);
         const parts = [];
         if (failedKeys.length) parts.push(`not rotated: ${failedKeys.join(', ')}`);
-        if (failedServices(result).length) parts.push(`recreate failed: ${failedServices(result).join(', ')}`);
+        const failed = failedServices(result);
+        if (failed.length) parts.push(`recreate failed: ${names(failed)}`, ...withDetail(failed));
         parts.push(...heldBack(result));
         setError(`Rotation incomplete (${parts.join('; ')}).`);
       }
       await reload();
     } catch (err) {
-      setError(`Failed to rotate all secrets: ${err.message}`);
+      const refused = busyText(err);
+      if (refused) setBusy(refused);
+      else setError(`Failed to rotate all secrets: ${err.message}`);
     } finally {
       setRotating(null);
     }
@@ -133,9 +160,10 @@ export function SecretsSection({ isAppliance }) {
     <div className="secrets-section">
       <RefreshButton row onClick={reload} refreshing={refreshing} disabled={rotating !== null} what="secrets" />
       {error && <div role="alert" className="error-banner">{error}</div>}
+      <LiveStatus className="warning-banner">{busy}</LiveStatus>
       {loadError && <div role="alert" className="error-banner">{loadError}</div>}
-      {byHand.length > 0 && (
-        <div role="status" className="secrets-by-hand">
+      <LiveStatus className="secrets-by-hand">
+        {byHand.length > 0 && (<>
           <p>
             The new password already works. {byHand.map((d) => d.container).join(', ')} holds a
             database, so it was not recreated, and Update stack will report &quot;Manual update
@@ -144,8 +172,17 @@ export function SecretsSection({ isAppliance }) {
             for a moment):
           </p>
           {byHand.map((d) => <code key={d.container}>{d.command}</code>)}
-        </div>
-      )}
+        </>)}
+      </LiveStatus>
+
+      <p className="rotation-hint">
+        Last Rotated records only rotations made on this page or through the API. The value can
+        have changed since the time shown (a hand edit of docker/.env, a scripts/init-secrets.sh
+        run or a restore from a backup), and &quot;Not recorded&quot; does not mean never rotated.
+        &quot;Not every service confirmed recreated&quot; also shows while a rotation is still
+        recreating services, and clears when it finishes having recreated them all; otherwise only
+        a later rotation that recreates them all clears it, not recreating one by hand.
+      </p>
 
       <table className="secrets-table">
         <thead>
@@ -160,14 +197,14 @@ export function SecretsSection({ isAppliance }) {
           {displayedSecrets.length === 0 ? (
             <tr>
               <td colSpan="4" className="empty">
-                No secrets found
+                {loadError ? 'Secrets not loaded' : 'No secrets found'}
               </td>
             </tr>
           ) : (
             displayedSecrets.map((secret) => (
               <tr key={secret.key}>
                 <td className="key-name">{secret.key}</td>
-                <td className="last-rotated">{secret.last_rotated || '—'}</td>
+                <td className="last-rotated"><LastRotated secret={secret} /></td>
                 <td className="affects">
                   {secret.affects?.join(', ') || '—'}
                 </td>

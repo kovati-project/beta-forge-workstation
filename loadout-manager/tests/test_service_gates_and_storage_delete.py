@@ -328,6 +328,7 @@ def test_active_member_start_is_refused_while_a_switch_runs(lm, svc):
     svc.install(c)
     r = start(svc.api, "vllm-pair-a")
     assert r.status_code == 409 and c.started == 0
+    assert r.json()["detail"]["code"] == "busy"
     assert lm.state["switching"] is True               # not released by the refused call
 
 

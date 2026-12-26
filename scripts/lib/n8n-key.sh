@@ -20,13 +20,21 @@
 #       may be the only copy of the key.
 #   the line cannot be removed on its own (env_file_can_edit) -> KEPT, with the
 #       reason: e.g. it assigns a second key too, which would go with it.
+#   another line assigns it in a form that is not removed (`KEY: value`, a second
+#       assignment on a line) -> KEPT: compose would read that one instead.
 # Whenever the line is removed, docker/.env is first copied to
 # docker/.env.bak-<timestamp> (mode 600).
+#
+# The rewrite goes through env_file_write (lib/env-file.sh).
 #
 # Env: N8N_CONFIG_FILE (default /data/n8n/config)
 # Usage: source "$REPO_ROOT/scripts/lib/n8n-key.sh"
 #        n8n_retire_env_key "$REPO_ROOT/docker/.env"
-# Prints notices on stdout/stderr; always returns 0 (never aborts the caller).
+# Prints notices on stdout/stderr. Returns
+#   0  done, or the line was left on purpose (the reasons above)
+#   1  docker/.env is incomplete (a write of it did not finish, this one or an earlier one,
+#      env_file_complete): the caller must start nothing from it
+#   2  no file could be created next to docker/.env: the line is left, the file unchanged
 
 # shellcheck source=env-file.sh
 source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_value
@@ -36,9 +44,13 @@ n8n_retire_env_key() {
     local env_key cfg_key backup assigns
     assigns=$(env_file_key_pattern N8N_ENCRYPTION_KEY)
 
+    env_file_complete "$env_file" || return 1
     env_file_assigns "$env_file" N8N_ENCRYPTION_KEY || return 0
 
-    env_key=$(env_file_value "$env_file" N8N_ENCRYPTION_KEY)
+    if ! env_key=$(env_file_value "$env_file" N8N_ENCRYPTION_KEY); then
+        echo "[!] Leaving N8N_ENCRYPTION_KEY in $env_file." >&2
+        return 0
+    fi
 
     cfg_key=""
     if [[ -r "$cfg" ]]; then
@@ -56,21 +68,40 @@ n8n_retire_env_key() {
         return 0
     fi
 
-    backup="$env_file.bak-$(date +%Y%m%d-%H%M%S)"
-    if ! ( umask 077; cp -p "$env_file" "$backup" && chmod 600 "$backup" ) 2>/dev/null; then
-        echo "[!] Could not back up $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2
-        return 0
+    local tmp new
+    # next to docker/.env, not in /tmp: it holds the other secrets
+    if ! tmp=$(umask 077; mktemp "$env_file.bak-n8n-XXXXXX"); then
+        echo "[!] Could not create a file next to $env_file (is its directory writable? disk full?)." >&2
+        echo "    N8N_ENCRYPTION_KEY was not removed; $env_file is unchanged." >&2
+        return 2
     fi
-    # Rewrite in place (keep the inode): docker/.env is bind-mounted as a single
-    # file into loadout-manager, and `sed -i` would leave it reading the old one.
-    local tmp
-    tmp=$(mktemp) || return 0
     if ! LC_ALL=C sed -E "$(env_file_sed_skip "$env_file")/$assigns/d" "$env_file" > "$tmp"; then
         rm -f "$tmp"
         echo "[!] Could not rewrite $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2
         return 0
     fi
-    cat "$tmp" > "$env_file"
+    # not grep -q: it would stop reading early, a failed pipe under pipefail
+    if env_file_names "$tmp" | grep -x N8N_ENCRYPTION_KEY >/dev/null; then
+        rm -f "$tmp"
+        echo "[!] Leaving N8N_ENCRYPTION_KEY in $env_file (n8n keeps using the key in $cfg):" >&2
+        echo "    another line assigns it too (\`KEY: value\`, or after another value on the line)," >&2
+        echo "    which compose would then read. Remove both by hand." >&2
+        return 0
+    fi
+
+    backup="$env_file.bak-$(date +%Y%m%d-%H%M%S)"
+    if ! ( umask 077; cp -p "$env_file" "$backup" && chmod 600 "$backup" ) 2>/dev/null; then
+        rm -f "$tmp"
+        echo "[!] Could not back up $env_file; leaving N8N_ENCRYPTION_KEY in place." >&2
+        return 0
+    fi
+    local ENV_FILE_DAMAGED=""
+    if ! { new="$(cat "$tmp" && printf x)" && env_file_write "$env_file" "${new%x}"; }; then
+        rm -f "$tmp"
+        echo "[!] Could not rewrite $env_file (backup: $backup)." >&2
+        [[ -z "$ENV_FILE_DAMAGED" ]] || return 1
+        return 0
+    fi
     rm -f "$tmp"
 
     if [[ "$cfg_key" == "$env_key" ]]; then

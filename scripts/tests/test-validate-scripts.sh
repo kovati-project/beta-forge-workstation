@@ -92,7 +92,7 @@ echo "validate-phase13.sh secrets checks (#291)"
 REPO="$WORK/repo"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$WORK/elsewhere"
 cp "$ROOT/scripts/validate-phase13.sh" "$REPO/scripts/"
-cp "$ROOT"/scripts/lib/{env-file,workstation-host,ssh-access,loadout-state}.sh "$REPO/scripts/lib/"
+cp "$ROOT"/scripts/lib/{env-file,workstation-host,ssh-access,loadout-state,phase13-networks}.sh "$REPO/scripts/lib/"
 cp "$ROOT/.gitignore" "$REPO/"
 run_repo() { # OUT of the copy, run from another directory
     OUT=$(cd "$WORK/elsewhere" && PATH="$WORK/bin:$PATH" timeout 60 bash "$REPO/scripts/validate-phase13.sh" 2>&1 </dev/null)

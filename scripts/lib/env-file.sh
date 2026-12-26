@@ -7,6 +7,7 @@
 #   - the last assignment of KEY wins, as in compose
 #   - `export KEY=`, indentation and spaces around `=` are accepted
 #   - a quoted value is what is between the quotes; anything after them is dropped
+#   - whitespace is what compose skips, NEL, NBSP and other Unicode spaces too (_ENV_SPACE)
 #   - an unquoted value ends before a ` # comment` and has no surrounding space. Only a
 #     space starts one: `a#b` and `a<TAB>#b` keep their `#`, and so does `KEY= # text`,
 #     which has no value before the ` #`
@@ -19,7 +20,8 @@
 #   - `$` expansion and backslash escapes (a value on one line ends at the first quote of
 #     its kind)
 #   - a value over several lines: only its first line is returned, opening quote included
-#   - `KEY: value`, and a name with a dot or dash (KEY is a plain variable name)
+#   - `KEY: value`, and a name with a dot, a dash, whitespace or a letter outside ASCII (KEY
+#     is a plain variable name); their quoted values are followed all the same
 #   - a second assignment on a line (`A="x" B=y`, which compose accepts): B is not read.
 #     env_file_value warns on stderr, naming only the key, when compose would take that
 #     one for the key asked for
@@ -30,12 +32,36 @@
 # Usage: source "$REPO_ROOT/scripts/lib/env-file.sh"
 #        value=$(env_file_value "$REPO_ROOT/docker/.env" KEY)
 
+# REPO_ROOT, WORKSTATION_HOST and OLDPWD are exported by these scripts (or their `cd`)
+# too: _env_lookup counts one only if the caller passed it in. The first script of a run
+# that sources this file notes which those are, so source it before exporting one of
+# them or changing directory; the scripts it runs inherit the note. An empty
+# WORKSTATION_HOST is not noted: workstation-host.sh replaces it. An interactive shell does not export the note.
+if [[ -z "${_ENV_CALLER_HAS+x}" ]]; then
+    _ENV_CALLER_HAS=" "
+    for _env_name in REPO_ROOT WORKSTATION_HOST OLDPWD; do
+        [[ -z "$(printenv "$_env_name")" ]] || _ENV_CALLER_HAS+="$_env_name "
+    done
+    unset _env_name
+    [[ $- == *i* ]] || export _ENV_CALLER_HAS
+fi
+
+# The whitespace compose skips, as alternatives of an extended regex, in whole UTF-8
+# characters (for sed and bash under LC_ALL=C). _ENV_GAP: before and after a separator
+# and at the end of a name (ASCII, NEL, NBSP). _ENV_SPACE: before a statement and at the
+# end of an unquoted value, where the other Unicode spaces count too.
+_ENV_GAP=$'[[:space:]]|\xc2\x85|\xc2\xa0'
+_ENV_SPACE=$_ENV_GAP$'|\xe1\x9a\x80|\xe2\x80[\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80'
+
 # env_file_key_pattern KEY: extended regex for the start of a line that assigns KEY,
 # up to and including the `=`. For the code that rewrites or removes such lines; with
 # env_file_sed_skip in front, sed finds the same ones the reader does. KEY is a plain
 # variable name, or, to list every assignment, a parenthesised regex for one: it is then
-# the second group.
-env_file_key_pattern() { printf '^[[:space:]]*(export[[:space:]]+)?%s[[:space:]]*=' "$1"; }
+# the fourth group. It holds `|`, so it cannot go inside a `s|...|`.
+env_file_key_pattern() {
+    # compose takes a \v right after `export` as part of the name
+    printf '^(%s)*(export[ \t\f\r]+(%s)*)?%s(%s)*=' "$_ENV_SPACE" "$_ENV_GAP" "$1" "$_ENV_GAP"
+}
 
 # _env_file_line LINE: follows the assignments of an env file over one line. Call it for
 # every line in order, under LC_ALL=C and with any BOM removed from the first. The caller
@@ -48,14 +74,23 @@ env_file_key_pattern() { printf '^[[:space:]]*(export[[:space:]]+)?%s[[:space:]]
 # A caller that also declares _env_collect=1 and the array _env_pairs gets appended to it,
 # for each assignment LINE makes, the name and what follows its separator.
 _env_file_line() {
-    local line=$1 assign closes name
-    # `KEY: value` and dotted or dashed names are not read, but compose takes them: their
-    # quoted values must be followed too.
-    assign='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_.-]*)[[:space:]]*[=:][[:space:]]*'
+    local line=$1 assign exported closes name c inner sep rest
+    # `KEY: value` and dotted, dashed or bracketed names (`a.b`, `A[0]`, `1A`) are not
+    # read, but compose takes them: their quoted values must be followed too. So must
+    # those of a name with a letter outside ASCII (here: any character above it but NEL
+    # and NBSP) or a tab or other whitespace but a space inside. `export` is tried first,
+    # as a part of its own.
+    c=$'([][A-Za-z0-9_.-]|[\x80-\xc1\xc3-\xff]|\xc2[\x80-\x84\x86-\x9f\xa1-\xff])'
+    inner=$'([\t\v\f\r]|\xc2\x85|\xc2\xa0)'
+    sep=$'[ \t\f\r]'       # after `export`
+    rest="($c+($inner+$c+)*)($_ENV_GAP)*[=:]($_ENV_GAP)*"
+    exported="^export$sep+($_ENV_GAP)*$rest"
+    assign="^($_ENV_GAP)*$rest"      # a first group too: the name is the second in both
     _env_names=${_env_quote:+$_env_key}
     while true; do
         if [[ -z "$_env_quote" ]]; then
-            [[ "$line" =~ $assign ]] || return 0
+            [[ ! "$line" =~ ^($_ENV_SPACE)+ ]] || line=${line:${#BASH_REMATCH[0]}}
+            [[ "$line" =~ $exported || "$line" =~ $assign ]] || return 0
             name=${BASH_REMATCH[2]}
             line=${line:${#BASH_REMATCH[0]}}
             _env_names+=${_env_names:+ }$name
@@ -115,8 +150,8 @@ env_file_names() {
     while IFS= read -r line || [[ -n "$line" ]]; do
         line=${line#"$bom"} bom=""   # the first line only
         _env_file_line "$line"
-        # names hold no glob characters: splitting them is safe
-        [[ -z "$_env_names" ]] || printf '%s\n' $_env_names
+        # not left to word splitting: `A[0]` would be taken for a file name pattern
+        [[ -z "$_env_names" ]] || printf '%s\n' "${_env_names// /$'\n'}"
     done < "$1"
 }
 
@@ -191,8 +226,19 @@ _env_expand() {
 
 # _env_lookup NAME: prints what `$NAME` stands for at this point of the env file; fails if
 # it is not set. The environment wins, set and empty too; else an earlier line of the file.
+# A compose started another way than by these scripts (by hand, loadout-manager) does not
+# have what only they set, so these do not count: SHLVL and `_`, which bash sets itself,
+# and REPO_ROOT, WORKSTATION_HOST (also as a fallback that is in no file) and OLDPWD when
+# the caller did not pass them in (_ENV_CALLER_HAS). PWD counts, although bash sets it
+# too: compose fills in its working directory when it has none, so no compose reads it
+# as empty.
 _env_lookup() {
-    printenv "$1" && return 0
+    case "$1" in
+        SHLVL|_) ;;
+        REPO_ROOT|WORKSTATION_HOST|OLDPWD)
+            [[ "$_ENV_CALLER_HAS" != *" $1 "* ]] || { printenv "$1" && return 0; } ;;
+        *) printenv "$1" && return 0 ;;
+    esac
     [[ -n "${_env_seen[$1]+x}" ]] || return 1
     _env_seen_value "${_env_seen[$1]}"
 }
@@ -213,7 +259,10 @@ _env_seen_value() {
 # env_file_value does not read, with `$` interpolated (_env_expand; so this one does look
 # at the environment, for the names a value refers to). False if compose gets nothing for
 # KEY, also through a reference that gives nothing, or cannot read the file (a quote is
-# never closed). Never log ENV_FILE_VALUE.
+# never closed). Of a value over several lines only the first line is looked at: compose
+# never reads such a value as empty (it holds a newline, and compose rejects one inside
+# `${...}`), and the opening quote left in ENV_FILE_VALUE keeps this one non-empty too.
+# Never log ENV_FILE_VALUE.
 env_file_compose() {
     local LC_ALL=C
     local _env_quote="" _env_key="" _env_names="" _env_collect=1
@@ -248,8 +297,10 @@ env_file_compose() {
 
 # env_file_can_edit FILE KEY: may the KEY= lines of FILE be rewritten or removed? For the
 # code that edits docker/.env, which works on whole lines. Returns 0 if so (also when there
-# is none). Else the reason goes to stderr (KEY and line numbers only), the line to look at
-# to ENV_FILE_BAD_LINE, and it returns
+# is none). ENV_FILE_UNREAD gets the number of the line compose takes KEY from if that is
+# not a line the reader takes, else "" (also when it returns 4). Else the reason goes to
+# stderr (KEY and line numbers only), the line to look at to ENV_FILE_BAD_LINE, and it
+# returns
 #   4 when a quote is never closed: compose cannot read the file
 #   3 when such an edit would not do what it says:
 #   - the last assignment of KEY is one the reader does not take (a second one on a line,
@@ -261,7 +312,7 @@ env_file_can_edit() {
     local _env_quote="" _env_key="" _env_names=""
     local file=$1 key=$2 line started later own bom=$'\xEF\xBB\xBF'
     local n=0 opened=0 unread=0 shared=0 block=0
-    ENV_FILE_BAD_LINE=""
+    ENV_FILE_BAD_LINE="" ENV_FILE_UNREAD=""
     [[ -f "$file" && -r "$file" ]] || return 0
     own=$(env_file_key_pattern "$key")
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -288,6 +339,7 @@ env_file_can_edit() {
         ENV_FILE_BAD_LINE=$opened
         return 4
     elif (( unread )); then
+        ENV_FILE_UNREAD=$unread
         printf '[!] %s: compose reads %s from line %s, where it is not on a KEY=value line of its own - %s not changed. Put it on its own line and run this again.\n' \
             "$file" "$key" "$unread" "$key" >&2
         ENV_FILE_BAD_LINE=$unread
@@ -314,21 +366,164 @@ env_file_unclosed_hint() {
 }
 
 # env_file_assigns FILE KEY: true if a line the reader looks at assigns KEY, empty or not.
+# Returns 1 if none does, 2 if FILE could not be searched (sed failed): a caller about to
+# write must not take that for a missing key.
 env_file_assigns() {
     [[ -f "$1" && -r "$1" ]] || return 1
-    [[ -n "$(LC_ALL=C sed -nE "$(env_file_sed_skip "$1")/$(env_file_key_pattern "$2")/p" "$1")" ]]
+    local skip found
+    skip=$(env_file_sed_skip "$1") || return 2
+    found=$(LC_ALL=C sed -nE "$skip/$(env_file_key_pattern "$2")/p" "$1") || return 2
+    [[ -n "$found" ]]
+}
+
+# _env_file_restore COPY FILE: the command that finishes a write from the copy kept of it.
+# `test -s` first: run a second time, after COPY is gone, a bare `cat COPY > FILE` would
+# empty FILE, which the shell opens before cat finds nothing to read.
+_env_file_restore() { printf 'test -s %q && cat %q > %q && rm %q' "$1" "$1" "$2" "$1"; }
+
+# env_file_pending FILE: true while a write of FILE by env_file_write is unfinished: a
+# FILE.bak-write-* that differs from FILE. ENV_FILE_PENDING then gets every copy, oldest
+# first, one equal to FILE too (restored by hand while the others are still there); else it
+# is empty. Changes and prints nothing, so the read-only checks can use it.
+env_file_pending() {
+    local file=$1 copy i differs=0
+    ENV_FILE_PENDING=()
+    for copy in "$file".bak-write-*; do
+        [[ -f "$copy" ]] || continue
+        cmp -s "$copy" "$file" || differs=1
+        for (( i = ${#ENV_FILE_PENDING[@]}; i > 0; i-- )); do
+            [[ "$copy" -ot "${ENV_FILE_PENDING[i-1]}" ]] || break
+            ENV_FILE_PENDING[i]=${ENV_FILE_PENDING[i-1]}
+        done
+        ENV_FILE_PENDING[i]=$copy
+    done
+    (( differs )) || ENV_FILE_PENDING=()
+    (( differs ))
+}
+
+# env_file_complete FILE: fails, saying what to do, while a write of FILE is unfinished
+# (env_file_pending). FILE may then be cut short, so nothing may be added to it or applied
+# from it. Every script that does either calls this first; read-only status checks use
+# env_file_pending instead. With one copy it prints the command that finishes the write.
+# With several it prints none for a given copy: any but the first may have been made from
+# the cut file. Copies that all equal FILE are left over from a write stopped after the
+# copy (or restored by hand): they are removed. So are the temporary files a killed run
+# left (below). Never prints a content.
+env_file_complete() {
+    local file=$1 copy restore
+    [[ "$file" == /* ]] || file=$PWD/$file
+    # FILE.bak-new-* (env_file_write) and .bak-n8n-* (n8n-key.sh) hold secrets and are never
+    # a recovery source. Another run may be writing one right now; that takes moments, so
+    # only one older than 10 minutes goes. Removing a live one would only make that run
+    # fail with FILE untouched.
+    find "${file%/*}" -maxdepth 1 -type f -mmin +10 \
+        \( -name "${file##*/}.bak-new-*" -o -name "${file##*/}.bak-n8n-*" \) \
+        -exec rm -f {} + 2>/dev/null || true
+    if ! env_file_pending "$file"; then
+        for copy in "$file".bak-write-*; do
+            [[ -f "$copy" ]] && cmp -s "$copy" "$file" && rm -f "$copy" 2>/dev/null || true
+        done
+        return 0
+    fi
+    if (( ${#ENV_FILE_PENDING[@]} > 1 )); then
+        _env_file_choose "$file" "${ENV_FILE_PENDING[@]}" >&2
+        return 1
+    fi
+    copy=${ENV_FILE_PENDING[0]}
+    restore=$(_env_file_restore "$copy" "$file")
+    # a file that is gone is created by the command: not readable by others
+    [[ -e "$file" ]] || restore="(umask 077; $restore)"
+    printf '[!] %s: a write of it did not finish, so it may be cut short or empty.\n    The content that was being written is kept in %s (mode 600).\n    Nothing is added to it or started from it until this is resolved. Compare the two\n    (both hold secrets). To finish that write:\n      %s\n    If %s is already as you want it (repaired or edited since), remove the copy instead:\n      rm %q\n' \
+        "$file" "$copy" "$restore" "$file" "$copy" >&2
+    # a failed write leaves FILE as the start of its copy
+    [[ ! -e "$file" ]] || head -c "$(wc -c < "$file")" "$copy" | cmp -s - "$file" \
+        || printf '    CAUTION: %s is not the start of that copy, so it is not just cut short: it was\n    changed after the write failed, or the copy is not complete. Finishing the write may\n    lose content.\n' "$file" >&2
+    return 1
+}
+
+# _env_file_choose FILE COPY...: what env_file_complete says when there are several copies
+# (oldest first): names, sizes and times, no contents, and how to go on from them. The
+# names are quoted (%q) as in the commands, so that one can be pasted after `chosen=`.
+_env_file_choose() {
+    local file=$1 copy same size when pick keep
+    shift
+    printf '[!] %s: writes of it did not finish, so it may be cut short or empty.\n    Content that was being written is kept in these copies (mode 600), oldest first:\n' "$file"
+    for copy; do
+        same=""
+        ! cmp -s "$copy" "$file" || same="  <- same content as $file now"
+        size=$(wc -c < "$copy") || size="?"
+        when=$(date -r "$copy" '+%Y-%m-%d %H:%M:%S') || when="?"
+        printf '      %q  %s bytes, written %s%s\n' "$copy" "$size" "$when" "$same"
+    done
+    printf -v keep 'for c in %q.bak-write-*; do mv "$c" "${c/.bak-write-/.bak-kept-}"; done' "$file"
+    pick="test -s \"\$chosen\" && cat \"\$chosen\" > $(printf '%q' "$file") && $keep"
+    [[ -e "$file" ]] || pick="(umask 077; $pick)"
+    printf '    Nothing is added to it or started from it until this is resolved. No command is given\n    for one of them: usually the oldest is the complete one, and later ones were made from\n    the cut file, so they are shorter or lack keys. Check that in an editor (all hold\n    secrets). Then set chosen to the complete copy and run the second line, which also\n    renames every copy so that none is offered again:\n      chosen=<one of the paths above>\n      %s\n    If %s is already as you want it, only rename the copies:\n      %s\n    Delete the .bak-kept-* files once nothing needs them.\n' \
+        "$pick" "$file" "$keep"
+}
+
+# env_file_pending_note FILE: one line for the read-only checks, after env_file_pending
+# found FILE's write unfinished.
+env_file_pending_note() {
+    local lib=${BASH_SOURCE[0]} file=$1
+    [[ "$lib" == /* ]] || lib=$PWD/$lib
+    [[ "$file" == /* ]] || file=$PWD/$file
+    printf '%s: a write of it did not finish (%d cop%s, %s.bak-write-*). start-all.sh (also at boot), the deploy scripts and update.sh start nothing until it is resolved. For the steps, run: bash -c '\''source "$1"; env_file_complete "$2"'\'' _ %q %q' \
+        "$1" "${#ENV_FILE_PENDING[@]}" "$( (( ${#ENV_FILE_PENDING[@]} > 1 )) && echo ies || echo y)" \
+        "${1##*/}" "$lib" "$file"
+}
+
+# env_file_write FILE CONTENT: replaces what FILE holds with CONTENT (no newline added),
+# through the same inode (docker/.env is bind-mounted as a single file, so no mv). CONTENT
+# is first written to a mode 600 FILE.bak-new-*; if that fails (disk full), FILE is not
+# touched. Only the complete file is renamed to FILE.bak-write-*, so a run that is killed
+# never leaves a partial one under that name. If the copy over FILE then fails, it is kept,
+# its path and the command to restore it are printed, ENV_FILE_DAMAGED is set and it
+# returns 1. It is removed on success. Refused while an earlier write is unfinished
+# (env_file_complete). The .bak-* names are gitignored and not synced. Never prints CONTENT.
+env_file_write() {
+    local file=$1 new tmp
+    # checked first: a copy over an unwritable file fails with nothing lost
+    [[ -f "$file" && -w "$file" ]] \
+        || { printf '[!] %s: not a writable file - not written\n' "$file" >&2; return 1; }
+    env_file_complete "$file" || return 1
+    new=$(umask 077; mktemp "$file.bak-new-XXXXXX") \
+        || { printf '[!] %s: cannot create a file next to it - not written\n' "$file" >&2; return 1; }
+    tmp=$file.bak-write-${new##*.bak-new-}
+    if ! { printf '%s' "$2" > "$new" && mv -f "$new" "$tmp"; }; then
+        rm -f "$new"
+        printf '[!] %s: could not write the new content next to it (disk full?) - not written\n' "$file" >&2
+        return 1
+    fi
+    if ! cat "$tmp" > "$file"; then
+        ENV_FILE_DAMAGED=1
+        [[ "$file" == /* ]] || file=$PWD/$file tmp=$PWD/$tmp
+        printf '[!] %s: writing it failed; it may now be cut short or empty.\n    The complete new content is kept in %s (mode 600).\n    Fix the cause (disk full?), then restore it with:\n      %s\n' \
+            "$file" "$tmp" "$(_env_file_restore "$tmp" "$file")" >&2
+        return 1
+    fi
+    rm -f "$tmp"
 }
 
 # env_file_value FILE KEY: prints the value, without a newline. Prints nothing and
 # succeeds when the key is missing, or FILE is not a readable regular file (safe under
-# `set -e`).
+# `set -e`). Returns 2, with a message, if sed failed: not the same as a missing key, and
+# a caller about to write must not take it for one.
 env_file_value() {
     local LC_ALL=C   # bytes: a stray lead byte must not take the next character along
-    local value
+    local skip value="" line
     [[ -f "$1" && -r "$1" ]] || return 0
-    # Each match starts with a "=": else an empty last line without a newline would be
-    # no line at all for tail, and the assignment before it would win.
-    value=$(LC_ALL=C sed -nE "$(env_file_sed_skip "$1" "$2")s/$(env_file_key_pattern "$2")/=/p" "$1" | tail -n 1)
+    # The last assignment. Each match starts with a "=": else an empty last line would be
+    # lost with the trailing newlines of $(...). Line by line, as ${value##*$'\n'} takes
+    # quadratic time on a long value.
+    skip=$(env_file_sed_skip "$1" "$2") \
+        && value=$(LC_ALL=C sed -nE "${skip}s/$(env_file_key_pattern "$2")/=/p" "$1" \
+                       | { while IFS= read -r line || [[ -n "$line" ]]; do value=$line; done
+                           printf '%s' "$value"; }
+                   exit "${PIPESTATUS[0]}") || {
+        printf '[!] %s: could not read %s from it (sed failed)\n' "$1" "$2" >&2
+        return 2
+    }
     value=${value#=}
     _env_file_parse "$value"
 }
@@ -336,9 +531,9 @@ env_file_value() {
 # _env_file_parse TEXT: prints the value of an assignment from what follows its `=`. The
 # caller sets LC_ALL=C.
 _env_file_parse() {
-    local value=$1 quote
+    local value=$1 quote tail end
     value=${value%$'\r'}
-    value=${value#"${value%%[![:space:]]*}"}
+    [[ ! "$value" =~ ^($_ENV_GAP)+ ]] || value=${value:${#BASH_REMATCH[0]}}
     case "$value" in
         \"*\"*|\'*\'*)
             quote=${value:0:1}
@@ -346,7 +541,14 @@ _env_file_parse() {
             value=${value%%"$quote"*} ;;
         *)
             value=${value%% #*}
-            value=${value%"${value##*[![:space:]]}"} ;;
+            # on the last bytes only: over a whole value the regex is tried from every
+            # position, which takes quadratic time on a long run of spaces. The value is
+            # cut once, at the end: a copy of it per step is quadratic too.
+            end=${#value}
+            while tail=${value:end>64?end-64:0:end>64?64:end}; [[ "$tail" =~ ($_ENV_SPACE)+$ ]]; do
+                end=$((end - ${#BASH_REMATCH[0]}))
+            done
+            value=${value:0:end} ;;
     esac
     printf '%s' "$value"
 }

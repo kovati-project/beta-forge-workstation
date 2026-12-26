@@ -4,6 +4,7 @@ import { useApp } from '../context/useApp';
 import { DotStatus } from './DotStatus';
 import { ServicesNotice } from './ServicesNotice';
 import { statusColor, statusDetail } from '../utils/statusColor';
+import { isOptedOut } from '../utils/serviceRegistry';
 import './ServiceHealthGrid.css';
 
 // Service categories for ordering
@@ -82,32 +83,38 @@ export function ServiceHealthGrid() {
 
   return (
     <div className="service-health-grid">
-      <div className="service-grid-notice"><ServicesNotice /></div>
+      <ServicesNotice className="service-grid-notice" />
       {orderedServices.length === 0 ? (
         // Nothing to show: loading, or the notice above says why there is nothing.
         !state.servicesError && !state.servicesLoaded && <div className="service-grid-empty">Loading services…</div>
       ) : (
-        orderedServices.map(([name, service]) => (
-          <button
-            type="button"
-            key={name}
-            className="service-tile"
-            onClick={() => handleServiceClick(name)}
-            aria-label={`${name}: ${service.status || 'unknown'}${statusDetail(service) ? ` (${statusDetail(service)})` : ''}. Show in Tools`}
-            title={statusDetail(service) || undefined}
-          >
-            <div className="service-tile-header">
-              <DotStatus status={statusColor(service?.status)} />
-              <span className="service-tile-name">{name}</span>
-            </div>
-            <div className="service-tile-port">
-              {service.port ? `:${service.port}` : '—'}
-            </div>
-            {statusDetail(service) && (
-              <div className="service-tile-detail">{statusDetail(service)}</div>
-            )}
-          </button>
-        ))
+        orderedServices.map(([name, service]) => {
+          // Off on purpose (DISABLED_SERVICES): gray and "opted out", whatever its container's state.
+          const optedOut = isOptedOut(service);
+          const detail = optedOut ? 'opted out' : statusDetail(service);
+          const status = optedOut ? 'opted out' : (service.status || 'unknown');
+          return (
+            <button
+              type="button"
+              key={name}
+              className={`service-tile${optedOut ? ' opted-out' : ''}`}
+              onClick={() => handleServiceClick(name)}
+              aria-label={`${name}: ${status}${!optedOut && detail ? ` (${detail})` : ''}. Show in Tools`}
+              title={optedOut ? service.disabled_reason : (detail || undefined)}
+            >
+              <div className="service-tile-header">
+                <DotStatus status={optedOut ? 'gray' : statusColor(service?.status)} />
+                <span className="service-tile-name">{name}</span>
+              </div>
+              <div className="service-tile-port">
+                {service.port ? `:${service.port}` : '—'}
+              </div>
+              {detail && (
+                <div className="service-tile-detail">{detail}</div>
+              )}
+            </button>
+          );
+        })
       )}
     </div>
   );

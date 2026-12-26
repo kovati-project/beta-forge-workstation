@@ -540,7 +540,7 @@ services:
       #     inference-huihui-coder-4gpu    4.3    2.4    4.3    4.3
       #     inference-huihui-fp8-dual      1.9    1.9    3.8    1.9   (Coder pair A .92, base pair B .84)
       # GPU 2 is the only card with room in all of them. The other loadouts
-      # (pair-a, pair-b, dual-stack, image-studio, training) do not include
+      # (pair-a, pair-b, image-studio, training) do not include
       # whisper: speech-to-text is unavailable while they are active.
       - WHISPER__COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8_float16}
       - DEFAULT_LANGUAGE=en

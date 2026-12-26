@@ -3,12 +3,12 @@ import { Tag } from './Tag';
 import { VBar } from './VBar';
 import './GpuCard.css';
 
-function GpuCardContent({ gpu, telemetryError, index }) {
+function GpuCardContent({ gpu, telemetryError, index, announce }) {
   // The backend answered but could not read NVML. This is not "loading" (skeleton)
   // and not "idle" (zeros): the hardware state is simply unknown.
   if (!gpu && telemetryError) {
     return (
-      <div className="gpu-card gpu-card-warning" role="status" title={telemetryError}>
+      <div className="gpu-card gpu-card-warning" role={announce ? 'status' : undefined} title={telemetryError}>
         <div className="gpu-card-header">
           <div className="gpu-card-label">
             {index !== undefined ? `GPU ${index}` : 'GPU'}
@@ -90,7 +90,7 @@ function GpuCardContent({ gpu, telemetryError, index }) {
         <div className="gpu-card-metric-label">VRAM</div>
         <VBar pct={vramPct} variant={vramVariant} />
         <div className="gpu-card-metric-value">
-          {gpu.vram_used_gb.toFixed(1)} / {gpu.vram_total_gb} GB
+          {gpu.vram_used_gb.toFixed(1)} / {gpu.vram_total_gb} GiB
         </div>
       </div>
 
@@ -121,11 +121,12 @@ function GpuCardContent({ gpu, telemetryError, index }) {
   );
 }
 
-export const GpuCard = React.memo(({ gpu, activeProfile, telemetryError, index }) => (
+export const GpuCard = React.memo(({ gpu, activeProfile, telemetryError, index, announce }) => (
   <GpuCardContent
     gpu={gpu}
     activeProfile={activeProfile}
     telemetryError={telemetryError}
     index={index}
+    announce={announce}
   />
 ));

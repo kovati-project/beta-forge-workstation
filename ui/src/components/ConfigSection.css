@@ -235,7 +235,8 @@
   opacity: 1;
 }
 
-.restart-notice {
+.restart-notice,
+.literal-notice {
   background-color: var(--amber-a10);
   border: 1px solid var(--amber);
   border-radius: 2px;

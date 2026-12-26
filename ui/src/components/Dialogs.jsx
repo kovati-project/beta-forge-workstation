@@ -13,8 +13,9 @@ import './Modal.css';
 //                         confirmLabel: 'Delete', danger: true }))) return;
 //   notify(`Delete failed: ${err.message}`, { kind: 'error' });
 //
-// Error notices go to an assertive live region and stay until dismissed; others go
-// to a polite one and fade after INFO_MS.
+// Error notices go to an assertive live region and stay until dismissed; warnings
+// (amber) and info notices each go to a polite one. Warnings stay too, and a
+// repeated one replaces its earlier copy; info notices fade after INFO_MS.
 
 let nextId = 1;
 
@@ -36,8 +37,12 @@ export function DialogProvider({ children }) {
 
   const notify = useCallback((message, { kind = 'info' } = {}) => {
     const id = nextId++;
-    setNotices((cur) => [...cur, { id, message: String(message), kind }]);
-    if (kind !== 'error') timers.current.set(id, setTimeout(() => dismiss(id), INFO_MS));
+    const notice = { id, message: String(message), kind };
+    // The same warning again (a busy control clicked repeatedly) must not stack.
+    // It is replaced, not dropped, so that it is announced again.
+    const repeats = (n) => kind === 'warning' && n.kind === kind && n.message === notice.message;
+    setNotices((cur) => [...cur.filter((n) => !repeats(n)), notice]);
+    if (kind === 'info') timers.current.set(id, setTimeout(() => dismiss(id), INFO_MS));
     return id;
   }, [dismiss]);
 
@@ -55,7 +60,8 @@ export function DialogProvider({ children }) {
 
   const api = useMemo(() => ({ confirm, notify }), [confirm, notify]);
   const errors = notices.filter((n) => n.kind === 'error');
-  const infos = notices.filter((n) => n.kind !== 'error');
+  const warnings = notices.filter((n) => n.kind === 'warning');
+  const infos = notices.filter((n) => n.kind !== 'error' && n.kind !== 'warning');
 
   const renderNotice = (n) => (
     <div key={n.id} className={`notice notice-${n.kind}`}>
@@ -84,6 +90,7 @@ export function DialogProvider({ children }) {
         {/* Live regions exist before any notice so the first one is announced too.
             No role on the regions: an empty role="alert" would be a landmark of nothing. */}
         <div className="notice-region" aria-live="assertive" data-kind="error">{errors.map(renderNotice)}</div>
+        <div className="notice-region" aria-live="polite" data-kind="warning">{warnings.map(renderNotice)}</div>
         <div className="notice-region" aria-live="polite" data-kind="info">{infos.map(renderNotice)}</div>
       </div>
     </DialogContext.Provider>

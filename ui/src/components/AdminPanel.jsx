@@ -9,6 +9,7 @@ import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
 import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { RefreshButton } from './RefreshButton';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { KEY_SCOPES, keyAccess } from '../utils/keyScopes';
@@ -33,6 +34,25 @@ const ROLE_ACTIONS = {
     ask: (u) => ({ title: `Remove admin rights from ${u.username}?`, message: 'They keep their account as a regular user.', confirmLabel: 'Demote' }),
   },
 };
+
+// Authentik account types (#607). Delete is offered only for a person's account:
+// the API refuses service accounts and accounts whose type it does not know.
+const PERSON_TYPES = ['internal', 'external'];
+const SERVICE_TYPES = ['service_account', 'internal_service_account'];
+
+/** Label beside the username of an account that is not known to be a person's. */
+function AccountBadge({ type }) {
+  if (PERSON_TYPES.includes(type)) return null;
+  // The space keeps copied and screen-reader text from joining it to the username.
+  return (
+    <>
+      {' '}
+      <span className="account-badge">
+        {SERVICE_TYPES.includes(type) ? 'service account' : 'unknown type'}
+      </span>
+    </>
+  );
+}
 
 // GET /api/admin/status: 'ready', or the 503 detail's authentik value.
 const AUTHENTIK_STATES = {
@@ -72,6 +92,8 @@ export function AdminPanel() {
   const { tab: tabParam } = useParams();
   const navigate = useNavigate();
   const tab = ADMIN_TABS.includes(tabParam) ? tabParam : 'overview';
+  // A section that a reload replaced with "Unavailable".
+  const failed = useDeliveredFailure(tab);
   const setTab = (id) => navigate(id === 'overview' ? '/admin' : `/admin/${id}`);
   const { confirm } = useDialogs();
   const deleting = useInFlight();
@@ -110,6 +132,11 @@ export function AdminPanel() {
   const [createdKey, setCreatedKey] = useState(null);
   const [keyFormError, setKeyFormError] = useState(null);
   const [keyFormBusy, setKeyFormBusy] = useState(false);
+  // An alert, read again on a repeat; coming back to the tab does not repeat it.
+  const failKeyForm = (text) => {
+    setKeyFormError(text);
+    failed.deliver('keyForm');
+  };
 
   // On mount and on Refresh; an answer that arrives after the page was left,
   // or after a newer load started, is dropped (#287).
@@ -141,6 +168,12 @@ export function AdminPanel() {
     setKeysReason(reasonOf(ke));
     setLoading(false);
   });
+
+  // Refresh, and the reload after a role change.
+  const reloadAndTell = async () => {
+    await reload();
+    failed.deliver(tab);
+  };
 
   const handleCreateUser = async (e) => {
     e.preventDefault();
@@ -197,6 +230,7 @@ export function AdminPanel() {
       confirmLabel: 'Delete', danger: true,
     }))) return;
     await deleting.run(`user:${userId}`, async () => {
+      setError(null);
       try {
         await adminAPI.deleteUser(userId);
         setUsers(prev => prev.filter(u => (u.pk || u.id) !== userId));
@@ -218,7 +252,7 @@ export function AdminPanel() {
         await run(user.pk);
         setError(null);
         // The role comes from Authentik's superuser groups: read the users back.
-        await reload();
+        await reloadAndTell();
       } catch (err) {
         setError(`Could not ${action} ${user.username}: ${err.message}`);
       }
@@ -228,7 +262,7 @@ export function AdminPanel() {
   const handleGenerateKey = async (e) => {
     e.preventDefault();
     if (!newKeyName.trim()) {
-      setKeyFormError('Key name is required');
+      failKeyForm('Key name is required');
       return;
     }
     setKeyFormBusy(true);
@@ -244,7 +278,7 @@ export function AdminPanel() {
       }]);
       setNewKeyName('');
     } catch (err) {
-      setKeyFormError(err.message);
+      failKeyForm(err.message);
     } finally {
       setKeyFormBusy(false);
     }
@@ -257,6 +291,7 @@ export function AdminPanel() {
       confirmLabel: 'Revoke', danger: true,
     }))) return;
     await deleting.run(`key:${name}`, async () => {
+      setError(null);
       try {
         await adminAPI.deleteKey(name);
         setApiKeys(prev => prev.filter(k => k.name !== name));
@@ -269,12 +304,17 @@ export function AdminPanel() {
   const authentikState = AUTHENTIK_STATES[status?.authentik]
     || { label: `● ${status?.authentik || 'Unknown'}`, cls: 'error' };
 
+  // A tile a Refresh found unavailable is an alert, read again on a repeat;
+  // one there when the page opened is page content.
+  const tileKey = (name, reason) => `${name}-${reason ? failed.key('overview') : 0}`;
+  const tileRole = (reason) => (reason ? failed.role('overview') : undefined);
+
   const renderOverview = () => (
     <div className="admin-section">
       <h2>System Overview</h2>
       
       <div className="status-grid">
-        <div className="status-card">
+        <div className="status-card" key={tileKey('status', statusReason)} role={tileRole(statusReason)}>
           <h3>Authentication Service</h3>
           <div className={`status-indicator ${statusReason ? 'error' : authentikState.cls}`}>
             {statusReason ? '● Unavailable' : authentikState.label}
@@ -284,19 +324,19 @@ export function AdminPanel() {
           </p>
         </div>
 
-        <div className="status-card">
+        <div className="status-card" key={tileKey('users', usersReason)} role={tileRole(usersReason)}>
           <h3>Active Users</h3>
           <div className="status-value">{usersReason ? '—' : users.length}</div>
           <p className="status-detail">{usersReason ? `Unavailable: ${usersReason}` : 'Registered accounts'}</p>
         </div>
 
-        <div className="status-card">
+        <div className="status-card" key={tileKey('apps', appsReason)} role={tileRole(appsReason)}>
           <h3>OAuth2 Applications</h3>
           <div className="status-value">{appsReason ? '—' : apps.length}</div>
           <p className="status-detail">{appsReason ? `Unavailable: ${appsReason}` : 'Configured apps'}</p>
         </div>
 
-        <div className="status-card">
+        <div className="status-card" key={tileKey('logs', logsReason)} role={tileRole(logsReason)}>
           <h3>Recent Auth Events</h3>
           <div className="status-value">{logsReason ? '—' : logs.length}</div>
           <p className="status-detail">{logsReason ? `Unavailable: ${logsReason}` : 'Latest from Authentik'}</p>
@@ -326,7 +366,7 @@ export function AdminPanel() {
         </button>
       </div>
 
-      {usersReason && <Unavailable what="Authentik users" reason={usersReason} />}
+      {usersReason && <Unavailable key={failed.key('users')} role={failed.role('users')} what="Authentik users" reason={usersReason} />}
 
       {showCreateUser && (
         <form className="create-form" onSubmit={handleCreateUser}>
@@ -379,7 +419,10 @@ export function AdminPanel() {
           {users.map((user) => (
             <div key={user.pk || user.id}>
               <div className="table-row">
-                <span className="col-username">{user.username || 'N/A'}</span>
+                <span className="col-username">
+                  {user.username || 'N/A'}
+                  <AccountBadge type={user.type} />
+                </span>
                 <span className="col-email">{user.email || 'N/A'}</span>
                 <span className="col-role">
                   <span className={`role-badge ${user.is_superuser ? 'admin' : 'user'}`}>
@@ -422,15 +465,17 @@ export function AdminPanel() {
                       {deleting.isBusy(`role:${user.pk}`) ? 'Promoting…' : 'Promote'}
                     </button>
                   )}
-                  <button
-                    className="btn-danger-sm"
-                    onClick={() => handleDeleteUser(user.pk || user.id, user.username)}
-                    disabled={deleting.isBusy(`user:${user.pk || user.id}`)}
-                    title="Delete user"
-                    aria-label={`Delete user ${user.username}`}
-                  >
-                    {deleting.isBusy(`user:${user.pk || user.id}`) ? 'Deleting…' : 'Delete'}
-                  </button>
+                  {PERSON_TYPES.includes(user.type) && (
+                    <button
+                      className="btn-danger-sm"
+                      onClick={() => handleDeleteUser(user.pk || user.id, user.username)}
+                      disabled={deleting.isBusy(`user:${user.pk || user.id}`)}
+                      title="Delete user"
+                      aria-label={`Delete user ${user.username}`}
+                    >
+                      {deleting.isBusy(`user:${user.pk || user.id}`) ? 'Deleting…' : 'Delete'}
+                    </button>
+                  )}
                 </span>
               </div>
               {editUser?.pk === user.pk && (
@@ -481,7 +526,7 @@ export function AdminPanel() {
 
       <form className="create-form" onSubmit={handleGenerateKey}>
         <h3>Generate New Key</h3>
-        {keyFormError && <div className="form-error">{keyFormError}</div>}
+        {keyFormError && <div key={failed.key('keyForm')} role={failed.role('keyForm')} className="form-error">{keyFormError}</div>}
         {createdKey && (
           <div className="key-reveal">
             <p>Key generated — copy it now, it will not be shown again:</p>
@@ -506,7 +551,7 @@ export function AdminPanel() {
       </form>
 
       {keysReason ? (
-        <Unavailable what="API keys" reason={keysReason} />
+        <Unavailable key={failed.key('keys')} role={failed.role('keys')} what="API keys" reason={keysReason} />
       ) : apiKeys.length === 0 ? (
         <p className="empty">No API keys configured.</p>
       ) : (
@@ -550,7 +595,7 @@ export function AdminPanel() {
       <h2>OAuth2 Applications</h2>
       
       {appsReason ? (
-        <Unavailable what="OAuth2 applications" reason={appsReason} />
+        <Unavailable key={failed.key('apps')} role={failed.role('apps')} what="OAuth2 applications" reason={appsReason} />
       ) : apps.length === 0 ? (
         <p className="empty">No OAuth2 providers are configured in Authentik.</p>
       ) : (
@@ -599,7 +644,7 @@ export function AdminPanel() {
       <h2>Security Policies</h2>
 
       {policiesReason ? (
-        <Unavailable what="security policies" reason={policiesReason} />
+        <Unavailable key={failed.key('policies')} role={failed.role('policies')} what="security policies" reason={policiesReason} />
       ) : policies && (
         <>
           <p className="muted">Enforced by loadout-manager: {policies.source}</p>
@@ -624,7 +669,7 @@ export function AdminPanel() {
       <h2>Authentication Logs</h2>
       
       {logsReason ? (
-        <Unavailable what="authentication logs" reason={logsReason} />
+        <Unavailable key={failed.key('logs')} role={failed.role('logs')} what="authentication logs" reason={logsReason} />
       ) : logs.length === 0 ? (
         <p className="empty">Authentik has no authentication events yet.</p>
       ) : (
@@ -665,7 +710,7 @@ export function AdminPanel() {
   return (
     <div className="admin-container">
       <PageHeader title="Admin & Security" className="admin-header">
-        <RefreshButton onClick={reload} refreshing={refreshing} what="admin data" />
+        <RefreshButton onClick={reloadAndTell} refreshing={refreshing} what="admin data" />
         {error && <div role="alert" className="error-banner">{error}</div>}
       </PageHeader>
 

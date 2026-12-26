@@ -103,7 +103,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
                 />
               </div>
               <span className="gpu-value">
-                {gpu.vram_used_gb.toFixed(1)}/{gpu.vram_total_gb} GB
+                {gpu.vram_used_gb.toFixed(1)}/{gpu.vram_total_gb} GiB
               </span>
             </div>
           ))}

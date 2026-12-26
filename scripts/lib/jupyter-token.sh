@@ -22,6 +22,8 @@ ensure_jupyter_token() {
         env_file_unclosed_hint "$root/docker/.env" JUPYTER_TOKEN
         return 4
     fi
+    # an unfinished write of docker/.env: init-secrets.sh has said what to do
+    env_file_complete "$root/docker/.env" 2>/dev/null || return 1
     {
         echo "ERROR: JUPYTER_TOKEN is missing from $root/docker/.env and could not be added."
         echo "  JupyterLab refuses to start without it (compose.training.yml has no default)."

@@ -6,8 +6,12 @@
 export const voiceAPI = {
   async getStatus() {
     const res = await fetch('/api/voice/status');
-    if (!res.ok) throw new Error(`Status: ${res.status}`);
-    return res.json();
+    if (res.ok) return res.json();
+    // 503 when a service is not ready, with the state of each one in `detail`:
+    // the other may work.
+    const detail = res.status === 503 ? (await res.json().catch(() => null))?.detail : null;
+    if (detail?.whisper || detail?.piper) return { whisper: detail.whisper, piper: detail.piper, whisper_reason: detail.whisper_reason };
+    throw new Error(`Status: ${res.status}`);
   },
 
   async transcribeAudio(audioBlob, filename = voiceAPI.recordingFilename(audioBlob)) {

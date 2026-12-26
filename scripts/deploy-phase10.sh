@@ -3,7 +3,26 @@
 # Phase 10 deployment: Monitoring & Observability
 # Deploys Prometheus, Grafana, DCGM exporter, node exporter, cAdvisor
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase10.sh [-h|--help]
+
+Deploys Phase 10, monitoring: Prometheus, Alertmanager, Grafana, DCGM exporter,
+node exporter and cAdvisor (docker/compose.monitoring.yml). Adds
+ALERTMANAGER_WEBHOOK_TOKEN to docker/.env when it is missing.
+
+Environment:
+  PHASE10_TIMEOUT        seconds to wait for Prometheus and Grafana (default 120)
+  WORKSTATION_HOST       address printed for Grafana (default: docker/.env)
+  REMOVE_ORPHAN_FORCE=1  remove a running container of these names that belongs
+                         to another compose project
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
@@ -16,14 +35,22 @@ source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 MONITORING_TIMEOUT="${PHASE10_TIMEOUT:-120}"
+# set -u takes a word in an arithmetic context for a variable name and ends the script
+# ([0-9] would match more than ASCII digits in some locales)
+if [[ "$MONITORING_TIMEOUT" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
+    MONITORING_TIMEOUT=$((10#${BASH_REMATCH[1]}))
+else
+    echo "WARNING: PHASE10_TIMEOUT is not a whole number of seconds; using 120"
+    MONITORING_TIMEOUT=120
+fi
 
 echo "=== Phase 10: Monitoring & Observability ==="
 echo ""
 
 # Verify Phase 06 (Loadout Manager) is running
 echo "Checking Phase 06 (Loadout Manager)..."
-if ! curl -sf http://localhost:8800/health > /dev/null 2>&1; then
-    echo "WARNING: Loadout Manager not running on :8800"
+if ! curl -sf --max-time 10 http://localhost:8800/health > /dev/null 2>&1; then
+    echo "WARNING: Loadout Manager not answering on :8800"
     echo "Monitoring will work but GPU orchestrator metrics unavailable"
 fi
 echo ""
@@ -58,12 +85,15 @@ echo ""
 # Adds it to docker/.env on a host that predates it; a no-op otherwise.
 bash "$REPO_ROOT/scripts/init-secrets.sh" --ensure-webhook-token \
     || echo "WARNING: ALERTMANAGER_WEBHOOK_TOKEN not set; the alert webhook stays unauthenticated"
+# a write of docker/.env that did not finish: apply nothing from a cut-short file
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # Start services
 echo "Starting monitoring stack..."
 for _c in prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor; do
     remove_orphan "$_c" ai-monitoring
 done
+ensure_workstation_network
 docker compose -f docker/compose.monitoring.yml up -d prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor
 echo "✓ Containers started"
 echo ""
@@ -78,34 +108,34 @@ echo ""
 echo "Verifying services..."
 FAILED=0
 
-if curl -sf http://localhost:9091/-/healthy > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9091/-/healthy > /dev/null 2>&1; then
     echo "✓ Prometheus running on :9091"
 else
     echo "✗ Prometheus not responding"
     FAILED=1
 fi
 
-if curl -sf http://localhost:3001/api/health > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:3001/api/health > /dev/null 2>&1; then
     echo "✓ Grafana running on :3001"
 else
     echo "⊘ Grafana initializing (might take a moment)"
 fi
 
-if curl -sf http://localhost:9400/metrics > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9400/metrics > /dev/null 2>&1; then
     echo "✓ DCGM Exporter running on :9400"
 else
     echo "⊘ DCGM Exporter not responding (check: docker logs dcgm-exporter)"
     echo "  Common fix: nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker"
 fi
 
-if curl -sf http://localhost:9100/metrics > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9100/metrics > /dev/null 2>&1; then
     echo "✓ Node Exporter running on :9100"
 else
     echo "✗ Node Exporter not responding"
     FAILED=1
 fi
 
-if curl -sf http://localhost:8989/api/v1.3/machine > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:8989/api/v1.3/machine > /dev/null 2>&1; then
     echo "✓ cAdvisor running on :8989"
 else
     echo "⊘ cAdvisor initializing"
@@ -156,7 +186,7 @@ echo "   - ID 893:   Docker Container Stats"
 echo ""
 echo "3. Verify metrics collection:"
 echo "   Prometheus → Status → Targets"
-echo "   All targets should show 'UP'"
+echo "   Targets should show 'UP'; vllm-* jobs are DOWN unless the active loadout runs them"
 echo ""
 echo "4. View metrics queries:"
 echo "   Prometheus → Graph or Alerts"

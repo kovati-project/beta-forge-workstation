@@ -30,15 +30,20 @@ mkdir -p "$STUB"
 #   STUB_STATUS_JSON=...      body of GET :8800/status
 #   STUB_STATUS_DOWN=1        :8800/status fails (connection refused)
 #   STUB_DOWN_PORTS="a b"     every request to these localhost ports fails (000)
+#   STUB_N8N, STUB_WEBUI, STUB_DIFY   body of the app's setup status (default: claimed)
+#   STUB_SCHEDULE_CODE=200    status of GET :8800/schedule without a key (default 401)
 #   STUB_CURL_LOG=file        every requested URL is appended here
+#   STUB_METRICS=...          body of GET :8800/metrics (default: a backup 2 h ago);
+#                             set and empty = the request fails
 # Everything else answers 200.
 cat > "$STUB/curl" <<'STUBEOF'
 #!/usr/bin/env bash
-url="" want_code=0
+url="" want_code=0 to_file=0
 while [ $# -gt 0 ]; do
   case "$1" in
     -w) want_code=1; shift 2 ;;
-    -o|-X|-H|--max-time) shift 2 ;;
+    -o) to_file=1; shift 2 ;;
+    -X|-H|--max-time) shift 2 ;;
     -*) shift ;;
     *) url=$1; shift ;;
   esac
@@ -52,7 +57,22 @@ case "$url" in
   */status)
     if [ -n "${STUB_STATUS_DOWN:-}" ]; then exit 7; fi
     printf '%s' "${STUB_STATUS_JSON:-}"; exit 0 ;;
+  *:8800/metrics)
+    body=${STUB_METRICS-"loadout_backup_data_available 1
+loadout_backup_last_run_success 1
+loadout_backup_last_run_age_seconds 7200
+loadout_backup_last_success_age_seconds 7200"}
+    [ -n "$body" ] || exit 7
+    printf '%s\n' "$body"; exit 0 ;;
 esac
+case "$url" in
+  *:5678/rest/settings)     body=${STUB_N8N-'{"data":{"userManagement":{"showSetupOnFirstLoad":false}}}'} ;;
+  *:3000/api/config)        body=${STUB_WEBUI-'{"status":true,"name":"Open WebUI"}'} ;;
+  *:5001/console/api/setup) body=${STUB_DIFY-'{"step":"finished","setup_at":"2026-12-25T00:00:00"}'} ;;
+  *:8800/schedule)          printf '%s' "${STUB_SCHEDULE_CODE:-401}"; exit 0 ;;
+  *) body="" ;;
+esac
+[ "$to_file" = 1 ] || [ -z "$body" ] || printf '%s\n' "$body"
 [ "$want_code" = 1 ] && printf 200
 exit 0
 STUBEOF
@@ -80,15 +100,35 @@ case "$1" in
   *) echo "stub docker: unhandled: $*" >&2; exit 99 ;;
 esac
 STUBEOF
-# nvidia-smi stub. STUB_PERSIST=Disabled makes every GPU report that persistence mode.
+# nvidia-smi stub. STUB_PERSIST=Disabled makes every GPU report that persistence mode;
+# STUB_ECC holds the uncorrected ECC count of each GPU (default: 0 0 0 0), STUB_ECC=fail
+# makes that query fail the way nvidia-smi does for a field it does not know.
 cat > "$STUB/nvidia-smi" <<'STUBEOF'
 #!/usr/bin/env bash
 case "$*" in
   *persistence_mode*) for i in 0 1 2 3; do echo "${STUB_PERSIST:-Enabled}"; done ;;
+  *index,ecc.errors.uncorrected.volatile.total*)
+    if [ "${STUB_ECC:-}" = fail ]; then echo 'Field "ecc" is not a valid field to query.'; exit 2; fi
+    i=0; for n in ${STUB_ECC:-0 0 0 0}; do echo "$i, $n"; i=$((i + 1)); done ;;
   *) : ;;
 esac
 STUBEOF
-chmod +x "$STUB/curl" "$STUB/docker" "$STUB/nvidia-smi"
+# systemctl stub, for the backup timer. STUB_TIMER_LOAD (default loaded; set and empty =
+# systemd cannot be reached), STUB_TIMER_STATE (default active).
+cat > "$STUB/systemctl" <<'STUBEOF'
+#!/usr/bin/env bash
+case "$1" in
+  show)
+    load=${STUB_TIMER_LOAD-loaded}
+    [ -n "$load" ] || { echo "Failed to connect to bus" >&2; exit 1; }
+    echo "$load" ;;
+  is-active)
+    state=${STUB_TIMER_STATE:-active}
+    echo "$state"; [ "$state" = active ] || exit 3 ;;
+  *) echo "stub systemctl: unhandled: $*" >&2; exit 99 ;;
+esac
+STUBEOF
+chmod +x "$STUB/curl" "$STUB/docker" "$STUB/nvidia-smi" "$STUB/systemctl"
 
 # Containers the always-on checks look at.
 ALWAYS_ON="authentik-postgres authentik-redis dcgm-exporter mcp-filesystem mcp-fetch"
@@ -229,6 +269,24 @@ check "persistence Disabled: warns" said "Persistence mode is not Enabled"
 check "persistence Disabled: names the fix" said "enable-gpu-persistence.sh"
 check "persistence Disabled: still exit 0 (warning only)" test "$rc" -eq 0
 
+# Uncorrected ECC errors: a warning that names the card
+ecc() { run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_ECC="$1"; }
+warnings() { sed -n 's/.*[^0-9]\([0-9]*\) warning(s).*/\1/p' "$WORK/out" | tail -n 1; }
+ecc "0 0 0 0"
+none=$(warnings)
+check "no ECC errors: nothing said" bash -c '! grep -q "ECC" "$0"' "$WORK/out"
+ecc "0 12 0 1"
+rc=$?
+check "ECC errors: names each card and its count" said "Uncorrected ECC errors (GPU1: 12, GPU3: 1)"
+check "ECC errors: one more warning" test "$(warnings)" = "$(( ${none:-0} + 1 ))"
+check "ECC errors: still exit 0 (warning only)" test "$rc" -eq 0
+ecc "[N/A] [N/A] [N/A] [N/A]"
+check "ECC off on the cards: nothing said" bash -c '! grep -q "ECC" "$0"' "$WORK/out"
+ecc fail
+rc=$?
+check "the ECC query fails: nothing said, the check goes on" \
+    bash -c '[ "$1" -eq 0 ] && ! grep -q "ECC" "$2" && grep -q "Active Loadout Profile" "$2"' _ "$rc" "$WORK/out"
+
 # 12. Caddy (#291): skipped when not running, probed over HTTPS when running
 run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?
@@ -271,6 +329,173 @@ run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" \
     STUB_DOWN_PORTS="8004" DISABLED_SERVICES="vllm-huihui-fp8"
 rc=$?
 check "opted-out loadout service still running and down: exit non-zero" test "$rc" -ne 0
+
+# Label Studio opted out (#24): "disabled", not "not running", and no failure or
+# warning, also when the active loadout lists it.
+warn_line() { grep -o '[0-9]* warning(s)' "$WORK/out" || echo "0 warning(s)"; }
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+base_warn=$(warn_line)
+check "label-studio not running, not disabled: says not running" said "Label Studio (not running)"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="label-studio" STUB_DOWN_PORTS="8081"
+rc=$?
+check "label-studio disabled: exit 0" test "$rc" -eq 0
+check "label-studio disabled: says disabled" said "Label Studio (disabled)"
+check "label-studio disabled: not probed" not_probed "localhost:8081"
+check "label-studio disabled: no extra warning" test "$(warn_line)" = "$base_warn"
+LS_JSON='{"active_profile":"training-lora-image","switching":false,"running_services":["kohya","label-studio"],"last_error":null}'
+run_hc STUB_RUNNING="$ALWAYS_ON kohya" STUB_STATUS_JSON="$LS_JSON" DISABLED_SERVICES="label-studio" STUB_DOWN_PORTS="8081"
+rc=$?
+check "label-studio disabled, in the active loadout: exit 0" test "$rc" -eq 0
+check "label-studio disabled, in the active loadout: says disabled" said "label-studio (disabled)"
+run_hc STUB_RUNNING="$HUIHUI_RUN label-studio" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="label-studio" STUB_DOWN_PORTS="8081"
+rc=$?
+check "label-studio disabled but running and down: exit non-zero" test "$rc" -ne 0
+
+# 14. Apps without an owner, and a Loadout API without a key (#579): warnings
+echo "owner accounts and API access"
+APPS="$HUIHUI_RUN n8n open-webui dify-api dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy loadout-manager"
+hc_apps() { run_hc STUB_RUNNING="$APPS" STUB_STATUS_JSON="$HUIHUI_JSON" "$@"; }
+hc_apps
+rc=$?
+check "all claimed: exit 0" test "$rc" -eq 0
+for a in "n8n has an owner" "Open WebUI has an owner" "Dify has an owner" "API needs a key"; do
+    check "all claimed: $a" said "$a"
+done
+check "all claimed: only the deploy-stamp warning at most" bash -c '! grep -qE "([2-9]|[0-9]{2,}) warning" "$0"' "$WORK/out"
+check "all claimed: no fix line" bash -c '! grep -q "fix: docs/troubleshooting" "$0"' "$WORK/out"
+
+hc_apps STUB_N8N='{"data": {"userManagement": {"showSetupOnFirstLoad": true}}}' \
+    STUB_WEBUI='{"onboarding":true,"status":true}' STUB_DIFY='{"step":"not_started","setup_at":null}' STUB_SCHEDULE_CODE=200
+rc=$?
+check "unclaimed: a warning, still exit 0" test "$rc" -eq 0
+for a in n8n "Open WebUI" Dify; do check "unclaimed: $a named" said "$a: has no owner account yet"; done
+check "unclaimed: Dify's line mentions its setup password" said "Dify: .*unless DIFY_INIT_PASSWORD was set"
+check "open API: named" said "API: answers without a key"
+check "unclaimed: points to the fix" said "fix: docs/troubleshooting-runbook.md"
+check "unclaimed: repeated at the end" \
+    bash -c 'tail -n 6 "$0" | grep -q "anyone who reaches it: n8n, Open WebUI, Dify, Loadout Manager API"' "$WORK/out"
+section=$(sed -n 's/^FIRST_OWNER_DOC=.*, \\"\(.*\)\\""$/\1/p' "$HERE/../lib/first-owner.sh")
+check "the section it points to exists" grep -qx "### $section" "$HERE/../../docs/troubleshooting-runbook.md"
+
+hc_apps STUB_N8N='<html>starting</html>' STUB_WEBUI='{}' STUB_DIFY='' STUB_SCHEDULE_CODE=500
+for a in n8n "Open WebUI" Dify; do check "unexpected answer: $a is unknown, not fine" said "$a: cannot tell"; done
+check "unexpected answer: the API is unknown, not fine" said "API: cannot tell whether it needs a key (HTTP 500"
+check "unexpected answer: not reported as open" bash -c '! grep -q "Open to anyone" "$0"' "$WORK/out"
+
+# the schedule file cannot be read: the route answers, so no key was asked for
+hc_apps STUB_SCHEDULE_CODE=503
+check "open API with an unreadable schedule: still named as open" said "API: answers without a key"
+
+hc_apps STUB_DOWN_PORTS="5678 3000 5001 8800"
+for a in n8n "Open WebUI" Dify "Loadout Manager API"; do
+    check "unreachable: $a is unknown, not fine" said "$a: cannot tell .*HTTP 000"
+done
+
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+check "not running: skipped" said "Dify (not running)"
+check "not running: not asked" not_probed "rest/settings\|api/config\|console/api/setup\|8800/schedule"
+# Open WebUI is "claimed" when "onboarding" is missing, checked in its source at this tag.
+# When the tag moves: check that /api/config still has it, then change the tag here.
+check "Open WebUI is still the version its answer was checked for" \
+    grep -qF 'OPEN_WEBUI_TAG:-v0.13.5}' "$HERE/../../docker/compose.webui.yml"
+# the route it asks must be one that needs a key
+check "GET /schedule is not an open route" bash -c 'o=$(sed -n "/^OPEN_PATHS/,/^BOOTSTRAP_PATH/p" "$0"); [ -n "$o" ] && ! grep -q "\"/schedule\"" <<<"$o"' \
+    "$HERE/../../loadout-manager/api/access.py"
+
+# 15. The nightly backup (#578): result and age from /metrics, the timer from systemctl
+echo "backups"
+# metrics DATA [LAST_RUN_SUCCESS RUN_AGE [SUCCESS_AGE]]
+metrics() {
+    printf 'loadout_manager_up 1\nloadout_backup_data_available %s\n' "$1"
+    [ $# -lt 3 ] || printf 'loadout_backup_last_run_success %s\nloadout_backup_last_run_age_seconds %s\n' "$2" "$3"
+    [ $# -lt 4 ] || printf 'loadout_backup_last_success_age_seconds %s\n' "$4"
+}
+backup_hc() { run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" "$@"; rc=$?; }
+warned_only() { [ "$rc" -eq 0 ] && said "2 warning(s)"; }   # and no deploy stamp
+failed() { [ "$rc" -ne 0 ]; }
+
+backup_hc
+check "recent success, timer active: exit 0" test "$rc" -eq 0
+check "reports the result and age"         said "Last backup succeeded (2 h ago)"
+check "reports the timer"                  said "ai-workstation-backup.timer is active"
+check "no overdue line"                    bash -c '! grep -q "overdue" "$0"' "$WORK/out"
+
+backup_hc STUB_METRICS="$(metrics 1 0 3600 90000)"
+check "last run failed: exit non-zero" failed
+check "last run failed: says so with its age" said "Last backup failed (1 h ago)"
+check "last run failed: age of the last success" said "last successful run 25 h ago"
+check "last run failed: not overdue yet" bash -c '! grep -q "overdue" "$0"' "$WORK/out"
+
+backup_hc STUB_METRICS="$(metrics 1 1 93600 93600)"
+check "26 h since success: not overdue, exit 0" test "$rc" -eq 0
+backup_hc STUB_METRICS="$(metrics 1 1 93601 93601)"
+check "over 26 h since success: exit non-zero" failed
+check "overdue: rounds up past the limit" said "Backup overdue: last successful run 27 h ago (limit 26 h)"
+check "overdue: the result line agrees" said "Last backup succeeded (27 h ago)"
+
+backup_hc STUB_METRICS="$(metrics 1 1 1500 1500)"
+check "under an hour: minutes" said "Last backup succeeded (25 min ago)"
+backup_hc STUB_METRICS="$(metrics 1 0 59 3599)"
+check "under a minute: says so" said "Last backup failed (under 1 min ago)"
+check "under an hour: minutes for the last success" said "last successful run 59 min ago"
+
+backup_hc STUB_METRICS="$(metrics 1 0 3600)"
+check "never succeeded: exit non-zero" failed
+check "never succeeded: overdue" said "no run has succeeded"
+
+backup_hc STUB_METRICS="$(metrics 0)"
+check "no backup data: a warning, not a pass" warned_only
+check "no backup data: says so" said "No backup data"
+check "no backup data: no success claimed" bash -c '! grep -q "Last backup succeeded" "$0"' "$WORK/out"
+
+backup_hc STUB_METRICS=""
+check "/metrics unreadable: a warning" warned_only
+check "/metrics unreadable: result unknown" said "Backup result unknown"
+backup_hc STUB_METRICS="loadout_manager_up 1"
+check "a manager without backup metrics: result unknown" said "Backup result unknown"
+
+backup_hc STUB_TIMER_STATE=inactive
+check "timer stopped: exit non-zero" failed
+check "timer stopped: says so" said "ai-workstation-backup.timer is inactive"
+backup_hc STUB_TIMER_STATE=failed
+check "timer failed: exit non-zero" failed
+backup_hc STUB_TIMER_LOAD=not-found STUB_TIMER_STATE=inactive
+check "timer not installed: a warning" warned_only
+check "timer not installed: names the installer" said "install-backup-timer.sh"
+backup_hc STUB_TIMER_LOAD=
+check "no systemd: a warning" warned_only
+check "no systemd: state unknown" said "state unknown"
+
+# A write of docker/.env that did not finish (#561): the scripts that start stacks refuse,
+# so the check says why services may be down. A copy of the scripts, with a fake docker/.env.
+echo "an unfinished write of docker/.env"
+R="$WORK/repo"
+mkdir -p "$R/scripts" "$R/docker"
+cp "$SCRIPT" "$R/scripts/"
+cp -R "$HERE/../lib" "$R/scripts/"
+printf 'A=fake' > "$R/docker/.env"
+printf 'A=fake-a\nB=fake-b\n' > "$R/docker/.env.bak-write-abc123"
+SCRIPT="$R/scripts/healthcheck.sh"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "pending write: a warning, exit 0 with healthy services" test "$rc" -eq 0
+check "pending write: says so"                 said "docker/.env: a write of it did not finish"
+check "pending write: counted as a warning"    said "2 warning(s)"   # and no deploy stamp
+check "pending write: repeated at the end, where systemctl status shows it" \
+    bash -c 'tail -n 6 "$0" | grep -q "write of docker/.env did not finish"' "$WORK/out"
+check "pending write: no value is printed"     bash -c '! grep -q "fake-a\|fake-b" "$0"' "$WORK/out"
+check "pending write: nothing changed"         bash -c '[ "$(cat "$0/.env")" = A=fake ] && [ -f "$0/.env.bak-write-abc123" ]' "$R/docker"
+steps=$(sed -n 's/.*For the steps, run: //p' "$WORK/out" | head -n1)
+( cd "$WORK" && eval "$steps" ) > "$WORK/steps" 2>&1
+check "pending write: the command it gives prints the steps" grep -q 'test -s .*\.env\.bak-write-abc123 && cat ' "$WORK/steps"
+run_hc STUB_RUNNING="$ALWAYS_ON" STUB_STATUS_DOWN=1
+rc=$?
+check "pending write with services down: fails and says why" \
+    bash -c '[ "$1" -ne 0 ] && grep -q "did not finish" "$2"' _ "$rc" "$WORK/out"
+cp "$R/docker/.env" "$R/docker/.env.bak-write-abc123"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+check "a copy equal to docker/.env: nothing said, kept" \
+    bash -c '! grep -q "did not finish" "$0" && [ -f "$1" ]' "$WORK/out" "$R/docker/.env.bak-write-abc123"
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

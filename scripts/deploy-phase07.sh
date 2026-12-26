@@ -3,6 +3,27 @@
 # Deploy Phase 07: Training Pipeline
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase07.sh [-h|--help]
+
+Deploys Phase 07, training: runs setup-storage-phase07.sh (sudo), adds
+JUPYTER_TOKEN to docker/.env when it is missing, then starts Label Studio and,
+when the active loadout leaves GPU0 free, JupyterLab. Phase 06 must be running.
+
+Environment:
+  PHASE07_TIMEOUT             seconds to wait for each service (default 300)
+  PHASE07_FORCE_JUPYTERLAB=1  start JupyterLab without checking GPU0
+  DISABLED_SERVICES           label-studio in it: not started (default: docker/.env)
+  WORKSTATION_HOST            address printed for JupyterLab (default: docker/.env)
+  REMOVE_ORPHAN_FORCE=1       remove a running container of these names that
+                              belongs to another compose project
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
@@ -24,8 +45,8 @@ echo ""
 
 # ── 1. Verify Loadout Manager ─────────────────────────────────────────────────
 echo "[1/4] Checking Loadout Manager..."
-if ! curl -sf http://localhost:8800/health &>/dev/null; then
-    echo "  ✗ Loadout Manager not running — deploy Phase 06 first"
+if ! curl -sf --max-time 10 http://localhost:8800/health &>/dev/null; then
+    echo "  ✗ Loadout Manager not answering on :8800 — deploy Phase 06 first"
     exit 1
 fi
 echo "  ✓ Loadout Manager running at :8800"
@@ -41,6 +62,8 @@ echo "[3/4] Verifying docker compose file..."
 # (Label Studio is not affected).
 JUPYTER_TOKEN_OK=1
 ensure_jupyter_token || JUPYTER_TOKEN_OK=0
+# a write of docker/.env that did not finish: apply nothing from a cut-short file
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 jupyter_token_usable || JUPYTER_TOKEN_OK=0
 if [[ ! -f "$REPO_ROOT/docker/compose.training.yml" ]]; then
     echo "  ✗ docker/compose.training.yml not found"
@@ -97,6 +120,7 @@ else
         echo "     PHASE07_FORCE_JUPYTERLAB=1 bash scripts/deploy-phase07.sh to share GPU0 anyway."
     fi
 fi
+ensure_workstation_network
 # With no target, `up -d` would start every unprofiled service (label-studio).
 if (( ${#targets[@]} )); then
     docker compose -f "$REPO_ROOT/docker/compose.training.yml" up -d "${targets[@]}"
@@ -107,7 +131,7 @@ echo "  Waiting for the services (up to ${TRAINING_TIMEOUT}s each)..."
 DOWN=()
 if (( START_LABEL_STUDIO )); then
     if wait_for_url http://localhost:8081 "$TRAINING_TIMEOUT" 3; then
-        echo "  ✓ Label Studio running at http://${WORKSTATION_HOST}:8081"
+        echo "  ✓ Label Studio running (https://ai.local/label-studio/)"
     else
         echo "  ✗ Label Studio not responding after ${TRAINING_TIMEOUT}s — check: docker logs label-studio"
         DOWN+=(label-studio)
@@ -169,19 +193,25 @@ echo "2. Image LoRA workflow:"
 echo "   - Activate Loadout Manager profile: curl -X POST http://localhost:8800/activate/training-lora-image"
 echo "   - Access Kohya at https://kohya.ai.local (host port 7860 is loopback only: http://localhost:7860 on this machine)"
 echo "   - Tag images with WD14 tagger or use Label Studio"
-echo "   - Configure TOML file at configs/kohya/sdxl_lora.toml"
-echo "   - Start training from Kohya UI"
+echo "   - Start training from the Kohya UI, or with configs/kohya/sdxl_lora.toml (its first lines give the command)"
 echo ""
 echo "3. Text LoRA workflow:"
 echo "   - Prepare Alpaca format dataset in /data/datasets/text/formatted/"
-echo "   - Activate profile: curl -X POST http://localhost:8800/activate/training-lora-text"
-echo "   - Run: docker compose -f docker/compose.training.yml --profile training run axolotl accelerate launch -m axolotl.cli.train configs/axolotl/qlora_4gpu.yml"
+echo "   - Choose the config: AXOLOTL_CONFIG in docker/.env, a file in configs/axolotl/ (default qlora_4gpu.yml)"
+echo "   - Activate profile, which starts the training run at once: curl -X POST http://localhost:8800/activate/training-lora-text"
+echo "   - Follow it: docker logs -f axolotl"
 echo ""
 echo "4. Label Studio (annotation):"
-echo "   - http://${WORKSTATION_HOST}:8081"
-echo "   - Login: admin@local.dev, password LABEL_STUDIO_PASSWORD in docker/.env"
-echo "   - Create project with Image Captioning template"
-echo "   - Import images from /data/datasets/images/raw/"
+if (( START_LABEL_STUDIO )); then
+    # Its pages link to the Caddy URL (LABEL_STUDIO_HOST); :8081 only serves /health.
+    echo "   - https://ai.local/label-studio/"
+    echo "   - Login: admin@local.dev, password LABEL_STUDIO_PASSWORD in docker/.env"
+    echo "   - Create project with Image Captioning template"
+    echo "   - Import images from /data/datasets/images/raw/"
+else
+    echo "   - Off on this host (DISABLED_SERVICES in docker/.env). To use it, remove"
+    echo "     label-studio from that line and run this script again."
+fi
 echo ""
 echo "5. JupyterLab (experimentation):"
 echo "   - http://${WORKSTATION_HOST}:8888/jupyter/"

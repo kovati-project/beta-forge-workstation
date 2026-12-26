@@ -1,14 +1,20 @@
 """
-api/admin.py user + group endpoints against a faked Authentik (#54).
+api/admin.py user + group endpoints against a faked Authentik (#54, #60).
 
 Authentik's HTTP API is replaced by an in-memory fake served through
-``httpx.MockTransport``; nothing leaves the process. The fake models only what
-admin.py relies on (core/users, core/groups, add_user/remove_user, paginated
-listings), so these tests prove the request flow, not that a live Authentik
-release accepts it. That still needs checking on the host (see the PR).
+``httpx.MockTransport``; nothing leaves the process. The fake follows the API
+schema of the Authentik release pinned in docker/compose.auth.yml
+(``AUTHENTIK_VERSION`` below; schema.yml at tag version/<it> of
+goauthentik/authentik): the response objects carry the fields of ``User``,
+``UserGroup``, ``Group`` and ``Pagination``, and every request body is checked
+against ``UserRequest``, ``PatchedUserRequest``, ``UserPasswordSetRequest`` and
+``UserAccountRequest``. A request outside the schema is recorded in
+``fake.violations`` and fails the test. This proves the requests match the
+schema, not that a live Authentik accepts them; that is still checked on the host.
 """
 
 import json
+import logging
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,39 +25,102 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 
+# The release whose API schema the fake follows. When the pin in compose moves,
+# test_fake_follows_the_pinned_authentik fails: re-check the fields below
+# against that release's schema.yml, then update this.
+AUTHENTIK_VERSION = "2025.2.4"
+
 ADMIN_PK = "11111111-1111-1111-1111-111111111111"
 DEV_PK = "22222222-2222-2222-2222-222222222222"
 USER_PK = "33333333-3333-3333-3333-333333333333"
 
+# Writable fields of UserRequest / PatchedUserRequest (2025.2.4); UserRequest
+# requires username and name.
+USER_REQUEST_FIELDS = {"username", "name", "is_active", "last_login", "groups", "email",
+                       "attributes", "path", "type"}
+USER_REQUEST_REQUIRED = {"username", "name"}
+
 
 class FakeAuthentik:
-    """Just enough of /api/v3/core/{users,groups}/ for admin.py."""
+    """/api/v3/core/{users,groups}/ of Authentik 2025.2.4, as admin.py uses them."""
 
     def __init__(self):
-        self.groups = {
-            ADMIN_PK: {"pk": ADMIN_PK, "name": "Administrator", "is_superuser": False, "parent_name": None},
-            DEV_PK: {"pk": DEV_PK, "name": "Developer", "is_superuser": False, "parent_name": None},
-            USER_PK: {"pk": USER_PK, "name": "User", "is_superuser": False, "parent_name": None},
-        }
+        self.groups = {}
+        for num, (pk, name) in enumerate([(ADMIN_PK, "Administrator"), (DEV_PK, "Developer"),
+                                          (USER_PK, "User")], start=1):
+            self.groups[pk] = {"pk": pk, "num_pk": num, "name": name, "is_superuser": False,
+                               "parent": None, "parent_name": None, "attributes": {}}
         self.users = {}
         self.next_pk = 7
         self.calls = []            # (method, path)
         self.page_size = 100
         self.include_groups_obj = True
         self.fail = {}             # (method, path regex) -> status
+        self.refused_passwords = set()
+        self.violations = []       # requests outside the 2025.2.4 schema
 
     def add_user(self, username, groups=()):
         pk = self.next_pk
         self.next_pk += 1
-        self.users[pk] = {"pk": pk, "username": username, "email": f"{username}@x", "name": username,
-                          "is_active": True, "groups": list(groups)}
+        self.users[pk] = {"pk": pk, "username": username, "email": f"{username}@x.test", "name": username,
+                          "is_active": True, "last_login": None, "groups": list(groups),
+                          "attributes": {}, "path": "users", "type": "internal"}
         return pk
 
-    def _user_out(self, u):
+    # ── response objects (schema: User, UserGroup, Group, Pagination) ──
+
+    def _user_out(self, u, include_groups=True):
         out = dict(u)
-        if self.include_groups_obj:
-            out["groups_obj"] = [dict(self.groups[g]) for g in u["groups"]]
+        out.update(
+            is_superuser=any(self.groups[g]["is_superuser"] for g in u["groups"]),
+            # groups_obj is null, not absent, when include_groups=false
+            groups_obj=[dict(self.groups[g]) for g in u["groups"]]
+            if include_groups and self.include_groups_obj else None,
+            avatar="data:image/svg+xml;base64,", uid=f"uid-{u['pk']}",
+            uuid=f"00000000-0000-0000-0000-{u['pk']:012d}",
+            password_change_date="2026-12-25T00:00:00Z")
         return out
+
+    def _group_out(self, g, include_users):
+        users = [u for u in self.users.values() if g["pk"] in u["groups"]]
+        return {**g, "users": [u["pk"] for u in users], "roles": [], "roles_obj": [],
+                "users_obj": [{"pk": u["pk"], "username": u["username"], "name": u["name"],
+                               "is_active": u["is_active"], "last_login": None, "email": u["email"],
+                               "attributes": {}, "uid": f"uid-{u['pk']}"} for u in users]
+                if include_users else None}
+
+    def _page(self, request, items):
+        page = int(request.url.params.get("page", 1))
+        size = int(request.url.params.get("page_size", 100))
+        size = min(size, self.page_size)
+        chunk = items[(page - 1) * size: page * size]
+        total_pages = max(1, -(-len(items) // size))
+        return httpx.Response(200, json={
+            "pagination": {"next": page + 1 if page < total_pages else 0, "previous": page - 1,
+                           "count": len(items), "current": page, "total_pages": total_pages,
+                           "start_index": (page - 1) * size + 1 if chunk else 0,
+                           "end_index": (page - 1) * size + len(chunk)},
+            "results": chunk})
+
+    # ── request checks (schema: UserRequest, PatchedUserRequest, ...) ──
+
+    def _check_user_body(self, method, path, body, required):
+        extra = set(body) - USER_REQUEST_FIELDS
+        missing = required - set(body)
+        if extra or missing:
+            self.violations.append((method, path, f"extra={sorted(extra)} missing={sorted(missing)}"))
+        if "groups" in body and not all(isinstance(g, str) for g in body["groups"]):
+            self.violations.append((method, path, "groups must be uuid strings"))
+
+    def _invalid(self, body, exclude_pk=None):
+        """Authentik's ValidationError body for what it would refuse, else None."""
+        errors = {}
+        if "email" in body and body["email"] and "@" not in body["email"]:
+            errors["email"] = ["Enter a valid email address."]
+        if "username" in body and any(u["username"] == body["username"] and u["pk"] != exclude_pk
+                                      for u in self.users.values()):
+            errors["username"] = ["This field must be unique."]
+        return errors or None
 
     def writes(self):
         return [c for c in self.calls if c[0] != "GET"]
@@ -60,28 +129,36 @@ class FakeAuthentik:
         method, path = request.method, request.url.path
         self.calls.append((method, path))
         if request.headers.get("authorization") != "Bearer test-token":
-            return httpx.Response(403)
+            return httpx.Response(403, json={"detail": "Authentication credentials were not provided."})
         for (m, rx), status in self.fail.items():
             if m == method and re.fullmatch(rx, path):
                 return httpx.Response(status, json={"detail": "injected"})
         body = json.loads(request.content) if request.content else {}
+        not_found = httpx.Response(404, json={"detail": "No User matches the given query."})
 
         if path == "/api/v3/core/groups/" and method == "GET":
-            assert request.url.params.get("include_users") == "false"
+            include = request.url.params.get("include_users", "true") == "true"
+            if include:
+                self.violations.append((method, path, "group listing should not include members"))
             items = sorted(self.groups.values(), key=lambda g: g["name"])
-            page = int(request.url.params.get("page", 1))
-            chunk = items[(page - 1) * self.page_size: page * self.page_size]
-            more = page * self.page_size < len(items)
-            return httpx.Response(200, json={
-                "pagination": {"count": len(items), "current": page, "next": page + 1 if more else 0},
-                "results": chunk})
+            return self._page(request, [self._group_out(g, include) for g in items])
+
+        m = re.fullmatch(r"/api/v3/core/groups/([^/]+)/", path)
+        if m and method == "GET":
+            g = self.groups.get(m.group(1))
+            if g is None:
+                return not_found
+            return httpx.Response(200, json=self._group_out(
+                g, request.url.params.get("include_users", "true") == "true"))
 
         m = re.fullmatch(r"/api/v3/core/groups/([^/]+)/(add_user|remove_user)/", path)
         if m and method == "POST":
+            if set(body) != {"pk"} or not isinstance(body["pk"], int):
+                self.violations.append((method, path, f"UserAccountRequest is {{pk: int}}, got {body}"))
             gpk, action = m.groups()
             user = self.users.get(body.get("pk"))
             if gpk not in self.groups or user is None:
-                return httpx.Response(404)
+                return not_found
             if action == "add_user" and gpk not in user["groups"]:
                 user["groups"].append(gpk)
             if action == "remove_user" and gpk in user["groups"]:
@@ -89,32 +166,52 @@ class FakeAuthentik:
             return httpx.Response(204)
 
         if path == "/api/v3/core/users/" and method == "GET":
-            users = [self._user_out(u) for u in self.users.values()]
-            return httpx.Response(200, json={"pagination": {"count": len(users)}, "results": users})
+            include = request.url.params.get("include_groups", "true") == "true"
+            return self._page(request, [self._user_out(u, include) for u in self.users.values()])
 
         if path == "/api/v3/core/users/" and method == "POST":
+            self._check_user_body(method, path, body, USER_REQUEST_REQUIRED)
+            invalid = self._invalid(body)
+            if invalid:
+                return httpx.Response(400, json=invalid)
             pk = self.add_user(body["username"], body.get("groups", []))
-            self.users[pk].update(email=body["email"], name=body["name"])
+            self.users[pk].update({k: v for k, v in body.items() if k != "groups"})
             return httpx.Response(201, json=self._user_out(self.users[pk]))
 
         m = re.fullmatch(r"/api/v3/core/users/(\d+)/(set_password/)?", path)
         if m:
             user = self.users.get(int(m.group(1)))
             if user is None:
-                return httpx.Response(404)
+                return not_found
             if m.group(2) and method == "POST":
+                if set(body) != {"password"}:
+                    self.violations.append((method, path, f"UserPasswordSetRequest is {{password}}, got {set(body)}"))
+                # 2025.2.4 answers a refused password with an empty 400.
+                if not body.get("password") or body["password"] in self.refused_passwords:
+                    return httpx.Response(400)
                 return httpx.Response(204)
+            if m.group(2):
+                return httpx.Response(405)
             if method == "GET":
-                return httpx.Response(200, json=self._user_out(user))
+                return httpx.Response(200, json=self._user_out(
+                    user, request.url.params.get("include_groups", "true") == "true"))
             if method == "PATCH":
+                self._check_user_body(method, path, body, set())
+                invalid = self._invalid(body, exclude_pk=user["pk"])
+                if invalid:
+                    return httpx.Response(400, json=invalid)
                 user.update(body)
                 return httpx.Response(200, json=self._user_out(user))
+            if method == "DELETE":
+                del self.users[user["pk"]]
+                return httpx.Response(204)
         return httpx.Response(404, json={"detail": f"fake has no {method} {path}"})
 
 
 @pytest.fixture
 def ak(lm, monkeypatch):
-    """The FastAPI client plus a FakeAuthentik wired into api.admin."""
+    """The FastAPI client plus a FakeAuthentik wired into api.admin. Fails the
+    test if admin.py sent a request outside Authentik's schema."""
     from api import admin
 
     fake = FakeAuthentik()
@@ -127,7 +224,8 @@ def ak(lm, monkeypatch):
     monkeypatch.setattr(admin, "httpx", SimpleNamespace(AsyncClient=client_factory))
     monkeypatch.setattr(admin, "AUTHENTIK_URL", "http://authentik.test")
     monkeypatch.setattr(admin, "AUTHENTIK_TOKEN", "test-token")
-    return SimpleNamespace(client=lm.client, fake=fake, admin=admin)
+    yield SimpleNamespace(client=lm.client, fake=fake, admin=admin)
+    assert fake.violations == [], fake.violations
 
 
 # ── GET /api/admin/groups ────────────────────────────────────────────────────
@@ -156,9 +254,12 @@ def test_list_groups_without_token(ak, monkeypatch):
     assert ak.fake.calls == []
 
 
-def test_list_groups_authentik_error_is_502(ak):
+def test_list_groups_authentik_error_is_503(ak):
+    # #414: the read routes answer 503 when Authentik refuses or is down (#60).
     ak.fake.fail[("GET", "/api/v3/core/groups/")] = 500
-    assert ak.client.get("/api/admin/groups").status_code == 502
+    r = ak.client.get("/api/admin/groups")
+    assert r.status_code == 503
+    assert r.json()["detail"]["message"] == "Authentik returned HTTP 500 reading /api/v3/core/groups/"
 
 
 # ── users carry their groups ─────────────────────────────────────────────────
@@ -210,11 +311,12 @@ def test_get_unknown_user_is_404(ak):
 
 def test_create_user_with_groups_by_name_and_pk(ak):
     r = ak.client.post("/api/admin/users", json={
-        "username": "carol", "email": "carol@x", "password": "pw-long-enough",
+        "username": "carol", "email": "carol@x.test", "password": "pw-long-enough",
         "groups": ["Developer", USER_PK]})
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["group_names"] == ["Developer", "User"]
+    assert body["type"] == "internal"       # the Users table offers Delete by it (#607)
     assert sorted(ak.fake.users[body["pk"]]["groups"]) == sorted([DEV_PK, USER_PK])
     assert ("POST", f"/api/v3/core/groups/{DEV_PK}/add_user/") in ak.fake.calls
     assert ("POST", f"/api/v3/core/groups/{USER_PK}/add_user/") in ak.fake.calls
@@ -222,15 +324,16 @@ def test_create_user_with_groups_by_name_and_pk(ak):
 
 def test_create_user_without_groups_makes_no_group_calls(ak):
     r = ak.client.post("/api/admin/users", json={
-        "username": "dave", "email": "dave@x", "password": "pw-long-enough"})
+        "username": "dave", "email": "dave@x.test", "password": "pw-long-enough"})
     assert r.status_code == 200
     assert r.json()["group_names"] == []
+    assert r.json()["type"] == "internal"
     assert not [c for c in ak.fake.calls if "/groups/" in c[1]]
 
 
 def test_create_user_with_unknown_group_creates_nothing(ak):
     r = ak.client.post("/api/admin/users", json={
-        "username": "eve", "email": "eve@x", "password": "pw-long-enough",
+        "username": "eve", "email": "eve@x.test", "password": "pw-long-enough",
         "groups": ["Developer", "Wizards"]})
     assert r.status_code == 400
     assert "Wizards" in r.json()["detail"]["message"]
@@ -238,13 +341,16 @@ def test_create_user_with_unknown_group_creates_nothing(ak):
     assert ak.fake.writes() == []
 
 
-def test_create_user_group_failure_is_reported(ak):
+def test_create_user_group_failure_is_reported_and_undone(ak):
     ak.fake.fail[("POST", r"/api/v3/core/groups/.+/add_user/")] = 403
     r = ak.client.post("/api/admin/users", json={
-        "username": "frank", "email": "frank@x", "password": "pw-long-enough",
+        "username": "frank", "email": "frank@x.test", "password": "pw-long-enough",
         "groups": ["Developer"]})
     assert r.status_code == 502
-    assert "group assignment failed" in r.json()["detail"]["message"]
+    msg = r.json()["detail"]["message"]
+    assert "group assignment failed" in msg and "the user was not created" in msg
+    # Removed again, so creating "frank" can be retried (#60).
+    assert ak.fake.users == {}
 
 
 # ── update group membership ──────────────────────────────────────────────────
@@ -278,9 +384,9 @@ def test_update_groups_unchanged_makes_no_writes(ak):
 
 def test_update_fields_and_groups_together(ak):
     pk = ak.fake.add_user("alice")
-    r = ak.client.patch(f"/api/admin/users/{pk}", json={"email": "new@x", "groups": ["User"]})
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"email": "new@x.test", "groups": ["User"]})
     assert r.status_code == 200
-    assert r.json()["email"] == "new@x"
+    assert r.json()["email"] == "new@x.test"
     assert r.json()["group_names"] == ["User"]
     assert ("PATCH", f"/api/v3/core/users/{pk}/") in ak.fake.calls
 
@@ -295,10 +401,10 @@ def test_update_without_groups_leaves_membership(ak):
 
 def test_update_unknown_group_changes_nothing(ak):
     pk = ak.fake.add_user("alice", [DEV_PK])
-    r = ak.client.patch(f"/api/admin/users/{pk}", json={"email": "new@x", "groups": ["Nope"]})
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"email": "new@x.test", "groups": ["Nope"]})
     assert r.status_code == 400
     assert ak.fake.writes() == []
-    assert ak.fake.users[pk]["email"] == "alice@x"
+    assert ak.fake.users[pk]["email"] == "alice@x.test"
 
 
 def test_update_with_no_fields_is_400(ak):
@@ -354,3 +460,361 @@ def test_token_falls_back_to_docker_env(monkeypatch, tmp_path):
 
     env_file.write_text("OTHER=1\n")                   # key absent: environment
     assert admin._token() == "from-environment"
+
+
+# ── #60: the user admin code against Authentik 2025.2.4 ──────────────────────
+
+def _compose_authentik_tags():
+    compose = yaml.safe_load((REPO / "docker/compose.auth.yml").read_text(encoding="utf-8"))
+    tags = set()
+    for svc in ("authentik", "authentik-worker"):
+        m = re.search(r"\$\{AUTHENTIK_TAG:-([^}]+)\}", compose["services"][svc]["image"])
+        assert m, compose["services"][svc]["image"]
+        tags.add(m.group(1))
+    return tags
+
+
+def test_fake_follows_the_pinned_authentik():
+    """The fake above follows one release's schema; a new pin needs a re-check."""
+    assert _compose_authentik_tags() == {AUTHENTIK_VERSION}, (
+        "docker/compose.auth.yml pins another Authentik: check FakeAuthentik against "
+        "that release's schema.yml, then update AUTHENTIK_VERSION")
+    example = (REPO / "docker/.env.example").read_text(encoding="utf-8")
+    assert f"AUTHENTIK_TAG={AUTHENTIK_VERSION}" in example
+
+
+def test_full_crud_cycle(ak):
+    """The issue's create / update / deactivate / delete cycle, against the fake."""
+    r = ak.client.post("/api/admin/users", json={
+        "username": "cycle", "email": "cycle@x.test", "password": "pw-long-enough",
+        "name": "Cycle User", "groups": ["User"]})
+    assert r.status_code == 200, r.text
+    pk = r.json()["pk"]
+    assert r.json()["group_names"] == ["User"]
+    assert ("POST", f"/api/v3/core/users/{pk}/set_password/") in ak.fake.calls
+
+    listed = {u["pk"]: u for u in ak.client.get("/api/admin/users").json()["users"]}
+    assert listed[pk]["username"] == "cycle" and listed[pk]["name"] == "Cycle User"
+
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"email": "c2@x.test", "name": "C2"})
+    assert r.status_code == 200 and r.json()["email"] == "c2@x.test" and r.json()["name"] == "C2"
+
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"is_active": False})
+    assert r.status_code == 200 and r.json()["is_active"] is False
+    assert ak.fake.users[pk]["is_active"] is False
+
+    r = ak.client.delete(f"/api/admin/users/{pk}")
+    assert r.status_code == 200 and r.json() == {"status": "deleted", "user_id": pk}
+    assert pk not in ak.fake.users
+    assert ak.client.get(f"/api/admin/users/{pk}").status_code == 404
+
+
+def test_users_and_user_ask_for_groups_obj(ak):
+    pk = ak.fake.add_user("alice")
+    seen = []
+    handler = ak.fake.handler
+
+    def spy(request):
+        if request.url.path.startswith("/api/v3/core/users/") and request.method == "GET":
+            seen.append(request.url.params.get("include_groups"))
+        return handler(request)
+    ak.fake.handler = spy
+    ak.admin.httpx = SimpleNamespace(AsyncClient=lambda *a, **k: httpx.AsyncClient(
+        *a, transport=httpx.MockTransport(spy), **k))
+    ak.client.get("/api/admin/users")
+    ak.client.get(f"/api/admin/users/{pk}")
+    assert seen == ["true", "true"]
+
+
+def test_users_follow_authentik_pagination(ak):
+    for i in range(5):
+        ak.fake.add_user(f"u{i}")
+    ak.fake.page_size = 2                   # Authentik caps page_size; next is 0 on the last page
+    body = ak.client.get("/api/admin/users").json()
+    assert sorted(u["username"] for u in body["users"]) == [f"u{i}" for i in range(5)]
+    assert ak.fake.calls.count(("GET", "/api/v3/core/users/")) == 3
+
+
+def test_create_duplicate_username_is_400_with_authentiks_errors(ak):
+    ak.fake.add_user("taken")
+    r = ak.client.post("/api/admin/users", json={
+        "username": "taken", "email": "t@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 400
+    assert r.json() == {"detail": {
+        "message": "Authentik refused the new user: username: This field must be unique.",
+        "errors": [{"loc": ["body", "username"], "msg": "This field must be unique.", "type": "authentik"}]}}
+    assert ak.fake.writes() == [("POST", "/api/v3/core/users/")]
+
+
+def test_create_bad_email_is_400(ak):
+    r = ak.client.post("/api/admin/users", json={
+        "username": "bad", "email": "not-an-address", "password": "pw-long-enough"})
+    assert r.status_code == 400
+    assert r.json()["detail"]["errors"][0]["loc"] == ["body", "email"]
+    assert ak.fake.users == {}
+
+
+def test_create_refused_password_is_400_and_creates_nothing(ak):
+    ak.fake.refused_passwords.add("password")
+    r = ak.client.post("/api/admin/users", json={
+        "username": "weak", "email": "w@x.test", "password": "password"})
+    assert r.status_code == 400
+    assert r.json()["detail"]["message"] == (
+        "Could not finish creating the user: Authentik refused the password; the user was not created")
+    assert ak.fake.users == {}
+    assert ak.fake.writes()[-1][0] == "DELETE"
+    # The same username works on the next try.
+    r = ak.client.post("/api/admin/users", json={
+        "username": "weak", "email": "w@x.test", "password": "better-pass-phrase"})
+    assert r.status_code == 200
+
+
+def test_create_says_so_when_the_half_created_user_stays(ak):
+    ak.fake.refused_passwords.add("password")
+    ak.fake.fail[("DELETE", r"/api/v3/core/users/\d+/")] = 403
+    r = ak.client.post("/api/admin/users", json={
+        "username": "stuck", "email": "s@x.test", "password": "password"})
+    assert r.status_code == 400
+    msg = r.json()["detail"]["message"]
+    assert "could not be removed; delete it in Authentik" in msg
+    assert [u["username"] for u in ak.fake.users.values()] == ["stuck"]
+
+
+def test_create_password_endpoint_error_is_502_and_undone(ak):
+    ak.fake.fail[("POST", r"/api/v3/core/users/\d+/set_password/")] = 500
+    r = ak.client.post("/api/admin/users", json={
+        "username": "p5", "email": "p5@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 502
+    assert "Authentik returned HTTP 500 setting the password" in r.json()["detail"]["message"]
+    assert ak.fake.users == {}
+
+
+def test_create_with_a_token_authentik_rejects_is_502(ak, monkeypatch):
+    monkeypatch.setattr(ak.admin, "AUTHENTIK_TOKEN", "wrong")
+    monkeypatch.setenv("ENV_FILE", "no-such.env")
+    r = ak.client.post("/api/admin/users", json={
+        "username": "x", "email": "x@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 502
+    assert r.json()["detail"]["message"] == "Authentik rejected the API token creating the user (HTTP 403)"
+
+
+def test_update_fields_of_unknown_user_is_404(ak):
+    # Only fields, no groups: the 404 comes from Authentik's PATCH (was a 502).
+    r = ak.client.patch("/api/admin/users/999", json={"email": "n@x.test"})
+    assert r.status_code == 404
+    assert r.json() == {"detail": {"message": "User 999 not found"}}
+
+
+def test_update_bad_email_is_400_and_changes_nothing(ak):
+    pk = ak.fake.add_user("alice")
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"email": "nope"})
+    assert r.status_code == 400
+    assert r.json()["detail"]["errors"] == [
+        {"loc": ["body", "email"], "msg": "Enter a valid email address.", "type": "authentik"}]
+    assert ak.fake.users[pk]["email"] == "alice@x.test"
+
+
+def test_delete_unknown_user_is_404(ak):
+    assert ak.client.delete("/api/admin/users/999").status_code == 404
+    assert ak.fake.writes() == []
+
+
+# ── #607: service accounts are not deleted from the Admin page ───────────────
+
+@pytest.mark.parametrize("kind", ["service_account", "internal_service_account"])
+@pytest.mark.parametrize("superuser", [False, True])
+def test_delete_refuses_a_service_account(ak, kind, superuser):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    ak.fake.add_user("boss", [ADMIN_PK])          # so the last-admin guard is not what refuses
+    pk = ak.fake.add_user("app", [ADMIN_PK] if superuser else [])
+    ak.fake.users[pk]["type"] = kind
+
+    r = ak.client.delete(f"/api/admin/users/{pk}")
+
+    assert r.status_code == 409, r.text
+    assert r.json() == {"detail": {"message": (
+        f"User {pk} is a service account, used by an app rather than a person, "
+        "so it cannot be deleted here; delete it in Authentik if you are sure")}}
+    assert pk in ak.fake.users
+    assert ak.fake.writes() == []
+
+
+@pytest.mark.parametrize("kind", ["missing", None, "", "robot"])
+def test_delete_refuses_an_account_of_unknown_type(ak, kind):
+    pk = ak.fake.add_user("mystery")
+    if kind == "missing":
+        del ak.fake.users[pk]["type"]             # optional in the User schema
+    else:
+        ak.fake.users[pk]["type"] = kind
+
+    r = ak.client.delete(f"/api/admin/users/{pk}")
+
+    assert r.status_code == 409, r.text
+    assert "did not report a known account type" in r.json()["detail"]["message"]
+    assert pk in ak.fake.users
+    assert ak.fake.writes() == []
+
+
+@pytest.mark.parametrize("kind", ["internal", "external"])
+def test_delete_removes_a_persons_account(ak, kind):
+    pk = ak.fake.add_user("alice")
+    ak.fake.users[pk]["type"] = kind
+
+    r = ak.client.delete(f"/api/admin/users/{pk}")
+
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": "deleted", "user_id": pk}
+    assert ak.fake.users == {}
+
+
+def test_list_users_reports_the_account_type(ak):
+    """The Users table reads ``type`` to mark service accounts."""
+    pk = ak.fake.add_user("app")
+    ak.fake.users[pk]["type"] = "internal_service_account"
+    assert ak.client.get("/api/admin/users").json()["users"][0]["type"] == "internal_service_account"
+
+
+@pytest.mark.parametrize("method, path, body", [
+    ("get", "/api/admin/users/7", None),
+    ("post", "/api/admin/users", {"username": "u", "email": "u@x.test", "password": "pw-long-enough"}),
+    ("patch", "/api/admin/users/7", {"name": "n"}),
+    ("delete", "/api/admin/users/7", None),
+])
+def test_every_user_route_is_503_without_a_token(ak, monkeypatch, method, path, body):
+    monkeypatch.setattr(ak.admin, "AUTHENTIK_TOKEN", "")
+    monkeypatch.setenv("ENV_FILE", "no-such.env")
+    r = getattr(ak.client, method)(path, **({"json": body} if body else {}))
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": "AUTHENTIK_TOKEN is not configured (set it under Settings)"}}
+    assert ak.fake.calls == []
+
+
+def test_reads_with_a_token_authentik_rejects_are_503(ak, monkeypatch):
+    monkeypatch.setattr(ak.admin, "AUTHENTIK_TOKEN", "wrong")
+    monkeypatch.setenv("ENV_FILE", "no-such.env")
+    r = ak.client.get("/api/admin/users")
+    assert r.status_code == 503
+    assert r.json()["detail"]["message"] == "Authentik rejected the API token reading /api/v3/core/users/ (HTTP 403)"
+    assert ak.client.get("/api/admin/groups").status_code == 503
+    assert ak.client.get("/api/admin/users/7").status_code == 503
+
+
+SECRET = "internal-authentik-7c1e:9000"
+
+
+def _refuse(*args, **kwargs):
+    raise httpx.ConnectError(f"refused at http://{SECRET}")
+
+
+class _Refusing:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    get = post = patch = delete = staticmethod(lambda *a, **k: _arefuse())
+
+
+async def _arefuse():
+    _refuse()
+
+
+@pytest.mark.parametrize("method, path, body, status", [
+    ("get", "/api/admin/users", None, 503),
+    ("get", "/api/admin/groups", None, 503),
+    ("get", "/api/admin/users/7", None, 503),
+    ("post", "/api/admin/users", {"username": "u", "email": "u@x.test", "password": "pw-long-enough"}, 502),
+    ("patch", "/api/admin/users/7", {"name": "n"}, 502),
+    ("delete", "/api/admin/users/7", None, 502),
+])
+def test_authentik_unreachable(ak, monkeypatch, caplog, method, path, body, status):
+    """Reads: 503 (#414). Writes: 502, as promote/demote. The URL goes to the log only."""
+    monkeypatch.setattr(ak.admin, "httpx", SimpleNamespace(AsyncClient=lambda *a, **k: _Refusing()))
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
+        r = getattr(ak.client, method)(path, **({"json": body} if body else {}))
+    assert r.status_code == status, r.text
+    assert r.json() == {"detail": {"message": "Authentik is unreachable"}
+                        if status == 503 else {"message": "Authentik is unreachable; see the loadout-manager log"}}
+    assert SECRET not in r.text and SECRET in caplog.text
+
+
+def _wrap_handler(ak, wrapper):
+    """Route admin.py's requests through ``wrapper(request, handler)``."""
+    handler = ak.fake.handler
+    transport = httpx.MockTransport(lambda request: wrapper(request, handler))
+    real = httpx.AsyncClient
+    ak.admin.httpx = SimpleNamespace(AsyncClient=lambda *a, **k: real(*a, transport=transport, **k))
+
+
+@pytest.mark.parametrize("failure", ["http500", "timeout"])
+def test_create_reports_success_when_only_the_read_back_fails(ak, failure):
+    """Review of #573: the user exists with its password and groups; a failed
+    final GET must not turn that into a 502 (a retry would say "username taken")."""
+    def wrapper(request, handler):
+        if request.method == "GET" and re.fullmatch(r"/api/v3/core/users/\d+/", request.url.path):
+            if failure == "timeout":
+                raise httpx.ReadTimeout("read timed out", request=request)
+            return httpx.Response(500)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.post("/api/admin/users", json={
+        "username": "late", "email": "late@x.test", "password": "pw-long-enough",
+        "groups": ["Developer", USER_PK]})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["username"] == "late"
+    assert body["type"] == "internal"
+    assert body["group_names"] == ["Developer", "User"]
+    assert sorted(body["groups"]) == sorted([DEV_PK, USER_PK])
+    assert sorted(ak.fake.users[body["pk"]]["groups"]) == sorted([DEV_PK, USER_PK])
+    assert not [c for c in ak.fake.calls if c[0] == "DELETE"]
+
+
+def test_create_request_timeout_says_the_user_may_exist(ak, caplog):
+    """Review of #573: Authentik made the user but the answer never came. There
+    is no pk to roll back, so the message tells the admin to check Authentik."""
+    def wrapper(request, handler):
+        if request.method == "POST" and request.url.path == "/api/v3/core/users/":
+            handler(request)                    # Authentik creates the user...
+            raise httpx.ReadTimeout("read timed out", request=request)   # ...the answer is lost
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
+        r = ak.client.post("/api/admin/users", json={
+            "username": "ghost", "email": "g@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 502
+    msg = r.json()["detail"]["message"]
+    assert "'ghost' may have been created anyway without a password" in msg
+    assert "Check Directory > Users in Authentik" in msg
+    assert "authentik.test" not in r.text and "read timed out" in caplog.text
+    assert [u["username"] for u in ak.fake.users.values()] == ["ghost"]
+    assert not [c for c in ak.fake.calls if "set_password" in c[1]]
+
+
+def test_create_says_the_user_stays_when_the_cleanup_cannot_reach_authentik(ak, caplog):
+    def wrapper(request, handler):
+        if request.method == "DELETE":
+            raise httpx.ConnectError(f"refused at http://{SECRET}")
+        if request.url.path.endswith("/set_password/"):
+            return httpx.Response(500)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
+        r = ak.client.post("/api/admin/users", json={
+            "username": "half", "email": "half@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 502, r.text
+    assert "could not be removed; delete it in Authentik" in r.json()["detail"]["message"]
+    assert SECRET not in r.text and SECRET in caplog.text
+
+
+@pytest.mark.parametrize("answer, status, needle", [
+    (500, 502, "updating the user"),
+    (404, 404, "not found"),
+])
+def test_update_reports_what_authentik_answered(ak, answer, status, needle):
+    pk = ak.fake.add_user("u")
+    ak.fake.fail[("PATCH", r"/api/v3/core/users/\d+/")] = answer
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "n"})
+    assert r.status_code == status, r.text
+    assert needle in r.json()["detail"]["message"]

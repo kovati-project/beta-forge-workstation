@@ -4,7 +4,8 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { voiceAPI } from '../utils/voiceAPI';
-import { sttState } from '../utils/voiceStatus';
+import { sttState, voiceProblems } from '../utils/voiceStatus';
+import { LiveStatus } from './LiveStatus';
 import './VoiceChat.css';
 
 export function VoiceChat() {
@@ -15,7 +16,8 @@ export function VoiceChat() {
   const [selectedVoice, setSelectedVoice] = useState('en_US-lessac-high');
   const [history, setHistory] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(null);     // of the last action
+  const [problem, setProblem] = useState(null); // a service that is not ready, found on opening
   const [playingId, setPlayingId] = useState(null);
 
   // The recording in progress ({ recorder, result, cancel } from voiceAPI) and
@@ -43,6 +45,9 @@ export function VoiceChat() {
         const voiceStatus = await voiceAPI.getStatus();
         if (!mountedRef.current) return;
         setStatus(voiceStatus);
+        const problems = voiceProblems(voiceStatus);
+        if (problems) setProblem(problems);
+        if (voiceStatus.piper !== 'ready') return; // it lists the voices
 
         const availableVoices = await voiceAPI.getVoices();
         if (!mountedRef.current) return;
@@ -51,7 +56,7 @@ export function VoiceChat() {
           setVoices(voiceList);
         }
       } catch (err) {
-        if (mountedRef.current) setError(`Voice init failed: ${err.message}`);
+        if (mountedRef.current) setProblem(`Voice init failed: ${err.message}`);
       }
     };
 
@@ -129,6 +134,8 @@ export function VoiceChat() {
 
   // Speech-to-text runs only in loadouts that include whisper (#250); not an error.
   const stt = sttState(status);
+  // Without an answer neither service is known to be offline.
+  const unread = status ? null : problem ? 'Unknown' : 'Checking…';
 
   return (
     <div className="voice-chat-container">
@@ -136,18 +143,19 @@ export function VoiceChat() {
         <h2>Voice Chat</h2>
         <div className="voice-status">
           <span
-            className={`status-badge ${stt.state === 'ready' ? 'ready' : stt.state === 'unavailable' ? 'unavailable' : 'error'}`}
+            className={`status-badge ${unread ? '' : stt.state === 'ready' ? 'ready' : stt.state === 'unavailable' ? 'unavailable' : 'error'}`}
             title={stt.reason || undefined}
           >
-            STT: {stt.label}
+            STT: {unread || stt.label}
           </span>
-          <span className={`status-badge ${status?.piper === 'ready' ? 'ready' : 'error'}`}>
-            TTS: {status?.piper === 'ready' ? 'Ready' : 'Offline'}
+          <span className={`status-badge ${unread ? '' : status.piper === 'ready' ? 'ready' : 'error'}`}>
+            TTS: {unread || (status.piper === 'ready' ? 'Ready' : 'Offline')}
           </span>
         </div>
       </div>
 
-      {error && <div className="voice-error">{error}</div>}
+      <LiveStatus className="voice-error">{problem}</LiveStatus>
+      {error && <div className="voice-error" role="alert">{error}</div>}
       {stt.state === 'unavailable' && (
         <div className="voice-unavailable" role="status">
           Speech-to-text is unavailable for the active loadout. {stt.reason}

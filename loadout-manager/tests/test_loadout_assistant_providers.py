@@ -597,6 +597,59 @@ def test_test_of_an_unsaved_form_does_not_save_it(lm, http):
     assert lm.client.get("/api/assistant/config").json()["provider"] == "openai"
 
 
+OPENAI_KEY = "sk-lan-test-0123456789"
+LAN = {"provider": "openai", "base_url": "http://10.0.0.5:8000/v1", "model": "m", "api_key": OPENAI_KEY}
+
+
+def _sent(requests):
+    return "".join(json.dumps(dict(r.headers)) for r in requests)
+
+
+@pytest.mark.parametrize("active", [LAN, CLAUDE, BEDROCK], ids=["openai", "anthropic", "bedrock"])
+def test_test_of_a_new_config_does_not_use_the_active_configs_key(lm, http, active):
+    _create(lm, "keyed", activate=True, **active)
+    form = {k: v for k, v in active.items() if k != "api_key"}        # same endpoint, key left empty
+    if active["provider"] != "bedrock":                  # bedrock sends nothing without a key
+        http.script.append(httpx.Response(401, json={"error": {"message": "no key"}}))
+    r = lm.client.post("/api/assistant/configs/test", json=form)
+    assert r.status_code == 200 and r.json()["ok"] is False, r.text
+    assert active["api_key"] not in _sent(http.requests)
+    assert len(http.requests) == (0 if active["provider"] == "bedrock" else 1)
+    _create(lm, "copy", **form)                          # and Create stores what was tested
+    assert _store(lm)["configs"]["copy"]["api_key"] == ""
+
+
+def test_test_of_a_new_config_uses_the_typed_key_and_saves_nothing(lm, http):
+    http.script.append(httpx.Response(200, json={"data": [{"id": "m"}]}))
+    r = lm.client.post("/api/assistant/configs/test",            # the body Create takes
+                       json={**LAN, "name": "lan", "activate": True})
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    assert http.requests[0].headers["authorization"] == f"Bearer {OPENAI_KEY}"
+    assert OPENAI_KEY not in r.text
+    assert not lm.main.assistant_api.CONFIG_PATH.exists()
+
+
+def test_test_of_a_new_config_validates_like_create(lm, http):
+    for body in ({"provider": "anthropic", "base_url": "http://169.254.169.254"},
+                 {"base_url": "http://***@10.0.0.5:8000/v1"},
+                 {"provider": "bedrock"},
+                 {"region": "us-east-1"}):
+        tried = lm.client.post("/api/assistant/configs/test", json=body)
+        made = lm.client.post("/api/assistant/configs", json={"name": "x", **body})
+        assert tried.status_code == made.status_code == 422, body
+        assert tried.json() == made.json()
+    assert http.requests == []
+
+
+def test_a_saved_config_named_test_is_still_reachable(lm, http):
+    _create(lm, "test", **CLAUDE)
+    assert lm.client.put("/api/assistant/configs/test", json={"model": "m2"}).status_code == 200
+    http.script.append(httpx.Response(200, json={"data": []}))
+    assert lm.client.post("/api/assistant/configs/test/test", json={}).json()["ok"] is True
+    assert http.requests[0].headers["x-api-key"] == ANTHROPIC_KEY          # its own key
+    assert lm.client.delete("/api/assistant/configs/test").status_code == 200
+
+
 def test_test_and_save_share_the_url_target_rules(lm, http):
     for url in ("http://169.254.169.254", "https://metadata.google.internal", "http://[fe80::1]"):
         r = lm.client.post("/api/assistant/test", json={"provider": "anthropic", "base_url": url})
@@ -773,7 +826,8 @@ def test_migration_ignores_unknown_legacy_fields_and_survives_a_corrupt_file(lm)
     path.write_text(json.dumps({"base_url": "http://localhost:8002/v1", "junk": 1}))
     assert "junk" not in _store_after_get(lm)["configs"]["default"]
     path.write_text("{not json")
-    assert lm.client.get("/api/assistant/config").json()["base_url"] == "http://vllm-4gpu:8000/v1"
+    assert lm.client.get("/api/assistant/config").status_code == 503
+    assert path.read_text() == "{not json"      # never saved over
 
 
 def _store_after_get(lm):

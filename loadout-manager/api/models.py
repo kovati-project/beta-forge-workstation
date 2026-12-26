@@ -20,6 +20,7 @@ from . import hf_download
 from . import services as services_api
 from .activity import log_event
 from .envfile import read_env
+from .log_limit import warn_env_unreadable, warn_occasionally
 
 try:
     from config import VLLM_URLS
@@ -77,7 +78,8 @@ def _hf_token() -> Optional[str]:
             return os.environ[key]
     try:
         return read_env(ENV_FILE).get("HUGGINGFACE_TOKEN") or None
-    except OSError:
+    except OSError as e:
+        warn_env_unreadable(e)
         return None
 
 
@@ -154,12 +156,21 @@ _SKIP_UNDER_MODELS = {"vllm", "hf-cache", "ollama"}
 _SCAN_DEPTH = 4
 
 
+def _warn_not_scanned(d: Path, error: OSError) -> None:
+    """A directory the scan cannot read is left out of the list: say which.
+    One that has just been removed is not a failure."""
+    if not isinstance(error, FileNotFoundError):
+        warn_occasionally(logger, "Model scan leaves out %s, it cannot be read (%s)",
+                          d, type(error).__name__)
+
+
 def _model_format(d: Path) -> Optional[str]:
     """'hf' (config.json; vLLM can serve it), 'adapter' (LoRA), 'gguf' or
     'safetensors'; None when the directory does not look like a model."""
     try:
         names = [f.name for f in d.iterdir() if f.is_file()]
-    except OSError:
+    except OSError as e:
+        _warn_not_scanned(d, e)
         return None
     if "config.json" in names:
         return "hf"
@@ -178,8 +189,11 @@ def _dir_size_gb(d: Path) -> float:
         try:
             if f.is_file() and not f.is_symlink():
                 total += f.stat().st_size
-        except OSError:
-            pass
+        except FileNotFoundError:
+            pass    # removed or renamed while being sized (a running download)
+        except OSError as e:
+            warn_occasionally(logger, "The size of %s is incomplete, a file in it cannot be read (%s)",
+                              d, type(e).__name__)
     return round(total / 1e9, 1)
 
 
@@ -205,7 +219,8 @@ def discover_local_models(roots: List[Path]) -> List[Dict]:
             return
         try:
             children = sorted(c for c in d.iterdir() if c.is_dir() and not c.is_symlink())
-        except OSError:
+        except OSError as e:
+            _warn_not_scanned(d, e)
             return
         for c in children:
             if c.name.startswith("."):
@@ -268,7 +283,7 @@ _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]
 
 def _valid_repo_id(repo_id: str) -> bool:
     """Hugging Face ``owner/name``: no leading slash, no ``..``, nothing else."""
-    return bool(_REPO_ID_RE.match(repo_id)) and ".." not in repo_id
+    return bool(_REPO_ID_RE.fullmatch(repo_id)) and ".." not in repo_id
 
 
 @router.post("/models/local/register")
@@ -304,7 +319,7 @@ async def register_local_model(req: RegisterRequest) -> Dict:
     try:
         VLLM_MODEL_DIR.mkdir(parents=True, exist_ok=True)
         link.symlink_to(src, target_is_directory=True)
-    except OSError as e:
+    except OSError:
         logger.exception("Registering model %s: symlink failed", name)
         raise HTTPException(status_code=500, detail="Symlink failed; see the loadout-manager log")
     return {"status": "registered", "name": name, "path": str(src)}
@@ -427,7 +442,9 @@ def _scan_vllm_local() -> Dict:
         try:
             target = link.resolve()
             slots[slot] = target.name if target.exists() else None
-        except Exception:
+        except Exception as e:
+            warn_occasionally(logger, "Cannot resolve the vLLM %s slot, shown as empty (%s)",
+                              slot, type(e).__name__)
             slots[slot] = None
 
     return {"models": models, "slots": slots, "incomplete": incomplete,
@@ -477,7 +494,7 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
         # containers mount at the same location, so the chain still resolves.)
         tmp.symlink_to(target.name)
         os.replace(tmp, link)
-    except Exception as e:
+    except Exception:
         logger.exception("Updating the model symlink failed")
         raise HTTPException(status_code=500, detail="Symlink update failed; see the loadout-manager log")
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Btn } from './Btn';
+import { LiveStatus } from './LiveStatus';
 import {
   createAssistantConfig,
   deleteAssistantConfig,
@@ -33,7 +34,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [servers, setServers] = useState(null);
-  const [note, setNote] = useState(null);
+  const [note, setNote] = useState(null);  // { text, failed }
   const [busy, setBusy] = useState(false);
   // The guard (#286): two clicks in one tick both see busy === false.
   const busyRef = useRef(false);
@@ -73,15 +74,15 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
-    try { await fn(); } catch (e) { setNote(e.message); } finally { busyRef.current = false; setBusy(false); }
+    try { await fn(); } catch (e) { setNote({ text: e.message, failed: true }); } finally { busyRef.current = false; setBusy(false); }
   };
 
   const test = () => run(async () => {
-    setNote('Testing…');
+    setNote({ text: 'Testing…' });
     const r = await testAssistantConfig(cfg?.name ?? null, payload());
-    if (!r.ok) setNote(r.error);
-    else if (provider === 'bedrock') setNote(`OK \u2014 ${r.models[0]} answered`);
-    else setNote(`OK \u2014 models: ${r.models.join(', ') || 'none'}`);
+    if (!r.ok) setNote({ text: r.error, failed: true });
+    else if (provider === 'bedrock') setNote({ text: `OK \u2014 ${r.models[0]} answered` });
+    else setNote({ text: `OK \u2014 models: ${r.models.join(', ') || 'none'}` });
   });
 
   const save = () => run(async () => {
@@ -93,7 +94,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     }
     setApiKey('');
     setClearKey(false);
-    setNote('Saved');
+    setNote({ text: 'Saved' });
   });
 
   const remove = () => run(async () => {
@@ -190,7 +191,8 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
       )}
       {hosted && <div className="la-muted la-hosted-note">{HOSTED_NOTICE}</div>}
 
-      {note && <div className="la-muted la-note" role="status">{note}</div>}
+      {note?.failed && <div className="la-muted la-note" role="alert">{note.text}</div>}
+      <LiveStatus className="la-muted la-note">{note?.failed ? null : note?.text}</LiveStatus>
       <div className="la-row">
         {!isNew && canDelete && <Btn variant="gray" size="sm" onClick={remove} disabled={busy}>Delete</Btn>}
         <Btn variant="gray" size="sm" onClick={test} disabled={busy}>Test</Btn>

@@ -9,13 +9,13 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Fine-tune a model with my own data',
-      desc: 'Upload a dataset and run the 5-step Text LoRA wizard to train a custom model.',
+      desc: 'Copy train.jsonl to the workstation, stop the active loadout and activate training-lora-text, which starts the run. The Training page cannot start jobs yet.',
       section: 'training',
       tags: [{ label: '/#/training', color: 'purple' }],
     },
     {
       title: 'Train an image LoRA (Stable Diffusion)',
-      desc: 'Use the Image LoRA workflow to fine-tune a diffusion model on your image dataset.',
+      desc: 'Stop the active loadout, activate training-lora-image and run Kohya on your image dataset. The Training page cannot start jobs yet.',
       section: 'training',
       tags: [{ label: '/#/training', color: 'purple' }],
     },
@@ -38,8 +38,8 @@ export function HelpCommonTasks({ onNavigate }) {
       tags: [{ label: '/#/expose', color: 'green' }],
     },
     {
-      title: 'Upload or manage a dataset',
-      desc: 'Drag-and-drop or URL-import datasets. Supports JSONL, CSV, and Parquet formats.',
+      title: 'Add a training dataset',
+      desc: 'On the workstation, copy text data to /data/datasets/text/formatted/train.jsonl, or images and captions to /data/datasets/images/tagged/10_myconcept/. Uploading through the browser is not available yet.',
       section: 'resources',
       tags: [{ label: '/#/resources', color: 'amber' }],
     },
@@ -57,7 +57,7 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Check why a service is not working',
-      desc: 'Run the 25-point diagnostics check or view logs for the specific service.',
+      desc: 'Check the service status under Operations → Services and view its log. Operations → Diagnostics checks the GPUs, Docker and disk space.',
       section: 'operations',
       tags: [{ label: '/#/operations', color: 'amber' }],
     },
@@ -75,7 +75,7 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Back up my configuration',
-      desc: 'Trigger a manual backup of configs, model metadata, and data from the Settings page.',
+      desc: 'Run a backup of volumes, service data, databases and configs from the Settings page.',
       section: 'settings',
       tags: [{ label: '/#/settings', color: 'green' }],
     },

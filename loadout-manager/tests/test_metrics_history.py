@@ -128,8 +128,8 @@ def test_default_range_is_one_hour(prom):
 
 def test_metrics_are_reshaped_with_units_and_thresholds(prom):
     m = prom.client.get("/api/metrics/gpu/history?range=1h").json()["metrics"]
-    assert m["vram_used"]["unit"] == "GB"
-    assert m["vram_used"]["series"]["0"][0][1] == 2.0           # 2048 MiB -> 2 GB
+    assert m["vram_used"]["unit"] == "GiB"
+    assert m["vram_used"]["series"]["0"][0][1] == 2.0           # 2048 MiB -> 2 GiB
     assert m["utilization"]["series"]["3"][0][1] == 53.0       # string values become numbers
     assert m["temperature"]["series"]["1"][0][1] == 61.0
     assert m["power"]["unit"] == "W" and m["power"]["series"]["2"][0][1] == 122.0
@@ -185,6 +185,13 @@ def test_series_with_unexpected_labels_are_ignored_and_bounded(prom):
     assert temp["0"][0][1] == 60.0                                    # first one wins
     assert len(temp) <= 4                                             # one colour each
     assert list(temp)[:4] == ["0", "1", "2", "3"]                     # numeric order
+
+
+def test_gpu_label_with_a_trailing_newline_is_not_an_index():
+    # MAX_SERIES would hide an extra series in a response, so check the label filter.
+    from api import metrics_history as history_mod
+    assert history_mod._series_key({"gpu": "0"}, "gpu") == "0"
+    assert history_mod._series_key({"gpu": "0\n"}, "gpu") is None
 
 
 def test_queries_aggregate_away_labels_that_change_when_dcgm_is_recreated(prom):

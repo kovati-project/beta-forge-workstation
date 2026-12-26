@@ -8,8 +8,9 @@ Extends with Kovati OS backend API for all frontend operations.
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+import signal
 import subprocess
+import threading
 import yaml
 import asyncio
 import contextlib
@@ -31,20 +32,25 @@ logger = logging.getLogger(__name__)
 import config
 from api import create_router
 from api import access as api_access
+from api.ui_files import UIFiles
+from api import backup as backup_api
 from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
 from api.filecache import FileCache
 from api import secrets as secrets_api
 from api import services as services_api
-from api import gpu as gpu_api
 from api import custom_loadouts
+from api import activation_gates
 from api import assistant as assistant_api
 from api import version as version_api
 from api import errors as api_errors
+from api.envfile import EnvPendingError
 from api import hostpath
 from api import whisper_watch
 from api import service_probe
 from api import llm_proxy
 from api import optional_services
+from api import state_files
+from api.log_limit import warn_occasionally
 from api.activity import log_event
 
 # api/secrets.py reaches back for the switch/rotation slot and the active profile's
@@ -304,10 +310,28 @@ _PERSISTED_KEYS = ("active_profile", "last_switched", "last_stopped", "running_s
                    "skipped_services")
 
 
+# The state file is there and has not been read: save_state keeps a copy of it
+# before replacing it, and scheduler_loop tries to read it again. Once a save has
+# been tried, working or not, memory is the newer record and it is not read again.
+_state_unread = False
+_state_save_tried = False
+
+
 def save_state() -> None:
     """Persist state to disk. Never fatal — a failed write must not break a switch."""
+    global _state_unread, _state_save_tried
+    _state_save_tried = True
     try:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if _state_unread:
+            try:
+                kept = state_files.set_aside(STATE_PATH)
+                logger.warning(f"The state file that was not read is kept as {kept.name}" if kept
+                               else "Replacing the state file that was not read: every name "
+                                    "for a copy of it is taken")
+            except FileNotFoundError:
+                pass        # removed since
+            _state_unread = False
         payload = {k: state[k] for k in _PERSISTED_KEYS}
         # Write via a temp file in the same directory so a crash mid-write
         # cannot leave a truncated state.json behind.
@@ -321,12 +345,11 @@ def save_state() -> None:
 
 def load_state() -> None:
     """Restore state from disk at startup. Absent or corrupt file is not an error."""
-    if not STATE_PATH.exists():
-        logger.info(f"No persisted state at {STATE_PATH}; starting cold")
-        return
+    global _state_unread
     try:
-        with open(STATE_PATH) as f:
-            saved = json.load(f)
+        with open(STATE_PATH, "rb") as f:
+            raw = f.read()
+        saved = json.loads(raw) if raw.strip() else {}
         if not isinstance(saved, dict):
             raise ValueError("state file is not an object")
         for k in _PERSISTED_KEYS:
@@ -342,9 +365,22 @@ def load_state() -> None:
         state["switching"] = False
         state["rotating"] = False
         state["phase"] = None
+        _state_unread = False
         logger.info(f"Restored state: active_profile={state['active_profile']}")
+    except FileNotFoundError:
+        _state_unread = False
+        logger.info(f"No persisted state at {STATE_PATH}; starting cold")
     except Exception as e:
-        logger.warning(f"Ignoring unreadable state file {STATE_PATH}: {e}")
+        _state_unread = True
+        warn_occasionally(logger, "Ignoring unreadable state file %s (%s)",
+                          STATE_PATH, type(e).__name__)
+
+
+def _retry_state_read() -> None:
+    """Read a state file again that could not be read, while no save has been
+    tried since and no switch is under way."""
+    if _state_unread and not (_state_save_tried or state["switching"] or state["rotating"]):
+        load_state()
 
 
 load_state()
@@ -441,6 +477,7 @@ def reconcile_state() -> None:
     recorded profile is never overridden. Read-only towards docker: nothing
     is started or stopped.
     """
+    _retry_state_read()     # a record that could not be read comes first
     if state["active_profile"] or state["switching"]:
         return
     running = _running_containers()
@@ -754,240 +791,9 @@ def _busy_detail() -> str:
 # ── Activation gates ─────────────────────────────────────────────────────────
 # Every path that starts a profile (POST /activate, the scheduler, and do_switch
 # itself after teardown) goes through these checks. They fail closed: anything
-# they cannot verify is refused.
-
-def _vram_reserve_per_gpu() -> float:
-    """GiB per GPU that NVML never reports as free on an otherwise empty card
-    (driver and context reservation, typically 0.3-0.5 GiB on a 24 GB card)."""
-    raw = os.environ.get("LOADOUT_VRAM_RESERVE_GB_PER_GPU", "0.5")
-    try:
-        return max(0.0, float(raw))
-    except ValueError:
-        logger.warning(f"Ignoring invalid LOADOUT_VRAM_RESERVE_GB_PER_GPU={raw!r}; using 0.5")
-        return 0.5
-
-
-VRAM_RESERVE_GB_PER_GPU = _vram_reserve_per_gpu()
-
-# NVML figures reach the gate rounded to 0.1 GiB (api/gpu.py); this much slack
-# keeps a card that vLLM would accept from being refused by the rounding alone.
-VLLM_ROUNDING_SLACK_GB = 0.1
-
-_UTILIZATION_RE = re.compile(r"--gpu-memory-utilization[ =]+(\d*\.?\d+)(?=\s|$)")
-
-
-def _command_utilization(command) -> Optional[float]:
-    """--gpu-memory-utilization in a compose `command` (string or list), or
-    None when it is absent or not a literal number in (0, 1], e.g. a ${VAR}
-    that compose resolves at start."""
-    if isinstance(command, list):
-        command = " ".join(str(c) for c in command)
-    m = _UTILIZATION_RE.search(command) if isinstance(command, str) else None
-    if not m:
-        return None
-    value = float(m.group(1))
-    return value if 0 < value <= 1 else None
-
-
-def _vllm_gpu_fractions(profile: Dict) -> Dict[int, float]:
-    """GPU index -> fraction of the card the profile's vLLM services claim,
-    read from their --gpu-memory-utilization in the compose files. vLLM refuses
-    to start unless that fraction of the card is free (and no more), so this is
-    what the gate has to ask for, not the whole-card figure in
-    vram_required_gb. Services sharing a card add up (vllm-embed's 0.08 next to
-    vllm-huihui-coder's 0.84).
-
-    Services in config.FIXED_VRAM_GB (whisper: no utilization flag) are not
-    counted here; see _fixed_vram_gb.
-
-    Only GPUs where every other assigned service is a vLLM service with a
-    readable utilization are returned. Anything else (training, ComfyUI, an
-    unreadable compose file, a ${VAR} utilization) is left out and the caller
-    falls back to vram_required_gb. Never raises."""
-    try:
-        assigned = profile.get("gpu_assignment") or {}
-        utilization: Dict[str, Optional[float]] = {}
-        for cf in profile.get("compose_files") or []:
-            doc = yaml.safe_load((secrets_api.COMPOSE_DIR / cf.split("/")[-1]).read_text()) or {}
-            for svc, spec in (doc.get("services") or {}).items():
-                if svc in assigned:
-                    utilization[svc] = _command_utilization((spec or {}).get("command"))
-        per_gpu: Dict[int, List[Optional[float]]] = {}
-        for svc, idxs in assigned.items():
-            if svc in config.FIXED_VRAM_GB:
-                continue
-            for idx in idxs or []:
-                per_gpu.setdefault(int(idx), []).append(utilization.get(svc))
-        return {g: sum(us) for g, us in per_gpu.items() if all(u is not None for u in us)}
-    except Exception as e:
-        logger.warning(f"Cannot derive vLLM utilization, using vram_required_gb: {e}")
-        return {}
-
-
-def _fixed_vram_gb(profile: Dict) -> Dict[int, float]:
-    """GPU index -> GiB held by the profile's fixed-size services there (whisper,
-    config.FIXED_VRAM_GB). Added to the vLLM figure on that GPU, so the gate
-    asks for room for them too."""
-    out: Dict[int, float] = {}
-    for svc, idxs in (profile.get("gpu_assignment") or {}).items():
-        if svc in config.FIXED_VRAM_GB:
-            for idx in idxs or []:
-                out[int(idx)] = out.get(int(idx), 0.0) + config.FIXED_VRAM_GB[svc]
-    return out
-
-
-def _gpu_needs(profile: Dict, wanted: List[int], by_index: Dict[int, Dict],
-               required: float, shared: List[int] = ()) -> Dict[int, tuple]:
-    """Per GPU: (GiB the profile holds there, GiB that must be free).
-
-    vLLM GPUs: utilization x the card's total, plus any fixed-size service
-    sharing the card (whisper), less the rounding slack.
-    Others in `wanted` (exclusive_gpus): an even share of vram_required_gb,
-    less the driver reserve (those requirements are whole-card figures; see
-    _check_vram).
-    `shared`: GPUs the profile's gpu_assignment uses outside `wanted`
-    (vllm-embed on GPU1 in inference-pair-a). vram_required_gb does not cover
-    them, so only what can be read is asked for: the vLLM figure, or the
-    fixed-size services alone. A shared GPU with neither is left out."""
-    fractions = _vllm_gpu_fractions(profile)
-    fixed = _fixed_vram_gb(profile)
-    share = required / len(wanted)
-    needs = {}
-    for i in list(wanted) + [g for g in shared if g not in wanted]:
-        if i in fractions:
-            held = fractions[i] * by_index[i]["vram_total_gb"] + fixed.get(i, 0.0)
-            needs[i] = (held, max(0.0, held - VLLM_ROUNDING_SLACK_GB))
-        elif i in wanted:
-            needs[i] = (share, share - VRAM_RESERVE_GB_PER_GPU)
-        elif i in fixed:
-            needs[i] = (fixed[i], max(0.0, fixed[i] - VLLM_ROUNDING_SLACK_GB))
-    return needs
-
-
-def _assigned_gpus(profile: Dict) -> List[int]:
-    """GPU indices named in the profile's gpu_assignment. Raises ValueError
-    (or TypeError) when one is not an integer."""
-    return sorted({int(i) for idxs in (profile.get("gpu_assignment") or {}).values()
-                   for i in idxs or []})
-
-
-def _incompatible(a: str, b: str, profiles: Dict) -> bool:
-    """Symmetric: either side declaring the other is enough."""
-    return (b in (profiles.get(a) or {}).get("incompatible_with", [])
-            or a in (profiles.get(b) or {}).get("incompatible_with", []))
-
-
-def _check_incompatibility(profile_name: str, profiles: Dict) -> Optional[str]:
-    """Refuse a target the active profile is declared incompatible with. The
-    operator has to /stop the active profile first. Re-activating the active
-    profile (a restart) and switching to a profile with no services (idle, the
-    way out of anything) are always allowed."""
-    active = state["active_profile"]
-    if not active or active == profile_name:
-        return None
-    if not (profiles[profile_name].get("services") or []):
-        return None
-    if active not in profiles:
-        why = custom_loadouts.skipped().get(active)
-        return (f"Active profile '{active}' is not defined in profiles.yaml, so "
-                f"compatibility cannot be checked; stop it first"
-                + (f" (custom loadout no longer valid: {why})" if why else ""))
-    if _incompatible(active, profile_name, profiles):
-        return (f"Profile '{profile_name}' is incompatible with the active "
-                f"profile '{active}'; stop it first")
-    return None
-
-
-def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
-                outgoing_running: bool) -> Optional[str]:
-    """Free VRAM on the profile's own GPUs must cover vram_required_gb.
-
-    A requirement of 0 (idle) needs no telemetry. A missing requirement is
-    "unknown": telemetry must still be readable, but no amount is enforced.
-
-    `outgoing_running`: a managed profile is still up and the switch will tear
-    it (all three stacks) down before starting. Its VRAM is about to be freed,
-    so current free memory says nothing; only check that the requirement can
-    fit on these GPUs at all. do_switch re-checks free memory after teardown,
-    and starts the outgoing profile again if that check refuses (_roll_back).
-
-    The GPUs checked are exclusive_gpus (all visible GPUs when it is empty)
-    plus any other GPU gpu_assignment puts a service on (vllm-embed on GPU1 in
-    inference-pair-a); see _gpu_needs for what each is asked for.
-
-    Headroom: the requirements in profiles.yaml are whole-card figures (48 for
-    two 24 GB cards, 96 for four), but an empty card never reports all of its
-    memory as free. The free-memory check therefore credits
-    VRAM_RESERVE_GB_PER_GPU per GPU. Without that credit those profiles pass
-    the capacity check, get the running profile torn down, and then are always
-    refused after teardown. With it, the two checks agree: a switch that passes
-    the capacity check fails after teardown only if something unmanaged holds
-    more than the reserve.
-
-    vLLM GPUs are the exception to those whole-card figures. vLLM starts only
-    if utilization x card is free, so that is the requirement there (0.82 on a
-    24 GB card is 19.7 GB, not the 22 GB an even share of 88 would ask for),
-    and it needs no driver reserve: see _gpu_needs.
-    """
-    raw = profile.get("vram_required_gb")
-    try:
-        required = None if raw is None else float(raw)
-    except (TypeError, ValueError):
-        return f"Profile '{profile_name}' has an invalid vram_required_gb: {raw!r}"
-    if required is not None and required <= 0:
-        return None
-
-    if not telemetry["available"]:
-        # Fail closed, but say why: "0.0GB free" would be a false reading.
-        return (f"Cannot verify VRAM for '{profile_name}': GPU telemetry "
-                f"unavailable ({telemetry['error']})")
-    if required is None:
-        logger.warning(f"Profile {profile_name} declares no vram_required_gb; "
-                       f"only GPU telemetry availability was checked")
-        return None
-
-    by_index = {g["index"]: g for g in telemetry["gpus"]}
-    try:
-        wanted = sorted({int(i) for i in profile.get("exclusive_gpus") or []})
-    except (TypeError, ValueError):
-        return f"Profile '{profile_name}' has malformed exclusive_gpus"
-    try:
-        shared = [i for i in _assigned_gpus(profile) if i not in wanted]
-    except (TypeError, ValueError, AttributeError):
-        return f"Profile '{profile_name}' has malformed gpu_assignment"
-    if not wanted:
-        wanted = sorted(by_index)
-        shared = [i for i in shared if i not in wanted]
-    missing = [i for i in wanted + shared if i not in by_index]
-    if missing:
-        return f"GPU(s) {missing} required by '{profile_name}' are not visible"
-
-    # Per GPU, not summed: a tensor-parallel group needs its share on every
-    # card, so 24 GB free on GPU0 and 20 on GPU3 is not 44 for vllm-pair-a.
-    # On vLLM GPUs the share is what vLLM itself asks for (its utilization x the
-    # card); elsewhere the requirement is split evenly over exclusive_gpus
-    # (they are exclusive, so the profile owns each one whole).
-    needs = _gpu_needs(profile, wanted, by_index, required, shared)
-    gpus = [by_index[i] for i in sorted(needs)]
-    if outgoing_running:
-        small = [g["index"] for g in gpus if g["vram_total_gb"] < needs[g["index"]][0]]
-        if small:
-            share = max(needs[i][0] for i in small)
-            return (f"Insufficient VRAM: GPU(s) {small} hold less than the "
-                    f"{share:.1f}GB per GPU that '{profile_name}' needs "
-                    f"({required:g}GB over GPUs {wanted})")
-        # Free memory now says nothing (the outgoing profile is about to go).
-        return None
-    short = [(g["index"], g["vram_free_gb"]) for g in gpus
-             if g["vram_free_gb"] < needs[g["index"]][1]]
-    if short:
-        detail = ", ".join(f"GPU{i} {free:.1f}GB free (needs {needs[i][1]:.1f})"
-                           for i, free in short)
-        return (f"Insufficient VRAM: {detail} for '{profile_name}' "
-                f"(vLLM GPUs: utilization x card; others: {required:g}GB over "
-                f"GPUs {wanted} less {VRAM_RESERVE_GB_PER_GPU:g}GB driver reserve each)")
-    return None
-
+# they cannot verify is refused. The incompatibility and VRAM checks themselves
+# are in api/activation_gates.py; what is here reads the manager's own state,
+# docker/.env and GPU telemetry and hands it to them.
 
 def validate_activation(profile_name: str, profiles: Dict,
                         telemetry: Optional[Dict] = None) -> Optional[str]:
@@ -1000,11 +806,14 @@ def validate_activation(profile_name: str, profiles: Dict,
     event loop while the gate itself (which looks at ``state``) still runs with
     no await between it and the claim. Without ``telemetry`` it is read here,
     synchronously, which is only appropriate from a worker thread or a test."""
+    pending = _env_pending_refusal(profiles[profile_name])
+    if pending:
+        return str(pending)
     try:
         validate_profile_env(profile_name, profiles[profile_name].get("environment"))
     except ValueError as e:
         return f"Profile '{profile_name}' has an invalid environment and cannot be activated: {e}"
-    reason = _check_incompatibility(profile_name, profiles)
+    reason = activation_gates._check_incompatibility(profile_name, profiles, state)
     if reason:
         return reason
     services = profiles[profile_name].get("services") or []
@@ -1016,8 +825,8 @@ def validate_activation(profile_name: str, profiles: Dict,
                                         optional_services.left_out(services, disabled))
     if telemetry is None:
         telemetry = _gate_telemetry(profile)
-    return _check_vram(profile_name, profile, telemetry,
-                       outgoing_running=bool(state["running_services"]))
+    return activation_gates._check_vram(profile_name, profile, telemetry,
+                                        outgoing_running=bool(state["running_services"]))
 
 
 def _gate_telemetry(profile: Optional[Dict] = None) -> Dict:
@@ -1034,12 +843,58 @@ async def _read_gpu_telemetry(profile: Optional[Dict] = None) -> Dict:
     return await asyncio.to_thread(_gate_telemetry, profile)
 
 
+def _run_in_group(cmd: List[str], *, timeout: Optional[float] = None,
+                  capture_output: bool = False, **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run for `docker compose`, in a session of its own. On timeout
+    subprocess.run kills the `docker` CLI alone and leaves the compose plugin
+    under it running: an `up` given up on could go on starting containers, also
+    after the cleanup's `down`. Here the whole group is stopped before
+    TimeoutExpired is raised.
+
+    Only _run_blocking calls this; it asks the docker/.env gate first."""
+    if capture_output:
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    with subprocess.Popen(cmd, start_new_session=True, **kwargs) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except BaseException:
+            # Unset returncode: not reaped, so the group id is still this
+            # command's, also when the CLI exited and only the plugin is left.
+            if proc.returncode is None:
+                _stop_group(proc)
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def _stop_group(proc) -> None:
+    """secrets_api.stop_process for the Popen of _run_in_group: SIGTERM to the
+    group, then SIGKILL."""
+    for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
+        secrets_api._signal_group(proc, sig)
+        try:
+            # reads both pipes to their end: whoever held one is gone then
+            proc.communicate(timeout=secrets_api.STOP_GRACE)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        except UnicodeDecodeError:  # cut inside a character; all of it was read
+            return
+    logger.warning("A command did not exit after SIGKILL")
+
+
 async def _run_blocking(*args, **kwargs):
-    """subprocess.run in a worker thread. docker compose calls take up to
+    """_run_in_group in a worker thread. docker compose calls take up to
     minutes; on the event loop they would stall /status, /health and /ws.
-    Only for `docker compose`: its env= is filled in by secrets_api.compose_env."""
+    Only for `docker compose`: its env= is filled in by secrets_api.compose_env.
+    Raises EnvPendingError for a command start_process would refuse too.
+
+    Cancelling the caller does not stop the command, on purpose: a switch gives
+    up its slot as the cancellation goes up, and an `up` or `down` cut off half
+    way would leave containers the recorded state says nothing about. Only the
+    command's own timeout stops it."""
+    secrets_api.refuse_if_env_pending(args[0])
     kwargs["env"] = secrets_api.compose_env(kwargs.get("env"))
-    return await asyncio.to_thread(subprocess.run, *args, **kwargs)
+    return await asyncio.to_thread(_run_in_group, *args, **kwargs)
 
 
 LEGACY_WHISPER_PROJECT = "ai-voice"
@@ -1076,8 +931,41 @@ def _remove_legacy_whisper() -> Optional[str]:
 _SEE_LOG = "see the loadout-manager log"
 
 
+# What last_error said about an unfinished docker/.env write, kept so that it can
+# be superseded once the write is no longer pending.
+_pending_said = set()
+_ROLLBACK_PENDING = "as a write of docker/.env did not finish"
+
+
+def _pending_text(e: EnvPendingError) -> str:
+    """``e`` as last_error words it: it names docker/.env copies only."""
+    text = str(e).rstrip(".")
+    _pending_said.add(text)
+    return text
+
+
+def _supersede_pending_error() -> None:
+    """Called before last_error is reported. It outlives the switch that set it,
+    so what it says about an unfinished write is reworded once that is over; what
+    happened to the loadouts stays."""
+    said = state["last_error"]
+    if not said:
+        return
+    now = said.replace(_ROLLBACK_PENDING, "as a write of docker/.env was unfinished (resolved since)")
+    for text in _pending_said:
+        now = now.replace(text, "a write of docker/.env was unfinished (resolved since)")
+    if now == said or _env_write_pending_state() is not None:
+        return
+    # /status runs this in a worker thread: a switch or stop may have set a new
+    # value while docker/.env was read, and that one stays.
+    if state["last_error"] is said:
+        state["last_error"] = now
+
+
 def _error_kind(e: BaseException) -> str:
     """What last_error may say about an exception."""
+    if isinstance(e, EnvPendingError):
+        return _pending_text(e)
     return "timed out" if isinstance(e, subprocess.TimeoutExpired) else type(e).__name__
 
 
@@ -1130,6 +1018,34 @@ class _StartFailed(Exception):
         self.running = running
 
 
+def _env_pending_refusal(profile: Dict) -> Optional[EnvPendingError]:
+    """Why ``profile`` may not be started while a write of docker/.env is
+    unfinished, else None. One without services (idle) starts nothing: switching
+    to it is a stop, which stays possible."""
+    if not (profile.get("services") or []):
+        return None
+    try:
+        secrets_api.refuse_if_env_pending()
+    except EnvPendingError as e:
+        return e
+    return None
+
+
+def _env_write_pending_state() -> Optional[Dict]:
+    """For /status: the unfinished docker/.env write the UI warns about."""
+    try:
+        secrets_api.refuse_if_env_pending()
+    except EnvPendingError as e:
+        return api_errors.env_pending_state(e)
+    return None
+
+
+def _abort_if_env_pending(profile_name: str, profile: Dict) -> None:
+    pending = _env_pending_refusal(profile)
+    if pending:
+        raise _SwitchAborted(f"Not switching to '{profile_name}': {_pending_text(pending)}")
+
+
 async def _set_phase(phase: Optional[str]) -> None:
     state["phase"] = phase
     await broadcast_state()
@@ -1148,7 +1064,7 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
     # outgoing profile was about to free, and the scheduler path may have
     # waited between checking and switching.
     telemetry = await _read_gpu_telemetry(profile)
-    reason = _check_vram(profile_name, profile, telemetry, outgoing_running=False)
+    reason = activation_gates._check_vram(profile_name, profile, telemetry, outgoing_running=False)
     if reason:
         raise _StartFailed(reason)
 
@@ -1213,6 +1129,9 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
     if not isinstance(outgoing_profile, dict):
         return (f"'{outgoing}' was running before but is no longer defined, so it was "
                 f"not restarted; nothing is running now")
+    if _env_pending_refusal(outgoing_profile):
+        return (f"'{outgoing}' was not restarted, {_ROLLBACK_PENDING}; "
+                f"nothing is running now")
     await _set_phase("rolling_back")
     logger.info(f"Rolling back to profile: {outgoing}")
     # It may have been opted out of since it started. With an unreadable
@@ -1267,6 +1186,7 @@ async def do_switch(profile_name: str):
             raise _SwitchAborted(f"Cannot load profile '{profile_name}' ({_error_kind(e)})")
         outgoing_profile = profiles.get(outgoing) if outgoing else None
         logger.info(f"Switching to profile: {profile_name}")
+        _abort_if_env_pending(profile_name, profile)
 
         # One reading for the whole switch: the plan, the gates, the rollback
         # and what gets recorded agree.
@@ -1316,6 +1236,9 @@ async def do_switch(profile_name: str):
         # exist to prevent. The old profile stays recorded as active (some of
         # it may still be up, so the gates keep treating it as running) and
         # last_error says which stacks did not stop.
+        # Last look before the running loadout is taken down: a host write can
+        # have failed during the pull, and the new one could not be started.
+        _abort_if_env_pending(profile_name, profile)
         await _set_phase("stopping")
         failures = await stop_all_services()
         if failures:
@@ -1381,6 +1304,7 @@ _ws_clients = set()
 
 
 def _state_event(running: Optional[set] = None) -> Dict:
+    _supersede_pending_error()
     return {
         "type": "state",
         "active_profile": state["active_profile"],
@@ -1468,12 +1392,15 @@ def get_status():
 
     `gpus` is always a list. `gpu_telemetry.available` is false (with `error`)
     when NVML could not be read; `gpus` is then [] because there is no data,
-    not because the hardware is idle.
+    not because the hardware is idle. Each GPU's `vram_used_gb`,
+    `vram_total_gb` and `vram_free_gb` are GiB (2**30 bytes) despite the
+    names, as is each profile's `vram_required_gb`.
     """
     # docker and NVML first, then one copy of the state: a switch that ends
     # while they answer must not leave the reply half before and half after it.
     running = _running_for_skipped()
     telemetry = get_gpu_telemetry(cached=True)
+    _supersede_pending_error()
     now = dict(state)
     return {
         "active_profile": now["active_profile"],
@@ -1489,6 +1416,9 @@ def get_status():
         "last_error": now["last_error"],
         "gpus": telemetry["gpus"],
         "gpu_telemetry": _telemetry_summary(telemetry),
+        # An unfinished docker/.env write ({message, copies, command}), else null:
+        # nothing is applied or started until it is resolved on the host.
+        "env_write_pending": _env_write_pending_state(),
         # KOVATI_OS_MODE as the API applies it (environment, else docker/.env);
         # the UI switches between workstation and appliance views on it.
         "system_mode": api_access.system_mode(),
@@ -1505,7 +1435,11 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
     if profile_name not in profiles:
         raise HTTPException(404, f"Profile '{profile_name}' not found")
     if state["switching"] or state["rotating"] or _maintenance:
-        raise HTTPException(409, _busy_detail())
+        raise api_errors.busy(_busy_detail())
+
+    pending = _env_pending_refusal(profiles[profile_name])
+    if pending:
+        raise api_errors.env_write_pending(pending)
 
     services = profiles[profile_name].get("services") or []
     disabled = _disabled_services()
@@ -1524,7 +1458,7 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
         raise HTTPException(409, reason)
 
     if not _claim_switch():
-        raise HTTPException(409, _busy_detail())
+        raise api_errors.busy(_busy_detail())
     return optional_services.left_out(services, disabled)
 
 
@@ -1551,7 +1485,7 @@ def _claim_stop(keep_resume: bool = False) -> None:
     `down`. The caller must then run do_stop(), which releases it.
     Records the time of the Stop unless `keep_resume`."""
     if not _claim_switch():
-        raise HTTPException(409, _busy_detail().replace("already ", ""))
+        raise api_errors.busy(_busy_detail().replace("already ", ""))
     if not keep_resume:
         state["last_stopped"] = time.time()
         save_state()
@@ -1616,9 +1550,10 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
     if op != "create" and (state["switching"] or name == state["active_profile"]):
         raise HTTPException(409, f"'{name}' is active or a switch is running; stop it "
                                  f"before changing it")
-    if op == "delete" and any(e.get("profile") == name for e in schedule):
-        raise HTTPException(409, f"'{name}' has schedule entries; remove them first")
     if op == "delete":
+        _require_schedule()         # whether it is scheduled must be known
+        if any(e.get("profile") == name for e in schedule):
+            raise HTTPException(409, f"'{name}' has schedule entries; remove them first")
         refs = custom_loadouts.referenced_by(name)
         if refs:
             raise HTTPException(409, f"'{name}' is listed in incompatible_with by {refs}; "
@@ -1660,6 +1595,8 @@ def loadout_catalog():
 @app.post("/loadouts", status_code=201)
 def create_loadout(body: Dict):
     name = body.get("name")
+    if not isinstance(name, str):
+        name = None     # a list or object is unhashable; refuse it as a bad name (422)
     spec = {k: v for k, v in body.items() if k != "name"}
     return _write_loadout("create", name, spec, actor="user")
 
@@ -1708,6 +1645,7 @@ class _AssistantOps:
     def status(self) -> Dict:
         running = _running_for_skipped()
         telemetry = get_gpu_telemetry(cached=True)
+        _supersede_pending_error()
         now = dict(state)                              # as in get_status()
         return {
             "active_loadout": now["active_profile"],
@@ -1855,9 +1793,9 @@ async def discover_assistant_backends():
     return {"servers": await assistant_api.discover_local()}
 
 
-async def _test_assistant(name: Optional[str], body: Optional[Dict]):
-    """Try a saved config, with any fields in `body` laid over it (an edited form
-    that is not saved yet). Nothing is saved.
+async def _test_assistant(build):
+    """Try the config ``build(services)`` returns: a form as saving or creating
+    it would store it. Nothing is saved.
 
     A stored key is only ever sent to the endpoint it was saved for: the same
     rule as saving, so a changed URL, region, provider or Bedrock auth is tried
@@ -1865,8 +1803,7 @@ async def _test_assistant(name: Optional[str], body: Optional[Dict]):
     to the stored key would hand it to whatever host was typed."""
     services = sorted(_loadout_catalog())
     try:
-        cfg = await asyncio.to_thread(
-            assistant_api.build_candidate, body or {}, services, name)
+        cfg = await asyncio.to_thread(build, services)
     except assistant_api.UnknownConfig as e:
         raise HTTPException(404, str(e))
     except ValueError as e:
@@ -1884,12 +1821,24 @@ async def _test_assistant(name: Optional[str], body: Optional[Dict]):
 @app.post("/api/assistant/test")
 async def test_assistant_backend(body: Optional[Dict] = None):
     """Test the active config, or the active config with body's fields applied."""
-    return await _test_assistant(None, body)
+    return await _test_assistant(
+        lambda services: assistant_api.build_candidate(body or {}, services))
+
+
+@app.post("/api/assistant/configs/test")
+async def test_new_assistant_config(body: Optional[Dict] = None):
+    """Test what POST /api/assistant/configs with this body would store, before
+    the config exists. No saved key is used; `name` and `activate` are ignored."""
+    fields = {k: v for k, v in (body or {}).items() if k not in ("name", "activate")}
+    return await _test_assistant(
+        lambda services: assistant_api.new_config(fields, services))
 
 
 @app.post("/api/assistant/configs/{name}/test")
 async def test_assistant_config(name: str, body: Optional[Dict] = None):
-    return await _test_assistant(name, body)
+    """Test what PUT /api/assistant/configs/{name} with this body would store."""
+    return await _test_assistant(
+        lambda services: assistant_api.build_candidate(body or {}, services, name))
 
 
 @app.post("/api/assistant/chat")
@@ -2024,6 +1973,23 @@ def render_metrics() -> str:
            [({"service": svc}, value)
             for svc, value in {**service_probe.degraded(), **whisper_watch.degraded()}.items()])
 
+    # The nightly backup (#578), from the runs' manifests (api/backup.py).
+    backups = backup_api.health()
+    metric("loadout_backup_data_available",
+           "1 if a finished backup run could be read under BACKUP_ROOT, 0 if there is "
+           "none or they cannot be read.",
+           [({}, 1 if backups["data_available"] else 0)])
+    metric("loadout_backup_last_run_success",
+           "1 if the last finished backup run succeeded, 0 if it failed or died "
+           "(no series without backup data).",
+           [({}, 0 if backups["failed"] else 1)] if backups["data_available"] else [])
+    for name, key, help_ in (
+            ("loadout_backup_last_run_age_seconds", "last_run_age_seconds",
+             "Seconds since the last finished backup run ended."),
+            ("loadout_backup_last_success_age_seconds", "last_success_age_seconds",
+             "Seconds since the last successful backup run ended (no series when none has).")):
+        metric(name, help_, [] if backups[key] is None else [({}, backups[key])])
+
     telemetry = cached_gpu_telemetry()
     gpus = telemetry["gpus"]
     metric("loadout_gpu_telemetry_available", "1 if NVML could be read.",
@@ -2048,6 +2014,10 @@ SCHEDULE_PATH = Path(os.environ.get("LOADOUT_SCHEDULE_PATH",
                                     str(STATE_PATH.parent / "schedule.json")))
 
 schedule: List[Dict] = []
+# The schedule file is there and could not be read: `schedule` is then empty and
+# is not what the file holds. Nothing runs from it and nothing is saved over it.
+_schedule_unreadable = False
+_schedule_lock = threading.Lock()
 _scheduler_task = None
 _last_fired: Dict[str, str] = {}
 # Strong references to in-flight switch tasks: the event loop only keeps weak
@@ -2128,26 +2098,59 @@ def _normalize_time(at) -> Optional[str]:
         return None
 
 
+def _is_schedule_entry(entry) -> bool:
+    """Can the scheduler and the routes handle this entry?"""
+    return (isinstance(entry, dict)
+            and all(isinstance(entry.get(k), str) for k in ("id", "profile", "time"))
+            and isinstance(entry.get("days"), (list, type(None))))
+
+
 def load_schedule() -> None:
-    global schedule
-    if not SCHEDULE_PATH.exists():
-        return
+    """Read the schedule file, all of it or nothing: with one entry unusable,
+    running the others could leave the wrong loadout up."""
+    global schedule, _schedule_unreadable
     try:
-        with open(SCHEDULE_PATH) as f:
-            loaded = json.load(f)
-        schedule = loaded if isinstance(loaded, list) else []
-        # Entries saved before times were normalized ("7:00") never matched.
-        for entry in schedule:
-            if isinstance(entry, dict) and _normalize_time(entry.get("time")):
-                entry["time"] = _normalize_time(entry.get("time"))
-            # A switch still "running" when the process stopped never finished.
-            if isinstance(entry, dict) and entry.get("last_status") == "running":
-                entry["last_status"] = "failed"
-                entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
-        logger.info(f"Loaded {len(schedule)} schedule entries")
-    except Exception as e:
-        logger.warning(f"Ignoring unreadable schedule {SCHEDULE_PATH}: {e}")
+        raw = SCHEDULE_PATH.read_bytes()
+        loaded = json.loads(raw) if raw.strip() else []
+        if not isinstance(loaded, list) or not all(map(_is_schedule_entry, loaded)):
+            raise ValueError("not a list of schedule entries")
+    except FileNotFoundError:
+        _schedule_unreadable = False
+        return
+    except (OSError, ValueError, RecursionError) as e:
         schedule = []
+        _schedule_unreadable = True
+        warn_occasionally(logger, "The schedule file %s cannot be read (%s): no scheduled "
+                          "switch runs, and it is not changed", SCHEDULE_PATH, type(e).__name__)
+        return
+    for entry in loaded:
+        # Entries saved before times were normalized ("7:00") never matched.
+        if _normalize_time(entry["time"]):
+            entry["time"] = _normalize_time(entry["time"])
+        # A switch still "running" when the process stopped never finished.
+        if entry.get("last_status") == "running":
+            entry["last_status"] = "failed"
+            entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
+    schedule = loaded
+    _schedule_unreadable = False
+    logger.info(f"Loaded {len(schedule)} schedule entries")
+
+
+def _schedule_readable() -> bool:
+    """Is `schedule` what the file holds? A failed read is tried again here."""
+    if _schedule_unreadable:
+        with _schedule_lock:        # a second reader would replace the first one's list
+            if _schedule_unreadable:
+                load_schedule()
+    return not _schedule_unreadable
+
+
+def _require_schedule() -> None:
+    """503 while the schedule file cannot be read."""
+    if not _schedule_readable():
+        raise api_errors.unavailable(
+            "The switch schedule file cannot be read, so it is left as it is and no scheduled "
+            "switch runs; see the loadout-manager log")
 
 
 def save_schedule() -> None:
@@ -2182,6 +2185,8 @@ async def scheduler_loop() -> None:
     """Check every 30s for entries due to fire."""
     while True:
         try:
+            _retry_state_read()
+            _schedule_readable()        # `schedule` is empty until a read succeeds
             now = _schedule_now()
             for entry in list(schedule):
                 if not _entry_due(entry, now):
@@ -2219,6 +2224,7 @@ async def scheduler_loop() -> None:
 
 @app.get("/schedule")
 async def list_schedule():
+    _require_schedule()         # an empty list would say there are none
     return {"schedule": schedule, "timezone": _schedule_tz_label()}
 
 
@@ -2245,6 +2251,7 @@ async def add_schedule(entry: Dict):
             raise HTTPException(400, "days must name at least one day; omit it to run daily")
         days = sorted(set(days))
 
+    _require_schedule()
     new = {
         "id": f"sch-{int(time.time() * 1000)}",
         "profile": profile,
@@ -2260,6 +2267,7 @@ async def add_schedule(entry: Dict):
 @app.delete("/schedule/{entry_id}")
 async def delete_schedule(entry_id: str):
     global schedule
+    _require_schedule()
     remaining = [e for e in schedule if e["id"] != entry_id]
     if len(remaining) == len(schedule):
         raise HTTPException(404, f"No schedule entry '{entry_id}'")
@@ -2364,7 +2372,7 @@ async def _stop_llm_proxy():
 STATIC_DIR = Path(os.getenv("LOADOUT_STATIC_DIR") or Path(__file__).parent / "static")
 if (STATIC_DIR / "index.html").exists():
     api_access.STATIC_DIR = STATIC_DIR   # these files stay readable without credentials
-    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    app.mount("/", UIFiles(directory=str(STATIC_DIR), html=True), name="static")
     logger.info(f"Serving React UI from {STATIC_DIR}")
 else:
     # React build not present — serve a minimal redirect page

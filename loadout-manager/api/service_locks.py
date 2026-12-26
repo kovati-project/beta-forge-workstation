@@ -9,6 +9,7 @@ which waits instead:
     api/operations.py     POST /api/operations/restart-service      refuses
     api/stack.py          rollback (with its lock-step companions)  refuses
     api/stack.py          stack update, one service at a time       skips it
+                          (with its lock-step companions)
     api/secrets.py        recreate_consumers (rotation, config)     waits
     api/whisper_watch.py  automatic restart                         holds back
 
@@ -21,16 +22,26 @@ uvicorn process (the Dockerfile's CMD has no --workers and compose sets no
 WEB_CONCURRENCY; the switch slot and the stack lock rely on that too), and every
 claim is made on the event loop with no await between the check and the set.
 
-Lock order, outermost first:
+An action keeps its claim as long as its command runs. A client that goes away
+does not cancel it (run() here, api/progress.py and the stack update's apply make
+it a task of its own; a plain request handler is not cancelled for that), and a
+cancellation that does come stops the command first (secrets.stop_process).
 
-    1. the stack update/rollback lock      (stack._stack_lock)
-    2. the switch/rotation slot, or a maintenance claim   (main._claim_*)
-    3. the claims here
+What else these paths take, in the order they take it:
 
-No holder of a claim here goes on to wait for 1 or 2. Only
-secrets.recreate_consumers waits for a claim: it holds 2 (the rotation slot or
-its maintenance claim) but no other claim while it does, since it takes its
-consumers one at a time. So no cycle.
+    stack update, rollback     stack lock (stack._stack_lock), maintenance claim, claims
+    start, stop                maintenance claim (GPU services only), claim
+    Operations restart         claim, maintenance claim, restart lock (operations._restart_lock)
+    recreate after a change    rotation slot or maintenance claim, claim
+    whisper watch              maintenance claim, claim
+
+The switch/rotation slot, the maintenance claims (main._claim_*) and claim()
+refuse instead of waiting, so their order cannot deadlock. What waits is the
+stack lock, the restart lock and claim_when_free(). Only update and rollback
+take the stack lock, before anything else. A holder of the restart lock waits
+for none of these. Only secrets.recreate_consumers uses claim_when_free(),
+holding the rotation slot or its maintenance claim but no other claim, since it
+takes its consumers one at a time. So no cycle.
 
 Some holders wait for a database or Redis to get healthy (db_gate: a start, the
 stack update, rollback, restart, recreate_consumers). That is not a lock, and
@@ -43,7 +54,8 @@ import contextlib
 import logging
 from typing import Awaitable, Callable, Dict, Optional, Tuple
 
-from fastapi import HTTPException
+
+from . import errors
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +73,12 @@ def current(container: str) -> Optional[str]:
     return held_by[1] if held_by else None
 
 
+def same_claim(one: str, other: str) -> bool:
+    """Whether one claim() holds both containers."""
+    held_by = _claims.get(one)
+    return held_by is not None and _claims.get(other, (None, None))[0] is held_by[0]
+
+
 def claim(action: str, *containers: str, name: Optional[str] = None) -> Callable[[], None]:
     """Claim every container, or none of them: 409 when one is busy, naming it
     (``name`` if given) and what is running. Returns the release function.
@@ -68,10 +86,8 @@ def claim(action: str, *containers: str, name: Optional[str] = None) -> Callable
     for container in containers:
         running = current(container)
         if running:
-            raise HTTPException(
-                status_code=409,
-                detail=f"{name or container} is busy: {running} is in progress. "
-                       f"Try again when it has finished.")
+            raise errors.busy(f"{name or container} is busy: {running} is in progress. "
+                              f"Try again when it has finished.")
     token = object()
     for container in containers:
         _claims[container] = (token, action)

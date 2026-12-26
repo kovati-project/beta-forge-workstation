@@ -16,10 +16,6 @@
   grid-column: 1 / -1;
 }
 
-.service-grid-notice:empty {
-  display: none;
-}
-
 .service-grid-empty {
   grid-column: 1 / -1;
   font-size: var(--fs-sm);
@@ -89,4 +85,9 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Opted out on this host (DISABLED_SERVICES): off on purpose, not a warning */
+.service-tile.opted-out .service-tile-detail {
+  color: var(--text3);
 }

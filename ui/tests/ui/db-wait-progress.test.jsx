@@ -5,7 +5,10 @@ import { act, fireEvent } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockApi } from '../../tools/mock-api/index.js';
 import { CONNECTION_LOST, fetchWithProgress } from '../../src/utils/progress.js';
-import { SERVICE_ACTION_TIMEOUT_MS, serviceProgress, withService } from '../../src/utils/serviceActions.js';
+import {
+  SERVICE_ACTION_TIMEOUT_MS, isPageActionRunning, pageActionsSnapshot, runPageAction, serviceProgress,
+  takeOutcomes, withService,
+} from '../../src/utils/serviceActions.js';
 import { pageText, renderPage, settle } from './helpers.jsx';
 import { answer } from './dialogHelpers.jsx';
 
@@ -57,7 +60,39 @@ const click = async (api, el) => {
   await act(async () => { fireEvent.click(el); });
   await settle(api);
 };
-const statuses = (container) => [...container.querySelectorAll('[role="status"]')].map((el) => el.textContent);
+// Leave the page (another route) and come back to it.
+const leaveAndReturn = async (api, route, meanwhile) => {
+  await act(async () => { window.location.hash = '#/help'; });
+  await settle(api);
+  if (meanwhile) await meanwhile();
+  await act(async () => { window.location.hash = `#${route}`; });
+  await settle(api);
+};
+const BUSY = 'langfuse is busy: a restart is in progress. Try again when it has finished.';
+// The element matching `selector` as it is first inserted, with its text then.
+const onInsert = (selector) => {
+  const seen = {};
+  const observer = new MutationObserver(() => {
+    const region = document.querySelector(selector);
+    if (!region) return;
+    Object.assign(seen, { region, text: region.textContent });
+    observer.disconnect();
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  return seen;
+};
+// Every change to what `region` holds, as a screen reader would hear of it.
+const watch = (region) => {
+  const changes = [];
+  const observer = new MutationObserver((records) => {
+    changes.push(...records.map(() => region.textContent));
+  });
+  observer.observe(region, { childList: true, characterData: true, subtree: true });
+  return changes;
+};
+// What the status regions say; an empty one is waiting for its line.
+const statuses = (container) => [...container.querySelectorAll('[role="status"]')]
+  .map((el) => el.textContent).filter(Boolean);
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -166,6 +201,30 @@ describe('a start that is still reporting', () => {
   });
 });
 
+describe('a restart or rollback that stops answering', () => {
+  it('is given up on only after the lines stop, and is busy no more', async () => {
+    vi.useFakeTimers();
+    let stream;
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      stream = openStream(init.signal);
+      return stream.response;
+    }));
+    const done = runPageAction('idle', 'x', (onProgress, signal) => fetchWithProgress('/x', { signal }, onProgress));
+    const busy = () => isPageActionRunning(pageActionsSnapshot(), 'idle', 'x');
+    for (let i = 0; i < 3; i += 1) {
+      await vi.advanceTimersByTimeAsync(SERVICE_ACTION_TIMEOUT_MS - 1000);
+      stream.line(SECOND);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(busy()).toBe(true);
+    await vi.advanceTimersByTimeAsync(SERVICE_ACTION_TIMEOUT_MS + 1000);
+    await done;
+    expect(busy()).toBe(false);
+    expect(takeOutcomes('idle')[0].error.message).toMatch(/^no answer after 11 minutes/);
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('fetchWithProgress', () => {
   it('passes a plain answer through, with its status', async () => {
     const plain = new Response('{"detail": {"message": "no"}}', { status: 409, headers: { 'Content-Type': 'application/json' } });
@@ -238,6 +297,120 @@ describe('Operations > Restart that waits for a database', () => {
     expect(container.querySelector('.error-banner').textContent).toBe(`langfuse was not recreated, ${HELD}`);
     expect(statuses(cards(container)[0])).toEqual([]);
   });
+
+  const servicesTab = async (api, container) => click(api,
+    [...container.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Services (')));
+  const done = { status: 200, body: { service: 'langfuse', current_status: 'running' } };
+
+  it('is still busy, with the latest line, after leaving and coming back', async () => {
+    const { container, api, sent, push } = await restart();
+    await push((s) => s.line(FIRST));
+    await leaveAndReturn(api, '/operations', () => push((s) => s.line(SECOND)));
+    await servicesTab(api, container);
+    const [langfuse, caddy] = cards(container);
+    expect(statuses(langfuse)).toEqual([SECOND]);
+    expect(langfuse.querySelector('.btn-restart').disabled).toBe(true);
+    expect(langfuse.querySelector('.btn-restart').textContent).toBe('Restarting...');
+    expect(caddy.querySelector('.btn-restart').disabled).toBe(false);
+    await push((s) => s.result(done));
+    expect(pageText(container)).toContain('langfuse restarted (running).');
+    expect(cards(container)[0].querySelector('.btn-restart').disabled).toBe(false);
+    expect(statuses(cards(container)[0])).toEqual([]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('shows once the outcome that arrived while the page was left', async () => {
+    const { container, api, push } = await restart();
+    await push((s) => s.line(FIRST));
+    await leaveAndReturn(api, '/operations', () => push((s) => s.result(done)));
+    expect(pageText(container)).toContain('langfuse restarted (running).');
+    await servicesTab(api, container);
+    expect(cards(container)[0].querySelector('.btn-restart').disabled).toBe(false);
+    await leaveAndReturn(api, '/operations');
+    expect(pageText(container)).not.toContain('langfuse restarted');
+  });
+
+  it('shows the failure that arrived while the page was left', async () => {
+    const { container, api, push } = await restart();
+    await push((s) => s.line(FIRST));
+    await leaveAndReturn(api, '/operations',
+      () => push((s) => s.result({ status: 409, detail: { message: `langfuse was not recreated, ${HELD}` } })));
+    expect(container.querySelector('.error-banner').textContent)
+      .toMatch(new RegExp(`^langfuse was not recreated, .* \\(finished at .+\\)$`));
+  });
+
+  it('shows every restart outcome that arrived while the page was left', async () => {
+    await runPageAction('restart', 'langfuse', async () => { throw new Error('langfuse FAILED'); });
+    await runPageAction('restart', 'grafana', async () => { throw new Error('connection lost'); });
+    await runPageAction('restart', 'postgres', async () => ({
+      service: 'postgres', current_status: 'running', note: 'Not recreated.' }));
+    const { container } = await renderPage('/operations');
+    const banners = [...container.querySelectorAll('.error-banner, .notice-banner')].map((el) => el.textContent);
+    expect(banners).toEqual([
+      expect.stringMatching(/^langfuse FAILED \(finished at .+\)$/),
+      expect.stringMatching(/^grafana: connection lost \(finished at /),
+      expect.stringMatching(/^postgres restarted \(running\)\. Not recreated\. \(finished at /),
+    ]);
+  });
+
+  it('takes the code of a 409 for "busy", whatever its text', async () => {
+    const { container, push } = await restart();
+    await push((s) => s.result({ status: 409, detail: { message: 'langfuse: wait your turn', code: 'busy' } }));
+    expect(container.querySelector('.notice-banner.warn').textContent).toBe('Busy: langfuse: wait your turn');
+  });
+
+  it('calls a busy refusal "busy", not an error', async () => {
+    const { container, push } = await restart();
+    await push((s) => s.result({ status: 409, detail: { message: BUSY } }));
+    expect(container.querySelector('.error-banner')).toBeNull();
+    expect(container.querySelector('.notice-banner.warn').textContent).toBe(`Busy: ${BUSY}`);
+  });
+});
+
+describe('the progress line of a restart, in its status region', () => {
+  const restart = async () => {
+    const view = await open('/operations', '/api/operations/restart-service');
+    const tab = () => [...view.container.querySelectorAll('button.tab')]
+      .find((b) => b.textContent.startsWith('Services ('));
+    await click(view.api, tab());
+    const card = () => [...view.container.querySelectorAll('.service-card')]
+      .find((c) => !c.querySelector('.btn-restart').disabled);
+    const target = card();
+    const region = target.querySelector('[role="status"]');
+    expect(region.textContent).toBe('');
+    await click(view.api, target.querySelector('.btn-restart'));
+    await answer(view.api, 'Restart');
+    return { ...view, tab, target, region };
+  };
+
+  it('fills the empty region, and changes it only when the line does', async () => {
+    const { container, api, push, region } = await restart();
+    await push((s) => s.line(FIRST));
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toBe(FIRST);
+    expect(region.className).toBe('restart-progress');
+    const changes = watch(region);
+    await push((s) => s.line(FIRST));
+    await click(api, container.querySelector('.btn-refresh'));
+    expect(changes).toEqual([]);
+    await push((s) => s.line(SECOND));
+    expect(changes).toEqual([SECOND]);
+    await push((s) => s.result({ status: 200, body: {} }));
+  });
+
+  it('puts a line that is already there into the region after it appears', async () => {
+    const { container, api, push, tab, target } = await restart();
+    await push((s) => s.line(FIRST));
+    const name = target.querySelector('h3').textContent;
+    await click(api, [...container.querySelectorAll('button.tab')].find((b) => b.textContent === 'Health'));
+    const seen = onInsert('.service-card [role="status"]');
+    await click(api, tab());
+    const region = [...container.querySelectorAll('.service-card')]
+      .find((c) => c.querySelector('h3').textContent === name).querySelector('[role="status"]');
+    expect(seen.text).toBe('');
+    await vi.waitFor(() => expect(region.textContent).toBe(FIRST));
+    await push((s) => s.result({ status: 200, body: {} }));
+  });
 });
 
 describe('Settings > Stack rollback that waits for a database', () => {
@@ -271,5 +444,121 @@ describe('Settings > Stack rollback that waits for a database', () => {
     await push((s) => s.result({ status: 409, detail: { message: `prometheus was not rolled back, ${HELD}` } }));
     expect(waitRow(container)).toBeNull();
     expect(pageText(container)).toContain(`Rollback failed: prometheus was not rolled back, ${HELD}`);
+  });
+
+  const button = (container) => container.querySelector('button[aria-label="Roll back prometheus"]');
+  const done = { status: 200, body: {
+    service: 'prometheus', image: 'prom/prometheus:v3.14.0', image_id: 'sha256:cccccccccccc3333', verified: true,
+  } };
+
+  it('is still busy, with the latest line, after leaving and coming back', async () => {
+    const { container, api, sent, push } = await rollback();
+    await push((s) => s.line(FIRST));
+    await leaveAndReturn(api, '/settings', () => push((s) => s.line(SECOND)));
+    expect(waitRow(container).textContent).toBe(SECOND);
+    expect(button(container).disabled).toBe(true);
+    expect(button(container).textContent).toBe('Rolling back…');
+    await push((s) => s.result(done));
+    expect(waitRow(container)).toBeNull();
+    expect(button(container).disabled).toBe(false);
+    expect(pageText(container)).toMatch(/prometheus rolled back to/);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('shows once the outcome that arrived while the page was left', async () => {
+    const { container, api, push } = await rollback();
+    await push((s) => s.line(FIRST));
+    await leaveAndReturn(api, '/settings', () => push((s) => s.result(done)));
+    expect(pageText(container)).toMatch(/prometheus rolled back to/);
+    expect(button(container).disabled).toBe(false);
+    await leaveAndReturn(api, '/settings');
+    expect(pageText(container)).not.toMatch(/prometheus rolled back to/);
+  });
+
+  it.each([
+    'prometheus is busy: a stack rollback of prometheus is in progress. Try again when it has finished.',
+    'A stack update or rollback is already running; try again when it finishes',
+  ])('calls "%s" busy, not a failure', async (message) => {
+    const { container, push } = await rollback();
+    await push((s) => s.result({ status: 409, detail: { message } }));
+    expect(container.querySelector('.stack-section .error-banner')).toBeNull();
+    const named = message.includes('prometheus') ? message : `prometheus: ${message}`;
+    expect(container.querySelector('.stack-section .warning-banner').textContent).toBe(`Busy: ${named}`);
+  });
+
+  it('takes the code of a 409 for "busy", whatever its text', async () => {
+    const { container, push } = await rollback();
+    await push((s) => s.result({ status: 409, detail: { message: 'prometheus: wait your turn', code: 'busy' } }));
+    expect(container.querySelector('.stack-section .warning-banner').textContent)
+      .toBe('Busy: prometheus: wait your turn');
+  });
+
+  it('shows every rollback outcome that arrived while the page was left', async () => {
+    await runPageAction('rollback', 'prometheus', async () => { throw new Error('prometheus FAILED'); });
+    await runPageAction('rollback', 'grafana', async () => { throw new Error('grafana FAILED'); });
+    const { container } = await renderPage('/settings');
+    expect([...container.querySelectorAll('.stack-section .error-banner')].map((el) => el.textContent)).toEqual([
+      expect.stringMatching(/^Rollback failed: prometheus FAILED \(finished at /),
+      expect.stringMatching(/^Rollback failed: grafana FAILED \(finished at /),
+    ]);
+  });
+
+  const results = '.stack-section [role="status"][aria-atomic="false"]';
+
+  it('puts an outcome into the region that was already there', async () => {
+    const { container, push } = await rollback();
+    const region = container.querySelector(results);
+    expect(region.textContent).toBe('');
+    await push((s) => s.result(done));
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toMatch(/prometheus rolled back to/);
+  });
+
+  it('puts an outcome that arrived while away into the region after it appears', async () => {
+    const { api, push } = await rollback();
+    let seen;
+    await leaveAndReturn(api, '/settings', async () => {
+      await push((s) => s.result(done));
+      seen = onInsert(results);
+    });
+    expect(seen.text).toBe('');
+    await vi.waitFor(() => expect(seen.region.textContent).toMatch(/prometheus rolled back to/));
+    expect(seen.region.isConnected).toBe(true);
+  });
+
+  it('says the line in a region that was already there, not in the table row', async () => {
+    const { container, push } = await rollback();
+    const region = container.querySelector('.stack-section .rollback-announcer[role="status"]');
+    expect(region.textContent).toBe('');
+    const changes = watch(region);
+    await push((s) => s.line(FIRST));
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toBe(FIRST);
+    expect(waitRow(container).querySelector('[role="status"]')).toBeNull();
+    const seen = changes.length;
+    await push((s) => s.line(FIRST));
+    expect(changes).toHaveLength(seen);
+    await push((s) => s.result(done));
+    expect(region.textContent).toBe('');
+  });
+});
+
+describe('the progress line of a start, on its service card', () => {
+  it('arrives in the region that was already there', async () => {
+    const { container, api, push } = await open('/tools', '/api/services/langfuse/start', {
+      'GET /api/services': () => ({ langfuse: {
+        status: 'stopped', status_detail: null, port: null, image: 'img:1', uptime_seconds: 0,
+        compose_file: 'compose.storage.yml', gpus: [], log_only_reason: null, disabled_reason: null,
+      } }),
+    });
+    const region = container.querySelector('#svc-langfuse [role="status"]');
+    expect(region?.textContent).toBe('');
+    await click(api, container.querySelector('#svc-langfuse input[type="checkbox"]'));
+    await push((s) => s.line(FIRST));
+    expect(region.isConnected).toBe(true);
+    expect(region.textContent).toBe(FIRST);
+    expect(region.className).toBe('service-reason');
+    await push((s) => s.result({ status: 200, body: { status: 'starting', service: 'langfuse' } }));
+    expect(region.textContent).toBe('');
   });
 });

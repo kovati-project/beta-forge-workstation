@@ -139,6 +139,12 @@ if [[ ! -f "$REPO_ROOT/docker/.env" ]] && [[ "$DRY_RUN" == false ]]; then
     exit 1
 fi
 
+# A write of docker/.env that did not finish: no phase may apply a cut-short file.
+# (env_file_complete: lib/env-file.sh, sourced by workstation-host.sh)
+if [[ "$DRY_RUN" == false ]]; then
+    env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+fi
+
 # ── Check /data/ directories exist ───────────────────────────────────────────
 if [[ ! -d /data/models/vllm ]] && [[ "$DRY_RUN" == false ]]; then
     err "/data/models/vllm not found. Run:  sudo bash scripts/setup-storage.sh"
@@ -158,7 +164,8 @@ if [[ "$DRY_RUN" == false ]]; then
         --format '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null | tr -s ' ' || true)
     if [[ -n "${LEGACY// /}" ]]; then
         warn "Containers on docker_default detected — migrating to ai-workstation..."
-        bash "$REPO_ROOT/scripts/migrate-network.sh"
+        bash "$REPO_ROOT/scripts/migrate-network.sh" \
+            || warn "Not every container was migrated (see above); run scripts/migrate-network.sh again later."
     fi
 fi
 

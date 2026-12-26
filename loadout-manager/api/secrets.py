@@ -5,6 +5,7 @@ rotated; third-party credentials in docker/.env are left alone. Rotation follows
 docs/runbooks/rotate-postgres-passwords.md: change the live credential first
 (ALTER ROLE for database passwords), then docker/.env, then RECREATE the
 consumers that are running (`docker compose restart` does not re-read .env).
+Stopped ones are recreated without being started (_recreate_if_stopped).
 """
 
 import asyncio
@@ -14,22 +15,27 @@ import logging
 import os
 import re
 import secrets
+import signal
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
+import anyio
 from fastapi import APIRouter, HTTPException
 
 try:
-    from config import MANAGED_SECRETS
+    from config import BATCH_SERVICES, MANAGED_SECRETS
 except ImportError:
-    from ..config import MANAGED_SECRETS
+    from ..config import BATCH_SERVICES, MANAGED_SECRETS
 from . import compose_deps
+from . import errors
+from . import rotation_times
 from . import service_locks
-from .envfile import (EnvFileError, check_env_values, compose_environment, escape_line,
-                      every_assignment, multiline_values, read_env, read_text, reference_line,
-                      restore, set_env_values)
+from .envfile import (EnvFileError, EnvPendingError, check_env_values, compose_environment,
+                      escape_line, every_assignment, multiline_values, read_env, read_text,
+                      reference_line, refuse_pending, restore, set_env_values)
 from .filecache import FileCache
+from .traced import Traced
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -43,6 +49,7 @@ if not COMPOSE_DIR.exists():
 HOST_COMPOSE_DIR = os.getenv("HOST_COMPOSE_DIR", "")
 
 COMMAND_TIMEOUT = 180  # seconds; `up --force-recreate` of one service
+STOP_GRACE = 10  # seconds a command being stopped gets after SIGTERM, and after SIGKILL
 
 
 # What a failed rotation returns (#356). The RotationError text names
@@ -78,15 +85,147 @@ class RotationError(Exception):
         self.status = status
 
 
+def _signal_group(proc, sig: int) -> None:
+    """Signal a child started with start_new_session=True and all it started:
+    `docker compose` is a plugin process under `docker`, and stopping the CLI
+    alone can leave it running."""
+    pid = getattr(proc, "pid", None)
+    with contextlib.suppress(ProcessLookupError):
+        if pid is None or not hasattr(os, "killpg"):    # Windows has no process groups
+            proc.kill()
+        else:
+            os.killpg(pid, sig)
+
+
+async def _exited(proc) -> None:
+    pipes = (getattr(proc, "stdout", None), getattr(proc, "stderr", None))
+    # to the end, both at once: every process that holds a pipe is gone then, and
+    # a full pipe cannot keep one from exiting
+    await asyncio.gather(*(p.read() for p in pipes if isinstance(p, asyncio.StreamReader)))
+    await proc.wait()
+
+
+async def _terminate(proc) -> None:
+    for sig in (signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
+        _signal_group(proc, sig)
+        try:
+            await asyncio.wait_for(_exited(proc), STOP_GRACE)
+            return
+        except asyncio.TimeoutError:
+            pass
+    logger.warning("A command did not exit after SIGKILL")
+
+
+async def _wait_out(task: asyncio.Future) -> Optional[asyncio.CancelledError]:
+    """Wait for ``task`` to end, however often the caller is cancelled meanwhile.
+    Returns the cancellation that arrived, for the caller to raise."""
+    cancelled = None
+    # shielded from anyio's cancel scopes (a streamed response), which would
+    # otherwise cancel every pass of the loop
+    with anyio.CancelScope(shield=True):
+        while not task.done():
+            try:
+                await asyncio.wait([task])
+            except asyncio.CancelledError as e:
+                cancelled = e
+    return cancelled
+
+
+async def stop_process(proc) -> None:
+    """Stop a child process started with start_process: SIGTERM, then SIGKILL,
+    and return once it has exited. For a caller that goes on to give up a claim
+    or lock on what the command changes, so a cancellation that arrives
+    meanwhile is raised only after the child is gone."""
+    stopping = asyncio.ensure_future(_terminate(proc))
+    cancelled = await _wait_out(stopping)
+    stopping.result()
+    if cancelled is not None:
+        raise cancelled
+
+
+# ── Unfinished docker/.env writes ────────────────────────────────────────────
+# While a write of docker/.env by the host scripts is unfinished the file may be
+# cut short, and nothing is applied or started from it, as the scripts themselves
+# do not (env_file_complete). The routes refuse before they change anything;
+# start_process (and main._run_blocking) refuse the command itself, so a new path
+# cannot miss it. Stopping is allowed: it applies nothing, and it is what an
+# operator may need to do meanwhile. A compose `down` still reads the file, and a
+# cut anywhere in it can make compose reject it, so it can fail by itself; a
+# Docker SDK stop does not.
+# tests/test_env_pending.py lists the places that launch a process.
+
+# The `docker compose` subcommands that stay: the read-only ones, and the stops.
+# Anything else is refused, a subcommand nobody has thought about yet included.
+_COMPOSE_ALLOWED = frozenset({"config", "down", "events", "images", "kill", "logs", "ls", "port",
+                              "ps", "stop", "top", "version"})
+_COMPOSE_VALUE_FLAGS = frozenset({"--ansi", "--env-file", "--file", "--parallel", "--profile",
+                                  "--progress", "--project-directory", "--project-name",
+                                  "-f", "-p"})
+# plain `docker` verbs that start a container
+_DOCKER_STARTS = frozenset({"create", "restart", "run", "start", "unpause"})
+
+
+def starts_containers(argv) -> bool:
+    """Whether a command applies a stack or starts a container."""
+    args = [str(a) for a in argv]
+    if not args or args[0] != "docker":
+        return False
+    args = args[1:]
+    if args[:1] == ["container"]:
+        args = args[1:]
+    if args[:1] != ["compose"]:
+        return bool(args) and args[0] in _DOCKER_STARTS
+    i = 1
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in _COMPOSE_VALUE_FLAGS else 1
+    return i >= len(args) or args[i] not in _COMPOSE_ALLOWED
+
+
+def refuse_if_env_pending(argv=None) -> None:
+    """EnvPendingError (a 409, api/errors.py) while a write of docker/.env is
+    unfinished: with ``argv`` only for a command that starts_containers, without
+    it for a caller about to do such a thing."""
+    if argv is None or starts_containers(argv):
+        refuse_pending(ENV_FILE)
+
+
+async def start_process(*argv: str, env_gate: bool = True, **kwargs):
+    """asyncio.create_subprocess_exec in a session of its own, for a command the
+    caller stops with stop_process.
+
+    The child runs before create_subprocess_exec returns (it still has its pipes
+    to connect), and can have started the compose plugin by then. Cancelled
+    there, asyncio kills the child alone and leaves the plugin running, and the
+    caller has no process to stop. So the start is finished first, and a
+    cancellation that arrived meanwhile is raised once all of it is stopped.
+
+    Raises EnvPendingError, having started nothing, for a command that applies a
+    stack or starts a container while docker/.env may be cut short. ``env_gate``
+    False is for a helper container that applies no stack and is needed then too
+    (api/backup.py)."""
+    if env_gate:
+        refuse_if_env_pending(argv)
+    starting = asyncio.ensure_future(
+        asyncio.create_subprocess_exec(*argv, start_new_session=True, **kwargs))
+    cancelled = await _wait_out(starting)
+    if cancelled is None:
+        return starting.result()
+    if not starting.cancelled() and starting.exception() is None:
+        await stop_process(starting.result())
+    raise cancelled
+
+
 async def _run(argv: List[str], stdin: Optional[str] = None,
                env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
-    """Run a command, return (exit code, combined output). Never raises.
+    """Run a command, return (exit code, combined output). Raises only when
+    cancelled, after the command has been stopped (stop_process), and
+    EnvPendingError for one start_process refuses.
     ``env`` replaces the process environment when given (None inherits, except
     for `docker compose`: see compose_env)."""
     if env is None and argv[:2] == ["docker", "compose"]:
         env = compose_env()
     try:
-        proc = await asyncio.create_subprocess_exec(
+        proc = await start_process(
             *argv,
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
@@ -99,16 +238,17 @@ async def _run(argv: List[str], stdin: Optional[str] = None,
         out, _ = await asyncio.wait_for(
             proc.communicate(stdin.encode() if stdin is not None else None), COMMAND_TIMEOUT)
     except asyncio.TimeoutError:
-        proc.kill()
-        # Reap it: without the wait the killed CLI stays a zombie and its
-        # transport is left for the event loop to clean up (#289).
-        try:
-            await asyncio.wait_for(proc.wait(), 10)
-        except (asyncio.TimeoutError, ProcessLookupError):
-            pass
+        # Also reaps it: else the killed CLI stays a zombie and its transport is
+        # left for the event loop to clean up (#289).
+        await stop_process(proc)
         # Killing the CLI does not stop what it asked the Docker daemon to do.
         return 124, (f"timed out after {COMMAND_TIMEOUT}s; the docker operation "
                      f"may still complete")
+    except asyncio.CancelledError:
+        # The caller releases its claims and locks as this goes up: not while the
+        # command is still running and changing what they protect.
+        await stop_process(proc)
+        raise
     return proc.returncode, (out or b"").decode(errors="replace").strip()
 
 
@@ -227,8 +367,111 @@ def _blank_url_credentials(m: re.Match) -> str:
     return "://".join(parts)
 
 
-def redactor() -> Callable[[str], str]:
-    """redact() with the secret values read once, for many lines in a row."""
+def _sub(pattern: "re.Pattern", repl, text):
+    """pattern.sub(repl, text), for a str or a traced.Traced."""
+    return pattern.sub(repl, text) if isinstance(text, str) else text.sub(pattern, repl)
+
+
+def _spans(text: str, forms: List[str]) -> Tuple[List[Tuple[int, int]], List[str]]:
+    """The (start, end) of everything any of ``forms`` covers in ``text``, and the
+    forms to replace one after another: those in it, and those with a `*`, which
+    can also match a "***" put in. Occurrences that overlap are one span; those
+    that only touch stay apart, a "***" each. Linear in the text for each form:
+    of the occurrences that overlap one, only the last is looked at."""
+    found, to_replace = [], []
+    for form in forms:
+        at = text.find(form)
+        if at >= 0 or "*" in form:
+            to_replace.append(form)
+        while at >= 0:
+            start = last = at
+            while last >= 0:
+                end = last + len(form)
+                last = text.rfind(form, last + 1, end + len(form) - 1)
+            found.append((start, end))
+            at = text.find(form, end)
+    spans: List[Tuple[int, int]] = []
+    for start, end in sorted(found):
+        if spans and start < spans[-1][1]:
+            spans[-1] = (spans[-1][0], max(end, spans[-1][1]))
+        else:
+            spans.append((start, end))
+    return spans, to_replace
+
+
+def _blank_spans(text, spans: List[Tuple[int, int]]):
+    """``text``, a str or a traced.Traced, with "***" for each of ``spans``."""
+    if not isinstance(text, str):
+        return text.edit((start, end, "***") for start, end in spans)
+    kept, done = [], 0
+    for start, end in spans:
+        kept.append(text[done:start])
+        done = end
+    kept.append(text[done:])
+    return "***".join(kept)
+
+
+def in_turn(text, forms: List[str]):
+    """``text``, a str or a traced.Traced, with one form replaced after another."""
+    for form in forms:
+        text = text.replace(form, "***")
+    return text
+
+
+def _same(a, b) -> bool:
+    """Whether two str, or two traced.Traced, show the same of the same places."""
+    return a == b if isinstance(a, str) else (a.text, a.at) == (b.text, b.at)
+
+
+def blank_forms(text, forms: List[str], rules: Callable, longest: Optional[int] = None,
+                more: List[str] = ()):
+    """``rules(text)`` with all that any of ``forms`` covers in ``text`` blanked.
+    Nothing is shown that ``rules`` would not show with the forms replaced one
+    after another, in their order. No form is empty; ``text`` is a str or a
+    traced.Traced, and ``rules`` takes either. ``more`` are forms that ``rules``
+    looks for itself: they are blanked as the others are, in the text as it
+    came, before it reads it.
+
+    Where forms overlap, that can take a second reading with tracked positions,
+    which costs time and memory: a ``text`` longer than ``longest`` is then all
+    "***"."""
+    # Every form is looked for in the text as it came: replaced one after
+    # another, one form breaks the match of another that overlaps it.
+    string = text if isinstance(text, str) else text.text
+    spans, turn_forms = _spans(string, forms)
+    if more:
+        spans = _spans(string, [*forms, *more])[0]
+    covered, turns = _blank_spans(text, spans), in_turn(text, turn_forms)
+    if _same(covered, turns):
+        return rules(covered)
+    # Forms overlap. What rules() blanks depends on what is blanked before it,
+    # so hide as well what it leaves hidden after one form at a time. That is
+    # nothing more where it changes nothing then, unless a form with a `*` took
+    # a "***" put in along.
+    read = turns if isinstance(text, str) else turns.text
+    if rules(read) == read and not any("*" in form for form in turn_forms):
+        return rules(covered)
+    # ``turns`` still holds ``more``: without an overlap rules() blanks them
+    # there, and the two come out the same
+    if more:
+        now = rules(covered)
+        if _same(now, rules(turns)):
+            return now
+    if longest is not None and len(string) > longest:
+        return _blank_spans(text, [(0, len(string))])
+    probe = Traced.of(string, bytearray(len(string)))
+    out = rules(_blank_spans(probe, spans))
+    shown = set(rules(in_turn(probe, turn_forms)).at)
+    gone = [at >= 0 and at not in shown for at in out.at]
+    result = out if isinstance(text, str) else rules(covered)      # the same text
+    if True in gone:
+        result = result.blank(gone)
+    return result.text if isinstance(text, str) else result
+
+
+def known_secrets() -> Tuple[List[str], Callable]:
+    """The forms of the secret values, longest first, and the rules that read a
+    text for what else to blank in it: what redact() is made of."""
     forms, fragments = set(), set()
     for v in _secret_values():
         # as it is, as compose writes it back (`$$`, quoted, URL-encoded), and
@@ -242,14 +485,24 @@ def redactor() -> Callable[[str], str]:
         names = "|".join(map(re.escape, sorted(fragments, key=len, reverse=True)))
         unset = re.compile(rf'(The \\?")(?:{names})(\\?" variable)')
 
-    def apply(text: str) -> str:
-        for form in ordered:
-            text = text.replace(form, "***")
+    # rules() and redactor()'s apply() are also given a traced.Traced
+    # (receiver_mask): change ``text`` only with its replace(), sub() and edit()
+    def rules(text):
         if unset:
-            text = unset.sub(r"\1***\2", text)
-        text = _URL.sub(_blank_url_credentials, text)
-        text = _SIGNATURE_PARAM.sub(r"\1***", text)
-        return _YAML_VALUE.sub(_blank_value, _NAMED_VALUE.sub(_blank_value, text))
+            text = _sub(unset, r"\1***\2", text)
+        text = _sub(_URL, _blank_url_credentials, text)
+        text = _sub(_SIGNATURE_PARAM, r"\1***", text)
+        return _sub(_YAML_VALUE, _blank_value, _sub(_NAMED_VALUE, _blank_value, text))
+
+    return ordered, rules
+
+
+def redactor() -> Callable[[str], str]:
+    """redact() with the secret values read once, for many lines in a row."""
+    forms, rules = known_secrets()
+
+    def apply(text: str) -> str:
+        return blank_forms(text, forms, rules)
 
     return apply
 
@@ -269,9 +522,14 @@ _redactor_cache = FileCache()       # a log stream asks once per line
 LOG_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d) ")
 
 
+def cached_redactor() -> Callable[[str], str]:
+    """redactor(), kept while docker/.env is unchanged."""
+    return _redactor_cache.get([ENV_FILE], redactor)
+
+
 def redact_log(text: str) -> str:
     """redact() line by line, keeping line endings and docker timestamps."""
-    apply = _redactor_cache.get([ENV_FILE], redactor)
+    apply = cached_redactor()
     lines = []
     for line in text.splitlines(keepends=True):
         stamp = LOG_STAMP.match(line)
@@ -300,13 +558,12 @@ def _redact_psql(out: str, *values: str) -> str:
     """psql echoes the failing statement (`LINE 1: ... PASSWORD '<new>'`), so its
     output is not safe to log or return as is. Drop the echoed context lines,
     blank any PASSWORD literal (to the end of its line, in case psql cut the
-    closing quote), and blank the given password values wherever they appear."""
+    closing quote), and blank the given password values wherever they appear, as
+    they are and with their quotes doubled, also where these overlap."""
     lines = [l for l in out.splitlines() if not _PSQL_CONTEXT.match(l)]
     text = _PASSWORD_LITERAL.sub(r"\1'***'", "\n".join(lines))
-    for v in values:
-        if v:
-            text = text.replace(v.replace("'", "''"), "***").replace(v, "***")
-    return text
+    forms = [form for v in values if v for form in (v.replace("'", "''"), v)]
+    return blank_forms(text, forms, lambda t: t)
 
 
 async def _set_role_password(container: str, user: str, db: str, role: str, value: str):
@@ -351,108 +608,34 @@ def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
 HELD_BACK = "held back"
 
 
-# The docker/.env key behind each Redis of db_gate.WAIT_ONLY. Both containers get
-# it as REDISCLI_AUTH (compose.auth.yml, compose.agentic.yml).
-REDIS_PASSWORD_KEYS = {"authentik-redis": "AUTHENTIK_REDIS_PASSWORD",
-                       "dify-redis": "DIFY_REDIS_PASSWORD"}
-
-
-async def _has_old_password(container: str) -> bool:
-    """True when the Redis ``container`` was created with another password than
-    docker/.env has now, say after a recreate that failed in an earlier operation.
-    False when that cannot be told (not a Redis, no container, no REDISCLI_AUTH,
-    or a value in docker/.env that only compose can resolve). The output of the
-    inspect holds the password: it is never logged."""
-    key = REDIS_PASSWORD_KEYS.get(container)
-    if key is None:
-        return False
-    try:
-        want = read_env(ENV_FILE).get(key)
-        if not want or reference_line(ENV_FILE, key) or escape_line(ENV_FILE, key):
-            return False
-    except (OSError, UnicodeError):
-        return False
-    rc, out = await _run(["docker", "inspect", "--format", "{{json .Config.Env}}", container])
-    if rc != 0:
-        return False
-    try:
-        env = dict(item.partition("=")[::2] for item in json.loads(out))
-    except (ValueError, TypeError, AttributeError):
-        return False
-    return "REDISCLI_AUTH" in env and env["REDISCLI_AUTH"] != want
-
-
-async def _why_held(compose_file: str, service: str, unhealthy: Set[str],
-                    not_recreated: Set[str]) -> Tuple[Optional[str], List[str]]:
-    """(why ``service`` must not be recreated now, or None; the Redis containers
-    that have to be recreated before it). Waits for the databases and Redis it
-    depends on (db_gate); one that does not get healthy goes into ``unhealthy``
-    and is not waited for again by the same operation."""
-    from . import db_gate  # db_gate imports this module
-
-    containers = db_gate.dependencies(COMPOSE_DIR, compose_file, service)
-    reasons, stale = [], []
-    for c in containers:
-        # A healthy Redis that was not recreated still has the old password.
-        if c in not_recreated:
-            reasons.append(f"because {c}, which it depends on, was not recreated")
-        elif await _has_old_password(c):
-            reasons.append(f"because {c}, which it depends on, still has another password "
-                           f"than docker/.env")
-        else:
-            continue
-        stale.append(c)
-    check = [c for c in containers if c not in unhealthy and c not in stale]
-    healthy = await asyncio.gather(*(db_gate.wait_healthy(c, logger.info) for c in check))
-    unhealthy.update(c for c, ok in zip(check, healthy) if not ok)
-    blocked = [c for c in containers if c in unhealthy and c not in stale]
-    if blocked:
-        reasons.append(db_gate.why_held(blocked))
-    return (", and ".join(reasons) or None), stale
-
-
-def _how_to_recreate(compose_file: str, service: str, first: List[str]) -> str:
-    """What the operator does about a held back ``service``; ``first`` are the Redis
-    containers that must be recreated before it (else it would get a password
-    its Redis does not have)."""
-    from . import db_gate, stack  # both import this module
-
-    before = [s for f, s in sorted(db_gate.WAIT_ONLY)
-              if f == compose_file and db_gate.container_of(COMPOSE_DIR, f, s) in first]
-    if not before:
-        return (f"recreate it (Operations > Restart, or on the host: "
-                f"{stack.recreate_command(compose_file, service)})")
-    order = [*before, service]
-    commands = " && ".join(stack.recreate_command(compose_file, s) for s in order)
-    return (f"recreate {' and '.join(first)} first and only then {service} (Operations > "
-            f"Restart, in this order: {', '.join(order)}; or on the host: {commands})")
-
-
 async def _still_busy(compose_file: str, service: str, running: str,
                       not_recreated: Set[str]) -> Dict:
     """The held back result for a service that stayed busy. What to do about it
-    says "Redis first" like any other held back one (_how_to_recreate)."""
+    says "Redis first" like any other held back one (_host_hint)."""
     from . import db_gate  # db_gate imports this module
 
     first = [c for c in db_gate.dependencies(COMPOSE_DIR, compose_file, service)
-             if c in not_recreated or await _has_old_password(c)]
+             if c in not_recreated or await db_gate.has_old_password(c)]
     logger.warning("%s not recreated, %s still in progress on it", service, running)
     return {"service": service, "status": HELD_BACK,
             "detail": f"not recreated, {running} was still in progress on it after "
-                      f"{COMMAND_TIMEOUT}s. If it is running it still has the old value; once "
-                      f"that has finished, {_how_to_recreate(compose_file, service, first)}"}
+                      f"{COMMAND_TIMEOUT}s. Its container may still have the old value; once "
+                      f"that has finished, "
+                      f"{await _host_hint(compose_file, service, first, claimed=False)}"}
 
 
 async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) -> List[Dict]:
-    """Recreate the running ones of ``consumers`` ((compose file, service, compose
-    profile)) so they pick up a new value, one result each. What depends on a
-    database or Redis that is not healthy, or that could not be recreated here, is
-    held back: it keeps running with the old value and the result says so.
+    """Recreate ``consumers`` ((compose file, service, compose profile)) so they
+    pick up a new value, one result each. What runs, or is restarting, is applied;
+    what depends on a database or Redis that is not healthy, or that could not be
+    recreated here, is held back: it keeps running with the old value and the
+    result says so. db_gate.held_back decides, as for every other path that applies
+    a service. What is stopped stays stopped (_recreate_if_stopped).
 
     The new value is already saved, so a service another action is running on is
     waited for, not refused (api/service_locks.py), and held back only if it stays
     busy. The claim covers the "is it running" check, the database wait and the
-    `up`, so a stop cannot slip in between and be undone."""
+    `up`, so a stop or start cannot slip in between and be undone."""
     from . import db_gate  # db_gate imports this module
 
     unhealthy, not_recreated, results = set(), set(), []
@@ -471,6 +654,13 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
             try:
                 result = await _recreate_if_running(compose_file, service, profile,
                                                     unhealthy, not_recreated)
+            except EnvPendingError as e:
+                logger.warning("%s not recreated: %s", service, e)
+                hint = await _host_hint(compose_file, service, [])
+                result = {"service": service, "status": HELD_BACK,
+                          "detail": f"not recreated, because a write of docker/.env did not "
+                                    f"finish. Its container still has the old value; resolve "
+                                    f"that write first, then {hint}"}
             finally:
                 release()
         if result["status"] in ("error", HELD_BACK):
@@ -479,25 +669,35 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
     return results
 
 
+def _ps_failed(service: str, rc: int, out: str) -> Dict:
+    logger.error("compose ps %s failed (exit %s): %s", service, rc, log_tail(out))
+    return {"service": service, "status": "error",
+            "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
+
+
 async def _recreate_if_running(compose_file: str, service: str, profile: Optional[str] = None,
                                unhealthy: Optional[Set[str]] = None,
                                not_recreated: Optional[Set[str]] = None) -> Dict:
     """Recreate a running consumer so it picks up the new value, once what it
-    depends on allows it (_why_held). A stopped one is left stopped."""
-    rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", "--status", "running", service])
+    depends on allows it (db_gate.held_back). One in a restart loop counts as
+    running: the old value may be why it loops. A stopped one is left stopped
+    (_recreate_if_stopped)."""
+    from . import db_gate  # db_gate imports this module
+
+    rc, out = await _run(_compose(compose_file, profile)
+                         + ["ps", "-q", "--status", "running", "--status", "restarting", service])
     if rc != 0:
-        logger.error("compose ps %s failed (exit %s): %s", service, rc, log_tail(out))
-        return {"service": service, "status": "error",
-                "detail": f"docker compose ps failed (exit {rc}); see the loadout-manager log"}
+        return _ps_failed(service, rc, out)
     if not out:
-        return {"service": service, "status": "not running"}
-    why, first = await _why_held(compose_file, service,
-                                 set() if unhealthy is None else unhealthy, not_recreated or set())
-    if why:
-        logger.warning("%s not recreated, %s", service, why)
+        return await _recreate_if_stopped(compose_file, service, profile, not_recreated or set())
+    held = await db_gate.held_back(COMPOSE_DIR, compose_file, service, logger.info,
+                                   unhealthy, not_recreated or set())
+    if held:
+        logger.warning("%s not recreated, %s", service, held.why)
+        hint = db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, held.first)
         return {"service": service, "status": HELD_BACK,
-                "detail": f"not recreated, {why}. It still runs with the old value; once that is "
-                          f"fixed, {_how_to_recreate(compose_file, service, first)}"}
+                "detail": f"not recreated, {held.why}. It still runs with the old value; once "
+                          f"that is fixed, {hint}"}
     rc, out = await _run(_compose(compose_file, profile)
                          + ["up", "-d", *deps_flag(compose_file, service), "--force-recreate", service],
                          env=active_profile_env())
@@ -511,6 +711,62 @@ async def _recreate_if_running(compose_file: str, service: str, profile: Optiona
         return {"service": service, "status": "error",
                 "detail": f"docker compose up failed (exit {rc}); see the loadout-manager log"}
     return {"service": service, "status": "recreated"}
+
+
+async def _recreate_if_stopped(compose_file: str, service: str, profile: Optional[str],
+                               not_recreated: Set[str]) -> Dict:
+    """A stopped container keeps the environment it was created with, so starting
+    it (Tools, `docker start` in the host scripts) would bring the old value back.
+    It is recreated and not started; a service with no container gets none.
+
+    No database is waited for, since nothing starts. It is held back while a Redis
+    it depends on still has the old password, which the old container matches. A
+    batch job's container is kept, as its log is what the last run left."""
+    from . import db_gate  # db_gate imports this module
+
+    rc, out = await _run(_compose(compose_file, profile)
+                         + ["ps", "-q", "--status", "exited", "--status", "created", service])
+    if rc != 0:
+        return _ps_failed(service, rc, out)
+    if not out:
+        return {"service": service, "status": "not running"}
+    if service in BATCH_SERVICES:
+        logger.warning("%s is stopped and was not recreated, to keep its logs", service)
+        return {"service": service, "status": "not running",
+                "detail": "stopped, and not recreated so that its logs are kept. Its container "
+                          "still has the old value: recreate it before it runs again"}
+    first = [c for c in db_gate.dependencies(COMPOSE_DIR, compose_file, service)
+             if c in not_recreated or await db_gate.has_old_password(c)]
+    if first:
+        logger.warning("%s (stopped) not recreated, %s still has the old password",
+                       service, " and ".join(first))
+        hint = await _host_hint(compose_file, service, first)
+        return {"service": service, "status": HELD_BACK,
+                "detail": f"not recreated, because {' and '.join(first)}, which it depends on, "
+                          f"still has the old password. It is stopped, and starting it as it is "
+                          f"brings the old value back. Once that is fixed, {hint}"}
+    rc, out = await _run(_compose(compose_file, profile)
+                         + ["up", "--no-start", "--no-deps", "--force-recreate", service],
+                         env=active_profile_env())
+    if rc != 0:
+        logger.error("recreate of the stopped %s failed (exit %s): %s", service, rc, log_tail(out))
+        why = (f"timed out after {COMMAND_TIMEOUT}s and may still complete" if rc == 124
+               else f"failed (exit {rc}); see the loadout-manager log")
+        return {"service": service, "status": "error",
+                "detail": f"it is stopped, and docker compose up --no-start {why}. Check that it "
+                          f"was recreated before starting it: the old container has the old value"}
+    return {"service": service, "status": "recreated",
+            "detail": "it was stopped: recreated, not started"}
+
+
+async def _host_hint(compose_file: str, service: str, first: List[str],
+                     claimed: bool = True) -> str:
+    """db_gate.how_to_recreate for a ``service`` that was not recreated, by what
+    each container is now. ``claimed``: see db_gate.with_states."""
+    from . import db_gate  # db_gate imports this module
+
+    looked = await db_gate.with_states(COMPOSE_DIR, compose_file, service, first, claimed)
+    return db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, looked)
 
 
 async def _db_container_state(container: str) -> str:
@@ -534,6 +790,8 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     # reader does not take, which would leave no old password to roll back to.
     try:
         check_env_values(ENV_FILE, [key])
+    except EnvPendingError:
+        raise
     except EnvFileError as e:
         # 409 like a config or setup write refused for the same reason
         raise RotationError(str(e), public=ROTATION_ENV_UNSAFE, status=409)
@@ -628,6 +886,13 @@ def _consumers(keys: List[str]) -> List[Tuple[str, str, None]]:
     return seen
 
 
+def _all_recreated(keys: List[str], services: List[Dict]) -> List[str]:
+    """The ``keys`` none of whose consumers was left with the old value."""
+    behind = {s["service"] for s in services if s["status"] in ("error", HELD_BACK)}
+    return [k for k in keys
+            if behind.isdisjoint(svc for _, svc in MANAGED_SECRETS[k]["recreate"])]
+
+
 # The loadout manager's entry-point module (profiles, state, the switch/rotation
 # slot). main.py binds itself here when it is imported, so this package does not
 # import it by name: the module may be `main` or `__main__`, and an `import main`
@@ -669,11 +934,9 @@ def _claim_rotation():
     """
     m = _main()
     if m.state["switching"]:
-        raise HTTPException(status_code=409,
-                            detail="a profile switch is in progress; retry when it finishes")
+        raise errors.busy("a profile switch is in progress; retry when it finishes")
     if not m._claim_rotation():
-        raise HTTPException(status_code=409,
-                            detail="a secret rotation is already in progress; retry when it finishes")
+        raise errors.busy("a secret rotation is already in progress; retry when it finishes")
 
 
 @contextlib.contextmanager
@@ -686,8 +949,7 @@ def outside_switch(label: str):
     await between any check of the state and the `with`."""
     m = _main()
     if not m._claim_maintenance(label):
-        raise HTTPException(status_code=409,
-                            detail="a profile switch is in progress; retry when it finishes")
+        raise errors.busy("a profile switch is in progress; retry when it finishes")
     try:
         yield
     finally:
@@ -704,12 +966,20 @@ def _require_env_file():
 
 @router.get("/secrets")
 async def list_secrets() -> Dict:
-    """Platform-managed secrets present in docker/.env (names only, never values)."""
+    """Platform-managed secrets present in docker/.env (names only, never values).
+
+    ``last_rotated`` is the UTC time of the last rotation through this API, and
+    ``all_services_recreated`` whether every service using the secret was then
+    recreated. Without a record both are null and ``rotation_record`` is
+    "not_recorded", which does not mean never rotated (api/rotation_times.py)."""
     env = read_env(ENV_FILE)
+    rotations = rotation_times.load()
     return {"secrets": [
         {
             "key": key,
-            "last_rotated": None,  # not tracked
+            "last_rotated": rotations.get(key, {}).get("at"),
+            "rotation_record": "recorded" if key in rotations else "not_recorded",
+            "all_services_recreated": rotations.get(key, {}).get("all_services_recreated"),
             "affects": [svc for _, svc in spec["recreate"]],
             "rotatable": spec["rotate"] is None,
             "note": spec["rotate"],
@@ -726,6 +996,7 @@ async def rotate_secret(key: str) -> Dict:
         raise HTTPException(status_code=400, detail=f"{key} is not a platform-managed secret")
     if spec["rotate"] is not None:
         raise HTTPException(status_code=409, detail=f"{key} cannot be rotated: {spec['rotate']}")
+    refuse_if_env_pending()
     _require_env_file()
     _claim_rotation()
     try:
@@ -734,7 +1005,10 @@ async def rotate_secret(key: str) -> Dict:
         except RotationError as e:
             logger.exception("rotating %s failed: %s", key, e)
             raise HTTPException(status_code=e.status, detail=e.public)
+        # before the recreate, which takes minutes: the value has changed already
+        at = rotation_times.record_rotated(key)
         services = await recreate_consumers(_consumers([key]))
+        rotation_times.record_recreated({k: at for k in _all_recreated([key], services)})
     finally:
         _main()._release_rotation()
 
@@ -752,11 +1026,13 @@ async def rotate_secret(key: str) -> Dict:
 @router.post("/secrets/rotate-all")
 async def rotate_all_secrets() -> Dict:
     """Rotate every rotatable platform-managed secret present in docker/.env."""
+    refuse_if_env_pending()
     _require_env_file()
     _claim_rotation()
     try:
         env = read_env(ENV_FILE)
         rotated, failed, skipped, not_deployed = [], [], [], []
+        recorded = {}           # key -> rotation_times.record_rotated()
         for key, spec in MANAGED_SECRETS.items():
             if key not in env:
                 continue
@@ -768,10 +1044,16 @@ async def rotate_all_secrets() -> Dict:
                     if container not in not_deployed:
                         not_deployed.append(container)
                 rotated.append(key)
+                recorded[key] = rotation_times.record_rotated(key)
+            except EnvPendingError as e:       # a host write failed since the check above
+                logger.error("rotating %s refused: %s", key, e)
+                failed.append({"key": key, "detail": str(e)})
             except RotationError as e:
                 logger.exception("rotating %s failed: %s", key, e)
                 failed.append({"key": key, "detail": e.public})
         services = await recreate_consumers(_consumers(rotated))
+        rotation_times.record_recreated(
+            {k: recorded[k] for k in _all_recreated(rotated, services)})
     finally:
         _main()._release_rotation()
 

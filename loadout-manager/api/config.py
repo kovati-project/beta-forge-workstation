@@ -14,7 +14,8 @@ except ImportError:
 
 from . import access as api_access
 from . import secrets as secrets_api  # owns ENV_FILE
-from .envfile import EnvFileError, EnvValueError, read_env, set_env_values
+from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal, read_env,
+                      reference_line, set_env_values)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -40,14 +41,15 @@ def _compose_file(service: str):
 
 
 async def _recreate_services(service_names: List[str]) -> List[Dict]:
-    """Recreate the affected services that are running, so they re-read docker/.env.
+    """Recreate the affected services, so they re-read docker/.env.
 
     `docker compose restart` keeps the container's old environment, so it is not
     used. Same code as secret rotation (secrets.recreate_consumers): a running
     service is recreated with `up -d --force-recreate --no-deps`, the result is
     awaited and its exit code checked, and one whose database or Redis is not
     healthy is held back. A stopped service (including a GPU or profile service
-    that is simply not in the active loadout) is NOT started.
+    that is simply not in the active loadout) is NOT started: its container is
+    recreated so that a later start does not bring the old value back.
     """
     results, consumers = [], []
     for svc in service_names:
@@ -110,6 +112,16 @@ VALIDATORS: Dict[str, Callable[[str], Optional[str]]] = {
 }
 
 
+def _write_value(key: str, value: str) -> None:
+    """Write a setting so that compose takes it literally (envfile.literal). The
+    form is filled with the value as docker/.env has it, so one that refers to a
+    variable and comes back unchanged is left as it is."""
+    env_file = secrets_api.ENV_FILE
+    if value == read_env(env_file).get(key) and reference_line(env_file, key):
+        return
+    set_env_values(env_file, {key: literal(value)})
+
+
 def _validate_value(key: str, value: str) -> None:
     """400 for a value the key cannot take."""
     check = VALIDATORS.get(key)
@@ -148,16 +160,20 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
                             detail=f"{key} must be one of: {', '.join(allowed)}")
 
     affects = CONFIG_SCHEMA_MAP[key]["affects"]
+    # before the write: a value that is written already recreates without one
+    secrets_api.refuse_if_env_pending()
     # Refused (409, nothing saved) while a profile switch runs; a switch is
     # refused while this recreates.
     with secrets_api.outside_switch(f"a config update ({key})"):
         try:
-            set_env_values(secrets_api.ENV_FILE, {key: body.value})
+            _write_value(key, body.value)
+        except EnvPendingError:
+            raise
         except EnvFileError as e:          # names keys and lines only, never a value
             logger.error("config %s: %s", key, e)
             raise HTTPException(status_code=400 if isinstance(e, EnvValueError) else 409,
                                 detail=str(e))
-        except OSError as e:
+        except OSError:
             logger.exception("Failed to update .env for %s", key)
             raise HTTPException(status_code=500, detail="Failed to update docker/.env; see the loadout-manager log")
         services = await _recreate_services(affects) if affects else []

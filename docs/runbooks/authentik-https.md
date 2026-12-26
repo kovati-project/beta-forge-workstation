@@ -55,7 +55,7 @@ new name too. Otherwise the browser shows the same warning it shows for
 ### 2. Host: deploy the Caddyfile and reload Caddy
 
 ```bash
-cd ~/share/src/beta-workstation      # the repo checkout on the host (see host-pull-migration.md)
+cd ~/share/src/beta-workstation      # the repo checkout on the host (see scripts/README.md, "Deployment model")
 git pull
 
 # Optional: validate first, without touching the live config

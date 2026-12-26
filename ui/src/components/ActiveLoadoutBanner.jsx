@@ -2,10 +2,11 @@ import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
-import { errorDetail } from '../utils/apiErrors';
+import { apiError, busyText } from '../utils/apiErrors';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
 import { Tag } from './Tag';
+import { switchPhaseText } from '../utils/switchPhase';
 import './ActiveLoadoutBanner.css';
 
 function formatTimeSince(timestamp) {
@@ -25,16 +26,6 @@ function formatTimeSince(timestamp) {
   }
   return `${days}d ago`;
 }
-
-// /status `phase` (loadout-manager SWITCH_PHASES): the step a switch or stop is on.
-const PHASE_TEXT = {
-  pulling: 'downloading images (the running loadout keeps serving)',
-  stopping: 'stopping services',
-  checking_vram: 'checking free VRAM',
-  starting: 'starting services',
-  cleaning_up: 'start failed: stopping what was started',
-  rolling_back: 'start failed: restarting the previous loadout',
-};
 
 export function ActiveLoadoutBanner() {
   const navigate = useNavigate();
@@ -59,8 +50,10 @@ export function ActiveLoadoutBanner() {
     try {
       const response = await fetch('/stop', { method: 'POST' });
       if (!response.ok) {
-        const detail = await errorDetail(response, `HTTP ${response.status}`);
-        notify(`Failed to stop services: ${detail}`, { kind: 'error' });
+        const error = await apiError(response, `HTTP ${response.status}`);
+        const busy = busyText(error);
+        if (busy) notify(busy, { kind: 'warning' });
+        else notify(`Failed to stop services: ${error.message}`, { kind: 'error' });
       }
     } catch (error) {
       notify(`Error stopping services: ${error.message}`, { kind: 'error' });
@@ -70,11 +63,17 @@ export function ActiveLoadoutBanner() {
     }
   };
 
+  // The /status poll is failing: what the banner shows is from the last good one.
+  const stale = state.statusError ? (
+    <Unavailable what="active loadout refresh" reason={`${state.statusError}. This is the last status received.`} />
+  ) : null;
+
   // Checked first: a switch from "no profile" (or a stop) is still a switch.
   if (state.switching) {
     return (
       <div className="loadout-banner loadout-banner-switching">
         <div className="loadout-banner-content">
+          {stale}
           <div className="loadout-switching-header">
             <span className="loadout-switching-icon">⟳</span>
             <span>
@@ -82,7 +81,7 @@ export function ActiveLoadoutBanner() {
             </span>
           </div>
           <div className="loadout-switching-desc">
-            {PHASE_TEXT[state.phase] || 'stopping services → draining VRAM → starting services'}
+            {switchPhaseText(state.phase, { loadoutRunning: Boolean(state.activeProfile) })}
           </div>
           <div className="loadout-progress-bar">
             <div className="loadout-progress-fill"></div>
@@ -127,6 +126,7 @@ export function ActiveLoadoutBanner() {
     <div className="loadout-banner">
       <div className="loadout-banner-content">
         <div className="loadout-banner-title">ACTIVE LOADOUT</div>
+        {stale}
         
         <div className="loadout-profile-name">{state.activeProfile}</div>
         

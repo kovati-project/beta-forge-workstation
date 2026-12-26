@@ -4,6 +4,25 @@
 # Run on the workstation as kasemo.
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase04.sh [-h|--help]
+
+Deploys Phase 04, image inference: starts rembg. When ComfyUI is running (the
+image-studio loadout) without ComfyUI-Manager, installs that and restarts it. Runs
+setup-storage-phase04.sh if the /data directories are missing, and removes a
+stopped comfyui or rembg container left by another compose project.
+
+Environment:
+  PHASE04_REMBG_TIMEOUT    seconds to wait for rembg (default 180)
+  PHASE04_COMFYUI_TIMEOUT  seconds to wait for ComfyUI after a restart (default 300)
+  REMOVE_ORPHAN_FORCE=1    also remove such a container while it is running
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
@@ -17,6 +36,9 @@ REMBG_TIMEOUT="${PHASE04_REMBG_TIMEOUT:-180}"
 
 echo "=== Phase 04: Image Inference Deploy ==="
 echo ""
+
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # ── Verify compose file exists ────────────────────────────────────────────────
 if [[ ! -f "$REPO_ROOT/docker/compose.studio.yml" ]]; then
@@ -42,6 +64,7 @@ echo "  ✓ Storage directories present"
 echo "[2/3] Starting Rembg..."
 remove_orphan comfyui ai-studio   # a stopped leftover would keep the loadout from creating it
 remove_orphan rembg ai-studio
+ensure_workstation_network
 docker compose -f "$REPO_ROOT/docker/compose.studio.yml" up -d rembg
 echo "  Waiting for Rembg (up to ${REMBG_TIMEOUT}s)..."
 if wait_for_url http://localhost:8190/api "$REMBG_TIMEOUT" 5; then
@@ -73,6 +96,10 @@ echo ""
 echo "=== Deploy complete ==="
 echo ""
 echo "Model downloads (run manually — bandwidth-dependent):"
+echo ""
+# A private venv (lib/hf-hub.sh): huggingface-cli is not on PATH on PEP 668 hosts (#291).
+echo "  First, in the shell you download from (provides huggingface-cli):"
+echo "    source \"$REPO_ROOT/scripts/lib/hf-hub.sh\" && ensure_hf_hub"
 echo ""
 echo "  SDXL base checkpoint:"
 echo "    huggingface-cli download stabilityai/stable-diffusion-xl-base-1.0 \\"

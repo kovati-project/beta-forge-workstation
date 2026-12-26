@@ -32,6 +32,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/db-roles.sh"  # DB role passwords (#475)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/first-owner.sh"  # unclaimed apps, open API (#579)
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 STAMP_FILE="$SCRIPT_DIR/.deployed-commit"
 
@@ -84,12 +85,15 @@ container_running() {
 # Optional service: skipped only when its container is not running. If the
 # container IS running, an unhealthy answer is a failure. (The old pattern
 # "if curl -sf URL; then check" reported a running-but-broken service as
-# "not running", so it could never fail.)
+# "not running", so it could never fail.) One the host opted out of
+# (DISABLED_SERVICES) and that is not running says "disabled" instead.
 check_optional() {
     local name=$1 container=$2
     shift 2
     if container_running "$container"; then
         check_service "$name" "$@"
+    elif service_disabled "$container"; then
+        echo -e "  ${YELLOW}◇${NC} $name (disabled)"
     else
         echo -e "  ${YELLOW}◇${NC} $name (not running)"
     fi
@@ -246,6 +250,109 @@ check_deploy_stamp() {
     fi
 }
 
+# A write of docker/.env that did not finish: the scripts that start stacks refuse, which
+# is why services can be down (after a reboot, say). Read-only, a warning: nothing is
+# removed or restored here.
+ENV_WRITE_PENDING=0
+check_env_write() {
+    env_file_pending "$REPO_DIR/docker/.env" || return 0
+    ENV_WRITE_PENDING=1
+    echo -e "${BLUE}Configuration:${NC}"
+    echo -e "  ${YELLOW}⚠${NC} $(env_file_pending_note "$REPO_DIR/docker/.env")"
+    WARNINGS=$(( WARNINGS + 1 ))
+    echo ""
+}
+
+# Apps still waiting for their first user, and a Loadout API without a key (#579).
+# Warnings: the services work, but anyone who reaches them can take them over. An answer
+# that cannot be read is a warning too, never "fine".
+FIRST_OWNER_OPEN=""
+check_first_owners() {
+    local state name note
+    while IFS='|' read -r state name note <&3; do
+        case "$state" in
+            ok)      echo -e "  ${GREEN}✓${NC} $name $note" ;;
+            skipped) echo -e "  ${YELLOW}◇${NC} $name ($note)" ;;
+            *)
+                echo -e "  ${YELLOW}⚠${NC} $name: $note"
+                WARNINGS=$(( WARNINGS + 1 ))
+                [ "$state" != open ] || FIRST_OWNER_OPEN="$FIRST_OWNER_OPEN, $name" ;;
+        esac
+    done 3< <(first_owner_rows)
+    FIRST_OWNER_OPEN=${FIRST_OWNER_OPEN#, }
+    [ -z "$FIRST_OWNER_OPEN" ] || echo "    fix: $FIRST_OWNER_DOC"
+}
+
+# The nightly backup (#578), without root: the run directories are readable by root only,
+# so the runs come from the loadout manager's /metrics (no key needed; api/backup.py
+# reads their manifests), and the timer from systemctl. A failed or overdue backup and a
+# stopped timer are failures; anything that cannot be told is a warning, never a pass.
+check_backups() {
+    # "20 min", "5 h": rounded down, but hours round up once over the limit, so an
+    # overdue age never reads "26 h (limit 26 h)"
+    backup_age() {
+        if [ "$1" -lt 60 ]; then echo "under 1 min"
+        elif [ "$1" -lt 3600 ]; then echo "$(( $1 / 60 )) min"
+        elif [ "$1" -gt "$overdue_after" ]; then echo "$(( ($1 + 3599) / 3600 )) h"
+        else echo "$(( $1 / 3600 )) h"
+        fi
+    }
+    local metrics data ok age success_age load state
+    local timer=ai-workstation-backup.timer overdue_after=$(( 26 * 3600 ))   # as alerts.yml
+    local journal="journalctl -u ai-workstation-backup"
+    echo -e "${BLUE}Backups:${NC}"
+
+    metrics=$(curl -sf --max-time 10 http://localhost:8800/metrics 2>/dev/null)
+    data=$(sed -n 's/^loadout_backup_data_available \([0-9]*\)$/\1/p' <<<"$metrics")
+    ok=$(sed -n 's/^loadout_backup_last_run_success \([0-9]*\)$/\1/p' <<<"$metrics")
+    age=$(sed -n 's/^loadout_backup_last_run_age_seconds \([0-9]*\)$/\1/p' <<<"$metrics")
+    success_age=$(sed -n 's/^loadout_backup_last_success_age_seconds \([0-9]*\)$/\1/p' <<<"$metrics")
+
+    if [ "$data" = 0 ]; then
+        echo -e "  ${YELLOW}⚠${NC} No backup data: no finished backup run could be read, so nothing shows the data is backed up"
+        WARNINGS=$(( WARNINGS + 1 ))
+    elif [ "$data" != 1 ] || [ -z "$ok" ] || [ -z "$age" ]; then
+        echo -e "  ${YELLOW}⚠${NC} Backup result unknown: no backup metrics from the loadout manager (:8800/metrics)"
+        WARNINGS=$(( WARNINGS + 1 ))
+    else
+        if [ "$ok" = 1 ]; then
+            echo -e "  ${GREEN}✓${NC} Last backup succeeded ($(backup_age "$age") ago)"
+            HEALTHY=$(( HEALTHY + 1 ))
+        else
+            echo -e "  ${RED}✗${NC} Last backup failed ($(backup_age "$age") ago): see its MANIFEST.txt and $journal"
+            UNHEALTHY=$(( UNHEALTHY + 1 ))
+        fi
+        if [ -z "$success_age" ]; then
+            echo -e "  ${RED}✗${NC} Backup overdue: no run has succeeded"
+            UNHEALTHY=$(( UNHEALTHY + 1 ))
+        elif [ "$success_age" -gt "$overdue_after" ]; then
+            echo -e "  ${RED}✗${NC} Backup overdue: last successful run $(backup_age "$success_age") ago (limit 26 h)"
+            UNHEALTHY=$(( UNHEALTHY + 1 ))
+        elif [ "$ok" != 1 ]; then
+            echo "    last successful run $(backup_age "$success_age") ago"
+        fi
+    fi
+
+    load=$(systemctl show -p LoadState --value "$timer" 2>/dev/null)
+    case "$load" in
+        "")
+            echo -e "  ${YELLOW}⚠${NC} $timer: state unknown (systemctl cannot reach systemd)"
+            WARNINGS=$(( WARNINGS + 1 )) ;;
+        not-found)
+            echo -e "  ${YELLOW}⚠${NC} $timer is not installed: no nightly backup (sudo bash scripts/install-backup-timer.sh)"
+            WARNINGS=$(( WARNINGS + 1 )) ;;
+        *)
+            state=$(systemctl is-active "$timer" 2>/dev/null)
+            if [ "$state" = active ]; then
+                echo -e "  ${GREEN}✓${NC} $timer is active"
+                HEALTHY=$(( HEALTHY + 1 ))
+            else
+                echo -e "  ${RED}✗${NC} $timer is ${state:-not active}: no nightly backup (sudo systemctl start $timer)"
+                UNHEALTHY=$(( UNHEALTHY + 1 ))
+            fi ;;
+    esac
+}
+
 echo -e "${BLUE}=== AI Workstation Health Check ===${NC}"
 echo -e "Time: $(date)"
 echo ""
@@ -254,6 +361,7 @@ echo ""
 # Warnings only: a stale or unstamped deployment does not fail the health check.
 check_deploy_stamp
 echo ""
+check_env_write
 
 # 1. Docker and basic infrastructure
 echo -e "${BLUE}Infrastructure:${NC}"
@@ -447,6 +555,11 @@ echo ""
 echo -e "${BLUE}Observability:${NC}"
 check_optional "Langfuse" langfuse "http://localhost:3002" "200|307"
 
+# Unclaimed apps and the open API
+echo ""
+echo -e "${BLUE}Owner Accounts & API Access:${NC}"
+check_first_owners
+
 # 11. GPU Status
 echo ""
 echo -e "${BLUE}GPU Status:${NC}"
@@ -468,13 +581,14 @@ if command -v nvidia-smi &>/dev/null; then
         WARNINGS=$(( WARNINGS + 1 ))
     fi
 
-    # Check for ECC errors
-    if command -v nvidia-smi &>/dev/null; then
-        ecc_errors=$(nvidia-smi -q -d ECC 2>/dev/null | grep -c "1 error" || true)
-        if [ "$ecc_errors" -gt 0 ]; then
-            echo -e "    ${RED}⚠ ECC errors detected${NC}"
-            WARNINGS=$(( WARNINGS + 1 ))
-        fi
+    # Uncorrected ECC errors since the driver loaded: the count the
+    # GPUECCDoublebitError alert uses. A card with ECC off answers [N/A].
+    ecc_gpus=$(nvidia-smi --query-gpu=index,ecc.errors.uncorrected.volatile.total \
+        --format=csv,noheader 2>/dev/null | \
+        awk -F', *' '$2 ~ /^[0-9]+$/ && $2 > 0 { printf "%sGPU%s: %s", sep, $1, $2; sep = ", " }' || true)
+    if [ -n "$ecc_gpus" ]; then
+        echo -e "  ${RED}⚠${NC} Uncorrected ECC errors (${ecc_gpus}): stop the workloads and reboot. If they come back, suspect the card; details: nvidia-smi -q -d ECC,ROW_REMAPPER"
+        WARNINGS=$(( WARNINGS + 1 ))
     fi
 else
     echo -e "  ${YELLOW}◇${NC} nvidia-smi not available"
@@ -511,6 +625,10 @@ if command -v free &>/dev/null; then
     echo "$ram_output"
 fi
 
+# 14. Backups
+echo ""
+check_backups
+
 # Summary
 echo ""
 echo -e "${BLUE}Summary:${NC}"
@@ -525,6 +643,13 @@ fi
 
 if [ $WARNINGS -gt 0 ]; then
     echo -e "  ${YELLOW}⚠ $WARNINGS warning(s)${NC}"
+fi
+# repeated here: `systemctl status` shows only the end of the timer's output
+if [ -n "$FIRST_OWNER_OPEN" ]; then
+    echo -e "  ${YELLOW}⚠${NC} Open to anyone who reaches it: $FIRST_OWNER_OPEN (see Owner Accounts & API Access above)"
+fi
+if [ "$ENV_WRITE_PENDING" -eq 1 ]; then
+    echo -e "  ${YELLOW}⚠${NC} A write of docker/.env did not finish: stacks are not started (see Configuration above)"
 fi
 
 echo ""

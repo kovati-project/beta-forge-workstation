@@ -4,6 +4,41 @@
 
 ---
 
+## Routes as built
+
+> **Design spec, not the current API.** Compared with `main` on 2026-12-25. For the
+> current routes read `/openapi.json` on a running loadout manager; for who may call
+> them, [docs/security-api-access.md](../../../docs/security-api-access.md). The text
+> below is left as written.
+
+Where the UI specs (this one and its neighbours) differ from what was built:
+
+| In the specs | As built |
+|---|---|
+| `GET /api/metrics/gpu` with 30 minutes of history | live reading only; history is `GET /api/metrics/gpu/history` (and `/api/metrics/system/history`) |
+| `GET /api/models` (Ollama + vLLM) | Ollama is gone: `GET /api/models/vllm/local`, `/api/models/vllm/models` and `/api/models/local` |
+| `POST /api/models/pull` | `POST /api/models/vllm/download` (Hugging Face) |
+| `DELETE /api/models/{name}` | not built; only `DELETE /api/models/vllm/incomplete/{name}` |
+| `POST /api/models/load-lora` | answers 501 |
+| `GET /api/storage/buckets/{bucket}` | not built: `GET /api/storage/buckets` lists buckets, `GET /api/storage/list?path=` lists a data directory |
+| `POST /api/storage/upload` | not built |
+| `GET /api/storage/postgres-sizes` | not built; database sizes are in `GET /api/storage/summary` |
+| `POST /api/vectors/collections`, `POST /api/vectors/re-embed` | not built |
+| `POST /api/training/start`, `/stop`, `/export` | answer 501; jobs run inside the training containers |
+| `GET /api/traces?date_from=&latency_min=` | the parameters are `start_date` and `min_latency` |
+| `PATCH /api/network {jumpbox_ip}` | the setting was removed; the route changes nothing |
+| `PATCH /api/network/routes/{service}` | not built; `GET /api/network` reports Caddy's routes, read-only |
+| `POST /api/network {mode}` | `PATCH /api/config/KOVATI_OS_MODE` |
+| `GET /api/auth/users` | removed; `GET /api/admin/users` |
+| `PATCH /api/backup/config` | answers 501; the schedule is the host's systemd timer |
+| `GET /api/license`, `GET /api/branding` | not built |
+
+Routes added since (loadouts editing, the loadout assistant, `/schedule`, admin,
+operations, voice, configuration, version, alert channels, `/ws` and others) are not
+listed in these specs.
+
+---
+
 ## 1. Purpose
 
 The backend is a FastAPI application extending the existing Loadout Manager (`loadout-manager/main.py`). The existing GPU profile logic, pynvml integration, and Docker Compose orchestration are preserved unchanged. This spec covers all **new** endpoints added to support the full UI.
@@ -47,10 +82,10 @@ Split `main.py` into a package:
 loadout-manager/
 ├── main.py              # App factory, mount routers, serve static
 ├── config.py            # Environment, paths, service catalog, port map
-├── profiles.py          # Existing profile logic (unchanged)
-├── gpu.py               # Existing pynvml wrapper (unchanged)
+├── profiles.yaml        # GPU profile definitions
 ├── api/
 │   ├── __init__.py
+│   ├── gpu.py           # pynvml wrapper
 │   ├── services.py      # Docker container management
 │   ├── metrics.py       # Prometheus + system stats
 │   ├── traces.py        # Langfuse integration
@@ -260,7 +295,7 @@ async def start_training(cfg: TrainingConfig, background_tasks: BackgroundTasks)
 For Axolotl, generate `axolotl-config.yml` from Jinja2 template:
 
 ```yaml
-# templates/axolotl-config.yml.j2
+# Jinja2 template (planned; not a file in the repo)
 base_model: {{ model }}
 model_type: AutoModelForCausalLM
 tokenizer_type: AutoTokenizer
@@ -515,7 +550,7 @@ Docker-related errors (container not found, daemon unreachable) are caught and r
 ## 16. Dependencies
 
 ```toml
-# pyproject.toml additions to existing Loadout Manager deps
+# Additions to the Loadout Manager deps (now in loadout-manager/requirements.in)
 [tool.poetry.dependencies]
 fastapi = ">=0.111"
 uvicorn = {extras = ["standard"]}

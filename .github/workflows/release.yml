@@ -5,8 +5,8 @@ name: release
 # and nothing is deployed. Procedure: docs/releasing.md.
 #
 # The tag must equal v$(cat VERSION), and VERSION, ui/package.json, the lockfile
-# and the top CHANGELOG entry must agree, so a half-bumped tag fails here before
-# a release exists.
+# and the top CHANGELOG entry must agree, and no file may be left in changelog.d/,
+# so a half-bumped tag fails here before a release exists.
 
 on:
   push:
@@ -32,7 +32,7 @@ jobs:
             exit 1
           fi
       - name: version files and CHANGELOG agree
-        run: bash scripts/release.sh check
+        run: bash scripts/release.sh check --release
       - name: extract release notes
         run: bash scripts/release.sh notes > release-notes.md
       - name: create release

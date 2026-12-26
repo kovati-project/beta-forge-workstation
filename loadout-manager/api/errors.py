@@ -10,7 +10,12 @@ is a list of individual problems: request validation (422) and the routes that
 validate a document (custom loadouts, Alertmanager routing). A few routes add
 their own fields next to ``message`` so a client can branch on them without
 parsing text: ``GET /api/admin/status`` (``authentik``, ``url``) and
-``GET /api/voice/status`` (``whisper``, ``piper``).
+``GET /api/voice/status`` (``whisper``, ``piper``). The 409 for "already
+running" (``busy``: a held service claim or stack lock, or a profile switch,
+stop, secret rotation or other recreate in the way) carries ``code: "busy"``.
+The 409 for an unfinished docker/.env write (envfile.EnvPendingError, whatever
+raised it) carries ``code: "env_write_pending"``, the ``copies`` (name, size,
+time, same_as_env; never contents) and the ``command`` that says how to fix it.
 
 Route code keeps raising ``HTTPException(status, "text")`` (or a dict with
 ``message``); the handlers installed here turn every form into the shape above,
@@ -31,6 +36,8 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from .envfile import PENDING_COMMAND, EnvPendingError
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +113,24 @@ def error_response(status: int, message: str, errors: Optional[List[Any]] = None
                         headers=headers)
 
 
+def busy(message: str) -> HTTPException:
+    """409 for an action refused because one is already running. The ``code``
+    lets the UI tell it from other refusals without reading the text."""
+    return HTTPException(status_code=409, detail=error_body(message, code="busy"))
+
+
+def env_pending_state(e: EnvPendingError) -> Dict[str, Any]:
+    """An unfinished docker/.env write as the API reports it (a refusal, /status)."""
+    return {"message": str(e), "copies": [c._asdict() for c in e.copies],
+            "command": PENDING_COMMAND}
+
+
+def env_write_pending(e: EnvPendingError) -> HTTPException:
+    """409 for what is refused while a write of docker/.env is unfinished."""
+    return HTTPException(status_code=409, detail=error_body(
+        code="env_write_pending", **env_pending_state(e)))
+
+
 def unavailable(message: str, **extra: Any) -> HTTPException:
     """503 for 'the source this route reads cannot be reached or queried'.
     ``raise errors.unavailable("Prometheus timed out")``."""
@@ -116,6 +141,10 @@ async def _http_exception(request: Request, exc: StarletteHTTPException) -> JSON
     return JSONResponse(status_code=exc.status_code,
                         content=jsonable_encoder({"detail": normalize_detail(exc.detail, exc.status_code)}),
                         headers=getattr(exc, "headers", None))
+
+
+async def _env_pending(request: Request, exc: EnvPendingError) -> JSONResponse:
+    return await _http_exception(request, env_write_pending(exc))
 
 
 async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -137,5 +166,6 @@ async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
 def install(app: FastAPI) -> None:
     """Register the handlers that give every error response the one shape."""
     app.add_exception_handler(StarletteHTTPException, _http_exception)
+    app.add_exception_handler(EnvPendingError, _env_pending)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(Exception, _unhandled)

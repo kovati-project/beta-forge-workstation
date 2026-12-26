@@ -113,6 +113,12 @@ def _assert_readers_agree(path, value, names):
     ("NOTE='a\nDISABLED_SERVICES=openhands\n'\nDISABLED_SERVICES=label-studio\n", ["label-studio"]),
     ('NOTE="a \\" b\nDISABLED_SERVICES=openhands\n"\n', []),
     ('note.x: "a\nDISABLED_SERVICES=openhands\n"\n', []),
+    # compose takes bracketed names and any first character of a name
+    ('a[0]="a\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('1N: "a\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('export -n="a\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('A="x" [b]="\nDISABLED_SERVICES=openhands\n"\n', []),
+    ('DISABLED_SERVICES=openhands\n.n="\nDISABLED_SERVICES=\n"\n', ["openhands"]),
     ('A="x" B="\nDISABLED_SERVICES=openhands\n"\n', []),
     ('NOTE="never closed\nDISABLED_SERVICES=openhands\n', ["openhands"]),
     ('NOTE="one line" # "\nDISABLED_SERVICES=openhands\n', ["openhands"]),
@@ -127,7 +133,8 @@ def _assert_readers_agree(path, value, names):
     ('DISABLED_SERVICES="a\\" openhands"\n', ["a\\"]),
     ('DISABLED_SERVICES="x\\nopenhands"\n', ["x\\nopenhands"]),
     ("DISABLED_SERVICES=openhands$$x\n", ["openhands$$x"]),
-    ("DISABLED_SERVICES=openhands\n\xa0DISABLED_SERVICES=\n", ["openhands"]),
+    # a non-breaking space before a name is whitespace, as to compose
+    ("DISABLED_SERVICES=openhands\n\xa0DISABLED_SERVICES=\n", []),
     # NULs: bash drops them from what it reads and from a value, sed matches the raw line
     ("DISABLED_SERVICES=openhands\0\n", ["openhands"]),
     ("DISABLED_SERVICES=open\0hands\n", ["openhands"]),
@@ -151,7 +158,7 @@ def test_parsed_as_the_host_scripts_parse_it(lm, tmp_path, text, expected):
 
 
 _PREFIXES = ["", "", "", "export ", "export\t", "  ", "\t", "# ", "#"]
-_KEYS = ["DISABLED_SERVICES"] * 5 + ["NOTE", "a.b-c", "XDISABLED_SERVICES"]
+_KEYS = ["DISABLED_SERVICES"] * 5 + ["NOTE", "a.b-c", "XDISABLED_SERVICES", "a[0]", "1N", "-n"]
 _SEPARATORS = ["=", "=", "=", "=", " = ", "\t=", ": "]
 _VALUES = ["", "openhands", "openhands,label-studio", " mcp-fetch  langfuse ", "openhands # n",
            "a#b", "# openhands", '"openhands langfuse"', "'mcp-fetch'", '"openhands" langfuse',
@@ -317,3 +324,34 @@ def test_rollback_of_a_running_opted_out_service_goes_on(stack):
     stack.env_file.write_text("DISABLED_SERVICES=grafana\n")
     _healthy_rollback(stack)
     assert _rollback(stack).status_code == 200
+
+
+# ── monitoring (#24) ─────────────────────────────────────────────────────────
+# An opted-out service has no container. Nothing that watches the host may then
+# read it as down: Label Studio is off on Adapress for good.
+
+def _prometheus(name):
+    import yaml
+    return yaml.safe_load((REPO / "configs" / "prometheus" / name).read_text(encoding="utf-8"))
+
+
+def test_no_always_on_scrape_target_is_an_optional_service():
+    """ServiceDown fires on up == 0 of every target not labelled profile_gated: one
+    aimed at an optional service would fire for as long as the host opts out of it."""
+    for job in _prometheus("prometheus.yml")["scrape_configs"]:
+        for group in job.get("static_configs") or []:
+            if (group.get("labels") or {}).get("profile_gated") == "true":
+                continue
+            for target in group.get("targets") or []:
+                host = target.rsplit(":", 1)[0]
+                assert host not in OPTIONAL, f"job {job['job_name']} scrapes {target}"
+
+
+def test_no_alert_rule_names_an_optional_service():
+    """Its absence must not be a condition of any alert; LoadoutServiceDegraded and
+    ProfileServiceDown take their services from loadout-manager, which leaves the
+    opted-out ones out (expected_services, left_out_now)."""
+    for group in _prometheus("alerts.yml")["groups"]:
+        for rule in group["rules"]:
+            for name in OPTIONAL:
+                assert not re.search(rf"\b{re.escape(name)}\b", rule["expr"]), (rule.get("alert"), name)

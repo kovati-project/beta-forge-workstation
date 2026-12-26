@@ -4,14 +4,40 @@
 # Run on the workstation as kasemo.
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase03.sh [-h|--help]
+
+Deploys Phase 03, text inference: starts vllm-4gpu (Qwen3.8-27B) and vllm-embed
+when they are not running and waits for both to answer. Before that it runs
+setup-storage.sh if the model directories are missing, downloads the model
+(about 31 GB) if it is missing, points /data/models/vllm/large at it and removes
+stopped ollama and vllm-pair-a/b containers. It stops while another GPU loadout
+is active.
+
+Environment:
+  PHASE03_MODEL_TIMEOUT  seconds to wait for vllm-4gpu (default 900)
+  PHASE03_EMBED_TIMEOUT  seconds to wait for vllm-embed (default 300)
+  LOADOUT_API            loadout manager address (default http://localhost:8800)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"
+# shellcheck source=lib/env-file.sh
+source "$REPO_ROOT/scripts/lib/env-file.sh"      # env_file_complete
 
 echo "=== Phase 03: Text Inference Deploy ==="
 echo ""
+
+# Nothing is applied from a docker/.env that a failed write may have cut short.
+env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # ── Verify compose file exists ────────────────────────────────────────────────
 if [[ ! -f "$REPO_ROOT/docker/compose.inference.yml" ]]; then
@@ -21,7 +47,7 @@ fi
 
 # ── 0. Refuse to start 4gpu on top of another GPU loadout (#123) ──────────────
 # vllm-4gpu takes all four GPUs. If a different loadout is serving (Huihui,
-# pair A/B, dual-stack, training, studio), starting it would evict or OOM that
+# pair A/B, training, studio), starting it would evict or OOM that
 # loadout, and `restart: unless-stopped` turns that into a crash loop. Switch
 # loadouts through the manager instead (it stops the old one first):
 #   curl -X POST http://localhost:8800/activate/inference-4gpu
@@ -108,6 +134,7 @@ for c in vllm-4gpu vllm-embed; do
         to_start+=("$c")
     fi
 done
+ensure_workstation_network
 if [[ ${#to_start[@]} -gt 0 ]]; then
     docker compose -f "$REPO_ROOT/docker/compose.inference.yml" up -d "${to_start[@]}"
 fi

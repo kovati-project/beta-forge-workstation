@@ -3,6 +3,22 @@
 # Validate Phase 05: Open WebUI + SearXNG
 # Run on the workstation after deploy-phase05.sh completes.
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase05.sh [-h|--help]
+
+Checks Phase 05: Open WebUI, SearXNG, the model backends and the settings.
+Changes nothing. Exit status: the number of failed checks.
+
+Environment:
+  WORKSTATION_HOST  address named in the manual checks (default: docker/.env)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 
@@ -30,21 +46,25 @@ echo ""
 
 # Services
 check "Open WebUI container running"  "container_running open-webui"
-check "Open WebUI HTTP responding"    "curl -sf http://localhost:3000/"
+check "Open WebUI HTTP responding"    "curl -sf --max-time 10 http://localhost:3000/"
 check "SearXNG container running"     "container_running searxng"
-check "SearXNG API responding"        "curl -sf 'http://localhost:8080/search?q=test&format=json'"
+check "SearXNG API responding"        "curl -sf --max-time 30 'http://localhost:8080/search?q=test&format=json'"
 
 # Backends reachable from Open WebUI's perspective
 echo ""
-check "vllm-4gpu reachable at :8002"  "curl -sf http://localhost:8002/v1/models"
-check "vllm-embed has nomic-embed-text" "curl -sf http://localhost:8003/v1/models | grep -q nomic-embed-text"
-check "ComfyUI reachable at :8188"    "curl -sf http://localhost:8188/system_stats"
+check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
+check "vllm-embed has nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
+check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
 
 # Config
 echo ""
-check "WEBUI_SECRET_KEY not default"       "docker inspect open-webui | grep WEBUI_SECRET_KEY | grep -v 'change-this'"
+# inspect prints each variable as "NAME=value": an empty value has the quote right after "="
+check "WEBUI_SECRET_KEY not default"       "docker inspect open-webui | grep 'WEBUI_SECRET_KEY=[^\"]' | grep -v 'change-this'"
 check "ENABLE_SIGNUP=false set"            "output_has 'ENABLE_SIGNUP=false' docker inspect open-webui"
-check "SearXNG secret_key not placeholder" "! grep -q 'change-this-to-a-random-32-char-string' configs/searxng/settings.yml"
+# `! grep` alone succeeds on a missing file, on a directory (Docker makes one for
+# a bind mount of a missing file, see init-secrets.sh) and on an empty file
+SEARXNG_CFG="$(dirname "${BASH_SOURCE[0]}")/../configs/searxng/settings.yml"
+check "SearXNG secret_key not placeholder" '[[ -f "$SEARXNG_CFG" && -s "$SEARXNG_CFG" && -r "$SEARXNG_CFG" ]] && ! grep -qE "change-this-to-a-random-32-char-string|@SEARXNG_SECRET_KEY@" "$SEARXNG_CFG"'
 
 # Manual checks
 echo ""
