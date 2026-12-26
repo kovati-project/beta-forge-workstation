@@ -2,6 +2,20 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Setup Phase 07: Dataset and checkpoint directories
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/setup-storage-phase07.sh [-h|--help]
+
+Creates the dataset, checkpoint, model, output, notebook and n8n directories
+under /data with sudo, and gives them to the user running it (the n8n ones to
+uid 1000). Run it as yourself, not with sudo, or they end up owned by root.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 # sudo adds the caller's umask to its own: keep new directories traversable
 umask 022
 

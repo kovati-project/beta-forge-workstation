@@ -4,6 +4,25 @@
 # Run on the workstation as kasemo.
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase05.sh [-h|--help]
+
+Deploys Phase 05, Open WebUI and SearXNG (docker/compose.webui.yml). Phase 03
+must be serving. Re-renders configs/searxng/settings.yml and adds MCP_AUTH_TOKEN
+and WEBUI_ADMIN_PASSWORD to docker/.env when they are missing.
+
+Environment:
+  PHASE05_WEBUI_TIMEOUT  seconds to wait for Open WebUI (default 180)
+  WORKSTATION_HOST       address clients use for this host (default: docker/.env)
+  REMOVE_ORPHAN_FORCE=1  remove a running open-webui or searxng container that
+                         belongs to another compose project
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174, #188)

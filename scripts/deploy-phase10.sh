@@ -5,6 +5,25 @@
 
 set -eu
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase10.sh [-h|--help]
+
+Deploys Phase 10, monitoring: Prometheus, Alertmanager, Grafana, DCGM exporter,
+node exporter and cAdvisor (docker/compose.monitoring.yml). Adds
+ALERTMANAGER_WEBHOOK_TOKEN to docker/.env when it is missing.
+
+Environment:
+  PHASE10_TIMEOUT        seconds to wait for Prometheus and Grafana (default 120)
+  WORKSTATION_HOST       address printed for Grafana (default: docker/.env)
+  REMOVE_ORPHAN_FORCE=1  remove a running container of these names that belongs
+                         to another compose project
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh

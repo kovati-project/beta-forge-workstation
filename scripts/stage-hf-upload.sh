@@ -3,22 +3,38 @@
 # served copy. Weights are hard-linked (same filesystem, no extra disk). Runs in
 # a container because /data/models is root-owned.
 #
-#   bash scripts/stage-hf-upload.sh <model-dir> <org/repo> <card.md> <source-repo>@<rev>
-#
-#   model-dir    directory under MODELS_DIR, e.g. huihui-qwen3.8-27b-coder390-abliterated-fp8
-#   org/repo     target repo id; replaces {{REPO_ID}} in the card
-#   card.md      model card (configs/hf-model-cards/...); becomes README.md
-#   source@rev   HF repo id and commit of the BF16 source, recorded in CONVERSION.json
-#
-# Output: $STAGE_DIR/<repo> (default /data/models/hf-upload/<repo>). Also adds
-# convert-fp8-block.py and LICENSE (copied from LICENSE_FROM, default the
-# reference model dir). Refuses to stage a card that still has {{...}} placeholders.
-#
-# Upload afterwards, as yourself (needs `hf auth login` with a write token):
-#   hf upload <org/repo> $STAGE_DIR/<repo> . --repo-type model
+# Arguments and environment: bash scripts/stage-hf-upload.sh --help
 set -euo pipefail
 
-[[ $# -eq 4 ]] || { awk 'NR>1 && !/^#/ {exit} NR>1 {sub(/^# ?/, ""); print}' "$0"; exit 1; }
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/stage-hf-upload.sh <model-dir> <org/repo> <card.md> <source-repo>@<rev>
+
+  model-dir    directory under MODELS_DIR, e.g. huihui-qwen3.8-27b-coder390-abliterated-fp8
+  org/repo     target repo id; replaces {{REPO_ID}} in the card
+  card.md      model card (configs/hf-model-cards/...); becomes README.md
+  source@rev   HF repo id and commit of the BF16 source, recorded in CONVERSION.json
+
+Builds STAGE_DIR/<repo> in a container, replacing what is there: the weights as
+hard links, the card, CONVERSION.json, convert-fp8-block.py and LICENSE. A card
+that still has {{...}} placeholders is refused. Nothing is uploaded; afterwards,
+as yourself (needs `hf auth login` with a write token):
+  hf upload <org/repo> STAGE_DIR/<repo> . --repo-type model
+
+Environment:
+  MODELS_DIR    converted models (default /data/models/vllm)
+  STAGE_DIR     output, on the same filesystem (default /data/models/hf-upload)
+  LICENSE_FROM  model in MODELS_DIR whose LICENSE is copied (default qwen3.8-27b-fp8)
+  IMAGE         container image used (default vllm/vllm-openai:VLLM_TAG)
+  VLLM_TAG      tag for the default image (default v0.23.0)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+help_arg "$@"
+for arg in "$@"; do [[ "$arg" != -* ]] || usage_error "unknown argument: $arg"; done
+[ $# -eq 4 ] || usage_error "expected 4 arguments, got $#"
+
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODELS_DIR="${MODELS_DIR:-/data/models/vllm}"
 STAGE_DIR="${STAGE_DIR:-/data/models/hf-upload}"

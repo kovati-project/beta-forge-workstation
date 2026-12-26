@@ -11,6 +11,25 @@
 
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/pull-voice-models.sh [-h|--help]
+
+Downloads the Whisper model into /data/models/whisper/hub and the Piper voices
+(PIPER_VOICE, en_US-ryan-high, en_US-lessac-medium) into /data/models/piper.
+Creates those directories and /data/audio with sudo and changes their owners.
+
+Environment (WHISPER_MODEL and PIPER_VOICE are read from docker/.env when unset):
+  WHISPER_MODEL  Hugging Face repo (default Systran/faster-whisper-large-v3)
+  PIPER_VOICE    voice name (default en_US-lessac-high)
+  HF_VENV        venv made for huggingface_hub when the system Python lacks it
+                 (default ~/.local/share/beta-forge/hf-venv)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="$REPO_ROOT/docker/.env"
 # shellcheck source=lib/env-file.sh
