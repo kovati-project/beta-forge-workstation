@@ -143,6 +143,13 @@ Without `ALERT_EMAIL_FROM` and with no `@` in the user name, the sender is
 `alerts@<container host name>`, which many mail servers reject.
 One mail is sent per notification, with the alert names in the subject.
 
+If the mail server refuses some of the recipients, the others still get the mail, and
+the last result is a failure with the number, for example
+`1 of 3 recipients not reached (SMTP 550)`. The addresses are not shown. A temporary
+refusal (4xx) is tried twice more within about 12 seconds, only for the recipients that
+don't have the mail yet. A server that wants a longer wait (greylisting) still ends in a
+failure.
+
 ### API (pull)
 
 `GET /api/alerts` returns the currently firing alerts, asked of Alertmanager

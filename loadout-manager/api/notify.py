@@ -51,6 +51,7 @@ import ssl
 import time
 from datetime import datetime, timezone
 from email.message import EmailMessage
+from functools import partial
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -182,7 +183,8 @@ def webhook_config() -> Optional[Dict[str, Any]]:
 
 
 def email_config() -> Optional[Dict[str, Any]]:
-    to = [a.strip() for a in _env("ALERT_EMAIL_TO").split(",") if a.strip()]
+    # Each address once: smtplib reports refusals by address.
+    to = list(dict.fromkeys(a.strip() for a in _env("ALERT_EMAIL_TO").split(",") if a.strip()))
     host = _env("ALERT_SMTP_HOST")
     if not to and not host:
         return None
@@ -310,7 +312,7 @@ def build_json(payload: Dict[str, Any], alerts: List[Dict[str, Any]]) -> Dict[st
 
 class _Retryable(Exception):
     """Transient failure (5xx, 429, connection trouble). The text is only a class
-    name or a status code, so it is safe to log and return."""
+    name, a status code or a number of recipients, so it is safe to log and return."""
 
 
 class _Permanent(Exception):
@@ -343,7 +345,9 @@ async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: Li
         raise _Permanent(f"HTTP {resp.status_code}")
 
 
-def _send_email_blocking(cfg: Dict[str, Any], subject: str, body: str) -> None:
+def _send_email_blocking(cfg: Dict[str, Any], subject: str, body: str, to: List[str]) -> Dict[str, Any]:
+    """Send to the addresses in ``to``. Returns smtplib's answer for the refused ones,
+    ``{address: (code, text)}``; the server took the mail for the others."""
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = cfg["from"]
@@ -354,27 +358,71 @@ def _send_email_blocking(cfg: Dict[str, Any], subject: str, body: str) -> None:
         smtp: smtplib.SMTP = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT_S, context=ctx)
     else:
         smtp = smtplib.SMTP(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT_S)
-    with smtp:
+    try:
         if cfg["security"] == "starttls":
             smtp.starttls(context=ctx)
         if cfg["user"]:
             smtp.login(cfg["user"], cfg["password"])
-        smtp.send_message(msg)
+        return smtp.send_message(msg, to_addrs=to)
+    finally:
+        # Not `with smtp:`, which raises on an odd answer to QUIT: a mail that was
+        # accepted would count as failed and be sent again.
+        try:
+            smtp.quit()
+        except (smtplib.SMTPException, OSError):
+            smtp.close()
 
 
-async def _send_email(cfg: Dict[str, Any], alerts: List[Dict[str, Any]]) -> None:
+class _Recipients:
+    """Who still has to get one notification. Kept over the attempts, so that a retry goes
+    only to those who don't have it yet."""
+
+    def __init__(self, to: List[str]):
+        self.total = len(to)
+        self.pending = list(to)
+        self.refused: List[int] = []    # one code for each address refused for good (5xx)
+
+    def update(self, answers: Dict[str, Any], sent: bool) -> None:
+        """Take in smtplib's refusals; raise when somebody was not reached. ``sent`` is
+        False when smtplib gave up: then nobody got the mail, listed in ``answers`` or not."""
+        codes = {addr: answer[0] for addr, answer in answers.items()}
+        permanent = [a for a in self.pending if codes.get(a, 0) >= 500]
+        self.refused += [codes[a] for a in permanent]
+        self.pending = [a for a in self.pending
+                        if a not in permanent and (a in codes or not sent)]
+        if self.pending or self.refused:
+            shown = ", ".join(f"SMTP {code}" for code in sorted({*codes.values(), *self.refused}))
+            kind = _Retryable if self.pending else _Permanent
+            raise kind(self.describe(shown))
+
+    def describe(self, detail: str) -> str:
+        """The number, never an address: this text is logged and returned by the API."""
+        return f"{len(self.pending) + len(self.refused)} of {self.total} recipients not reached ({detail})"
+
+    def failed(self, detail: str) -> str:
+        """Text for a failure that isn't about recipients. The number matters only when
+        an earlier attempt reached some of them or was refused for some."""
+        return detail if len(self.pending) == self.total else self.describe(detail)
+
+
+async def _send_email(cfg: Dict[str, Any], alerts: List[Dict[str, Any]], who: _Recipients) -> None:
     try:
-        await asyncio.to_thread(_send_email_blocking, cfg, build_title(alerts), build_text(alerts))
+        refused = await asyncio.to_thread(
+            _send_email_blocking, cfg, build_title(alerts), build_text(alerts), list(who.pending))
     except smtplib.SMTPServerDisconnected as e:
-        raise _Retryable(type(e).__name__)
+        raise _Retryable(who.failed(type(e).__name__))
+    except smtplib.SMTPRecipientsRefused as e:     # nobody accepted, or a 421 on the way
+        who.update(e.recipients, sent=False)
+        return                                     # not reached: update() raises
     except smtplib.SMTPResponseException as e:     # before OSError: SMTPException is an OSError
         if 400 <= e.smtp_code < 500:
-            raise _Retryable(f"SMTP {e.smtp_code}")
-        raise _Permanent(f"SMTP {e.smtp_code}")
-    except smtplib.SMTPException as e:            # e.g. every recipient refused
-        raise _Permanent(type(e).__name__)
+            raise _Retryable(who.failed(f"SMTP {e.smtp_code}"))
+        raise _Permanent(who.failed(f"SMTP {e.smtp_code}"))
+    except smtplib.SMTPException as e:
+        raise _Permanent(who.failed(type(e).__name__))
     except (OSError, TimeoutError) as e:          # connection refused, DNS, timeout, TLS
-        raise _Retryable(type(e).__name__)
+        raise _Retryable(who.failed(type(e).__name__))
+    who.update(refused, sent=True)
 
 
 async def _deliver_one(send, attempts: int) -> Dict[str, Any]:
@@ -418,7 +466,7 @@ async def deliver(payload: Dict[str, Any], *, force: bool = False,
         jobs = []
         for name, loader, make in (
             ("webhook", webhook_config, lambda cfg: (lambda: _post_webhook(cfg, payload, alerts))),
-            ("email", email_config, lambda cfg: (lambda: _send_email(cfg, alerts))),
+            ("email", email_config, lambda cfg: partial(_send_email, cfg, alerts, _Recipients(cfg["to"]))),
         ):
             try:
                 cfg = loader()
