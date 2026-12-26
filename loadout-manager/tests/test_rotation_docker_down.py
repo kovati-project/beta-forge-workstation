@@ -23,7 +23,8 @@ ROUTES = ["/api/secrets/rotate-all",
 
 
 def _is_check(argv):
-    return argv[:2] == ["docker", "version"]
+    # the server's version: the client's alone needs no daemon
+    return argv == ["docker", "version", "--format", "{{.Server.Version}}"]
 
 
 @pytest.fixture

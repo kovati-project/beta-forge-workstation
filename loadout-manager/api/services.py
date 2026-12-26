@@ -80,9 +80,12 @@ _ENSURE_FLAGS = {
 # Keys whose value the service's own data holds from its setup: a different one
 # written into docker/.env does not change what is stored there.
 _SET_UP_WITH = frozenset({
-    "AUTHENTIK_PG_PASSWORD", "AUTHENTIK_SECRET_KEY", "GF_ADMIN_PASSWORD",
-    "LABEL_STUDIO_PASSWORD", "LANGFUSE_DB_PASSWORD", "POSTGRES_ADMIN_PASSWORD",
+    "AUTHENTIK_PG_PASSWORD", "AUTHENTIK_SECRET_KEY", "LANGFUSE_DB_PASSWORD",
+    "POSTGRES_ADMIN_PASSWORD",
 })
+# Keys read only when the service creates its admin account: any value lets an
+# existing one start, and its login stays as it is.
+_FIRST_LOGIN = frozenset({"GF_ADMIN_PASSWORD", "LABEL_STUDIO_PASSWORD"})
 
 
 def _secrets_hint(missing: list) -> str:
@@ -100,6 +103,10 @@ def _secrets_hint(missing: list) -> str:
         hints.append(f"If the service was set up before, do not make up a new value for "
                      f"{', '.join(kept)}: its data still holds the old one (an older "
                      f"docker/.env.bak-* or a backup's docker-env may have it)")
+    login = [k for k in by_hand if k in _FIRST_LOGIN]
+    if login:
+        hints.append(f"If the service was set up before, a new value for {', '.join(login)} "
+                     f"lets it start but does not change its login")
     # the one of these whose stored copy a script can set to a new value
     if "LANGFUSE_DB_PASSWORD" in kept:
         hints.append("If the old LANGFUSE_DB_PASSWORD is lost, add a new one of 16 or more "

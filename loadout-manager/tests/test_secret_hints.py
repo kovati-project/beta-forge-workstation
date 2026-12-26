@@ -106,18 +106,22 @@ def test_an_ensure_flag_adds_its_key_and_changes_nothing_else(hint, tree, key):
     assert re.fullmatch(rf"{key}=[0-9a-f]+\n", text[len(others):])
 
 
+# Read only when the service creates its admin account: a new value is harmless,
+# but it is not the login of a service that was set up before.
+_LOGIN = ["GF_ADMIN_PASSWORD", "LABEL_STUDIO_PASSWORD"]
 # A value the service's data was set up with: any other, typed in by hand, does
-# not get in. From config where it says so (a database role, or a reason not to
-# rotate); Label Studio is not rotated at all, its password is in its own database.
+# not get in. From config: a database role, or a reason not to rotate.
 _KEPT = sorted({k for k in KEYS
                 if MANAGED_SECRETS.get(k, {}).get("db_roles")
-                or MANAGED_SECRETS.get(k, {}).get("rotate")} - {"LANGFUSE_SALT"}
-               | {"LABEL_STUDIO_PASSWORD"})
+                or MANAGED_SECRETS.get(k, {}).get("rotate")}
+               - {"LANGFUSE_SALT", *_LOGIN})
 
 
 @pytest.mark.parametrize("key", KEYS)
 def test_a_key_the_data_keeps_is_not_presented_as_free_to_choose(hint, key):
     assert (f"do not make up a new value for {key}:" in hint(key)) == (key in _KEPT)
+    assert (f"a new value for {key} lets it start but does not change its login"
+            in hint(key)) == (key in _LOGIN)
 
 
 def test_the_role_sync_is_offered_only_for_a_role_it_sets(hint):

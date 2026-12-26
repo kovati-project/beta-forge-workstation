@@ -22,9 +22,10 @@ that secret again (the loadout-manager log names the role). A database
 container that was never created (e.g. `dify-db` on a host without Dify) is skipped and
 reported as `not_deployed`; a stopped one blocks the rotation until it is started. Only
 Docker's `No such container` answer counts as never created: if the check fails in any other
-way (it timed out, the daemon does not answer, permission denied), that secret is not rotated
-and nothing is changed for it. Fix Docker access (the loadout-manager log has the error), then
-rotate again. "Rotate all" still rotates the secrets whose checks succeed.
+way (it timed out, permission denied), that secret is not rotated and nothing is changed for it.
+Fix Docker access (the loadout-manager log has the error), then rotate again. "Rotate all" still
+rotates the secrets whose checks succeed. If the Docker daemon does not answer at the start, the
+whole request is refused (503) and nothing is changed.
 A running consumer whose database or Redis does not get healthy within
 `DB_WAIT_TIMEOUT` seconds is not recreated: the response lists it as `held back` with
 the reason, the command that gets the database or Redis in the way going, and, after
