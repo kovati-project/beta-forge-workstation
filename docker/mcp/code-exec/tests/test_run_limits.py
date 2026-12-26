@@ -10,6 +10,7 @@ import os
 import socket
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -230,3 +231,72 @@ def test_the_server_exits_when_the_launcher_is_gone(launcher):
     with pytest.raises(Exited):
         asyncio.run(asyncio.wait_for(lw._read_loop(), 5))
     assert exits == [1]
+
+
+def test_output_past_the_limit_keeps_being_read(launcher, monkeypatch):
+    """More than a pipe holds: a reader that stopped at the limit would leave the
+    writer blocked until the timeout."""
+    lw, theirs, exits = launcher
+    monkeypatch.setattr(server, "MAX_OUTPUT", 100)
+    peer = Peer(theirs)
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        run = asyncio.ensure_future(lw.run("pass", 5))
+        rid = (await peer.receive())["id"]
+        fd = peer.fds[0]
+        os.set_blocking(fd, False)
+        left = 1024 * 1024
+        deadline = loop.time() + 5
+        while left and loop.time() < deadline:
+            try:
+                left -= os.write(fd, b"o" * min(left, 65536))
+            except BlockingIOError:
+                pass
+            await asyncio.sleep(0.001)
+        peer.close_pipes()
+        peer.reply("started", rid)
+        peer.reply("exit", rid, status=0)
+        assert (await peer.receive())["op"] == "sweep"
+        peer.reply("swept", rid, ok=True)
+        return await run, left
+
+    result, left = drive(lw, go())
+    assert left == 0
+    assert result["stdout"] == "o" * 100 and result["truncated"] is True
+
+
+def test_the_confirmation_of_another_run_does_not_confirm_this_sweep(launcher, monkeypatch):
+    lw, theirs, exits = launcher
+    monkeypatch.setattr(server, "LAUNCHER_REPLY_TIMEOUT", 0.5)
+    peer = Peer(theirs)
+
+    async def go():
+        run = asyncio.ensure_future(lw.run("pass", 5))
+        rid = (await peer.receive())["id"]
+        peer.reply("started", rid)
+        peer.reply("exit", rid, status=0)
+        assert (await peer.receive())["op"] == "sweep"
+        peer.reply("swept", rid + 1, ok=True)
+        peer.close_pipes()
+        return await run
+
+    with pytest.raises(Exited):
+        drive(lw, go())
+    assert exits == [1]
+
+
+# ── the server refuses to start ──────────────────────────────────────────────
+
+@pytest.mark.parametrize("uid, prctl, refusal", [(0, 0, "not as root"), (10001, -1, "PR_SET_DUMPABLE")],
+                         ids=["as-root", "stays-dumpable"])
+def test_the_server_does_not_serve_without_its_own_protections(monkeypatch, uid, prctl, refusal):
+    served = []
+    monkeypatch.setattr(server.os, "getuid", lambda: uid)
+    monkeypatch.setattr(server.ctypes, "CDLL", lambda *args, **kwargs: SimpleNamespace(prctl=lambda *a: prctl))
+    monkeypatch.setattr(server.uvicorn, "run", lambda *args, **kwargs: served.append(args))
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "x" * 32)
+    with pytest.raises(SystemExit, match=refusal):
+        server.main()
+    assert served == []
+    assert os.environ["MCP_AUTH_TOKEN"] == "x" * 32      # stopped before the token was even read
