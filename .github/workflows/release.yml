@@ -31,7 +31,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           if ! git merge-base --is-ancestor "refs/tags/$TAG^{commit}" refs/remotes/origin/main; then
-            echo "::error::tag $TAG is not on main (docs/releasing.md)"
+            echo "::error::tag $TAG is not on main, or that could not be checked (docs/releasing.md)"
             exit 1
           fi
       - name: tag matches VERSION

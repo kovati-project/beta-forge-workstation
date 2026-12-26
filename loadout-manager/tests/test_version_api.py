@@ -162,6 +162,14 @@ def test_only_a_tag_on_main_is_released(tmp_path, tagged, ok, annotated):
     assert ("is not on main" in done.stdout) is not ok
 
 
+def test_the_release_workflow_fetches_main():
+    # Without the full history there is no origin/main to compare the tag with.
+    workflow = yaml.safe_load((REPO / ".github" / "workflows" / "release.yml").read_text())
+    checkout = workflow["jobs"]["release"]["steps"][0]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["fetch-depth"] == 0
+
+
 @pytest.mark.parametrize("exists", [True, False])
 def test_a_second_run_leaves_the_release_alone(tmp_path, exists):
     gh = tmp_path / "gh"
