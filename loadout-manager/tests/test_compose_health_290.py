@@ -202,8 +202,7 @@ def test_grafana_refuses_a_first_start_without_an_admin_password(tmp_path):
     """#404: Grafana ignores an empty GF_SECURITY_ADMIN_PASSWORD and creates admin/admin
     on its LAN port. No `${VAR:?}` (it would break `compose config` without a .env).
     The password is read only then, so an existing database still starts, with a warning."""
-    import subprocess
-    gf = _services("compose.monitoring.yml")["grafana"]
+    gf =_services("compose.monitoring.yml")["grafana"]
     assert _env(gf)["GF_SECURITY_ADMIN_PASSWORD"] == "${GF_ADMIN_PASSWORD:-}"
     argv = gf["entrypoint"]
     assert argv[:2] == ["/bin/sh", "-c"], argv

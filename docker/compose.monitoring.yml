@@ -178,6 +178,11 @@ services:
       - '--web.listen-address=127.0.0.1:9100'
       - '--web.listen-address=${NODE_EXPORTER_DOCKER_GATEWAY:-172.17.0.1}:9100'
       - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+      # Off by default in node-exporter; the host dashboard's process and TCP state
+      # panels need them. A panel for another optional collector (systemd,
+      # interrupts, ...) needs its flag here too: test_grafana_dashboards.py
+      - '--collector.processes'
+      - '--collector.tcpstat'
     healthcheck:
       # the image ships busybox wget, not curl. Probe `/` (landing page), not
       # /metrics: --spider closes mid-stream and floods node-exporter's log

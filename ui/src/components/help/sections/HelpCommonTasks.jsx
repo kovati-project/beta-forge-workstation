@@ -106,7 +106,13 @@ export function HelpCommonTasks({ onNavigate }) {
             onClick={() => onNavigate(task.section)}
             role="button"
             tabIndex={0}
-            onKeyDown={(e) => e.key === 'Enter' && onNavigate(task.section)}
+            onKeyDown={(e) => {
+              // A button acts on Enter and on Space; Space must not scroll the page.
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onNavigate(task.section);
+              }
+            }}
           >
             <div className="help-task-card-title">
               <span>{task.title}</span>

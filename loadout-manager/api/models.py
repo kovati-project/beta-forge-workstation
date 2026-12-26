@@ -319,7 +319,7 @@ async def register_local_model(req: RegisterRequest) -> Dict:
     try:
         VLLM_MODEL_DIR.mkdir(parents=True, exist_ok=True)
         link.symlink_to(src, target_is_directory=True)
-    except OSError as e:
+    except OSError:
         logger.exception("Registering model %s: symlink failed", name)
         raise HTTPException(status_code=500, detail="Symlink failed; see the loadout-manager log")
     return {"status": "registered", "name": name, "path": str(src)}
@@ -494,7 +494,7 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
         # containers mount at the same location, so the chain still resolves.)
         tmp.symlink_to(target.name)
         os.replace(tmp, link)
-    except Exception as e:
+    except Exception:
         logger.exception("Updating the model symlink failed")
         raise HTTPException(status_code=500, detail="Symlink update failed; see the loadout-manager log")
 
