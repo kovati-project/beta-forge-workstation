@@ -18,7 +18,8 @@ def test_only_a_ratio_that_stays_high_fails(monkeypatch, ratios, linear):
             linear_time.assert_linear(len, "full", "short")
 
 
-def test_a_quadratic_call_fails():
+def test_a_quadratic_call_fails(monkeypatch):
+    monkeypatch.setattr(linear_time, "QUICK", -1)     # however fast the machine
     def quadratic(text):
         return sum(1 for a in text for b in text if a > b)
     with pytest.raises(AssertionError, match="not linear"):
