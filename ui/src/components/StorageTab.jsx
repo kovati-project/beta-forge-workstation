@@ -1,10 +1,12 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { getStorageSummary, getBackupHistory } from '../utils/resourcesAPI';
 import { getBackupConfig } from '../utils/settingsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
+import { useRefreshable } from '../hooks/useRefreshable';
+import { RefreshButton } from './RefreshButton';
 import { VBar } from './VBar';
 import { backupState } from '../utils/backupStatus';
 import { Btn } from './Btn';
@@ -119,7 +121,7 @@ function ScheduleValue({ config }) {
   );
 }
 
-function BackupSection({ backupConfig, backups, historyError, historyFailed, backup }) {
+function BackupSection({ backupConfig, backups, historyError, failed, backup }) {
   return (
     <>
       <section className="storage-section">
@@ -143,7 +145,14 @@ function BackupSection({ backupConfig, backups, historyError, historyFailed, bac
 
       <section className="storage-section">
         <h3>Backup History</h3>
-        {historyError ? <Unavailable key={historyFailed.key('history')} role={historyFailed.role('history')} what="backup history" reason={historyError} /> : (
+        {historyError ? (
+          <Unavailable
+            key={`${failed.key('load')}:${failed.key('history')}`}
+            role={failed.role('history') || failed.role('load')}
+            what="backup history"
+            reason={historyError}
+          />
+        ) : (
         <table className="backups-table">
           <thead>
             <tr>
@@ -198,27 +207,33 @@ export function StorageTab() {
     detailName = detailParam.slice(sep + 1);
   }
 
-  // Once, while `loading` is still its initial true.
-  useEffect(() => {
-    Promise.all([
+  // On mount and on Refresh (or Retry). What was shown stays on screen while it
+  // reloads; a late or superseded answer is dropped (#287).
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const [summary, history, cfg] = await Promise.all([
       settle(getStorageSummary()), settle(getBackupHistory()), getBackupConfig(),
-    ]).then(([summary, history, cfg]) => {
-      setData(summary.value ?? null);
-      setSummaryError(reasonOf(summary));
-      setBackups(history.value?.backups ?? []);
-      setHistoryError(reasonOf(history));
-      setBackupConfig(cfg);
-      setLoading(false);
-    });
-  }, []);
+    ]);
+    if (!isCurrent()) return;
+    setData(summary.value ?? null);
+    setSummaryError(reasonOf(summary));
+    setBackups(history.value?.backups ?? []);
+    setHistoryError(reasonOf(history));
+    setBackupConfig(cfg);
+    setLoading(false);
+  });
 
-  const historyFailed = useDeliveredFailure();
+  // 'load': what a Refresh found; 'history': the reload after a backup run.
+  const failed = useDeliveredFailure();
+  const reloadAndTell = async () => {
+    await reload();
+    failed.deliver('load');
+  };
   // After a run: the history only, so the page does not blank out to "Loading".
   const reloadHistory = async () => {
     const history = await settle(getBackupHistory());
     setBackups(history.value?.backups ?? []);
     setHistoryError(reasonOf(history));
-    historyFailed.deliver('history');
+    failed.deliver('history');
   };
   const backup = useBackupRun({ onFinished: reloadHistory });
 
@@ -233,6 +248,7 @@ export function StorageTab() {
   if (detailType && detailName) {
     return (
       <StorageDetail
+        key={`${detailType}:${detailName}`}
         type={detailType}
         name={detailName}
         onBack={handleBack}
@@ -277,7 +293,16 @@ export function StorageTab() {
 
   return (
     <div className="storage-tab">
-      {summaryError && <Unavailable what="storage summary" reason={summaryError} />}
+      <RefreshButton
+        row
+        onClick={reloadAndTell}
+        refreshing={refreshing}
+        retry={Boolean(summaryError || historyError)}
+        what="storage"
+      />
+      {summaryError && (
+        <Unavailable key={failed.key('load')} role={failed.role('load')} what="storage summary" reason={summaryError} />
+      )}
 
       {!summaryError && (<>
       <section className="storage-section">
@@ -354,7 +379,7 @@ export function StorageTab() {
       <BackupSection
         backupConfig={backupConfig}
         historyError={historyError}
-        historyFailed={historyFailed}
+        failed={failed}
         backups={backups}
         backup={backup}
       />
