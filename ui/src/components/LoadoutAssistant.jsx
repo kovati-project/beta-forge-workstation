@@ -4,6 +4,7 @@ import { AssistantSettings } from './AssistantSettings';
 import { LiveStatus } from './LiveStatus';
 import { HOSTED_NOTICE, PROVIDER_LABELS } from '../utils/assistantProviders';
 import { busyText } from '../utils/apiErrors';
+import { useDialogs } from '../hooks/useDialogs';
 import {
   activateAssistantConfig,
   assistantChat,
@@ -41,6 +42,7 @@ function ActionChip({ action }) {
 function Proposal({ proposal, onResolved }) {
   const [state, setState] = useState({ phase: 'pending', message: null });
   const workingRef = useRef(false);  // two clicks in one tick both see 'pending'
+  const { notifyIfGone } = useDialogs();
 
   const confirm = async () => {
     if (workingRef.current) return;
@@ -51,7 +53,10 @@ function Proposal({ proposal, onResolved }) {
       setState({ phase: 'done', message: r.message });
       onResolved(true);
     } catch (e) {
-      setState({ phase: 'failed', message: e.message, busy: busyText(e) });
+      const busy = busyText(e);
+      setState({ phase: 'failed', message: e.message, busy });
+      // The chat goes with the page: say it where the user is now.
+      notifyIfGone(`Assistant action failed (${proposal.summary}): ${busy || e.message}`, { kind: busy ? 'warning' : 'error' });
     } finally {
       workingRef.current = false;
     }

@@ -39,7 +39,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   const [busy, setBusy] = useState(false);
   // The guard (#286): two clicks in one tick both see busy === false.
   const busyRef = useRef(false);
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
   const hosted = isHosted(provider, f.baseUrl);
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }));
 
@@ -107,7 +107,14 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
       confirmLabel: 'Delete',
       danger: true,
     }))) return;
-    await run(async () => { onDeleted(await deleteAssistantConfig(cfg.name)); });
+    await run(async () => {
+      try {
+        onDeleted(await deleteAssistantConfig(cfg.name));
+      } catch (e) {
+        notifyIfGone(`Could not delete assistant config "${cfg.name}": ${e.message}`, { kind: 'error' });
+        throw e;
+      }
+    });
   };
 
   const keySet = !isNew && cfg.provider === provider && cfg.api_key_set;
