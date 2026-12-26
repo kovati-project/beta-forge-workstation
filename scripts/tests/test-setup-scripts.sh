@@ -515,6 +515,12 @@ check "10: a running container of another project is kept" ran 1 "REFUSING to re
 urun deploy-phase12 STUB_ORPHAN=piper REMOVE_ORPHAN_FORCE=1
 check "12: REMOVE_ORPHAN_FORCE removes it" ran 0 "Removing orphaned container piper"
 urun deploy-phase10;                 check "10 with an empty docker/.env" ran 0 "Setup Complete"
+# The GPU (12239) and Node Exporter Full (1860) dashboards are provisioned from
+# configs/grafana/provisioning/dashboards/json/; only 893 is a manual import.
+check "10: only dashboard 893 is to be imported by hand" has "Import → ID 893"
+check "...not 12239 or 1860" eval '! grep -qE "ID (12239|1860)" <<<"$OUT"'
+check "validate-phase10 asks to import only 893" eval \
+    '! grep -qE "ID (12239|1860)" "$REPO/scripts/validate-phase10.sh" && grep -qF "Import → ID 893" "$REPO/scripts/validate-phase10.sh"'
 urun deploy-phase10 PHASE10_TIMEOUT=soon
 check "10: a timeout that is a word is warned about" ran 0 "PHASE10_TIMEOUT is not a whole number"
 urun deploy-phase12;                 check "12 with an empty docker/.env" ran 0 "Setup Complete"

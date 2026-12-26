@@ -107,7 +107,11 @@ describe('VRAM labels say GiB', () => {
     expect(loadout).toMatch(/96 GiB total NVLink VRAM/);
     expect(loadout).toMatch(/48 GiB unified memory/);
     expect(loadout).not.toMatch(/\d GB\b/);
-    expect(pageText(render(<HelpDashboard />).container)).toMatch(/24 GiB per A5500/);
+    const dashboard = pageText(render(<HelpDashboard />).container);
+    expect(dashboard).toMatch(/24 GiB per A5500/);
+    // RAM is psutil bytes / 1024**3: the help names GiB, not a GB figure.
+    expect(dashboard).toMatch(/RAM — memory in use vs\. total, in GiB/);
+    expect(dashboard).not.toMatch(/\d\s*(GB|TB)\b/);
   });
 });
 

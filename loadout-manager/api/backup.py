@@ -62,11 +62,12 @@ _run_lock = asyncio.Lock()
 
 
 def _human(n: int) -> str:
-    for unit in ("B", "KB", "MB", "GB"):
+    """Bytes in binary units: each step divides by 1024, so KiB, MiB, GiB, TiB."""
+    for unit in ("B", "KiB", "MiB", "GiB"):
         if n < 1024:
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
-    return f"{n:.1f} TB"
+    return f"{n:.1f} TiB"
 
 
 def _describe(run: Path) -> Dict:

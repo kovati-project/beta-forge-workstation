@@ -104,11 +104,12 @@ from .vectors import _COLLECTION_RE as _QDRANT_COLLECTION_RE
 
 
 def _fmt(n: int) -> str:
-    for unit in ("B", "KB", "MB", "GB", "TB"):
+    """Bytes in binary units: each step divides by 1024, so KiB, MiB, GiB, TiB, PiB."""
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
         if n < 1024:
             return f"{n:.1f} {unit}"
         n /= 1024
-    return f"{n:.1f} PB"
+    return f"{n:.1f} PiB"
 
 
 # Filesystems that are not storage: kernel/pseudo, overlay and tmpfs-likes.
