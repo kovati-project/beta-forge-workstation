@@ -21,30 +21,45 @@ afterEach(() => {
 const UNKNOWN = (seconds) => `No answer from the server after ${seconds} seconds. `
   + 'It is not known whether the change was made; the server may still be working on it.';
 
-// The mock API with one request ("POST /loadouts") that gets no answer: not even
-// a status line, or with `body` a success whose body never ends. As with a real
+// The mock API with requests ("POST /loadouts") that get no answer: not even a
+// status line, or with `body` a success whose body never ends. As with a real
 // fetch, giving the signal up rejects the request, or the read of the body, with
-// its reason. `late(body)` answers a held request afterwards.
-function hangingApi(request, { body = false } = {}) {
-  const api = createMockApi();
+// its reason. `late(body)` answers a held request afterwards. `hang` and
+// `recover` change which requests are held; `held` collects the first one's, and
+// `waiting(request)` any one's.
+function hangingApi(request, { body = false, ...mock } = {}) {
+  const api = createMockApi(mock);
   const answer = api.fetch;
+  const hung = new Set([request]);
+  const all = [];
   const held = [];
   api.fetch = (input, init = {}) => {
     const { pathname } = new URL(String(input), 'http://localhost');
-    if (`${init.method || 'GET'} ${pathname}` !== request) return answer(input, init);
+    const key = `${init.method || 'GET'} ${pathname}`;
+    if (!hung.has(key)) return answer(input, init);
     const { signal } = init;
     const givenUp = (reject) => signal?.addEventListener('abort', () => reject(signal.reason));
+    const hold = (entry) => {
+      all.push({ key, ...entry });
+      if (key === request) held.push(entry);
+    };
     if (body) {
-      held.push({ signal });
+      hold({ signal });
       const stream = new ReadableStream({ start(c) { givenUp((reason) => c.error(reason)); } });
       return Promise.resolve(new Response(stream, { status: 200 }));
     }
     return new Promise((resolve, reject) => {
-      held.push({ signal, late: (data) => resolve(new Response(JSON.stringify(data), { status: 200 })) });
+      hold({ signal, late: (data) => resolve(new Response(JSON.stringify(data), { status: 200 })) });
       givenUp(reject);
     });
   };
-  return { api, held };
+  return {
+    api,
+    held,
+    hang: (what) => hung.add(what),
+    recover: (what) => hung.delete(what),
+    waiting: (what) => all.filter((e) => e.key === what),
+  };
 }
 
 const button = (name) => screen.getByRole('button', { name });
@@ -303,6 +318,273 @@ describe('vector collection delete dialog', () => {
     await click(button('Cancel'));
     await settle(api);
     expect(reads(api, LIST)).toBe(before);
+  });
+});
+
+// What a list says when it could not be read after a save that got no answer.
+const staleText = (what, reason) => `⚠ Could not reload the ${what} (${reason}). `
+  + 'This is the last list received, so it may be out of date.';
+const stale = () => document.querySelector('.stale-list')?.textContent ?? null;
+const refresh = (what) => button(`Refresh ${what}`);
+
+// A read's deadline, to the second.
+async function reachDeadline(api, seconds) {
+  await advance((seconds - 1) * 1000);
+  expect(stale()).toBeNull();
+  await advance(1000);
+  await settle(api);
+}
+
+describe('Expose API keys after a save that got no answer', () => {
+  const LIST = 'GET /api/keys';
+  const rows = () => [...document.querySelectorAll('.keys-table td.key-name')].map((td) => td.textContent);
+  const NAMES = ['laptop-kasem', 'ci-readonly', 'legacy'];
+  const newList = { keys: [{ name: 'new-laptop', created: '2026-11-29T11:00:00Z', scope: 'read-only' }], count: 1 };
+
+  async function unconfirmedCreate() {
+    const server = hangingApi('POST /api/keys/generate');
+    fakePollTimers();
+    await renderPage('/expose', { api: server.api });
+    await click(button('+ Create New Key'));
+    await type(screen.getByLabelText('Key Name'), 'new-laptop');
+    await click(button('Generate Key'));
+    await advance(60000);
+    await settle(server.api);
+    server.hang(LIST);
+    await click(button('Cancel'));
+    await settle(server.api);
+    return server;
+  }
+
+  it('says the list may be out of date when reading it gets no answer, and Refresh works again', async () => {
+    const { api, recover, waiting } = await unconfirmedCreate();
+    expect(buttonState(refresh('API keys'))).toBe('busy');
+    await reachDeadline(api, 15);
+    expect(stale()).toBe(staleText('API keys', 'no answer within 15 seconds'));
+    expect(rows()).toEqual(NAMES);
+    expect(buttonState(refresh('API keys'))).toBe('ready');
+
+    // Still no answer: the same again.
+    await click(refresh('API keys'));
+    await advance(15000);
+    await settle(api);
+    expect(stale()).toBe(staleText('API keys', 'no answer within 15 seconds'));
+    expect(rows()).toEqual(NAMES);
+    expect(waiting(LIST)).toHaveLength(2);
+
+    recover(LIST);
+    api.fetch = ((answer) => (input, init) => (String(input).endsWith('/api/keys')
+      ? Promise.resolve(new Response(JSON.stringify(newList))) : answer(input, init)))(api.fetch);
+    globalThis.fetch = api.fetch;
+    await click(refresh('API keys'));
+    await settle(api);
+    expect(stale()).toBeNull();
+    expect(rows()).toEqual(['new-laptop']);
+  });
+
+  it('says so too when the read is refused', async () => {
+    const api = createMockApi();
+    const answer = api.fetch;
+    let down = false;
+    api.fetch = (input, init = {}) => {
+      if (down && String(input).endsWith('/api/keys')) {
+        return Promise.resolve(new Response('{"detail":{"message":"restarting"}}', { status: 503 }));
+      }
+      return answer(input, init);
+    };
+    const hang = api.fetch;
+    api.fetch = (input, init = {}) => (String(input).includes('/api/keys/generate')
+      ? new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))
+      : hang(input, init));
+    fakePollTimers();
+    await renderPage('/expose', { api });
+    await click(button('+ Create New Key'));
+    await type(screen.getByLabelText('Key Name'), 'new-laptop');
+    await click(button('Generate Key'));
+    await advance(60000);
+    await settle(api);
+    down = true;
+    await click(button('Cancel'));
+    await settle(api);
+    expect(stale()).toBe(staleText('API keys', 'restarting'));
+    expect(rows()).toEqual(NAMES);
+  });
+
+  it('says so after a revoke', async () => {
+    const { api, hang } = hangingApi('DELETE /api/keys/ci-readonly');
+    fakePollTimers();
+    await renderPage('/expose', { api });
+    hang(LIST);
+    await click(button('Revoke API key ci-readonly'));
+    await click(within(dialog()).getByRole('button', { name: 'Revoke' }));
+    await advance(60000);
+    await settle(api);
+    await reachDeadline(api, 15);
+    expect(stale()).toBe(staleText('API keys', 'no answer within 15 seconds'));
+    expect(rows()).toEqual(NAMES);
+    expect(buttonState(button('Revoke API key ci-readonly'))).toBe('ready');
+  });
+
+  it('keeps the usual message for a read that fails otherwise', async () => {
+    const { api, hang } = hangingApi('GET /api/nothing');
+    fakePollTimers();
+    await renderPage('/expose', { api });
+    hang(LIST);
+    await click(refresh('API keys'));
+    await advance(15000);
+    await settle(api);
+    expect(screen.getByRole('alert').textContent).toContain('no answer within 15 seconds');
+    expect(stale()).toBeNull();
+    expect(rows()).toEqual([]);
+    expect(buttonState(refresh('API keys'))).toBe('ready');
+  });
+});
+
+describe('vector collections after a delete that got no answer', () => {
+  const LIST = 'GET /api/vectors/collections';
+  const rows = () => [...document.querySelectorAll('.vectors-table td.collection-name')].map((td) => td.textContent);
+
+  it('says the list may be out of date when reading it gets no answer, and Refresh works again', async () => {
+    const { api, hang, recover } = hangingApi('DELETE /api/vectors/collections/docs');
+    fakePollTimers();
+    await renderPage('/resources?tab=vectors', { api });
+    await click(button('Delete docs'));
+    await type(screen.getByLabelText('Collection name'), 'docs');
+    await click(within(dialog()).getByRole('button', { name: 'Delete' }));
+    await advance(120000);
+    await settle(api);
+    hang(LIST);
+    await click(button('Cancel'));
+    await settle(api);
+    await reachDeadline(api, 30);
+    expect(stale()).toBe(staleText('vector collections', 'no answer within 30 seconds'));
+    expect(rows()).toEqual(['docs', 'code']);
+    expect(buttonState(refresh('vector collections'))).toBe('ready');
+
+    recover(LIST);
+    await click(refresh('vector collections'));
+    await settle(api);
+    expect(stale()).toBeNull();
+    expect(rows()).toEqual(['docs', 'code']);
+  });
+
+  it('gives up on a first load that gets no answer, with Retry', async () => {
+    const { api } = hangingApi(LIST);
+    fakePollTimers();
+    await renderPage('/resources?tab=vectors', { api });
+    await advance(30000);
+    await settle(api);
+    expect(document.querySelector('.vectors-tab').textContent).toContain('no answer within 30 seconds');
+    expect(stale()).toBeNull();
+    expect(buttonState(button('Retry vector collections'))).toBe('ready');
+  });
+});
+
+describe('Admin API keys', () => {
+  const LIST = 'GET /api/keys';
+  const rows = () => [...document.querySelectorAll('.keys-table .table-row .col-username')].map((n) => n.textContent);
+  const NAMES = ['laptop-kasem', 'ci-readonly', 'legacy'];
+  const nameField = () => screen.getByLabelText('Key name');
+  const formError = () => document.querySelector('.form-error')?.textContent ?? null;
+  const said = 'Not confirmed, creating API key "new-laptop": ' + UNKNOWN(60)
+    + ' If it was created, its value cannot be shown again: if the key list has "new-laptop"'
+    + ' with a Created time of just now, revoke it and create a new one.';
+
+  async function generating(options) {
+    const server = hangingApi('POST /api/keys/generate', options);
+    fakePollTimers();
+    await renderPage('/admin/keys', { api: server.api });
+    await type(nameField(), 'new-laptop');
+    await click(button('Generate'));
+    return server;
+  }
+
+  it.each([
+    ['no answer', {}],
+    ['a body that never ends', { body: true }],
+  ])('after %s for a new key unlocks, warns about the value and reads the keys again', async (_what, options) => {
+    const { api, held } = await generating(options);
+    const before = reads(api, '/api/keys');
+    const users = reads(api, '/api/admin/users');
+    await reachLimit(api, 60, () => button('Generating…'));
+    expect(formError()).toBe(said);
+    expect(buttonState(button('Generate'))).toBe('ready');
+    expect(nameField().value).toBe('new-laptop');
+    expect(document.querySelector('.key-reveal')).toBeNull();
+    expect(reads(api, '/api/keys')).toBe(before + 1);
+    expect(reads(api, '/api/admin/users')).toBe(users); // only the keys
+    expect(stale()).toBeNull();
+    expect(notices()).toEqual([]);
+    await advance(10 * 60 * 1000);
+    expect(held).toHaveLength(1);
+  });
+
+  it('shows nothing of an answer that arrives after the limit', async () => {
+    const { api, held } = await generating();
+    await reachLimit(api, 60, () => button('Generating…'));
+    await act(async () => {
+      held[0].late({ name: 'new-laptop', key: 'kov_late', created: '2026-11-29T11:00:00Z', scope: 'read-only' });
+    });
+    await settle(api);
+    expect(document.body.textContent).not.toContain('kov_late');
+    expect(rows()).toEqual(NAMES);
+    expect(formError()).toBe(said);
+    expect(notices()).toEqual([]);
+  });
+
+  it('says the keys may be out of date when reading them gets no answer either', async () => {
+    const { api, hang } = await generating();
+    hang(LIST);
+    await reachLimit(api, 60, () => button('Generating…'));
+    expect(buttonState(button('Generate'))).toBe('ready'); // not held by the read
+    await reachDeadline(api, 15);
+    expect(stale()).toBe(staleText('API keys', 'no answer within 15 seconds'));
+    expect(rows()).toEqual(NAMES);
+    expect(buttonState(refresh('admin data'))).toBe('ready');
+  });
+
+  it('says it in a warning when the page was left', async () => {
+    const { api } = await generating();
+    await act(async () => { window.location.hash = '#/help'; });
+    await settle(api);
+    await advance(60000);
+    await settle(api);
+    expect(warnings()).toEqual([said]);
+    expect(notices()).toHaveLength(1);
+  });
+
+  it('gives up on a revoke, says it is not confirmed and reads the keys again', async () => {
+    const { api, held } = hangingApi('DELETE /api/keys/ci-readonly');
+    fakePollTimers();
+    await renderPage('/admin/keys', { api });
+    const revoke = () => button('Revoke API key ci-readonly');
+    await click(revoke());
+    await click(within(dialog()).getByRole('button', { name: 'Revoke' }));
+    const before = reads(api, '/api/keys');
+    await reachLimit(api, 60, revoke);
+    const banner = document.querySelector('.error-banner').textContent;
+    expect(banner).toBe(`Not confirmed, revoking API key "ci-readonly": ${UNKNOWN(60)}`);
+    expect(buttonState(revoke())).toBe('ready');
+    expect(reads(api, '/api/keys')).toBe(before + 1);
+    expect(held).toHaveLength(1);
+  });
+
+  it('says refusals as before, and reads nothing again', async () => {
+    const api = createMockApi({ overrides: {
+      'POST /api/keys/generate': () => error(409, 'exists'),
+      'DELETE /api/keys/ci-readonly': () => error(404, 'Key not found'),
+    } });
+    await renderPage('/admin/keys', { api });
+    const before = reads(api, '/api/keys');
+    await type(nameField(), 'new-laptop');
+    await click(button('Generate'));
+    await settle(api);
+    expect(formError()).toBe('exists');
+    await click(button('Revoke API key ci-readonly'));
+    await click(within(dialog()).getByRole('button', { name: 'Revoke' }));
+    await settle(api);
+    expect(document.querySelector('.error-banner').textContent).toBe('Revoke key failed: Key not found');
+    expect(reads(api, '/api/keys')).toBe(before);
   });
 });
 

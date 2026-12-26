@@ -2,8 +2,9 @@ import { KEY_SCOPES, keyAccess } from '../../utils/keyScopes';
 import { localTime } from '../../utils/localTime';
 import { Btn } from '../Btn';
 import { Unavailable } from '../Unavailable';
+import { StaleList } from '../StaleList';
 
-export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) {
+export function KeysSection({ apiKeys, keysReason, keysStale, failed, deleting, actions }) {
   const {
     newKeyName, setNewKeyName, newKeyScope, setNewKeyScope,
     createdKey, keyFormError, keyFormBusy, handleGenerateKey, handleDeleteKey,
@@ -38,6 +39,9 @@ export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) 
           </Btn>
         </div>
       </form>
+
+      {/* An "unavailable" list has no old rows to call out of date. */}
+      <StaleList key={`stale-${failed.key('keys')}`} what="API keys" reason={keysReason ? null : keysStale} />
 
       {keysReason ? (
         <Unavailable key={failed.key('keys')} role={failed.role('keys')} what="API keys" reason={keysReason} />

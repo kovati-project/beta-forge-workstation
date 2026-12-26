@@ -10,8 +10,10 @@ import { copyText } from '../utils/clipboard';
 import { localTime } from '../utils/localTime';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
-import { KEY_SCOPES as SCOPES, keyNotShown } from '../utils/keyScopes';
+import { KEY_SCOPES as SCOPES, keyNotShown, keyUnconfirmed } from '../utils/keyScopes';
 import { errorNotice } from '../utils/apiErrors';
+import { POLL_TIMEOUT_MS } from '../utils/poll';
+import { StaleList } from './StaleList';
 import './APIKeysSection.css';
 
 export function APIKeysSection() {
@@ -31,22 +33,32 @@ export function APIKeysSection() {
   const revokingRef = useRef(false);
   // A create got no answer: closing the dialog then reads the list again.
   const unconfirmed = useRef(false);
+  // A create or revoke got no answer and the list has not been read since.
+  const unread = useRef(false);
+  const [staleReason, setStaleReason] = useState(null);
   const { confirm, notify, notifyIfGone } = useDialogs();
   const nameId = useId();
   const scopeId = useId();
 
   const showKeys = (data) => {
+    setLoading(false);
+    // Until the list is read after such a save, a failed read keeps the old rows.
+    if (data.error && unread.current && !loadError) {
+      setStaleReason(data.error);
+      return;
+    }
+    if (!data.error) unread.current = false;
+    setStaleReason(null);
     setKeys(data.keys || []);
     setLoadError(data.error || null);
-    setLoading(false);
   };
 
   // On mount, on Refresh and after a create or revoke. The list stays on
   // screen while it reloads; a late or superseded answer is dropped (#287).
-  const { reload: loadKeys, refreshing } = useRefreshable(async (isCurrent) => {
-    const data = await getAPIKeys();
+  const { reload: loadKeys, refreshing } = useRefreshable(async (isCurrent, signal) => {
+    const data = await getAPIKeys({ signal });
     if (isCurrent()) showKeys(data);
-  });
+  }, { timeoutMs: POLL_TIMEOUT_MS });
 
   // Refresh, and the reload after a create or revoke.
   const failed = useDeliveredFailure();
@@ -84,10 +96,8 @@ export function APIKeysSection() {
     } catch (error) {
       if (error.unanswered) {
         unconfirmed.current = true;
-        // Names are unique, so an older key of this name must not be revoked for it.
-        notify(`${errorNotice(`creating API key "${name}"`, error)} If it was created, its value cannot be `
-          + `shown again: if the key list has "${name}" with a Created time of just now, revoke it and `
-          + 'create a new one.', { kind: 'warning' });
+        unread.current = true;
+        notify(keyUnconfirmed(name, error), { kind: 'warning' });
       } else {
         notify(`Failed to create key: ${error.message}`, { kind: 'error' });
       }
@@ -126,6 +136,7 @@ export function APIKeysSection() {
       await reloadAndTell();
     } catch (error) {
       if (error.unanswered) {
+        unread.current = true;
         notify(errorNotice(`revoking API key "${name}"`, error), { kind: 'warning' });
         await reloadAndTell();
       } else {
@@ -151,6 +162,8 @@ export function APIKeysSection() {
           />
         </span>
       </div>
+
+      <StaleList key={`stale-${failed.key('keys')}`} what="API keys" reason={staleReason} />
 
       {loading ? (
         <div className="loading">Loading API keys...</div>

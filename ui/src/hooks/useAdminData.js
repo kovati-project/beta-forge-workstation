@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
 import { settle, reasonOf } from '../utils/settle';
+import { POLL_TIMEOUT_MS, startDeadline } from '../utils/poll';
 import { useRefreshable } from './useRefreshable';
 
 // What the Admin page shows, loaded on mount and on reload().
@@ -21,6 +22,8 @@ export function useAdminData() {
   const [logsReason, setLogsReason] = useState(null);
   const [apiKeys, setApiKeys] = useState([]);
   const [keysReason, setKeysReason] = useState(null);
+  const [keysStale, setKeysStale] = useState(null);
+  const keyReads = useRef(0); // the newest read of the key list wins
   const [loading, setLoading] = useState(true);
 
   // On mount and on Refresh; an answer that arrives after the page was left,
@@ -49,10 +52,36 @@ export function useAdminData() {
     setPoliciesReason(reasonOf(po));
     setLogs(lo.value?.logs || []);
     setLogsReason(reasonOf(lo));
+    keyReads.current += 1;
     setApiKeys(ke.value?.keys || []);
     setKeysReason(reasonOf(ke));
+    setKeysStale(null);
     setLoading(false);
   });
+
+  // The key list alone, after a generate or revoke that got no answer. It has a
+  // deadline; when it fails the old rows stay and `keysStale` says why. Resolves
+  // false then.
+  const reloadKeys = async () => {
+    keyReads.current += 1;
+    const read = keyReads.current;
+    const request = new AbortController();
+    const callOff = startDeadline(request, POLL_TIMEOUT_MS);
+    try {
+      const data = await adminAPI.listKeys({ signal: request.signal });
+      if (read !== keyReads.current) return true;
+      setApiKeys(data.keys || []);
+      setKeysReason(null);
+      setKeysStale(null);
+      return true;
+    } catch (err) {
+      if (read !== keyReads.current) return true;
+      setKeysStale(err.message);
+      return false;
+    } finally {
+      callOff();
+    }
+  };
 
   return {
     status, statusReason,
@@ -61,7 +90,7 @@ export function useAdminData() {
     apps, appsReason,
     policies, policiesReason,
     logs, logsReason,
-    apiKeys, setApiKeys, keysReason,
+    apiKeys, setApiKeys, keysReason, keysStale, reloadKeys,
     loading, reload, refreshing,
   };
 }

@@ -8,6 +8,8 @@ import { Modal } from './Modal';
 import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { errorNotice } from '../utils/apiErrors';
+import { SLOW_POLL_TIMEOUT_MS } from '../utils/poll';
+import { StaleList } from './StaleList';
 import './VectorsTab.css';
 
 export function VectorsTab() {
@@ -21,25 +23,35 @@ export function VectorsTab() {
   const deletingRef = useRef(false);
   // A delete got no answer: closing the dialog then reads the list again.
   const unconfirmed = useRef(false);
+  // A delete got no answer and the list has not been read since.
+  const unread = useRef(false);
+  const [staleReason, setStaleReason] = useState(null);
   const { notify } = useDialogs();
 
   // On mount, on Refresh (or Retry) and after a delete: one loader, so each
   // load supersedes the one before it and a late or older answer is dropped
   // (#287). What is on screen stays there while it reloads; `loading` only
   // covers the first load.
-  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+  const { reload, refreshing } = useRefreshable(async (isCurrent, signal) => {
     let data = null;
     let error = null;
     try {
-      data = await getVectorCollections();
+      data = await getVectorCollections({ signal });
     } catch (err) {
       error = err;
     }
     if (!isCurrent()) return;
+    setLoading(false);
+    // Until the list is read after such a delete, a failed read keeps the old rows.
+    if (error && unread.current && !loadError) {
+      setStaleReason(error.message);
+      return;
+    }
+    if (!error) unread.current = false;
+    setStaleReason(null);
     setCollections(error ? [] : data.collections || []);
     setLoadError(error ? error.message : null);
-    setLoading(false);
-  });
+  }, { timeoutMs: SLOW_POLL_TIMEOUT_MS }); // Qdrant: the list, then each collection
 
   // What a Refresh, or the reload after a delete, found is announced; a failure
   // there when the tab is opened is page content (see useDeliveredFailure).
@@ -68,6 +80,7 @@ export function VectorsTab() {
     } catch (error) {
       if (error.unanswered) {
         unconfirmed.current = true;
+        unread.current = true;
         notify(errorNotice(`deleting collection ${deleteConfirm}`, error), { kind: 'warning' });
       } else {
         notify(`Delete of ${deleteConfirm} failed: ${error.message}`, { kind: 'error' });
@@ -98,6 +111,7 @@ export function VectorsTab() {
           what="vector collections"
         />
       )}
+      <StaleList key={`stale-${failed.key('list')}`} what="vector collections" reason={staleReason} />
       {loading ? (
         <div className="loading">Loading collections...</div>
       ) : loadError ? (

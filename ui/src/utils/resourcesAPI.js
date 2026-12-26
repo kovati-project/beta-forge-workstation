@@ -154,13 +154,13 @@ export async function deleteStorageFile(path) {
 
 // {collections: [{name, count, dimension}]}; count and dimension are null when Qdrant's
 // collection info could not be read (api/vectors.py).
-export async function getVectorCollections() {
+export async function getVectorCollections({ signal } = {}) {
   try {
-    const response = await fetch('/api/vectors/collections');
+    const response = await fetch('/api/vectors/collections', { signal });
     if (response.ok) return await response.json();
     throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {
-    console.error('Failed to fetch vector collections:', error);
+    if (error?.name !== 'AbortError') console.error('Failed to fetch vector collections:', error);
     throw error;
   }
 }

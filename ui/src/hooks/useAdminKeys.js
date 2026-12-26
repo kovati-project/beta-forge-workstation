@@ -1,12 +1,12 @@
 import { useRef, useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
-import { keyAccess, keyNotShown } from '../utils/keyScopes';
+import { keyAccess, keyNotShown, keyUnconfirmed } from '../utils/keyScopes';
 import { useDialogs } from './useDialogs';
 import { errorNotice } from '../utils/apiErrors';
 
 // The generate form and revoke of Admin > API Keys. Called by AdminPanel, not by
 // the section: the new key, shown only once, stays when another tab is shown.
-export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
+export function useAdminKeys({ setApiKeys, deleting, setError, failed, reloadKeys }) {
   const { confirm, notifyIfGone } = useDialogs();
 
   // Create-key form state
@@ -21,6 +21,11 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
   const failKeyForm = (text) => {
     setKeyFormError(text);
     failed.deliver('keyForm');
+  };
+
+  // After no answer. Not awaited by the caller: its button unlocks at once.
+  const readKeysAgain = async () => {
+    if (!(await reloadKeys())) failed.deliver('keys');
   };
 
   const handleGenerateKey = async (e) => {
@@ -46,8 +51,14 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
       }]);
       setNewKeyName('');
     } catch (err) {
-      failKeyForm(err.message);
-      notifyIfGone(`Could not generate API key ${name}: ${err.message}`, { kind: 'error' });
+      if (err.unanswered) {
+        failKeyForm(keyUnconfirmed(name, err));
+        notifyIfGone(keyUnconfirmed(name, err), { kind: 'warning' });
+        readKeysAgain();
+      } else {
+        failKeyForm(err.message);
+        notifyIfGone(`Could not generate API key ${name}: ${err.message}`, { kind: 'error' });
+      }
     } finally {
       generating.current = false;
       setKeyFormBusy(false);
@@ -66,8 +77,10 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
         await adminAPI.deleteKey(name);
         setApiKeys(prev => prev.filter(k => k.name !== name));
       } catch (err) {
-        setError(`Revoke key failed: ${err.message}`);
-        notifyIfGone(errorNotice(`revoking API key "${name}"`, err), { kind: 'error' });
+        const said = errorNotice(`revoking API key "${name}"`, err);
+        setError(err.unanswered ? said : `Revoke key failed: ${err.message}`);
+        notifyIfGone(said, { kind: err.unanswered ? 'warning' : 'error' });
+        if (err.unanswered) readKeysAgain();
       }
     });
   };

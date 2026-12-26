@@ -3,15 +3,16 @@ import { apiError, formatDetail } from './apiErrors.js';
 import { withSaveLimit } from './saveLimit.js';
 
 // GET /api/keys answers {keys: [...], count}. Resolves to that, or
-// { keys: [], error } when it could not be read.
-export async function getAPIKeys() {
+// { keys: [], error } when it could not be read. `signal` is the caller's deadline.
+export async function getAPIKeys({ signal } = {}) {
   try {
-    const response = await fetch('/api/keys');
+    const response = await fetch('/api/keys', { signal });
     if (response.ok) return await response.json();
     const body = await response.json().catch(() => null);
     return { keys: [], error: formatDetail(body?.detail) || `GET /api/keys: HTTP ${response.status}` };
   } catch (error) {
-    console.error('Failed to fetch API keys:', error);
+    // An AbortError is the page going away, not a failure to log; a timeout is one.
+    if (error?.name !== 'AbortError') console.error('Failed to fetch API keys:', error);
     return { keys: [], error: error.message || 'could not reach the API' };
   }
 }
