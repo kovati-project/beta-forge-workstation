@@ -7,3 +7,4 @@
   `/data/training/`, which no trainer sees). Put your datasets there.
 - Training: fixed claims that were not true are gone. GPU memory and what is running now come from this host, and the
   wizards no longer offer uploading or drag and drop, or promise that other GPUs stay free for inference.
+- Training: the text wizard no longer offers Qwen3-30B-A3B, which the pinned trainer is too old for.
