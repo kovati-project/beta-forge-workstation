@@ -1,0 +1,16 @@
+# MinIO cluster metrics. Loaded only when MINIO_PROMETHEUS_TOKEN is set in
+# docker/.env: the prometheus entrypoint (docker/compose.monitoring.yml) links this
+# file into /tmp/scrape and writes the token to /tmp/minio-token.
+# docs/runbooks/metrics.md has the steps to create the token.
+#
+# A token rather than MINIO_PROMETHEUS_AUTH_TYPE=public: the metrics are on the S3
+# port, :9000, which is published to the LAN.
+scrape_configs:
+  - job_name: 'minio'
+    metrics_path: /minio/v2/metrics/cluster
+    authorization:
+      credentials_file: /tmp/minio-token
+    static_configs:
+      - targets: ['minio:9000']
+        labels:
+          service: minio
