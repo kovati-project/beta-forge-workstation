@@ -1,3 +1,4 @@
+import { useRunOnScreen } from '../hooks/useBackupRun';
 import { LiveStatus } from './LiveStatus';
 import './BackupRunOutput.css';
 
@@ -5,6 +6,7 @@ import './BackupRunOutput.css';
 // while it runs and stays (folded) afterwards, under a banner that says how it ended.
 export function BackupRunOutput({ running, lines, notice }) {
   const shown = running || Boolean(notice);
+  useRunOnScreen(shown);
   const log = <pre className="backup-run-log">{lines.length ? lines.join('\n') : 'Starting backup...'}</pre>;
   const failed = notice?.tone === 'fail';
   const bannerClass = `notice-banner backup-run-result${!notice || notice.tone === 'ok' ? '' : ` ${notice.tone}`}`;

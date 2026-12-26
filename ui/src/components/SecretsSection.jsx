@@ -74,8 +74,8 @@ export function SecretsSection({ isAppliance }) {
   const addByHand = (result) => {
     const next = result.recreate_by_hand || [];
     if (next.length > 0) {
-      notifyIfGone(`${next.map((d) => d.container).join(', ')} holds a database and was not recreated. `
-        + 'On the host, in the repository directory, back up first (bash scripts/backup.sh volumes), '
+      notifyIfGone('A database password was rotated and already works. Not recreated, because they hold a database: '
+        + `${next.map((d) => d.container).join(', ')}. On the host, in the repository directory, back up first (bash scripts/backup.sh volumes), `
         + `then run: ${next.map((d) => d.command).join(' ; ')}`, { kind: 'warning' });
     }
     setByHand((prev) => [
