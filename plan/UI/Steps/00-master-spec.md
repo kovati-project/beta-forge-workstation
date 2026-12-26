@@ -4,6 +4,11 @@
 
 ---
 
+> **Design spec, not the current API** (checked 2026-12-25):
+> there is no `/api/models`, GPU history has its own route, and the jumpbox IP
+> setting is gone.
+> See [Routes as built](10-backend-api.md#routes-as-built).
+
 ## 1. Platform Identity & Vision
 
 ### What This Is

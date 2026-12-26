@@ -4,6 +4,9 @@
 # Manages NVIDIA driver, Docker image, and model updates
 # Usage: bash scripts/update-system.sh [driver|images|model-add] [args]
 
+# No -e: the commands check their own failures.
+set -u
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -92,7 +95,7 @@ cmd_check() {
         
         if [ -f /etc/os-release ]; then
             . /etc/os-release
-            if [ "$ID" = "ubuntu" ]; then
+            if [ "${ID:-}" = "ubuntu" ]; then   # ID is optional in os-release
                 available=$(apt list --upgradable 2>/dev/null | grep nvidia-driver | cut -d/ -f1 | head -1)
                 if [ -n "$available" ]; then
                     echo "  Available: $available"
@@ -225,6 +228,7 @@ cmd_driver() {
 
     log_warn "This will install $package, stop all GPU services and reboot the system"
     echo -n "Continue? (yes/no): "
+    local confirm=""   # stays empty, so "no", when stdin cannot be read
     read -r confirm
     if [ "$confirm" != "yes" ]; then
         log_step "Cancelled"
@@ -575,6 +579,7 @@ cmd_model_remove() {
 
     echo -e "${BLUE}=== Removing Model: $VLLM_MODELS/$name ===${NC}"
     echo -n "Remove '$name' ($(du -sh "$VLLM_MODELS/$name" 2>/dev/null | cut -f1))? (yes/no): "
+    local confirm=""
     read -r confirm
     if [ "$confirm" != "yes" ]; then
         log_step "Cancelled"
@@ -598,7 +603,7 @@ case "$COMMAND" in
         cmd_images "${@:2}"
         ;;
     model-add)
-        cmd_model_add "$2" "$3"
+        cmd_model_add "${2:-}" "${3:-}"   # the local name is optional
         ;;
     model-remove)
         cmd_model_remove "${@:2}"

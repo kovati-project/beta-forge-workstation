@@ -278,6 +278,17 @@ describe('LLM traces filter', () => {
     // the list stayed on screen while the new one loaded
     expect(pageText(container)).not.toMatch(/Loading traces/);
   });
+
+  // GET /api/traces reads min_latency and ignores names it does not know, so the
+  // old latency_min left the filter doing nothing without any error.
+  it('sends the latency filter under the name the API reads', async () => {
+    const { container, api } = await renderPage('/monitor/traces');
+    const input = within(container).getByLabelText('Minimum latency in seconds');
+    await act(async () => { fireEvent.change(input, { target: { value: '5' } }); });
+    await pause(400);
+    await settle(api);
+    expect(api.callsTo('/api/traces')[1].query).toMatch(/min_latency=5/);
+  });
 });
 
 describe('Operations', () => {

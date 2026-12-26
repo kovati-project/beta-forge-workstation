@@ -3,7 +3,7 @@
 # Phase 09 validation: Verify storage stack deployment
 # Checks: MinIO, Qdrant, PostgreSQL, Langfuse, buckets, collections
 
-set -e
+set -eu
 
 echo "=== Phase 09 Validation ==="
 echo ""

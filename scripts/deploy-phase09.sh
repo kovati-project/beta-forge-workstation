@@ -3,7 +3,7 @@
 # Phase 09 deployment: Storage stack (MinIO, Qdrant, PostgreSQL, Langfuse)
 # Deploys S3-compatible artifact storage, vector database, and prompt tracking
 
-set -e
+set -eu
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
@@ -197,6 +197,14 @@ fi
 # Wait for services to be ready
 echo "Waiting for services to initialize..."
 STORAGE_TIMEOUT="${PHASE09_TIMEOUT:-120}"
+# set -u takes a word in an arithmetic context for a variable name and ends the script
+# ([0-9] would match more than ASCII digits in some locales)
+if [[ "$STORAGE_TIMEOUT" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
+    STORAGE_TIMEOUT=$((10#${BASH_REMATCH[1]}))
+else
+    echo "WARNING: PHASE09_TIMEOUT is not a whole number of seconds; using 120"
+    STORAGE_TIMEOUT=120
+fi
 wait_for_url http://localhost:9000/minio/health/live "$STORAGE_TIMEOUT" 2 \
     || echo "WARNING: MinIO not answering after ${STORAGE_TIMEOUT}s"
 wait_for_url http://localhost:6333/collections "$STORAGE_TIMEOUT" 2 \

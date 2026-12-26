@@ -3,7 +3,7 @@
 # Phase 10 deployment: Monitoring & Observability
 # Deploys Prometheus, Grafana, DCGM exporter, node exporter, cAdvisor
 
-set -e
+set -eu
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
@@ -16,6 +16,14 @@ source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 MONITORING_TIMEOUT="${PHASE10_TIMEOUT:-120}"
+# set -u takes a word in an arithmetic context for a variable name and ends the script
+# ([0-9] would match more than ASCII digits in some locales)
+if [[ "$MONITORING_TIMEOUT" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
+    MONITORING_TIMEOUT=$((10#${BASH_REMATCH[1]}))
+else
+    echo "WARNING: PHASE10_TIMEOUT is not a whole number of seconds; using 120"
+    MONITORING_TIMEOUT=120
+fi
 
 echo "=== Phase 10: Monitoring & Observability ==="
 echo ""

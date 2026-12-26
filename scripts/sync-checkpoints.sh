@@ -3,7 +3,7 @@
 # Sync training checkpoints to MinIO after each training run
 # Usage: ./sync-checkpoints.sh [optional: profile name]
 
-set -e
+set -eu
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHECKPOINT_DIR="/data/checkpoints"
