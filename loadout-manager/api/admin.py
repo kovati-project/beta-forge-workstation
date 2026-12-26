@@ -201,10 +201,14 @@ async def _set_user_groups(client: httpx.AsyncClient, user_id: int, current: Lis
             json={"pk": user_id},
         )
         if resp.status_code not in (200, 204):
-            raise HTTPException(
+            failure = HTTPException(
                 status_code=502,
                 detail=f"Authentik {action} failed for group {pk}: {resp.status_code}",
             )
+            # update_user tells a refusal (4xx: not applied) from a 5xx, which a
+            # proxy may send for a change Authentik went on to make.
+            failure.upstream_status = resp.status_code
+            raise failure
         if done is not None:
             done.append(f"{action} {pk}")
 
@@ -450,7 +454,9 @@ async def update_user(user_id: int, payload: UserUpdate):
     Unknown groups and the last-admin guard are checked before anything is
     written. The fields are saved before the groups, so a group change that
     Authentik then fails answers 502 with ``detail.saved`` (the fields that
-    were saved) and a message that says so.
+    were saved), ``detail.group_changes_made``, ``detail.last_change_unknown``
+    (the failed call may have been made: no answer, or a 5xx) and a message
+    that says so.
     """
     update_body = {k: v for k, v in payload.model_dump(exclude={"groups"}).items() if v is not None}
     if not update_body and payload.groups is None:
@@ -493,7 +499,9 @@ async def update_user(user_id: int, payload: UserUpdate):
                     raise _groups_failed(list(update_body), done, e) from e
                 try:
                     user = await _get_user(client, user_id)
-                except (HTTPException, AuthentikError, _HTTPError) as e:
+                    return (await _annotate_users(client, [user]))[0]
+                except (HTTPException, AuthentikError, _HTTPError, ValueError) as e:
+                    # ValueError: a 200 whose body is not JSON.
                     raise _saved_but_unread(list(update_body), e) from e
 
             return (await _annotate_users(client, [user]))[0]
@@ -518,7 +526,24 @@ def _failure_text(e: Exception) -> str:
         return normalize_detail(e.detail, e.status_code)["message"]
     if isinstance(e, AuthentikError):
         return str(e)
-    return _unreachable(e).detail
+    if isinstance(e, ValueError):
+        return "Authentik's answer was not JSON"
+    if isinstance(e, _NOT_SENT):
+        return _unreachable(e).detail
+    # Sent, but no answer (a timeout, a dropped connection).
+    logger.error("Authentik did not answer: %s", e or type(e).__name__, exc_info=e)
+    return "Authentik did not answer; see the loadout-manager log"
+
+
+def _may_have_been_applied(e: Exception) -> bool:
+    """Whether the group call that raised ``e`` may have been made all the same.
+    Only a refusal (4xx) or a request that never left (``_NOT_SENT``) shows it
+    was not; a timeout, a dropped connection or a 5xx does not."""
+    if isinstance(e, _NOT_SENT):
+        return False
+    if isinstance(e, HTTPException):
+        return getattr(e, "upstream_status", 500) >= 500
+    return True
 
 
 def _saved_text(saved: List[str]) -> str:
@@ -529,14 +554,27 @@ def _saved_text(saved: List[str]) -> str:
 def _groups_failed(saved: List[str], done: List[str], e: Exception) -> HTTPException:
     """502 for a group change that failed after the PATCH fields were saved.
     ``detail.saved`` lists those fields, ``detail.group_changes_made`` how many
-    add/remove calls Authentik accepted before the failure."""
+    add/remove calls Authentik accepted before the failure, and
+    ``detail.last_change_unknown`` whether the failed call may have been made
+    anyway (no answer, or a 5xx)."""
     reason = _failure_text(e)
+    unknown = _may_have_been_applied(e)
     prefix = f"Saved the {_saved_text(saved)}, but changing" if saved else "Changing"
-    made = (f"{len(done)} group change(s) were made before it; reload the users to see "
-            "their groups now" if done else "the groups were not changed")
+    if unknown and done:
+        made = f"{len(done)} group change(s) were made, and the one that failed may have been made too"
+    elif unknown:
+        made = "the group change that failed may have been made anyway"
+    elif done:
+        made = f"{len(done)} group change(s) were made before it"
+    else:
+        made = "the groups were not changed"
+    if unknown or done:
+        made += "; reload the users to see their groups now"
+    elif saved:
+        made += "; reload the users to see the saved values"
     return HTTPException(status_code=502, detail=error_body(
         f"{prefix} the groups failed: {reason}; {made}",
-        saved=saved, group_changes_made=len(done)))
+        saved=saved, group_changes_made=len(done), last_change_unknown=unknown))
 
 
 def _saved_but_unread(saved: List[str], e: Exception) -> HTTPException:

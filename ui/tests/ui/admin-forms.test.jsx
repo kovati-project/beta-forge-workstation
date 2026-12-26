@@ -372,3 +372,38 @@ describe('Admin forms: sending', () => {
     expect(container.querySelector('.key-value')).toBeNull();
   });
 });
+
+describe('Admin > Users: a save that was stored in part', () => {
+  // The API saves the fields before the groups; when the groups then fail it
+  // answers 502 with detail.saved. The list is read back, so the form opened
+  // again shows what Authentik has and its next save does not undo it.
+  async function saveAnswered(answer) {
+    let stored = USER;
+    const reads = [];
+    const page = await open('users', {
+      'GET /api/admin/users': () => { reads.push(stored.email); return { users: [stored, BO], count: 2 }; },
+      'PATCH /api/admin/users/7': (r) => { stored = { ...stored, email: r.body.email }; return answer; },
+    });
+    await page.press(/^Edit user/, 0, page.row('alice'));
+    type(page.field('Email'), 'new@example.org');
+    await page.press('Save');
+    return { ...page, reads };
+  }
+
+  const PARTLY = 'Saved the email, but changing the groups failed: Authentik add_user failed for group g: 500; '
+    + 'the group change that failed may have been made anyway; reload the users to see their groups now';
+
+  it('shows the message and reads the users back', async () => {
+    const { editForm, listed, reads } = await saveAnswered(
+      error(502, PARTLY, { saved: ['email'], group_changes_made: 0, last_change_unknown: true }));
+    expect(within(editForm()).getByRole('alert').textContent).toBe(PARTLY);
+    expect(reads).toEqual(['alice@example.org', 'new@example.org']);
+    expect(listed()).toEqual(['new@example.org', 'bo@example.org']);
+  });
+
+  it('a refusal that stored nothing does not read them back', async () => {
+    const { editForm, reads } = await saveAnswered(error(400, 'email is taken'));
+    expect(within(editForm()).getByRole('alert').textContent).toBe('email is taken');
+    expect(reads).toEqual(['alice@example.org']);
+  });
+});
