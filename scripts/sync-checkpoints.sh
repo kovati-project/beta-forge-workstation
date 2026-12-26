@@ -1,38 +1,108 @@
 #!/bin/bash
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
-# Sync training checkpoints to MinIO after each training run
-# Usage: ./sync-checkpoints.sh [profile]   (accepted and ignored; see --help)
+# Sync training checkpoints to MinIO after each training run; optionally keep the newest copies
+# Usage: ./sync-checkpoints.sh [--keep N] [--dry-run] [--prune-only] [--prune-unmarked] [profile]
 
 set -eu
 
 usage() {
     cat <<'USAGE'
-Usage: bash scripts/sync-checkpoints.sh [profile] [-h|--help]
+Usage: bash scripts/sync-checkpoints.sh [--keep N] [--dry-run] [--prune-only]
+                                        [--prune-unmarked] [profile] [-h|--help]
 
 Uploads /data/checkpoints/{axolotl,unsloth,kohya} and /data/models/comfyui/loras
-with mc to new timestamped folders in the MinIO bucket local/models. Sets up the
-mc alias `local` when it is missing.
+with mc to new timestamped (UTC) folders in the MinIO bucket local/models. Sets
+up the mc alias `local` when it is missing.
 
-  profile  accepted and ignored: everything above is uploaded
+Nothing is deleted unless you ask: retention is off until --keep N or
+SYNC_CHECKPOINTS_KEEP names a number of 1 or more.
+
+BEFORE TURNING IT ON: each copy is a snapshot of the local directories. A file
+deleted locally is eventually deleted in MinIO too, once N newer copies exist.
+Leave retention off if MinIO is your archive.
+
+  --keep N          marked copies to keep of each source; 0 = delete nothing
+                    (default: SYNC_CHECKPOINTS_KEEP, else 0)
+  --dry-run         print what would be uploaded and deleted; upload and delete
+                    nothing, and do not set up the mc alias
+  --prune-only      upload nothing, only apply --keep to the copies already there
+  --prune-unmarked  also delete unmarked folders older than the N copies kept
+  profile           accepted and ignored: everything above is uploaded
+
+Each new copy is checked against the local files (names and sizes) and marked
+with an object <timestamp>.complete. Only marked copies count towards N, and
+the folders older than the newest N of a source are deleted. Nothing is deleted
+after a failed upload, or before N marked copies exist. A copy gets no mark, and
+nothing of its source is deleted, when
+  - the source holds links to directories (what is behind them is not checked)
+  - it has less than half the files, or half the bytes, of an older marked copy.
+    If the smaller set is right, remove that copy's mark: mc rm
+    local/models/<source>/<timestamp>.complete (its folder then stays)
+Folders without a mark (made before the marks, interrupted runs) are named by
+every run that gets through its uploads, and left alone.
+
+MinIO full? Uploads fail, so a normal run never gets to delete anything. Look
+first, then prune what is there:
+  bash scripts/sync-checkpoints.sh --keep 1 --prune-only --dry-run
+  bash scripts/sync-checkpoints.sh --keep 1 --prune-only
+or remove one copy by hand, the mark first (<source>: axolotl, loras, unsloth,
+kohya-outputs):
+  mc rm local/models/<source>/<timestamp>.complete
+  mc rm --recursive --force local/models/<source>/<timestamp>/
 
 Environment:
-  MINIO_ROOT_PASSWORD  used when docker/.env has none
+  SYNC_CHECKPOINTS_KEEP  as --keep; wins over the line in docker/.env
+  MINIO_ROOT_PASSWORD    used when docker/.env has none
 USAGE
 }
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 help_arg "$@"
-[[ "${1-}" != -* ]] || usage_error "unknown argument: $1"
-[ $# -le 1 ] || usage_error "unknown argument: $2"
+
+is_count() { [[ "$1" =~ ^[0-9]{1,6}$ ]]; }
+
+DRY_RUN=false
+PRUNE_ONLY=false
+PRUNE_UNMARKED=false
+KEEP=""
+PROFILES=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --dry-run) DRY_RUN=true ;;
+        --prune-only) PRUNE_ONLY=true ;;
+        --prune-unmarked) PRUNE_UNMARKED=true ;;
+        --keep|--keep=*)
+            if [ "$1" = --keep ]; then
+                [ $# -ge 2 ] || usage_error "--keep needs a number"
+                shift
+            fi
+            KEEP=${1#--keep=}
+            is_count "$KEEP" || usage_error "--keep needs a whole number, not '$KEEP'" ;;
+        -*) usage_error "unknown argument: $1" ;;
+        *) PROFILES+=("$1") ;;
+    esac
+    shift
+done
+[ "${#PROFILES[@]}" -le 1 ] || usage_error "unknown argument: ${PROFILES[1]}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="$REPO_ROOT/docker/.env"
 CHECKPOINT_DIR="/data/checkpoints"
 MINIO_BUCKET="local/models"
-TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+# UTC: a clock set back for winter time must not misorder the copies
+TIMESTAMP=$(date -u +%Y%m%d-%H%M%S)
+
+WARNINGS=0
+warn() {
+    echo "  WARNING: $*" >&2
+    WARNINGS=$((WARNINGS + 1))
+}
 
 echo "=== Checkpoint Sync to MinIO ==="
-echo "Timestamp: $TIMESTAMP"
-[ $# -eq 0 ] || echo "NOTE: the argument '$1' is ignored: every checkpoint is uploaded" >&2
+echo "Timestamp: $TIMESTAMP (UTC)"
+[ "$DRY_RUN" = false ] || echo "DRY RUN: nothing is uploaded or deleted"
+[ "${#PROFILES[@]}" -eq 0 ] || echo "NOTE: the argument '${PROFILES[0]}' is ignored: every checkpoint is uploaded" >&2
 
 # Check if mc (MinIO client) is installed
 if ! command -v mc &> /dev/null; then
@@ -41,16 +111,74 @@ if ! command -v mc &> /dev/null; then
     echo "  chmod +x mc && sudo mv mc /usr/local/bin/"
     exit 1
 fi
+if ! command -v python3 &> /dev/null; then
+    echo "ERROR: python3 not found: it checks each copy before older ones are deleted" >&2
+    exit 1
+fi
 
 # Load the real MinIO credential generated by scripts/init-secrets.sh — never hardcode it here.
 # The file is read, not sourced: it is not shell (values may hold unquoted spaces).
 # shellcheck source=lib/env-file.sh
 source "$REPO_ROOT/scripts/lib/env-file.sh"   # env_file_value
-env_password=$(env_file_value "$REPO_ROOT/docker/.env" MINIO_ROOT_PASSWORD)
+env_password=$(env_file_value "$ENV_FILE" MINIO_ROOT_PASSWORD)
 MINIO_ROOT_PASSWORD="${env_password:-${MINIO_ROOT_PASSWORD:-}}"
 
+# How many copies to keep: --keep, else the environment, else docker/.env, else 0.
+# No readable setting must never mean "delete".
+[ -n "$KEEP" ] || KEEP=${SYNC_CHECKPOINTS_KEEP:-}
+if [ -z "$KEEP" ]; then
+    if [ -e "$ENV_FILE" ] && [ ! -r "$ENV_FILE" ]; then
+        warn "cannot read $ENV_FILE: retention is off, nothing is deleted"
+    else
+        KEEP=$(env_file_value "$ENV_FILE" SYNC_CHECKPOINTS_KEEP) \
+            || { KEEP=""; warn "retention is off, nothing is deleted"; }
+    fi
+    KEEP=${KEEP:-0}
+fi
+is_count "$KEEP" || usage_error "SYNC_CHECKPOINTS_KEEP must be a whole number (0 = delete nothing), not '$KEEP'"
+KEEP=$((10#$KEEP))   # "08" is eight, not a bad octal number
+if [ "$KEEP" -eq 0 ]; then
+    [ "$PRUNE_ONLY" = false ] || usage_error "--prune-only needs a number of copies to keep: add --keep N"
+    [ "$PRUNE_UNMARKED" = false ] || usage_error "--prune-unmarked needs a number of copies to keep: add --keep N"
+fi
+
+# Two runs at once could delete the folder the other is still uploading. The lock
+# is on the data directory, so two checkouts share it and a `git pull` does not
+# replace it. Where that is an NFS mount, flock cannot lock it: warn and go on.
+if [ "$DRY_RUN" = false ]; then
+    lock_dir=$(dirname "$CHECKPOINT_DIR")
+    no_lock="do not start a second sync-checkpoints.sh while this one runs"
+    if ! command -v flock &> /dev/null; then
+        warn "flock is not installed: $no_lock"
+    elif ! { exec 9< "$lock_dir"; } 2> /dev/null; then
+        warn "cannot open $lock_dir to lock it: $no_lock"
+    else
+        lock_rc=0
+        flock -n 9 || lock_rc=$?
+        case "$lock_rc" in
+            0) ;;
+            1) echo "ERROR: another sync-checkpoints.sh is running. Nothing was changed." >&2; exit 1 ;;
+            *) warn "cannot lock $lock_dir (flock exit $lock_rc): $no_lock" ;;
+        esac
+    fi
+fi
+
+alias_ready() {
+    # mc writes its default config where there is none, so --dry-run only asks it
+    # when a config (or the alias in the environment) is already there
+    if [ "$DRY_RUN" = true ] && [ -z "${MC_HOST_local:-}" ] && [ ! -f "${HOME:-}/.mc/config.json" ]; then
+        return 1
+    fi
+    mc alias ls local &> /dev/null
+}
+
 # Verify MinIO is configured, auto-configuring the alias from docker/.env if needed
-if ! mc alias ls local &> /dev/null; then
+if ! alias_ready; then
+    if [ "$DRY_RUN" = true ]; then
+        echo "ERROR: MinIO alias 'local' not configured, and --dry-run does not set it up."
+        echo "  A real run does, or: mc alias set local http://localhost:9000"
+        exit 1
+    fi
     if [ -z "$MINIO_ROOT_PASSWORD" ]; then
         echo "ERROR: MinIO alias 'local' not configured, and MINIO_ROOT_PASSWORD is not set in docker/.env."
         echo "  Run scripts/init-secrets.sh first, or configure manually:"
@@ -62,42 +190,253 @@ if ! mc alias ls local &> /dev/null; then
     printf '%s\n' admin "$MINIO_ROOT_PASSWORD" | mc alias set local http://localhost:9000
 fi
 
-# Sync Axolotl checkpoints
-if [ -d "$CHECKPOINT_DIR/axolotl" ] && [ "$(ls -A $CHECKPOINT_DIR/axolotl)" ]; then
-    echo "Syncing Axolotl checkpoints..."
-    mc mirror --overwrite "$CHECKPOINT_DIR/axolotl/" "$MINIO_BUCKET/axolotl/$TIMESTAMP/"
-    echo "  ✓ Axolotl synced"
-else
-    echo "  ⊘ No Axolotl checkpoints found (skip)"
+# manifest.py DIR OUT: write {path: size} of the files mc mirror uploads and print
+# their number, their bytes, the number of links to directories (not followed, so
+# not checked) and one of those. A directory that cannot be read is an error: its
+# files would be missed by the check.
+read -r -d '' MANIFEST_PY <<'PY' || true
+import json, os, stat, sys
+
+def stop(error):
+    raise error
+
+root, out = sys.argv[1:]
+files, links = {}, []
+for base, dirs, names in os.walk(root, onerror=stop):
+    links += [os.path.relpath(os.path.join(base, d), root) for d in dirs
+              if os.path.islink(os.path.join(base, d))]
+    for name in names:
+        path = os.path.join(base, name)
+        try:
+            info = os.stat(path)
+        except FileNotFoundError:   # a broken link, or gone since the listing
+            continue
+        if stat.S_ISREG(info.st_mode):
+            files[os.path.relpath(path, root)] = info.st_size
+with open(out, "w") as handle:
+    json.dump(files, handle)
+print(len(files), sum(files.values()), len(links), repr(sorted(links)[0]) if links else "")
+PY
+
+# verify.py MANIFEST < `mc ls --recursive --json` of the new folder: fails unless
+# every file of the manifest is there with the same size
+read -r -d '' VERIFY_PY <<'PY' || true
+import json, sys
+
+with open(sys.argv[1]) as handle:
+    files = json.load(handle)
+remote = {}
+for line in sys.stdin:
+    if line.strip():
+        entry = json.loads(line)
+        if entry.get("status") != "success":
+            sys.exit("mc ls reported an error")
+        if entry.get("type") == "file":
+            remote[entry["key"]] = entry["size"]
+bad = sorted(name for name, size in files.items() if remote.get(name) != size)
+if bad:
+    sys.exit("%d of %d files are missing or differ in size, e.g. %r" % (len(bad), len(files), bad[0]))
+PY
+
+# copies.py < `mc ls --recursive --json` of one source
+#   fuller THIS_RUN FILES BYTES DRY_RUN: print "stamp files bytes" of a marked copy
+#     that holds more than twice this run's files or bytes, if there is one
+#   plan KEEP PRUNE_UNMARKED DRY_RUN [THIS_RUN FILES BYTES]: print what to do, a
+#     line per folder: "delete stamp marked|unmarked", "left stamp" (no mark), or
+#     once "refuse stamp files bytes" (too full to lose; then nothing is deleted)
+read -r -d '' COPIES_PY <<'PY' || true
+import json, re, sys
+
+stamp = re.compile(r"[0-9]{8}-[0-9]{6}")
+folders, marks = {}, set()   # folder -> [files, bytes]
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    entry = json.loads(line)
+    if entry.get("status") != "success":
+        sys.exit("mc ls reported an error")
+    if entry["type"] != "file":
+        continue
+    top, slash, _ = entry["key"].partition("/")
+    if slash and stamp.fullmatch(top):
+        held = folders.setdefault(top, [0, 0])
+        held[0] += 1
+        held[1] += entry["size"]
+    elif not slash and top.endswith(".complete") and stamp.fullmatch(top[:-9]):
+        marks.add(top[:-9])
+marked = marks & set(folders)   # a mark without its folder is not a copy
+
+def fuller(files, size, among):
+    larger = [s for s in among if folders[s][0] > 2 * files or folders[s][1] > 2 * size]
+    return max(larger, key=lambda s: (folders[s][1], folders[s][0])) if larger else None
+
+if sys.argv[1] == "fuller":
+    current, files, size = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+    # a listing without what was just uploaded may be missing older copies too
+    if sys.argv[5] != "true" and current not in folders:
+        sys.exit("the copy of this run is not in the listing")
+    found = fuller(files, size, marked - {current})
+    if found:
+        print(found, *folders[found])
+    sys.exit(0)
+
+keep, prune_unmarked, dry_run = int(sys.argv[2]), sys.argv[3] == "true", sys.argv[4] == "true"
+new = sys.argv[5:]
+current = new[0] if new else None
+if current and not dry_run and current not in marked:
+    sys.exit("the copy of this run is not in the listing")
+kept = (([current] if current else []) + sorted(marked - {current}, reverse=True))[:keep]
+doomed = set()
+if keep and len(kept) == keep:
+    doomed = {s for s in folders if s < min(kept) and (s in marked or prune_unmarked)}
+if doomed:
+    files, size = (int(new[1]), int(new[2])) if new else folders[kept[0]]
+    found = fuller(files, size, doomed)
+    if found:
+        print("refuse", found, *folders[found])
+        doomed = set()
+for folder in sorted(folders):
+    if folder in doomed:
+        print("delete", folder, "marked" if folder in marked else "unmarked")
+    elif folder not in marked:
+        print("left", folder)
+PY
+
+py() { python3 -I -X utf8 -c "$@"; }
+
+MANIFEST=$(mktemp)
+trap 'rm -f "$MANIFEST"' EXIT
+
+stop_sync() {
+    echo "ERROR: $*" >&2
+    echo "  Nothing was deleted from $MINIO_BUCKET." >&2
+    exit 1
+}
+
+declare -A NEW_COPIES=()   # source (bucket prefix) -> "files bytes" of its new copy
+
+# not_counted PREFIX REASON
+not_counted() {
+    echo "  NOT MARKED, pruning skipped for $MINIO_BUCKET/$1/: $2."
+    echo "    This copy does not count, and nothing of this source is deleted."
+}
+
+# sync_source NAME WHAT DIR PREFIX
+sync_source() {
+    local name=$1 what=$2 dir=$3 prefix=$4 found count bytes links link listing fuller other others size
+    local base="$MINIO_BUCKET/$prefix"
+    local dest="$base/$TIMESTAMP"
+    if [ ! -d "$dir" ] || [ -z "$(ls -A "$dir")" ]; then
+        echo "  ⊘ No $what found (skip)"
+        return 0
+    fi
+    # Listed before the upload: files a training run adds meanwhile do not count
+    found=$(py "$MANIFEST_PY" "$dir" "$MANIFEST") || stop_sync "cannot read everything under $dir"
+    read -r count bytes links link <<<"$found"
+    count=${count:-0}
+    bytes=${bytes:-0}
+    links=${links:-0}
+    if [ "$DRY_RUN" = true ]; then
+        echo "Would upload $count file(s) from $dir/ to $dest/"
+    else
+        echo "Syncing $what..."
+        mc mirror --overwrite "$dir/" "$dest/" || stop_sync "the upload of $dir to $dest/ failed"
+        if [ "$count" -gt 0 ]; then
+            listing=$(mc ls --recursive --json "$dest/") || stop_sync "cannot list $dest/ to check the upload"
+            py "$VERIFY_PY" "$MANIFEST" <<<"$listing" || stop_sync "the copy in $dest/ is incomplete"
+        fi
+    fi
+    if [ "$links" -gt 0 ]; then
+        not_counted "$prefix" "$dir holds $links link(s) to directories (e.g. $link), whose contents are not checked"
+    elif [ "$count" -gt 0 ]; then
+        # (only empty directories: nothing reaches the bucket, so that is no copy)
+        if ! listing=$(mc ls --recursive --json "$base/") \
+            || ! fuller=$(py "$COPIES_PY" fuller "$TIMESTAMP" "$count" "$bytes" "$DRY_RUN" <<<"$listing"); then
+            warn "cannot compare with the older copies in $base/: this copy is not marked, nothing deleted there"
+        elif [ -n "$fuller" ]; then
+            read -r other others size <<<"$fuller"
+            not_counted "$prefix" "it has $count file(s), $bytes bytes, less than half of $base/$other/ ($others files, $size bytes). If the smaller set is right: mc rm $base/$other.complete"
+        else
+            if [ "$DRY_RUN" = false ]; then
+                printf '%s files checked\n' "$count" | mc pipe "$dest.complete" > /dev/null \
+                    || stop_sync "cannot mark $dest/ as complete"
+            fi
+            NEW_COPIES[$prefix]="$count $bytes"
+        fi
+    fi
+    [ "$DRY_RUN" = true ] || echo "  ✓ $name synced"
+}
+
+# retain PREFIX KEEP: name the folders without a mark and delete what copies.py
+# plans (KEEP 0: nothing). A failure here only warns: the next run tries again.
+retain() {
+    local prefix=$1 keep=$2 listing plan action folder first second files size quiet=false
+    local base="$MINIO_BUCKET/$prefix"
+    local -a new=()
+    if [ "$keep" -gt 0 ] && [ -n "${NEW_COPIES[$prefix]:-}" ]; then
+        read -r files size <<<"${NEW_COPIES[$prefix]}"
+        new=("$TIMESTAMP" "$files" "$size")
+    fi
+    listing=$(mc ls --recursive --json "$base/") \
+        || { warn "cannot list $base/: nothing deleted there, unmarked folders not named"; return 0; }
+    plan=$(py "$COPIES_PY" plan "$keep" "$PRUNE_UNMARKED" "$DRY_RUN" "${new[@]}" <<<"$listing") \
+        || { warn "cannot tell the copies in $base/ apart: nothing deleted there"; return 0; }
+    while read -r action folder first second; do
+        case "$action" in
+            left)
+                echo "  left alone (no .complete mark): $base/$folder/" ;;
+            refuse)
+                quiet=true
+                echo "  PRUNING SKIPPED for $base/: $base/$folder/ ($first files, $second bytes) holds more than twice the newest copy" ;;
+            delete)
+                quiet=true
+                if [ "$DRY_RUN" = true ]; then
+                    echo "  would delete $base/$folder/ ($first)"
+                # The mark first: a folder half deleted must no longer count as a copy
+                elif [ "$first" = marked ] && ! mc rm --force "$base/$folder.complete" < /dev/null > /dev/null; then
+                    warn "cannot delete $base/$folder.complete: $folder/ is kept"
+                elif mc rm --recursive --force "$base/$folder/" < /dev/null > /dev/null; then
+                    echo "  deleted $base/$folder/ ($first)"
+                else
+                    warn "cannot delete $base/$folder/"
+                fi ;;
+        esac
+    done <<<"$plan"
+    [ "$keep" -eq 0 ] || [ "$quiet" = true ] || echo "  $base/: nothing to delete"
+}
+
+if [ "$PRUNE_ONLY" = false ]; then
+    sync_source "Axolotl" "Axolotl checkpoints" "$CHECKPOINT_DIR/axolotl" axolotl
+    sync_source "Kohya LoRAs" "Kohya LoRAs" "/data/models/comfyui/loras" loras
+    sync_source "Unsloth" "Unsloth checkpoints" "$CHECKPOINT_DIR/unsloth" unsloth
+    sync_source "Kohya training outputs" "Kohya training outputs" "$CHECKPOINT_DIR/kohya" kohya-outputs
 fi
 
-# Sync Kohya LoRAs
-if [ -d "/data/models/comfyui/loras" ] && [ "$(ls -A /data/models/comfyui/loras)" ]; then
-    echo "Syncing Kohya LoRAs..."
-    mc mirror --overwrite "/data/models/comfyui/loras/" "$MINIO_BUCKET/loras/$TIMESTAMP/"
-    echo "  ✓ Kohya LoRAs synced"
+# Retention, only after every upload above passed (a failed one has left by now)
+echo ""
+if [ "$KEEP" -eq 0 ]; then
+    echo "Retention is off (keep 0): nothing is deleted. See --help before turning it on."
 else
-    echo "  ⊘ No Kohya LoRAs found (skip)"
+    echo "Keeping the newest $KEEP marked copies of each source..."
 fi
-
-# Sync Unsloth checkpoints
-if [ -d "$CHECKPOINT_DIR/unsloth" ] && [ "$(ls -A $CHECKPOINT_DIR/unsloth)" ]; then
-    echo "Syncing Unsloth checkpoints..."
-    mc mirror --overwrite "$CHECKPOINT_DIR/unsloth/" "$MINIO_BUCKET/unsloth/$TIMESTAMP/"
-    echo "  ✓ Unsloth synced"
-else
-    echo "  ⊘ No Unsloth checkpoints found (skip)"
-fi
-
-# Sync Kohya training outputs (checkpoints)
-if [ -d "$CHECKPOINT_DIR/kohya" ] && [ "$(ls -A $CHECKPOINT_DIR/kohya)" ]; then
-    echo "Syncing Kohya training outputs..."
-    mc mirror --overwrite "$CHECKPOINT_DIR/kohya/" "$MINIO_BUCKET/kohya-outputs/$TIMESTAMP/"
-    echo "  ✓ Kohya training outputs synced"
-else
-    echo "  ⊘ No Kohya training outputs found (skip)"
-fi
+for prefix in axolotl loras unsloth kohya-outputs; do
+    # Without a new marked copy of a source, nothing of it goes
+    if [ "$PRUNE_ONLY" = true ] || [ -n "${NEW_COPIES[$prefix]:-}" ]; then
+        retain "$prefix" "$KEEP"
+    else
+        retain "$prefix" 0
+    fi
+done
 
 echo ""
-echo "Sync complete. Verify with:"
+[ "$WARNINGS" -eq 0 ] || echo "WARNING: $WARNINGS warning(s), see above" >&2
+if [ "$DRY_RUN" = true ]; then
+    echo "Dry run complete: nothing was uploaded or deleted."
+    exit 0
+fi
+if [ "$PRUNE_ONLY" = true ]; then
+    echo "Pruning complete. Verify with:"
+else
+    echo "Sync complete. Verify with:"
+fi
 echo "  mc ls $MINIO_BUCKET/"

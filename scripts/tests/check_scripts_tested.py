@@ -95,7 +95,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/setup-ufw.sh": T + "test-setup-ufw.sh",
     "scripts/stage-hf-upload.sh": T + "test-stage-hf-upload.sh",
     "scripts/start-all.sh": T + "test-gpu-safe-start.sh",
-    "scripts/sync-checkpoints.sh": T + "test-script-defects.sh",
+    "scripts/sync-checkpoints.sh": T + "test-sync-checkpoints.sh",
     "scripts/test-coding-agent.ps1": LM + "test_coding_agent_ps1.py",
     "scripts/update-system.sh": T + "test-update-system-model-remove.sh",
     "scripts/update.sh": T + "test-update-target.sh",

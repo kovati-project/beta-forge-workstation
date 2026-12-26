@@ -126,6 +126,8 @@ jobs:
           "$RUNNER_TEMP/ruff" check --no-cache --output-format github .
       # Stub docker / mc / nvidia-smi on PATH; no daemon or GPU needed.
       - run: bash scripts/tests/test-backup.sh
+      # sync-checkpoints.sh deletes old MinIO copies only after a checked upload; mc is a stub.
+      - run: bash scripts/tests/test-sync-checkpoints.sh
       - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
       # scripts/check-nvlink.sh (deploy-phase02.sh and verify-drivers.sh run it); nvidia-smi is a stub.
