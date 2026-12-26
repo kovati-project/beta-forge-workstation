@@ -19,7 +19,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
   // Latest value of each metric across the shown lines, not just the last line;
   // null until the log reports it (#288).
   const metrics = useMemo(() => parseTrainingMetrics(lines), [lines]);
-  const epochs = config?.lora_config?.epochs || 1;
+  const epochs = config?.num_epochs || 1;
   const epoch = currentEpoch(metrics, epochs);
 
   const handleStop = async () => {
@@ -61,7 +61,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
     }
   };
 
-  const modelLabel = mode === 'text' ? config?.model || 'Model' : 'Image Model';
+  const modelLabel = mode === 'text' ? config?.base_model || 'Model' : 'Image Model';
   const epochProgress = metrics.totalSteps
     ? Math.min(100, Math.round((metrics.step / metrics.totalSteps) * 100))
     : 0;
@@ -70,7 +70,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
     <div className="live-training-view">
       <div className="training-header">
         <span className="training-title">
-          Training: {modelLabel} · LoRA rank {config?.lora_config?.rank || '—'}
+          Training: {modelLabel} · LoRA rank {config?.lora_r ?? config?.network_dim ?? '—'}
         </span>
         <span className="training-epoch">
           epoch {epoch ?? '—'} / {epochs}
@@ -118,7 +118,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
           <span className="metric-label">GRAD NORM:</span>
           <span className="metric-value">{metrics.gradNorm == null ? '—' : metrics.gradNorm.toFixed(3)}</span>
           <span className="metric-label">LR:</span>
-          <span className="metric-value">{config?.lora_config?.lr || '—'}</span>
+          <span className="metric-value">{config?.learning_rate ?? '—'}</span>
           <span className="metric-label">ETA:</span>
           <span className="metric-value">{metrics.eta ?? '—'}</span>
         </div>

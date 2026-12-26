@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { adminPolicies } from '../../tools/mock-api/data.js';
+import { error } from '../../tools/mock-api/index.js';
 import { renderPage } from './helpers.jsx';
 
 const withAuth = (require_auth, require_auth_source) => {
@@ -56,6 +57,24 @@ describe('Security Policies: require_auth source', () => {
   it('reads plain "Yes" from a backend that sends no source', async () => {
     const { row } = await requireAuthRow(withAuth(true, undefined));
     expect(row.querySelector('.policy-value').textContent).toBe('Yes');
+  });
+
+  // docker/.env cannot be read (#708). The source has no wording of its own yet.
+  it('reads "Yes" for a source it has no text for, such as "unreadable"', async () => {
+    const { row } = await requireAuthRow(withAuth(true, 'unreadable'));
+    expect(row.querySelector('.policy-value').textContent).toBe('Yes');
+    expect(row.querySelector('.policy-value').className).toMatch(/\byes\b/);
+  });
+
+  // While it is unreadable and sign-in is on, the request itself is refused.
+  it('says that sign-in is required when the policies are refused with 503', async () => {
+    const message = 'Access settings are unavailable: docker/.env cannot be read, so sign-in is required '
+      + 'and requests that need it are refused. Fix the file on the host (docs/security-api-access.md).';
+    const { container } = await renderPage('/admin/policies', { overrides: {
+      'GET /api/admin/security-policies': () => error(503, message),
+    } });
+    expect(container.querySelector('.unavailable-reason').textContent).toBe(message);
+    expect(container.querySelectorAll('.policy-item')).toHaveLength(0);
   });
 });
 

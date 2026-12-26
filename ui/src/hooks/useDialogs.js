@@ -10,8 +10,12 @@ export const DialogContext = createContext(null);
 // Without a provider (a component rendered on its own) fall back to the browser's
 // own dialogs, so nothing silently skips its confirmation.
 const FALLBACK = {
-  confirm: ({ title, message } = {}) =>
-    Promise.resolve(window.confirm([title, message].filter(Boolean).join('\n\n'))),
+  confirm: ({ title, message, typeToConfirm } = {}) => {
+    const text = [title, message].filter(Boolean).join('\n\n');
+    if (!typeToConfirm) return Promise.resolve(window.confirm(text));
+    const typed = window.prompt(`${text}\n\nType "${typeToConfirm}" to confirm:`);
+    return Promise.resolve(typed === typeToConfirm);
+  },
   notify: (message) => window.alert(message),
 };
 

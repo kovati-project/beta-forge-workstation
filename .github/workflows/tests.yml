@@ -285,6 +285,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Real daemon; creates and removes only brc-test-* volumes (#59).
       - run: bash scripts/tests/test-backup-restore-cycle.sh
+      # Every other archive kind: bind-mounted dirs, volume copies, a pg_dumpall
+      # dump, host directories and docker-env, restored with the MANIFEST steps.
+      # Creates and removes only brc-test-<random> volumes and containers.
+      - run: bash scripts/tests/test-backup-restore-kinds.sh
 
   promtool:
     name: prometheus alert rules (promtool)
