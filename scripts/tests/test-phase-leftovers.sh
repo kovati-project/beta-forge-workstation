@@ -822,7 +822,8 @@ for p in 03 04 06 12 13; do
     sed "s#/data/#$WORK/data/#g" "$ROOT/scripts/deploy-phase$p.sh" > "$REPO/scripts/deploy-phase$p.sh"
 done
 cp "$ROOT/scripts/deploy-ui.sh" "$REPO/scripts/"
-mkdir -p "$WORK"/data/models/{vllm/qwen3.8-27b-fp8,hf-cache,comfyui/checkpoints} "$WORK/data/outputs/comfyui"
+mkdir -p "$WORK"/data/models/{vllm/qwen3.8-27b-fp8,hf-cache,comfyui/checkpoints} "$WORK/data/outputs/comfyui" \
+    "$WORK"/data/comfyui/{user,input} "$WORK/data/invokeai"
 : > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
 for n in 03 04 06 11 12 13; do
     db "deploy-phase$n.sh"

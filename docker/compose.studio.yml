@@ -23,6 +23,21 @@ services:
       - /data/models/comfyui/upscale_models:/opt/ComfyUI/models/upscale_models
       - /data/outputs/comfyui:/opt/ComfyUI/output
       - comfyui-custom-nodes:/opt/ComfyUI/custom_nodes
+      # A loadout switch and Stop remove this container: what is not mounted is lost.
+      # user/ holds saved workflows and settings, input/ uploaded images. input/ hides
+      # what the image ships there (upstream ComfyUI: an example image).
+      # A missing directory must be an error: docker would create it as root, and
+      # ComfyUI could not save into it. Run: bash scripts/setup-storage-phase04.sh
+      - type: bind
+        source: /data/comfyui/user
+        target: /opt/ComfyUI/user
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /data/comfyui/input
+        target: /opt/ComfyUI/input
+        bind:
+          create_host_path: false
     environment:
       - NVIDIA_VISIBLE_DEVICES=0
       - CLI_ARGS=--listen 0.0.0.0 --port 8188 --preview-method auto
@@ -60,6 +75,9 @@ services:
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
+      # INVOKEAI_ROOT itself, so invokeai.yaml and whatever else InvokeAI keeps there
+      # survive a loadout switch; the three mounts below lie inside it.
+      - /data/invokeai:/invokeai
       - /data/models/invokeai:/invokeai/models
       - /data/outputs/invokeai:/invokeai/outputs
       - invokeai-db:/invokeai/databases

@@ -48,7 +48,8 @@ fi
 
 # ── 1. Storage check ──────────────────────────────────────────────────────────
 echo "[1/3] Verifying storage layout..."
-for dir in /data/models/comfyui/checkpoints /data/outputs/comfyui; do
+for dir in /data/models/comfyui/checkpoints /data/outputs/comfyui \
+    /data/comfyui/user /data/comfyui/input /data/invokeai; do
     if [[ ! -d "$dir" ]]; then
         echo "  Running setup-storage-phase04.sh..."
         bash "$REPO_ROOT/scripts/setup-storage-phase04.sh"

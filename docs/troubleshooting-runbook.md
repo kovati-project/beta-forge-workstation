@@ -544,6 +544,19 @@ find /data/models/comfyui/loras -type f -mtime +90
 - Move `/data/models` to secondary SSD
 - Set up network storage (NFS from jump box)
 
+### `image-studio` Does Not Start, or ComfyUI Cannot Save Workflows
+
+**Symptom:** switching to `image-studio` fails with "a ComfyUI directory is missing on the host"
+(the Docker log says `bind source path does not exist: /data/comfyui/...`), or ComfyUI reports an
+error when saving a workflow or uploading an image.
+
+**Cause:** `/data/comfyui/user` or `/data/comfyui/input` is missing, or root owns it.
+
+**Fix** (on the workstation, as yourself, not with `sudo`), then switch loadouts again:
+```bash
+bash scripts/setup-storage-phase04.sh
+```
+
 ### Docker Volume Corruption
 
 **Symptom:** Volume operations fail or PostgreSQL won't start

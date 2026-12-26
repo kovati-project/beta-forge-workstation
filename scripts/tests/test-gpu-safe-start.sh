@@ -66,7 +66,8 @@ printf '#!/usr/bin/env bash\necho ran >> "$STUB_STORAGE_SETUP_LOG"\n' > "$REPO/s
 # start-all.sh checks (never creates) these under STORAGE_ROOT; all present by default.
 STORAGE_DIRS="datasets checkpoints unsloth/workspace unsloth/studio notebooks audio n8n n8n-files
     models/vllm models/hf-cache models/whisper models/piper models/comfyui models/invokeai
-    outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg"
+    outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg
+    comfyui/user comfyui/input invokeai"
 for d in $STORAGE_DIRS; do mkdir -p "$WORK/data/$d"; done
 cat > "$REPO/scripts/deploy-ui.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -1133,6 +1134,17 @@ check "storage: says how to create them"                   err_has 'bash scripts
 check "storage: a missing directory does not stop the start" bash -c '[ "$RC" = 0 ] && up_names "^compose.storage.yml\|"'
 check "storage: a missing directory is not created at start" bash -c '[ ! -d "$0/models/whisper" ] && ! [ -s "$STUB_STORAGE_SETUP_LOG" ]' "$WORK/data"
 mkdir -p "$WORK/data/models/whisper" "$WORK/data/n8n-files"
+
+# A ComfyUI state directory that root owns is an error: ComfyUI cannot save into it.
+# `stat` is stubbed for that one path; the test cannot chown to root.
+check "storage: own directories: no ownership error"       bash -c '! grep -q "Owned by root" "$WORK/out" "$WORK/err"'
+ROOTSTUB="$WORK/root-stat-bin"
+mkdir -p "$ROOTSTUB"
+printf '#!/usr/bin/env bash\n[[ "${!#}" != */comfyui/user ]] || { echo 0; exit 0; }\nexec %q "$@"\n' "$(command -v stat)" > "$ROOTSTUB/stat"
+chmod +x "$ROOTSTUB/stat"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" "PATH=$ROOTSTUB:$STUB:$PATH"
+check "storage: a root-owned ComfyUI directory is named"   err_has 'Owned by root.*/data/comfyui/user$'
+check "storage: says how to take it over"                  err_has 'bash scripts/setup-storage-phase04.sh'
 
 # #279: no per-start --force-recreate; `up -d` recreates only what changed.
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""

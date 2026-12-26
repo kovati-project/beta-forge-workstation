@@ -114,8 +114,8 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 
 | Script | Purpose |
 | ------ | ------- |
-| `setup-storage-phase04.sh` | Create `/data/` subdirs for ComfyUI models; run by `deploy-phase04.sh` when they are missing |
-| `setup-storage-phase07.sh` | Create `/data/` subdirs for datasets, checkpoints and notebooks; run by `deploy-phase07.sh` |
+| `setup-storage-phase04.sh` | Create `/data/` subdirs for ComfyUI models and for ComfyUI and InvokeAI state; run by `deploy-phase04.sh` when they are missing |
+| `setup-storage-phase07.sh` | Create `/data/` subdirs for datasets, checkpoints, notebooks and ComfyUI/InvokeAI state; run by `deploy-phase07.sh` |
 | `setup-phase08.sh` | Pre-deploy setup for n8n and MCP servers; no deploy script runs it, run it by hand before `deploy-phase08.sh` |
 
 ### Run by hand

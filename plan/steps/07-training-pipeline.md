@@ -30,7 +30,7 @@ The stack is [`docker/compose.training.yml`](../../docker/compose.training.yml).
 | `axolotl` (all 4) | none (batch job) | `/data/datasets/text` -> `/workspace/datasets`, `/data/checkpoints/axolotl` -> `/workspace/outputs`, `/data/models/vllm` -> `/workspace/models`, `configs/axolotl` -> `/workspace/configs` |
 | `unsloth` (GPU 0, 3) | `https://unsloth.ai.local`; Studio `127.0.0.1:8501`, Jupyter `127.0.0.1:8889` | `/data/datasets/text` -> `/workspace/host/datasets`, `/data/checkpoints/unsloth` -> `/workspace/host/outputs`, `/data/models/vllm` -> `/workspace/host/models`; its own state: `/data/unsloth/workspace` -> `/workspace`, `/data/unsloth/studio` -> `/opt/unsloth-studio` |
 | `label-studio` | `https://ai.local/label-studio/` | `/data/datasets` -> `/label-studio/files` |
-| `jupyterlab` (GPU 0) | `https://ai.local/jupyter/`; `:8888/jupyter/` | `/data/datasets` -> `/home/jovyan/datasets`, `/data/notebooks` -> `/home/jovyan/work`, `/data/models` -> `/home/jovyan/models` |
+| `jupyterlab` (GPU 0) | `https://ai.local/jupyter/`; `:8888/jupyter/` | `/data/datasets` -> `/home/jovyan/datasets`, `/data/notebooks` -> `/home/jovyan/work`, `/data/models` -> `/home/jovyan/models`; its settings and workspace layouts are kept in `/data/notebooks/.jupyterlab` |
 
 In Unsloth, save LoRA output under `/workspace/host/outputs` (`/data/checkpoints/unsloth` on the host).
 

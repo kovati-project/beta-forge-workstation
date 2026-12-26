@@ -87,12 +87,24 @@ STORAGE_ROOT="${STORAGE_ROOT:-/data}"
 missing_dirs=""
 for d in datasets checkpoints unsloth/workspace unsloth/studio notebooks audio n8n n8n-files \
          models/vllm models/hf-cache models/whisper models/piper models/comfyui models/invokeai \
-         outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg; do
+         outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg \
+         comfyui/user comfyui/input invokeai; do
     [ -d "$STORAGE_ROOT/$d" ] || missing_dirs="$missing_dirs $STORAGE_ROOT/$d"
 done
 if [ -n "$missing_dirs" ]; then
     log_error "Storage directories missing:$missing_dirs"
     log_error "  Services that mount them may fail or create them as root. Create them with: bash scripts/setup-storage-phase07.sh"
+fi
+# ComfyUI does not run as root: it cannot save into a directory that root owns
+# (made by `sudo mkdir`, or by running the storage setup under sudo).
+root_owned=""
+for d in comfyui/user comfyui/input; do
+    [ -d "$STORAGE_ROOT/$d" ] || continue
+    [ "$(stat -c %u "$STORAGE_ROOT/$d")" != 0 ] || root_owned="$root_owned $STORAGE_ROOT/$d"
+done
+if [ -n "$root_owned" ]; then
+    log_error "Owned by root, so ComfyUI cannot save workflows or uploads:$root_owned"
+    log_error "  Give them to your user with: bash scripts/setup-storage-phase04.sh"
 fi
 
 # ── Pre-flight: n8n encryption key cleanup ───────────────────────────────────

@@ -832,6 +832,17 @@ async def _set_phase(phase: Optional[str]) -> None:
     await broadcast_state()
 
 
+def _missing_dir_hint(stderr: Optional[str]) -> str:
+    """What to do when docker refused a ComfyUI mount whose host directory does
+    not exist (create_host_path: false in compose.studio.yml). A fixed sentence:
+    docker's own text does not go into last_error."""
+    text = stderr or ""
+    if "bind source path does not exist" in text and "/data/comfyui/" in text:
+        return (" (a ComfyUI directory is missing on the host: run "
+                "bash scripts/setup-storage-phase04.sh there)")
+    return ""
+
+
 async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
                          compose_env: Optional[Dict[str, str]],
                          rolling_back: bool = False) -> None:
@@ -866,7 +877,7 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
                 capture_output=True, text=True, timeout=switch_steps.UP_TIMEOUT_S,
                 env=compose_env)
             if result.returncode != 0:
-                exited = f"exit {result.returncode}"
+                exited = f"exit {result.returncode}{_missing_dir_hint(result.stderr)}"
                 raise RuntimeError(f"Docker compose failed for {cf}: "
                                    f"{secrets_api.log_tail(result.stderr)}")
     except Exception as e:
