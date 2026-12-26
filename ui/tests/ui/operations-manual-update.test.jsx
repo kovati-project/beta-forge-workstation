@@ -23,7 +23,7 @@ async function open(...results) {
   const listed = () => (banner() ? within(banner()).getAllByRole('listitem').map((li) => li.textContent) : []);
   const restart = async () => {
     await click(screen.getByRole('tab', { name: /^Services/ }));
-    await click(screen.getAllByRole('button', { name: /^Restart/ })[0]);
+    await click(screen.getAllByRole('button', { name: 'Restart' }).find((b) => !b.disabled));
     await answer(api, 'Restart');
   };
   return { container, update, listed, restart };
