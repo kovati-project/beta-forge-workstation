@@ -293,6 +293,7 @@ const ROUTES = [
   ['POST', '/api/setup/probe', () => d.setupProbe()],
   ['POST', '/api/setup/recommend', () => d.setupRecommend()],
   ['POST', '/api/setup/generate-secrets', () => d.setupSecrets()],
+  ['GET', '/api/setup/network', () => ({ caddy_enabled: true })],
   ['POST', '/api/setup/network', (r) => ({
     wireguard_pubkey: 'mock-wireguard-public-key=',
     caddy_enabled: r.body?.enable_caddy !== false,

@@ -3,7 +3,8 @@ import { Btn } from './Btn';
 import { AssistantSettings } from './AssistantSettings';
 import { LiveStatus } from './LiveStatus';
 import { HOSTED_NOTICE, PROVIDER_LABELS } from '../utils/assistantProviders';
-import { busyText } from '../utils/apiErrors';
+import { asSentence, busyText, errorNotice } from '../utils/apiErrors';
+import { useDialogs } from '../hooks/useDialogs';
 import {
   activateAssistantConfig,
   assistantChat,
@@ -41,6 +42,7 @@ function ActionChip({ action }) {
 function Proposal({ proposal, onResolved }) {
   const [state, setState] = useState({ phase: 'pending', message: null });
   const workingRef = useRef(false);  // two clicks in one tick both see 'pending'
+  const { notifyIfGone } = useDialogs();
 
   const confirm = async () => {
     if (workingRef.current) return;
@@ -51,7 +53,10 @@ function Proposal({ proposal, onResolved }) {
       setState({ phase: 'done', message: r.message });
       onResolved(true);
     } catch (e) {
-      setState({ phase: 'failed', message: e.message, busy: busyText(e) });
+      const busy = busyText(e);
+      setState({ phase: 'failed', message: e.message, busy });
+      // The chat goes with the page: say it where the user is now.
+      notifyIfGone(`Assistant action failed (${proposal.summary}): ${busy || e.message}`, { kind: busy ? 'warning' : 'error' });
     } finally {
       workingRef.current = false;
     }
@@ -91,6 +96,7 @@ export function LoadoutAssistant({ onChanged }) {
   const busyRef = useRef(false);  // Enter + click in one tick both see busy === false
   const [error, setError] = useState(null);
   const logRef = useRef(null);
+  const { notifyIfGone } = useDialogs();
 
   useEffect(() => {
     getAssistantConfig().then(setConfig).catch((e) => setError(e.message));
@@ -106,6 +112,7 @@ export function LoadoutAssistant({ onChanged }) {
       setConfig(await activateAssistantConfig(name));
     } catch (e) {
       setError(e.message);
+      notifyIfGone(errorNotice(`switching the assistant to config "${name}"`, e), { kind: 'error' });
     }
   };
 
@@ -125,6 +132,9 @@ export function LoadoutAssistant({ onChanged }) {
       if (r.actions?.some((a) => a.ok)) onChanged?.();
     } catch (e) {
       setError(e.message);
+      // it may have used its tools before the answer failed
+      notifyIfGone(`The loadout assistant did not answer: ${asSentence(e.message)} It may already have changed a loadout.`,
+        { kind: 'error' });
     } finally {
       busyRef.current = false;
       setBusy(false);

@@ -12,7 +12,7 @@ import { usePoll } from '../../hooks/usePoll';
 import { STATUS_POLL_MS, STATUS_POLL_SWITCHING_MS } from '../../hooks/useGpuStatus';
 import { setupAPI, clearWizardState } from '../../utils/setupAPI';
 import { withBase } from '../../utils/basePath';
-import { busyText } from '../../utils/apiErrors';
+import { busyText, errorNotice } from '../../utils/apiErrors';
 import { getServiceUrl } from '../../utils/serviceRegistry';
 import { LiveStatus } from '../LiveStatus';
 
@@ -24,7 +24,7 @@ function LoadoutHandoff({ profile }) {
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState(null);
   const startingRef = useRef(false);   // two clicks in one tick both see old state
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
 
   const refresh = usePoll(async ({ active, signal }) => {
     try {
@@ -61,7 +61,10 @@ function LoadoutHandoff({ profile }) {
       }
       await refresh();
     } catch (err) {
-      setStartError({ message: err.message, busy: busyText(err) });
+      const busy = busyText(err);
+      setStartError({ message: err.message, busy });
+      notifyIfGone(busy ? `"${profile}" was not started. ${busy}` : errorNotice(`starting "${profile}"`, err),
+        { kind: busy ? 'warning' : 'error' });
     } finally {
       startingRef.current = false;
       setStarting(false);

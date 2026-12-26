@@ -187,8 +187,7 @@ def test_oversized_setting_is_not_written(api):
 def test_an_ip_with_an_endless_zone_id_is_not_written(api):
     api.env_file.write_text("GHCR_USER=octocat\n")
     r = api.client.post("/api/setup/network", json={"lan_ip": "fe80::1%" + HUGE})
-    assert r.status_code == 400, r.text[:300]
-    assert r.json()["detail"]["message"] == "lan_ip is not an IP address"
+    _refused(r, "lan_ip")
     assert api.env_file.read_text() == "GHCR_USER=octocat\n"
 
 

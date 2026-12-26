@@ -695,12 +695,12 @@ export const trainingStatus = () => ({
 
 export const setupProbe = () => ({
   cpu: { model: 'AMD Ryzen Threadripper 3970X', cores: 32, threads: 64, ram_gb: 251.6 },
-  gpus: [0, 1, 2, 3].map((index) => ({ index, name: 'NVIDIA GeForce RTX 3090', vram_gb: 25.4 })),
+  gpus: [0, 1, 2, 3].map((index) => ({ index, name: 'NVIDIA GeForce RTX 3090', vram_gb: 24 })),
   nvlink_pairs: [[0, 3], [1, 2]],
-  total_vram_gb: 101.6,
-  storage: { data_path: '/data', total_gb: 7300, free_gb: 2100 },
+  total_vram_gb: 96,
+  storage: { data_path: '/data', total_gb: 6800, free_gb: 1950 },
 });
-export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 101.6GB VRAM' });
+export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM' });
 export const setupSecrets = () => ({
   keys: ['POSTGRES_PASSWORD'], secrets: { POSTGRES_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
 });

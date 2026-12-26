@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
+import { errorNotice } from '../utils/apiErrors';
 import { useDialogs } from './useDialogs';
 
 const EMPTY_USER = { username: '', email: '', password: '', groups: [] };
@@ -9,10 +10,12 @@ const EMPTY_USER = { username: '', email: '', password: '', groups: [] };
 const ROLE_ACTIONS = {
   promote: {
     run: (pk) => adminAPI.promoteUser(pk),
+    doing: 'promoting',
     ask: (u) => ({ title: `Make ${u.username} an admin?`, message: 'Admins can change every setting and manage users.', confirmLabel: 'Promote' }),
   },
   demote: {
     run: (pk) => adminAPI.demoteUser(pk),
+    doing: 'demoting',
     ask: (u) => ({ title: `Remove admin rights from ${u.username}?`, message: 'They keep their account as a regular user.', confirmLabel: 'Demote' }),
   },
 };
@@ -49,7 +52,7 @@ function useFormOpening() {
 // The forms and row actions of Admin > Users. Called by AdminPanel, not by the
 // Users section: what was typed stays when another tab is shown.
 export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTell }) {
-  const { confirm, notify } = useDialogs();
+  const { confirm, notify, notifyIfGone } = useDialogs();
 
   // Create-user form state
   const createForm = useFormOpening();
@@ -168,6 +171,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
         setUsers(prev => prev.filter(u => (u.pk || u.id) !== userId));
       } catch (err) {
         setError(`Delete failed: ${err.message}`);
+        notifyIfGone(errorNotice(`deleting user ${username}`, err), { kind: 'error' });
       }
     });
   };
@@ -177,7 +181,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
   const handleRoleChange = async (action, user) => {
     const key = `role:${user.pk}`;
     if (deleting.isBusy(key)) return;
-    const { run, ask } = ROLE_ACTIONS[action];
+    const { run, ask, doing } = ROLE_ACTIONS[action];
     if (!(await confirm(ask(user)))) return;
     await deleting.run(key, async () => {
       try {
@@ -187,6 +191,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
         await reloadAndTell();
       } catch (err) {
         setError(`Could not ${action} ${user.username}: ${err.message}`);
+        notifyIfGone(errorNotice(`${doing} ${user.username}`, err), { kind: 'error' });
       }
     });
   };
