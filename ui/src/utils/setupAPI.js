@@ -92,8 +92,9 @@ export const setupAPI = {
   },
 
   // What is really running, for the Complete screen (not an invented summary).
-  async getLoadoutStatus() {
-    const res = await fetch('/status');
+  // `signal` (optional): the Complete screen's poll gives one.
+  async getLoadoutStatus({ signal } = {}) {
+    const res = await fetch('/status', { signal });
     return json(res, 'Reading the stack status');
   },
 

@@ -36,6 +36,7 @@ nvidia-smi topo -m
 nvidia-smi nvlink --status -i 0
 nvidia-smi nvlink --status -i 3
 # Expected: 4 active links per GPU at 14.062 GB/s
+bash scripts/check-nvlink.sh    # every GPU at once; exit 0 when all 4 links of each are up
 
 # GPU persistence mode
 sudo systemctl status nvidia-persistenced.service

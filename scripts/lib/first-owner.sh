@@ -37,13 +37,14 @@ _first_owner_app() {
 }
 
 # GET /schedule needs a key once LOADOUT_REQUIRE_AUTH is on (loadout-manager/api/access.py;
-# /status and /health stay open). Its answer is dropped.
+# /status and /health stay open). Its answer is dropped. A 503 (the schedule file cannot
+# be read) comes from the route, so the request got past the check.
 _first_owner_api() {
     local name="Loadout Manager API" code
     _first_owner_running loadout-manager || { echo "skipped|$name|not running"; return 0; }
     code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' http://localhost:8800/schedule 2>/dev/null) || true
     case "$code" in
-        200) echo "open|$name|answers without a key: whoever reaches port 8800 controls the workstation" ;;
+        200|503) echo "open|$name|answers without a key: whoever reaches port 8800 controls the workstation" ;;
         401) echo "ok|$name|needs a key or a sign-in" ;;
         *)   echo "unknown|$name|cannot tell whether it needs a key (HTTP ${code:-000} from GET /schedule)" ;;
     esac

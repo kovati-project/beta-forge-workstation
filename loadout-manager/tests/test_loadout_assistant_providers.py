@@ -826,7 +826,8 @@ def test_migration_ignores_unknown_legacy_fields_and_survives_a_corrupt_file(lm)
     path.write_text(json.dumps({"base_url": "http://localhost:8002/v1", "junk": 1}))
     assert "junk" not in _store_after_get(lm)["configs"]["default"]
     path.write_text("{not json")
-    assert lm.client.get("/api/assistant/config").json()["base_url"] == "http://vllm-4gpu:8000/v1"
+    assert lm.client.get("/api/assistant/config").status_code == 503
+    assert path.read_text() == "{not json"      # never saved over
 
 
 def _store_after_get(lm):
