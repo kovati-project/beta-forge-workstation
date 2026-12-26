@@ -208,6 +208,36 @@ def test_unusable_tool_args_fail_only_that_call(lm, model, arguments):
     assert _replayed(model) == ["{}", json.dumps(PAIR_B)]
 
 
+@pytest.mark.parametrize("arguments", [
+    '{"vram_required_gb": NaN}', {"vram_required_gb": float("nan")},
+    '{"vram_required_gb": Infinity}', {"vram_required_gb": float("-inf")},
+    '{"vram_required_gb": 1e999}',
+    '{"description": "\\ud800"}', {"description": "\ud800"}, {"\udfff": 1},
+    {"services": [{"deep": float("inf")}]}],
+    ids=["nan-string", "nan-object", "inf-string", "inf-object", "overflow",
+         "surrogate-string", "surrogate-object", "surrogate-key", "nested"])
+def test_tool_args_that_cannot_be_sent_back_fail_only_that_call(lm, model, arguments):
+    model.script += [[_raw_call("create_loadout", json.dumps(PAIR_B), "good"),
+                      _raw_call("create_loadout", arguments, "bad")], "Done."]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    good, bad = r.json()["actions"]
+    assert good["ok"] and good["args"] == PAIR_B
+    assert not bad["ok"] and bad["args"] == {}
+    assert "NaN, an infinite number or an unpaired surrogate" in bad["result"]["error"]
+    assert model.seen[-1][-1]["tool_call_id"] == "bad"
+    assert _replayed(model) == [json.dumps(PAIR_B), "{}"]
+
+
+def test_tool_args_may_hold_any_other_character(lm, model):
+    spec = {**PAIR_B, "description": "Paire B \u00e9 \U0001F600"}
+    model.script += [[_raw_call("create_loadout", json.dumps(spec))], "Done."]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    [action] = r.json()["actions"]
+    assert action["ok"] and action["args"] == spec
+
+
 def test_cannot_touch_builtins(lm, model):
     model.script += [[_call("update_loadout", {**PAIR_B, "name": "inference-4gpu"})], "No."]
     body = _chat(lm).json()

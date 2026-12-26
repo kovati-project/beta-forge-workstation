@@ -1006,6 +1006,11 @@ def _tool_args(raw: Any) -> Tuple[Dict, Optional[str]]:
         return {}, f"arguments are {TOO_DEEP}"
     if not isinstance(args, dict):
         return {}, "arguments must be a JSON object"
+    try:
+        # They go back to the client and the model server, as strict UTF-8 JSON.
+        json.dumps(args, allow_nan=False, ensure_ascii=False).encode()
+    except ValueError:          # UnicodeEncodeError is one
+        return {}, "arguments hold NaN, an infinite number or an unpaired surrogate"
     return args, None
 
 
