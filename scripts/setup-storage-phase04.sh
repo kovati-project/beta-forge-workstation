@@ -42,6 +42,8 @@ OWNER_GID="${SUDO_GID:-$(id -g)}"
 if [ "$OWNER_UID" != 0 ]; then
     sudo chown -R "$OWNER_UID:$OWNER_GID" /data/models/comfyui /data/models/invokeai /data/outputs /data/comfyui /data/invokeai
 fi
+# invokeai.yaml may hold API tokens: not for other users of the host
+sudo chmod 750 /data/invokeai
 
 echo "Phase 04 storage layout created."
 ls -la /data/models/ /data/outputs/

@@ -93,6 +93,17 @@ if [ -n "$missing_dirs" ]; then
     log_error "Storage directories missing:$missing_dirs"
     log_error "  Services that mount them may fail or create them as root. Create them with: bash scripts/setup-storage-phase07.sh"
 fi
+# ComfyUI does not run as root: it cannot save into a directory that root owns
+# (made by `sudo mkdir`, or by running the storage setup under sudo).
+root_owned=""
+for d in comfyui/user comfyui/input; do
+    [ -d "$STORAGE_ROOT/$d" ] || continue
+    [ "$(stat -c %u "$STORAGE_ROOT/$d")" != 0 ] || root_owned="$root_owned $STORAGE_ROOT/$d"
+done
+if [ -n "$root_owned" ]; then
+    log_error "Owned by root, so ComfyUI cannot save workflows or uploads:$root_owned"
+    log_error "  Give them to your user with: bash scripts/setup-storage-phase04.sh"
+fi
 
 # ── Pre-flight: n8n encryption key cleanup ───────────────────────────────────
 # N8N_ENCRYPTION_KEY is no longer managed via docker/.env: n8n keeps its key in

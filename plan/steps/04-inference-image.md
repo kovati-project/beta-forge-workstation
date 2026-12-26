@@ -44,6 +44,17 @@ services:
       - /data/models/comfyui/embeddings:/opt/ComfyUI/models/embeddings
       - /data/outputs/comfyui:/opt/ComfyUI/output
       - comfyui-custom-nodes:/opt/ComfyUI/custom_nodes
+      # saved workflows, settings and uploads; a missing host directory is an error
+      - type: bind
+        source: /data/comfyui/user
+        target: /opt/ComfyUI/user
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /data/comfyui/input
+        target: /opt/ComfyUI/input
+        bind:
+          create_host_path: false
     environment:
       - NVIDIA_VISIBLE_DEVICES=0
       - CLI_ARGS=--listen 0.0.0.0 --port 8188 --preview-method auto
@@ -63,6 +74,7 @@ services:
     ports:
       - "9090:9090"
     volumes:
+      - /data/invokeai:/invokeai          # invokeai.yaml and the rest of its root
       - /data/models/invokeai:/invokeai/models
       - /data/outputs/invokeai:/invokeai/outputs
       - invokeai-db:/invokeai/databases
@@ -123,8 +135,12 @@ EOF
 sudo mkdir -p /data/models/comfyui/{checkpoints,loras,vae,controlnet,embeddings,upscale_models}
 sudo mkdir -p /data/models/invokeai
 sudo mkdir -p /data/outputs/{comfyui,invokeai,upscaled,rembg}
-sudo chown -R $USER:$USER /data/models/comfyui /data/outputs
+sudo mkdir -p /data/comfyui/{user,input} /data/invokeai
+sudo chown -R $USER:$USER /data/models/comfyui /data/outputs /data/comfyui /data/invokeai
+sudo chmod 750 /data/invokeai   # invokeai.yaml may hold API tokens
 ```
+
+`bash scripts/setup-storage-phase04.sh` does the same.
 
 ---
 

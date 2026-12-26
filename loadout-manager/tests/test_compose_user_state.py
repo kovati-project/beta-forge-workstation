@@ -23,13 +23,18 @@ def _service(compose, name):
     return doc["services"][name]
 
 
+def _volume(v):
+    """(source, container path, read only) of a volume in either compose syntax."""
+    if isinstance(v, dict):
+        return v["source"], v["target"], bool(v.get("read_only"))
+    source, target, *mode = v.split(":")
+    return source, target, mode == ["ro"]
+
+
 def _mounts(compose, name):
     """{container path: (source, read only)} of a service's volumes."""
-    out = {}
-    for v in _service(compose, name)["volumes"]:
-        source, target, *mode = v.split(":")
-        out[target] = (source, mode == ["ro"])
-    return out
+    return {target: (source, read_only)
+            for source, target, read_only in map(_volume, _service(compose, name)["volumes"])}
 
 
 def _within(path, parent):
@@ -77,8 +82,8 @@ def test_jupyterlab_settings_are_kept_in_a_mounted_directory(variable):
 
 def _studio_host_dirs():
     doc = yaml.safe_load((DOCKER / "compose.studio.yml").read_text(encoding="utf-8"))
-    return sorted({v.split(":")[0] for s in doc["services"].values()
-                   for v in s.get("volumes", []) if v.startswith("/data/")})
+    sources = {_volume(v)[0] for s in doc["services"].values() for v in s.get("volumes", [])}
+    return sorted(s for s in sources if s.startswith("/data/"))
 
 
 def _sudo_calls(tmp_path, script):
@@ -108,6 +113,47 @@ def test_storage_setup_creates_and_owns_every_studio_host_directory(tmp_path, sc
     for directory in _studio_host_dirs():
         assert directory in made, f"{script} does not create {directory}"
         assert any(_within(directory, o) for o in owned), f"{script} leaves {directory} to root"
+    # invokeai.yaml may hold API tokens
+    assert ["chmod", "750", "/data/invokeai"] in calls
+
+
+# ── a skipped setup is an error, not a silent root-owned directory ──────────
+
+@pytest.mark.parametrize("target", ["/opt/ComfyUI/user", "/opt/ComfyUI/input"])
+def test_docker_must_not_create_a_missing_comfyui_state_directory(target):
+    volume = next(v for v in _service("compose.studio.yml", "comfyui")["volumes"]
+                  if _volume(v)[1] == target)
+    assert volume["type"] == "bind" and volume["bind"] == {"create_host_path": False}
+
+
+def _fail_studio_up(lm, stderr):
+    def rule(c):
+        if c.verb == "up" and "compose.studio.yml" in c.compose_files:
+            return subprocess.CompletedProcess(c.cmd, 1, "", stderr)
+    lm.docker.rules.append(rule)
+
+
+def test_activation_names_the_setup_command_for_a_missing_directory(lm):
+    """What dockerd says for such a mount; only the fixed hint reaches last_error."""
+    _fail_studio_up(lm, 'Error response from daemon: invalid mount config for type "bind": '
+                        "bind source path does not exist: /data/comfyui/user")
+    assert lm.activate("image-studio").status_code == 200
+    error = lm.state["last_error"]
+    assert "bash scripts/setup-storage-phase04.sh" in error
+    assert "invalid mount config" not in error
+    assert "image-studio" != lm.state["active_profile"]
+
+
+@pytest.mark.parametrize("stderr", [
+    "port already allocated",
+    "bind source path does not exist: /srv/elsewhere",
+    "permission denied: /data/comfyui/user",
+])
+def test_other_start_failures_get_no_setup_hint(lm, stderr):
+    _fail_studio_up(lm, stderr)
+    assert lm.activate("image-studio").status_code == 200
+    error = lm.state["last_error"]
+    assert "compose.studio.yml: exit 1" in error and "setup-storage" not in error
 
 
 NEW_DIRS = ("comfyui/user", "comfyui/input", "invokeai")

@@ -278,7 +278,8 @@ into a container stay; everything else in it is lost, its log included.
 
 Keep a `requirements.txt` in JupyterLab's `work/` to reinstall packages. The ComfyUI workflows
 and settings in `/data/comfyui` and `invokeai.yaml` in `/data/invokeai` are not yet archived by
-`scripts/backup.sh`.
+`scripts/backup.sh`. `image-studio` does not start while the `/data/comfyui` directories are
+missing: `bash scripts/setup-storage-phase04.sh` creates them.
 
 ---
 

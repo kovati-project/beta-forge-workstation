@@ -25,10 +25,19 @@ services:
       - comfyui-custom-nodes:/opt/ComfyUI/custom_nodes
       # A loadout switch and Stop remove this container: what is not mounted is lost.
       # user/ holds saved workflows and settings, input/ uploaded images. input/ hides
-      # what the image ships there (upstream ComfyUI: an example image). Create both
-      # on the host first (setup-storage-phase04.sh).
-      - /data/comfyui/user:/opt/ComfyUI/user
-      - /data/comfyui/input:/opt/ComfyUI/input
+      # what the image ships there (upstream ComfyUI: an example image).
+      # A missing directory must be an error: docker would create it as root, and
+      # ComfyUI could not save into it. Run: bash scripts/setup-storage-phase04.sh
+      - type: bind
+        source: /data/comfyui/user
+        target: /opt/ComfyUI/user
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /data/comfyui/input
+        target: /opt/ComfyUI/input
+        bind:
+          create_host_path: false
     environment:
       - NVIDIA_VISIBLE_DEVICES=0
       - CLI_ARGS=--listen 0.0.0.0 --port 8188 --preview-method auto

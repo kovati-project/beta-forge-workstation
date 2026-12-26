@@ -60,6 +60,8 @@ echo "Setting permissions..."
 sudo chown -R "$(id -u):$(id -g)" /data/datasets /data/checkpoints /data/notebooks /data/models /data/outputs /data/audio /data/comfyui /data/invokeai /data/n8n /data/n8n-files
 # Not recursive: a re-run must not rewrite the modes of the files in these trees (#407)
 sudo chmod 755 /data/datasets /data/checkpoints /data/notebooks /data/models /data/outputs /data/audio
+# invokeai.yaml may hold API tokens: not for other users of the host
+sudo chmod 750 /data/invokeai
 # n8n runs as uid 1000 inside the container
 sudo chown -R 1000:1000 /data/n8n /data/n8n-files
 
