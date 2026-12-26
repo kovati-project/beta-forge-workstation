@@ -106,3 +106,16 @@
 .nvlink-svg .gpu-box:has(+ .bridge-active) {
   animation: borderPulse 1s ease-in-out infinite;
 }
+
+/* Reduced motion: a bridge in use is drawn solid instead of flowing, so it still
+   differs from an idle one (dashed). */
+@media (prefers-reduced-motion: reduce) {
+  .nvlink-svg .bridge-active {
+    animation: none;
+    stroke-dasharray: none;
+  }
+
+  .nvlink-svg .gpu-box:has(+ .bridge-active) {
+    animation: none;
+  }
+}

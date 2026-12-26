@@ -50,7 +50,6 @@ export function ServiceGroup({ group, onToggleService, onRestartService }) {
                 onRestartService={onRestartService}
                 switching={state.switching}
                 pending={state.pendingServices[service.name]}
-                isManaged={!!service.managed_by_loadout}
               />
             ))
           )}

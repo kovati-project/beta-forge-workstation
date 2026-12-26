@@ -42,7 +42,9 @@ jobs:
       # This run also records coverage (#682; pytest-reverse runs the same tests
       # without it). The floor is checked in the next step, so that a failed test
       # and a drop in coverage show up apart.
-      - run: python -m pytest -q -rxXs --cov --cov-report= --cov-fail-under=0
+      # Four processes (pytest-xdist), one for each CPU of the runner, because
+      # measuring slows the tests down. pytest-reverse stays in one process.
+      - run: python -m pytest -q -rxXs -n 4 --cov --cov-report= --cov-fail-under=0
         working-directory: loadout-manager
       - name: coverage report and floor
         id: coverage
@@ -204,6 +206,9 @@ jobs:
       - run: bash scripts/tests/test-convert-labelstudio.sh
       # Docs name only repo files that exist; scripts/README.md lists every script.
       - run: python3 scripts/tests/test_doc_refs.py
+      # #682: every shipped shell/PowerShell script has a test or is listed as having none.
+      - run: python3 scripts/tests/check_scripts_tested.py
+      - run: python3 scripts/tests/test_scripts_tested.py
       # validate-phase13.sh and the security audit check the networks compose
       # defines, by exact name; docker is a stub. PyYAML reads the compose files.
       - run: pip install pyyaml && bash scripts/tests/test-phase13-networks.sh
