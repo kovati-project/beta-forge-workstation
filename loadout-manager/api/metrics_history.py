@@ -38,6 +38,7 @@ except ImportError:
     from ..config import PROMETHEUS_URL
 
 from .errors import unavailable
+from .gpu import cached_gpu_telemetry
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -60,16 +61,13 @@ REQUEST_TIMEOUT_S = 10.0
 MAX_SERIES = 4
 
 # Reference lines. Each value is the one in configs/prometheus/alerts.yml
-# (tests/test_metrics_history.py parses that file and fails if they drift),
-# except power: alerts.yml deliberately has no power alert (the RTX A5500 sits at
-# its 230 W limit under any real load), so the line is the card's power limit.
+# (tests/test_metrics_history.py parses that file and fails if they drift).
+# Power is not here: alerts.yml deliberately has no power alert (a busy card sits
+# at its limit), and the line is the limit NVML reports (_power_thresholds).
 GPU_THRESHOLDS: Dict[str, List[Dict[str, Any]]] = {
     "temperature": [
         {"value": 83, "label": "GPUHighTemperature 83 °C", "severity": "warning"},
         {"value": 90, "label": "GPUCriticalTemperature 90 °C", "severity": "critical"},
-    ],
-    "power": [
-        {"value": 230, "label": "Power limit 230 W", "severity": "info"},
     ],
 }
 SYSTEM_THRESHOLDS: Dict[str, List[Dict[str, Any]]] = {
@@ -250,15 +248,30 @@ async def _history(range_name: str, metrics: Dict[str, Dict[str, Any]],
     }
 
 
+def _power_thresholds(charted: List[str]) -> List[Dict[str, Any]]:
+    """The power limit of the GPUs in the chart, as one line. None when they
+    differ or one of them has no reading: a line would be wrong for some card."""
+    limits = {str(g["index"]): g["power_limit_w"] for g in cached_gpu_telemetry()["gpus"]}
+    found = {limits.get(key) for key in charted}
+    if len(found) != 1 or None in found:
+        return []
+    limit = found.pop()
+    return [{"value": limit, "label": f"Power limit {limit:g} W", "severity": "info"}]
+
+
 @router.get("/metrics/gpu/history")
 async def get_gpu_history(range: RangeName = Query("1h")) -> Dict[str, Any]:
     """Utilization, VRAM, temperature and power per GPU over the last `range`.
 
     `metrics.<name>.series` maps a GPU index ("0".."3") to [[unix_seconds, value], ...].
     Points are missing where Prometheus has no sample (scrape gaps); the series
-    are not interpolated.
+    are not interpolated. The power reference line is the limit NVML reports now,
+    and is left out unless every GPU in that chart has the same one.
     """
-    return await _history(range, GPU_METRICS, GPU_THRESHOLDS, "GPU")
+    result = await _history(range, GPU_METRICS, GPU_THRESHOLDS, "GPU")
+    power = result["metrics"]["power"]
+    power["thresholds"] = await asyncio.to_thread(_power_thresholds, list(power["series"]))
+    return result
 
 
 @router.get("/metrics/system/history")

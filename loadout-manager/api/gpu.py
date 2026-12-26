@@ -81,6 +81,8 @@ def read_gpu_telemetry() -> Dict:
     is [] and `error` says why. Zero visible devices is also reported as
     unavailable: on this workstation it means the container cannot see the GPUs.
     `power_w` is None when the power sensor is unsupported (unknown, not 0 W).
+    `power_limit_w` is the card's power limit (nvidia-smi power.limit), None
+    when the driver reports none.
     `name` is the model NVML reports ("NVIDIA RTX A5500"), None when it cannot be
     read.
 
@@ -114,6 +116,12 @@ def read_gpu_telemetry() -> Dict:
                 _warn_occasionally(f"Power of GPU {i} is unknown", e)
                 power_w = None
             try:
+                limit_mw = pynvml.nvmlDeviceGetPowerManagementLimit(handle)
+                power_limit_w = round(limit_mw / 1000, 1) if limit_mw > 0 else None
+            except Exception as e:
+                _warn_occasionally(f"Power limit of GPU {i} is unknown", e)
+                power_limit_w = None
+            try:
                 _pci = pynvml.nvmlDeviceGetPciInfo(handle)
                 bus_id = _pci.busId.decode() if isinstance(_pci.busId, bytes) else _pci.busId
             except Exception as e:
@@ -138,6 +146,7 @@ def read_gpu_telemetry() -> Dict:
                 "utilization_pct": util.gpu,
                 "temp_c": temp,
                 "power_w": power_w,
+                "power_limit_w": power_limit_w,
                 "bus_id": bus_id,
             })
     except Exception as e:
