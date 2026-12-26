@@ -100,7 +100,9 @@ export function LLMTracesSection() {
       ) : (
         <div className="traces-list">
           {traces.map((trace) => {
-            const latencyColor = getLatencyColor(trace.latency);
+            // Langfuse can leave the latency out: a dash, not a crashed page.
+            const timed = typeof trace.latency === 'number';
+            const latencyColor = timed ? getLatencyColor(trace.latency) : null;
             const isExpanded = expandedId === trace.id;
             const isRevealed = revealedId === trace.id;
 
@@ -121,9 +123,8 @@ export function LLMTracesSection() {
                   <span className="tokens" title="Completion tokens">
                     {trace.completion_tokens?.toLocaleString() ?? '—'} out
                   </span>
-                  <span className={`latency latency-${latencyColor.slice(2)}`}>
-                    {trace.latency.toFixed(2)}s
-                    {trace.latency > 5 ? ' ⚠' : ''}
+                  <span className={timed ? `latency latency-${latencyColor.slice(2)}` : 'latency'}>
+                    {timed ? `${trace.latency.toFixed(2)}s${trace.latency > 5 ? ' ⚠' : ''}` : '—'}
                   </span>
                   <span className="score">{trace.score || '—'}</span>
                 </button>

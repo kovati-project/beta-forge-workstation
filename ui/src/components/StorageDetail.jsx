@@ -63,7 +63,7 @@ function MetaCard({ type, meta }) {
 
   if (type === 'qdrant') {
     rows.push(['Status', meta.status ?? '—']);
-    rows.push(['Points', (meta.points_count ?? 0).toLocaleString()]);
+    rows.push(['Points', meta.points_count?.toLocaleString() ?? '—']);
     rows.push(['Segments', meta.segments_count ?? '—']);
     if (meta.vectors_config) {
       const cfg = meta.vectors_config;
