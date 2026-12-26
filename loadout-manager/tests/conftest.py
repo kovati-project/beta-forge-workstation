@@ -83,8 +83,15 @@ def pytest_addoption(parser):
                           "or seed:N (repeat a shuffle)")
 
 
+@pytest.hookimpl(optionalhook=True)     # pytest-xdist's hook
+def pytest_configure_node(node):
+    # every worker (-n) has to collect in the same order: hand it the one drawn here
+    node.workerinput["test_order"] = node.config._test_order
+
+
 def pytest_configure(config):
-    order = config.getoption("--order", default="default")
+    order = getattr(config, "workerinput", {}).get("test_order") \
+        or config.getoption("--order", default="default")
     if order == "random":
         order = f"seed:{random.randrange(1_000_000)}"
     if order not in ("default", "reverse") and not (order.startswith("seed:") and order[5:].isdigit()):
