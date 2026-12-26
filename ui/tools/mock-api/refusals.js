@@ -138,8 +138,8 @@ export const OTHER_LOADOUTS = {
 
 // name -> services of every loadout the mock knows (data.js's first)
 const loadoutServices = () => ({
-  ...OTHER_LOADOUTS,
   ...Object.fromEntries(Object.entries(d.PROFILES).map(([n, p]) => [n, p.services])),
+  ...OTHER_LOADOUTS,
 });
 
 // name -> {container, gpu, status, log_only_reason, compose_file} of every service the mock knows
@@ -191,7 +191,10 @@ export const optOutReason = (service, disabled) => (disabled.includes(service)
   ? `${service} is listed in DISABLED_SERVICES in docker/.env, so this host does not start it`
   : null);
 
-const serviceRow = (name) => knownServices()[name] ?? null;
+const serviceRow = (name) => {
+  const known = knownServices();
+  return Object.hasOwn(known, name) ? known[name] : null;
+};
 
 // services._gpu_gate: a GPU service outside the active loadout is refused, one
 // in it is refused while a switch runs. Compose names (row.container) are what
@@ -263,9 +266,12 @@ function composeEntry(name) {
   if (ops) {
     return { name: ops.name, container: ops.container, compose_file: ops.compose_file, gpu: ops.gpu, status: ops.status };
   }
-  const row = Object.values(knownServices()).find((s) => s.container === name);
+  // by container or compose name; the compose name is the container's, but for
+  // OTHER_SERVICES, which are listed by it (redis, container authentik-redis)
+  const entries = Object.entries(knownServices()).map(([key, row]) => [Object.hasOwn(OTHER_SERVICES, key) ? key : row.container, row]);
+  const [compose, row] = entries.find(([c, r]) => c === name || r.container === name) ?? [];
   return row ? {
-    name: row.container, container: row.container, compose_file: row.compose_file, gpu: row.gpu,
+    name: compose, container: row.container, compose_file: row.compose_file, gpu: row.gpu,
     status: row.status, log_only_reason: row.log_only_reason,
   } : null;
 }

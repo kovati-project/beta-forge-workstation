@@ -212,3 +212,35 @@ def test_the_mock_asks_for_the_admin_role_where_the_api_does(main_module):
     real = [access.requires_admin(m, p) for m, p in routes]
     got = _node(_REQUIRES_ADMIN, routes)
     assert [r for r, a, b in zip(routes, real, got) if a != b] == []
+
+
+# ── GPU rows of GET /status (main.py _annotate_gpus) ─────────────────────────
+
+_GPU_ROWS = """
+import { pathToFileURL } from 'node:url';
+const { createMockApi } = await import(pathToFileURL(process.argv[1]).href);
+let input = '';
+for await (const chunk of process.stdin) input += chunk;
+const out = [];
+for (const options of JSON.parse(input)) {
+  const r = await createMockApi(options).handle('GET', '/status');
+  out.push(JSON.parse(r.text).gpus.map((g) => [g.claimed_by_profile, g.active_service, g.service_type]));
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@pytest.mark.parametrize("active,switching", [
+    ("inference-pair-a", False), ("inference-4gpu", False), ("inference-4gpu", True),
+])
+def test_the_mock_claims_the_gpus_the_api_claims(lm, active, switching):
+    """Claim, service and type of each GPU, for the loadouts whose services
+    data.js lists as profiles.yaml does (not image-studio, which data.js gives
+    other services)."""
+    lm.set_free(20)
+    lm.make_active(active)
+    lm.state["switching"] = switching
+    real = [[g["claimed_by_profile"], g["active_service"], g["service_type"]]
+            for g in lm.client.get("/status").json()["gpus"]]
+    (got,) = _node(_GPU_ROWS, [{"activeProfile": active, "switching": switching}])
+    assert got == real

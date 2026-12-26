@@ -81,9 +81,10 @@ test('the activeProfile option is what GET /status and GET /api/services report'
   assert.equal(services['vllm-4gpu'].managed_by_loadout, null);
   assert.deepEqual(Object.entries((await send(api, 'GET', '/loadouts')).body).filter(([, p]) => p.active).map(([n]) => n),
     ['inference-pair-a']);
-  // GPU 0 and 3 are pair-a's, 1 and 2 nobody's
-  assert.deepEqual(status.gpus.map((g) => [g.claimed_by_profile, g.active_service]),
-    [['inference-pair-a', 'vllm-pair-a'], [null, 'vllm-embed'], [null, null], ['inference-pair-a', 'vllm-pair-a']]);
+  // GPU 0 and 3 are pair-a's (exclusive), 1 is claimed by vllm-embed, 2 by nobody
+  assert.deepEqual(status.gpus.map((g) => [g.claimed_by_profile, g.active_service, g.service_type]),
+    [['inference-pair-a', 'vllm-pair-a', 'inference'], ['inference-pair-a', 'vllm-embed', 'inference'],
+      [null, null, null], ['inference-pair-a', 'vllm-pair-a', 'inference']]);
   assert.throws(() => createMockApi({ activeProfile: 'nosuch' }), /unknown loadout/);
 });
 
@@ -243,4 +244,22 @@ test('names the API has but data.js does not list are accepted', async () => {
 test('loading a model without a slot or model is FastAPI\'s 422', async () => {
   refused(await send(createMockApi(), 'POST', '/api/models/vllm/activate', { model: 'qwen3.8-27b' }), 422, 'slot: Field required',
     { errors: [{ loc: ['body', 'slot'], msg: 'Field required', type: 'missing' }] });
+});
+
+test('GPU rows as main.py _annotate_gpus: services joined, the type when they share one, nothing during a switch', async () => {
+  const rows = async (options) => (await send(createMockApi(options), 'GET', '/status')).body.gpus
+    .map((g) => [g.claimed_by_profile, g.active_service, g.service_type]);
+  assert.deepEqual(await rows({ activeProfile: 'inference-4gpu' }), [
+    ['inference-4gpu', 'vllm-4gpu', 'inference'], ['inference-4gpu', 'vllm-4gpu + vllm-embed', 'inference'],
+    ['inference-4gpu', 'vllm-4gpu + whisper', null], ['inference-4gpu', 'vllm-4gpu', 'inference']]);
+  assert.deepEqual(await rows({ activeProfile: 'inference-4gpu', switching: true }), Array(4).fill([null, null, null]));
+  const services = (await send(createMockApi({ switching: true }), 'GET', '/api/services')).body;
+  assert.equal(services['vllm-4gpu'].managed_by_loadout, null);
+});
+
+test('a restart finds a compose name that is not its container (redis); no name is an Object key', async () => {
+  const api = createMockApi();
+  assert.equal((await send(api, 'POST', '/api/operations/restart-service', { service: 'redis' })).status, 200);
+  refused(await send(api, 'POST', '/api/services/constructor/start'), 404, 'Service constructor not found');
+  refused(await send(api, 'POST', '/activate/toString'), 404, "Profile 'toString' not found");
 });

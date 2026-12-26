@@ -56,25 +56,42 @@ const logsReply = (r, body) => (r.query.get('download')
   ? { __reply: true, status: 200, contentType: 'text/plain; charset=utf-8', text: body.logs.map((l) => `${l}\n`).join('') }
   : body);
 
+// main.py SERVICE_TYPES
+const SERVICE_TYPES = {
+  'vllm-pair-a': 'inference', 'vllm-pair-b': 'inference', 'vllm-4gpu': 'inference', 'vllm-embed': 'inference',
+  'vllm-huihui': 'inference', 'vllm-huihui-coder': 'inference', 'vllm-huihui-fp8': 'inference',
+  'vllm-huihui-coder-fp8': 'inference', axolotl: 'training', kohya: 'training', unsloth: 'training',
+  comfyui: 'image', invokeai: 'image', rembg: 'image',
+};
+
 // GET /status's active_profile, running_services and GPU rows for the activeProfile
-// option: a GPU is claimed by the loadout when it is one of its exclusive_gpus,
-// and runs the first of its services that the catalog puts on that GPU.
+// and switching options, as main.py _annotate_gpus: a GPU is claimed by the
+// loadout when it is one of its exclusive_gpus or one of its services runs on
+// it (the GPUs of the service in data.js stand in for gpu_assignment);
+// active_service joins those services with " + ", service_type is theirs when
+// they share one. During a switch no GPU is claimed.
 function activeOf(st) {
-  if (!st.activeSet) return {};
-  const profile = st.active ? d.PROFILES[st.active] : null;
-  const onGpu = (i) => (profile?.services ?? []).find((svc) => d.catalog().services[svc]?.gpus.includes(String(i))) ?? null;
+  if (!st.activeSet && !st.switching) return {};
+  const active = st.activeSet ? st.active : d.status().active_profile;
+  const profile = active && !st.switching ? d.PROFILES[active] : null;
+  const gpusOf = Object.fromEntries(Object.values(d.services()).map((s) => [s.container, s.gpus]));
+  const rows = d.status().gpus.map((g) => {
+    const i = String(g.index);
+    const svcs = (profile?.services ?? []).filter((svc) => gpusOf[svc]?.includes(i));
+    const types = new Set(svcs.map((svc) => SERVICE_TYPES[svc] ?? null));
+    const claimed = Boolean(profile) && (profile.exclusive_gpus.includes(i) || svcs.length > 0);
+    return {
+      ...g,
+      claimed_by_profile: claimed ? active : null,
+      active_service: claimed && svcs.length ? svcs.join(' + ') : null,
+      service_type: claimed && svcs.length && types.size === 1 ? [...types][0] : null,
+    };
+  });
+  if (!st.activeSet) return { gpus: rows };
   return {
-    active_profile: st.active,
-    running_services: profile ? [...profile.services] : [],
-    gpus: d.status().gpus.map((g) => {
-      const service = onGpu(g.index);
-      return {
-        ...g,
-        claimed_by_profile: profile?.exclusive_gpus.includes(String(g.index)) ? st.active : null,
-        active_service: service,
-        service_type: service ? 'inference' : null,
-      };
-    }),
+    active_profile: active,
+    running_services: d.PROFILES[active] ? [...d.PROFILES[active].services] : [],
+    gpus: rows,
   };
 }
 
@@ -89,10 +106,11 @@ function loadoutsOf(st) {
 // managed_by_loadout and disabled_reason as api/services.py sets them.
 function servicesOf(st) {
   const list = d.services();
-  if (!st.activeSet && st.disabled.length === 0) return list;
-  const members = new Set(st.active ? d.PROFILES[st.active].services : []);
+  if (!st.activeSet && !st.switching && st.disabled.length === 0) return list;
+  const members = new Set(st.active && !st.switching ? d.PROFILES[st.active].services : []);
   for (const [name, row] of Object.entries(list)) {
-    if (st.activeSet) row.managed_by_loadout = members.has(name) || members.has(row.container) ? st.active : null;
+    // null for all during a switch
+    if (st.activeSet || st.switching) row.managed_by_loadout = members.has(name) || members.has(row.container) ? st.active : null;
     row.disabled_reason = no.optOutReason(row.container, st.disabled);
   }
   return list;
