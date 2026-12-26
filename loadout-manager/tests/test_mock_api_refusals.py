@@ -129,6 +129,11 @@ def test_mock_refuses_an_out_of_range_limit_as_the_api(api):
     same(api.client, "GET", "/api/operations/logs?limit=x")
 
 
+@pytest.mark.parametrize("query", ["model=qwen", "status=error"])
+def test_mock_refuses_the_old_trace_filters_as_the_api(api, query):
+    same(api.client, "GET", f"/api/traces?{query}")
+
+
 def test_mock_refuses_a_restart_as_the_api(lm, dk):
     lm.make_active("inference-4gpu")
     dk.host.add("vllm-pair-a", "running")

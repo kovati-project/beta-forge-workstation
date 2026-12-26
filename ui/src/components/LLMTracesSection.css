@@ -81,7 +81,7 @@
   border: none;
   padding: 8px;
   display: grid;
-  grid-template-columns: 24px 60px 100px 60px 60px 80px 1fr;
+  grid-template-columns: 24px 60px minmax(100px, 1fr) 60px 60px 80px 72px;
   gap: 8px;
   align-items: center;
   font-size: var(--fs-xs);
@@ -113,7 +113,10 @@
   font-size: var(--fs-2xs);
 }
 
-.model {
+/* The whole name, wrapped: the filter needs it exact. */
+.trace-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--cyan);
   font-weight: 500;
 }
@@ -141,7 +144,7 @@
   color: var(--red);
 }
 
-.score {
+.trace-scores {
   text-align: right;
 }
 
@@ -267,7 +270,7 @@
     row-gap: 4px;
   }
 
-  .trace-row .score {
+  .trace-row .trace-scores {
     margin-left: auto;
   }
 }

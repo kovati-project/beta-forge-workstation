@@ -453,6 +453,7 @@ def test_an_assistant_url_at_the_limit_is_saved(lm):
     ("DELETE", "/api/storage/file", {"path": "p" * 4097}, "path"),
     ("GET", "/api/storage/detail", {"type": "filesystem", "name": "n" * 4097}, "name"),
     ("GET", "/api/storage/detail", {"type": "t" * 257, "name": "n"}, "type"),
+    ("GET", "/api/traces", {"name": "n" * 513}, "name"),
     ("GET", "/api/traces", {"model": "m" * 513}, "model"),
     ("GET", "/api/traces", {"start_date": "d" * 257}, "start_date"),
     ("GET", "/api/traces", {"end_date": "d" * 257}, "end_date"),
@@ -468,10 +469,8 @@ def test_trace_filters_at_the_limit_are_sent_to_langfuse(api, monkeypatch):
     seen = _upstream(monkeypatch, traces,
                      lambda request: httpx.Response(200, json={"data": [], "meta": {}}))
     r = api.client.get("/api/traces", params={
-        "model": "m" * 512, "start_date": "d" * 256, "end_date": "e" * 256,
-        "status": "s" * 256})
+        "name": "n" * 512, "start_date": "d" * 256, "end_date": "e" * 256})
     assert r.status_code == 200, r.text[:300]
     sent = seen[0].url.params
-    assert (sent["model"], sent["fromTimestamp"], sent["toTimestamp"]) == (
-        "m" * 512, "d" * 256, "e" * 256)
-    assert r.json()["filters"]["status"] == "s" * 256     # filtered here, not by Langfuse
+    assert (sent["name"], sent["fromTimestamp"], sent["toTimestamp"]) == (
+        "n" * 512, "d" * 256, "e" * 256)

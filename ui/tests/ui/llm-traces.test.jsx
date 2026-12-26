@@ -22,18 +22,21 @@ const shown = (container) => section(container).textContent.replace(/\s+/g, ' ')
 const rows = (container) => [...container.querySelectorAll('.trace-row')];
 const alerts = (container) => within(section(container)).queryAllByRole('alert');
 
-// Type a model filter and let the pause before the request pass (fake timers).
-const filterModel = async (api, container, value, opts) => {
+// Type a name filter and let the pause before the request pass (fake timers).
+const filterName = async (api, container, value, opts) => {
   await act(async () => {
-    fireEvent.change(within(container).getByLabelText('Filter by model'), { target: { value } });
+    fireEvent.change(within(container).getByLabelText('Filter by exact name'), { target: { value } });
   });
   await act(async () => { await vi.advanceTimersByTimeAsync(TRACE_FILTER_DEBOUNCE_MS); });
   await settle(api, opts);
 };
 
+// Fields of a trace of Langfuse 2.95.11's GET /api/public/traces, which
+// GET /api/traces passes on (see test_ui_api_shapes.py on a Langfuse upgrade):
+// no model, status or token counts, and `scores` are score ids.
 const trace = (id, patch = {}) => ({
-  id, timestamp: '2026-11-29T10:00:00Z', model: `model-${id}`, latency: 1,
-  input: `question ${id}`, output: `answer ${id}`,
+  id, timestamp: '2026-11-29T10:00:00Z', name: `name-${id}`, latency: 1,
+  input: `question ${id}`, output: `answer ${id}`, scores: [],
   ...patch,
 });
 const list = (...traces) => () => ({ available: true, traces });
@@ -72,12 +75,12 @@ describe('no list of traces', () => {
       ? reply(503, { detail: { message: 'Langfuse is unreachable' } })
       : d.traces()));
     down = true;
-    await filterModel(api, container, 'qwen');
+    await filterName(api, container, 'qwen');
     expect(alerts(container).map((el) => el.textContent))
       .toEqual(['Traces unavailable: Langfuse is unreachable']);
     expect(rows(container)).toEqual([]);
     down = false;
-    await filterModel(api, container, 'qwen3');
+    await filterName(api, container, 'qwen3');
     expect(alerts(container)).toEqual([]);
     expect(rows(container)).toHaveLength(4);
   });
@@ -88,17 +91,17 @@ it('a slow answer for an older filter does not replace the newer list', async ()
   let release;
   const slow = new Promise((r) => { release = r; });
   const { container, api } = await open((req) => {
-    const model = req.query.get('model');
-    if (model === 'old') return slow;
-    return { available: true, traces: [trace(model || 'first')] };
+    const name = req.query.get('name');
+    if (name === 'old') return slow;
+    return { available: true, traces: [trace(name || 'first')] };
   });
-  await filterModel(api, container, 'old', { held: 1 });
-  await filterModel(api, container, 'new', { held: 1 });
-  expect(shown(container)).toContain('model-new');
+  await filterName(api, container, 'old', { held: 1 });
+  await filterName(api, container, 'new', { held: 1 });
+  expect(shown(container)).toContain('name-new');
   release({ available: true, traces: [trace('old')] });
   await settle(api);
-  expect(shown(container)).toContain('model-new');
-  expect(shown(container)).not.toContain('model-old');
+  expect(shown(container)).toContain('name-new');
+  expect(shown(container)).not.toContain('name-old');
 });
 
 describe('prompts and completions', () => {
@@ -155,14 +158,48 @@ describe('a trace row', () => {
     expect(con.unexpected()).toEqual([]);
   });
 
-  it('shows token counts and a score, or dashes for those not reported', async () => {
-    const { container } = await open(list(
-      trace('a', { prompt_tokens: 1200, completion_tokens: 0, score: 0.8 }),
-      trace('b'),
-    ));
-    const cells = (row) => [...row.querySelectorAll('.tokens, .score')].map((el) => el.textContent);
-    expect(cells(rows(container)[0])).toEqual([`${(1200).toLocaleString()} in`, '0 out', '0.8']);
-    expect(cells(rows(container)[1])).toEqual(['— in', '— out', '—']);
+  it('shows its name and number of scores; the token counts Langfuse does not list are dashes', async () => {
+    const { container } = await open(list(trace('a', { scores: ['s1', 's2', 's3'] })));
+    const [row] = rows(container);
+    expect(row.querySelector('.trace-name').textContent).toBe('name-a');
+    expect([...row.querySelectorAll('.tokens, .trace-scores')].map((el) => el.textContent))
+      .toEqual(['— in', '— out', '3 scores']);
+    expect(row.querySelector('.trace-scores').title).toBe('Scores');
+  });
+
+  it.each([
+    ['one id', ['s1'], '1 score'],
+    ['many ids', Array.from({ length: 120 }, (_, i) => `s${i}`), '120 scores'],
+    ['no ids', [], '—'],
+    ['left out', undefined, '—'],
+    ['null', null, '—'],
+    ['a text', 'sc', '—'],
+    ['an object', { length: 2 }, '—'],
+    ['a number', 2, '—'],
+  ])('with its scores %s shows "%s"', async (_, scores, text) => {
+    const { container, con } = await open(list(trace('a', { scores })));
+    expect(rows(container)[0].querySelector('.trace-scores').textContent).toBe(text);
+    expect(con.unexpected()).toEqual([]);
+  });
+
+  it.each([
+    ['null', null],
+    ['left out', undefined],
+    ['empty', ''],
+  ])('with its name %s shows a dash', async (_, name) => {
+    const { container } = await open(list(trace('a', { name })));
+    const cell = rows(container)[0].querySelector('.trace-name');
+    expect(cell.textContent).toBe('—');
+    expect(cell.title).toBe('Name');
+  });
+
+  it('shows the traces of the mock API with their names and score counts', async () => {
+    const { container } = await open();
+    expect(rows(container).map((row) => [
+      row.querySelector('.trace-name').textContent, row.querySelector('.trace-scores').textContent,
+    ])).toEqual([
+      ['chat-completion', '1 score'], ['chat-completion', '—'], ['—', '—'], ['rag-answer', '3 scores'],
+    ]);
   });
 
   it('lists the metadata it has when opened, and closes again', async () => {
@@ -179,17 +216,32 @@ describe('a trace row', () => {
   });
 });
 
-describe('trace details', () => {
-  it('shows a score of 0 as 0; only a missing score is a dash', async () => {
-    const { container } = await open(list(
-      trace('a', { score: 0 }),
-      trace('b', { score: null }),
-      trace('c'),
-    ));
-    expect(rows(container).map((row) => row.querySelector('.score').textContent))
-      .toEqual(['0', '—', '—']);
+describe('the name filter', () => {
+  it('says it takes the exact name, and sends it as `name`', async () => {
+    fakePollTimers();
+    const { container, api } = await open(list(trace('a')));
+    const input = within(container).getByRole('textbox', { name: 'Filter by exact name' });
+    expect(input.placeholder).toBe('Exact name...');
+    expect(input.title).toMatch(/exactly this name/);
+    await filterName(api, container, 'RAG answer');
+    const asked = new URLSearchParams(api.callsTo('/api/traces').at(-1).query);
+    expect(asked.get('name')).toBe('RAG answer');
+    expect(asked.has('model')).toBe(false);
   });
 
+  it('with no match says that only whole names are matched', async () => {
+    fakePollTimers();
+    const { container, api } = await open((req) => ({
+      available: true, traces: req.query.get('name') ? [] : [trace('a')],
+    }));
+    await filterName(api, container, 'chat');
+    expect(shown(container)).toContain('No traces found. The name filter matches whole names only.');
+    await filterName(api, container, '');
+    expect(rows(container)).toHaveLength(1);
+  });
+});
+
+describe('trace details', () => {
   it('shows nested metadata as indented JSON, not "[object Object]"', async () => {
     const metadata = {
       user: 'ci',
@@ -286,7 +338,7 @@ describe('pages of traces', () => {
     expect(lastAsked(api).get('page')).toBe('2');
     expect(lastAsked(api).get('limit')).toBe(String(TRACES_PAGE_SIZE));
     expect(rows(container)).toHaveLength(10);
-    expect(shown(container)).toContain('model-p2-0');
+    expect(shown(container)).toContain('name-p2-0');
     expect(range(container)).toBe(`Showing ${TRACES_PAGE_SIZE + 1}–${total} of ${total} traces · page 2 of 2`);
     // the last page: no Next, and a click on it asks nothing
     expect(off(container, 'Next')).toBe(true);
@@ -297,7 +349,7 @@ describe('pages of traces', () => {
     await press(api, pagerButton(container, 'Previous'));
     expect(lastAsked(api).get('page')).toBe('1');
     expect(rows(container)).toHaveLength(TRACES_PAGE_SIZE);
-    expect(shown(container)).toContain('model-p1-0');
+    expect(shown(container)).toContain('name-p1-0');
     expect(off(container, 'Previous')).toBe(true);
     await press(api, pagerButton(container, 'Previous'));
     expect(pagesAsked(api)).toEqual(['1', '2', '1']);
@@ -344,14 +396,14 @@ describe('pages of traces', () => {
     await press(api, next, 1);
     expect(range(container)).toBe('Loading page 2…');
     expect(container.querySelector('.traces-list').getAttribute('aria-busy')).toBe('true');
-    expect(shown(container)).toContain('model-p1-0');
+    expect(shown(container)).toContain('name-p1-0');
     expect(off(container, 'Next')).toBe(true);
     expect(document.activeElement).toBe(next);
     await press(api, next, 1);
     expect(pagesAsked(api)).toEqual(['1', '2']);
     gate.release();
     await settle(api);
-    expect(shown(container)).toContain('model-p2-0');
+    expect(shown(container)).toContain('name-p2-0');
     expect(container.querySelector('.traces-list').hasAttribute('aria-busy')).toBe(false);
     expect(off(container, 'Next')).toBe(false);
   });
@@ -360,19 +412,19 @@ describe('pages of traces', () => {
     fakePollTimers();
     const all = paged(250);
     const few = paged(5);
-    const { container, api } = await open((req) => (req.query.get('model') ? few(req) : all(req)));
+    const { container, api } = await open((req) => (req.query.get('name') ? few(req) : all(req)));
     await press(api, pagerButton(container, 'Next'));
     expect(lastAsked(api).get('page')).toBe('2');
     // type a filter, and click Next before its answer (even before the pause)
     await act(async () => {
-      fireEvent.change(within(container).getByLabelText('Filter by model'), { target: { value: 'qwen' } });
+      fireEvent.change(within(container).getByLabelText('Filter by exact name'), { target: { value: 'qwen' } });
     });
     await act(async () => { fireEvent.click(pagerButton(container, 'Next')); });
     expect(asked(api)).toHaveLength(2);
     await act(async () => { await vi.advanceTimersByTimeAsync(TRACE_FILTER_DEBOUNCE_MS); });
     await settle(api);
     expect(pagesAsked(api)).toEqual(['1', '2', '1']);
-    expect(lastAsked(api).get('model')).toBe('qwen');
+    expect(lastAsked(api).get('name')).toBe('qwen');
     expect(rows(container)).toHaveLength(5);
     expect(shown(container)).not.toContain('No traces found');
     expect(off(container, 'Next')).toBe(true);
@@ -390,10 +442,10 @@ describe('pages of traces', () => {
     expect(pagesAsked(api)).toEqual(['1', '2', '3', '2']);
     gate.release();
     await settle(api);
-    expect(shown(container)).toContain('model-p2-0');
+    expect(shown(container)).toContain('name-p2-0');
     await press(api, pagerButton(container, 'Next'));
     expect(pagesAsked(api)).toEqual(['1', '2', '3', '2', '3']);
-    expect(shown(container)).toContain('model-p3-0');
+    expect(shown(container)).toContain('name-p3-0');
   });
 
   it('a page that fails to load says why as an alert, and Previous still works', async () => {
@@ -461,7 +513,7 @@ describe('pages of traces', () => {
     retry.focus();
     await press(api, retry, 1);
     // while the page loads, the user goes to a filter box
-    const filter = within(container).getByLabelText('Filter by model');
+    const filter = within(container).getByLabelText('Filter by exact name');
     filter.focus();
     gate.release();
     await settle(api);
@@ -480,7 +532,7 @@ describe('pages of traces', () => {
     down = false;
     await press(api, button(container, 'Retry'));
     expect(pagesAsked(api)).toEqual(['1', '2', '2']);
-    expect(shown(container)).toContain('model-p2-0');
+    expect(shown(container)).toContain('name-p2-0');
     expect(range(container)).toContain('page 2 of 3');
   });
 
@@ -489,9 +541,9 @@ describe('pages of traces', () => {
     const { container, api } = await open(paged(TRACES_PAGE_SIZE * 2));
     await press(api, pagerButton(container, 'Next'));
     expect(lastAsked(api).get('page')).toBe('2');
-    await filterModel(api, container, 'qwen');
+    await filterName(api, container, 'qwen');
     expect(lastAsked(api).get('page')).toBe('1');
-    expect(lastAsked(api).get('model')).toBe('qwen');
+    expect(lastAsked(api).get('name')).toBe('qwen');
     expect(off(container, 'Previous')).toBe(true);
   });
 

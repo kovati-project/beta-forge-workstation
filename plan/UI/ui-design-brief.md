@@ -538,7 +538,7 @@ Data source: `GET /status` from Loadout Manager (wraps pynvml)
 - Disk I/O for `/data/` **[Not built]**
 - Network throughput (LAN interface)
 
-**LLM Traces** (Langfuse API, `:3002`): **[Built]** `ui/src/components/LLMTracesSection.jsx`; model and latency filters, no date-range control.
+**LLM Traces** (Langfuse API, `:3002`): **[Built]** `ui/src/components/LLMTracesSection.jsx`; exact-name and latency filters, no date-range control. A Langfuse trace has no model, token counts or score values: the table shows its name and number of scores.
 - Table: timestamp, model, prompt tokens, completion tokens, latency ms, cost estimate
 - Click row → expand to show full prompt/completion (redacted by default)
 - Filter by model, date range, latency threshold

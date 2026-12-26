@@ -28,6 +28,13 @@ const dateOf = (trace) => {
   return Number.isNaN(date.getTime()) ? null : date;
 };
 
+// Langfuse's list gives the ids of a trace's scores, not their names or values.
+const scoreCount = ({ scores }) => {
+  const count = Array.isArray(scores) ? scores.length : 0;
+  if (count === 0) return '—';
+  return count === 1 ? '1 score' : `${count} scores`;
+};
+
 // Whether a page follows the one answered. `total` counts every match, unless
 // total_is_lower_bound says the API stopped counting early (there may be more),
 // and Langfuse may leave it out: then a full page may have a next one.
@@ -53,7 +60,7 @@ export function LLMTracesSection() {
   const [expandedId, setExpandedId] = useState(null);
   const [revealedId, setRevealedId] = useState(null);
   const [filters, setFilters] = useState({
-    model: '',
+    name: '',
     min_latency: 0,
   });
   const [page, setPage] = useState(1);
@@ -159,10 +166,11 @@ export function LLMTracesSection() {
         <div className="filter-controls">
           <input
             type="text"
-            placeholder="Model filter..."
-            aria-label="Filter by model"
+            placeholder="Exact name..."
+            aria-label="Filter by exact name"
+            title="Shows the traces with exactly this name, capitals included"
             className="filter-input"
-            onChange={(e) => changeFilter({ model: e.target.value })}
+            onChange={(e) => changeFilter({ name: e.target.value })}
           />
           <input
             type="number"
@@ -194,7 +202,10 @@ export function LLMTracesSection() {
           </button>
         </div>
       ) : traces.length === 0 ? (
-        <div className="empty">{answer.page > 1 ? 'No more traces' : 'No traces found'}</div>
+        <div className="empty">
+          {answer.page > 1 ? 'No more traces' : 'No traces found'}
+          {answer.filters?.name ? '. The name filter matches whole names only.' : ''}
+        </div>
       ) : (
         <div className="traces-list" aria-busy={busy || undefined}>
           {traces.map((trace) => {
@@ -225,7 +236,9 @@ export function LLMTracesSection() {
                   <span className="time" title={date?.toLocaleString()}>
                     {date ? date.toLocaleTimeString('en-US', { hour12: false }) : '—'}
                   </span>
-                  <span className="model">{trace.model}</span>
+                  <span className="trace-name" title={trace.name ? `Name: ${trace.name}` : 'Name'}>
+                    {trace.name || '—'}
+                  </span>
                   <span className="tokens" title="Prompt tokens">
                     {trace.prompt_tokens?.toLocaleString() ?? '—'} in
                   </span>
@@ -235,7 +248,7 @@ export function LLMTracesSection() {
                   <span className={timed ? `latency latency-${latencyColor.slice(2)}` : 'latency'}>
                     {timed ? `${trace.latency.toFixed(2)}s${trace.latency > 5 ? ' ⚠' : ''}` : '—'}
                   </span>
-                  <span className="score">{trace.score ?? '—'}</span>
+                  <span className="trace-scores" title="Scores">{scoreCount(trace)}</span>
                 </button>
 
                 {isExpanded && (

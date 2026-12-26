@@ -85,13 +85,13 @@ def test_other_langfuse_error_is_502(api, lf):
 def test_success_sends_basic_auth_and_filters(api, lf):
     lf.state["handler"] = lambda request: httpx.Response(200, json={
         "data": [
-            {"id": "a", "latency": 1.0, "status": "success"},
-            {"id": "b", "latency": 6.0, "status": "success"},
+            {"id": "a", "latency": 1.0},
+            {"id": "b", "latency": 6.0},
         ],
         "meta": {"totalItems": 2},
     })
 
-    r = api.client.get("/api/traces", params={"model": "m1", "min_latency": 2})
+    r = api.client.get("/api/traces", params={"name": "chat", "min_latency": 2})
 
     assert r.status_code == 200, r.text
     body = r.json()
@@ -100,7 +100,8 @@ def test_success_sends_basic_auth_and_filters(api, lf):
     assert body["total"] == 1                     # of the matches, not of all traces
     (req,) = lf.seen
     assert req.url.host == "langfuse.test" and req.url.path == "/api/public/traces"
-    assert req.url.params["model"] == "m1"
+    assert req.url.params["name"] == "chat"
+    assert body["filters"] == {"name": "chat", "min_latency": 2.0}
     expected = "Basic " + base64.b64encode(b"pk-test:sk-test").decode()
     assert req.headers["authorization"] == expected
 
@@ -152,7 +153,52 @@ def test_start_up_environment_is_the_fallback(api, lf):
         "Basic " + base64.b64encode(b"pk-test:sk-test").decode()
 
 
-# ── latency/status are filtered here: across Langfuse's pages, not within one ─
+# ── filters: the name is Langfuse's, model and status are none of its ────────
+
+def test_the_name_is_sent_to_langfuse_which_pages_and_counts(api, lf):
+    api.client.get("/api/traces", params={"name": "RAG answer "})
+
+    (req,) = lf.seen
+    assert req.url.params["name"] == "RAG answer "     # as typed: Langfuse matches it exactly
+    assert req.url.params["page"] == "1"
+
+
+def test_the_name_is_sent_with_every_page_of_a_latency_scan(api, lf):
+    lf.state["handler"] = _paged(_rows(150))
+
+    _get(api, name="chat", min_latency=5)
+
+    assert [r.url.params["name"] for r in lf.seen] == ["chat", "chat"]
+
+
+@pytest.mark.parametrize("params", [
+    {"model": "m1"}, {"status": "error"}, {"model": "m1", "name": "chat"},
+], ids=["model", "status", "model and name"])
+def test_model_and_status_are_refused_not_ignored(api, lf, params):
+    r = api.client.get("/api/traces", params=params)
+
+    assert r.status_code == 400, r.text
+    message = r.json()["detail"]["message"]
+    assert "model and status" in message and "name=" in message
+    assert lf.seen == []
+
+
+def test_the_old_filters_are_refused_without_langfuse_keys_too(api, lf):
+    lf.monkeypatch.setattr(lf.traces, "LANGFUSE_PUBLIC_KEY", "")
+
+    assert api.client.get("/api/traces", params={"model": "m1"}).status_code == 400
+
+
+def test_empty_filters_ask_for_nothing(api, lf):
+    # A panel loaded before the name filter sends model= with every request.
+    body = _get(api, model="", status="", name="")
+
+    (req,) = lf.seen
+    assert not {"model", "status", "name"} & set(req.url.params)
+    assert body["available"] is True
+
+
+# ── latency is filtered here: across Langfuse's pages, not within one ────────
 
 def _paged(rows, meta=True):
     """A fake Langfuse that pages `rows` by its page and limit parameters."""
@@ -241,7 +287,7 @@ def test_an_error_on_a_later_page_is_not_a_partial_answer(api, lf):
     assert api.client.get("/api/traces", params={"min_latency": 5}).status_code == 502
 
 
-@pytest.mark.parametrize("params", [{}, {"min_latency": 0, "model": ""}], ids=["none", "UI default"])
+@pytest.mark.parametrize("params", [{}, {"min_latency": 0, "name": ""}], ids=["none", "UI default"])
 def test_without_a_local_filter_langfuse_pages_and_counts(api, lf, params):
     lf.state["handler"] = _paged(_rows(250))
 

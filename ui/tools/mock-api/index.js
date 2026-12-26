@@ -353,7 +353,8 @@ export function createMockApi({
     } else if (route) {
       const m = route.re.exec(path);
       route.names.forEach((n, i) => { req.params[n] = decodeURIComponent(m[i + 1]); });
-      result = no.checkLimits(req) ?? (state.mode === 'unavailable' ? route.unavailable : route.normal)(req);
+      result = no.checkLimits(req) ?? no.checkTraceFilters(req)
+        ?? (state.mode === 'unavailable' ? route.unavailable : route.normal)(req);
     } else {
       unmocked.push(key);
       result = error(404, 'Not Found');
