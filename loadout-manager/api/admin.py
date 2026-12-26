@@ -278,7 +278,7 @@ async def list_groups():
         raise
     except (AuthentikError, _HTTPError) as e:
         raise _read_unavailable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik group listing failed")
         raise HTTPException(status_code=500, detail="Group listing failed; see the loadout-manager log")
 
@@ -298,7 +298,7 @@ async def list_users():
         raise
     except (AuthentikError, _HTTPError) as e:
         raise _read_unavailable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik user listing failed")
         raise HTTPException(status_code=500, detail="User listing failed; see the loadout-manager log")
 
@@ -314,7 +314,7 @@ async def get_user(user_id: int):
         raise
     except (AuthentikError, _HTTPError) as e:
         raise _read_unavailable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik get user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not read the user; see the loadout-manager log")
 
@@ -426,7 +426,7 @@ async def create_user(payload: UserCreate):
         raise HTTPException(status_code=502, detail=str(e))
     except _HTTPError as e:
         raise _unreachable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik create user failed")
         raise HTTPException(status_code=500, detail="Could not create the user; see the loadout-manager log")
 
@@ -480,7 +480,7 @@ async def update_user(user_id: int, payload: UserUpdate):
         raise HTTPException(status_code=502, detail=str(e))
     except _HTTPError as e:
         raise _unreachable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik update user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not update the user; see the loadout-manager log")
 
@@ -544,7 +544,7 @@ async def delete_user(user_id: int):
         raise HTTPException(status_code=502, detail=str(e))
     except _HTTPError as e:
         raise _unreachable(e)
-    except Exception as e:
+    except Exception:
         logger.exception("Authentik delete user %s failed", user_id)
         raise HTTPException(status_code=500, detail="Could not delete the user; see the loadout-manager log")
 

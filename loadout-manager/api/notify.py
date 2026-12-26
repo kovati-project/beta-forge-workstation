@@ -282,6 +282,10 @@ def build_text(alerts: List[Dict[str, Any]]) -> str:
         detail = ann.get("description") or ann.get("summary")
         if detail:
             lines.append("  " + _clean(detail, 500))
+        # What to do about it (docs/runbooks/alerts.md); not needed once resolved.
+        runbook = _clean(ann.get("runbook_url") or "", 300)
+        if a.get("status") != "resolved" and runbook.startswith(("https://", "http://")):
+            lines.append("  runbook: " + runbook)
     return "\n".join(lines)
 
 

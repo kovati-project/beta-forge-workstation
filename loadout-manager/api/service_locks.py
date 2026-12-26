@@ -54,7 +54,6 @@ import contextlib
 import logging
 from typing import Awaitable, Callable, Dict, Optional, Tuple
 
-from fastapi import HTTPException
 
 from . import errors
 
