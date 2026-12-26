@@ -2,6 +2,24 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Validate Phase 07: Training Pipeline
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase07.sh [-h|--help]
+
+Checks Phase 07: directories, Label Studio, JupyterLab, the training compose file
+and configs. Changes nothing. Run it from the repository root.
+Exit status: the number of failed checks.
+
+Environment (each read from docker/.env when unset):
+  DISABLED_SERVICES  label-studio in it: skipped while it has no container running
+  JUPYTER_TOKEN      empty or "changeme": JupyterLab is not expected to run
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/jupyter-token.sh"      # jupyter_token_usable
@@ -44,7 +62,7 @@ if service_disabled label-studio && ! container_running label-studio; then
     echo "-  Label Studio is in DISABLED_SERVICES; not checked"
 else
     check "Label Studio container running" "container_running label-studio"
-    check "Label Studio HTTP responding" "curl -sf http://localhost:8081/"
+    check "Label Studio HTTP responding" "curl -sf --max-time 10 http://localhost:8081/"
 fi
 # Absent for a reason deploy-phase07.sh does not start it for: nothing to check.
 JUPYTER_SKIP=""
@@ -60,7 +78,7 @@ if [[ -n "$JUPYTER_SKIP" ]]; then
 else
     check "JupyterLab container running" "container_running jupyterlab"
     JUPYTER_FAIL_BEFORE=$FAIL
-    check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/jupyter/login"
+    check "JupyterLab HTTP responding" "curl -sf --max-time 10 http://localhost:8888/jupyter/login"
     # A running container from before the /jupyter base URL answers 404 there for
     # good, as deploy-phase07.sh detects (#455, #469): say how to fix it.
     if (( FAIL > JUPYTER_FAIL_BEFORE )) && container_running jupyterlab; then

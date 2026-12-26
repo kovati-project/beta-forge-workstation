@@ -216,7 +216,7 @@ check "healthy: exits 0"                                  rc_is 0
 check "healthy: says READY"                               says 'Phase 04 READY'
 check "healthy: 8 checks, 4 manual"                       says 'Result: 8 passed, 0 failed, 4 manual checks'
 ARGS="--no-such-option extra" run 04 STUB_PS="$UP04"
-check "arguments are ignored"                             rc_is 0
+check "an unknown argument: exit 2, nothing checked"      eval 'rc_is 2 && says "unknown argument" && lacks "Result:" && [[ ! -s "$LOG" ]]'
 RUN_DIR="$WORK/elsewhere" run 04 STUB_PS="$UP04"
 check "runs from any directory"                           rc_is 0
 healthy; run 04 STUB_PS=rembg
@@ -259,7 +259,7 @@ check "healthy: 10 checks, 6 manual"                      says 'Result: 10 passe
 check "healthy: the manual check names WORKSTATION_HOST"  says 'http://ws.example.test:3000'
 check "healthy: the secret key is not printed"            lacks 'not-a-real-secret'
 ARGS="--no-such-option" run 05 STUB_PS="$UP05"
-check "arguments are ignored"                             rc_is 0
+check "an unknown argument: exit 2, nothing checked"      eval 'rc_is 2 && says "unknown argument" && lacks "Result:" && [[ ! -s "$LOG" ]]'
 run 05 STUB_PS=""
 check "containers stopped: two failures"                  rc_is 2
 for p in 3000:'Open WebUI HTTP' 8080:'SearXNG API' 8002:'vllm-4gpu reachable' 8188:'ComfyUI reachable'; do
@@ -316,7 +316,7 @@ check "healthy, with the repo's profiles and UI: exits 0" rc_is 0
 check "healthy: 9 checks"                                says 'Result: 9 passed, 0 failed'
 check "healthy: says READY"                               says 'Phase 06 READY'
 ARGS="--no-such-option" run 06 STUB_PS="$UP06"
-check "arguments are ignored"                             rc_is 0
+check "an unknown argument: exit 2, nothing checked"      eval 'rc_is 2 && says "unknown argument" && lacks "Result:" && [[ ! -s "$LOG" ]]'
 jq '. + {"my-custom": {}}' "$WWW/loadouts.pristine" > "$WWW/loadouts"
 run 06 STUB_PS="$UP06"
 check "a custom profile on top: still passes"             rc_is 0
