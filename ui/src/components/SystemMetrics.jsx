@@ -67,7 +67,7 @@ export function SystemMetrics() {
         color={ramColor}
       />
       <MetricCard
-        value={show(metrics.vram_used_gb, (v) => `${Math.round(v)} GB`)}
+        value={show(metrics.vram_used_gb, (v) => `${Math.round(v)} GiB`)}
         label="VRAM Used"
         color="--cyan"
       />

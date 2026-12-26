@@ -171,7 +171,7 @@ describe('Loadout > free VRAM on the cards', () => {
     const { container, api } = await open('/loadout', {
       'GET /status': () => (failing ? error(500, 'boom') : d.status()),
     });
-    expect(checks(container).join()).toMatch(/GB avail/);
+    expect(checks(container).join()).toMatch(/GiB avail/);
     failing = true;
     await nextPoll(api, 3000);
     expectUnknown(container);
