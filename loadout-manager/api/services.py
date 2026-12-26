@@ -72,6 +72,25 @@ def _timeout_seconds(name: str, default: int) -> int:
 COMPOSE_TIMEOUT_S = _timeout_seconds("LOADOUT_UP_TIMEOUT", 300)
 
 
+# Missing keys that must not send the user to a full init-secrets.sh: over an
+# existing docker/.env it offers to replace every secret.
+_SECRET_HINTS = {
+    "LANGFUSE_SALT": "For LANGFUSE_SALT run: bash scripts/init-secrets.sh --ensure-langfuse-salt",
+    "AUTHENTIK_REDIS_PASSWORD": "Add AUTHENTIK_REDIS_PASSWORD to docker/.env by hand "
+                                "(see docker/.env.example)",
+}
+
+
+def _secrets_hint(missing: list) -> str:
+    """How to set the ``missing`` keys of docker/.env."""
+    hints = [_SECRET_HINTS[k] for k in missing if k in _SECRET_HINTS]
+    rest = [k for k in missing if k not in _SECRET_HINTS]
+    if rest:
+        which = f"For {', '.join(rest)} run" if hints else "Run"
+        hints.append(f"{which}: bash scripts/init-secrets.sh")
+    return ". ".join(hints)
+
+
 def _missing_secrets(service_name: str) -> list:
     """Return list of required-but-missing secret keys for a service."""
     required = SECRETS_REQUIRED.get(service_name, [])
@@ -695,7 +714,7 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
                 "Generate at: github.com → Settings → Developer settings → PAT (classic)"
             )
         else:
-            hint = "Run: bash scripts/init-secrets.sh"
+            hint = _secrets_hint(missing)
         raise HTTPException(
             status_code=424,
             detail=(

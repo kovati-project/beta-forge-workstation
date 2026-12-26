@@ -27,11 +27,16 @@ Kohya, Axolotl and Unsloth are started by their loadouts (`training-lora-image`,
 ssh kasemo@10.10.10.2 "bash ~/share/src/beta-workstation/scripts/setup-storage-phase07.sh"
 ```
 
-Creates:
+Creates (`deploy-phase07.sh` runs it too):
 - `/data/datasets/{images,text,audio}`
 - `/data/datasets/images/{raw,tagged,rejected}`
 - `/data/datasets/text/{raw,formatted,validation}`
+- `/data/datasets/audio/{raw,processed}`
 - `/data/checkpoints/{kohya,axolotl,unsloth}`
+- `/data/unsloth/{workspace,studio}` (Unsloth's own state)
+- `/data/models/comfyui/{loras,checkpoints,vae,controlnet,embeddings,upscale_models}` and `/data/models/{vllm,hf-cache,whisper,piper,invokeai}`
+- `/data/outputs/{comfyui,invokeai,upscaled,rembg}`, `/data/audio`, `/data/notebooks`
+- `/data/n8n` and `/data/n8n-files` (owned by uid 1000, for phase 08)
 
 ---
 
@@ -108,7 +113,14 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, ph
 
 ### Configure and Train
 
-**Loading `configs/kohya/sdxl_lora.toml` is not supported as written.** The `kohya` container does not mount the repository's `configs/`, and nothing in the repo shows that the GUI loads this file. Use it as a list of values and enter them in the GUI at `https://kohya.ai.local`, with the paths the container sees (`docker/compose.training.yml`):
+The `kohya` container mounts the repository's `configs/kohya/` read-only as `/configs` (`docker/compose.training.yml`), so the template is `/configs/sdxl_lora.toml` inside it. Its first lines give the command that trains with it from the command line, with sd-scripts, on the workstation while `training-lora-image` is active:
+
+```bash
+docker exec -w /app/sd-scripts kohya accelerate launch --num_processes 1 \
+  --mixed_precision bf16 sdxl_train_network.py --config_file /configs/sdxl_lora.toml
+```
+
+The mount is read-only, so change values in the checkout. Copy the template rather than edit it (a changed tracked file can stop a later `git pull --ff-only`), for example `cp configs/kohya/sdxl_lora.toml configs/kohya/<name>.toml`, and pass `--config_file /configs/<name>.toml`. Nothing in the repo shows the GUI loading this file; to train from the GUI at `https://kohya.ai.local` instead, enter its values there, with the paths the container sees:
 
 | Setting | Value in the container | On the host |
 |---------|------------------------|-------------|
@@ -117,13 +129,13 @@ ssh kasemo@10.10.10.2 "curl -s http://localhost:8800/status | jq '{switching, ph
 | LoRA output | `/output/loras` | `/data/models/comfyui/loras` |
 | Logs | `/output/checkpoints/logs` | `/data/checkpoints/kohya/logs` |
 
-The template has `train_data_dir = "/dataset/tagged"`. Other values to set: `output_name`, `max_train_epochs = 20` (adjust for dataset size), `learning_rate = 1e-4`.
+The template has `train_data_dir = "/dataset/tagged"`, `output_name = "my_lora_v1"`, `max_train_epochs = 20` (adjust for dataset size) and `learning_rate = 1e-4`.
 
 The LoRA in `/data/models/comfyui/loras/` is immediately usable in ComfyUI.
 
 ### Return to Inference
 
-**Wait until training has finished**: a stop kills a running job. Kohya's container keeps running after a job ends, so check the GUI or `ssh kasemo@10.10.10.2 "docker logs --tail 20 kohya"`.
+**Wait until training has finished**: a stop kills a running job. Kohya's container keeps running after a job ends, so check the GUI or `ssh kasemo@10.10.10.2 "docker logs --tail 20 kohya"` for a run started there. A run started with `docker exec` shows in neither: it has finished when that `docker exec` command returns.
 
 ```bash
 # (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl; the key needs admin scope)
