@@ -99,10 +99,9 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
   const first = times[0];
   const last = times[times.length - 1];
   const read = (t) => readingAt(series, t, step / 2);
-  // A selected time that has left the window becomes the oldest one.
-  const kept = picked && (picked.t < first ? { ...read(first), shown: picked.shown } : picked);
-  // What the slider says: the selection, or the newest point while there is none.
-  const current = times.length ? kept ?? read(last) : null;
+  // What the slider says: the selection as it was read, also once its time has left
+  // the window, or the newest point while there is none.
+  const current = times.length ? picked ?? read(last) : null;
 
   // The crosshair and tooltip: under the pointer, else at the keyboard's selection.
   let cursor = null;
@@ -111,13 +110,15 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
       .map((k, i) => ({ key: k, cls: colorOf(k, i), point: nearestPoint(series[k], hoverT, step * 1.5) }))
       .filter((h) => h.point);
     if (near.length) cursor = { t: near[0].point[0], rows: near.map((h) => ({ ...h, value: h.point[1] })) };
-  } else if (kept?.shown) {
-    const rows = keys
-      .map((k, i) => ({ key: k, cls: colorOf(k, i), value: kept.values[k] }))
-      .filter((r) => r.value != null);
-    if (rows.length) cursor = { t: kept.t, rows };
+  } else if (picked?.shown) {
+    // The series that were read; a line that is still drawn keeps its colour.
+    const rows = Object.entries(picked.values)
+      .map(([k, value], i) => ({ key: k, cls: colorOf(k, keys.includes(k) ? keys.indexOf(k) : i), value }))
+      .filter((r) => r.value !== null);
+    if (rows.length) cursor = { t: picked.t, rows };
   }
-  const cursorX = cursor ? sx(cursor.t) : null;
+  // A held time can be outside the window by now: it is drawn at that edge.
+  const cursorX = cursor ? Math.min(W - M.right, Math.max(M.left, sx(cursor.t))) : null;
 
   const select = (t) => {
     setHoverT(null);
@@ -146,8 +147,8 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
     e.preventDefault(); // the page does not scroll
     select(times[Math.min(times.length - 1, Math.max(0, to))]);
   };
-  const valueText = current && `${formatTime(current.t, withDate)}: ${keys
-    .map((k) => `${labelFor(k)} ${current.values[k] != null ? formatValue(current.values[k], unit) : 'no data'}`)
+  const valueText = current && `${formatTime(current.t, withDate)}: ${Object.entries(current.values)
+    .map(([k, v]) => `${labelFor(k)} ${v !== null ? formatValue(v, unit) : 'no data'}`)
     .join(', ')}`;
 
   const latest = (k) => {
@@ -250,8 +251,9 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
             role="slider"
             tabIndex={0}
             aria-label={`${title} history`}
-            aria-valuemin={first - origin}
-            aria-valuemax={last - origin}
+            // Widened to a held time that the data no longer reaches.
+            aria-valuemin={Math.min(first, current.t) - origin}
+            aria-valuemax={Math.max(last, current.t) - origin}
             aria-valuenow={current.t - origin}
             aria-valuetext={valueText}
             onKeyDown={onKeyDown}

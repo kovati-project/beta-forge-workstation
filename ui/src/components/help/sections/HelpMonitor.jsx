@@ -37,7 +37,7 @@ export function HelpMonitor() {
 
       <Panel title="Overview: Resource history">
         <div className="help-body">
-          <p>Line graphs of GPU utilization, VRAM used, temperature and power for every GPU, and host CPU, RAM and storage. Dashed lines mark the alert thresholds, and the power limit when every GPU in the graph has the same one. Move the pointer over a graph to read the values at that time, or Tab to the graph and use the arrow keys (Page Up and Page Down for bigger steps, Home and End for the oldest and newest point, Escape to close the values). A time picked with the keys keeps its values until you move.</p>
+          <p>Line graphs of GPU utilization, VRAM used, temperature and power for every GPU, and host CPU, RAM and storage. Dashed lines mark the alert thresholds, and the power limit when every GPU in the graph has the same one. Move the pointer over a graph to read the values at that time. With a keyboard, also with a screen reader on a computer, Tab to the graph and use the arrow keys (Page Up and Page Down for bigger steps, Home and End for the oldest and newest point, Escape to close the values). A time picked with the keys keeps its values until you move.</p>
           <ul>
             <li><strong>Time range</strong> — 1h, 4h, 8h, 12h or 24h. One selector drives every graph, and your choice is remembered in this browser.</li>
             <li><strong>Where it comes from</strong> — Prometheus, not the browser tab. History therefore covers times when this page was closed and survives a restart of the Loadout Manager. Each point is the average (utilization, power) or the peak (VRAM, temperature, RAM, storage) of its time step, so short spikes still show on the longer ranges.</li>

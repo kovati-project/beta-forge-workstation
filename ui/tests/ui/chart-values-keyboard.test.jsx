@@ -145,16 +145,65 @@ describe('history graph with the keyboard', () => {
     expect(c.said()).toBe(`${clock(at(1) + 67)}: GPU 0 32.0%, GPU 1 42.0%`);
   });
 
-  it('follows the oldest point once the selected time has left the window', async () => {
+  // The slider's numbers, checked to be in order: min <= now <= max.
+  const numbers = (c) => {
+    const [min, now, max] = ['aria-valuemin', 'aria-valuenow', 'aria-valuemax']
+      .map((name) => Number(c.slider().getAttribute(name)));
+    expect(min).toBeLessThanOrEqual(now);
+    expect(now).toBeLessThanOrEqual(max);
+    return { min, now, max };
+  };
+  const shifted = (by, one = [31, 32, 33, 34, 35], two = [41, 42, 43, 44, 45]) => (
+    percent({ 0: points(one, by), 1: points(two, by) }));
+
+  it('keeps the reading when its time has left the window', async () => {
     const c = setup();
     await c.focus();
     c.key('Home');
-    const next = percent({ 0: points([31, 32, 33, 34, 35], 120), 1: points([41, 42, 43, 44, 45], 120) });
-    c.update(next, START + 120, at(4) + 120);
-    expect(c.said()).toBe(`${clock(at(0) + 120)}: GPU 0 31.0%, GPU 1 41.0%`);
-    expect(c.cursorX()).toBe(40);
+    const before = { said: c.said(), tooltip: c.tooltip() };
+    for (const by of [67, 134]) {
+      c.update(shifted(by), START + by, at(4) + by);
+      expect(c.said(), by).toBe(before.said);
+      expect(c.tooltip(), by).toBe(before.tooltip);
+      expect(numbers(c), by).toEqual({ min: 0, now: 0, max: 4 * STEP + by });
+      expect(c.cursorX(), by).toBe(40); // the left edge of the plot
+    }
+    // The next move is from the nearest point there is, the oldest.
     c.key('ArrowRight');
-    expect(c.said()).toBe(`${clock(at(1) + 120)}: GPU 0 32.0%, GPU 1 42.0%`);
+    expect(c.said()).toBe(`${clock(at(1) + 134)}: GPU 0 32.0%, GPU 1 42.0%`);
+    expect(numbers(c)).toEqual({ min: 134, now: STEP + 134, max: 4 * STEP + 134 });
+  });
+
+  it('keeps the reading, within the range, when the newest points disappear', async () => {
+    const c = setup();
+    await c.focus();
+    const before = { said: c.said(), tooltip: c.tooltip() };
+    c.update(percent({ 0: points([10, 11, 12]), 1: points([20, 21, 22]) }));
+    expect(c.said()).toBe(before.said);
+    expect(c.tooltip()).toBe(before.tooltip);
+    expect(numbers(c)).toEqual({ min: 0, now: 4 * STEP, max: 4 * STEP });
+    // And when the window itself ends before the held time.
+    c.update(shifted(-120), START - 120, at(4) - 120);
+    expect(c.said()).toBe(before.said);
+    expect(numbers(c)).toEqual({ min: -120, now: 4 * STEP, max: 4 * STEP });
+    expect(c.cursorX()).toBe(470); // the right edge of the plot
+    c.key('ArrowLeft');
+    expect(c.said()).toBe(`${clock(at(3) - 120)}: GPU 0 34.0%, GPU 1 44.0%`);
+    expect(numbers(c).max).toBe(4 * STEP - 120);
+  });
+
+  it('keeps a series in the reading when its line is gone from the chart', async () => {
+    const c = setup();
+    await c.focus();
+    c.key('Home');
+    const before = { said: c.said(), tooltip: c.tooltip() };
+    c.update(percent({ 1: points([41, 42, 43, 44, 45], 67), 2: points([51, 52, 53, 54, 55], 67) }), START + 67, at(4) + 67);
+    expect(c.said()).toBe(before.said);
+    expect(c.tooltip()).toBe(before.tooltip);
+    // GPU 1 is now the first line: its swatch has the colour the line has now.
+    const swatch = [...c.container.querySelectorAll('.hc-tooltip-row')]
+      .find((row) => row.textContent.startsWith('GPU 1')).querySelector('.hc-swatch');
+    expect(swatch.className).toContain('hc-bg-s0');
   });
 
   it('adds no live region, so new data is not announced', async () => {
