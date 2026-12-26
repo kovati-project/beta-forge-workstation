@@ -1,9 +1,8 @@
 import { Link } from 'react-router-dom';
 import { tabPath } from '../utils/historyChart';
+import { mergeGpuIndices, metricsGpuIndices } from '../utils/gpus';
 import { ContainerHealthSection } from './ContainerHealthSection';
 import './MonitorTiles.css';
-
-const GPU_IDS = [0, 1, 2, 3];
 
 function Tile({ title, tone = 'neutral', children }) {
   return (
@@ -14,9 +13,16 @@ function Tile({ title, tone = 'neutral', children }) {
   );
 }
 
-function gpuTiles(gpu) {
-  if (!gpu) return [<Tile key="gpu" title="GPUs"><div className="mt-sub">Loading...</div></Tile>];
-  const reachable = GPU_IDS.some((i) => gpu[`GPU${i}`]);
+// `known`: the GPUs /status has listed. They have their tiles before the first
+// answer, and keep them when the answer no longer lists one.
+function gpuTiles(gpu, known) {
+  if (!gpu) {
+    const loading = <div className="mt-sub">Loading...</div>;
+    if (!known.length) return [<Tile key="gpu" title="GPUs">{loading}</Tile>];
+    return known.map((i) => <Tile key={i} title={`GPU ${i}`}>{loading}</Tile>);
+  }
+  const reported = metricsGpuIndices(gpu);
+  const reachable = reported.length > 0;
   if (gpu.available === false || !reachable) {
     return [
       <Tile key="gpu" title="GPUs" tone="warn">
@@ -25,12 +31,13 @@ function gpuTiles(gpu) {
       </Tile>,
     ];
   }
-  return GPU_IDS.map((i) => {
+  return mergeGpuIndices(known, reported).map((i) => {
     const g = gpu[`GPU${i}`];
     if (!g || g.vram_used_gb === null || g.vram_used_gb === undefined) {
       return (
         <Tile key={i} title={`GPU ${i}`} tone="warn">
           <div className="mt-big">no reading</div>
+          {!g && <div className="mt-sub">reported earlier, not now</div>}
         </Tile>
       );
     }
@@ -104,11 +111,11 @@ function alertTile(alerts) {
   );
 }
 
-export function MonitorTiles({ gpu, system, containers, alerts }) {
+export function MonitorTiles({ gpu, system, containers, alerts, knownGpus = [] }) {
   return (
     <div className="mt">
       <div className="mt-tiles">
-        {gpuTiles(gpu)}
+        {gpuTiles(gpu, knownGpus)}
         {systemTile(system)}
         {containerTile(containers)}
         {alertTile(alerts)}

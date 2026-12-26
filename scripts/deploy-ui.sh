@@ -8,7 +8,8 @@
 #   ./scripts/deploy-ui.sh --docker-only # skip UI build, just rebuild + restart
 #
 # The container is not restarted while the loadout-manager is switching loadouts:
-# the script waits up to DEPLOY_UI_SWITCH_WAIT seconds (default 600), then refuses.
+# the script waits up to DEPLOY_UI_SWITCH_WAIT seconds (default 600, also used when
+# the value is not a whole number), then refuses.
 #
 # Requirements: node >= 18, npm, docker, docker compose v2
 
@@ -16,7 +17,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
-source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # output_has, loadout_read_state
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # output_has, loadout_wait_idle
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"       # wait_for_url (#291)
 export REPO_ROOT
@@ -84,6 +85,8 @@ if $BUILD_DOCKER; then
   docker compose version >/dev/null 2>&1 || fail "docker compose v2 not found"
   [[ -f "$COMPOSE_FILE" ]] || fail "Compose file not found: $COMPOSE_FILE"
   ok "docker $(docker --version | awk '{print $3}' | tr -d ',')"
+
+  loadout_idle_wait   # reads DEPLOY_UI_SWITCH_WAIT; before the build, so that a warning is seen early
 fi
 
 [[ -f "$LM_DIR/Dockerfile" ]]     || fail "Dockerfile not found at $LM_DIR"
@@ -145,23 +148,9 @@ if $BUILD_DOCKER; then
   source "$REPO_ROOT/scripts/lib/loadout-network.sh"
   check_loadout_network || fail "ai-loadout network needs a one-time recreate (see above)"
 
-  # Never restart the manager in the middle of a loadout switch (#405): that kills
-  # its background `down`/`up`, leaves the GPU stacks half switched and the
-  # manager reporting the old profile. GET /status needs no API key. Wait up to
-  # DEPLOY_UI_SWITCH_WAIT seconds (default 600) for the switch to end, then refuse.
-  # A manager that cannot be reached is not switching anything.
-  switch_wait="${DEPLOY_UI_SWITCH_WAIT:-600}"
-  switch_waited=0
-  while loadout_read_state && [[ "$LOADOUT_SWITCHING" == "true" ]]; do
-    if (( switch_waited >= switch_wait )); then
-      fail "a loadout switch is still in progress after ${switch_wait}s; not restarting $SERVICE_NAME (the image is built: rerun with --docker-only once the switch is done)"
-    fi
-    if (( switch_waited % 30 == 0 )); then
-      echo "  A loadout switch is in progress; waiting for it to finish before restarting $SERVICE_NAME (${switch_waited}/${switch_wait}s)..."
-    fi
-    sleep 5
-    switch_waited=$((switch_waited + 5))
-  done
+  # Never restart the manager in the middle of a loadout switch (#405).
+  loadout_wait_idle \
+    || fail "a loadout switch is still in progress after ${LOADOUT_IDLE_WAIT}s; not restarting $SERVICE_NAME (the image is built: rerun with --docker-only once the switch is done)"
 
   # Bring down existing container (graceful)
   if output_has . docker compose -f "$COMPOSE_FILE" ps --quiet "$SERVICE_NAME" 2>/dev/null; then

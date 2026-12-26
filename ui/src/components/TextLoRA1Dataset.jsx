@@ -153,7 +153,7 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
 
   return (
     <div className="text-lora-dataset">
-      <div className="dataset-header">DATASET SOURCE</div>
+      <h2 className="dataset-header" tabIndex={-1}>DATASET SOURCE</h2>
 
       <div className="dataset-mode-tabs">
         <button
