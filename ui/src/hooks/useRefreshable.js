@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { POLL_TIMEOUT_MS, startDeadline, startPoll } from '../utils/poll';
+import { POLL_TIMEOUT_MS, SKIPPED, startDeadline, startPoll } from '../utils/poll';
 
 // Data for a panel that loads on mount and can be loaded again (#287).
 //
@@ -11,8 +11,8 @@ import { POLL_TIMEOUT_MS, startDeadline, startPoll } from '../utils/poll';
 // With `pollMs` the load also repeats on the shared poll loop (utils/poll.js:
 // one request at a time, nothing while the tab is hidden). `load(isCurrent,
 // signal)` then gets a signal to give to fetch, on the poll and on reload()
-// alike: a load with no answer after `timeoutMs` fails. Without `pollMs` there is
-// no deadline and `signal` is undefined.
+// alike: a load with no answer after `timeoutMs` fails (longer after timeouts of the
+// poll, for both). Without `pollMs` there is no deadline and `signal` is undefined.
 //
 // Returns { reload, refreshing }: `reload()` loads now and resolves when that
 // load has ended; `refreshing` is true while a reload() is running (use it to
@@ -20,6 +20,7 @@ import { POLL_TIMEOUT_MS, startDeadline, startPoll } from '../utils/poll';
 export function useRefreshable(load, { pollMs = null, timeoutMs = POLL_TIMEOUT_MS } = {}) {
   const loadRef = useRef(load);
   const waiting = useRef(new Set()); // the reload()s under a deadline
+  const pollerRef = useRef(null);
   const seq = useRef(0);
   const mounted = useRef(true);
   const reloads = useRef(0);
@@ -46,8 +47,9 @@ export function useRefreshable(load, { pollMs = null, timeoutMs = POLL_TIMEOUT_M
     const reloading = waiting.current;
     // No poll while a reload() is waiting: it would supersede the answer the user
     // asked for, and against a backend that does not answer, every time.
-    const tick = ({ signal }) => (reloading.size ? undefined : run(signal));
+    const tick = ({ signal }) => (reloading.size ? SKIPPED : run(signal));
     const poller = pollMs ? startPoll(tick, pollMs, { timeoutMs }) : null;
+    pollerRef.current = poller;
     if (!poller) run();
     return () => {
       mounted.current = false;
@@ -61,7 +63,7 @@ export function useRefreshable(load, { pollMs = null, timeoutMs = POLL_TIMEOUT_M
   const loadNow = useCallback(async () => {
     if (!pollMs) return run();
     const request = new AbortController();
-    const callOff = startDeadline(request, timeoutMs);
+    const callOff = startDeadline(request, pollerRef.current?.allowedMs() ?? timeoutMs);
     waiting.current.add(request);
     try {
       return await run(request.signal);
