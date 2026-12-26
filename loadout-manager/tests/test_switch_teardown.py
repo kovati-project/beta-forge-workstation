@@ -2,7 +2,7 @@
 TASK-027 / issue #17 — a switch tears down the previous profile's services.
 TASK-013 / issue #8  — backend side of the `switching` flag and transitions.
 
-Mechanics under test (main.py): POST /activate/{name} -> background do_switch():
+Mechanics under test (main.py, api/switch_steps.py): POST /activate/{name} -> background do_switch():
   switching=True -> pull (one per compose file, best effort)
   -> stop_all_services() (docker compose --profile '*' down --remove-orphans x3)
   -> sleep(3) -> docker compose up -d <services> (one per compose file)
@@ -358,6 +358,7 @@ def test_no_docker_call_runs_on_the_event_loop(lm):
 def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
     """Every NVML read a request or the switch makes happens in a worker thread:
     the activation gate, the post-teardown VRAM check, /status and /health."""
+    from api import gpu as gpu_api
     real = lm.main.read_gpu_telemetry
     reads = []
 
@@ -371,7 +372,7 @@ def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
 
     monkeypatch.setattr(lm.main, "read_gpu_telemetry", spy)
     # /status and /health read through api/gpu.py's cached_gpu_telemetry (#274).
-    monkeypatch.setattr(lm.main.gpu_api, "read_gpu_telemetry", spy)
+    monkeypatch.setattr(gpu_api, "read_gpu_telemetry", spy)
     lm.make_active("inference-pair-b")
     assert lm.activate("training-unsloth").status_code == 200   # gate + post-teardown check
     assert lm.client.get("/status").status_code == 200
@@ -395,7 +396,7 @@ async def test_stop_and_activate_cannot_both_be_accepted(lm, async_client):
 def test_stop_releases_the_switch_slot_even_if_stopping_fails(lm, monkeypatch):
     async def boom():
         raise RuntimeError("docker socket gone")
-    monkeypatch.setattr(lm.main, "stop_all_services", boom)
+    monkeypatch.setattr(lm.main.switch_steps, "stop_all_services", boom)
     lm.client.post("/stop")
     assert lm.state["switching"] is False
     assert lm.state["phase"] is None
@@ -485,8 +486,8 @@ class _Labelled:
 def test_teardown_removes_only_the_legacy_whisper(lm, monkeypatch, project, removed):
     import asyncio
     c = _Labelled(project)
-    monkeypatch.setattr(lm.main.services_api, "_sdk_find", lambda name: c if name == "whisper" else None)
-    assert asyncio.run(lm.main.stop_all_services()) == []
+    monkeypatch.setattr(lm.main.switch_steps.services_api, "_sdk_find", lambda name: c if name == "whisper" else None)
+    assert asyncio.run(lm.main.switch_steps.stop_all_services()) == []
     assert c.removed is removed
 
 
@@ -497,8 +498,8 @@ def test_a_legacy_whisper_that_cannot_be_removed_fails_the_teardown(lm, monkeypa
     def boom(force=False):
         raise RuntimeError("busy")
     c.remove = boom
-    monkeypatch.setattr(lm.main.services_api, "_sdk_find", lambda name: c)
-    failures = asyncio.run(lm.main.stop_all_services())
+    monkeypatch.setattr(lm.main.switch_steps.services_api, "_sdk_find", lambda name: c)
+    failures = asyncio.run(lm.main.switch_steps.stop_all_services())
     assert len(failures) == 1 and "legacy whisper" in failures[0]
 
 
@@ -514,7 +515,7 @@ def test_every_activation_removes_the_legacy_whisper_before_the_up(lm, monkeypat
         order.append(("remove", len(lm.docker.starts)))
         c.removed = True
     c.remove = remove
-    monkeypatch.setattr(lm.main.services_api, "_sdk_find",
+    monkeypatch.setattr(lm.main.switch_steps.services_api, "_sdk_find",
                         lambda name: c if name == "whisper" and not c.removed else None)
     lm.make_active(target)
     assert lm.activate(target).status_code == 200      # the same loadout again

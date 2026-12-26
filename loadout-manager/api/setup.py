@@ -10,17 +10,18 @@ import secrets as pysecrets
 import psutil
 import shutil
 from pathlib import Path
-from typing import Dict, List, Optional
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Request
+from typing import Annotated, Dict, List, Optional
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 import asyncio
 
 try:
-    from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+    from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 except ImportError:
-    from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+    from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+from .env_number import env_number
 from .envfile import EnvFileError, EnvPendingError, read_env, set_env_values
-from .jobs import Job, launch
+from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
 router = APIRouter()
@@ -238,7 +239,7 @@ async def generate_secrets() -> Dict:
     except EnvFileError as e:              # names keys and lines only, never a value
         logger.error("Secret generation refused: %s", e)
         raise HTTPException(status_code=409, detail=str(e))
-    except OSError as e:
+    except OSError:
         logger.exception("Secret generation failed")
         raise HTTPException(status_code=500, detail="Secret generation failed; see the loadout-manager log")
 
@@ -389,7 +390,7 @@ async def setup_network(request: Request) -> Dict:
     except EnvFileError as e:              # names keys and lines only, never a value
         logger.error("Network setup refused: %s", e)
         raise HTTPException(status_code=409, detail=str(e))
-    except OSError as e:
+    except OSError:
         logger.exception("Network setup failed")
         raise HTTPException(status_code=500, detail="Network setup failed; see the loadout-manager log")
     result = {"wireguard_pubkey": pubkey, "caddy_enabled": enable_caddy}
@@ -404,7 +405,8 @@ CORE_STACKS = [f.strip() for f in os.getenv(
     "KOVATI_CORE_STACKS",
     "compose.storage.yml,compose.auth.yml,compose.monitoring.yml,compose.webui.yml",
 ).split(",") if f.strip()]
-PULL_TIMEOUT_S = int(os.getenv("KOVATI_SETUP_PULL_TIMEOUT", "3600"))  # per stack
+PULL_TIMEOUT_S = env_number("KOVATI_SETUP_PULL_TIMEOUT", 3600, minimum=1,
+                            maximum=1_000_000, integer=True)  # per stack
 
 
 def _stack_files() -> List[str]:
@@ -436,7 +438,7 @@ async def _provision(job: Job) -> None:
                 env=secrets_api.compose_env())
             tail = ""
 
-            async def drain():
+            async def drain(proc=proc):
                 nonlocal tail
                 async for raw in proc.stdout:
                     line = raw.decode(errors="replace").strip()
@@ -496,9 +498,10 @@ async def provision_stack():
 
 
 @router.get("/setup/provision/job")
-async def get_provision_job(n: int = 200) -> Dict:
+async def get_provision_job(n: Annotated[int, Query(ge=0, le=MAX_DESCRIBE_LINES)] = 200) -> Dict:
     """The last image pull started from the wizard: status, result and the last
-    ``n`` lines. ``{"job": null}`` when none has run."""
+    ``n`` lines (0..MAX_DESCRIBE_LINES, else 422; 0: none). ``{"job": null}``
+    when none has run."""
     return {"job": _provision_job.describe(n) if _provision_job else None}
 
 

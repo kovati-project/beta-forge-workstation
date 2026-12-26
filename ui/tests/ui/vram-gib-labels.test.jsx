@@ -1,5 +1,7 @@
 // The API's vram_*_gb figures are GiB (NVML bytes / 1024**3, api/gpu.py), and so is
 // vram_required_gb. The labels next to them say GiB, not GB.
+// So are ram_*_gb (psutil bytes / 1024**3, api/metrics.py), storage_used_tb is TiB
+// (/ 1024**4) and the containers' memory_mb is MiB (cAdvisor bytes / 1024**2), #722.
 import { render, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
@@ -9,6 +11,7 @@ import { AppProvider } from '../../src/context/AppContext';
 import { GpuCard } from '../../src/components/GpuCard';
 import { Hotspots } from '../../src/components/Hotspots';
 import { MonitorTiles } from '../../src/components/MonitorTiles';
+import { ContainerHealthSection } from '../../src/components/ContainerHealthSection';
 import { LoadoutEditor } from '../../src/components/LoadoutEditor';
 import { TextLoRA2BaseModel } from '../../src/components/TextLoRA2BaseModel';
 import { TextLoRA4GPU } from '../../src/components/TextLoRA4GPU';
@@ -105,5 +108,63 @@ describe('VRAM labels say GiB', () => {
     expect(loadout).toMatch(/48 GiB unified memory/);
     expect(loadout).not.toMatch(/\d GB\b/);
     expect(pageText(render(<HelpDashboard />).container)).toMatch(/24 GiB per A5500/);
+  });
+});
+
+// "100 / 512 GB", "4.4 GB memory", "768 MB": a binary reading with a decimal label.
+const DECIMAL_MEMORY = /\d\s*(MB|GB|TB)\b(?!\/s)/;
+
+describe('RAM, storage and container memory labels say GiB, TiB and MiB', () => {
+  const system = { cpu_cores: [10, 20], cpu_load_pct: 15, ram_used_gb: 100, ram_total_gb: 512,
+    storage_used_pct: 40 };
+  const containers = { available: true, containers: [
+    { name: 'vllm-4gpu', memory_mb: 8192, cpu_percent: 150, restarts: 0, oom_killed: false },
+    { name: 'grafana', memory_mb: 200, cpu_percent: 1, restarts: 0, oom_killed: false }] };
+
+  it('on the Dashboard RAM and Data Storage tiles', async () => {
+    const { container, unmount } = await renderPage('/dashboard');
+    const tile = (label) => {
+      const el = [...container.querySelectorAll('*')].find((e) => e.children.length === 0 && e.textContent === label);
+      expect(el, label).toBeTruthy();
+      return pageText(el.parentElement);
+    };
+    expect(tile('RAM')).toMatch(/\d+ GiB/);
+    expect(tile('RAM')).not.toMatch(/\d GB\b/);
+    expect(tile('Data Storage')).toMatch(/\d+\.\d TiB/);
+    expect(tile('Data Storage')).not.toMatch(/\d TB\b/);
+    unmount();
+  });
+
+  it('on the Monitor Host and Containers tiles', () => {
+    const { container } = render(
+      <MemoryRouter><MonitorTiles gpu={null} system={system} containers={containers} alerts={null} /></MemoryRouter>);
+    const text = pageText(container);
+    expect(text).toMatch(/RAM 100 \/ 512 GiB/);
+    expect(text).toMatch(/8\.2 GiB memory in use/);   // (8192 + 200) MiB / 1024
+    expect(text).toMatch(/8192 MiB/);                  // the container table
+    expect(text).toMatch(/200 MiB/);
+    expect(text).not.toMatch(DECIMAL_MEMORY);
+  });
+
+  it('in the container table', () => {
+    const text = pageText(render(<ContainerHealthSection containers={containers} />).container);
+    expect(text).toMatch(/8192 MiB/);
+    expect(text).not.toMatch(DECIMAL_MEMORY);
+  });
+
+  it('in Hotspots top containers', () => {
+    const text = pageText(render(<Hotspots gpu={null} system={system} containers={containers} />).container);
+    expect(text).toMatch(/8\.0 GiB/);
+    expect(text).toMatch(/200 MiB/);
+    expect(text).not.toMatch(DECIMAL_MEMORY);
+  });
+
+  it('on the Monitor page', async () => {
+    const { container, unmount } = await renderPage('/monitor');
+    const text = pageText(container);
+    expect(text).toMatch(/RAM [\d.]+ \/ [\d.]+ GiB/);
+    expect(text).toMatch(/[\d.]+ GiB memory in use/);
+    expect(text).not.toMatch(DECIMAL_MEMORY);
+    unmount();
   });
 });

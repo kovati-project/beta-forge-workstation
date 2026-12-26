@@ -4,32 +4,6 @@
   gap: 16px;
 }
 
-.pull-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.pull-input-group {
-  display: flex;
-  gap: 8px;
-}
-
-.pull-input-group input {
-  flex: 1;
-  background-color: var(--surface2);
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 8px 10px;
-  font-size: var(--fs-sm);
-  color: var(--text);
-}
-
-.pull-input-group input:focus {
-  outline: none;
-  border-color: var(--cyan);
-}
-
 .models-table {
   width: 100%;
   border-collapse: collapse;

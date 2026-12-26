@@ -778,6 +778,8 @@ check "run directory is mode 700" [ "$(stat -c %a "$RUN")" = "700" ]
 check "project-configs still excludes .env" \
     bash -c '! tar tzf "$1" | grep -q "\.env$"' _ "$RUN/project-configs.tar.gz"
 check "manifest documents the secrets file" grep -q "docker-env is a copy of docker/.env" "$RUN/MANIFEST.txt"
+check "manifest says how to restore it" grep -q "Restore docker-env to <repo>/docker/.env" "$RUN/MANIFEST.txt"
+check "manifest does not say the copy is missing" bash -c '! grep -q "has no copy of docker/.env" "$0"' "$RUN/MANIFEST.txt"
 check "docker-env is not uploaded to MinIO" \
     bash -c '[ ! -e "$1/local/backups/$(basename "$2")/docker-env" ] && [ -f "$1/local/backups/$(basename "$2")/project-configs.tar.gz" ]' _ "$WORK/minio$N" "$RUN"
 
@@ -820,6 +822,10 @@ BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
 unset BACKUP_SH
 check "exits 0" [ "$RC" -eq 0 ]
 check "manifest SKIPPED line for docker-env" grep -q "^SKIPPED docker-env:" "$RUN/MANIFEST.txt"
+check "manifest says there is no copy, and why" \
+    grep -qx "# This backup has no copy of docker/.env: docker/.env was not present." "$RUN/MANIFEST.txt"
+check "manifest does not describe a docker-env file" \
+    bash -c '! grep -qE "docker-env is a copy|Restore docker-env" "$0"' "$RUN/MANIFEST.txt"
 
 echo "backup.sh: unfinished write of docker/.env -> docker-env FAILED, the rest backed up (exit 1)"
 new_env
@@ -834,6 +840,10 @@ check "no docker-env, no temporary file" bash -c '! compgen -G "$0/docker-env*"'
 check "manifest lists docker-env as FAILED, only it" \
     [ "$(sed -n '/^## FAILED$/,/^$/p' "$RUN/MANIFEST.txt" | sed '1d;/^$/d')" = docker-env ]
 check "the rest is backed up" [ -f "$RUN/project-configs.tar.gz" ]
+check "manifest says there is no copy, and why" \
+    grep -qx "# This backup has no copy of docker/.env: docker-env FAILED, a write of docker/.env did not finish." "$RUN/MANIFEST.txt"
+check "manifest does not describe a docker-env file" \
+    bash -c '! grep -qE "docker-env is a copy|Restore docker-env" "$0"' "$RUN/MANIFEST.txt"
 check "names the leftover file" grep -q "$REPO/docker/.env.bak-write-abc123" <<<"$OUT"
 check "prints no value" bash -c '! grep -qE "fake-key|fake-pw" <<<"$1" && ! grep -qE "fake-key|fake-pw" "$2"' _ "$OUT" "$RUN/MANIFEST.txt"
 check "does not say Backup Complete" bash -c '! grep -q "Backup Complete" <<<"$1"' _ "$OUT"
@@ -868,9 +878,9 @@ cat > "$REWRITE/cat" <<EOF
 #!/usr/bin/env bash
 if [[ "\${1:-}" == */docker/.env ]] && { [ "\$STUB_REWRITE" = always ] || [ ! -e "$WORK/rewritten" ]; }; then
     touch "$WORK/rewritten"
-    head -c 10 "\$1"                      # what was read before the write
+    "$(command -v cat)" "\$1"             # the reader gets the content from before the write
     echo "ADDED=fake-added" >> "\$1"
-    exec tail -c +11 "\$1"
+    exit 0
 fi
 exec "$(command -v cat)" "\$@"
 EOF
@@ -895,6 +905,21 @@ check "exits 1" [ "$RC" -eq 1 ]
 check "no docker-env, no temporary file" bash -c '! compgen -G "$0/docker-env*"' "$RUN"
 check "manifest lists docker-env as FAILED" grep -qx "docker-env" "$RUN/MANIFEST.txt"
 check "says why" grep -q "kept changing" <<<"$OUT"
+check "manifest says why there is no copy" \
+    grep -qx "# This backup has no copy of docker/.env: docker-env FAILED, docker/.env kept changing while it was read." "$RUN/MANIFEST.txt"
+
+echo "backup.sh: mode 'volumes' -> the manifest says it has no copy of docker/.env"
+new_env
+make_repo
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" BACKUP_SH="$REPO/scripts/backup.sh" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "no docker-env" [ ! -e "$RUN/docker-env" ]
+check "manifest says there is no copy, and why" \
+    grep -qx "# This backup has no copy of docker/.env: mode 'volumes' does not copy it." "$RUN/MANIFEST.txt"
+check "manifest does not describe a docker-env file" \
+    bash -c '! grep -qE "docker-env is a copy|Restore docker-env" "$0"' "$RUN/MANIFEST.txt"
+check "manifest still says to treat the run as secret" grep -q "run as secret" "$RUN/MANIFEST.txt"
 
 echo "backup.sh: a write that finishes while the backup waits -> backed up"
 new_env

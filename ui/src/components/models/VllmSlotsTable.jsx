@@ -1,0 +1,140 @@
+import { useState, useEffect, useRef } from 'react';
+import { LiveStatus } from '../LiveStatus';
+import { useDialogs } from '../../hooks/useDialogs';
+import { useApp } from '../../context/useApp';
+import { withService } from '../../utils/serviceActions';
+import { apiError, asSentence, busyText } from '../../utils/apiErrors';
+import { SLOT_LABELS } from '../../utils/models';
+
+const SLOT_TO_SERVICE = {
+  'pair-a': 'vllm-pair-a',
+  'pair-b': 'vllm-pair-b',
+  '4gpu':   'vllm-4gpu',
+};
+
+// /status env_write_pending as it is now; `lastPolled` when it cannot be read
+// (the API still refuses the start then).
+async function readEnvWritePending(lastPolled) {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 5000);
+  try {
+    const res = await fetch('/status', { signal: abort.signal });
+    return res.ok ? (await res.json()).env_write_pending : lastPolled;
+  } catch {
+    return lastPolled;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function VllmSlotsTable({ vllmData }) {
+  const [restarting, setRestarting]   = useState(null);   // slotKey being restarted
+  const [restartError, setRestartError] = useState(null);  // { text, busy }
+  const restartingRef = useRef(false);  // two clicks in one tick both see the old state
+  const { confirm } = useDialogs();
+  // A start/stop of a slot's service this tab has in flight, from any page.
+  const { state, serviceActionStarted, serviceActionEnded, refreshServices } = useApp();
+  // A ref: the answer to the confirm dialog comes after the render that asked.
+  const envPendingRef = useRef(null);
+  useEffect(() => { envPendingRef.current = state.envWritePending; }, [state.envWritePending]);
+
+  const handleRestart = async (slot) => {
+    const svc = SLOT_TO_SERVICE[slot];
+    if (restartingRef.current) return;
+    if (!(await confirm({
+      title: `Restart ${svc}?`,
+      message: 'The model it serves is unavailable until it has loaded again.',
+      confirmLabel: 'Restart',
+    }))) return;
+    if (restartingRef.current) return;
+    restartingRef.current = true;
+    setRestarting(slot);
+    setRestartError(null);
+    try {
+      // One hold for both requests, so nothing else starts or stops it in between.
+      await withService(svc, async (send) => {
+        let stopped = false;
+        // A refused stop/start (409 gate, 5xx) must not look like success: show
+        // the backend's detail.
+        const call = async (action) => {
+          serviceActionStarted(svc, action === 'start' ? 'starting' : 'stopping');
+          const res = await send(action);
+          if (!res.ok) {
+            const error = await apiError(res, `HTTP ${res.status}`);
+            error.action = action;
+            throw error;
+          }
+        };
+        // The start would be refused (409) after the stop had been done: do neither.
+        // Asked now, as the last poll may be from before a write failed.
+        const pending = await readEnvWritePending(envPendingRef.current);
+        if (pending) {
+          setRestartError({ text: `Restart of ${svc} refused: ${pending.message}`, busy: false });
+          return;
+        }
+        try {
+          await call('stop');
+          stopped = true;
+          await new Promise(r => setTimeout(r, 1000));
+          await call('start');
+        } catch (e) {
+          const busy = busyText(e, svc);
+          const why = e.action ? `${e.action} failed: ${e.message}` : e.message;
+          // Not "has not been started": whoever holds the service may be starting it.
+          const left = stopped ? ` This restart stopped ${svc} but did not start it.` : '';
+          setRestartError({ text: busy ? (left ? asSentence(busy) + left : busy) : `Restart of ${svc} failed: ${why}`, busy: Boolean(busy) });
+        } finally {
+          await refreshServices();
+          serviceActionEnded(svc);
+        }
+      });
+    } finally {
+      restartingRef.current = false;
+      setRestarting(null);
+    }
+  };
+
+  return (
+    <>
+      {/* Active Slots */}
+      <div className="vllm-subsection-label">Active Slots</div>
+      {restartError && !restartError.busy && <div className="error-message" role="alert">{restartError.text}</div>}
+      <LiveStatus className="busy-message">{restartError?.busy ? restartError.text : null}</LiveStatus>
+      <table className="models-table">
+        <thead>
+          <tr>
+            <th>Slot</th>
+            <th>Active Model</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {Object.entries(SLOT_LABELS).map(([slot, label]) => {
+            const active = vllmData.slots?.[slot];
+            const pending = state.pendingServices[SLOT_TO_SERVICE[slot]];
+            return (
+              <tr key={slot}>
+                <td className="model-name">{label}</td>
+                <td>{active || <span className="empty-slot">—</span>}</td>
+                <td>
+                  {active && (
+                    <button
+                      className="action-btn restart-btn"
+                      onClick={() => handleRestart(slot)}
+                      disabled={restarting !== null || Boolean(pending)}
+                      title={`Restart ${SLOT_TO_SERVICE[slot]}`}
+                    >
+                      {restarting === slot ? 'Restarting…'
+                        : pending === 'starting' ? 'Starting…'
+                        : pending === 'stopping' ? 'Stopping…' : 'Restart Service'}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </>
+  );
+}

@@ -187,6 +187,7 @@ export function LoadoutAssistant({ onChanged }) {
 
       <div className="la-input">
         <textarea rows={2} value={input} placeholder="Ask about or change loadouts…"
+                  aria-label="Message to the loadout assistant"
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
