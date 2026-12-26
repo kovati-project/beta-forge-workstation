@@ -138,7 +138,8 @@ shows one:
   set the ones that are too low; step 4 also recreates more than
   [What restarts](#what-restarts) lists.
 - #864 (four UIs only through Caddy): ports 3001, 8081, 8888 and 9001 also stop answering
-  the LAN; add them to the client decision above and to the check in step 9.
+  the LAN; add them to the client decision above and to the check in step 9, and try the
+  sign-ins its upgrade note asks for before you start.
 - #824, then #861 (backup): a run without a MinIO copy exits 1 and the script restores the
   `mc` alias itself (steps 3, 4, 13, 14); with #861, changing checkpoint files only warn.
 - #760 (Caddy response headers): after step 6, try the apps listed in the PR in a browser.
@@ -368,8 +369,8 @@ bash scripts/setup-minio-buckets.sh --check                  # [SECRETS] MinIO b
 Open WebUI and Dify can stay `starting` for up to five minutes. Langfuse should now be
 healthy. Until step 6 the new Prometheus job `caddy` is down and `ServiceDown` fires for
 it. **STOP** if the Loadout Manager does not answer, a container keeps restarting, or the
-first command answers `503`
-([`docker/.env` cannot be read](../security-api-access.md#when-dockerenv-cannot-be-read-503)).
+first command answers `Access settings are unavailable` (a 503:
+[`docker/.env` cannot be read](../security-api-access.md#when-dockerenv-cannot-be-read-503)).
 
 The MinIO line is needed: this step recreates MinIO, which drops the `mc` alias `local`
 that `backup.sh` copies runs into MinIO with. Without it a backup still exits 0 and only
@@ -559,8 +560,8 @@ not a deploy fault. Without the tunnel the check is skipped.
 - `http://localhost:9091/rules` also lists `BackupLastRunFailed`, `BackupOverdue`,
   `BackupNoData`, `AlertmanagerNotificationsFailing` and `AlertmanagerConfigReloadFailed`,
   and `http://localhost:9091/alerts` shows none of these five pending or firing (#583).
-  `NetworkInterfaceDown` now watches every wired or Wi-Fi port that was up in the last 7
-  days: for one you unplugged on purpose, silence it or wait.
+  `NetworkInterfaceDown` now watches every network port (wired, Wi-Fi, bonded and others)
+  that was up in the last 7 days: for one you unplugged on purpose, silence it or wait.
 - `[DATA]` If `AUTHENTIK_TOKEN` is set, check Admin > Users against the real Authentik (#573,
   [#60](https://github.com/kovati-project/beta-forge-workstation/issues/60)): create a
   throwaway user and see it under Directory > Users in Authentik. Create it again with the same
