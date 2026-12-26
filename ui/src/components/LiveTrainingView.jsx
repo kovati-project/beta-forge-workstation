@@ -1,17 +1,40 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Btn } from './Btn';
 import { useDialogs } from '../hooks/useDialogs';
 import { VBar } from './VBar';
 import { useApp } from '../context/useApp';
 import { useLogStream } from '../hooks/useTraining';
+import { LOST_TEXT } from '../hooks/useStreamAnnouncement';
+import { LiveStatus } from './LiveStatus';
 import { stopTraining, exportCheckpoint } from '../utils/trainingAPI';
 import { errorNotice } from '../utils/apiErrors';
 import { currentEpoch, parseTrainingMetrics } from '../utils/trainingMetrics';
 import './LiveTrainingView.css';
 
 export function LiveTrainingView({ mode, config, onStop }) {
-  const { state } = useApp();
-  const { lines, firstSeq, containerRef } = useLogStream(mode === 'text' ? 'axolotl' : 'kohya');
+  const { state, refreshServices } = useApp();
+  const service = mode === 'text' ? 'axolotl' : 'kohya';
+  const { lines, firstSeq, containerRef, error: streamError, announcement } = useLogStream(service);
+  // The log stream also ends when the job's container exits, and the last
+  // service poll may be from before that: ask again before calling it a lost
+  // connection.
+  const dropped = announcement === LOST_TEXT; // until it has been live a while
+  const [checked, setChecked] = useState(false);
+  useEffect(() => {
+    if (!dropped) return undefined;
+    let cancelled = false;
+    refreshServices().then(() => {
+      if (!cancelled) setChecked(true);
+    });
+    return () => {
+      cancelled = true;
+      setChecked(false);
+    };
+  }, [dropped, refreshServices]);
+  const ended = dropped && checked && state.services?.[service]?.status === 'stopped';
+  const endedText = `Log stream ended: ${service} is stopped`;
+  let streamNews = announcement;
+  if (dropped) streamNews = checked ? (ended ? endedText : LOST_TEXT) : '';
   const [stopping, setStopping] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(null);
@@ -126,7 +149,13 @@ export function LiveTrainingView({ mode, config, onStop }) {
 
       {/* Log Output */}
       <div className="logs-section">
-        <div className="logs-header">LOG OUTPUT</div>
+        <div className="logs-header">
+          LOG OUTPUT
+          {ended && <span className="logs-stream-ended">ended: {service} is stopped</span>}
+          {!ended && checked && streamError && (
+            <span className="logs-stream-lost">disconnected, reconnecting...</span>
+          )}
+        </div>
         <div className="live-training-logs" ref={containerRef}>
           {lines.map((line, idx) => (
             <div key={firstSeq + idx} className="log-line">
@@ -134,6 +163,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
             </div>
           ))}
         </div>
+        <LiveStatus className="visually-hidden">{streamNews}</LiveStatus>
       </div>
 
       {/* Actions */}

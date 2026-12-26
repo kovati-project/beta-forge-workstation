@@ -13,6 +13,7 @@ import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES, BATCH_HI
 import { appendLines, followLogStream } from '../utils/logTail';
 import { downloadServiceLogs } from '../utils/logDownload';
 import { errorDetail } from '../utils/apiErrors';
+import { STREAMING, useStreamAnnouncement } from '../hooks/useStreamAnnouncement';
 import {
   TOOLS_RESTART, isPageActionRunning, pageActionProgress, pageActionsSnapshot, subscribeServiceProgress,
 } from '../utils/serviceActions';
@@ -43,6 +44,12 @@ const EXPORT_OPTIONS = [
 ];
 
 function ServiceCardExpanded({ service, serviceName }) {
+  const [announcement, watch] = useStreamAnnouncement();
+  // For the stream's callback: a new poll must not reopen the stream.
+  const statusRef = useRef(service.status);
+  useEffect(() => {
+    statusRef.current = service.status;
+  }, [service.status]);
   const [logs, setLogs] = useState(null);
   const [logsError, setLogsError] = useState(null);
   // null until the stream first opens (or when the card does not follow one),
@@ -60,6 +67,7 @@ function ServiceCardExpanded({ service, serviceName }) {
   useEffect(() => {
     let cancelled = false;
     let stopStream = null;
+    const news = watch(() => STREAMING.has(statusRef.current));
 
     const backfillThenStream = async () => {
       // Backfill the last 100 lines so the panel is populated immediately,
@@ -104,7 +112,10 @@ function ServiceCardExpanded({ service, serviceName }) {
         shown: backfilled,
         // { seq, text } lines: each keeps its key as the window slides (#287).
         onLine: (line) => setLogs((prev) => appendLines(prev || [], [line], MAX_LOG_LINES)),
-        onStatus: setStreamStatus,
+        onStatus: (next) => {
+          setStreamStatus(next);
+          news.onStatus(next);
+        },
       });
     };
 
@@ -113,9 +124,10 @@ function ServiceCardExpanded({ service, serviceName }) {
     return () => {
       cancelled = true;
       setStreamStatus(null);
+      news.stop();
       if (stopStream) stopStream();
     };
-  }, [serviceName, hasContainer, follow]);
+  }, [serviceName, hasContainer, follow, watch]);
 
   // Pull a deeper tail than the panel shows and hand it to the browser as a
   // file. The inline view is capped at 500 lines; an export is for the cases
@@ -209,6 +221,8 @@ function ServiceCardExpanded({ service, serviceName }) {
           // `logs` is null until the first answer.
           <div className="logs-empty">{logs ? 'No logs available' : 'Loading logs…'}</div>
         )}
+        {/* Not the header: the export controls are in it. */}
+        <LiveStatus className="visually-hidden">{announcement}</LiveStatus>
       </div>
     </div>
   );
