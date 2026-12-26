@@ -67,6 +67,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from . import access
+from .log_limit import warn_env_unreadable
 
 try:
     from config import VLLM_URLS
@@ -300,7 +301,8 @@ def _setting(name: str) -> str:
     the container)."""
     try:
         file_env = access._env_file_values()
-    except OSError:
+    except OSError as e:
+        warn_env_unreadable(e)
         file_env = {}
     if name in file_env:
         return file_env[name].strip()

@@ -117,8 +117,11 @@ async def delete_collection(name: str) -> Dict:
                                    "see the loadout-manager log")
     try:
         deleted = response.json().get("result")
-    except ValueError:
-        deleted = None
+    except (ValueError, AttributeError):
+        # Not Qdrant's answer, so nothing says the collection is gone.
+        logger.error("Qdrant delete of %s returned a body that is not a JSON object", name)
+        raise HTTPException(status_code=502, detail="Qdrant returned an invalid response; reload "
+                                                    "the list to see whether the collection is gone")
     # Qdrant answers 200 with result false for a collection that does not exist.
     if deleted is False:
         raise HTTPException(status_code=404, detail=f"Collection {name} not found")

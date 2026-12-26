@@ -33,13 +33,23 @@ def is_4xx(resp):
 
 # Pairs must not be declared incompatible: the incompatibility gate (#16)
 # refuses those before any teardown (see test_incompatibility_gate.py).
+def _undeclared(lm, monkeypatch, name):
+    """``name`` without any incompatibility, for a case no two built-ins offer."""
+    profiles = lm.main.load_profiles()
+    for other, p in profiles.items():
+        p["incompatible_with"] = [] if other == name else [n for n in p.get("incompatible_with", []) if n != name]
+    monkeypatch.setattr(lm.main, "load_profiles", lambda: profiles)
+
+
 @pytest.mark.parametrize("a,b", [
     ("inference-pair-b", "training-unsloth"),    # inference -> training
     ("training-unsloth", "inference-pair-b"),    # training  -> inference
     ("image-studio", "training-unsloth"),        # 2-compose-file outgoing profile
     ("inference-pair-a", "inference-pair-b"),    # multi-service outgoing profile
 ])
-def test_switch_stops_previous_stacks_before_starting_the_new_profile(lm, a, b):
+def test_switch_stops_previous_stacks_before_starting_the_new_profile(lm, monkeypatch, a, b):
+    if a == "image-studio":        # the only built-in with two files; it clashes with every other one
+        _undeclared(lm, monkeypatch, a)
     lm.make_active(a)
     r = lm.activate(b)
     assert r.status_code == 200, r.text
@@ -183,7 +193,7 @@ def test_failed_switch_can_be_retried(lm):
 @pytest.mark.parametrize("mode", ["up_nonzero_rc", "up_timeout"])
 def test_failed_start_triggers_cleanup_of_partially_started_services(lm, mode):
     FAILURES[mode](lm.docker)
-    lm.activate("dual-stack")
+    lm.activate("inference-huihui-fp8-dual")
     (up,) = lm.docker.starts
     cleanup = [c for c in lm.docker.downs if c.seq > up.seq]
     assert cleanup, "state was reset to 'nothing running' but no `down` followed the failed `up`"
@@ -219,11 +229,11 @@ def test_failed_start_with_failed_cleanup_keeps_the_new_profile_recorded(lm):
             return subprocess.CompletedProcess(c.cmd, 1, "", "cannot stop container")
     lm.docker.rules.append(cleanup_down_fails)
 
-    assert lm.activate("dual-stack").status_code == 200
+    assert lm.activate("inference-huihui-fp8-dual").status_code == 200
     (up,) = lm.docker.starts
     assert [c for c in lm.docker.downs if c.seq > up.seq], "cleanup must be attempted"
-    assert lm.state["active_profile"] == "dual-stack"
-    assert lm.state["running_services"] == lm.profiles["dual-stack"]["services"]
+    assert lm.state["active_profile"] == "inference-huihui-fp8-dual"
+    assert lm.state["running_services"] == lm.profiles["inference-huihui-fp8-dual"]["services"]
     assert lm.state["last_error"]
     assert lm.state["switching"] is False
     # ...so the incompatibility gate still sees it as running.

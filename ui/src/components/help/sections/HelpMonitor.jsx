@@ -28,7 +28,7 @@ export function HelpMonitor() {
         <div className="help-body">
           <p>What is hot right now, from live readings:</p>
           <ul>
-            <li><strong>GPUs</strong> — temperature, power, utilization and VRAM per GPU against their limits. Temperature turns amber above 83°C and red above 90°C (the same limits as the GPUHighTemperature and GPUCriticalTemperature alerts). Power is drawn against the 230 W limit of the A5500. VRAM turns red under 1 GB free.</li>
+            <li><strong>GPUs</strong> — temperature, power, utilization and VRAM per GPU against their limits. Temperature turns amber above 83°C and red above 90°C (the same limits as the GPUHighTemperature and GPUCriticalTemperature alerts). Power is drawn against the 230 W limit of the A5500. VRAM turns red under 1 GiB free.</li>
             <li><strong>CPU cores</strong> — one cell per core, darker red for busier cores</li>
             <li><strong>Top containers</strong> — the five containers using the most memory, and the five using the most CPU (percent of one core, from cAdvisor). A dash means the value could not be read.</li>
           </ul>

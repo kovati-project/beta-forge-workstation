@@ -14,7 +14,7 @@ export function HelpDashboard() {
         <div className="help-body">
           <p>Each card represents one GPU (GPU 0–3). Cards show:</p>
           <ul>
-            <li><strong>VRAM bar</strong> — current memory usage vs. total (24 GB per A5500)</li>
+            <li><strong>VRAM bar</strong> — current memory usage vs. total (24 GiB per A5500)</li>
             <li><strong>Utilization %</strong> — compute load at the current moment</li>
             <li><strong>Temperature</strong> — GPU core temperature in °C</li>
             <li><strong>NVLink pairs</strong> — which GPUs are linked (0+3 and 1+2)</li>

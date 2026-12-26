@@ -45,6 +45,7 @@ export function HelpAdmin() {
           <p>This is the only user-management screen; Settings → Auth links here.</p>
           <h3 style={{marginTop: 12}}>Deleting a user</h3>
           <p>Click the delete button (trash icon) next to the user's row. A confirmation dialog prevents accidental deletions. Deleted accounts lose access to all services immediately.</p>
+          <p>Accounts marked <strong>service account</strong> are used by apps, not people. They cannot be deleted here, because that can break an app's sign-in; delete them in Authentik if you are sure. The same applies to an account marked <strong>unknown type</strong>.</p>
           <div className="help-warn" style={{marginTop: 8}}>
             <strong>Note:</strong> Deleting a user does not delete their data (datasets, checkpoints, etc.) stored in MinIO. Remove those separately from Resources → Storage if needed.
           </div>
@@ -53,7 +54,7 @@ export function HelpAdmin() {
 
       <Panel title="OAuth2 Apps Tab">
         <div className="help-body">
-          <p>Lists all OAuth2 client applications registered with Authentik. These allow third-party tools (Open WebUI, Grafana, n8n, etc.) to authenticate via "Sign in with Authentik."</p>
+          <p>Lists the OAuth2 providers configured in Authentik. The standard setup needs none per app: Caddy asks Authentik before it passes a request on (forward auth), through one proxy provider for all of them. Authentik counts that proxy provider as an OAuth2 provider, so it can appear here. Do not delete it: every app behind Caddy signs in through it.</p>
           <p>Each app entry shows:</p>
           <ul>
             <li><strong>Client ID</strong> — the application identifier</li>

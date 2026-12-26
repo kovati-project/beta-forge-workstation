@@ -190,13 +190,13 @@ To replace the passwords themselves (not just re-align them), use
 ### An App Has No Owner, or the API Needs No Key
 
 `healthcheck.sh` and `predeploy-check.sh` warn about this. The first person to open such an app
-becomes its owner, so do these at once:
+can become its owner, so do these at once:
 
 | Reported | Fix |
 |---|---|
 | n8n | Open `https://ai.local/n8n/` and create the owner account |
 | Open WebUI | Open `https://webui.ai.local` and create the admin account, or run `bash scripts/init-secrets.sh --ensure-webui-admin` and recreate `open-webui` |
-| Dify | Open `https://dify.ai.local/install` and create the admin account |
+| Dify | Open `https://dify.ai.local/install` and create the admin account. If `DIFY_INIT_PASSWORD` was set in `docker/.env` when `dify-api` started, the page asks for that password first |
 | Loadout Manager API | [Create the first key](security-api-access.md#first-key-and-lockout-safety), store it, then set `LOADOUT_REQUIRE_AUTH=true` in `docker/.env`. No restart is needed |
 
 **"cannot tell":** the app answered with something else, for example while it starts. Run the check
@@ -207,7 +207,9 @@ again after a minute. If it stays, open the app and look: an update may have cha
 ### A `docker/.env` Write Did Not Finish
 
 The UI shows a banner, actions answer `409 env_write_pending`, and the host scripts refuse to start
-anything. For the restore or remove steps, run in the repository directory on the host:
+anything. Backups taken meanwhile end as failed, with `docker-env` under `## FAILED` in their
+`MANIFEST.txt`; run one again once this is resolved. For the restore or remove steps, run in the
+repository directory on the host:
 
 ```bash
 bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'
@@ -376,7 +378,8 @@ Neither is probed during a loadout switch, a secret rotation or other maintenanc
 
 **Diagnosis:**
 ```bash
-# Check NVLink status
+# Check NVLink status: active links on every GPU (exit 0 when all 4 of each are up)
+bash scripts/check-nvlink.sh
 nvidia-smi nvlink --status -i 0
 
 # Check for link errors
@@ -1187,6 +1190,12 @@ cat /tmp/logs.txt
 #    `docker compose -f docker/compose.loadout.yml up -d`.
 #    The stacks with a database are only stopped: `down` would remove the database
 #    containers and the next start would recreate them, without a backup.
+#    Let the stops finish: once their containers have been recreated with this
+#    change, databases and other services that save state on shutdown have up to
+#    60 s (stop_grace_period in the compose files). Do not pass a shorter
+#    -t / --timeout. Recreating a database (postgres, qdrant, authentik-postgres,
+#    dify-db) by hand: back up first, then `docker stop -t 60 <container>` before
+#    the `up -d`, to give it the full time on this first recreate.
 for stack in webui codegen voice training studio inference loadout caddy monitoring; do
   docker compose -f docker/compose.$stack.yml --profile '*' down
 done

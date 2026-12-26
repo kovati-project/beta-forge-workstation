@@ -93,7 +93,6 @@ Loadouts are defined in [`loadout-manager/profiles.yaml`](../../loadout-manager/
 | `inference-huihui-fp8-dual` | 0–3 | vllm-huihui-coder-fp8, vllm-huihui-fp8, vllm-embed, whisper |
 | `inference-pair-a` | 0, 3 | vllm-pair-a, vllm-embed (GPU 1) |
 | `inference-pair-b` | 1, 2 | vllm-pair-b |
-| `dual-stack` | 0–3 | vllm-pair-a, vllm-pair-b |
 | `image-studio` | 0, 1, 2 | comfyui, rembg, vllm-pair-b |
 | `training-lora-image` | 1, 2 | kohya, label-studio |
 | `training-lora-text` | 0–3 | axolotl |

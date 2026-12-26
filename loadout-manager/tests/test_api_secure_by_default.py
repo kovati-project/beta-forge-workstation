@@ -261,7 +261,7 @@ ADMIN_ONLY = [
     # saved configs (#249): which model the assistant uses, and its keys
     ("POST", "/api/assistant/configs"), ("PUT", "/api/assistant/configs/x"),
     ("DELETE", "/api/assistant/configs/x"), ("POST", "/api/assistant/configs/x/activate"),
-    ("POST", "/api/assistant/configs/x/test"),
+    ("POST", "/api/assistant/configs/x/test"), ("POST", "/api/assistant/configs/test"),
 ]
 
 

@@ -188,6 +188,12 @@ const LOG_ONLY = {
   'loadout-manager': 'it is the Loadout Manager, which serves this page',
 };
 
+// config.SERVICE_MAP where the container is not called like the UI's name.
+const CONTAINER_NAMES = { 'whisper-stt': 'whisper', 'piper-tts': 'piper', redis: 'authentik-redis' };
+
+// db_gate.REPORT_ONLY: restarted as they are, never recreated.
+const DATABASES = new Set(['postgres', 'authentik-postgres', 'dify-db', 'qdrant']);
+
 export function services() {
   return Object.fromEntries(Object.entries(SERVICE_ROWS).map(([name, [st, port, image, up, file, gpus]]) => [
     name,
@@ -195,6 +201,9 @@ export function services() {
       status: st, status_detail: null, port, image, uptime_seconds: up, compose_file: file, gpus,
       log_only_reason: LOG_ONLY[name] ?? null,
       disabled_reason: null,
+      container: CONTAINER_NAMES[name] ?? name,
+      gpu: gpus.length > 0,
+      database: DATABASES.has(name),
     },
   ]));
 }
@@ -284,7 +293,7 @@ export function gpuHistory(range = '1h', now = Date.now()) {
     available: true, range, step: base.step, start: base.start, end: base.end,
     metrics: {
       utilization: metric('Utilization', '%', 'avg', (g, i, n) => Math.max(0, Math.min(100, wave(i, n, 55 + g * 8, 35, g)))),
-      vram_used: metric('VRAM used', 'GB', 'max', (g, i, n) => Math.max(0, Math.min(24, wave(i, n, 17 + g, 4, g * 2)))),
+      vram_used: metric('VRAM used', 'GiB', 'max', (g, i, n) => Math.max(0, Math.min(24, wave(i, n, 17 + g, 4, g * 2)))),
       temperature: metric('Temperature', '°C', 'max', (g, i, n) => wave(i, n, 70 + g * 5, 9, g), [
         { value: 83, label: 'GPUHighTemperature 83 °C', severity: 'warning' },
         { value: 90, label: 'GPUCriticalTemperature 90 °C', severity: 'critical' },
@@ -555,8 +564,8 @@ export const adminStatusNoToken = () => ({
 });
 export const adminUsers = () => ({
   users: [
-    { pk: 1, username: 'kasem', name: 'Kasem', email: 'kasem@example.org', is_active: true, is_superuser: true, last_login: '2026-11-29T08:00:00Z', group_names: ['authentik Admins'] },
-    { pk: 2, username: 'guest', name: 'Guest', email: 'guest@example.org', is_active: true, is_superuser: false, last_login: null, group_names: [] },
+    { pk: 1, username: 'kasem', name: 'Kasem', email: 'kasem@example.org', type: 'internal', is_active: true, is_superuser: true, last_login: '2026-11-29T08:00:00Z', group_names: ['authentik Admins'] },
+    { pk: 2, username: 'guest', name: 'Guest', email: 'guest@example.org', type: 'internal', is_active: true, is_superuser: false, last_login: null, group_names: [] },
   ],
   count: 2,
 });
