@@ -384,7 +384,7 @@ The UI requires a lightweight aggregation backend extending the existing Loadout
 | Real-time | Polling for MVP; SSE for training logs | WebSocket adds complexity for marginal gain at 3s polling |
 | Charts | Vanilla canvas charts (no library for MVP) | Lightweight; recharts as upgrade path |
 | State management | React Context + useReducer | No Redux overhead needed for single-operator tool |
-| Routing | React Router v6, hash-mode | Works without server-side route config |
+| Routing | React Router v7, hash-mode | Works without server-side route config |
 | Build output | Static files served by FastAPI `/static` | Single deployment unit, no separate static server |
 | MCP connection string format | `{"type":"streamable_http","url":"http://host:{port}/mcp"}` | Confirmed 2025-03 MCP spec |
 | External service links | New tab (not iframe) for v1 | Avoids CSP issues with ComfyUI, Grafana, etc. |
