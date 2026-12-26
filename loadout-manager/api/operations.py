@@ -6,7 +6,7 @@ Endpoints for diagnostics, backups, service control, and operations
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Optional, Tuple
 import logging
 import asyncio
 import httpx
@@ -530,11 +530,13 @@ def _parse_logs(raw: bytes, redact=secrets_api.redact_log) -> List[Dict]:
 
 
 @router.get("/operations/logs")
-async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
+async def get_operation_logs(service: Optional[str] = None,
+                             limit: Annotated[int, Query(ge=1, le=MAX_LOG_LINES)] = 50):
     """Recent log lines of a compose service's container, newest first.
 
     ``service`` is a compose service or container name (default: loadout-manager
-    itself).
+    itself). ``limit`` is 1..MAX_LOG_LINES, else 422 (it was clamped), and is
+    the ``--tail`` given to Docker.
     Read from `docker logs`; the level is taken from the line when it carries
     one, else UNKNOWN. ``total`` is the number of lines returned.
 
@@ -546,7 +548,6 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
     entry = runtime.find_service(service)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"{service!r} is not a service in the compose files")
-    limit = max(1, min(limit, MAX_LOG_LINES))
     base = {"service": service, "container": entry["container"], "logs": [], "total": 0}
     try:
         raw = await runtime.container_logs(entry["container"], limit)

@@ -86,8 +86,17 @@ def test_one_list_and_no_inspect_of_unmanaged_containers(host):
     assert not {f"{n}-1" for n in OTHERS} & set(host.gets)
 
 
-def test_a_stopped_container_is_inspected_once_then_its_image_is_remembered(host):
+def test_a_stopped_container_is_inspected_once_then_its_image_is_remembered(host, monkeypatch):
+    from api import services
+
+    class Clock(datetime):      # uptime is in whole seconds: hold it between the two polls
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 6, 1, tzinfo=tz)
+
+    monkeypatch.setattr(services, "datetime", Clock)
     first = host.get_services()
+    assert _by_container(first)["grafana"]["uptime_seconds"] > 0
     host.reset()
     second = host.get_services()
     assert host.lists == [{"all": True, "sparse": True}]
