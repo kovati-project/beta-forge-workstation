@@ -7,14 +7,15 @@ import os
 import shutil
 from stat import S_ISREG
 from datetime import datetime
-from typing import Dict, Iterator, List, Optional, Tuple
-from fastapi import APIRouter, HTTPException
+from typing import Annotated, Dict, Iterator, List, Optional, Tuple
+from fastapi import APIRouter, HTTPException, Query
 from pathlib import Path
 
 try:
     from config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
 except ImportError:
     from ..config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
+from . import limits
 from .env_number import env_number
 from .envfile import read_env
 from . import services as services_api
@@ -624,7 +625,9 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
 
 
 @router.get("/storage/detail")
-async def get_storage_detail(type: str, name: str) -> Dict:
+async def get_storage_detail(
+        type: Annotated[str, Query(max_length=limits.MAX_ID)],
+        name: Annotated[str, Query(max_length=limits.MAX_PATH)]) -> Dict:
     """Get verbose detail for a specific collection."""
     partitions = await asyncio.to_thread(_get_partitions)
 
@@ -713,7 +716,7 @@ def list_buckets() -> Dict:
 
 
 @router.get("/storage/list")
-def list_storage(path: str = "") -> Dict:
+def list_storage(path: Annotated[str, Query(max_length=limits.MAX_PATH)] = "") -> Dict:
     """List files in a data directory (READABLE_ROOTS)."""
     try:
         full_path = _readable(path)
@@ -737,7 +740,7 @@ def list_storage(path: str = "") -> Dict:
 
 
 @router.get("/storage/preview")
-def preview_file(path: str, n: int = 3) -> Dict:
+def preview_file(path: Annotated[str, Query(max_length=limits.MAX_PATH)], n: int = 3) -> Dict:
     """Preview the first N lines of a file in a data directory, reading at most
     PREVIEW_MAX_BYTES of it. ``truncated``: that limit cut the answer short."""
     try:
@@ -860,7 +863,7 @@ def _check_deletable(full_path: Path) -> None:
 
 
 @router.delete("/storage/file")
-def delete_file(path: str) -> Dict:
+def delete_file(path: Annotated[str, Query(max_length=limits.MAX_PATH)]) -> Dict:
     """Delete a file or directory under datasets/ or outputs/
     that no running container has mounted."""
     try:
