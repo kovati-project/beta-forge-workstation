@@ -56,11 +56,15 @@
 
 .duration {
   text-align: center;
+  white-space: nowrap;
   color: var(--text2);
 }
 
 .description {
   color: var(--text3);
   font-size: var(--fs-2xs);
+  width: 40%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
