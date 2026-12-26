@@ -101,7 +101,7 @@ anything is saved and for a new config that leaves the field out. See
 
 | Name | What it does | Default | Valid values |
 |---|---|---|---|
-| `CODE_EXEC_MAX_TIMEOUT` | Longest run time, in seconds, a tool call may ask for | `30` | whole number from 1 to 3600 |
+| `CODE_EXEC_MAX_TIMEOUT` | Longest run time, in seconds, a tool call may ask for. The tool's description names it; a call that asks for more is cut to it and its result says so (`timeout_limit_seconds`) | `30` | whole number from 1 to 3600 |
 | `CODE_EXEC_MAX_OUTPUT_BYTES` | Bytes kept of each of stdout and stderr | `65536` | whole number from 1 to 16777216 (16 MiB) |
 
 ## Service addresses

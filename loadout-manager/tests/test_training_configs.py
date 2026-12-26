@@ -96,6 +96,16 @@ def test_packed_samples_do_not_attend_to_each_other(path):
 @pytest.mark.parametrize("path", AXOLOTL, ids=lambda p: p.name)
 def test_axolotl_paths_are_mounted(path):
     config = _axolotl(path)
-    paths = [config["base_model"], config["dataset_prepared_path"], config["output_dir"],
-             *(d["path"] for d in config["datasets"])]
+    paths = [config["base_model"], config["output_dir"], *(d["path"] for d in config["datasets"])]
+    if path.name != "smoke_test.yml":
+        paths.append(config["dataset_prepared_path"])
     assert all(_mounted("axolotl", p) for p in paths), paths
+
+
+def test_smoke_test_leaves_no_prepared_data():
+    # axolotl d356740f names prepared data after the settings and the dataset path, not the
+    # content: kept on a mount, a later run would train on the smoke test's made-up examples.
+    config = _axolotl(next(p for p in AXOLOTL if p.name == "smoke_test.yml"))
+    assert not _mounted("axolotl", config["dataset_prepared_path"])
+    # A small evaluation split makes sample_packing fail ("split is too small").
+    assert config["val_set_size"] == 0

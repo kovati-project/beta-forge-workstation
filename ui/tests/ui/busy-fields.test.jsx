@@ -89,7 +89,7 @@ const BUTTONS = [
     } },
   { name: 'Users: Save', route: '/admin/users', endpoint: 'PATCH /api/admin/users/7', more: USERS, button: 'Save',
     prepare: async (t) => {
-      await press(t.q.getAllByRole('button', { name: 'Edit' })[0]);
+      await press(t.q.getAllByRole('button', { name: /^Edit user/ })[0]);
       await type(t.q.getByLabelText('Email'), 'new@example.org');
     } },
 ];

@@ -57,10 +57,10 @@
   font-weight: 600;
 }
 
-/* Connector line */
+/* Connector line, in the 16px gap after its step: 4px clear on each side. */
 .step-connector {
   position: absolute;
-  left: 26px;
+  left: calc(100% + 4px);
   top: 50%;
   width: 8px;
   height: 1px;
@@ -68,12 +68,12 @@
   transform: translateY(-50%);
 }
 
-.progress-completed + .progress-step .step-connector,
-.progress-current + .progress-step .step-connector {
+/* The line after a step has that step's colour. */
+.progress-completed .step-connector {
   background-color: var(--green);
 }
 
-.progress-current + .progress-step .step-connector {
+.progress-current .step-connector {
   background-color: var(--cyan);
 }
 
@@ -85,8 +85,7 @@
     padding: 0;
   }
 
-  /* The line before a step runs over its first letter, and leads nowhere at the
-     start of a wrapped row. */
+  /* The line after a step leads nowhere at the end of a wrapped row. */
   .step-connector {
     display: none;
   }

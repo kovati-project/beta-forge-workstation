@@ -691,6 +691,12 @@ class FakeProc:
         self._lines = [l if isinstance(l, bytes) else l.encode() for l in lines]
         self.returncode = None
         self.stdout = self
+        self._unread = b"".join(line + b"\n" for line in self._lines)
+
+    async def read(self, n=-1):
+        end = len(self._unread) if n < 0 else n
+        chunk, self._unread = self._unread[:end], self._unread[end:]
+        return chunk
 
     def __aiter__(self):
         return self._iter()

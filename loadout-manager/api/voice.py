@@ -295,8 +295,9 @@ async def list_models():
 # transcription that worked shows a loaded model.
 #
 #   1. GET /api/ps every CHECK_TTL_SECONDS. Never loads a model. It fails ->
-#      degraded. An answer that is not an object with a list of models says
-#      nothing: undecided, but a failure already known stands.
+#      degraded. A timeout, a server without /api/ps (404/405) and an answer
+#      that is not an object with a list of models say nothing: undecided, but a
+#      failure already known stands.
 #   2. A real transcription of 0.5 s of silence only when /api/ps lists a model.
 #      After a success it runs at most once per PROBE_TTL_SECONDS, longer than
 #      the model TTL, so a healthy probe alone cannot keep the model resident
@@ -562,14 +563,22 @@ async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], 
     return False, f"transcription probe failed: HTTP {resp.status_code}"
 
 
+def _known_failure() -> Optional[Tuple[bool, str]]:
+    """What to report when a look at whisper says nothing while a failure is
+    known (model_fault), else None."""
+    if not model_fault():
+        return None
+    return False, fault("load") or fault("memory") or _transcription["result"][1]
+
+
 async def _check() -> Tuple[Optional[bool], str]:
     async with httpx.AsyncClient() as client:
         listed, verdict = await _models_loaded(client)
-    broken = fault("load") or fault("memory")
-    if verdict == PS_INVALID and model_fault():
-        return False, broken or _transcription["result"][1]
     if verdict is not None:
+        if verdict[0] is None:
+            return _known_failure() or verdict
         return verdict
+    broken = fault("load") or fault("memory")
     if broken and not listed:  # seen after any outcome still cached
         return False, broken
     if _fresh(_transcription, _transcription["ttl"], _now()):
@@ -579,9 +588,9 @@ async def _check() -> Tuple[Optional[bool], str]:
     else:
         result = await transcription_probe(PROBE_TIMEOUT_SECONDS)
     if result is None or result[0] is None:
-        if fault("load"):  # no new answer: the failure already known stands
-            return False, fault("load")
-        return None, result[1] if result else "whisper transcription probe still under way"
+        # no new answer: a failure already known stands
+        return _known_failure() or (
+            None, result[1] if result else "whisper transcription probe still under way")
     if not result[0] and fault("load"):
         return False, fault("load")
     return result
@@ -601,8 +610,9 @@ async def _run_check() -> Tuple[Optional[bool], str]:
 
 async def probe_whisper() -> Tuple[Optional[bool], str]:
     """(ok, detail). ok is None when undecided (timeout, probe pending). Never
-    waits longer than BLOCK_BUDGET_SECONDS; a stale or pending answer is the
-    last known result. At most one check runs at a time."""
+    waits longer than BLOCK_BUDGET_SECONDS; while the check is still under way
+    the answer is a known failure, else the last known result. At most one check
+    runs at a time."""
     now = _now()
     if _fresh(_probe_cache, CHECK_TTL_SECONDS, now):
         return _probe_cache["result"]
@@ -615,4 +625,4 @@ async def probe_whisper() -> Tuple[Optional[bool], str]:
     try:
         return await asyncio.wait_for(asyncio.shield(task), BLOCK_BUDGET_SECONDS)
     except asyncio.TimeoutError:
-        return _probe_cache["result"] or PENDING
+        return _known_failure() or _probe_cache["result"] or PENDING

@@ -500,3 +500,58 @@ describe('Image LoRA wizard', () => {
     expect(w.text()).not.toContain('sdxl_train_network.py');
   });
 });
+
+// Continue and Back take the button that was pressed off the page, and the
+// keyboard focus with it: it goes to the new step's heading instead.
+describe('keyboard focus follows the step', () => {
+  // Presses a button the way a keyboard does: from the focused button.
+  const press = async (w, button) => {
+    button.focus();
+    await w.act(() => fireEvent.click(button));
+  };
+  const focused = () => {
+    const el = document.activeElement;
+    return `${el.tagName} ${el.textContent}`;
+  };
+
+  it('Text LoRA: forward and back through every step', async () => {
+    const w = await open('text');
+    expect(focused()).toBe('H2 DATASET SOURCE'); // opening the wizard
+    await w.click('train.jsonl');
+    const forward = ['BASE MODEL', 'LoRA CONFIG', 'GPU ASSIGNMENT', 'READY TO LAUNCH'];
+    for (const heading of forward) {
+      if (heading === 'READY TO LAUNCH') await w.act(() => fireEvent.click(w.field(ACK)));
+      await press(w, w.nextButton());
+      expect(focused()).toBe(`H2 ${heading}`);
+    }
+    for (const heading of ['GPU ASSIGNMENT', 'LoRA CONFIG', 'BASE MODEL', 'DATASET SOURCE']) {
+      await press(w, w.button(/^← Back$/));
+      expect(focused()).toBe(`H2 ${heading}`);
+    }
+  });
+
+  it('Image LoRA: forward and back through every step', async () => {
+    const w = await open('image');
+    expect(focused()).toBe('H2 DATASET');
+    const forward = ['ANNOTATION (OPTIONAL)', 'TRAINING CONFIG', 'GPU ASSIGNMENT', 'LAUNCH'];
+    for (const heading of forward) {
+      await press(w, w.nextButton());
+      expect(focused()).toBe(`H2 ${heading}`);
+    }
+    for (const heading of ['GPU ASSIGNMENT', 'TRAINING CONFIG', 'ANNOTATION (OPTIONAL)', 'DATASET']) {
+      await press(w, w.button(/^← Back$/));
+      expect(focused()).toBe(`H2 ${heading}`);
+    }
+  });
+
+  it.each(['text', 'image'])('%s: a re-render of the same step leaves the focus alone', async (mode) => {
+    const w = await open(mode);
+    if (mode === 'text') await w.click('train.jsonl');
+    await press(w, w.nextButton());
+    if (mode === 'image') await press(w, w.nextButton());
+    const field = w.field(mode === 'text' ? 'Base model' : 'LoRA Rank:');
+    field.focus();
+    await w.type(mode === 'text' ? 'Base model' : 'LoRA Rank:', mode === 'text' ? 'qwen2.5-7b-instruct' : '16');
+    expect(document.activeElement).toBe(field);
+  });
+});

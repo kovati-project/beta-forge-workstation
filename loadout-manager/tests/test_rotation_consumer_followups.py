@@ -466,13 +466,15 @@ def test_a_settings_change_recreates_a_stopped_service_without_starting_it(host)
 
 
 def test_a_stopped_batch_job_keeps_its_container_for_its_logs(host):
-    _containers(host, unsloth="exited")
-    r = host.client.patch("/api/config/UNSLOTH_STUDIO_PASSWORD", json={"value": "unsloth-new"})
+    _containers(host, axolotl="exited", unsloth="exited")
+    r = host.client.patch("/api/config/HUGGINGFACE_TOKEN", json={"value": "hf_new"})
     assert r.status_code == 200, r.text
-    assert _ups(host) == {}
-    s = _by_service(r.json())["unsloth"]
+    s = _by_service(r.json())["axolotl"]
     assert s["status"] == "not running"
     assert "old value" in s["detail"] and "logs" in s["detail"]
+    # unsloth serves Studio: no batch job, so it is recreated like any other service
+    assert set(_ups(host)) == {"unsloth"} and "--no-start" in _ups(host)["unsloth"]
+    _never_starts(host)
 
 
 # ── restarting consumers ────────────────────────────────────────────────────
