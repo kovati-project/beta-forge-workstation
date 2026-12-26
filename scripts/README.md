@@ -85,7 +85,7 @@ bash scripts/deploy-all.sh --validate         # run validate-phaseNN.sh after ea
 bash scripts/deploy-all.sh --dry-run          # list phases that would run, no exec
 ```
 
-It exits 1 if a phase failed, failed `--validate`, or was skipped because its script is missing from the checkout.
+It exits 1 if a phase failed, failed `--validate`, or was skipped or not validated because its script is missing from the checkout. Phase 14 has no validate script.
 
 ### Per-phase deploy + validate
 
