@@ -88,7 +88,8 @@
 #     a line holding two assignments (`A="x" B=y`), nothing is written. Not carried:
 #     `KEY: value` lines and names with a dot or dash, which compose reads; they stay
 #     in the backup
-#   - a blank GitHub username/PAT keeps the old GHCR_USER / GHCR_TOKEN
+#   - a blank GitHub username and PAT keep the old GHCR_USER / GHCR_TOKEN; with only
+#     one of the two answered, it asks again
 #
 # configs/postgres/init.sql is NEVER committed. The tracked source of truth is
 # configs/postgres/init.sql.template, which holds @..._DB_PASSWORD@ placeholders.
@@ -268,15 +269,22 @@ render_postgres_init() {
         return 1
     fi
 
+    # Each step is checked: the full run calls this function with `||`, where set -e
+    # does not stop it, and a full disk would leave a cut-short init.sql.
     local tmp
-    tmp=$(umask 077; mktemp "$(dirname "$PG_INIT_OUT")/.init.sql.XXXXXX")
-    printf '%s' "$content" > "$tmp"
-    chmod "$mode" "$tmp"
+    tmp=$(umask 077; mktemp "$(dirname "$PG_INIT_OUT")/.init.sql.XXXXXX") \
+        || { err "could not create a file in $(dirname "$PG_INIT_OUT") - $PG_INIT_OUT not written"; return 1; }
+    if ! printf '%s' "$content" > "$tmp" || ! chmod "$mode" "$tmp"; then
+        rm -f "$tmp"
+        err "could not write $PG_INIT_OUT (is the disk full?) - it is as it was before"
+        return 1
+    fi
 
     if [[ -f "$PG_INIT_OUT" ]]; then
         if cmp -s "$tmp" "$PG_INIT_OUT"; then
             rm -f "$tmp"
-            chmod "$mode" "$PG_INIT_OUT"
+            chmod "$mode" "$PG_INIT_OUT" \
+                || { err "could not set mode $mode on $PG_INIT_OUT"; return 1; }
             log "$PG_INIT_OUT already up to date"
             return 0
         fi
@@ -289,7 +297,11 @@ render_postgres_init() {
         fi
     fi
 
-    mv -f "$tmp" "$PG_INIT_OUT"
+    if ! mv -f "$tmp" "$PG_INIT_OUT"; then
+        rm -f "$tmp"
+        err "could not replace $PG_INIT_OUT - it is as it was before"
+        return 1
+    fi
     log "$PG_INIT_OUT rendered from template (mode $mode)"
 }
 
@@ -1057,11 +1069,22 @@ echo "  Create a token at: GitHub → Settings → Developer settings"
 echo "  → Personal access tokens (classic) → check 'read:packages'"
 echo "  Leave blank to skip (you can add it to docker/.env later)."
 echo ""
-read -rp "  GitHub username: " GHCR_USER
-# -s: the token is not echoed to the terminal (or its scrollback)
-read -rsp "  GitHub PAT (read:packages, not shown): " GHCR_TOKEN
-echo ""
-echo ""
+while true; do
+    read -rp "  GitHub username: " GHCR_USER \
+        && read -rsp "  GitHub PAT (read:packages, not shown): " GHCR_TOKEN \
+        || { echo ""; err "no answer for the GitHub username and PAT - docker/.env not written"; exit 1; }
+    # -s above: the token is not echoed to the terminal (or its scrollback)
+    echo ""
+    echo ""
+    # One without the other is no login, and would replace a saved pair.
+    [[ -n "$GHCR_USER" && -z "$GHCR_TOKEN" ]] || [[ -z "$GHCR_USER" && -n "$GHCR_TOKEN" ]] || break
+    warn "The username and the PAT belong together: enter both, or leave both blank to"
+    if [[ -n "$OLD_GHCR_USER$OLD_GHCR_TOKEN" ]]; then
+        warn "keep the ones in the previous docker/.env."
+    else
+        warn "skip this."
+    fi
+done
 # Blank answers keep what the previous docker/.env had.
 if [[ -z "$GHCR_USER" && -z "$GHCR_TOKEN" ]]; then
     GHCR_USER="$OLD_GHCR_USER"
@@ -1148,7 +1171,13 @@ log "docker/.env written (mode 600)"
 # reset-secrets.sh removes it.
 
 # ── Render configs/postgres/init.sql (SQL needs literal passwords) ────────────
-render_postgres_init || { err "init.sql was not rendered"; exit 1; }
+if ! render_postgres_init; then
+    err "init.sql was not rendered, but docker/.env already has the new secrets. Do not run"
+    err "  this again without an argument: it would make new ones. Fix the cause, then run:"
+    err "  bash scripts/init-secrets.sh --render-postgres-init --force"
+    err "  bash scripts/init-secrets.sh --render-searxng"
+    exit 1
+fi
 
 # ── Render configs/searxng/settings.yml ──────────────────────────────────────
 render_searxng_settings || warn "SearXNG settings.yml was not rendered (see above)"
