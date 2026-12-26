@@ -190,6 +190,10 @@ ln -sfn <name> /data/models/vllm/current     # pair A slot
 bash scripts/update-system.sh model-remove <old-name>
 ```
 
+A link must stay inside `/data/models/vllm/`, the only model directory the vLLM
+containers see. The Loadout page warns before a switch when a slot holds no model they
+can load.
+
 A slot's vLLM flags in `compose.inference.yml` are written for the model it holds now
 (see the comments on `vllm-pair-a` there): a pair slot fits a pre-quantized model or a
 bf16 one of about 14B or less, `--max-model-len` (131072 for the pair slots) must not be

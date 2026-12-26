@@ -249,6 +249,9 @@
    "incompatible_with": [
     "value"
    ],
+   "model_warnings": [
+    "value"
+   ],
    "nvlink_pairs": [
     [
      "value"

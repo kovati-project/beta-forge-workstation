@@ -19,6 +19,7 @@ export const PROFILES = {
     nvlink_pairs: [[0, 3], [1, 2]],
     active: true,
     custom: false,
+    model_warnings: [],
   },
   'inference-pair-a': {
     description: 'NVLink pair A [GPU0,GPU3]: 32B-40B models, fast',
@@ -31,6 +32,7 @@ export const PROFILES = {
     nvlink_pairs: [[0, 3]],
     active: false,
     custom: false,
+    model_warnings: [],
   },
   'image-studio': {
     description: 'ComfyUI + InvokeAI on GPU 1 and 2',
@@ -43,6 +45,7 @@ export const PROFILES = {
     nvlink_pairs: [],
     active: false,
     custom: false,
+    model_warnings: [],
   },
   'my-coder-pair': {
     description: 'Custom: Huihui coder on pair B',
@@ -55,6 +58,7 @@ export const PROFILES = {
     nvlink_pairs: [[1, 2]],
     active: false,
     custom: true,
+    model_warnings: [],
   },
 };
 
