@@ -468,6 +468,11 @@ check "db: postgres: backup, stop, recreate"              prints_step postgres c
 check "db: qdrant: backup, stop, recreate"                prints_step qdrant compose.storage.yml qdrant
 check "db: dify-db: backup, stop, recreate"               prints_step dify-db compose.agentic.yml '--no-deps dify-db'
 check "db: authentik-postgres: backup, stop, recreate"    prints_step authentik-postgres compose.auth.yml '--no-deps postgres'
+# the stop may work and the recreate not: under the line and again in the summary
+for c in postgres qdrant dify-db authentik-postgres; do
+    check "db: $c: says how to recover, twice" \
+        bash -c '[ "$(grep -Fc "\`docker start $1\` brings the old container back. If compose had already created the new container, this starts that one: check \`docker logs $1\`. If it was the old one, the update is still not applied" "$0")" = 2 ]' "$WORK/out" "$c"
+done
 run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE"
 check "db: a current database is not reported as behind"  bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
 check "db: a current database prints nothing about itself" bash -c '! grep -Eq "not recreated|could not be checked" "$0"' "$WORK/out"
@@ -743,6 +748,7 @@ for unknown in STUB_NO_LABEL=1 STUB_LATEST_IMAGE=; do
     check "db: $unknown: says it could not be checked, for both" \
         bash -c '[ "$(grep -Ec "(postgres|qdrant) was not recreated \(database\), and whether it is current could not be checked" "$0")" = 2 ]' "$WORK/out"
     check "db: $unknown: gives the command"                out_has 'could not be checked. To apply after a backup: docker stop -t 60 qdrant && docker compose --env-file docker/.env -f docker/compose.storage.yml up -d qdrant'
+    check "db: $unknown: says how to recover"              out_has '`docker start qdrant` brings the old container back'
     check "db: $unknown: claims no change"                 bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
     check "db: $unknown: exits 0"                          rc_is 0
 done

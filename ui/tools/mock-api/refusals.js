@@ -326,8 +326,9 @@ export function refuseModelActivate(body) {
     }
   }
   if (!VLLM_SLOTS.includes(body?.slot)) return error(400, `Unknown slot: ${body?.slot ?? 'None'}`);
-  const models = d.vllmLocal().models.map((m) => m.name);
-  return models.includes(body?.model) ? null : error(404, `Model directory not found: ${body?.model}`);
+  const model = d.vllmLocal().models.find((m) => m.name === body?.model);
+  if (!model) return error(404, `Model directory not found: ${body?.model}`);
+  return model.warning ? error(409, model.warning) : null;
 }
 
 // DELETE /api/models/vllm/incomplete/{name}: only a partial download.

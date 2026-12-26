@@ -833,7 +833,9 @@ cd /home/kasemo/share/src/beta-workstation
 **Recreate**, one block at a time. Go on only after its `ok` line. Otherwise **STOP** and read
 `docker logs <container>`. If `up -d` failed after the `docker stop`,
 `docker start <container>` brings the old container back, as long as it has not been replaced
-yet.
+yet (if it has, this starts the new one). If there is no such container, it was removed; its
+data is kept outside it. Fix the error, then run the block again from its `docker compose`
+line, without the `docker stop`.
 
 ```bash
 healthy() {
