@@ -792,7 +792,7 @@ def _busy_detail() -> str:
 
 def _vram_reserve_per_gpu() -> float:
     """GiB per GPU that NVML never reports as free on an otherwise empty card
-    (driver and context reservation, typically 0.3-0.5 GiB on a 24 GB card)."""
+    (driver and context reservation, typically 0.3-0.5 GiB on a 24 GiB card)."""
     raw = os.environ.get("LOADOUT_VRAM_RESERVE_GB_PER_GPU", "0.5")
     try:
         return max(0.0, float(raw))
@@ -949,8 +949,11 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
     plus any other GPU gpu_assignment puts a service on (vllm-embed on GPU1 in
     inference-pair-a); see _gpu_needs for what each is asked for.
 
+    Units: every figure here is GiB (2**30 bytes), as api/gpu.py reads it from
+    NVML and as profiles.yaml states vram_required_gb, despite the `_gb` names.
+
     Headroom: the requirements in profiles.yaml are whole-card figures (48 for
-    two 24 GB cards, 96 for four), but an empty card never reports all of its
+    two 24 GiB cards, 96 for four), but an empty card never reports all of its
     memory as free. The free-memory check therefore credits
     VRAM_RESERVE_GB_PER_GPU per GPU. Without that credit those profiles pass
     the capacity check, get the running profile torn down, and then are always
@@ -960,7 +963,7 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
 
     vLLM GPUs are the exception to those whole-card figures. vLLM starts only
     if utilization x card is free, so that is the requirement there (0.82 on a
-    24 GB card is 19.7 GB, not the 22 GB an even share of 88 would ask for),
+    24 GiB card is 19.7 GiB, not the 22 GiB an even share of 88 would ask for),
     and it needs no driver reserve: see _gpu_needs.
     """
     raw = profile.get("vram_required_gb")
@@ -972,7 +975,7 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
         return None
 
     if not telemetry["available"]:
-        # Fail closed, but say why: "0.0GB free" would be a false reading.
+        # Fail closed, but say why: "0.0GiB free" would be a false reading.
         return (f"Cannot verify VRAM for '{profile_name}': GPU telemetry "
                 f"unavailable ({telemetry['error']})")
     if required is None:
@@ -997,7 +1000,7 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
         return f"GPU(s) {missing} required by '{profile_name}' are not visible"
 
     # Per GPU, not summed: a tensor-parallel group needs its share on every
-    # card, so 24 GB free on GPU0 and 20 on GPU3 is not 44 for vllm-pair-a.
+    # card, so 24 GiB free on GPU0 and 20 on GPU3 is not 44 for vllm-pair-a.
     # On vLLM GPUs the share is what vLLM itself asks for (its utilization x the
     # card); elsewhere the requirement is split evenly over exclusive_gpus
     # (they are exclusive, so the profile owns each one whole).
@@ -1008,18 +1011,18 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
         if small:
             share = max(needs[i][0] for i in small)
             return (f"Insufficient VRAM: GPU(s) {small} hold less than the "
-                    f"{share:.1f}GB per GPU that '{profile_name}' needs "
-                    f"({required:g}GB over GPUs {wanted})")
+                    f"{share:.1f}GiB per GPU that '{profile_name}' needs "
+                    f"({required:g}GiB over GPUs {wanted})")
         # Free memory now says nothing (the outgoing profile is about to go).
         return None
     short = [(g["index"], g["vram_free_gb"]) for g in gpus
              if g["vram_free_gb"] < needs[g["index"]][1]]
     if short:
-        detail = ", ".join(f"GPU{i} {free:.1f}GB free (needs {needs[i][1]:.1f})"
+        detail = ", ".join(f"GPU{i} {free:.1f}GiB free (needs {needs[i][1]:.1f})"
                            for i, free in short)
         return (f"Insufficient VRAM: {detail} for '{profile_name}' "
-                f"(vLLM GPUs: utilization x card; others: {required:g}GB over "
-                f"GPUs {wanted} less {VRAM_RESERVE_GB_PER_GPU:g}GB driver reserve each)")
+                f"(vLLM GPUs: utilization x card; others: {required:g}GiB over "
+                f"GPUs {wanted} less {VRAM_RESERVE_GB_PER_GPU:g}GiB driver reserve each)")
     return None
 
 
@@ -1620,7 +1623,9 @@ def get_status():
 
     `gpus` is always a list. `gpu_telemetry.available` is false (with `error`)
     when NVML could not be read; `gpus` is then [] because there is no data,
-    not because the hardware is idle.
+    not because the hardware is idle. Each GPU's `vram_used_gb`,
+    `vram_total_gb` and `vram_free_gb` are GiB (2**30 bytes) despite the
+    names, as is each profile's `vram_required_gb`.
     """
     # docker and NVML first, then one copy of the state: a switch that ends
     # while they answer must not leave the reply half before and half after it.

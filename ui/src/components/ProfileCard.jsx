@@ -45,11 +45,11 @@ function VramCheck({ profile, gpuMap }) {
 
   const required = profile.vram_required_gb || 0;
 
-  // Not read yet, or not readable now: not "0 GB avail".
+  // Not read yet, or not readable now: not "0 GiB avail".
   if (profile.gpus.some((gpuIdx) => !gpuMap[gpuIdx])) {
     return (
       <div className="vram-check">
-        <span className="vram-label">~{required} GB · free VRAM unknown</span>
+        <span className="vram-label">~{required} GiB · free VRAM unknown</span>
       </div>
     );
   }
@@ -61,7 +61,7 @@ function VramCheck({ profile, gpuMap }) {
   return (
     <div className={`vram-check ${hasSpace ? 'available' : 'unavailable'}`}>
       <span className="vram-label">
-        ~{required} GB · {Math.round(availableVram)} GB avail
+        ~{required} GiB · {Math.round(availableVram)} GiB avail
       </span>
       <span className="vram-check-icon">
         {hasSpace ? '✓' : '✗'}
