@@ -1872,6 +1872,8 @@ run_in "$WORK/elsewhere" '' update-system.sh images compose.webiu.yml $NOSTATE S
 check "images FILE that does not exist: fails"               rc_nonzero
 check "images FILE that does not exist: says so, lists the files" bash -c 'grep -q "No compose file docker/compose.webiu.yml" "$0" && grep -q "^  compose.webui.yml$" "$0"' "$WORK/err"
 check "images FILE that does not exist: does not say images were pulled" bash -c '! grep -q "Images pulled" "$WORK/out"'
+run_in "$WORK/elsewhere" '' update-system.sh images compose.webiu.yml compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"
+check "images with two FILEs: refused, nothing pulled"       bash -c '[ "$RC" != 0 ] && ! grep -q " pull" "$0"' "$STUB_DOCKER_LOG"
 run_in "$WORK/elsewhere" '' update-system.sh images docker/compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"
 check "images FILE: the docker/ prefix is accepted"          bash -c '[ "$RC" = 0 ] && grep -q "compose.webui.yml pull" "$0"' "$STUB_DOCKER_LOG"
 # Roll back in the UI starts the image an update left without a tag (api/stack.py).

@@ -96,8 +96,9 @@ apt_upgradable() {
     cut -d/ -f1 <<< "$out"
 }
 
-# apt_list_age: whole days since the last successful `apt update` (the stamp Ubuntu
-# writes then, else the change time of the list folder); fails when that is not known.
+# apt_list_age: whole days since `apt update` last worked (the stamp Ubuntu writes then,
+# also when only some of the sources answered), else since the list folder last changed;
+# fails when neither is known.
 APT_STATE_DIR="${APT_STATE_DIR:-/var/lib/apt}"
 apt_list_age() {
     local at
@@ -384,7 +385,9 @@ cmd_images() {
             --all-profiles) all_profiles=1 ;;
             -*) log_error "Unknown option for images: $arg"; return 1 ;;
             "") ;;
-            *) target="$arg" ;;
+            *)
+                if [ -n "$target" ]; then log_error "images takes one FILE, not '$target' and '$arg'"; return 1; fi
+                target="$arg" ;;
         esac
     done
 
