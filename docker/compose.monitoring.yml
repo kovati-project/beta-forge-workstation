@@ -7,6 +7,7 @@ services:
     image: prom/prometheus:${PROMETHEUS_TAG:-v3.16.0}
     container_name: prometheus
     restart: unless-stopped
+    mem_limit: ${PROMETHEUS_MEM_LIMIT:-4g}
     stop_grace_period: 60s  # finishes a compaction and closes the TSDB and WAL
     security_opt:
       - no-new-privileges:true
@@ -82,6 +83,7 @@ services:
     image: grafana/grafana:${GRAFANA_TAG:-13.3.2}
     container_name: grafana
     restart: unless-stopped
+    mem_limit: ${GRAFANA_MEM_LIMIT:-1g}
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -139,6 +141,7 @@ services:
     image: nvcr.io/nvidia/k8s/dcgm-exporter:3.3.6-3.4.2-ubuntu22.04
     container_name: dcgm-exporter
     restart: unless-stopped
+    mem_limit: ${DCGM_EXPORTER_MEM_LIMIT:-1g}
     # no no-new-privileges/cap_drop (#68): DCGM needs CAP_SYS_ADMIN and the
     # NVIDIA runtime hooks; accepted root exception (#43).
     ports:
@@ -173,6 +176,7 @@ services:
     image: prom/node-exporter:${NODE_EXPORTER_TAG:-v1.13.1}
     container_name: node-exporter
     restart: unless-stopped
+    mem_limit: ${NODE_EXPORTER_MEM_LIMIT:-256m}
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -222,6 +226,7 @@ services:
     image: gcr.io/cadvisor/cadvisor:${CADVISOR_TAG:-v0.55.1}
     container_name: cadvisor
     restart: unless-stopped
+    mem_limit: ${CADVISOR_MEM_LIMIT:-1g}
     # no no-new-privileges/cap_drop (#68): runs privileged to read host and
     # container metrics; accepted root exception (#43).
     ports:
@@ -270,6 +275,7 @@ services:
     image: prom/alertmanager:${ALERTMANAGER_TAG:-v0.35.1}
     container_name: alertmanager
     restart: unless-stopped
+    mem_limit: ${ALERTMANAGER_MEM_LIMIT:-512m}
     security_opt:
       - no-new-privileges:true
     cap_drop:

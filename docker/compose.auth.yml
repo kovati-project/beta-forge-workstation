@@ -7,6 +7,8 @@ services:
     image: docker.io/library/postgres:15.20-alpine
     container_name: authentik-postgres
     restart: unless-stopped
+    # 0 = no limit, on purpose for a data store (docker/.env.example, Memory limits)
+    mem_limit: ${AUTHENTIK_POSTGRES_MEM_LIMIT:-0}
     stop_grace_period: 60s  # shutdown checkpoint
     security_opt:
       - no-new-privileges:true
@@ -50,6 +52,7 @@ services:
     image: docker.io/library/redis:7.4.12-alpine
     container_name: authentik-redis
     restart: unless-stopped
+    mem_limit: ${AUTHENTIK_REDIS_MEM_LIMIT:-1g}
     stop_grace_period: 30s  # RDB save on shutdown
     security_opt:
       - no-new-privileges:true
@@ -90,6 +93,7 @@ services:
     image: beryju/authentik:${AUTHENTIK_TAG:-2025.2.4}
     container_name: authentik
     restart: unless-stopped
+    mem_limit: ${AUTHENTIK_MEM_LIMIT:-4g}
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -137,6 +141,7 @@ services:
     image: beryju/authentik:${AUTHENTIK_TAG:-2025.2.4}
     container_name: authentik-worker
     restart: unless-stopped
+    mem_limit: ${AUTHENTIK_WORKER_MEM_LIMIT:-4g}
     security_opt:
       - no-new-privileges:true
     cap_drop:

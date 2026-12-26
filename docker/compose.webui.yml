@@ -7,6 +7,7 @@ services:
     image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_TAG:-v0.13.5}
     container_name: open-webui
     restart: unless-stopped
+    mem_limit: ${OPEN_WEBUI_MEM_LIMIT:-4g}
     security_opt:
       - no-new-privileges:true
     # Still root (#43, #68): the image only takes a UID at build time (ARG UID=0),
@@ -135,6 +136,7 @@ services:
     image: searxng/searxng:${SEARXNG_TAG:-2026.11.28-d96f0ec9b}
     container_name: searxng
     restart: unless-stopped
+    mem_limit: ${SEARXNG_MEM_LIMIT:-1g}
     # The image runs granian as root unless told otherwise; its entrypoint
     # supports non-root (skips the chown and update-ca-certificates). 977 is the
     # image's searxng user. settings.yml must already exist and be readable by
