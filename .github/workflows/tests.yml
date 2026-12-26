@@ -143,6 +143,10 @@ jobs:
       - run: bash scripts/tests/test-deploy-all-args.sh
       # migrate-network.sh, pull-voice-models.sh and setup-phase08.sh; docker, sudo and wget are stubs.
       - run: bash scripts/tests/test-setup-scripts.sh
+      # install-backup-timer.sh and stage-hf-upload.sh; systemctl and docker are stubs, /etc and
+      # /data are temp directories.
+      - run: bash scripts/tests/test-install-backup-timer.sh
+      - run: bash scripts/tests/test-stage-hf-upload.sh
       # #278: validate scripts run every check and exit non-zero on failures.
       - run: bash scripts/tests/test-validate-scripts.sh
       # Phase 08 checks the storage n8n really has; docker and curl are stubs.

@@ -56,6 +56,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/healthcheck.sh": T + "test-healthcheck.sh",
     "scripts/host-consolidate-checkouts.sh": T + "test-host-consolidate-checkouts.sh",
     "scripts/init-secrets.sh": T + "test-env-file.sh",
+    "scripts/install-backup-timer.sh": T + "test-install-backup-timer.sh",
     "scripts/lib/args.sh": (T + "test-gpu-safe-start.sh", "scripts/deploy-phase03.sh"),
     "scripts/lib/boot-services.sh": T + "test-env-file.sh",
     "scripts/lib/container-helpers.sh": T + "test-script-defects.sh",
@@ -91,6 +92,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/setup-storage.sh": T + "test-script-defects.sh",
     "scripts/setup-systemd-service.sh": T + "test-script-defects.sh",
     "scripts/setup-ufw.sh": T + "test-setup-ufw.sh",
+    "scripts/stage-hf-upload.sh": T + "test-stage-hf-upload.sh",
     "scripts/start-all.sh": T + "test-gpu-safe-start.sh",
     "scripts/sync-checkpoints.sh": T + "test-script-defects.sh",
     "scripts/test-coding-agent.ps1": LM + "test_coding_agent_ps1.py",
@@ -107,6 +109,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/validate-phase11.sh": T + "test-phase-leftovers.sh",
     "scripts/validate-phase12.sh": T + "test-phase-leftovers.sh",
     "scripts/validate-phase13.sh": T + "test-phase13-networks.sh",
+    "sync-and-deploy.ps1": LM + "test_sync_and_deploy_ps1.py",
 }
 
 # Script -> why it has no test. This list only gets shorter.
@@ -115,9 +118,6 @@ UNTESTED: dict[str, str] = {
     "docker/mcp/lock.sh": "regenerates the MCP dependency locks; tests only read lock files",
     "loadout-manager/lock.sh": "CI runs it to check the locks, but no test does",
     "scripts/archive/deploy-integration-2026-11.sh": "archived one-off deploy; a test only reads its text",
-    "scripts/install-backup-timer.sh": "only its --help is run; tests stub it",
-    "scripts/stage-hf-upload.sh": "only its --help is run",
-    "sync-and-deploy.ps1": "Windows-side copy and deploy over SSH; no test",
 }
 
 
