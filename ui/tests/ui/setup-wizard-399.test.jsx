@@ -56,6 +56,20 @@ describe('Step 7: starting the chosen loadout', () => {
     expect(t.posts()).toHaveLength(1);
   });
 
+  it('asks first when the loadout has no model, also when nothing is running', async () => {
+    const warning = "vllm-huihui-fp8 has no model to load";
+    const t = await step7({
+      'GET /status': () => status({ active_profile: null }),
+      'GET /loadouts': () => ({ 'inference-huihui-fp8-dual': { ...d.loadouts()['image-studio'], model_warnings: [warning] } }),
+    });
+    await click(t.api, t.start());
+    const dialog = screen.getByRole('dialog', { name: 'Switch to "inference-huihui-fp8-dual"?' });
+    expect(dialog.textContent).toContain(warning);
+    expect(t.posts()).toHaveLength(0);
+    await click(t.api, within(dialog).getByRole('button', { name: 'Switch anyway' }));
+    expect(t.posts()).toHaveLength(1);
+  });
+
   it('asks when the status cannot be read', async () => {
     let failing = false;
     const t = await step7({ 'GET /status': () => (failing ? reply(500, { detail: 'boom' }) : status()) });
