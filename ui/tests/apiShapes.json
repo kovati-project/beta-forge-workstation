@@ -201,6 +201,7 @@
   },
   "page": "value",
   "total": "value",
+  "total_is_lower_bound": "value",
   "traces": [
    {
     "createdAt": "value",
