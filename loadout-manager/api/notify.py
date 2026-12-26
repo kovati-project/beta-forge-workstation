@@ -183,7 +183,8 @@ def webhook_config() -> Optional[Dict[str, Any]]:
 
 
 def email_config() -> Optional[Dict[str, Any]]:
-    to = [a.strip() for a in _env("ALERT_EMAIL_TO").split(",") if a.strip()]
+    # Each address once: smtplib reports refusals by address.
+    to = list(dict.fromkeys(a.strip() for a in _env("ALERT_EMAIL_TO").split(",") if a.strip()))
     host = _env("ALERT_SMTP_HOST")
     if not to and not host:
         return None
@@ -311,7 +312,7 @@ def build_json(payload: Dict[str, Any], alerts: List[Dict[str, Any]]) -> Dict[st
 
 class _Retryable(Exception):
     """Transient failure (5xx, 429, connection trouble). The text is only a class
-    name or a status code, so it is safe to log and return."""
+    name, a status code or a number of recipients, so it is safe to log and return."""
 
 
 class _Permanent(Exception):
@@ -357,12 +358,19 @@ def _send_email_blocking(cfg: Dict[str, Any], subject: str, body: str, to: List[
         smtp: smtplib.SMTP = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT_S, context=ctx)
     else:
         smtp = smtplib.SMTP(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT_S)
-    with smtp:
+    try:
         if cfg["security"] == "starttls":
             smtp.starttls(context=ctx)
         if cfg["user"]:
             smtp.login(cfg["user"], cfg["password"])
         return smtp.send_message(msg, to_addrs=to)
+    finally:
+        # Not `with smtp:`, which raises on an odd answer to QUIT: a mail that was
+        # accepted would count as failed and be sent again.
+        try:
+            smtp.quit()
+        except (smtplib.SMTPException, OSError):
+            smtp.close()
 
 
 class _Recipients:

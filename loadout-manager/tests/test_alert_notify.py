@@ -68,6 +68,7 @@ class Net:
         self.responses = []      # status codes to return in order; then 200
         self.smtp = []           # one dict per SMTP connection
         self.smtp_errors = []    # exceptions to raise from send_message, in order
+        self.quit_answer = 221   # the code answered to QUIT; None: the connection is gone
         self.smtp_refusals = []  # what send_message returns, {address: (code, text)}, in order
 
     def handler(self, request):
@@ -110,8 +111,20 @@ def notify(lm, monkeypatch, tmp_path):
         def __enter__(self):
             return self
 
-        def __exit__(self, *a):
-            return False
+        def __exit__(self, *a):     # as smtplib does it
+            if net.quit_answer is None:
+                self.close()
+            elif net.quit_answer != 221:
+                raise smtplib.SMTPResponseException(net.quit_answer, b"")
+
+        def quit(self):
+            self.rec["quit"] = True
+            if net.quit_answer is None:
+                raise smtplib.SMTPServerDisconnected("gone")
+            return net.quit_answer, b""
+
+        def close(self):
+            self.rec["closed"] = True
 
         def starttls(self, context=None):
             self.rec["starttls"] = context is not None
@@ -547,6 +560,38 @@ async def test_email_refused_for_all(notify, monkeypatch, answers, tries, error)
     result = await notify.mod.deliver(_payload(_alert()))
     assert result["email"]["ok"] is False and result["email"]["error"] == error
     assert _sent_to(notify) == [[ME, YOU]] * tries
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("answer", [421, 250, None])
+async def test_email_trouble_at_quit_does_not_send_it_again(notify, monkeypatch, answer):
+    _email_env(monkeypatch)
+    notify.net.quit_answer = answer
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert result["email"]["ok"] is True
+    assert len(notify.net.smtp) == 1
+
+
+@pytest.mark.anyio
+async def test_email_refused_for_good_on_the_retry_keeps_the_number(notify, monkeypatch):
+    _email_env(monkeypatch)
+    answers = [{YOU: (451, b"later")}, smtplib.SMTPDataError(554, b"no")]
+
+    def send(cfg, subject, body, to):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(notify.mod, "_send_email_blocking", send)
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert result["email"]["error"] == "1 of 2 recipients not reached (SMTP 554)"
+
+
+@pytest.mark.anyio
+async def test_email_address_given_twice_is_used_once(notify, monkeypatch):
+    _email_env(monkeypatch, ALERT_EMAIL_TO=f"{ME},{YOU}, {ME}")
+    await notify.mod.deliver(_payload(_alert()))
+    assert _sent_to(notify) == [[ME, YOU]]
 
 
 @pytest.mark.anyio
