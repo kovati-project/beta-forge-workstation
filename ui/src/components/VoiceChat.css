@@ -252,11 +252,6 @@
   border-color: var(--cyan);
 }
 
-.history-item.assistant {
-  background: var(--white-a04);
-  border-color: var(--border);
-}
-
 .history-item .timestamp {
   color: var(--text2);
   font-size: var(--fs-md);

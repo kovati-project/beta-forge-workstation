@@ -8,8 +8,7 @@
   border: 1px solid var(--border);
 }
 
-.platform-section.loading,
-.platform-section.empty {
+.platform-section.loading {
   text-align: center;
   color: var(--text3);
   padding: 20px;
@@ -69,19 +68,6 @@
   font-size: var(--fs-xs);
   color: var(--text2);
   font-family: 'JetBrains Mono', monospace;
-}
-
-:where(.platform-section) .detail-row .status {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-}
-
-:where(.platform-section) .status.ok {
-  color: var(--green);
-}
-
-.status.pending {
-  color: var(--text3);
 }
 
 .rerun-wizard-btn {

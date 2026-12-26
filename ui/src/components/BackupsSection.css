@@ -4,8 +4,7 @@
   gap: 12px;
 }
 
-.backups-section.loading,
-.backups-section.empty {
+.backups-section.loading {
   text-align: center;
   color: var(--text3);
   padding: 20px;
