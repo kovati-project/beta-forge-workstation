@@ -740,6 +740,20 @@ def _compose_project(compose_file: str) -> Optional[str]:
     return str(name) if name else None
 
 
+def _newer_image_command(compose_file: str, svc: str, containers: List[str]) -> str:
+    """What brings one service (and the companions recreated with it) back to the
+    newer image after a rollback left its reference on the previous one. Not
+    POST /stack/update: that pulls, but leaves a stopped service's container as it
+    is, and does not pull an image that is built on this host."""
+    try:
+        built = "build" in yaml_load.load(secrets_api.COMPOSE_DIR / compose_file)["services"][svc]
+    except (OSError, yaml.YAMLError, KeyError, TypeError):
+        built = False
+    compose = f"docker compose --env-file docker/.env -f docker/{compose_file}"
+    up = " ".join(["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc, *containers])
+    return f"{compose} {'build' if built else 'pull'} {svc} && {compose} {up}"
+
+
 _LABELS_FORMAT = ('{{index .Config.Labels "com.docker.compose.project"}}|'
                   '{{index .Config.Labels "com.docker.compose.service"}}')
 
@@ -759,9 +773,13 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
     service ran before it changed. Rollback tags the recorded id back onto the
     reference, recreates the service from it (`up -d --no-deps --force-recreate`;
     nothing is pulled) and then VERIFIES that the container is running that image
-    id. If the recreate fails, or the container ends up on a different image (the
+    id. If the recreate fails, or the new container is on a different image (the
     image reference changed since the update, for example a pin edited in
     docker/.env), the response is an error and the tag is put back as it was.
+    If the new container is not running, or its image cannot be read back, the
+    response is an error too but the reference stays on the previous image, which
+    the container was created from: putting it back would move the service to the
+    newer image at its next `up`. The message then gives the command for that.
 
     404 unknown service, or not updated by /api/stack/update, or no previous
     image recorded; 500 when looking the service up in the compose files raises
@@ -952,25 +970,29 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                        f"see the loadout-manager log." + await restore_tag())
         rc, out = await secrets_api._run(
             secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
-        if rc != 0 or not out:
+        is_running = rc == 0 and bool(out)
+        # Verify the outcome: the new container must be on the rolled-back image.
+        # `docker inspect` answers for a stopped one too.
+        created = await _running_image(container)
+        if created is not None and created[0] != image_id:
+            state = "but runs" if is_running else "and is not running, with"
             raise HTTPException(
                 status_code=502,
-                detail=f"{container} was recreated from the previous image but is not running; "
-                       f"see its logs (GET /api/operations/logs?service={container})")
-        # Verify the outcome: the running container must be on the rolled-back image.
-        running = await _running_image(container)
-        if running is None:
-            raise HTTPException(
-                status_code=502,
-                detail=f"{container} is running after the recreate, but its image could not be read "
-                       f"back, so the rollback is NOT verified")
-        if running[0] != image_id:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Rollback failed: {container} was recreated but runs image {running[0][:19]} "
-                       f"({running[1]}), not the previous image {image_id[:19]} ({image_ref}). "
+                detail=f"Rollback failed: {container} was recreated {state} image {created[0][:19]} "
+                       f"({created[1]}), not the previous image {image_id[:19]} ({image_ref}). "
                        f"The image reference compose uses no longer matches the recorded one "
                        f"(was a pin changed in docker/.env?)." + await restore_tag())
+        if not is_running or created is None:
+            # the tag stays (see the docstring of rollback_service)
+            command = _newer_image_command(compose_file, svc, [c for c, _ in follow])
+            problem = (f"{container} is running after the recreate, but its image could not be read "
+                       f"back, so the rollback is NOT verified." if is_running else
+                       f"{container} was recreated from the previous image but is not running; "
+                       f"see its logs (GET /api/operations/logs?service={container}).")
+            raise HTTPException(
+                status_code=502,
+                detail=f"{problem} {image_ref} now points at the previous image; to get the newer one "
+                       f"back, on the host, in the repository directory: {command}")
         for c_svc, c_container in follow:
             c_running = await _running_image(c_container)
             if c_running is None or c_running[0] != image_id:
