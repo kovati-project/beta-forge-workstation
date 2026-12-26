@@ -1,5 +1,6 @@
 import { KEY_SCOPES, keyAccess } from '../../utils/keyScopes';
 import { localTime } from '../../utils/localTime';
+import { Btn } from '../Btn';
 import { Unavailable } from '../Unavailable';
 
 export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) {
@@ -32,9 +33,9 @@ export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) 
           >
             {KEY_SCOPES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
           </select>
-          <button type="submit" className="btn-primary" disabled={keyFormBusy}>
+          <Btn type="submit" variant="cyan" busy={keyFormBusy}>
             {keyFormBusy ? 'Generating…' : 'Generate'}
-          </button>
+          </Btn>
         </div>
       </form>
 
@@ -55,21 +56,22 @@ export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) 
           {apiKeys.map((k) => (
             <div key={k.name} className="table-row">
               <span className="col-username">{k.name}</span>
-              <span className={`col-access access-${keyAccess(k)}`} title={k.scope ? `scope: ${k.scope}` : 'no scope (legacy key): full access'}>
+              <span className={`col-access access-${keyAccess(k)}`} data-label="Access" title={k.scope ? `scope: ${k.scope}` : 'no scope (legacy key): full access'}>
                 {keyAccess(k) === 'admin' ? 'Full access' : 'Read-only'}
               </span>
-              <span className="col-email"><code>{k.prefix}</code></span>
-              <span className="col-created">{localTime(k.created)}</span>
-              <span className="col-last">{k.last_used ? localTime(k.last_used) : 'Never'}</span>
+              <span className="col-email" data-label="Key (prefix)"><code>{k.prefix}</code></span>
+              <span className="col-created" data-label="Created">{localTime(k.created)}</span>
+              <span className="col-last" data-label="Last Used">{k.last_used ? localTime(k.last_used) : 'Never'}</span>
               <span className="col-actions">
-                <button
-                  className="btn-danger-sm"
+                <Btn
+                  variant="red"
+                  size="sm"
                   onClick={() => handleDeleteKey(k.name)}
-                  disabled={deleting.isBusy(`key:${k.name}`)}
+                  busy={deleting.isBusy(`key:${k.name}`)}
                   aria-label={`Revoke API key ${k.name}`}
                 >
                   {deleting.isBusy(`key:${k.name}`) ? 'Revoking…' : 'Revoke'}
-                </button>
+                </Btn>
               </span>
             </div>
           ))}

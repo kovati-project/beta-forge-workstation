@@ -1,3 +1,4 @@
+import { Btn } from '../Btn';
 import { EditUserForm } from './EditUserForm';
 
 // Authentik account types (#607). Delete is offered only for a person's account:
@@ -41,58 +42,59 @@ export function UsersTable({ users, groups, groupsReason, deleting, actions }) {
               <AccountBadge type={user.type} />
               {user.is_active === false && <>{' '}<span className="account-badge inactive">deactivated</span></>}
             </span>
-            <span className="col-email">{user.email || 'N/A'}</span>
-            <span className="col-role">
+            <span className="col-email" data-label="Email">{user.email || 'N/A'}</span>
+            <span className="col-role" data-label="Role">
               <span className={`role-badge ${user.is_superuser ? 'admin' : 'user'}`}>
                 {user.is_superuser ? 'admin' : 'user'}
               </span>
             </span>
-            <span className="col-groups">
+            <span className="col-groups" data-label="Groups">
               {(user.group_names || []).length === 0
                 ? <span className="muted">—</span>
                 : user.group_names.map(g => <span key={g} className="group-chip">{g}</span>)}
             </span>
-            <span className="col-created">{user.date_joined ? new Date(user.date_joined).toLocaleDateString() : '—'}</span>
-            <span className="col-last">{user.last_login ? new Date(user.last_login).toLocaleString() : 'Never'}</span>
+            <span className="col-created" data-label="Created">{user.date_joined ? new Date(user.date_joined).toLocaleDateString() : '—'}</span>
+            <span className="col-last" data-label="Last Login">{user.last_login ? new Date(user.last_login).toLocaleString() : 'Never'}</span>
             <span className="col-actions">
-              <button
-                className="btn-secondary-sm"
+              <Btn
+                size="sm"
                 onClick={() => (editUser?.pk === user.pk ? closeEditUser() : startEditUser(user))}
                 title="Edit user"
               >
                 {editUser?.pk === user.pk ? 'Cancel' : 'Edit'}
-              </button>
+              </Btn>
               {user.is_superuser ? (
-                <button
-                  className="btn-secondary-sm"
+                <Btn
+                  size="sm"
                   onClick={() => handleRoleChange('demote', user)}
-                  disabled={deleting.isBusy(`role:${user.pk}`)}
+                  busy={deleting.isBusy(`role:${user.pk}`)}
                   title="Remove admin rights"
                   aria-label={`Demote ${user.username}`}
                 >
                   {deleting.isBusy(`role:${user.pk}`) ? 'Demoting…' : 'Demote'}
-                </button>
+                </Btn>
               ) : (
-                <button
-                  className="btn-secondary-sm"
+                <Btn
+                  size="sm"
                   onClick={() => handleRoleChange('promote', user)}
-                  disabled={deleting.isBusy(`role:${user.pk}`)}
+                  busy={deleting.isBusy(`role:${user.pk}`)}
                   title="Make admin"
                   aria-label={`Promote ${user.username}`}
                 >
                   {deleting.isBusy(`role:${user.pk}`) ? 'Promoting…' : 'Promote'}
-                </button>
+                </Btn>
               )}
               {PERSON_TYPES.includes(user.type) && (
-                <button
-                  className="btn-danger-sm"
+                <Btn
+                  variant="red"
+                  size="sm"
                   onClick={() => handleDeleteUser(user.pk || user.id, user.username)}
-                  disabled={deleting.isBusy(`user:${user.pk || user.id}`)}
+                  busy={deleting.isBusy(`user:${user.pk || user.id}`)}
                   title="Delete user"
                   aria-label={`Delete user ${user.username}`}
                 >
                   {deleting.isBusy(`user:${user.pk || user.id}`) ? 'Deleting…' : 'Delete'}
-                </button>
+                </Btn>
               )}
             </span>
           </div>

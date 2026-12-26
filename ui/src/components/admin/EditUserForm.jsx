@@ -1,3 +1,4 @@
+import { Btn } from '../Btn';
 import { GroupPicker } from './GroupPicker';
 
 export function EditUserForm({ user, groups, groupsReason, actions }) {
@@ -33,9 +34,9 @@ export function EditUserForm({ user, groups, groupsReason, actions }) {
           onChange={sel => setEditUser(v => ({ ...v, groups: sel }))}
         />
       </fieldset>
-      <button type="submit" className="btn-primary" disabled={editBusy}>
+      <Btn type="submit" variant="cyan" busy={editBusy}>
         {editBusy ? 'Saving…' : 'Save'}
-      </button>
+      </Btn>
     </form>
   );
 }

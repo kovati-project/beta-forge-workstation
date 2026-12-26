@@ -36,6 +36,11 @@
   cursor: pointer;
 }
 
+/* .rh-range clips what is drawn outside a button: the focus ring goes inside. */
+.rh-range-btn:focus-visible {
+  outline-offset: -2px;
+}
+
 .rh-range-btn:last-child {
   border-right: none;
 }

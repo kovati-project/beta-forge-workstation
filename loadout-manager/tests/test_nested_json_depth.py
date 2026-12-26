@@ -104,6 +104,16 @@ def test_tool_arguments_at_the_limit_reach_the_tool(lm, model):
     assert "services must be" in action["result"]["error"]
 
 
+@pytest.mark.parametrize("depth", [LIMIT + 1, 500])
+def test_deep_object_tool_arguments_are_a_tool_error(lm, model, depth):
+    """Arguments sent as an object, not a string, are held to the same limit."""
+    args = json.loads(args_of_depth(depth))
+    model.script += [_tool_turn("create_loadout", args), {"content": "done"}]
+    r = lm.client.post("/api/assistant/chat", json=CHAT)
+    assert r.status_code == 200, r.text
+    assert REFUSAL in json.loads(model.seen[-1][-1]["content"])["error"]
+
+
 @pytest.mark.parametrize("depth", [500, 2000])
 def test_a_deep_model_message_outside_the_arguments_is_502(lm, model, depth):
     model.script += [_tool_turn("get_status", "{}", extra=nested_value(depth))]
