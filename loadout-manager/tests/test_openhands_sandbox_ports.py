@@ -106,7 +106,7 @@ def test_the_firewall_port_table_opens_no_sandbox_port():
     script = (REPO / "scripts" / "setup-ufw.sh").read_text(encoding="utf-8")
     table = re.search(r"<<'EOF' \|\| true\n(.*?)\nEOF\n", script, re.S).group(1)
     rows = [line.split() for line in table.splitlines() if line.strip() and not line.startswith("#")]
-    assert len(rows) > 10
+    assert ["edge", "443"] in [row[:2] for row in rows]  # the table was found and parsed
     for row in rows:
         low, _, high = row[1].partition(":")
         if row[2] == "tcp":

@@ -673,7 +673,7 @@ if [ "$ENV_WRITE_PENDING" -eq 1 ]; then
 fi
 
 echo ""
-echo -e "Check Grafana dashboards at ${BLUE}http://${WORKSTATION_HOST}:3001${NC}"
+echo -e "Check Grafana dashboards at ${BLUE}https://ai.local/grafana/${NC}"
 echo -e "View Authentik admin at ${BLUE}http://${WORKSTATION_HOST}:9080/if/admin/${NC}"
 
 # Exit with appropriate code

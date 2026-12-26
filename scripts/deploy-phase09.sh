@@ -23,7 +23,6 @@ Environment:
   DB_WAIT_TIMEOUT        seconds to wait for the databases to be healthy
                          (default: PHASE09_PG_TIMEOUT)
   DISABLED_SERVICES      langfuse in it: not started (default: docker/.env)
-  WORKSTATION_HOST       address printed for the services (default: docker/.env)
   REMOVE_ORPHAN_FORCE=1  also remove such a container while it is running
 USAGE
 }
@@ -32,7 +31,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/langfuse-salt.sh
@@ -332,7 +330,7 @@ echo "   It does not read the collections of step 2: add documents to a knowledg
 echo "   Workspace → Knowledge."
 echo ""
 echo "4. Access services:"
-echo "   MinIO Console: http://${WORKSTATION_HOST}:9001 (admin / see docker/.env MINIO_ROOT_PASSWORD)"
+echo "   MinIO Console: https://ai.local/minio/ (port 9001 is loopback only; admin / see docker/.env MINIO_ROOT_PASSWORD)"
 echo "   Qdrant API: http://localhost:6333/docs (loopback only; SSH tunnel from a client)"
 echo "   Langfuse: https://langfuse.ai.local (port 3002 is loopback only; sign-up is off, see docs/runbooks/caddy-subpaths.md)"
 echo ""

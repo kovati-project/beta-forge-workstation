@@ -149,7 +149,7 @@ Open `http://<workstation>:8800` → Monitor panel.
 Verify:
 - GPU Telemetry: all 4 GPU cards show temp, VRAM used, utilization
 - System Metrics: CPU heatmap active, RAM reading correct (~12 GB used)
-- Grafana at `:3001` — GPU dashboard shows training spike in steps 1–20
+- Grafana at `https://ai.local/grafana/` — GPU dashboard shows training spike in steps 1–20
 - Prometheus at `:9091/targets` — all scrape targets healthy
 
 ---

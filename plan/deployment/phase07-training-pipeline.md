@@ -46,7 +46,7 @@ JupyterLab reserves GPU0, so it is started only when the active loadout leaves G
 URLs:
 ```
 Label Studio  → https://ai.local/label-studio/  (admin@local.dev, LABEL_STUDIO_PASSWORD in docker/.env)
-JupyterLab    → http://10.10.10.2:8888/jupyter/ (JUPYTER_TOKEN in docker/.env)
+JupyterLab    → https://ai.local/jupyter/ (JUPYTER_TOKEN in docker/.env)
 ```
 
 ---

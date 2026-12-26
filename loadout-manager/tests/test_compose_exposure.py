@@ -131,10 +131,7 @@ ALL_INTERFACES = {
     ("compose.loadout.yml", "loadout-manager"): {"8800"},
     # still on all interfaces, not yet moved behind Caddy (#213, #68); bind them to
     # loopback and take them out of this list when they are
-    ("compose.monitoring.yml", "grafana"): {"3001"},
-    ("compose.storage.yml", "minio"): {"9000", "9001"},
-    ("compose.training.yml", "label-studio"): {"8081"},
-    ("compose.training.yml", "jupyterlab"): {"8888"},
+    ("compose.storage.yml", "minio"): {"9000"},          # the S3 API has no Caddy route
     ("compose.webui.yml", "open-webui"): {"3000"},
 }
 
@@ -178,6 +175,20 @@ def test_caddy_reaches_dify_web_by_container_name():
     caddyfile = (DOCKER.parent / "configs" / "caddy" / "Caddyfile.security").read_text(encoding="utf-8")
     assert "reverse_proxy dify-web:3000" in caddyfile
     assert ":3010" not in caddyfile
+
+
+# #68: Caddy serves these under https://ai.local/, and they already write that address into
+# their pages. From another machine there is no way in but Caddy, so its route must be there.
+@pytest.mark.parametrize("compose,name,mapping,upstream", [
+    ("compose.monitoring.yml", "grafana", "127.0.0.1:3001:3000", "grafana:3000"),
+    ("compose.storage.yml", "minio", "127.0.0.1:9001:9001", "minio:9001"),
+    ("compose.training.yml", "label-studio", "127.0.0.1:8081:8080", "label-studio:8080"),
+    ("compose.training.yml", "jupyterlab", "127.0.0.1:8888:8888", "jupyterlab:8888"),
+])
+def test_web_pages_behind_caddy_publish_on_loopback_only(compose, name, mapping, upstream):
+    assert mapping in _published(compose)[name]
+    caddyfile = (DOCKER.parent / "configs" / "caddy" / "Caddyfile.security").read_text(encoding="utf-8")
+    assert f"reverse_proxy {upstream}" in caddyfile
 
 
 # #474: both have a login, but an unclaimed one (n8n without an owner, open Langfuse sign-up)

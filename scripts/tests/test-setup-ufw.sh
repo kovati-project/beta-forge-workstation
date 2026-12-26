@@ -291,13 +291,13 @@ services:
       - "3000:8080"
   grafana:
     ports:
-      - "3001:3000"
+      - "9000:3000"
     networks:
       n:
         aliases: [graphs, dash.board]
   minio:
     ports:
-      - "9001:9001"
+      - "443:9001"
     command:
       - prometheus-alias
 networks:
@@ -315,11 +315,11 @@ T_COMPOSE="$NAMES" T_CADDY="$WORK/Caddyfile-names" STUB_UID=0 STUB_UFW_STATUS="$
 check "check finds a port Caddy fronts by a network alias" has "$WORK/check-names.out" "Caddy fronts loadout-manager-caddy:8800"
 check "...by container_name" has "$WORK/check-names.out" "Caddy fronts webui-1:8080"
 check "...by an alias in [a, b] form" has "$WORK/check-names.out" "Caddy fronts dash.board:3000"
-check "...and takes no other list for aliases" hasnt "$WORK/check-names.out" "EXPOSED  9001/tcp"
+check "...and takes no other list for aliases" hasnt "$WORK/check-names.out" "EXPOSED  443/tcp"
 sed 's/dash\.board/dashXboard/; s/:8800/:8801/' "$WORK/Caddyfile-names" > "$WORK/Caddyfile-other"
 T_COMPOSE="$NAMES" T_CADDY="$WORK/Caddyfile-other" STUB_UID=0 STUB_UFW_STATUS="$GOOD" \
     run_script "$WORK/check-other.out" --check --allow-from "$CIDR"
-check "check wants the whole name" hasnt "$WORK/check-other.out" "EXPOSED  3001/tcp"
+check "check wants the whole name" hasnt "$WORK/check-other.out" "EXPOSED  9000/tcp"
 check "check wants the same port" hasnt "$WORK/check-other.out" "EXPOSED  8800/tcp"
 # the repo's own files: the Loadout Manager is behind Caddy and published
 T_COMPOSE="$HERE/../../docker" T_CADDY="$HERE/../../configs/caddy/Caddyfile.security" STUB_UID=0 STUB_UFW_STATUS="$GOOD" \
