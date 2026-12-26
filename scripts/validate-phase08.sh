@@ -86,7 +86,7 @@ opted_out mcp-browser || check "MCP browser: initialize with the token works, wi
 if container_running mcp-code-exec; then
     check "MCP code-exec: initialize with the token works, without it 401 (3102, not published)" "mcp_auth_init mcp-code-exec 3102"
 else
-    echo "  - MCP code-exec disabled (compose profile code-exec), not checked"
+    echo "  - MCP code-exec is not running, not checked (it is off unless deployed with ENABLE_MCP_CODE_EXEC=1)"
 fi
 
 # Docker compose validation

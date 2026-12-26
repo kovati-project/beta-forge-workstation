@@ -338,9 +338,9 @@ export function systemHistory(range = '1h', now = Date.now()) {
 // ── alerts (api/alerts.py, api/notify.py) ───────────────────────────────────
 
 export const alerts = () => [
-  { name: 'GPUHighTemperature', severity: 'warning', summary: 'GPU 1 temperature above 83C', description: 'GPU 1 has been above 83 °C for 5 minutes (currently 86 °C).', instance: 'dcgm-exporter:9400', starts_at: '2026-11-29T09:14:05Z' },
-  { name: 'FilesystemCritical', severity: 'critical', summary: 'Filesystem above 90%', description: '/data is 91% full', instance: 'node-exporter:9100', starts_at: '2026-11-29T07:02:41Z' },
-  { name: 'ContainerRestarting', severity: 'info', summary: 'langfuse-worker restarted', description: 'langfuse-worker restarted 3 times in 15 minutes', instance: 'cadvisor:8080', starts_at: '2026-11-29T10:40:00Z' },
+  { name: 'GPUHighTemperature', severity: 'warning', summary: 'GPU 1 temperature above 83C', description: 'GPU 1 has been above 83 °C for 5 minutes (currently 86 °C).', instance: 'dcgm-exporter:9400', starts_at: '2026-11-29T09:14:05Z', source: 'alertmanager' },
+  { name: 'FilesystemCritical', severity: 'critical', summary: 'Filesystem above 90%', description: '/data is 91% full', instance: 'node-exporter:9100', starts_at: '2026-11-29T07:02:41Z', source: 'alertmanager' },
+  { name: 'ContainerRestarting', severity: 'info', summary: 'langfuse-worker restarted', description: 'langfuse-worker restarted 3 times in 15 minutes', instance: 'cadvisor:8080', starts_at: '2026-11-29T10:40:00Z', source: 'alertmanager' },
 ];
 
 export const alertHistory = () => ({

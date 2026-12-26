@@ -53,6 +53,16 @@
 #                        (default false). Read from docker/.env; an exported
 #                        variable wins. Any other value than true/false/1/0 marks
 #                        the run FAILED. Mode 'datasets' archives it regardless.
+#
+# Order in mode 'all' with datasets included: the core archives, the manifest,
+# the MinIO sync and the pruning of old runs all finish before the datasets are
+# archived, so a slow or failed datasets archive (it can take hours; the timer
+# allows 6 h) costs none of them. Until the archive is made and verified, the
+# manifest reads as "incomplete" to the API and health checks, not as a success.
+# The manifest is then written again and the
+# datasets archive and the new manifest are copied to MinIO. A failed datasets
+# step (or an invalid setting) still ends in exit 1 but does not stop the
+# pruning; in mode 'datasets', where it is the whole run, it does.
 
 set -Eeuo pipefail
 
@@ -80,6 +90,11 @@ FAILED=()
 SKIPPED=()
 COPIES=()   # "<archive> <- volume <name>" where one source has several volumes
 CREATED=0
+# The datasets step of mode 'all', which runs after everything else (see below)
+DATASETS_PENDING=""   # the manifest's Skipped line while the archive is not made yet
+DATASETS_STEP=""      # "archive", "upload" or "report" while that step runs; read by on_exit
+DATASETS_INVALID=0    # 1: BACKUP_INCLUDE_DATASETS has an unusable value
+DATASETS_CONTAINER="ai-backup-datasets-$DATE-$$"
 # Why this run has no docker-env, for the manifest's Secrets note
 case "$BACKUP_MODE" in
     all|configs) NO_ENV_COPY="the run stopped before copying it" ;;
@@ -101,7 +116,8 @@ Usage: bash scripts/backup.sh [all|volumes|configs|models|datasets]   (default: 
   datasets $DATA_ROOT/datasets only (large)
 
 BACKUP_INCLUDE_DATASETS=true (in docker/.env; default false) makes 'all' archive
-$DATA_ROOT/datasets too.
+$DATA_ROOT/datasets too, last: after the manifest, the MinIO sync and the pruning
+of old runs, none of which a failed datasets archive undoes (it still exits 1).
 
 BACKUP_PROMETHEUS=1 also archives the Prometheus TSDB (skipped by default: it
 is the bulk of every nightly backup, and a tar of a live TSDB is not
@@ -191,7 +207,7 @@ fi
 # line) = "fail". It is written on every exit path past this point.
 manifest="$BACKUP_DIR/MANIFEST.txt"
 MANIFEST_WRITTEN=0
-write_manifest() {
+manifest_body() {
     {
         echo "# Backup Manifest"
         echo "Date: $(date)"
@@ -208,10 +224,11 @@ write_manifest() {
             echo "# Use the volume steps under Restore Instructions, with <file> = <name>.<volume>."
             printf '%s\n' "${COPIES[@]}"
         fi
-        if [ "${#SKIPPED[@]}" -gt 0 ]; then
+        if [ "${#SKIPPED[@]}" -gt 0 ] || [ -n "$DATASETS_PENDING" ]; then
             echo ""
             echo "## Skipped (not a failure)"
-            printf '%s\n' "${SKIPPED[@]}"
+            if [ "${#SKIPPED[@]}" -gt 0 ]; then printf '%s\n' "${SKIPPED[@]}"; fi
+            if [ -n "$DATASETS_PENDING" ]; then echo "$DATASETS_PENDING"; fi
         fi
         if [ "${#FAILED[@]}" -gt 0 ]; then
             echo ""
@@ -236,7 +253,15 @@ write_manifest() {
         echo "# The archives (n8n, authentik, databases) hold credentials. Treat the whole"
         echo "# run as secret: do not copy it to shared or unencrypted storage."
         echo ""
-        echo "## Restore Instructions"
+        # The API and health checks (loadout-manager/api/backup.py) count a run as a
+        # success only with this exact heading, else as incomplete. So while the
+        # datasets are owed it is worded differently: a run killed outright then
+        # (power loss, OOM, SIGKILL) never reads as a success.
+        if [ -n "$DATASETS_PENDING" ]; then
+            echo "## Restore steps (run NOT finished: the datasets are still owed)"
+        else
+            echo "## Restore Instructions"
+        fi
         echo "# Work from a root shell (sudo -i): the run directory of a nightly backup is root-owned"
         echo "# (mode 700), and tar -p restores the archived owners and modes. Run every restore"
         echo "# command below from inside this backup directory (the one that holds MANIFEST.txt):"
@@ -297,14 +322,57 @@ write_manifest() {
         echo "# is lost) and extract over it: files with the same path are overwritten by their"
         echo "# backed-up version. Members are full paths without the leading / (${DATA_ROOT#/}/checkpoints/...):"
         echo "tar xpzf recent-checkpoints.tar.gz -C /"
-    } > "$manifest"
+    }
+}
+
+write_manifest() {
+    manifest_body > "$manifest"
     MANIFEST_WRITTEN=1
+}
+
+# Replace a manifest that is already in place, and only by a complete one. The
+# datasets step needs this: the disk it may have filled must not cost the core
+# backup its manifest, as writing over the file would.
+update_manifest() {
+    local tmp="$BACKUP_DIR/.MANIFEST.txt.new" body
+    body=$(manifest_body)
+    if printf '%s\n' "$body" > "$tmp" && mv -f "$tmp" "$manifest"; then
+        return 0
+    fi
+    rm -f "$tmp" || true
+    log_error "Could not update $manifest; it still describes the run before the datasets step ended"
+    return 1
+}
+
+# The script stopped (timeout, Ctrl-C, an unexpected error) while the datasets
+# were still owed: before their step or during it. The core backup and its
+# manifest stay; the datasets are marked FAILED.
+abort_datasets_step() {
+    local name=datasets
+    trap '' INT TERM    # a second signal must not stop the cleanup
+    if [ "$DATASETS_STEP" = "upload" ] || [ "$DATASETS_STEP" = "report" ]; then
+        name=datasets-minio-sync
+    else
+        # The container runs under dockerd and would go on filling the disk
+        docker kill "$DATASETS_CONTAINER" >/dev/null 2>&1 || true
+        rm -f "$BACKUP_DIR/datasets.tar.gz.partial"
+    fi
+    log_error "backup.sh stopped before the datasets step finished ($name marked FAILED)"
+    DATASETS_PENDING=""
+    [[ " ${FAILED[*]} " == *" $name "* ]] || FAILED+=("$name")
+    update_manifest || true
+    # A cut-off upload can leave a shorter object under the archive's name. Done
+    # last, so a MinIO that hangs cannot keep the failure out of the manifest.
+    if [ "$DATASETS_STEP" = "upload" ]; then
+        docker exec "$MINIO_CONTAINER" mc rm --force "local/backups/$DATE/datasets.tar.gz" >/dev/null 2>&1 || true
+    fi
 }
 
 # If anything aborts the script from here on (an unexpected error under set -e,
 # SIGTERM from systemd, Ctrl-C), remove the archive that was being written and
 # still leave a MANIFEST.txt marking the run FAILED, so a partial run never
-# looks like a good backup and retention never runs.
+# looks like a good backup and retention never runs. Once the manifest is written,
+# only the datasets of mode 'all' can still be left undone.
 IN_PROGRESS=""
 ERR_LINE=""
 on_exit() {
@@ -318,6 +386,9 @@ on_exit() {
         fi
         FAILED+=("aborted")
         write_manifest || log_error "Could not write $manifest"
+    elif [ -n "$DATASETS_PENDING$DATASETS_STEP" ]; then
+        [ "$rc" -eq 0 ] && rc=1
+        abort_datasets_step
     fi
     exit "$rc"
 }
@@ -333,9 +404,11 @@ echo ""
 
 # Verify a freshly written archive is a readable gzip stream; drop it if not,
 # so a truncated file (disk full, killed tar) never looks like a good backup.
+# The optional third argument is the name a good archive is then renamed to.
 finish_archive() {
     local file=$1
     local name=$2
+    local dest=${3:-}
     local size err
 
     if ! err=$(gzip -t "$file" 2>&1); then
@@ -345,6 +418,10 @@ finish_archive() {
         IN_PROGRESS=""
         FAILED+=("$name")
         return 0
+    fi
+    if [ -n "$dest" ]; then
+        mv -f "$file" "$dest"
+        file=$dest
     fi
     IN_PROGRESS=""
 
@@ -422,6 +499,35 @@ tar_in_container() {
     fi
 
     finish_archive "$file" "$name"
+}
+
+# The datasets archive of mode 'all'. It differs from tar_in_container because it
+# runs for hours after the manifest is written: it is written under a .partial
+# name, so not even SIGKILL leaves a half file that looks like the archive, and
+# docker runs in the background, because bash handles a signal at once only while
+# it waits (a foreground `docker run` would hold the TERM trap until it ended).
+backup_datasets_last() {
+    local file="$BACKUP_DIR/datasets.tar.gz"
+    local partial="$file.partial"
+    local rc=0
+
+    log_step "Backing up: datasets..."
+    IN_PROGRESS=$partial
+    docker run --rm --name "$DATASETS_CONTAINER" \
+        -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)" \
+        -v "$DATA_ROOT/datasets":/source:ro \
+        -v "$BACKUP_DIR":/backup \
+        alpine sh -c "$TAR_IN_CONTAINER_SH" sh "datasets.tar.gz.partial" &
+    wait "$!" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        log_error "Failed to backup: datasets"
+        rm -f "$partial"
+        IN_PROGRESS=""
+        FAILED+=("datasets")
+        return 0
+    fi
+
+    finish_archive "$partial" "datasets" "$file"
 }
 
 # Does a container with exactly this name exist, in any state? The list is
@@ -867,12 +973,13 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "models" ]; then
     echo ""
 fi
 
-# Datasets (large, off by default). Archived last, so that a disk they fill up
-# does not cost the other archives. Read as root in a container, like the service
+# Datasets (large, off by default). Read as root in a container, like the service
 # directories: Label Studio and JupyterLab write there under their own users.
+# In mode 'all' only the setting is judged here; the archive is made at the very
+# end of the script, so that neither the time it takes nor the disk it fills
+# costs the rest of the backup.
 DATASETS_STATUS=""   # reported in the summary; empty = the mode is not about them
 if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "datasets" ]; then
-    echo -e "${BLUE}Datasets:${NC}"
     include=true
     if [ "$BACKUP_MODE" = "all" ]; then
         env_rc=0
@@ -887,10 +994,17 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "datasets" ]; then
             *) include=invalid ;;
         esac
         [ "$env_rc" -eq 0 ] || include=invalid
+        if [ "$include" = true ] && [ -d "$DATA_ROOT/datasets" ]; then
+            include=last
+            DATASETS_PENDING="SKIPPED datasets: archived after the rest of the backup and not finished when this was written; if this line is still here after the run ended, the datasets step never finished"
+        fi
     fi
 
+    if [ "$include" != last ]; then echo -e "${BLUE}Datasets:${NC}"; fi
     case "$include" in
+        last) ;;
         true)
+            # mode 'datasets', or 'all' with no directory (recorded as skipped)
             backup_service_dir "$DATA_ROOT/datasets" "datasets"
             if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
                 DATASETS_STATUS="included (datasets.tar.gz)"
@@ -906,16 +1020,18 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "datasets" ]; then
         *)
             DATASETS_STATUS="NOT included (BACKUP_INCLUDE_DATASETS is invalid)"
             log_error "BACKUP_INCLUDE_DATASETS must be true or false (docker/.env or the environment): datasets NOT backed up"
-            FAILED+=("datasets")
+            DATASETS_INVALID=1
             ;;
     esac
-    echo ""
+    if [ "$include" != last ]; then echo ""; fi
 fi
 
+# Judged on the core backup alone: datasets still to come do not count
 if [ "$CREATED" -eq 0 ] && [ "${#FAILED[@]}" -eq 0 ]; then
     log_error "Nothing was backed up (mode: $BACKUP_MODE) — every source was missing"
     FAILED+=("nothing-backed-up")
 fi
+if [ "$DATASETS_INVALID" -eq 1 ]; then FAILED+=("datasets"); fi
 
 # Generate backup manifest (before the MinIO sync so it is mirrored too)
 write_manifest
@@ -927,7 +1043,14 @@ write_manifest
 # in the container's writable layer, doubling the disk a large run needs.
 # The MinIO password is never read or printed here; mc uses its saved alias.
 MINIO_CONTAINER="${MINIO_CONTAINER:-minio}"
+MINIO_AVAILABLE=0   # the sync can be tried (the datasets step uses it again)
 MINIO_SYNCED=0
+
+# Stream one file of this run into MinIO
+minio_upload() {
+    docker exec -i "$MINIO_CONTAINER" mc pipe "local/backups/$DATE/$(basename "$1")" < "$1"
+}
+
 echo -e "${BLUE}MinIO Sync:${NC}"
 if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
     log_warn "BACKUP_ONLY_VOLUMES is set (skipping MinIO sync)"
@@ -938,12 +1061,13 @@ elif ! docker exec "$MINIO_CONTAINER" mc ls local &>/dev/null; then
     log_warn "MinIO alias 'local' is not configured in '$MINIO_CONTAINER' (skipping sync; run scripts/setup-minio-buckets.sh)"
 else
     log_step "Syncing backup to MinIO..."
+    MINIO_AVAILABLE=1
     minio_failed=()
     for f in "$BACKUP_DIR"/*; do
         [ -f "$f" ] || continue
         # Secrets stay out of the object store (see the manifest's Secrets note)
         [ "$(basename "$f")" = "docker-env" ] && continue
-        if ! docker exec -i "$MINIO_CONTAINER" mc pipe "local/backups/$DATE/$(basename "$f")" < "$f"; then
+        if ! minio_upload "$f"; then
             log_error "  MinIO upload failed: $(basename "$f")"
             minio_failed+=("$(basename "$f")")
         fi
@@ -964,12 +1088,14 @@ echo ""
 
 # Cleanup old local backups (keep last 30 days). Only timestamped run
 # directories directly under BACKUP_ROOT are eligible, and nothing is pruned
-# when this run failed (don't trade good old backups for a bad new one).
+# when this run failed (don't trade good old backups for a bad new one). The
+# optional datasets of mode 'all' are not part of that: keeping every old run
+# because of them would leave a full disk full.
 echo -e "${BLUE}Cleanup:${NC}"
 RUN_DIR_GLOB='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
 if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
     log_warn "BACKUP_ONLY_VOLUMES is set (skipping pruning)"
-elif [ "${#FAILED[@]}" -eq 0 ]; then
+elif [ "$((${#FAILED[@]} - DATASETS_INVALID))" -eq 0 ]; then
     log_step "Removing backups older than 30 days..."
     # -mindepth 1: never BACKUP_ROOT itself; -name: only <YYYYmmdd-HHMMSS> run
     # directories; never this run's directory.
@@ -1022,6 +1148,41 @@ else
 fi
 
 echo ""
+
+# Datasets of mode 'all', the second step: everything above is complete and on
+# disk (and in MinIO), so whatever happens here costs only the datasets.
+if [ -n "$DATASETS_PENDING" ]; then
+    echo -e "${BLUE}Datasets:${NC}"
+    DATASETS_STEP=archive
+    backup_datasets_last
+    DATASETS_PENDING=""
+    if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
+        DATASETS_STATUS="included (datasets.tar.gz)"
+    else
+        DATASETS_STATUS="NOT included (see the skipped or failed list)"
+    fi
+    update_manifest || FAILED+=("manifest")
+
+    if [ "$MINIO_AVAILABLE" -eq 1 ]; then
+        if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
+            DATASETS_STEP=upload
+            if ! minio_upload "$BACKUP_DIR/datasets.tar.gz"; then
+                log_error "  MinIO upload failed: datasets.tar.gz (local backup is intact)"
+                FAILED+=("datasets-minio-sync")
+                update_manifest || true
+            fi
+        fi
+        # Last, so that the copy in MinIO says how the datasets step went
+        DATASETS_STEP=report
+        if ! minio_upload "$manifest"; then
+            log_error "  MinIO upload failed: MANIFEST.txt"
+            [[ " ${FAILED[*]} " == *" datasets-minio-sync "* ]] || FAILED+=("datasets-minio-sync")
+            update_manifest || true
+        fi
+    fi
+    DATASETS_STEP=""
+    echo ""
+fi
 
 # Summary
 total_size=$(du -sh "$BACKUP_DIR" | cut -f1)

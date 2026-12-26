@@ -65,7 +65,7 @@ test('the mock API sends its times with a zone', async () => {
     else if (value && typeof value === 'object') Object.entries(value).forEach(([k, v]) => collect(v, k));
   };
   for (const path of ['/api/operations/health', '/api/operations/services', '/api/operations/diagnostics',
-    '/api/storage/summary', '/api/storage/detail', '/api/storage/buckets']) {
+    '/api/storage/summary', '/api/storage/detail?type=minio&name=datasets', '/api/storage/buckets']) {
     const before = times.length;
     collect(JSON.parse((await api.handle('GET', path)).text), '');
     assert.ok(times.length > before, `${path} sends a time`);
