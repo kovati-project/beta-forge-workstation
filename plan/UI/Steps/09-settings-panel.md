@@ -4,6 +4,11 @@
 
 ---
 
+> **Design spec, not the current API** (checked 2026-12-25):
+> `/api/auth/users` was removed, the jumpbox IP setting is gone and
+> the backup schedule cannot be changed through the API.
+> See [Routes as built](10-backend-api.md#routes-as-built).
+
 ## 1. Purpose
 
 The Settings panel is where the operator configures and maintains the platform infrastructure itself — not individual service behavior. It covers:

@@ -467,7 +467,7 @@ echo "set -u: setup-systemd-service.sh"
 urun setup-systemd-notroot;          check "not root" ran 1 "must be run as root"
 urun setup-systemd-service;          check "no SUDO_USER, HOME or USER (a unit, cron)" ran 0 "Setup Complete"
 check "...renders the unit for whoami" grep -qx "User=$(id -un)" "$WORK/units/ai-workstation.service"
-urun setup-systemd-service SUDO_USER=root BACKUP_ONCALENDAR=hourly -- --help
+urun setup-systemd-service SUDO_USER=root BACKUP_ONCALENDAR=hourly
 check "SUDO_USER and BACKUP_ONCALENDAR" ran 0 "daily at hourly"
 for s in start-all healthcheck backup; do
     mv "$T/scripts/$s.sh" "$WORK/aside"

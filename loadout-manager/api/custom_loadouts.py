@@ -201,7 +201,11 @@ def _all_encodable(*values) -> bool:
 
 def _label(value) -> str:
     """``value`` as text that a response can always carry."""
-    return str(value).encode("utf-8", "backslashreplace").decode("utf-8")
+    try:
+        text = str(value)
+    except ValueError:      # an integer past Python's digit limit (hex in YAML)
+        text = hex(value)[:40] + "..."
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _profile_gpus(p: Dict) -> Set[str]:
@@ -372,11 +376,35 @@ def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
     return specs
 
 
+class _Dumper(yaml.SafeDumper):
+    pass
+
+
+def _represent_int(dumper: yaml.SafeDumper, value: int) -> yaml.Node:
+    try:
+        return dumper.represent_int(value)
+    except ValueError:
+        # Past Python's digit limit: only a hand edit in hex (or octal, binary)
+        # gets here, and that entry must not stop every later save.
+        return dumper.represent_scalar("tag:yaml.org,2002:int", hex(value))
+
+
+_Dumper.add_representer(int, _represent_int)
+
+
 def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
+    try:
+        dumped = yaml.dump({"loadouts": specs}, Dumper=_Dumper, sort_keys=True)
+    except RecursionError:
+        # A hand-edited entry can load and still be too deep to write back.
+        # Refuse, rather than drop it; deleting that entry still works.
+        deep = sorted(_label(n) for n, sp in specs.items() if too_deep(sp))
+        raise LoadoutError([f"stored loadout(s) {deep} are {TOO_DEEP} and cannot be saved; "
+                            f"delete them or fix the custom loadouts file"])
     path.parent.mkdir(parents=True, exist_ok=True)
     body = ("# Custom loadouts written by Loadout Manager (GUI / assistant).\n"
             "# Built-in loadouts are in loadout-manager/profiles.yaml.\n"
-            + yaml.safe_dump({"loadouts": specs}, sort_keys=True))
+            + dumped)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(body)
     if path.exists():
@@ -451,9 +479,6 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
     Raises LoadoutError (invalid spec), KeyError (no such custom loadout) or
     FileExistsError (create over an existing name)."""
     path = path or CUSTOM_PATH
-    # The client's or the model's JSON: checked before the deepcopy below walks it.
-    if too_deep(spec):
-        raise LoadoutError([f"the loadout is {TOO_DEEP}"])
     with _write_lock:
         specs = load_specs(path)
         if op == "delete":
@@ -467,6 +492,8 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
         if op == "update" and name not in specs:
             raise KeyError(name)
         catalog = compose_catalog(compose_dir, files)
+        if too_deep(spec):      # before anything recurses into it
+            raise LoadoutError([f"spec is {TOO_DEEP}"])
         clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}
         others = _others(specs, catalog, {name})
         profile, warnings = normalize(name, clean, builtins, catalog, others)

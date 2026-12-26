@@ -8,7 +8,8 @@ import json
 import httpx
 import pytest
 
-LIMIT = 64                                  # api/json_depth.MAX_DEPTH
+LIMIT = 32                                  # api/json_depth.MAX_DEPTH
+REFUSAL = "nested more than 32 levels deep"
 DEPTHS = [LIMIT + 1, 500, 2000, 100_000]    # past each of the recursion limits
 CHAT = {"messages": [{"role": "user", "content": "hi"}]}
 
@@ -46,6 +47,14 @@ def test_too_deep_counts_containers(lm):
     assert too_deep(nested_value(100_000))
 
 
+def test_too_deep_ends_on_a_value_that_contains_itself(lm):
+    """A YAML anchor loop in the stored loadouts is not depth."""
+    from api.json_depth import too_deep
+    loop = []
+    loop += [loop, loop]
+    assert not too_deep(loop)
+
+
 # ── the model's tool arguments ───────────────────────────────────────────────
 
 @pytest.fixture
@@ -80,7 +89,7 @@ def test_deep_tool_arguments_are_a_tool_error(lm, model, tool, depth, kind):
     assert r.status_code == 200, r.text
     assert r.json()["reply"] == "done"
     told = json.loads(model.seen[-1][-1]["content"])
-    assert "nested deeper than 64 levels" in told["error"]
+    assert REFUSAL in told["error"]
     for action in r.json()["actions"]:
         assert action["args"] == {} and not action["ok"]
 
@@ -100,7 +109,7 @@ def test_a_deep_model_message_outside_the_arguments_is_502(lm, model, depth):
     model.script += [_tool_turn("get_status", "{}", extra=nested_value(depth))]
     r = lm.client.post("/api/assistant/chat", json=CHAT)
     assert r.status_code == 502, r.text
-    assert "nested too deeply" in r.json()["detail"]["message"]
+    assert REFUSAL in r.json()["detail"]["message"]
 
 
 # ── hosted providers: the reply is JSON with the arguments as objects ────────
@@ -144,7 +153,7 @@ def test_hosted_deep_tool_input_is_a_tool_error(lm, http, provider, depth):
     http.script += [httpx.Response(200, json=tool_reply(args)), httpx.Response(200, json=final)]
     r = lm.client.post("/api/assistant/chat", json=CHAT)
     assert r.status_code == 200, r.text
-    assert "nested deeper than 64 levels" in r.json()["actions"][0]["result"]["error"]
+    assert REFUSAL in r.json()["actions"][0]["result"]["error"]
     assert len(http.requests[-1].content) < 20_000      # the deep input is not sent back
 
 
@@ -191,7 +200,7 @@ def _rpc(result):
 @pytest.mark.parametrize("depth", [LIMIT + 1, 2000])
 def test_deep_mcp_result_is_an_mcp_error(lm, depth):
     from api import mcp
-    with pytest.raises(mcp.MCPError, match="nested too deeply"):
+    with pytest.raises(mcp.MCPError, match=REFUSAL):
         mcp._parse_response(_rpc(nested(depth, "dict")), 1)
 
 
@@ -214,15 +223,19 @@ def _send(lm, method, path, field, depth, kind):
 @pytest.mark.parametrize("field", ["services", "description", "unknown"])
 @pytest.mark.parametrize("method,path", [("POST", "/loadouts"), ("PUT", "/loadouts/deep")])
 def test_deep_loadout_spec_is_422(lm, method, path, field, depth, kind):
+    if method == "PUT":                     # an unknown name is a 404 before the spec is read
+        spec = {"name": "deep", "description": "d", "services": ["comfyui"],
+                "vram_required_gb": 8}
+        assert lm.client.post("/loadouts", json=spec).status_code == 201
     r = _send(lm, method, path, field, depth, kind)
     assert r.status_code == 422, r.text
-    assert "nested deeper than 64 levels" in r.text
+    assert REFUSAL in r.text
 
 
 def test_loadout_spec_at_the_limit_is_validated_as_usual(lm):
     r = _send(lm, "POST", "/loadouts", "services", LIMIT, "list")
     assert r.status_code == 422, r.text
-    assert "services must be" in r.text and "nested deeper" not in r.text
+    assert "services must be" in r.text and "nested more than" not in r.text
 
 
 @pytest.mark.parametrize("depth", [LIMIT + 1, 2000])

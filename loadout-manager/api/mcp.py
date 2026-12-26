@@ -106,7 +106,7 @@ def _parse_response(resp: httpx.Response, request_id: int) -> Dict[str, Any]:
     for msg in messages:
         if isinstance(msg, dict) and msg.get("id") == request_id:
             if too_deep(msg):       # the result is returned to our own client
-                raise MCPError(f"the reply is nested too deeply ({TOO_DEEP})")
+                raise MCPError(f"the reply is {TOO_DEEP}")
             if "error" in msg:
                 err = msg["error"]
                 # the server's message is its own text: log it, do not return it (#317)

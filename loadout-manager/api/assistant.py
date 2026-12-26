@@ -1029,7 +1029,7 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
         # Both go back to the model server as JSON. Arguments are a string here
         # and are checked below, where the model can be told.
         if too_deep([msg.get("content"), calls]):
-            raise AssistantUnavailable(f"the model's reply is nested too deeply ({TOO_DEEP})")
+            raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
         if not calls:
             return {"reply": _clean(msg.get("content")) or "(no reply)",
                     "actions": actions, "proposals": proposals,

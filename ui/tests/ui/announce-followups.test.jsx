@@ -198,8 +198,8 @@ describe('Admin', () => {
     await click(api, within(keysForm()).getByRole('button', { name: 'Generate' }));
     expect(alertsIn(keysForm(), '.form-error')).toHaveLength(1);
     const tabs = container.querySelector('.admin-tabs') || container;
-    await click(api, within(tabs).getByRole('button', { name: 'Overview' }));
-    await click(api, within(tabs).getByRole('button', { name: /^API Keys/ }));
+    await click(api, within(tabs).getByRole('tab', { name: 'Overview' }));
+    await click(api, within(tabs).getByRole('tab', { name: /^API Keys/ }));
     expect(alertsIn(keysForm(), '.form-error')).toEqual([]);
   });
 });
