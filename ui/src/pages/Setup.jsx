@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageHeader } from '../components/PageHeader';
 import { EnvWriteBanner } from '../components/EnvWriteBanner';
+import { Btn } from '../components/Btn';
 import SetupWizard from '../components/setup/SetupWizard';
 import { setupAPI } from '../utils/setupAPI';
 import { useGpuStatus } from '../hooks/useGpuStatus';
@@ -55,7 +56,7 @@ export function Setup() {
     content = (
       <div className="setup-status setup-status-column">
         <p role="alert">Could not read the setup status: {error}</p>
-        <button onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Retry</button>
+        <Btn onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Retry</Btn>
       </div>
     );
   } else if (isComplete === null) {
