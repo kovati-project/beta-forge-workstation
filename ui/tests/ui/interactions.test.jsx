@@ -90,14 +90,14 @@ describe('Monitor time range', () => {
 
   it('starts at 1h, and one selection reloads every graph with the new range', async () => {
     const { container, api } = await renderPage('/monitor');
-    const radio = (name) => within(container).getByRole('radio', { name });
-    expect(['1h', '4h', '8h', '12h', '24h'].map((r) => radio(r).getAttribute('aria-checked'))).toEqual(['true', 'false', 'false', 'false', 'false']);
+    const button = (name) => within(container).getByRole('button', { name });
+    expect(['1h', '4h', '8h', '12h', '24h'].map((r) => button(r).getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false', 'false']);
     expect(rangesOf(api, '/api/metrics/gpu/history')).toEqual(['1h']);
     expect(rangesOf(api, '/api/metrics/system/history')).toEqual(['1h']);
 
-    await click(api, radio('24h'));
-    expect(radio('24h').getAttribute('aria-checked')).toBe('true');
-    expect(radio('1h').getAttribute('aria-checked')).toBe('false');
+    await click(api, button('24h'));
+    expect(button('24h').getAttribute('aria-pressed')).toBe('true');
+    expect(button('1h').getAttribute('aria-pressed')).toBe('false');
     expect(rangesOf(api, '/api/metrics/gpu/history')).toEqual(['1h', '24h']);
     expect(rangesOf(api, '/api/metrics/system/history')).toEqual(['1h', '24h']);
     expect(window.localStorage.getItem('kovati.monitor.range')).toBe('24h');
@@ -106,13 +106,22 @@ describe('Monitor time range', () => {
   it('opens at the range chosen last time, and ignores a stored value the API would refuse', async () => {
     window.localStorage.setItem('kovati.monitor.range', '8h');
     const first = await renderPage('/monitor');
-    expect(within(first.container).getByRole('radio', { name: '8h' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(first.container).getByRole('button', { name: '8h' }).getAttribute('aria-pressed')).toBe('true');
     expect(rangesOf(first.api, '/api/metrics/gpu/history')).toEqual(['8h']);
     first.unmount();
 
     window.localStorage.setItem('kovati.monitor.range', '90d');
     const second = await renderPage('/monitor');
     expect(rangesOf(second.api, '/api/metrics/gpu/history')).toEqual(['1h']);
+  });
+
+  // role="radio" promises arrow keys these do not answer to.
+  it('offers the ranges as a named group of buttons, not radios', async () => {
+    const { container } = await renderPage('/monitor');
+    const group = within(container).getByRole('group', { name: 'Time range for all history graphs' });
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['1h', '4h', '8h', '12h', '24h']);
+    expect(within(container).queryByRole('radio')).toBeNull();
+    expect(within(container).queryByRole('radiogroup')).toBeNull();
   });
 
   it('draws a graph per metric with a line per GPU', async () => {

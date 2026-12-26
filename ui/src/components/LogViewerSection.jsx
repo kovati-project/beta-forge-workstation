@@ -7,6 +7,7 @@ import {
 } from '../utils/logTail';
 import { viewerLevel } from '../utils/logLevel';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './LogViewerSection.css';
 
@@ -59,6 +60,15 @@ const STATUS_TEXT = {
   reconnecting: 'disconnected, reconnecting...',
 };
 
+// What a screen reader hears. A stream has to stay live this long to count: the
+// one of a stopped container opens, sends its last lines and ends, every 2 s.
+const STEADY_MS = 5000;
+const LOST_TEXT = 'Log stream disconnected, reconnecting';
+const BACK_TEXT = 'Log stream live again';
+// Services whose stream should stay open. Not "starting": until the new container
+// runs, the old one's stream sends its last lines and ends.
+const STREAMING = new Set(['running', 'degraded']);
+
 export function LogViewerSection() {
   // null until GET /api/services has answered (or failed): then defaultLogService.
   const [serviceName, setServiceName] = useState(null);
@@ -69,6 +79,7 @@ export function LogViewerSection() {
   const [autoScroll, setAutoScroll] = useState(true);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('connecting');
+  const [announcement, setAnnouncement] = useState(''); // only changes; '' is silent
   const [downloading, setDownloading] = useState(() => new Set()); // services being saved
   const [downloadErrors, setDownloadErrors] = useState({}); // service -> message
 
@@ -79,6 +90,11 @@ export function LogViewerSection() {
   const { services, loading: servicesLoading } = useSharedServices(); // the app's /api/services poll
   // Chosen once, from the first answer: a later poll does not move the panel.
   if (serviceName === null && !servicesLoading) setServiceName(defaultLogService(services));
+  // For the stream's callback: a new poll must not reopen the stream.
+  const servicesRef = useRef(services);
+  useEffect(() => {
+    servicesRef.current = services;
+  }, [services]);
   const serviceOptions = logServiceOptions(services, serviceName);
 
   const logContainerRef = useRef(null);
@@ -104,11 +120,31 @@ export function LogViewerSection() {
     if (serviceName === null) return undefined; // waiting for the service list
     let cancelled = false;
     let stop = null;
+    let steady = false; // this stream has stayed live for STEADY_MS
+    let lost = false; // LOST_TEXT said, BACK_TEXT not yet
+    let timer = null;
+
+    // Silent: the first connect, each retry, and a stream that ends because its
+    // service is not running. A service that stops after a steady stream is news.
+    const announce = (next) => {
+      clearTimeout(timer);
+      if (next === 'live') {
+        timer = setTimeout(() => {
+          steady = true;
+          if (lost) setAnnouncement(BACK_TEXT);
+          lost = false;
+        }, STEADY_MS);
+      } else if (!lost && (steady || STREAMING.has(servicesRef.current?.[serviceName]?.status))) {
+        lost = true;
+        setAnnouncement(LOST_TEXT);
+      }
+    };
 
     const load = async () => {
       setLoading(true);
       setLoadError(null);
       setStatus('connecting');
+      setAnnouncement('');
       const data = await getInitialLogs(serviceName, BACKFILL_LINES);
       if (cancelled) return;
       const lines = data.logs || [];
@@ -123,13 +159,17 @@ export function LogViewerSection() {
         keep: MAX_LINES,
         shown,
         onLine: (line) => setLogLines((prev) => appendLines(prev, [line], MAX_LINES)),
-        onStatus: setStatus,
+        onStatus: (next) => {
+          setStatus(next);
+          announce(next);
+        },
       });
     };
 
     load();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
       if (stop) stop();
     };
   }, [serviceName, deliver]);
@@ -292,6 +332,9 @@ export function LogViewerSection() {
           <span className={`log-status ${status}`}> · {STATUS_TEXT[status]}</span>
         )}
       </div>
+
+      {/* Not the footer itself: its line count changes with every log line. */}
+      <LiveStatus className="visually-hidden">{announcement}</LiveStatus>
     </div>
   );
 }
