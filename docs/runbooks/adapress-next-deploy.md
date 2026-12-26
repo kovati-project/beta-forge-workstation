@@ -311,7 +311,10 @@ Expect `exit=0`, `Update complete`, and `$TARGET` recorded. These warnings are e
   (below);
 - the installed `ai-workstation.service` still removes the database containers at shutdown:
   step 5 fixes it;
-- services `not created, so not started here`, or `left stopped`, for ones you do not run.
+- services `not created, so not started here`, or `left stopped`, for ones you do not run;
+- under `Changed, but not applied by this script`, files whose copies you update by hand.
+  Do not run those commands here: step 5 covers the systemd units and step 6 the
+  Caddyfile; for the Open WebUI pipe see [mcp-client-access.md](mcp-client-access.md).
 
 - **It finished with errors:** fix what it names and run the same command again. It
   repeats the whole range: the Loadout Manager, n8n and Langfuse restart each time.
@@ -335,7 +338,6 @@ docker exec n8n wget -qO- http://loadout-manager:8801/v1/models | grep -o kovati
 docker logs alertmanager-init-permissions
 curl -s localhost:8800/status | grep -oE '"env_write_pending":[^,}]*'    # null
 bash scripts/setup-minio-buckets.sh --check                  # [SECRETS] MinIO buckets: OK
-docker ps -q --filter name=piper-openai | xargs -r docker restart
 ```
 
 Open WebUI and Dify can stay `starting` for up to five minutes. Langfuse should now be
@@ -348,8 +350,7 @@ warns `MinIO alias 'local' is not configured`. `--check` restores the alias and 
 nothing else; if it cannot log in yet, run it again after a minute. If it says `MISSING`,
 running it without `--check` creates what is missing; `[DATA]` `[IRREVERSIBLE]` that
 includes a rule that deletes objects in the `outputs` bucket 90 days after they were
-written. The last line restarts the Piper adapter, if it runs: its code is a file from the
-checkout, which `update.sh` does not restart it for.
+written.
 
 **STOP** also if `env_write_pending` is not `null` (#577): a write of `docker/.env` did not
 finish. The new Loadout Manager then applies and starts nothing (`409 env_write_pending`, and a
@@ -888,7 +889,7 @@ bash scripts/predeploy-check.sh; echo "exit=$?"
 | Step 4 | `minio` | S3 API and console away briefly |
 | Step 4 | `node-exporter` | short gap in host metrics |
 | Step 4 | `caddy` | every `ai.local` address away briefly |
-| Step 4 | `piper-openai`, if it runs | restarted by hand; no speech output for a moment |
+| Step 4 | `piper-openai`, if it runs | restarted; no speech output for a moment |
 | Step 6 | `caddy` | reload only |
 | Step 8 | the vLLM containers, `whisper` | **no models until they have loaded** |
 | Step 8 | every training and studio container (ComfyUI, JupyterLab, ...), stopped ones too | **removed**, with all it wrote outside mounted directories and volumes; not started again |

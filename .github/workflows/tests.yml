@@ -139,6 +139,8 @@ jobs:
       - run: bash scripts/tests/test-deploy-ui-switch.sh
       # #401: update.sh applies changed monitoring configs to the running services.
       - run: bash scripts/tests/test-update-monitoring.sh
+      # update.sh rebuilds, restarts or reports each kind of file a service uses.
+      - run: bash scripts/tests/test-update-paths.sh
       # #134: reset/init-secrets, systemd ExecStop, n8n key file, phase 13 paths,
       # update-system advice, runbook step 6.
       - run: bash scripts/tests/test-script-defects.sh
