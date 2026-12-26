@@ -401,8 +401,8 @@ def _get_container(name: str):
     """Get Docker container by service name. Blocking (docker SDK): async
     callers use asyncio.to_thread."""
     if not docker_client:
-        raise HTTPException(status_code=503, detail="Docker not available")
-    
+        raise unavailable(DOCKER_UNAVAILABLE)
+
     docker_name = SERVICE_MAP.get(name)
     if not docker_name:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
@@ -413,6 +413,40 @@ def _get_container(name: str):
         raise HTTPException(status_code=404, detail=f"Container for {name} not found")
     
     return container
+
+
+# What the Docker SDK raises when the daemon cannot be reached or does not
+# answer: its own errors, and requests' connection errors and timeouts, which
+# are OSErrors. GET /services catches the same.
+_DOCKER_DOWN = (docker.errors.DockerException, OSError)
+
+
+def _docker_unavailable(what: str, e: BaseException) -> HTTPException:
+    """The 503 the list answers when Docker cannot be queried. Docker's text can
+    name the socket path (#364), so it goes to the log only."""
+    logger.warning("%s: Docker unavailable: %s", what, e)
+    return unavailable(DOCKER_UNAVAILABLE)
+
+
+async def _lookup(what: str, find, *args):
+    """``find(*args)`` (_get_container, _sdk_find) off the event loop; 503 when
+    the container list cannot be read, as for GET /services."""
+    try:
+        return await asyncio.to_thread(find, *args)
+    except _DOCKER_DOWN as e:
+        raise _docker_unavailable(what, e) from None
+
+
+async def _docker_call(what: str, call, *args, **kwargs):
+    """A Docker SDK call on a container off the event loop; 503 when Docker
+    cannot be reached. An APIError (the daemon answered, with an error) is
+    raised as it is: the caller says what failed."""
+    try:
+        return await asyncio.to_thread(call, *args, **kwargs)
+    except docker.errors.APIError:
+        raise
+    except _DOCKER_DOWN as e:
+        raise _docker_unavailable(what, e) from None
 
 
 def _get_uptime(container) -> int:
@@ -591,12 +625,13 @@ async def list_services() -> Dict:
 
 @router.get("/services/{name}")
 async def get_service(name: str) -> Dict:
-    """Get details for a specific service."""
+    """Get details for a specific service. 503 as for GET /services when
+    Docker cannot be queried."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     
-    container = await asyncio.to_thread(_get_container, name)
-    
+    container = await _lookup(f"Details of {name}", _get_container, name)
+
     uptime = _get_uptime(container)
     status, detail = _container_status(container, uptime)
     if detail is None:
@@ -650,7 +685,8 @@ async def start_service(name: str, request: Request = None) -> Dict:
     of (DISABLED_SERVICES) always. One that is not running is also refused (409)
     while a database or Redis it depends on is not running and healthy, and any
     start while another action on the service runs (api/service_locks.py).
-    503 when docker/.env cannot be read to check the secrets it requires.
+    503 when docker/.env cannot be read to check the secrets it requires, or
+    when Docker cannot be queried (the answer GET /services gives).
     500 with the end of its log when it has exited or crashed 2 s after the
     start (not checked for batch jobs).
 
@@ -668,7 +704,7 @@ async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
     secrets_api.refuse_if_env_pending()     # before the opt-out list is read from it
     optional_services.refuse_if_opted_out(_ENV_FILE, _compose_service(name))
     if not docker_client:
-        raise HTTPException(status_code=503, detail="Docker not available")
+        raise unavailable(DOCKER_UNAVAILABLE)
     gate = _gpu_gate(name, "starting")
     return await service_locks.run("a start", SERVICE_MAP[name], lambda: _start(name, report),
                                    name=name, done=lambda: _release_gate(gate))
@@ -725,7 +761,7 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
         )
 
     docker_name = SERVICE_MAP[name]
-    container = await asyncio.to_thread(_sdk_find, docker_name)
+    container = await _lookup(f"Starting {name}", _sdk_find, docker_name)
     compose_file = COMPOSE_FILES.get(name)
     svc = _compose_service(name)
 
@@ -755,14 +791,14 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
         try:
             # what the start finds: looked at again, as the database wait above
             # can take minutes
-            await asyncio.to_thread(container.reload)
+            await _docker_call(f"Starting {name}", container.reload)
             # a Docker SDK start, so no command is refused for it; asked again
             # here for the same reason
             secrets_api.refuse_if_env_pending()
             # A start does nothing to a running or restarting container, so it
             # keeps its RestartCount; any other has it zeroed.
             restarts_before = _restart_count(container) if container.status in _LIVE else 0
-            await asyncio.to_thread(container.start)
+            await _docker_call(f"Starting {name}", container.start)
             # Batch jobs exit immediately by design — skip liveness check
             if name not in BATCH_SERVICES:
                 await _check_started(name, container, restarts_before)
@@ -787,11 +823,11 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
     # Recover from "container name already in use" — orphan from a prior failed attempt
     if rc != 0 and "container name" in output and "already in use" in output:
         try:
-            orphan = await asyncio.to_thread(_sdk_find, docker_name)
+            orphan = await _lookup(f"Starting {name}", _sdk_find, docker_name)
             if orphan is None:
                 raise docker.errors.NotFound(docker_name)
             if orphan.status != "running":
-                await asyncio.to_thread(orphan.remove, force=True)
+                await _docker_call(f"Starting {name}", orphan.remove, force=True)
                 logger.warning("Removed orphan container %s, retrying compose up", docker_name)
                 rc, output = await _compose(compose_file, "up", "-d", *deps, svc, profile=profile)
         except docker.errors.NotFound:
@@ -819,7 +855,8 @@ async def stop_service(name: str) -> Dict:
     """Stop a service via Docker SDK. GPU services are refused unless they
     belong to the active profile; log-only services and system services
     (config.SYSTEM_SERVICES) always. 409 too while another action on the service
-    runs (api/service_locks.py)."""
+    runs (api/service_locks.py). 503 as for GET /services when Docker cannot be
+    queried."""
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     _refuse_log_only(name)
@@ -830,7 +867,7 @@ async def stop_service(name: str) -> Dict:
                    f"from here. Restart it on the Operations page, or stop it on the host with "
                    f"docker compose.")
     if not docker_client:
-        raise HTTPException(status_code=503, detail="Docker not available")
+        raise unavailable(DOCKER_UNAVAILABLE)
     gate = _gpu_gate(name, "stopping")
     return await service_locks.run("a stop", SERVICE_MAP[name], lambda: _stop(name),
                                    name=name, done=lambda: _release_gate(gate))
@@ -838,13 +875,15 @@ async def stop_service(name: str) -> Dict:
 
 async def _stop(name: str) -> Dict:
     docker_name = SERVICE_MAP[name]
-    container = await asyncio.to_thread(_sdk_find, docker_name)
+    container = await _lookup(f"Stopping {name}", _sdk_find, docker_name)
     if not container:
         raise HTTPException(status_code=404, detail=f"Container '{docker_name}' not found")
 
     try:
-        await asyncio.to_thread(container.stop, timeout=stop_grace(container))
+        await _docker_call(f"Stopping {name}", container.stop, timeout=stop_grace(container))
         return {"status": "stopping", "service": name}
+    except HTTPException:
+        raise
     except docker.errors.APIError as e:
         logger.error("Stopping %s failed: %s", name, secrets_api.log_tail(str(e.explanation or e)))
         raise HTTPException(status_code=500, detail=f"Docker could not stop {name}; see the loadout-manager log")
@@ -889,7 +928,8 @@ def _log_lines(text: str) -> list:
 
 @router.get("/services/{name}/logs")
 async def get_logs(name: str, n: int = 200, download: bool = False):
-    """Get last N log lines for a service (1..MAX_LOG_LINES, else 400).
+    """Get last N log lines for a service (1..MAX_LOG_LINES, else 400). 503 as
+    for GET /services when Docker cannot be queried.
 
     Secret values in them are blanked (_redact_logs_of), as in the stream.
     ``download=1`` returns the whole text as a text/plain attachment, carriage
@@ -897,13 +937,16 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
     """
     if n < 1 or n > MAX_LOG_LINES:
         raise HTTPException(status_code=400, detail=f"n must be between 1 and {MAX_LOG_LINES}")
-    container = await asyncio.to_thread(_get_container, name)
+    container = await _lookup(f"Logs of {name}", _get_container, name)
 
     try:
         # Blocking Docker SDK call, and redacting up to MAX_LOG_LINES lines:
         # keep both off the event loop.
+        raw = await _docker_call(f"Logs of {name}", container.logs, tail=n, timestamps=True)
         logs = await asyncio.to_thread(lambda: _redact_logs_of(
-            name, container.logs(tail=n, timestamps=True).decode('utf-8', errors='ignore')))
+            name, raw.decode('utf-8', errors='ignore')))
+    except HTTPException:
+        raise
     except Exception:
         logger.exception("Reading logs of %s failed", name)
         raise HTTPException(status_code=500, detail=f"Could not read the logs of {name}; see the loadout-manager log")
@@ -965,7 +1008,8 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
     of a dedicated pool (one in flight per stream, so nothing buffers
     unboundedly). On client disconnect or cancellation the docker stream is
     closed, which unblocks and ends the worker thread. At most MAX_LOG_STREAMS
-    streams are open at once; more get 429.
+    streams are open at once; more get 429. 503 as for GET /services when Docker
+    cannot be queried before the stream starts.
 
     Only whole lines are redacted and sent (see MAX_HELD_LOG_BYTES): Docker need
     not end a chunk where a line ends. A carriage return ends one here too.
@@ -980,7 +1024,7 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
     if _open_log_streams >= MAX_LOG_STREAMS:
         raise HTTPException(status_code=429,
                             detail=f"Too many open log streams (max {MAX_LOG_STREAMS}); close one and retry")
-    container = await asyncio.to_thread(_get_container, name)
+    container = await _lookup(f"Log stream of {name}", _get_container, name)
     _end = object()
 
     async def event_generator():
