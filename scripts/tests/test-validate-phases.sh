@@ -459,6 +459,13 @@ targets() { # targets <job:health[:gated]>...
     done
     echo "{\"data\":{\"activeTargets\":[$list],\"droppedTargets\":[]}}" > "$WWW/targets"
 }
+targets node:up
+run 10
+check "no minio job: a warning"                           says '⊘ MinIO is not scraped'
+check "no minio job: exits 0"                             rc_is 0
+targets node:up minio:up
+run 10
+check "minio scraped: no warning"                         lacks 'MinIO is not scraped'
 targets node:up gpu-dcgm:down
 run 10
 check "a target down: named"                              says '✗ Prometheus targets down: gpu-dcgm'

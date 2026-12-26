@@ -32,6 +32,16 @@ services:
         target: /compose/.env
         bind:
           create_host_path: false
+      # Where the manager keeps a copy of the new docker/.env while it writes the
+      # file (docker/.env.bak-write-* cannot be created: /compose is read-only). A
+      # copy left there by a write that was cut off stops the manager and the host
+      # scripts until it is resolved (env_file_pending, scripts/lib/env-file.sh).
+      # The directory is in the checkout; docker must not create it, as root.
+      - type: bind
+        source: ./env-pending
+        target: /compose/env-pending
+        bind:
+          create_host_path: false
       - ../loadout-manager:/app:ro
       # Release version (api/version.py, GET /api/version). Outside /app on purpose:
       # a file mount inside the read-only /app bind would need a mountpoint in the

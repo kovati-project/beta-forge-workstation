@@ -29,7 +29,7 @@ export function HelpResources() {
       <Panel title="Datasets Tab">
         <div className="help-body">
           <div className="help-warn">
-            <strong>Not available yet:</strong> this tab cannot list datasets, and there is no upload endpoint, so dropping or choosing a file ends in an error. Copy datasets onto the workstation instead: the text LoRA file to <span className="help-code">/data/datasets/text/formatted/train.jsonl</span>, image LoRA images to a folder such as <span className="help-code">/data/datasets/images/tagged/10_myconcept/</span> (see Help → Training).
+            <strong>Not available yet:</strong> this tab cannot list datasets, and the web UI cannot upload them. Copy datasets onto the workstation: the text LoRA file to <span className="help-code">/data/datasets/text/formatted/train.jsonl</span>, image LoRA images to a folder such as <span className="help-code">/data/datasets/images/tagged/10_myconcept/</span> (see Help → Training).
           </div>
           <h3 style={{marginTop: 10}}>Dataset format for text LoRA</h3>
           <p>Axolotl expects JSONL with one JSON object per line. Recommended format (instruction tuning):</p>
@@ -47,7 +47,7 @@ export function HelpResources() {
 
       <Panel title="Vectors Tab">
         <div className="help-body">
-          <p>Lists the collections in the Qdrant vector database, with the number of points and the vector dimension of each. <strong>Delete</strong> drops a collection and all its points after you type its name; it needs the admin role when API enforcement is on. The re-embed button does not work yet: the backend has no endpoint for it.</p>
+          <p>Lists the collections in the Qdrant vector database, with the number of points and the vector dimension of each. <strong>Delete</strong> drops a collection and all its points after you type its name; it needs the admin role when API enforcement is on.</p>
           <p>Collections are typically created by external applications (n8n, Dify, custom code) that use Qdrant for RAG (retrieval-augmented generation). This tab does not create collections or browse their vectors.</p>
         </div>
       </Panel>
