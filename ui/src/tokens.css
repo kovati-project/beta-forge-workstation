@@ -272,3 +272,17 @@ body {
     transform: rotate(360deg);
   }
 }
+
+/* Keyboard focus: one visible ring for every control that does not draw its own.
+   :focus-visible, so a mouse click on a button shows no ring. A rule that removes
+   the outline must put something in its place (tests/ui/focus-styles.test.jsx). */
+:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+/* Tab strips scroll sideways (overflow-x: auto on .admin-tabs, .ops-tabs), which
+   clips anything drawn outside a tab: draw its ring inside instead. */
+[role="tab"]:focus-visible {
+  outline-offset: -2px;
+}
