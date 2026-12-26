@@ -1,3 +1,4 @@
+import { Btn } from '../Btn';
 import { Unavailable } from '../Unavailable';
 import { CreateUserForm } from './CreateUserForm';
 import { UsersTable } from './UsersTable';
@@ -9,9 +10,9 @@ export function UsersSection({ users, usersReason, groups, groupsReason, failed,
     <div className="admin-section">
       <div className="section-header">
         <h2>User Management</h2>
-        <button className="btn-primary" onClick={toggleCreateUser}>
+        <Btn variant={showCreateUser ? 'gray' : 'cyan'} onClick={toggleCreateUser}>
           {showCreateUser ? 'Cancel' : '+ Create User'}
-        </button>
+        </Btn>
       </div>
 
       {usersReason && <Unavailable key={failed.key('users')} role={failed.role('users')} what="Authentik users" reason={usersReason} />}

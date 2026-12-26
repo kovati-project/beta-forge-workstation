@@ -1,5 +1,6 @@
 """First-boot wizard API endpoints."""
 
+import base64
 import ipaddress
 import json
 import logging
@@ -12,7 +13,11 @@ import shutil
 from pathlib import Path
 from typing import Annotated, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
+# pycryptodome: in the image for minio already, and listed in requirements.in
+from Crypto.Protocol.DH import import_x25519_private_key
+from pydantic import BaseModel, Field, ValidationError
 import asyncio
 
 try:
@@ -21,7 +26,9 @@ except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 from . import limits
 from .env_number import env_number
-from .envfile import EnvFileError, EnvPendingError, read_env, set_env_values
+from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env, refuse_pending,
+                      set_env_values)
+from .errors import unavailable
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
@@ -44,6 +51,23 @@ LEGACY_SETUP_COMPLETE_FLAG = DATA_DIR / ".kovati-setup-complete"
 SETUP_RESET_FLAG = DATA_DIR / "loadout-manager" / ".kovati-setup-reset"
 # The loadout manager's persisted state (main.py STATE_PATH, same env var).
 STATE_PATH = Path(os.environ.get("LOADOUT_STATE_PATH", "/data/loadout-manager/state.json"))
+
+GIB = 1024 ** 3     # the `_gb` fields below are binary, as in api/metrics.py (#722)
+
+ENV_UNREADABLE = ("docker/.env cannot be read, so nothing was changed. Fix the file on the host "
+                  "(permissions; it must be UTF-8 text), then try again.")
+
+
+def _read_env() -> Dict[str, str]:
+    """docker/.env; {} when there is none. When it cannot be read: a 503, or the
+    409 that says how to restore it if an unfinished write is why."""
+    try:
+        return read_env(ENV_FILE)
+    except (OSError, UnicodeError) as e:
+        # the type only: the text of the error can quote the file
+        logger.error("Cannot read docker/.env (%s)", type(e).__name__)
+        refuse_pending(ENV_FILE)
+        raise unavailable(ENV_UNREADABLE)
 
 
 def _missing_secrets(env: Dict[str, str]) -> List[str]:
@@ -119,7 +143,7 @@ def _probe_gpus() -> tuple:
             if isinstance(name, bytes):  # nvidia-ml-py < 12 returned bytes
                 name = name.decode('utf-8', errors='ignore')
             mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
-            vram_gb = mem.total / 1e9
+            vram_gb = mem.total / GIB
             total_vram += vram_gb
             gpus.append({
                 "index": i,
@@ -143,7 +167,7 @@ def _probe_blocking() -> Dict:
     # comes from psutil (None where it cannot tell).
     threads = os.cpu_count() or 1
     cores = psutil.cpu_count(logical=False) or threads
-    ram_gb = psutil.virtual_memory().total / 1e9
+    ram_gb = psutil.virtual_memory().total / GIB
 
     storage_stat = shutil.disk_usage(DATA_DIR if DATA_DIR.exists() else "/")
 
@@ -159,8 +183,8 @@ def _probe_blocking() -> Dict:
         "total_vram_gb": round(total_vram, 1),
         "storage": {
             "data_path": str(DATA_DIR),
-            "total_gb": round(storage_stat.total / 1e9, 1),
-            "free_gb": round(storage_stat.free / 1e9, 1),
+            "total_gb": round(storage_stat.total / GIB, 1),
+            "free_gb": round(storage_stat.free / GIB, 1),
         }
     }
 
@@ -175,13 +199,24 @@ async def probe_hardware() -> Dict:
         raise HTTPException(status_code=500, detail="Hardware probe failed; see the loadout-manager log")
 
 
+_GpuPair = Annotated[List[int], Field(min_length=2, max_length=2)]
+
+
+class HardwareReport(BaseModel):
+    """What the recommendation reads of a POST /setup/probe answer; the wizard
+    sends the whole answer back and the rest of it is ignored."""
+    gpus: List[Dict] = Field(default_factory=list, max_length=limits.MAX_LIST_ITEMS)
+    nvlink_pairs: List[_GpuPair] = Field(default_factory=list, max_length=limits.MAX_LIST_ITEMS)
+    total_vram_gb: float = Field(0, ge=0, allow_inf_nan=False)
+
+
 @router.post("/setup/recommend")
-async def recommend_profile(hardware: Dict) -> Dict:
+async def recommend_profile(hardware: HardwareReport) -> Dict:
     """Recommend profile based on hardware."""
-    n_gpus = len(hardware.get("gpus", []))
-    has_nvlink = len(hardware.get("nvlink_pairs", [])) > 0
-    total_vram = hardware.get("total_vram_gb", 0)
-    
+    n_gpus = len(hardware.gpus)
+    has_nvlink = len(hardware.nvlink_pairs) > 0
+    total_vram = hardware.total_vram_gb
+
     # inference-4gpu is the default stack (Qwen3.8-27B for every LLM client);
     # inference-huihui-fp8-dual runs two models instead. Below two GPUs there is no
     # LLM profile: every vLLM service needs a GPU pair or all four.
@@ -196,7 +231,7 @@ async def recommend_profile(hardware: Dict) -> Dict:
     
     return {
         "recommended": profile,
-        "reason": f"{n_gpus} GPU(s), {'NVLink' if has_nvlink else 'no NVLink'}, {total_vram}GB VRAM"
+        "reason": f"{n_gpus} GPU(s), {'NVLink' if has_nvlink else 'no NVLink'}, {total_vram:g}GiB VRAM"
     }
 
 
@@ -220,7 +255,7 @@ async def generate_secrets() -> Dict:
     """
     try:
         ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-        existing = read_env(ENV_FILE)
+        existing = _read_env()
         new = {k: pysecrets.token_hex(SECRET_HEX_BYTES[k]) if k in SECRET_HEX_BYTES
                else pysecrets.token_urlsafe(32)
                for k in GENERATED_SECRETS if not existing.get(k)}
@@ -278,19 +313,21 @@ def _write_private_key(key_file: Path, privkey: str) -> None:
         raise
 
 
-def _run_wg(args: List[str], stdin: str = None) -> str:
-    try:
-        result = subprocess.run(["wg"] + args, input=stdin, capture_output=True,
-                                text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError) as e:
-        logger.error("wg %s failed: %s", args[0], e)
-        raise HTTPException(status_code=500, detail=f"wg {args[0]} failed; is WireGuard installed?")
-    out = (result.stdout or "").strip()
-    if result.returncode != 0 or not out:
-        logger.error("wg %s failed (exit %s): %s", args[0], result.returncode,
-                     (result.stderr or "").strip()[:200])
-        raise HTTPException(status_code=500, detail=f"wg {args[0]} failed (exit {result.returncode})")
-    return out
+# The image has no `wg`: what `wg genkey` and `wg pubkey` do is done here.
+def _new_private_key() -> str:
+    """As `wg genkey`: 32 random bytes, clamped as an X25519 scalar
+    (RFC 7748 section 5), in base64."""
+    key = bytearray(pysecrets.token_bytes(32))
+    key[0] &= 248
+    key[31] = (key[31] & 127) | 64
+    return base64.b64encode(key).decode("ascii")
+
+
+def _public_key(privkey: str) -> str:
+    """As `wg pubkey`: X25519 of ``privkey`` and the base point, in base64.
+    ValueError when ``privkey`` is not 32 bytes in base64."""
+    private = import_x25519_private_key(base64.b64decode(privkey, validate=True))
+    return base64.b64encode(private.public_key().export_key(format="raw")).decode("ascii")
 
 
 def migrate_wireguard_key() -> bool:
@@ -328,44 +365,63 @@ def _wireguard_keypair() -> tuple:
     """
     key_file = _wg_key_file()
     migrate_wireguard_key()
-    if key_file.exists():
-        privkey = key_file.read_text().strip()
-    else:
-        try:
-            privkey = _legacy_wg_key_file().read_text().strip()
-        except (OSError, ValueError):       # unreadable or not text: same as no old key
-            privkey = ""
-        if not privkey:
-            privkey = _run_wg(["genkey"])
-            _write_private_key(key_file, privkey)
-    return privkey, _run_wg(["pubkey"], stdin=privkey)
-
-
-def _ip_or_400(field: str, value) -> str:
-    text = str(value).strip()
     try:
-        # the length: an IPv6 zone id ("fe80::1%...") may be any text at all
-        if len(text) <= limits.MAX_IP:
-            return str(ipaddress.ip_address(text))
+        if key_file.exists():
+            privkey = key_file.read_text().strip()
+        else:
+            try:
+                privkey = _legacy_wg_key_file().read_text().strip()
+            except (OSError, ValueError):   # unreadable or not text: same as no old key
+                privkey = ""
+            if not privkey:
+                privkey = _new_private_key()
+                _write_private_key(key_file, privkey)
+        return privkey, _public_key(privkey)
+    except (OSError, ValueError) as e:      # ValueError: not text, or not a key
+        # the type only: the text of a decoding error can quote the key
+        logger.error("WireGuard key %s could not be read, stored or used (%s)",
+                     key_file, type(e).__name__)
+        raise HTTPException(status_code=500, detail="The WireGuard key could not be read, "
+                            "stored or used; see the loadout-manager log")
+
+
+def _ip_or_400(field: str, value: str) -> str:
+    try:
+        return str(ipaddress.ip_address(value.strip()))
     except ValueError:
-        pass
-    raise HTTPException(status_code=400, detail=f"{field} is not an IP address")
+        raise HTTPException(status_code=400, detail=f"{field} is not an IP address")
 
 
-def _as_bool(value) -> bool:
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in ("1", "true", "yes", "on")
+class NetworkSettings(BaseModel):
+    """POST /setup/network. Omitted or null: the saved value stays."""
+    enable_caddy: Optional[bool] = None
+    # an IPv6 zone id ("fe80::1%...") may be any text at all
+    lan_ip: Optional[str] = Field(None, max_length=limits.MAX_IP)
+
+
+def _saved_caddy_choice() -> Optional[bool]:
+    """CADDY_ENABLED of docker/.env, None when it has none. Only "false" turns
+    Caddy off, as for the host scripts (caddy_disabled, scripts/lib/boot-services.sh)."""
+    _read_env()         # the answer for a file that cannot be read
+    value = compose_value(ENV_FILE, "CADDY_ENABLED")
+    return None if value is None else value.replace(" ", "").lower() != "false"
+
+
+@router.get("/setup/network")
+async def get_network() -> Dict:
+    """The saved network choice, for the wizard to show (on unless switched off)."""
+    return {"caddy_enabled": _saved_caddy_choice() is not False}
 
 
 @router.post("/setup/network")
 async def setup_network(request: Request) -> Dict:
     """Configure network and WireGuard.
 
-    Takes a JSON body (what the wizard UI sends) or query parameters:
-    enable_caddy, and optionally lan_ip. It is validated as
+    Takes a JSON body (what the wizard UI sends) or query parameters, both
+    optional: enable_caddy and lan_ip (NetworkSettings). lan_ip is validated as
     an IP address before anything is written, so nothing can inject extra lines
-    into docker/.env, and only these keys are changed in it.
+    into docker/.env, and only these keys are changed in it. A request without
+    enable_caddy keeps what is saved (enabled on a first run).
 
     jumpbox_ip (removed in #218) may still arrive from a cached older UI: it is
     ignored, unvalidated, and the response carries a note saying so.
@@ -374,16 +430,24 @@ async def setup_network(request: Request) -> Dict:
     if (await request.body()).strip():
         try:
             body = await request.json()
-        except ValueError:
+        except (ValueError, RecursionError):    # RecursionError: nested too deep
             raise HTTPException(status_code=400, detail="Body is not valid JSON")
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="Body must be a JSON object")
         params.update(body)
+    try:
+        settings = NetworkSettings.model_validate(params)
+    except ValidationError as e:
+        raise RequestValidationError(e.errors())    # the usual 422, without the values
+    lan_ip = _ip_or_400("lan_ip", settings.lan_ip) if settings.lan_ip else None
 
-    enable_caddy = _as_bool(params.get("enable_caddy", True))
-    updates = {"CADDY_ENABLED": "true" if enable_caddy else "false"}
-    if params.get("lan_ip"):
-        updates["KOVATI_OS_LAN_IP"] = _ip_or_400("lan_ip", params["lan_ip"])
+    saved = _saved_caddy_choice()
+    enable_caddy = saved is not False if settings.enable_caddy is None else settings.enable_caddy
+    updates = {}
+    if settings.enable_caddy is not None or saved is None:
+        updates["CADDY_ENABLED"] = "true" if enable_caddy else "false"
+    if lan_ip:
+        updates["KOVATI_OS_LAN_IP"] = lan_ip
 
     _, pubkey = _wireguard_keypair()
     updates["WIREGUARD_PUBKEY"] = pubkey
@@ -497,6 +561,7 @@ async def provision_stack():
     if _provision_job is None or not _provision_job.running:
         # a run already going is only followed
         secrets_api.refuse_if_env_pending()
+        _read_env()         # compose could not read it either
         _provision_job = Job()
         _provision_task = launch(_provision_job, _provision)
     return StreamingResponse(_provision_job.follow(), media_type="text/event-stream")
@@ -547,6 +612,12 @@ def _parse_ps(text: str) -> Dict[str, Dict]:
     return {r.get("Service"): r for r in rows if isinstance(r, dict)}
 
 
+def _is_one_shot(service: str) -> bool:
+    """is_one_shot of scripts/lib/boot-services.sh: a `restart: "no"` init
+    container, known by its name."""
+    return service.endswith(("-init", "-init-permissions"))
+
+
 async def _check_stack(cf: str) -> List[tuple]:
     """[(label, ok, detail)] for each default (non-profiled) service of cf."""
     try:
@@ -570,7 +641,11 @@ async def _check_stack(cf: str) -> List[tuple]:
             results.append((svc, False, "not created"))
             continue
         st, health = row.get("State", ""), row.get("Health", "")
-        if st != "running":
+        if st == "exited" and _is_one_shot(svc):    # done, if it succeeded
+            code = row.get("ExitCode")
+            results.append((svc, True, "") if code == 0 else
+                           (svc, False, f"exited with code {'unknown' if code is None else code}"))
+        elif st != "running":
             results.append((svc, False, st or "unknown state"))
         elif health and health != "healthy":
             results.append((svc, False, health))
@@ -585,13 +660,15 @@ async def validate_stack():
 
     Every generated secret must be set in docker/.env (OPTIONAL_SECRETS aside), and every default
     service of the core stacks must be running (and healthy, where it has a
-    healthcheck). Lines: "Checking ...", "✓ <name>" or "✗ <name>: <why>",
+    healthcheck); a one-shot init container must have exited with code 0.
+    Lines: "Checking ...", "✓ <name>" or "✗ <name>: <why>",
     "Progress: passed/total", then "✓ Validation complete" or a "✗" summary.
     """
+    env = _read_env()       # before the stream starts: a 503, not a broken stream
+
     async def event_generator():
         passed = total = 0
         yield _sse("Checking secrets...")
-        env = read_env(ENV_FILE)
         missing = _missing_secrets(env)
         total += 1
         if missing:
@@ -657,7 +734,7 @@ def _setup_state() -> tuple:
         return False, "reset"
     try:
         env = read_env(ENV_FILE)
-    except OSError:
+    except (OSError, UnicodeError):
         return False, "none"
     if not _missing_secrets(env) and _has_profile_state():
         return True, "derived"
