@@ -97,11 +97,11 @@ def test_only_one_shots_are_exempt_as_one_shots():
 
 
 def test_the_variable_is_named_after_the_container():
-    services = _limited()
+    services = {key: svc for key, svc in _limited().items() if not _is_mcp(key)}
+    unnamed = [key for key, svc in services.items() if "container_name" not in svc]
+    assert unnamed == [], "no container_name to name the _MEM_LIMIT variable after"
     wrong = {}
     for key, svc in services.items():
-        if _is_mcp(key):
-            continue
         expected = svc["container_name"].upper().replace("-", "_") + "_MEM_LIMIT"
         variable = _from_env().get(key, (None,))[0]
         if variable != expected:

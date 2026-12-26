@@ -142,7 +142,7 @@ services:
     image: langfuse/langfuse:2.95.11
     container_name: langfuse
     restart: unless-stopped
-    mem_limit: ${LANGFUSE_MEM_LIMIT:-4g}
+    mem_limit: ${LANGFUSE_MEM_LIMIT:-16g}  # under 15g the Node heap shrinks (docker/.env.example)
     security_opt:
       - no-new-privileges:true
     cap_drop:

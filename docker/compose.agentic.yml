@@ -10,7 +10,7 @@ services:
     image: n8nio/n8n:1.123.112
     container_name: n8n
     restart: unless-stopped
-    mem_limit: ${N8N_MEM_LIMIT:-4g}
+    mem_limit: ${N8N_MEM_LIMIT:-16g}  # under 15g the Node heap shrinks (docker/.env.example)
     stop_grace_period: 45s  # n8n waits up to 30 s for running executions
     security_opt:
       - no-new-privileges:true
