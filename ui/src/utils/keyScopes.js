@@ -19,5 +19,5 @@ export function keyAccess(key) {
 
 // For a key that was made after the user left the page that asked for it. Its value
 // is not in here: it is a secret, and this is shown on whatever page is open.
-export const keyNotShown = (name) => `API key "${name}" was created after you left the page, so it was not shown. `
-  + 'It works, but its value cannot be shown again: revoke it and create a new one.';
+export const keyNotShown = (name) => `API key "${name}" was created after you left its page, so it was not shown. `
+  + 'It works, but its value cannot be shown again: refresh the key list, revoke it and create a new one.';

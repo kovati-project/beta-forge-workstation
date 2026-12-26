@@ -7,8 +7,8 @@ import { notices } from './dialogHelpers.jsx';
 import { error } from '../../tools/mock-api/index.js';
 
 const KEY = 'kov_not_a_real_key';
-const NOT_SHOWN = 'API key "ci" was created after you left the page, so it was not shown. '
-  + 'It works, but its value cannot be shown again: revoke it and create a new one.';
+const NOT_SHOWN = 'API key "ci" was created after you left its page, so it was not shown. '
+  + 'It works, but its value cannot be shown again: refresh the key list, revoke it and create a new one.';
 const press = (name) => fireEvent.click(screen.getByRole('button', { name }));
 const fill = (label) => fireEvent.change(screen.getByLabelText(label), { target: { value: 'ci' } });
 
