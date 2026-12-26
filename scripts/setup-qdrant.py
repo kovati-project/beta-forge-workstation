@@ -94,10 +94,11 @@ def vector_size(info):
 def usable_url(url):
     try:
         parts = urllib.parse.urlsplit(url)
-        parts.port      # raises when it isn't a number
+        port_ok = parts.port != 0   # .port raises when it isn't a number
     except ValueError:
         return False
-    return parts.scheme in ("http", "https") and bool(parts.hostname) and not any(c.isspace() for c in url)
+    return (port_ok and parts.scheme in ("http", "https") and bool(parts.hostname)
+            and not any(c.isspace() for c in url))
 
 
 def main(argv=None):
