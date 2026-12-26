@@ -1,4 +1,4 @@
-// Admin > Users and API Keys: the buttons were plain browser buttons (their
+// Admin > Users, API Keys and Auth Logs: the buttons were plain browser buttons (their
 // classes had no rule on this page), and on a phone each value needs the name of
 // its column. The layout rules are checked in tests/narrowLayout.test.mjs.
 import { act, fireEvent, within } from '@testing-library/react';
@@ -47,6 +47,7 @@ describe('Admin > API Keys', () => {
 describe.each([
   ['/admin/users', '.user-list', ['Email', 'Role', 'Groups', 'Created', 'Last Login']],
   ['/admin/keys', '.keys-table', ['Access', 'Key (prefix)', 'Created', 'Last Used']],
+  ['/admin/logs', '.logs-table', ['User', 'Event', 'IP Address', 'Application']],
 ])('the stacked table of %s', (route, table, labelled) => {
   it('labels each value with the header of its column', async () => {
     const { container } = await renderPage(route);

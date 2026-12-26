@@ -182,10 +182,6 @@
   top: 0;
 }
 
-:where(.admin-container) .logs-table .table-header {
-  grid-template-columns: 2fr 1fr 1.5fr 1.5fr 1.5fr;
-}
-
 :where(.admin-container) .table-row {
   display: grid;
   grid-template-columns: 2fr 2fr 1.5fr 1.5fr;
@@ -197,8 +193,9 @@
   color: var(--text);
 }
 
+:where(.admin-container) .logs-table .table-header,
 :where(.admin-container) .logs-table .table-row {
-  grid-template-columns: 2fr 1fr 1.5fr 1.5fr 1.5fr;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1.5fr) minmax(0, 1.5fr);
 }
 
 :where(.admin-container) .table-row:last-child {
@@ -252,7 +249,8 @@
   grid-template-columns: minmax(0, 1.5fr) minmax(0, 2.2fr) minmax(0, 0.8fr) minmax(0, 1.8fr) minmax(0, 1.2fr) minmax(0, 1.5fr) 12rem;
 }
 
-.users-table .table-row > span {
+.users-table .table-row > span,
+.admin-section .logs-table .table-row > span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -561,12 +559,6 @@
 
 /* Responsive */
 @media (max-width: 1024px) {
-  :where(.admin-container) .table-header,
-  :where(.admin-container) .table-row {
-    grid-template-columns: 1fr 1fr !important;
-    gap: 0.75rem;
-  }
-
   .admin-tabs {
     padding: 0;
   }
@@ -578,20 +570,7 @@
   }
 
   .admin-tabs {
-    flex-direction: column;
     padding: 0;
-  }
-
-  :where(.admin-container) .tab {
-    width: 100%;
-    text-align: left;
-    border-bottom: none;
-    border-left: 3px solid transparent;
-  }
-
-  :where(.admin-container) .tab.active {
-    border-bottom: none;
-    border-left-color: var(--cyan);
   }
 
   .admin-content {
@@ -609,11 +588,18 @@
   .policies-grid {
     grid-template-columns: 1fr;
   }
+}
 
-  :where(.admin-container) .table-header,
-  :where(.admin-container) .table-row {
-    grid-template-columns: 1fr !important;
-    gap: 0.5rem;
+/* Phones: the tabs are one row that scrolls sideways, as on Resources and Monitor. */
+@media (max-width: 600px) {
+  .admin-tabs {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+
+  :where(.admin-container) .tab {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 }
 
@@ -637,12 +623,13 @@
   color: var(--text2);
 }
 
-/* Users and API keys where the columns do not fit (phones, and windows up to
+/* Users, API keys and auth logs where the columns do not fit (phones, and windows up to
    1199 px): each row stacks, its values with the column's name before them, as
    the alert tables do (StackedAlerts.css). These are not table elements, so the
    headers are only hidden from sight and the labels are read with the values. */
 @media (max-width: 1199px) {
-  .users-table .table-header {
+  .users-table .table-header,
+  .admin-section .logs-table .table-header {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -652,7 +639,8 @@
     white-space: nowrap;
   }
 
-  .users-table .table-row {
+  .users-table .table-row,
+  .admin-section .logs-table .table-row {
     display: flex;
     flex-wrap: wrap;
     align-items: flex-start;
@@ -660,11 +648,13 @@
     padding: 0.75rem;
   }
 
-  .users-table .table-row > span {
+  .users-table .table-row > span,
+  .admin-section .logs-table .table-row > span {
     flex: 1 1 16rem;
   }
 
   .users-table .table-row > .col-username,
+  .admin-section .logs-table .table-row > .col-time,
   .users-table .table-row > .col-actions {
     flex: 0 0 100%;
   }
@@ -677,9 +667,11 @@
     justify-content: flex-start;
   }
 
-  .users-table .table-row > span[data-label]::before {
+  .users-table .table-row > span[data-label]::before,
+  .admin-section .logs-table .table-row > span[data-label]::before {
     content: attr(data-label);
     margin-right: 6px;
+    white-space: nowrap;
     font-size: var(--fs-2xs);
     font-weight: 600;
     text-transform: uppercase;

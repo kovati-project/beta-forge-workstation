@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 
 // An ARIA tablist (WAI-ARIA Authoring Practices "Tabs"): the selected tab is the
 // only one in the Tab order, the arrow keys move between tabs (Home and End go to
@@ -24,6 +24,11 @@ const MOVES = {
 
 export function TabList({ idBase, label, tabs, active, onChange, className = '', tabClassName = '' }) {
   const refs = useRef({});
+
+  // A strip that scrolls sideways can open on a tab that is out of sight.
+  useEffect(() => {
+    refs.current[active]?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [active]);
 
   const onKeyDown = (e) => {
     // Alt+Left is Back, Ctrl+Home and the Meta arrows belong to the browser.
