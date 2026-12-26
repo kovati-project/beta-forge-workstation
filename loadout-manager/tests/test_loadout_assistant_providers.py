@@ -1039,3 +1039,130 @@ def test_a_text_reply_cut_by_max_tokens_is_still_returned(lm, http):
     http.script.append(httpx.Response(200, json={"content": [_text("Part of an answ")],
                                                  "stop_reason": "max_tokens"}))
     assert _chat(lm).json()["reply"] == "Part of an answ"
+
+
+# ── unpaired surrogates in what a model server sends ─────────────────────────
+# JSON may escape half a surrogate pair ("\ud800"), which no UTF-8 answer or
+# request can carry.
+
+# Valid text that must arrive as it was sent: accents, CJK, and characters
+# outside the BMP (a surrogate pair on the wire).
+UNICODE = "\u00e9 \u6f22 \U0001F600 \ufffd \ud7ff\ue000"
+
+
+def _wire(body, status=200):
+    """A reply with every non-ASCII character escaped, as a server may send it.
+    (httpx.Response(json=...) cannot encode a lone surrogate.)"""
+    return httpx.Response(status, content=json.dumps(body).encode(),
+                          headers={"content-type": "application/json"})
+
+
+def _openai_wire(content, calls=None):
+    message = {"role": "assistant", "content": content}
+    if calls:
+        message["tool_calls"] = [{"id": i, "type": "function",
+                                  "function": {"name": n, "arguments": a}} for i, n, a in calls]
+    return _wire({"choices": [{"message": message}]})
+
+
+def _anthropic_wire(content, calls=None):
+    blocks = [_text(content)] if content else []
+    blocks += [_tool_use(n, json.loads(a), i) for i, n, a in calls or []]
+    return _wire({"content": blocks, "stop_reason": "end_turn"})
+
+
+def _converse_wire(content, calls=None):
+    blocks = [{"text": content}] if content else []
+    blocks += [{"toolUse": {"toolUseId": i, "name": n, "input": json.loads(a)}}
+               for i, n, a in calls or []]
+    return _wire({"output": {"message": {"role": "assistant", "content": blocks}},
+                  "stopReason": "end_turn"})
+
+
+def _use(lm, provider):
+    if provider == "openai":
+        _put(lm, model="local-model")
+    else:
+        _create(lm, provider, activate=True, **(CLAUDE if provider == "anthropic" else BEDROCK))
+    return {"openai": _openai_wire, "anthropic": _anthropic_wire,
+            "bedrock": _converse_wire}[provider]
+
+
+WIRE_PROVIDERS = ["openai", "anthropic", "bedrock"]
+
+
+@pytest.mark.parametrize("provider", WIRE_PROVIDERS)
+def test_a_lone_surrogate_in_the_reply_text_is_replaced(lm, http, provider):
+    wire = _use(lm, provider)
+    http.script.append(wire(f"a\ud800b\udfffc {UNICODE}"))
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == f"a\ufffdb\ufffdc {UNICODE}"
+
+
+@pytest.mark.parametrize("provider", WIRE_PROVIDERS)
+def test_a_lone_surrogate_in_a_tool_turn_does_not_fail_the_other_calls(lm, http, provider):
+    wire = _use(lm, provider)
+    spec = {**PAIR_B, "description": UNICODE}
+    http.script += [
+        wire("Working \ud800", [("good", "create_loadout", json.dumps(spec)),
+                                ("id\udc00", "get\ud800_status", "{}")]),
+        wire(f"Done. {UNICODE}")]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["reply"] == f"Done. {UNICODE}"
+    good, bad = body["actions"]
+    assert good["ok"] and good["args"] == spec
+    assert bad["tool"] == "get\ufffd_status" and not bad["ok"]
+    assert bad["result"] == {"error": "Unknown tool 'get\ufffd_status'"}
+    # what went back to the model server
+    sent = json.dumps(_body(http.requests[1]), ensure_ascii=False)
+    sent.encode()
+    assert "Working \ufffd" in sent and "id\ufffd" in sent and "get\ufffd_status" in sent
+
+
+def test_a_lone_surrogate_in_tool_args_still_fails_only_that_call(lm, http):
+    """Arguments are not patched up: the model is told instead (#806)."""
+    wire = _use(lm, "openai")
+    http.script += [wire("", [("c1", "create_loadout",
+                               json.dumps({**PAIR_B, "description": "\ud800"},
+                                          ensure_ascii=False))]),
+                    wire("Done.")]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    [action] = r.json()["actions"]
+    assert not action["ok"] and "unpaired surrogate" in action["result"]["error"]
+    assert "solo-pair-b" not in lm.main.load_profiles()
+
+
+@pytest.mark.parametrize("provider", WIRE_PROVIDERS)
+def test_a_lone_surrogate_in_an_upstream_error_is_replaced(lm, http, provider):
+    _use(lm, provider)
+    body = {"error": {"message": f"bad \ud800 request {UNICODE}"}}
+    http.script.append(_wire(body, status=400))
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    assert "HTTP 400" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("cfg", [{"provider": "openai"}, CLAUDE], ids=["openai", "anthropic"])
+def test_a_lone_surrogate_in_a_model_id_is_replaced(lm, http, cfg):
+    _create(lm, "other", activate=True, **{**cfg, "model": ""})
+    models = _wire({"data": [{"id": f"m\ud800 {UNICODE}"}]})
+    reply = _anthropic_wire("Hi") if cfg["provider"] == "anthropic" else _openai_wire("Hi")
+    http.script += [models, reply, models]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["model"] == f"m\ufffd {UNICODE}"
+    r = lm.client.post("/api/assistant/test")
+    assert r.status_code == 200, r.text
+    assert r.json()["models"] == [f"m\ufffd {UNICODE}"]
+
+
+def test_a_lone_surrogate_in_a_discovered_model_id_is_replaced(lm, http):
+    http.script += [_wire({"data": [{"id": "m\ud800"}]})] * (
+        sum(n != "vllm-embed" for n in lm.main.assistant_api.VLLM_URLS))
+    r = lm.client.get("/api/assistant/discover")
+    assert r.status_code == 200, r.text
+    assert {m for s in r.json()["servers"] for m in s["models"]} == {"m\ufffd"}
