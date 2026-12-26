@@ -420,6 +420,41 @@ def test_images_list_reports_the_previous_digest(stack, monkeypatch):
     assert img["previous_digest"] == OLD
 
 
+def _list_images(api, monkeypatch, *names, ref=REF):
+    """GET /stack/images with these containers, all of one image, listed in this order."""
+    from types import SimpleNamespace
+    containers = [SimpleNamespace(name=n, attrs={"Config": {"Image": ref}, "Image": NEW})
+                  for n in names]
+    monkeypatch.setattr(api.stack, "docker_client",
+                        SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: containers)))
+    r = api.client.get("/api/stack/images")
+    assert r.status_code == 200, r.text
+    return {i["service"]: i["previous_digest"] for i in r.json()["images"]}
+
+
+@pytest.mark.parametrize("order", [("authentik", "authentik-worker"),
+                                   ("authentik-worker", "authentik")])
+def test_images_list_has_the_server_and_the_worker_and_offers_rollback_on_the_server(
+        stack, monkeypatch, order):
+    """Both run one image and both have a record; only the server can be rolled back."""
+    _ak_records(stack)
+    assert _list_images(stack, monkeypatch, *order, ref=AK_REF) == \
+        {"authentik": OLD, "authentik-worker": None}
+
+
+@pytest.mark.parametrize("container,key", [
+    ("searxng", "compose.webui.yml:searxng"),          # not applied by the update
+    ("vllm-embed", "compose.inference.yml:vllm-embed"),  # loadout-owned
+    ("authentik-worker", "compose.auth.yml:authentik-worker"),
+    ("postgres", "compose.storage.yml:postgres"),
+])
+def test_images_list_offers_no_rollback_that_is_always_refused(stack, monkeypatch, container, key):
+    _record(stack, key=key)
+    assert _list_images(stack, monkeypatch, container) == {container: None}
+    assert _rollback(stack, container).status_code in (404, 409)
+    assert stack.exec.calls == []
+
+
 def test_every_update_managed_service_is_a_compose_service_of_its_file(stack):
     """The update flow runs `compose -f <file> ps/up <service>`: that name must be
     a service key in that file. (SERVICE_MAP maps redis to its container name,
