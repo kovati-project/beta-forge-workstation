@@ -274,7 +274,8 @@ def test_a_registered_model_outside_the_vllm_dir_is_not_loaded(models_api, symli
     assert r.status_code == 409, r.text
     detail = r.json()["detail"]["message"]
     assert f"the vLLM containers mount only {vllm.as_posix()}" in detail
-    assert f"Move the model folder under {vllm.as_posix()}" in detail
+    assert "Remove the link to it first" in detail
+    assert f"then move the model folder under {vllm.as_posix()}" in detail
     assert "other/my-llm" not in detail                              # #364
     # The slot keeps what it had.
     assert os.readlink(vllm / models_api.models.VLLM_SLOTS[slot]) == "qwen"
@@ -292,6 +293,46 @@ def test_a_hand_made_link_out_of_the_vllm_dir_is_not_loaded(models_api, symlinks
     r = _activate(models_api, "mine")
     assert r.status_code == 409, r.text
     assert not (vllm / "current").is_symlink()
+
+
+@pytest.mark.parametrize("target", [
+    "{vllm}/qwen",                                  # absolute, into the directory
+    os.path.join("..", "vllm", "qwen"),             # out of the directory and back in
+    "absolute",                                     # through an absolute link
+])
+def test_a_link_the_container_cannot_follow_to_a_model_inside(models_api, symlinks, target):
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    (vllm / "absolute").symlink_to(vllm / "qwen", target_is_directory=True)
+    (vllm / "mine").symlink_to(target.format(vllm=vllm), target_is_directory=True)
+    r = _activate(models_api, "mine")
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]["message"]
+    assert "replace it with a relative link that stays inside, or with a real folder" in detail
+    assert "move the model folder" not in detail
+    assert not (vllm / "current").is_symlink()
+
+
+def test_a_chain_through_a_registered_link_is_not_loaded(models_api, symlinks):
+    src, _ = _register_outside(models_api)
+    _touch(src / "child" / "config.json")
+    vllm = models_api.models.VLLM_MODEL_DIR
+    (vllm / "via").symlink_to(os.path.join("outside", "child"), target_is_directory=True)
+    r = _activate(models_api, "via")
+    assert r.status_code == 409, r.text
+    assert "Remove the link to it first" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("target", [
+    "qwen",
+    os.path.join("sub", "..", "qwen"),
+])
+def test_a_link_that_stays_inside_through_a_subdirectory_is_loaded(models_api, symlinks, target):
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    (vllm / "sub").mkdir()
+    (vllm / "mine").symlink_to(target, target_is_directory=True)
+    assert _activate(models_api, "mine").status_code == 200
 
 
 def test_a_relative_link_within_the_vllm_dir_is_loaded(models_api, symlinks):

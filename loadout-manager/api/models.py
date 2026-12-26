@@ -35,8 +35,9 @@ router = APIRouter()
 VLLM_MODEL_DIR = Path("/data/models/vllm")
 # Roots scanned for models already on disk (custom, fine-tuned, copied in by hand).
 # Compose mounts both into the loadout-manager only. The vLLM containers see
-# VLLM_MODEL_DIR alone, as /models (compose.inference.yml; #84 is to mount the
-# others), so a registered model's absolute symlink does not resolve in them.
+# VLLM_MODEL_DIR alone, as /models (compose.inference.yml; #84's mounts are held
+# back until a planned window), so a registered model's absolute symlink does not
+# resolve in them.
 MODELS_ROOT = Path(os.getenv("LOADOUT_MODELS_ROOT", "/data/models"))
 CHECKPOINTS_ROOT = Path(os.getenv("LOADOUT_CHECKPOINTS_ROOT", "/data/checkpoints"))
 ENV_FILE = Path(os.getenv("ENV_FILE", "/compose/.env"))
@@ -263,7 +264,7 @@ def _scan_local_models() -> Dict:
         path = Path(m["path"]).resolve()
         m["registered_as"] = registered.get(str(path))
         unseen = m["registerable"] and not path.is_relative_to(VLLM_MODEL_DIR.resolve())
-        m["warning"] = _not_mounted_message() if unseen else None
+        m["warning"] = _not_mounted_message(path) if unseen else None
     return {"roots": [str(MODELS_ROOT), str(CHECKPOINTS_ROOT)], "models": models}
 
 
@@ -272,8 +273,9 @@ async def list_local_models() -> Dict:
     """Models already on disk under the models and checkpoints roots.
 
     Rescanned on every call, so models copied onto the host out of band show up
-    without restarting anything. POST /models/local/register makes an HF-format
-    one loadable into a vLLM slot without copying or re-downloading it.
+    without restarting anything. POST /models/local/register only links an
+    HF-format one into VLLM_MODEL_DIR: the vLLM containers cannot load a model
+    from outside that directory, so it has to be moved under it first.
 
     The scan sizes every model directory with an rglob, which on a large model
     store takes long enough to stall the event loop, so it runs in a thread.
@@ -339,7 +341,7 @@ async def register_local_model(req: RegisterRequest) -> Dict:
         raise HTTPException(status_code=500, detail="Symlink failed; see the loadout-manager log")
     # Always outside VLLM_MODEL_DIR: a source inside it was refused above.
     return {"status": "registered", "name": name, "path": str(src),
-            "warning": _not_mounted_message()}
+            "warning": _not_mounted_message(src)}
 
 
 def _running_vllm_endpoints() -> List[str]:
@@ -410,30 +412,47 @@ def _is_partial(d: Path) -> bool:
 
 
 def _leaves_model_dir(link: Path) -> bool:
-    """Whether a slot link leads out of VLLM_MODEL_DIR on its way to the model.
+    """Whether an entry of VLLM_MODEL_DIR fails to resolve inside that directory.
 
     The vLLM containers see that directory only, as /models (compose.inference.yml;
-    #84 is to mount the others), so an absolute target, as a registered model has,
-    resolves in this container and not in theirs."""
-    for _ in range(40):                 # a loop: os.stat has already refused it
-        if not link.is_symlink():
-            return False
-        target = os.readlink(link)
-        if os.path.isabs(target):
+    #84's mounts are held back until a planned window). So it is resolved as they
+    would, one component at a time: an absolute target, as a registered model has,
+    or a ``..`` above the directory leads nowhere there, even if it comes back in."""
+    pending = list(link.relative_to(VLLM_MODEL_DIR).parts)
+    inside: List[str] = []              # resolved components below /models
+    followed = 0
+    while pending:
+        part = pending.pop(0)
+        if part == "..":
+            if not inside:
+                return True
+            inside.pop()
+            continue
+        path = VLLM_MODEL_DIR.joinpath(*inside, part)
+        if not path.is_symlink():
+            inside.append(part)
+            continue
+        followed += 1
+        target = os.readlink(path)
+        if os.path.isabs(target) or followed > 40:
             return True
-        link = Path(os.path.normpath(link.parent / target))
-        if VLLM_MODEL_DIR not in link.parents:
-            return True
+        pending[:0] = Path(target).parts
     return False
 
 
-def _not_mounted_message() -> str:
-    """For a model that _leaves_model_dir, or would once registered. Names the
-    mounted directory only, not the model's path (#364)."""
+def _not_mounted_message(model: Path) -> str:
+    """For a model that _leaves_model_dir, or would once registered. The advice
+    depends on where ``model`` really is. Names the mounted directory only, not
+    the model's path (#364)."""
     mounted = VLLM_MODEL_DIR.as_posix()
-    return (f"vLLM cannot load this model: the vLLM containers mount only {mounted}. "
-            f"Move the model folder under {mounted} (in place of its registered link, "
-            f"if it keeps the same name), then load it")
+    if model.resolve().is_relative_to(VLLM_MODEL_DIR.resolve()):
+        advice = ("Its files are already there, but a link on the way to them is absolute "
+                  "or leads out of the directory: replace it with a relative link that "
+                  "stays inside, or with a real folder, then load it")
+    else:
+        advice = (f"Remove the link to it first, if there is one (a registered model is a "
+                  f"link), then move the model folder under {mounted} and load it")
+    return f"vLLM cannot load this model: the vLLM containers mount only {mounted}. {advice}"
 
 
 def _slot_problem(link: Path) -> Optional[str]:
@@ -532,7 +551,7 @@ def _scan_vllm_local() -> Dict:
                 "name": entry.name,
                 "size_gb": _dir_size_gb(target),
                 "registered_from": str(target) if registered else None,
-                "warning": _not_mounted_message() if _leaves_model_dir(entry) else None,
+                "warning": _not_mounted_message(entry) if _leaves_model_dir(entry) else None,
             })
 
     slots = {}
@@ -584,7 +603,7 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
         raise HTTPException(status_code=409, detail=(
             f"{req.model} is an incomplete download; download it again first"))
     if _leaves_model_dir(target):
-        raise HTTPException(status_code=409, detail=_not_mounted_message())
+        raise HTTPException(status_code=409, detail=_not_mounted_message(target))
 
     link = VLLM_MODEL_DIR / VLLM_SLOTS[req.slot]
     tmp = link.parent / f".{link.name}.tmp"
