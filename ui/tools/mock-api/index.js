@@ -218,7 +218,7 @@ const ROUTES = [
     () => ({ partitions: [], collections: { minio: [], qdrant: [], postgres: [], filesystem: [] } })],
   ['GET', '/api/storage/detail', (r) => no.refuseStorageDetail(r.query.get('type'), r.query.get('name'))
     ?? d.storageDetail(r.query.get('type'), r.query.get('name'))],
-  ['GET', '/api/storage/buckets', () => ({ buckets: [{ name: 'datasets', size: 4294967296, created: '2026-09-01T00:00:00' }] }), () => ({ buckets: [] })],
+  ['GET', '/api/storage/buckets', () => ({ buckets: [{ name: 'datasets', size: 4294967296, created: '2026-09-01T00:00:00+00:00' }] }), () => ({ buckets: [] })],
   ['GET', '/api/storage/list', () => ({ files: [{ name: 'train.jsonl', size: 1288490188, is_dir: false, modified: 1763632800 }], path: '/data/datasets/text/formatted' }),
     () => ({ files: [], path: '/data/datasets/text/formatted' })],
   ['GET', '/api/storage/preview', (r) => ({ path: r.query.get('path'), lines: ['{"text": "hello"}'], total_lines: 1 })],
@@ -293,6 +293,7 @@ const ROUTES = [
   ['POST', '/api/setup/probe', () => d.setupProbe()],
   ['POST', '/api/setup/recommend', () => d.setupRecommend()],
   ['POST', '/api/setup/generate-secrets', () => d.setupSecrets()],
+  ['GET', '/api/setup/network', () => ({ caddy_enabled: true })],
   ['POST', '/api/setup/network', (r) => ({
     wireguard_pubkey: 'mock-wireguard-public-key=',
     caddy_enabled: r.body?.enable_caddy !== false,
