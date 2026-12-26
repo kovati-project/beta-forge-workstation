@@ -1,0 +1,2 @@
+- `deploy-phase03.sh` no longer takes a model download that stopped halfway for a complete one: it checks that every weight file is there, downloads the rest, and stops if the model is still not complete.
+- `deploy-phase03.sh` keeps the model you have set for `vllm-4gpu` (slot `4gpu`), and says so. Before, a second run pointed the slot back at the default model without a word. It also doesn't download the default model then.

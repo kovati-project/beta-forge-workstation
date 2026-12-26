@@ -1926,6 +1926,7 @@ done
 printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/setup-storage-phase07.sh"
 mkdir -p "$WORK/data/models/vllm/qwen3.8-27b-fp8" "$WORK/data/models/hf-cache" "$WORK/binph"
 echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
+echo x > "$WORK/data/models/vllm/qwen3.8-27b-fp8/model.safetensors"
 ln -sfn qwen3.8-27b-fp8 "$WORK/data/models/vllm/large"
 # curl: GET /status says no loadout is active. STUB_DOWN="8081 ..." ports never
 # answer; with STUB_SLOW=n each other port refuses its first n probes.
@@ -2015,6 +2016,75 @@ check "phase03: exits 0"                                     rc_is 0
 check "phase03: no pip3 into the system Python"              bash -c '! grep -q "pip3 install" "$WORK/out"'
 check "phase03: points pair A at the model it downloaded"    out_has 'ln -sfn qwen3.8-27b-fp8 .*/models/vllm/current'
 check "phase03: no manual download (it needs the venv)"      bash -c '! grep -q "huggingface-cli" "$WORK/out"'
+
+# Which model phase 03 uses, and whether it is complete. huggingface-cli stub: logs the
+# call, then puts the files of $HF_GIVES in the model folder.
+V="$WORK/data/models/vllm" D="$WORK/data/models/vllm/qwen3.8-27b-fp8"
+export HF_LOG="$WORK/hf.log"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/binph/python3"
+cat > "$WORK/binph/huggingface-cli" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$HF_LOG"
+while [ $# -gt 0 ]; do [ "$1" != --local-dir ] || dir=$2; shift; done
+mkdir -p "$dir"
+for f in ${HF_GIVES:-}; do echo x > "$dir/$f"; done
+EOF
+chmod +x "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+p3() { : > "$HF_LOG"; ph deploy-phase03.sh "$@"; }
+model() { # model <name> <file...>: a model folder with an index that names two weight files
+    local d="$V/$1" f; shift
+    rm -rf "$d"; mkdir -p "$d"; echo '{}' > "$d/config.json"
+    echo '{"weight_map": {"a": "layers-0.safetensors", "b": "layers-1.safetensors", "c": "layers-0.safetensors"}}' \
+        > "$d/model.safetensors.index.json"
+    for f in "$@"; do echo x > "$d/$f"; done
+}
+downloads() { [ "$(grep -c '^download Qwen/Qwen3.8-27B-FP8 ' "$HF_LOG")" = "$1" ]; }
+slot_is() { [ "$(readlink "$V/large")" = "$1" ]; }
+
+model qwen3.8-27b-fp8 layers-0.safetensors layers-1.safetensors
+p3
+check "phase03 model: complete: exits 0, no download"         bash -c '[ "$RC" = 0 ] && ! [ -s "$HF_LOG" ]'
+model qwen3.8-27b-fp8 layers-0.safetensors
+p3 HF_GIVES=layers-1.safetensors
+check "phase03 model: half downloaded: downloads the rest"    downloads 1
+check "phase03 model: half downloaded: exits 0"               rc_is 0
+check "phase03 model: half downloaded: says what is missing"  out_has 'is incomplete: layers-1.safetensors is missing'
+model qwen3.8-27b-fp8 layers-0.safetensors
+p3
+check "phase03 model: still not complete: fails"              rc_nonzero
+check "phase03 model: still not complete: starts nothing"     log_lacks 'up -d'
+rm -rf "$D"; mkdir -p "$D"; echo '{}' > "$D/config.json"
+p3 HF_GIVES="model.safetensors"
+check "phase03 model: only config.json: downloads"            downloads 1
+rm -rf "$D"; rm -f "$V/large"
+p3 HF_GIVES="config.json model.safetensors"
+check "phase03 model: first deploy: downloads, sets the slot" bash -c '[ "$RC" = 0 ] && [ -s "$HF_LOG" ] && [ "$(readlink "$1/large")" = qwen3.8-27b-fp8 ]' _ "$V"
+touch "$D/.downloading"
+p3
+check "phase03 model: the UI is downloading it: stops"        rc_nonzero
+check "phase03 model: the UI is downloading it: no second download" downloads 0
+rm -rf "$D"
+
+model my-model layers-0.safetensors layers-1.safetensors
+ln -sfn my-model "$V/large"
+p3
+check "phase03 slot: another model: exits 0"                  rc_is 0
+check "phase03 slot: another model: kept"                     slot_is my-model
+check "phase03 slot: another model: says so"                  out_has 'Keeping the model you have set: .*large -> my-model'
+check "phase03 slot: another model: default not downloaded"   downloads 0
+check "phase03 slot: another model: no pair A hint for a model that is not there" bash -c '! grep -q "ln -sfn" "$WORK/out"'
+rm "$V/my-model/layers-1.safetensors"
+p3
+check "phase03 slot: another model, incomplete: fails"        rc_nonzero
+check "phase03 slot: another model, incomplete: says why, keeps the slot" bash -c 'grep -q "layers-1.safetensors is missing" "$WORK/err" && [ "$(readlink "$1/large")" = my-model ]' _ "$V"
+rm -rf "$V/my-model"
+p3 HF_GIVES="config.json model.safetensors"
+check "phase03 slot: its model is gone: says so, uses the default" bash -c '[ "$RC" = 0 ] && grep -q "points to my-model, which does not exist" "$WORK/err" && [ "$(readlink "$1/large")" = qwen3.8-27b-fp8 ]' _ "$V"
+rm -f "$V/large"; mkdir "$V/large"; echo '{}' > "$V/large/config.json"; echo x > "$V/large/model.safetensors"
+p3
+check "phase03 slot: a real folder: kept, no link put inside" bash -c '[ "$RC" = 0 ] && [ ! -L "$1/large" ] && [ ! -e "$1/large/qwen3.8-27b-fp8" ]' _ "$V"
+rm -rf "$V/large"; ln -s qwen3.8-27b-fp8 "$V/large"
+rm -f "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
 
 sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase04.sh" > "$REPO/scripts/deploy-phase04.sh"
 touch "$REPO/docker/compose.studio.yml"

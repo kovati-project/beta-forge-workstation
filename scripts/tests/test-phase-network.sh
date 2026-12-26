@@ -57,6 +57,7 @@ echo "-- fake" > "$REPO/configs/postgres/init.sql"
 mkdir -p "$DATA/models/vllm/qwen3.8-27b-fp8" "$DATA/models/hf-cache" \
     "$DATA/models/comfyui/checkpoints" "$DATA/outputs/comfyui"
 echo '{}' > "$DATA/models/vllm/qwen3.8-27b-fp8/config.json"
+echo x > "$DATA/models/vllm/qwen3.8-27b-fp8/model.safetensors"
 
 # ── stubs ────────────────────────────────────────────────────────────────────
 cat > "$WORK/bin/docker" <<'STUB'
