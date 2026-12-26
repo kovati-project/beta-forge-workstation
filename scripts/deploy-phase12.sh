@@ -7,6 +7,25 @@
 
 set -eu
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase12.sh [-h|--help]
+
+Deploys Phase 12, voice: starts Piper TTS and its OpenAI-compatible adapter
+(docker/compose.voice.yml). Whisper is not started here; loadouts include it.
+Creates /data/models/whisper, /data/models/piper and /data/audio with sudo, sets
+/data/audio to mode 755 (recursively), and removes a stopped whisper, piper or
+piper-openai container left by another compose project.
+
+Environment:
+  PHASE12_TIMEOUT        seconds to wait for Piper (default 300)
+  REMOVE_ORPHAN_FORCE=1  also remove such a container while it is running
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
