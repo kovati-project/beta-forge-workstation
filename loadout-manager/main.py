@@ -234,6 +234,9 @@ state = {
     # it describes this process's last attempt, not the stack's state. /status
     # returns it without credentials, so it holds fixed text only (#434, _SEE_LOG).
     "last_error": None,
+    # When last_error was set, None without one: tells a new failure from one
+    # already seen, also with the same text. Set with it, by _set_last_error().
+    "last_error_at": None,
     # Step of the switch or stop in progress (SWITCH_PHASES), None when idle.
     # Broadcast on every change so a client can tell a long pull from a hung
     # teardown. Not persisted.
@@ -809,6 +812,12 @@ _SEE_LOG = "see the loadout-manager log"
 _ROLLBACK_PENDING = "as a write of docker/.env did not finish"
 
 
+def _set_last_error(error: Optional[str]) -> None:
+    """Set or clear last_error. One update, so that a /status that copies the
+    state meanwhile (in its thread) has both or neither."""
+    state.update(last_error=error, last_error_at=time.time() if error else None)
+
+
 def _supersede_pending_error() -> None:
     """Called before last_error is reported. It outlives the switch that set it,
     so what it says about an unfinished write is reworded once that is over; what
@@ -952,7 +961,7 @@ async def do_switch(profile_name: str):
     (_roll_back) and last_error says both what failed and how the rollback
     went."""
     state["switching"] = True
-    state["last_error"] = None  # a new switch starts clean; failures re-set it
+    _set_last_error(None)  # a new switch starts clean; failures re-set it
     state["phase"] = None
     await broadcast_state()
     # The profile to go back to if the new one cannot start. A profile with
@@ -1064,7 +1073,7 @@ async def do_switch(profile_name: str):
 
         _record_running(profile_name, profile, skipped)
         state["last_switched"] = time.time()
-        state["last_error"] = None
+        _set_last_error(None)
         save_state()
         _log_skipped(profile_name, skipped)
         logger.info(f"Successfully activated profile: {profile_name}")
@@ -1074,15 +1083,15 @@ async def do_switch(profile_name: str):
         # e can quote the GPU telemetry error, twice with a rollback, and that
         # text points to the log too: once, at the end, is enough.
         said = str(e).replace(f"; {_SEE_LOG}", "").replace(f" ({_SEE_LOG})", "")
-        state["last_error"] = f"{said}; {_SEE_LOG}"
+        _set_last_error(f"{said}; {_SEE_LOG}")
     except Exception as e:
         logger.exception("Profile switch failed")
         state["active_profile"] = None
         state["running_services"] = []
         state["skipped_services"] = []
-        state["last_error"] = (f"Switch to '{profile_name}' failed during "
-                               f"{state['phase'] or 'preparation'} "
-                               f"({switch_steps._error_kind(e)}); {_SEE_LOG}")
+        _set_last_error(f"Switch to '{profile_name}' failed during "
+                        f"{state['phase'] or 'preparation'} "
+                        f"({switch_steps._error_kind(e)}); {_SEE_LOG}")
         save_state()
     finally:
         state["switching"] = False
@@ -1109,6 +1118,7 @@ def _state_event(running: Optional[set] = None) -> Dict:
         "running_services": state["running_services"],
         "skipped_services": skipped_now(running),
         "last_error": state["last_error"],
+        "last_error_at": state["last_error_at"],
     }
 
 
@@ -1211,6 +1221,7 @@ def get_status():
         # are still not running.
         "skipped_services": skipped_now(running, now["skipped_services"]),
         "last_error": now["last_error"],
+        "last_error_at": now["last_error_at"],
         "gpus": telemetry["gpus"],
         "gpu_telemetry": _telemetry_summary(telemetry),
         # An unfinished docker/.env write ({message, copies, command}), else null:
@@ -1301,7 +1312,7 @@ def _claim_stop(keep_resume: bool = False) -> None:
     if not keep_resume:
         state["last_stopped"] = time.time()
         save_state()
-    state["last_error"] = None
+    _set_last_error(None)
     state["phase"] = "stopping"
 
 
@@ -1314,16 +1325,16 @@ async def do_stop() -> None:
         failures = await switch_steps.stop_all_services()
         if failures:
             # Something may still be running: do not claim otherwise.
-            state["last_error"] = f"Stop failed: {'; '.join(failures)}; {_SEE_LOG}"
+            _set_last_error(f"Stop failed: {'; '.join(failures)}; {_SEE_LOG}")
         else:
             state["active_profile"] = None
             state["running_services"] = []
             state["skipped_services"] = []
-            state["last_error"] = None
+            _set_last_error(None)
             save_state()
     except Exception as e:
         logger.exception("Stop failed")
-        state["last_error"] = f"Stop failed: {switch_steps._error_kind(e)}; {_SEE_LOG}"
+        _set_last_error(f"Stop failed: {switch_steps._error_kind(e)}; {_SEE_LOG}")
     finally:
         state["switching"] = False
         state["phase"] = None
