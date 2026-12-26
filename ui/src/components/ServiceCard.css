@@ -244,12 +244,13 @@
   cursor: pointer;
 }
 
-.logs-export:hover:not(:disabled) {
+.logs-export:hover:not(:disabled):not([aria-disabled="true"]) {
   color: var(--cyan);
   border-color: var(--cyan);
 }
 
-.logs-export:disabled {
+.logs-export:disabled,
+.logs-export[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;
 }

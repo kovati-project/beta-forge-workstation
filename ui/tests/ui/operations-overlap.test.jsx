@@ -2,7 +2,7 @@
 // end of one must not make the other's button look idle.
 import { act, fireEvent, screen } from '@testing-library/react';
 import { expect, it } from 'vitest';
-import { renderPage, settle } from './helpers.jsx';
+import { buttonState, renderPage, settle } from './helpers.jsx';
 import { sse } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 
@@ -32,24 +32,24 @@ it.each(['diagnostics', 'update'])('the %s ending first leaves the other running
   await click(button('Update Images'), 0);
   await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Update Images' }).at(-1)); });
   await settle(api, { held: 1 });
-  expect(button('Updating...').disabled).toBe(true);
+  expect(buttonState(button('Updating...'))).toBe('busy');
 
   diagnostics = held(d.opsDiagnostics);
   await click(button('Run Diagnostics'), 2);
   await maintenance(2);
-  expect(button('Updating...').disabled).toBe(true);
-  expect(button('Running...').disabled).toBe(true);
+  expect(buttonState(button('Updating...'))).toBe('busy');
+  expect(buttonState(button('Running...'))).toBe('busy');
 
   const [ended, running, idle, busy] = first === 'update'
     ? [update, diagnostics, 'Update Images', 'Running...']
     : [diagnostics, update, 'Run Diagnostics', 'Updating...'];
   await act(async () => { ended.release(); });
   await settle(api, { held: 1 });
-  expect(button(idle).disabled).toBe(false);
-  expect(button(busy).disabled).toBe(true);
+  expect(buttonState(button(idle))).toBe('ready');
+  expect(buttonState(button(busy))).toBe('busy');
 
   await act(async () => { running.release(); });
   await settle(api);
-  expect(button('Update Images').disabled).toBe(false);
-  expect(button('Run Diagnostics').disabled).toBe(false);
+  expect(buttonState(button('Update Images'))).toBe('ready');
+  expect(buttonState(button('Run Diagnostics'))).toBe('ready');
 });

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { getConfig, updateConfig } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
+import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
@@ -66,7 +67,7 @@ export function ConfigSection({ isAppliance }) {
 
   async function handleSave(entry) {
     const { key } = entry;
-    // Enter reaches this while the Save button is disabled.
+    // Enter in the field reaches this while the Save button is busy or disabled.
     if (saving !== null || !canSave(entry)) return;
     const jobs = trainingJobs(entry.affects || []);
     if (entry.affects?.length > 0
@@ -215,14 +216,15 @@ export function ConfigSection({ isAppliance }) {
                     <td className="config-actions">
                       {isEditing ? (
                         <>
-                          <button
+                          <BusyButton
                             className="save-btn"
                             onClick={() => handleSave(entry)}
-                            disabled={isSaving || !canSave(entry)}
+                            busy={isSaving}
+                            disabled={!canSave(entry)}
                             title={canSave(entry) ? undefined : 'Type a new value first'}
                           >
                             {isSaving ? 'Saving...' : 'Save'}
-                          </button>
+                          </BusyButton>
                           <button
                             className="cancel-btn"
                             onClick={cancelEdit}
@@ -232,14 +234,17 @@ export function ConfigSection({ isAppliance }) {
                           </button>
                         </>
                       ) : (
-                        <button
+                        // The same component as Save, so it is the same element and keeps
+                        // the focus when the editor closes, while the list still reloads.
+                        <BusyButton
                           className="edit-btn"
                           onClick={() => startEdit(entry)}
+                          busy={isSaving}
                           disabled={editing !== null || saving !== null}
                           title="Edit value"
                         >
                           {wasSaved ? 'Saved' : 'Edit'}
-                        </button>
+                        </BusyButton>
                       )}
                     </td>
                   </tr>

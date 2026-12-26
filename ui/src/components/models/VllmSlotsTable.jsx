@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { BusyButton } from '../BusyButton';
 import { LiveStatus } from '../LiveStatus';
 import { useDialogs } from '../../hooks/useDialogs';
 import { useApp } from '../../context/useApp';
@@ -125,16 +126,17 @@ export function VllmSlotsTable({ vllmData, onRestart }) {
                 <td>{active || <span className="empty-slot">—</span>}</td>
                 <td>
                   {active && (
-                    <button
+                    <BusyButton
                       className="action-btn restart-btn"
                       onClick={() => handleRestart(slot)}
+                      busy={restarting === slot}
                       disabled={restarting !== null || Boolean(pending)}
                       title={`Restart ${SLOT_TO_SERVICE[slot]}`}
                     >
                       {restarting === slot ? 'Restarting…'
                         : pending === 'starting' ? 'Starting…'
                         : pending === 'stopping' ? 'Stopping…' : 'Restart Service'}
-                    </button>
+                    </BusyButton>
                   )}
                 </td>
               </tr>

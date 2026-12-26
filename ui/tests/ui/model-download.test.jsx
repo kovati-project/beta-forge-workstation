@@ -2,7 +2,7 @@
 // file in flight) and can be cancelled from where it was started.
 import { act, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 
 afterEach(() => { vi.useRealTimers(); });
@@ -73,7 +73,7 @@ describe('Resources > Models download progress and cancel (#361)', () => {
     expect(api.callsTo('/api/models/vllm/download/cancel', 'POST')).toHaveLength(1);
     expect(pageText(container)).toMatch(/Cancelling Qwen\/Qwen3-8B/);
     const cancelling = within(container).getByRole('button', { name: 'Cancelling…' });
-    expect(cancelling.disabled).toBe(true);
+    expect(buttonState(cancelling)).toBe('busy');
 
     state.status = { ...running, status: 'cancelled', current_file: null };
     await act(async () => { vi.advanceTimersByTime(2100); });

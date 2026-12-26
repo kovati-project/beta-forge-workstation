@@ -176,7 +176,7 @@ export function VllmModelsSection({ refreshKey, dl }) {
                         <option key={k} value={k}>{v}</option>
                       ))}
                     </select>
-                    <Btn size="sm" disabled={activating !== null} onClick={() => handleLoad(m.name)} aria-label={`Load ${m.name}`}>
+                    <Btn size="sm" busy={loadingModel === m.name} disabled={activating !== null} onClick={() => handleLoad(m.name)} aria-label={`Load ${m.name}`}>
                       {loadingModel === m.name ? 'Loading…' : 'Load'}
                     </Btn>
                   </div>

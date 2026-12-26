@@ -2,7 +2,7 @@
 // or a result cannot be read: the reason is shown and nothing is claimed.
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, pageText, renderPage, settle } from './helpers.jsx';
 import { answer, typeInDialog } from './dialogHelpers.jsx';
 import { error, sse } from '../../tools/mock-api/index.js';
 import { config } from '../../tools/mock-api/data.js';
@@ -100,16 +100,16 @@ describe('Settings > Configuration', () => {
     expect(within(section(container)).getByRole('alert').textContent)
       .toBe('Failed to save WORKSTATION_HOST: Not a host name');
     expect(input().value).toBe('bad host');
-    expect(within(row()).getByRole('button', { name: 'Save' }).disabled).toBe(false);
+    expect(buttonState(within(row()).getByRole('button', { name: 'Save' }))).toBe('ready');
   });
 
-  it('keys do nothing while a save runs, like the disabled buttons', async () => {
+  it('keys do nothing while a save runs, like the buttons', async () => {
     const held = gate();
     const { api, row, input } = await edit(
       { 'PATCH /api/config/WORKSTATION_HOST': held.handler }, 'WORKSTATION_HOST', 'box.local');
     await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }); });
     await settle(api, { held: 1 });
-    expect(within(row()).getByRole('button', { name: 'Saving...' }).disabled).toBe(true);
+    expect(buttonState(within(row()).getByRole('button', { name: 'Saving...' }))).toBe('busy');
 
     await act(async () => { fireEvent.keyDown(input(), { key: 'Enter' }); });
     await act(async () => { fireEvent.keyDown(input(), { key: 'Escape' }); });
@@ -136,7 +136,7 @@ describe('Settings > Configuration', () => {
 
     await act(async () => { reload.release(config()); });
     await settle(api);
-    expect(others().some((b) => !b.disabled)).toBe(true);
+    expect(others().some((b) => buttonState(b) === 'ready')).toBe(true);
   });
 });
 
