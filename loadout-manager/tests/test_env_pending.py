@@ -16,7 +16,6 @@ import shutil
 import subprocess
 from collections import Counter
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -339,9 +338,11 @@ def test_the_compose_runner_of_the_switch_refuses_on_its_own(pending):
     main = pending.lm.main
     from api.envfile import EnvPendingError
     with pytest.raises(EnvPendingError):
-        asyncio.run(main._run_blocking(main._compose("compose.inference.yml") + ["up", "-d"]))
+        asyncio.run(main.switch_steps._run_blocking(
+            main.switch_steps._compose("compose.inference.yml") + ["up", "-d"]))
     assert pending.docker.calls == []
-    asyncio.run(main._run_blocking(main._compose("compose.inference.yml") + ["down"]))
+    asyncio.run(main.switch_steps._run_blocking(
+        main.switch_steps._compose("compose.inference.yml") + ["down"]))
     assert len(pending.docker.downs) == 1
 
 
@@ -635,7 +636,7 @@ def test_a_newer_last_error_is_not_overwritten_by_the_rewording(main_module, mon
     def meanwhile():
         main.state["last_error"] = newer
 
-    monkeypatch.setattr(main, "_env_write_pending_state", meanwhile)
+    monkeypatch.setattr(main.switch_steps, "_env_write_pending_state", meanwhile)
     main._supersede_pending_error()
     assert main.state["last_error"] is newer
 
@@ -718,7 +719,7 @@ _REGEX = "a regex match position, starts nothing"
 _LOCKED = "service_locks.run: runs a coroutine under a lock; what that launches is listed or gated"
 LAUNCHES = {
     ("api/secrets.py", "start_process", "asyncio.create_subprocess_exec"): (1, _GATE),
-    ("main.py", "_run_in_group", "subprocess.Popen"):
+    ("api/switch_steps.py", "_run_in_group", "subprocess.Popen"):
         (1, "the runner of _run_blocking, which asks first (checked below)"),
     ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
     ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
@@ -866,14 +867,14 @@ def test_every_launch_site_is_listed():
 
 
 def test_only_the_gated_runner_uses_the_switchs_process_runner():
-    """main._run_in_group has no gate of its own: nothing but _run_blocking,
+    """switch_steps._run_in_group has no gate of its own: nothing but _run_blocking,
     which has, may name it."""
     users = []
     for path in [*sorted(LM_DIR.glob("*.py")), *sorted((LM_DIR / "api").rglob("*.py"))]:
         for top in ast.parse(path.read_text(encoding="utf-8")).body:
             users += [(path.name, getattr(top, "name", "")) for n in ast.walk(top)
                       if getattr(n, "attr", getattr(n, "id", None)) == "_run_in_group"]
-    assert users == [("main.py", "_run_blocking")]
+    assert users == [("switch_steps.py", "_run_blocking")]
 
 
 @pytest.mark.parametrize("source", [

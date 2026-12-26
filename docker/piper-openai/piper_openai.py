@@ -44,17 +44,44 @@ import socket
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+log = logging.getLogger("piper-openai")
+
+
+def env_number(name, default, *, minimum, maximum, integer=False):
+    """``name`` as a number from ``minimum`` to ``maximum`` (an int with
+    ``integer``). Unset or blank is the default; so is anything else, with a
+    warning that names the variable and not its value.
+
+    A local copy of the manager's api/env_number.py: compose mounts only this
+    file into the container."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw) if integer else float(raw)
+    except ValueError:
+        value = None
+    # NaN fails every comparison, so the range check refuses it and infinity
+    if value is None or not minimum <= value <= maximum:
+        log.warning("%s is not a number from %s to %s; using %s",
+                    name, minimum, maximum, default)
+        return default
+    return value
+
+
 PIPER_HOST = os.getenv("PIPER_HOST", "piper")
-PIPER_PORT = int(os.getenv("PIPER_PORT", "10200"))
+PIPER_PORT = env_number("PIPER_PORT", 10200, minimum=1, maximum=65535, integer=True)
 PIPER_VOICE = os.getenv("PIPER_VOICE", "en_US-lessac-high")
 LISTEN_HOST = os.getenv("HOST", "0.0.0.0")
-LISTEN_PORT = int(os.getenv("PORT", "8000"))
-TIMEOUT = float(os.getenv("PIPER_TIMEOUT", "60"))
-MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "4096"))
+LISTEN_PORT = env_number("PORT", 8000, minimum=1, maximum=65535, integer=True)
+TIMEOUT = env_number("PIPER_TIMEOUT", 60.0, minimum=1, maximum=3600)
+MAX_INPUT_CHARS = env_number("MAX_INPUT_CHARS", 4096, minimum=1, maximum=1_000_000,
+                             integer=True)
 # 4096 characters of input are at most 16 KiB of UTF-8 plus JSON escaping and the
 # other fields; 64 KiB leaves room for that and nothing like a memory exhaustion.
-MAX_BODY_BYTES = int(os.getenv("MAX_BODY_BYTES", "65536"))
-CLIENT_TIMEOUT = float(os.getenv("CLIENT_TIMEOUT", "30"))
+MAX_BODY_BYTES = env_number("MAX_BODY_BYTES", 65536, minimum=1024,
+                            maximum=100 * 1024 * 1024, integer=True)
+CLIENT_TIMEOUT = env_number("CLIENT_TIMEOUT", 30.0, minimum=1, maximum=3600)
 ALLOWED_VOICES = frozenset(
     v.strip() for v in os.getenv("PIPER_ALLOWED_VOICES", "").split(",") if v.strip()
 )
@@ -64,8 +91,6 @@ OPENAI_VOICES = {
     "sage", "shimmer", "verse",
 }
 VOICE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
-
-log = logging.getLogger("piper-openai")
 
 
 class WyomingError(Exception):
