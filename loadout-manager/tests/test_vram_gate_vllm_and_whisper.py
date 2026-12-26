@@ -15,7 +15,6 @@ Nothing here talks to docker or a GPU: docker and NVML are replaced by fakes.
 import math
 
 import pytest
-from fastapi import HTTPException
 
 CARD = 24.0
 RESERVE = 0.5

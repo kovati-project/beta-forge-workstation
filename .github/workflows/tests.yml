@@ -20,8 +20,8 @@ jobs:
     name: loadout-manager (pytest)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"   # matches loadout-manager/Dockerfile (python:3.12.16-slim)
           cache: pip
@@ -39,14 +39,36 @@ jobs:
       - run: pip install --require-hashes -r loadout-manager/requirements-dev.txt
       # Strict xfails document known bugs; a fix makes its test XPASS and fails
       # the run until the marker is removed.
-      - run: python -m pytest -q -rxXs
+      # This run also records coverage (#682; pytest-reverse runs the same tests
+      # without it). The floor is checked in the next step, so that a failed test
+      # and a drop in coverage show up apart.
+      - run: python -m pytest -q -rxXs --cov --cov-report= --cov-fail-under=0
         working-directory: loadout-manager
+      - name: coverage report and floor
+        id: coverage
+        working-directory: loadout-manager
+        run: |
+          mkdir -p coverage-report
+          rc=0
+          python -m coverage report --format=markdown --sort=cover > coverage-report/summary.md || rc=$?
+          python -m coverage html -q -d coverage-report/html --fail-under=0
+          cat coverage-report/summary.md
+          { echo '## loadout-manager coverage'; cat coverage-report/summary.md; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" = 2 ]; then
+            echo '::error::loadout-manager coverage is below its floor (fail_under in loadout-manager/.coveragerc). Test what this change added or stopped testing; the least covered files are first in the table. Do not lower the floor.'
+          fi
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.coverage.outcome != 'skipped' }}
+        with:
+          name: coverage-loadout-manager
+          path: loadout-manager/coverage-report
 
   image:
     name: loadout-manager (docker build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # The image installs the lock with --require-hashes (#374), so the build fails
       # if the lock lacks the hash of a file the image picks (cp312 manylinux wheels).
       # static/ is the UI build, made by deploy-ui.sh before the real build.
@@ -58,7 +80,7 @@ jobs:
     name: shell scripts (stubbed harness)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: syntax check
         run: for f in scripts/*.sh scripts/lib/*.sh configs/drivers/*.sh scripts/tests/*.sh; do bash -n "$f"; done
       # #291: shellcheck at warning level (style/info are not gated). Repo-wide
@@ -88,11 +110,18 @@ jobs:
           sc="$RUNNER_TEMP/shellcheck-v0.12.0/shellcheck"
           test -x "$sc"
           "$RUNNER_TEMP/actionlint" -shellcheck "$sc" -pyflakes=
+      # All Python files in the repo (rules in ruff.toml).
+      - name: ruff
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/ruff.tar.gz" https://github.com/astral-sh/ruff/releases/download/0.17.8/ruff-x86_64-unknown-linux-gnu.tar.gz
+          echo "eb8f0373b712c82e328f85665d1db98ca3442c7e3a7bf6ba64bc9cbaaf94d5d5  $RUNNER_TEMP/ruff.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ruff.tar.gz" -C "$RUNNER_TEMP" --strip-components=1
+          "$RUNNER_TEMP/ruff" check --no-cache --output-format github .
       # Stub docker / mc / nvidia-smi on PATH; no daemon or GPU needed.
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
-      # scripts/check-nvlink.sh (deploy-phase02.sh runs it); nvidia-smi is a stub.
+      # scripts/check-nvlink.sh (deploy-phase02.sh and verify-drivers.sh run it); nvidia-smi is a stub.
       - run: bash scripts/tests/test-check-nvlink.sh
       - run: bash scripts/tests/test-enable-gpu-persistence.sh
       - run: bash scripts/tests/test-update-system-model-remove.sh
@@ -179,6 +208,13 @@ jobs:
       # Each phase script creates the external ai-workstation network when missing; docker is a stub.
       - run: bash scripts/tests/test-phase-network.sh
       - run: bash scripts/tests/test-curl-timeouts.sh
+      # validate-phase03.sh, host-consolidate-checkouts.sh (scratch git repos, HOME
+      # and copies), convert-fp8-block.sh (the docker run line) and whisper-realtime.py
+      # (fake pyaudio and websockets); docker, curl, df, nproc and sudo are stubs.
+      - run: bash scripts/tests/test-validate-phase03.sh
+      - run: bash scripts/tests/test-host-consolidate-checkouts.sh
+      - run: bash scripts/tests/test-convert-fp8-block.sh
+      - run: python3 scripts/tests/test_whisper_realtime.py
       # Every scripts/*.sh (but those in its NOT_DONE list) answers --help and refuses an
       # unknown argument before it does anything. Runs copies; docker, sudo, curl, git ... are stubs.
       - run: bash scripts/tests/test-script-help.sh
@@ -187,8 +223,8 @@ jobs:
     name: FP8 block conversion (torch CPU)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
       # CPU-only torch wheel: the test builds tiny tensors, no GPU (#291). safetensors.torch
@@ -211,7 +247,7 @@ jobs:
     name: PowerShell scripts (PSScriptAnalyzer)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Errors fail the job; warnings (Write-Host in an interactive script, ...) are listed only (#291).
       - name: Invoke-ScriptAnalyzer
         shell: pwsh
@@ -228,7 +264,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Real daemon; creates and removes only brc-test-* volumes (#59).
       - run: bash scripts/tests/test-backup-restore-cycle.sh
 
@@ -236,7 +272,7 @@ jobs:
     name: prometheus alert rules (promtool)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: check and unit-test alert rules
         run: |
           docker run --rm --entrypoint sh -v "$PWD/configs/prometheus:/work:ro" \
@@ -247,13 +283,28 @@ jobs:
         run: |
           docker run --rm --entrypoint amtool -v "$PWD/configs/alertmanager:/work:ro" \
             prom/alertmanager:v0.35.1 check-config /work/alertmanager.yml
+      # The optional collectors work with the container's dropped capabilities.
+      - name: node-exporter exports what the host dashboard needs
+        run: |
+          compose=(docker compose -f docker/compose.monitoring.yml)
+          "${compose[@]}" up -d --no-deps --wait --wait-timeout 90 node-exporter
+          curl -fsS --max-time 20 http://127.0.0.1:9100/metrics > metrics.txt
+          for metric in node_processes_state node_processes_pids node_processes_max_processes \
+              node_processes_threads node_processes_max_threads node_tcp_connection_states; do
+            grep -q "^${metric}[{ ]" metrics.txt || { echo "missing: $metric"; exit 1; }
+          done
+          for collector in processes tcpstat; do
+            grep -qF "node_scrape_collector_success{collector=\"$collector\"} 1" metrics.txt ||
+              { echo "collector failed: $collector"; exit 1; }
+          done
+          "${compose[@]}" rm -sf node-exporter
 
   ui:
     name: ui (vite build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -265,8 +316,36 @@ jobs:
         working-directory: ui
       # Page smoke tests and interactions: Vitest + jsdom against the mock API, no
       # browser. Known gaps run as it.fails (see ui/tests/ui/pages.js).
-      - run: npm run test:ui
+      # Also records coverage of src/ and checks its floor (#682, vite.config.js).
+      - name: UI tests with coverage
+        id: ui-tests
         working-directory: ui
+        shell: bash   # pipefail: tee must not hide a failure
+        run: |
+          rc=0
+          npm run test:coverage 2>&1 | tee "$RUNNER_TEMP/vitest.log" || rc=$?
+          # No report is written when a test fails.
+          if [ -f coverage/coverage.txt ]; then
+            cat coverage/coverage.txt
+            {
+              echo '## UI coverage (ui/src, Vitest tests only; node --test is not counted)'
+              echo '```'
+              sed -n '/Coverage summary/,/^Lines/p' "$RUNNER_TEMP/vitest.log"
+              echo
+              cat coverage/coverage.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if grep -q 'does not meet global threshold' "$RUNNER_TEMP/vitest.log"; then
+            echo '::error::UI coverage is below its floor (coverage.thresholds in ui/vite.config.js). Test what this change added or stopped testing; see the table above. Do not lower the floor.'
+          fi
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.ui-tests.outcome != 'skipped' }}
+        with:
+          name: coverage-ui
+          path: ui/coverage
+          if-no-files-found: ignore
       # Fails on errors only; warnings are tracked, not blocking.
       - run: npm run lint
         working-directory: ui
@@ -280,8 +359,8 @@ jobs:
     name: loadout-manager (pytest, reverse order)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: pip

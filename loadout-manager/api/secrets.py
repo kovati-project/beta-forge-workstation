@@ -147,7 +147,7 @@ async def stop_process(proc) -> None:
 # While a write of docker/.env by the host scripts is unfinished the file may be
 # cut short, and nothing is applied or started from it, as the scripts themselves
 # do not (env_file_complete). The routes refuse before they change anything;
-# start_process (and main._run_blocking) refuse the command itself, so a new path
+# start_process (and switch_steps._run_blocking) refuse the command itself, so a new path
 # cannot miss it. Stopping is allowed: it applies nothing, and it is what an
 # operator may need to do meanwhile. A compose `down` still reads the file, and a
 # cut anywhere in it can make compose reject it, so it can fail by itself; a
@@ -871,7 +871,7 @@ def _recreate_by_hand(keys: List[str], not_deployed: List[str]) -> List[Dict]:
 
     superusers = {container for k in keys
                   for container, admin, _db, role in MANAGED_SECRETS[k]["db_roles"] if admin == role}
-    return [{"container": c, "command": stack.recreate_command(f, s)}
+    return [{"container": c, "command": stack.stop_then_recreate(c, f, s)}
             for c, (f, s) in stack.REPORT_ONLY.items() if c in superusers and c not in not_deployed]
 
 
