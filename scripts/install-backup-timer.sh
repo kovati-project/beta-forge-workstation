@@ -63,45 +63,64 @@ if [[ "$REMOVE" == true ]]; then
     exit 0
 fi
 
-# Print the value of KEY= in an installed unit. Fails unless there is exactly one.
-unit_value() { # FILE KEY
-    local line value="" count=0
+# Print every value of KEY in an installed unit, one per line, without the spaces
+# around it (systemd ignores them) or a Windows line end.
+unit_values() { # FILE KEY
+    local line key value
     while IFS= read -r line || [[ -n "$line" ]]; do
-        if [[ "$line" == "$2="* ]]; then value="${line#*=}"; count=$((count + 1)); fi
+        [[ "$line" == *=* ]] || continue
+        key="${line%%=*}"; value="${line#*=}"
+        key="${key#"${key%%[![:space:]]*}"}"; key="${key%"${key##*[![:space:]]}"}"
+        value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
+        if [[ "$key" == "$2" ]]; then printf '%s\n' "$value"; fi
     done < "$1"
-    [[ $count -eq 1 && -n "$value" ]] || return 1
-    printf '%s\n' "$value"
 }
+installed() { [[ -e "$1" || -L "$1" ]]; } # also a link that leads nowhere
 
 # A setting that is not given keeps what is installed. If that cannot be read, stop:
 # the default could move the backup or change what it saves without anyone noticing.
-KEPT=()
+DEFAULT_ONCALENDAR="*-*-* 03:30:00"
+# setup-systemd-service.sh wrote these two lines (and no mode) until 2026-11-26.
+OLD_ONCALENDAR=$'daily\n*-*-* 02:00:00'
+TIMER="$UNIT_DIR/$UNIT.timer"
+SERVICE="$UNIT_DIR/$UNIT.service"
+NOTES=()
+UNREADABLE=()
 if [[ -z "$ONCALENDAR" ]]; then
-    if [[ -e "$UNIT_DIR/$UNIT.timer" ]]; then
-        if ! ONCALENDAR="$(unit_value "$UNIT_DIR/$UNIT.timer" OnCalendar)" \
+    if installed "$TIMER"; then
+        ONCALENDAR="$(unit_values "$TIMER" OnCalendar)" || ONCALENDAR=""
+        if [[ "$ONCALENDAR" == "$OLD_ONCALENDAR" ]]; then
+            ONCALENDAR="$DEFAULT_ONCALENDAR"
+            NOTES+=("replaced: the old setup's two backup times (00:00 and 02:00), now $ONCALENDAR")
+        elif [[ -z "$ONCALENDAR" || "$ONCALENDAR" == *$'\n'* ]] \
             || ! systemd-analyze calendar "$ONCALENDAR" >/dev/null; then
-            echo "cannot read the backup time from $UNIT_DIR/$UNIT.timer; give it with BACKUP_ONCALENDAR (default: *-*-* 03:30:00)" >&2
-            exit 1
+            UNREADABLE+=("the backup time in $TIMER: give it with BACKUP_ONCALENDAR (default: $DEFAULT_ONCALENDAR)")
+        else
+            NOTES+=("kept as installed: time $ONCALENDAR (change it with BACKUP_ONCALENDAR)")
         fi
-        KEPT+=("time $ONCALENDAR (change it with BACKUP_ONCALENDAR)")
     else
-        ONCALENDAR="*-*-* 03:30:00"
+        ONCALENDAR="$DEFAULT_ONCALENDAR"
+        if installed "$SERVICE"; then NOTES+=("no $UNIT.timer was installed: default time $ONCALENDAR"); fi
     fi
 fi
 if [[ -z "$MODE" ]]; then
-    if [[ -e "$UNIT_DIR/$UNIT.service" ]]; then
-        MODE="$(unit_value "$UNIT_DIR/$UNIT.service" ExecStart)" || MODE=""
-        MODE="${MODE##* }"
-        case "$MODE" in
-            all|volumes|configs) ;;
-            *)
-                echo "cannot read the backup mode from $UNIT_DIR/$UNIT.service; give it with BACKUP_MODE (default: all)" >&2
-                exit 1 ;;
-        esac
-        KEPT+=("mode $MODE (change it with BACKUP_MODE)")
+    if installed "$SERVICE"; then
+        COMMAND="$(unit_values "$SERVICE" ExecStart)" || COMMAND=""
+        if [[ "$COMMAND" != *$'\n'* && "$COMMAND" =~ /scripts/backup\.sh\"?([[:space:]]+(all|volumes|configs))?$ ]]; then
+            MODE="${BASH_REMATCH[2]:-all}" # backup.sh without an argument backs up all
+            NOTES+=("kept as installed: mode $MODE (change it with BACKUP_MODE)")
+        else
+            UNREADABLE+=("the backup mode in $SERVICE: give it with BACKUP_MODE (default: all)")
+        fi
     else
         MODE=all
+        if installed "$TIMER"; then NOTES+=("no $UNIT.service was installed: default mode $MODE"); fi
     fi
+fi
+if [[ ${#UNREADABLE[@]} -gt 0 ]]; then
+    echo "nothing was changed. Cannot read:" >&2
+    printf '  %s\n' "${UNREADABLE[@]}" >&2
+    exit 1
 fi
 
 case "$MODE" in
@@ -153,7 +172,10 @@ systemd-analyze verify "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT.timer"
 systemctl daemon-reload
 systemctl enable --now "$UNIT.timer"
 
-for kept in ${KEPT[@]+"${KEPT[@]}"}; do echo "kept as installed: $kept"; done
+for note in ${NOTES[@]+"${NOTES[@]}"}; do echo "$note"; done
+for d in "$TIMER.d" "$SERVICE.d"; do
+    if [[ -d "$d" ]]; then echo "note: $d is not changed, and settings in it override these"; fi
+done
 echo "installed: $UNIT.timer ($ONCALENDAR) -> backup.sh $MODE in $PROJECT_DIR"
 systemctl list-timers "$UNIT.timer" --no-pager
 echo

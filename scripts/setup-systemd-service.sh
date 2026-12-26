@@ -92,6 +92,16 @@ esac
 # sed replacement text: escape \, & and the | delimiter.
 sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 
+# Daily backup timer: one definition, in scripts/install-backup-timer.sh.
+# (The copy that used to live here had Requires= on its service, which ran a
+# backup every time the timer started, two OnCalendar lines, and User=$USER_NAME,
+# which cannot write the root-owned /data/backups.)
+# First, because it stops if it cannot read an installed timer: nothing else is
+# written then.
+log_step "Installing backup timer (scripts/install-backup-timer.sh)"
+bash "$PROJECT_DIR/scripts/install-backup-timer.sh"
+echo ""
+
 log_step "Creating systemd service: ai-workstation.service (from configs/systemd/ai-workstation.service.in)"
 UNIT_TMP=$(mktemp)
 {
@@ -113,14 +123,6 @@ rm -f "$UNIT_TMP"
 
 chmod 644 /etc/systemd/system/ai-workstation.service
 log_step "✓ Service created: /etc/systemd/system/ai-workstation.service"
-echo ""
-
-# Daily backup timer: one definition, in scripts/install-backup-timer.sh.
-# (The copy that used to live here had Requires= on its service, which ran a
-# backup every time the timer started, two OnCalendar lines, and User=$USER_NAME,
-# which cannot write the root-owned /data/backups.)
-log_step "Installing backup timer (scripts/install-backup-timer.sh)"
-bash "$PROJECT_DIR/scripts/install-backup-timer.sh"
 echo ""
 
 # Health check every 6 hours. The service has no [Install]: the timer starts it.

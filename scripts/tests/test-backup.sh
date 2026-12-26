@@ -1399,11 +1399,11 @@ check "exits 0" [ "$RC" -eq 0 ]
 check "says so" grep -q "Could not lock $RUN" <<<"$OUT"
 check "writes the manifest" grep -q "## Restore Instructions" "$RUN/MANIFEST.txt"
 
-echo "backup.sh: footer matches the timer (03:30)"
+echo "backup.sh: footer names the timer, not a fixed time for it"
 new_env
 stamp
 STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
-check "mentions 03:30" grep -q "03:30" <<<"$OUT"
+check "names the timer and how to see its time" grep -q "^Nightly runs: .*list-timers ai-workstation-backup.timer" <<<"$OUT"
 check "no longer says 2 AM or 0 2 * * *" bash -c '! grep -qE "2 AM|0 2 \* \* \*" <<<"$1"' _ "$OUT"
 
 echo "== the .env copy the restore steps save is ignored by git"

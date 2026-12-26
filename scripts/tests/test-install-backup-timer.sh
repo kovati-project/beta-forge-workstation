@@ -146,7 +146,7 @@ check "...and is reported" says "kept as installed: mode configs (change it with
 run "BACKUP_ONCALENDAR=*-*-* 04:00:00"
 check "a new time only: the time changes" line_in "$TMR" "OnCalendar=*-*-* 04:00:00"
 check "...the mode stays" line_in "$SVC" "$MODE_LINE configs"
-check "...only the mode is reported" eval 'says "installed: mode configs" && lacks "installed: time"'
+check "...only the mode is reported" eval 'says "kept as installed: mode configs" && lacks "installed: time"'
 run BACKUP_MODE=all
 check "a new mode only: the mode changes" line_in "$SVC" "$MODE_LINE all"
 check "...the time stays" line_in "$TMR" "OnCalendar=*-*-* 04:00:00"
@@ -170,14 +170,50 @@ for timer in "" "[Timer]" "OnCalendar=" "OnCalendar=nonsense" "$TWO"; do
 done
 run "BACKUP_ONCALENDAR=*-*-* 05:00:00"
 check "with the time given it installs" eval '[ "$RC" -eq 0 ] && line_in "$TMR" "OnCalendar=*-*-* 05:00:00"'
-echo "ExecStart=/usr/bin/bash /opt/mine.sh" > "$SVC"
+for command in "/usr/bin/bash /opt/mine.sh" "/opt/mine.sh --dest /x all" "/repo/scripts/backup.sh models"; do
+    echo "ExecStart=$command" > "$SVC"
+    run
+    check "a service that runs '$command': exit 1" [ "$RC" -eq 1 ]
+    check "...says what to give" says "give it with BACKUP_MODE"
+    check "...the service is unchanged" [ "$(cat "$SVC")" = "ExecStart=$command" ]
+    check "...systemd not touched" not_called systemctl
+done
+echo "OnCalendar=nonsense" > "$TMR"
 run
-check "a service with another command: exit 1" [ "$RC" -eq 1 ]
-check "...says what to give" says "give it with BACKUP_MODE"
-check "...the service is unchanged" [ "$(cat "$SVC")" = "ExecStart=/usr/bin/bash /opt/mine.sh" ]
-check "...systemd not touched" not_called systemctl
+check "both unreadable: one message names both" eval 'says "with BACKUP_ONCALENDAR" && says "with BACKUP_MODE"'
+echo "OnCalendar=*-*-* 05:00:00" > "$TMR"
 run BACKUP_MODE=volumes
 check "with the mode given it installs" eval '[ "$RC" -eq 0 ] && line_in "$SVC" "$MODE_LINE volumes"'
+
+echo "units that this version did not write"
+clear_units
+printf '[Timer]\nOnCalendar=daily\nOnCalendar=*-*-* 02:00:00\n' > "$TMR"
+printf '[Service]\nExecStart=/repo/scripts/backup.sh\n' > "$SVC"
+run
+check "the old setup's units: exit 0" [ "$RC" -eq 0 ]
+check "...get the default time" line_in "$TMR" "OnCalendar=*-*-* 03:30:00"
+check "...and say so" says "replaced: the old setup's two backup times (00:00 and 02:00), now *-*-* 03:30:00"
+check "...no mode means all" line_in "$SVC" "$MODE_LINE all"
+printf '[Timer]\r\nOnCalendar = *-*-* 01:00:00 \r\n' > "$TMR"
+printf ' ExecStart = /usr/bin/bash /repo/scripts/backup.sh configs \r\n' > "$SVC"
+run
+check "spaces and Windows line ends: the time is kept" line_in "$TMR" "OnCalendar=*-*-* 01:00:00"
+check "...and the mode" line_in "$SVC" "$MODE_LINE configs"
+rm "$SVC"
+run
+check "no service: the default mode is reported" says "no ai-workstation-backup.service was installed: default mode all"
+rm "$TMR"
+run
+check "no timer: the default time is reported" says "no ai-workstation-backup.timer was installed: default time *-*-* 03:30:00"
+check "no drop-in: not mentioned" lacks "override these"
+mkdir "$TMR.d"
+run
+check "a drop-in folder is mentioned" says "$TMR.d is not changed, and settings in it override these"
+rmdir "$TMR.d"
+rm "$TMR"; ln -s "$WORK/nowhere" "$TMR"
+run
+check "a timer link that leads nowhere: exit 1" [ "$RC" -eq 1 ]
+check "...says what to give" says "give it with BACKUP_ONCALENDAR"
 
 echo "refused before anything is written"
 clear_units

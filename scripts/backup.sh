@@ -1201,7 +1201,7 @@ echo "Skipped:    ${#SKIPPED[@]}"
 if [ -n "$DATASETS_STATUS" ]; then echo "Datasets:   $DATASETS_STATUS"; fi
 echo "Manifest:   $manifest"
 echo ""
-echo "Scheduled nightly at 03:30 by ai-workstation-backup.timer (scripts/install-backup-timer.sh)."
+echo "Nightly runs: ai-workstation-backup.timer (scripts/install-backup-timer.sh; its time: systemctl list-timers ai-workstation-backup.timer)."
 echo "Without systemd, cron equivalent:"
 echo "  30 3 * * * $SCRIPT_DIR/backup.sh >> /var/log/ai-backup.log 2>&1"
 
