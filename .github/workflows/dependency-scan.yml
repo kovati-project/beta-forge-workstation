@@ -45,7 +45,7 @@ jobs:
           # By name, so that an unhashed requirements file fails; by content, so
           # that a lock under another name is not left out.
           mapfile -t locks < <({
-            git ls-files | grep -E 'requirements.*\.txt$'
+            git ls-files | grep -E 'requirements.*\.txt$' || true
             git grep -l -e '--hash=sha256:' -- '*.txt'
           } | sort -u)
           if [ "${#locks[@]}" -eq 0 ]; then

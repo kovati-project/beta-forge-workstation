@@ -220,7 +220,7 @@ bash scripts/update-system.sh check
 
 `.github/workflows/dependency-scan.yml` checks the lock files for known advisories: `pip-audit` on every `requirements*.txt` (and any other `*.txt` lock with hashes), and `npm audit` on every `package-lock.json`. It runs weekly (Mondays), by hand (Actions → dependency scan → Run workflow) and on pull requests that change a `*requirements*.txt`, a file in `.github/requirements/`, a `package-lock.json` or the workflow. It blocks no merge: on a pull request, findings are a warning on the run and the jobs pass; the weekly and manual runs fail. The run's summary lists the results per file.
 
-`pip-audit` fails on any advisory. `npm audit` fails on high or critical ones in the shipped dependencies; dev tools and lower severities are listed only.
+`pip-audit` fails on any advisory, and on a pin it cannot audit (`--strict`); until such a pin is dealt with, it hides the other findings in its lock. `npm audit` fails on high or critical ones in the shipped dependencies; dev tools and lower severities are listed only.
 
 Limits:
 
