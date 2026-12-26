@@ -33,7 +33,7 @@ export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) 
           >
             {KEY_SCOPES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
           </select>
-          <Btn type="submit" variant="cyan" disabled={keyFormBusy}>
+          <Btn type="submit" variant="cyan" busy={keyFormBusy}>
             {keyFormBusy ? 'Generating…' : 'Generate'}
           </Btn>
         </div>
@@ -67,7 +67,7 @@ export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) 
                   variant="red"
                   size="sm"
                   onClick={() => handleDeleteKey(k.name)}
-                  disabled={deleting.isBusy(`key:${k.name}`)}
+                  busy={deleting.isBusy(`key:${k.name}`)}
                   aria-label={`Revoke API key ${k.name}`}
                 >
                   {deleting.isBusy(`key:${k.name}`) ? 'Revoking…' : 'Revoke'}

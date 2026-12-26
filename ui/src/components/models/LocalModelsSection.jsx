@@ -146,7 +146,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
                         type="text"
                         value={names[m.path] ?? m.name}
                         onChange={e => setNames(prev => ({ ...prev, [m.path]: e.target.value }))}
-                        disabled={busy !== null}
+                        readOnly={busy !== null}
                         aria-label={`Name to register ${m.name} as`}
                       />
                       <Btn

@@ -138,7 +138,7 @@ export function VectorsTab() {
             value={deleteInput}
             onChange={(e) => setDeleteInput(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleConfirmDelete()}
-            disabled={deleting}
+            readOnly={deleting}
           />
           <div className="dialog-buttons">
             <button className="btn-cancel" onClick={closeDelete} disabled={deleting}>
