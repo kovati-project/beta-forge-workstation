@@ -438,6 +438,13 @@ class WhisperRealtime(unittest.TestCase):
         self.assertEqual(code, 1, "a failed connection must not exit 0")
         self.assertTrue(FakePyAudio.last.terminated, "the audio device is released")
 
+    def test_a_handshake_timeout_says_so(self):
+        mod = load(self.state)
+        self.state["connect_error"] = asyncio.TimeoutError()   # no text of its own
+        code, out = run_main(mod)
+        self.assertIn("ERROR: Whisper did not answer within 60s", out)
+        self.assertEqual(code, 1)
+
     def test_another_connection_error_fails(self):
         mod = load(self.state)
         self.state["connect_error"] = OSError("handshake rejected")

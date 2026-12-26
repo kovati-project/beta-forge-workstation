@@ -162,5 +162,5 @@ ssh kasemo@10.10.10.2 "docker logs -f whisper"
 | Open WebUI microphone icon does nothing | STT API base must include `/v1` — check the Settings → Audio config |
 | Piper TTS returns empty audio | Voice model not yet downloaded — `docker logs piper` will show download progress |
 | Realtime transcription ends on its own | Whisper ends a session after about 2.5 s without speech (not in the first 5 s). `Nothing was transcribed` means it heard no speech: check the input with `--list-devices` and `--device` |
-| Realtime transcription: `timed out during opening handshake` | Whisper answers only once its model is loaded, and the script waits 60 s; a first download can take longer. Follow `docker logs -f whisper`, then run it again |
+| Realtime transcription: `Whisper did not answer within 60s` | Whisper answers only once its model is loaded, and the script waits 60 s; a first download can take longer. Follow `docker logs -f whisper`, then run it again |
 | Piper has no GPU reservation | Correct by design — Piper is CPU-only. TTS is fast enough on CPU; no GPU needed |

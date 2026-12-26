@@ -347,6 +347,10 @@ async def transcribe_realtime(device=None):
               "and Whisper is running: it only runs in loadouts that include it "
               "(docker ps --filter name=whisper; switch loadout in the Loadout Manager)")
         status = 1
+    except asyncio.TimeoutError:   # its text is empty with websockets 10.4
+        print(f"ERROR: Whisper did not answer within {OPEN_TIMEOUT:g}s. "
+              "It may still be loading its model (docker logs -f whisper)")
+        status = 1
     except Exception as e:
         print(f"ERROR: {e}")
         status = 1
