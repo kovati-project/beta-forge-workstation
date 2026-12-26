@@ -1,10 +1,10 @@
 # AI Workstation
 
-Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX A5500 (96GB NVLink VRAM).
+Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX A5500 (24 GiB each, 96 GiB VRAM; GPUs 0+3 and 1+2 are NVLink pairs).
 
 **Access:** `kasemo@<WORKSTATION_HOST>`; the host address is set once in `docker/.env`, see [Changing the workstation host](#changing-the-workstation-host)
 
-**Version:** see `VERSION`, [CHANGELOG.md](CHANGELOG.md) (what changed, and the upgrade notes for a running host) and [docs/releasing.md](docs/releasing.md); a running host reports it at `GET /api/version`
+**Version:** see `VERSION`, [CHANGELOG.md](CHANGELOG.md) (what changed, and the upgrade notes for a running host) and [docs/releasing.md](docs/releasing.md) (a pull request adds its entry to [changelog.d/](changelog.d/README.md), not to `CHANGELOG.md`); a running host reports it at `GET /api/version`
 
 ---
 
@@ -12,18 +12,23 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 
 | Layer | Services |
 |---|---|
-| Inference | vLLM Qwen3.8-27B (8002, default, all 4 GPUs) + embeddings (8003); optional vLLM pair A/B (8000/8001); ComfyUI (8188) |
+| Inference | vLLM Qwen3.8-27B (8002, default, all 4 GPUs) + embeddings (8003); optional vLLM pair A/B (8000/8001), Huihui finetunes (FP8 8004/8005, bf16 8014/8015); ComfyUI (8188), InvokeAI (9090), rembg (8190) |
 | UI | Open WebUI (3000), SearXNG (8080) |
 | Orchestration | Loadout Manager (8800) — VRAM-aware GPU profile switching |
 | Agentic | n8n (`ai.local/n8n/`), Dify (`dify.ai.local`), MCP servers |
-| Training | Kohya_ss (7860), Axolotl, JupyterLab (8888), Label Studio (8081) |
+| Training | Kohya_ss (7860), Axolotl, Unsloth, JupyterLab (`ai.local/jupyter/`; 8888), Label Studio (`ai.local/label-studio/`; 8081 is not usable for the UI, its pages link to `ai.local`) |
 | Storage | MinIO (9000/9001), Qdrant (6333), PostgreSQL, Langfuse (`langfuse.ai.local`) |
 | Monitoring | Prometheus (9091), Grafana (3001), DCGM GPU metrics ([what is collected](docs/runbooks/metrics.md)) |
 | Auth | Authentik (9080), Caddy reverse proxy |
 | Voice | Whisper STT (9099, only in loadouts that include it), Piper TTS (5000) |
 | Code | OpenHands (`https://openhands.ai.local`; port 3003 is loopback only), Continue.dev |
 
-Full port reference: [plan/PROJECT_PLAN.md](plan/PROJECT_PLAN.md#key-ports-reference)
+Host ports on all interfaces: 80, 443, 3000, 3001, 8081, 8800, 8888, 9000, 9001, 9080, 9443.
+(80/443 are Caddy, 9443 is Authentik's HTTPS port.) Every other port above is published on `127.0.0.1` only (#213); from another machine use the
+Caddy names (`ai.local/...`, `*.ai.local`) or an SSH tunnel. A host can leave out the optional
+services `langfuse`, `label-studio`, `mcp-filesystem`, `mcp-fetch`, `mcp-browser` and `openhands`
+with `DISABLED_SERVICES` in `docker/.env`. The port list in
+[plan/PROJECT_PLAN.md](plan/PROJECT_PLAN.md#key-ports-reference) is from planning and partly out of date.
 
 ---
 
@@ -107,7 +112,7 @@ curl -X POST http://localhost:8800/activate/<active-profile>
 bash scripts/start-all.sh
 ```
 
-Services start in dependency order: storage → monitoring → auth (Authentik) → loadout manager → the GPU loadout that was active before (re-activated through the loadout manager; no inference stack is started directly, and none if there was no active loadout) → Label Studio → Open WebUI → agentic (n8n, MCP servers) → code generation (OpenHands) → voice (Piper; Whisper comes with its loadout).
+Services start in dependency order: storage → monitoring → auth (Authentik) → loadout manager → Caddy (unless `CADDY_ENABLED=false` or its Caddyfile is not deployed yet) → the GPU loadout that was active before (re-activated through the loadout manager; no inference stack is started directly, and none if there was no active loadout) → Label Studio → Open WebUI and SearXNG → agentic (n8n, MCP servers) → code generation (OpenHands) → voice (Piper; Whisper comes with its loadout). Services listed in `DISABLED_SERVICES` are skipped. The script does not start Dify, and the systemd unit's stop step stops it, so after a reboot or a restart of `ai-workstation.service` start it again with the command `deploy-phase08.sh` prints (`docker compose -f docker/compose.agentic.yml up -d dify-api dify-worker …`).
 
 ### Restart a single stack
 
@@ -119,18 +124,18 @@ Stack files in `docker/`:
 
 | File | Services |
 |---|---|
-| `compose.inference.yml` | vLLM (4-GPU default + embeddings, pair A/B and Huihui profiles; every service is behind a compose profile) |
+| `compose.inference.yml` | vLLM (4-GPU default + embeddings, pair A/B and Huihui profiles), Whisper; every service is behind a compose profile |
 | `compose.webui.yml` | Open WebUI, SearXNG |
 | `compose.loadout.yml` | Loadout Manager |
 | `compose.storage.yml` | MinIO, Qdrant, PostgreSQL, Langfuse |
-| `compose.monitoring.yml` | Prometheus, Grafana, DCGM, Node Exporter |
+| `compose.monitoring.yml` | Prometheus, Grafana, Alertmanager, DCGM exporter, Node Exporter, cAdvisor |
 | `compose.auth.yml` | Authentik |
 | `compose.caddy.yml` | Caddy |
-| `compose.agentic.yml` | n8n, Dify, MCP servers |
-| `compose.training.yml` | Kohya_ss, Axolotl, Unsloth, JupyterLab, Label Studio (the GPU ones are behind compose profiles) |
+| `compose.agentic.yml` | n8n, Dify, MCP servers (`mcp-code-exec` is behind a compose profile) |
+| `compose.training.yml` | Kohya_ss, Axolotl, Unsloth, JupyterLab, Label Studio (all but Label Studio are behind compose profiles; JupyterLab uses GPU 0) |
 | `compose.studio.yml` | ComfyUI, InvokeAI, rembg (ComfyUI and InvokeAI are behind compose profiles) |
 | `compose.codegen.yml` | OpenHands |
-| `compose.voice.yml` | Piper (CPU, always on). Whisper is not here: it uses GPU memory, so it lives in `compose.inference.yml` and runs with the loadouts that include it |
+| `compose.voice.yml` | Piper (CPU, always on; `piper-openai` serves it on 5000). Whisper is not here: it uses GPU memory, so it lives in `compose.inference.yml` and runs with the loadouts that include it |
 
 ### Restart a single container
 
@@ -176,13 +181,19 @@ serves whichever one its slot symlink (`current`, `current-b`, `large`) points a
 The loadout manager's Models page does the same as:
 
 ```bash
-bash scripts/update-system.sh model-add Qwen/Qwen2.5-32B-Instruct qwen2.5-32b
-ln -sfn qwen2.5-32b /data/models/vllm/current     # pair A slot
-bash scripts/update-system.sh model-remove qwen2.5-14b
+bash scripts/update-system.sh model-add <org>/<repo> <name>
+ln -sfn <name> /data/models/vllm/current     # pair A slot
+bash scripts/update-system.sh model-remove <old-name>
 ```
 
+A slot's vLLM flags in `compose.inference.yml` are written for the model it holds now
+(see the comments on `vllm-pair-a` there): a pair slot fits a pre-quantized model or a
+bf16 one of about 14B or less, `--max-model-len` (131072 for the pair slots) must not be
+more than the new model's own context length or vLLM does not start, and
+`--served-model-name` is the name clients ask for. Change them with the symlink.
+
 The default slot `large` holds Qwen3.8-27B-FP8, which VS Code Copilot Chat,
-Continue.dev, OpenHands, Open WebUI and n8n all use (`configs/continue/`,
+Continue.dev, OpenHands, Open WebUI, n8n and Dify all use while `inference-4gpu` is active (`configs/continue/`,
 `configs/vscode/chatLanguageModels.json`). `vllm-4gpu`'s flags are specific to
 that model family; check them before pointing `large` elsewhere.
 
@@ -228,15 +239,26 @@ lockout-safe steps, the full list of admin routes and the CSRF rules. A running 
 manager lists every route at `http://<WORKSTATION_HOST>:8800/docs` (OpenAPI JSON at
 `/openapi.json`; with enforcement on, both need credentials too).
 
-| Profile | GPUs | Use case |
-|---|---|---|
-| `inference-4gpu` | all | **Default.** Qwen3.8-27B (coding + chat) + embeddings |
-| `inference-pair-a` | GPU 0+3 | 34B–40B vLLM TP=2 (+ embeddings on GPU 1) |
-| `inference-pair-b` | GPU 1+2 | Second parallel model |
-| `image-studio` | GPU 0 / 1+2 | ComfyUI on GPU 0, the pair B model on GPU 1+2 |
-| `training-lora-image` | GPU 1+2 | Kohya image LoRA |
-| `training-lora-text` | all | Axolotl FSDP fine-tune |
-| `inference-huihui-fp8-dual` | 0+3 / 1+2 | Two models at once, one per NVLink pair (+ embeddings, speech-to-text) |
+| Profile | GPUs | VRAM (GiB) | Use case |
+|---|---|---|---|
+| `inference-4gpu` | all | 90 | **Default.** Qwen3.8-27B (coding + chat) + embeddings, speech-to-text |
+| `inference-4gpu-large` | all | 98 | Same `vllm-4gpu` container with its own TP/PP setting, a slot for 130B+ models; speech-to-text, no embeddings |
+| `inference-huihui-4gpu` | all | 90 | Huihui Qwen3.8-27B abliterated, bf16 (8014) + embeddings, speech-to-text |
+| `inference-huihui-coder-4gpu` | all | 90 | Huihui Qwen3.8-27B Coder390 abliterated, bf16 (8015) + embeddings, speech-to-text |
+| `inference-huihui-fp8-dual` | 0+3 / 1+2 | 92 | Two models at once, one per NVLink pair (FP8; 8005 coder, 8004 base) + embeddings, speech-to-text |
+| `inference-pair-a` | GPU 0+3 | 44 | 32B–40B vLLM TP=2 (+ embeddings on GPU 1) |
+| `inference-pair-b` | GPU 1+2 | 44 | Second parallel model |
+| `image-studio` | GPU 0 / 1+2 | 72 | ComfyUI (+ rembg) on GPU 0, the pair B model on GPU 1+2 |
+| `training-lora-image` | GPU 1+2 | 48 | Kohya image LoRA (+ Label Studio) |
+| `training-lora-text` | all | 90 | Axolotl FSDP fine-tune |
+| `training-unsloth` | GPU 0+3 | 48 | Unsloth LoRA fine-tune |
+| `idle` | none | 0 | No GPU services |
+
+VRAM is the profile's `vram_required_gb` in
+[loadout-manager/profiles.yaml](loadout-manager/profiles.yaml): GiB in total over the
+loadout's own GPUs, despite the field's name. Whisper's 2 GiB is added on top in the loadouts that
+include it, which is how `inference-4gpu-large` reaches 98 on 96 GiB of cards; the activation gate
+checks the free memory per GPU, not this total.
 
 ---
 
@@ -244,7 +266,7 @@ manager lists every route at `http://<WORKSTATION_HOST>:8800/docs` (OpenAPI JSON
 
 ```bash
 sudo bash scripts/backup.sh             # full backup to /data/backups/YYYYMMDD-HHMMSS/
-sudo bash scripts/backup.sh configs     # configs only (fast)
+sudo bash scripts/backup.sh configs     # configs, docker/.env, LoRA adapters, recent checkpoints
 sudo BACKUP_PROMETHEUS=1 bash scripts/backup.sh   # also archive the Prometheus TSDB
 ```
 
@@ -268,7 +290,8 @@ duplicate from an older project name) is a **failure** for `open-webui-data`, `p
 retention is skipped and the log names the volume. Start the stack or remove the stale volume
 and re-run. The other sources differ: several unmounted `label-studio-data` copies are all archived
 (as `label-studio.<volume>.tar.gz`; still a failure if a `label-studio` container exists and mounts
-none of them); several `invokeai-db` copies are all archived whether mounted or not
+none of them); a `label-studio` listed in `DISABLED_SERVICES` never fails the run (what is left of
+its volume is archived, a missing one is `SKIPPED`); several `invokeai-db` copies are all archived whether mounted or not
 (`invokeai-db.<volume>.tar.gz`); the optional ones (Dify, Prometheus, Grafana, `alertmanager-data`,
 `comfyui-custom-nodes`) are `SKIPPED`. `MANIFEST.txt` says which volume each copy holds. The MinIO archive leaves out the `backups` bucket (the copies of these runs) and
 the `models` bucket (weights are not part of `all`). Dify's database gets a logical dump
@@ -277,8 +300,15 @@ Caddy's `caddy-config` volume (`ai-caddy_caddy-config`, only Caddy's `autosave.j
 writes again at every start) is optional: a missing volume, or only stale copies, is `SKIPPED`.
 Its certificates and local CA are in `/data/caddy`, archived as `caddy`. JupyterLab's notebooks
 (`/data/notebooks`) are archived as `notebooks`; a host that has no such directory skips them.
-`/data/datasets` is deliberately **not** backed up yet (it can be large; the decision is open),
-so keep your own copy of datasets you cannot fetch again. `/data/configs` is no longer read:
+`/data/datasets` is **not** backed up by default (it can be large): each `all` run lists it as
+`SKIPPED datasets` with how to turn it on. Set `BACKUP_INCLUDE_DATASETS=true` in `docker/.env`
+(`true`/`false`; any other value marks the run FAILED) and `all` also writes `datasets.tar.gz`, after
+everything else; `bash scripts/backup.sh datasets` archives it alone whatever the setting.
+`volumes`, `configs` and `models` never include it. The archive is a full gzip copy with nothing
+excluded, pruned after 30 days like every run and copied to MinIO like the other archives, so plan
+for up to 30 copies under `/data/backups` plus as many in MinIO; `BACKUP_MIN_FREE_GB` (default 20)
+is only checked before the run starts and does not estimate the dataset size. Its restore command
+is in the run's `MANIFEST.txt`. `/data/configs` is no longer read:
 nothing writes there (training configs live in the repository's `configs/`, which is archived
 as `project-configs`).
 
@@ -306,7 +336,7 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `https://ai.local/n8n/` | Complete owner setup at once (needs the hosts entry below) |
 | Langfuse | `https://langfuse.ai.local` | Create the first account: sign-up is off by default, [open it first](docs/runbooks/caddy-subpaths.md#langfuse-accounts) (needs the hosts entry below) |
-| Grafana | `http://<WORKSTATION_HOST>:3001` | Import dashboards 12239, 1860, 893 |
+| Grafana | `https://ai.local/grafana/` (port 3001 redirects there; needs the hosts entry below) | The GPU (12239) and Node Exporter Full (1860) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
 | Authentik | `https://auth.ai.local/if/admin/` | Set the embedded outpost's `authentik_host` to `https://auth.ai.local/` so the SSO login stays on HTTPS ([runbook](docs/runbooks/authentik-https.md)) |
 
 Clients reach the proxied services through Caddy by name. Add the names to the
@@ -350,9 +380,8 @@ docker compose -f docker/compose.loadout.yml up -d     # loadout manager
 Client machines use two names for the workstation. The Continue.dev configs in
 `configs/continue/` and `scripts/test-coding-agent.ps1` reach the models at
 `https://ai.local/v1`, with an API key
-([stable LLM endpoint](docs/runbooks/stable-llm-endpoint.md)). The script's
-`-Server` (its OpenHands check) defaults to the client's `WORKSTATION_HOST`
-environment variable, else `kovati.lan`.
+([stable LLM endpoint](docs/runbooks/stable-llm-endpoint.md)). The script checks
+OpenHands only through an SSH tunnel to port 3003, as its header explains.
 Add one hosts entry per client, and an IP change is then a one-line edit there:
 
 ```text

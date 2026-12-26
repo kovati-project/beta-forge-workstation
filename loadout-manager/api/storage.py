@@ -5,8 +5,9 @@ import io
 import logging
 import os
 import shutil
+from stat import S_ISREG
 from datetime import datetime
-from typing import Dict, Iterator, List, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException
 from pathlib import Path
 
@@ -14,6 +15,7 @@ try:
     from config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
 except ImportError:
     from ..config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
+from .env_number import env_number
 from .envfile import read_env
 from . import services as services_api
 
@@ -38,8 +40,21 @@ def _credential(env_key: str, dotenv_key: str, default: str = "") -> str:
 try:
     from minio import Minio
 except ImportError as e:
-    print(f"Warning: MinIO not available: {e}")
+    logger.warning("MinIO client library not available: %s", e)
     Minio = None
+
+try:
+    from minio.error import S3Error
+except ImportError:
+    S3Error = None
+
+try:
+    import urllib3
+    # What the MinIO client raises when the server cannot be reached
+    # (MaxRetryError, timeouts): urllib3's, which are not OSErrors.
+    _MINIO_DOWN: tuple = (OSError, urllib3.exceptions.HTTPError)
+except ImportError:
+    _MINIO_DOWN = (OSError,)
 
 _minio_cache: Dict = {}
 
@@ -58,8 +73,9 @@ def _minio():
     if client is None:
         try:
             client = Minio(MINIO_ENDPOINT, access_key=access, secret_key=secret, secure=False)
-        except Exception as e:
-            print(f"Warning: MinIO client could not be created: {e}")
+        except (ValueError, TypeError):
+            # A malformed MINIO_ENDPOINT. Callers report "MinIO unavailable".
+            logger.exception("MinIO client could not be created")
             return None
         _minio_cache.clear()
         _minio_cache[key] = client
@@ -76,6 +92,10 @@ try:
     _have_psycopg2 = True
 except ImportError:
     _have_psycopg2 = False
+
+# Postgres cannot be reached: refused, timed out, bad credentials (all
+# OperationalError) or a socket error from below.
+_POSTGRES_DOWN: tuple = (OSError,) + ((psycopg2.OperationalError,) if _have_psycopg2 else ())
 
 import httpx
 from urllib.parse import quote
@@ -111,8 +131,48 @@ def _is_real_partition(part) -> bool:
     return os.path.isdir(part.mountpoint)
 
 
-def _get_partitions() -> List[Dict]:
-    """Return disk partitions with usage stats."""
+class _SourceDown(Exception):
+    """A source of GET /storage/summary that cannot be read. ``str(e)`` is the
+    fixed text the response gives (never a path or the backend's own error,
+    #364); the cause has been logged by whoever raises it."""
+
+
+# Per-item errors in listings: fixed text, the cause goes to the log.
+_DIR_SIZE_ERROR = "Cannot read the whole directory; the size is incomplete"
+_BUCKET_ERROR = "Cannot list the bucket's objects"
+_QDRANT_INFO_ERROR = "Cannot read the collection's info"
+
+
+def _dir_size(path: Path) -> Tuple[int, Optional[str]]:
+    """Total size of the files under ``path`` and, when part of it could not be
+    read, the per-item ``error`` text. A file that disappears during the walk is
+    not an error; an unreadable directory or file is (logged, then counted as
+    missing, so the size is a lower bound)."""
+    failures: List[OSError] = []
+    total = 0
+    for dirpath, _dirs, files in os.walk(path, onerror=failures.append):
+        for f in files:
+            fp = os.path.join(dirpath, f)
+            try:
+                st = os.stat(fp)     # a link to a file counts as the file, as before
+            except FileNotFoundError:
+                continue             # removed during the walk, or a dangling link
+            except OSError as e:
+                failures.append(e)
+                continue
+            if S_ISREG(st.st_mode):
+                total += st.st_size
+    if failures:
+        logger.warning("Size of %s is incomplete: %d unreadable entries, first: %s",
+                       path, len(failures), failures[0])
+        return total, _DIR_SIZE_ERROR
+    return total, None
+
+
+def _get_partitions(errors: Optional[Dict[str, str]] = None) -> List[Dict]:
+    """Return disk partitions with usage stats. When some cannot be read, and
+    ``errors`` is given, ``errors["partitions"]`` says so (the summary's
+    per-source error)."""
     if not _have_psutil:
         try:
             stat = shutil.disk_usage(DATA_DIR)
@@ -128,11 +188,16 @@ def _get_partitions() -> List[Dict]:
                 "used_human": _fmt(stat.used),
                 "free_human": _fmt(stat.free),
             }]
-        except Exception:
+        except OSError:
+            # DATA_DIR missing or unreadable: no partition to show, and say why.
+            logger.exception("Cannot read the disk usage of %s", DATA_DIR)
+            if errors is not None:
+                errors["partitions"] = "Cannot read the data directory's disk usage"
             return []
 
     result = []
     seen = set()
+    unreadable = 0
     for part in psutil.disk_partitions(all=True):
         if not _is_real_partition(part) or part.device in seen:   # one entry per device
             continue
@@ -151,8 +216,15 @@ def _get_partitions() -> List[Dict]:
                 "used_human": _fmt(usage.used),
                 "free_human": _fmt(usage.free),
             })
-        except Exception:
-            continue
+        except OSError:
+            # A mount that cannot be stat'ed (stale network mount, no permission):
+            # left out of the list, logged, and counted in the summary's errors.
+            logger.warning("Cannot read the usage of %s (%s)", part.mountpoint, part.device,
+                           exc_info=True)
+            unreadable += 1
+    if unreadable and errors is not None:
+        errors["partitions"] = (f"Cannot read the usage of {unreadable} mount(s); "
+                                "see the loadout-manager log")
     return result
 
 
@@ -166,39 +238,59 @@ def _mountpoint_for(path: str, partitions: List[Dict]) -> str:
     return best or "/"
 
 
+def _bucket_usage(minio_client, name: str) -> Tuple[int, int, Optional[str]]:
+    """(size, object count, error) of one bucket. A bucket that cannot be
+    listed is one row with an ``error``, not a failed listing."""
+    size = 0
+    count = 0
+    try:
+        for obj in minio_client.list_objects(name, recursive=True):
+            size += obj.size or 0
+            count += 1
+    except Exception:
+        logger.exception("MinIO error listing the objects of bucket %s", name)
+        return size, count, _BUCKET_ERROR
+    return size, count, None
+
+
+def _list_buckets(minio_client) -> list:
+    """MinIO's bucket list; _SourceDown (logged) when it cannot be had."""
+    try:
+        return minio_client.list_buckets()
+    except _MINIO_DOWN:
+        logger.exception("MinIO unreachable listing buckets")
+        raise _SourceDown("MinIO unavailable")
+    except Exception:
+        logger.exception("MinIO error listing buckets")
+        raise _SourceDown("MinIO request failed")
+
+
 def _get_minio_collections(partitions: List[Dict]) -> List[Dict]:
     minio_client = _minio()
     if not minio_client:
-        return []
-    try:
-        buckets = minio_client.list_buckets()
-        result = []
-        for bucket in buckets:
-            size = 0
-            count = 0
-            try:
-                for obj in minio_client.list_objects(bucket.name, recursive=True):
-                    size += obj.size or 0
-                    count += 1
-            except Exception:
-                pass
-            result.append({
-                "name": bucket.name,
-                "object_count": count,
-                "size_bytes": size,
-                "size_human": _fmt(size),
-                "created": bucket.creation_date.isoformat() if bucket.creation_date else None,
-                "mountpoint": _mountpoint_for(str(DATA_DIR), partitions),
-            })
-        return result
-    except Exception:
-        return []
+        raise _SourceDown("MinIO unavailable")
+    result = []
+    for bucket in _list_buckets(minio_client):
+        size, count, error = _bucket_usage(minio_client, bucket.name)
+        row = {
+            "name": bucket.name,
+            "object_count": count,
+            "size_bytes": size,
+            "size_human": _fmt(size),
+            "created": bucket.creation_date.isoformat() if bucket.creation_date else None,
+            "mountpoint": _mountpoint_for(str(DATA_DIR), partitions),
+        }
+        if error:
+            row["error"] = error
+        result.append(row)
+    return result
 
 
 async def _get_qdrant_collections(partitions: List[Dict]) -> List[Dict]:
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
             resp = await client.get(f"{QDRANT_URL}/collections")
+            resp.raise_for_status()
             data = resp.json()
             collections = data.get("result", {}).get("collections", [])
             result = []
@@ -206,33 +298,50 @@ async def _get_qdrant_collections(partitions: List[Dict]) -> List[Dict]:
                 name = col.get("name", "")
                 points = 0
                 vectors_config = None
+                error = None
                 try:
-                    info_resp = await client.get(f"{QDRANT_URL}/collections/{name}")
+                    info_resp = await client.get(
+                        f"{QDRANT_URL}/collections/{quote(name, safe='')}")
+                    info_resp.raise_for_status()
                     info = info_resp.json().get("result", {})
                     points = info.get("points_count", 0)
                     vectors_config = info.get("config", {}).get("params", {}).get("vectors", None)
                 except Exception:
-                    pass
-                result.append({
+                    # One collection: a row with an error, not a failed listing.
+                    logger.exception("Qdrant error reading collection %s", name)
+                    error = _QDRANT_INFO_ERROR
+                row = {
                     "name": name,
                     "points_count": points,
                     "vectors_config": vectors_config,
                     "size_bytes": 0,
                     "size_human": "—",
                     "mountpoint": _mountpoint_for(str(DATA_DIR), partitions),
-                })
+                }
+                if error:
+                    row["error"] = error
+                result.append(row)
             return result
+    except (httpx.HTTPError, OSError):
+        logger.exception("Qdrant unreachable listing collections")
+        raise _SourceDown("Qdrant unavailable")
     except Exception:
-        return []
+        logger.exception("Qdrant error listing collections")
+        raise _SourceDown("Qdrant request failed")
+
+
+def _postgres_port() -> int:
+    return env_number("POSTGRES_PORT", 5432, minimum=1, maximum=65535, integer=True)
 
 
 def _get_postgres_collections(partitions: List[Dict]) -> List[Dict]:
     if not _have_psycopg2:
-        return []
+        logger.warning("psycopg2 not installed: no Postgres databases to list")
+        raise _SourceDown("psycopg2 not installed")
     try:
         conn = psycopg2.connect(
             host=POSTGRES_HOST,
-            port=int(os.getenv("POSTGRES_PORT", "5432")),
+            port=_postgres_port(),
             user=os.getenv("POSTGRES_USER", "admin"),
             password=_credential("POSTGRES_PASSWORD", "POSTGRES_ADMIN_PASSWORD"),
             database="postgres",
@@ -256,8 +365,12 @@ def _get_postgres_collections(partitions: List[Dict]) -> List[Dict]:
             }
             for row in rows
         ]
+    except _POSTGRES_DOWN:
+        logger.exception("Postgres unreachable listing databases")
+        raise _SourceDown("Postgres unavailable")
     except Exception:
-        return []
+        logger.exception("Postgres error listing databases")
+        raise _SourceDown("Postgres request failed")
 
 
 def _get_filesystem_collections(partitions: List[Dict]) -> List[Dict]:
@@ -265,19 +378,21 @@ def _get_filesystem_collections(partitions: List[Dict]) -> List[Dict]:
     for name in ("models", "datasets", "checkpoints", "backups"):
         dir_path = DATA_DIR / name
         size = 0
+        error = None
+        # A directory that does not exist (yet) is empty, not an error.
         if dir_path.exists():
-            try:
-                size = sum(f.stat().st_size for f in dir_path.rglob("*") if f.is_file())
-            except Exception:
-                pass
-        result.append({
+            size, error = _dir_size(dir_path)
+        row = {
             "name": name,
             "path": str(dir_path),
             "browsable": name in READABLE_ROOTS,
             "size_bytes": size,
             "size_human": _fmt(size) if size else "0 B",
             "mountpoint": _mountpoint_for(str(DATA_DIR), partitions),
-        })
+        }
+        if error:
+            row["error"] = error
+        result.append(row)
     return result
 
 
@@ -356,23 +471,40 @@ async def get_storage_summary() -> Dict:
     """Get full storage summary: partitions + all collections."""
     # MinIO walks every object, Postgres connects, the filesystem part walks
     # all of /data: worker threads, run alongside the (async) Qdrant query (#274).
-    partitions = await asyncio.to_thread(_get_partitions)
-    minio, qdrant, postgres, filesystem = await asyncio.gather(
+    #
+    # A source that cannot be read leaves its list empty and is named in
+    # ``errors`` ({source: message}, only when something failed), so the page
+    # can tell "none" from "could not ask". One backend down never fails the
+    # whole summary.
+    errors: Dict[str, str] = {}
+    partitions = await asyncio.to_thread(_get_partitions, errors)
+    sources = ("minio", "qdrant", "postgres", "filesystem")
+    results = await asyncio.gather(
         asyncio.to_thread(_get_minio_collections, partitions),
         _get_qdrant_collections(partitions),
         asyncio.to_thread(_get_postgres_collections, partitions),
         asyncio.to_thread(_get_filesystem_collections, partitions),
+        return_exceptions=True,
     )
+    collections: Dict[str, List[Dict]] = {}
+    for source, res in zip(sources, results):
+        if isinstance(res, _SourceDown):
+            collections[source] = []
+            errors[source] = str(res)
+        elif isinstance(res, Exception):
+            # A bug of ours, not a backend: log it, the summary still answers.
+            logger.error("Storage summary: %s collector failed", source, exc_info=res)
+            collections[source] = []
+            errors[source] = "Cannot read this source; see the loadout-manager log"
+        elif isinstance(res, BaseException):
+            raise res
+        else:
+            collections[source] = res
 
-    return {
-        "partitions": partitions,
-        "collections": {
-            "minio": minio,
-            "qdrant": qdrant,
-            "postgres": postgres,
-            "filesystem": filesystem,
-        },
-    }
+    summary: Dict = {"partitions": partitions, "collections": collections}
+    if errors:
+        summary["errors"] = errors
+    return summary
 
 
 def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
@@ -400,7 +532,13 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
                 "items": items,
                 "meta": {"object_count": len(items)},
             }
-        except Exception:
+        except _MINIO_DOWN:
+            logger.exception("MinIO unreachable listing bucket %s", name)
+            raise HTTPException(status_code=503, detail="MinIO unavailable")
+        except Exception as e:
+            if S3Error is not None and isinstance(e, S3Error) and e.code == "NoSuchBucket":
+                logger.warning("MinIO bucket %s does not exist", name)
+                raise HTTPException(status_code=404, detail=f"Bucket not found: {name}")
             logger.exception("MinIO error listing bucket %s", name)
             raise HTTPException(status_code=500, detail="MinIO request failed")
 
@@ -410,7 +548,7 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
         try:
             conn = psycopg2.connect(
                 host=POSTGRES_HOST,
-                port=int(os.getenv("POSTGRES_PORT", "5432")),
+                port=_postgres_port(),
                 user=os.getenv("POSTGRES_USER", "admin"),
                 password=_credential("POSTGRES_PASSWORD", "POSTGRES_ADMIN_PASSWORD"),
                 database=name,
@@ -435,6 +573,10 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
                 "items": items,
                 "meta": {"table_count": len(items)},
             }
+        except _POSTGRES_DOWN:
+            # Includes a database that does not exist (OperationalError too).
+            logger.exception("Postgres unreachable for database %s", name)
+            raise HTTPException(status_code=503, detail="Postgres unavailable")
         except Exception:
             logger.exception("Postgres error listing database %s", name)
             raise HTTPException(status_code=500, detail="Postgres request failed")
@@ -447,22 +589,23 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
             items = []
             for entry, follow in _entries(dir_path):
                 size = 0
+                error = None
                 is_dir = follow and entry.is_dir()
                 info = entry.stat() if follow else entry.lstat()
                 if follow and entry.is_file():
                     size = info.st_size
                 elif is_dir:
-                    try:
-                        size = sum(f.stat().st_size for f in entry.rglob("*") if f.is_file())
-                    except Exception:
-                        pass
-                items.append({
+                    size, error = _dir_size(entry)
+                item = {
                     "name": entry.name,
                     "is_dir": is_dir,
                     "size_bytes": size,
                     "size_human": _fmt(size) if size else "0 B",
                     "modified": datetime.fromtimestamp(info.st_mtime).isoformat(),
-                })
+                }
+                if error:
+                    item["error"] = error
+                items.append(item)
             items.sort(key=lambda x: x["size_bytes"], reverse=True)
             return {
                 "type": "filesystem",
@@ -508,6 +651,9 @@ async def get_storage_detail(type: str, name: str) -> Dict:
         try:
             async with httpx.AsyncClient(timeout=3.0) as client:
                 resp = await client.get(f"{QDRANT_URL}/collections/{quote(name, safe='')}")
+                if resp.status_code == 404:
+                    raise HTTPException(status_code=404, detail=f"Collection not found: {name}")
+                resp.raise_for_status()
                 data = resp.json().get("result", {})
                 config = data.get("config", {}).get("params", {})
                 return {
@@ -524,9 +670,14 @@ async def get_storage_detail(type: str, name: str) -> Dict:
                         "on_disk_payload": config.get("on_disk_payload", None),
                     },
                 }
-        except Exception as e:
+        except HTTPException:
+            raise
+        except (httpx.HTTPError, OSError) as e:
             logger.error("Qdrant unavailable for collection %s: %s", name, e)
             raise HTTPException(status_code=503, detail="Qdrant unavailable")
+        except Exception:
+            logger.exception("Qdrant error reading collection %s", name)
+            raise HTTPException(status_code=500, detail="Qdrant request failed")
 
 
     if type not in ("minio", "postgres", "filesystem"):
@@ -539,26 +690,25 @@ def list_buckets() -> Dict:
     """List all MinIO buckets with sizes."""
     minio_client = _minio()
     if not minio_client:
-        return {"buckets": []}
+        # Was 200 {"buckets": []}: "no buckets" when there was no client to ask.
+        raise HTTPException(status_code=503, detail="MinIO unavailable")
     try:
-        buckets = minio_client.list_buckets()
-        result = []
-        for bucket in buckets:
-            size = 0
-            try:
-                for obj in minio_client.list_objects(bucket.name, recursive=True):
-                    size += obj.size
-            except Exception:
-                pass
-            result.append({
-                "name": bucket.name,
-                "size": size,
-                "created": bucket.creation_date.isoformat() if bucket.creation_date else None,
-            })
-        return {"buckets": result}
-    except Exception:
-        logger.exception("MinIO error listing buckets")
-        raise HTTPException(status_code=500, detail="MinIO request failed")
+        buckets = _list_buckets(minio_client)
+    except _SourceDown as e:
+        raise HTTPException(status_code=503 if str(e) == "MinIO unavailable" else 500,
+                            detail=str(e))
+    result = []
+    for bucket in buckets:
+        size, _count, error = _bucket_usage(minio_client, bucket.name)
+        row = {
+            "name": bucket.name,
+            "size": size,
+            "created": bucket.creation_date.isoformat() if bucket.creation_date else None,
+        }
+        if error:
+            row["error"] = error
+        result.append(row)
+    return {"buckets": result}
 
 
 @router.get("/storage/list")

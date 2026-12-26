@@ -7,8 +7,10 @@ import { errorDetail, formatDetail } from './apiErrors';
 // loadout first, since that stops whatever is running for a job that cannot start.
 export const TRAINING_JOBS_SUPPORTED = false;
 export const TRAINING_UNSUPPORTED_NOTICE =
-  'Training jobs are not supported from the UI yet. To train, activate a training loadout ' +
-  '(training-lora-text, training-lora-image or training-unsloth) and run the job inside its container.';
+  'Training jobs are not supported from the UI yet. To train, stop the active loadout (Stop All on the ' +
+  'Dashboard, or activate idle), then activate one on the Loadout page: training-lora-text starts an ' +
+  'Axolotl run with AXOLOTL_CONFIG at once; with training-lora-image or training-unsloth, train in the ' +
+  'Kohya or Unsloth Studio web UI.';
 
 // A failed request as an Error that keeps the HTTP status, so callers can tell
 // "not implemented" (501) from a real failure.

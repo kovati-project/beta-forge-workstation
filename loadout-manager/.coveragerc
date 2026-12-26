@@ -1,0 +1,17 @@
+# Coverage of loadout-manager's own code, on only when asked for:
+# python -m pytest --cov (CI: .github/workflows/tests.yml, job pytest).
+# Every file under api/ is counted, one that no test imports too.
+[run]
+branch = True
+source =
+    api
+    main
+    config
+
+[report]
+precision = 2
+# A folder of api/ without an __init__.py would be left out otherwise.
+include_namespace_packages = True
+# The floor, in percent of lines and branches together. CI fails below it.
+# Only ever raise it.
+fail_under = 94.0

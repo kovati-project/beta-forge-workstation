@@ -2,6 +2,29 @@
 ## Monitor Panel
 *GPU telemetry · system metrics · LLM traces · log viewer · alerts*
 
+## Status as of 2026-12-25 (main 9d704f42)
+
+Compared with `ui/src/` (router in `ui/src/App.jsx`, `ui/src/pages/Monitor.jsx`, its components and `ui/src/utils/monitorAPI.js`) and the loadout-manager routes in `loadout-manager/api/`. Markers in the text: **[Built]**, **[Changed]**, **[Not built]**, **[Unclear]**. The plan text below is left as written.
+
+The biggest change: Monitor is not one long page but four tabs (Overview, Alerts, Logs, Traces) at `/#/monitor/<tab>`, and GPU and host history come from Prometheus with a time-range selector (#198).
+
+| Section | Built | Changed | Not built | Unclear |
+|---|---|---|---|---|
+| 2. Layout | 0 | 1 | 0 | 0 |
+| 3. Active Alerts Banner | 0 | 1 | 0 | 0 |
+| 4. GPU Telemetry | 0 | 5 | 0 | 0 |
+| 5. System Metrics | 1 | 1 | 1 | 0 |
+| 6. LLM Traces | 3 | 3 | 3 | 0 |
+| 7. Container Health | 2 | 0 | 0 | 0 |
+| 8. Log Viewer | 6 | 1 | 0 | 0 |
+| 9. Alert History | 2 | 1 | 0 | 0 |
+| 10. API Dependencies | 4 | 4 | 0 | 0 |
+| **Total** | 18 | 17 | 4 | 0 |
+
+Not built:
+- Disk I/O and network throughput bars (section 5): no issue.
+- Traces "Load More" paging, and the date range and tag filters (section 6): no issue.
+
 ---
 
 > **Design spec, not the current API** (checked 2026-12-25):
@@ -36,6 +59,7 @@ The Monitor panel is the operator's observability hub. It aggregates data from f
 │ ALERT HISTORY                                           │
 └─────────────────────────────────────────────────────────┘
 ```
+**[Changed]** Split into tabs: Overview (alert summary, Hotspots, Resource history, Monitors tiles with container health), Alerts (active, history, alert channels), Logs and Traces, each a route `/#/monitor/<tab>` (#198). `ui/src/pages/Monitor.jsx`
 
 ---
 
@@ -52,6 +76,7 @@ Shown when `alertCount > 0`. Positioned above all other content, full-width.
 │    [View Alert History ↓]                               │
 └─────────────────────────────────────────────────────────┘
 ```
+**[Changed]** One line on the Overview tab with the count, the alert names and a "View alerts" link to the Alerts tab (`ui/src/components/AlertSummary.jsx`); the full list is on the Alerts tab (`ui/src/components/ActiveAlertsList.jsx`). The Alerts tab link also carries the count badge.
 
 Background: `rgba(255,179,71,0.08)`, border: `rgba(255,179,71,0.3)`, text: `--amber`.
 
@@ -61,7 +86,7 @@ One line per active alert, truncated to 80 chars. "View Alert History" scrolls t
 
 ## 4. GPU Telemetry
 
-Source: `GET /api/metrics/gpu` — returns 30 minutes of history at 3s resolution.
+Source: `GET /api/metrics/gpu` — returns 30 minutes of history at 3s resolution. **[Changed]** `GET /api/metrics/gpu` is the live reading only; history is `GET /api/metrics/gpu/history?range=` from Prometheus (#198).
 
 ### Chart Layout
 
@@ -72,12 +97,13 @@ Source: `GET /api/metrics/gpu` — returns 30 minutes of history at 3s resolutio
 │  sparkline      │  │  sparkline      │  │  sparkline      │  │  sparkline      │
 └─────────────────┘  └─────────────────┘  └─────────────────┘  └─────────────────┘
 ```
+**[Changed]** One graph per metric (GPU utilization, VRAM used, temperature, power draw), each with every GPU, plus CPU, RAM and storage graphs for the host, under one shared range selector (`ui/src/components/ResourceHistory.jsx`). Active-pair-first ordering was not built.
 
 GPU pairs ordered: active pair first (GPU 0+3 if inference-pair-a), then idle pair. This keeps the interesting data prominent.
 
 ### Chart Implementation
 
-Rendered on `<canvas>` elements (no library). Per chart:
+Rendered on `<canvas>` elements (no library). Per chart: **[Changed]** drawn as SVG by `ui/src/components/HistoryChart.jsx` (still no chart library).
 
 - **X-axis:** 0 → 30 minutes, no labels (time is implicit)
 - **Y-axis:** 0 → 24 GB (fixed, not autoscaled — allows comparison between GPUs)
@@ -118,9 +144,9 @@ function renderGpuChart(canvas, data, color, maxGb = 24) {
 }
 ```
 
-Charts update every 3s when new `/status` data arrives (append new point, drop oldest).
+Charts update every 3s when new `/status` data arrives (append new point, drop oldest). **[Changed]** The history graphs fetch their range again every minute; the live tiles poll `/api/metrics/gpu` every 5 s (`ui/src/hooks/useMonitorLive.js`).
 
-### GPU Gauges (below charts)
+### GPU Gauges (below charts) **[Changed]** Replaced by the Hotspots panel (per-GPU temperature and other readings against their limits, `ui/src/components/Hotspots.jsx`) and the Monitors tiles (per-GPU utilization and VRAM, host CPU and RAM, `ui/src/components/MonitorTiles.jsx`)
 
 Six horizontal gauge bars, two rows × three:
 
@@ -139,9 +165,9 @@ Each gauge: label (10px `--text3`) + 4px track + fill + numeric value (9px, colo
 
 ## 5. System Metrics
 
-Source: `GET /api/metrics/system` (Prometheus HTTP API, 10s refresh).
+Source: `GET /api/metrics/system` (Prometheus HTTP API, 10s refresh). **[Changed]** The route reads the host with psutil, not Prometheus (`loadout-manager/api/metrics.py`); the page polls it every 15 s.
 
-### CPU Heatmap
+### CPU Heatmap **[Built]** per-core grid with `CPU n: pct%` tooltips in `ui/src/components/Hotspots.jsx` (cores from `cpu_cores`)
 
 32 cores × 2 threads = 64 per-CPU-thread utilization values from Prometheus `node_cpu_seconds_total`.
 
@@ -164,7 +190,7 @@ Disk I/O  [██░░░░░░░░░░░░░░░░░░░░░
 Network   [████░░░░░░░░░░░░░░░░░░░░░░░░] 2.4 Gbps rx   180 Mbps tx
 ```
 
-All use `VBar` component. Disk I/O and network show both read/write or rx/tx as two sub-bars.
+All use `VBar` component. Disk I/O and network show both read/write or rx/tx as two sub-bars. **[Not built]** No disk I/O or network throughput anywhere; RAM and storage use are in the Monitors tiles and the host history graphs. No issue.
 
 Prometheus queries:
 - RAM: `node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes`
@@ -191,8 +217,11 @@ Source: `GET /api/traces` (Langfuse API proxied, paginated).
 │ [Load More]                                 Showing 4 of 248    │
 └──────────────────────────────────────────────────────────────────┘
 ```
+**[Built]** Traces tab, `ui/src/components/LLMTracesSection.jsx`: time, model, prompt and completion tokens, latency, score.
 
-**Latency coloring:** green <2s, amber 2–5s, red >5s. ⚠ glyph added for red rows.
+**[Not built]** "Load More": the list shows one page and "Showing N traces". No issue.
+
+**Latency coloring:** green <2s, amber 2–5s, red >5s. ⚠ glyph added for red rows. **[Built]** (under 2 s is cyan, not green)
 
 **Row click → expand:**
 ```
@@ -209,21 +238,21 @@ Source: `GET /api/traces` (Langfuse API proxied, paginated).
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-Prompt/completion redacted by default (privacy-sensitive). "Reveal" button shows full content. "Redact" button re-hides.
+Prompt/completion redacted by default (privacy-sensitive). "Reveal" button shows full content. "Redact" button re-hides. **[Built]** row expands with prompt, completion and metadata; one Reveal/Redact button covers both
 
 **Filter panel (dropdown):**
-- Model: select from list of models seen in traces
-- Date range: start/end date pickers
-- Latency threshold: slider (only show traces above N seconds)
-- Tag: text input
+- Model: select from list of models seen in traces **[Changed]** free-text model filter
+- Date range: start/end date pickers **[Not built]** no issue (the route takes `start_date`)
+- Latency threshold: slider (only show traces above N seconds) **[Changed]** a number input, not a slider
+- Tag: text input **[Not built]** no issue
 
-Filters sent as query params to `GET /api/traces?model=&date_from=&latency_min=`.
+Filters sent as query params to `GET /api/traces?model=&date_from=&latency_min=`. **[Changed]** The route reads `model`, `start_date` and `min_latency`. The UI sent `latency_min` until #641 fixed it to `min_latency`.
 
 ---
 
 ## 7. Container Health
 
-Source: cAdvisor via Prometheus, `GET /api/metrics/containers`.
+Source: cAdvisor via Prometheus, `GET /api/metrics/containers`. **[Built]** `ui/src/components/ContainerHealthSection.jsx`, under the Monitors tiles on the Overview tab; a value the API could not read shows a dash
 
 ```
 ┌─────────────────────────────────────────────────────┐
@@ -236,13 +265,13 @@ Source: cAdvisor via Prometheus, `GET /api/metrics/containers`.
 └─────────────────────────────────────────────────────┘
 ```
 
-**Restart count ≥3:** Row background `--red-dim`, amber warning. "OOM yes" row: `--red` text.
+**Restart count ≥3:** Row background `--red-dim`, amber warning. "OOM yes" row: `--red` text. **[Built]**
 
 ---
 
 ## 8. Log Viewer
 
-Full interactive log tail for any running container.
+Full interactive log tail for any running container. **[Built]** Logs tab, `ui/src/components/LogViewerSection.jsx` (also has a Download button that saves the service's log)
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
@@ -260,13 +289,13 @@ Full interactive log tail for any running container.
 └──────────────────────────────────────────────────────────────┘
 ```
 
-**Service selector:** Dropdown of all running containers from `GET /api/services`. Changing selection closes existing SSE and opens new one.
+**Service selector:** Dropdown of all running containers from `GET /api/services`. Changing selection closes existing SSE and opens new one. **[Built]**
 
-**Log level filter:** ALL / INFO / WARN / ERROR. Applied client-side (filter rendered lines by detected level prefix `[INFO]`, `[WARN]`, `[ERROR]`).
+**Log level filter:** ALL / INFO / WARN / ERROR. Applied client-side (filter rendered lines by detected level prefix `[INFO]`, `[WARN]`, `[ERROR]`). **[Built]**
 
-**Grep filter:** Client-side text filter. Applied in real-time on `oninput`. Matching text highlighted in `--cyan`.
+**Grep filter:** Client-side text filter. Applied in real-time on `oninput`. Matching text highlighted in `--cyan`. **[Built]** also takes `/regex/`; the highlight is amber, not cyan (`ui/src/components/LogViewerSection.css`)
 
-**Scroll lock:** Auto-scroll to bottom when new lines arrive, unless user has scrolled up. "Scroll Lock" button at top-right toggles auto-scroll. Clicking "↓ Jump to Bottom" re-enables auto-scroll.
+**Scroll lock:** Auto-scroll to bottom when new lines arrive, unless user has scrolled up. "Scroll Lock" button at top-right toggles auto-scroll. Clicking "↓ Jump to Bottom" re-enables auto-scroll. **[Changed]** an Auto-scroll checkbox, turned off when you scroll up; no Jump to Bottom button
 
 **Log line display:**
 - `10px`, `--mono`, `line-height: 1.8`
@@ -277,14 +306,14 @@ Full interactive log tail for any running container.
 - Message: `--text`
 - Background: `#070b1c`
 
-**Initial load:** `GET /api/services/{name}/logs?n=200` on mount.  
-**Streaming:** `EventSource /api/services/{name}/logs/stream` appends new lines.
+**Initial load:** `GET /api/services/{name}/logs?n=200` on mount. **[Built]**\
+**Streaming:** `EventSource /api/services/{name}/logs/stream` appends new lines. **[Built]** (with `?tail=`; lines already shown are not repeated after a reconnect)
 
 ---
 
 ## 9. Alert History
 
-Source: Prometheus alertmanager API (proxied) or `GET /api/alerts/history`.
+Source: Prometheus alertmanager API (proxied) or `GET /api/alerts/history`. **[Built]** Alerts tab, `ui/src/components/AlertHistorySection.jsx`, with a Description column added
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
@@ -299,9 +328,9 @@ Source: Prometheus alertmanager API (proxied) or `GET /api/alerts/history`.
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-**Severity tags:** `Tag variant="amber"` for warn, `Tag variant="red"` for critical.
+**Severity tags:** `Tag variant="amber"` for warn, `Tag variant="red"` for critical. **[Built]**
 
-**Ongoing duration:** "ongoing" in `--red` text for still-firing alerts.
+**Ongoing duration:** "ongoing" in `--red` text for still-firing alerts. **[Changed]** a still-firing alert shows the time since it fired, not "ongoing"
 
 ---
 
@@ -309,11 +338,11 @@ Source: Prometheus alertmanager API (proxied) or `GET /api/alerts/history`.
 
 | Data | Endpoint | Frequency |
 |------|----------|-----------|
-| GPU history | `GET /api/metrics/gpu` | On mount + 3s append |
-| System metrics | `GET /api/metrics/system` | 10s |
-| Container health | `GET /api/metrics/containers` | 10s |
-| LLM traces | `GET /api/traces` | On mount + Load More |
-| Log initial | `GET /api/services/{name}/logs?n=200` | On service select |
-| Log stream | SSE `/api/services/{name}/logs/stream` | Continuous |
-| Active alerts | `GET /api/alerts` | 30s (shared with sidebar badge) |
-| Alert history | `GET /api/alerts/history` | On mount |
+| GPU history | `GET /api/metrics/gpu` | On mount + 3s append **[Changed]** `GET /api/metrics/gpu/history`, every minute; live `GET /api/metrics/gpu` every 5 s |
+| System metrics | `GET /api/metrics/system` | 10s **[Changed]** 15 s |
+| Container health | `GET /api/metrics/containers` | 10s **[Changed]** 15 s |
+| LLM traces | `GET /api/traces` | On mount + Load More **[Changed]** on mount and on filter change; no Load More |
+| Log initial | `GET /api/services/{name}/logs?n=200` | On service select **[Built]** |
+| Log stream | SSE `/api/services/{name}/logs/stream` | Continuous **[Built]** |
+| Active alerts | `GET /api/alerts` | 30s (shared with sidebar badge) **[Built]** `ui/src/hooks/useAlerts.js` |
+| Alert history | `GET /api/alerts/history` | On mount **[Built]** |

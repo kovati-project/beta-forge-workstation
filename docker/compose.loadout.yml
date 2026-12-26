@@ -132,6 +132,9 @@ services:
       # the voice services by container name and container port, like #87 does for Qdrant etc.
       - WHISPER_URL=http://whisper:8000
       - PIPER_URL=http://piper-openai:8000
+      # The default voice of /api/voice/synthesize: the same one Piper, its adapter
+      # (compose.voice.yml) and Open WebUI are given.
+      - PIPER_VOICE=${PIPER_VOICE:-en_US-lessac-high}
       # MCP servers (compose.agentic.yml) are on the ai-workstation network, so
       # they are reached by container name ({name} = filesystem, browser,
       # code-exec, fetch; api/mcp.py). mcp-fetch and mcp-code-exec are not

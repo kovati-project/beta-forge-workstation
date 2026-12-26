@@ -49,3 +49,9 @@ scripts/.last-applied-commit.running*
 
 # Loadout stopped for a driver update, re-activated by start-all.sh
 scripts/.resume-loadout
+
+# Coverage output (pytest --cov; ui/.gitignore has its own)
+.coverage
+.coverage.*
+coverage-report/
+mcp-coverage/
