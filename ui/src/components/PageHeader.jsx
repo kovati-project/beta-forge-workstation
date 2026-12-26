@@ -1,4 +1,5 @@
 // The one page header (#288): every page renders exactly one <h1>, through this.
+// The <h1> can take the focus after navigation (RouteFocus.jsx).
 //
 // Pages with a visible title bar pass their class (`page-header`, `admin-header`
 // and so on) and any controls as children. Pages whose name is only shown in the
@@ -17,11 +18,17 @@ const VISUALLY_HIDDEN = {
 };
 
 export function PageHeader({ title, hidden = false, className = 'page-header', children }) {
-  if (hidden) return <h1 style={VISUALLY_HIDDEN}>{title}</h1>;
+  // The same elements either way, so that the <h1> stays the same one, focus and
+  // all, when a page's hidden heading (loading) turns into its title bar. The
+  // hidden one's <header> has no box of its own, and no banner landmark.
   return (
-    <header className={className}>
-      <h1>{title}</h1>
-      {children}
+    <header
+      role={hidden ? 'none' : undefined}
+      className={hidden ? undefined : className}
+      style={hidden ? { display: 'contents' } : undefined}
+    >
+      <h1 tabIndex={-1} style={hidden ? VISUALLY_HIDDEN : undefined}>{title}</h1>
+      {!hidden && children}
     </header>
   );
 }
