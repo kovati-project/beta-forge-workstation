@@ -345,6 +345,12 @@
 
 .registered { color: var(--green); }
 
+.model-warning {
+  margin-top: 4px;
+  font-size: var(--fs-2xs);
+  color: var(--amber);
+}
+
 .register-name {
   width: 140px;
   background-color: var(--surface2);

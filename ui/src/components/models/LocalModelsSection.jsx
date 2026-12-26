@@ -2,6 +2,8 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { getLocalModels, registerLocalModel } from '../../utils/resourcesAPI';
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
+import { distinctWarnings } from '../../utils/models';
+import { WarningLine, WarningNotes } from './ModelWarnings';
 import { errorNotice } from '../../utils/apiErrors';
 import { useDialogs } from '../../hooks/useDialogs';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
@@ -63,7 +65,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
     try {
       const result = await registerLocalModel(m.path, name);
       const said = result?.warning ? `Registered "${name}". ${result.warning}` : null;
-      setWarning(said);
+      setWarning(said && { said, text: result.warning });
       await rescan();
       onRegistered?.();
       if (said) notifyIfGone(said, { kind: 'warning' });
@@ -76,6 +78,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
     }
   };
 
+  const warnings = distinctWarnings(data?.models);
   const roots = data?.roots?.length ? data.roots : ['/data/models', '/data/checkpoints'];
   let emptyText = `No models found under ${roots.join(' or ')}`;
   if (scanning) emptyText = 'Scanning…';
@@ -91,19 +94,22 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
       </div>
 
       <div className="local-note">
-        Models already on the workstation, including fine-tuned checkpoints. To add your
-        own, copy the model folder onto the host (scp, rsync or a USB drive) under{' '}
-        <code>{roots[0]}/&lt;name&gt;/</code> or <code>{roots[1]}/&lt;run&gt;/</code>,
-        then press Rescan. A folder counts as a model when it holds{' '}
-        <code>config.json</code> (Hugging Face format), <code>*.safetensors</code> or{' '}
-        <code>*.gguf</code> files. Hugging Face format models can be registered for
-        vLLM: the entry links to the folder, so nothing is copied or downloaded.
+        Models already on the workstation, including fine-tuned checkpoints. To use your
+        own with vLLM, copy its folder (Hugging Face format, with a{' '}
+        <code>config.json</code>) onto the host (scp, rsync or a USB drive) under{' '}
+        <code>/data/models/vllm/&lt;name&gt;/</code>. When the copy has finished, reload
+        this page: the model is then listed under Ready for vLLM. Folders with <code>config.json</code>,{' '}
+        <code>*.safetensors</code> or <code>*.gguf</code> files elsewhere under{' '}
+        <code>{roots[0]}</code> or <code>{roots[1]}</code> are listed here too, but vLLM
+        cannot load them from there. Registering one only adds a link to its folder.
       </div>
 
       {error && (
         <div key={failed.key('error')} className="error-message" role={failed.role('error')}>{error}</div>
       )}
-      <LiveStatus className="warning-banner">{warning}</LiveStatus>
+      <LiveStatus className="warning-banner">{warning?.said}</LiveStatus>
+      {/* Not twice: Register's answer above may be saying the same. */}
+      <WarningNotes warnings={warnings} shown={warning?.text} />
 
       <table className="models-table">
         <thead>
@@ -160,6 +166,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
                       —
                     </span>
                   )}
+                  {m.warning && <WarningLine warnings={warnings} warning={m.warning} />}
                 </td>
               </tr>
             ))
