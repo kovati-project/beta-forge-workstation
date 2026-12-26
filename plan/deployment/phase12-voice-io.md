@@ -90,27 +90,11 @@ ssh kasemo@10.10.10.2 "ls -lh /data/audio/test-tts.wav"
 
 ---
 
-## Step 5 — Configure Open WebUI Audio
+## Step 5 — Check Open WebUI Audio
 
-In Open WebUI: **Admin Panel → Settings → Audio**
+`docker/compose.webui.yml` already points Open WebUI at Whisper (`http://whisper:8000/v1`) and Piper (`http://piper-openai:8000/v1`) inside the Docker network. The host ports 9099 and 5000 are loopback only, so Open WebUI cannot use them.
 
-**Speech to Text (STT):**
-
-| Setting | Value |
-| ------- | ----- |
-| Engine | OpenAI (compatible) |
-| API Base URL | `http://10.10.10.2:9099/v1` |
-| API Key | `EMPTY` |
-| Model | `whisper-1` |
-
-**Text to Speech (TTS):**
-
-| Setting | Value |
-| ------- | ----- |
-| Engine | OpenAI (compatible) |
-| API Base URL | `http://10.10.10.2:5000/v1` |
-| API Key | `EMPTY` |
-| Voice | `en_US-lessac-high` |
+If **Admin Panel → Settings → Audio** shows other addresses, they were saved there earlier and win over the compose file: enter the two above, engine OpenAI, key `EMPTY`, speech-to-text model `whisper-1`.
 
 Test: click the microphone icon in a chat, speak a sentence, release — the transcription should appear in the input box within 2–3 seconds.
 
@@ -120,15 +104,15 @@ Test: click the microphone icon in a chat, speak a sentence, release — the tra
 
 `scripts/whisper-realtime.py` streams microphone audio to Whisper over WebSocket and prints live transcription.
 
-Run from the workstation (requires PyAudio):
+Run it on the machine that has the microphone. Port 9099 is loopback only on the workstation, so open a tunnel first and leave it running:
 ```bash
-ssh kasemo@10.10.10.2 "pip3 install -q pyaudio websockets"
-ssh kasemo@10.10.10.2 "python3 ~/ai-workstation/scripts/whisper-realtime.py"
+ssh -N -L 9099:127.0.0.1:9099 <user>@<workstation>
 ```
 
-Or run from a local machine that can reach the workstation — the WebSocket URL is:
-```
-ws://10.10.10.2:9099/v1/audio/transcriptions/realtime
+Then, in a second terminal in your copy of the repo (Ubuntu or Debian):
+```bash
+sudo apt install -y python3-pyaudio python3-websockets
+python3 scripts/whisper-realtime.py
 ```
 
 Speak into the microphone; transcribed text prints in real time. `Ctrl+C` to stop.
