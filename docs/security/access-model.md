@@ -36,7 +36,7 @@ LAN client -> workstation:<published port> -> service     (no gate)
 - Ph01 (`ai.local` DNS / reverse-proxy layer) was skipped, and Caddy forward-auth
   (Ph13, #50) does not yet cover everything. Clients therefore connect to each
   service directly on its published host port.
-- Most `ports:` entries in `docker/compose.*.yml` still bind `0.0.0.0`. Loopback
+- Some `ports:` entries in `docker/compose.*.yml` still bind `0.0.0.0`. Loopback
   (`127.0.0.1:`) binds: OpenHands `:3003` (#192; Docker socket, no login, reached at
   `https://openhands.ai.local`), and since #213 ComfyUI `:8188`, InvokeAI `:9090`, rembg
   `:8190`, Kohya `:7860`, Unsloth `:8501` / `:8889`, Qdrant `:6333/6334`, Postgres `:5432`,
@@ -44,7 +44,11 @@ LAN client -> workstation:<published port> -> service     (no gate)
   Piper `:5000` and SearXNG `:8080`, since #213 (owner decision 2026-12-25) also vLLM
   `:8000-8005`, `:8014-8015` and Whisper `:9099`, since #329 dify-api `:5001` and since #369 dify-web
   `:3010` (Dify is reached at `https://dify.ai.local`; Caddy calls dify-web and dify-api,
-  and dify-web the API, by container name).
+  and dify-web the API, by container name). Since #68 also Grafana `:3001`, Label Studio
+  `:8081`, JupyterLab `:8888` and the MinIO console `:9001`, all under `https://ai.local/`.
+  Still on `0.0.0.0`, besides Caddy: Open WebUI `:3000`, loadout-manager `:8800`, MinIO's S3
+  API `:9000` (no Caddy route) and Authentik `:9080`/`:9443` (loadout-manager reaches it
+  through the host).
   node-exporter `:9100` runs in the host network namespace since #290 (accurate host
   network stats) and listens on `127.0.0.1` and the docker0 gateway
   (`NODE_EXPORTER_DOCKER_GATEWAY`, default `172.17.0.1`) only, where Prometheus reaches
@@ -85,7 +89,7 @@ LAN client -> workstation:<published port> -> service     (no gate)
 | UFW disabled on the host | #33, #75 step 7 | script ready, not applied |
 | Docker-published ports bypass UFW | this page, #68 | mitigation in script (`--docker-user`), not applied |
 | Internal-only services published on `0.0.0.0` (Postgres, exporters, cAdvisor, Alertmanager and searxng were bound to loopback in #213, dify-api in #329, dify-web in #369) | #68, FR-08, #213, #329, #369 | closed in the repo |
-| Direct ports also open for services Caddy fronts | #50, #68 | open; blocked only by firewall scope |
+| Direct ports also open for services Caddy fronts | #50, #68 | open for Open WebUI, loadout-manager and Authentik; blocked only by firewall scope |
 | vLLM backends have no `--api-key` | FR-08, #213 | mitigated in the repo: host ports on loopback, the LAN goes through `https://ai.local/v1` with `LLM_PROXY_LAN_API_KEY` (#213); containers on the Docker networks still reach vLLM without a key |
 | Caddy/Authentik forward-auth incomplete | #50 | open |
 | SSH password authentication still enabled | TASK-071 | open |

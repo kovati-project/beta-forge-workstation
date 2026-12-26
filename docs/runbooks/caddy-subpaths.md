@@ -139,18 +139,18 @@ subpath has not been re-checked with 1.123.112 (host check in the #271 PR).
 
 Things that moved as a side effect:
 
-* **Jupyter's direct port** is `http://<host>:8888/jupyter/`; `/` is a 404 with a `base_url`.
+* **Jupyter's direct port** is `http://localhost:8888/jupyter/` (loopback only, #68); `/` is a 404 with a `base_url`.
   `healthcheck.sh`, `validate-phase07.sh`, `deploy-phase07.sh` and the UI's service link
   were updated.
 * **Prometheus's direct port**: the UI is at `http://<host>:9091/query` (its bare `/`
   redirects to the prefixed URL). `/-/healthy`, `/metrics` and the API are unchanged.
-* **Grafana's direct port** redirects to `https://ai.local/grafana/`.
+* **Grafana's direct port** (loopback only, #68) redirects to `https://ai.local/grafana/`.
 * **n8n webhooks** are advertised under `https://ai.local/n8n/` since #474 and sit behind
   forward auth: see [n8n webhooks](#n8n-webhooks).
 * The `dify-web` env lines `NEXT_PUBLIC_API_PREFIX` / `NEXT_PUBLIC_APP_API_PREFIX` were
   removed: the image's entrypoint overwrote them from `CONSOLE_API_URL`/`APP_API_URL`,
   so they never took effect.
-* **Label Studio's direct port** (`:8081`): `/health` and the `/` redirect still answer (the
+* **Label Studio's direct port** (`:8081`, loopback only, #68): `/health` and the `/` redirect still answer (the
   health check passes), but its pages link to `https://ai.local/label-studio/`, so use
   that URL.
 * **Dashboard links** (`ui/src/utils/serviceRegistry.js`): every app Caddy serves opens at its

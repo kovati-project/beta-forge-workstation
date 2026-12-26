@@ -291,7 +291,7 @@ fi
 echo ""
 echo "Service URLs (if all phases deployed):"
 echo "  Open WebUI:     http://${WORKSTATION_HOST}:3000"
-echo "  Grafana:        http://${WORKSTATION_HOST}:3001"
+echo "  Grafana:        https://ai.local/grafana/ (port 3001 is loopback only)"
 echo "  n8n:            https://ai.local/n8n/ (port 5678 is loopback only)"
 echo "  Authentik:      http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
 echo "  Loadout Status: http://${WORKSTATION_HOST}:8800/status"

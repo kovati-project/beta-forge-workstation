@@ -92,8 +92,10 @@ services:
     # Not read-only (#68): at start Grafana replaces its bundled plugins (the
     # Prometheus data source among them) with newer releases, and on a read-only
     # root it cannot remove the old copies under /usr/share/grafana.
+    # Loopback only (#68): the LAN goes through Caddy, which the direct port only
+    # redirected to anyway. Host scripts use localhost:3001.
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     volumes:
       - grafana-data:/var/lib/grafana
       # Read-only: Grafana only reads it, and the files belong to the git checkout.
