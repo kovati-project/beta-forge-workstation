@@ -4,3 +4,5 @@
   is stays on the page, as having no reading, until the page is reloaded. A
   loadout that names a GPU the host does not have marks it and says it was not
   found.
+- Admin > Users: screen readers now hear whose Edit button it is, as with
+  Promote and Delete.
