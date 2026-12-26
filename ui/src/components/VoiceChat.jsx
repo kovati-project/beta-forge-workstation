@@ -3,10 +3,16 @@
  */
 
 import { useState, useEffect, useId, useRef } from 'react';
+import { usePoll } from '../hooks/usePoll';
 import { voiceAPI } from '../utils/voiceAPI';
-import { sttState, voiceProblems } from '../utils/voiceStatus';
+import { micErrorText, sttState, voiceProblems } from '../utils/voiceStatus';
+import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import './VoiceChat.css';
+
+// The status is read again while the page is open: a loadout switch starts or
+// stops Whisper, and a service can come up or go down.
+export const VOICE_STATUS_POLL_MS = 10000;
 
 export function VoiceChat() {
   const transcriptId = useId();
@@ -18,15 +24,30 @@ export function VoiceChat() {
   const [history, setHistory] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);     // of the last action
-  const [problem, setProblem] = useState(null); // a service that is not ready, found on opening
+  // Services that are not ready, or why the status or the voices could not be read.
+  const [statusProblem, setStatusProblem] = useState(null);
+  const [voicesProblem, setVoicesProblem] = useState(null);
   const [playingId, setPlayingId] = useState(null);
+  // The history entry the transcript box edits: its Speak says what the box holds.
+  const [transcriptOf, setTranscriptOf] = useState(null);
 
   // The recording in progress ({ recorder, result, cancel } from voiceAPI) and
-  // the audio playing, kept in refs so leaving the page can release the
-  // microphone and stop playback.
+  // the audio playing ({ audio, stop }), kept in refs so leaving the page can
+  // release the microphone and stop playback.
   const recordingRef = useRef(null);
-  const audioRef = useRef(null);
+  const playbackRef = useRef(null);
   const mountedRef = useRef(true);
+  const hadStatus = useRef(false);
+  const voicesListed = useRef(false);
+
+  // Pauses what is playing and ends the speakText() waiting for it (a paused
+  // audio never ends by itself).
+  const stopPlayback = () => {
+    const playback = playbackRef.current;
+    playbackRef.current = null;
+    playback?.audio.pause();
+    playback?.stop();
+  };
 
   useEffect(() => {
     mountedRef.current = true;
@@ -34,35 +55,42 @@ export function VoiceChat() {
       mountedRef.current = false;
       recordingRef.current?.cancel();
       recordingRef.current = null;
-      audioRef.current?.pause();
-      audioRef.current = null;
+      stopPlayback();
     };
   }, []);
 
-  // Initialize voice services
-  useEffect(() => {
-    const init = async () => {
-      try {
-        const voiceStatus = await voiceAPI.getStatus();
-        if (!mountedRef.current) return;
-        setStatus(voiceStatus);
-        const problems = voiceProblems(voiceStatus);
-        if (problems) setProblem(problems);
-        if (voiceStatus.piper !== 'ready') return; // it lists the voices
+  // The voice services' status, now and then every VOICE_STATUS_POLL_MS (the
+  // shared poll loop stops when the page is left). Piper lists the voices, once.
+  usePoll(async ({ active, signal }) => {
+    let voiceStatus;
+    try {
+      voiceStatus = await voiceAPI.getStatus({ signal });
+    } catch (err) {
+      if (!active()) return;
+      // The last status read stays on screen, said to be old.
+      setStatusProblem(hadStatus.current
+        ? `The voice status could not be read again: ${err.message}`
+        : `Voice init failed: ${err.message}`);
+      return;
+    }
+    if (!active()) return;
+    hadStatus.current = true;
+    setStatus(voiceStatus);
+    setStatusProblem(voiceProblems(voiceStatus) || null);
+    if (voiceStatus.piper !== 'ready' || voicesListed.current) return;
 
-        const availableVoices = await voiceAPI.getVoices();
-        if (!mountedRef.current) return;
-        if (availableVoices && typeof availableVoices === 'object') {
-          const voiceList = Object.keys(availableVoices).slice(0, 5);
-          setVoices(voiceList);
-        }
-      } catch (err) {
-        if (mountedRef.current) setProblem(`Voice init failed: ${err.message}`);
+    try {
+      const availableVoices = await voiceAPI.getVoices({ signal });
+      if (!active()) return;
+      voicesListed.current = true;
+      setVoicesProblem(null);
+      if (availableVoices && typeof availableVoices === 'object') {
+        setVoices(Object.keys(availableVoices).slice(0, 5));
       }
-    };
-
-    init();
-  }, []);
+    } catch (err) {
+      if (active()) setVoicesProblem(`The voices could not be listed: ${err.message}`);
+    }
+  }, VOICE_STATUS_POLL_MS);
 
   const startRecording = async () => {
     try {
@@ -75,7 +103,7 @@ export function VoiceChat() {
       recordingRef.current = recording;
       setIsRecording(true);
     } catch (err) {
-      setError(`Mic access denied: ${err.message}`);
+      if (mountedRef.current) setError(micErrorText(err));
     }
   };
 
@@ -90,22 +118,37 @@ export function VoiceChat() {
     try {
       // Stop the recorder that captured the speech and wait for its last chunk;
       // the blob holds what was said.
-      recording.recorder.stop();
-      const audioBlob = await recording.result;
-      if (!audioBlob.size) throw new Error('no audio was captured from the microphone');
+      let audioBlob;
+      try {
+        recording.recorder.stop();
+        audioBlob = await recording.result;
+      } catch (err) {
+        if (mountedRef.current) setError(micErrorText(err)) // "Recording failed: ...";
+        return;
+      }
+      if (!audioBlob.size) {
+        if (mountedRef.current) setError('Recording failed: no audio was captured from the microphone');
+        return;
+      }
 
-      const result = await voiceAPI.transcribeAudio(audioBlob);
+      let result;
+      try {
+        result = await voiceAPI.transcribeAudio(audioBlob);
+      } catch (err) {
+        if (mountedRef.current) setError(`Transcription failed: ${err.message}`);
+        return;
+      }
       if (!mountedRef.current) return;
       const text = result.text || '';
+      const id = Date.now();
       setTranscript(text);
+      setTranscriptOf(id);
       setHistory(prev => [...prev, {
-        id: Date.now(),
+        id,
         type: 'user',
         text,
         timestamp: new Date().toLocaleTimeString(),
       }]);
-    } catch (err) {
-      if (mountedRef.current) setError(`Transcription failed: ${err.message}`);
     } finally {
       if (mountedRef.current) setIsLoading(false);
     }
@@ -117,25 +160,40 @@ export function VoiceChat() {
     try {
       const audioBlob = await voiceAPI.synthesizeSpeech(text, selectedVoice);
       if (!mountedRef.current) return;
-      audioRef.current?.pause();
+      stopPlayback();
       const { audio, done } = voiceAPI.playAudio(audioBlob);
-      audioRef.current = audio;
-      await done;
+      let stop;
+      const stopped = new Promise((resolve) => { stop = resolve; });
+      const playback = { audio, stop };
+      playbackRef.current = playback;
+      try {
+        await Promise.race([done, stopped]);
+      } finally {
+        if (playbackRef.current === playback) playbackRef.current = null;
+      }
     } catch (err) {
-      if (mountedRef.current) setError(`TTS failed: ${err.message}`);
+      if (mountedRef.current) setError(`Text-to-speech failed: ${err.message}`);
     } finally {
       if (mountedRef.current) setPlayingId((current) => (current === id ? null : current));
     }
   };
 
+  // An edit of the transcript is the text of its history entry: Speak says it.
+  const editTranscript = (text) => {
+    setTranscript(text);
+    setHistory(prev => prev.map(item => (item.id === transcriptOf ? { ...item, text } : item)));
+  };
+
   const clearHistory = () => {
     setHistory([]);
     setTranscript('');
+    setTranscriptOf(null);
   };
 
   // Speech-to-text runs only in loadouts that include whisper (#250); not an error.
   const stt = sttState(status);
   // Without an answer neither service is known to be offline.
+  const problem = [statusProblem, voicesProblem].filter(Boolean).join('. ') || null;
   const unread = status ? null : problem ? 'Unknown' : 'Checking…';
 
   return (
@@ -164,10 +222,12 @@ export function VoiceChat() {
       )}
 
       <div className="voice-controls">
-        <button
+        <BusyButton
           className={`btn-record ${isRecording ? 'recording' : ''}`}
           onClick={isRecording ? stopRecording : startRecording}
-          disabled={status?.whisper !== 'ready' || isLoading}
+          busy={isLoading}
+          // A recording can always be stopped, also when Whisper went away meanwhile.
+          disabled={!isRecording && status?.whisper !== 'ready'}
         >
           {isRecording ? (
             <>
@@ -179,7 +239,7 @@ export function VoiceChat() {
               🎤 Start
             </>
           )}
-        </button>
+        </BusyButton>
 
         <select
           aria-label="Voice"
@@ -210,7 +270,7 @@ export function VoiceChat() {
           <textarea
             id={transcriptId}
             value={transcript}
-            onChange={(e) => setTranscript(e.target.value)}
+            onChange={(e) => editTranscript(e.target.value)}
             placeholder="Your speech will appear here..."
             rows="3"
           />
@@ -227,13 +287,14 @@ export function VoiceChat() {
               <span className="timestamp">{item.timestamp}</span>
               <p>{item.text}</p>
               {item.type === 'user' && (
-                <button
+                <BusyButton
                   className="btn-speak"
                   onClick={() => speakText(item.text, item.id)}
-                  disabled={status?.piper !== 'ready' || playingId === item.id}
+                  busy={playingId === item.id}
+                  disabled={status?.piper !== 'ready' || !item.text.trim()}
                 >
                   {playingId === item.id ? '🔊 Playing...' : '🔊 Speak'}
-                </button>
+                </BusyButton>
               )}
             </div>
           ))

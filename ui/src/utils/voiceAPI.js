@@ -3,9 +3,21 @@
  * Wrapper for Whisper STT and Piper TTS endpoints
  */
 
+import { apiError } from './apiErrors';
+
+// An error of a step of recording, for micErrorText (voiceStatus.js): `stage` is
+// 'insecure' (the page has no navigator.mediaDevices), 'microphone'
+// (getUserMedia) or 'recorder' (MediaRecorder). The DOMException's name is kept.
+function recordingError(stage, err) {
+  const error = new Error(err?.message || String(err || 'unknown error'), { cause: err });
+  error.name = err?.name || 'Error';
+  error.stage = stage;
+  return error;
+}
+
 export const voiceAPI = {
-  async getStatus() {
-    const res = await fetch('/api/voice/status');
+  async getStatus({ signal } = {}) {
+    const res = await fetch('/api/voice/status', { signal });
     if (res.ok) return res.json();
     // 503 when a service is not ready, with the state of each one in `detail`:
     // the other may work.
@@ -23,7 +35,7 @@ export const voiceAPI = {
       body: formData,
     });
 
-    if (!res.ok) throw new Error(`Transcribe: ${res.status}`);
+    if (!res.ok) throw await apiError(res, `HTTP ${res.status}`);
     return res.json();
   },
 
@@ -34,13 +46,13 @@ export const voiceAPI = {
       body: JSON.stringify({ text, voice }),
     });
 
-    if (!res.ok) throw new Error(`Synthesize: ${res.status}`);
+    if (!res.ok) throw await apiError(res, `HTTP ${res.status}`);
     return res.blob();
   },
 
-  async getVoices() {
-    const res = await fetch('/api/voice/voices');
-    if (!res.ok) throw new Error(`Voices: ${res.status}`);
+  async getVoices({ signal } = {}) {
+    const res = await fetch('/api/voice/voices', { signal });
+    if (!res.ok) throw await apiError(res, `HTTP ${res.status}`);
     return res.json();
   },
 
@@ -57,12 +69,30 @@ export const voiceAPI = {
    * once recorder.stop() has run and the last chunk has arrived; the microphone
    * is released at that point. `cancel()` stops recording and releases the
    * microphone when the result is not wanted (leaving the page).
+   *
+   * Failures are recordingError()s, `result` rejects with one too.
    */
   async startRecording() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const mediaRecorder = new MediaRecorder(stream);
-    const chunks = [];
+    // Browsers offer the microphone only to a secure page (HTTPS or localhost).
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw recordingError('insecure', new Error('navigator.mediaDevices is not available on this page'));
+    }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      throw recordingError('microphone', err);
+    }
     const release = () => stream.getTracks().forEach((track) => track.stop());
+    let mediaRecorder;
+    try {
+      if (typeof MediaRecorder === 'undefined') throw new Error('this browser cannot record audio');
+      mediaRecorder = new MediaRecorder(stream);
+    } catch (err) {
+      release();
+      throw recordingError('recorder', err);
+    }
+    const chunks = [];
 
     const result = new Promise((resolve, reject) => {
       mediaRecorder.ondataavailable = (e) => {
@@ -76,11 +106,17 @@ export const voiceAPI = {
       };
       mediaRecorder.onerror = (e) => {
         release();
-        reject(e.error || new Error('recording failed'));
+        reject(recordingError('recorder', e.error || new Error('recording failed')));
       };
     });
+    result.catch(() => {}); // read at stop(); an error before that is not unhandled
 
-    mediaRecorder.start();
+    try {
+      mediaRecorder.start();
+    } catch (err) {
+      release();
+      throw recordingError('recorder', err);
+    }
     const cancel = () => {
       if (mediaRecorder.state !== 'inactive') mediaRecorder.stop();
       release();
