@@ -86,7 +86,7 @@ An issue with two section labels is listed once.
 ### No section label
 - #290 Compose healthchecks, image pins and monitoring rules: the Authentik upgrade (draft #370) and a host check after the next deploy
 - #452 Open WebUI single sign-on: the owner chose OIDC, off by default (draft #539, not merged); then a sign-in on the host
-- #682 Test coverage: the shared code, script and UI tests are partly done; the target is 90%
+- #682 Test coverage: every suite is above 90% of lines and CI enforces a floor for each; tests for the UI's untested branches and the search for flaky tests are still open
 - #723 Security Policies shows `require_auth: No` in appliance mode, where auth is enforced: fix in review (#726)
 
 ## Gaps without an issue
