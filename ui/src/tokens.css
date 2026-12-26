@@ -290,6 +290,16 @@ body {
   outline-offset: 2px;
 }
 
+/* A field also gets a ring outside its cyan edge: the edge alone is under 3:1
+   against the resting one. A shadow, so nothing moves. The offset joins it to the
+   outline on a field that keeps one. */
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  box-shadow: 0 0 0 1px var(--cyan);
+  outline-offset: 1px;
+}
+
 /* Tab strips scroll sideways (overflow-x: auto on .admin-tabs, .ops-tabs), which
    clips anything drawn outside a tab: draw its ring inside instead. */
 [role="tab"]:focus-visible {

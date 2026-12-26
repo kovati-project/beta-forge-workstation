@@ -35,13 +35,12 @@
 }
 
 .model-select:hover {
-  border-color: var(--cyan);
+  border-color: var(--text3);
 }
 
 .model-select:focus {
   outline: none;
   border-color: var(--cyan);
-  box-shadow: 0 0 0 1px var(--cyan-dim);
 }
 
 .model-info {

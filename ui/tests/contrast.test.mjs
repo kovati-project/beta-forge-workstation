@@ -2,8 +2,8 @@
 // WCAG 2.x AA contrast of the colours the UI uses: 4.5:1 for text (the UI has no
 // large text worth a second limit), 3:1 for the edge of a field and the focus ring.
 // The pairs are read from the CSS, so a new one is checked without listing it here.
-// Disabled controls are exempt. Not seen: `opacity`, and a tint inherited from an
-// ancestor's rule (list such a stack in STACKS).
+// Disabled controls are exempt. It can't see gradients, `opacity`, or a background
+// inherited from a parent (list such a stack in STACKS).
 
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -12,8 +12,10 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const SRC = fileURLToPath(new URL('../src', import.meta.url));
+// comments out; the lookbehind leaves "image/*" and "http://" alone
 const read = (ext) => readdirSync(SRC, { recursive: true }).filter((f) => ext.test(f))
-  .map((f) => readFileSync(join(SRC, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''));
+  .map((f) => readFileSync(join(SRC, f), 'utf8').replace(/(?<![^\s{}(,;])(\/\*[\s\S]*?\*\/|\/\/.*$)/gm, ''));
+const sources = read(/\.jsx$/);
 
 // name -> [r, g, b, alpha]
 const tokens = Object.fromEntries([...readFileSync(join(SRC, 'tokens.css'), 'utf8')
@@ -46,18 +48,41 @@ const SURFACES = ['--bg', '--bg-deep', '--surface', '--surface2', '--surface3'];
 const STACKS = [
   ['--red', '--surface2', '--red-a04', '--red-a10'],   // button in a failed backup row
   ['--text2', '--surface', '--amber-dim'],             // .unavailable-reason in its box
-  ['--text3', '--surface', '--amber-dim'],             // .info-label in the VRAM warning row
+  ['--text3', '--surface', '--amber-a10'],             // .info-label in the VRAM warning row
   ['--bg', '--surface2', '--amber-a80'],               // .btn-update:hover
 ];
 
-// every rule as { selector, decls }, one per selector of a list
-const rules = read(/\.css$/).flatMap((css) => [...css.matchAll(/([^{};]+)\{([^{}]*)\}/g)])
-  .flatMap(([, selectors, body]) => {
-    const decls = Object.fromEntries([...body.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)].map((d) => [d[1], d[2].trim()]));
-    // commas inside :where(...) do not separate selectors
-    return selectors.trim().split(/,(?![^(]*\))/).map((s) => ({ selector: s.trim().replace(/\s+/g, ' '), decls }));
-  });
+// every rule as { selector, decls, when }, `when` being the @media it is inside
+const rules = read(/\.css$/).flatMap((css) => {
+  const open = [];
+  const found = [];
+  for (const [, chunk, brace] of css.matchAll(/([^{}]*)([{}])/g)) {
+    if (brace === '{') open.push(chunk.slice(chunk.lastIndexOf(';') + 1).trim());
+    else {
+      const prelude = open.pop();
+      if (prelude.startsWith('@')) continue;
+      const decls = Object.fromEntries([...chunk.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)].map((d) => [d[1], d[2].trim()]));
+      // commas inside :where(...) do not separate selectors
+      for (const s of prelude.split(/,(?![^(]*\))/)) {
+        found.push({ selector: s.trim().replace(/\s+/g, ' '), decls, when: open.join(' ') });
+      }
+    }
+  }
+  return found;
+});
 const token = (value) => /^var\((--[\w-]+)\)( !important)?$/.exec(value ?? '')?.[1];
+const named = (value) => /var\((--[\w-]+)\)/.exec(value)?.[1];
+// inherit and friends take the colour from elsewhere
+const BORROWED = /^(inherit|currentColor|transparent)( !important)?$/i;
+
+// what a selector's rules add up to while the @media in `on` apply
+const merge = (list, on) => list.filter((r) => !r.when || on.includes(r.when)).reduce((style, { decls }) => {
+  if (decls.color) style.color = token(decls.color) ?? null;
+  const fill = decls['background-color'] ?? decls.background;
+  if (/^(none|transparent)\b/.test(fill)) style.bg = null;
+  else if (fill && !fill.includes('gradient(') && named(fill)) style.bg = named(fill);
+  return style;
+}, {});
 
 test('text colours are readable on the background and every surface', () => {
   const failures = [];
@@ -67,55 +92,89 @@ test('text colours are readable on the background and every surface', () => {
 });
 
 test('every colour/background pair in the CSS is readable', () => {
-  const bySelector = new Map();
   const failures = [];
-  for (const { selector, decls } of rules) {
-    const seen = bySelector.get(selector) ?? {};
-    if (decls.color) {
-      seen.color = token(decls.color);
-      if (!seen.color && decls.color !== 'inherit' && selector !== '::placeholder') {
-        failures.push(`${selector}: color ${decls.color} is not a token`);
-      }
+  const bySelector = new Map();
+  for (const rule of rules) {
+    const { selector, decls: { color } } = rule;
+    bySelector.set(selector, [...(bySelector.get(selector) ?? []), rule]);
+    if (color && !token(color) && !BORROWED.test(color) && selector !== '::placeholder') {
+      failures.push(`${selector}: color ${color} is not a token`);
     }
-    seen.bg = token(decls['background-color'] ?? decls.background) ?? seen.bg;
-    bySelector.set(selector, seen);
   }
   for (const [selector, own] of bySelector) {
     // a :hover rule that changes one of the two keeps the other from the resting rule
     const resting = selector.replace(/:not\([^)]*\)|:(hover|active|focus-visible|focus)/g, '');
     if (/disabled/.test(resting)) continue;
-    const text = own.color ?? bySelector.get(resting)?.color;
-    const bg = own.bg ?? bySelector.get(resting)?.bg;
-    if (!text) continue;
-    if (!bg) {
-      if (!TEXT.includes(text)) failures.push(`${selector}: ${text} text needs its background in the same rule`);
-    } else if (tokens[bg][3] === 1) check(failures, text, [bg], 4.5, selector);
-    else for (const base of ['--bg', '--surface2']) check(failures, text, [base, bg], 4.5, selector);
+    const rest = bySelector.get(resting) ?? [];
+    // every mix of the @media around these rules
+    const states = [...new Set([...own, ...rest].map((r) => r.when).filter(Boolean))]
+      .reduce((sets, when) => [...sets, ...sets.map((set) => [...set, when])], [[]]);
+    for (const on of states) {
+      const mine = merge(own, on);
+      const base = merge(rest, on);
+      const text = 'color' in mine ? mine.color : base.color;
+      const bg = 'bg' in mine ? mine.bg : base.bg;
+      if (!text) continue;
+      if (!bg) {
+        if (!TEXT.includes(text)) failures.push(`${selector}: ${text} text needs its background in the same rule`);
+      } else if (tokens[bg][3] === 1) check(failures, text, [bg], 4.5, selector);
+      else for (const under of ['--bg', '--surface2']) check(failures, text, [under, bg], 4.5, selector);
+    }
   }
-  for (const source of read(/\.jsx$/)) {
+  for (const source of sources) {
     for (const [, name] of source.matchAll(/\bcolor:\s*'var\((--[\w-]+)\)'/g)) {
       if (!TEXT.includes(name)) failures.push(`inline style: ${name} is not a text colour`);
     }
   }
-  assert.deepEqual(failures, []);
+  assert.deepEqual([...new Set(failures)], []);
 });
 
-test('field edges, the focus ring and placeholders are visible', () => {
-  const failures = [];
-  for (const bg of ['--bg', '--surface', '--surface2']) {
-    for (const edge of ['--border-control', '--cyan']) check(failures, edge, [bg], 3);
+// opening tags of form controls; a '>' inside braces or quotes (as in =>) does not end one
+const controlTags = (jsx) => [...jsx.matchAll(/<(?:input|select|textarea)\b/g)].map(({ index }) => {
+  let depth = 0;
+  let quote = '';
+  let end = index;
+  for (; end < jsx.length; end += 1) {
+    const c = jsx[end];
+    if (quote) quote = c === quote ? '' : quote;
+    else if ('"\'`'.includes(c)) quote = c;
+    else if (c === '{') depth += 1;
+    else if (c === '}') depth -= 1;
+    else if (c === '>' && !depth) break;
   }
-  const controlClasses = new Set(read(/\.jsx$/).flatMap((jsx) => [...jsx.matchAll(
-    /<(?:input|select|textarea)\b[^>]*?className=["'{`]+([\w -]+)/g)]).flatMap((m) => m[1].split(' ')));
+  return jsx.slice(index, end + 1);
+});
+
+test('field edges, field focus and placeholders are visible', () => {
+  const failures = [];
+  const controlClasses = new Set();
+  for (const tag of sources.flatMap(controlTags)) {
+    if (!tag.includes('className=')) continue;
+    // the words inside its strings, template strings included
+    const value = /\bclassName=("[^"]*"|\{(?:[^{}]|\{[^{}]*\})*\})/.exec(tag)?.[1];
+    const names = value?.match(/(?<=["'`\s])[\w-]+(?=["'`\s])/g);
+    if (!names) failures.push(`cannot read the class of ${tag}`);
+    for (const name of names ?? []) controlClasses.add(name);
+  }
+  for (const field of ['input', 'select', 'textarea']) {
+    const ring = rules.find((r) => r.selector === `${field}:focus-visible`)?.decls['box-shadow'];
+    if (!ring?.includes('var(--cyan)')) failures.push(`${field}:focus-visible: the shared focus ring is missing`);
+  }
   for (const { selector, decls } of rules) {
     const last = selector.split(/[\s>+~]+/).pop();
     const isControl = /^(input|select|textarea)(?![\w-])/.test(last)
       || [...last.matchAll(/\.([\w-]+)/g)].some((c) => controlClasses.has(c[1]));
-    if (!isControl) continue;
+    if (!isControl || last.includes('::') || /:disabled/.test(selector)) continue;
     for (const [prop, value] of Object.entries(decls)) {
-      if (prop.startsWith('border') && /var\(--border2?\b(?!-)/.test(value)) {
-        failures.push(`${selector}: ${prop} is under 3:1, use --border-control`);
+      if (/^border(-(top|right|bottom|left))?(-color)?$/.test(prop) && named(value)) {
+        for (const bg of ['--bg', '--surface', '--surface2']) check(failures, named(value), [bg], 3, selector);
       }
+    }
+    const shadow = decls['box-shadow'];
+    if (shadow && !shadow.includes('var(--cyan)')) failures.push(`${selector}: box-shadow hides the shared focus ring`);
+    if (selector.includes(':focus') && /^(none|0)\b/.test(decls.outline)
+      && !`${decls.border} ${decls['border-color']} ${shadow}`.includes('var(--cyan)')) {
+      failures.push(`${selector}: removes the outline and shows no cyan`);
     }
   }
   const share = rules.find((r) => r.selector === '::placeholder')?.decls.color.match(/currentColor (\d+)%/)?.[1];
