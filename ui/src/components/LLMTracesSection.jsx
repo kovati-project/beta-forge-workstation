@@ -73,15 +73,12 @@ export function LLMTracesSection() {
     setExpandedId(null);
     setRevealedId(null);
   };
-  // After a Retry that worked its button goes away: focus moves to the heading
-  // rather than to <body>.
+  // After a Retry that worked its button goes away: if focus is still on it when
+  // the answer arrives, it moves to the heading rather than to <body>. Focus the
+  // user moved elsewhere meanwhile (a filter box, say) is left alone.
   const heading = useRef(null);
   const retryButton = useRef(null);
-  const focusAfterRetry = useRef(false);
-  const retry = () => {
-    focusAfterRetry.current = document.activeElement === retryButton.current;
-    setTries((n) => n + 1);
-  };
+  const retry = () => setTries((n) => n + 1);
 
   // Typing in a filter box asks once the typing pauses (TRACE_FILTER_DEBOUNCE_MS),
   // a newer request aborts the older one so a slow answer cannot replace a newer
@@ -122,8 +119,9 @@ export function LLMTracesSection() {
         setLoading(false);
         if (down && asked) deliver('traces');
         else forget();
-        if (!down && focusAfterRetry.current) heading.current?.focus();
-        focusAfterRetry.current = false;
+        if (!down && retryButton.current && document.activeElement === retryButton.current) {
+          heading.current?.focus();
+        }
       } catch {
         // aborted: a newer request (or unmount) replaced this one
       }

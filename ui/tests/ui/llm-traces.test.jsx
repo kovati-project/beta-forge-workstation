@@ -401,6 +401,26 @@ describe('pages of traces', () => {
     expect(document.activeElement).toBe(within(container).getByRole('heading', { name: 'LLM Traces' }));
   });
 
+  it('a Retry that finishes leaves focus where the user moved it meanwhile', async () => {
+    let down = true;
+    const gate = holdable((req) => (down
+      ? reply(503, { detail: { message: 'Langfuse is unreachable' } })
+      : paged(TRACES_PAGE_SIZE * 2)(req)));
+    const { container, api } = await open(gate.answer);
+    down = false;
+    gate.hold = true;
+    const retry = button(container, 'Retry');
+    retry.focus();
+    await press(api, retry, 1);
+    // while the page loads, the user goes to a filter box
+    const filter = within(container).getByLabelText('Filter by model');
+    filter.focus();
+    gate.release();
+    await settle(api);
+    expect(rows(container)).toHaveLength(TRACES_PAGE_SIZE);
+    expect(document.activeElement).toBe(filter);
+  });
+
   it('Retry asks a failed later page again', async () => {
     let down = false;
     const all = paged(TRACES_PAGE_SIZE * 3);
