@@ -257,7 +257,7 @@ mapfile -t ENV_STEPS < <(manifest_steps "$CONF_RUN/MANIFEST.txt" '^# Restore doc
 [ "${#ENV_STEPS[@]}" -eq 2 ] || { printf '%s\n' ${ENV_STEPS[@]+"${ENV_STEPS[@]}"} >&2; die "expected 2 docker-env restore commands (save, restore), got ${#ENV_STEPS[@]}"; }
 case "${ENV_STEPS[1]}" in *"chown --reference=<repo>/docker <repo>/docker/.env"*) ;; *) die "the docker-env step does not hand the file to the owner of <repo>/docker: ${ENV_STEPS[1]}" ;; esac
 umask 022   # a usual login umask: the steps themselves must make the files 600
-saved_envs() { find "$REPO/docker" -maxdepth 1 -name '.env.before-restore-*' | wc -l; }
+saved_envs() { find "$REPO/docker" -maxdepth 1 -name '.env.bak-before-restore-*' | wc -l; }
 # a) docker/.env is gone: nothing to save
 rm -f -- "${REPO:?}/docker/.env"
 for step in "${ENV_STEPS[@]}"; do run_step "$CONF_RUN" "$step" "<repo>=$REPO"; done
@@ -270,7 +270,7 @@ echo "ROTATED=1" > "$REPO/docker/.env"; chmod 644 "$REPO/docker/.env"
 inode=$(stat -c %i "$REPO/docker/.env")
 for step in "${ENV_STEPS[@]}"; do run_step "$CONF_RUN" "$step" "<repo>=$REPO"; done
 [ "$(saved_envs)" -eq 1 ] || fail "the current docker/.env was not saved before the restore"
-saved=$(find "$REPO/docker" -maxdepth 1 -name '.env.before-restore-*' | head -n 1)
+saved=$(find "$REPO/docker" -maxdepth 1 -name '.env.bak-before-restore-*' | head -n 1)
 if [ -n "$saved" ]; then
     [ "$(cat "$saved")" = "ROTATED=1" ] || fail "the saved copy does not hold the current docker/.env"
     [ "$(stat -c %a "$saved")" = 600 ] || fail "the saved copy of docker/.env is mode $(stat -c %a "$saved"), not 600"

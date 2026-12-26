@@ -1113,6 +1113,17 @@ STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
 check "mentions 03:30" grep -q "03:30" <<<"$OUT"
 check "no longer says 2 AM or 0 2 * * *" bash -c '! grep -qE "2 AM|0 2 \* \* \*" <<<"$1"' _ "$OUT"
 
+echo "== the .env copy the restore steps save is ignored by git"
+# The repo is public: a saved copy of docker/.env must never be committable.
+saved_name=$(grep -o 'docker/\.env\.[A-Za-z-]*' "$SCRIPT" | grep -v '^docker/\.env\.$' | head -n 1)
+check "the restore steps save .env to a named copy ($saved_name)" [ -n "$saved_name" ]
+check "the restore steps say to move configs/ outside the repo" grep -q "Move <repo>/configs aside to a place OUTSIDE the repo" "$SCRIPT"
+if git -C "$HERE/../.." rev-parse --git-dir >/dev/null 2>&1; then
+    check "git ignores ${saved_name}20261226-090000" git -C "$HERE/../.." check-ignore -q --no-index "${saved_name}20261226-090000"
+else
+    echo "  skip not a git checkout"
+fi
+
 echo ""
 echo "backup.sh tests: $PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

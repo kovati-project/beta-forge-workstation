@@ -221,7 +221,7 @@ write_manifest() {
             echo "# current .env, so the first command saves it (mode 600, skipped if there is no .env)."
             echo "# The cp writes into the existing file (the loadout manager bind-mounts it), makes it"
             echo "# mode 600 and gives it to the owner of <repo>/docker (run from a root shell):"
-            echo "[ ! -f <repo>/docker/.env ] || install -m 600 <repo>/docker/.env <repo>/docker/.env.before-restore-\$(date +%Y%m%d-%H%M%S)"
+            echo "[ ! -f <repo>/docker/.env ] || install -m 600 <repo>/docker/.env <repo>/docker/.env.bak-before-restore-\$(date +%Y%m%d-%H%M%S)"
             echo "cp docker-env <repo>/docker/.env && chmod 600 <repo>/docker/.env && chown --reference=<repo>/docker <repo>/docker/.env"
         else
             echo "# This backup has no copy of docker/.env: $NO_ENV_COPY."
@@ -281,6 +281,8 @@ write_manifest() {
         echo "# holds the directory itself (configs/, loras/, vllm/), so move the current one aside and"
         echo "# extract the archive into the PARENT: project-configs -> <repo>,"
         echo "# lora-adapters -> $DATA_ROOT/models/comfyui, vllm-models -> $DATA_ROOT/models"
+        echo "# Move <repo>/configs aside to a place OUTSIDE the repo (it holds secrets, and git does"
+        echo "# not ignore a moved copy inside the checkout), e.g. mv <repo>/configs /root/configs.before-restore"
         echo "tar xpzf <file>.tar.gz -C <parent-directory>"
         echo "# recent-checkpoints is NOT a full copy: it holds only the files under"
         echo "# $DATA_ROOT/checkpoints changed in the 7 days before the backup. Leave the current"
