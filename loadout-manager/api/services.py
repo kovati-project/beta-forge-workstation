@@ -328,9 +328,15 @@ _image_by_id: Dict[str, Optional[str]] = {}
 _image_lock = threading.Lock()
 
 
+# Listed statuses whose list entry is not enough: list_services needs their
+# inspect data (State.StartedAt, RestartCount) on every poll.
+_LIVE = ("running", "restarting")
+
+
 class _Stopped:
-    """A managed container that is not running, from the sparse list entry and
-    the image remembered for its ID: what list_services reads of it."""
+    """A managed container that is not running or restarting, from the sparse
+    list entry and the image remembered for its ID: what list_services reads of
+    it."""
 
     def __init__(self, name: str, status: str, image: Optional[str]):
         self.name = name
@@ -340,8 +346,8 @@ class _Stopped:
 
 def _managed_containers() -> list:
     """The SERVICE_MAP containers on the host, for list_services: one list call,
-    and an inspect only for a container that is running (its uptime needs
-    State.StartedAt) or whose image is not known yet. A plain list(all=True)
+    and an inspect only for a container that is running or restarting (_LIVE) or
+    whose image is not known yet. A plain list(all=True)
     inspects every container on the host, one Docker API call each, every
     10 s. Blocking."""
     wanted = set(SERVICE_MAP.values())
@@ -353,7 +359,7 @@ def _managed_containers() -> list:
         if name not in wanted:
             return False
         seen[entry.id] = (name, entry.status)
-        return entry.status == "running" or entry.id not in known
+        return entry.status in _LIVE or entry.id not in known
 
     inspected = runtime.list_inspected(docker_client, inspect)
     out = list(inspected)
@@ -362,7 +368,7 @@ def _managed_containers() -> list:
               for c in inspected if _container_name(c) in id_of}
     got = set(images)
     for cid, (name, status) in seen.items():
-        if cid not in got and status != "running" and cid in known:
+        if cid not in got and status not in _LIVE and cid in known:
             out.append(_Stopped(name, status, known[cid]))
     with _image_lock:
         for cid in list(_image_by_id):
@@ -401,6 +407,50 @@ def _get_uptime(container) -> int:
         return int((datetime.now(started.tzinfo) - started).total_seconds())
     except (KeyError, TypeError, ValueError, AttributeError):
         return 0
+
+
+# What /api/services calls Docker's container states; the others pass through.
+_STATUS_MAP = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
+
+# A container that keeps dying under a restart policy is never "exited": it is
+# "restarting" between tries and "running" during each one, so its state alone
+# reads as a start in progress or as a healthy service. RestartCount (Docker
+# zeroes it on a manual start) tells them apart. From this many restarts it is a
+# crash loop while it is restarting, or has been up for less than the settle
+# time without a passing healthcheck.
+_CRASH_LOOP_RESTARTS = 3
+_CRASH_LOOP_SETTLE_SECONDS = 60
+
+
+def _restart_count(container) -> int:
+    count = (getattr(container, "attrs", None) or {}).get("RestartCount")
+    return count if isinstance(count, int) else 0
+
+
+def _last_exit(container) -> str:
+    """Why a restarting container last exited. Docker zeroes both fields once it
+    runs again, so this says nothing of a running one."""
+    state = (getattr(container, "attrs", None) or {}).get("State") or {}
+    if state.get("OOMKilled") is True:
+        return "out of memory"
+    code = state.get("ExitCode")
+    return f"last exit code {code}" if isinstance(code, int) else ""
+
+
+def _container_status(container, uptime: int):
+    """(status, detail) of a container as /api/services says it. The detail is
+    set for "crash_loop" only."""
+    count = _restart_count(container)
+    if count >= _CRASH_LOOP_RESTARTS:
+        why = f"restarted {count} times"
+        if container.status == "restarting":
+            last = _last_exit(container)
+            return "crash_loop", f"{why}, {last}" if last else why
+        health = ((container.attrs.get("State") or {}).get("Health") or {}).get("Status")
+        if (container.status == "running" and uptime < _CRASH_LOOP_SETTLE_SECONDS
+                and health != "healthy"):
+            return "crash_loop", why
+    return _STATUS_MAP.get(container.status, container.status), None
 
 
 # A running container is not proof the service works: whisper-stt's own
@@ -459,6 +509,10 @@ def _opted_out() -> frozenset:
 async def list_services() -> Dict:
     """List all managed services with their status.
 
+    ``status`` is Docker's container state (_STATUS_MAP), "stopped" with no
+    container, "degraded" (a functional probe fails) or "crash_loop"
+    (_container_status); ``status_detail`` says why for the last two.
+
     503 ``{"detail": {"message": ...}}`` when there is no Docker client (until
     #289 this answered 200 ``{}``, which read as "no services")."""
     result = {}
@@ -472,8 +526,6 @@ async def list_services() -> Dict:
     except (docker.errors.DockerException, OSError) as e:   # requests errors are OSErrors
         logger.warning("Service list: Docker unavailable: %s", e)
         raise unavailable(DOCKER_UNAVAILABLE)
-    
-    _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
 
     by_name = {_container_name(c): c for c in containers}
     opted_out = _opted_out()
@@ -483,11 +535,10 @@ async def list_services() -> Dict:
 
     for svc_name, docker_name in SERVICE_MAP.items():
         container = by_name.get(docker_name)
-        raw_status = container.status if container else "exited"
-
-        status = _status_map.get(raw_status, raw_status)
         uptime = _get_uptime(container) if container else 0
-        status, detail = await _functional_status(svc_name, status, uptime)
+        status, detail = _container_status(container, uptime) if container else ("stopped", None)
+        if detail is None:
+            status, detail = await _functional_status(svc_name, status, uptime)
 
         result[svc_name] = {
             "status": status,
@@ -525,10 +576,10 @@ async def get_service(name: str) -> Dict:
     
     container = await asyncio.to_thread(_get_container, name)
     
-    _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
     uptime = _get_uptime(container)
-    status, detail = await _functional_status(
-        name, _status_map.get(container.status, container.status), uptime)
+    status, detail = _container_status(container, uptime)
+    if detail is None:
+        status, detail = await _functional_status(name, status, uptime)
     return {
         "name": name,
         "status": status,
@@ -579,6 +630,8 @@ async def start_service(name: str, request: Request = None) -> Dict:
     while a database or Redis it depends on is not running and healthy, and any
     start while another action on the service runs (api/service_locks.py).
     503 when docker/.env cannot be read to check the secrets it requires.
+    500 with the end of its log when it has exited or crashed 2 s after the
+    start (not checked for batch jobs).
 
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py)."""
@@ -598,6 +651,34 @@ async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
     gate = _gpu_gate(name, "starting")
     return await service_locks.run("a start", SERVICE_MAP[name], lambda: _start(name, report),
                                    name=name, done=lambda: _release_gate(gate))
+
+
+async def _check_started(name: str, container, was_running: bool) -> None:
+    """500 with the end of the log when the container has exited, or crashed and
+    is being restarted, shortly after a start."""
+    await asyncio.sleep(2)
+    await asyncio.to_thread(container.reload)
+    # A restart policy hides a crash from "exited": it shows as "restarting", or
+    # as "running" again with a RestartCount the start had zeroed. Starting a
+    # running container does nothing, so an old count says nothing of that.
+    crashed = container.status == "restarting" or (
+        not was_running and container.status == "running" and _restart_count(container) > 0)
+    if not crashed and container.status != "exited":
+        return
+    try:
+        logs = await asyncio.to_thread(
+            lambda: secrets_api.redact_log(
+                container.logs(tail=30).decode("utf-8", errors="ignore")))
+    except Exception:      # the failed start is still the answer
+        logger.warning("Cannot read the log of %s", name, exc_info=True)
+        logs = ""
+    if not crashed:
+        raise HTTPException(status_code=500, detail=logs.strip() or "Container exited immediately")
+    last = _last_exit(container) if container.status == "restarting" else ""
+    why = f"{name} crashed right after starting and Docker is restarting it"
+    if last:
+        why += f" ({last})"
+    raise HTTPException(status_code=500, detail=f"{why}.\n{logs.strip()}".strip())
 
 
 async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
@@ -654,18 +735,12 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
         # a Docker SDK start, so no command is refused for it; asked again here
         # as the database wait above can take minutes
         secrets_api.refuse_if_env_pending()
+        was_running = container.status == "running"
         try:
             await asyncio.to_thread(container.start)
             # Batch jobs exit immediately by design — skip liveness check
             if name not in BATCH_SERVICES:
-                await asyncio.sleep(2)
-                await asyncio.to_thread(container.reload)
-                if container.status == "exited":
-                    logs = await asyncio.to_thread(
-                        lambda: secrets_api.redact_log(
-                            container.logs(tail=30).decode("utf-8", errors="ignore"))
-                    )
-                    raise HTTPException(status_code=500, detail=logs.strip() or "Container exited immediately")
+                await _check_started(name, container, was_running)
             return {"status": "starting", "service": name}
         except HTTPException:
             raise
@@ -701,6 +776,16 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
         logger.error("docker compose up %s failed (exit %s): %s", svc, rc, secrets_api.log_tail(output))
         raise HTTPException(status_code=500, detail=f"docker compose up failed for {name} (exit {rc}); "
                                                     "see the loadout-manager log")
+    # compose answers 0 for a container that dies at once, too
+    if name not in BATCH_SERVICES:
+        try:
+            created = await asyncio.to_thread(_sdk_find, docker_name)
+            if created is not None:
+                await _check_started(name, created, was_running=False)
+        except HTTPException:
+            raise
+        except Exception:      # compose did start it: not a failed start
+            logger.warning("Cannot check %s after its start", name, exc_info=True)
     return {"status": "starting", "service": name}
 
 
