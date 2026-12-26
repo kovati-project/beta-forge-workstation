@@ -41,6 +41,7 @@ from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
+from .log_limit import warn_env_unreadable
 # _mask_url is not used here; the tests call it as operations._mask_url
 from .receiver_mask import (RECEIVER_SECRET_MASK, mask_secrets as _mask_secrets,
                             mask_url as _mask_url, mask_value as _mask_value,
@@ -371,7 +372,7 @@ async def run_diagnostics():
         total = sum(g["vram_total_gb"] for g in gpus)
         used = sum(g["vram_used_gb"] for g in gpus)
         checks.append(_check("GPU Memory", "pass",
-                             f"{len(gpus)} GPU(s) visible, {total:.1f} GB VRAM total, {used:.1f} GB in use"))
+                             f"{len(gpus)} GPU(s) visible, {total:.1f} GiB VRAM total, {used:.1f} GiB in use"))
     else:
         checks.append(_check("GPU Memory", "fail", f"GPU telemetry unavailable: {telemetry['error']}"))
 
@@ -401,7 +402,8 @@ def _workstation_host() -> str:
     Empty when neither is set: the runbook then shows a placeholder."""
     try:
         value = read_env(secrets_api.ENV_FILE).get("WORKSTATION_HOST")
-    except OSError:
+    except OSError as e:
+        warn_env_unreadable(e)
         value = None
     return (value or os.getenv("WORKSTATION_HOST") or "").strip()
 
@@ -426,7 +428,7 @@ def build_runbook() -> List[Dict]:
         gpus = sorted({str(g) for ids in (p.get("gpu_assignment") or {}).values() for g in ids})
         gpu_text = f"GPUs {','.join(gpus)}" if gpus else "no GPUs"
         vram = p.get("vram_required_gb")
-        vram_text = f", needs {vram} GB free VRAM" if vram else ""
+        vram_text = f", needs {vram} GiB free VRAM" if vram else ""
         loadout_lines.append(f"{name}: {p.get('description', '')} ({services}; {gpu_text}{vram_text})")
 
     by_file: Dict[str, List[str]] = {}

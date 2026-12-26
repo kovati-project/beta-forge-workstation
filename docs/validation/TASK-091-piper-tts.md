@@ -1,10 +1,35 @@
 # TASK-091 — Validate Piper TTS returns playable audio
 
+**Re-checked 2026-12-25 against main at `eb62b903`, from code only.** No host, docker or GPU
+was touched. "Fixed" means fixed in code (and covered by tests where named), not validated on
+the workstation. The current status is in the next section; everything from "Original findings"
+on is kept as history.
+
+## Current status (2026-12-25)
+
+| Item | Status | Fixed by | Code on main |
+|------|--------|----------|--------------|
+| Port 5000 speaks Wyoming, not HTTP | Fixed | #106 (`c290abb3`) | `piper-openai` adapter (`docker/piper-openai/piper_openai.py`) owns port 5000 (`docker/compose.voice.yml` 52-66); Piper's Wyoming port is internal only (24). `test_piper_openai_adapter.py`. Host round trip 2026-11-14 (see the history) |
+| HTTP healthcheck on a Wyoming port | Fixed | #106 (`c290abb3`) | `docker/compose.voice.yml` 39: `nc -z 127.0.0.1 10200` |
+| `voice.py` called HTTP routes Piper does not have | Fixed | #106 (`c290abb3`) | `loadout-manager/api/voice.py` 190 (`/v1/audio/speech`), 212 (`/v1/audio/voices`), status probe 114-121; `test_voice_api.py` |
+| Tuning variables with names the image ignores | Fixed | #106 (`c290abb3`) | `docker/compose.voice.yml` 32-34 (`PIPER_LENGTH`, `PIPER_NOISE`, `PIPER_NOISEW`) |
+| Open WebUI TTS cannot reach Piper | Fixed in code; **needs a host check** | #106 (`c290abb3`) | `docker/compose.webui.yml` 100-104 point at `http://piper-openai:8000/v1`. End-to-end voice mode is #38 (open, `blocked:deploy`) |
+
+Note: the adapter's host port is now loopback only (`127.0.0.1:5000`, `docker/compose.voice.yml` 66);
+containers reach it as `piper-openai:8000`. #37 is closed.
+
+---
+
+## Original findings (history)
+
+Written before the re-check above. Line numbers, ports, images and "defect" wording describe
+the code and the host at that time.
+
 **Issue:** #37
 **Result: FAIL as specified** — port 5000 is open but speaks no HTTP, and the repo
 contradicts itself about which port and protocol Piper uses.
 
-## Evidence
+### Evidence
 
 | Check | Result |
 | --- | --- |
@@ -13,7 +38,7 @@ contradicts itself about which port and protocol Piper uses.
 
 The socket accepts connections but returns nothing an HTTP client can parse.
 
-## The discrepancy the issue asked us to resolve, resolved
+### The discrepancy the issue asked us to resolve, resolved
 
 The `ghcr.io/linuxserver/piper` image serves the **Wyoming** protocol, not HTTP.
 Wyoming is a line-delimited JSON protocol over a raw TCP socket, which is exactly
@@ -30,19 +55,19 @@ So the port mapping is right and the health probe is wrong. A Wyoming service wi
 never satisfy an HTTP healthcheck, which means Piper will report unhealthy
 indefinitely even while working correctly.
 
-## Consequence for Open WebUI
+### Consequence for Open WebUI
 
 `docker/compose.webui.yml` configures TTS as an OpenAI-compatible HTTP endpoint
 pointed at Piper. An OpenAI-compatible client cannot talk to a Wyoming socket, so
 voice output cannot work as currently wired — relevant to #38.
 
-## Verdict
+### Verdict
 
 Fails as specified, but the finding is a protocol mismatch rather than a dead service.
 Either front Piper with an HTTP shim exposing an OpenAI-compatible speech endpoint, or
 repoint the healthcheck and Open WebUI at something that speaks Wyoming.
 
-## Resolution
+### Resolution
 
 Static analysis only; the live host was not reachable.
 
@@ -63,7 +88,7 @@ Static analysis only; the live host was not reachable.
 HTTP routes (`/api/tts`, `/api/voices`) that Piper does not have; they are marked as
 known-broken in code. Open WebUI TTS (#38) is unchanged and still cannot reach Piper.
 
-## Host re-check (2026-11-14, read-only) and fix
+### Host re-check (2026-11-14, read-only) and fix
 
 - `docker inspect piper`: image `ghcr.io/linuxserver/piper:latest`, label
   `2.2.2-ls111`, description "This container provides a Wyoming protocol server

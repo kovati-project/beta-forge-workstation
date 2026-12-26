@@ -5,13 +5,17 @@
 # read from the compose file (main.py: _vllm_gpu_fractions), so editing the
 # utilization in compose.inference.yml moves the gate with it.
 #
+# Units: vram_required_gb is in GiB (2**30 bytes), the unit api/gpu.py reads
+# from NVML and the gate compares it with, despite the `_gb` name. The cards'
+# "24 GB" is 24 GiB.
+#
 # whisper (speech-to-text, ~2 GB on GPU 2, config.WHISPER_GPU) is a member of
 # the loadouts that leave GPU 2 room for it, and only of those (#250): every
 # service that uses GPU memory belongs to a loadout. Its 2 GB is added to
 # vram_required_gb and, on its GPU, to what the gate asks for (main.py:
 # FIXED_VRAM_GB). Loadouts without it have no speech-to-text; the Voice tab
 # says so. The pair loadouts (their other pair's GPUs are outside
-# exclusive_gpus), dual-stack, image-studio and training do not include it.
+# exclusive_gpus), image-studio and training do not include it.
 profiles:
 
   # ── INFERENCE PROFILES ────────────────────────────────────────────────────
@@ -31,7 +35,7 @@ profiles:
     # small and outside the exclusive pair.
     vram_required_gb: 44
     incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-4gpu, inference-4gpu-large,
-                        dual-stack, training-lora-text, training-lora-image, training-unsloth]
+                        training-lora-text, training-lora-image, training-unsloth, image-studio]
 
   inference-pair-b:
     description: "NVLink pair B [GPU1,GPU2] — 32B-40B second model"
@@ -44,7 +48,7 @@ profiles:
     exclusive_gpus: ["1", "2"]
     # vLLM --gpu-memory-utilization 0.92 on 2 x 24 GB.
     vram_required_gb: 44
-    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-4gpu, inference-4gpu-large, dual-stack,
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-4gpu, inference-4gpu-large,
                         image-studio, training-lora-text, training-lora-image]
 
   # Default. Qwen3.8-27B for VS Code Copilot Chat, Continue.dev, OpenHands,
@@ -63,8 +67,8 @@ profiles:
       whisper: ["2"]
     exclusive_gpus: ["0", "1", "2", "3"]
     vram_required_gb: 90
-    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b, 
-                        inference-4gpu-large, dual-stack, image-studio,
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b,
+                        inference-4gpu-large, image-studio,
                         training-lora-text, training-lora-image, training-unsloth]
 
   # huihui-ai Qwen3.8-27B finetunes, one per loadout, each on all four GPUs in
@@ -88,7 +92,7 @@ profiles:
     exclusive_gpus: ["0", "1", "2", "3"]
     vram_required_gb: 90
     incompatible_with: [inference-huihui-fp8-dual, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b,
-                        inference-4gpu, inference-4gpu-large, dual-stack, image-studio,
+                        inference-4gpu, inference-4gpu-large, image-studio,
                         training-lora-text, training-lora-image, training-unsloth]
 
   inference-huihui-coder-4gpu:
@@ -106,7 +110,7 @@ profiles:
     exclusive_gpus: ["0", "1", "2", "3"]
     vram_required_gb: 90
     incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-pair-a, inference-pair-b,
-                        inference-4gpu, inference-4gpu-large, dual-stack, image-studio,
+                        inference-4gpu, inference-4gpu-large, image-studio,
                         training-lora-text, training-lora-image, training-unsloth]
 
   # Both huihui-ai finetunes at once, as pre-quantized block FP8 copies (made by
@@ -132,24 +136,8 @@ profiles:
     exclusive_gpus: ["0", "1", "2", "3"]
     vram_required_gb: 92
     incompatible_with: [inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a,
-                        inference-pair-b, inference-4gpu, inference-4gpu-large, dual-stack,
+                        inference-pair-b, inference-4gpu, inference-4gpu-large,
                         image-studio, training-lora-text, training-lora-image, training-unsloth]
-
-  dual-stack:
-    description: "Two simultaneous models — pair A + pair B"
-    compose_files:
-      - compose.inference.yml
-    services:
-      - vllm-pair-a
-      - vllm-pair-b
-    gpu_assignment:
-      vllm-pair-a: ["0", "3"]
-      vllm-pair-b: ["1", "2"]
-    exclusive_gpus: ["0", "1", "2", "3"]
-    vram_required_gb: 96
-    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b,
-                        inference-4gpu, inference-4gpu-large, image-studio,
-                        training-lora-text, training-lora-image, training-unsloth]
 
   # ── STUDIO PROFILES ──────────────────────────────────────────────────────
 
@@ -167,8 +155,8 @@ profiles:
       vllm-pair-b: ["1", "2"]
     exclusive_gpus: ["0", "1", "2"]
     vram_required_gb: 72
-    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-b, inference-4gpu, inference-4gpu-large,
-                        dual-stack, training-lora-text, training-lora-image]
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b, inference-4gpu, inference-4gpu-large,
+                        training-lora-text, training-lora-image, training-unsloth]
 
   # ── TRAINING PROFILES ────────────────────────────────────────────────────
 
@@ -184,7 +172,7 @@ profiles:
     exclusive_gpus: ["1", "2"]
     vram_required_gb: 48
     incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b, inference-4gpu, inference-4gpu-large,
-                        dual-stack, image-studio, training-lora-text, training-unsloth]
+                        image-studio, training-lora-text, training-unsloth]
 
   training-lora-text:
     description: "Axolotl text fine-tuning — all 4 GPUs FSDP"
@@ -197,7 +185,7 @@ profiles:
     exclusive_gpus: ["0", "1", "2", "3"]
     vram_required_gb: 90
     incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b,
-                        inference-4gpu, inference-4gpu-large, dual-stack, image-studio,
+                        inference-4gpu, inference-4gpu-large, image-studio,
                         training-lora-image, training-unsloth]
 
   training-unsloth:
@@ -210,8 +198,8 @@ profiles:
       unsloth: ["0", "3"]
     exclusive_gpus: ["0", "3"]
     vram_required_gb: 48
-    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-4gpu, 
-                        inference-4gpu-large, dual-stack, training-lora-text, training-lora-image]
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-4gpu,
+                        inference-4gpu-large, training-lora-text, training-lora-image, image-studio]
 
   # `environment` is handed to `docker compose pull/up` for this profile only
   # (see PROFILE_ENV_ALLOWLIST in main.py: the keys below, single digit 1-8) and
@@ -233,7 +221,7 @@ profiles:
     exclusive_gpus: ["0", "1", "2", "3"]
     vram_required_gb: 98
     incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b,
-                        inference-4gpu, dual-stack, image-studio, training-lora-text, 
+                        inference-4gpu, image-studio, training-lora-text,
                         training-lora-image, training-unsloth]
     environment:
       VLLM_TENSOR_PARALLEL_SIZE: "2"

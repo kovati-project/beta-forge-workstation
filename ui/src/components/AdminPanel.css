@@ -250,7 +250,12 @@
 }
 
 /* Role (admin / user) and promote / demote, moved from Settings > Auth (#288) */
-.role-badge {
+.account-badge {
+  margin-left: 0.4rem;
+}
+
+.role-badge,
+.account-badge {
   display: inline-block;
   padding: 2px 6px;
   border-radius: 2px;

@@ -32,7 +32,6 @@ EXPECTED_FRACTIONS = {
     "inference-huihui-4gpu": {0: .82, 1: .90, 2: .82, 3: .82},
     "inference-huihui-coder-4gpu": {0: .82, 1: .90, 2: .82, 3: .82},
     "inference-huihui-fp8-dual": {0: .92, 3: .92, 1: .92, 2: .84},
-    "dual-stack": {0: .92, 1: .92, 2: .92, 3: .92},
     "image-studio": {1: .92, 2: .92},
 }
 VLLM_ONLY = [n for n in EXPECTED_FRACTIONS if n != "image-studio"]
@@ -167,7 +166,7 @@ def test_the_loadouts_with_room_include_whisper_on_gpu2(lm, name):
     assert lm.main._fixed_vram_gb(p) == {2: WHISPER_GB}
 
 
-@pytest.mark.parametrize("name", ["inference-pair-a", "inference-pair-b", "dual-stack",
+@pytest.mark.parametrize("name", ["inference-pair-a", "inference-pair-b",
                                   "image-studio", "training-lora-text", "idle"])
 def test_the_other_loadouts_do_not_include_whisper(lm, name):
     p = lm.profiles[name]

@@ -72,14 +72,14 @@ function GpuRows({ gpu }) {
             </Cell>
             <Cell label="Util" pct={g.utilization ?? 0} variant="cyan">{g.utilization ?? '—'}%</Cell>
             <Cell label="VRAM" pct={vramPct} variant={vramVariant(g.vram_used_gb, g.vram_total_gb)}>
-              {g.vram_used_gb.toFixed(1)} / {g.vram_total_gb} GB
+              {g.vram_used_gb.toFixed(1)} / {g.vram_total_gb} GiB
             </Cell>
           </div>
         );
       })}
       <div className="hs-note">
         Bars: temperature in °C (amber above {GPU_LIMITS.tempWarn}, red above {GPU_LIMITS.tempCrit}),
-        power against the {GPU_LIMITS.powerLimit} W limit, util and VRAM in percent (VRAM red under 1 GB free).
+        power against the {GPU_LIMITS.powerLimit} W limit, util and VRAM in percent (VRAM red under 1 GiB free).
       </div>
     </div>
   );

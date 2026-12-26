@@ -82,6 +82,7 @@ const ROUTES = [
   ['DELETE', '/api/assistant/configs/:name', (r) => assistant.remove(r.store, r.params.name)],
   ['POST', '/api/assistant/configs/:name/activate', (r) => assistant.activate(r.store, r.params.name)],
   ['POST', '/api/assistant/configs/:name/test', (r) => assistant.test(r.store, r.params.name, r.body)],
+  ['POST', '/api/assistant/configs/test', (r) => assistant.testNew(r.store, r.body)],
   ['GET', '/api/assistant/discover', () => d.assistantDiscover(), () => ({ servers: [] })],
   ['POST', '/api/assistant/test', (r) => assistant.test(r.store, null, r.body)],
   ['POST', '/api/assistant/chat', () => d.assistantChat()],
@@ -184,7 +185,10 @@ const ROUTES = [
   ['GET', '/api/operations/logs', (r) => d.opsLogs(r.query.get('service') || undefined),
     (r) => error(503, `container ${r.query.get('service') || 'loadout-manager'} does not exist on this host`)],
   ['POST', '/api/operations/backup', () => sse(['Running scripts/backup.sh in a helper container...', '✓ Backup complete'])],
-  ['POST', '/api/operations/restart-service', (r) => ({ service: r.body?.service, current_status: 'running' })],
+  ['POST', '/api/operations/restart-service', (r) => ({
+    status: 'restarted', service: r.body?.service, container: r.body?.service,
+    previous_status: 'running', current_status: 'running',
+  })],
 
   // voice
   ['GET', '/api/voice/status', () => d.voiceStatus(), () => reply(503, d.voiceNotReady())],
