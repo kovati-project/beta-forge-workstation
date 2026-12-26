@@ -818,3 +818,69 @@ def test_update_reports_what_authentik_answered(ak, answer, status, needle):
     r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "n"})
     assert r.status_code == status, r.text
     assert needle in r.json()["detail"]["message"]
+
+
+# ── update: a group change that fails after the fields were saved ────────────
+
+def test_update_group_failure_says_the_fields_were_saved(ak):
+    pk = ak.fake.add_user("alice")
+    ak.fake.fail[("POST", r"/api/v3/core/groups/.+/add_user/")] = 403
+    r = ak.client.patch(f"/api/admin/users/{pk}",
+                        json={"email": "new@x.test", "is_active": False, "groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("Saved the email and active state, but changing the groups failed: ")
+    assert "add_user failed" in detail["message"] and "the groups were not changed" in detail["message"]
+    assert detail["saved"] == ["email", "is_active"]
+    assert detail["group_changes_made"] == 0
+    # The fields really were saved; the groups really were not.
+    assert ak.fake.users[pk]["email"] == "new@x.test"
+    assert ak.fake.users[pk]["groups"] == []
+
+
+def test_update_groups_only_failure_counts_the_changes_made(ak):
+    pk = ak.fake.add_user("alice", [DEV_PK])
+    ak.fake.fail[("POST", r"/api/v3/core/groups/.+/remove_user/")] = 500
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("Changing the groups failed: ")
+    assert "1 group change(s) were made before it" in detail["message"]
+    assert detail["saved"] == [] and detail["group_changes_made"] == 1
+    assert sorted(ak.fake.users[pk]["groups"]) == sorted([DEV_PK, USER_PK])
+
+
+def test_update_group_call_unreachable_says_the_fields_were_saved(ak, caplog):
+    def wrapper(request, handler):
+        if request.url.path.endswith("/add_user/"):
+            raise httpx.ConnectError(f"refused at http://{SECRET}")
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    pk = ak.fake.add_user("alice")
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
+        r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "Alice", "groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("Saved the name, but changing the groups failed: Authentik is unreachable")
+    assert detail["saved"] == ["name"]
+    assert ak.fake.users[pk]["name"] == "Alice"
+    assert SECRET not in r.text and SECRET in caplog.text
+
+
+def test_update_reread_failure_says_everything_was_saved(ak):
+    pk = ak.fake.add_user("alice")
+    group_calls = []
+
+    def wrapper(request, handler):
+        if request.url.path.endswith("/add_user/"):
+            group_calls.append(request.url.path)
+        elif group_calls and request.method == "GET" and request.url.path == f"/api/v3/core/users/{pk}/":
+            return httpx.Response(500, json={"detail": "injected"})
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"email": "new@x.test", "groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("Saved the email and the groups, but could not read the user back: ")
+    assert detail["saved"] == ["email", "groups"]
+    assert ak.fake.users[pk]["groups"] == [USER_PK]
