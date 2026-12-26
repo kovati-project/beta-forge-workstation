@@ -210,7 +210,7 @@ describe('Admin > Users: editing', () => {
     [`PATCH /api/admin/users/${stored.pk}`]: (req) => {
       sent.push(req.body);
       const { groups, ...fields } = req.body;
-      return { ...stored, ...fields, group_names: groups };
+      return { ...stored, ...fields, group_names: groups ?? stored.group_names };
     },
   });
   const edit = (api, rowOf, name) => click(api, within(rowOf(name)).getByRole('button', { name: 'Edit' }));
@@ -223,17 +223,33 @@ describe('Admin > Users: editing', () => {
     expect(view.getByRole('checkbox', { name: 'Active' }).checked).toBe(false);
     await type(view.getByLabelText('Email'), 'new@example.org');
     await click(api, view.getByRole('button', { name: 'Save' }));
-    expect(sent).toEqual([{ email: 'new@example.org', name: 'ANA', is_active: false, groups: [] }]);
+    expect(sent).toEqual([{ email: 'new@example.org' }]);
+    expect(rowOf('ana deactivated')).toBeTruthy();
   });
 
-  it('an emptied name is left as it is, not sent', async () => {
+  it('an emptied name is left as it is: with nothing else changed, nothing is sent', async () => {
     const ana = user(7, 'ana');
     const sent = [];
     const { api, view, rowOf } = await open('users', { ...usersAre(ana), ...patching(ana, sent) });
     await edit(api, rowOf, 'ana');
     await type(view.getByLabelText('Name'), '');
     await click(api, view.getByRole('button', { name: 'Save' }));
-    expect(sent).toEqual([{ email: 'ana@example.org', is_active: true, groups: [] }]);
+    expect(sent).toEqual([]);
+    expect(view.queryByLabelText('Name')).toBeNull();
+  });
+
+  it.each([
+    ['the name', async (view) => type(view.getByLabelText('Name'), 'Ana B'), { name: 'Ana B' }],
+    ['Active', async (view) => fireEvent.click(view.getByRole('checkbox', { name: 'Active' })), { is_active: false }],
+    ['the last group removed', async (view) => fireEvent.click(view.getByRole('checkbox', { name: /^users/ })), { groups: [] }],
+  ])('sends only what was changed: %s', async (_, change, body) => {
+    const ana = user(7, 'ana', { group_names: ['users'] });
+    const sent = [];
+    const { api, view, rowOf } = await open('users', { ...usersAre(ana), ...patching(ana, sent) });
+    await edit(api, rowOf, 'ana');
+    await change(view);
+    await click(api, view.getByRole('button', { name: 'Save' }));
+    expect(sent).toEqual([body]);
   });
 
   it('Cancel sends nothing, and the form opens with the stored values again', async () => {

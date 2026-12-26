@@ -17,6 +17,18 @@ const ROLE_ACTIONS = {
   },
 };
 
+// The fields that differ from what the form was opened with. The rest is not sent:
+// the form may have been filled from a list that was out of date. A blank name
+// means "leave it", as the API has no way to clear it here.
+function changedFields(opened, now) {
+  const changed = {};
+  if (now.email !== opened.email) changed.email = now.email;
+  if (now.name && now.name !== opened.name) changed.name = now.name;
+  if (now.is_active !== opened.is_active) changed.is_active = now.is_active;
+  if ([...now.groups].sort().join('\n') !== [...opened.groups].sort().join('\n')) changed.groups = now.groups;
+  return changed;
+}
+
 // Which opening of a form is on screen: null when it is closed, else a new number
 // each time. A request keeps the number of the form that sent it, so a late answer
 // cannot touch a form opened afterwards. Leaving the page closes the form.
@@ -48,6 +60,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
   // Edit-user form state (one user at a time)
   const editForm = useFormOpening();
   const [editUser, setEditUser] = useState(null);
+  const [openedUser, setOpenedUser] = useState(null); // editUser as it was when opened
   const [editError, setEditError] = useState(null);
   const [savingForm, setSavingForm] = useState(null); // the form being sent
   const savingUsers = useRef(new Set()); // pks with a save not answered yet
@@ -97,30 +110,33 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
   // would send them all again and undo that save.
   const startEditUser = (user) => {
     if (savingUsers.current.has(user.pk)) {
-      notify(`${user.username} is still being saved. Try again in a moment.`);
+      notify(`${user.username} is still being saved. Try again in a moment.`, { kind: 'warning' });
       return;
     }
     editForm.open();
     setEditError(null);
-    setEditUser({
+    const values = {
       pk: user.pk,
       email: user.email || '',
       name: user.name || '',
       is_active: user.is_active !== false,
       groups: user.group_names || [],
-    });
+    };
+    setOpenedUser(values);
+    setEditUser(values);
   };
 
   const handleUpdateUser = async (e) => {
     e.preventDefault();
     const form = editForm.id;
-    const { pk, ...payload } = editUser;
+    const { pk } = editUser;
+    const payload = changedFields(openedUser, editUser);
+    if (Object.keys(payload).length === 0) return closeEditUser();
     const username = users.find(u => u.pk === pk)?.username;
     setSavingForm(form);
     savingUsers.current.add(pk);
     setEditError(null);
     try {
-      if (!payload.name) delete payload.name;  // blank = leave unchanged
       const updated = await adminAPI.updateUser(pk, payload);
       setUsers(prev => prev.map(u => (u.pk === pk ? updated : u)));
       if (editForm.isCurrent(form)) closeEditUser();
