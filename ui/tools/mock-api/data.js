@@ -369,23 +369,33 @@ export const alertChannelsTest = () => ({
   results: { webhook: { ok: true, at: '2026-11-29T11:00:00Z', error: null } },
 });
 
-export const traces = () => ({
-  available: true,
-  traces: Array.from({ length: 4 }, (_, i) => ({
-    id: `tr-${1000 + i}`,
-    timestamp: `2026-11-29T10:${10 + i}:00Z`,
-    name: 'chat-completion',
-    latency: 1.2 + i * 0.7,
-    totalCost: 0,
-    input: 'Summarise the attached changelog in three bullet points.',
-    output: 'Here are the three main points: ...',
-    metadata: { user: 'kasem', session: `s-${i}` },
-  })),
-  count: 4,
-  total: 4,
-  page: 1,
-  filters: {},
-});
+// GET /api/traces pages its answer: `page` and `limit` (1-500, default 50; out of
+// range is a 422 from refusals.js), `total` the count of every page.
+const TRACE_LIST = Array.from({ length: 4 }, (_, i) => ({
+  id: `tr-${1000 + i}`,
+  timestamp: `2026-11-29T10:${10 + i}:00Z`,
+  name: 'chat-completion',
+  latency: 1.2 + i * 0.7,
+  totalCost: 0,
+  input: 'Summarise the attached changelog in three bullet points.',
+  output: 'Here are the three main points: ...',
+  metadata: { user: 'kasem', session: `s-${i}` },
+}));
+
+export const traces = (query = new URLSearchParams()) => {
+  const page = Number(query.get('page') || 1);
+  const limit = Number(query.get('limit') || 50);
+  const shown = TRACE_LIST.slice((page - 1) * limit, page * limit);
+  return {
+    available: true,
+    traces: shown,
+    count: shown.length,
+    total: TRACE_LIST.length,
+    total_is_lower_bound: false,
+    page,
+    filters: {},
+  };
+};
 
 export const logLines = () => ({
   logs: Array.from({ length: 20 }, (_, i) =>
@@ -451,10 +461,16 @@ export const networkNoCaddy = () => ({
 
 // ── resources (api/models.py, api/storage.py, api/vectors.py) ───────────────
 
+// api/models.py _not_mounted_message, for a model outside the vLLM model directory
+export const NOT_MOUNTED = 'vLLM cannot load this model: the vLLM containers mount only /data/models/vllm. '
+  + 'Remove the link to it first, if there is one (a registered model is a link), '
+  + 'then move the model folder under /data/models/vllm and load it';
+
 export const vllmLocal = () => ({
   models: [
-    { name: 'qwen3.8-27b', size_gb: 54.2, registered_from: null },
-    { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: '/data/checkpoints/huihui' },
+    { name: 'qwen3.8-27b', size_gb: 54.2, registered_from: null, warning: null },
+    { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: null, warning: null },
+    { name: 'run-6-final', size_gb: 3.1, registered_from: '/data/checkpoints/run-6/final', warning: NOT_MOUNTED },
   ],
   slots: { 'pair-a': 'qwen3.8-27b', 'pair-b': null, '4gpu': 'qwen3.8-27b' },
   incomplete: [],
@@ -464,8 +480,9 @@ export const vllmLocal = () => ({
 export const localModels = () => ({
   roots: ['/data/models', '/data/checkpoints'],
   models: [
-    { name: 'vllm-qwen3.8-27b', path: '/data/models/vllm/qwen3.8-27b', root: '/data/models', format: 'hf', size_gb: 54.2, registerable: true, registered_as: 'qwen3.8-27b' },
-    { name: 'run-7-final', path: '/data/checkpoints/run-7/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: null },
+    { name: 'vllm-qwen3.8-27b', path: '/data/models/vllm/qwen3.8-27b', root: '/data/models', format: 'hf', size_gb: 54.2, registerable: true, registered_as: 'qwen3.8-27b', warning: null },
+    { name: 'run-6-final', path: '/data/checkpoints/run-6/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: 'run-6-final', warning: NOT_MOUNTED },
+    { name: 'run-7-final', path: '/data/checkpoints/run-7/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: null, warning: NOT_MOUNTED },
   ],
 });
 
@@ -690,7 +707,7 @@ export const setupProbe = () => ({
   total_vram_gb: 96,
   storage: { data_path: '/data', total_gb: 6800, free_gb: 1950 },
 });
-export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM' });
+export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM', missing_gpus: {}, short_memory: {} });
 export const setupSecrets = () => ({
   keys: ['POSTGRES_PASSWORD'], secrets: { POSTGRES_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
 });

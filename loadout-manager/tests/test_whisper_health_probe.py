@@ -112,6 +112,56 @@ def test_missing_ps_endpoint_is_undecided_not_degraded(lm, svc, probe):
     assert probe.posts() == []
 
 
+MALFORMED_PS = {
+    "models is a text": b'{"models": "abc"}',
+    "models is an object": b'{"models": {"a": 1}}',
+    "models is a number": b'{"models": 3}',
+    "models is a boolean": b'{"models": false}',
+    "models is null": b'{"models": null}',
+    "a list": b'["abc"]',
+    "a text": b'"abc"',
+    "a number": b"3",
+    "null": b"null",
+    "not JSON": b"<html>upstream-secret</html>",
+    "too deep": b"[" * 100_000 + b"]" * 100_000,
+}
+
+
+@pytest.mark.parametrize("content", MALFORMED_PS.values(), ids=MALFORMED_PS)
+def test_a_ps_answer_of_another_shape_is_undecided(lm, svc, probe, caplog, content):
+    probe.routes["/api/ps"] = httpx.Response(200, content=content)
+    probe.voice._probe["worked_at"] = probe.clock["t"]
+
+    assert asyncio.run(probe.voice.probe_whisper()) == probe.voice.PS_INVALID
+
+    assert probe.posts() == []                  # nothing is taken as loaded
+    assert probe.voice.worked()                 # nor as unloaded
+    assert "invalid response" in caplog.text and "upstream-secret" not in caplog.text
+    assert _whisper(svc)["status"] == "running"
+
+
+def test_a_ps_answer_without_a_model_list_lists_nothing(probe):
+    probe.routes["/api/ps"] = httpx.Response(200, json={})
+    ok, detail = asyncio.run(probe.voice.probe_whisper())
+    assert ok is True and "not loaded" in detail and probe.posts() == []
+
+
+@pytest.mark.parametrize("known", ["a failed load", "leaked memory", "a failed transcription"])
+def test_a_malformed_ps_answer_does_not_hide_a_known_failure(lm, svc, probe, known):
+    voice = probe.voice
+    if known == "a failed transcription":
+        voice.record_transcription(False, "CUDA failed with error out of memory")
+    else:
+        voice.set_fault("load" if known == "a failed load" else "memory", known)
+    probe.routes["/api/ps"] = httpx.Response(200, json={"models": "abc"})
+
+    body = _whisper(svc)
+
+    assert body["status"] == "degraded"
+    assert ("GPU or model fault" if known == "a failed transcription" else known) in body["status_detail"]
+    assert probe.posts() == []
+
+
 def test_slow_transcription_is_not_called_degraded(lm, svc, probe):
     probe.routes["/v1/audio/transcriptions"] = httpx.ReadTimeout("slow")
     assert _whisper(svc)["status"] == "running"

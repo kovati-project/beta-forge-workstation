@@ -6,6 +6,7 @@ import { useState, useEffect } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { copyText } from '../../utils/clipboard';
 import { LiveStatus } from '../LiveStatus';
+import { BusyButton } from '../BusyButton';
 
 export default function Step4Network({ onComplete, onData }) {
   // The saved choice (null until read, or when it cannot be) and what was clicked
@@ -115,13 +116,13 @@ export default function Step4Network({ onComplete, onData }) {
         {error && <div className="step-error" role="alert">{error}</div>}
 
         <div className="step-actions">
-          <button
+          <BusyButton
             className="btn-primary"
             onClick={handleSetup}
-            disabled={loading}
+            busy={loading}
           >
             {loading ? 'Configuring...' : 'Continue →'}
-          </button>
+          </BusyButton>
         </div>
       </div>
     </div>

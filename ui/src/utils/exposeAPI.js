@@ -1,16 +1,18 @@
 // Expose API utilities
 import { apiError, formatDetail } from './apiErrors.js';
+import { withSaveLimit } from './saveLimit.js';
 
 // GET /api/keys answers {keys: [...], count}. Resolves to that, or
-// { keys: [], error } when it could not be read.
-export async function getAPIKeys() {
+// { keys: [], error } when it could not be read. `signal` is the caller's deadline.
+export async function getAPIKeys({ signal } = {}) {
   try {
-    const response = await fetch('/api/keys');
+    const response = await fetch('/api/keys', { signal });
     if (response.ok) return await response.json();
     const body = await response.json().catch(() => null);
     return { keys: [], error: formatDetail(body?.detail) || `GET /api/keys: HTTP ${response.status}` };
   } catch (error) {
-    console.error('Failed to fetch API keys:', error);
+    // An AbortError is the page going away, not a failure to log; a timeout is one.
+    if (error?.name !== 'AbortError') console.error('Failed to fetch API keys:', error);
     return { keys: [], error: error.message || 'could not reach the API' };
   }
 }
@@ -23,12 +25,17 @@ export async function createAPIKey(name, scope) {
   try {
     const params = new URLSearchParams({ name });
     if (scope) params.set('scope', scope);
-    const response = await fetch(`/api/keys/generate?${params}`, {
-      method: 'POST',
+    return await withSaveLimit(async (signal) => {
+      const response = await fetch(`/api/keys/generate?${params}`, {
+        method: 'POST',
+        signal,
+      });
+      if (response.ok) return await response.json();
+      const body = await response.json().catch(() => null);
+      const error = new Error(formatDetail(body?.detail) || 'Failed to create key');
+      error.status = response.status;
+      throw error;
     });
-    if (response.ok) return await response.json();
-    const body = await response.json().catch(() => null);
-    throw new Error(formatDetail(body?.detail) || 'Failed to create key');
   } catch (error) {
     console.error('Failed to create API key:', error);
     throw error;
@@ -37,9 +44,11 @@ export async function createAPIKey(name, scope) {
 
 export async function revokeAPIKey(name) {
   try {
-    const response = await fetch(`/api/keys/${encodeURIComponent(name)}`, { method: 'DELETE' });
-    if (response.ok) return await response.json();
-    throw await apiError(response, `HTTP ${response.status}`);
+    return await withSaveLimit(async (signal) => {
+      const response = await fetch(`/api/keys/${encodeURIComponent(name)}`, { method: 'DELETE', signal });
+      if (response.ok) return await response.json();
+      throw await apiError(response, `HTTP ${response.status}`);
+    });
   } catch (error) {
     console.error('Failed to revoke API key:', error);
     throw error;

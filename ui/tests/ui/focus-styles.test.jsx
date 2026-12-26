@@ -48,6 +48,12 @@ describe('focus styles', () => {
     expect(tab?.body).toMatch(/outline-offset\s*:\s*-\d/);
   });
 
+  it('a time range button draws its ring inside: the strip is overflow: hidden', () => {
+    const range = rules(readFileSync(join(SRC, 'components/ResourceHistory.css'), 'utf8'))
+      .find((r) => r.selectors.includes('.rh-range-btn:focus-visible'));
+    expect(range?.body).toMatch(/outline-offset\s*:\s*-\d/);
+  });
+
   it('no rule removes the outline without drawing focus some other way', () => {
     const bare = [];
     for (const file of files) {

@@ -190,7 +190,7 @@ const ROUTES = [
   ['GET', '/api/alerts/channels', () => d.alertChannels(), () => d.alertChannelsNone()],
   ['POST', '/api/alerts/channels/test', () => d.alertChannelsTest(),
     () => error(409, 'No notification channel is configured (see docs/runbooks/alert-notifications.md)')],
-  ['GET', '/api/traces', () => d.traces(),
+  ['GET', '/api/traces', (r) => d.traces(r.query),
     () => error(503, 'Langfuse API keys are not configured')],
 
   // expose
@@ -214,9 +214,7 @@ const ROUTES = [
     ?? { status: 'deleted', name: r.params.name }],
   ['POST', '/api/models/local/register', (r) => no.refuseRegister(r.body) ?? {
     name: r.body?.name, status: 'registered', path: r.body?.path,
-    warning: 'vLLM cannot load this model: the vLLM containers mount only /data/models/vllm. '
-      + 'Remove the link to it first, if there is one (a registered model is a link), '
-      + 'then move the model folder under /data/models/vllm and load it',
+    warning: d.NOT_MOUNTED,
   }],
   ['POST', '/api/models/load-lora', () => error(501, 'Loading a LoRA is not implemented')],
   ['GET', '/api/storage/summary', () => d.storageSummary(),

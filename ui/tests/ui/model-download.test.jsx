@@ -94,3 +94,86 @@ describe('Resources > Models download progress and cancel (#361)', () => {
     expect(within(container).getByRole('alert').textContent).toBe('No download is in progress');
   });
 });
+
+// The end of a download is said once to a screen reader: not its progress, and
+// not an end that happened before the page was opened.
+describe('Resources > Models: the end of a download is announced', () => {
+  const ENDS = [
+    ['done', { status: 'done' }, 'Download complete: qwen3-8b'],
+    ['cancelled', { status: 'cancelled' }, 'Download of Qwen/Qwen3-8B cancelled; its partial files were removed.'],
+    ['failed', { status: 'error', error: 'disk full' }, 'Download failed: disk full'],
+  ];
+  const ending = (patch) => ({ ...running, current_file: null, ...patch });
+  // What the live regions say about a download's end.
+  const announced = (container) => [...container.querySelectorAll('[role="status"]')]
+    .map((el) => el.textContent)
+    .filter((text) => /Download (complete|failed|of )/.test(text));
+  const poll = async (api) => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+    await settle(api);
+  };
+
+  it.each(ENDS)('says it when a running download is %s, not its progress', async (_, patch, text) => {
+    fakePollTimers();
+    const { state, overrides } = backend(running);
+    const { container, api } = await renderPage('/resources', { overrides });
+    state.status = { ...running, bytes_done: 800 * MiB, percent: 78 };
+    await poll(api);
+    expect(pageText(container)).toMatch(/\(78%\)/);
+    expect(announced(container)).toEqual([]);
+
+    state.status = ending(patch);
+    await poll(api);
+    expect(announced(container)).toEqual([text]);
+  });
+
+  it.each(ENDS)('says nothing of one that was %s when the page was opened', async (_, patch, text) => {
+    const { overrides } = backend(ending(patch));
+    const { container } = await renderPage('/resources', { overrides });
+    expect(pageText(container)).toContain(text); // shown all the same
+    expect(announced(container)).toEqual([]);
+  });
+
+  it('keeps one region across Installed and Browse, so it is not said again', async () => {
+    fakePollTimers();
+    const { state, overrides } = backend(running);
+    const { container, api } = await renderPage('/resources', { overrides });
+    state.status = ending({ status: 'done' });
+    await poll(api);
+    const region = [...container.querySelectorAll('[role="status"]')]
+      .find((el) => el.textContent === 'Download complete: qwen3-8b');
+    for (const tab of ['Browse Hugging Face', 'Installed']) {
+      await act(async () => { fireEvent.click(within(container).getByRole('tab', { name: tab })); });
+      await settle(api);
+      expect(region.isConnected).toBe(true);
+      expect(announced(container)).toEqual(['Download complete: qwen3-8b']);
+    }
+  });
+
+  it('says it again when the next download of the same model ends', async () => {
+    fakePollTimers();
+    const { state, overrides } = backend(running);
+    overrides['POST /api/models/vllm/download'] = () => {
+      state.status = running;
+      return { status: 'started' };
+    };
+    const { container, api } = await renderPage('/resources', { overrides });
+    state.status = ending({ status: 'done' });
+    await poll(api);
+    expect(announced(container)).toHaveLength(1);
+
+    const view = within(container);
+    await act(async () => {
+      fireEvent.change(view.getByLabelText('Repo ID'), { target: { value: running.repo_id } });
+      fireEvent.change(view.getByLabelText('Save as'), { target: { value: running.local_name } });
+    });
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: 'Download' })); });
+    await settle(api);
+    expect(view.getByTestId('download-progress')).toBeTruthy();
+    expect(announced(container)).toEqual([]);
+
+    state.status = ending({ status: 'done' });
+    await poll(api);
+    expect(announced(container)).toEqual(['Download complete: qwen3-8b']);
+  });
+});

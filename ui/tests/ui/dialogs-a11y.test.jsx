@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { act, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Modal } from '../../src/components/Modal';
-import { buttonState, pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { notices } from './dialogHelpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 
@@ -140,6 +140,61 @@ describe('copy on plain HTTP', () => {
   });
 });
 
+// The "copied" mark is up for two seconds from the last copy.
+describe('the "copied" mark on Expose', () => {
+  const COPIED_MS = 2000;
+  const wait = async (ms) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+  const open = async () => {
+    fakePollTimers();
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    document.execCommand = vi.fn(() => true);
+    const view = await renderPage('/expose');
+    const lan = button(view.container, 'Copy LAN base URL');
+    const embed = button(view.container, 'Copy vllm-embed URL');
+    const marked = () => [...view.container.querySelectorAll('.copy-btn')]
+      .filter((b) => b.textContent === '✓ copied').map((b) => b.getAttribute('aria-label'));
+    return { ...view, lan, embed, marked };
+  };
+  // Spies first: restoring one of a fake timer after useRealTimers() would put the fake back.
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it('is not cleared by the timer of an earlier copy', async () => {
+    const { api, lan, embed, marked } = await open();
+    await click(api, lan);
+    await wait(1500);
+    await click(api, embed);
+    await wait(1000); // past the end of the first copy's two seconds
+    expect(marked()).toEqual(['Copy vllm-embed URL']);
+    await wait(COPIED_MS);
+    expect(marked()).toEqual([]);
+  });
+
+  it('starts over when the same URL is copied again', async () => {
+    const { api, lan, marked } = await open();
+    await click(api, lan);
+    await wait(1500);
+    await click(api, lan);
+    await wait(1000);
+    expect(marked()).toEqual(['Copy LAN base URL']);
+    await wait(COPIED_MS);
+    expect(marked()).toEqual([]);
+  });
+
+  it('leaves no timer behind when the page is left', async () => {
+    const { api, lan } = await open();
+    const set = vi.spyOn(globalThis, 'setTimeout');
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    await click(api, lan);
+    const at = set.mock.calls.findIndex(([, ms]) => ms === COPIED_MS);
+    expect(at).toBeGreaterThanOrEqual(0);
+    const timer = set.mock.results[at].value;
+    expect(clear.mock.calls.map(([id]) => id)).not.toContain(timer);
+    await act(async () => { window.location.hash = '#/help'; });
+    await settle(api);
+    expect(clear.mock.calls.map(([id]) => id)).toContain(timer);
+  });
+});
+
 describe('MCP Test', () => {
   it('sends one test for a double click', async () => {
     const { container, api } = await renderPage('/expose');
@@ -203,8 +258,8 @@ describe('Admin deletes', () => {
 
     await press(del);
     await press(button(dialogNamed('Delete user "guest"?'), 'Delete'));
-    expect(del.disabled).toBe(true);
-    await press(del);                       // disabled: nothing happens
+    expect(buttonState(del)).toBe('busy');
+    await press(del);                       // busy: nothing happens
     expect(within(document.body).queryByRole('dialog')).toBeNull();
     held.release();
     await settle(api);

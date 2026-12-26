@@ -2,7 +2,7 @@
 // re-reads "Last backup" and drops an old error.
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { reply, sse } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 
@@ -32,7 +32,7 @@ describe('Expose > MCP servers: stop', () => {
     const dialog = screen.getByRole('dialog', { name: 'Stop mcp-filesystem?' });
     await click(t.api, within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(t.api.callsTo(STOP, 'POST')).toHaveLength(0);
-    expect(t.toggle().disabled).toBe(false);
+    expect(buttonState(t.toggle())).toBe('ready');
   });
 
   it('sends one stop for two clicks, and a poll does not flip the dot back meanwhile', async () => {
@@ -50,12 +50,12 @@ describe('Expose > MCP servers: stop', () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
     expect(t.api.callsTo(STOP, 'POST')).toHaveLength(1);
     expect(t.card().querySelector('.dot-status').className).toMatch(/dot-amber/);
-    expect(t.toggle().disabled).toBe(true);
+    expect(buttonState(t.toggle())).toBe('busy');
     await act(async () => { release({ status: 'stopping' }); });
     await settle(t.api);
     // ended: what the server says is shown again
     expect(t.card().querySelector('.dot-status').className).toMatch(/dot-green/);
-    expect(t.toggle().disabled).toBe(false);
+    expect(buttonState(t.toggle())).toBe('ready');
   });
 
   it('a refused stop says why and drops the pending status', async () => {

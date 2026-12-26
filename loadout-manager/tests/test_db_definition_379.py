@@ -188,15 +188,49 @@ def seeded(api):
     return api
 
 
-POSTGRES = {"container": "postgres", "command": "docker stop -t 60 postgres && "
-            "docker compose --env-file docker/.env "
-            "-f docker/compose.storage.yml up -d --no-deps postgres"}
-DIFY = {"container": "dify-db", "command": "docker stop -t 60 dify-db && "
-        "docker compose --env-file docker/.env "
-        "-f docker/compose.agentic.yml up -d --no-deps dify-db"}
-AUTHENTIK = {"container": "authentik-postgres", "command": "docker stop -t 60 authentik-postgres && "
-             "docker compose --env-file docker/.env "
-             "-f docker/compose.auth.yml up -d --no-deps postgres"}
+def _recovery(container):
+    return ("If the recreate fails after the stop, the database stays down: "
+            f"`docker start {container}` brings the old container back. If compose had already "
+            f"created the new container, this starts that one: check `docker logs {container}`. "
+            "If it was the old one, the container has not been recreated yet: fix the error and run the "
+            "command again. If there is no such container, it was removed (its data is kept "
+            f"outside it), or `docker ps -a` shows it under a name like `<hash>_{container}`: fix "
+            "the error, then run the `docker compose` part of the command again, in the "
+            "repository directory.")
+
+
+def _by_hand(container, compose_file, up):
+    return {"container": container,
+            "command": f"docker stop -t 60 {container} && docker compose --env-file docker/.env "
+                       f"-f docker/{compose_file} up -d --no-deps {up}",
+            "recovery": _recovery(container)}
+
+
+POSTGRES = _by_hand("postgres", "compose.storage.yml", "postgres")
+DIFY = _by_hand("dify-db", "compose.agentic.yml", "dify-db")
+AUTHENTIK = _by_hand("authentik-postgres", "compose.auth.yml", "postgres")
+
+
+@pytest.mark.parametrize("unknown,says", [
+    ({"rc": 1, "lines": ["Error response from daemon: boom"]}, "could not inspect it"),
+    ({"lines": ["sha256:aa postgres:16-alpine"]}, "could not be checked"),
+])
+def test_an_unchecked_database_says_how_to_recover(stack, unknown, says):
+    stack.exec.on(_is_inspect("{{.Image}}"), **unknown)
+    stack.exec.on(lambda a: a[:3] == ["docker", "ps", "-a"], lines=["postgres"])
+    stack.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"], rc=1)
+    (note,) = _about(_update(stack))
+    assert says in note and _recovery("postgres") in note
+    assert note.endswith("-f docker/compose.storage.yml up -d --no-deps postgres")
+
+
+def test_the_host_scripts_say_the_same_about_recovery():
+    """databases.sh recovery_hint against stack.recovery_hint."""
+    from api.stack import recovery_hint
+    lib = DOCKER.parent / "scripts" / "lib" / "databases.sh"
+    out = subprocess.run(["bash", "-c", '. "$1"; recovery_hint dify-db', "bash", str(lib)],
+                         capture_output=True, text=True, check=True).stdout
+    assert out == recovery_hint("dify-db") + "\n" == _recovery("dify-db") + "\n"
 
 
 @pytest.mark.parametrize("key,expected", [
@@ -215,7 +249,7 @@ def test_rotation_names_the_databases_left_to_recreate(seeded, key, expected):
 
 
 def test_a_database_that_was_never_created_needs_no_recreate(seeded):
-    seeded.exec.rules.insert(0, lambda a: (1, ["No such container"])
+    seeded.exec.rules.insert(0, lambda a: (1, ["Error response from daemon: No such container: dify-db"])
                              if a[:3] == ["docker", "container", "inspect"] and a[-1] == "dify-db"
                              else None)
     body = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate").json()
