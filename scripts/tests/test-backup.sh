@@ -1125,6 +1125,28 @@ check "locked during the MinIO upload, after the manifest" grep -qx "pipe held" 
 check "never seen unlocked while the script ran" bash -c '! grep -q " free$" "$1"' _ "$WORK/lock$N.log"
 check "unlocked once it has ended" flock -n -x "$RUN" true
 
+echo "backup.sh: waits for its lock while the API is checking the run (a short shared lock)"
+new_env
+mkdir -p "$WORK/case$N/bin"
+# The first call finds the directory share-locked for another second, then is the real flock.
+cat > "$WORK/case$N/bin/flock" <<STUB
+#!/bin/sh
+if [ ! -e "$WORK/case$N/asked" ]; then
+  : > "$WORK/case$N/asked"
+  exec 8< "\$(readlink /proc/\$\$/fd/9)"
+  "$(command -v flock)" -s 8
+  sleep 1 9<&- > /dev/null 2>&1 &
+  exec 8<&-
+fi
+exec "$(command -v flock)" "\$@"
+STUB
+chmod +x "$WORK/case$N/bin/flock"
+stamp
+PATH="$WORK/case$N/bin:$PATH" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "was made to wait" [ -e "$WORK/case$N/asked" ]
+check "gets the lock" bash -c '! grep -q "Could not lock" <<<"$1"' _ "$OUT"
+
 echo "backup.sh: a run directory that cannot be locked is backed up all the same"
 new_env
 mkdir -p "$WORK/case$N/bin"

@@ -428,6 +428,14 @@ def test_delete_goes_by_an_archive_that_is_still_growing(api):
     assert "may still be running" in _refused(api, run)
 
 
+def test_delete_goes_by_a_file_that_was_just_renamed_or_removed(api):
+    """That changes the time of the directory only, not of any file in it."""
+    run = _make_run(api, "20261001-020000", manifest=False)
+    _age(run, 8 * HOUR)
+    os.utime(run)
+    assert "may still be running" in _refused(api, run)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_delete_is_not_fooled_by_a_file_that_vanishes_while_it_looks(api):
     """backup.sh renames docker-env.tmp and removes failed archives as it goes."""
