@@ -5,8 +5,8 @@ registering one into the vLLM model directory.
 The Hub is never contacted: httpx.AsyncClient is swapped for one on a
 MockTransport. Filesystem roots are tmp_path. What this can NOT prove: the live
 Hub's response shape (checked against https://huggingface.co/api/models by hand),
-or that the vLLM containers resolve a registered symlink (needs the compose
-mounts on a real host).
+or what the vLLM containers really mount (test_slot_warnings.py reads that from
+the compose file).
 """
 
 import asyncio
@@ -246,10 +246,75 @@ def test_register_links_checkpoint_into_vllm_dir(models_api, symlinks):
     local = {m["name"]: m for m in models_api.client.get("/api/models/local").json()["models"]}
     assert local["unsloth-merged"]["registered_as"] == "my-finetune"
 
-    r = models_api.client.post("/api/models/vllm/activate",
-                               json={"slot": "pair-a", "model": "my-finetune"})
+
+# ── a model outside the directory the vLLM containers mount ──────────────────
+
+def _register_outside(models_api):
+    src = models_api.root / "models" / "other" / "my-llm"
+    _touch(src / "config.json")
+    r = models_api.client.post("/api/models/local/register",
+                               json={"path": str(src), "name": "outside"})
     assert r.status_code == 200, r.text
-    assert (models_api.models.VLLM_MODEL_DIR / "current").resolve() == src.resolve()
+    return src, r.json()
+
+
+def _activate(models_api, model, slot="pair-a"):
+    return models_api.client.post("/api/models/vllm/activate",
+                                  json={"slot": slot, "model": model})
+
+
+@pytest.mark.parametrize("slot", ["pair-a", "pair-b", "4gpu"])
+def test_a_registered_model_outside_the_vllm_dir_is_not_loaded(models_api, symlinks, slot):
+    _register_outside(models_api)
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    assert _activate(models_api, "qwen", slot).status_code == 200
+
+    r = _activate(models_api, "outside", slot)
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]["message"]
+    assert f"the vLLM containers mount only {vllm.as_posix()}" in detail
+    assert f"Move the model folder under {vllm.as_posix()}" in detail
+    assert "other/my-llm" not in detail                              # #364
+    # The slot keeps what it had.
+    assert os.readlink(vllm / models_api.models.VLLM_SLOTS[slot]) == "qwen"
+
+
+@pytest.mark.parametrize("target", [
+    os.path.join("..", "other", "my-llm"),      # relative, but out of the directory
+    "hop",                                       # a link to a registered model
+])
+def test_a_hand_made_link_out_of_the_vllm_dir_is_not_loaded(models_api, symlinks, target):
+    _register_outside(models_api)
+    vllm = models_api.models.VLLM_MODEL_DIR
+    (vllm / "hop").symlink_to("outside", target_is_directory=True)
+    (vllm / "mine").symlink_to(target, target_is_directory=True)
+    r = _activate(models_api, "mine")
+    assert r.status_code == 409, r.text
+    assert not (vllm / "current").is_symlink()
+
+
+def test_a_relative_link_within_the_vllm_dir_is_loaded(models_api, symlinks):
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    (vllm / "alias").symlink_to("qwen", target_is_directory=True)
+    assert _activate(models_api, "alias").status_code == 200
+
+
+def test_register_and_both_lists_warn_about_a_model_outside_the_vllm_dir(models_api, symlinks):
+    src, registered = _register_outside(models_api)
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    _touch(models_api.root / "models" / "gguf" / "tiny" / "tiny.gguf")
+    mounted = f"the vLLM containers mount only {vllm.as_posix()}"
+
+    assert mounted in registered["warning"]
+    listed = {m["name"]: m for m in models_api.client.get("/api/models/vllm/local").json()["models"]}
+    assert mounted in listed["outside"]["warning"]
+    assert listed["qwen"]["warning"] is None
+    local = {m["name"]: m for m in models_api.client.get("/api/models/local").json()["models"]}
+    assert mounted in local["other-my-llm"]["warning"]
+    assert local["gguf-tiny"]["warning"] is None          # not registerable anyway
 
 
 @pytest.mark.parametrize("rel,name,code", [

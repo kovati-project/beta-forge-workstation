@@ -34,8 +34,9 @@ router = APIRouter()
 
 VLLM_MODEL_DIR = Path("/data/models/vllm")
 # Roots scanned for models already on disk (custom, fine-tuned, copied in by hand).
-# Compose mounts both into the loadout-manager AND the vLLM containers at these
-# same paths, so a registered model's absolute symlink resolves everywhere.
+# Compose mounts both into the loadout-manager only. The vLLM containers see
+# VLLM_MODEL_DIR alone, as /models (compose.inference.yml; #84 is to mount the
+# others), so a registered model's absolute symlink does not resolve in them.
 MODELS_ROOT = Path(os.getenv("LOADOUT_MODELS_ROOT", "/data/models"))
 CHECKPOINTS_ROOT = Path(os.getenv("LOADOUT_CHECKPOINTS_ROOT", "/data/checkpoints"))
 ENV_FILE = Path(os.getenv("ENV_FILE", "/compose/.env"))
@@ -259,7 +260,10 @@ def _scan_local_models() -> Dict:
     registered = _registered_targets()
     models = discover_local_models([MODELS_ROOT, CHECKPOINTS_ROOT])
     for m in models:
-        m["registered_as"] = registered.get(str(Path(m["path"]).resolve()))
+        path = Path(m["path"]).resolve()
+        m["registered_as"] = registered.get(str(path))
+        unseen = m["registerable"] and not path.is_relative_to(VLLM_MODEL_DIR.resolve())
+        m["warning"] = _not_mounted_message() if unseen else None
     return {"roots": [str(MODELS_ROOT), str(CHECKPOINTS_ROOT)], "models": models}
 
 
@@ -302,8 +306,8 @@ async def register_local_model(req: RegisterRequest) -> Dict:
     """Link an on-disk HF-format model into VLLM_MODEL_DIR as ``name``.
 
     The entry is an absolute symlink to the original directory: no copy, no
-    download. It resolves inside the vLLM containers because compose mounts
-    MODELS_ROOT and CHECKPOINTS_ROOT there at the same paths.
+    download. The vLLM containers do not mount that directory, so the answer
+    carries a ``warning`` and POST /models/vllm/activate refuses the entry.
     """
     name = req.name.strip()
     if not _valid_local_name(name) or name in VLLM_SLOTS.values():
@@ -333,7 +337,9 @@ async def register_local_model(req: RegisterRequest) -> Dict:
     except OSError:
         logger.exception("Registering model %s: symlink failed", name)
         raise HTTPException(status_code=500, detail="Symlink failed; see the loadout-manager log")
-    return {"status": "registered", "name": name, "path": str(src)}
+    # Always outside VLLM_MODEL_DIR: a source inside it was refused above.
+    return {"status": "registered", "name": name, "path": str(src),
+            "warning": _not_mounted_message()}
 
 
 def _running_vllm_endpoints() -> List[str]:
@@ -419,6 +425,15 @@ def _leaves_model_dir(link: Path) -> bool:
         if VLLM_MODEL_DIR not in link.parents:
             return True
     return False
+
+
+def _not_mounted_message() -> str:
+    """For a model that _leaves_model_dir, or would once registered. Names the
+    mounted directory only, not the model's path (#364)."""
+    mounted = VLLM_MODEL_DIR.as_posix()
+    return (f"vLLM cannot load this model: the vLLM containers mount only {mounted}. "
+            f"Move the model folder under {mounted} (in place of its registered link, "
+            f"if it keeps the same name), then load it")
 
 
 def _slot_problem(link: Path) -> Optional[str]:
@@ -517,6 +532,7 @@ def _scan_vllm_local() -> Dict:
                 "name": entry.name,
                 "size_gb": _dir_size_gb(target),
                 "registered_from": str(target) if registered else None,
+                "warning": _not_mounted_message() if _leaves_model_dir(entry) else None,
             })
 
     slots = {}
@@ -550,7 +566,10 @@ class ActivateRequest(BaseModel):
 
 @router.post("/models/vllm/activate")
 async def activate_vllm_model(req: ActivateRequest) -> Dict:
-    """Point a vLLM slot symlink at a local model directory (or a registered one)."""
+    """Point a vLLM slot symlink at a model directory in VLLM_MODEL_DIR.
+
+    409 for an entry that leads out of it (a registered model): the vLLM
+    container would find nothing there, so the slot is left as it is."""
     if req.slot not in VLLM_SLOTS:
         raise HTTPException(status_code=400, detail=f"Unknown slot: {req.slot}")
 
@@ -564,6 +583,8 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
     if _is_partial(target):
         raise HTTPException(status_code=409, detail=(
             f"{req.model} is an incomplete download; download it again first"))
+    if _leaves_model_dir(target):
+        raise HTTPException(status_code=409, detail=_not_mounted_message())
 
     link = VLLM_MODEL_DIR / VLLM_SLOTS[req.slot]
     tmp = link.parent / f".{link.name}.tmp"
@@ -573,8 +594,6 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
         # Relative target (basename only): the symlink lives in the same dir as the
         # model, so it resolves both on the host AND inside the vLLM container, which
         # mounts this dir at /models. An absolute target breaks inside the container.
-        # (A registered model is itself an absolute symlink to a path the vLLM
-        # containers mount at the same location, so the chain still resolves.)
         tmp.symlink_to(target.name)
         os.replace(tmp, link)
     except Exception:
