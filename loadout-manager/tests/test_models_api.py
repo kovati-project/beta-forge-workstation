@@ -86,10 +86,33 @@ def test_search_proxies_the_hub_and_trims_results(models_api, hub):
     assert "private" not in first
 
 
-def test_search_limit_is_clamped(models_api, hub):
+def test_search_limit_default_and_maximum(models_api, hub):
     _, seen = hub
-    models_api.client.get("/api/models/hf/search", params={"q": "x", "limit": 500})
-    assert seen[0].url.params["limit"] == "50"
+    assert models_api.client.get("/api/models/hf/search", params={"q": "x"}).status_code == 200
+    r = models_api.client.get("/api/models/hf/search",
+                              params={"q": "x", "limit": models_api.models.MAX_HF_SEARCH_RESULTS})
+    assert r.status_code == 200, r.text
+    assert [req.url.params["limit"] for req in seen] == ["20", "50"]
+
+
+@pytest.mark.parametrize("limit, kind", [(51, "less_than_equal"), (500, "less_than_equal"),
+                                         (0, "greater_than_equal"), (-1, "greater_than_equal")])
+def test_search_limit_out_of_range_is_422_and_the_hub_is_not_asked(models_api, hub, limit, kind):
+    """It was clamped to 1..50; now refused, as /api/traces does."""
+    _, seen = hub
+    r = models_api.client.get("/api/models/hf/search", params={"q": "x", "limit": limit})
+    _out_of_range(r, "limit", kind)
+    assert seen == []
+
+
+def _out_of_range(r, param, kind):
+    """422 in the API's error shape, naming the query parameter and the bound."""
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith(f"{param}: ")
+    [err] = detail["errors"]
+    assert err["loc"] == ["query", param] and err["type"] == kind
+    assert set(err) == {"loc", "msg", "type"}           # not the submitted value
 
 
 def test_search_by_task_alone(models_api, hub):
