@@ -17,7 +17,7 @@ export function HelpVoice() {
             <li><strong>Whisper STT</strong> (port 9099) — for speech-to-text transcription</li>
             <li><strong>Piper TTS</strong> (port 5000, this machine only) — for text-to-speech synthesis</li>
           </ul>
-          <p>Go to <span className="help-code">/#/tools</span> → Voice I/O group and start Piper if its status indicator on the Voice page shows it as offline. Whisper cannot be started by hand: it comes with the loadout.</p>
+          <p>The badges at the top of the Voice page show <strong>STT</strong> (Whisper) and <strong>TTS</strong> (Piper) as Ready, Offline or Not in this loadout. If TTS is offline, go to <span className="help-code">/#/tools</span> → Voice I/O group and start Piper. Whisper cannot be started by hand: it comes with the loadout.</p>
           <div className="help-tip">
             <strong>Tip:</strong> Whisper uses GPU memory, so it is part of the loadouts: it runs on GPU 2 and starts and stops with a loadout switch. It is included in <span className="help-code">inference-4gpu</span>, <span className="help-code">inference-4gpu-large</span>, the Huihui bf16 loadouts and <span className="help-code">inference-huihui-fp8-dual</span>. In any other loadout (for example <span className="help-code">inference-pair-b</span>) the Voice page shows speech-to-text as "Not in this loadout"; switch to one of those to use it. Text-to-speech (Piper) runs on the CPU and is always available.
           </div>
@@ -36,15 +36,15 @@ export function HelpVoice() {
           <li className="help-step">
             <span className="help-step-number">2</span>
             <div className="help-step-body">
-              <strong className="help-step-title">Click Record</strong>
-              The button changes to a red Stop button while recording. Speak clearly into your microphone.
+              <strong className="help-step-title">Click Start</strong>
+              Click <strong>🎤 Start</strong>. The button shows <strong>Recording...</strong> with a red dot while recording. Speak clearly into your microphone.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">3</span>
             <div className="help-step-body">
-              <strong className="help-step-title">Click Stop</strong>
-              The audio is sent to Whisper for transcription. The resulting text appears in the Voice History below.
+              <strong className="help-step-title">Click it again to stop</strong>
+              The audio is sent to Whisper for transcription. The text appears in the <strong>Transcribed Text</strong> box, where you can edit it, and in the History below.
             </div>
           </li>
         </ol>
@@ -52,12 +52,12 @@ export function HelpVoice() {
 
       <Panel title="Text-to-Speech">
         <div className="help-body">
-          <p>Each transcribed entry in the Voice History has a <strong>Speak</strong> button. Clicking it sends the text to Piper TTS and plays the audio through your browser.</p>
-          <p>Use the <strong>Voice selection dropdown</strong> to change the TTS voice before playback. Available voices depend on which Piper voice models are installed (e.g., <span className="help-code">en_US-lessac-high</span>, <span className="help-code">en_US-ryan-high</span>).</p>
+          <p>Each transcribed entry in the History has a <strong>🔊 Speak</strong> button. Clicking it sends the text to Piper TTS and plays the audio through your browser.</p>
+          <p>Use the <strong>Voice</strong> dropdown next to the record button to change the TTS voice before playback. Available voices depend on which Piper voice models are installed; the list leaves out the <span className="help-code">en_US-</span> prefix (e.g., <span className="help-code">lessac-high</span> for <span className="help-code">en_US-lessac-high</span>), and shows <strong>Default</strong> when Piper reports none.</p>
         </div>
       </Panel>
 
-      <Panel title="Voice History">
+      <Panel title="History">
         <div className="help-body">
           <p>A chronological list of all transcribed interactions in the current session. Each entry shows:</p>
           <ul>
@@ -65,7 +65,7 @@ export function HelpVoice() {
             <li>Transcribed text</li>
             <li>Speak button (re-synthesizes the text)</li>
           </ul>
-          <p>Click <strong>Clear History</strong> to wipe the transcript log. History is not persisted across page reloads.</p>
+          <p>Click <strong>Clear</strong> to wipe the history and the transcribed text. History is not persisted across page reloads.</p>
         </div>
       </Panel>
     </div>
