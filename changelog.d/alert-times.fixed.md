@@ -1,4 +1,4 @@
 - Alert channels show the time of the last delivery in your local time, not as
   a raw timestamp.
-- A firing alert that is not confirmed now shows when it was last seen: in the
-  active alerts when Alertmanager cannot be reached, and in the alert history.
+- When Alertmanager cannot be reached, the active alerts are marked "Not confirmed"
+  and show when they were last seen. Firing alerts in the alert history show it too.
