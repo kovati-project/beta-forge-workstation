@@ -91,24 +91,17 @@ This creates the `akadmin` superuser account. You cannot log into Authentik with
 
 ---
 
-## Step 6 — Configure Applications in Authentik
+## Step 6 — Set Up Forward Auth in Authentik
+
+Caddy asks Authentik before it passes a request on (`forward_auth` in `configs/caddy/Caddyfile.security`), so one proxy provider covers every app. No OAuth2 provider per app is needed.
 
 In the Authentik admin UI (`http://10.10.10.2:9080/if/admin/`):
 
-**Admin → Applications → Create Application** for each service:
+1. **Applications → Providers → Create → Proxy Provider**, mode **Forward auth (domain level)**: Authentication URL `https://ai.local`, cookie domain `ai.local`.
+2. **Applications → Applications → Create**: any name, with that provider.
+3. **Applications → Outposts → authentik Embedded Outpost → Edit**: select the application.
 
-| Application | Slug | Launch URL | Protocol |
-| ----------- | ---- | ---------- | -------- |
-| Open WebUI | `open-webui` | `http://10.10.10.2:3000` | OAuth2/OIDC |
-| Grafana | `grafana` | `http://10.10.10.2:3001` | OAuth2/OIDC |
-| n8n | `n8n` | `https://ai.local/n8n/` | OAuth2/OIDC |
-| JupyterLab | `jupyterlab` | `http://10.10.10.2:8888` | OAuth2/OIDC |
-| Loadout Manager | `loadout` | `http://10.10.10.2:8800` | Proxy |
-
-For each OAuth2 application, create a provider first:
-- **Admin → Providers → Create → OAuth2/OpenID Provider**
-- Set Redirect URIs to the service callback URL (e.g. `http://10.10.10.2:3000/auth/callback`)
-- Set Signing Key to the auto-generated key
+Then follow the [authentik-https runbook](../../docs/runbooks/authentik-https.md) for the login address and the [caddy-subpaths runbook](../../docs/runbooks/caddy-subpaths.md) for the names the clients need.
 
 ---
 

@@ -49,12 +49,16 @@ def _env_number(name: str, default: float) -> float:
 
 
 GPU_COUNT = int(_env_number("LOADOUT_GPU_COUNT", 4))
+# GiB per card, the unit of vram_required_gb and of the GPU telemetry (api/gpu.py).
 CARD_VRAM_GB = _env_number("LOADOUT_GPU_VRAM_GB", 24)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$")
 SPEC_KEYS = {"description", "services", "vram_required_gb", "exclusive_gpus",
              "incompatible_with", "accent"}
 ACCENTS = {"cyan", "amber", "purple"}
+# Built-in loadouts that no longer exist. A stored custom loadout may still list one in
+# incompatible_with; that must not make it invalid, or it would vanish from the list.
+RETIRED = {"dual-stack"}
 MAX_SERVICES = 8
 MAX_DESCRIPTION = 200
 
@@ -289,7 +293,7 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
             # not be a number.
             shown = f"{vram:g}" if vram < 1e15 else "(too large)"
             errors.append(f"vram_required_gb {shown} exceeds the "
-                          f"{CARD_VRAM_GB * len(exclusive_set):g} GB of GPUs "
+                          f"{CARD_VRAM_GB * len(exclusive_set):g} GiB of GPUs "
                           f"{sorted(exclusive_set, key=lambda g: (len(g), g))}")
     else:
         if vram not in (None, 0):
@@ -301,6 +305,7 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
     if not isinstance(declared, list) or not all(isinstance(n, str) for n in declared):
         errors.append("incompatible_with must be a list of loadout names")
         declared = []
+    declared = [n for n in declared if n not in RETIRED or n in builtins or n in others]
     all_names = set(builtins) | set(others)
     unknown_refs = [n for n in declared if n not in all_names or n == name]
     if unknown_refs:
@@ -347,12 +352,17 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
 # ── Storage ──────────────────────────────────────────────────────────────────
 
 def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
-    """Stored specs by name. Absent file -> {}. A corrupt file raises."""
+    """Stored specs by name. Absent or empty file -> {}. A corrupt file raises."""
     path = path or CUSTOM_PATH
     if not path.exists():
         return {}
-    doc = yaml.safe_load(path.read_text()) or {}
-    specs = doc.get("loadouts") if isinstance(doc, dict) else None
+    doc = yaml.safe_load(path.read_text())
+    if doc is None:
+        return {}
+    # Anything else must not read as "no loadouts": the next save would replace it.
+    if not isinstance(doc, dict) or (doc and "loadouts" not in doc):
+        raise ValueError(f"{path}: not a mapping with 'loadouts'")
+    specs = doc.get("loadouts")
     if specs is None:
         return {}
     if not isinstance(specs, dict):

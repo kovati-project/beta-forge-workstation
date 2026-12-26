@@ -44,7 +44,7 @@ if service_disabled label-studio && ! container_running label-studio; then
     echo "-  Label Studio is in DISABLED_SERVICES; not checked"
 else
     check "Label Studio container running" "container_running label-studio"
-    check "Label Studio HTTP responding" "curl -sf http://localhost:8081/"
+    check "Label Studio HTTP responding" "curl -sf --max-time 10 http://localhost:8081/"
 fi
 # Absent for a reason deploy-phase07.sh does not start it for: nothing to check.
 JUPYTER_SKIP=""
@@ -60,7 +60,7 @@ if [[ -n "$JUPYTER_SKIP" ]]; then
 else
     check "JupyterLab container running" "container_running jupyterlab"
     JUPYTER_FAIL_BEFORE=$FAIL
-    check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/jupyter/login"
+    check "JupyterLab HTTP responding" "curl -sf --max-time 10 http://localhost:8888/jupyter/login"
     # A running container from before the /jupyter base URL answers 404 there for
     # good, as deploy-phase07.sh detects (#455, #469): say how to fix it.
     if (( FAIL > JUPYTER_FAIL_BEFORE )) && container_running jupyterlab; then
@@ -95,8 +95,10 @@ warn "JupyterLab has GPU 0 assigned — verify: docker inspect jupyterlab | grep
 
 # Manual checks
 echo ""
-warn "Label Studio login works with admin@local.dev and LABEL_STUDIO_PASSWORD from docker/.env"
-warn "Can access uploaded dataset files from Label Studio UI"
+if (( ! LABEL_STUDIO_SKIP )); then
+    warn "Label Studio login works with admin@local.dev and LABEL_STUDIO_PASSWORD from docker/.env"
+    warn "Can access uploaded dataset files from Label Studio UI"
+fi
 warn "JupyterLab token accessible in docker logs jupyterlab"
 warn "PyTorch and CUDA available in JupyterLab container"
 warn "Kohya and Unsloth images can be pulled (on-demand)"

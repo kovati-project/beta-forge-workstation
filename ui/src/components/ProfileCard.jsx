@@ -33,6 +33,7 @@ function MiniGpuDiagram({ profile }) {
   );
 }
 
+// `gpuMap` holds the current reading of each GPU; a GPU without one is missing.
 function VramCheck({ profile, gpuMap }) {
   if (!profile.gpus || profile.gpus.length === 0) {
     return (
@@ -42,18 +43,25 @@ function VramCheck({ profile, gpuMap }) {
     );
   }
 
-  const availableVram = profile.gpus.reduce((sum, gpuIdx) => {
-    const gpu = gpuMap[gpuIdx];
-    return sum + (gpu ? gpu.vram_total_gb - gpu.vram_used_gb : 0);
-  }, 0);
-
   const required = profile.vram_required_gb || 0;
+
+  // Not read yet, or not readable now: not "0 GiB avail".
+  if (profile.gpus.some((gpuIdx) => !gpuMap[gpuIdx])) {
+    return (
+      <div className="vram-check">
+        <span className="vram-label">~{required} GiB · free VRAM unknown</span>
+      </div>
+    );
+  }
+
+  const availableVram = profile.gpus.reduce(
+    (sum, gpuIdx) => sum + gpuMap[gpuIdx].vram_total_gb - gpuMap[gpuIdx].vram_used_gb, 0);
   const hasSpace = availableVram >= required;
 
   return (
     <div className={`vram-check ${hasSpace ? 'available' : 'unavailable'}`}>
       <span className="vram-label">
-        ~{required} GB · {Math.round(availableVram)} GB avail
+        ~{required} GiB · {Math.round(availableVram)} GiB avail
       </span>
       <span className="vram-check-icon">
         {hasSpace ? '✓' : '✗'}
@@ -66,9 +74,10 @@ function VramCheck({ profile, gpuMap }) {
 export function ProfileCard({ profile, isActive, isIncompatible, onActivate, canEdit = true, onEdit, onDelete, switching }) {
   const { state } = useApp();
 
-  // Build GPU map from current status
+  // Build GPU map from current status. After a failed /status the list is an old
+  // reading, so it is left out.
   const gpuMap = {};
-  if (state.gpus) {
+  if (state.gpus && !state.statusError) {
     state.gpus.forEach((gpu) => {
       gpuMap[gpu.index] = gpu;
     });

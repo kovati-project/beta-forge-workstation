@@ -26,40 +26,40 @@ describe('Step 2: profile choice', () => {
     expect(radios.map((r) => r.value)).not.toContain('inference-small');
     // the recommended one starts selected
     expect(within(container).getByRole('radio', { name: 'All 4 GPUs' }).checked).toBe(true);
-    await click(api, within(container).getByRole('radio', { name: 'Dual Stack' }));
+    await click(api, within(container).getByRole('radio', { name: 'Two Models' }));
     await click(api, within(container).getByRole('button', { name: /Next: Secrets/ }));
-    expect(JSON.parse(sessionStorage.getItem('setup_data')).profile).toBe('dual-stack');
+    expect(JSON.parse(sessionStorage.getItem('setup_data')).profile).toBe('inference-huihui-fp8-dual');
   });
 });
 
 describe('Step 3: secrets', () => {
   it('are never written to sessionStorage', async () => {
-    atStep(2, { profile: 'dual-stack' });
+    atStep(2, { profile: 'inference-huihui-fp8-dual' });
     const { container } = await renderPage('/setup', { overrides: incomplete });
     expect(pageText(container)).toMatch(/Next: Network/);
     expect(sessionStorage.getItem('setup_data')).not.toMatch(/"secrets"|mock-generated-secret/);
   });
 
   it('a tab that stored them before is cleaned on load', async () => {
-    atStep(3, { profile: 'dual-stack', secrets: { POSTGRES_PASSWORD: 'plaintext-secret' } });
+    atStep(3, { profile: 'inference-huihui-fp8-dual', secrets: { POSTGRES_PASSWORD: 'plaintext-secret' } });
     await renderPage('/setup', { overrides: incomplete });
     expect(sessionStorage.getItem('setup_data')).not.toMatch(/plaintext-secret/);
-    expect(JSON.parse(sessionStorage.getItem('setup_data')).profile).toBe('dual-stack');
+    expect(JSON.parse(sessionStorage.getItem('setup_data')).profile).toBe('inference-huihui-fp8-dual');
   });
 });
 
 describe('Back and resume', () => {
   it('Back goes to the previous step and keeps the earlier choice', async () => {
-    atStep(2, { profile: 'dual-stack', hardware: { total_vram_gb: 96, gpus: [{}] } });
+    atStep(2, { profile: 'inference-huihui-fp8-dual', hardware: { total_vram_gb: 96, gpus: [{}] } });
     const { container, api } = await renderPage('/setup', { overrides: incomplete });
     await click(api, within(container).getByRole('button', { name: /Back: Loadout/ }));
     expect(pageText(container)).toMatch(/Step 2/);
-    expect(within(container).getByRole('radio', { name: 'Dual Stack' }).checked).toBe(true);
+    expect(within(container).getByRole('radio', { name: 'Two Models' }).checked).toBe(true);
     expect(sessionStorage.getItem('setup_step')).toBe('1');
   });
 
   it('remembers the finished steps across a reload', async () => {
-    atStep(2, { profile: 'dual-stack' });
+    atStep(2, { profile: 'inference-huihui-fp8-dual' });
     sessionStorage.setItem('setup_completed', JSON.stringify([0, 1]));
     const { container } = await renderPage('/setup', { overrides: incomplete });
     const text = pageText(container);
@@ -69,14 +69,14 @@ describe('Back and resume', () => {
 
 describe('Steps 5/6 resume', () => {
   it('a finished pull is not started again on resume', async () => {
-    atStep(4, { profile: 'dual-stack', provisioned: true });
+    atStep(4, { profile: 'inference-huihui-fp8-dual', provisioned: true });
     const { container, api } = await renderPage('/setup', { overrides: incomplete });
     expect(api.callsTo('/api/setup/provision')).toEqual([]);
     expect(pageText(container)).toMatch(/Next: Validate/);
   });
 
   it('a pull that finishes is remembered', async () => {
-    atStep(4, { profile: 'dual-stack' });
+    atStep(4, { profile: 'inference-huihui-fp8-dual' });
     const { api } = await renderPage('/setup', {
       overrides: { ...incomplete, 'POST /api/setup/provision': () => sse(['Progress: 1/1', '✓ All images provisioned']) },
     });
@@ -85,7 +85,7 @@ describe('Steps 5/6 resume', () => {
   });
 
   it('a passed validation is not run again on resume', async () => {
-    atStep(5, { profile: 'dual-stack', provisioned: true, validated: true });
+    atStep(5, { profile: 'inference-huihui-fp8-dual', provisioned: true, validated: true });
     const { container, api } = await renderPage('/setup', { overrides: incomplete });
     expect(api.callsTo('/api/setup/validate')).toEqual([]);
     expect(pageText(container)).toMatch(/Next: Complete/);
@@ -112,7 +112,7 @@ describe('Step 4 Copy without navigator.clipboard (plain HTTP)', () => {
     const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
     try {
-      atStep(3, { profile: 'dual-stack' });
+      atStep(3, { profile: 'inference-huihui-fp8-dual' });
       const { container, api, con } = await renderPage('/setup', { overrides: incomplete });
       await click(api, within(container).getByRole('button', { name: /Continue/ }));
       await click(api, within(container).getByRole('button', { name: 'Copy WireGuard public key' }));
@@ -128,7 +128,7 @@ describe('Step 4 Copy without navigator.clipboard (plain HTTP)', () => {
 
 describe('Step 7: Complete', () => {
   it('shows the real /status and no invented numbers or localhost links', async () => {
-    atStep(6, { profile: 'dual-stack' });
+    atStep(6, { profile: 'inference-huihui-fp8-dual' });
     const { container, api } = await renderPage('/setup', { overrides: incomplete });
     const text = pageText(container);
     expect(text).toMatch(/Setup is complete/);
@@ -137,14 +137,14 @@ describe('Step 7: Complete', () => {
     expect(api.callsTo('/status')).not.toEqual([]);
     expect(container.querySelector('a[href*="localhost"]')).toBeNull();
     // the chosen profile can be started from here
-    await click(api, within(container).getByRole('button', { name: 'Start dual-stack' }));
+    await click(api, within(container).getByRole('button', { name: 'Start inference-huihui-fp8-dual' }));
     await confirmIfAsked(api);   // another loadout is active (#399)
-    expect(api.callsTo('/activate/dual-stack', 'POST')).toHaveLength(1);
+    expect(api.callsTo('/activate/inference-huihui-fp8-dual', 'POST')).toHaveLength(1);
   });
 
   it('shows the error with Retry when marking complete fails, and does not say it is done', async () => {
     let failing = true;
-    atStep(6, { profile: 'dual-stack' });
+    atStep(6, { profile: 'inference-huihui-fp8-dual' });
     const { container, api } = await renderPage('/setup', {
       overrides: { ...incomplete, 'POST /api/setup/complete': () => (failing ? reply(500, { detail: 'flag not writable' }) : { status: 'complete' }) },
     });
@@ -221,7 +221,7 @@ describe('first-run gate', () => {
   });
 
   it('no exit on Complete (setup is already marked done there)', async () => {
-    atStep(6, { profile: 'dual-stack' });
+    atStep(6, { profile: 'inference-huihui-fp8-dual' });
     const { container } = await renderPage('/setup', { overrides: incomplete });
     expect(within(container).queryByRole('button', { name: /Skip for now/ })).toBeNull();
   });
@@ -229,7 +229,7 @@ describe('first-run gate', () => {
 
 describe('Step 4 labels (#286)', () => {
   it('the Caddy checkbox and the key copy button have names', async () => {
-    atStep(3, { profile: 'dual-stack' });
+    atStep(3, { profile: 'inference-huihui-fp8-dual' });
     const { container, api } = await renderPage('/setup', { overrides: incomplete });
     const caddy = within(container).getByRole('checkbox', { name: /Enable Caddy reverse proxy/ });
     expect(caddy.checked).toBe(true);

@@ -1,10 +1,31 @@
 # TASK-030 — Confirm Tools panel exists and enumerate implemented vs spec
 
-**Issue:** #20
+**Re-checked 2026-12-25 against main at `eb62b903`, from code only.** No host, docker or GPU
+was touched. "Fixed" means fixed in code (and covered by tests where named), not validated on
+the workstation. The current status is in the next section; everything from "Original
+findings" on is kept as history.
+
+**Issue:** #20. Closed on 2026-09-04.
+
+## Current status (2026-12-25)
+
+| Item | Status | Fixed by | Code on main |
+|------|--------|----------|--------------|
+| Gap 1: SSE log streaming not wired into the UI | Fixed | `989a76c8` (#21, closed); opt-in `?tail=` in `952f6a8c` | `ui/src/components/ServiceCard.jsx:59`; also the log viewer, `LogViewerSection.jsx:104` |
+| Gap 3: no log export | Fixed | `5c2ad2bc` (#55, closed); later fixes #495, #498 | `downloadServiceLogs` at `ServiceCard.jsx:99` (`ui/src/utils/logDownload.js`) |
+| Gap 2: no restart control on the Tools page | **Still open** (no issue): Tools and `ServiceCard` still offer only start and stop | - | a restart exists on the Operations page only: `POST /api/operations/restart-service` (`loadout-manager/api/operations.py:182`), `OperationsPanel.jsx:205` |
+
+---
+
+## Original findings (history)
+
+Written before the fixes above. File names, line numbers, profile names and counts describe
+the code at that time.
+
 **Result: PASS** — the panel exists and is more complete than the Session-03 spec
 described. The stale assumption was the Ph06 minimal UI.
 
-## What exists
+### What exists
 
 `ui/src/pages/Tools.jsx` renders `ServiceGroup` blocks driven by `SERVICE_GROUPS`
 (`ui/src/utils/serviceRegistry.js`) — **9 groups covering 33 services**:
@@ -21,7 +42,7 @@ described. The stale assumption was the Ph06 minimal UI.
 | Observability | prometheus, grafana, dcgm-exporter, node-exporter, cadvisor |
 | Auth & Security | authentik |
 
-## Spec item by item
+### Spec item by item
 
 The spec asked for *per-service controls, log streaming, container lifecycle management*.
 
@@ -33,7 +54,7 @@ The spec asked for *per-service controls, log streaming, container lifecycle man
 | Status display | Implemented | `ServiceCard.jsx:123-124` colour-codes starting / degraded / error / stopped |
 | Inline logs | Implemented | `ServiceCard.jsx:17` fetches `/api/services/{name}/logs?n=100` on expand |
 
-## Gaps
+### Gaps
 
 1. **SSE log streaming is built but unwired.** `ServiceCard` uses the static
    `?n=100` fetch; the streaming endpoint has no frontend consumer. This is exactly
@@ -43,7 +64,7 @@ The spec asked for *per-service controls, log streaming, container lifecycle man
 3. **No log export.** The inline view is capped at 100 lines with no way to get more
    out of the UI — the scope of #55.
 
-## Verdict
+### Verdict
 
 Passes. The Tools panel exists, covers all 33 registered services across 9 groups,
 and implements per-service controls, status and inline logs. The two real gaps are

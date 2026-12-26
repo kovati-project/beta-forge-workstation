@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 from . import access
 from .envfile import read_env
 from .errors import error_body, unavailable
+from .log_limit import warn_env_unreadable
 
 router = APIRouter(tags=["admin"])
 
@@ -38,6 +39,10 @@ _NO_TOKEN = "AUTHENTIK_TOKEN is not configured (set it under Settings)"
 # (is_superuser), which is how Authentik itself grants admin rights.
 ADMIN_GROUP = os.getenv("AUTHENTIK_ADMIN_GROUP", "authentik Admins")
 
+# Authentik's UserTypeEnum: only people's accounts can be deleted here (#607).
+_PERSON_TYPES = ("internal", "external")
+_SERVICE_TYPES = ("service_account", "internal_service_account")
+
 
 def _token() -> str:
     """The Authentik API token: docker/.env, else the start-up environment.
@@ -50,7 +55,8 @@ def _token() -> str:
     env_file = Path(os.getenv("ENV_FILE", "/compose/.env"))
     try:
         file_env = read_env(env_file)
-    except OSError:
+    except OSError as e:
+        warn_env_unreadable(e)
         file_env = {}
     if "AUTHENTIK_TOKEN" in file_env:
         return file_env["AUTHENTIK_TOKEN"].strip()   # read_env unquotes (#408, #429)
@@ -496,12 +502,31 @@ async def _guard_patch_keeps_an_admin(client: httpx.AsyncClient, user_id: int, i
             await _guard_last_admin(client, user_id, su_groups, "removing their superuser group")
 
 
+def _refuse_unless_person(user_id: int, user: Dict) -> None:
+    """409 unless Authentik says the account is a person's (#607). Deleting an
+    app's service account can break its sign-in connection; a missing or
+    unrecognised ``type`` (optional in the User schema) could be one, so it is
+    refused too."""
+    kind = user.get("type")
+    if kind in _PERSON_TYPES:
+        return
+    if kind in _SERVICE_TYPES:
+        reason = (f"User {user_id} is a service account, used by an app rather than a person, "
+                  "so it cannot be deleted here")
+    else:
+        reason = (f"Authentik did not report a known account type for user {user_id}, so it may "
+                  "be a service account and cannot be deleted here")
+    raise HTTPException(status_code=409, detail=f"{reason}; delete it in Authentik if you are sure")
+
+
 @router.delete("/admin/users/{user_id}")
 async def delete_user(user_id: int):
-    """Delete a user from Authentik. Refused (409) for the only active admin."""
+    """Delete a user from Authentik. Refused (409) for the only active admin,
+    for service accounts and for an account whose type is unknown."""
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             user = await _get_user(client, user_id)
+            _refuse_unless_person(user_id, user)
             if user.get("is_superuser"):
                 await _guard_last_admin(client, user_id, await _superuser_groups(client), "deleting them")
             resp = await client.delete(

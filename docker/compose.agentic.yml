@@ -10,6 +10,7 @@ services:
     image: n8nio/n8n:1.123.112
     container_name: n8n
     restart: unless-stopped
+    stop_grace_period: 45s  # n8n waits up to 30 s for running executions
     security_opt:
       - no-new-privileges:true
     # The image runs as `node` (1000), so it needs no capabilities (#68).
@@ -203,6 +204,7 @@ services:
     image: langgenius/dify-api:${DIFY_TAG:-1.20.0}
     container_name: dify-worker
     restart: unless-stopped
+    stop_grace_period: 30s  # Celery warm shutdown finishes the running task
     security_opt:
       - no-new-privileges:true
     # The image runs as `dify` (1001), so it needs no capabilities (#68).
@@ -537,6 +539,7 @@ services:
     image: postgres:15.20-alpine
     container_name: dify-db
     restart: unless-stopped
+    stop_grace_period: 60s  # shutdown checkpoint
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -572,6 +575,7 @@ services:
     image: redis:7.4.12-alpine
     container_name: dify-redis
     restart: unless-stopped
+    stop_grace_period: 30s  # RDB save on shutdown
     security_opt:
       - no-new-privileges:true
     cap_drop:

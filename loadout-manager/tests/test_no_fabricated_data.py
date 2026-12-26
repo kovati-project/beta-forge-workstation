@@ -208,7 +208,7 @@ def test_diagnostics_report_what_was_measured(dk, lm):
     lm.set_free([10, 24, 24, 24])
     body, checks = _checks(dk)
     assert checks["GPU Memory"]["status"] == "pass"
-    assert "4 GPU(s)" in checks["GPU Memory"]["detail"] and "96.0 GB" in checks["GPU Memory"]["detail"]
+    assert "4 GPU(s)" in checks["GPU Memory"]["detail"] and "96.0 GiB" in checks["GPU Memory"]["detail"]
     assert checks["Docker Daemon"]["detail"] == "Version 27.3.1"
     text = json.dumps(body)
     for invented in ("A5500", "550.xx", "NVLink", "10GbE", "3.2TB"):
@@ -312,6 +312,8 @@ def test_runbook_is_generated_from_profiles_and_compose(dk, lm):
     for port in (":8002", ":8003", ":3002", ":8800", ":9091"):
         assert port in text                                         # ports from compose
     assert "vllm-huihui" in text and "compose.inference.yml" in text
+    # vram_required_gb is GiB, the unit the gate compares it in.
+    assert "needs 44 GiB free VRAM" in text and not re.search(r"\bGB free VRAM", text)
 
 
 def test_runbook_has_no_stale_host_details(dk):
@@ -527,7 +529,7 @@ class FakeAuthentik:
         self.next_pk += 1
         self.users[pk] = {"pk": pk, "username": username, "name": username.title(),
                           "email": f"{username}@lab.test", "is_active": active, "groups": list(groups),
-                          "last_login": "2026-11-27T09:00:00Z", **extra}
+                          "last_login": "2026-11-27T09:00:00Z", "type": "internal", **extra}
         return pk
 
     def _out(self, u):

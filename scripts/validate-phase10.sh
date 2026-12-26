@@ -35,35 +35,35 @@ echo "Automated checks:"
 echo ""
 
 # 1. Prometheus responding
-if curl -sf http://localhost:9091/-/healthy > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9091/-/healthy > /dev/null 2>&1; then
     check_pass "Prometheus health check passing on :9091"
 else
     check_fail "Prometheus not responding on :9091"
 fi
 
 # 2. Prometheus metrics endpoint
-if curl -sf http://localhost:9091/metrics > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9091/metrics > /dev/null 2>&1; then
     check_pass "Prometheus /metrics endpoint available"
 else
     check_fail "Prometheus /metrics endpoint not responding"
 fi
 
 # 3. Grafana responding
-if curl -sf http://localhost:3001/api/health > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:3001/api/health > /dev/null 2>&1; then
     check_pass "Grafana API responding on :3001"
 else
     check_fail "Grafana not responding on :3001"
 fi
 
 # 4. DCGM exporter responding
-if curl -sf http://localhost:9400/metrics > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9400/metrics > /dev/null 2>&1; then
     check_pass "DCGM Exporter metrics on :9400"
 else
     check_fail "DCGM Exporter not responding on :9400"
 fi
 
 # 5. Node exporter responding
-if curl -sf http://localhost:9100/metrics > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9100/metrics > /dev/null 2>&1; then
     check_pass "Node Exporter metrics on :9100"
 else
     check_fail "Node Exporter not responding on :9100"
@@ -120,7 +120,7 @@ echo ""
 
 # Query Prometheus for all targets
 read_targets() {
-    TARGETS=$(curl -s http://localhost:9091/api/v1/targets) || TARGETS=""
+    TARGETS=$(curl -s --max-time 10 http://localhost:9091/api/v1/targets) || TARGETS=""
 }
 read_targets
 
@@ -249,7 +249,7 @@ echo ""
 echo "Alert rules:"
 echo ""
 
-ALERTS=$(curl -s http://localhost:9091/api/v1/rules | jq '.data.groups[].rules | length' | awk '{sum+=$1} END {print sum}')
+ALERTS=$(curl -s --max-time 10 http://localhost:9091/api/v1/rules | jq '.data.groups[].rules | length' | awk '{sum+=$1} END {print sum}')
 if [ -n "$ALERTS" ] && [ "$ALERTS" -gt 0 ]; then
     check_pass "Alert rules loaded: $ALERTS rules"
 else
