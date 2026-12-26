@@ -39,13 +39,12 @@ export function OperationsPanel() {
   const [logService, setLogService] = useState('loadout-manager');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [actionInProgress, setActionInProgress] = useState(null);
   const [notice, setNotice] = useState(null);
   const [manualLines, setManualLines] = useState([]); // of the last image update
   // One banner per restart outcome: several can arrive together.
   const [restartResults, setRestartResults] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
-  const refreshClicks = useInFlight(); // two clicks before `refreshing` renders
+  const working = useInFlight(); // 'refresh', 'update' and 'diagnostics' can overlap
   // A section that a Refresh, a run or a selection replaced with "Unavailable".
   const failed = useDeliveredFailure(tab);
   // the status regions come with the loaded page
@@ -128,23 +127,20 @@ export function OperationsPanel() {
   };
 
   // "Run diagnostics" runs them again, then shows the result.
-  const handleRunDiagnostics = async () => {
+  const handleRunDiagnostics = () => working.run('diagnostics', async () => {
     setTab('diagnostics');
-    setActionInProgress('diagnostics');
     const di = await settle(operationsAPI.runDiagnostics());
     if (!mounted.current) return;
     setDiagnostics(di.value ?? null);
     setDiagnosticsReason(di.reason ?? null);
     failed.deliver('diagnostics');
-    setActionInProgress(null);
-  };
+  });
 
   const { confirm, notifyIfGone } = useDialogs();
 
   // Run one action; `notice` says what happened, `error` says what went wrong.
   // successMessage returns a string or { tone: 'ok' | 'warn' | 'fail', text, items }.
-  const runAction = async (key, action, successMessage) => {
-    setActionInProgress(key);
+  const runAction = async (action, successMessage) => {
     setNotice(null);
     setError(null);
     setManualLines([]);
@@ -162,8 +158,6 @@ export function OperationsPanel() {
         setError(err.message);
         notifyIfGone(`Image update failed: ${err.message}`, { kind: 'error' });
       }
-    } finally {
-      setActionInProgress(null);
     }
   };
 
@@ -178,15 +172,14 @@ export function OperationsPanel() {
     }))) return;
     // Whatever the outcome, these are the databases left to do by hand.
     const manual = [];
-    await runAction(
-      'update',
+    await working.run('update', () => runAction(
       () => operationsAPI.triggerImageUpdate((line) => {
         if (!line.startsWith(MANUAL_PREFIX)) return;
         manual.push(line);
         setManualLines([...manual]);
       }),
       () => 'Image update complete.'
-    );
+    ));
     manual.forEach((line) => notifyIfGone(line, { kind: 'warning' }));
   };
 
@@ -432,9 +425,9 @@ export function OperationsPanel() {
           <button
             className="btn-action btn-update"
             onClick={handleImageUpdate}
-            disabled={actionInProgress === 'update'}
+            disabled={working.isBusy('update')}
           >
-            {actionInProgress === 'update' ? 'Updating...' : 'Update Images'}
+            {working.isBusy('update') ? 'Updating...' : 'Update Images'}
           </button>
         </div>
 
@@ -444,9 +437,9 @@ export function OperationsPanel() {
           <button
             className="btn-action"
             onClick={handleRunDiagnostics}
-            disabled={actionInProgress === 'diagnostics'}
+            disabled={working.isBusy('diagnostics')}
           >
-            {actionInProgress === 'diagnostics' ? 'Running...' : 'Run Diagnostics'}
+            {working.isBusy('diagnostics') ? 'Running...' : 'Run Diagnostics'}
           </button>
         </div>
 
@@ -536,7 +529,7 @@ export function OperationsPanel() {
         <button
           type="button"
           className="btn-action btn-refresh"
-          onClick={() => refreshClicks.run('refresh', handleRefresh)}
+          onClick={() => working.run('refresh', handleRefresh)}
           aria-disabled={refreshing || undefined}
           aria-busy={refreshing || undefined}
         >
