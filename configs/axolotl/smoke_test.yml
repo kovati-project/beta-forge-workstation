@@ -1,8 +1,8 @@
 # Axolotl smoke-test config — validates the full 4-GPU training pipeline
-# with a tiny synthetic dataset. Completes in ~5 min on 4x A5500.
+# in 20 steps, with made-up data (configs/workload-1/runbook.md, step 3).
 #
-# Run: set AXOLOTL_CONFIG=smoke_test.yml in docker/.env, then activate the loadout
-# training-lora-text. It stops the models first: see configs/workload-1/runbook.md.
+# Run: set AXOLOTL_CONFIG=smoke_test.yml in docker/.env, stop the active loadout, then
+# activate training-lora-text. Every step: configs/workload-1/runbook.md.
 
 # /data/models/vllm is mounted at /workspace/models. qwen2.5-14b (HF format,
 # bf16, Qwen2) is the trainable base on the workstation today; for 32B,
@@ -48,8 +48,12 @@ datasets:
     data_files:
       - train.jsonl
 
-dataset_prepared_path: /workspace/datasets/.cache
-val_set_size: 0.02
+# Not on a mounted folder: axolotl reuses prepared data by file name and settings, not by
+# content, so a later run with the same settings would train on this made-up data.
+dataset_prepared_path: /tmp/prepared
+# No evaluation: with sample_packing a 2% split of a small dataset is too small, and
+# axolotl then stops with an error.
+val_set_size: 0
 
 output_dir: /workspace/outputs/smoke-test-001
 sequence_len: 2048   # Short for fast smoke test

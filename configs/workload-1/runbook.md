@@ -3,7 +3,7 @@
 Checks chat, image generation and training on the GPUs, one after the other.
 
 **This takes the models offline.** Each part needs its own loadout, and every switch stops
-all GPU services: chat, embeddings and speech-to-text are away until step 5. A stop also
+all GPU services: what you use now is away until step 5. A stop also
 removes the containers, with everything they wrote outside mounted folders.
 [Step 8 of the deploy runbook](../../docs/runbooks/adapress-next-deploy.md) lists what that
 loses in ComfyUI and JupyterLab. Pick a quiet moment, and never start while a training job runs.
@@ -16,7 +16,7 @@ loadouts; it has not been run from start to end on the workstation.
 
 ## Prerequisites
 
-- Phases 02, 03, 04, 06, 07 and 10 are deployed, and `bash scripts/healthcheck.sh` shows no failure.
+- Phases 02, 03, 04, 06, 07, 09, 10 and 13 are deployed, and `bash scripts/healthcheck.sh` shows no failure.
 - Chat: `/data/models/vllm/qwen3.8-27b-fp8` (from phase 03) for the loadout `inference-4gpu`.
 - Images: a checkpoint in `/data/models/comfyui/checkpoints`
   ([phase 04, step 3](../../plan/deployment/phase04-image-inference.md)), and a model in the
@@ -27,8 +27,14 @@ loadouts; it has not been run from start to end on the workstation.
 Paste this once. `loadout NAME` stops the active loadout, starts the named one, and waits.
 
 ```bash
-AUTH=()     # with LOADOUT_REQUIRE_AUTH on: AUTH=(-H "Authorization: Bearer <admin key>")
-manager() { curl -sS -m 30 --fail-with-body "${AUTH[@]}" "$@"; }
+# With LOADOUT_REQUIRE_AUTH on, run this alone first: read -rsp 'Admin key: ' KEY
+manager() {
+    if [ -n "${KEY:-}" ]; then
+        curl -sS -m 30 --fail-with-body -H @<(printf 'Authorization: Bearer %s\n' "$KEY") "$@"
+    else
+        curl -sS -m 30 --fail-with-body "$@"
+    fi
+}
 settled() { # settled <expected active_profile>: wait for the end of a switch
     local s
     while true; do
@@ -40,6 +46,7 @@ settled() { # settled <expected active_profile>: wait for the end of a switch
     [ "$(jq -r '[.active_profile, .last_error] | map(. // "none") | join(" ")' <<<"$s")" = "$1 none" ]
 }
 loadout() {
+    case "${1:-none}" in none) echo "FAILED: name a loadout"; return 1 ;; esac
     if manager -X POST http://localhost:8800/stop && settled none \
         && manager -X POST "http://localhost:8800/activate/$1" && settled "$1"; then
         echo "OK: $1 is active"
@@ -48,9 +55,10 @@ loadout() {
         return 1
     fi
 }
-BEFORE=$(manager http://localhost:8800/status | jq -r '.active_profile // "none"')
-echo "To restore in step 5: $BEFORE"
+echo "Active now: $(manager http://localhost:8800/status | jq -r '.active_profile // "none"')"
 ```
+
+**Write down the name after `Active now:`**; step 5 restores it.
 
 A loadout is "active" once its containers exist. vLLM then needs minutes to load its model.
 
@@ -58,12 +66,12 @@ A loadout is "active" once its containers exist. vLLM then needs minutes to load
 
 ## Step 1 — Chat: 50 prompts to vLLM (all 4 GPUs)
 
-Leave out the first line if `inference-4gpu` is already active. The second line waits for the
+Leave out the first line if `inference-4gpu` is already active. The rest waits for the
 model; if that takes more than 15 minutes, press Ctrl-C and read `docker logs vllm-4gpu`.
 
 ```bash
-loadout inference-4gpu
-until curl -sf -m 5 http://localhost:8002/v1/models > /dev/null; do sleep 10; done
+loadout inference-4gpu &&
+    until curl -sf -m 5 http://localhost:8002/v1/models > /dev/null; do sleep 10; done
 ```
 
 ```bash
@@ -103,12 +111,12 @@ run; the repo has no measured value for this test.
 
 ## Step 2 — Images: ComfyUI API (GPU 0)
 
-The first start takes several minutes. If the second line doesn't end, press Ctrl-C and read
+The first start takes several minutes. If the wait doesn't end, press Ctrl-C and read
 `docker logs comfyui`.
 
 ```bash
-loadout image-studio
-until curl -sf -m 5 http://localhost:8188/system_stats > /dev/null; do sleep 10; done
+loadout image-studio &&
+    until curl -sf -m 5 http://localhost:8188/system_stats | jq -e .system > /dev/null 2>&1; do sleep 10; done
 ```
 
 ```bash
@@ -169,7 +177,8 @@ EOF
 `smoke_test.yml` reads `/data/datasets/text/formatted/train.jsonl`. The script writes made-up
 examples there, and **stops with `FileExistsError` if the file is already there**: it could
 be your real dataset. In that case skip this step and train on your file (only 20 steps), or
-move the file away first.
+move the file away first. With `PermissionError`, the folder belongs to root: start the
+script with `sudo python3 -` instead of `python3 -`.
 
 ```bash
 python3 - <<'EOF'
@@ -191,8 +200,8 @@ EOF
 ```
 
 There are 10,000 short examples because training packs many of them into one sequence of
-2,048 tokens and spreads the sequences over four GPUs. With a few hundred examples there is
-hardly one sequence for each GPU.
+2,048 tokens, and 20 steps on four GPUs need about 160 full sequences. A smaller file ends
+after fewer steps; a file with only a few sequences may not train at all.
 
 ---
 
@@ -201,10 +210,17 @@ hardly one sequence for each GPU.
 Activating `training-lora-text` starts training at once, with the config that
 `AXOLOTL_CONFIG` names. Set `AXOLOTL_CONFIG=smoke_test.yml` first, on the Settings page or in
 `docker/.env`, and note the old value. **Without it, the full training run of
-`qlora_4gpu.yml` starts.** The first line below checks the setting before it switches.
+`qlora_4gpu.yml` starts.** The first command below checks the setting (the last line counts
+if it is there twice) and switches only if it is right. If it prints nothing, stop there.
 
 ```bash
-grep -qx 'AXOLOTL_CONFIG=smoke_test.yml' docker/.env && loadout training-lora-text
+[ "$(grep '^AXOLOTL_CONFIG=' docker/.env | tail -n 1)" = 'AXOLOTL_CONFIG=smoke_test.yml' ] &&
+    loadout training-lora-text
+```
+
+After `OK: training-lora-text is active`:
+
+```bash
 docker logs -f axolotl                  # ends when training ends
 docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' axolotl
 ls -l /data/checkpoints/axolotl/smoke-test-001/
@@ -212,8 +228,8 @@ ls -l /data/checkpoints/axolotl/smoke-test-001/
 
 Watch the GPUs in a second terminal with `nvidia-smi dmon -s u -d 2`.
 
-**Pass:** `exited 0`, no out-of-memory or NCCL error in the log, adapter files in
-`smoke-test-001/`, and all 4 GPUs were busy.
+**Pass:** `exited 0`, no out-of-memory or NCCL error in the log, an `adapter_model.safetensors`
+from just now in `smoke-test-001/`, and all 4 GPUs were busy.
 
 ---
 
@@ -221,19 +237,15 @@ Watch the GPUs in a second terminal with `nvidia-smi dmon -s u -d 2`.
 
 1. Wait until step 4 shows `exited`: a stop kills a running job.
 2. Set `AXOLOTL_CONFIG` back to its old value, or remove the line.
-3. Restore the loadout that was active before. If this prints `none`, choose one yourself;
+3. Restore the loadout you wrote down: `loadout NAME`. If it was `none`, choose one yourself;
    `inference-4gpu` is the default.
-
-   ```bash
-   echo "$BEFORE"
-   loadout "$BEFORE"
-   ```
 
 4. The stops also removed Label Studio, JupyterLab and Rembg. If you use them:
    `bash scripts/deploy-phase07.sh` (Label Studio, and JupyterLab when GPU 0 is free) and
    `bash scripts/deploy-phase04.sh` (Rembg).
 5. If step 3 wrote the made-up data, delete `/data/datasets/text/formatted/train.jsonl`, so
-   that nobody trains on it. `/data/checkpoints/axolotl/smoke-test-001/` can go too.
+   that nobody trains on it. `/data/checkpoints/axolotl/smoke-test-001/` can go too. The
+   training container writes as root, so that needs `sudo`.
 
 ---
 
