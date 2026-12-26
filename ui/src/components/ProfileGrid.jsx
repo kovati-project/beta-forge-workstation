@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
+import { useInFlight } from '../hooks/useInFlight';
 import { apiError, busyText } from '../utils/apiErrors';
 import { ProfileCard } from './ProfileCard';
 import { LoadoutEditor } from './LoadoutEditor';
@@ -16,6 +17,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   // state arrives (a second request would get a 409).
   const [activating, setActivating] = useState(null);
   const activatingRef = useRef(false);   // two clicks in one tick both see old state
+  const deleting = useInFlight();        // by loadout name
   // null = closed, {} = new loadout, profile = editing that custom loadout
   const [editing, setEditing] = useState(null);
   // Stored custom loadouts the server left out because they no longer validate.
@@ -27,17 +29,20 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   }, [loadoutCount]);
 
   const handleDelete = async (profile) => {
+    if (deleting.isBusy(profile.name)) return;
     if (!(await confirm({
       title: `Delete custom loadout "${profile.name}"?`,
       confirmLabel: 'Delete',
       danger: true,
     }))) return;
-    try {
-      await deleteLoadout(profile.name);
-      onChanged?.();
-    } catch (e) {
-      notify(`Could not delete: ${e.message}`, { kind: 'error' });
-    }
+    await deleting.run(profile.name, async () => {
+      try {
+        await deleteLoadout(profile.name);
+        await onChanged?.(); // busy until the card is gone: a second DELETE would be a 404
+      } catch (e) {
+        notify(`Could not delete: ${e.message}`, { kind: 'error' });
+      }
+    });
   };
 
   const handleActivate = async (profileName) => {
@@ -175,6 +180,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
             canEdit={!error}
             onEdit={setEditing}
             onDelete={handleDelete}
+            deleting={deleting.isBusy(profile.name)}
             switching={state.switching || !!activating}
             busy={activating === profile.name
               || (state.switching && state.switchTarget?.name === profile.name)}

@@ -146,30 +146,30 @@ describe('Step 3: secrets are asked for once', () => {
     expect(pageText(container)).toMatch(/generated earlier/);
   });
 
-  it('neither offers a backup file nor asks for one when nothing new was generated', async () => {
+  it('offers no backup file when nothing new was generated, but still asks for a backup', async () => {
     atStep(2, { profile: 'inference-huihui-fp8-dual' });
     const { container, api } = await renderPage('/setup', {
       overrides: { ...incomplete, [`POST ${SECRETS}`]: () => ({ keys: [], secrets: {} }) },
     });
     const q = within(container);
-    const nothingToSave = () => {
-      expect(pageText(container)).toMatch(/nothing was changed/);
+    const alreadyThere = async () => {
+      expect(pageText(container)).toMatch(/already exists in docker\/\.env, so none was generated now/);
       expect(q.queryByRole('button', { name: /Download New Secrets/ })).toBeNull();
-      expect(q.queryByRole('checkbox')).toBeNull();
+      stillAsked(container);
+      await click(api, q.getByRole('checkbox'));
       expect(q.getByRole('button', { name: /Next: Network/ }).disabled).toBe(false);
     };
-    nothingToSave();
+    await alreadyThere();
     // and the same on coming back to the step
     await click(api, q.getByRole('button', { name: /Next: Network/ }));
     await click(api, q.getByRole('button', { name: /Back: Secrets/ }));
-    nothingToSave();
+    await alreadyThere();
     expect(api.callsTo(SECRETS, 'POST')).toHaveLength(1);
   });
 
   const EMPTY = { keys: [], secrets: {}, kept: [], file: '/compose/.env' };
   const stillAsked = (container) => {
     const q = within(container);
-    expect(pageText(container)).not.toMatch(/nothing was changed/);
     expect(q.getByRole('button', { name: /Next: Network/ }).disabled).toBe(true);
     expect(q.getByRole('checkbox').checked).toBe(false);
     expect(sessionStorage.getItem('setup_data')).not.toMatch(/mock-generated-secret/);
@@ -185,7 +185,7 @@ describe('Step 3: secrets are asked for once', () => {
       },
     });
     await click(api, within(container).getByRole('button', { name: 'Retry' }));
-    expect(pageText(container)).toMatch(/not known whether secrets were generated/);
+    expect(pageText(container)).toMatch(/No answer was recorded for an earlier request, so it is not known whether secrets were generated/);
     stillAsked(container);
   });
 
@@ -230,6 +230,41 @@ describe('Step 3: secrets are asked for once', () => {
       overrides: { ...incomplete, [`POST ${SECRETS}`]: () => EMPTY },
     });
     stillAsked(container);
+  });
+
+  // Closing a tab takes its sessionStorage with it; the next one starts at the
+  // dashboard, is sent to the wizard and walks to the secrets step again.
+  it.each([
+    ['after the answer, before the backup was confirmed', false],
+    ['during the request', true],
+  ])('a tab closed %s: the next one still asks for the backup', async (_name, unanswered) => {
+    let written = false; // docker/.env on the host
+    const overrides = {
+      ...incomplete,
+      [`POST ${SECRETS}`]: () => {
+        if (written) return EMPTY;
+        written = true;
+        return unanswered ? new Promise(() => {}) : d.setupSecrets();
+      },
+    };
+    atStep(2, { profile: 'inference-huihui-fp8-dual' });
+    const first = await renderPage('/setup', { overrides, wait: false });
+    await settle(first.api, { held: unanswered ? 1 : 0 });
+    expect(written).toBe(true);
+    first.unmount();
+    sessionStorage.clear();
+
+    const { container, api } = await renderPage('/dashboard', { overrides });
+    const q = within(container);
+    await click(api, q.getByRole('button', { name: /Next: Loadout/ }));
+    await click(api, q.getByRole('button', { name: /Next: Secrets/ }));
+    expect(api.callsTo(SECRETS, 'POST')).toHaveLength(1);
+    expect(pageText(container)).toMatch(/already exists in docker\/\.env/);
+    expect(pageText(container)).not.toMatch(/nothing was changed/);
+    stillAsked(container);
+    await click(api, q.getByRole('checkbox'));
+    expect(q.getByRole('button', { name: /Next: Network/ }).disabled).toBe(false);
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toMatch(/mock-generated-secret/);
   });
 
   it('names the download after what it holds: the new values only', async () => {

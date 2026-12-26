@@ -179,6 +179,54 @@ describe('a trace row', () => {
   });
 });
 
+describe('trace details', () => {
+  it('shows a score of 0 as 0; only a missing score is a dash', async () => {
+    const { container } = await open(list(
+      trace('a', { score: 0 }),
+      trace('b', { score: null }),
+      trace('c'),
+    ));
+    expect(rows(container).map((row) => row.querySelector('.score').textContent))
+      .toEqual(['0', '—', '—']);
+  });
+
+  it('shows nested metadata as indented JSON, not "[object Object]"', async () => {
+    const metadata = {
+      user: 'ci',
+      request: { route: '/v1/chat', retries: 0 },
+      tags: ['eval', 'nightly'],
+    };
+    const { container, api } = await open(list(trace('a', { metadata })));
+    await click(api, rows(container)[0]);
+    const details = container.querySelector('.trace-details');
+    expect(details.textContent).not.toContain('[object Object]');
+    expect(details.textContent).toContain('user=ci');
+    const blocks = [...details.querySelectorAll('.metadata-nested')].map((el) => [
+      el.querySelector('.metadata-key').textContent,
+      el.querySelector('pre').textContent,
+    ]);
+    expect(blocks).toEqual([
+      ['request:', JSON.stringify(metadata.request, null, 2)],
+      ['tags:', JSON.stringify(metadata.tags, null, 2)],
+    ]);
+  });
+
+  it('says on the row whether it is open, and which details it opens', async () => {
+    const { container, api } = await open(list(trace('a'), trace('b')));
+    const [first, second] = rows(container);
+    expect(first.getAttribute('aria-expanded')).toBe('false');
+    expect(first.hasAttribute('aria-controls')).toBe(false);
+    await click(api, first);
+    expect(first.getAttribute('aria-expanded')).toBe('true');
+    const details = container.querySelector('.trace-details');
+    expect(first.getAttribute('aria-controls')).toBe(details.id);
+    expect(details.id).toBeTruthy();
+    expect(second.getAttribute('aria-expanded')).toBe('false');
+    await click(api, first);
+    expect(first.getAttribute('aria-expanded')).toBe('false');
+  });
+});
+
 describe('pages of traces', () => {
   const pager = (container) => within(section(container)).getByRole('navigation', { name: 'Trace pages' });
   const button = (container, name) => within(section(container)).getByRole('button', { name });

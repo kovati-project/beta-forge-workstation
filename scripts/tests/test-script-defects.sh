@@ -149,6 +149,7 @@ case "$1" in
     done
     exit 1 ;;
   ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
+  images) for i in ${STUB_DANGLING:-}; do echo "$i"; done ;;
   *) exit 0 ;;
 esac
 EOF
@@ -206,8 +207,9 @@ exit 0
 SMIEOF
 printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
 # `update-system.sh check` / `driver latest` ask apt: keep it off the host's.
-# STUB_APT_LIST = what `apt list --upgradable` prints (default nothing).
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${STUB_APT_LIST:-}"\n' > "$STUB/apt"
+# STUB_APT_LIST = what `apt list --upgradable` prints (default nothing);
+# STUB_APT_FAIL=1: apt fails.
+printf '#!/usr/bin/env bash\n[ -z "${STUB_APT_FAIL:-}" ] || { echo "E: stub apt error" >&2; exit 100; }\nprintf "%%s\\n" "${STUB_APT_LIST:-}"\n' > "$STUB/apt"
 # systemctl: a no-op that records its arguments in $WORK/systemctl.log.
 printf '#!/usr/bin/env bash\necho "$*" >> "%s/systemctl.log"\nexit 0\n' "$WORK" > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
@@ -1866,6 +1868,19 @@ check "images: ...but the run still pulls the rest and exits 0" bash -c '[ "$RC"
 run_in "$WORK/elsewhere" '' update-system.sh images compose.webui.yml $NOSTATE STUB_STATUS='{"active_profile": "x", "switching": false, "running_services": ["vllm-4gpu"]}'
 check "images FILE: no 'not defined' warning for a service in another file" bash -c '! grep -q "is not defined in any compose file" "$WORK/out"'
 
+run_in "$WORK/elsewhere" '' update-system.sh images compose.webiu.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"
+check "images FILE that does not exist: fails"               rc_nonzero
+check "images FILE that does not exist: says so, lists the files" bash -c 'grep -q "No compose file docker/compose.webiu.yml" "$0" && grep -q "^  compose.webui.yml$" "$0"' "$WORK/err"
+check "images FILE that does not exist: does not say images were pulled" bash -c '! grep -q "Images pulled" "$WORK/out"'
+run_in "$WORK/elsewhere" '' update-system.sh images compose.webiu.yml compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"
+check "images with two FILEs: refused, nothing pulled"       bash -c '[ "$RC" != 0 ] && ! grep -q " pull" "$0"' "$STUB_DOCKER_LOG"
+run_in "$WORK/elsewhere" '' update-system.sh images docker/compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"
+check "images FILE: the docker/ prefix is accepted"          bash -c '[ "$RC" = 0 ] && grep -q "compose.webui.yml pull" "$0"' "$STUB_DOCKER_LOG"
+# Roll back in the UI starts the image an update left without a tag (api/stack.py).
+check "images: removes no image"                             bash -c '! grep -Eq "docker (image (prune|rm)|rmi|system prune)" "$0"' "$STUB_DOCKER_LOG"
+run_in "$WORK/elsewhere" '' update-system.sh images compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU" STUB_DANGLING="aaa bbb aaa"
+check "images: says how many old ones are kept, and why"     out_has 'kept because Roll back in the UI may need them: 2$'
+
 run_in "$WORK/elsewhere" '' update-system.sh images --bogus
 check "images: unknown option is rejected"                   rc_nonzero
 
@@ -1881,6 +1896,36 @@ for f in $COMPOSE_FILES; do
 done
 check "check: the inference file is no longer the only one"  bash -c '[ "$(grep -c "pull --dry-run" "$0")" -gt 1 ]' "$STUB_DOCKER_LOG"
 check "check: no stderr redirect hides a compose error"      bash -c '! grep -E "pull --dry-run.*2>/dev/null" "$0"' "$REPO/scripts/update-system.sh"
+
+# The driver line: "up to date" only with a working apt and a list from this week.
+if grep -q '^ID=ubuntu$' /etc/os-release 2>/dev/null; then
+    A="$WORK/apt-state"; mkdir -p "$A/periodic" "$A/lists"
+    chk() { run_in "$WORK/elsewhere" '' update-system.sh check APT_STATE_DIR="$A" "$@"; }
+    not_current() { ! grep -q 'Up to date' "$WORK/out"; }
+    touch "$A/periodic/update-success-stamp"
+    chk
+    check "check driver: fresh list, nothing newer: up to date" out_has "Status: .*Up to date.* .apt's list is 0 days old"
+    chk STUB_APT_LIST='nvidia-driver-595-open/noble 595.1 amd64 [upgradable from: 590.1]'
+    check "check driver: a newer one is shown"               out_has 'Available: nvidia-driver-595-open'
+    chk STUB_APT_FAIL=1
+    check "check driver: apt fails: exits non-zero"          rc_nonzero
+    check "check driver: apt fails: shows apt's message"     err_has 'E: stub apt error'
+    check "check driver: apt fails: not called up to date"   not_current
+    touch -d '30 days ago' "$A/periodic/update-success-stamp"
+    chk
+    check "check driver: old list: says how old"             out_has 'that list is 30 days old. Run: sudo apt update'
+    check "check driver: old list: not called up to date"    not_current
+    rm "$A/periodic/update-success-stamp"; touch -d '9 days ago' "$A/lists"
+    chk
+    check "check driver: no stamp: the list folder's time"   out_has 'that list is 9 days old'
+    chk APT_STATE_DIR="$WORK/none"
+    check "check driver: age unknown: says so"               bash -c 'grep -q "its age is unknown" "$0" && ! grep -q "Up to date" "$0"' "$WORK/out"
+    chk STUB_SMI_FAIL=1
+    check "check driver: nvidia-smi fails: version unknown"  out_has 'Current: .*unknown, nvidia-smi gives an error'
+fi
+run_in "$REPO" '' update-system.sh driver latest STUB_APT_FAIL=1 STUB_DPKG='ii nvidia-driver-590'
+check "driver latest, apt fails: stops"                      rc_nonzero
+check "driver latest, apt fails: not called the latest"      bash -c '! grep -q "Already on latest" "$0" && grep -q "Cannot tell the latest driver" "$1"' "$WORK/out" "$WORK/err"
 
 run_in "$WORK/elsewhere" '' update-system.sh check STUB_FAIL_PULL="compose.inference.yml"
 check "check: a failing pull exits non-zero"                 rc_nonzero

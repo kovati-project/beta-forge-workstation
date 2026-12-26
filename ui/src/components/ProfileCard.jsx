@@ -94,8 +94,8 @@ function VramCheck({ profile, gpuMap, hostGpus }) {
 }
 
 // `canEdit` false: the profile may be out of date, and the editor would save its old values back.
-// `busy`: this loadout is the one being switched to.
-export function ProfileCard({ profile, isActive, isIncompatible, onActivate, canEdit = true, onEdit, onDelete, switching, busy = false }) {
+// `busy`: this loadout is the one being switched to. `deleting`: its DELETE is running.
+export function ProfileCard({ profile, isActive, isIncompatible, onActivate, canEdit = true, onEdit, onDelete, switching, busy = false, deleting = false }) {
   const { state } = useApp();
   const off = isActive || isIncompatible || switching;
   // Set by its own switch, cleared when focus leaves: the button must keep the focus
@@ -170,8 +170,8 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, can
         <div className="profile-custom-actions">
           <Btn variant="gray" size="sm" disabled={isActive || switching || !canEdit}
                onClick={() => onEdit?.(profile)}>Edit</Btn>
-          <Btn variant="gray" size="sm" disabled={isActive || switching}
-               onClick={() => onDelete?.(profile)}>Delete</Btn>
+          <Btn variant="gray" size="sm" disabled={isActive || switching} busy={deleting}
+               onClick={() => onDelete?.(profile)}>{deleting ? 'Deleting…' : 'Delete'}</Btn>
         </div>
       )}
 

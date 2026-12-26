@@ -180,6 +180,20 @@
   line-height: 1.4;
 }
 
+.detail-value.metadata {
+  max-height: 200px;
+}
+
+.metadata-nested pre {
+  margin: 2px 0 4px 12px;
+  font: inherit;
+  white-space: pre-wrap;
+}
+
+.metadata-key {
+  color: var(--text3);
+}
+
 .detail-value.redacted {
   color: var(--amber);
   letter-spacing: 2px;
