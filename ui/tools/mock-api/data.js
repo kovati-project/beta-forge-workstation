@@ -82,6 +82,7 @@ export function status({ now = Date.now() } = {}) {
     gpu_telemetry: { available: true, error: null },
     gpus: GPU_ROWS.map((g, i) => ({
       index: i,
+      name: 'NVIDIA RTX A5500',
       temp_c: g.temp_c,
       utilization_pct: g.utilization_pct,
       vram_used_gb: g.vram_used_gb,

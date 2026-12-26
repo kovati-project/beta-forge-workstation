@@ -6,6 +6,7 @@ import { reply } from '../../tools/mock-api/index.js';
 import { confirmIfAsked, openDialog } from './dialogHelpers.jsx';
 import * as d from '../../tools/mock-api/data.js';
 import { DotStatus } from '../../src/components/DotStatus';
+import { GpuCard } from '../../src/components/GpuCard';
 import { IMAGE_UPDATE_CONFIRM } from '../../src/utils/settingsAPI';
 
 const click = async (api, el) => {
@@ -23,6 +24,18 @@ describe('DotStatus', () => {
   ])('%s has a colour class (%s)', (status, cls) => {
     const { container } = render(<DotStatus status={status} />);
     expect(container.firstChild.className).toBe(`dot-status ${cls}`);
+  });
+});
+
+describe('GpuCard', () => {
+  const gpu = { index: 0, vram_used_gb: 1, vram_total_gb: 24, utilization_pct: 0, temp_c: 40, power_w: 20 };
+  it.each([
+    ['NVIDIA GeForce RTX 4090', 'GeForce RTX 4090'],
+    [null, 'Unknown GPU model'],
+    [undefined, 'Unknown GPU model'],
+  ])('shows the name the API sends (%s)', (name, shown) => {
+    const { container } = render(<GpuCard gpu={{ ...gpu, name }} />);
+    expect(container.querySelector('.gpu-card-name').textContent).toBe(shown);
   });
 });
 
