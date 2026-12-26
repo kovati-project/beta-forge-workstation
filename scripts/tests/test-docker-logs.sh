@@ -130,6 +130,9 @@ check "their max-size stays"                       json "$CONF" 'd["log-opts"] =
 fresh; echo '{"default-runtime": "nvidia", "log-driver": "journald"}' > "$CONF"; run_phase02
 check "journald gets no json-file options"         json "$CONF" 'd["log-driver"] == "journald" and "log-opts" not in d'
 
+fresh; echo '{"default-runtime": "nvidia", "log-driver": ""}' > "$CONF"; run_phase02
+check "an empty driver gets the limits"            json "$CONF" "$LIMITS"
+
 echo "deploy-phase02.sh: daemon.json is not valid JSON"
 fresh; printf '{"bip": "10.9.0.1/24"}\n{}\n' > "$CONF"; cp "$CONF" "$WORK/before"; run_phase02
 check "stops"                                      test "$RC" = 1

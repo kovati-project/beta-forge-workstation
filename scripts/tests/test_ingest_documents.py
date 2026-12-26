@@ -207,21 +207,119 @@ class IngestTest(unittest.TestCase):
         self.assertIn("python3 -m venv", out)
         self.assertEqual(self.store.count("documents"), 0)
 
-    def test_directory_mode_continues_past_a_failing_file(self):
-        self.write("a.pdf", "%PDF-1.7")
-        self.write("b.md", "text")
-        with mock.patch.dict(sys.modules, {"pypdf": None}), \
-                contextlib.redirect_stdout(io.StringIO()):
-            total = self.ingest.ingest_directory(str(self.dir), "research", [".pdf", ".md"])
-        self.assertEqual(total, 1)
+    def run_directories(self, *names):
+        """A run without arguments, on directories of these names under self.dir."""
+        patterns = [(str(self.dir / name), name, [".pdf", ".md", ".js"]) for name in names]
+        with mock.patch.object(self.ingest, "DIRECTORIES", patterns):
+            return self.run_main()
+
+    def test_directory_mode_continues_past_a_failing_file_and_exits_1(self):
+        (self.dir / "research").mkdir()
+        (self.dir / "code").mkdir()
+        self.write("research/a.pdf", "%PDF-1.7")
+        self.write("research/b.md", "text")
+        self.write("code/c.md", "text")
+        with mock.patch.dict(sys.modules, {"pypdf": None}):
+            rc, out = self.run_directories("research", "code")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("1 file(s) or folder(s) not ingested", out)
+        self.assertEqual(self.store.count("research"), 1)
+        self.assertEqual(self.store.count("code"), 1)
+
+    def test_directory_mode_embedding_and_qdrant_failures_exit_1(self):
+        (self.dir / "research").mkdir()
+        self.write("research/a.md", "one")
+        for patch in (mock.patch.object(self.ingest, "get_embedding", lambda text: None),
+                      mock.patch.object(self.store, "upsert", side_effect=RuntimeError("down"))):
+            with patch:
+                rc, out = self.run_directories("research")
+            self.assertEqual(rc, 1, out)
+
+    def test_nothing_to_ingest_is_ok(self):
+        for name in ("research", "code"):
+            (self.dir / name).mkdir()
+        rc, out = self.run_directories("research", "code")  # a fresh install
+        self.assertEqual(rc, 0, out)
+        self.write("code/__init__.md", "")  # no text: skipped, not failed
+        rc, out = self.run_directories("research", "code")
+        self.assertEqual(rc, 0, out)
+
+    def test_one_missing_directory_is_skipped(self):
+        (self.dir / "research").mkdir()
+        self.write("research/a.md", "one")
+        rc, out = self.run_directories("research", "security")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("SKIP directory not found", out)
         self.assertEqual(self.store.count("research"), 1)
 
-    def test_no_arguments_ingests_the_directories(self):
-        with mock.patch.object(self.ingest, "ingest_directory", return_value=0) as walk:
-            rc, out = self.run_main()
+    def test_no_directory_at_all_exits_1(self):
+        rc, out = self.run_directories("research", "code")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("none of these directories exists", out)
+
+    def test_file_where_a_directory_belongs_exits_1(self):
+        self.write("research", "not a directory")
+        rc, out = self.run_directories("research")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("not a directory", out)
+
+    def test_folder_named_like_a_source_file_is_not_a_failure(self):
+        (self.dir / "code" / "chart.js").mkdir(parents=True)
+        self.write("code/chart.js/index.js", "one")
+        rc, out = self.run_directories("code")
         self.assertEqual(rc, 0, out)
-        self.assertEqual([c.args[1] for c in walk.call_args_list],
-                         ["research", "code", "security"])
+        self.assertEqual(self.store.count("code"), 1)
+
+    @unittest.skipIf(os.geteuid() == 0, "root lists every directory")
+    def test_folder_that_cannot_be_listed_exits_1(self):
+        locked = self.dir / "research" / "locked"
+        locked.mkdir(parents=True)
+        self.write("research/a.md", "one")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o700)
+        rc, out = self.run_directories("research")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(str(locked), out)
+        self.assertEqual(self.store.count("research"), 1)
+
+    @unittest.skipIf(os.geteuid() == 0, "root enters every directory")
+    def test_folder_that_can_be_listed_but_not_entered_fails_its_files(self):
+        locked = self.dir / "research" / "locked"
+        locked.mkdir(parents=True)
+        (self.dir / "code").mkdir()
+        self.write("research/locked/b.md", "one")
+        self.write("research/z.md", "two")
+        self.write("code/c.md", "three")
+        locked.chmod(0o644)
+        self.addCleanup(locked.chmod, 0o700)
+        rc, out = self.run_directories("research", "code")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(str(locked / "b.md"), out)
+        self.assertIn("1 file(s) or folder(s) not ingested", out)
+        self.assertEqual(self.store.count("research"), 1)
+        self.assertEqual(self.store.count("code"), 1)
+
+    def test_symlink_to_itself_fails_that_file_only(self):
+        (self.dir / "research").mkdir()
+        (self.dir / "research" / "a.md").symlink_to("a.md")
+        self.write("research/z.md", "two")
+        rc, out = self.run_directories("research")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("a.md", out)
+        self.assertIn("1 file(s) or folder(s) not ingested", out)
+        self.assertEqual(self.store.count("research"), 1)
+
+    def test_no_arguments_ingests_the_three_directories(self):
+        self.assertEqual([(d, c) for d, c, _ in self.ingest.DIRECTORIES],
+                         [(f"/data/documents/{c}", c) for c in ("research", "code", "security")])
+
+    def test_next_steps_do_not_ask_to_configure_open_webui(self):
+        (self.dir / "research").mkdir()
+        rc, out = self.run_directories("research")
+        self.assertIn("needs no Qdrant setting", out)
+        self.assertIn("http://qdrant:6333", out)
+        compose = SCRIPT.parents[1] / "docker" / "compose.webui.yml"
+        self.assertIn("QDRANT_URI=http://qdrant:6333", compose.read_text())
 
 
 if __name__ == "__main__":

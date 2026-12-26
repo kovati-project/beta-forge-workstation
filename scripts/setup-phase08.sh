@@ -8,7 +8,8 @@ usage() {
 Usage: bash scripts/setup-phase08.sh [-h|--help]
 
 Writes /data/n8n-credentials/README.md and /data/n8n-workflows/README.md with
-sudo, replacing them, and gives both directories to the user running it.
+sudo, replacing them, and gives both directories to the user running it, also
+under sudo.
 
 Environment:
   WORKSTATION_HOST  address written into the credentials notes (default: docker/.env)
@@ -43,7 +44,9 @@ Store credential templates here. n8n UI at https://ai.local/n8n/ to add credenti
 2. **Loadout Manager**
    - Type: HTTP Header Auth
    - Base URL: http://${WORKSTATION_HOST}:8800
-   - Header: Authorization: Bearer <optional-token>
+   - Header: Authorization: Bearer <API key>, made in the web UI under Expose → API Keys
+     with the scope Full access (a Read-only key can't activate a loadout).
+     Needed only while the API requires sign-in; GET /status works without one
 
 3. **Localhost SSH** (for remote command execution)
    - Host: ${WORKSTATION_HOST}
@@ -83,7 +86,7 @@ Trigger training job and monitor:
 ## 3. Content Generation
 Text → prompt enhancement → image generation:
 - Trigger: Webhook (POST /generate)
-- Node: LLM (vLLM qwen3.8-27b) → Enhance prompt
+- Node: LLM (Kovati LLM credential, model kovati-chat) → Enhance prompt
 - Node: HTTP Request → ComfyUI API queue
 - Node: Poll ComfyUI /queue → get result
 - Node: Real-ESRGAN upscale
@@ -94,7 +97,7 @@ Watch folder → chunk → embed → store:
 - Trigger: File (watch /data/documents/inbox/)
 - Node: PDFParser → extract text
 - Node: Chunk node (1000 token chunks)
-- Node: Embeddings (vLLM) → embed via nomic-embed-text
+- Node: Embeddings (Embeddings credential, model nomic-embed-text)
 - Node: Qdrant → upsert embeddings
 - Node: Move file to /data/documents/processed/
 
@@ -108,7 +111,13 @@ Filter quality → tag → move to training:
 - Node: Update training queue
 EOF
 
-sudo chown -R "$(id -u):$(id -g)" /data/n8n-credentials /data/n8n-workflows
+# The invoking user owns them, also under `sudo bash ...`. As plain root there is
+# no such user: ownership is left as it is.
+OWNER_UID="${SUDO_UID:-$(id -u)}"
+OWNER_GID="${SUDO_GID:-$(id -g)}"
+if [ "$OWNER_UID" != 0 ]; then
+    sudo chown -R "$OWNER_UID:$OWNER_GID" /data/n8n-credentials /data/n8n-workflows
+fi
 
 echo "✓ Created /data/n8n-credentials/"
 echo "✓ Created /data/n8n-workflows/ with reference templates"
