@@ -34,7 +34,10 @@ export default defineConfig({
     include: ['tests/ui/**/*.test.{js,jsx}'],
     setupFiles: ['tests/ui/setup.js'],
     css: false,
+    // Both before each test: restoreMocks undoes vi.spyOn, mockReset clears the
+    // calls and overrides of vi.fn mocks (the ones in setup.js, for example).
     restoreMocks: true,
+    mockReset: true,
     testTimeout: 15000,
   },
 });

@@ -6,7 +6,7 @@ import logging
 import os
 import shutil
 from datetime import datetime
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Tuple
 from fastapi import APIRouter, HTTPException
 from pathlib import Path
 
@@ -405,7 +405,7 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
                 "items": items,
                 "meta": {"object_count": len(items)},
             }
-        except Exception as e:
+        except Exception:
             logger.exception("MinIO error listing bucket %s", name)
             raise HTTPException(status_code=500, detail="MinIO request failed")
 
@@ -440,7 +440,7 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
                 "items": items,
                 "meta": {"table_count": len(items)},
             }
-        except Exception as e:
+        except Exception:
             logger.exception("Postgres error listing database %s", name)
             raise HTTPException(status_code=500, detail="Postgres request failed")
 
@@ -561,7 +561,7 @@ def list_buckets() -> Dict:
                 "created": bucket.creation_date.isoformat() if bucket.creation_date else None,
             })
         return {"buckets": result}
-    except Exception as e:
+    except Exception:
         logger.exception("MinIO error listing buckets")
         raise HTTPException(status_code=500, detail="MinIO request failed")
 

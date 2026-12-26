@@ -278,6 +278,9 @@ report_database() {
     if grep -qx -- "$svc-init-permissions" < <(docker compose -f "$full" config --services 2>/dev/null); then
         cmd="docker compose --env-file docker/.env -f docker/$file up -d $svc"
     fi
+    # A recreate stops the old container with its old stop timeout (10 s unless set),
+    # so stop it first and give the database 60 s to shut down cleanly.
+    cmd="docker stop -t 60 $container && $cmd"
     running=$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || running=""
     ref=$(configured_image "$full" "$svc") || ref=""
     latest=""

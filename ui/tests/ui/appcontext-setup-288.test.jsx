@@ -1,7 +1,7 @@
 // #288, the last code items: the setup wizard has exactly one <h1> in every
 // state, and AppContext.jsx exports only its component (react-refresh), with the
 // context object, reducer and useApp in their own modules.
-import { render } from '@testing-library/react';
+import { render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { renderPage } from './helpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
@@ -43,8 +43,12 @@ describe('setup wizard heading', () => {
   });
 
   it('has its <h1> while it loads', async () => {
-    const { container } = await renderPage('/setup', { overrides: incomplete, wait: false });
-    expectOneSetupH1(container);
+    // The status request never answers, so the page stays in its loading state.
+    const overrides = { 'GET /api/setup/status': () => new Promise(() => {}) };
+    const { container } = await renderPage('/setup', { overrides, wait: false });
+    // The page module itself is lazy: not loaded yet when this test runs first.
+    await waitFor(() => expectOneSetupH1(container));
+    expect(container.querySelector('h2')).toBeNull();
   });
 });
 

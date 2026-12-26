@@ -13,7 +13,6 @@ How a switch invokes docker compose.
 
 from pathlib import Path
 
-import pytest
 
 
 def _f_args(call):

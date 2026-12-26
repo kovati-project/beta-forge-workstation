@@ -2,6 +2,7 @@
 # Release helper (docs/releasing.md). Local only: it edits files in the repo and
 # can create a local tag. It never pushes, never talks to GitHub, never deploys.
 #
+# Usage (-h or --help anywhere prints this text and does nothing else):
 #   scripts/release.sh check [--release]
 #                                      VERSION, ui/package.json, ui/package-lock.json
 #                                      and the newest CHANGELOG entry must agree, and
@@ -19,6 +20,22 @@
 # RELEASE_ROOT overrides the repository root (the stub test uses a temp copy).
 
 set -euo pipefail
+
+usage() { sed -n '2,/^set /{/^#/p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage_error() { echo "release.sh: $*" >&2; usage >&2; exit 2; }
+
+# All arguments are checked before anything runs: `tag --help` must not tag.
+for arg in "$@"; do
+    case "$arg" in -h|--help) usage; exit 0 ;; esac
+done
+case "${1:-}" in
+    check)         max=2; [[ $# -lt 2 || "$2" == --release ]] || usage_error "unknown argument: $2" ;;
+    bump|notes)    max=2; [[ "${2-}" != -* ]] || usage_error "unknown argument: $2" ;;
+    changelog|tag) max=1 ;;
+    "")            usage >&2; exit 2 ;;
+    *)             usage_error "unknown command: $1" ;;
+esac
+[ $# -le "$max" ] || usage_error "unknown argument: ${*:max+1:1}"
 
 ROOT="${RELEASE_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 SEMVER='^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -227,5 +244,4 @@ case "${1:-}" in
     bump)  shift; cmd_bump "$@" ;;
     notes) shift; cmd_notes "$@" ;;
     tag)   cmd_tag ;;
-    *)     sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
