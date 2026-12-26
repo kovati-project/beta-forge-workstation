@@ -13,7 +13,8 @@ const STEPS = ['Dataset', 'Base Model', 'LoRA Config', 'GPU Assign', 'Launch'];
 
 export function TextLoRAWorkflow({ onSuccess, onBack }) {
   const [step, setStep] = useState(1);
-  const stepsRef = useStepFocus(step);
+  // The wizard is only ever opened by choosing its mode, whose button is gone now.
+  const stepsRef = useStepFocus(step, { opening: true });
   // Everything chosen lives here and each step edits it directly, so leaving a
   // step either way loses nothing.
   const [values, setValues] = useState(TEXT_LORA_INITIAL);

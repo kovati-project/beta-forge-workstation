@@ -1,7 +1,15 @@
+import { useEffect, useRef } from 'react';
 import { Tag } from './Tag';
 import './TrainingModeSelector.css';
 
-export function TrainingModeSelector({ onSelect }) {
+// `focusMode`: the mode whose wizard was just left; its button takes the keyboard
+// focus, which was on that wizard's Back button.
+export function TrainingModeSelector({ onSelect, focusMode = null }) {
+  const buttons = useRef({});
+  useEffect(() => {
+    buttons.current[focusMode]?.focus();
+  }, [focusMode]);
+
   return (
     <div className="training-mode-selector">
       <div className="mode-header">Choose a Training Workflow</div>
@@ -9,6 +17,7 @@ export function TrainingModeSelector({ onSelect }) {
       <div className="mode-cards">
         {/* Text LoRA */}
         <button
+          ref={(el) => { buttons.current.text = el; }}
           className="mode-card mode-text"
           onClick={() => onSelect('text')}
         >
@@ -22,6 +31,7 @@ export function TrainingModeSelector({ onSelect }) {
 
         {/* Image LoRA */}
         <button
+          ref={(el) => { buttons.current.image = el; }}
           className="mode-card mode-image"
           onClick={() => onSelect('image')}
         >

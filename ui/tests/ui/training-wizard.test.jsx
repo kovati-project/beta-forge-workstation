@@ -516,7 +516,7 @@ describe('keyboard focus follows the step', () => {
 
   it('Text LoRA: forward and back through every step', async () => {
     const w = await open('text');
-    expect(focused()).not.toMatch(/^H2/); // not when the wizard is opened
+    expect(focused()).toBe('H2 DATASET SOURCE'); // opening the wizard
     await w.click('train.jsonl');
     const forward = ['BASE MODEL', 'LoRA CONFIG', 'GPU ASSIGNMENT', 'READY TO LAUNCH'];
     for (const heading of forward) {
@@ -532,7 +532,7 @@ describe('keyboard focus follows the step', () => {
 
   it('Image LoRA: forward and back through every step', async () => {
     const w = await open('image');
-    expect(focused()).not.toMatch(/^H2/);
+    expect(focused()).toBe('H2 DATASET');
     const forward = ['ANNOTATION (OPTIONAL)', 'TRAINING CONFIG', 'GPU ASSIGNMENT', 'LAUNCH'];
     for (const heading of forward) {
       await press(w, w.nextButton());
