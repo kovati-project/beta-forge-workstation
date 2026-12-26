@@ -118,7 +118,9 @@ export const adminAPI = {
     return withSaveLimit(async (signal) => {
       const res = await fetch(`/api/keys/generate?${params}`, { method: 'POST', signal });
       if (!res.ok) {
-        throw new Error(await errorDetail(res, `Generate key: ${res.status}`));
+        const error = new Error(await errorDetail(res, `Generate key: ${res.status}`));
+        error.status = res.status;
+        throw error;
       }
       return res.json();
     });

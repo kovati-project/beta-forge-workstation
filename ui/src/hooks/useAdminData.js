@@ -29,6 +29,7 @@ export function useAdminData() {
   // On mount and on Refresh; an answer that arrives after the page was left,
   // or after a newer load started, is dropped (#287).
   const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const keyReadsBefore = keyReads.current;
     const [st, us, gr, ap, po, lo, ke] = await Promise.all([
       settle(adminAPI.getStatus()),
       settle(adminAPI.listUsers()),
@@ -52,10 +53,13 @@ export function useAdminData() {
     setPoliciesReason(reasonOf(po));
     setLogs(lo.value?.logs || []);
     setLogsReason(reasonOf(lo));
-    keyReads.current += 1;
-    setApiKeys(ke.value?.keys || []);
-    setKeysReason(reasonOf(ke));
-    setKeysStale(null);
+    // Not the keys when reloadKeys() started meanwhile: what it reads is newer.
+    if (keyReads.current === keyReadsBefore) {
+      keyReads.current += 1; // and one still under way is older than these
+      setApiKeys(ke.value?.keys || []);
+      setKeysReason(reasonOf(ke));
+      setKeysStale(null);
+    }
     setLoading(false);
   });
 

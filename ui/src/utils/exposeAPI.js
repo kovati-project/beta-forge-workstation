@@ -32,7 +32,9 @@ export async function createAPIKey(name, scope) {
       });
       if (response.ok) return await response.json();
       const body = await response.json().catch(() => null);
-      throw new Error(formatDetail(body?.detail) || 'Failed to create key');
+      const error = new Error(formatDetail(body?.detail) || 'Failed to create key');
+      error.status = response.status;
+      throw error;
     });
   } catch (error) {
     console.error('Failed to create API key:', error);

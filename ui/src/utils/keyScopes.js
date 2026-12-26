@@ -5,7 +5,7 @@
 // by tests/test_keys_api.py): `admin` is a full operator key, `read-only` is GET
 // only, no admin routes. Model servers take no keys. A key created with NO scope
 // is an admin key (legacy behaviour), so the UI always sends one.
-import { errorNotice } from './apiErrors.js';
+import { asSentence, errorNotice } from './apiErrors.js';
 
 export const KEY_SCOPES = [
   { id: 'admin', label: 'Full access (admin: change anything, manage keys)' },
@@ -30,3 +30,8 @@ export const keyNotShown = (name) => `API key "${name}" was created after you le
 export const keyUnconfirmed = (name, error) => `${errorNotice(`creating API key "${name}"`, error)} `
   + `If it was created, its value cannot be shown again: if the key list has "${name}" with a Created `
   + 'time of just now, revoke it and create a new one.';
+
+// For the 409 to a later try with that name: the first one may have made the key.
+export const keyTakenAfterUnconfirmed = (name, error) => `${asSentence(error.message)} The earlier request `
+  + 'that got no answer may have created it, and then its value cannot be shown again: if the key list '
+  + `has "${name}" with a Created time of that request, revoke it and create a new one.`;

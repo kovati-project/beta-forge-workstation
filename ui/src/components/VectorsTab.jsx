@@ -8,9 +8,14 @@ import { Modal } from './Modal';
 import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { errorNotice } from '../utils/apiErrors';
-import { SLOW_POLL_TIMEOUT_MS } from '../utils/poll';
+import { startDeadline } from '../utils/poll';
 import { StaleList } from './StaleList';
 import './VectorsTab.css';
+
+// The API asks Qdrant about each collection (8 at a time, up to 5 s each), so with
+// many of them the list takes long, and a read of it has no time limit. After a
+// delete that got no answer it has one, so that Refresh cannot stay busy for ever.
+const UNREAD_LIST_TIMEOUT_MS = 60000;
 
 export function VectorsTab() {
   const [collections, setCollections] = useState([]);
@@ -26,19 +31,27 @@ export function VectorsTab() {
   // A delete got no answer and the list has not been read since.
   const unread = useRef(false);
   const [staleReason, setStaleReason] = useState(null);
+  const reading = useRef(null); // the AbortController of the newest read
   const { notify } = useDialogs();
 
   // On mount, on Refresh (or Retry) and after a delete: one loader, so each
   // load supersedes the one before it and a late or older answer is dropped
   // (#287). What is on screen stays there while it reloads; `loading` only
   // covers the first load.
-  const { reload, refreshing } = useRefreshable(async (isCurrent, signal) => {
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    // The read under way is superseded: given up, or it could keep Refresh busy.
+    reading.current?.abort();
+    const request = new AbortController();
+    reading.current = request;
+    const callOff = unread.current ? startDeadline(request, UNREAD_LIST_TIMEOUT_MS) : null;
     let data = null;
     let error = null;
     try {
-      data = await getVectorCollections({ signal });
+      data = await getVectorCollections({ signal: request.signal });
     } catch (err) {
       error = err;
+    } finally {
+      callOff?.();
     }
     if (!isCurrent()) return;
     setLoading(false);
@@ -51,7 +64,7 @@ export function VectorsTab() {
     setStaleReason(null);
     setCollections(error ? [] : data.collections || []);
     setLoadError(error ? error.message : null);
-  }, { timeoutMs: SLOW_POLL_TIMEOUT_MS }); // Qdrant: the list, then each collection
+  });
 
   // What a Refresh, or the reload after a delete, found is announced; a failure
   // there when the tab is opened is page content (see useDeliveredFailure).
@@ -76,7 +89,8 @@ export function VectorsTab() {
       await deleteVectorCollection(deleteConfirm);
       setDeleteConfirm(null);
       unconfirmed.current = false; // the list is read again below
-      await reloadAndTell();
+      // Not awaited: the next delete dialog must not stay locked for this read.
+      reloadAndTell();
     } catch (error) {
       if (error.unanswered) {
         unconfirmed.current = true;

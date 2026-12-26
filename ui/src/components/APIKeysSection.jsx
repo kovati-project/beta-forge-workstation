@@ -10,7 +10,7 @@ import { copyText } from '../utils/clipboard';
 import { localTime } from '../utils/localTime';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
-import { KEY_SCOPES as SCOPES, keyNotShown, keyUnconfirmed } from '../utils/keyScopes';
+import { KEY_SCOPES as SCOPES, keyNotShown, keyTakenAfterUnconfirmed, keyUnconfirmed } from '../utils/keyScopes';
 import { errorNotice } from '../utils/apiErrors';
 import { POLL_TIMEOUT_MS } from '../utils/poll';
 import { StaleList } from './StaleList';
@@ -35,6 +35,8 @@ export function APIKeysSection() {
   const unconfirmed = useRef(false);
   // A create or revoke got no answer and the list has not been read since.
   const unread = useRef(false);
+  // Names whose create got no answer and has not succeeded since.
+  const unsureNames = useRef(new Set());
   const [staleReason, setStaleReason] = useState(null);
   const { confirm, notify, notifyIfGone } = useDialogs();
   const nameId = useId();
@@ -90,14 +92,17 @@ export function APIKeysSection() {
       setCopyFailed(false);
       setShowModal(false);
       unconfirmed.current = false; // the list is read again below
+      unsureNames.current.delete(name);
       setNewKeyName('');
       setNewKeyScope('read-only');
       await reloadAndTell();
     } catch (error) {
-      if (error.unanswered) {
+      const taken = error.status === 409 && unsureNames.current.has(name);
+      if (error.unanswered || taken) {
+        unsureNames.current.add(name);
         unconfirmed.current = true;
         unread.current = true;
-        notify(keyUnconfirmed(name, error), { kind: 'warning' });
+        notify((taken ? keyTakenAfterUnconfirmed : keyUnconfirmed)(name, error), { kind: 'warning' });
       } else {
         notify(`Failed to create key: ${error.message}`, { kind: 'error' });
       }

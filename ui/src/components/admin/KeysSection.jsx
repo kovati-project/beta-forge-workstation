@@ -7,7 +7,7 @@ import { StaleList } from '../StaleList';
 export function KeysSection({ apiKeys, keysReason, keysStale, failed, deleting, actions }) {
   const {
     newKeyName, setNewKeyName, newKeyScope, setNewKeyScope,
-    createdKey, keyFormError, keyFormBusy, handleGenerateKey, handleDeleteKey,
+    createdKey, keyFormError, keyFormUnsure, keyFormBusy, handleGenerateKey, handleDeleteKey,
   } = actions;
 
   return (
@@ -16,7 +16,7 @@ export function KeysSection({ apiKeys, keysReason, keysStale, failed, deleting, 
 
       <form className="create-form" onSubmit={handleGenerateKey}>
         <h3>Generate New Key</h3>
-        {keyFormError && <div key={failed.key('keyForm')} role={failed.role('keyForm')} className="form-error">{keyFormError}</div>}
+        {keyFormError && <div key={failed.key('keyForm')} role={failed.role('keyForm')} className={keyFormUnsure ? 'form-error form-unconfirmed' : 'form-error'}>{keyFormError}</div>}
         {createdKey && (
           <div className="key-reveal">
             <p>Key generated — copy it now, it will not be shown again:</p>

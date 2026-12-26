@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Btn } from './Btn';
 import { Modal } from './Modal';
 import { useDialogs } from '../hooks/useDialogs';
-import { errorNotice } from '../utils/apiErrors';
+import { asSentence, errorNotice } from '../utils/apiErrors';
 import { createLoadout, getCatalog, updateLoadout } from '../utils/loadoutAPI';
 import { LOADOUT_NAME_HINT, loadoutNameProblem } from '../utils/loadoutName';
 import './LoadoutEditor.css';
@@ -17,15 +17,17 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
   const [services, setServices] = useState(profile?.services || []);
   const [vram, setVram] = useState(profile?.vram_required_gb ?? '');
   const [accent, setAccent] = useState(profile?.accent || 'cyan');
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(null); // { text, unsure }: unsure is shown amber
   const [saving, setSaving] = useState(false);
   const { notifyIfGone } = useDialogs();
   // A save got no answer: closing then tells the page to read the list again.
   const unconfirmed = useRef(false);
+  // Names whose create got no answer.
+  const unsureNames = useRef(new Set());
   const close = () => onClose(unconfirmed.current);
 
   useEffect(() => {
-    getCatalog().then(setCatalog).catch((e) => setError(e.message));
+    getCatalog().then(setCatalog).catch((e) => setError({ text: e.message }));
   }, []);
 
   const gpus = useMemo(() => {
@@ -54,11 +56,19 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
       else await createLoadout(name, spec);
       onSaved();
     } catch (e) {
-      if (e.unanswered) unconfirmed.current = true;
-      setError(e.unanswered ? `${e.message} Close this form to see the loadouts as they are now.` : e.message);
+      // 409 to a create whose earlier try got no answer: that try may have made it.
+      const taken = !editing && e.status === 409 && unsureNames.current.has(name);
+      if (e.unanswered) {
+        unconfirmed.current = true;
+        unsureNames.current.add(name);
+      }
+      const said = taken ? `${asSentence(e.message)} The earlier save that got no answer may have created it.` : e.message;
+      const unsure = Boolean(e.unanswered) || taken;
+      setError({ text: unsure ? `${said} Close this form to see the loadouts as they are now.` : said, unsure });
       // Back can still leave the page, and this dialog with it.
-      notifyIfGone(errorNotice(`saving loadout "${editing ? profile.name : name}"`, e),
-        { kind: e.unanswered ? 'warning' : 'error' });
+      const doing = `saving loadout "${editing ? profile.name : name}"`;
+      notifyIfGone(taken ? `Not confirmed, ${doing}: ${said}` : errorNotice(doing, e),
+        { kind: unsure ? 'warning' : 'error' });
     } finally {
       setSaving(false);
     }
@@ -145,7 +155,7 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
           : 'GPUs used: unknown until the service list is read'}
       </div>
 
-      {error && <pre className="le-error" role="alert">{error}</pre>}
+      {error && <pre className={error.unsure ? 'le-error le-unconfirmed' : 'le-error'} role="alert">{error.text}</pre>}
 
       <div className="le-actions">
         <Btn variant="gray" onClick={close} disabled={saving}>Cancel</Btn>
