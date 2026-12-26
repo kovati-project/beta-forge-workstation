@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Tests of the container log limits: scripts/lib/docker-logs.sh, and step 6 of
+# deploy-phase02.sh, which adds them to an existing /etc/docker/daemon.json without
+# losing what else is in it. The --post-reboot path runs from a copy with
+# /etc/docker replaced by a temp directory; sudo, docker, systemctl and the rest are
+# stubs. No root, network or Docker needed.
+#
+# Usage: bash scripts/tests/test-docker-logs.sh   (exit 0 = all passed)
+
+set -uo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+WORK="$(mktemp -d)" || exit 1
+trap 'rm -rf "$WORK"' EXIT
+
+PASSES=0
+FAILS=0
+check() {
+    local desc=$1
+    shift
+    if "$@"; then PASSES=$((PASSES + 1)); echo "  ok   $desc"
+    else FAILS=$((FAILS + 1)); echo "  FAIL $desc"; fi
+}
+has() { grep -qF -- "$1" <<< "$OUT"; }
+lacks() { ! has "$1"; }
+# json <file> <python expression over d>: is it true for the parsed file?
+json() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not eval(sys.argv[2]))' "$1" "$2"; }
+
+STUB="$WORK/bin"
+ETC="$WORK/etc-docker"
+CONF="$ETC/daemon.json"
+COPY="$WORK/repo"
+mkdir -p "$STUB" "$ETC" "$COPY/scripts/lib" "$COPY/configs/drivers" "$WORK/home" "$WORK/data"
+cp "$REPO"/scripts/lib/{nvidia-driver,docker-logs}.sh "$COPY/scripts/lib/"
+printf 'exit 0\n' > "$COPY/scripts/enable-gpu-persistence.sh"
+# shellcheck disable=SC2016  # the pattern is the script's literal text
+sed -e 's#\[\[ \$EUID -ne 0 \]\]#true#' -e "s#/etc/docker#$ETC#g" \
+    -e "s#/data\([/ \"';]\|\$\)#$WORK/data\1#g" \
+    "$REPO/scripts/deploy-phase02.sh" > "$COPY/scripts/deploy-phase02.sh"
+
+# sudo runs a command only when it works on the temp /etc/docker; nvidia-ctk does
+# what the real one does: it adds its runtime and formats the file its own way.
+cat > "$STUB/sudo" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  nvidia-ctk)
+    exec python3 - "$STUB_ETC/daemon.json" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+text = open(p).read() if os.path.exists(p) else ""
+try: d = json.loads(text) if text.strip() else {}
+except ValueError: sys.exit(0)   # the real one stops here; the script's own check is what is tested
+d.setdefault("runtimes", {})["nvidia"] = {"args": [], "path": "nvidia-container-runtime"}
+open(p, "w").write(json.dumps(d, indent=4, sort_keys=True))
+PY
+    ;;
+  systemctl)
+    echo "$*" >> "$STUB_LOG"
+    # Docker refuses to start while the new settings are in the file.
+    if [ "$*" = "systemctl restart docker" ] && [ -n "${STUB_BAD_CONF:-}" ]; then
+      ! grep -q max-size "$STUB_ETC/daemon.json" 2>/dev/null; exit
+    fi
+    exit 0 ;;
+  test|cat|tee|cp|rm|mkdir)
+    for a in "${@:2}"; do
+      case "$a" in "$STUB_ETC"|"$STUB_ETC"/*) exec "$@" ;; esac
+    done
+    [ "$1" = tee ] && cat > /dev/null
+    exit 0 ;;
+esac
+exit 0
+EOS
+cat > "$STUB/docker" <<'EOS'
+#!/usr/bin/env bash
+case "$1" in
+  ps) [ -z "${STUB_DOCKER_DOWN:-}" ] || exit 1
+      [ -z "${STUB_CONTAINERS:-}" ] || echo "id1 id2" | tr ' ' '\n' ;;
+  inspect) printf '%s\n' "$STUB_CONTAINERS" ;;
+esac
+exit 0
+EOS
+printf '#!/usr/bin/env bash\ncase "$*" in *name*) printf "GPU\\nGPU\\nGPU\\nGPU\\n" ;; *driver_version*) echo 595.0 ;; esac\n' > "$STUB/nvidia-smi"
+printf '#!/usr/bin/env bash\necho "tester docker"\n' > "$STUB/groups"
+for c in dpkg nvcc curl; do printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/$c"; done
+chmod +x "$STUB"/*
+
+run_phase02() {
+    : > "$WORK/log"
+    OUT=$(env PATH="$STUB:$PATH" HOME="$WORK/home" USER=tester STUB_LOG="$WORK/log" STUB_ETC="$ETC" \
+        "$@" bash "$COPY/scripts/deploy-phase02.sh" --post-reboot 2>&1)
+    RC=$?
+}
+restarts() { grep -c '^systemctl restart docker$' "$WORK/log"; }
+backups() { find "$ETC" -name 'daemon.json.bak-*' | wc -l; }
+fresh() { rm -f "${ETC:?}"/*; }
+LIMITS='d["log-driver"] == "json-file" and d["log-opts"] == {"max-size": "100m", "max-file": "3"}'
+
+echo "deploy-phase02.sh: no daemon.json"
+fresh; run_phase02
+[ "$RC" = 0 ] || echo "$OUT"
+check "exits 0"                                    test "$RC" = 0
+check "the limits are set"                         json "$CONF" "$LIMITS"
+check "nvidia is the default runtime"              json "$CONF" 'd["default-runtime"] == "nvidia" and "nvidia" in d["runtimes"]'
+
+echo "deploy-phase02.sh: a second run"
+BACKUPS=$(backups); run_phase02
+check "exits 0"                                    test "$RC" = 0
+check "says there is nothing to do"                has "daemon.json already configured"
+check "no new backup"                              test "$(backups)" = "$BACKUPS"
+check "docker restarts for the toolkit only"       test "$(restarts)" = 1
+
+echo "deploy-phase02.sh: the owner's settings"
+fresh
+echo '{"bip": "10.9.0.1/24", "dns": ["9.9.9.9"], "log-opts": {"labels": "a"}, "runtimes": {"other": {"path": "x"}}}' > "$CONF"
+run_phase02
+check "exits 0"                                    test "$RC" = 0
+check "the limits are added"                       json "$CONF" 'd["log-opts"] == {"labels": "a", "max-size": "100m", "max-file": "3"}'
+check "the other settings stay"                    json "$CONF" 'd["bip"] == "10.9.0.1/24" and d["dns"] == ["9.9.9.9"] and "other" in d["runtimes"]'
+check "the previous version is kept"               test "$(backups)" = 1
+check "docker restarts for the new settings"       test "$(restarts)" = 2
+
+echo "deploy-phase02.sh: default-runtime set, no limit (was skipped before)"
+fresh; echo '{"default-runtime": "runc"}' > "$CONF"; run_phase02
+check "the limits are added"                       json "$CONF" "$LIMITS"
+check "the default runtime stays"                  json "$CONF" 'd["default-runtime"] == "runc"'
+
+echo "deploy-phase02.sh: a limit or driver of the owner's"
+fresh; echo '{"default-runtime": "nvidia", "log-opts": {"max-size": "10m"}}' > "$CONF"; run_phase02
+check "their max-size stays"                       json "$CONF" 'd["log-opts"] == {"max-size": "10m"}'
+fresh; echo '{"default-runtime": "nvidia", "log-driver": "journald"}' > "$CONF"; run_phase02
+check "journald gets no json-file options"         json "$CONF" 'd["log-driver"] == "journald" and "log-opts" not in d'
+
+echo "deploy-phase02.sh: daemon.json is not valid JSON"
+fresh; printf '{"bip": "10.9.0.1/24"}\n{}\n' > "$CONF"; cp "$CONF" "$WORK/before"; run_phase02
+check "stops"                                      test "$RC" = 1
+check "says so"                                    has "is not valid, so it was left as it is"
+check "the file is unchanged"                      cmp -s "$CONF" "$WORK/before"
+
+echo "deploy-phase02.sh: docker does not start with the new file"
+fresh; echo '{"bip": "10.9.0.1/24"}' > "$CONF"; run_phase02 STUB_BAD_CONF=1
+check "stops"                                      test "$RC" = 1
+check "says the old file is back"                  has "the old one was put back"
+check "it is"                                      json "$CONF" 'd["bip"] == "10.9.0.1/24" and "log-opts" not in d'
+check "docker is started again with it"            test "$(tail -1 "$WORK/log")" = "systemctl restart docker"
+
+echo "deploy-phase02.sh: containers from before"
+fresh; run_phase02 STUB_CONTAINERS=$'/old json-file \n/new json-file 100m'
+check "warns about the one without a limit"        has "1 container(s) have no log size limit"
+check "names it"                                   grep -qE '⚠.* old$' <<< "$OUT"
+run_phase02 STUB_CONTAINERS=$'/a json-file 100m\n/b journald '
+check "no warning when all have one"               lacks "no log size limit"
+
+# shellcheck source=../lib/docker-logs.sh
+source "$REPO/scripts/lib/docker-logs.sh"
+state() { printf '%s' "$1" > "$WORK/s.json"; docker_log_limit_state "$WORK/s.json"; }
+echo "docker_log_limit_state"
+check "no file"                                    test "$(docker_log_limit_state "$WORK/none.json")" = unlimited
+check "empty file"                                 test "$(state '')" = unlimited
+check "only log-driver (passed the old check)"     test "$(state '{"log-driver": "json-file"}')" = unlimited
+check "max-size"                                   test "$(state '{"log-opts": {"max-size": "100m"}}')" = limited
+check "max-size -1 means no limit"                 test "$(state '{"log-opts": {"max-size": "-1"}}')" = unlimited
+check "another driver"                             test "$(state '{"log-driver": "local"}')" = limited
+check "broken file"                                test "$(state '{')" = unreadable
+
+echo "containers_without_log_limit"
+list() { env PATH="$STUB:$PATH" "$@" bash -c 'source "$0"; containers_without_log_limit' "$REPO/scripts/lib/docker-logs.sh"; }
+check "lists only json-file without a limit"       test "$(list STUB_CONTAINERS=$'/a json-file \n/b json-file 5m\n/c json-file -1\n/d local ' | paste -sd' ')" = "a c"
+check "no containers"                              test -z "$(list X=1)"
+list STUB_DOCKER_DOWN=1 > /dev/null; DOWN_RC=$?
+check "docker down is an error, not an empty list" test "$DOWN_RC" = 1
+
+echo "the audit and the phase 13 check use it"
+for s in security-hardening-audit validate-phase13; do
+    check "$s.sh"                                  grep -q 'docker_log_limit_state /etc/docker/daemon.json' "$REPO/scripts/$s.sh"
+done
+
+echo
+echo "passed: $PASSES  failed: $FAILS"
+[ "$FAILS" = 0 ]
