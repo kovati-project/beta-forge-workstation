@@ -128,7 +128,7 @@ read_targets
 # has only just started still reads as down: give it two scrapes.
 cadvisor_target_pending() {
     # an empty answer is checked here: jq 1.6 exits 0 for `-e` on no input
-    [ -n "$TARGETS" ] &&
+    [[ "$TARGETS" == *[![:space:]]* ]] &&
     jq -e '.data.activeTargets[]? | select(.labels.job == "docker-containers" and .health != "up")' \
         <<< "$TARGETS" > /dev/null 2>&1
 }
@@ -140,7 +140,7 @@ if (( CADVISOR_UP )); then
     done
 fi
 
-if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /dev/null; then
+if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /dev/null; then
     echo "Active targets: $(jq '.data.activeTargets | length' <<< "$TARGETS")"
     echo "Dropped targets: $(jq '.data.droppedTargets | length' <<< "$TARGETS")"
 
@@ -215,7 +215,7 @@ if [ -n "$TARGETS" ] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /d
                 sleep "${PHASE10_SCRAPE_WAIT:-$interval}"
                 read_targets
                 for job in $HEALTHY_DOWN; do
-                    if [ -n "$TARGETS" ] && jq -e --arg job "$job" '.data.activeTargets[]? | select(.labels.job == $job and .health == "up")' \
+                    if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e --arg job "$job" '.data.activeTargets[]? | select(.labels.job == $job and .health == "up")' \
                             <<< "$TARGETS" > /dev/null 2>&1; then
                         echo "  $job: up after the next scrape"
                     else

@@ -544,6 +544,10 @@ for v in installed 1.6; do
     run 10 "${with[@]}"
     check "jq $v, empty first answer: no cAdvisor wait"   test "$(grep -c 'api/v1/targets' "$LOG")" -eq 1
     check "...and said to be unreadable"                  says '✗ Prometheus targets could not be read'
+    printf '  \t ' > "$WWW/targets"
+    run 10 "${with[@]}"
+    check "jq $v, blank first answer: no cAdvisor wait"   test "$(grep -c 'api/v1/targets' "$LOG")" -eq 1
+    check "...and said to be unreadable"                  says '✗ Prometheus targets could not be read'
 done
 rm "$WWW/inspect.vllm-4gpu"
 targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
