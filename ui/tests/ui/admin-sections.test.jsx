@@ -3,7 +3,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { renderPage, settle } from './helpers.jsx';
-import { answer } from './dialogHelpers.jsx';
+import { answer, notices } from './dialogHelpers.jsx';
 import { createMockApi, error } from '../../tools/mock-api/index.js';
 
 const click = async (api, el) => {
@@ -210,7 +210,7 @@ describe('Admin > Users: editing', () => {
     [`PATCH /api/admin/users/${stored.pk}`]: (req) => {
       sent.push(req.body);
       const { groups, ...fields } = req.body;
-      return { ...stored, ...fields, group_names: groups };
+      return { ...stored, ...fields, group_names: groups ?? stored.group_names };
     },
   });
   const edit = (api, rowOf, name) => click(api, within(rowOf(name)).getByRole('button', { name: 'Edit' }));
@@ -223,17 +223,110 @@ describe('Admin > Users: editing', () => {
     expect(view.getByRole('checkbox', { name: 'Active' }).checked).toBe(false);
     await type(view.getByLabelText('Email'), 'new@example.org');
     await click(api, view.getByRole('button', { name: 'Save' }));
-    expect(sent).toEqual([{ email: 'new@example.org', name: 'ANA', is_active: false, groups: [] }]);
+    expect(sent).toEqual([{ email: 'new@example.org' }]);
+    expect(rowOf('ana deactivated')).toBeTruthy();
   });
 
-  it('an emptied name is left as it is, not sent', async () => {
+  it('an emptied name is left as it is: with nothing else changed, nothing is sent', async () => {
     const ana = user(7, 'ana');
     const sent = [];
     const { api, view, rowOf } = await open('users', { ...usersAre(ana), ...patching(ana, sent) });
     await edit(api, rowOf, 'ana');
     await type(view.getByLabelText('Name'), '');
     await click(api, view.getByRole('button', { name: 'Save' }));
-    expect(sent).toEqual([{ email: 'ana@example.org', is_active: true, groups: [] }]);
+    expect(sent).toEqual([]);
+    expect(view.queryByLabelText('Name')).toBeNull();
+    expect(notices()).toEqual(['Nothing to save for ana.']);
+  });
+
+  it.each([
+    ['the email emptied', async (view) => type(view.getByLabelText('Email'), ''), { email: '' }],
+    ['the name', async (view) => type(view.getByLabelText('Name'), 'Ana B'), { name: 'Ana B' }],
+    ['Active', async (view) => fireEvent.click(view.getByRole('checkbox', { name: 'Active' })), { is_active: false }],
+    ['the last group removed', async (view) => fireEvent.click(view.getByRole('checkbox', { name: /^users/ })), { groups: [] }],
+  ])('sends only what was changed: %s', async (_, change, body) => {
+    const ana = user(7, 'ana', { group_names: ['users'] });
+    const sent = [];
+    const { api, view, rowOf } = await open('users', { ...usersAre(ana), ...patching(ana, sent) });
+    await edit(api, rowOf, 'ana');
+    await change(view);
+    await click(api, view.getByRole('button', { name: 'Save' }));
+    expect(sent).toEqual([body]);
+  });
+
+  it('groups picked in another order are not a change', async () => {
+    const ana = user(7, 'ana', { group_names: ['authentik Admins', 'users'] });
+    const sent = [];
+    const { api, view, rowOf } = await open('users', { ...usersAre(ana), ...patching(ana, sent) });
+    await edit(api, rowOf, 'ana');
+    const box = () => view.getByRole('checkbox', { name: /^authentik Admins/ });
+    await act(async () => { fireEvent.click(box()); });
+    await act(async () => { fireEvent.click(box()); });
+    await click(api, view.getByRole('button', { name: 'Save' }));
+    expect(sent).toEqual([]);
+  });
+
+  // The API writes the fields first, then one group at a time: a failed save may be
+  // stored in part, so the values put back must be sent, not taken for "no change".
+  it.each([['in the same form', false], ['in a form opened again', true]])(
+    'after a failed save, values put back are sent: %s', async (_, reopen) => {
+      const ana = user(7, 'ana', { group_names: [] });
+      const sent = [];
+      const { api, view, rowOf } = await open('users', { ...usersAre(ana),
+        'PATCH /api/admin/users/7': (req) => { sent.push(req.body); return sent.length === 1 ? error(502, 'half done') : ana; } });
+      const save = () => click(api, view.getByRole('button', { name: 'Save' }));
+      const group = () => act(async () => { fireEvent.click(view.getByRole('checkbox', { name: /^users/ })); });
+      await edit(api, rowOf, 'ana');
+      await type(view.getByLabelText('Email'), 'new@example.org');
+      await group();
+      await save();
+      if (reopen) {
+        await click(api, within(rowOf('ana')).getByRole('button', { name: 'Cancel' }));
+        await edit(api, rowOf, 'ana');
+      } else {
+        await type(view.getByLabelText('Email'), 'ana@example.org');
+        await group();
+      }
+      await save();
+      expect(sent).toEqual([
+        { email: 'new@example.org', groups: ['users'] }, { email: 'ana@example.org', groups: [] },
+      ]);
+      await edit(api, rowOf, 'ana');
+      await save();
+      expect(sent).toHaveLength(2);
+    });
+
+  it('a failed save of one user adds nothing to the save of another', async () => {
+    const bo = user(8, 'bo');
+    const sent = [];
+    const { api, view, rowOf } = await open('users', { ...usersAre(user(7, 'ana'), bo), ...patching(bo, sent),
+      'PATCH /api/admin/users/7': () => error(502, 'half done') });
+    const save = () => click(api, view.getByRole('button', { name: 'Save' }));
+    await edit(api, rowOf, 'ana');
+    await type(view.getByLabelText('Email'), 'new@example.org');
+    await save();
+    await edit(api, rowOf, 'bo');
+    await type(view.getByLabelText('Name'), 'Bo B');
+    await save();
+    expect(sent).toEqual([{ name: 'Bo B' }]);
+  });
+
+  it('a failed save is not forgotten when a later one fails before it is put back', async () => {
+    const ana = user(7, 'ana');
+    const sent = [];
+    const { api, view, rowOf } = await open('users', { ...usersAre(ana),
+      'PATCH /api/admin/users/7': (req) => { sent.push(req.body); return error(502, 'half done'); } });
+    const save = () => click(api, view.getByRole('button', { name: 'Save' }));
+    await edit(api, rowOf, 'ana');
+    await type(view.getByLabelText('Email'), 'new@example.org');
+    await save();
+    await type(view.getByLabelText('Email'), 'ana@example.org');
+    await type(view.getByLabelText('Name'), 'Ana B');
+    await save();
+    await save();
+    expect(sent.slice(1)).toEqual([
+      { email: 'ana@example.org', name: 'Ana B' }, { email: 'ana@example.org', name: 'Ana B' },
+    ]);
   });
 
   it('Cancel sends nothing, and the form opens with the stored values again', async () => {
