@@ -194,7 +194,7 @@ These steps cannot be automated — visit each URL after `deploy-all.sh` complet
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `https://ai.local/n8n/` | Complete first-run owner setup at once (needs the hosts entry, see the main README) |
 | Langfuse | `https://langfuse.ai.local` | Create the first account; sign-up is off by default ([how](../docs/runbooks/caddy-subpaths.md#langfuse-accounts)) |
-| Grafana | `http://<WORKSTATION_HOST>:3001` | Nothing required: the GPU (12239) and host (1860) dashboards are provisioned in the Kovati folder; import 893 if you want per-container panels |
+| Grafana | `http://<WORKSTATION_HOST>:3001` | Nothing required: the GPU (12239), host (1860) and vLLM dashboards are provisioned in the Kovati folder; import 893 if you want per-container panels |
 
 ---
 

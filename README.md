@@ -336,7 +336,7 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `https://ai.local/n8n/` | Complete owner setup at once (needs the hosts entry below) |
 | Langfuse | `https://langfuse.ai.local` | Create the first account: sign-up is off by default, [open it first](docs/runbooks/caddy-subpaths.md#langfuse-accounts) (needs the hosts entry below) |
-| Grafana | `https://ai.local/grafana/` (port 3001 redirects there; needs the hosts entry below) | The GPU (12239) and Node Exporter Full (1860) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
+| Grafana | `https://ai.local/grafana/` (port 3001 redirects there; needs the hosts entry below) | The GPU (12239), Node Exporter Full (1860) and [vLLM](docs/runbooks/metrics.md#vllm-dashboard) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
 | Authentik | `https://auth.ai.local/if/admin/` | Set the embedded outpost's `authentik_host` to `https://auth.ai.local/` so the SSO login stays on HTTPS ([runbook](docs/runbooks/authentik-https.md)) |
 
 Clients reach the proxied services through Caddy by name. Add the names to the
