@@ -104,6 +104,30 @@ describe('Settings > Secrets', () => {
       'Rotation incomplete (not rotated: POSTGRES_PASSWORD, MCP_AUTH_TOKEN; '
       + `POSTGRES_PASSWORD: ${uncertain}; MCP_AUTH_TOKEN: ${other}).`);
   });
+
+  it('Rotate All says a reason that several keys share only once', async () => {
+    const shared = 'A write of docker/.env did not finish, so it may be cut short or empty';
+    const own = 'Secret rotation failed; see the loadout-manager log for the reason';
+    const { container, api } = await renderPage('/settings', {
+      overrides: {
+        'POST /api/secrets/rotate-all': () => ({
+          status: 'partial',
+          failed: [
+            { key: 'POSTGRES_PASSWORD', detail: shared },
+            { key: 'MCP_AUTH_TOKEN', detail: own },
+            { key: 'WEBUI_SECRET_KEY', detail: shared },
+          ],
+          services: [],
+        }),
+      },
+    });
+    await click(api, within(secrets(container)).getByRole('button', { name: 'Rotate All Secrets' }));
+    await typeInDialog('rotate all');
+    await answer(api, 'Rotate All');
+    expect(within(secrets(container)).getByRole('alert').textContent).toBe(
+      'Rotation incomplete (not rotated: POSTGRES_PASSWORD, MCP_AUTH_TOKEN, WEBUI_SECRET_KEY; '
+      + `POSTGRES_PASSWORD, WEBUI_SECRET_KEY: ${shared}; MCP_AUTH_TOKEN: ${own}).`);
+  });
 });
 
 describe('Settings > Configuration', () => {
