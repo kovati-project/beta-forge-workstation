@@ -94,9 +94,10 @@ echo ""
 echo "--- [5] NVLink link status (4 links expected per GPU) ---"
 EXPECTED_LINKS=4
 # scripts/check-nvlink.sh does the count (one parse for this script and
-# deploy-phase02.sh). Found relative to this file, not the working directory;
-# install-nvidia.sh says to run this as `bash verify-drivers.sh` from here.
-NVLINK_CHECK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../scripts/check-nvlink.sh"
+# deploy-phase02.sh). Found relative to this file (the real one, if it was started
+# through a symlink), not the working directory; install-nvidia.sh says to run this
+# as `bash verify-drivers.sh` from here.
+NVLINK_CHECK="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/check-nvlink.sh"
 if [[ ! -f "$NVLINK_CHECK" ]]; then
     fail "NVLink not checked: $NVLINK_CHECK not found. This script runs scripts/check-nvlink.sh from the same checkout; run it from a checkout of the repository, not a lone copy."
 else

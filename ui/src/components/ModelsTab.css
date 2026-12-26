@@ -4,32 +4,6 @@
   gap: 16px;
 }
 
-.pull-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.pull-input-group {
-  display: flex;
-  gap: 8px;
-}
-
-.pull-input-group input {
-  flex: 1;
-  background-color: var(--surface2);
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 8px 10px;
-  font-size: var(--fs-sm);
-  color: var(--text);
-}
-
-.pull-input-group input:focus {
-  outline: none;
-  border-color: var(--cyan);
-}
-
 .models-table {
   width: 100%;
   border-collapse: collapse;
@@ -154,7 +128,7 @@
 
 .slot-select {
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 4px 6px;
   font-size: var(--fs-xs);
@@ -191,7 +165,7 @@
 
 .dl-field input {
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 8px 10px;
   font-size: var(--fs-sm);
@@ -262,7 +236,7 @@
   flex: 1;
   min-width: 180px;
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 8px 10px;
   font-size: var(--fs-sm);
@@ -373,7 +347,7 @@
 .register-name {
   width: 140px;
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 4px 6px;
   font-size: var(--fs-xs);

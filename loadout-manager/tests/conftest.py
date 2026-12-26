@@ -83,8 +83,15 @@ def pytest_addoption(parser):
                           "or seed:N (repeat a shuffle)")
 
 
+@pytest.hookimpl(optionalhook=True)     # pytest-xdist's hook
+def pytest_configure_node(node):
+    # every worker (-n) has to collect in the same order: hand it the one drawn here
+    node.workerinput["test_order"] = node.config._test_order
+
+
 def pytest_configure(config):
-    order = config.getoption("--order", default="default")
+    order = getattr(config, "workerinput", {}).get("test_order") \
+        or config.getoption("--order", default="default")
     if order == "random":
         order = f"seed:{random.randrange(1_000_000)}"
     if order not in ("default", "reverse") and not (order.startswith("seed:") and order[5:].isdigit()):
@@ -366,6 +373,23 @@ class FakeDocker:
         self.rules.append(rule)
 
 
+def _running_via(fake):
+    """api.runtime.running_names answered by FakeDocker, so that one set of rules
+    says what runs: the SDK list is recorded and ruled as the command
+    `docker ps --filter status=running`. test_status_running_services.py covers the
+    real function."""
+    def running_names(timeout):
+        from api import runtime
+        try:
+            out = fake(["docker", "ps", "--format", "{{.Names}}", "--filter", "status=running"])
+        except Exception as e:
+            raise runtime.DockerUnavailable(str(e))
+        if out.returncode != 0:
+            raise runtime.DockerUnavailable(out.stderr)
+        return set(out.stdout.split())
+    return running_names
+
+
 class FakeWS:
     """Stand-in for a connected /ws client; records pushed state events."""
 
@@ -625,6 +649,7 @@ def lm(main_module, monkeypatch, tmp_path):
     docker = FakeDocker(main)
     monkeypatch.setattr(main.subprocess, "run", docker)
     monkeypatch.setattr(main.switch_steps, "_run_in_group", docker)     # the switch's compose calls
+    monkeypatch.setattr(main.runtime, "running_names", _running_via(docker))     # /status
     monkeypatch.setattr(asyncio, "create_subprocess_exec",
                         _no_real_docker(asyncio.create_subprocess_exec))
     # Per test: an endpoint that writes docker/.env (generate-secrets, a config

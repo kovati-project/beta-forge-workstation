@@ -77,7 +77,7 @@ After=docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=$PROJECT_DIR
-ExecStart=/usr/bin/bash $PROJECT_DIR/scripts/backup.sh $MODE
+ExecStart=/usr/bin/bash "$PROJECT_DIR/scripts/backup.sh" $MODE
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7

@@ -177,36 +177,23 @@ def test_set_env_values_puts_the_file_back_when_the_write_fails(tmp_path, monkey
     from api import envfile
     path = tmp_path / ".env"
     path.write_text("A=1\nB=2\n")
-    real_open = open
+    real_write, inode = envfile.os.write, path.stat().st_ino
     state = {"first": True}
 
-    def flaky_open(p, mode="r", *a, **k):
-        f = real_open(p, mode, *a, **k)
-        if str(p) == str(path) and mode == "r+" and state["first"]:
+    def flaky_write(fd, data):
+        if envfile.os.fstat(fd).st_ino == inode and state["first"]:
             state["first"] = False
-            real_write = f.write
+            real_write(fd, b"XXX")                  # damaged, then the disk "fills"
+            raise OSError("no space left on device")
+        return real_write(fd, data)
 
-            class W:
-                def __getattr__(self, n):
-                    return getattr(f, n)
-
-                def __enter__(self):
-                    return self
-
-                def __exit__(self, *e):
-                    f.close()
-
-                def write(self, data):
-                    real_write(data[:3])          # damaged, then the disk "fills"
-                    raise OSError("no space left on device")
-            return W()
-        return f
-
-    monkeypatch.setattr("builtins.open", flaky_open)
+    monkeypatch.setattr(envfile.os, "write", flaky_write)
     with pytest.raises(OSError):
         envfile.set_env_values(path, {"A": "changed"})
     monkeypatch.undo()
+    assert not state["first"]
     assert path.read_text() == "A=1\nB=2\n"
+    assert list(tmp_path.iterdir()) == [path]       # no copy left: nothing is pending
 
 
 # ── vector collection delete (UI-1) ─────────────────────────────────────────

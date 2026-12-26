@@ -16,7 +16,8 @@
 # Who starts what before its dependents:
 #   up_keeping_databases  every database and Redis of the file that is not running; a
 #                         missing one is created. Used by start-all.sh and the deploy
-#                         phases, for the storage and auth stacks (nothing boots Dify).
+#                         phases, for the storage and auth stacks; start-all.sh also
+#                         for Dify's services when DIFY_AT_BOOT=true.
 #   update.sh             (its own loop, with wait_for_services and blocked_by) the
 #                         ones with a container that are running, started by a boot,
 #                         or needed by a long-running service it applies (so a stopped
@@ -193,17 +194,22 @@ blocked_by() {
     echo "$out"
 }
 
-# up_keeping_databases <compose file>: `up -d` on the file's default services, except
-# that a database container is only created when it is missing and started when it is
+# up_keeping_databases <compose file> [<prefix>]: `up -d` on the file's default
+# services (with <prefix>, only those whose name starts with it), except that a
+# database container is only created when it is missing and started when it is
 # stopped, never recreated (#233, #406). update.sh leaves a new database image or
 # definition for the operator to apply after a backup; a start must not do it instead.
 # Redis (WAIT_ONLY_SERVICES) is brought up like any service, but ahead of the rest.
 # When one of either does not get healthy, the services that depend on it are not started.
+# Among the services named on one `up`, compose still waits for their depends_on
+# conditions, --no-deps or not (Dify: dify-api healthy before worker, beat and web).
 up_keeping_databases() {
     local file="$1" full="$REPO_ROOT/docker/$1" all svc container why
     local -a kept_dbs=() new_dbs=() wait_only=() with_init=() others=() start_init=() start=()
     UNHEALTHY_DBS=""
     all=$(docker compose -f "$full" config --services) || return 1
+    # no match fails: an empty list must not pass as "nothing to start"
+    [[ -z "${2:-}" ]] || all=$(grep -- "^$2" <<< "$all") || return 1
     for svc in $all; do
         if service_disabled "$svc"; then
             log_step "  $svc is in DISABLED_SERVICES; not starting it."

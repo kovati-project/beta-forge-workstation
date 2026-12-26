@@ -119,7 +119,7 @@
   width: 100%;
   padding: 0.6rem;
   background: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 4px;
   color: var(--text);
   font-family: 'JetBrains Mono', monospace;

@@ -28,7 +28,7 @@ Compared with the loadout-manager routes in `loadout-manager/main.py` and `loado
 Not built:
 
 - Training job start, stop and export, and the Axolotl config template: the routes answer 501 (#267 made the UI say so). No open issue to build them.
-- `POST /api/storage/upload`: no route, although `ui/src/components/DatasetsTab.jsx` still posts to it. A known gap in `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
+- `POST /api/storage/upload`: no route, and the Datasets tab no longer shows an upload control (removed in #709).
 - `PATCH /api/network/routes/{service}`: Caddy routes are read-only (#171). No issue.
 
 ---
@@ -381,7 +381,7 @@ async def list_bucket(bucket: str, prefix: str = ""):
     return [{"name": o.object_name, "size": o.size, "modified": o.last_modified} for o in objects]
 ```
 
-### `POST /api/storage/upload` **[Not built]** known gap in `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
+### `POST /api/storage/upload` **[Not built]** no upload control in the Datasets tab (removed in #709).
 
 Multipart upload via `python-multipart`. Streams directly to MinIO using `put_object`.
 
