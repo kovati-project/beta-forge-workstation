@@ -46,6 +46,7 @@ main API's exception handlers are not used here.
   503 no_active_model     no loadout, or none with a running vLLM chat server
   503 model_not_ready     the server is not answering yet (vLLM still loading)
   404 model_not_found     a `model` the active loadout does not serve
+  404 not_found           not a plain /v1 path
   413 request_too_large   body over LLM_PROXY_MAX_BODY_BYTES
   504 upstream_timeout    no byte from vLLM within LLM_PROXY_READ_TIMEOUT
 
@@ -59,9 +60,11 @@ import hmac
 import json
 import logging
 import os
+import re
 import socket
 import time
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, Request
@@ -443,10 +446,24 @@ def _bad_key(request: Request) -> JSONResponse:
                         "invalid_api_key")
 
 
+# Only plain /v1 paths are forwarded; the same pattern as configs/caddy/Caddyfile.security.
+_PLAIN_V1_PATH = re.compile(r"^/v1(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)*/?([?].*)?$")
+
+
+def _plain_v1_path(request: Request) -> bool:
+    """Judged on the path as sent (raw_path). ASGI allows a server to leave that
+    out; the decoded path, quoted again, is checked instead."""
+    raw = request.scope.get("raw_path")
+    sent = raw.decode("latin-1") if raw else quote(request.scope["path"])
+    return _PLAIN_V1_PATH.fullmatch(sent) is not None
+
+
 @app.api_route("/v1/{path:path}", methods=["GET", "POST"])
 async def forward(path: str, request: Request):
     if not _authorized(request):
         return _bad_key(request)
+    if not _plain_v1_path(request):
+        return openai_error(404, "Unknown path: only plain /v1 paths are accepted.", "not_found")
     try:
         body = await _read_body(request) if request.method == "POST" else b""
         model = None
