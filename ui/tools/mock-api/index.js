@@ -212,13 +212,18 @@ const ROUTES = [
   ['POST', '/api/models/vllm/download/cancel', () => error(409, 'No download is in progress')],
   ['DELETE', '/api/models/vllm/incomplete/:name', (r) => no.refuseDeleteIncomplete(r.params.name)
     ?? { status: 'deleted', name: r.params.name }],
-  ['POST', '/api/models/local/register', (r) => no.refuseRegister(r.body) ?? { name: r.body?.name, status: 'registered' }],
+  ['POST', '/api/models/local/register', (r) => no.refuseRegister(r.body) ?? {
+    name: r.body?.name, status: 'registered', path: r.body?.path,
+    warning: 'vLLM cannot load this model: the vLLM containers mount only /data/models/vllm. '
+      + 'Remove the link to it first, if there is one (a registered model is a link), '
+      + 'then move the model folder under /data/models/vllm and load it',
+  }],
   ['POST', '/api/models/load-lora', () => error(501, 'Loading a LoRA is not implemented')],
   ['GET', '/api/storage/summary', () => d.storageSummary(),
     () => ({ partitions: [], collections: { minio: [], qdrant: [], postgres: [], filesystem: [] } })],
   ['GET', '/api/storage/detail', (r) => no.refuseStorageDetail(r.query.get('type'), r.query.get('name'))
     ?? d.storageDetail(r.query.get('type'), r.query.get('name'))],
-  ['GET', '/api/storage/buckets', () => ({ buckets: [{ name: 'datasets', size: 4294967296, created: '2026-09-01T00:00:00' }] }), () => ({ buckets: [] })],
+  ['GET', '/api/storage/buckets', () => ({ buckets: [{ name: 'datasets', size: 4294967296, created: '2026-09-01T00:00:00+00:00' }] }), () => ({ buckets: [] })],
   ['GET', '/api/storage/list', () => ({ files: [{ name: 'train.jsonl', size: 1288490188, is_dir: false, modified: 1763632800 }], path: '/data/datasets/text/formatted' }),
     () => ({ files: [], path: '/data/datasets/text/formatted' })],
   ['GET', '/api/storage/preview', (r) => ({ path: r.query.get('path'), lines: ['{"text": "hello"}'], total_lines: 1 })],

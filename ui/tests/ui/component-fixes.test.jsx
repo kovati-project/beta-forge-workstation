@@ -159,7 +159,7 @@ describe('Resources > Models', () => {
     const row = [...container.querySelectorAll('.models-table tr')]
       .find((r) => r.textContent.includes('huihui-qwen3-coder') && r.querySelector('.load-row'));
     await click(api, row.querySelector('.load-row button'));
-    expect(openDialog().textContent).toMatch(/Pair A is serving qwen3\.8-27b/);
+    expect(openDialog().textContent).toMatch(/Pair A is set to qwen3\.8-27b/);
     await confirmIfAsked(api, { yes: false });
     expect(api.callsTo('/api/models/vllm/activate', 'POST')).toHaveLength(0);
   });
