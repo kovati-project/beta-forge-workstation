@@ -114,24 +114,14 @@ def test_missing_or_empty_key_file_is_a_fresh_install(lm, keys, caplog, content)
 
 
 # ── docker/.env that cannot be read ──────────────────────────────────────────
-
-def _access(env, monkeypatch):
-    from api import access
-    monkeypatch.setattr(access, "ENV_FILE", env)
-    return access._setting("LOADOUT_TEST_SETTING", "fallback"), "fallback"
-
+# Access settings (api/access.py, the LLM endpoint's keys) fail closed instead:
+# tests/test_env_unavailable.py.
 
 def _admin(env, monkeypatch):
     from api import admin
     monkeypatch.setenv("ENV_FILE", str(env))
     monkeypatch.setattr(admin, "AUTHENTIK_TOKEN", "from-start")
     return admin._token(), "from-start"
-
-
-def _llm_proxy(env, monkeypatch):
-    from api import access, llm_proxy
-    monkeypatch.setattr(access, "ENV_FILE", env)
-    return llm_proxy._setting("LOADOUT_TEST_SETTING"), ""
 
 
 def _mcp(env, monkeypatch):
@@ -163,8 +153,7 @@ def _operations(env, monkeypatch):
     return operations._workstation_host(), "from-start"
 
 
-@pytest.mark.parametrize("read", [_access, _admin, _llm_proxy, _mcp, _models, _traces,
-                                  _operations])
+@pytest.mark.parametrize("read", [_admin, _mcp, _models, _traces, _operations])
 def test_unreadable_env_file_is_logged_once(lm, monkeypatch, tmp_path, caplog, read):
     for var in ("LOADOUT_TEST_SETTING", "HF_TOKEN", "HUGGINGFACE_TOKEN", "MCP_AUTH_TOKEN"):
         monkeypatch.delenv(var, raising=False)
