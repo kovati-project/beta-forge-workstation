@@ -14,6 +14,10 @@
 #               paused): update.sh leaves it alone, so there is nothing to
 #               compare. One still in use is checked like any other, as
 #               update.sh still updates it (opting out stops nothing)
+#   NOT-CHECKED could not be compared: a compose file does not render (`docker
+#               compose config` fails), or `docker ps` failed. A container that
+#               no rendered file declares for its project is listed this way too
+#               while a file does not render, as it may belong to that file
 #
 # The hash depends on the project directory: the same file run from
 # /home/kasemo/share/... and from /srv/src/... resolves relative bind mounts to
@@ -31,9 +35,9 @@
 # It reports an unfinished write of the env file (FILE.bak-write-*): the deploy
 # scripts start nothing until that is resolved.
 #
-# Exit status: 0 if no vLLM container would be recreated, nothing is in MISMATCH,
-# no role a service logs in with is STALE and no write is unfinished, 1 otherwise,
-# 2 on usage errors.
+# Exit status: 0 if no vLLM container would be recreated, nothing is in MISMATCH
+# or NOT-CHECKED, no role a service logs in with is STALE and no write is
+# unfinished, 1 otherwise, 2 on usage errors.
 #
 # Usage: bash scripts/predeploy-check.sh [--env-file FILE] [--all]
 #   --env-file  env file for interpolation (default docker/.env; must be
@@ -51,7 +55,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --env-file) ENV_FILE="$2"; shift 2 ;;
         --all)      SHOW_ALL=1; shift ;;
-        -h|--help)  sed -n '2,41p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '2,45p' "$0"; exit 0 ;;
         *)          echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -85,14 +89,21 @@ source "$REPO_ROOT/scripts/lib/optional-services.sh"   # service_disabled, OPTIO
 # compose.auth.yml and compose.storage.yml have a "postgres"), so a container
 # is matched by its project first.
 declare -A FILE_OF FILE_OF_PS PROJECT_OF
+not_rendered=""
 for f in "$COMPOSE_DIR"/compose.*.yml; do
     b="$(basename "$f")"
-    if ! services="$(dc -f "$f" --profile '*' config --services 2>/dev/null)"; then
-        echo "warning: $b does not render; its services are reported NOT-IN-REPO" >&2
+    # compose's own error is dropped: it can quote values from the env file.
+    if ! services="$(dc -f "$f" --profile '*' config --services 2>/dev/null)" ||
+       ! declared="$(dc -f "$f" config --format json 2>/dev/null \
+           | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)"; then
+        printf 'NOT-CHECKED: docker/%s does not render, so its containers cannot be compared.\n' "$b"
+        printf "  see why: docker compose --env-file %q -f %q --profile '*' config --quiet\n" "$ENV_FILE" "$f"
+        printf '  (that error can quote values from the env file: do not paste it anywhere)\n\n'
+        not_rendered="${not_rendered:+$not_rendered, }$b"
+        bad=1
         continue
     fi
-    PROJECT_OF[$b]="$(dc -f "$f" config --format json 2>/dev/null \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))')"
+    PROJECT_OF[$b]="$declared"
     while read -r s; do
         [[ -z "$s" ]] && continue
         FILE_OF[$s]="$b"
@@ -100,11 +111,25 @@ for f in "$COMPOSE_DIR"/compose.*.yml; do
     done <<<"$services"
 done
 
-printf '%-12s %-22s %-16s %s\n' STATUS CONTAINER PROJECT NOTE
 fmt='{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.config-hash"}}|{{.State}}'
+# Not read through <(...): that would hide a failed `docker ps` as "no containers".
+if ! containers="$(docker ps -a --format "$fmt" | sort -t'|' -k2,2 -k1,1)"; then
+    printf 'NOT-CHECKED: cannot list containers (docker ps failed), so none were compared.\n\n'
+    containers=""
+    bad=1
+fi
+
+printf '%-12s %-22s %-16s %s\n' STATUS CONTAINER PROJECT NOTE
 while IFS='|' read -r name project service wd hash cstate; do
     [[ -z "$project" || -z "$service" ]] && continue      # not a compose container
-    file="${FILE_OF_PS[$project/$service]:-${FILE_OF[$service]:-}}"
+    file="${FILE_OF_PS[$project/$service]:-}"
+    # Its own file may be one that did not render: matching a same-named service of
+    # another file would report a MISMATCH and say to remove the container.
+    if [[ -z "$file" && -n "$not_rendered" ]]; then
+        printf '%-12s %-22s %-16s %s\n' NOT-CHECKED "$name" "$project" "($cstate) may belong to a file that does not render: $not_rendered"
+        continue
+    fi
+    [[ -n "$file" ]] || file="${FILE_OF[$service]:-}"
     if [[ -z "$file" ]]; then
         printf '%-12s %-22s %-16s %s\n' NOT-IN-REPO "$name" "$project" "($cstate) no compose file defines '$service'"
         continue
@@ -131,8 +156,12 @@ while IFS='|' read -r name project service wd hash cstate; do
         [[ "$name" == vllm-* ]] && bad=1
         continue
     fi
-    new="$(dc -p "$project" --project-directory "$wd" -f "$COMPOSE_DIR/$file" \
-               --profile '*' config --hash "$service" 2>/dev/null | awk '{print $2}')"
+    if ! new="$(dc -p "$project" --project-directory "$wd" -f "$COMPOSE_DIR/$file" \
+               --profile '*' config --hash "$service" 2>/dev/null | awk '{print $2}')"; then
+        printf '%-12s %-22s %-16s %s\n' NOT-CHECKED "$name" "$project" "$file does not render with --project-directory $wd"
+        bad=1
+        continue
+    fi
     if [[ "$new" == "$hash" ]]; then
         [[ $SHOW_ALL == 1 ]] && printf '%-12s %-22s %-16s %s\n' unchanged "$name" "$project" "$file"
     else
@@ -141,7 +170,7 @@ while IFS='|' read -r name project service wd hash cstate; do
         (( opted_out )) && note="$note  (in DISABLED_SERVICES but $cstate: update.sh still updates it)"
         printf '%-12s %-22s %-16s %s\n' RECREATE "$name" "$project" "$note"
     fi
-done < <(docker ps -a --format "$fmt" | sort -t'|' -k2,2 -k1,1)
+done <<<"$containers"
 
 echo
 echo "Keys in docker/.env.example missing from $(basename "$ENV_FILE") (names only):"

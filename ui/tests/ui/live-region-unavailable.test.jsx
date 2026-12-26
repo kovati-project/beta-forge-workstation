@@ -392,7 +392,7 @@ describe('a section replaced by a Refresh', () => {
     });
     const history = container.querySelector('.rh');
     const ranges = history.querySelectorAll('.rh-range-btn');
-    const pick = ranges[index].getAttribute('aria-checked') === 'true' ? ranges[0] : ranges[index];
+    const pick = ranges[index].getAttribute('aria-pressed') === 'true' ? ranges[0] : ranges[index];
     state.down = true;
     await click(api, pick);
     const [first] = alerts(history);
@@ -417,7 +417,7 @@ describe('a section replaced by a Refresh', () => {
     });
     const history = container.querySelector('.rh');
     const ranges = [...history.querySelectorAll('.rh-range-btn')];
-    const [a, b] = ranges.filter((r) => r.getAttribute('aria-checked') !== 'true');
+    const [a, b] = ranges.filter((r) => r.getAttribute('aria-pressed') !== 'true');
     const roles = () => announced(history).map((el) => el.getAttribute('role'));
     return { api, history, gpuState, a, b, roles };
   };
@@ -485,7 +485,7 @@ describe('a section replaced by a Refresh', () => {
     });
     const history = container.querySelector('.rh');
     const ranges = [...history.querySelectorAll('.rh-range-btn')];
-    const first = ranges.find((r) => r.getAttribute('aria-checked') === 'true');
+    const first = ranges.find((r) => r.getAttribute('aria-pressed') === 'true');
     const other = ranges.find((r) => r !== first);
     // Every alert element that appeared, and what it first said.
     const raised = new Map();
@@ -556,7 +556,7 @@ describe('a section replaced by a Refresh', () => {
     const { container, api } = await renderPage('/monitor', { overrides });
     const history = container.querySelector('.rh');
     const ranges = [...history.querySelectorAll('.rh-range-btn')];
-    const [a, b] = ranges.filter((r) => r.getAttribute('aria-checked') !== 'true');
+    const [a, b] = ranges.filter((r) => r.getAttribute('aria-pressed') !== 'true');
     state.down = true;
     await click(api, a);
     expect(alerts(history)).toHaveLength(1);

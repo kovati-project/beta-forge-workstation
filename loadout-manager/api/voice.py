@@ -295,7 +295,8 @@ async def list_models():
 # transcription that worked shows a loaded model.
 #
 #   1. GET /api/ps every CHECK_TTL_SECONDS. Never loads a model. It fails ->
-#      degraded.
+#      degraded. An answer that is not an object with a list of models says
+#      nothing: undecided, but a failure already known stands.
 #   2. A real transcription of 0.5 s of silence only when /api/ps lists a model.
 #      After a success it runs at most once per PROBE_TTL_SECONDS, longer than
 #      the model TTL, so a healthy probe alone cannot keep the model resident
@@ -326,6 +327,7 @@ BLOCK_BUDGET_SECONDS = 2.0
 PENDING = (None, "whisper probe pending")
 # Two verdicts the watch (api/whisper_watch.py) tells apart from the others.
 PS_TIMED_OUT = (None, "whisper /api/ps timed out")
+PS_INVALID = (None, "whisper /api/ps returned an invalid response")
 PROBE_DROPPED = "transcription probe failed"   # no HTTP answer at all
 
 _probe_cache: dict = {"at": 0.0, "result": None}          # last check() result, any outcome
@@ -522,9 +524,16 @@ async def _models_loaded(client: httpx.AsyncClient):
         logger.error("whisper /api/ps failed: HTTP %s: %s", resp.status_code, resp.text[:120])
         return 0, (False, f"whisper /api/ps failed: HTTP {resp.status_code}")
     try:
-        listed = len(resp.json().get("models") or [])
-    except ValueError:
-        return 0, (None, "whisper /api/ps returned invalid JSON")
+        body = resp.json()
+    except (ValueError, RecursionError):
+        body = None
+    # As /voice/models reads it: no "models" key is none loaded, any other
+    # shape is not an answer (a text would be counted by its length).
+    models = body.get("models", []) if isinstance(body, dict) else None
+    if not isinstance(models, list):
+        _invalid("Whisper", resp)  # for its log line
+        return 0, PS_INVALID
+    listed = len(models)
     if not listed:  # unloaded: what a success showed is over, the next load is new
         _probe["worked_at"] = None
         if _transcription["result"] and _transcription["result"][0]:
@@ -556,9 +565,11 @@ async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], 
 async def _check() -> Tuple[Optional[bool], str]:
     async with httpx.AsyncClient() as client:
         listed, verdict = await _models_loaded(client)
+    broken = fault("load") or fault("memory")
+    if verdict == PS_INVALID and model_fault():
+        return False, broken or _transcription["result"][1]
     if verdict is not None:
         return verdict
-    broken = fault("load") or fault("memory")
     if broken and not listed:  # seen after any outcome still cached
         return False, broken
     if _fresh(_transcription, _transcription["ttl"], _now()):

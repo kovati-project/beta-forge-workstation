@@ -805,7 +805,7 @@ async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
         raise AssistantUnavailable(f"{shown} returned HTTP {r.status_code}")
     try:
         # only text: anything else would be walked again when it is returned
-        return [m["id"] for m in r.json().get("data", [])
+        return [providers.well_formed(m["id"]) for m in r.json().get("data", [])
                 if isinstance(m.get("id"), str) and m["id"]]
     except Exception:
         raise AssistantUnavailable(f"{shown} returned an unexpected body")
@@ -836,7 +836,8 @@ async def discover_local(timeout: float = 2.0) -> List[Dict]:
                 r = await c.get(url + "/v1/models")
                 if r.status_code == 200:
                     entry["reachable"] = True
-                    entry["models"] = [m["id"] for m in r.json().get("data", [])
+                    entry["models"] = [providers.well_formed(m["id"])
+                                       for m in r.json().get("data", [])
                                        if isinstance(m.get("id"), str)]
             except Exception:
                 pass
@@ -1069,12 +1070,15 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
         # now; what was wrong with them is told to the model below.
         if too_deep([msg.get("content"), calls]):
             raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
+        # The text, tool names and ids are echoed to the client and the model
+        # server. Arguments were judged above, as the model sent them.
+        content, calls = providers.well_formed([msg.get("content"), calls])
         if not calls:
-            return {"reply": _clean(msg.get("content")) or "(no reply)",
+            return {"reply": _clean(content) or "(no reply)",
                     "actions": actions, "proposals": proposals,
                     "model": cfg["model"], "provider": cfg.get("provider", "openai"),
                     "self": self_info}
-        convo.append({"role": "assistant", "content": msg.get("content") or "",
+        convo.append({"role": "assistant", "content": content or "",
                       "tool_calls": calls})
         for call, (args, problem) in zip(calls, parsed):
             tname = (call.get("function") or {}).get("name", "")

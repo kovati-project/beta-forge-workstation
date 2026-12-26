@@ -1,13 +1,13 @@
 import { useRef, useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
-import { keyAccess, keyNotShown } from '../utils/keyScopes';
+import { keyAccess, keyNotShown, keyTakenAfterUnconfirmed, keyUnconfirmed } from '../utils/keyScopes';
 import { useDialogs } from './useDialogs';
 import { errorNotice } from '../utils/apiErrors';
 
 // The generate form and revoke of Admin > API Keys. Called by AdminPanel, not by
 // the section: the new key, shown only once, stays when another tab is shown.
-export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
-  const { confirm, notifyIfGone } = useDialogs();
+export function useAdminKeys({ setApiKeys, deleting, setError, failed, reloadKeys }) {
+  const { confirm, notify, notifyIfGone } = useDialogs();
 
   // Create-key form state
   const [newKeyName, setNewKeyName] = useState('');
@@ -15,12 +15,21 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
   const [newKeyScope, setNewKeyScope] = useState('read-only');
   const [createdKey, setCreatedKey] = useState(null);
   const [keyFormError, setKeyFormError] = useState(null);
+  const [keyFormUnsure, setKeyFormUnsure] = useState(false); // shown amber, not red
   const [keyFormBusy, setKeyFormBusy] = useState(false);
   const generating = useRef(false); // the busy button does not stop a second submit in the same tick
+  // Names whose generate got no answer and has not succeeded since.
+  const unsureNames = useRef(new Set());
   // An alert, read again on a repeat; coming back to the tab does not repeat it.
-  const failKeyForm = (text) => {
+  const failKeyForm = (text, unsure = false) => {
     setKeyFormError(text);
+    setKeyFormUnsure(unsure);
     failed.deliver('keyForm');
+  };
+
+  // After no answer. Not awaited by the caller: its button unlocks at once.
+  const readKeysAgain = async () => {
+    if (!(await reloadKeys())) failed.deliver('keys');
   };
 
   const handleGenerateKey = async (e) => {
@@ -38,6 +47,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
     try {
       const result = await adminAPI.generateKey(name, newKeyScope);
       setCreatedKey(result);
+      unsureNames.current.delete(name);
       notifyIfGone(keyNotShown(result.name), { kind: 'warning' });
       setApiKeys(prev => [...prev, {
         name: result.name, created: result.created, last_used: null,
@@ -46,8 +56,17 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
       }]);
       setNewKeyName('');
     } catch (err) {
-      failKeyForm(err.message);
-      notifyIfGone(`Could not generate API key ${name}: ${err.message}`, { kind: 'error' });
+      const taken = err.status === 409 && unsureNames.current.has(name);
+      if (err.unanswered || taken) {
+        unsureNames.current.add(name);
+        const said = (taken ? keyTakenAfterUnconfirmed : keyUnconfirmed)(name, err);
+        failKeyForm(said, true);
+        notifyIfGone(said, { kind: 'warning' });
+        readKeysAgain();
+      } else {
+        failKeyForm(err.message);
+        notifyIfGone(`Could not generate API key ${name}: ${err.message}`, { kind: 'error' });
+      }
     } finally {
       generating.current = false;
       setKeyFormBusy(false);
@@ -66,8 +85,14 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
         await adminAPI.deleteKey(name);
         setApiKeys(prev => prev.filter(k => k.name !== name));
       } catch (err) {
-        setError(`Revoke key failed: ${err.message}`);
-        notifyIfGone(errorNotice(`revoking API key "${name}"`, err), { kind: 'error' });
+        const said = errorNotice(`revoking API key "${name}"`, err);
+        if (err.unanswered) {
+          notify(said, { kind: 'warning' }); // amber, here or on another page
+          readKeysAgain();
+        } else {
+          setError(`Revoke key failed: ${err.message}`);
+          notifyIfGone(said, { kind: 'error' });
+        }
       }
     });
   };
@@ -75,7 +100,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
   return {
     newKeyName, setNewKeyName,
     newKeyScope, setNewKeyScope,
-    createdKey, keyFormError, keyFormBusy,
+    createdKey, keyFormError, keyFormUnsure, keyFormBusy,
     handleGenerateKey, handleDeleteKey,
   };
 }

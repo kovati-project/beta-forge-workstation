@@ -369,23 +369,33 @@ export const alertChannelsTest = () => ({
   results: { webhook: { ok: true, at: '2026-11-29T11:00:00Z', error: null } },
 });
 
-export const traces = () => ({
-  available: true,
-  traces: Array.from({ length: 4 }, (_, i) => ({
-    id: `tr-${1000 + i}`,
-    timestamp: `2026-11-29T10:${10 + i}:00Z`,
-    name: 'chat-completion',
-    latency: 1.2 + i * 0.7,
-    totalCost: 0,
-    input: 'Summarise the attached changelog in three bullet points.',
-    output: 'Here are the three main points: ...',
-    metadata: { user: 'kasem', session: `s-${i}` },
-  })),
-  count: 4,
-  total: 4,
-  page: 1,
-  filters: {},
-});
+// GET /api/traces pages its answer: `page` and `limit` (1-500, default 50; out of
+// range is a 422 from refusals.js), `total` the count of every page.
+const TRACE_LIST = Array.from({ length: 4 }, (_, i) => ({
+  id: `tr-${1000 + i}`,
+  timestamp: `2026-11-29T10:${10 + i}:00Z`,
+  name: 'chat-completion',
+  latency: 1.2 + i * 0.7,
+  totalCost: 0,
+  input: 'Summarise the attached changelog in three bullet points.',
+  output: 'Here are the three main points: ...',
+  metadata: { user: 'kasem', session: `s-${i}` },
+}));
+
+export const traces = (query = new URLSearchParams()) => {
+  const page = Number(query.get('page') || 1);
+  const limit = Number(query.get('limit') || 50);
+  const shown = TRACE_LIST.slice((page - 1) * limit, page * limit);
+  return {
+    available: true,
+    traces: shown,
+    count: shown.length,
+    total: TRACE_LIST.length,
+    total_is_lower_bound: false,
+    page,
+    filters: {},
+  };
+};
 
 export const logLines = () => ({
   logs: Array.from({ length: 20 }, (_, i) =>
@@ -697,7 +707,7 @@ export const setupProbe = () => ({
   total_vram_gb: 96,
   storage: { data_path: '/data', total_gb: 6800, free_gb: 1950 },
 });
-export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM' });
+export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM', missing_gpus: {} });
 export const setupSecrets = () => ({
   keys: ['POSTGRES_PASSWORD'], secrets: { POSTGRES_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
 });

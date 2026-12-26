@@ -9,6 +9,7 @@ SET-4..SET-8 were strict xfails documenting defects; they are plain tests now.
 """
 
 import base64
+import itertools
 import json
 import re
 import subprocess
@@ -247,23 +248,94 @@ def test_wireguard_key_default_is_on_a_path_compose_persists():
     assert any(mt in default.parents for mt in mounts), (default, mounts)
 
 
+def _report(*indices, nvlink=()):
+    """A probe answer's part the recommendation reads, for GPUs at `indices`."""
+    return {"gpus": [{"index": i, "name": "NVIDIA RTX A5500", "vram_gb": 24} for i in indices],
+            "nvlink_pairs": [list(p) for p in nvlink], "total_vram_gb": 24 * len(indices)}
+
+
+# What each built-in loadout needs: its exclusive_gpus and whatever else
+# gpu_assignment puts a service on (vllm-embed on GPU1 beside pair A).
 @pytest.mark.parametrize("hardware, expected", [
-    ({"gpus": [{}] * 4, "nvlink_pairs": [[0, 3], [1, 2]], "total_vram_gb": 96}, "inference-4gpu"),
-    ({"gpus": [{}] * 4, "nvlink_pairs": [], "total_vram_gb": 96}, "inference-4gpu"),
-    ({"gpus": [{}] * 2, "nvlink_pairs": [[0, 1]], "total_vram_gb": 48}, "inference-pair-a"),
-    ({"gpus": [{}] * 2, "nvlink_pairs": [], "total_vram_gb": 48}, "inference-pair-b"),
-    ({"gpus": [{}], "nvlink_pairs": [], "total_vram_gb": 24}, "idle"),
+    (_report(0, 1, 2, 3, nvlink=[(0, 3), (1, 2)]), "inference-4gpu"),
+    (_report(0, 1, 2, 3), "inference-4gpu"),
+    (_report(0, 1, 2, 3, 4, 5, 6, 7), "inference-4gpu"),
+    (_report(0, 1, 2), "inference-pair-b"),
+    (_report(0, 1, nvlink=[(0, 1)]), "idle"),          # pair A needs 0, 1, 3; pair B 1, 2
+    (_report(0, 1), "idle"),
+    (_report(1, 2), "inference-pair-b"),
+    (_report(0, 1, 3), "inference-pair-a"),
+    (_report(0, 3, nvlink=[(0, 3)]), "idle"),          # vllm-embed runs on GPU 1
+    (_report(0, 2, 4, 6), "idle"),
+    (_report(0), "idle"),
+    (_report(), "idle"),
     ({}, "idle"),
 ])
 def test_recommendation(api, hardware, expected):
     r = api.client.post("/api/setup/recommend", json=hardware)
-    assert r.status_code == 200 and r.json()["recommended"] == expected
+    assert r.status_code == 200 and r.json()["recommended"] == expected, r.json()
+
+
+@pytest.mark.parametrize("indices", [c for n in range(6)
+                                     for c in itertools.combinations(range(5), n)])
+def test_the_recommendation_agrees_with_the_activation_gate(api, lm, indices):
+    """For every set of GPUs: what is recommended is not refused as missing a GPU,
+    and `missing_gpus` names exactly the loadouts that would be."""
+    from api import activation_gates
+
+    r = api.client.post("/api/setup/recommend", json=_report(*indices)).json()
+    telemetry = {"available": True, "error": None,
+                 "gpus": [{"index": i, "vram_total_gb": 1000.0, "vram_free_gb": 1000.0}
+                          for i in indices]}
+    refused = set()
+    for name, profile in lm.profiles.items():
+        reason = activation_gates._check_vram(name, profile, telemetry, outgoing_running=False)
+        if reason:
+            assert "are not visible" in reason, reason
+            named = json.loads(re.search(r"\[[\d, ]*\]", reason).group())    # in the gate's order
+            assert sorted(named) == r["missing_gpus"].get(name), (name, reason, r)
+            refused.add(name)
+    assert set(r["missing_gpus"]) == refused
+    assert r["recommended"] not in refused
+
+
+def test_recommendation_says_why_nothing_fits(api):
+    r = api.client.post("/api/setup/recommend", json=_report(0, 1, nvlink=[(0, 1)])).json()
+    assert r["reason"] == (
+        "2 GPU(s), NVLink, 48GiB VRAM; no loadout with a language model has all of its "
+        "GPUs here (inference-4gpu needs GPUs 0 1 2 3, inference-pair-a needs GPUs 0 1 3, "
+        "inference-pair-b needs GPUs 1 2)")
+    assert r["missing_gpus"]["inference-pair-a"] == [3]
+    assert r["missing_gpus"]["inference-pair-b"] == [2]
+    assert "idle" not in r["missing_gpus"]
+
+
+@pytest.mark.parametrize("gpu", [{}, {"index": None}, {"index": "0"}, {"index": 0.5},
+                                 {"index": True}, {"index": [0]}, {"index": {}},
+                                 {"index": -1}, {"index": 10 ** 100}])
+def test_a_gpu_entry_without_a_usable_index_names_no_gpu(api, gpu):
+    r = api.client.post("/api/setup/recommend", json={"gpus": [gpu] * 4})
+    assert r.status_code == 200, r.text
+    assert r.json()["recommended"] == "idle"
+    assert r.json()["missing_gpus"]["inference-4gpu"] == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("profiles, why", [
+    ({}, "could not be read"),
+    ({"inference-4gpu": None, "inference-pair-a": {"exclusive_gpus": ["x"]},
+      "inference-pair-b": {"gpu_assignment": ["1"]}}, "could not be read"),
+])
+def test_recommendation_without_readable_loadouts(api, monkeypatch, profiles, why):
+    monkeypatch.setattr(api.setup.runtime, "load_profiles", lambda: profiles)
+    r = api.client.post("/api/setup/recommend", json=_report(0, 1, 2, 3))
+    assert r.status_code == 200, r.text
+    assert r.json()["recommended"] == "idle" and why in r.json()["reason"]
+    assert r.json()["missing_gpus"] == {}
 
 
 def test_every_recommendation_is_a_real_profile(api, lm):
-    import inspect
-    src = inspect.getsource(api.setup.recommend_profile)
-    for name in re.findall(r'profile = "([a-z0-9-]+)"', src):
+    assert api.setup.RECOMMENDED_IN_ORDER
+    for name in (*api.setup.RECOMMENDED_IN_ORDER, "idle"):
         assert name in lm.profiles, name
 
 

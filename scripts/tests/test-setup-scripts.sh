@@ -208,8 +208,21 @@ check "exit 0" [ "$RC" -eq 0 ]
 check "writes both files" [ -s "$C" -a -s "$W" ]
 check "uses the default host" grep -qF "http://10.10.10.2:8800" "$C"
 check "points at the stable model endpoint" grep -qF "http://loadout-manager:8801/v1" "$C"
-check "gives no password, only where it is" bash -c 'grep -q "Password: DIFY_DB_PASSWORD from docker/.env" "$1" && ! grep -q "difypassword" "$1"' _ "$C"
+check "gives no password, only where it is" bash -c 'grep -q "Password: N8N_DB_PASSWORD from docker/.env" "$1" && ! grep -q "difypassword" "$1"' _ "$C"
+# n8n is not on Dify's database network, and mounts one shared folder (compose.agentic.yml).
+check "the database is one n8n can reach" bash -c 'grep -q "Host: postgres$" "$1" && ! grep -q "Host: dify-db" "$1"' _ "$C"
+check "...with a user that init.sql creates" grep -q "^CREATE DATABASE n8n OWNER n8n;" "$REPO/configs/postgres/init.sql.template"
+check "n8n mounts the folder the notes name" grep -qF -- "- /data/n8n-files:/files" "$REPO/docker/compose.agentic.yml"
+check "file triggers watch folders n8n has" bash -c 'grep -q "Trigger: Local File Trigger" "$1" && ! grep "Trigger: .*File" "$1" | grep -qv "watch /files/"' _ "$W"
 check "the workflow notes name no fixed model" bash -c 'grep -q kovati-chat "$1" && ! grep -qi qwen "$1"' _ "$W"
+check "training goes through a loadout" grep -q "POST /activate/training-lora-text" "$W"
+check "...that exists" grep -q "^  training-lora-text:" "$REPO/loadout-manager/profiles.yaml"
+check "...after a stop, and looks at the container only after the switch" bash -c '
+    [ "$(grep -oE "POST /stop|POST /activate/training-lora-text|\"switching\" is false|status=exited" "$1" | sed "/status=exited/q" | tr "\n" "|")" = \
+        "POST /stop|\"switching\" is false|POST /activate/training-lora-text|\"switching\" is false|status=exited|" ]' _ "$W"
+check "no step uses what the stack doesn't have" bash -c '! grep -E "Docker Run|Real-ESRGAN|LLM vision|training queue|/data/documents" "$1"' _ "$W"
+# Text in double braces is an expression to n8n when it is pasted into a node.
+check "no command has double braces" bash -c '! grep -F "{{" "$1"' _ "$W"
 N8N_DIRS="$DATA/n8n-credentials $DATA/n8n-workflows"
 run setup-phase08 SUDO_UID= SUDO_GID=
 if [ "$(id -u)" != 0 ]; then
@@ -335,7 +348,7 @@ case "$url" in
     */status) body="{\"active_profile\": null, \"switching\": ${STUB_SWITCHING:-false}, \"running_services\": []}" ;;
     *) body='{"status":"ok"}' ;;
 esac
-if [ -n "$out" ]; then [ "$out" = /dev/null ] || echo "$body" > "$out"; fi
+if [ -n "$out" ]; then [ "$out" = /dev/null ] || echo "$body" > "$out" || exit 23; fi
 if [ -n "$code" ]; then printf 200; elif [ -z "$out" ]; then echo "$body"; fi
 EOF
 # sudo records and runs nothing: `sudo apt`, `sudo reboot`, `sudo mkdir` stay away.
@@ -564,6 +577,15 @@ mkdir -p "$D/models/whisper/hub/models--Systran--faster-whisper-large-v3/snapsho
 urun validate-phase12 STUB_PS="whisper piper piper-openai"
 check "12 with everything passing, no docker/.env" ran 0 "Phase 12 READY"
 check "...the round trip too" has "Round trip transcribed: The quick brown fox"
+# Folders stand in for another user's files of an earlier run: neither can be written.
+rm -rf "$WORK/tmp"; mkdir -p "$WORK"/tmp/test_{tone,tts,roundtrip}.wav
+urun validate-phase12 STUB_PS="whisper piper piper-openai"
+check "12 with another user's test files in /tmp" ran 0 "Piper TTS API working"
+check "...the round trip too" has "Round trip transcribed: The quick brown fox"
+check "...and it leaves nothing behind" [ "$(cd "$WORK/tmp" && echo *)" = "test_roundtrip.wav test_tone.wav test_tts.wav" ]
+rm -rf "$WORK/tmp"; mkdir "$WORK/tmp"
+urun validate-phase12 TMPDIR="$WORK/none"
+check "12 without a place for the test audio: says so" ran 1 "cannot create a temporary folder"
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

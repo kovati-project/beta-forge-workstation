@@ -146,7 +146,7 @@ def _detect_nvlink_pairs():
 
 ## 4. Step 2 — Profile Recommendation
 
-**Backend call:** `POST /api/setup/recommend` with hardware probe results. **[Changed]** four GPUs get `inference-4gpu` (the default stack since Ollama was replaced, 96ac9592), two get `inference-pair-a` or `-b`, fewer get `idle`; there is no `dual-stack` or `inference-small` recommendation
+**Backend call:** `POST /api/setup/recommend` with hardware probe results. **[Changed]** the recommendation is the first of `inference-4gpu` (the default stack since Ollama was replaced, 96ac9592), `inference-pair-a` and `inference-pair-b` whose GPUs, as `profiles.yaml` lists them, were all found (pair A needs GPU 1 too, for `vllm-embed`), else `idle`: with GPUs numbered from 0, four or more get `inference-4gpu`, three get `inference-pair-b`, one or two get `idle`. The answer's `missing_gpus` lists what each other loadout lacks, and step 2 says so on its card; there is no `dual-stack` or `inference-small` recommendation
 
 ```python
 def recommend_profile(hardware: HardwareProbe) -> str:
@@ -246,7 +246,7 @@ def generate_secrets():
 │  ⚠ Secret values are shown only here and never again.          │
 │     Download a backup copy before continuing.                   │
 │                                                                 │
-│  [⬇ Download .env Backup]                                      │
+│  [⬇ Download New Secrets]                                      │
 │                                                                 │
 │  □ I have saved a secure backup of my secrets                  │
 │                                                                 │

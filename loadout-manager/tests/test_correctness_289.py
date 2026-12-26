@@ -368,7 +368,7 @@ def test_skipped_is_published_whole(main_module, monkeypatch, tmp_path):
     monkeypatch.setattr(cl, "load_specs", observing)
     cl.merge({}, tmp_path, [])
     assert seen == [before]
-    assert "corrupt again" in cl.skipped()["(custom loadouts file)"]
+    assert cl.skipped()["(custom loadouts file)"] == cl.UNREADABLE_FILE
 
 
 # ── Partial model downloads ──────────────────────────────────────────────────
