@@ -75,7 +75,8 @@ export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
                         <Btn
                           size="sm"
                           variant="red"
-                          disabled={slots.length > 0 || deletion.isBusy(d.name)}
+                          busy={deletion.isBusy(d.name)}
+                          disabled={slots.length > 0}
                           onClick={() => handleDelete(d)}
                           aria-label={`Delete ${d.name}`}
                         >

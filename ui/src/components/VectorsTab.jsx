@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { getVectorCollections, deleteVectorCollection } from '../utils/resourcesAPI';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
+import { useRefreshable } from '../hooks/useRefreshable';
+import { RefreshButton } from './RefreshButton';
 import { Modal } from './Modal';
+import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
 import './VectorsTab.css';
 
@@ -17,24 +20,31 @@ export function VectorsTab() {
   const deletingRef = useRef(false);
   const { notify } = useDialogs();
 
-  // Declared before the effect that calls it (#288). `loading` starts true and
-  // only covers the first load; a reload after delete keeps the list on screen.
-  const loadCollections = useCallback(() => getVectorCollections().then(
-    (data) => {
-      setCollections(data.collections || []);
-      setLoadError(null);
-    },
-    (error) => {
-      setCollections([]);
-      setLoadError(error.message);
-    },
-  ).finally(() => setLoading(false)), []);
+  // On mount, on Refresh (or Retry) and after a delete: one loader, so each
+  // load supersedes the one before it and a late or older answer is dropped
+  // (#287). What is on screen stays there while it reloads; `loading` only
+  // covers the first load.
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    let data = null;
+    let error = null;
+    try {
+      data = await getVectorCollections();
+    } catch (err) {
+      error = err;
+    }
+    if (!isCurrent()) return;
+    setCollections(error ? [] : data.collections || []);
+    setLoadError(error ? error.message : null);
+    setLoading(false);
+  });
 
-  useEffect(() => {
-    loadCollections();
-  }, [loadCollections]);
-
-  const failed = useDeliveredFailure(); // the list, read again after an action
+  // What a Refresh, or the reload after a delete, found is announced; a failure
+  // there when the tab is opened is page content (see useDeliveredFailure).
+  const failed = useDeliveredFailure();
+  const reloadAndTell = async () => {
+    await reload();
+    failed.deliver('list');
+  };
 
   const handleDeleteClick = (name) => {
     setDeleteConfirm(name);
@@ -50,8 +60,7 @@ export function VectorsTab() {
     try {
       await deleteVectorCollection(deleteConfirm);
       setDeleteConfirm(null);
-      await loadCollections();
-      failed.deliver('list');
+      await reloadAndTell();
     } catch (error) {
       notify(`Delete of ${deleteConfirm} failed: ${error.message}`, { kind: 'error' });
     } finally {
@@ -66,6 +75,15 @@ export function VectorsTab() {
 
   return (
     <div className="vectors-tab">
+      {!loading && (
+        <RefreshButton
+          row
+          onClick={reloadAndTell}
+          refreshing={refreshing}
+          retry={Boolean(loadError)}
+          what="vector collections"
+        />
+      )}
       {loading ? (
         <div className="loading">Loading collections...</div>
       ) : loadError ? (
@@ -126,13 +144,14 @@ export function VectorsTab() {
             <button className="btn-cancel" onClick={closeDelete} disabled={deleting}>
               Cancel
             </button>
-            <button
+            <BusyButton
               className="btn-delete"
               onClick={handleConfirmDelete}
-              disabled={deleteInput !== deleteConfirm || deleting}
+              busy={deleting}
+              disabled={deleteInput !== deleteConfirm}
             >
               {deleting ? 'Deleting…' : 'Delete'}
-            </button>
+            </BusyButton>
           </div>
         </Modal>
       )}

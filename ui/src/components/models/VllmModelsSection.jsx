@@ -18,6 +18,8 @@ export function VllmModelsSection({ refreshKey, dl }) {
   const [loadTarget, setLoadTarget]   = useState({});     // { modelName: slotKey }
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [loadingModel, setLoadingModel] = useState(null); // model being loaded (#288)
+  const [loaded, setLoaded]           = useState({});     // { slotKey: model } of successful Loads
+  const loads = useRef({});                               // { slotKey: how many succeeded }
   const { confirm, notifyIfGone } = useDialogs();
 
   const failed = useDeliveredFailure(); // the list, read again after an action
@@ -62,11 +64,11 @@ export function VllmModelsSection({ refreshKey, dl }) {
   const handleLoad = async (modelName) => {
     const slot = loadTarget[modelName] || 'pair-a';
     const current = vllmData?.slots?.[slot];
-    // Replacing what a slot serves cuts off whoever is using it (#288).
+    // Ask before a slot's model is replaced (#288).
     if (current && current !== modelName
         && !(await confirm({
           title: `Replace ${current}?`,
-          message: `${SLOT_LABELS[slot] || slot} is serving ${current}. Replace it with ${modelName}?`,
+          message: `${SLOT_LABELS[slot] || slot} is set to ${current}. Replace it with ${modelName}?`,
           confirmLabel: 'Replace',
         }))) {
       return;
@@ -76,6 +78,8 @@ export function VllmModelsSection({ refreshKey, dl }) {
     setLoadError(null);
     try {
       await activateVllmModel(slot, modelName);
+      loads.current[slot] = (loads.current[slot] || 0) + 1;
+      setLoaded((l) => ({ ...l, [slot]: modelName }));
       await loadVllm(true);
     } catch (e) {
       const message = `${modelName} → ${SLOT_LABELS[slot] || slot}: ${e.message}`;
@@ -86,6 +90,17 @@ export function VllmModelsSection({ refreshKey, dl }) {
       setLoadingModel(null);
     }
   };
+
+  // Called when a restart begins; what it returns, when the restart has succeeded.
+  // A Load made in between keeps its line.
+  const onRestart = useCallback((slot) => {
+    const before = loads.current[slot];
+    return () => {
+      if (loads.current[slot] !== before) return;
+      setLoaded((l) => Object.fromEntries(Object.entries(l).filter(([k]) => k !== slot)));
+    };
+  }, []);
+  const loadedSlots = Object.keys(SLOT_LABELS).filter((slot) => loaded[slot]);
 
   const listNotice = vllmError && (
     <Unavailable key={failed.key('vllm')} role={failed.role('vllm')} what="vLLM models" reason={vllmError} />
@@ -102,11 +117,26 @@ export function VllmModelsSection({ refreshKey, dl }) {
       {!inRegion && listNotice}
       {!vllmData ? (!vllmError && <div className="loading">Loading models…</div>) : (
       <>
-      <VllmSlotsTable vllmData={vllmData} />
+      <VllmSlotsTable vllmData={vllmData} onRestart={onRestart} />
 
       {/* In /data/models/vllm: downloaded or registered */}
       <div className="vllm-subsection-label">Ready for vLLM</div>
       {loadError && <div className="error-message" role="alert">Load failed: {loadError}</div>}
+      {/* Load only repoints the slot link, which vLLM reads when it starts. */}
+      <LiveStatus className="local-note">
+        {loadedSlots.length > 0 && (
+          <>
+            {loadedSlots.map((slot) => (
+              <div key={slot}>{SLOT_LABELS[slot]} was set to {loaded[slot]}.</div>
+            ))}
+            <div>
+              A vLLM server that is already running keeps its model until it restarts; one that
+              is not running reads the slot when it starts. To restart a running one, use Restart
+              Service under Active Slots, or stop its loadout and activate it again.
+            </div>
+          </>
+        )}
+      </LiveStatus>
       <table className="models-table">
         <thead>
           <tr>
@@ -146,7 +176,7 @@ export function VllmModelsSection({ refreshKey, dl }) {
                         <option key={k} value={k}>{v}</option>
                       ))}
                     </select>
-                    <Btn size="sm" disabled={activating !== null} onClick={() => handleLoad(m.name)} aria-label={`Load ${m.name}`}>
+                    <Btn size="sm" busy={loadingModel === m.name} disabled={activating !== null} onClick={() => handleLoad(m.name)} aria-label={`Load ${m.name}`}>
                       {loadingModel === m.name ? 'Loading…' : 'Load'}
                     </Btn>
                   </div>

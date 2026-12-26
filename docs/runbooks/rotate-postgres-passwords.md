@@ -14,7 +14,11 @@ follows this same procedure for `POSTGRES_ADMIN_PASSWORD`, `LANGFUSE_DB_PASSWORD
 `N8N_DB_PASSWORD`, `DIFY_DB_PASSWORD` (both instances) and `AUTHENTIK_PG_PASSWORD`:
 `ALTER ROLE` first (SQL on stdin, never in argv), then `docker/.env`, then
 `up -d --force-recreate` of the consumers that are running or restarting. If an `ALTER ROLE` fails,
-roles already changed are put back and `docker/.env` is not touched. A database
+roles already changed are put back and `docker/.env` is not touched. If it fails without saying
+whether it took effect (it timed out, the connection was lost, or the process was killed), that role
+is set back too and the response says the outcome is uncertain: the first statement may still be
+running and apply afterwards. Once the database answers, check that services can log in, or rotate
+that secret again (the loadout-manager log names the role). A database
 container that was never created (e.g. `dify-db` on a host without Dify) is skipped and
 reported as `not_deployed`; a stopped one blocks the rotation until it is started.
 A running consumer whose database or Redis does not get healthy within

@@ -247,7 +247,8 @@ async def list_voices():
     listed = body.get("voices", [])
     if not isinstance(listed, list) or not all(isinstance(v, dict) for v in listed):
         raise _invalid("Piper", resp)
-    voices = [v for v in listed if v.get("name")]
+    # The name is the key of the answer and is sorted on: one that is not text is skipped.
+    voices = [v for v in listed if isinstance(v.get("name"), str) and v["name"]]
 
     def rank(v):
         name = v["name"]
@@ -275,7 +276,10 @@ async def list_models():
         raise _unreachable("Whisper", e)
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=_upstream_detail("Whisper", resp))
-    return {"default": WHISPER_MODEL_ALIAS, "loaded": _json_object("Whisper", resp).get("models", [])}
+    loaded = _json_object("Whisper", resp).get("models", [])
+    if not isinstance(loaded, list):
+        raise _invalid("Whisper", resp)
+    return {"default": WHISPER_MODEL_ALIAS, "loaded": loaded}
 
 
 # -- functional probe ---------------------------------------------------------
