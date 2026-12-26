@@ -353,7 +353,9 @@ textarea:focus-visible {
     min-width: 24px;
   }
 
-  :where(label:has(> input[type="checkbox"], > input[type="radio"]), .toggle) {
+  /* The label of a checkbox or radio, which includes the Toggle switch. Not a
+     class: `.toggle` is also the caret in a trace row. */
+  :where(label:has(> input[type="checkbox"], > input[type="radio"])) {
     min-height: 24px;
   }
 

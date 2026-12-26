@@ -315,6 +315,7 @@
   font-size: var(--fs-sm);
   color: var(--text2);
   line-height: 1.5;
+  overflow-wrap: anywhere; /* file paths */
 }
 
 .help-task-card-tags {
@@ -363,6 +364,12 @@
   color: var(--cyan);
 }
 
+/* A block of example data wraps instead of running out of its box. */
+pre.help-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Narrow screens: the section list goes above the content instead of
    squeezing it (#288). */
 @media (max-width: 768px) {
@@ -375,13 +382,5 @@
     width: 100%;
     position: static;
     max-height: none;
-  }
-}
-
-/* Phones: a block of example data wraps instead of running out of its box. */
-@media (max-width: 600px) {
-  pre.help-code {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
   }
 }
