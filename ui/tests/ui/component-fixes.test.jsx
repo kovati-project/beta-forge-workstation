@@ -155,11 +155,11 @@ describe('Settings > Stack', () => {
 describe('Resources > Models', () => {
   it('asks before replacing the model a slot is serving, and loads nothing when declined', async () => {
     const { container, api } = await renderPage('/resources');
-    // huihui-qwen3-coder → Pair A, which serves qwen3.8-27b.
+    // huihui-qwen3-coder → 4-GPU (the active loadout's slot), which holds qwen3.8-27b.
     const row = [...container.querySelectorAll('.models-table tr')]
       .find((r) => r.textContent.includes('huihui-qwen3-coder') && r.querySelector('.load-row'));
     await click(api, row.querySelector('.load-row button'));
-    expect(openDialog().textContent).toMatch(/Pair A is set to qwen3\.8-27b/);
+    expect(openDialog().textContent).toMatch(/4-GPU is set to qwen3\.8-27b/);
     await confirmIfAsked(api, { yes: false });
     expect(api.callsTo('/api/models/vllm/activate', 'POST')).toHaveLength(0);
   });

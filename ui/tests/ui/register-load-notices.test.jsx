@@ -112,7 +112,7 @@ describe('Load', () => {
   it('asks about what the slot is set to, not what it serves', async () => {
     const { api } = await renderPage(ROUTE);
     await click(api, button('Load huihui-qwen3-coder'));
-    expect(openDialog().textContent).toContain('Pair A is set to qwen3.8-27b. Replace it with huihui-qwen3-coder?');
+    expect(openDialog().textContent).toContain('4-GPU is set to qwen3.8-27b. Replace it with huihui-qwen3-coder?');
     await answer(api, 'Cancel');
     expect(status(WAS_SET)).toBeUndefined();
   });

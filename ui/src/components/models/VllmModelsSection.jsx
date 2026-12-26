@@ -5,7 +5,8 @@ import { LiveStatus } from '../LiveStatus';
 import { useDialogs } from '../../hooks/useDialogs';
 import { Unavailable } from '../Unavailable';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
-import { SLOT_LABELS, distinctWarnings } from '../../utils/models';
+import { SLOT_LABELS, distinctWarnings, preselectedSlot } from '../../utils/models';
+import { useApp } from '../../context/useApp';
 import { WarningLine, WarningNotes } from './ModelWarnings';
 import { VllmSlotsTable } from './VllmSlotsTable';
 import { IncompleteDownloads } from './IncompleteDownloads';
@@ -17,12 +18,21 @@ export function VllmModelsSection({ refreshKey, dl }) {
   const [vllmData, setVllmData]       = useState(null);           // null until the first answer
   const [vllmError, setVllmError]     = useState(null);
   const [loadError, setLoadError]     = useState(null);
-  const [loadTarget, setLoadTarget]   = useState({});     // { modelName: slotKey }
+  const [chosen, setChosen]           = useState({});     // { modelName: slotKey } of dropdowns the user has used
+  const [asked, setAsked]             = useState(null);   // { name, slot } from a press of Load until it has ended
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [loadingModel, setLoadingModel] = useState(null); // model being loaded (#288)
   const [loaded, setLoaded]           = useState({});     // { slotKey: model } of successful Loads
   const loads = useRef({});                               // { slotKey: how many succeeded }
   const { confirm, notifyIfGone } = useDialogs();
+
+  // The dropdowns follow the active loadout until the user uses one. A Load that
+  // was pressed keeps the slot it was pressed with, whatever becomes active.
+  // Both what a dropdown shows and what Load sends come from slotFor().
+  const { state } = useApp();
+  const preselected = preselectedSlot(state.runningServices);
+  const slotFor = (name) => chosen[name] || (asked?.name === name ? asked.slot : preselected);
+  const choose = (name, slot) => setChosen((prev) => ({ ...prev, [name]: slot }));
 
   const failed = useDeliveredFailure(); // the list, read again after an action
   const { deliver, forget } = failed;
@@ -40,14 +50,6 @@ export function VllmModelsSection({ refreshKey, dl }) {
       forget();
       setVllmError(null);
       setVllmData(data);
-      // initialise load-target dropdowns to first slot
-      setLoadTarget(prev => {
-        const next = { ...prev };
-        for (const m of data.models || []) {
-          if (!next[m.name]) next[m.name] = 'pair-a';
-        }
-        return next;
-      });
     }, (e) => {
       if (read !== latest.current) return;
       // Keep what was last shown (if anything); say the refresh failed.
@@ -64,7 +66,8 @@ export function VllmModelsSection({ refreshKey, dl }) {
   useEffect(() => { loadVllm(refreshKey !== mountKey.current); }, [loadVllm, refreshKey]);
 
   const handleLoad = async (modelName) => {
-    const slot = loadTarget[modelName] || 'pair-a';
+    const slot = slotFor(modelName);
+    setAsked({ name: modelName, slot });
     const current = vllmData?.slots?.[slot];
     // Ask before a slot's model is replaced (#288).
     if (current && current !== modelName
@@ -73,6 +76,7 @@ export function VllmModelsSection({ refreshKey, dl }) {
           message: `${SLOT_LABELS[slot] || slot} is set to ${current}. Replace it with ${modelName}?`,
           confirmLabel: 'Replace',
         }))) {
+      setAsked(null);
       return;
     }
     setActivating(slot);
@@ -90,6 +94,7 @@ export function VllmModelsSection({ refreshKey, dl }) {
     } finally {
       setActivating(null);
       setLoadingModel(null);
+      setAsked(null);
     }
   };
 
@@ -177,8 +182,10 @@ export function VllmModelsSection({ refreshKey, dl }) {
                     <select
                       className="slot-select"
                       aria-label={`Slot to load ${m.name} into`}
-                      value={loadTarget[m.name] || 'pair-a'}
-                      onChange={e => setLoadTarget(prev => ({ ...prev, [m.name]: e.target.value }))}
+                      value={slotFor(m.name)}
+                      onChange={e => choose(m.name, e.target.value)}
+                      // Picking the slot already shown fires no change.
+                      onFocus={e => choose(m.name, e.target.value)}
                     >
                       {Object.entries(SLOT_LABELS).map(([k, v]) => (
                         <option key={k} value={k}>{v}</option>
