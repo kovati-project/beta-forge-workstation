@@ -2,7 +2,7 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 12 validation: Verify voice I/O stack deployment
 
-set -e
+set -eu
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running (exact name)
 # shellcheck source=lib/env-file.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/env-file.sh"       # env_file_value
