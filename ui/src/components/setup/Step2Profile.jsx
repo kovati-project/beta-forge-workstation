@@ -18,6 +18,12 @@ const PROFILES = [
   { id: 'idle', name: 'Idle', desc: 'No model loaded; start one later from Loadout' },
 ];
 
+// Activation asks a vLLM card only for a share of its own size, so it can accept a
+// loadout flagged here: this does not say "Cannot start here".
+const memoryNote = ({ gpus, min_per_gpu_gb, short }) =>
+  `Not enough GPU memory: needs at least ${min_per_gpu_gb} GiB on each of GPUs ${gpus.join(', ')}; `
+  + `${short.map((s) => `GPU ${s.gpu} has ${s.vram_gb} GiB`).join(', ')}.`;
+
 export default function Step2Profile({ onComplete, onData, hardware, profile }) {
   const [loading, setLoading] = useState(true);
   const [recommended, setRecommended] = useState(null);
@@ -26,6 +32,8 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
   const [failure, setFailure] = useState(null);
   // {profile id: GPU indices it needs that the probe did not find}
   const [missing, setMissing] = useState({});
+  // {profile id: {required_gb, gpus, min_per_gpu_gb, short: [{gpu, vram_gb}]}}
+  const [shortMemory, setShortMemory] = useState({});
 
   useEffect(() => {
     let cancelled = false;
@@ -37,6 +45,7 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
         const id = PROFILES.some((p) => p.id === data.recommended) ? data.recommended : null;
         setRecommended(id);
         setMissing(data.missing_gpus || {});
+        setShortMemory(data.short_memory || {});
         setSelected((current) => current || id);
       } catch (err) {
         console.error('Profile recommendation failed:', err);
@@ -81,7 +90,8 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
             {PROFILES.map(p => {
               // Still selectable (cards can be added later), but not without a word.
               const lacking = missing[p.id];
-              const noteId = lacking ? `setup-profile-${p.id}-missing` : undefined;
+              const small = shortMemory[p.id];
+              const noteId = lacking || small ? `setup-profile-${p.id}-note` : undefined;
               return (
                 <label
                   key={p.id}
@@ -104,6 +114,7 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
                       Cannot start here: {lacking.length === 1 ? `GPU ${lacking[0]} was` : `GPUs ${lacking.join(', ')} were`} not found.
                     </p>
                   )}
+                  {small && <p id={noteId}>{memoryNote(small)}</p>}
                 </label>
               );
             })}

@@ -98,4 +98,20 @@ describe('loadout step', () => {
     expect(screen.getAllByText(/Cannot start here/)).toHaveLength(2);
   });
 
+  it('says on a card what memory it needs and what was found; the card stays selectable', async () => {
+    await show({
+      recommended: 'idle', reason: 'x', missing_gpus: { 'inference-pair-b': [2] },
+      short_memory: {
+        'inference-4gpu': { required_gb: 90, gpus: [0, 1, 2, 3], min_per_gpu_gb: 22, short: [{ gpu: 3, vram_gb: 8 }] },
+        'inference-pair-a': { required_gb: 44, gpus: [0, 3], min_per_gpu_gb: 21.5, short: [{ gpu: 0, vram_gb: 16 }, { gpu: 3, vram_gb: 8 }] },
+      },
+    });
+    expect(described('All 4 GPUs')).toBe(
+      'Not enough GPU memory: needs at least 22 GiB on each of GPUs 0, 1, 2, 3; GPU 3 has 8 GiB.');
+    expect(described('NVLink Pair A')).toBe(
+      'Not enough GPU memory: needs at least 21.5 GiB on each of GPUs 0, 3; GPU 0 has 16 GiB, GPU 3 has 8 GiB.');
+    expect(described('NVLink Pair B')).toBe('Cannot start here: GPU 2 was not found.');
+    expect(described('Idle')).toBeNull();
+    expect(screen.getByRole('radio', { name: 'All 4 GPUs' }).disabled).toBe(false);
+  });
 });

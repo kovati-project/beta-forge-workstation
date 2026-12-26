@@ -26,7 +26,7 @@ The stack is [`docker/compose.training.yml`](../../docker/compose.training.yml).
 
 | Service | Host access | Host directory -> path in the container |
 |---------|-------------|------------------------------------------|
-| `kohya` (GPU 1, 2) | `https://kohya.ai.local`; `127.0.0.1:7860` | `/data/datasets/images` -> `/dataset`, `/data/models/comfyui/loras` -> `/output/loras`, `/data/checkpoints/kohya` -> `/output/checkpoints`, `/data/models/comfyui/checkpoints` -> `/models/checkpoints` |
+| `kohya` (GPU 1, 2) | `https://kohya.ai.local`; `127.0.0.1:7860` | `/data/datasets/images` -> `/dataset`, `/data/models/comfyui/loras` -> `/output/loras`, `/data/checkpoints/kohya` -> `/output/checkpoints`, `/data/models/comfyui/checkpoints` -> `/models/checkpoints`, `configs/kohya` -> `/configs` (read-only) |
 | `axolotl` (all 4) | none (batch job) | `/data/datasets/text` -> `/workspace/datasets`, `/data/checkpoints/axolotl` -> `/workspace/outputs`, `/data/models/vllm` -> `/workspace/models`, `configs/axolotl` -> `/workspace/configs` |
 | `unsloth` (GPU 0, 3) | `https://unsloth.ai.local`; Studio `127.0.0.1:8501`, Jupyter `127.0.0.1:8889` | `/data/datasets/text` -> `/workspace/host/datasets`, `/data/checkpoints/unsloth` -> `/workspace/host/outputs`, `/data/models/vllm` -> `/workspace/host/models`; its own state: `/data/unsloth/workspace` -> `/workspace`, `/data/unsloth/studio` -> `/opt/unsloth-studio` |
 | `label-studio` | `https://ai.local/label-studio/` | `/data/datasets` -> `/label-studio/files` |
@@ -42,7 +42,7 @@ In Unsloth, save LoRA output under `/workspace/host/outputs` (`/data/checkpoints
 bash scripts/setup-storage-phase07.sh   # deploy-phase07.sh runs it too
 ```
 
-It creates `/data/datasets/images/{raw,tagged,rejected}`, `/data/datasets/text/{raw,formatted,validation}` and `/data/checkpoints/{kohya,axolotl,unsloth}`.
+It creates `/data/datasets/images/{raw,tagged,rejected}`, `/data/datasets/text/{raw,formatted,validation}`, `/data/datasets/audio/{raw,processed}`, `/data/checkpoints/{kohya,axolotl,unsloth}` and `/data/unsloth/{workspace,studio}`, and also the model, output and notebook directories the later phases use (the script's closing lines list them) and `/data/n8n` and `/data/n8n-files` for phase 08.
 
 ---
 
@@ -76,37 +76,16 @@ mv /data/datasets/images/raw/* /data/datasets/images/tagged/10_mystyle/
 Kohya's folder mode trains from `<repeats>_<name>` subfolders of the training directory (`10_mystyle` uses each image 10 times per epoch); point it at the parent, `/dataset/tagged`, not at the subfolder.
 
 ### Kohya Training Config (SDXL LoRA)
-```toml
-# configs/kohya/sdxl_lora.toml
-[model_arguments]
-pretrained_model_name_or_path = "/models/checkpoints/sdxl-base/sd_xl_base_1.0.safetensors"
-v_parameterization = false
+The settings are in [`configs/kohya/sdxl_lora.toml`](../../configs/kohya/sdxl_lora.toml) (sd-scripts option names): base model `/models/checkpoints/sdxl-base/sd_xl_base_1.0.safetensors`, `train_data_dir = "/dataset/tagged"`, `resolution = "1024,1024"`, `train_batch_size = 2`, output to `/output/loras` as `my_lora_v1`, `max_train_epochs = 20`, `learning_rate = 1e-4`, `optimizer_type = "AdamW8bit"`, `mixed_precision = "bf16"`, `network_dim = 32`, `network_alpha = 16`, TensorBoard logs in `/output/checkpoints/logs`.
 
-[dataset_arguments]
-train_data_dir = "/dataset/tagged"
-resolution = "1024,1024"
-batch_size = 2
-enable_bucket = true
+The `kohya` container mounts `configs/kohya/` read-only as `/configs`. The file's first lines give the command that trains with it (on the workstation, with `training-lora-image` active):
 
-[training_arguments]
-output_dir = "/output/loras"
-output_name = "my_lora_v1"
-save_every_n_epochs = 1
-max_train_epochs = 20
-learning_rate = 1e-4
-lr_scheduler = "cosine_with_restarts"
-optimizer_type = "AdamW8bit"
-mixed_precision = "bf16"
-gradient_checkpointing = true
-network_dim = 32
-network_alpha = 16
-
-[logging_arguments]
-log_with = "tensorboard"
-logging_dir = "/output/checkpoints/logs"
+```bash
+docker exec -w /app/sd-scripts kohya accelerate launch --num_processes 1 \
+  --mixed_precision bf16 sdxl_train_network.py --config_file /configs/sdxl_lora.toml
 ```
 
-The `kohya` container does not mount `/data/configs` or the repository's `configs/`, and nothing in the repository shows its UI loading this file. Use it as a list of values to enter in the UI.
+Nothing in the repository shows the Kohya UI loading this file; to train from the UI, enter its values there.
 
 ---
 

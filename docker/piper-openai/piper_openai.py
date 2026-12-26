@@ -27,7 +27,8 @@ Piper was started with (PIPER_VOICE). Any other name must be a voice Piper alrea
 listed in PIPER_ALLOWED_VOICES (comma-separated, e.g.
 "en_US-ryan-high,en_GB-alan-medium"; Piper downloads those on first use). Other
 names get a 400: without that check any caller could make Piper download every
-voice in its catalog (#290). GET /v1/audio/voices lists the same set.
+voice in its catalog (#290). When Piper cannot say what it has, the answer is a 502.
+GET /v1/audio/voices lists the same set.
 `speed` is accepted and ignored (Wyoming synthesize has no per-request rate).
 
 Limits (#290): request bodies over MAX_BODY_BYTES get a 413 without being read,
@@ -250,7 +251,8 @@ def to_wav(pcm, rate, width, channels):
 
 
 def resolve_voice(voice):
-    """None means 'Piper's default voice'. Raises ValueError for junk."""
+    """None means 'Piper's default voice'. Raises ValueError for junk, and OSError or
+    WyomingError when Piper has to be asked for its voices and does not tell."""
     if voice is None:
         return None
     if not isinstance(voice, str):
@@ -262,13 +264,8 @@ def resolve_voice(voice):
         raise ValueError(f"invalid voice name: {voice!r}")
     if voice in ALLOWED_VOICES:
         return voice
-    # Not allowlisted: only a voice Piper already has (no download). A describe
-    # failure is a refusal too; synthesis would fail against that Piper anyway.
-    try:
-        installed = {v["name"] for v in describe() if v["installed"]}
-    except (OSError, WyomingError):
-        installed = set()
-    if voice not in installed:
+    # Not allowlisted: only a voice Piper already has (no download).
+    if voice not in {v["name"] for v in describe() if v["installed"]}:
         raise ValueError(f"voice {voice!r} is not installed and not in PIPER_ALLOWED_VOICES")
     return voice
 
@@ -387,6 +384,10 @@ class Handler(BaseHTTPRequestHandler):
             voice = resolve_voice(body.get("voice"))
         except ValueError as e:
             self._error(400, str(e))
+            return
+        except (OSError, WyomingError) as e:
+            log.warning("piper did not list its voices: %s", e)
+            self._error(502, f"piper describe failed: {e}", "upstream_error")
             return
 
         try:

@@ -86,7 +86,7 @@ describe('Admin: a refused user form', () => {
     });
     const view = within(container);
     const row = [...container.querySelectorAll('.table-row')].find((r) => r.textContent.includes('guest'));
-    await click(api, within(row).getByRole('button', { name: 'Edit' }));
+    await click(api, within(row).getByRole('button', { name: 'Edit user guest' }));
     await type(view.getByLabelText('Email'), 'new@example.org');
     await click(api, view.getByRole('button', { name: 'Save' }));
 

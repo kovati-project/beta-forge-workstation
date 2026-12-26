@@ -3,6 +3,7 @@ import { Btn } from './Btn';
 import { ProgressIndicator } from './ProgressIndicator';
 import { FieldProblem } from './FieldProblem';
 import { TrainingHandover } from './TrainingHandover';
+import { useStepFocus } from '../hooks/useStepFocus';
 import { startTraining, TRAINING_JOBS_SUPPORTED, TRAINING_UNSUPPORTED_NOTICE } from '../utils/trainingAPI';
 import {
   BASE_MODELS_IMAGE, IMAGE_LORA_INITIAL, IMAGE_LORA_LIMITS, IMAGE_RESOLUTIONS, TRAINING_PROFILES, fieldProblems,
@@ -19,6 +20,8 @@ const NUMBER_FIELDS = [
 
 export function ImageLoRAWorkflow({ onSuccess, onBack }) {
   const [step, setStep] = useState(1);
+  // The wizard is only ever opened by choosing its mode, whose button is gone now.
+  const stepsRef = useStepFocus(step, { opening: true });
   const [values, setValues] = useState(IMAGE_LORA_INITIAL);
   const change = (patch) => setValues((prev) => ({ ...prev, ...patch }));
   const problems = fieldProblems(values, IMAGE_LORA_LIMITS);
@@ -58,10 +61,10 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
     <div className="image-lora-workflow">
       <ProgressIndicator currentStep={step} totalSteps={STEPS.length} stepNames={STEPS} />
 
-      <div className="workflow-content">
+      <div className="workflow-content" ref={stepsRef}>
         {step === 1 && (
           <div className="workflow-step">
-            <div className="step-header">DATASET</div>
+            <h2 className="step-header" tabIndex={-1}>DATASET</h2>
             <p style={{ color: 'var(--text3)', fontSize: 'var(--fs-sm)' }}>
               Put the images and their .txt captions in a folder such as
               /data/datasets/images/tagged/10_myconcept/ on this host (10: repeats per epoch).
@@ -77,7 +80,7 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
 
         {step === 2 && (
           <div className="workflow-step">
-            <div className="step-header">ANNOTATION (OPTIONAL)</div>
+            <h2 className="step-header" tabIndex={-1}>ANNOTATION (OPTIONAL)</h2>
             <p style={{ color: 'var(--text3)', fontSize: 'var(--fs-sm)' }}>
               Caption images in Label Studio, if this host runs it (Tools page; a host can opt out of it with DISABLED_SERVICES)
             </p>
@@ -94,7 +97,7 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
 
         {step === 3 && (
           <div className="workflow-step">
-            <div className="step-header">TRAINING CONFIG</div>
+            <h2 className="step-header" tabIndex={-1}>TRAINING CONFIG</h2>
             <div className="config-fields">
               <div className="config-item">
                 <label htmlFor="image-lora-model">Base Model:</label>
@@ -151,7 +154,7 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
 
         {step === 4 && (
           <div className="workflow-step">
-            <div className="step-header">GPU ASSIGNMENT</div>
+            <h2 className="step-header" tabIndex={-1}>GPU ASSIGNMENT</h2>
             <p style={{ color: 'var(--text3)', fontSize: 'var(--fs-sm)' }}>
               Uses {TRAINING_PROFILES.image.name} (GPU {TRAINING_PROFILES.image.gpus.join('+')}). Only one
               loadout is active at a time, so no inference loadout runs beside it.
@@ -169,7 +172,7 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
 
         {step === 5 && (
           <div className="workflow-step">
-            <div className="step-header">LAUNCH</div>
+            <h2 className="step-header" tabIndex={-1}>LAUNCH</h2>
             <div className="summary-box">
               <div>Model: {model.label}</div>
               <div>Rank: {Number(values.network_dim)}</div>

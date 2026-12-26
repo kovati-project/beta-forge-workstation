@@ -460,8 +460,8 @@ const ACTIONS = [
     key: 'POST /api/models/vllm/activate',
     result: error(409, 'not enough VRAM'),
     start: press('Load huihui-qwen3-coder', 'Replace'),
-    error: ['Load failed: huihui-qwen3-coder → Pair A: not enough VRAM'],
-    here: 'Load failed: huihui-qwen3-coder → Pair A: not enough VRAM',
+    error: ['Load failed: huihui-qwen3-coder → 4-GPU: not enough VRAM'],
+    here: 'Load failed: huihui-qwen3-coder → 4-GPU: not enough VRAM',
   },
   {
     what: 'deleting an incomplete download',

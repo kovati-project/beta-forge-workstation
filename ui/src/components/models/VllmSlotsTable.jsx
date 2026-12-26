@@ -5,13 +5,7 @@ import { useDialogs } from '../../hooks/useDialogs';
 import { useApp } from '../../context/useApp';
 import { withService } from '../../utils/serviceActions';
 import { apiError, asSentence, busyText } from '../../utils/apiErrors';
-import { SLOT_LABELS } from '../../utils/models';
-
-const SLOT_TO_SERVICE = {
-  'pair-a': 'vllm-pair-a',
-  'pair-b': 'vllm-pair-b',
-  '4gpu':   'vllm-4gpu',
-};
+import { SLOT_LABELS, SLOT_TO_SERVICE } from '../../utils/models';
 
 // /status env_write_pending as it is now; `lastPolled` when it cannot be read
 // (the API still refuses the start then).

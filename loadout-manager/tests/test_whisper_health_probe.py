@@ -146,20 +146,80 @@ def test_a_ps_answer_without_a_model_list_lists_nothing(probe):
     assert ok is True and "not loaded" in detail and probe.posts() == []
 
 
+# /api/ps answers, or does not, in a way that gives no verdict
+NO_VERDICT_PS = {
+    "malformed": httpx.Response(200, json={"models": "abc"}),
+    "timed out": httpx.ReadTimeout("slow"),
+    "no /api/ps (404)": httpx.Response(404),
+    "no /api/ps (405)": httpx.Response(405),
+}
+
+
+@pytest.mark.parametrize("answer", NO_VERDICT_PS.values(), ids=NO_VERDICT_PS)
 @pytest.mark.parametrize("known", ["a failed load", "leaked memory", "a failed transcription"])
-def test_a_malformed_ps_answer_does_not_hide_a_known_failure(lm, svc, probe, known):
+def test_a_ps_answer_without_a_verdict_does_not_hide_a_known_failure(lm, svc, probe, known, answer):
     voice = probe.voice
     if known == "a failed transcription":
         voice.record_transcription(False, "CUDA failed with error out of memory")
     else:
         voice.set_fault("load" if known == "a failed load" else "memory", known)
-    probe.routes["/api/ps"] = httpx.Response(200, json={"models": "abc"})
+    probe.routes["/api/ps"] = answer
 
     body = _whisper(svc)
 
     assert body["status"] == "degraded"
     assert ("GPU or model fault" if known == "a failed transcription" else known) in body["status_detail"]
     assert probe.posts() == []
+
+
+def test_an_expired_failure_is_not_reported_on_a_ps_timeout(probe):
+    probe.voice.record_transcription(False, "CUDA failed with error out of memory")
+    probe.routes["/api/ps"] = httpx.ReadTimeout("slow")
+    _advance(probe, probe.voice.PROBE_RETRY_SECONDS + 1)
+    assert asyncio.run(probe.voice.probe_whisper()) == probe.voice.PS_TIMED_OUT
+
+
+@pytest.mark.parametrize("cached", [None, (True, "idle")], ids=["no result yet", "an old success"])
+def test_a_check_still_waiting_for_ps_does_not_hide_a_known_failure(probe, monkeypatch, cached):
+    """/api/ps may take PS_TIMEOUT_SECONDS, longer than a poll waits for the check."""
+    voice = probe.voice
+    assert voice.PS_TIMEOUT_SECONDS > voice.BLOCK_BUDGET_SECONDS
+    monkeypatch.setattr(voice, "BLOCK_BUDGET_SECONDS", 0.05)
+    voice.set_fault("load", "the model failed to load")
+    voice._probe_cache.update(at=probe.clock["t"], result=cached)
+    _advance(probe, voice.CHECK_TTL_SECONDS + 1)
+
+    async def go():
+        answer = asyncio.Event()
+
+        async def slow(request):
+            await answer.wait()
+            raise httpx.ReadTimeout("busy", request=request)
+
+        probe.routes["/api/ps"] = slow
+        first = await voice.probe_whisper()
+        answer.set()
+        return first, await voice._inflight["task"]
+
+    assert asyncio.run(go()) == ((False, "the model failed to load"),) * 2
+
+
+@pytest.mark.parametrize("transcription", ["still under way", "timed out"])
+def test_an_unanswered_transcription_does_not_hide_leaked_memory(lm, svc, probe, monkeypatch,
+                                                                 transcription):
+    """A model is listed and leaked memory is the only fault: no failed load."""
+    voice = probe.voice
+    if transcription == "timed out":
+        probe.routes["/v1/audio/transcriptions"] = httpx.ReadTimeout("slow")
+    else:
+        probe.server.loaded, probe.server.load = False, "hang"
+        monkeypatch.setattr(voice, "PROBE_TIMEOUT_SECONDS", 0.05)
+    voice.set_fault("memory", "leaked memory")
+
+    body = _whisper(svc)
+
+    assert body["status"] == "degraded" and body["status_detail"] == "leaked memory"
+    assert len(probe.posts()) == 1 and voice.fault("load") is None
 
 
 def test_slow_transcription_is_not_called_degraded(lm, svc, probe):

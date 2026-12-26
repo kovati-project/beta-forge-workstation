@@ -31,7 +31,8 @@ describe('outcomes of an action', () => {
   it('Alert channels: the test results', async () => {
     const { container, api } = await renderPage('/monitor/alerts');
     const section = container.querySelector('.alert-channels-section');
-    const [region] = emptyStatuses(section);
+    // the last one: the one above the list is for a list that could not be read again
+    const region = emptyStatuses(section).at(-1);
     expect(region?.textContent).toBe('');
     await click(api, button(section, 'Send test'));
     expect(region.isConnected).toBe(true);

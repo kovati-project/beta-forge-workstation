@@ -289,6 +289,62 @@ def test_malformed_ps_answers_never_read_healthy(watch):
     assert watch.metric() == [] and watch.probe.posts() == [] and watch.queries() == []
 
 
+MALFORMED = httpx.Response(200, json={"models": "abc"})
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.ReadTimeout("hung")],
+                         ids=["unreachable", "hung"])
+def test_a_malformed_ps_answer_is_no_recovery_from_an_outage(watch, error):
+    watch.run()
+    assert watch.metric() == HEALTHY
+    _ps(watch, error)
+    watch.run(watch.module.HANG_SECONDS + 30)
+    assert watch.metric() == DEGRADED
+    _ps(watch, MALFORMED)
+    watch.run(600)
+    assert watch.metric() == DEGRADED
+    _ps(watch, error)                                   # and gone again: no gap
+    watch.later(30)
+    assert watch.metric() == DEGRADED
+    _ps(watch)
+    watch.later(30)
+    assert watch.metric() == HEALTHY
+
+
+def test_a_malformed_ps_answer_ends_the_silence(watch, caplog):
+    """It is no recovery, but whisper did answer: the next hang is counted and
+    logged anew."""
+    hang = watch.module.HANG_SECONDS
+    watch.run()
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            _ps(watch, httpx.ReadTimeout("hung"))
+            watch.later(30)
+            watch.run(hang - 60)                        # short of HANG_SECONDS
+            _ps(watch, MALFORMED)
+            watch.later(30)
+        assert watch.metric() == HEALTHY
+        assert _lines(caplog, "has not answered /api/ps") == []
+        for _ in range(2):
+            _ps(watch, httpx.ReadTimeout("hung"))
+            watch.later(30)
+            watch.run(hang)
+            _ps(watch, MALFORMED)
+            watch.later(30)
+    assert len(_lines(caplog, "has not answered /api/ps")) == 2
+
+
+@pytest.mark.parametrize("status", [404, 405])
+def test_a_whisper_without_ps_that_answers_again_clears_the_outage(watch, status):
+    watch.run()
+    _ps(watch, httpx.ConnectError("refused"))
+    watch.run(600)
+    assert watch.metric() == DEGRADED
+    _ps(watch, httpx.Response(status))
+    watch.later(30)
+    assert watch.metric() == HEALTHY
+
+
 @pytest.mark.parametrize("configured,sent", [(None, 10), (60, 60)])
 def test_the_restart_keeps_the_containers_stop_grace_period(watch, configured, sent):
     if configured is not None:
