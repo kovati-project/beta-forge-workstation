@@ -34,6 +34,8 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
+from .json_depth import TOO_DEEP, too_deep
+
 logger = logging.getLogger(__name__)
 
 CUSTOM_PATH = Path(os.environ.get("LOADOUT_CUSTOM_PROFILES_PATH",
@@ -449,6 +451,9 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
     Raises LoadoutError (invalid spec), KeyError (no such custom loadout) or
     FileExistsError (create over an existing name)."""
     path = path or CUSTOM_PATH
+    # The client's or the model's JSON: checked before the deepcopy below walks it.
+    if too_deep(spec):
+        raise LoadoutError([f"the loadout is {TOO_DEEP}"])
     with _write_lock:
         specs = load_specs(path)
         if op == "delete":
