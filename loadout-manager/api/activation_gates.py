@@ -13,10 +13,9 @@ import os
 import re
 from typing import Dict, List, Optional
 
-import yaml
-
 from . import custom_loadouts
 from . import secrets as secrets_api
+from . import yaml_load
 
 try:
     import config
@@ -78,7 +77,7 @@ def _vllm_gpu_fractions(profile: Dict) -> Dict[int, float]:
         assigned = profile.get("gpu_assignment") or {}
         utilization: Dict[str, Optional[float]] = {}
         for cf in profile.get("compose_files") or []:
-            doc = yaml.safe_load((secrets_api.COMPOSE_DIR / cf.split("/")[-1]).read_text()) or {}
+            doc = yaml_load.load(secrets_api.COMPOSE_DIR / cf.split("/")[-1]) or {}
             for svc, spec in (doc.get("services") or {}).items():
                 if svc in assigned:
                     utilization[svc] = _command_utilization((spec or {}).get("command"))
