@@ -325,6 +325,12 @@ The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
 manual: follow the steps in the run's `MANIFEST.txt`, stopping the affected services first.
 
+Delete (Settings → Backups) removes the local run, not its MinIO copy. It is refused, with the
+reason, while the run may still be in use, also when the nightly timer started it: as long as
+`backup.sh` is working on it (it holds a lock on the run directory until it ends, MinIO sync
+included), and, for a run with no complete `MANIFEST.txt`, until nothing in it has been written
+for 6 hours. A link in place of a run directory is not deleted either.
+
 ---
 
 ## Manual browser steps after first deploy
