@@ -3,13 +3,13 @@ import { CreateUserForm } from './CreateUserForm';
 import { UsersTable } from './UsersTable';
 
 export function UsersSection({ users, usersReason, groups, groupsReason, failed, deleting, actions }) {
-  const { showCreateUser, setShowCreateUser, setUserFormError } = actions;
+  const { showCreateUser, toggleCreateUser } = actions;
 
   return (
     <div className="admin-section">
       <div className="section-header">
         <h2>User Management</h2>
-        <button className="btn-primary" onClick={() => { setShowCreateUser(v => !v); setUserFormError(null); }}>
+        <button className="btn-primary" onClick={toggleCreateUser}>
           {showCreateUser ? 'Cancel' : '+ Create User'}
         </button>
       </div>

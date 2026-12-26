@@ -272,6 +272,11 @@
   color: var(--amber);
 }
 
+.account-badge.inactive {
+  background-color: var(--surface2);
+  color: var(--text2);
+}
+
 .user-list .table-row {
   border-bottom: 1px solid var(--border);
 }

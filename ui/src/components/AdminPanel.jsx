@@ -51,7 +51,7 @@ export function AdminPanel() {
   };
 
   // Called here, above the tabs: form input and a new key outlast a tab change.
-  const userActions = useAdminUsers({ setUsers, deleting, setError, reloadAndTell });
+  const userActions = useAdminUsers({ users, setUsers, deleting, setError, reloadAndTell });
   const keyActions = useAdminKeys({ setApiKeys, deleting, setError, failed });
 
   if (loading) {

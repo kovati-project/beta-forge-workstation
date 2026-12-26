@@ -37,7 +37,8 @@ function GpuCardContent({ gpu, telemetryError, index, announce }) {
     );
   }
 
-  // Determine border color based on temp
+  // Determine border color based on temp. 75 and 85 °C are this card view's own
+  // early colouring, not hardware limits or the alert rules (83 and 90).
   let borderClass = 'gpu-card-default';
   if (gpu.temp_c > 85) {
     borderClass = 'gpu-card-critical';

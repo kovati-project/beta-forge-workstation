@@ -4,7 +4,7 @@ import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { renderPage, settle } from './helpers.jsx';
 import { answer } from './dialogHelpers.jsx';
-import { error } from '../../tools/mock-api/index.js';
+import { createMockApi, error } from '../../tools/mock-api/index.js';
 
 const click = async (api, el) => {
   await act(async () => { fireEvent.click(el); });
@@ -45,6 +45,32 @@ describe('Admin: an empty list', () => {
   });
 });
 
+describe('Admin: deactivated accounts', () => {
+  const people = usersAre(
+    user(1, 'ana'), user(2, 'bo', { is_active: false }), user(3, 'cy', { is_active: undefined }),
+  );
+
+  it('are not counted as active users, but stay in the list and its count', async () => {
+    const { view, section, show } = await open('users', people);
+    expect(view.getByRole('tab', { selected: true }).textContent).toBe('Users (3)');
+    await show('Overview');
+    const tile = within(section()).getByRole('heading', { name: 'Active Users' }).parentElement;
+    expect(tile.querySelector('.status-value').textContent).toBe('2');
+  });
+
+  it('are marked in words, and the mark goes when one is activated again', async () => {
+    const { api, view, container, rowOf } = await open('users', {
+      ...people, 'PATCH /api/admin/users/2': () => user(2, 'bo'),
+    });
+    const names = () => [...container.querySelectorAll('.user-list .table-row .col-username')].map((c) => c.textContent);
+    expect(names()).toEqual(['ana', 'bo deactivated', 'cy']);
+    await click(api, within(rowOf('bo deactivated')).getByRole('button', { name: 'Edit' }));
+    await click(api, view.getByRole('checkbox', { name: 'Active' }));
+    await click(api, view.getByRole('button', { name: 'Save' }));
+    expect(names()).toEqual(['ana', 'bo', 'cy']);
+  });
+});
+
 describe('Admin: a list that cannot be read', () => {
   it.each([
     ['apps', 'GET /api/admin/oauth2-apps', 'OAuth2 applications', /^OAuth2 Apps \(\?\)$/],
@@ -56,6 +82,26 @@ describe('Admin: a list that cannot be read', () => {
     expect(view.getByRole('tab', { selected: true }).textContent).toMatch(tabName);
     expect(section().querySelector('.unavailable').textContent).toBe(`Unavailable: ${what}the daemon is down`);
     expect(section().querySelector('.empty, .table-header, .app-card, .policy-item')).toBeNull();
+  });
+
+  it.each([
+    ['apps', '/api/admin/oauth2-apps'],
+    ['policies', '/api/admin/security-policies'],
+    ['logs', '/api/admin/auth-logs'],
+    ['keys', '/api/keys'],
+  ])('%s: a failed Refresh is an alert, and announced again on a repeat', async (tab, path) => {
+    let down = false;
+    const { section, refresh } = await open(tab, {
+      [`GET ${path}`]: (req) => (down ? error(502, 'gone') : createMockApi().handle('GET', req.path).then((r) => JSON.parse(r.text))),
+    });
+    const alerts = () => [...section().querySelectorAll('.unavailable[role="alert"]')];
+    down = true;
+    await refresh();
+    const [first] = alerts();
+    expect(first.textContent).toContain('gone');
+    await refresh();
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0]).not.toBe(first);
   });
 });
 
@@ -173,7 +219,7 @@ describe('Admin > Users: editing', () => {
     const ana = user(7, 'ana', { is_active: false });
     const sent = [];
     const { api, view, rowOf } = await open('users', { ...usersAre(ana), ...patching(ana, sent) });
-    await edit(api, rowOf, 'ana');
+    await edit(api, rowOf, 'ana deactivated');
     expect(view.getByRole('checkbox', { name: 'Active' }).checked).toBe(false);
     await type(view.getByLabelText('Email'), 'new@example.org');
     await click(api, view.getByRole('button', { name: 'Save' }));
@@ -225,6 +271,18 @@ describe('Admin > Users: editing', () => {
 });
 
 describe('Admin > API Keys: the list', () => {
+  it('shows created and last used in local time, a dash or Never when there is none', async () => {
+    const keys = [
+      { name: 'used', created: '2026-11-01T09:00:00Z', last_used: '2026-11-28T18:22:00Z', prefix: 'kov_a...' },
+      { name: 'old', created: 'unknown', last_used: null, prefix: 'kov_b...' },
+    ];
+    const { rowOf } = await open('keys', { 'GET /api/keys': () => ({ keys }) });
+    const times = (name) => ['col-created', 'col-last'].map((c) => rowOf(name).querySelector(`.${c}`).textContent);
+    const local = (iso) => new Date(iso).toLocaleString();
+    expect(times('used')).toEqual([local(keys[0].created), local(keys[0].last_used)]);
+    expect(times('old')).toEqual(['—', 'Never']);
+  });
+
   const secret = 'kov_0123456789abcdefghij';
   // An older backend: the answer names no scope and no access.
   const generating = { 'POST /api/keys/generate': () => ({ name: 'ops', key: secret, created: '2026-11-29' }) };
@@ -314,6 +372,17 @@ describe('Admin > Auth Logs', () => {
 });
 
 describe('Admin > Security Policies', () => {
+  it('says what is not reported here, and nothing when the API has no such note', async () => {
+    const note = 'Password rules are set in Authentik.';
+    let reported = { source: 'configuration', policies: {}, not_reported: note };
+    const { section, refresh } = await open('policies', { 'GET /api/admin/security-policies': () => reported });
+    const lines = () => [...section().querySelectorAll('p')].map((p) => p.textContent);
+    expect(lines()).toEqual(['Enforced by loadout-manager: configuration', note]);
+    reported = { source: 'configuration', policies: {} };
+    await refresh();
+    expect(lines()).toEqual(['Enforced by loadout-manager: configuration']);
+  });
+
   it('reads "none" for an empty list', async () => {
     const { section } = await open('policies', {
       'GET /api/admin/security-policies': () => ({ source: 'configuration', policies: { trusted_proxies: [] } }),
