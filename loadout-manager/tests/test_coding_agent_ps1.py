@@ -26,6 +26,7 @@ CALL = [{"index": 0, "id": "1", "type": "function",
 
 class _Fake(BaseHTTPRequestHandler):
     wrong = False            # every answer is well-formed, and not what the script wants
+    embeddings = True
     openhands = "ok"         # or "500", "drop" (a tunnel with nothing behind it), "settings"
     models_status = 200
     seen: list = []
@@ -62,6 +63,8 @@ class _Fake(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != "Bearer k":
             return self._send({"error": {}}, status=401)
         if self.path == "/v1/embeddings":
+            if not self.embeddings:
+                return self._send({"error": {"code": "model_not_active"}}, status=404)
             return self._send({"data": [{"embedding": [0.5] * (3 if self.wrong else 768)}]})
         if self.path == "/v1/completions":
             return self._send({"choices": [{"text": "pass" if self.wrong else "return a + b"}]})
@@ -152,6 +155,16 @@ def test_wrong_answers_fail_every_check(fake):
                  "have 3 dims, expected 768", "generation 0 tok/s", "OpenHands LLM settings: model=openai/other"):
         assert re.search("FAIL  .*" + re.escape(text), out), out
     assert "6 check(s) failed." in out
+
+
+@needs_powershell
+def test_a_loadout_without_an_embedding_server_fails_unless_told(fake):
+    handler, url = fake
+    handler.embeddings = False
+    rc, out = _run(url, "-OpenHandsUrl", url)
+    assert rc == 1 and re.search("FAIL  .*embeddings", out) and "1 check(s) failed." in out, out
+    rc, out = _run(url, "-OpenHandsUrl", url, "-NoEmbeddings")
+    assert rc == 0 and "All checks passed. Not checked: embeddings." in out, out
 
 
 @needs_powershell
