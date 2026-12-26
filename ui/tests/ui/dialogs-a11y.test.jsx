@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { act, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Modal } from '../../src/components/Modal';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, pageText, renderPage, settle } from './helpers.jsx';
 import { notices } from './dialogHelpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 
@@ -99,7 +99,7 @@ describe('vector collection delete', () => {
 
   it('icon buttons have names, and the dialog survives a backdrop click but not Escape', async () => {
     const { container, api, dialog } = await openDelete();
-    expect(button(container, 'Re-embed docs')).toBeTruthy();
+    expect(button(container, 'Delete docs')).toBeTruthy();
     fireEvent.mouseDown(dialog.parentElement);
     expect(within(document.body).getByRole('dialog')).toBe(dialog);
     await act(async () => { fireEvent.keyDown(dialog, { key: 'Escape' }); });
@@ -203,8 +203,8 @@ describe('Admin deletes', () => {
 
     await press(del);
     await press(button(dialogNamed('Delete user "guest"?'), 'Delete'));
-    expect(del.disabled).toBe(true);
-    await press(del);                       // disabled: nothing happens
+    expect(buttonState(del)).toBe('busy');
+    await press(del);                       // busy: nothing happens
     expect(within(document.body).queryByRole('dialog')).toBeNull();
     held.release();
     await settle(api);
@@ -225,7 +225,7 @@ describe('Admin deletes', () => {
 });
 
 describe('Settings > Backups delete', () => {
-  it('names the backup, and the button is disabled while the DELETE runs', async () => {
+  it('names the backup, and the button is busy while the DELETE runs', async () => {
     const native = vi.spyOn(window, 'confirm');
     const held = gate({ status: 'deleted' });
     const id = '20261128-060000';
@@ -233,7 +233,7 @@ describe('Settings > Backups delete', () => {
     const del = button(container, 'Delete backup from 2026-11-28 06:00');
     await press(del);
     await press(button(dialogNamed('Delete the backup from 2026-11-28 06:00?'), 'Delete'));
-    expect(del.disabled).toBe(true);
+    expect(buttonState(del)).toBe('busy');
     expect(del.textContent).toBe('Deleting…');
     held.release();
     await settle(api);
@@ -241,13 +241,6 @@ describe('Settings > Backups delete', () => {
     expect(native).not.toHaveBeenCalled();
   });
 
-  it('labels the schedule field', async () => {
-    const { container, api } = await renderPage('/settings', {
-      overrides: { 'GET /api/backup/config': () => ({ schedule: '0 6 * * *', destination: '/data/backups', schedule_editable: true }) },
-    });
-    await click(api, button(container, 'Edit Schedule'));
-    expect(within(container).getByRole('textbox', { name: /Backup schedule/ }).value).toBe('0 6 * * *');
-  });
 });
 
 describe('Settings > Stack rollback', () => {
@@ -257,7 +250,7 @@ describe('Settings > Stack rollback', () => {
     const rb = button(container, 'Roll back prometheus');
     await press(rb);
     await press(button(dialogNamed('Roll back prometheus?'), 'Roll back'));
-    expect(rb.disabled).toBe(true);
+    expect(buttonState(rb)).toBe('busy');
     held.release();
     await settle(api);
     expect(api.callsTo('/api/stack/rollback/prometheus', 'POST')).toHaveLength(1);
@@ -422,7 +415,7 @@ describe('Loadout assistant double clicks', () => {
 
 describe('Text LoRA dataset picker', () => {
   it('each file is a button, and a validation error detail is readable', async () => {
-    const { TextLoRA1Dataset } = await import('../../src/components/TextLoRA1Dataset');
+    const { TextLoRAWorkflow } = await import('../../src/components/TextLoRAWorkflow');
     const { AppProvider } = await import('../../src/context/AppContext');
     const { createMockApi } = await import('../../tools/mock-api/index.js');
     const api = createMockApi({
@@ -430,7 +423,7 @@ describe('Text LoRA dataset picker', () => {
     });
     window.fetch = api.fetch;
     globalThis.fetch = api.fetch;
-    const { container } = render(<AppProvider><TextLoRA1Dataset onNext={() => {}} /></AppProvider>);
+    const { container } = render(<AppProvider><TextLoRAWorkflow onBack={() => {}} /></AppProvider>);
     await settle(api);
     const pick = within(container).getByRole('button', { name: 'train.jsonl' });
     expect(pick.getAttribute('aria-pressed')).toBe('false');

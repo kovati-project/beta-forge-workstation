@@ -69,7 +69,7 @@ export default function Step1Hardware({ onComplete, onData, hardware: stored }) 
         <div className="hw-section">
           <h3>CPU</h3>
           <p>{hardware.cpu.model}</p>
-          <p className="detail">{hardware.cpu.cores} cores / {hardware.cpu.threads} threads · {hardware.cpu.ram_gb} GB RAM</p>
+          <p className="detail">{hardware.cpu.cores} cores / {hardware.cpu.threads} threads · {hardware.cpu.ram_gb} GiB RAM</p>
         </div>
 
         <div className="hw-section">
@@ -77,7 +77,7 @@ export default function Step1Hardware({ onComplete, onData, hardware: stored }) 
           {hardware.gpus.map((gpu, i) => (
             <div key={i} className="gpu-item">
               <span className="gpu-name">GPU {gpu.index}: {gpu.name}</span>
-              <span className="gpu-vram">{gpu.vram_gb} GB</span>
+              <span className="gpu-vram">{gpu.vram_gb} GiB</span>
             </div>
           ))}
         </div>
@@ -95,7 +95,7 @@ export default function Step1Hardware({ onComplete, onData, hardware: stored }) 
 
         <div className="hw-section">
           <h3>Storage</h3>
-          <p>{hardware.storage.total_gb} GB total · {hardware.storage.free_gb} GB free</p>
+          <p>{hardware.storage.total_gb} GiB total · {hardware.storage.free_gb} GiB free</p>
         </div>
       </div>
 

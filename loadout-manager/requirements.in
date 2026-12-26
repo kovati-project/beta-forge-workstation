@@ -16,3 +16,6 @@ huggingface_hub>=0.23
 boto3>=1.35
 # Postgres sizes on the Storage page (api/storage.py); without it they are always empty (#285).
 psycopg2-binary>=2.9
+# X25519 for the setup wizard's WireGuard key pair (api/setup.py): the image has no `wg`.
+# minio needs it too.
+pycryptodome>=3.21

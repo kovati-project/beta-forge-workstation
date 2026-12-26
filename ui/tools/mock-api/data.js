@@ -10,7 +10,7 @@ export const RANGES = { '1h': [3600, 30], '4h': [14400, 60], '8h': [28800, 120],
 export const PROFILES = {
   'inference-4gpu': {
     description: 'Qwen3.8-27B on all 4 GPUs: coding + chat (default)',
-    services: ['vllm-4gpu', 'vllm-embed'],
+    services: ['vllm-4gpu', 'vllm-embed', 'whisper'],
     exclusive_gpus: ['0', '1', '2', '3'],
     vram_required_gb: 88,
     compatible_with: [],
@@ -19,6 +19,7 @@ export const PROFILES = {
     nvlink_pairs: [[0, 3], [1, 2]],
     active: true,
     custom: false,
+    model_warnings: [],
   },
   'inference-pair-a': {
     description: 'NVLink pair A [GPU0,GPU3]: 32B-40B models, fast',
@@ -31,6 +32,7 @@ export const PROFILES = {
     nvlink_pairs: [[0, 3]],
     active: false,
     custom: false,
+    model_warnings: [],
   },
   'image-studio': {
     description: 'ComfyUI + InvokeAI on GPU 1 and 2',
@@ -43,6 +45,7 @@ export const PROFILES = {
     nvlink_pairs: [],
     active: false,
     custom: false,
+    model_warnings: [],
   },
   'my-coder-pair': {
     description: 'Custom: Huihui coder on pair B',
@@ -55,6 +58,7 @@ export const PROFILES = {
     nvlink_pairs: [[1, 2]],
     active: false,
     custom: true,
+    model_warnings: [],
   },
 };
 
@@ -78,18 +82,18 @@ export function status({ now = Date.now() } = {}) {
     skipped_services: [],
     last_error: null,
     env_write_pending: null,
-    whisper: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: true, error: null },
     gpus: GPU_ROWS.map((g, i) => ({
       index: i,
-      name: 'NVIDIA GeForce RTX 3090',
+      name: 'NVIDIA RTX A5500',
       temp_c: g.temp_c,
       utilization_pct: g.utilization_pct,
       vram_used_gb: g.vram_used_gb,
       vram_total_gb: 24,
       vram_free_gb: Math.round((24 - g.vram_used_gb) * 10) / 10,
       power_w: g.power_w,
+      power_limit_w: 230,
       bus_id: `0000:${i + 1}1:00.0`,
       nvlink_bridge: g.bridge,
       claimed_by_profile: i < 3 ? 'inference-4gpu' : null,
@@ -107,7 +111,6 @@ export function statusNoTelemetry() {
     running_services: [],
     skipped_services: [],
     last_error: null,
-    whisper: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' },
     gpus: [],
@@ -198,7 +201,13 @@ const CONTAINER_NAMES = { 'whisper-stt': 'whisper', 'piper-tts': 'piper', redis:
 // db_gate.REPORT_ONLY: restarted as they are, never recreated.
 const DATABASES = new Set(['postgres', 'authentik-postgres', 'dify-db', 'qdrant']);
 
+// GET /api/services: managed_by_loadout names the active loadout (status()) on
+// the services its profile includes, null elsewhere (#705). Profiles list
+// compose names; here whisper-stt matches through its container, whisper.
+const ACTIVE = 'inference-4gpu';
+
 export function services() {
+  const members = new Set(PROFILES[ACTIVE].services);
   return Object.fromEntries(Object.entries(SERVICE_ROWS).map(([name, [st, port, image, up, file, gpus]]) => [
     name,
     {
@@ -208,15 +217,16 @@ export function services() {
       container: CONTAINER_NAMES[name] ?? name,
       gpu: gpus.length > 0,
       database: DATABASES.has(name),
+      managed_by_loadout: members.has(name) || members.has(CONTAINER_NAMES[name]) ? ACTIVE : null,
     },
   ]));
 }
 
 export const activity = ({ now = Date.now() } = {}) => ({
   events: [
-    { ts: now / 1000 - 300, type: 'switch', detail: "Activated 'inference-4gpu'" },
-    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning): GPU 1 above 83 C' },
-    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created loadout 'my-coder-pair'" },
+    { ts: now / 1000 - 300, type: 'loadout', detail: "user confirmed assistant-proposed switch to 'inference-4gpu'" },
+    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning)' },
+    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created custom loadout 'my-coder-pair'" },
   ],
 });
 
@@ -227,7 +237,7 @@ export function metricsGpu() {
   GPU_ROWS.forEach((g, i) => {
     out[`GPU${i}`] = {
       vram_used_gb: g.vram_used_gb, vram_total_gb: 24, utilization: g.utilization_pct,
-      temp: g.temp_c, power_w: g.power_w, active: g.utilization_pct > 5 || g.vram_used_gb > 2,
+      temp: g.temp_c, power_w: g.power_w, power_limit_w: 230, active: g.utilization_pct > 5 || g.vram_used_gb > 2,
     };
   });
   return out;
@@ -236,7 +246,7 @@ export function metricsGpu() {
 export function metricsGpuNvmlDown() {
   const out = { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' };
   for (let i = 0; i < 4; i++) {
-    out[`GPU${i}`] = { vram_used_gb: null, vram_total_gb: null, utilization: null, temp: null, power_w: null, active: false };
+    out[`GPU${i}`] = { vram_used_gb: null, vram_total_gb: null, utilization: null, temp: null, power_w: null, power_limit_w: null, active: false };
   }
   return out;
 }
@@ -332,9 +342,9 @@ export function systemHistory(range = '1h', now = Date.now()) {
 // ── alerts (api/alerts.py, api/notify.py) ───────────────────────────────────
 
 export const alerts = () => [
-  { name: 'GPUHighTemperature', severity: 'warning', summary: 'GPU 1 temperature above 83C', description: 'GPU 1 has been above 83 °C for 5 minutes (currently 86 °C).', instance: 'dcgm-exporter:9400', starts_at: '2026-11-29T09:14:05Z' },
-  { name: 'FilesystemCritical', severity: 'critical', summary: 'Filesystem above 90%', description: '/data is 91% full', instance: 'node-exporter:9100', starts_at: '2026-11-29T07:02:41Z' },
-  { name: 'ContainerRestarting', severity: 'info', summary: 'langfuse-worker restarted', description: 'langfuse-worker restarted 3 times in 15 minutes', instance: 'cadvisor:8080', starts_at: '2026-11-29T10:40:00Z' },
+  { name: 'GPUHighTemperature', severity: 'warning', summary: 'GPU 1 temperature above 83C', description: 'GPU 1 has been above 83 °C for 5 minutes (currently 86 °C).', instance: 'dcgm-exporter:9400', starts_at: '2026-11-29T09:14:05Z', source: 'alertmanager' },
+  { name: 'FilesystemCritical', severity: 'critical', summary: 'Filesystem above 90%', description: '/data is 91% full', instance: 'node-exporter:9100', starts_at: '2026-11-29T07:02:41Z', source: 'alertmanager' },
+  { name: 'ContainerRestarting', severity: 'info', summary: 'langfuse-worker restarted', description: 'langfuse-worker restarted 3 times in 15 minutes', instance: 'cadvisor:8080', starts_at: '2026-11-29T10:40:00Z', source: 'alertmanager' },
 ];
 
 export const alertHistory = () => ({
@@ -363,25 +373,33 @@ export const alertChannelsTest = () => ({
   results: { webhook: { ok: true, at: '2026-11-29T11:00:00Z', error: null } },
 });
 
-export const traces = () => ({
-  available: true,
-  traces: Array.from({ length: 4 }, (_, i) => ({
-    id: `tr-${1000 + i}`,
-    timestamp: `2026-11-29T10:${10 + i}:00Z`,
-    name: 'chat-completion',
-    model: i % 2 ? 'huihui-qwen3-coder' : 'qwen3-32b',
-    latency: 1.2 + i * 0.7,
-    totalCost: 0,
-    input: 'Summarise the attached changelog in three bullet points.',
-    output: 'Here are the three main points: ...',
-    metadata: { user: 'kasem', session: `s-${i}` },
-    status: 'success',
-  })),
-  count: 4,
-  total: 4,
-  page: 1,
-  filters: {},
-});
+// GET /api/traces pages its answer: `page` and `limit` (1-500, default 50; out of
+// range is a 422 from refusals.js), `total` the count of every page.
+const TRACE_LIST = Array.from({ length: 4 }, (_, i) => ({
+  id: `tr-${1000 + i}`,
+  timestamp: `2026-11-29T10:${10 + i}:00Z`,
+  name: 'chat-completion',
+  latency: 1.2 + i * 0.7,
+  totalCost: 0,
+  input: 'Summarise the attached changelog in three bullet points.',
+  output: 'Here are the three main points: ...',
+  metadata: { user: 'kasem', session: `s-${i}` },
+}));
+
+export const traces = (query = new URLSearchParams()) => {
+  const page = Number(query.get('page') || 1);
+  const limit = Number(query.get('limit') || 50);
+  const shown = TRACE_LIST.slice((page - 1) * limit, page * limit);
+  return {
+    available: true,
+    traces: shown,
+    count: shown.length,
+    total: TRACE_LIST.length,
+    total_is_lower_bound: false,
+    page,
+    filters: {},
+  };
+};
 
 export const logLines = () => ({
   logs: Array.from({ length: 20 }, (_, i) =>
@@ -447,10 +465,16 @@ export const networkNoCaddy = () => ({
 
 // ── resources (api/models.py, api/storage.py, api/vectors.py) ───────────────
 
+// api/models.py _not_mounted_message, for a model outside the vLLM model directory
+export const NOT_MOUNTED = 'vLLM cannot load this model: the vLLM containers mount only /data/models/vllm. '
+  + 'Remove the link to it first, if there is one (a registered model is a link), '
+  + 'then move the model folder under /data/models/vllm and load it';
+
 export const vllmLocal = () => ({
   models: [
-    { name: 'qwen3.8-27b', size_gb: 54.2, registered_from: null },
-    { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: '/data/checkpoints/huihui' },
+    { name: 'qwen3.8-27b', size_gb: 54.2, registered_from: null, warning: null },
+    { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: null, warning: null },
+    { name: 'run-6-final', size_gb: 3.1, registered_from: '/data/checkpoints/run-6/final', warning: NOT_MOUNTED },
   ],
   slots: { 'pair-a': 'qwen3.8-27b', 'pair-b': null, '4gpu': 'qwen3.8-27b' },
   incomplete: [],
@@ -460,8 +484,9 @@ export const vllmLocal = () => ({
 export const localModels = () => ({
   roots: ['/data/models', '/data/checkpoints'],
   models: [
-    { name: 'vllm-qwen3.8-27b', path: '/data/models/vllm/qwen3.8-27b', root: '/data/models', format: 'hf', size_gb: 54.2, registerable: true, registered_as: 'qwen3.8-27b' },
-    { name: 'run-7-final', path: '/data/checkpoints/run-7/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: null },
+    { name: 'vllm-qwen3.8-27b', path: '/data/models/vllm/qwen3.8-27b', root: '/data/models', format: 'hf', size_gb: 54.2, registerable: true, registered_as: 'qwen3.8-27b', warning: null },
+    { name: 'run-6-final', path: '/data/checkpoints/run-6/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: 'run-6-final', warning: NOT_MOUNTED },
+    { name: 'run-7-final', path: '/data/checkpoints/run-7/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: null, warning: NOT_MOUNTED },
   ],
 });
 
@@ -472,21 +497,21 @@ export const hfSearch = (q) => ({
 
 export const storageSummary = () => ({
   partitions: [
-    { device: '/dev/nvme0n1p2', mountpoint: '/', fstype: 'ext4', total_human: '1.8 TB', used_human: '740 GB', free_human: '1.0 TB', percent: 41.2 },
-    { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TB', used_human: '5.2 TB', free_human: '2.1 TB', percent: 71.4 },
+    { device: '/dev/nvme0n1p2', mountpoint: '/', fstype: 'ext4', total_human: '1.8 TiB', used_human: '740.0 GiB', free_human: '1.0 TiB', percent: 41.2 },
+    { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
   ],
   collections: {
-    minio: [{ name: 'datasets', object_count: 12, size_bytes: 4294967296, size_human: '4.0 GB', created: '2026-09-01T00:00:00', mountpoint: '/data' }],
+    minio: [{ name: 'datasets', object_count: 12, size_bytes: 4294967296, size_human: '4.0 GiB', created: '2026-09-01T00:00:00+00:00', mountpoint: '/data' }],
     qdrant: [{ name: 'docs', points_count: 18234, vectors_config: { size: 768, distance: 'Cosine' }, size_bytes: 0, size_human: '—', mountpoint: '/data' }],
-    postgres: [{ name: 'postgres', size_bytes: 8388608, size_human: '8.0 MB', mountpoint: '/data' }],
-    filesystem: [{ name: 'models', path: '/data/models', size_bytes: 1.2e11, size_human: '120 GB', mountpoint: '/data' }],
+    postgres: [{ name: 'postgres', size_bytes: 8388608, size_human: '8.0 MiB', mountpoint: '/data' }],
+    filesystem: [{ name: 'models', path: '/data/models', size_bytes: 1.2e11, size_human: '111.8 GiB', mountpoint: '/data' }],
   },
 });
 
 export const storageDetail = (type, name) => ({
   type, name,
-  hardware: { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TB', used_human: '5.2 TB', free_human: '2.1 TB', percent: 71.4 },
-  items: [{ name: 'train.jsonl', size_human: '1.2 GB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00' }],
+  hardware: { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
+  items: [{ name: 'train.jsonl', size_human: '1.2 GiB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00+00:00' }],
   meta: { object_count: 1 },
 });
 
@@ -502,9 +527,9 @@ export const vectorCollections = () => ({
 // api/backup.py: MANIFEST-derived runs; the second one ran with skips.
 export const backupHistory = () => ({
   backups: [
-    { id: '20261129-060000', date: '2026-11-29 06:00', size: '12.3 GB', size_bytes: 13207024435, files: 14, status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'], path: '/data/backups/20261129-060000', restorable: false },
-    { id: '20261128-060000', date: '2026-11-28 06:00', size: '12.1 GB', size_bytes: 12992276275, files: 16, status: 'success', failed: [], skipped: [], path: '/data/backups/20261128-060000', restorable: false },
-    { id: '20261127-060000', date: '2026-11-27 06:00', size: '1.0 MB', size_bytes: 1048576, files: 2, status: 'fail', failed: ['postgres dump'], skipped: [], path: '/data/backups/20261127-060000', restorable: false },
+    { id: '20261129-060000', date: '2026-11-29 06:00', size: '12.3 GiB', size_bytes: 13207024435, files: 14, status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'], path: '/data/backups/20261129-060000', restorable: false },
+    { id: '20261128-060000', date: '2026-11-28 06:00', size: '12.1 GiB', size_bytes: 12992276275, files: 16, status: 'success', failed: [], skipped: [], path: '/data/backups/20261128-060000', restorable: false },
+    { id: '20261127-060000', date: '2026-11-27 06:00', size: '1.0 MiB', size_bytes: 1048576, files: 2, status: 'fail', failed: ['postgres dump'], skipped: [], path: '/data/backups/20261127-060000', restorable: false },
   ],
 });
 
@@ -512,7 +537,7 @@ export const backupConfig = () => ({
   timer: 'active', timer_enabled: 'enabled', schedule: '*-*-* 06:00:00',
   schedule_source: 'systemd ai-workstation-backup.timer (scripts/install-backup-timer.sh), read with systemctl',
   schedule_editable: false, destination: '/data/backups',
-  last_backup: { date: '2026-11-29 06:00', size: '12.3 GB', status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'] },
+  last_backup: { date: '2026-11-29 06:00', size: '12.3 GiB', status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'] },
   health: backupHealth(),
 });
 
@@ -583,9 +608,9 @@ export const adminApps = () => ({
 });
 export const adminPolicies = () => ({
   available: true,
-  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, LOADOUT_TRUSTED_PROXIES)',
+  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, LOADOUT_TRUSTED_PROXIES)',
   policies: {
-    require_auth: true, trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
+    require_auth: true, require_auth_source: 'env', trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
     open_without_credentials: ['/health', '/api/version'], writes_protected: ['DELETE', 'PATCH', 'POST', 'PUT'], admin_only_prefixes: ['/api/admin', '/api/keys'],
   },
   not_reported: 'Password rules, MFA and session lifetime are configured in Authentik.',
@@ -603,15 +628,15 @@ export const NO_TOKEN = 'AUTHENTIK_TOKEN is not configured (set it under Setting
 // ── operations (api/operations.py) ──────────────────────────────────────────
 
 export const opsHealth = () => ({
-  status: 'healthy', reasons: [], timestamp: '2026-11-29T11:00:00', uptime_seconds: 381234,
+  status: 'healthy', reasons: [], timestamp: '2026-11-29T11:00:00Z', uptime_seconds: 381234,
   disk_path: '/data', disk_total_gb: 7300, disk_used_gb: 5200, disk_percent: 71.2,
 });
 export const opsHealthDegraded = () => ({
-  status: 'degraded', reasons: ['Docker daemon unavailable: permission denied'], timestamp: '2026-11-29T11:00:00',
+  status: 'degraded', reasons: ['Docker daemon unavailable: permission denied'], timestamp: '2026-11-29T11:00:00Z',
   uptime_seconds: null, disk_path: null, disk_total_gb: null, disk_used_gb: null, disk_percent: null,
 });
 export const opsServices = () => ({
-  available: true, total: 3, running: 2, timestamp: '2026-11-29T11:00:00',
+  available: true, total: 3, running: 2, timestamp: '2026-11-29T11:00:00Z',
   services: [
     { name: 'loadout-manager', container: 'loadout-manager', compose_file: 'compose.loadout.yml', port: 8800, ports: [8800], profiles: [], gpu: false, status: 'running' },
     { name: 'caddy', container: 'caddy', compose_file: 'compose.security.yml', port: 443, ports: [443], profiles: [], gpu: false, status: 'running', health: 'healthy' },
@@ -621,7 +646,7 @@ export const opsServices = () => ({
 // The 503 message when Docker cannot be queried (api/errors.py DOCKER_UNAVAILABLE).
 export const DOCKER_UNAVAILABLE = 'Docker cannot be queried; see the loadout-manager log';
 export const opsDiagnostics = () => ({
-  overall: 'pass', timestamp: '2026-11-29T11:00:00',
+  overall: 'pass', timestamp: '2026-11-29T11:00:00Z',
   diagnostics: [
     { check: 'GPU Memory', status: 'pass', detail: '4 GPU(s) visible, 96.0 GB VRAM total, 61.2 GB in use' },
     { check: 'Docker Daemon', status: 'pass', detail: 'Version 27.3.1' },
@@ -681,12 +706,12 @@ export const trainingStatus = () => ({
 
 export const setupProbe = () => ({
   cpu: { model: 'AMD Ryzen Threadripper 3970X', cores: 32, threads: 64, ram_gb: 251.6 },
-  gpus: [0, 1, 2, 3].map((index) => ({ index, name: 'NVIDIA GeForce RTX 3090', vram_gb: 25.4 })),
+  gpus: [0, 1, 2, 3].map((index) => ({ index, name: 'NVIDIA GeForce RTX 3090', vram_gb: 24 })),
   nvlink_pairs: [[0, 3], [1, 2]],
-  total_vram_gb: 101.6,
-  storage: { data_path: '/data', total_gb: 7300, free_gb: 2100 },
+  total_vram_gb: 96,
+  storage: { data_path: '/data', total_gb: 6800, free_gb: 1950 },
 });
-export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 101.6GB VRAM' });
+export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM' });
 export const setupSecrets = () => ({
   keys: ['POSTGRES_PASSWORD'], secrets: { POSTGRES_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
 });

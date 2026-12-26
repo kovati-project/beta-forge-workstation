@@ -8,6 +8,7 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/env-file.sh
 source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
+source "$REPO_ROOT/scripts/lib/docker-logs.sh"       # log size limits
 source "$REPO_ROOT/scripts/lib/ssh-access.sh"        # sshd_ports, ufw_ssh_rule
 # shellcheck source=lib/phase13-networks.sh
 source "$REPO_ROOT/scripts/lib/phase13-networks.sh"  # the networks compose defines
@@ -261,10 +262,17 @@ else
 fi
 
 # 2. Docker daemon logging
-if grep -q "log-driver" /etc/docker/daemon.json 2>/dev/null; then
-    check_pass "Docker daemon logging configured"
+case "$(docker_log_limit_state /etc/docker/daemon.json)" in
+    limited) check_pass "New containers get a log size limit" ;;
+    unlimited) check_warn "Container logs have no size limit: no max-size in /etc/docker/daemon.json (deploy-phase02.sh sets it)" ;;
+    *) check_warn "Log size limit not checked: /etc/docker/daemon.json could not be read" ;;
+esac
+if ! NO_LOG_LIMIT=$(containers_without_log_limit); then
+    check_warn "Log size limit of the containers not checked: docker did not answer"
+elif [ -n "$NO_LOG_LIMIT" ]; then
+    check_warn "$(wc -l <<< "$NO_LOG_LIMIT") container(s) have no log size limit: $(paste -sd' ' <<< "$NO_LOG_LIMIT")"
 else
-    check_warn "Docker daemon logging not configured"
+    check_pass "Every container has a log size limit"
 fi
 
 echo ""

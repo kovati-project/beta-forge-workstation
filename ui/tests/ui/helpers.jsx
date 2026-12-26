@@ -57,7 +57,8 @@ export async function settle(api, { ticks = 4, limitMs = 5000, held = 0 } = {}) 
 }
 
 // Render the app at `route` (e.g. '/monitor/alerts') with the backend in `mode`.
-export async function renderPage(route, { mode = 'normal', overrides, api = createMockApi({ mode, overrides }), wait = true } = {}) {
+// `mock` is more createMockApi options (activeProfile, role, disabledServices ...).
+export async function renderPage(route, { mode = 'normal', overrides, mock = {}, api = createMockApi({ mode, overrides, ...mock }), wait = true } = {}) {
   window.fetch = api.fetch;
   globalThis.fetch = api.fetch;
   window.location.hash = `#${route}`;
@@ -68,6 +69,13 @@ export async function renderPage(route, { mode = 'normal', overrides, api = crea
 }
 
 export const pageText = (container) => container.textContent.replace(/\s+/g, ' ');
+
+// Whether a button can be used: 'busy' while its own action runs (BusyButton:
+// aria-disabled, so it keeps the focus), 'disabled' for any other reason.
+export function buttonState(el) {
+  if (el.disabled) return 'disabled';
+  return el.getAttribute('aria-disabled') === 'true' ? 'busy' : 'ready';
+}
 
 // Fake the timers the pollers use (utils/poll.js chains setTimeout) so a test can
 // jump to the next poll with vi.advanceTimersByTime; the fake clock also follows

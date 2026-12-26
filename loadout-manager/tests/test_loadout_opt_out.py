@@ -628,7 +628,7 @@ def test_no_loadout_service_depends_on_one_that_could_be_listed(lm):
     service of the managed files."""
     from api.optional_services import OPTIONAL_SERVICES
     specs = {}
-    for name in lm.main.MANAGED_COMPOSE_FILES:
+    for name in lm.main.switch_steps.MANAGED_COMPOSE_FILES:
         specs.update(yaml.safe_load((REPO / "docker" / name).read_text())["services"])
     in_loadouts = {s for p in lm.profiles.values() for s in p.get("services") or []}
     assert in_loadouts and in_loadouts <= set(specs)

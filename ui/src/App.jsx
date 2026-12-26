@@ -3,7 +3,7 @@ import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Shell } from './components/Shell';
 import { ErrorBoundary, PageBoundary } from './components/ErrorBoundary';
 import { Dashboard } from './pages/Dashboard';
-import { DialogProvider } from './components/Dialogs';
+import { CloseQuestionOnLeave, DialogProvider } from './components/Dialogs';
 import { FirstRunGate } from './components/FirstRunGate';
 import { LiveStatus } from './components/LiveStatus';
 import { PageLoadError } from './utils/pageLoadError';
@@ -27,6 +27,7 @@ const Admin = page(() => import('./pages/Admin'), 'Admin');
 const Operations = page(() => import('./pages/Operations'), 'Operations');
 const Help = page(() => import('./pages/Help'), 'Help');
 const Setup = page(() => import('./pages/Setup'), 'Setup');
+const NotFound = page(() => import('./pages/NotFound'), 'NotFound');
 
 // Shown in place of a page while its chunk loads (once per page); the shell stays.
 // LiveStatus puts the text in a moment after the region, so that it is announced,
@@ -46,6 +47,7 @@ export function App() {
         {/* React Router 7 navigates in a React transition unless told not to: a
             click on a slow page would then change nothing until it has loaded. */}
         <HashRouter useTransitions={false}>
+          <CloseQuestionOnLeave />
           <Routes>
             <Route
               path="/setup"
@@ -76,6 +78,7 @@ export function App() {
                           <Route path="/admin/:tab?" element={<Admin />} />
                           <Route path="/operations" element={<Operations />} />
                           <Route path="/help/:section?" element={<Help />} />
+                          <Route path="*" element={<NotFound />} />
                         </Routes>
                       </Suspense>
                     </PageBoundary>

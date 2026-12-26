@@ -175,6 +175,11 @@ class StreamContainer(LogContainer):
         return self.stream if stream else super().logs(tail=tail)
 
 
+# Bounds a wait that only runs out on a broken build. Generous, so that a loaded
+# runner does not reach it.
+HANG = 30
+
+
 async def _drive_stream(app, on_first_chunk):
     """Run GET /logs/stream through raw ASGI so the test controls disconnect.
 
@@ -204,23 +209,39 @@ async def _drive_stream(app, on_first_chunk):
             got_chunk.set()
 
     task = asyncio.ensure_future(app(scope, receive, send))
-    await asyncio.wait_for(got_chunk.wait(), 5)
+    await asyncio.wait_for(got_chunk.wait(), HANG)
     result = await on_first_chunk()
     disconnect.set()
-    await asyncio.wait_for(task, 10)
+    await asyncio.wait_for(task, HANG)
     return result
+
+
+class HeldStream(SlowStream):
+    """Its second read lasts until the test lets it go: Docker with nothing to say."""
+
+    def __init__(self):
+        super().__init__(n=3, delay=0)
+        self.reading = threading.Event()
+        self.release = threading.Event()
+        self.released = None        # False: nobody could let it go in time
+        self.returned = threading.Event()   # ``released`` is set
+
+    def __next__(self):
+        if self.i == 1 and self.released is None:
+            self.reading.set()
+            # A broken build blocks the loop here until this gives up. Shorter
+            # than HANG, so it fails on the test's assert, not on an outer wait.
+            self.released = self.release.wait(HANG / 2)
+            self.returned.set()
+        return super().__next__()
 
 
 def test_stream_logs_does_not_block_other_requests(api, monkeypatch):
     import asyncio
-    import time
     import httpx
     from api import services
 
-    # The delay is the margin: a blocked loop would make the other request wait
-    # about one delay, an unblocked one answers in milliseconds. 1.0 s against a
-    # 0.5 s threshold leaves a slow CI runner room.
-    stream = SlowStream(n=50, delay=1.0)
+    stream = HeldStream()
     monkeypatch.setattr(services, "_get_container",
                         lambda name: StreamContainer(stream))
     app = api.client.app
@@ -228,12 +249,16 @@ def test_stream_logs_does_not_block_other_requests(api, monkeypatch):
     async def other_request():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://t") as c:
-            t = time.monotonic()
-            await c.get("/api/services")
-            return time.monotonic() - t
+            # the stream is in its held read
+            assert await asyncio.to_thread(stream.reading.wait, HANG)
+            r = await c.get("/api/services/vllm-a/logs")     # itself a threaded Docker call
+            stream.release.set()                   # answered while it was
+            return r.status_code
 
-    elapsed = asyncio.run(_drive_stream(app, other_request))
-    assert elapsed < 0.5, f"event loop was blocked for {elapsed:.2f}s"
+    assert asyncio.run(_drive_stream(app, other_request)) == 200
+    # the app does not wait for the pool thread on disconnect, so the test does
+    assert stream.returned.wait(HANG)
+    assert stream.released is True, "the event loop was blocked by the log stream's read"
 
 
 def test_stream_logs_disconnect_closes_docker_stream(api, monkeypatch):

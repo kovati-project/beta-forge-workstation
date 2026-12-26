@@ -2,6 +2,32 @@
 ## First-Boot Wizard
 *Hardware probe · profile recommendation · secret generation · network setup · stack provisioning · validation · handoff*
 
+## Status as of 2026-12-25 (main 9d704f42)
+
+Compared with `ui/src/` (router in `ui/src/App.jsx`, `ui/src/pages/Setup.jsx`, `ui/src/components/setup/`, `ui/src/components/FirstRunGate.jsx` and `ui/src/utils/setupAPI.js`) and the loadout-manager routes in `loadout-manager/api/setup.py`. Markers in the text: **[Built]**, **[Changed]**, **[Not built]**, **[Unclear]**. The plan text below is left as written.
+
+All seven steps and every route in section 12 exist. What changed is mostly what the steps do: secrets are generated only where `docker/.env` has none, the network step is a Caddy choice plus a WireGuard key, validation checks the running stack instead of starting it, and setup is marked complete when the last step opens.
+
+| Section | Built | Changed | Not built | Unclear |
+|---|---|---|---|---|
+| 1. Purpose | 2 | 0 | 0 | 0 |
+| 2. Wizard Steps | 1 | 1 | 0 | 0 |
+| 3. Step 1 — Hardware Probe | 4 | 0 | 1 | 0 |
+| 4. Step 2 — Profile Recommendation | 0 | 2 | 0 | 0 |
+| 5. Step 3 — Secret Generation | 2 | 1 | 0 | 0 |
+| 6. Step 4 — Network Setup | 0 | 3 | 0 | 0 |
+| 7. Step 5 — Stack Provisioner | 1 | 2 | 1 | 0 |
+| 8. Step 6 — Validation Suite | 1 | 2 | 0 | 0 |
+| 9. Step 7 — Handoff | 0 | 3 | 0 | 0 |
+| 10. Wizard State Persistence | 1 | 0 | 0 | 0 |
+| 11. Re-Run from Settings | 1 | 1 | 0 | 0 |
+| 12. API Endpoints | 8 | 0 | 0 | 0 |
+| **Total** | 21 | 15 | 2 | 0 |
+
+Not built:
+- "Skip (CPU-only mode)" when the GPU probe fails (only Retry): no issue.
+- Offline / air-gap mode (`KOVATI_AIR_GAP`, checking the local image cache instead of pulling): no issue.
+
 ---
 
 ## 1. Purpose
@@ -10,7 +36,7 @@ The First-Boot Wizard is a one-time setup flow that runs when KOVATI OS boots fo
 
 The wizard is the primary "wow moment" for the distro product: an operator with a fresh machine should go from boot to a working multi-GPU AI stack in under 60 minutes, guided by this UI.
 
-It runs at the `/setup` route, which renders **outside** the main Shell (no sidebar, no topbar). After successful completion, it redirects to `/#/dashboard`.
+It runs at the `/setup` route, which renders **outside** the main Shell (no sidebar, no topbar). After successful completion, it redirects to `/#/dashboard`. **[Built]** `/setup` route outside the Shell in `ui/src/App.jsx` **[Built]** `ui/src/components/FirstRunGate.jsx` sends a new install to `/setup` once per session, and an already complete setup redirects to the dashboard
 
 ---
 
@@ -20,7 +46,7 @@ It runs at the `/setup` route, which renders **outside** the main Shell (no side
 [1 Hardware] ─── [2 Profile] ─── [3 Secrets] ─── [4 Network] ─── [5 Stack] ─── [6 Validate] ─── [7 Handoff]
 ```
 
-Progress bar at top. Steps cannot be skipped. Completed steps show a green checkmark. Current step is highlighted in cyan. Failed steps show a red cross with retry option.
+Progress bar at top. Steps cannot be skipped. Completed steps show a green checkmark. Current step is highlighted in cyan. Failed steps show a red cross with retry option. **[Built]** `ui/src/components/setup/ProgressBar.jsx` (steps named Hardware, Loadout, Secrets, Network, Provision, Validate, Complete) **[Changed]** the bar has no failed state; each step shows its own error with Retry or Re-run
 
 ---
 
@@ -66,6 +92,7 @@ def probe_hardware():
         }
     }
 ```
+**[Built]** `POST /api/setup/probe` in `loadout-manager/api/setup.py` (also reports physical cores and threads separately)
 
 ### NVLink Pair Detection
 
@@ -77,6 +104,7 @@ def _detect_nvlink_pairs():
     result = subprocess.run(["nvidia-smi", "topo", "-m"], capture_output=True, text=True)
     # Parse NV# entries in the matrix
 ```
+**[Built]** parses `nvidia-smi topo -m`
 
 ### UI Display
 
@@ -104,6 +132,7 @@ def _detect_nvlink_pairs():
 │                                              [Next: Profile →]  │
 └─────────────────────────────────────────────────────────────────┘
 ```
+**[Built]** `ui/src/components/setup/Step1Hardware.jsx` (no PCI bus ids or bridge names shown)
 
 **Error case:** If `pynvml` fails (e.g., NVIDIA drivers not installed):
 ```
@@ -111,12 +140,13 @@ def _detect_nvlink_pairs():
   Ensure NVIDIA drivers ≥ 525 are installed.
   [Retry] [Skip (CPU-only mode)]
 ```
+**[Built]** Retry **[Not built]** Skip (CPU-only mode), no issue
 
 ---
 
 ## 4. Step 2 — Profile Recommendation
 
-**Backend call:** `POST /api/setup/recommend` with hardware probe results.
+**Backend call:** `POST /api/setup/recommend` with hardware probe results. **[Changed]** four GPUs get `inference-4gpu` (the default stack since Ollama was replaced, 96ac9592), two get `inference-pair-a` or `-b`, fewer get `idle`; there is no `dual-stack` or `inference-small` recommendation
 
 ```python
 def recommend_profile(hardware: HardwareProbe) -> str:
@@ -161,6 +191,7 @@ def recommend_profile(hardware: HardwareProbe) -> str:
 │                                              [Next: Secrets →]  │
 └─────────────────────────────────────────────────────────────────┘
 ```
+**[Changed]** `ui/src/components/setup/Step2Profile.jsx` lists the loadouts as radio cards with the recommended one starred, instead of a Change Profile button; the chosen one is offered to start in Step 7, not started after provisioning
 
 ---
 
@@ -168,7 +199,7 @@ def recommend_profile(hardware: HardwareProbe) -> str:
 
 **Backend call:** `POST /api/setup/generate-secrets`
 
-Generates 14 cryptographically random secrets and writes to `docker/.env`.
+Generates 14 cryptographically random secrets and writes to `docker/.env`. **[Changed]** generates only the secrets (`GENERATED_SECRETS` in `loadout-manager/config.py`) that `docker/.env` does not have yet, keeps every existing value, and returns only the new values, once
 
 ```python
 import secrets as pysecrets
@@ -215,7 +246,7 @@ def generate_secrets():
 │  ⚠ Secret values are shown only here and never again.          │
 │     Download a backup copy before continuing.                   │
 │                                                                 │
-│  [⬇ Download .env Backup]                                      │
+│  [⬇ Download New Secrets]                                      │
 │                                                                 │
 │  □ I have saved a secure backup of my secrets                  │
 │                                                                 │
@@ -223,9 +254,9 @@ def generate_secrets():
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-**The only time secret values are exposed:** In this step, after generation. They are shown once (redacted by default, with a "Reveal All" button). Download creates a `.env` file for secure offline storage.
+**The only time secret values are exposed:** In this step, after generation. They are shown once (redacted by default, with a "Reveal All" button). Download creates a `.env` file for secure offline storage. **[Built]** `ui/src/components/setup/Step3Secrets.jsx`
 
-**Checkbox must be checked to advance.**
+**Checkbox must be checked to advance.** **[Built]**
 
 ---
 
@@ -259,6 +290,7 @@ def generate_secrets():
 │                                               [Next: Stack →]   │
 └─────────────────────────────────────────────────────────────────┘
 ```
+**[Changed]** `ui/src/components/setup/Step4Network.jsx` asks only whether to enable Caddy. There is no jumpbox IP field (the setting was removed, #218), no LAN interface list and no skip choice for WireGuard: the key pair is always made and the public key shown with Copy.
 
 **WireGuard keypair generation:**
 ```python
@@ -266,7 +298,7 @@ subprocess.run(["wg", "genkey"], capture_output=True)  → private key
 subprocess.run(["wg", "pubkey"], input=private_key)    → public key
 ```
 
-Keys written to `/etc/wireguard/wg0.conf`. Public key displayed to operator for peer config.
+Keys written to `/etc/wireguard/wg0.conf`. Public key displayed to operator for peer config. **[Changed]** the private key is kept under the loadout-manager's data directory (an existing key is reused), not in `wg0.conf`
 
 **Network config stored in `docker/.env`:**
 ```
@@ -274,6 +306,7 @@ JUMPBOX_IP=10.0.0.1
 KOVATI_OS_LAN_IP=10.0.0.5
 CADDY_ENABLED=true
 ```
+**[Changed]** `CADDY_ENABLED` is written; `JUMPBOX_IP` was removed (#218); `KOVATI_OS_LAN_IP` is written only when the request names `lan_ip`, which the UI does not send
 
 ---
 
@@ -281,7 +314,7 @@ CADDY_ENABLED=true
 
 **Backend call:** `POST /api/setup/provision` (SSE stream)
 
-Pulls all container images in dependency order (based on `start-all.sh` boot sequence). Does not start services yet — only pulls images.
+Pulls all container images in dependency order (based on `start-all.sh` boot sequence). Does not start services yet — only pulls images. **[Built]** `POST /api/setup/provision` pulls only, as a job that goes on if the page is left (`GET /api/setup/provision/job`)
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -303,8 +336,9 @@ Pulls all container images in dependency order (based on `start-all.sh` boot seq
 │  Elapsed: 12m 34s    Estimated remaining: ~18 min              │
 └─────────────────────────────────────────────────────────────────┘
 ```
+**[Changed]** `ui/src/components/setup/Step5Provision.jsx` shows a percent bar by compose file and the output lines; no per-image sizes, elapsed or remaining time
 
-**Pull order (dependency groups, pulled in parallel within group):**
+**Pull order (dependency groups, pulled in parallel within group):** **[Changed]** one `docker compose pull` per compose file, one after another in a fixed order
 
 1. Infrastructure: postgres, redis
 2. Storage: minio, qdrant
@@ -315,7 +349,7 @@ Pulls all container images in dependency order (based on `start-all.sh` boot seq
 7. Voice: whisper, piper
 8. Inference: ollama, vllm (largest, pulled last)
 
-**Offline/air-gap mode:** If `KOVATI_AIR_GAP=true`, skip this step and verify local image cache instead.
+**Offline/air-gap mode:** If `KOVATI_AIR_GAP=true`, skip this step and verify local image cache instead. **[Not built]** no issue
 
 ---
 
@@ -323,7 +357,7 @@ Pulls all container images in dependency order (based on `start-all.sh` boot seq
 
 **Backend call:** `POST /api/setup/validate` (SSE stream)
 
-Starts all services in the recommended profile and runs smoke tests.
+Starts all services in the recommended profile and runs smoke tests. **[Changed]** starts nothing: checks that every generated secret is set and that every default service of the core stacks is running and healthy; no per-port smoke tests or GPU VRAM check
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -354,6 +388,7 @@ Starts all services in the recommended profile and runs smoke tests.
 │                                      [Retry Failed] [Continue →]│
 └─────────────────────────────────────────────────────────────────┘
 ```
+**[Built]** `ui/src/components/setup/Step6Validate.jsx`: check lines, "passed / total" and dots
 
 **Validation checks** (from `healthcheck.sh`):
 
@@ -374,7 +409,7 @@ HEALTH_CHECKS = [
 ]
 ```
 
-**Continue button** enabled when ≥22/25 checks pass (allows for optional services that may not be configured yet).
+**Continue button** enabled when ≥22/25 checks pass (allows for optional services that may not be configured yet). **[Changed]** Next is offered only when every check passes; otherwise Re-run checks
 
 ---
 
@@ -401,14 +436,17 @@ HEALTH_CHECKS = [
 │                             [Go to Dashboard →]                  │
 └─────────────────────────────────────────────────────────────────┘
 ```
+**[Changed]** `ui/src/components/setup/Step7Handoff.jsx` shows the active loadout from `/status` and offers to start the one chosen in Step 2, with links to Open WebUI, Grafana and the Dashboard; no service counts or completion time
 
-**"Go to Dashboard"** → writes a `setup_complete` flag to a local file (`/data/loadout-manager/.kovati-setup-complete`, the persisted directory; an older `/data/.kovati-setup-complete` is still honoured) → redirects to `/#/dashboard`. The flag prevents the wizard from running again on next boot; re-run requires deletion of this file or the Settings > Re-run button.
+**[Changed]** Export claude_desktop_config.json is on Expose > MCP servers (`ui/src/components/MCPServersSection.jsx`), not in the wizard
+
+**"Go to Dashboard"** → writes a `setup_complete` flag to a local file (`/data/loadout-manager/.kovati-setup-complete`, the persisted directory; an older `/data/.kovati-setup-complete` is still honoured) → redirects to `/#/dashboard`. The flag prevents the wizard from running again on next boot; re-run requires deletion of this file or the Settings > Re-run button. **[Changed]** The flag is written by `POST /api/setup/complete` when Step 7 opens, before Go to Dashboard
 
 ---
 
 ## 10. Wizard State Persistence
 
-Wizard step state is kept in `sessionStorage` (not `localStorage`) so a browser refresh doesn't restart the wizard from step 1. Each step's result is saved:
+Wizard step state is kept in `sessionStorage` (not `localStorage`) so a browser refresh doesn't restart the wizard from step 1. Each step's result is saved: **[Built]** `ui/src/components/setup/SetupWizard.jsx` (`setup_step`, `setup_data` without secret values, `setup_completed`)
 
 ```js
 sessionStorage.setItem('setup_hardware', JSON.stringify(hardwareProbe));
@@ -423,9 +461,9 @@ sessionStorage.setItem('setup_step', currentStep);
 When triggered from Settings → "Re-run First-Boot Wizard":
 1. Admin confirmation dialog
 2. `DELETE /api/setup/completion-flag` (removes `.kovati-setup-complete`)
-3. Navigate to `/setup`
+3. Navigate to `/setup` **[Built]** steps 1 to 3, `ui/src/components/PlatformSetupSection.jsx`
 4. Wizard detects existing `.env` — shows warning: "Secrets already exist. Re-generating will invalidate existing service data."
-5. Step 3 (Secrets) shows: "Regenerate" vs "Keep Existing" option
+5. Step 3 (Secrets) shows: "Regenerate" vs "Keep Existing" option **[Changed]** steps 4 and 5: no warning and no choice; Step 3 always keeps existing secrets and says how many were new
 
 ---
 
@@ -433,11 +471,11 @@ When triggered from Settings → "Re-run First-Boot Wizard":
 
 | Endpoint | Method | Purpose |
 |----------|--------|---------|
-| `/api/setup/probe` | POST | Hardware detection |
-| `/api/setup/recommend` | POST | Profile recommendation |
-| `/api/setup/generate-secrets` | POST | Generate + write .env |
-| `/api/setup/network` | POST | Write network config + WireGuard keygen |
-| `/api/setup/provision` | POST (SSE) | Pull container images |
-| `/api/setup/validate` | POST (SSE) | Start services + health checks |
-| `/api/setup/status` | GET | Is setup complete? |
-| `/api/setup/completion-flag` | DELETE | Re-run trigger from Settings |
+| `/api/setup/probe` | POST | Hardware detection **[Built]** |
+| `/api/setup/recommend` | POST | Profile recommendation **[Built]** |
+| `/api/setup/generate-secrets` | POST | Generate + write .env **[Built]** |
+| `/api/setup/network` | POST | Write network config + WireGuard keygen **[Built]** |
+| `/api/setup/provision` | POST (SSE) | Pull container images **[Built]** |
+| `/api/setup/validate` | POST (SSE) | Start services + health checks **[Built]** health checks only |
+| `/api/setup/status` | GET | Is setup complete? **[Built]** |
+| `/api/setup/completion-flag` | DELETE | Re-run trigger from Settings **[Built]** (also added: `POST /api/setup/complete`, `GET /api/setup/provision/job`) |

@@ -64,7 +64,7 @@ import socket
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -75,8 +75,10 @@ except ImportError:
     from ..config import VLLM_URLS
 
 from . import assistant_providers as providers
+from . import limits
 from .assistant_providers import AssistantUnavailable  # noqa: F401  (re-exported)
 from .errors import unavailable
+from .json_depth import TOO_DEEP, too_deep
 from .log_limit import warn_occasionally
 from .url_mask import (mask_url as _mask_url, misread_userinfo, request_logged_as,
                        parseable, requestable, shown_request, userinfo_of)
@@ -565,6 +567,8 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
         # one keeps the saved one, and with it the key.
         kept = provider == base.get("provider") and _is_shown_mask(url, base.get("base_url"))
         if not kept:
+            if isinstance(url, str) and len(url) > limits.MAX_URL:
+                raise ValueError(f"base_url is longer than {limits.MAX_URL} characters")
             normalize = normalize_anthropic_url if provider == "anthropic" else normalize_base_url
             cfg["base_url"] = normalize(url)
         # A kept URL that cannot be requested has nothing to check: nothing is sent to it.
@@ -800,7 +804,9 @@ async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
     if r.status_code != 200:
         raise AssistantUnavailable(f"{shown} returned HTTP {r.status_code}")
     try:
-        return [m["id"] for m in r.json().get("data", []) if m.get("id")]
+        # only text: anything else would be walked again when it is returned
+        return [m["id"] for m in r.json().get("data", [])
+                if isinstance(m.get("id"), str) and m["id"]]
     except Exception:
         raise AssistantUnavailable(f"{shown} returned an unexpected body")
 
@@ -830,7 +836,8 @@ async def discover_local(timeout: float = 2.0) -> List[Dict]:
                 r = await c.get(url + "/v1/models")
                 if r.status_code == 200:
                     entry["reachable"] = True
-                    entry["models"] = [m.get("id") for m in r.json().get("data", [])]
+                    entry["models"] = [m["id"] for m in r.json().get("data", [])
+                                       if isinstance(m.get("id"), str)]
             except Exception:
                 pass
             out.append(entry)
@@ -983,6 +990,40 @@ async def _run_tool(name: str, args: Dict, ops, refusal: Optional[str]) -> Dict:
     raise ToolRefused(f"Unknown tool '{name}'")
 
 
+def _tool_args(raw: Any) -> Tuple[Dict, Optional[str]]:
+    """(arguments, None), or ({}, why they cannot be used). OpenAI sends them as
+    a JSON string; some compatible servers send the object itself."""
+    try:
+        if raw is None or raw == "":
+            args: Any = {}
+        else:
+            args = json.loads(raw) if isinstance(raw, str) else raw
+    except RecursionError:          # too deep for the parser itself
+        return {}, f"arguments are {TOO_DEEP}"
+    except ValueError as e:
+        return {}, str(e)
+    if too_deep(args):
+        return {}, f"arguments are {TOO_DEEP}"
+    if not isinstance(args, dict):
+        return {}, "arguments must be a JSON object"
+    try:
+        # They go back to the client and the model server, as strict UTF-8 JSON.
+        json.dumps(args, allow_nan=False, ensure_ascii=False).encode()
+    except ValueError:          # UnicodeEncodeError is one
+        return {}, "arguments hold NaN, an infinite number or an unpaired surrogate"
+    return args, None
+
+
+def _replayable(call: Dict, args: Dict, problem: Optional[str]) -> Dict:
+    """The call as it goes back to the model server, which accepts only a JSON
+    object in a string as arguments and would otherwise fail the next request."""
+    fn = call.get("function") or {}
+    raw = fn.get("arguments")
+    if problem is None and isinstance(raw, str) and raw:
+        return call
+    return {**call, "function": {**fn, "arguments": json.dumps(args)}}
+
+
 def _sanitize_history(messages: Any) -> List[Dict]:
     """Only user/assistant text turns from the client; tool results come from us."""
     if not isinstance(messages, list):
@@ -1022,6 +1063,12 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
     for _ in range(MAX_STEPS):
         msg = await _complete(cfg, convo, TOOLS)
         calls = msg.get("tool_calls") or []
+        parsed = [_tool_args((c.get("function") or {}).get("arguments")) for c in calls]
+        calls = [_replayable(c, *p) for c, p in zip(calls, parsed)]
+        # Both go back to the model server as JSON. Arguments are strings by
+        # now; what was wrong with them is told to the model below.
+        if too_deep([msg.get("content"), calls]):
+            raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
         if not calls:
             return {"reply": _clean(msg.get("content")) or "(no reply)",
                     "actions": actions, "proposals": proposals,
@@ -1029,16 +1076,10 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
                     "self": self_info}
         convo.append({"role": "assistant", "content": msg.get("content") or "",
                       "tool_calls": calls})
-        for call in calls:
-            fn = (call.get("function") or {})
-            tname = fn.get("name", "")
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
-                if not isinstance(args, dict):
-                    raise ValueError("arguments must be a JSON object")
-            except ValueError as e:
-                result = {"error": f"invalid arguments: {e}"}
-                args = {}
+        for call, (args, problem) in zip(calls, parsed):
+            tname = (call.get("function") or {}).get("name", "")
+            if problem:
+                result = {"error": f"invalid arguments: {problem}"}
             else:
                 try:
                     result = await _run_tool(tname, args, ops, refusal)

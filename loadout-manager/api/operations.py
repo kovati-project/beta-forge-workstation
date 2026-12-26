@@ -5,8 +5,8 @@ Endpoints for diagnostics, backups, service control, and operations
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
-from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timezone
+from typing import Annotated, Any, Dict, List, Optional, Tuple
 import logging
 import asyncio
 import httpx
@@ -32,11 +32,13 @@ except ImportError:
 
 from . import backup as backup_api
 from . import db_gate
+from . import limits
 from . import progress
 from . import optional_services  # DISABLED_SERVICES
 from . import receiver_mask
 from . import runtime
 from . import service_locks
+from . import yaml_load
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
@@ -81,6 +83,11 @@ def _read_disk() -> Optional[Dict]:
     return {"path": data_dir, "total": usage.total, "used": usage.used}
 
 
+def _utc_now() -> str:
+    """Now in UTC, with the Z: a browser reads a time without a zone as local."""
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 @router.get("/operations/health")
 async def system_health():
     """System health, from what can be measured here.
@@ -112,7 +119,7 @@ async def system_health():
     return {
         "status": status,
         "reasons": reasons + unknown,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": _utc_now(),
         "uptime_seconds": uptime_sec,
         "disk_path": disk["path"] if disk else None,
         "disk_total_gb": round(disk["total"] / 1e9, 2) if disk else None,
@@ -157,7 +164,7 @@ async def service_status():
         "total": len(services),
         "running": len([s for s in services if s["status"] == "running"]),
         "unreadable_compose_files": unreadable,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": _utc_now(),
     }
 
 @router.post("/operations/backup")
@@ -394,7 +401,7 @@ async def run_diagnostics():
 
     statuses = {c["status"] for c in checks}
     overall = "fail" if "fail" in statuses else ("unknown" if "unknown" in statuses else "pass")
-    return {"diagnostics": checks, "overall": overall, "timestamp": datetime.utcnow().isoformat()}
+    return {"diagnostics": checks, "overall": overall, "timestamp": _utc_now()}
 
 
 def _workstation_host() -> str:
@@ -498,20 +505,47 @@ async def get_runbook():
     }
 
 
-_LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s?(.*)$")
+_LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\dT[\d:.]+Z) ?(.*)$")
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_LEVEL_WORD = re.compile(r"\b(CRITICAL|FATAL|ERROR|WARNING|WARN|INFO|DEBUG)\b")
-_LEVEL_KV = re.compile(r"\blevel=\"?(critical|fatal|error|warning|warn|info|debug)\b", re.I)
+# A line's level, the same rule as ui/src/utils/logLevel.js (cases for both:
+# ui/tests/logLevelCases.json). In this order: the level in a service's own line
+# prefix, the level field of a JSON line, a capital word, level=, and last a
+# line that reports a crash. (?a) keeps "any case" to ASCII, as in the UI.
+_LEVEL_PREFIX = re.compile(
+    r"(?:[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9:]{8} )?"                              # nginx
+    r"\[(emerg|alert|crit|error|warn|notice|info|debug)\] [0-9]+#[0-9]+:"
+    r"|([IWEF])[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]"                     # klog (cAdvisor)
+    r"|\[([DIWEC]) [0-9]{4}-[0-9]{2}-[0-9]{2}"                                # Jupyter
+    r"|[0-9]+:[XCSM] [0-9]{1,2} [A-Z][a-z]{2} [0-9]{4} [0-9:.]+ (#)")          # Redis warning
+_LEVEL_NAMES = r"(?ai:(critical|crit|fatal|panic|error|eror|warning|warn|info|debug))"
+_LEVEL_JSON = re.compile(rf'"(?ai:level|lvl|severity)"[ \t]*:[ \t]*"{_LEVEL_NAMES}"')
+_LEVEL_WORD = re.compile(r"\b(CRITICAL|FATAL|ERROR|WARNING|WARN|INFO|DEBUG|PANIC(?=:))\b")
+_LEVEL_KV = re.compile(rf'(?<![\w?&])(?ai:level|lvl)="?{_LEVEL_NAMES}\b')   # not ?level= in a URL
+_FAILURE = re.compile(
+    # After the prefix of a vLLM or torch worker, if any. At the end of a name,
+    # the class is what rstrip() here or trimEnd() in the UI may leave behind.
+    r"(?:\([A-Za-z0-9_.:-]+ pid=[0-9]+\) )?(?:\[rank[0-9]+\]: )?"
+    r"(?:Traceback \(most recent call last\):|panic:|fatal error:"
+    r"|thread '[^']*' (?:\([0-9]+\) )?panicked at"
+    r"|(?:[A-Za-z_][A-Za-z0-9_.]*\.)?"                                  # a dotted exception name
+    r"(?:_*[A-Z][A-Za-z0-9_]*Error|(?:_*[A-Z][A-Za-z0-9_]*)?Exception)(?=:|[\s\x1c-\x1f\x85\ufeff]*\Z))")
+_LEVEL_ALIASES = {
+    "WARN": "WARNING", "EROR": "ERROR", "CRIT": "CRITICAL", "PANIC": "FATAL",
+    "EMERG": "FATAL", "ALERT": "CRITICAL", "NOTICE": "INFO", "#": "WARNING",
+    "C": "CRITICAL", "F": "FATAL", "E": "ERROR", "W": "WARNING", "I": "INFO", "D": "DEBUG",
+}
 DEFAULT_LOG_SERVICE = "loadout-manager"
 MAX_LOG_LINES = 500
 
 
 def _log_level(message: str) -> str:
-    m = _LEVEL_WORD.search(message) or _LEVEL_KV.search(message)
+    m = (_LEVEL_PREFIX.match(message)
+         or (message.startswith("{") and _LEVEL_JSON.search(message))
+         or _LEVEL_WORD.search(message) or _LEVEL_KV.search(message))
     if not m:
-        return "UNKNOWN"
-    level = m.group(1).upper()
-    return "WARNING" if level == "WARN" else level
+        return "ERROR" if _FAILURE.match(message) else "UNKNOWN"
+    level = m.group(m.lastindex).upper()
+    return _LEVEL_ALIASES.get(level, level)
 
 
 def _parse_logs(raw: bytes, redact=secrets_api.redact_log) -> List[Dict]:
@@ -530,13 +564,16 @@ def _parse_logs(raw: bytes, redact=secrets_api.redact_log) -> List[Dict]:
 
 
 @router.get("/operations/logs")
-async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
+async def get_operation_logs(service: Optional[str] = None,
+                             limit: Annotated[int, Query(ge=1, le=MAX_LOG_LINES)] = 50):
     """Recent log lines of a compose service's container, newest first.
 
     ``service`` is a compose service or container name (default: loadout-manager
-    itself).
+    itself). ``limit`` is 1..MAX_LOG_LINES, else 422 (it was clamped), and is
+    the ``--tail`` given to Docker.
     Read from `docker logs`; the level is taken from the line when it carries
-    one, else UNKNOWN. ``total`` is the number of lines returned.
+    one, ERROR for a line that reports a crash (a traceback header, an
+    exception, a panic), else UNKNOWN. ``total`` is the number of lines returned.
 
     503 ``{"detail": {"message": ...}}`` when Docker cannot be queried or the
     container does not exist (until #289, 200 ``{"available": false}``).
@@ -546,7 +583,6 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
     entry = runtime.find_service(service)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"{service!r} is not a service in the compose files")
-    limit = max(1, min(limit, MAX_LOG_LINES))
     base = {"service": service, "container": entry["container"], "logs": [], "total": 0}
     try:
         raw = await runtime.container_logs(entry["container"], limit)
@@ -581,9 +617,7 @@ def _read_failure(e: Exception) -> str:
     which quotes the line it failed on."""
     if isinstance(e, OSError):
         return e.strerror or type(e).__name__
-    mark = getattr(e, "problem_mark", None)
-    where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
-    return type(e).__name__ + where
+    return type(e).__name__ + yaml_load.position(e)
 
 
 class AlertRoutingUpdate(BaseModel):
@@ -861,6 +895,11 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
     if payload.route is None and payload.receivers is None and payload.inhibit_rules is None:
         raise HTTPException(status_code=400,
                             detail="Nothing to update: send route, receivers and/or inhibit_rules")
+    # Before the masked values are matched and anything is written to the file.
+    if len(json.dumps(payload.model_dump(), ensure_ascii=False)) > limits.MAX_ALERT_ROUTING_CHARS:
+        raise HTTPException(status_code=413, detail=(
+            f"Alert routing config is too large (limit {limits.MAX_ALERT_ROUTING_CHARS} "
+            "characters as JSON); nothing was written"))
     if not os.path.exists(ALERTMANAGER_CONFIG):
         logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
         raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
@@ -895,7 +934,9 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
         try:
             new_text = receiver_mask.dump_config(config)
         except yaml.YAMLError as e:
-            raise HTTPException(status_code=422, detail=f"Config cannot be serialized as YAML: {e}")
+            # the type only: a RepresenterError quotes the value
+            raise HTTPException(status_code=422,
+                                detail=f"Config cannot be serialized as YAML ({type(e).__name__})")
 
         try:
             _write_atomic(ALERTMANAGER_CONFIG, new_text)

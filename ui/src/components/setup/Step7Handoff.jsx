@@ -12,9 +12,10 @@ import { usePoll } from '../../hooks/usePoll';
 import { STATUS_POLL_MS, STATUS_POLL_SWITCHING_MS } from '../../hooks/useGpuStatus';
 import { setupAPI, clearWizardState } from '../../utils/setupAPI';
 import { withBase } from '../../utils/basePath';
-import { busyText } from '../../utils/apiErrors';
+import { busyText, errorNotice } from '../../utils/apiErrors';
 import { getServiceUrl } from '../../utils/serviceRegistry';
 import { LiveStatus } from '../LiveStatus';
+import { BusyButton } from '../BusyButton';
 
 // The wizard is outside the Shell, so the handoff has its own /status poll (#399);
 // the one in pages/Setup.jsx only feeds the docker/.env banner.
@@ -24,7 +25,7 @@ function LoadoutHandoff({ profile }) {
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState(null);
   const startingRef = useRef(false);   // two clicks in one tick both see old state
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
 
   const refresh = usePoll(async ({ active, signal }) => {
     try {
@@ -47,18 +48,24 @@ function LoadoutHandoff({ profile }) {
       const now = await setupAPI.getLoadoutStatus().catch(() => null);
       if (now?.active_profile !== profile) {
         // A switch stops the running loadout's services first (#270).
-        if ((!now || now.active_profile) && !(await confirm({
+        // On a new host the model slots may still be empty: ask then too.
+        const warnings = await setupAPI.getModelWarnings(profile);
+        const stops = now
+          ? now.active_profile && `This stops the services of the active loadout "${now.active_profile}" first.`
+          : 'The stack status could not be read. A switch stops the services of the active loadout first.';
+        if ((stops || warnings.length > 0) && !(await confirm({
           title: `Switch to "${profile}"?`,
-          message: now
-            ? `This stops the services of the active loadout "${now.active_profile}" first.`
-            : 'The stack status could not be read. A switch stops the services of the active loadout first.',
-          confirmLabel: 'Switch',
+          message: [...warnings.map((w) => `⚠ ${w}.`), stops].filter(Boolean).join('\n\n'),
+          confirmLabel: warnings.length > 0 ? 'Switch anyway' : 'Switch',
         }))) return;
         await setupAPI.activateProfile(profile);
       }
       await refresh();
     } catch (err) {
-      setStartError({ message: err.message, busy: busyText(err) });
+      const busy = busyText(err);
+      setStartError({ message: err.message, busy });
+      notifyIfGone(busy ? `"${profile}" was not started. ${busy}` : errorNotice(`starting "${profile}"`, err),
+        { kind: busy ? 'warning' : 'error' });
     } finally {
       startingRef.current = false;
       setStarting(false);
@@ -88,9 +95,9 @@ function LoadoutHandoff({ profile }) {
       )}
       {!statusError && skipped.map((s) => <p className="detail" key={s.service}>{s.reason}</p>)}
       {canStart && (
-        <button className="btn-secondary" onClick={startProfile} disabled={starting || status?.switching}>
+        <BusyButton className="btn-secondary" onClick={startProfile} busy={starting || Boolean(status?.switching)}>
           {starting ? 'Starting…' : `Start ${profile}`}
-        </button>
+        </BusyButton>
       )}
       <LiveStatus className="step-busy">{startError?.busy}</LiveStatus>
       {startError && !startError.busy && (

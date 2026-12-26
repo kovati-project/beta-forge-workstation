@@ -28,7 +28,7 @@ export function HelpMonitor() {
         <div className="help-body">
           <p>What is hot right now, from live readings:</p>
           <ul>
-            <li><strong>GPUs</strong> — temperature, power, utilization and VRAM per GPU against their limits. Temperature turns amber above 83°C and red above 90°C (the same limits as the GPUHighTemperature and GPUCriticalTemperature alerts). Power is drawn against the 230 W limit of the A5500. VRAM turns red under 1 GiB free.</li>
+            <li><strong>GPUs</strong> — temperature, power, utilization and VRAM per GPU against their limits. Temperature turns amber above 83°C and red above 90°C (the same limits as the GPUHighTemperature and GPUCriticalTemperature alerts). Power is drawn against each card&apos;s power limit as the driver reports it (230 W for this workstation&apos;s A5500s); a card that reports none has no power bar. VRAM turns red under 1 GiB free.</li>
             <li><strong>CPU cores</strong> — one cell per core, darker red for busier cores</li>
             <li><strong>Top containers</strong> — the five containers using the most memory, and the five using the most CPU (percent of one core, from cAdvisor). A dash means the value could not be read.</li>
           </ul>
@@ -37,7 +37,7 @@ export function HelpMonitor() {
 
       <Panel title="Overview: Resource history">
         <div className="help-body">
-          <p>Line graphs of GPU utilization, VRAM used, temperature and power for every GPU, and host CPU, RAM and storage. Dashed lines mark the alert thresholds (and the 230 W power limit). Move the pointer over a graph to read the values at that time.</p>
+          <p>Line graphs of GPU utilization, VRAM used, temperature and power for every GPU, and host CPU, RAM and storage. Dashed lines mark the alert thresholds, and the power limit when every GPU in the graph has the same one. Move the pointer over a graph to read the values at that time.</p>
           <ul>
             <li><strong>Time range</strong> — 1h, 4h, 8h, 12h or 24h. One selector drives every graph, and your choice is remembered in this browser.</li>
             <li><strong>Where it comes from</strong> — Prometheus, not the browser tab. History therefore covers times when this page was closed and survives a restart of the Loadout Manager. Each point is the average (utilization, power) or the peak (VRAM, temperature, RAM, storage) of its time step, so short spikes still show on the longer ranges.</li>
@@ -55,7 +55,7 @@ export function HelpMonitor() {
         </div>
       </Panel>
 
-      <Panel title="Log Viewer">
+      <Panel title="Logs tab">
         <div className="help-body">
           <p>Streams live log output from a service&apos;s container.</p>
           <ol className="help-steps">
@@ -79,7 +79,7 @@ export function HelpMonitor() {
         </div>
       </Panel>
 
-      <Panel title="LLM Traces">
+      <Panel title="Traces tab">
         <div className="help-body">
           <p>Shows inference request telemetry from Langfuse. Each trace represents one LLM call and includes:</p>
           <ul>
@@ -88,6 +88,7 @@ export function HelpMonitor() {
             <li><strong>Prompt and completion</strong> — hidden until you expand a trace and press Reveal</li>
             <li><strong>Model</strong> — which model served the request</li>
           </ul>
+          <p>Traces come 50 to a page, newest first. Previous and Next below the list move between pages, and the line between them shows which traces are on screen and how many there are. Changing a filter goes back to the first page. When a page cannot be loaded, Retry asks for it again.</p>
           <p>Langfuse must be running (Storage & Vector group in Tools) for traces to appear. Configure your inference clients to send telemetry to the Langfuse endpoint.</p>
         </div>
       </Panel>
@@ -96,11 +97,12 @@ export function HelpMonitor() {
         <div className="help-body">
           <p>Displays all active and historical alerts raised by the monitoring system:</p>
           <ul>
-            <li><strong>Active alerts</strong> — listed in full at the top of the tab. The count is also shown on the Monitor nav badge in the sidebar and on the Overview summary line.</li>
-            <li><strong>Alert history</strong> — the last 7 days, in the table below the active alerts, with when each fired, how long it lasted and its description</li>
+            <li><strong>Active alerts</strong> — listed in full at the top of the tab. The count is also shown on the Monitor nav badge in the sidebar and on the Overview summary line. When Alertmanager does not answer, the list comes from the alert history and each alert reads <em>Not confirmed</em>, with when it was last seen</li>
+            <li><strong>Alert history</strong> — the last 7 days, in the table below the active alerts, with when each fired (your local time), how long it lasted (or <em>firing</em>, with the time so far and when Alertmanager last sent it, up to 4 hours ago for an alert that keeps firing) and its description. It is read again every 30 seconds while the page is visible; if that fails, the last list stays on screen with a note saying why</li>
             <li><strong>Alert channels</strong> — where notifications are sent. They are set in <span className="help-code">docker/.env</span> (<span className="help-code">ALERT_*</span>); <strong>Send test</strong> sends one through each, and needs the admin role when API enforcement is on</li>
           </ul>
           <p>Alerts cannot be dismissed or fixed from this tab. An alert clears by itself once its condition goes away, so fix the cause (for example, restart a service from Operations → Services).</p>
+          <p>What each alert means, what to check first and how to fix it is in <span className="help-code">docs/runbooks/alerts.md</span> in the repository, one section per alert. The notifications link to the alert&apos;s section.</p>
         </div>
       </Panel>
     </div>

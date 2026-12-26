@@ -26,6 +26,8 @@ with an Authentik identity (forward auth, a browser) or with LLM_PROXY_LAN_API_K
 LLM_PROXY_API_KEY), also read per request from docker/.env; without either it is
 refused, and so is every keyed request while neither key is set, because Caddy lets
 Bearer requests skip forward auth.
+While docker/.env cannot be read, the keys as last read stay in effect; if it was
+never read since start, every request is refused with 503 access_settings_unavailable.
 
 Routing, per request, from the loadout manager's own state (never from Docker):
   * `model` = MODEL_ALIAS ("kovati-chat") goes to the loadout's primary chat
@@ -67,7 +69,6 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from . import access
-from .log_limit import warn_env_unreadable
 
 try:
     from config import VLLM_URLS
@@ -140,10 +141,13 @@ def proxy_port() -> int:
     """LLM_PROXY_PORT, 0 = listener off."""
     raw = os.environ.get("LLM_PROXY_PORT", "")
     try:
-        return int(raw) if raw.strip() else DEFAULT_PORT
+        port = int(raw) if raw.strip() else DEFAULT_PORT
     except ValueError:
+        port = -1
+    if not 0 <= port <= 65535:      # bind() raises OverflowError, not OSError
         logger.warning("LLM_PROXY_PORT=%r is not a port; using %s", raw, DEFAULT_PORT)
         return DEFAULT_PORT
+    return port
 
 
 # ── upstream client ──────────────────────────────────────────────────────────
@@ -299,11 +303,7 @@ def _setting(name: str) -> str:
     so it is always the key compose gives OpenHands (#429). A key present in the file
     wins, even when empty; the environment is the fallback (tests, or a run outside
     the container)."""
-    try:
-        file_env = access._env_file_values()
-    except OSError as e:
-        warn_env_unreadable(e)
-        file_env = {}
+    file_env = access.env_file_settings() or {}
     if name in file_env:
         return file_env[name].strip()
     return os.environ.get(name, "").strip()
@@ -350,7 +350,14 @@ def _keys(request: Request) -> List[str]:
     return [k for k in (_setting(n) for n in names) if k]
 
 
+def _keys_unknown() -> bool:
+    """docker/.env was never read since start and cannot be now: it may set a key."""
+    return access.env_file_settings() is None
+
+
 def _authorized(request: Request) -> bool:
+    if _keys_unknown():
+        return False
     keys = _keys(request)
     if _via_caddy(request):
         # From the LAN. Authentik forward auth vouched for the user (a browser session):
@@ -420,10 +427,18 @@ async def get_model(model_id: str, request: Request):
 
 
 def _bad_key(request: Request) -> JSONResponse:
-    if _via_caddy(request) and not _keys(request):
-        return openai_error(401, "The Kovati LLM endpoint at https://ai.local/v1 needs an API key, "
-                                 "and none is set on the workstation: set LLM_PROXY_LAN_API_KEY in "
-                                 "docker/.env.", "invalid_api_key")
+    if _keys_unknown():
+        return openai_error(503, access.UNAVAILABLE_MESSAGE, "access_settings_unavailable")
+    if _via_caddy(request):
+        if not _keys(request):
+            return openai_error(401, "The Kovati LLM endpoint at https://ai.local/v1 needs an API key, "
+                                     "and none is set on the workstation: set LLM_PROXY_LAN_API_KEY in "
+                                     "docker/.env.", "invalid_api_key")
+        # The LAN key is the one for LAN clients. Without it, only LLM_PROXY_API_KEY opens this route.
+        name = LAN_API_KEY_SETTING if _setting(LAN_API_KEY_SETTING) else API_KEY_SETTING
+        return openai_error(401, "Incorrect API key for the Kovati LLM endpoint at https://ai.local/v1: "
+                                 f"use the value of {name} in docker/.env on the workstation.",
+                            "invalid_api_key")
     return openai_error(401, "Incorrect API key for the Kovati LLM endpoint (LLM_PROXY_API_KEY).",
                         "invalid_api_key")
 
@@ -441,6 +456,10 @@ async def forward(path: str, request: Request):
                 payload = json.loads(body)
             except ValueError:
                 return openai_error(400, "Request body is not valid JSON.", "invalid_json")
+            except RecursionError:
+                # Too deep for the parser itself. No json_depth limit here: the body is
+                # only passed on, and a tool's schema may be deeper than MAX_DEPTH.
+                return openai_error(400, "Request body is nested too deeply to read.", "invalid_json")
             if isinstance(payload, dict) and isinstance(payload.get("model"), str):
                 model = payload["model"]
         service, url, send_model = await resolve(model)

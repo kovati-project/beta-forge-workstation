@@ -10,7 +10,7 @@ import './ResourceHistory.css';
 const REFRESH_MS = 60000;
 const GPU_CHARTS = [
   { key: 'utilization', title: 'GPU utilization', floor: 100 },
-  { key: 'vram_used', title: 'VRAM used', floor: 24 },
+  { key: 'vram_used', title: 'VRAM used', floor: 0 },
   { key: 'temperature', title: 'GPU temperature', floor: 0 },
   { key: 'power', title: 'GPU power draw', floor: 0 },
 ];
@@ -85,7 +85,7 @@ const isDown = (state) => !state.loading && isDownData(state.data);
 
 // `waiting`: the group that would announce this failure has no answer yet.
 // `covered`: that group is down too, and announces it.
-function ChartGroup({ heading, state, charts, labelFor, colorFor, rangeChanged, waiting, covered }) {
+function ChartGroup({ heading, state, charts, floors, labelFor, colorFor, rangeChanged, waiting, covered }) {
   const { loading, data } = state;
   const down = isDown(state);
   const quiet = waiting || covered;
@@ -124,7 +124,7 @@ function ChartGroup({ heading, state, charts, labelFor, colorFor, rangeChanged, 
               start={data.start}
               end={data.end}
               step={data.step}
-              floor={c.floor}
+              floor={floors?.[c.key] ?? c.floor}
               labelFor={labelFor}
               colorFor={colorFor}
             />
@@ -135,7 +135,8 @@ function ChartGroup({ heading, state, charts, labelFor, colorFor, rangeChanged, 
   );
 }
 
-export function ResourceHistory({ range, onRangeChange }) {
+// `vramTotal`: GiB of the largest card, the top of the VRAM axis (0 while unknown).
+export function ResourceHistory({ range, onRangeChange, vramTotal = 0 }) {
   const [firstRange] = useState(range);
   const rangeChanged = useSeen(range !== firstRange);
   const gpu = useHistory(getGPUHistory, range, rangeChanged);
@@ -146,13 +147,14 @@ export function ResourceHistory({ range, onRangeChange }) {
     <div className="rh">
       <div className="rh-toolbar">
         <span className="rh-toolbar-label">Time range</span>
-        <div className="rh-range" role="radiogroup" aria-label="Time range for all history graphs">
+        {/* Toggle buttons, as the log level filter: role="radio" promises arrow keys,
+            and selecting on each arrow press would load every range passed over. */}
+        <div className="rh-range" role="group" aria-label="Time range for all history graphs">
           {RANGES.map((r) => (
             <button
               key={r}
               type="button"
-              role="radio"
-              aria-checked={r === range}
+              aria-pressed={r === range}
               className={`rh-range-btn ${r === range ? 'active' : ''}`}
               onClick={() => onRangeChange(r)}
             >
@@ -166,6 +168,7 @@ export function ResourceHistory({ range, onRangeChange }) {
         heading="GPU"
         state={gpu}
         charts={GPU_CHARTS}
+        floors={{ vram_used: vramTotal }}
         labelFor={gpuLabel}
         colorFor={(k) => Number(k) || 0}
         rangeChanged={rangeChanged}

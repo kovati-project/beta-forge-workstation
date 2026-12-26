@@ -8,8 +8,7 @@
   border: 1px solid var(--border);
 }
 
-.platform-section.loading,
-.platform-section.empty {
+.platform-section.loading {
   text-align: center;
   color: var(--text3);
   padding: 20px;
@@ -71,19 +70,6 @@
   font-family: 'JetBrains Mono', monospace;
 }
 
-:where(.platform-section) .detail-row .status {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-}
-
-:where(.platform-section) .status.ok {
-  color: var(--green);
-}
-
-.status.pending {
-  color: var(--text3);
-}
-
 .rerun-wizard-btn {
   background-color: var(--amber-a10);
   border: 1px solid var(--amber);
@@ -103,7 +89,8 @@
   background-color: var(--amber-a20);
 }
 
-.rerun-wizard-btn:disabled {
+.rerun-wizard-btn:disabled,
+.rerun-wizard-btn[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
 }

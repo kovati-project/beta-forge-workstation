@@ -73,6 +73,18 @@ ROTATION_NOT_ROLLED_BACK = ("Secret rotation failed and could NOT be fully rolle
                             "password or docker/.env may no longer match. Check the loadout-manager "
                             "log and docs/runbooks/rotate-postgres-passwords.md (Rollback) before "
                             "restarting anything")
+# An ALTER ROLE whose outcome is unknown (_surely_not_changed). Setting the old
+# password again does not settle it: the first statement may still be running.
+ROTATION_UNCERTAIN = ("Secret rotation failed and the outcome is uncertain for a database role: its "
+                      "new password may have been set, or may still be. The old password was set "
+                      "again and docker/.env was not changed. Once the database answers, check that "
+                      "services can log in, or rotate again (the loadout-manager log names the role; "
+                      "see docs/runbooks/rotate-postgres-passwords.md, Rollback)")
+ROTATION_UNCERTAIN_NOT_ROLLED_BACK = (
+    "Secret rotation failed, the outcome is uncertain for a database role and the rollback could "
+    "NOT be completed: a database password may no longer match docker/.env. Check the "
+    "loadout-manager log and docs/runbooks/rotate-postgres-passwords.md (Rollback) before "
+    "restarting anything")
 
 
 class RotationError(Exception):
@@ -147,7 +159,7 @@ async def stop_process(proc) -> None:
 # While a write of docker/.env by the host scripts is unfinished the file may be
 # cut short, and nothing is applied or started from it, as the scripts themselves
 # do not (env_file_complete). The routes refuse before they change anything;
-# start_process (and main._run_blocking) refuse the command itself, so a new path
+# start_process (and switch_steps._run_blocking) refuse the command itself, so a new path
 # cannot miss it. Stopping is allowed: it applies nothing, and it is what an
 # operator may need to do meanwhile. A compose `down` still reads the file, and a
 # cut anywhere in it can make compose reject it, so it can fail by itself; a
@@ -579,6 +591,36 @@ async def _set_role_password(container: str, user: str, db: str, role: str, valu
     return rc, _redact_psql(out, value)
 
 
+# How a failed ALTER ROLE that never reached the server begins: psql could not
+# connect (`... failed:`, unlike a connection lost later), or Docker refused to
+# run psql at all.
+_ALTER_NOT_SENT = re.compile(
+    r"psql: error: connection to server (?:on socket|at) [^\n]* failed: "
+    r"|Error response from daemon: [^\n]*"
+    r"(?:is not running|is restarting|is paused|No such container)")
+
+
+def _surely_not_changed(rc: int, out: str) -> bool:
+    """Whether a failed ALTER ROLE certainly left the password as it was. False
+    for whatever is not listed here (a timeout, a connection lost while the
+    statement ran, a killed process): the server may have applied it, or may
+    still do so."""
+    # 3: the server rejected the statement (ON_ERROR_STOP); 126, 127: psql never started
+    return rc in (3, 126, 127) or _ALTER_NOT_SENT.match(out) is not None
+
+
+async def _restore_roles(roles: List[Tuple[str, str, str, str]], old: Optional[str]) -> str:
+    """Set ``old`` again on each of ``roles``. Returns what to add to the log
+    message for those it could not be set on, "" if there are none."""
+    failed = ""
+    for role in roles:
+        if old is None or (await _set_role_password(*role, old))[0] != 0:
+            failed += (f"; could NOT restore role {role[3]} in {role[0]}, its password "
+                       f"may no longer match docker/.env (see "
+                       f"docs/runbooks/rotate-postgres-passwords.md, Rollback)")
+    return failed
+
+
 def compose_env(profile_env: Optional[Dict[str, str]] = None) -> Optional[Dict[str, str]]:
     """``env=`` for a `docker compose` subprocess: the active profile's
     environment if there is one, else one in which docker/.env is not outranked
@@ -779,7 +821,8 @@ async def _db_container_state(container: str) -> str:
 
 async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     """Change the live credential(s), then docker/.env. On failure everything
-    already changed is put back, so docker/.env stays the source of truth.
+    already changed is put back, so docker/.env stays the source of truth, and
+    so is a role that may have been changed (_surely_not_changed).
 
     A database container that does not exist holds no copy of the password and
     is skipped (it is created from docker/.env when first deployed). A stopped
@@ -824,16 +867,17 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     for role in roles:
         rc, out = await _set_role_password(*role, new)
         if rc != 0:
-            logger.error("ALTER ROLE %s in %s failed: %s", role[3], role[0], log_tail(out))
+            logger.error("ALTER ROLE %s in %s failed (exit %s): %s",
+                         role[3], role[0], rc, log_tail(out))
             msg = f"ALTER ROLE {role[3]} in {role[0]} failed (see the loadout-manager log)"
-            public = ROTATION_ROLLED_BACK
-            for done in changed:
-                if old is None or (await _set_role_password(*done, old))[0] != 0:
-                    msg += (f"; could NOT restore role {done[3]} in {done[0]}, its password "
-                            f"no longer matches docker/.env (see "
-                            f"docs/runbooks/rotate-postgres-passwords.md, Rollback)")
-                    public = ROTATION_NOT_ROLLED_BACK
-            raise RotationError(msg, public=public)
+            if _surely_not_changed(rc, out):
+                failed = await _restore_roles(changed, old)
+                public = ROTATION_NOT_ROLLED_BACK if failed else ROTATION_ROLLED_BACK
+            else:
+                msg += "; outcome unknown, the new password may have been set or may still be"
+                failed = await _restore_roles(changed + [role], old)
+                public = ROTATION_UNCERTAIN_NOT_ROLLED_BACK if failed else ROTATION_UNCERTAIN
+            raise RotationError(msg + failed, public=public)
         changed.append(role)
     before = None
     try:
@@ -852,13 +896,10 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
             msg += (f"; {ENV_FILE} could not be verified and may be damaged, check "
                     f"{key} in it before restarting anything")
             public = ROTATION_NOT_ROLLED_BACK
-        for done in changed:
-            if old is None or (await _set_role_password(*done, old))[0] != 0:
-                msg += (f"; could NOT restore role {done[3]} in {done[0]}, its password "
-                        f"no longer matches docker/.env (see "
-                        f"docs/runbooks/rotate-postgres-passwords.md, Rollback)")
-                public = ROTATION_NOT_ROLLED_BACK
-        raise RotationError(msg, public=public)
+        failed = await _restore_roles(changed, old)
+        if failed:
+            public = ROTATION_NOT_ROLLED_BACK
+        raise RotationError(msg + failed, public=public)
     return skipped
 
 
@@ -871,7 +912,8 @@ def _recreate_by_hand(keys: List[str], not_deployed: List[str]) -> List[Dict]:
 
     superusers = {container for k in keys
                   for container, admin, _db, role in MANAGED_SECRETS[k]["db_roles"] if admin == role}
-    return [{"container": c, "command": stack.recreate_command(f, s)}
+    return [{"container": c, "command": stack.stop_then_recreate(c, f, s),
+             "recovery": stack.recovery_hint(c)}
             for c, (f, s) in stack.REPORT_ONLY.items() if c in superusers and c not in not_deployed]
 
 

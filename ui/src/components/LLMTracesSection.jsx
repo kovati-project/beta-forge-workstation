@@ -4,6 +4,38 @@ import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './LLMTracesSection.css';
 
 export const TRACE_FILTER_DEBOUNCE_MS = 300;
+// Traces per page: GET /api/traces takes a limit of 1 to 500 (a 422 outside).
+export const TRACES_PAGE_SIZE = 50;
+
+// GET /api/traces passes Langfuse's traces on: input and output are whatever was
+// logged, a text or JSON (chat messages).
+const asText = (value) => {
+  if (value === null || value === undefined) return '—';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+};
+
+const dateOf = (trace) => {
+  const date = new Date(trace.timestamp ?? NaN);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+// Whether a page follows the one answered. `total` counts every match, unless
+// total_is_lower_bound says the API stopped counting early (there may be more),
+// and Langfuse may leave it out: then a full page may have a next one.
+const hasMore = ({ page, total, lowerBound, count }) => {
+  if (typeof total === 'number' && page * TRACES_PAGE_SIZE < total) return true;
+  return (lowerBound || typeof total !== 'number') && count >= TRACES_PAGE_SIZE;
+};
+
+const pageSummary = ({ page, total, lowerBound, count }) => {
+  if (count === 0) return page > 1 ? `No more traces · page ${page}` : 'Showing 0 traces';
+  const first = (page - 1) * TRACES_PAGE_SIZE + 1;
+  const range = `${first}–${first + count - 1}`;
+  if (typeof total !== 'number') return `Showing ${range} · page ${page}`;
+  const of = `${total}${lowerBound ? '+' : ''}`;
+  const pages = lowerBound ? '' : ` of ${Math.max(1, Math.ceil(total / TRACES_PAGE_SIZE))}`;
+  return `Showing ${range} of ${of} traces · page ${page}${pages}`;
+};
 
 export function LLMTracesSection() {
   const [traces, setTraces] = useState([]);
@@ -15,30 +47,81 @@ export function LLMTracesSection() {
     model: '',
     min_latency: 0,
   });
+  const [page, setPage] = useState(1);
+  // Retry asks for the same filters and page again.
+  const [tries, setTries] = useState(0);
+  // The request the list on screen answers (filters, page, tries), with the API's
+  // count of all pages.
+  const [answer, setAnswer] = useState({
+    filters: null, page: 1, tries: 0, total: null, lowerBound: false, count: 0,
+  });
+  // Until the answer to the current filters, page and try is in, the list on
+  // screen is an older one: Next would count from the wrong page (a page 3 of a
+  // new filter, or page 4 after Previous from 3), so it waits, and a double
+  // click moves one page.
+  const current = answer.filters === filters && answer.page === page && answer.tries === tries;
+  const busy = !current;
+  const canPrevious = page > 1;
+  const canNext = current && unavailable === null && hasMore(answer);
+  // A filter change starts again at page 1.
+  const changeFilter = (patch) => {
+    setFilters((p) => ({ ...p, ...patch }));
+    setPage(1);
+  };
+  const goTo = (next) => {
+    setPage(next);
+    setExpandedId(null);
+    setRevealedId(null);
+  };
+  // After a Retry that worked its button goes away: if focus is still on it when
+  // the answer arrives, it moves to the heading rather than to <body>. Focus the
+  // user moved elsewhere meanwhile (a filter box, say) is left alone.
+  const heading = useRef(null);
+  const retryButton = useRef(null);
+  const retry = () => setTries((n) => n + 1);
 
   // Typing in a filter box asks once the typing pauses (TRACE_FILTER_DEBOUNCE_MS),
   // a newer request aborts the older one so a slow answer cannot replace a newer
-  // list, and the list on screen stays while the next one loads (#287).
-  // "Unavailable" after a filter change answers the user, so it is an alert, read
-  // again on a repeat; on the first load it is page content.
+  // list, and the list on screen stays while the next one loads (#287). Previous
+  // and Next ask at once.
+  // "Unavailable" after a filter change or a page change answers the user, so it
+  // is an alert, read again on a repeat; on the first load it is page content.
   const failed = useDeliveredFailure();
   const { deliver, forget } = failed;
   const firstLoad = useRef(true);
+  const askedFilters = useRef(filters);
   useEffect(() => {
     const controller = new AbortController();
     const asked = !firstLoad.current;
-    const wait = asked ? TRACE_FILTER_DEBOUNCE_MS : 0;
+    const typed = askedFilters.current !== filters;
+    askedFilters.current = filters;
+    const wait = asked && typed ? TRACE_FILTER_DEBOUNCE_MS : 0;
     firstLoad.current = false;
     const timer = setTimeout(async () => {
       try {
-        const data = await getTraces(filters, { signal: controller.signal });
+        const data = await getTraces(
+          { ...filters, page, limit: TRACES_PAGE_SIZE },
+          { signal: controller.signal },
+        );
         if (controller.signal.aborted) return;
         const down = data.available === false;
-        setTraces(data.traces || []);
+        const list = data.traces || [];
+        setTraces(list);
+        setAnswer({
+          filters,
+          page,
+          tries,
+          total: down ? null : data.total,
+          lowerBound: data.total_is_lower_bound === true,
+          count: list.length,
+        });
         setUnavailable(down ? data.reason || 'Langfuse is unavailable' : null);
         setLoading(false);
         if (down && asked) deliver('traces');
         else forget();
+        if (!down && retryButton.current && document.activeElement === retryButton.current) {
+          heading.current?.focus();
+        }
       } catch {
         // aborted: a newer request (or unmount) replaced this one
       }
@@ -47,7 +130,7 @@ export function LLMTracesSection() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [filters, deliver, forget]);
+  }, [filters, page, tries, deliver, forget]);
 
   const getLatencyColor = (latency) => {
     if (latency < 2) return '--cyan';
@@ -62,7 +145,7 @@ export function LLMTracesSection() {
   return (
     <div className="llm-traces-section">
       <div className="section-header">
-        <h3>LLM Traces</h3>
+        <h3 ref={heading} tabIndex={-1}>LLM Traces</h3>
         <span className="source">from Langfuse</span>
         <div className="filter-controls">
           <input
@@ -70,9 +153,7 @@ export function LLMTracesSection() {
             placeholder="Model filter..."
             aria-label="Filter by model"
             className="filter-input"
-            onChange={(e) =>
-              setFilters((p) => ({ ...p, model: e.target.value }))
-            }
+            onChange={(e) => changeFilter({ model: e.target.value })}
           />
           <input
             type="number"
@@ -80,10 +161,7 @@ export function LLMTracesSection() {
             aria-label="Minimum latency in seconds"
             className="filter-input"
             onChange={(e) =>
-              setFilters((p) => ({
-                ...p,
-                min_latency: parseFloat(e.target.value) || 0,
-              }))
+              changeFilter({ min_latency: parseFloat(e.target.value) || 0 })
             }
           />
         </div>
@@ -92,15 +170,29 @@ export function LLMTracesSection() {
       {loading && traces.length === 0 ? (
         <div className="loading">Loading traces...</div>
       ) : unavailable ? (
-        <div key={failed.key('traces')} className="empty" role={failed.role('traces')}>
-          Traces unavailable: {unavailable}
+        <div className="traces-failed">
+          <div key={failed.key('traces')} className="empty" role={failed.role('traces')}>
+            Traces unavailable: {unavailable}
+          </div>
+          <button
+            type="button"
+            ref={retryButton}
+            className="page-btn"
+            onClick={() => { if (!busy) retry(); }}
+            aria-disabled={busy || undefined}
+          >
+            {busy ? 'Loading…' : 'Retry'}
+          </button>
         </div>
       ) : traces.length === 0 ? (
-        <div className="empty">No traces found</div>
+        <div className="empty">{answer.page > 1 ? 'No more traces' : 'No traces found'}</div>
       ) : (
-        <div className="traces-list">
+        <div className="traces-list" aria-busy={busy || undefined}>
           {traces.map((trace) => {
-            const latencyColor = getLatencyColor(trace.latency);
+            // Langfuse can leave the latency out: a dash, not a crashed page.
+            const timed = typeof trace.latency === 'number';
+            const latencyColor = timed ? getLatencyColor(trace.latency) : null;
+            const date = dateOf(trace);
             const isExpanded = expandedId === trace.id;
             const isRevealed = revealedId === trace.id;
 
@@ -108,12 +200,15 @@ export function LLMTracesSection() {
               <div key={trace.id} className="trace-item">
                 <button
                   className={`trace-row ${isExpanded ? 'expanded' : ''}`}
-                  onClick={() =>
-                    setExpandedId(isExpanded ? null : trace.id)
-                  }
+                  onClick={() => {
+                    setExpandedId(isExpanded ? null : trace.id);
+                    setRevealedId(null); // a row that is opened again starts hidden
+                  }}
                 >
                   <span className="toggle">{isExpanded ? '▾' : '▸'}</span>
-                  <span className="time">{trace.time}</span>
+                  <span className="time" title={date?.toLocaleString()}>
+                    {date ? date.toLocaleTimeString('en-US', { hour12: false }) : '—'}
+                  </span>
                   <span className="model">{trace.model}</span>
                   <span className="tokens" title="Prompt tokens">
                     {trace.prompt_tokens?.toLocaleString() ?? '—'} in
@@ -121,9 +216,8 @@ export function LLMTracesSection() {
                   <span className="tokens" title="Completion tokens">
                     {trace.completion_tokens?.toLocaleString() ?? '—'} out
                   </span>
-                  <span className={`latency latency-${latencyColor.slice(2)}`}>
-                    {trace.latency.toFixed(2)}s
-                    {trace.latency > 5 ? ' ⚠' : ''}
+                  <span className={timed ? `latency latency-${latencyColor.slice(2)}` : 'latency'}>
+                    {timed ? `${trace.latency.toFixed(2)}s${trace.latency > 5 ? ' ⚠' : ''}` : '—'}
                   </span>
                   <span className="score">{trace.score || '—'}</span>
                 </button>
@@ -134,7 +228,7 @@ export function LLMTracesSection() {
                       <span className="detail-label">Prompt:</span>
                       <span className={`detail-value ${isRevealed ? 'revealed' : 'redacted'}`}>
                         {isRevealed
-                          ? trace.prompt
+                          ? asText(trace.input)
                           : '██████████████████ (hidden: press Reveal)'}
                       </span>
                       <button
@@ -149,7 +243,7 @@ export function LLMTracesSection() {
                       <span className="detail-label">Completion:</span>
                       <span className={`detail-value ${isRevealed ? 'revealed' : 'redacted'}`}>
                         {isRevealed
-                          ? trace.completion
+                          ? asText(trace.output)
                           : '██████████████████'}
                       </span>
                     </div>
@@ -172,9 +266,29 @@ export function LLMTracesSection() {
         </div>
       )}
 
-      <div className="pagination">
-        Showing {traces.length} traces
-      </div>
+      {/* aria-disabled, not disabled, so a button that turns off keeps focus */}
+      <nav className="pagination" aria-label="Trace pages">
+        <button
+          type="button"
+          className="page-btn"
+          onClick={() => { if (canPrevious) goTo(page - 1); }}
+          aria-disabled={!canPrevious || undefined}
+        >
+          Previous
+        </button>
+        <span className="page-range" aria-live="polite">
+          {busy && !loading ? `Loading page ${page}…`
+            : unavailable ? `Page ${page}` : pageSummary(answer)}
+        </span>
+        <button
+          type="button"
+          className="page-btn"
+          onClick={() => { if (canNext) goTo(page + 1); }}
+          aria-disabled={!canNext || undefined}
+        >
+          Next
+        </button>
+      </nav>
     </div>
   );
 }

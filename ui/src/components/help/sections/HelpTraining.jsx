@@ -11,7 +11,7 @@ export function HelpTraining() {
       </div>
 
       <div className="help-warn">
-        <strong>Not available yet:</strong> <strong>Start Training</strong> on the Training page is disabled, and the training API answers <span className="help-code">501</span> to start, stop and export. The wizard only shows the steps; what you choose in it is not passed to any job.
+        <strong>Not available yet:</strong> <strong>Start Training</strong> on the Training page is disabled, and the training API answers <span className="help-code">501</span> to start, stop and export. What you choose in the wizard is passed to no job and no file is written: its last step shows the lines to set in the trainer's config file yourself, and the choices are gone when you leave the page. A number field that is empty or out of range says so and holds you on that step.
       </div>
 
       <Panel title="Choosing a Training Mode">
@@ -59,12 +59,15 @@ export function HelpTraining() {
       </Panel>
 
       <Panel title="Running a Text LoRA Job">
+        <div className="help-body">
+          <p>The Text wizard lists the files in <span className="help-code">/data/datasets/text/formatted/</span>, shows the GPU memory and the running loadout as this host reports them (its VRAM figure per model is a rough estimate), and ends with the lines to set in <span className="help-code">configs/axolotl/qlora_4gpu.yml</span>.</p>
+        </div>
         <ol className="help-steps">
           <li className="help-step">
             <span className="help-step-number">1</span>
             <div className="help-step-body">
               <strong className="help-step-title">Dataset</strong>
-              Put your instruction-tuning JSONL at <span className="help-code">/data/datasets/text/formatted/train.jsonl</span> on the workstation. The default config reads that file name only.
+              Put your instruction-tuning JSONL in <span className="help-code">/data/datasets/text/formatted/</span> on the workstation. The default config reads <span className="help-code">train.jsonl</span> there; for another file name, change <span className="help-code">data_files</span> (the wizard shows the line).
             </div>
           </li>
           <li className="help-step">
@@ -92,13 +95,16 @@ export function HelpTraining() {
             <span className="help-step-number">5</span>
             <div className="help-step-body">
               <strong className="help-step-title">Follow the run</strong>
-              Open Monitor → Log Viewer and select <span className="help-code">axolotl</span> to read loss, progress and errors. Stopping the loadout stops the run.
+              Open Monitor → Logs and select <span className="help-code">axolotl</span> to read loss, progress and errors. Stopping the loadout stops the run.
             </div>
           </li>
         </ol>
       </Panel>
 
       <Panel title="Running an Image LoRA Job">
+        <div className="help-body">
+          <p>The Image wizard uploads and lists no images. It ends with the lines to set in <span className="help-code">configs/kohya/sdxl_lora.toml</span> and the command that runs it. That file is for SDXL; for SD 3.5 the wizard gives no config.</p>
+        </div>
         <ol className="help-steps">
           <li className="help-step">
             <span className="help-step-number">1</span>

@@ -4,32 +4,6 @@
   gap: 16px;
 }
 
-.pull-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.pull-input-group {
-  display: flex;
-  gap: 8px;
-}
-
-.pull-input-group input {
-  flex: 1;
-  background-color: var(--surface2);
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  padding: 8px 10px;
-  font-size: var(--fs-sm);
-  color: var(--text);
-}
-
-.pull-input-group input:focus {
-  outline: none;
-  border-color: var(--cyan);
-}
-
 .models-table {
   width: 100%;
   border-collapse: collapse;
@@ -136,12 +110,13 @@
   white-space: nowrap;
 }
 
-.restart-btn:hover:not(:disabled) {
+.restart-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--cyan);
   color: var(--cyan);
 }
 
-.restart-btn:disabled {
+.restart-btn:disabled,
+.restart-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
 }
@@ -154,7 +129,7 @@
 
 .slot-select {
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 4px 6px;
   font-size: var(--fs-xs);
@@ -191,7 +166,7 @@
 
 .dl-field input {
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 8px 10px;
   font-size: var(--fs-sm);
@@ -203,8 +178,9 @@
   border-color: var(--cyan);
 }
 
-.dl-field input:disabled {
-  opacity: 0.5;
+/* 0.6, not the 0.5 of a disabled control: what is typed in a read-only field stays 4.5:1 */
+.dl-field input:read-only {
+  opacity: 0.6;
 }
 
 .dl-status {
@@ -262,7 +238,7 @@
   flex: 1;
   min-width: 180px;
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 8px 10px;
   font-size: var(--fs-sm);
@@ -370,10 +346,16 @@
 
 .registered { color: var(--green); }
 
+.model-warning {
+  margin-top: 4px;
+  font-size: var(--fs-2xs);
+  color: var(--amber);
+}
+
 .register-name {
   width: 140px;
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 4px 6px;
   font-size: var(--fs-xs);
@@ -383,4 +365,16 @@
 .register-name:focus {
   outline: none;
   border-color: var(--cyan);
+}
+
+/* Phones: the name field and its button wrap, so the table fits. */
+@media (max-width: 600px) {
+  .models-table .load-row {
+    flex-wrap: wrap;
+  }
+
+  .models-table .register-name {
+    width: 100%;
+    min-width: 96px;
+  }
 }

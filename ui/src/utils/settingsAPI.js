@@ -76,6 +76,10 @@ export async function getStackImages() {
 export const IMAGE_UPDATE_CONFIRM = 'Pull the latest images and recreate running services whose image changed? '
   + 'GPU services are not touched.';
 
+// Start of an update stream line about a database to recreate by hand
+// (MANUAL_PREFIX in loadout-manager/api/stack.py).
+export const MANUAL_PREFIX = 'Manual update needed: ';
+
 export async function updateAllServices() {
   try {
     const response = await fetch('/api/stack/update', {
@@ -116,25 +120,10 @@ export async function getBackupConfig() {
   }
 }
 
-export async function updateBackupSchedule(schedule) {
-  try {
-    const response = await fetch('/api/backup/config', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ schedule }),
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, 'Failed to update backup schedule'));
-  } catch (error) {
-    console.error('Failed to update backup schedule:', error);
-    throw error;
-  }
-}
-
 // Rejects when the history cannot be read: the page says so instead of "No backups yet".
-export async function getBackupHistory() {
+export async function getBackupHistory(n) {
   try {
-    const response = await fetch('/api/backup/history');
+    const response = await fetch(`/api/backup/history?n=${n}`);
     if (response.ok) return await response.json();
     throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {

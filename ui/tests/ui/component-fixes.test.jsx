@@ -6,6 +6,7 @@ import { reply } from '../../tools/mock-api/index.js';
 import { confirmIfAsked, openDialog } from './dialogHelpers.jsx';
 import * as d from '../../tools/mock-api/data.js';
 import { DotStatus } from '../../src/components/DotStatus';
+import { GpuCard } from '../../src/components/GpuCard';
 import { IMAGE_UPDATE_CONFIRM } from '../../src/utils/settingsAPI';
 
 const click = async (api, el) => {
@@ -23,6 +24,18 @@ describe('DotStatus', () => {
   ])('%s has a colour class (%s)', (status, cls) => {
     const { container } = render(<DotStatus status={status} />);
     expect(container.firstChild.className).toBe(`dot-status ${cls}`);
+  });
+});
+
+describe('GpuCard', () => {
+  const gpu = { index: 0, vram_used_gb: 1, vram_total_gb: 24, utilization_pct: 0, temp_c: 40, power_w: 20 };
+  it.each([
+    ['NVIDIA GeForce RTX 4090', 'GeForce RTX 4090'],
+    [null, 'Unknown GPU model'],
+    [undefined, 'Unknown GPU model'],
+  ])('shows the name the API sends (%s)', (name, shown) => {
+    const { container } = render(<GpuCard gpu={{ ...gpu, name }} />);
+    expect(container.querySelector('.gpu-card-name').textContent).toBe(shown);
   });
 });
 
@@ -146,7 +159,7 @@ describe('Resources > Models', () => {
     const row = [...container.querySelectorAll('.models-table tr')]
       .find((r) => r.textContent.includes('huihui-qwen3-coder') && r.querySelector('.load-row'));
     await click(api, row.querySelector('.load-row button'));
-    expect(openDialog().textContent).toMatch(/Pair A is serving qwen3\.8-27b/);
+    expect(openDialog().textContent).toMatch(/Pair A is set to qwen3\.8-27b/);
     await confirmIfAsked(api, { yes: false });
     expect(api.callsTo('/api/models/vllm/activate', 'POST')).toHaveLength(0);
   });
@@ -165,22 +178,6 @@ describe('Resources > Models', () => {
     await confirmIfAsked(api);
     expect(alert).not.toHaveBeenCalled();
     expect(pageText(container)).toMatch(/Restart of vllm-pair-a failed: stop failed: a loadout switch is running/);
-  });
-});
-
-describe('Resources > Datasets', () => {
-  it('has a file picker and reports each file with the server\'s reason', async () => {
-    const { container, api } = await renderPage('/resources?tab=datasets', {
-      overrides: { 'POST /api/storage/upload': () => reply(404, { detail: 'Not Found' }) },
-    });
-    const input = container.querySelector('.datasets-tab input[type="file"]');
-    expect(input.multiple).toBe(true);
-    const files = [new File(['{}'], 'a.jsonl'), new File(['{}'], 'b.jsonl')];
-    await act(async () => { fireEvent.change(input, { target: { files } }); });
-    await settle(api);
-    const results = [...container.querySelectorAll('.upload-results li')].map((li) => li.textContent);
-    expect(results).toEqual(['✗ a.jsonl: Not Found', '✗ b.jsonl: Not Found']);
-    expect(pageText(container)).toMatch(/2 of 2 files failed to upload/);
   });
 });
 

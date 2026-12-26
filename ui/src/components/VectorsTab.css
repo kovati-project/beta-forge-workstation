@@ -65,11 +65,6 @@
   color: var(--cyan);
 }
 
-:where(.vectors-tab) .action-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 :where(.vectors-tab) .action-btn.delete:hover:not(:disabled) {
   color: var(--red);
 }
@@ -121,7 +116,7 @@
 .delete-dialog input {
   width: 100%;
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 6px 8px;
   font-size: var(--fs-xs);
@@ -167,12 +162,13 @@
   border-color: var(--red);
 }
 
-.btn-delete:hover:not(:disabled) {
+.btn-delete:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--red);
   color: var(--surface);
 }
 
-.btn-delete:disabled {
+.btn-delete:disabled,
+.btn-delete[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }

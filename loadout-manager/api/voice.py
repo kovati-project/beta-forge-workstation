@@ -23,9 +23,12 @@ from typing import Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, File, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import httpx
 import os
+
+from . import limits
+from .env_number import env_number
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +44,8 @@ DEFAULT_VOICE = os.getenv("PIPER_VOICE", "en_US-lessac-high")
 
 
 class SynthesizeRequest(BaseModel):
-    text: str
-    voice: Optional[str] = None
+    text: str = Field(max_length=limits.MAX_SPEECH_CHARS)
+    voice: Optional[str] = Field(None, max_length=limits.MAX_ID)
 
 
 WHISPER_SERVICE = "whisper"  # compose service name in profiles.yaml
@@ -84,6 +87,24 @@ def _upstream_detail(name: str, resp: httpx.Response) -> str:
     # The body can name internal hosts and paths: log it, do not return it (#317).
     logger.error("%s returned HTTP %s: %s", name, resp.status_code, resp.text[:200])
     return f"{name} returned HTTP {resp.status_code}"
+
+
+def _invalid(name: str, resp: httpx.Response) -> HTTPException:
+    # Not the body: it can be a transcript.
+    logger.error("%s answered 200 with an invalid response (%s, %d bytes)", name,
+                 resp.headers.get("content-type", "no content type"), len(resp.content))
+    return HTTPException(status_code=502, detail=f"{name} returned an invalid response")
+
+
+def _json_object(name: str, resp: httpx.Response) -> dict:
+    """The JSON object of a 200 answer; 502 when it is something else."""
+    try:
+        body = resp.json()
+    except (ValueError, RecursionError):
+        body = None
+    if not isinstance(body, dict):
+        raise _invalid(name, resp)
+    return body
 
 
 def _unreachable(name: str, e: Exception) -> HTTPException:
@@ -132,7 +153,8 @@ async def get_voice_status():
 
 # Largest audio upload /voice/transcribe accepts (#289): the upload is held in
 # memory to forward it to Whisper. 25 MB is OpenAI's own limit for this API.
-MAX_UPLOAD_BYTES = int(float(os.getenv("VOICE_MAX_UPLOAD_MB", "25")) * 1024 * 1024)
+MAX_UPLOAD_BYTES = int(env_number("VOICE_MAX_UPLOAD_MB", 25, minimum=0.001,
+                                  maximum=1_000_000) * 1024 * 1024)
 _READ_CHUNK = 1024 * 1024
 
 
@@ -155,7 +177,11 @@ async def transcribe_audio(file: UploadFile = File(...)):
     """Transcribe audio file using Whisper."""
     _require_whisper_loadout()
     audio_data = await _read_capped(file, MAX_UPLOAD_BYTES)
-    files = {"file": (file.filename or "audio.wav", audio_data,
+    # Cut to its end, so that the extension Whisper goes by is kept; "ignore"
+    # drops what is left of a character the cut went through.
+    name = (file.filename or "audio.wav").encode("utf-8", "replace")
+    filename = name[-limits.MAX_FILE_NAME_BYTES:].decode("utf-8", "ignore")
+    files = {"file": (filename, audio_data,
                       file.content_type or "application/octet-stream")}
     data = {"model": WHISPER_MODEL_ALIAS}
     try:
@@ -167,8 +193,9 @@ async def transcribe_audio(file: UploadFile = File(...)):
     if resp.status_code != 200:
         record_transcription(False, resp.text[:200])  # body is matched, never returned
         raise HTTPException(status_code=502, detail=_upstream_detail("Whisper", resp))
+    result = _json_object("Whisper", resp)
     record_transcription(True)
-    return resp.json()
+    return result
 
 
 @router.post("/voice/synthesize")
@@ -215,9 +242,13 @@ async def list_voices():
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=_upstream_detail("Piper", resp))
 
-    body = resp.json()
+    body = _json_object("Piper", resp)
     default = body.get("default") or DEFAULT_VOICE
-    voices = [v for v in body.get("voices", []) if v.get("name")]
+    listed = body.get("voices", [])
+    if not isinstance(listed, list) or not all(isinstance(v, dict) for v in listed):
+        raise _invalid("Piper", resp)
+    # The name is the key of the answer and is sorted on: one that is not text is skipped.
+    voices = [v for v in listed if isinstance(v.get("name"), str) and v["name"]]
 
     def rank(v):
         name = v["name"]
@@ -245,7 +276,10 @@ async def list_models():
         raise _unreachable("Whisper", e)
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=_upstream_detail("Whisper", resp))
-    return {"default": WHISPER_MODEL_ALIAS, "loaded": resp.json().get("models", [])}
+    loaded = _json_object("Whisper", resp).get("models", [])
+    if not isinstance(loaded, list):
+        raise _invalid("Whisper", resp)
+    return {"default": WHISPER_MODEL_ALIAS, "loaded": loaded}
 
 
 # -- functional probe ---------------------------------------------------------

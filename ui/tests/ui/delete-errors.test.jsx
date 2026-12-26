@@ -2,7 +2,7 @@
 // not deleted or saved, and the message goes once a later try works.
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { renderPage, settle } from './helpers.jsx';
+import { buttonState, renderPage, settle } from './helpers.jsx';
 import { answer, notices, openDialog } from './dialogHelpers.jsx';
 import { error } from '../../tools/mock-api/index.js';
 
@@ -46,7 +46,7 @@ describe('Admin: a refused delete', () => {
     await click(api, byName(container, 'Revoke API key legacy'));
     await answer(api, 'Revoke');
     expect(banner(container)).toBe('Revoke key failed: the key store is not writable');
-    expect(byName(container, 'Revoke API key legacy').disabled).toBe(false);
+    expect(buttonState(byName(container, 'Revoke API key legacy'))).toBe('ready');
 
     del.allow();
     await click(api, byName(container, 'Revoke API key legacy'));
@@ -70,7 +70,7 @@ describe('Admin: a refused user form', () => {
 
     expect(view.getByRole('alert').textContent).toBe('A user named "ana" already exists');
     expect(view.getByLabelText('Username').value).toBe('ana');
-    expect(view.getByRole('button', { name: 'Create User' }).disabled).toBe(false);
+    expect(buttonState(view.getByRole('button', { name: 'Create User' }))).toBe('ready');
     expect(byName(container, 'Delete user ana')).toBeNull();
 
     create.allow();
@@ -92,7 +92,7 @@ describe('Admin: a refused user form', () => {
 
     expect(view.getByRole('alert').textContent).toBe('Authentik rejected the change');
     expect(view.getByLabelText('Email').value).toBe('new@example.org');
-    expect(view.getByRole('button', { name: 'Save' }).disabled).toBe(false);
+    expect(buttonState(view.getByRole('button', { name: 'Save' }))).toBe('ready');
     // the list still shows what the server has
     expect(row.querySelector('.col-email').textContent).toBe('guest@example.org');
   });
@@ -106,7 +106,7 @@ describe('Expose > API keys: a refused revoke', () => {
     await click(api, byName(container, 'Revoke API key legacy'));
     await answer(api, 'Revoke');
     expect(notices()).toEqual(['Failed to revoke key: Admin role required']);
-    expect(byName(container, 'Revoke API key legacy').disabled).toBe(false);
+    expect(buttonState(byName(container, 'Revoke API key legacy'))).toBe('ready');
   });
 });
 

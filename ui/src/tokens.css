@@ -11,18 +11,20 @@
   /* borders */
   --border:    #2e3560;
   --border2:   #3d4580;
+  /* edge of a text input or select: at least 3:1 on --bg, --surface, --surface2 */
+  --border-control: #646eb5;
 
   /* accents */
   --cyan:      #00d9ff;
   --cyan-dim:  rgba(0,217,255,0.12);
   --amber:     #ffb347;
   --amber-dim: rgba(255,179,71,0.12);
-  --purple:    #c084fc;
-  --purple-dim: rgba(192,132,252,0.12);
+  --purple:    #c186fc;
+  --purple-dim: rgba(193,134,252,0.12);
   --green:     #4ade80;
   --green-dim: rgba(74,222,128,0.12);
-  --red:       #f87171;
-  --red-dim:   rgba(248,113,113,0.12);
+  --red:       #f97b7b;
+  --red-dim:   rgba(249,123,123,0.12);
 
   /* hover shades of the filled buttons (Btn) */
   --cyan-hover:  #00b8d4;
@@ -47,17 +49,17 @@
   --amber-a30:  rgba(255,179,71,0.3);
   --amber-a60:  rgba(255,179,71,0.6);
   --amber-a80:  rgba(255,179,71,0.8);
-  --red-a04:    rgba(248,113,113,0.04);
-  --red-a08:    rgba(248,113,113,0.08);
-  --red-a10:    rgba(248,113,113,0.1);
-  --red-a20:    rgba(248,113,113,0.2);
-  --red-a25:    rgba(248,113,113,0.25);
-  --red-a30:    rgba(248,113,113,0.3);
+  --red-a04:    rgba(249,123,123,0.04);
+  --red-a08:    rgba(249,123,123,0.08);
+  --red-a10:    rgba(249,123,123,0.1);
+  --red-a20:    rgba(249,123,123,0.2);
+  --red-a25:    rgba(249,123,123,0.25);
+  --red-a30:    rgba(249,123,123,0.3);
   --green-a10:  rgba(74,222,128,0.1);
   --green-a20:  rgba(74,222,128,0.2);
   --green-a25:  rgba(74,222,128,0.25);
-  --purple-a25: rgba(192,132,252,0.25);
-  --purple-a30: rgba(192,132,252,0.3);
+  --purple-a25: rgba(193,134,252,0.25);
+  --purple-a30: rgba(193,134,252,0.3);
   --neutral-a12: rgba(107,114,152,0.12);  /* neutral tags */
   --neutral-a25: rgba(107,114,152,0.25);
   --border-a20: rgba(46,53,96,0.2);       /* idle GPU in the NVLink diagram */
@@ -70,10 +72,10 @@
   /* text */
   --text:      #e0e0e0;
   --text2:     #9aa0c0;
-  /* --text3 is at least 4.5:1 on --bg and every --surface (WCAG AA, #286);
-     it was #6b7298, 2.74:1 on --surface3. */
-  --text3:     #9198be;
-  --white:     #ffffff;   /* text on a filled accent, toggle knob */
+  /* Contrast (WCAG AA) is checked by tests/contrast.test.mjs: text colours are
+     at least 4.5:1 on --bg and every --surface, and on their own tints. */
+  --text3:     #9299be;
+  --white:     #ffffff;   /* toggle knob; unreadable as text on an accent, use --bg */
 
   /* Type scale (#354): every font-size in the UI is one of these.
      The UI is dense and monospaced; --fs-base is the body size. */
@@ -115,6 +117,13 @@ body {
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* The browser's grey is under 4.5:1 on a dark field. Mixed from the field's own
+   text colour, so it also works on a field the browser draws light. */
+::placeholder {
+  color: color-mix(in srgb, currentColor 60%, transparent);
+  opacity: 1;
 }
 
 /* Scrollbar styling */
@@ -281,8 +290,81 @@ body {
   outline-offset: 2px;
 }
 
+/* A field also gets a ring outside its cyan edge: the edge alone is under 3:1
+   against the resting one. A shadow, so nothing moves. The offset joins it to the
+   outline on a field that keeps one. */
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  box-shadow: 0 0 0 1px var(--cyan);
+  outline-offset: 1px;
+}
+
+/* A field is read-only while its form is busy: no text cursor, as when disabled. */
+input[readonly] {
+  cursor: default;
+}
+
 /* Tab strips scroll sideways (overflow-x: auto on .admin-tabs, .ops-tabs), which
    clips anything drawn outside a tab: draw its ring inside instead. */
 [role="tab"]:focus-visible {
   outline-offset: -2px;
+}
+
+/* Text for screen readers only, for a busy indicator that shows nothing else. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Reduced motion: the "reduce motion" system setting stops every animation and
+   transition (they run once, at once) and smooth scrolling. Motion that says
+   something is busy has a still look of its own, next to the rule that moves it
+   (tests/ui/reduced-motion.test.jsx); a script asks utils/motion.js. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Still looks: a spinner is a ring with its arc stopped, a placeholder a flat bar.
+   Text next to each spinner says what is loading. */
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .skeleton-bar {
+    animation: none;
+  }
+}
+
+/* Phones and tablets: a control is at least 24x24 CSS px (WCAG 2.2 AA, 2.5.8).
+   :where() keeps the specificity at zero, so a component that wants one larger
+   still wins. A checkbox or radio is reached through its label; a slider has its
+   own rule (TextLoRA3Config.css). No field is wider than what holds it. */
+@media (max-width: 1024px) {
+  :where(button, select, textarea, input:not([type="checkbox"], [type="radio"], [type="range"])) {
+    min-height: 24px;
+  }
+
+  :where(button) {
+    min-width: 24px;
+  }
+
+  /* The label of a checkbox or radio, which includes the Toggle switch. Not a
+     class: `.toggle` is also the caret in a trace row. */
+  :where(label:has(> input[type="checkbox"], > input[type="radio"])) {
+    min-height: 24px;
+  }
+
+  :where(select, input) {
+    max-width: 100%;
+  }
 }

@@ -5,7 +5,7 @@ Nothing here talks to a GPU, a Docker daemon, or the live workstation:
 
 * ``pynvml`` and ``docker`` are replaced with stubs in ``sys.modules`` BEFORE
   ``main`` is imported, so importing the app has no host side effects.
-* ``main._run_in_group`` (what ``main`` uses for ``docker compose``) and
+* ``switch_steps._run_in_group`` (what a switch uses for ``docker compose``) and
   ``subprocess.run`` are replaced by a recorder, ``FakeDocker``, that never
   executes anything.
 * ``asyncio.sleep`` as seen by ``main`` is replaced so the 3 s GPU-release
@@ -83,8 +83,15 @@ def pytest_addoption(parser):
                           "or seed:N (repeat a shuffle)")
 
 
+@pytest.hookimpl(optionalhook=True)     # pytest-xdist's hook
+def pytest_configure_node(node):
+    # every worker (-n) has to collect in the same order: hand it the one drawn here
+    node.workerinput["test_order"] = node.config._test_order
+
+
 def pytest_configure(config):
-    order = config.getoption("--order", default="default")
+    order = getattr(config, "workerinput", {}).get("test_order") \
+        or config.getoption("--order", default="default")
     if order == "random":
         order = f"seed:{random.randrange(1_000_000)}"
     if order not in ("default", "reverse") and not (order.startswith("seed:") and order[5:].isdigit()):
@@ -163,7 +170,9 @@ def _build_pynvml_stub() -> types.ModuleType:
     m.nvmlDeviceGetUtilizationRates = lambda h: SimpleNamespace(gpu=0)
     m.nvmlDeviceGetTemperature = lambda h, kind: 40
     m.nvmlDeviceGetPowerUsage = lambda h: 100_000
+    m.nvmlDeviceGetPowerManagementLimit = lambda h: NVML.devices[h].get("limit_w", 230) * 1000
     m.nvmlDeviceGetPciInfo = lambda h: SimpleNamespace(busId=b"0000:00:00.0")
+    m.nvmlDeviceGetName = lambda h: "NVIDIA RTX A5500"
     return m
 
 
@@ -192,7 +201,7 @@ def _build_docker_stub() -> None:
 
 
 # ── real docker CLI guard (#361) ─────────────────────────────────────────────
-# FakeDocker (subprocess.run, main._run_in_group) and FakeExec/_no_real_docker (asyncio subprocesses)
+# FakeDocker (subprocess.run, switch_steps._run_in_group) and FakeExec/_no_real_docker (asyncio subprocesses)
 # replace docker inside the `lm`/`api` fixtures, but a test that runs without
 # them, or a new code path that spawns docker another way, would reach the real
 # CLI. On a CI runner that has a daemon, that pulled images until the disk was
@@ -260,7 +269,7 @@ def _stub_if_missing(name: str) -> None:
 # ── subprocess recorder ──────────────────────────────────────────────────────
 
 class Call:
-    """One recorded ``subprocess.run`` or ``main._run_in_group`` invocation."""
+    """One recorded ``subprocess.run`` or ``switch_steps._run_in_group`` invocation."""
 
     START_VERBS = {"up", "start", "run", "create"}
 
@@ -300,7 +309,7 @@ class Call:
 
 
 class FakeDocker:
-    """Replacement for subprocess.run and main._run_in_group. Records every
+    """Replacement for subprocess.run and switch_steps._run_in_group. Records every
     call, never executes."""
 
     def __init__(self, main):
@@ -364,6 +373,23 @@ class FakeDocker:
             if c.verb == verb:
                 return exc
         self.rules.append(rule)
+
+
+def _running_via(fake):
+    """api.runtime.running_names answered by FakeDocker, so that one set of rules
+    says what runs: the SDK list is recorded and ruled as the command
+    `docker ps --filter status=running`. test_status_running_services.py covers the
+    real function."""
+    def running_names(timeout):
+        from api import runtime
+        try:
+            out = fake(["docker", "ps", "--format", "{{.Names}}", "--filter", "status=running"])
+        except Exception as e:
+            raise runtime.DockerUnavailable(str(e))
+        if out.returncode != 0:
+            raise runtime.DockerUnavailable(out.stderr)
+        return set(out.stdout.split())
+    return running_names
 
 
 class FakeWS:
@@ -516,7 +542,8 @@ def _as_imported(main_module):
     # The compose scans are part of that state: taken warm, so that restoring
     # it does not make every test parse the repo's compose files again.
     from api import custom_loadouts, runtime, secrets, services
-    custom_loadouts.compose_catalog(secrets.COMPOSE_DIR, main_module.MANAGED_COMPOSE_FILES)
+    custom_loadouts.compose_catalog(secrets.COMPOSE_DIR,
+                                    main_module.switch_steps.MANAGED_COMPOSE_FILES)
     runtime.compose_catalog()
     services._gpu_services({})
     return pristine.Snapshot()
@@ -623,7 +650,8 @@ def lm(main_module, monkeypatch, tmp_path):
 
     docker = FakeDocker(main)
     monkeypatch.setattr(main.subprocess, "run", docker)
-    monkeypatch.setattr(main, "_run_in_group", docker)     # the switch's compose calls
+    monkeypatch.setattr(main.switch_steps, "_run_in_group", docker)     # the switch's compose calls
+    monkeypatch.setattr(main.runtime, "running_names", _running_via(docker))     # /status
     monkeypatch.setattr(asyncio, "create_subprocess_exec",
                         _no_real_docker(asyncio.create_subprocess_exec))
     # Per test: an endpoint that writes docker/.env (generate-secrets, a config

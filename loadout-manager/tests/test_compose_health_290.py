@@ -2,8 +2,13 @@
 
 Static checks on the compose files and monitoring configs; nothing is started.
 """
+import http.server
 import json
 import re
+import socket
+import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -80,8 +85,91 @@ def test_authentik_redis_healthcheck_authenticates():
     assert "PONG" in " ".join(redis["healthcheck"]["test"])
 
 
+UI_PROBES = [  # compose file, service, port and path probed, least start_period in s
+    ("compose.webui.yml", "open-webui", 8080, "/health", 300),
+    ("compose.webui.yml", "searxng", 8080, "/healthz", 60),
+    ("compose.training.yml", "kohya", 7860, "/", 300),
+    ("compose.training.yml", "label-studio", 8080, "/health", 300),
+    ("compose.training.yml", "jupyterlab", 8888, "/jupyter/api", 120),
+]
+
+
+@pytest.mark.parametrize("compose,service,port,path,start", UI_PROBES)
+def test_web_and_training_ui_probes(compose, service, port, path, start):
+    hc = _services(compose)[service]["healthcheck"]
+    assert f"http://127.0.0.1:{port}{path}" in " ".join(hc["test"])
+    assert hc["test"][1] == ("curl" if service == "open-webui" else "python3")
+    assert int(hc["start_period"].rstrip("s")) >= start
+
+
+@pytest.mark.parametrize("compose,service", [(c, s) for c, s, *_ in UI_PROBES if s != "open-webui"])
+def test_python_probes_pass_on_200_and_fail_otherwise(compose, service):
+    """The one-liners themselves, run against a local server on a free port."""
+    hc = _services(compose)[service]["healthcheck"]
+    code = hc["test"][3]
+    port, path = next((p, q) for _, s, p, q, _ in UI_PROBES if s == service)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        status = 200
+
+        def do_GET(self):
+            self.send_response(self.status if self.path == path else 404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    code = code.replace(f":{port}/", f":{server.server_port}/")
+
+    def probe():
+        return subprocess.run([sys.executable, "-c", code], env={}, capture_output=True,
+                              timeout=30).returncode
+
+    try:
+        assert probe() == 0
+        Handler.status = 503
+        assert probe() != 0
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert probe() != 0  # nothing listening
+
+
+def test_unsloth_probe_is_a_tcp_connect_to_studio():
+    hc = _services("compose.training.yml")["unsloth"]["healthcheck"]
+    code = hc["test"][3]
+    assert hc["test"][1] == "python3" and "('127.0.0.1', 8000)" in code
+    assert int(hc["start_period"].rstrip("s")) >= 600
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        code = code.replace("8000)", f"{server.getsockname()[1]})")
+        assert subprocess.run([sys.executable, "-c", code], env={}, timeout=30).returncode == 0
+    assert subprocess.run([sys.executable, "-c", code], env={}, capture_output=True,
+                          timeout=30).returncode != 0
+
+
+def test_the_batch_training_job_has_no_healthcheck():
+    # it listens on nothing; a probe could only mislead
+    assert "healthcheck" not in _services("compose.training.yml")["axolotl"]
+
+
 def test_prometheus_has_no_lifecycle_api():
     assert "--web.enable-lifecycle" not in _services("compose.monitoring.yml")["prometheus"]["command"]
+
+
+def test_a_slow_prometheus_start_does_not_count_as_unhealthy():
+    """Grafana depends on a healthy Prometheus, so an early "unhealthy" stops its start."""
+    services = _services("compose.monitoring.yml")
+    assert services["grafana"]["depends_on"]["prometheus"]["condition"] == "service_healthy"
+    assert int(services["prometheus"]["healthcheck"]["start_period"].rstrip("s")) >= 60
+
+
+def test_grafana_cannot_write_to_the_provisioning_files_in_the_checkout():
+    volumes = _services("compose.monitoring.yml")["grafana"]["volumes"]
+    assert [v for v in volumes if ":/etc/grafana/provisioning" in v] == [
+        "../configs/grafana/provisioning:/etc/grafana/provisioning:ro"]
 
 
 def test_grafana_installs_no_angular_plugins():
@@ -127,8 +215,7 @@ def test_grafana_refuses_a_first_start_without_an_admin_password(tmp_path):
     """#404: Grafana ignores an empty GF_SECURITY_ADMIN_PASSWORD and creates admin/admin
     on its LAN port. No `${VAR:?}` (it would break `compose config` without a .env).
     The password is read only then, so an existing database still starts, with a warning."""
-    import subprocess
-    gf = _services("compose.monitoring.yml")["grafana"]
+    gf =_services("compose.monitoring.yml")["grafana"]
     assert _env(gf)["GF_SECURITY_ADMIN_PASSWORD"] == "${GF_ADMIN_PASSWORD:-}"
     argv = gf["entrypoint"]
     assert argv[:2] == ["/bin/sh", "-c"], argv

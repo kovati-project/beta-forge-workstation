@@ -100,7 +100,8 @@ if [ ! -f "configs/postgres/init.sql" ]; then
             if [ "$render_rc" = 3 ] || [ "$render_rc" = 4 ]; then
                 echo "       Edit the line of docker/.env named above by hand, then run this again."
             else
-                echo "       Run: bash scripts/init-secrets.sh"
+                echo "       Fix the error above, then run this again. Do not run init-secrets.sh without an"
+                echo "       argument unless the error says so: it replaces every secret in docker/.env."
             fi
             exit 1
         fi
@@ -325,10 +326,10 @@ echo "   python3 -m venv ~/.local/share/beta-forge/ingest-venv"
 echo "   ~/.local/share/beta-forge/ingest-venv/bin/pip install requests qdrant-client pypdf"
 echo "   ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py"
 echo ""
-echo "3. Configure Open WebUI RAG:"
-echo "   Admin → Documents → Vector Database"
-echo "   URL: http://localhost:6333 (loopback only; SSH tunnel from a client)"
-echo "   Model: nomic-embed-text"
+echo "3. Open WebUI RAG needs no setup: docker/compose.webui.yml already points it at Qdrant"
+echo "   (http://qdrant:6333, inside the Docker network) and nomic-embed-text (vllm-embed)."
+echo "   It does not read the collections of step 2: add documents to a knowledge base in"
+echo "   Workspace → Knowledge."
 echo ""
 echo "4. Access services:"
 echo "   MinIO Console: http://${WORKSTATION_HOST}:9001 (admin / see docker/.env MINIO_ROOT_PASSWORD)"

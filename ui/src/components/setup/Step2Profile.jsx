@@ -23,6 +23,7 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
   const [recommended, setRecommended] = useState(null);
   // Coming back to this step keeps the earlier choice.
   const [selected, setSelected] = useState(profile || null);
+  const [failure, setFailure] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -30,10 +31,13 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
       try {
         const data = await setupAPI.recommendProfile(hardware);
         if (cancelled) return;
-        setRecommended(data.recommended);
-        setSelected((current) => current || data.recommended);
+        // A name with no card here cannot be starred or shown as chosen: none.
+        const id = PROFILES.some((p) => p.id === data.recommended) ? data.recommended : null;
+        setRecommended(id);
+        setSelected((current) => current || id);
       } catch (err) {
         console.error('Profile recommendation failed:', err);
+        if (!cancelled) setFailure(err.message);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -58,9 +62,15 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
         <p>Analyzing hardware...</p>
       ) : (
         <>
+          {!recommended && (
+            <div className="step-error" role="alert">
+              No loadout recommendation could be made{failure ? `: ${failure}` : '.'}
+            </div>
+          )}
+
           <p className="step-description">
-            {hardware
-              ? `Based on your hardware (${hardware.total_vram_gb}GB VRAM, ${gpus} GPU${gpus === 1 ? '' : 's'}), we recommend the starred loadout. Pick the one to start with:`
+            {hardware && recommended
+              ? `Based on your hardware (${hardware.total_vram_gb} GiB VRAM, ${gpus} GPU${gpus === 1 ? '' : 's'}), we recommend the starred loadout. Pick the one to start with:`
               : 'Pick the loadout to start with:'}
           </p>
 

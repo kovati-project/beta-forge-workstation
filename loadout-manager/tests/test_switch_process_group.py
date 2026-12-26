@@ -23,7 +23,7 @@ TIMEOUT = 1.5
 @pytest.fixture
 def run_in_group(main_module):
     """The real runner. Request it before `lm`, which replaces it."""
-    return main_module._run_in_group
+    return main_module.switch_steps._run_in_group
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ def test_a_command_that_ends_in_time_is_returned_as_before(run_in_group):
 async def test_cancelling_the_caller_leaves_compose_to_finish(main_module, child):
     """As before: an `up` or `down` is not cut off half way by a cancellation."""
     c = child()
-    task = asyncio.ensure_future(main_module._run_blocking(
+    task = asyncio.ensure_future(main_module.switch_steps._run_blocking(
         ["/bin/sh", "-c", c.script], capture_output=True, text=True, timeout=60))
     await until(c.started, "the command")
     task.cancel()
@@ -85,7 +85,7 @@ def test_a_timed_out_up_is_gone_before_the_cleanup_takes_the_stacks_down(
         run_in_group, lm, child, grace, monkeypatch):
     main, c, at_down = lm.main, child(), []
     assert run_in_group is not lm.docker
-    monkeypatch.setattr(main, "UP_TIMEOUT_S", TIMEOUT)
+    monkeypatch.setattr(main.switch_steps, "UP_TIMEOUT_S", TIMEOUT)
 
     def compose(cmd, **kwargs):
         if "up" in cmd:
@@ -93,7 +93,7 @@ def test_a_timed_out_up_is_gone_before_the_cleanup_takes_the_stacks_down(
         if "down" in cmd and c.started():
             at_down.append(c.alive())
         return lm.docker(cmd, **kwargs)
-    monkeypatch.setattr(main, "_run_in_group", compose)
+    monkeypatch.setattr(main.switch_steps, "_run_in_group", compose)
 
     r = lm.activate("inference-pair-a")
     assert r.status_code == 200, r.text

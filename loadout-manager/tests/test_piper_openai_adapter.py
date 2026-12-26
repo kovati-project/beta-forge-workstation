@@ -35,6 +35,56 @@ def _load_adapter():
     return mod
 
 
+# setting -> (module attribute, default, valid text, parsed, bad texts)
+NUMBERS = {
+    "PIPER_PORT": ("PIPER_PORT", 10200, " 10300 ", 10300, ["wyoming", "1.5", "0", "-1", "65536"]),
+    "PORT": ("LISTEN_PORT", 8000, "9000", 9000, ["http", "8000.0", "0", "65536"]),
+    "PIPER_TIMEOUT": ("TIMEOUT", 60.0, "2.5", 2.5, ["60s", "0", "-1", "inf", "nan", "3601"]),
+    "MAX_INPUT_CHARS": ("MAX_INPUT_CHARS", 4096, "10", 10, ["4k", "0", "-1", "1000001"]),
+    "MAX_BODY_BYTES": ("MAX_BODY_BYTES", 65536, "2048", 2048,
+                       ["64KiB", "1023", "-1", "104857601", "9" * 400]),
+    "CLIENT_TIMEOUT": ("CLIENT_TIMEOUT", 30.0, "5", 5.0, ["30s", "0", "-1", "inf", "nan", "3601"]),
+}
+
+
+@pytest.mark.parametrize("name, bad", [(n, b) for n, row in NUMBERS.items() for b in row[4]])
+def test_a_bad_number_gets_the_default_and_a_warning(monkeypatch, caplog, name, bad):
+    monkeypatch.setenv(name, bad)
+    mod = _load_adapter()
+    attr, default = NUMBERS[name][:2]
+    assert getattr(mod, attr) == default
+    assert [r.getMessage().split(" ", 1)[0] for r in caplog.records
+            if r.name == "piper-openai" and r.levelname == "WARNING"] == [name]
+
+
+@pytest.mark.parametrize("text", [None, "", "  "], ids=["unset", "empty", "blank"])
+def test_missing_numbers_get_the_defaults_without_a_warning(monkeypatch, caplog, text):
+    for name in NUMBERS:
+        if text is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, text)
+    mod = _load_adapter()
+    assert {n: getattr(mod, row[0]) for n, row in NUMBERS.items()} == \
+        {n: row[1] for n, row in NUMBERS.items()}
+    assert not [r for r in caplog.records if r.name == "piper-openai"]
+
+
+def test_valid_numbers_are_used(monkeypatch):
+    for name, row in NUMBERS.items():
+        monkeypatch.setenv(name, row[2])
+    mod = _load_adapter()
+    assert {n: getattr(mod, row[0]) for n, row in NUMBERS.items()} == \
+        {n: row[3] for n, row in NUMBERS.items()}
+    assert mod.Handler.timeout == 5.0
+
+
+def test_the_warning_does_not_repeat_the_value(monkeypatch, caplog):
+    monkeypatch.setenv("PIPER_PORT", "pasted-by-mistake")
+    _load_adapter()
+    assert "PIPER_PORT" in caplog.text and "pasted-by-mistake" not in caplog.text
+
+
 class FakeWyoming:
     """Minimal Wyoming piper: answers describe and synthesize."""
 
@@ -45,6 +95,7 @@ class FakeWyoming:
         self.port = self.sock.getsockname()[1]
         self.requests = []
         self.fail_with = None
+        self.raw = None         # bytes sent instead of an answer
         self.voices = [{"name": "en_US-lessac-high", "languages": ["en_US"],
                         "description": "lessac (high)"}]
         threading.Thread(target=self._serve, daemon=True).start()
@@ -71,6 +122,9 @@ class FakeWyoming:
                     continue        # health probe: connect and close
                 req = json.loads(line)
                 self.requests.append(req)
+                if self.raw is not None:
+                    conn.sendall(self.raw)
+                    continue
                 if req["type"] == "describe":
                     self._event(conn, "info", {"tts": [{"name": "piper",
                                                         "voices": self.voices}]})
@@ -96,7 +150,7 @@ def adapter(monkeypatch):
     monkeypatch.setattr(mod, "PIPER_PORT", wy.port)
     monkeypatch.setattr(mod, "TIMEOUT", 5.0)
     httpd = mod.ThreadingHTTPServer(("127.0.0.1", 0), mod.Handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever, args=(0.02,), daemon=True).start()
     base = f"http://127.0.0.1:{httpd.server_address[1]}"
 
     def call(method, path, body=None):
@@ -227,6 +281,179 @@ def test_health_follows_wyoming_port(adapter, monkeypatch):
     probe.close()
     monkeypatch.setattr(mod, "PIPER_PORT", free_port)
     assert call("GET", "/health")[0] == 503
+
+
+# ── connections ──────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def raw_call(adapter):
+    """send(bytes) -> [(status, headers, body)]: every answer on one connection."""
+    mod, wy, _ = adapter
+    httpd = mod.ThreadingHTTPServer(("127.0.0.1", 0), mod.Handler)
+    threading.Thread(target=httpd.serve_forever, args=(0.02,), daemon=True).start()
+
+    def send(data):
+        with socket.create_connection(httpd.server_address, timeout=10) as sock:
+            sock.sendall(data)
+            sock.shutdown(socket.SHUT_WR)
+            stream = sock.makefile("rb")
+            answers = []
+            while line := stream.readline():
+                assert line.startswith(b"HTTP/1.1 "), line
+                headers = {}
+                while (h := stream.readline().strip()):
+                    k, v = h.decode().split(":", 1)
+                    headers[k.lower()] = v.strip()
+                answers.append((int(line.split()[1]), headers,
+                                stream.read(int(headers["content-length"]))))
+            return answers
+
+    yield wy, send
+    httpd.shutdown()
+    httpd.server_close()
+
+
+# A body that is itself a request: answered only if the adapter loses its place.
+INNER = b"GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n"
+NEXT = b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n"
+
+
+def _request(line, headers, body=b""):
+    return line + b" HTTP/1.1\r\nHost: x\r\n" + b"".join(h + b"\r\n" for h in headers) + b"\r\n" + body
+
+
+@pytest.mark.parametrize("line, status", [
+    (b"POST /v1/nope", 404), (b"POST /v1/audio/speech", 400), (b"GET /v1/nope", 404)])
+def test_the_body_is_read_and_the_connection_goes_on(raw_call, line, status):
+    _, send = raw_call
+    answers = send(_request(line, [b"Content-Length: %d" % len(INNER)], INNER) + NEXT)
+    assert [(a[0], json.loads(a[2]).get("status")) for a in answers] == [(status, None), (200, "ok")]
+    assert "connection" not in answers[0][1]
+
+
+@pytest.mark.parametrize("path", [b"POST /v1/audio/speech", b"POST /v1/nope", b"GET /health"])
+@pytest.mark.parametrize("headers, status", [
+    ([b"Content-Length: many"], 400),
+    ([b"Content-Length: -1"], 400),
+    ([b"Content-Length: +5"], 400),
+    ([b"Content-Length: 1_0"], 400),
+    ([b"Content-Length:"], 400),
+    ([b"Content-Length: 0", b"Content-Length: 40"], 400),
+    ([b"Content-Length: 999999999"], 413),
+    ([b"Content-Length: " + b"9" * 5000], 413),
+    ([b"Transfer-Encoding: chunked"], 411),
+    ([b"Content-Length: 0", b"Transfer-Encoding: chunked"], 411),
+    ([b"Transfer-Encoding:"], 411),
+    ([b"Transfer-Encoding:", b"Transfer-Encoding: chunked"], 411),
+    ([b"Content-Length : 38"], 400),
+    ([b"Transfer-Encoding : chunked"], 400),
+    ([b"no header", b"Content-Length: 38"], 400),
+    ([b"X-\xc3\xa9: 1", b"Content-Length: 38"], 400),
+    ([b"X: a\r", b"Content-Length: 38"], 400),
+    ([b"\r", b"Content-Length: 38"], 400),
+], ids=["word", "negative", "plus", "underscore", "empty", "two", "large", "digits", "chunked", "both",
+        "te-empty", "te-two", "length-space", "te-space", "junk-line", "non-ascii-name",
+        "bare-cr", "bare-cr-line"])
+def test_an_unread_body_is_not_the_next_request(raw_call, path, headers, status):
+    wy, send = raw_call
+    answers = send(_request(path, headers, INNER))
+    assert [a[0] for a in answers] == [status]
+    assert answers[0][1]["connection"] == "close"
+    assert wy.requests == []
+
+
+def test_a_body_that_ends_early_is_a_400(raw_call):
+    wy, send = raw_call
+    # valid JSON as far as it goes: it must not be spoken
+    answers = send(_request(b"POST /v1/audio/speech", [b"Content-Length: 500"], b'{"input": "Hi"}'))
+    assert [a[0] for a in answers] == [400]
+    assert wy.requests == []
+
+
+@pytest.mark.parametrize("body", [
+    b'{"input": "x", "response_format": 5}', b'{"input": ' + b"[" * 60000,
+], ids=["format-number", "deep"])
+def test_odd_json_is_a_400(raw_call, body):
+    wy, send = raw_call
+    answers = send(_request(b"POST /v1/audio/speech", [b"Content-Length: %d" % len(body)], body))
+    assert [a[0] for a in answers] == [400]
+    assert wy.requests == []
+
+
+# ── broken answers from piper ────────────────────────────────────────────────
+
+def _audio(fmt):
+    return (json.dumps({"type": "audio-start", "data": fmt}).encode()
+            + b'\n{"type": "audio-stop"}\n')
+
+
+GOOD = {"rate": RATE, "width": 2, "channels": 1}
+BAD_EVENTS = {
+    "not-json": b"hello\n",
+    "not-utf8": b"\xff\xfe\n",
+    "list": b"[1]\n",
+    "deep": b"[" * 200000 + b"\n",
+    "data-list": b'{"type": "audio-start", "data": [1]}\n',
+    "data-not-json": b'{"type": "audio-start", "data_length": 3}\nabc',
+    "data-block-list": b'{"type": "audio-start", "data_length": 3}\n[1]',
+    "data-short": b'{"type": "audio-start", "data_length": 50}\n{}',
+    "length-text": b'{"type": "audio-start", "data_length": "3"}\n{} ',
+    "length-negative": b'{"type": "audio-start", "payload_length": -1}\n',
+    "length-huge": b'{"type": "audio-start", "payload_length": 99999999999999999999}\n',
+    "payload-short": b'{"type": "audio-chunk", "payload_length": 50}\nabc',
+    "closed": b"",
+}
+
+
+@pytest.mark.parametrize("raw", BAD_EVENTS.values(), ids=BAD_EVENTS.keys())
+@pytest.mark.parametrize("method, path, body", [
+    ("POST", "/v1/audio/speech", {"input": "Hi"}), ("GET", "/v1/audio/voices", None)],
+    ids=["speech", "voices"])
+def test_a_broken_event_is_a_502(adapter, raw, method, path, body):
+    _, wy, call = adapter
+    wy.raw = raw
+    status, _, resp = call(method, path, body)
+    assert status == 502
+    assert json.loads(resp)["error"]["type"] == "upstream_error"
+
+
+def test_audio_without_an_end_is_cut_off(adapter, monkeypatch):
+    mod, wy, call = adapter
+    monkeypatch.setattr(mod, "MAX_AUDIO_BYTES", 100)
+    status, _, resp = call("POST", "/v1/audio/speech", {"input": "Hi"})
+    assert status == 502
+    assert "more audio" in json.loads(resp)["error"]["message"]
+
+
+def test_a_describe_error_is_passed_on(adapter):
+    _, wy, call = adapter
+    wy.raw = b'{"type": "error", "data": {"text": "no catalog"}}\n'
+    status, _, resp = call("GET", "/v1/audio/voices")
+    assert status == 502
+    assert "no catalog" in json.loads(resp)["error"]["message"]
+
+
+@pytest.mark.parametrize("response_format", ["wav", "pcm"])
+@pytest.mark.parametrize("change", [
+    {"rate": None}, {"rate": 0}, {"rate": "fast"}, {"rate": 10 ** 12}, {"width": 0}, {"width": 9},
+    {"width": True}, {"channels": 0}, {"channels": -1}, {"channels": [1]}], ids=str)
+def test_an_unusable_audio_format_is_a_502(adapter, change, response_format):
+    _, wy, call = adapter
+    wy.raw = _audio({**GOOD, **change})
+    status, _, resp = call("POST", "/v1/audio/speech",
+                           {"input": "Hi", "response_format": response_format})
+    assert status == 502
+    assert "audio format" in json.loads(resp)["error"]["message"]
+
+
+@pytest.mark.parametrize("tts", [5, [5], [{"voices": 5}], [{"voices": ["x"]}],
+                                 [{"voices": [{"name": ["x"]}]}], [{"voices": [{}]}]], ids=str)
+def test_a_broken_voice_list_is_a_502_and_no_voice(adapter, tts):
+    _, wy, call = adapter
+    wy.raw = json.dumps({"type": "info", "data": {"tts": tts}}).encode() + b"\n"
+    assert call("GET", "/v1/audio/voices")[0] == 502
+    status, _, _ = call("POST", "/v1/audio/speech", {"input": "Hi", "voice": "en_GB-alan-medium"})
+    assert status == 400
 
 
 # ── compose wiring ───────────────────────────────────────────────────────────

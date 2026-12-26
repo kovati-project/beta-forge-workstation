@@ -3,9 +3,14 @@
 A service is only made read-only together with a container test that proves it
 still works that way. These checks start nothing: they keep the compose files and
 those tests in step. The tests themselves start the services from the compose
-files, so the `read_only` and `tmpfs` settings exist in one place only.
+files, so the `read_only` and `tmpfs` settings exist in one place only. Their one
+override takes the host ports away, so that a runner's own listeners cannot fail
+the run.
 """
+import json
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -70,12 +75,63 @@ def test_one_shot_services_are_listed_as_one_shot():
         assert SERVICES[stack, service]["restart"] != "no", service
 
 
-def test_the_script_starts_the_compose_files_without_overrides():
-    """An override file or a `docker run --read-only` would test other settings
-    than the ones deployed."""
+def test_the_script_adds_nothing_but_its_own_port_override():
+    """Another override file or a `docker run --read-only` would test other
+    settings than the ones deployed."""
     text = SCRIPT.read_text(encoding="utf-8")
-    assert re.findall(r"docker compose -f (\S+)", text) == ['"$REPO_ROOT/docker/compose.$file.yml"']
+    assert set(re.findall(r"docker compose -f (\S+)", text)) == {'"$REPO_ROOT/docker/compose.$file.yml"'}
+    assert re.findall(r'\.yml" -f (\S+)', text) == ['"$WORK/ci.$file.yml"']
+    assert re.findall(r'> *("\$WORK/ci\.[^"]*")', text) == ['"$WORK/ci.$file.yml"']
     assert not re.search(r"--read-only|--tmpfs|COMPOSE_FILE", text)
+
+
+RESET = "!reset"
+
+
+class _OverrideLoader(yaml.SafeLoader):
+    pass
+
+
+_OverrideLoader.add_constructor(RESET, lambda loader, node: RESET)
+
+
+@pytest.mark.parametrize("dollar", ["$$", "$"], ids=["config-escapes", "config-does-not"])
+@pytest.mark.parametrize("stack", sorted({stack for stack, _, _ in LISTED}))
+def test_the_override_only_takes_host_ports_away(stack, dollar):
+    """ci_override() of the script, with `docker compose config` stubbed."""
+    function = re.search(r"^ci_override\(\) \{.*?^\}$", SCRIPT.read_text(encoding="utf-8"),
+                         re.M | re.S).group(0)
+    services = {name: svc for (s, name), svc in SERVICES.items() if s == stack}
+    # what `config` prints: variables filled in, a literal $ possibly escaped again
+    config = (json.dumps({"services": services})
+              .replace("${NODE_EXPORTER_DOCKER_GATEWAY:-172.17.0.1}", "172.17.0.1")
+              .replace("$$", dollar))
+    out = subprocess.run(
+        ["bash", "-c",
+         "set -uo pipefail\n"
+         'docker() { case "$*" in *--services) echo "$NAMES";; *) echo "$CONFIG";; esac; }\n'
+         f'{function}\nREPO_ROOT=/repo NODE_EXPORTER_PORT=45678\nci_override "$1"',
+         "bash", stack],
+        env={**os.environ, "NAMES": "\n".join(services), "CONFIG": config},
+        capture_output=True, text=True, check=True).stdout
+    override = yaml.load(out, Loader=_OverrideLoader)["services"]
+
+    assert set(override) == set(services)
+    for name, changes in override.items():
+        if name != "node-exporter":
+            assert changes == {"ports": RESET}, name
+            continue
+        deployed = services[name]
+
+        def moved(args):
+            return [a.replace("${NODE_EXPORTER_DOCKER_GATEWAY:-172.17.0.1}", "172.17.0.1")
+                    .replace(":9100", ":45678") for a in args]
+
+        assert changes == {"ports": RESET,
+                           "command": moved(deployed["command"]),
+                           "healthcheck": {"test": moved(deployed["healthcheck"]["test"])}}
+        assert changes["command"] != deployed["command"]
+        assert changes["healthcheck"]["test"] != deployed["healthcheck"]["test"]
 
 
 @pytest.mark.parametrize("event", ["push", "pull_request"])

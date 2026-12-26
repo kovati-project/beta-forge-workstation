@@ -7,3 +7,4 @@ dist/
 
 # npm run screenshots
 tools/screenshots/out/
+coverage/

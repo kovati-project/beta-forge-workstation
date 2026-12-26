@@ -2,7 +2,7 @@
 // file in flight) and can be cancelled from where it was started.
 import { act, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 
 afterEach(() => { vi.useRealTimers(); });
@@ -46,8 +46,8 @@ describe('Resources > Models download progress and cancel (#361)', () => {
     const box = within(container).getByTestId('download-progress');
     const text = box.textContent.replace(/\s+/g, ' ');
     expect(text).toMatch(/Downloading Qwen\/Qwen3-8B → qwen3-8b/);
-    expect(text).toMatch(/768\.0 MB of 1\.0 GB \(75%\) · 1 of 2 files/);
-    expect(text).toMatch(/model\.safetensors: 768\.0 MB of 1024\.0 MB/);
+    expect(text).toMatch(/768\.0 MiB of 1\.0 GiB \(75%\) · 1 of 2 files/);
+    expect(text).toMatch(/model\.safetensors: 768\.0 MiB of 1024\.0 MiB/);
     const bar = within(box).getByRole('progressbar', { name: /Download progress of Qwen\/Qwen3-8B/ });
     expect(bar.getAttribute('value')).toBe('75');
     expect(bar.getAttribute('max')).toBe('100');
@@ -73,7 +73,7 @@ describe('Resources > Models download progress and cancel (#361)', () => {
     expect(api.callsTo('/api/models/vllm/download/cancel', 'POST')).toHaveLength(1);
     expect(pageText(container)).toMatch(/Cancelling Qwen\/Qwen3-8B/);
     const cancelling = within(container).getByRole('button', { name: 'Cancelling…' });
-    expect(cancelling.disabled).toBe(true);
+    expect(buttonState(cancelling)).toBe('busy');
 
     state.status = { ...running, status: 'cancelled', current_file: null };
     await act(async () => { vi.advanceTimersByTime(2100); });

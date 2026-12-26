@@ -564,6 +564,38 @@ def test_update_never_recreates_authentik_postgres_and_says_when_it_is_behind(st
     assert "compose.auth.yml up -d --no-deps postgres" in note
 
 
+def test_database_notes_come_after_every_apply_but_before_caddy_cuts_the_stream(stack, monkeypatch):
+    applied = []
+
+    async def fake_apply(name, compose_file, report=None, changing=None):
+        applied.append(name)
+        return [f"applied {name}"], None
+
+    async def fake_note(container, compose_file, svc):
+        return f"Manual update needed: {container}"
+
+    monkeypatch.setattr(stack.stack, "_apply_service", fake_apply)
+    monkeypatch.setattr(stack.stack, "_report_only_note", fake_note)
+    lines = _post_update(stack)
+    notes = [f"Manual update needed: {c}" for c in stack.stack.REPORT_ONLY]
+    cut = next(i for i, l in enumerate(lines) if l.startswith("Applying caddy last"))
+    assert lines[cut - len(notes):cut] == notes and len(notes) > 1
+    assert applied[-1] == "caddy" and len(applied) > 2
+    assert lines[cut:][1:] == ["applied caddy", "Update complete"]
+    assert not [l for l in lines[:cut - len(notes)] if l.startswith("Manual")]
+
+
+def test_database_notes_are_sent_when_caddy_is_not_updated(stack):
+    stack.exec.on(lambda a: "pull" in a and any(x.endswith("compose.caddy.yml") for x in a), rc=1)
+    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and a[-1] == "authentik-postgres",
+                  lines=[f"{OLD} postgres:15-alpine"])
+    stack.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == "postgres:15-alpine",
+                  lines=[NEW])
+    lines = _post_update(stack)
+    assert not [l for l in lines if l.startswith("Applying caddy")]
+    assert len([l for l in lines if l.startswith("Manual update needed: authentik-postgres")]) == 1
+
+
 def test_authentik_postgres_that_is_current_is_not_reported(stack):
     stack.exec.on(lambda a: "--hash" in a and a[-1] == "postgres", lines=["postgres h1"])
     stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "config-hash" in a[-2], lines=["h1"])
@@ -635,6 +667,34 @@ def test_update_never_recreates_a_database_and_reports_each_one_behind(stack):
                              f"up -d {_deps(svc)}{svc}")
     # the redis containers are not databases in this sense and are still applied
     assert ("compose.auth.yml", "redis") in ups
+
+
+@pytest.mark.parametrize("container", sorted(DATABASES))
+def test_a_printed_database_recreate_stops_it_cleanly_first(stack, container):
+    """A recreate alone gives a container made before #643 only 10 s to stop."""
+    compose_file, svc, _ref = DATABASES[container]
+    _db_fake(stack)
+    (note,) = [l for l in _post_update(stack)
+               if l.startswith(f"Manual update needed: {container} ")]
+    r = _rollback(stack, container)
+    assert r.status_code == 409
+    command = (f"docker stop -t 60 {container} && docker compose --env-file docker/.env "
+               f"-f docker/{compose_file} up -d {_deps(svc)}{svc}")
+    assert note.endswith(command)
+    assert r.json()["detail"]["message"].endswith(command)
+    # the update line says how to get the database back if only the stop works
+    said = note[:-len(command)]
+    assert f"`docker start {container}` brings the old container back" in said
+    assert "If there is no such container, it was removed" in said
+    # after a restore the old container, with the newer version, must not be started
+    said = r.json()["detail"]["message"][:-len(command)]
+    assert f"Once you have restored data, do not `docker start {container}`" in said
+    assert "repeat the step that failed before you go on" in said
+    # `docker stop` fails when there is no container any more; a failed restore still comes first
+    assert ("Only if that step was the command below and the container is already gone, "
+            "run just its `docker compose` part") in said
+    assert "brings the old container back" not in said
+    assert not [c for c in stack.exec.calls if "stop" in c]     # printed, not run
 
 
 def test_current_databases_are_not_reported(stack):

@@ -41,7 +41,7 @@ The script:
 
 Open `http://10.10.10.2:3000` in a browser.
 
-Sign in as `WEBUI_ADMIN_EMAIL` (default `admin@kovati.local`) with the initial `WEBUI_ADMIN_PASSWORD` from `docker/.env`, or with your existing account. If no password was set, the first sign-up becomes admin, so register at once.
+Sign in as `WEBUI_ADMIN_EMAIL` (default `admin@kovati.local`) with the initial `WEBUI_ADMIN_PASSWORD` from `docker/.env`, or with your existing account. If no password was set, the first sign-up becomes admin, so register at once. After that, `ENABLE_SIGNUP=false` in `docker/compose.webui.yml` turns sign-up off: an admin creates further accounts in Admin Panel → Users.
 
 ---
 
@@ -94,7 +94,7 @@ First generation may be slow as the model loads into VRAM.
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase05.sh"
 ```
 
-`validate-phase05.sh` also checks ComfyUI on `:8188`, which only answers while the `image-studio` loadout is active.
+`validate-phase05.sh` checks ComfyUI on `:8188`, and lists the `/image` manual check, only while ComfyUI is running. Otherwise it prints a `SKIP` line: activate the `image-studio` loadout (Step 6) and run it again.
 
 ---
 

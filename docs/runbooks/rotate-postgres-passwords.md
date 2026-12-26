@@ -14,7 +14,11 @@ follows this same procedure for `POSTGRES_ADMIN_PASSWORD`, `LANGFUSE_DB_PASSWORD
 `N8N_DB_PASSWORD`, `DIFY_DB_PASSWORD` (both instances) and `AUTHENTIK_PG_PASSWORD`:
 `ALTER ROLE` first (SQL on stdin, never in argv), then `docker/.env`, then
 `up -d --force-recreate` of the consumers that are running or restarting. If an `ALTER ROLE` fails,
-roles already changed are put back and `docker/.env` is not touched. A database
+roles already changed are put back and `docker/.env` is not touched. If it fails without saying
+whether it took effect (it timed out, the connection was lost, or the process was killed), that role
+is set back too and the response says the outcome is uncertain: the first statement may still be
+running and apply afterwards. Once the database answers, check that services can log in, or rotate
+that secret again (the loadout-manager log names the role). A database
 container that was never created (e.g. `dify-db` on a host without Dify) is skipped and
 reported as `not_deployed`; a stopped one blocks the rotation until it is started.
 A running consumer whose database or Redis does not get healthy within
@@ -81,25 +85,36 @@ recreates a database container, so its definition now differs and Update stack a
 `update.sh` report "Manual update needed" until you do. The new password works already
 (Postgres ignores `POSTGRES_PASSWORD` on an existing data volume). Back up first
 (`sudo bash scripts/backup.sh volumes`; stop if it fails), then run **only** the block
-for each password that changed. A recreate restarts that database, and on a host
-without Dify or Authentik their command would create the container.
+for each password that changed. A recreate restarts that database. Each command stops
+it first with 60 s to shut down cleanly (a container made before the compose files set
+that has only 10 s). On a host without Dify or Authentik the stop fails with
+`No such container` and nothing is created.
+
+**If the recreate fails after the stop** (run outside the repository directory, a variable
+missing from `docker/.env`, a failed pull), the database stays down.
+`docker start <container>` (`postgres`, `dify-db` or `authentik-postgres`) brings the old
+container back; fix the error and run the block again later. If compose had already made the
+new container, this starts that one: check `docker logs <container>`. If there is no such
+container, it was removed, or `docker ps -a` shows it as `<hash>_<container>` (an interrupted
+recreate). Its data is kept outside it: fix the error, then run only the
+`docker compose` part of the block (after `&&`), in the repository directory.
 
 `POSTGRES_ADMIN_PASSWORD`:
 
 ```bash
-docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres
+docker stop -t 60 postgres && docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres
 ```
 
 `DIFY_DB_PASSWORD`:
 
 ```bash
-docker compose --env-file docker/.env -f docker/compose.agentic.yml up -d --no-deps dify-db
+docker stop -t 60 dify-db && docker compose --env-file docker/.env -f docker/compose.agentic.yml up -d --no-deps dify-db
 ```
 
 `AUTHENTIK_PG_PASSWORD`:
 
 ```bash
-docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres
+docker stop -t 60 authentik-postgres && docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres
 ```
 
 All values in this document are placeholders. Never paste a real password into a

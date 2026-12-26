@@ -4,8 +4,7 @@
   gap: 12px;
 }
 
-.backups-section.loading,
-.backups-section.empty {
+.backups-section.loading {
   text-align: center;
   color: var(--text3);
   padding: 20px;
@@ -99,7 +98,7 @@
   flex: 1;
 }
 
-.schedule-view code {
+.schedule-view > code {
   font-family: 'JetBrains Mono', monospace;
   font-size: var(--fs-xs);
   color: var(--text2);
@@ -113,58 +112,10 @@
   flex: 0 1 auto;
 }
 
-.schedule-edit {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-}
-
-.schedule-input {
-  background-color: var(--surface);
-  border: 1px solid var(--cyan);
-  border-radius: 2px;
-  padding: 4px 6px;
+.schedule-change {
+  flex-basis: 100%;
   font-size: var(--fs-xs);
-  color: var(--text);
-  font-family: 'JetBrains Mono', monospace;
-  flex: 1;
-}
-
-.schedule-input:focus {
-  outline: none;
-  box-shadow: 0 0 0 1px var(--cyan);
-}
-
-:where(.backups-section) .edit-btn,
-:where(.backups-section) .save-btn,
-:where(.backups-section) .cancel-btn {
-  background-color: var(--cyan-a10);
-  border: 1px solid var(--cyan);
-  border-radius: 2px;
-  padding: 4px 8px;
-  font-size: var(--fs-2xs);
-  color: var(--cyan);
-  cursor: pointer;
-  transition: all 0.15s ease;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-:where(.backups-section) .edit-btn:hover,
-:where(.backups-section) .save-btn:hover,
-:where(.backups-section) .cancel-btn:hover {
-  background-color: var(--cyan-a20);
-}
-
-:where(.backups-section) .cancel-btn {
-  background-color: var(--red-a10);
-  border-color: var(--red);
-  color: var(--red);
-}
-
-:where(.backups-section) .cancel-btn:hover {
-  background-color: var(--red-a20);
+  color: var(--text3);
 }
 
 .run-backup-btn {
@@ -181,11 +132,12 @@
   letter-spacing: 0.2px;
 }
 
-.run-backup-btn:hover:not(:disabled) {
+.run-backup-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--green-a20);
 }
 
-.run-backup-btn:disabled {
+.run-backup-btn:disabled,
+.run-backup-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -290,6 +242,10 @@
   margin-left: 4px;
 }
 
+.show-more-btn {
+  align-self: center;
+}
+
 .delete-btn,
 .retry-btn {
   background-color: var(--red-a10);
@@ -303,8 +259,15 @@
   font-weight: 600;
 }
 
-.delete-btn:hover,
-.retry-btn:hover {
+.delete-btn:hover:not([aria-disabled="true"]),
+.retry-btn:hover:not([aria-disabled="true"]) {
   background-color: var(--red-a20);
+  color: var(--text);   /* red on this tint is under 4.5:1 */
+}
+
+.delete-btn[aria-disabled="true"],
+.retry-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 

@@ -29,7 +29,8 @@ yarn-error.log*
 .env
 configs/postgres/init.sql
 configs/postgres/.init.sql.*
-# Copies of docker/.env made by init-secrets.sh, reset-secrets.sh and the n8n key cleanup
+# Copies of docker/.env made by init-secrets.sh, reset-secrets.sh, the n8n key cleanup
+# and the restore steps in backup.sh (.env.bak-before-restore-*)
 .env.bak*
 # Role password hashes saved by init-secrets.sh --sync-db-role-passwords
 docker/postgres-roles.bak-*.sql
@@ -41,6 +42,7 @@ loadout-manager/static/*
 
 # Deploy stamp written by sync-and-deploy.ps1 (removed after each sync)
 scripts/.deployed-commit
+.synced-copy
 
 # Last commit update.sh applied without failures (retry state)
 scripts/.last-applied-commit
@@ -49,3 +51,9 @@ scripts/.last-applied-commit.running*
 
 # Loadout stopped for a driver update, re-activated by start-all.sh
 scripts/.resume-loadout
+
+# Coverage output (pytest --cov; ui/.gitignore has its own)
+.coverage
+.coverage.*
+coverage-report/
+mcp-coverage/

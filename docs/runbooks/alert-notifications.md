@@ -2,7 +2,8 @@
 
 By default alerts go nowhere outside the box. Every Alertmanager receiver posts
 to the Loadout Manager webhook (`/api/alerts/webhook`), which records firing and
-resolved alerts in the alert history and activity feed on the Monitor page.
+resolved alerts in the alert history (Monitor → Alerts) and in the activity feed
+on the Dashboard.
 Nobody is paged.
 
 Three ways to get alerts out, all opt-in, none enabled by default. The
@@ -42,7 +43,7 @@ Sending runs in the background and cannot fail the Alertmanager webhook call. A
 delivery is tried up to 3 times in all for transient errors (5xx, 408, 429,
 connection problems) and only once for permanent ones (401, 403, 404,
 rejected SMTP login). The final failure is logged as an `alert_notify` event in
-the Monitor page activity feed, and shown by `GET /api/alerts/channels`.
+the Dashboard activity feed, and shown by `GET /api/alerts/channels`.
 Secrets, URLs and server messages are never logged or returned: only the
 exception class and the HTTP/SMTP status code.
 
@@ -51,6 +52,11 @@ What is sent: warning and critical alerts (`ALERT_NOTIFY_MIN_SEVERITY`, default
 (`ALERT_NOTIFY_RESOLVED`, default `true`). Repeats follow the route settings in
 `alertmanager.yml` (`repeat_interval` 1 h critical GPU, 2 h other critical, 30 min
 other training alerts, 4 h default).
+
+Each firing alert in the ntfy, Discord and email text is followed by a
+`runbook:` line: the rule's `runbook_url` annotation, a link to its section of
+[alerts.md](alerts.md) (what it means, what to check, the fix). The JSON format
+passes every annotation on unchanged, `runbook_url` included.
 
 ## Configure
 

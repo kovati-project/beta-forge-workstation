@@ -37,13 +37,27 @@ mkdir -p "$STUB"
 #   STUB_PG_RUNNING="c d"     containers `docker inspect` reports running
 #   STUB_MC_ALIAS=1          `docker exec <c> mc ls local` succeeds (alias configured)
 #   STUB_MC_PIPE_FAIL=name   `mc pipe` of that file name fails
+#   STUB_MC_PIPE_TERM=name   `mc pipe` of that file name sends SIGTERM to the script
+#   STUB_MC_REPORT_TERM=1    same, for the manifest upload that follows the datasets archive
+#   STUB_MC_RM_FAIL=1        `mc rm` fails
 #   STUB_MINIO_STORE=dir     where `mc pipe` stores objects (<dir>/local/backups/...)
 #   STUB_MINIO_LOG=file      mc invocations are appended here
-#   STUB_DOCKER_LOG=file      `docker run` appends its arguments
+#   STUB_DOCKER_LOG=file      `docker run` and `docker kill` append their arguments
 #   STUB_CHOWN_LOG=file       the container-side chown appends its arguments
+#   STUB_SNAPSHOT_SOURCE=src  before archiving <src>, copy the run directory, the list
+#   STUB_SNAPSHOT_DIR=dir     of BACKUP_ROOT and STUB_MINIO_STORE into <dir>
+#   STUB_HANG_SOURCE=src      `docker run` for <src> writes half an archive, puts its pid
+#   STUB_HANG_PIDFILE=file    into <file> and hangs until `docker kill` ends it
+#   STUB_BLOCK_UPDATE=src     `docker run` for <src> makes the manifest unreplaceable
+#   STUB_LOCK_LOG=file        each `docker run` and `mc pipe` appends whether the run
+#                             directory is locked at that moment
 cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
 in_list() { local x; for x in $2; do [ "$x" = "$1" ] && return 0; done; return 1; }
+lock_state() { # lock_state <what> <run dir>
+  [ -n "${STUB_LOCK_LOG:-}" ] || return 0
+  if flock -n -s "$2" true; then echo "$1 free"; else echo "$1 held"; fi >> "$STUB_LOCK_LOG"
+}
 case "$1" in
   info)
     if [ -n "${STUB_DOCKER_DOWN:-}" ]; then
@@ -82,12 +96,18 @@ case "$1" in
           fi
           exit 0 ;;
         rm)
-          echo "removed $5" >> "${STUB_MINIO_LOG:-/dev/null}"
-          rm -rf "$STUB_MINIO_STORE/${5%/}" ;;
+          target=${!#}
+          echo "removed $target" >> "${STUB_MINIO_LOG:-/dev/null}"
+          [ -z "${STUB_MC_RM_FAIL:-}" ] || exit 1
+          rm -rf "$STUB_MINIO_STORE/${target%/}" ;;
         pipe)
+          lock_state pipe "$BACKUP_ROOT/$(basename "$(dirname "$3")")"
           if [ -n "${STUB_MC_PIPE_FAIL:-}" ] && [ "$(basename "$3")" = "$STUB_MC_PIPE_FAIL" ]; then
             echo "mc: <ERROR> Unable to write to bucket." >&2; cat > /dev/null; exit 1
           fi
+          [ "$(basename "$3")" != "${STUB_MC_PIPE_TERM:-}" ] || kill -TERM "$PPID"
+          if [ -n "${STUB_MC_REPORT_TERM:-}" ] && [ "$(basename "$3")" = MANIFEST.txt ] &&
+             [ -f "$STUB_MINIO_STORE/$(dirname "$3")/datasets.tar.gz" ]; then kill -TERM "$PPID"; fi
           mkdir -p "$STUB_MINIO_STORE/$(dirname "$3")" && cat > "$STUB_MINIO_STORE/$3" ;;
         *) echo "stub mc: unhandled: $*" >&2; exit 99 ;;
       esac
@@ -111,9 +131,24 @@ case "$1" in
         *) shift ;;
       esac
     done
+    lock_state run "$dst"
     # remaining: sh -c '<script>' sh <name>.tar.gz   (script uses /source, /backup)
     script=$3 file=$5
     out="$dst/$file"
+    if [ -n "${STUB_SNAPSHOT_SOURCE:-}" ] && [ "$src" = "$STUB_SNAPSHOT_SOURCE" ]; then
+      mkdir -p "$STUB_SNAPSHOT_DIR"
+      cp -R "$dst" "$STUB_SNAPSHOT_DIR/run"
+      ls "$(dirname "$dst")" > "$STUB_SNAPSHOT_DIR/root-list"
+      [ -d "${STUB_MINIO_STORE:-}" ] && cp -R "$STUB_MINIO_STORE" "$STUB_SNAPSHOT_DIR/minio"
+    fi
+    if [ -n "${STUB_HANG_SOURCE:-}" ] && [ "$src" = "$STUB_HANG_SOURCE" ]; then
+      printf 'partial' > "$out"
+      echo $$ > "$STUB_HANG_PIDFILE.tmp" && mv "$STUB_HANG_PIDFILE.tmp" "$STUB_HANG_PIDFILE"
+      exec sleep 60    # bounded, so a run that never kills it fails instead of hanging
+    fi
+    if [ -n "${STUB_BLOCK_UPDATE:-}" ] && [ "$src" = "$STUB_BLOCK_UPDATE" ]; then
+      mkdir "$dst/.MANIFEST.txt.new"
+    fi
     if in_list "$src" "${STUB_FAIL_SOURCES:-}"; then
       printf 'partial' > "$out"
       echo "tar: /source/big.db: Read error at byte 0: Input/output error" >&2
@@ -132,6 +167,11 @@ case "$1" in
     rc=$?
     rm -rf "$tree"
     exit $rc ;;
+  kill)
+    echo "docker kill $2" >> "${STUB_DOCKER_LOG:-/dev/null}"
+    # "ended" is logged only if the container was still running
+    [ -s "${STUB_HANG_PIDFILE:-}" ] && kill "$(cat "$STUB_HANG_PIDFILE")" 2>/dev/null &&
+      echo "ended $2" >> "${STUB_DOCKER_LOG:-/dev/null}" ;;
   *) echo "stub docker: unhandled: $*" >&2; exit 99 ;;
 esac
 EOF
@@ -191,12 +231,18 @@ make_repo() {
 }
 
 # run_backup <args...>: runs backup.sh; sets RC and OUT, and RUN to the new run dir.
-# DISABLED_SERVICES is passed on, empty by default, so the checkout's own docker/.env
-# is never read; DISABLED_FROM_FILE=1 unsets it, so the script reads docker/.env.
+# DISABLED_SERVICES and BACKUP_INCLUDE_DATASETS are passed on, empty by default, so the
+# checkout's own docker/.env is never read; DISABLED_FROM_FILE=1 / DATASETS_FROM_FILE=1
+# unset one, so the script reads it from docker/.env.
 run_backup() {
-    local disabled=(DISABLED_SERVICES="${DISABLED_SERVICES:-}")
-    [ -z "${DISABLED_FROM_FILE:-}" ] || disabled=(-u DISABLED_SERVICES)
-    OUT=$(env "${disabled[@]}" \
+    # `env` wants its -u options before the first NAME=value
+    local unset=() set=()
+    if [ -n "${DISABLED_FROM_FILE:-}" ]; then unset+=(-u DISABLED_SERVICES)
+    else set+=(DISABLED_SERVICES="${DISABLED_SERVICES:-}"); fi
+    # same for BACKUP_INCLUDE_DATASETS / DATASETS_FROM_FILE=1
+    if [ -n "${DATASETS_FROM_FILE:-}" ]; then unset+=(-u BACKUP_INCLUDE_DATASETS)
+    else set+=(BACKUP_INCLUDE_DATASETS="${BACKUP_INCLUDE_DATASETS:-}"); fi
+    OUT=$(env ${unset[@]+"${unset[@]}"} ${set[@]+"${set[@]}"} \
           PATH="$STUB:$PATH" DATA_ROOT="$DATA" BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 \
           bash "${BACKUP_SH:-$SCRIPT}" "$@" 2>&1)
     RC=$?
@@ -772,6 +818,8 @@ check "run directory is mode 700" [ "$(stat -c %a "$RUN")" = "700" ]
 check "project-configs still excludes .env" \
     bash -c '! tar tzf "$1" | grep -q "\.env$"' _ "$RUN/project-configs.tar.gz"
 check "manifest documents the secrets file" grep -q "docker-env is a copy of docker/.env" "$RUN/MANIFEST.txt"
+check "manifest says how to restore it" grep -q "Restore docker-env to <repo>/docker/.env" "$RUN/MANIFEST.txt"
+check "manifest does not say the copy is missing" bash -c '! grep -q "has no copy of docker/.env" "$0"' "$RUN/MANIFEST.txt"
 check "docker-env is not uploaded to MinIO" \
     bash -c '[ ! -e "$1/local/backups/$(basename "$2")/docker-env" ] && [ -f "$1/local/backups/$(basename "$2")/project-configs.tar.gz" ]' _ "$WORK/minio$N" "$RUN"
 
@@ -814,6 +862,10 @@ BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
 unset BACKUP_SH
 check "exits 0" [ "$RC" -eq 0 ]
 check "manifest SKIPPED line for docker-env" grep -q "^SKIPPED docker-env:" "$RUN/MANIFEST.txt"
+check "manifest says there is no copy, and why" \
+    grep -qx "# This backup has no copy of docker/.env: docker/.env was not present." "$RUN/MANIFEST.txt"
+check "manifest does not describe a docker-env file" \
+    bash -c '! grep -qE "docker-env is a copy|Restore docker-env" "$0"' "$RUN/MANIFEST.txt"
 
 echo "backup.sh: unfinished write of docker/.env -> docker-env FAILED, the rest backed up (exit 1)"
 new_env
@@ -828,6 +880,10 @@ check "no docker-env, no temporary file" bash -c '! compgen -G "$0/docker-env*"'
 check "manifest lists docker-env as FAILED, only it" \
     [ "$(sed -n '/^## FAILED$/,/^$/p' "$RUN/MANIFEST.txt" | sed '1d;/^$/d')" = docker-env ]
 check "the rest is backed up" [ -f "$RUN/project-configs.tar.gz" ]
+check "manifest says there is no copy, and why" \
+    grep -qx "# This backup has no copy of docker/.env: docker-env FAILED, a write of docker/.env did not finish." "$RUN/MANIFEST.txt"
+check "manifest does not describe a docker-env file" \
+    bash -c '! grep -qE "docker-env is a copy|Restore docker-env" "$0"' "$RUN/MANIFEST.txt"
 check "names the leftover file" grep -q "$REPO/docker/.env.bak-write-abc123" <<<"$OUT"
 check "prints no value" bash -c '! grep -qE "fake-key|fake-pw" <<<"$1" && ! grep -qE "fake-key|fake-pw" "$2"' _ "$OUT" "$RUN/MANIFEST.txt"
 check "does not say Backup Complete" bash -c '! grep -q "Backup Complete" <<<"$1"' _ "$OUT"
@@ -862,9 +918,9 @@ cat > "$REWRITE/cat" <<EOF
 #!/usr/bin/env bash
 if [[ "\${1:-}" == */docker/.env ]] && { [ "\$STUB_REWRITE" = always ] || [ ! -e "$WORK/rewritten" ]; }; then
     touch "$WORK/rewritten"
-    head -c 10 "\$1"                      # what was read before the write
+    "$(command -v cat)" "\$1"             # the reader gets the content from before the write
     echo "ADDED=fake-added" >> "\$1"
-    exec tail -c +11 "\$1"
+    exit 0
 fi
 exec "$(command -v cat)" "\$@"
 EOF
@@ -889,6 +945,21 @@ check "exits 1" [ "$RC" -eq 1 ]
 check "no docker-env, no temporary file" bash -c '! compgen -G "$0/docker-env*"' "$RUN"
 check "manifest lists docker-env as FAILED" grep -qx "docker-env" "$RUN/MANIFEST.txt"
 check "says why" grep -q "kept changing" <<<"$OUT"
+check "manifest says why there is no copy" \
+    grep -qx "# This backup has no copy of docker/.env: docker-env FAILED, docker/.env kept changing while it was read." "$RUN/MANIFEST.txt"
+
+echo "backup.sh: mode 'volumes' -> the manifest says it has no copy of docker/.env"
+new_env
+make_repo
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" BACKUP_SH="$REPO/scripts/backup.sh" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "no docker-env" [ ! -e "$RUN/docker-env" ]
+check "manifest says there is no copy, and why" \
+    grep -qx "# This backup has no copy of docker/.env: mode 'volumes' does not copy it." "$RUN/MANIFEST.txt"
+check "manifest does not describe a docker-env file" \
+    bash -c '! grep -qE "docker-env is a copy|Restore docker-env" "$0"' "$RUN/MANIFEST.txt"
+check "manifest still says to treat the run as secret" grep -q "run as secret" "$RUN/MANIFEST.txt"
 
 echo "backup.sh: a write that finishes while the backup waits -> backed up"
 new_env
@@ -981,12 +1052,370 @@ check "exits 1" [ "$RC" -eq 1 ]
 check "manifest FAILED lists notebooks" [ "$(manifest_failed)" = "notebooks" ]
 check "leaves no partial archive" [ ! -e "$RUN/notebooks.tar.gz" ]
 
+# ── /data/datasets: BACKUP_INCLUDE_DATASETS and mode 'datasets' ──────────────
+# new_datasets_env: new_env with a dataset on disk
+new_datasets_env() {
+    new_env
+    mkdir -p "$DATA/datasets"
+    echo "x" > "$DATA/datasets/big.bin"
+    stamp
+}
+off_line="^SKIPPED datasets: not included in this backup (set BACKUP_INCLUDE_DATASETS=true in docker/.env"
+
+for value in "" false 0; do
+    echo "backup.sh: BACKUP_INCLUDE_DATASETS='$value' -> not archived, and the report says so"
+    new_datasets_env
+    BACKUP_INCLUDE_DATASETS="$value" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+    check "exits 0" [ "$RC" -eq 0 ]
+    check "no datasets archive" [ ! -e "$RUN/datasets.tar.gz" ]
+    check "manifest says not included and how to turn it on" grep -q "$off_line" "$RUN/MANIFEST.txt"
+    check "summary says the same" grep -q "^Datasets:   NOT included (set BACKUP_INCLUDE_DATASETS=true" <<<"$OUT"
+    check "no datasets restore step" bash -c '! grep -q "datasets.tar.gz" "$1"' _ "$RUN/MANIFEST.txt"
+done
+
+for value in true TRUE 1; do
+    echo "backup.sh: BACKUP_INCLUDE_DATASETS=$value -> archived, with restore steps"
+    new_datasets_env
+    BACKUP_INCLUDE_DATASETS="$value" STUB_DOCKER_LOG="$WORK/docker-run$N.log" \
+    STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+    check "exits 0" [ "$RC" -eq 0 ]
+    check "datasets archive exists" [ -s "$RUN/datasets.tar.gz" ]
+    check "read from /data/datasets" grep -q -- "-v $DATA/datasets:/source:ro .* datasets\.tar\.gz" "$WORK/docker-run$N.log"
+    check "manifest lists it" grep -q "  datasets.tar.gz$" "$RUN/MANIFEST.txt"
+    check "manifest has its restore command" \
+        grep -qF "docker run --rm -v \"$DATA/datasets\":/target -v \"\$(pwd)\":/source alpine tar xzf /source/datasets.tar.gz -C /target" "$RUN/MANIFEST.txt"
+    check "not listed as skipped" bash -c '! grep -q "^SKIPPED datasets" "$1"' _ "$RUN/MANIFEST.txt"
+    check "summary says included" grep -q "^Datasets:   included" <<<"$OUT"
+done
+
+echo "backup.sh: invalid BACKUP_INCLUDE_DATASETS -> datasets FAILED, the rest is backed up"
+new_datasets_env
+make_old "$ROOT/20200101-000000"
+BACKUP_INCLUDE_DATASETS=yess STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists datasets only" [ "$(manifest_failed)" = "datasets" ]
+check "says what is allowed" grep -q "BACKUP_INCLUDE_DATASETS must be true or false" <<<"$OUT"
+check "no datasets archive" [ ! -e "$RUN/datasets.tar.gz" ]
+check "the other sources are archived" [ -f "$RUN/qdrant.tar.gz" ]
+check "retention still runs: the core backup is complete" [ ! -e "$ROOT/20200101-000000" ]
+
+echo "backup.sh: invalid BACKUP_INCLUDE_DATASETS and a core failure -> retention skipped"
+new_datasets_env
+make_old "$ROOT/20200101-000000"
+BACKUP_INCLUDE_DATASETS=yess STUB_VOLUMES="$ALL_VOLUMES" \
+STUB_FAIL_SOURCES="ai-storage_postgres-data" run_backup all
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists both" [ "$(manifest_failed | tr '\n' ' ')" = "postgres datasets " ]
+check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
+
+for value in true false; do
+    echo "backup.sh: BACKUP_INCLUDE_DATASETS=$value is read from docker/.env"
+    new_datasets_env
+    make_repo
+    printf 'BACKUP_INCLUDE_DATASETS="%s"   # comment\n' "$value" >> "$REPO/docker/.env"
+    DATASETS_FROM_FILE=1 BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+    check "exits 0" [ "$RC" -eq 0 ]
+    if [ "$value" = true ]; then
+        check "datasets archive exists" [ -s "$RUN/datasets.tar.gz" ]
+    else
+        check "no datasets archive" [ ! -e "$RUN/datasets.tar.gz" ]
+    fi
+done
+
+echo "backup.sh: an exported BACKUP_INCLUDE_DATASETS wins over docker/.env"
+new_datasets_env
+make_repo
+echo "BACKUP_INCLUDE_DATASETS=true" >> "$REPO/docker/.env"
+BACKUP_INCLUDE_DATASETS=false BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+check "no datasets archive" [ ! -e "$RUN/datasets.tar.gz" ]
+
+echo "backup.sh: included but /data/datasets absent -> SKIPPED, run succeeds"
+new_env
+stamp
+BACKUP_INCLUDE_DATASETS=true STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest SKIPPED datasets" grep -qx "SKIPPED datasets: $DATA/datasets not present" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: datasets cannot be archived -> FAILED, no partial file"
+new_datasets_env
+BACKUP_INCLUDE_DATASETS=true STUB_FAIL_SOURCES="$DATA/datasets" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists datasets" [ "$(manifest_failed)" = "datasets" ]
+check "no partial archive" [ ! -e "$RUN/datasets.tar.gz" ]
+
+echo "backup.sh: mode 'datasets' archives only the datasets, whatever the setting"
+new_datasets_env
+BACKUP_INCLUDE_DATASETS=false run_backup datasets
+check "exits 0" [ "$RC" -eq 0 ]
+check "datasets is the only archive" [ "$(find "$RUN" -name '*.gz' -printf '%f')" = "datasets.tar.gz" ]
+
+echo "backup.sh: mode 'volumes' does not include datasets, even when on"
+new_datasets_env
+BACKUP_INCLUDE_DATASETS=true STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "no datasets archive" [ ! -e "$RUN/datasets.tar.gz" ]
+
+# ── datasets go last: the core backup is finished and safe before them ─────────
+# new_order_env: a dataset, an old local run and an old MinIO run; sets STORE, SNAP, LOG
+new_order_env() {
+    new_datasets_env
+    STORE="$WORK/case$N/minio"
+    SNAP="$WORK/case$N/snap"
+    LOG="$WORK/case$N/events.log"
+    make_old "$ROOT/20200101-000000"
+    mkdir -p "$STORE/local/backups/20200101-000000"
+}
+# run_order [NAME=value...]: mode 'all' with datasets on and MinIO available
+run_order() {
+    local setting
+    for setting in "$@"; do export "${setting?}"; done
+    BACKUP_INCLUDE_DATASETS=true STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio postgres" \
+    STUB_MC_ALIAS=1 STUB_MINIO_STORE="$STORE" STUB_MINIO_LOG="$LOG" STUB_DOCKER_LOG="$LOG" \
+    run_backup all
+    for setting in "$@"; do unset "${setting%%=*}"; done
+    MINIO_RUN="$STORE/local/backups/$(basename "$RUN")"
+}
+no_leftovers() { [ -z "$(find "$RUN" \( -name '*.partial' -o -name '.MANIFEST*' \))" ]; }
+# the heading loadout-manager/api/backup.py needs before it calls a run a success
+finished() { grep -q "^## Restore Instructions$" "$1"; }
+not_finished() { [ -f "$1" ] && ! grep -q "## Restore Instructions" "$1"; }
+
+echo "backup.sh: core archives, manifest, MinIO sync and pruning come before the datasets"
+new_order_env
+run_order STUB_SNAPSHOT_SOURCE="$DATA/datasets" STUB_SNAPSHOT_DIR="$SNAP"
+check "exits 0" [ "$RC" -eq 0 ]
+check "the manifest has the restore steps when the datasets start" \
+    grep -q "^docker volume create <volume-name>$" "$SNAP/run/MANIFEST.txt"
+check "but not the heading the API reads as success" not_finished "$SNAP/run/MANIFEST.txt"
+check "and lists the core archives" grep -q "  qdrant.tar.gz$" "$SNAP/run/MANIFEST.txt"
+check "and says the datasets are not finished" \
+    grep -q "^SKIPPED datasets: archived after the rest of the backup and not finished" "$SNAP/run/MANIFEST.txt"
+check "MinIO already has a core archive and the manifest" \
+    bash -c '[ -f "$1/qdrant.tar.gz" ] && [ -f "$1/MANIFEST.txt" ]' _ "$SNAP/minio/local/backups/$(basename "$RUN")"
+check "old local run is already pruned" bash -c '! grep -qx 20200101-000000 "$1"' _ "$SNAP/root-list"
+check "old MinIO run is already pruned" [ ! -e "$SNAP/minio/local/backups/20200101-000000" ]
+check "no core upload after the datasets start" \
+    awk '/^docker run .*datasets\.tar\.gz/{d=1} d && /mc pipe/ && !/(datasets\.tar\.gz|MANIFEST\.txt)$/{bad=1} END{exit (bad || !d)}' "$LOG"
+check "the manifest then lists the datasets" grep -q "  datasets.tar.gz$" "$RUN/MANIFEST.txt"
+check "and no longer calls them unfinished" bash -c '! grep -q "^SKIPPED datasets" "$1"' _ "$RUN/MANIFEST.txt"
+check "and reads as finished" finished "$RUN/MANIFEST.txt"
+check "MinIO gets the datasets archive" cmp -s "$RUN/datasets.tar.gz" "$MINIO_RUN/datasets.tar.gz"
+check "and the updated manifest" cmp -s "$RUN/MANIFEST.txt" "$MINIO_RUN/MANIFEST.txt"
+check "datasets archive is mode 600" [ "$(stat -c %a "$RUN/datasets.tar.gz")" = "600" ]
+check "no temporary file left" no_leftovers
+
+echo "backup.sh: datasets archive fails -> pruned anyway, core intact, exit 1"
+new_order_env
+run_order STUB_FAIL_SOURCES="$DATA/datasets"
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists datasets only" [ "$(manifest_failed)" = "datasets" ]
+check "manifest does not call them unfinished" bash -c '! grep -q "^SKIPPED datasets" "$1"' _ "$RUN/MANIFEST.txt"
+check "and has the usual heading, so it reads as fail" finished "$RUN/MANIFEST.txt"
+check "no partial archive, under either name" bash -c '[ -z "$(find "$1" -name "datasets*")" ]' _ "$RUN"
+check "core archives are there" [ -f "$RUN/qdrant.tar.gz" ]
+check "old local run is pruned" [ ! -e "$ROOT/20200101-000000" ]
+check "old MinIO run is pruned" [ ! -e "$STORE/local/backups/20200101-000000" ]
+check "the MinIO manifest reports the failure" cmp -s "$RUN/MANIFEST.txt" "$MINIO_RUN/MANIFEST.txt"
+check "no datasets object in MinIO" [ ! -e "$MINIO_RUN/datasets.tar.gz" ]
+check "summary says Backup FAILED, datasets not included" \
+    bash -c 'grep -q "Backup FAILED" <<<"$1" && grep -q "^Datasets:   NOT included" <<<"$1"' _ "$OUT"
+
+echo "backup.sh: datasets on, a core failure -> still no pruning"
+new_order_env
+run_order STUB_FAIL_SOURCES="ai-storage_postgres-data"
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists postgres only" [ "$(manifest_failed)" = "postgres" ]
+check "old local run is kept" [ -d "$ROOT/20200101-000000" ]
+check "old MinIO run is kept" [ -d "$STORE/local/backups/20200101-000000" ]
+check "datasets are still archived" [ -s "$RUN/datasets.tar.gz" ]
+
+echo "backup.sh: datasets upload to MinIO fails -> pruned anyway, local archive kept, exit 1"
+new_order_env
+run_order STUB_MC_PIPE_FAIL=datasets.tar.gz
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists datasets-minio-sync only" [ "$(manifest_failed)" = "datasets-minio-sync" ]
+check "local datasets archive is kept" [ -s "$RUN/datasets.tar.gz" ]
+check "old local run is pruned" [ ! -e "$ROOT/20200101-000000" ]
+check "the MinIO manifest reports the failure" cmp -s "$RUN/MANIFEST.txt" "$MINIO_RUN/MANIFEST.txt"
+
+echo "backup.sh: SIGTERM (the unit's timeout) while the datasets are archived"
+new_order_env
+PIDFILE="$WORK/case$N/hang.pid"
+env BACKUP_INCLUDE_DATASETS=true DISABLED_SERVICES= PATH="$STUB:$PATH" DATA_ROOT="$DATA" \
+    BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 STUB_VOLUMES="$ALL_VOLUMES" STUB_DOCKER_LOG="$LOG" \
+    STUB_HANG_SOURCE="$DATA/datasets" STUB_HANG_PIDFILE="$PIDFILE" \
+    bash "$SCRIPT" all > "$WORK/case$N/out" 2>&1 &
+script_pid=$!
+while [ ! -s "$PIDFILE" ] && kill -0 "$script_pid" 2>/dev/null; do sleep 0.1; done
+kill -TERM "$script_pid" 2>/dev/null
+wait "$script_pid"
+RC=$?
+RUN=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" | head -1)
+check "exits 143" [ "$RC" -eq 143 ]
+check "kills the datasets container, by the name it gave it, while it still runs" \
+    bash -c 'name=$(sed -n "s/^docker run --rm --name \([^ ]*\) .*/\1/p" "$1"); [ -n "$name" ] && grep -qxF "ended $name" "$1"' _ "$LOG"
+check "removes the partial archive" bash -c '[ -z "$(find "$1" -name "datasets*")" ]' _ "$RUN"
+check "manifest FAILED lists datasets only" [ "$(manifest_failed)" = "datasets" ]
+check "manifest is complete, with the core archives" \
+    bash -c 'grep -q "## Restore Instructions" "$1" && grep -q "  qdrant.tar.gz$" "$1"' _ "$RUN/MANIFEST.txt"
+check "old run was pruned before" [ ! -e "$ROOT/20200101-000000" ]
+check "no temporary file left" no_leftovers
+# only when the script failed to
+if [ -s "$PIDFILE" ]; then kill "$(cat "$PIDFILE")" 2>/dev/null; fi
+
+echo "backup.sh: SIGTERM before the datasets step (during the core MinIO sync)"
+new_order_env
+run_order STUB_MC_PIPE_TERM=qdrant.tar.gz
+check "exits 143" [ "$RC" -eq 143 ]
+check "manifest FAILED lists datasets" [ "$(manifest_failed)" = "datasets" ]
+check "manifest no longer calls them unfinished" bash -c '! grep -q "^SKIPPED datasets" "$1"' _ "$RUN/MANIFEST.txt"
+check "starts no datasets container" bash -c '! grep -q "^docker run .*datasets" "$1"' _ "$LOG"
+check "core archives are there" [ -f "$RUN/qdrant.tar.gz" ]
+
+echo "backup.sh: SIGTERM during the datasets upload -> the cut-off MinIO object is removed"
+for rm_fails in "" 1; do
+    new_order_env
+    run_order STUB_MC_PIPE_TERM=datasets.tar.gz STUB_MC_RM_FAIL="$rm_fails"
+    check "exits 143 (mc rm fails: ${rm_fails:-no})" [ "$RC" -eq 143 ]
+    check "manifest FAILED lists datasets-minio-sync" [ "$(manifest_failed)" = "datasets-minio-sync" ]
+    check "asks MinIO to remove that object" \
+        grep -q "mc rm --force local/backups/$(basename "$RUN")/datasets.tar.gz$" "$LOG"
+    check "keeps the local archive" [ -s "$RUN/datasets.tar.gz" ]
+    check "keeps the core copy in MinIO" [ -f "$MINIO_RUN/qdrant.tar.gz" ]
+    if [ -z "$rm_fails" ]; then
+        check "no datasets object in MinIO" [ ! -e "$MINIO_RUN/datasets.tar.gz" ]
+    fi
+done
+
+echo "backup.sh: SIGTERM during the last manifest upload -> the uploaded archive stays"
+new_order_env
+run_order STUB_MC_REPORT_TERM=1
+check "exits 143" [ "$RC" -eq 143 ]
+check "manifest FAILED lists datasets-minio-sync" [ "$(manifest_failed)" = "datasets-minio-sync" ]
+check "keeps the datasets object in MinIO" cmp -s "$RUN/datasets.tar.gz" "$MINIO_RUN/datasets.tar.gz"
+
+echo "backup.sh: SIGKILL (power loss, OOM) while the datasets are archived -> never a success"
+new_order_env
+PIDFILE="$WORK/case$N/hang.pid"
+env BACKUP_INCLUDE_DATASETS=true DISABLED_SERVICES= PATH="$STUB:$PATH" DATA_ROOT="$DATA" \
+    BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 STUB_VOLUMES="$ALL_VOLUMES" STUB_DOCKER_LOG="$LOG" \
+    STUB_HANG_SOURCE="$DATA/datasets" STUB_HANG_PIDFILE="$PIDFILE" \
+    bash "$SCRIPT" all > "$WORK/case$N/out" 2>&1 &
+script_pid=$!
+while [ ! -s "$PIDFILE" ] && kill -0 "$script_pid" 2>/dev/null; do sleep 0.1; done
+kill -KILL "$script_pid" 2>/dev/null
+wait "$script_pid" 2>/dev/null
+RC=$?
+kill "$(cat "$PIDFILE")" 2>/dev/null    # the stub container outlives the script
+RUN=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" | head -1)
+check "was killed" [ "$RC" -eq 137 ]
+check "the manifest does not read as a success" not_finished "$RUN/MANIFEST.txt"
+check "it says the datasets are not finished" \
+    grep -q "^SKIPPED datasets: archived after the rest of the backup and not finished" "$RUN/MANIFEST.txt"
+check "it still has the core archives and the restore steps" \
+    bash -c 'grep -q "  qdrant.tar.gz$" "$1" && grep -q "^docker volume create <volume-name>$" "$1"' _ "$RUN/MANIFEST.txt"
+check "no file under the archive's name" [ ! -e "$RUN/datasets.tar.gz" ]
+
+echo "backup.sh: the manifest cannot be replaced after the datasets -> the run stays unfinished"
+new_order_env
+run_order STUB_BLOCK_UPDATE="$DATA/datasets"
+check "exits 1" [ "$RC" -eq 1 ]
+check "says so" grep -q "Could not update" <<<"$OUT"
+check "the manifest does not read as a success" not_finished "$RUN/MANIFEST.txt"
+check "it still has the core archives" grep -q "  qdrant.tar.gz$" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: datasets off -> one manifest upload, no datasets step"
+new_order_env
+LOG_OFF="$LOG"
+BACKUP_INCLUDE_DATASETS=false STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio" STUB_MC_ALIAS=1 \
+STUB_MINIO_STORE="$STORE" STUB_MINIO_LOG="$LOG_OFF" STUB_DOCKER_LOG="$LOG_OFF" run_backup all
+check "exits 0" [ "$RC" -eq 0 ]
+check "uploads the manifest once" [ "$(grep -c 'mc pipe .*/MANIFEST.txt$' "$LOG_OFF")" -eq 1 ]
+check "starts no datasets container" bash -c '! grep -q -e "datasets" -e "docker kill" "$1"' _ "$LOG_OFF"
+check "prunes as before" [ ! -e "$ROOT/20200101-000000" ]
+RUN_OFF=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" | head -1)
+check "the manifest has the usual heading" finished "$RUN_OFF/MANIFEST.txt"
+
+echo "backup.sh: mode 'datasets' fails -> nothing was backed up, so nothing is pruned"
+new_datasets_env
+make_old "$ROOT/20200101-000000"
+STUB_FAIL_SOURCES="$DATA/datasets" run_backup datasets
+check "exits 1" [ "$RC" -eq 1 ]
+check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
+
+echo "backup.sh: no core source at all, only datasets -> not a core backup, nothing pruned"
+new_datasets_env
+rm -rf "$DATA/n8n" "$DATA/authentik"
+make_repo
+rm -rf "$REPO/configs" "$REPO/docker/.env"
+make_old "$ROOT/20200101-000000"
+BACKUP_INCLUDE_DATASETS=true BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="" run_backup all
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED says nothing-backed-up" [ "$(manifest_failed)" = "nothing-backed-up" ]
+check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
+check "datasets are still archived" [ -s "$RUN/datasets.tar.gz" ]
+
+echo "backup.sh: the run directory is locked until the script ends (the API's delete goes by it)"
+new_env
+stamp
+STUB_LOCK_LOG="$WORK/lock$N.log" STUB_MINIO_STORE="$WORK/minio$N" STUB_MC_ALIAS=1 \
+STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "locked while archives are written" grep -qx "run held" "$WORK/lock$N.log"
+check "locked during the MinIO upload, after the manifest" grep -qx "pipe held" "$WORK/lock$N.log"
+check "never seen unlocked while the script ran" bash -c '! grep -q " free$" "$1"' _ "$WORK/lock$N.log"
+check "unlocked once it has ended" flock -n -x "$RUN" true
+
+echo "backup.sh: waits for its lock while the API is checking the run (a short shared lock)"
+new_env
+mkdir -p "$WORK/case$N/bin"
+# The first call finds the directory share-locked for another second, then is the real flock.
+cat > "$WORK/case$N/bin/flock" <<STUB
+#!/bin/sh
+if [ ! -e "$WORK/case$N/asked" ]; then
+  : > "$WORK/case$N/asked"
+  exec 8< "\$(readlink /proc/\$\$/fd/9)"
+  "$(command -v flock)" -s 8
+  sleep 1 9<&- > /dev/null 2>&1 &
+  exec 8<&-
+fi
+exec "$(command -v flock)" "\$@"
+STUB
+chmod +x "$WORK/case$N/bin/flock"
+stamp
+PATH="$WORK/case$N/bin:$PATH" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "was made to wait" [ -e "$WORK/case$N/asked" ]
+check "gets the lock" bash -c '! grep -q "Could not lock" <<<"$1"' _ "$OUT"
+
+echo "backup.sh: a run directory that cannot be locked is backed up all the same"
+new_env
+mkdir -p "$WORK/case$N/bin"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/case$N/bin/flock"
+chmod +x "$WORK/case$N/bin/flock"
+stamp
+PATH="$WORK/case$N/bin:$PATH" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "says so" grep -q "Could not lock $RUN" <<<"$OUT"
+check "writes the manifest" grep -q "## Restore Instructions" "$RUN/MANIFEST.txt"
+
 echo "backup.sh: footer matches the timer (03:30)"
 new_env
 stamp
 STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
 check "mentions 03:30" grep -q "03:30" <<<"$OUT"
 check "no longer says 2 AM or 0 2 * * *" bash -c '! grep -qE "2 AM|0 2 \* \* \*" <<<"$1"' _ "$OUT"
+
+echo "== the .env copy the restore steps save is ignored by git"
+# The repo is public: a saved copy of docker/.env must never be committable.
+saved_name=$(grep -o 'docker/\.env\.[A-Za-z-]*' "$SCRIPT" | grep -v '^docker/\.env\.$' | head -n 1)
+check "the restore steps save .env to a named copy ($saved_name)" [ -n "$saved_name" ]
+check "the restore steps say to move configs/ outside the repo" grep -q "Move <repo>/configs aside to a place OUTSIDE the repo" "$SCRIPT"
+if git -C "$HERE/../.." rev-parse --git-dir >/dev/null 2>&1; then
+    check "git ignores ${saved_name}20261226-090000" git -C "$HERE/../.." check-ignore -q --no-index "${saved_name}20261226-090000"
+else
+    echo "  skip not a git checkout"
+fi
 
 echo ""
 echo "backup.sh tests: $PASSES passed, $FAILS failed"

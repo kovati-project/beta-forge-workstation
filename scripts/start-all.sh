@@ -41,6 +41,8 @@ source "$REPO_ROOT/scripts/lib/optional-services.sh"    # DISABLED_SERVICES (#38
 
 unknown_disabled=$(unknown_disabled_services)
 [ -z "$unknown_disabled" ] || log_error "DISABLED_SERVICES names no optional service: $unknown_disabled (optional: $OPTIONAL_SERVICES)"
+dify_problem=$(dify_at_boot_problem)
+[ -z "$dify_problem" ] || log_error "$dify_problem"
 
 # Verify docker is running
 if ! docker info &>/dev/null; then
@@ -200,7 +202,7 @@ while [ "$authentik_waited" -lt "$AUTHENTIK_WAIT_TIMEOUT" ]; do
     if [ "$health" = "healthy" ]; then
         authentik_ready=true
         break
-    elif [ "$health" = "none" ] && curl -sf http://localhost:9080/-/health/ready/ &>/dev/null; then
+    elif [ "$health" = "none" ] && curl -sf --max-time 5 http://localhost:9080/-/health/ready/ &>/dev/null; then
         authentik_ready=true
         break
     fi
@@ -231,7 +233,7 @@ sleep 3
 # 5. Verify Loadout Manager is ready
 log_step "Waiting for Loadout Manager to be ready..."
 for i in {1..30}; do
-    if curl -sf http://localhost:8800/health &>/dev/null; then
+    if curl -sf --max-time 5 http://localhost:8800/health &>/dev/null; then
         log_step "Loadout Manager is ready"
         break
     fi
@@ -434,7 +436,12 @@ fi
 if [ -f "$BASE/compose.voice.yml" ]; then
     voice_services="piper piper-openai"
     log_step "Starting voice services ($voice_services)..."
-    $COMPOSE -f "$BASE/compose.voice.yml" up -d $voice_services || log_error "Voice services failed to start"
+    if ! $COMPOSE -f "$BASE/compose.voice.yml" up -d $voice_services; then
+        log_error "Voice services ($voice_services) failed to start; continuing"
+        log_error "  Inspect with: docker compose -f docker/compose.voice.yml ps  (and: docker logs <service>)"
+        VOICE_FAILED=1
+        START_FAILED=1
+    fi
     sleep 2
 fi
 
@@ -454,6 +461,63 @@ if [ -n "${RESUME_ACCEPTED:-}" ]; then
     esac
 fi
 
+# 11. Dify, only with DIFY_AT_BOOT=true. Last, after the resumed loadout's wait, and
+# time-limited: compose waits for the health conditions between the services named on
+# one `up` (dify-api -> worker, beat, web), --no-deps or not, and a dify-api that never
+# gets healthy would hold it until systemd killed this script. Its database and Redis
+# come first and the database is never recreated; what depends on an unhealthy one is
+# not started. (Its keys were added by the MCP_AUTH_TOKEN pre-flight above.)
+DIFY_FAILED=0
+# The unit kills this script after TimeoutStartSec (a test keeps the two in step).
+UNIT_START_TIMEOUT=600
+DIFY_TIME_RESERVE=90   # kept back for the health check and the summary
+DIFY_MIN_TIME=60       # with less left than this, Dify is not started at all
+if dify_at_boot; then
+    # SECONDS: how long this script has run
+    dify_left=$((UNIT_START_TIMEOUT - DIFY_TIME_RESERVE - SECONDS))
+    # the most the step may take, whatever is left (database wait included)
+    dify_budget=$(db_wait_seconds DIFY_START_TIMEOUT 300 1 3600)
+    if [ "$dify_left" -lt "$DIFY_MIN_TIME" ]; then
+        log_error "Dify not started: the start has taken ${SECONDS}s, too close to the boot unit's ${UNIT_START_TIMEOUT}s limit"
+        log_error "  Start it with: bash scripts/start-all.sh  (safe to run again)"
+        DIFY_FAILED=1
+    else
+        [ "$dify_budget" -le "$dify_left" ] || dify_budget=$dify_left
+        log_step "Starting Dify (DIFY_AT_BOOT=true, at most ${dify_budget}s)..."
+        dify_rc=0
+        # `timeout` cannot run a shell function, so a child shell loads what the step
+        # needs. DISABLED_SERVICES="": Dify has no optional service; a name listed
+        # there is reported above, and update.sh and healthcheck.sh ignore it too.
+        # In the background, with the trap: `timeout` puts the step in a process group
+        # of its own (to stop all of it), which Ctrl-C at a terminal does not reach.
+        (
+            export -f log_step log_error
+            export RED GREEN NC
+            DISABLED_SERVICES="" exec timeout --kill-after=10 "$dify_budget" bash -c '
+                for lib in loadout-state optional-services databases; do
+                    source "$REPO_ROOT/scripts/lib/$lib.sh"
+                done
+                up_keeping_databases compose.agentic.yml dify- && [ -z "$UNHEALTHY_DBS" ]'
+        ) &
+        dify_pid=$!
+        trap 'kill "$dify_pid" 2>/dev/null; exit 130' INT
+        wait "$dify_pid" || dify_rc=$?
+        trap - INT
+        case "$dify_rc" in
+            0) ;;
+            124|137)   # stopped by timeout (137: it needed SIGKILL)
+                log_error "Dify did not start within ${dify_budget}s; it may still be starting"
+                log_error "  Services that were still waiting (on dify-api, say) are NOT started."
+                log_error "  Check: docker logs dify-api (and dify-db). Once healthy: bash scripts/start-all.sh"
+                DIFY_FAILED=1 ;;
+            *)  log_error "Dify did not start completely; continuing"
+                log_error "  Inspect with: docker compose -f docker/compose.agentic.yml ps  (and: docker logs <service>)"
+                DIFY_FAILED=1 ;;
+        esac
+    fi
+    [ "$DIFY_FAILED" = 0 ] || START_FAILED=1
+fi
+
 echo ""
 log_step "=== Startup Complete ==="
 echo ""
@@ -471,6 +535,8 @@ log_step "GPU loadout: ${GPU_NOTE}"
 if [ "${START_FAILED:-0}" = "1" ]; then
     [ -n "$STORAGE_DB_DOWN" ] && log_error "  Unhealthy database(s): $STORAGE_DB_DOWN. Storage services that depend on them were not started."
     [ "${AGENTIC_FAILED:-0}" = "1" ] && log_error "  The agentic stack (n8n, MCP servers) is NOT running."
+    [ "${VOICE_FAILED:-0}" = "1" ] && log_error "  The voice services (Piper text-to-speech) are NOT fully running."
+    [ "$DIFY_FAILED" = "1" ] && log_error "  Dify is NOT fully running."
     log_error "Startup finished with errors (see above)."
     exit 1
 fi
