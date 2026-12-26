@@ -1,166 +1,258 @@
 # Workload 1 — System Smoke Test
 
-End-to-end validation of inference, image generation, and training on all 4 GPUs.
-Expected duration: ~30 min. No permanent model changes.
+Checks chat, image generation and training on the GPUs, one after the other.
+
+**This takes the models offline.** Each part needs its own loadout, and every switch stops
+all GPU services: chat, embeddings and speech-to-text are away until step 5. A stop also
+removes the containers, with everything they wrote outside mounted folders.
+[Step 8 of the deploy runbook](../../docs/runbooks/adapress-next-deploy.md) lists what that
+loses in ComfyUI and JupyterLab. Pick a quiet moment, and never start while a training job runs.
+
+The commands run on the workstation, in the repo checkout, in one shell. The Python parts
+need only the standard library. This guide was written from the compose files and the
+loadouts; it has not been run from start to end on the workstation.
 
 ---
 
 ## Prerequisites
 
-- All base services running: `ollama`, `comfyui`, `postgres`, `minio`, `prometheus`, `grafana`
-- `/data/models/vllm/qwen2.5-14b` present (`base_model` in `configs/axolotl/smoke_test.yml`; or change it there to an available model)
-- `/data/datasets/text/formatted/train.jsonl` present (synthetic data OK — see Step 3)
+- Phases 02, 03, 04, 06, 07 and 10 are deployed, and `bash scripts/healthcheck.sh` shows no failure.
+- Chat: `/data/models/vllm/qwen3.8-27b-fp8` (from phase 03) for the loadout `inference-4gpu`.
+- Images: a checkpoint in `/data/models/comfyui/checkpoints`
+  ([phase 04, step 3](../../plan/deployment/phase04-image-inference.md)), and a model in the
+  Pair B slot, because `image-studio` starts `vllm-pair-b` too (same page, "Before activating").
+- Training: `/data/models/vllm/qwen2.5-14b`, the `base_model` in `configs/axolotl/smoke_test.yml`
+  ([phase 07, "Download the Base Model"](../../plan/deployment/phase07-training-pipeline.md)).
+
+Paste this once. `loadout NAME` stops the active loadout, starts the named one, and waits.
+
+```bash
+AUTH=()     # with LOADOUT_REQUIRE_AUTH on: AUTH=(-H "Authorization: Bearer <admin key>")
+manager() { curl -sS -m 30 --fail-with-body "${AUTH[@]}" "$@"; }
+settled() { # settled <expected active_profile>: wait for the end of a switch
+    local s
+    while true; do
+        s=$(manager http://localhost:8800/status) || return 1
+        [ "$(jq -r .switching <<<"$s")" = true ] || break
+        sleep 5
+    done
+    jq '{active_profile, last_error}' <<<"$s"
+    [ "$(jq -r '[.active_profile, .last_error] | map(. // "none") | join(" ")' <<<"$s")" = "$1 none" ]
+}
+loadout() {
+    if manager -X POST http://localhost:8800/stop && settled none \
+        && manager -X POST "http://localhost:8800/activate/$1" && settled "$1"; then
+        echo "OK: $1 is active"
+    else
+        echo "FAILED: $1 (see above)"
+        return 1
+    fi
+}
+BEFORE=$(manager http://localhost:8800/status | jq -r '.active_profile // "none"')
+echo "To restore in step 5: $BEFORE"
+```
+
+A loadout is "active" once its containers exist. vLLM then needs minutes to load its model.
 
 ---
 
-## Step 1 — Inference: Ollama batch prompts (GPU 0, ~5 min)
+## Step 1 — Chat: 50 prompts to vLLM (all 4 GPUs)
+
+Leave out the first line if `inference-4gpu` is already active. The second line waits for the
+model; if that takes more than 15 minutes, press Ctrl-C and read `docker logs vllm-4gpu`.
 
 ```bash
-# Pull a model if not already cached
-docker exec ollama ollama pull qwen2.5:7b
+loadout inference-4gpu
+until curl -sf -m 5 http://localhost:8002/v1/models > /dev/null; do sleep 10; done
+```
 
-# Batch 50 prompts and measure throughput
+```bash
 python3 - <<'EOF'
-import requests, time, json
+import json, time, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
-MODEL = "qwen2.5:7b"
-PROMPTS = [f"Explain concept #{i} in one sentence." for i in range(50)]
+BASE = "http://localhost:8002/v1"       # vllm-4gpu; other ports: docker/compose.inference.yml
+
+def call(path, body=None):
+    req = urllib.request.Request(BASE + path, json.dumps(body).encode() if body else None,
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=600) as r:
+        return json.load(r)
+
+MODEL = call("/models")["data"][0]["id"]
+
+def ask(i):
+    answer = call("/chat/completions", {
+        "model": MODEL, "max_tokens": 128,
+        "messages": [{"role": "user", "content": f"Explain the number {i} in one sentence."}]})
+    return answer["usage"]["completion_tokens"]
 
 start = time.time()
-tokens = 0
-for p in PROMPTS:
-    r = requests.post("http://localhost:11434/api/generate",
-                      json={"model": MODEL, "prompt": p, "stream": False})
-    tokens += r.json().get("eval_count", 0)
-
+with ThreadPoolExecutor(8) as pool:     # 8 at a time, vLLM batches them
+    tokens = list(pool.map(ask, range(50)))
 elapsed = time.time() - start
-print(f"50 prompts | {tokens} tokens | {tokens/elapsed:.1f} tok/s | {elapsed:.1f}s")
+print(f"{MODEL}: {len(tokens)} answers, {sum(tokens)} tokens, "
+      f"{sum(tokens) / elapsed:.0f} tok/s, {elapsed:.0f} s")
 EOF
 ```
 
-**Pass criteria:** ≥ 1000 tok/s, no OOM errors
+**Pass:** 50 answers and no traceback. Write down the tok/s and compare it with your next
+run; the repo has no measured value for this test.
 
 ---
 
-## Step 2 — Image generation: ComfyUI API (GPU 0, ~5 min)
+## Step 2 — Images: ComfyUI API (GPU 0)
+
+The first start takes several minutes. If the second line doesn't end, press Ctrl-C and read
+`docker logs comfyui`.
 
 ```bash
-# Submit a simple txt2img job via ComfyUI API
+loadout image-studio
+until curl -sf -m 5 http://localhost:8188/system_stats > /dev/null; do sleep 10; done
+```
+
+```bash
 python3 - <<'EOF'
-import requests, json, time, uuid
+import json, sys, time, urllib.request
 
-WF = {
-  "3": {"class_type": "KSampler",
-        "inputs": {"seed": 42, "steps": 20, "cfg": 7.0,
-                   "sampler_name": "euler", "scheduler": "normal",
-                   "denoise": 1.0, "model": ["4", 0],
-                   "positive": ["6", 0], "negative": ["7", 0],
-                   "latent_image": ["5", 0]}},
-  "4": {"class_type": "CheckpointLoaderSimple",
-        "inputs": {"ckpt_name": "v1-5-pruned-emaonly.safetensors"}},
-  "5": {"class_type": "EmptyLatentImage",
-        "inputs": {"width": 512, "height": 512, "batch_size": 1}},
-  "6": {"class_type": "CLIPTextEncode",
-        "inputs": {"text": "a photo of an astronaut riding a horse on mars",
-                   "clip": ["4", 1]}},
-  "7": {"class_type": "CLIPTextEncode",
-        "inputs": {"text": "ugly, blurry", "clip": ["4", 1]}},
-  "8": {"class_type": "VAEDecode",
-        "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
-  "9": {"class_type": "SaveImage",
-        "inputs": {"filename_prefix": "smoke-test", "images": ["8", 0]}}
+BASE = "http://localhost:8188"
+
+def call(path, body=None):
+    req = urllib.request.Request(BASE + path, json.dumps(body).encode() if body else None,
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.load(r)
+
+def text(t):
+    return {"class_type": "CLIPTextEncode", "inputs": {"text": t, "clip": ["4", 1]}}
+
+loader = call("/object_info/CheckpointLoaderSimple")["CheckpointLoaderSimple"]
+names = loader["input"]["required"]["ckpt_name"][0]
+if not names:
+    sys.exit("No checkpoint in /data/models/comfyui/checkpoints (phase 04, step 3)")
+checkpoint = next((n for n in names if "sd_xl_base" in n), names[0])
+print("checkpoint:", checkpoint)
+
+workflow = {
+    "3": {"class_type": "KSampler", "inputs": {
+        "seed": int(time.time()), "steps": 20, "cfg": 7.0, "sampler_name": "euler",
+        "scheduler": "normal", "denoise": 1.0, "model": ["4", 0], "positive": ["6", 0],
+        "negative": ["7", 0], "latent_image": ["5", 0]}},
+    "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": checkpoint}},
+    "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 1024, "height": 1024, "batch_size": 1}},
+    "6": text("a photo of an astronaut riding a horse on mars"),
+    "7": text("ugly, blurry"),
+    "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
+    "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "smoke-test", "images": ["8", 0]}},
 }
-
-cid = str(uuid.uuid4())
-r = requests.post("http://localhost:8188/prompt",
-                  json={"prompt": WF, "client_id": cid})
-pid = r.json().get("prompt_id")
-print(f"Queued prompt {pid}")
-
-# Poll until done
-while True:
-    h = requests.get(f"http://localhost:8188/history/{pid}").json()
-    if pid in h:
-        outputs = h[pid]["outputs"]
-        print(f"Done. Output: {json.dumps(outputs, indent=2)[:200]}")
+job = call("/prompt", {"prompt": workflow})["prompt_id"]
+for _ in range(300):
+    entry = call(f"/history/{job}").get(job)
+    if entry:
         break
     time.sleep(2)
+else:
+    sys.exit("FAILED: no result after 10 minutes, see docker logs comfyui")
+images = [i["filename"] for o in entry["outputs"].values() for i in o.get("images", [])]
+if not images:
+    sys.exit("FAILED: " + json.dumps(entry.get("status"))[:1500])
+print("saved:", images)
 EOF
 ```
 
-**Pass criteria:** Image saved to `/data/outputs/comfyui/`, no CUDA errors
+**Pass:** it prints `saved:`, and the file is in `/data/outputs/comfyui/`.
 
 ---
 
-## Step 3 — Generate synthetic fine-tune dataset (CPU, ~1 min)
+## Step 3 — Training data (CPU)
+
+`smoke_test.yml` reads `/data/datasets/text/formatted/train.jsonl`. The script writes made-up
+examples there, and **stops with `FileExistsError` if the file is already there**: it could
+be your real dataset. In that case skip this step and train on your file (only 20 steps), or
+move the file away first.
 
 ```bash
-mkdir -p /data/datasets/text/formatted
-
 python3 - <<'EOF'
-import json, random, pathlib
+import json, pathlib
 
-templates = [
-    ("What is {topic}?", "A {topic} is a fundamental concept in AI."),
-    ("Explain {topic} briefly.", "{topic} refers to the process of ..."),
-    ("Define {topic}.", "{topic}: a key principle in machine learning."),
-]
-topics = ["attention", "backpropagation", "tokenization", "FSDP",
-          "LoRA", "quantization", "gradient checkpointing", "KV cache",
-          "speculative decoding", "RLHF", "DPO", "SFT", "RAG", "embeddings"]
-
+topics = ["attention", "backpropagation", "tokenization", "FSDP", "LoRA", "quantization",
+          "gradient checkpointing", "KV cache", "speculative decoding", "RLHF", "DPO", "RAG"]
 out = pathlib.Path("/data/datasets/text/formatted/train.jsonl")
-rows = []
-for _ in range(200):
-    t = random.choice(topics)
-    instr, resp = random.choice(templates)
-    rows.append({"instruction": instr.format(topic=t),
-                 "input": "", "output": resp.format(topic=t)})
-
-out.write_text("\n".join(json.dumps(r) for r in rows))
-print(f"Wrote {len(rows)} examples to {out}")
+with out.open("x") as f:        # "x": never overwrite
+    for i in range(10000):
+        t = topics[i % len(topics)]
+        f.write(json.dumps({
+            "instruction": f"Example {i}: explain {t} briefly.", "input": "",
+            "output": f"This is made-up answer number {i} about {t}. It only checks that training "
+                      f"starts, takes a few steps and saves a result, so what it says about {t} "
+                      "has no meaning and must not be used for a real model."}) + "\n")
+print("wrote", out)
 EOF
 ```
 
+There are 10,000 short examples because training packs many of them into one sequence of
+2,048 tokens and spreads the sequences over four GPUs. With a few hundred examples there is
+hardly one sequence for each GPU.
+
 ---
 
-## Step 4 — Training: Axolotl smoke test (all 4 GPUs, ~15 min)
+## Step 4 — Training: Axolotl, 20 steps (all 4 GPUs)
+
+Activating `training-lora-text` starts training at once, with the config that
+`AXOLOTL_CONFIG` names. Set `AXOLOTL_CONFIG=smoke_test.yml` first, on the Settings page or in
+`docker/.env`, and note the old value. **Without it, the full training run of
+`qlora_4gpu.yml` starts.** The first line below checks the setting before it switches.
 
 ```bash
-# Run 20 training steps with a tiny LoRA on Qwen2.5-14B across all 4 GPUs
-AXOLOTL_CONFIG=smoke_test.yml \
-docker compose -f docker/compose.training.yml --profile training up axolotl
-
-# Tail logs in another terminal
-docker logs -f axolotl
+grep -qx 'AXOLOTL_CONFIG=smoke_test.yml' docker/.env && loadout training-lora-text
+docker logs -f axolotl                  # ends when training ends
+docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' axolotl
+ls -l /data/checkpoints/axolotl/smoke-test-001/
 ```
 
-**Pass criteria:**
-- Steps 1–20 complete without OOM or NCCL errors
-- Checkpoint saved to `/data/checkpoints/axolotl/smoke-test-001/`
-- All 4 GPUs show >0% utilization during training (check Grafana or `nvidia-smi`)
+Watch the GPUs in a second terminal with `nvidia-smi dmon -s u -d 2`.
+
+**Pass:** `exited 0`, no out-of-memory or NCCL error in the log, adapter files in
+`smoke-test-001/`, and all 4 GPUs were busy.
 
 ---
 
-## Step 5 — Monitoring validation (~2 min)
+## Step 5 — Back to normal
 
-Open `http://<workstation>:8800` → Monitor panel.
+1. Wait until step 4 shows `exited`: a stop kills a running job.
+2. Set `AXOLOTL_CONFIG` back to its old value, or remove the line.
+3. Restore the loadout that was active before. If this prints `none`, choose one yourself;
+   `inference-4gpu` is the default.
 
-Verify:
-- GPU Telemetry: all 4 GPU cards show temp, VRAM used, utilization
-- System Metrics: CPU heatmap active, RAM reading correct (~12 GB used)
-- Grafana at `:3001` — GPU dashboard shows training spike in steps 1–20
-- Prometheus at `:9091/targets` — all scrape targets healthy
+   ```bash
+   echo "$BEFORE"
+   loadout "$BEFORE"
+   ```
+
+4. The stops also removed Label Studio, JupyterLab and Rembg. If you use them:
+   `bash scripts/deploy-phase07.sh` (Label Studio, and JupyterLab when GPU 0 is free) and
+   `bash scripts/deploy-phase04.sh` (Rembg).
+5. If step 3 wrote the made-up data, delete `/data/datasets/text/formatted/train.jsonl`, so
+   that nobody trains on it. `/data/checkpoints/axolotl/smoke-test-001/` can go too.
 
 ---
 
-## Pass/Fail Summary
+## Step 6 — Monitoring
 
-| Check | Pass Criterion |
-|-------|---------------|
-| Ollama throughput | ≥ 1000 tok/s |
-| ComfyUI image gen | Image saved, no CUDA error |
-| Dataset gen | 200 examples in train.jsonl |
-| Axolotl 20 steps | Completes without OOM/NCCL error |
-| VRAM reporting | All 4 GPUs show correct values in UI |
-| Grafana metrics | Training spike visible during Step 4 |
+- UI, Monitor page: all 4 GPUs show temperature, memory and utilization.
+- Grafana at `https://ai.local/grafana/`: the dashboard "NVIDIA DCGM Exporter Dashboard"
+  shows the load of steps 1, 2 and 4.
+- Prometheus, on the workstation at `http://localhost:9091/targets`: everything is up, except
+  the `vllm-*` targets of loadouts that are not active.
+
+---
+
+## Summary
+
+| Step | Pass |
+|---|---|
+| 1 Chat | 50 answers, no error |
+| 2 Images | image saved |
+| 4 Training | `exited 0`, adapter saved, no OOM or NCCL error |
+| 5 Back to normal | the earlier loadout is active, `AXOLOTL_CONFIG` is restored |
+| 6 Monitoring | 4 GPUs shown, the load is visible in Grafana |

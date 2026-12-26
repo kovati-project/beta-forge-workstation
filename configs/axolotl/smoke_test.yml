@@ -1,9 +1,8 @@
 # Axolotl smoke-test config — validates the full 4-GPU training pipeline
 # with a tiny synthetic dataset. Completes in ~5 min on 4x A5500.
 #
-# Run:
-#   AXOLOTL_CONFIG=smoke_test.yml \
-#   docker compose -f docker/compose.training.yml --profile training up axolotl
+# Run: set AXOLOTL_CONFIG=smoke_test.yml in docker/.env, then activate the loadout
+# training-lora-text. It stops the models first: see configs/workload-1/runbook.md.
 
 # /data/models/vllm is mounted at /workspace/models. qwen2.5-14b (HF format,
 # bf16, Qwen2) is the trainable base on the workstation today; for 32B,
