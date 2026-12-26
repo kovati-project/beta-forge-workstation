@@ -175,6 +175,11 @@ class StreamContainer(LogContainer):
         return self.stream if stream else super().logs(tail=tail)
 
 
+# Bounds a wait that only runs out on a broken build. Generous, so that a loaded
+# runner does not reach it.
+HANG = 30
+
+
 async def _drive_stream(app, on_first_chunk):
     """Run GET /logs/stream through raw ASGI so the test controls disconnect.
 
@@ -204,10 +209,10 @@ async def _drive_stream(app, on_first_chunk):
             got_chunk.set()
 
     task = asyncio.ensure_future(app(scope, receive, send))
-    await asyncio.wait_for(got_chunk.wait(), 5)
+    await asyncio.wait_for(got_chunk.wait(), HANG)
     result = await on_first_chunk()
     disconnect.set()
-    await asyncio.wait_for(task, 10)
+    await asyncio.wait_for(task, HANG)
     return result
 
 
@@ -219,12 +224,15 @@ class HeldStream(SlowStream):
         self.reading = threading.Event()
         self.release = threading.Event()
         self.released = None        # False: nobody could let it go in time
+        self.returned = threading.Event()   # ``released`` is set
 
     def __next__(self):
         if self.i == 1 and self.released is None:
             self.reading.set()
-            # a broken build blocks the loop here; 5 s only bounds how long it takes to fail
-            self.released = self.release.wait(5)
+            # A broken build blocks the loop here until this gives up. Shorter
+            # than HANG, so it fails on the test's assert, not on an outer wait.
+            self.released = self.release.wait(HANG / 2)
+            self.returned.set()
         return super().__next__()
 
 
@@ -241,12 +249,15 @@ def test_stream_logs_does_not_block_other_requests(api, monkeypatch):
     async def other_request():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://t") as c:
-            while not stream.reading.is_set():      # the stream is in its slow read
-                await asyncio.sleep(0.01)
-            await c.get("/api/services")
-            stream.release.set()                    # answered while it was
+            # the stream is in its held read
+            assert await asyncio.to_thread(stream.reading.wait, HANG)
+            r = await c.get("/api/services/vllm-a/logs")     # itself a threaded Docker call
+            stream.release.set()                   # answered while it was
+            return r.status_code
 
-    asyncio.run(_drive_stream(app, other_request))
+    assert asyncio.run(_drive_stream(app, other_request)) == 200
+    # the app does not wait for the pool thread on disconnect, so the test does
+    assert stream.returned.wait(HANG)
     assert stream.released is True, "the event loop was blocked by the log stream's read"
 
 

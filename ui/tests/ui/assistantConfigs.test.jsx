@@ -3,9 +3,9 @@
 // so a create or activate here is visible to the next request).
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, pageText, renderPage, settle } from './helpers.jsx';
 import { answer } from './dialogHelpers.jsx';
-import { reply } from '../../tools/mock-api/index.js';
+import { createMockApi, reply } from '../../tools/mock-api/index.js';
 
 const click = async (api, el) => {
   await act(async () => { fireEvent.click(el); });
@@ -310,5 +310,119 @@ describe('Assistant config editor', () => {
     const view = await openConfigs();
     await click(view.api, button(view.container, 'Close'));
     expect(maybeField(view.container, 'Edit config')).toBeNull();
+  });
+});
+
+// Creating and deleting rebuild the form, taking the pressed button with it: the
+// focus must not fall to the top of the page, nor be taken from where the user went.
+describe('Assistant config editor focus', () => {
+  // As a keyboard does: the button has the focus when it is pressed.
+  const press = async (api, el) => {
+    el.focus();
+    await click(api, el);
+  };
+  const inEditor = (view, name) => editor(view.container).getByRole('button', { name });
+  const fillNew = async (view, name = 'claude-2') => {
+    await pick(view, '__new__');
+    await change(view.api, field(view.container, 'Config name'), name);
+  };
+  // Holds the requests of one method until release(), then lets the mock answer.
+  async function openHeld(method) {
+    const api = createMockApi();
+    const answerNow = api.fetch;
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    api.fetch = async (url, init) => {
+      if (init?.method === method) await gate;
+      return answerNow(url, init);
+    };
+    const view = await openConfigs({ api });
+    return { ...view, release: async () => { await act(async () => { release(); }); await settle(api); } };
+  }
+
+  it('after Create the focus is on the Save button of the rebuilt form', async () => {
+    const view = await openConfigs();
+    await fillNew(view);
+    await press(view.api, inEditor(view, 'Create'));
+    expect(field(view.container, 'Edit config').value).toBe('claude-2');
+    expect(document.activeElement).toBe(inEditor(view, 'Save'));
+    expect(buttonState(document.activeElement)).toBe('ready');
+  });
+
+  it('after Delete the focus is on the config picker', async () => {
+    const view = await openConfigs();
+    await pick(view, 'bedrock');
+    await press(view.api, inEditor(view, 'Delete'));
+    await answer(view.api, 'Delete');
+    expect(document.activeElement).toBe(field(view.container, 'Edit config'));
+  });
+
+  it.each(['Save', 'Test'])('%s keeps the focus on its button', async (name) => {
+    const view = await openConfigs();
+    const pressed = inEditor(view, name);
+    await press(view.api, pressed);
+    expect(document.activeElement).toBe(pressed);
+  });
+
+  it('a refused Create keeps the focus on Create', async () => {
+    const view = await openConfigs();
+    await fillNew(view, 'claude');
+    const create = inEditor(view, 'Create');
+    await press(view.api, create);
+    expect(pageText(view.container)).toMatch(/already exists/);
+    expect(document.activeElement).toBe(create);
+  });
+
+  it('picking a config and activating one keep the focus on their selects', async () => {
+    const view = await openConfigs();
+    for (const [label, value] of [['Edit config', 'claude'], ['Edit config', '__new__'], ['Active config', 'claude']]) {
+      const select = field(view.container, label);
+      select.focus();
+      await change(view.api, select, value);
+      expect(document.activeElement).toBe(select);
+    }
+  });
+
+  it('Create leaves the focus where the user has moved to', async () => {
+    const view = await openHeld('POST');
+    await fillNew(view);
+    await press(view.api, inEditor(view, 'Create'));
+    const elsewhere = field(view.container, 'Active config');
+    elsewhere.focus();
+    await view.release();
+    expect(field(view.container, 'Edit config').value).toBe('claude-2');
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it('Delete leaves the focus where the user has moved to', async () => {
+    const view = await openHeld('DELETE');
+    await pick(view, 'bedrock');
+    await press(view.api, inEditor(view, 'Delete'));
+    await answer(view.api, 'Delete');
+    const elsewhere = button(view.container, 'Close');
+    elsewhere.focus();
+    await view.release();
+    expect(field(view.container, 'Edit config').value).toBe('default');
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it('a Create pressed without the focus on it does not take the focus', async () => {
+    const view = await openConfigs();
+    await fillNew(view);
+    await click(view.api, inEditor(view, 'Create'));
+    expect(field(view.container, 'Edit config').value).toBe('claude-2');
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('a Create answered after the editor was closed moves nothing and logs no error', async () => {
+    const view = await openHeld('POST');
+    await fillNew(view);
+    await press(view.api, inEditor(view, 'Create'));
+    const close = button(view.container, 'Close');
+    await press(view.api, close);
+    await view.release();
+    expect(maybeField(view.container, 'Edit config')).toBeNull();
+    expect(document.activeElement).toBe(close);
+    expect(view.con.all()).toEqual([]);
   });
 });
