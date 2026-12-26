@@ -62,6 +62,13 @@ def box(status, restarts=None, up=None, health=None, name="minio", **state):
     (dict(status="running", restarts=5, up=59), "crash_loop", "restarted 5 times"),
     (dict(status="running", restarts=5, up=2, health="starting"),
      "crash_loop", "restarted 5 times"),
+    # a slow crash: a model load can run for minutes before it dies
+    (dict(status="running", restarts=5, up=600, health="starting"),
+     "crash_loop", "restarted 5 times"),
+    (dict(status="running", restarts=5, health="unhealthy"),
+     "crash_loop", "restarted 5 times"),
+    (dict(status="running", restarts=2, up=600, health="starting"), "running", None),
+    (dict(status="running", restarts=0, health="unhealthy"), "running", None),
     # it stayed up, or its healthcheck passes: restarts of the past
     (dict(status="running", restarts=5, up=60), "running", None),
     (dict(status="running", restarts=5, up=2, health="healthy"), "running", None),
@@ -70,8 +77,9 @@ def box(status, restarts=None, up=None, health=None, name="minio", **state):
     # stopped by hand, or a restart policy that gave up: not looping now
     (dict(status="exited", restarts=5, ExitCode=137), "stopped", None),
 ], ids=["exit-1", "exit-0", "oom", "no-exit-code", "twice", "no-count", "between-crashes",
-        "settle-boundary", "health-starting", "settled", "healthy", "never-restarted",
-        "two-restarts-running", "stopped"])
+        "settle-boundary", "health-starting", "slow-load", "unhealthy",
+        "slow-load-twice", "unhealthy-never-restarted", "settled", "healthy",
+        "never-restarted", "two-restarts-running", "stopped"])
 def test_the_list_and_the_detail_say_crash_loop(svc, container, status, detail):
     svc.install(box(**container))
 
@@ -119,8 +127,9 @@ class Started(FakeContainer):
     with Docker, a start does nothing to a container that runs or is restarting,
     and otherwise zeroes its restart count."""
 
-    def __init__(self, before="exited", then="running", restarts=0, old_restarts=0, **state):
-        super().__init__("minio", before)
+    def __init__(self, before="exited", then="running", restarts=0, old_restarts=0,
+                 name="minio", **state):
+        super().__init__(name, before)
         self.attrs["RestartCount"] = old_restarts
         self._then = (then, restarts, state)
 
@@ -131,6 +140,8 @@ class Started(FakeContainer):
             self.attrs["RestartCount"] = 0
 
     def reload(self):
+        if not self.started:        # looked at before the start: as it was
+            return
         then, restarts, state = self._then
         self.status = then
         self.attrs["RestartCount"] = restarts
@@ -169,17 +180,54 @@ def test_starting_a_container_that_is_already_looping_fails(svc):
     assert "crashed right after starting" in _message(start(svc.api, "minio"))
 
 
-@pytest.mark.parametrize("container", [
-    Started(old_restarts=7),                                    # an old loop, now fixed
-    Started(before="running", restarts=4, old_restarts=4),      # already up: nothing was started
-], ids=["fixed", "already-running"])
-def test_old_restarts_do_not_fail_a_start(svc, container):
-    svc.install(container)
+@pytest.mark.parametrize("states", [
+    dict(old_restarts=7),                                       # an old loop, now fixed
+    dict(before="running", restarts=4, old_restarts=4),         # already up: nothing was started
+    dict(before="restarting", restarts=1, old_restarts=1),      # it recovers
+], ids=["fixed", "already-running", "recovers"])
+def test_old_restarts_do_not_fail_a_start(svc, states):
+    svc.install(Started(**states))
 
     r = start(svc.api, "minio")
 
     assert r.status_code == 200, r.text
     assert r.json() == {"status": "starting", "service": "minio"}
+
+
+def test_a_container_that_recovered_during_the_wait_is_starting(svc):
+    """Restarting when it was looked up, running by the time of the start (the
+    wait for its database can take minutes), with the restarts made meanwhile."""
+    class Recovered(Started):
+        def reload(self):
+            self.status = "running"
+            self.attrs["RestartCount"] = 4
+    box = Recovered(before="restarting", old_restarts=1)
+    svc.install(box)
+
+    r = start(svc.api, "minio")
+
+    assert r.status_code == 200, r.text
+    assert box.started == 1
+
+
+def test_another_restart_of_a_looping_container_fails_the_start(svc):
+    svc.install(Started(before="restarting", then="running", restarts=2, old_restarts=1))
+
+    assert "crashed right after starting" in _message(start(svc.api, "minio"))
+
+
+@pytest.mark.parametrize("then", ["exited", "restarting"])
+def test_the_crash_log_is_redacted_as_the_log_page_is(svc, then):
+    """Prometheus quotes URLs whose path is a secret: not a docker/.env value, so
+    only the redaction GET /logs uses hides it. All values are fake."""
+    box = Started(then=then, restarts=1, name="prometheus")
+    box.logs = lambda **kw: b"url=https://mimir.example.com/push/tok-9f3a err=x\n"
+    svc.install(box)
+
+    message = _message(start(svc.api, "prometheus"))
+
+    assert "tok-9f3a" not in message
+    assert "https://mimir.example.com/" in message and "err=x" in message
 
 
 def test_the_crash_log_is_redacted(svc, monkeypatch):
@@ -220,6 +268,7 @@ def _create_on_up(svc, container):
     def up(argv):
         if "up" not in argv:
             return None
+        container.started = 1       # compose has started it
         client._c.append(container)
         return 0, []
     svc.api.exec.rules.append(up)

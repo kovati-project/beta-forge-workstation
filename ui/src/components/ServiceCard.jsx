@@ -28,8 +28,10 @@ const RESTARTABLE = new Set(['running', 'degraded', 'crash_loop']);
 // container (or a finished batch job) answers the stream with its tail and
 // ends it at once, which would reopen it every 2 seconds. "stopping" is followed
 // too: the switch sets it at once, and the container's last lines are written
-// while it shuts down. "restarting" and "crash_loop" are not: the stream of a
-// restarting container ends at once, so the card would reopen it every 2 seconds.
+// while it shuts down. "restarting" is not: the stream of a restarting container
+// ends at once, so the card would reopen it every 2 seconds. A "crash_loop" is
+// followed only while its container runs (it has an uptime then), as a slow
+// model load can for minutes before it dies.
 const FOLLOWABLE = new Set(['running', 'starting', 'degraded', 'stopping']);
 // It serves this page and cannot recreate itself (409 from restart-service).
 const SELF = 'loadout-manager';
@@ -55,7 +57,8 @@ function ServiceCardExpanded({ service, serviceName }) {
   const hasContainer = Boolean(service.image);
   // Follow the stream only while the container is up; the effect runs again
   // (a fresh backfill, then the stream) when it comes back.
-  const follow = hasContainer && FOLLOWABLE.has(service.status);
+  const follow = hasContainer && (FOLLOWABLE.has(service.status)
+    || (service.status === 'crash_loop' && service.uptime_seconds > 0));
 
   useEffect(() => {
     let cancelled = false;

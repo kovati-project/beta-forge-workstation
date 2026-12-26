@@ -25,7 +25,7 @@ except ImportError:
                           BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES,
                           SYSTEM_SERVICES)
 
-from .envfile import read_env  # noqa: E402
+from .envfile import EnvPendingError, read_env  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
 from . import db_gate  # noqa: E402
@@ -416,8 +416,9 @@ _STATUS_MAP = {"exited": "stopped", "created": "stopped", "dead": "error", "remo
 # "restarting" between tries and "running" during each one, so its state alone
 # reads as a start in progress or as a healthy service. RestartCount (Docker
 # zeroes it on a manual start) tells them apart. From this many restarts it is a
-# crash loop while it is restarting, or has been up for less than the settle
-# time without a passing healthcheck.
+# crash loop while it is restarting; while it runs, for as long as its
+# healthcheck is "starting" or "unhealthy" (a model load can take minutes to
+# crash), and without a healthcheck until it has been up for the settle time.
 _CRASH_LOOP_RESTARTS = 3
 _CRASH_LOOP_SETTLE_SECONDS = 60
 
@@ -447,8 +448,9 @@ def _container_status(container, uptime: int):
             last = _last_exit(container)
             return "crash_loop", f"{why}, {last}" if last else why
         health = ((container.attrs.get("State") or {}).get("Health") or {}).get("Status")
-        if (container.status == "running" and uptime < _CRASH_LOOP_SETTLE_SECONDS
-                and health != "healthy"):
+        if container.status == "running" and (
+                health in ("starting", "unhealthy")
+                or (health != "healthy" and uptime < _CRASH_LOOP_SETTLE_SECONDS)):
             return "crash_loop", why
     return _STATUS_MAP.get(container.status, container.status), None
 
@@ -653,22 +655,21 @@ async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
                                    name=name, done=lambda: _release_gate(gate))
 
 
-async def _check_started(name: str, container, was_running: bool) -> None:
+async def _check_started(name: str, container, restarts_before: int) -> None:
     """500 with the end of the log when the container has exited, or crashed and
-    is being restarted, shortly after a start."""
+    is being restarted, shortly after a start. ``restarts_before``: the
+    RestartCount the start left it with, 0 when it really started the container."""
     await asyncio.sleep(2)
     await asyncio.to_thread(container.reload)
     # A restart policy hides a crash from "exited": it shows as "restarting", or
-    # as "running" again with a RestartCount the start had zeroed. Starting a
-    # running container does nothing, so an old count says nothing of that.
+    # as "running" again with a higher RestartCount.
     crashed = container.status == "restarting" or (
-        not was_running and container.status == "running" and _restart_count(container) > 0)
+        container.status == "running" and _restart_count(container) > restarts_before)
     if not crashed and container.status != "exited":
         return
     try:
-        logs = await asyncio.to_thread(
-            lambda: secrets_api.redact_log(
-                container.logs(tail=30).decode("utf-8", errors="ignore")))
+        logs = await asyncio.to_thread(lambda: _redact_logs_of(
+            name, container.logs(tail=30).decode("utf-8", errors="ignore")))
     except Exception:      # the failed start is still the answer
         logger.warning("Cannot read the log of %s", name, exc_info=True)
         logs = ""
@@ -732,17 +733,22 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
                                 detail=f"Cannot start {name}, {held.why}. {todo}")
 
     if container:
-        # a Docker SDK start, so no command is refused for it; asked again here
-        # as the database wait above can take minutes
-        secrets_api.refuse_if_env_pending()
-        was_running = container.status == "running"
         try:
+            # what the start finds: looked at again, as the database wait above
+            # can take minutes
+            await asyncio.to_thread(container.reload)
+            # a Docker SDK start, so no command is refused for it; asked again
+            # here for the same reason
+            secrets_api.refuse_if_env_pending()
+            # A start does nothing to a running or restarting container, so it
+            # keeps its RestartCount; any other has it zeroed.
+            restarts_before = _restart_count(container) if container.status in _LIVE else 0
             await asyncio.to_thread(container.start)
             # Batch jobs exit immediately by design — skip liveness check
             if name not in BATCH_SERVICES:
-                await _check_started(name, container, was_running)
+                await _check_started(name, container, restarts_before)
             return {"status": "starting", "service": name}
-        except HTTPException:
+        except (HTTPException, EnvPendingError):    # refusals keep their own answer
             raise
         except docker.errors.APIError as e:
             logger.error("Starting %s failed: %s", name, secrets_api.log_tail(str(e.explanation or e)))
@@ -781,7 +787,7 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
         try:
             created = await asyncio.to_thread(_sdk_find, docker_name)
             if created is not None:
-                await _check_started(name, created, was_running=False)
+                await _check_started(name, created, restarts_before=0)
         except HTTPException:
             raise
         except Exception:      # compose did start it: not a failed start

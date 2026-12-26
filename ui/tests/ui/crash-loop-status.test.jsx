@@ -64,6 +64,19 @@ describe('a service in a crash loop', () => {
     expect(toggle(card(container, 'searxng')).checked).toBe(true);
   });
 
+  // A slow model load runs for minutes before it dies; a restarting container's
+  // log stream ends at once.
+  it.each([
+    ['follows the log while the container runs', 600, false],
+    ['does not follow it between two tries', 0, true],
+  ])('the open card %s', async (_what, uptime, paused) => {
+    const { container } = await renderPage('/tools?focus=searxng', {
+      overrides: services('searxng', { uptime_seconds: uptime }),
+    });
+
+    expect(Boolean(card(container, 'searxng').querySelector('.logs-paused'))).toBe(paused);
+  });
+
   it('the Dashboard tile is red, says it in words and counts as an error', async () => {
     const { container } = await renderPage('/dashboard', { overrides: services('searxng') });
     const tile = [...container.querySelectorAll('.service-tile')]
