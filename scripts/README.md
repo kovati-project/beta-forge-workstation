@@ -216,6 +216,11 @@ ln -sfn qwen3.8-27b-fp8 /data/models/vllm/current
 # nomic-embed-text (vllm-embed) downloads itself into /data/models/hf-cache
 ```
 
-Another model for pair A must be quantized in advance (FP8 or AWQ, about 30 GB of weights at most with the context length set there) or, in bf16, have about 14B parameters or fewer. Qwen2.5-32B in bf16 is about 65 GB and does not load there. Clients can use the name `current-model`; the other served name and the tool-call parser are set for `vllm-pair-a` in `docker/compose.inference.yml`.
+Another model for pair A must meet all of these:
+- It is quantized in advance (FP8 or AWQ), or in bf16 has about 14B parameters or fewer. Qwen2.5-32B in bf16 is about 65 GB and does not load there.
+- Weights and KV cache fit together in the two 24 GB cards. About 30 GB of weights is the most, and only for a model with a small KV cache such as Qwen3.8.
+- It supports a context of 131,072 tokens. Otherwise vLLM does not start until you lower `--max-model-len`.
+
+`docker/compose.inference.yml` sets the context, the tool-call parser and the served names of `vllm-pair-a`. The first name there is that of the abliterated finetune, and any model you link is served under it. Change it to match, or use the alias `current-model`.
 
 `bash scripts/update-system.sh model-add <org/repo> [local-name]` does the venv setup and the download in one step.
