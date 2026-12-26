@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
-import { keyAccess } from '../utils/keyScopes';
+import { keyAccess, keyNotShown } from '../utils/keyScopes';
 import { useDialogs } from './useDialogs';
 
 // The generate form and revoke of Admin > API Keys. Called by AdminPanel, not by
 // the section: the new key, shown only once, stays when another tab is shown.
 export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
 
   // Create-key form state
   const [newKeyName, setNewKeyName] = useState('');
@@ -30,9 +30,11 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
     setKeyFormBusy(true);
     setKeyFormError(null);
     setCreatedKey(null);
+    const name = newKeyName.trim();
     try {
-      const result = await adminAPI.generateKey(newKeyName.trim(), newKeyScope);
+      const result = await adminAPI.generateKey(name, newKeyScope);
       setCreatedKey(result);
+      notifyIfGone(keyNotShown(result.name), { kind: 'warning' });
       setApiKeys(prev => [...prev, {
         name: result.name, created: result.created, last_used: null,
         prefix: result.key.slice(0, 10) + '...',
@@ -41,6 +43,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
       setNewKeyName('');
     } catch (err) {
       failKeyForm(err.message);
+      notifyIfGone(`Could not generate API key ${name}: ${err.message}`, { kind: 'error' });
     } finally {
       setKeyFormBusy(false);
     }
