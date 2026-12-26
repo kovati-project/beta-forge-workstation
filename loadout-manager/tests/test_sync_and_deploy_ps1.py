@@ -15,6 +15,7 @@ rsync treat paths with spaces.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -216,8 +217,10 @@ def ok(done):
 
 def failed(done, words=""):
     assert done.returncode != 0, done.text
-    # PowerShell wraps and colours a thrown message: compare without the spaces.
-    assert "".join(words.split()) in "".join(done.text.replace("|", "").split()), done.text
+    # PowerShell wraps a thrown message, where depends on the length of the paths,
+    # and colours it: compare without colours and spaces.
+    text = re.sub(r"\x1b\[[0-9;]*m", "", done.text).replace("|", "")
+    assert "".join(words.split()) in "".join(text.split()), done.text
     return done
 
 
@@ -587,6 +590,30 @@ def test_delete_needs_no_force_in_our_own_copy(world, first):
         write(target, "gone.txt")
     ok(world.run("-Method", "Rsync", "-Delete", target=target))
     assert not (target / "gone.txt").exists() and (target / "configs/app.conf").exists()
+
+
+def test_a_directory_that_cannot_be_listed_is_not_taken_for_empty(world):
+    target = world.root / "t"
+    write(target, "letter.txt", "host\n")
+    target.chmod(0o300)
+    try:
+        if os.access(target, os.R_OK):
+            pytest.skip("root can list every directory")
+        failed(world.run("-Method", "Rsync", "-Delete", target=target),
+               "held files before this script copied to it")
+    finally:
+        target.chmod(0o700)
+    assert sorted(snapshot(target)) == ["letter.txt"]
+
+
+def test_a_marker_on_this_side_is_not_sent(world):
+    # The local tree can itself be a copy made by this script.
+    write(world.local, ".synced-copy")
+    (world.local / ".gitignore").write_text("")
+    target = world.root / "t"
+    write(target, "letter.txt", "host\n")
+    ok(world.run("-Method", "Rsync", target=target))
+    assert not (target / ".synced-copy").exists()
 
 
 def test_force_into_a_git_checkout_leaves_no_marker(world):

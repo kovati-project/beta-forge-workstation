@@ -87,7 +87,9 @@ docker run --rm --network none \
     # Other served models can be beside MODELS_DIR: only delete in a directory of ours.
     stage="/d/$SREL"; mark="$stage/.hf-upload-staging"
     if [ "${SREL##*/}" != hf-upload ] && [ ! -e "$mark" ] && [ -d "$stage" ] && [ -n "$(ls -A "$stage")" ]; then
-      echo "ERROR: STAGE_DIR holds files that this script did not put there" >&2; exit 1
+      echo "ERROR: STAGE_DIR holds files that this script did not put there, or an older version did." >&2
+      echo "Use a new directory, or if all of it is staged uploads: sudo touch STAGE_DIR/.hf-upload-staging" >&2
+      exit 1
     fi
     mkdir -p "$stage"; : > "$mark"
     out="$stage/$NAME"; rm -rf "$out"; mkdir -p "$out"

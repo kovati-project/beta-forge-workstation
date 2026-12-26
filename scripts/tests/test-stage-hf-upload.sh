@@ -240,6 +240,10 @@ run STAGE_DIR="$WORK/data/models/comfyui" -- "$MODEL" o/checkpoints "$CARD" org/
 check "STAGE_DIR with other files in it: exit 1" [ "$RC" -eq 1 ]
 check "...says why" says "did not put there"
 check "...the files stay" holds "$WORK/data/models/comfyui/checkpoints/a.safetensors" served
+models
+mkdir -p "$S/another"
+run
+check "hf-upload with folders of an older version of the script: exit 0" [ "$RC" -eq 0 ]
 mkdir "$WORK/data/models/staging"
 run STAGE_DIR="$WORK/data/models/staging"
 check "an empty STAGE_DIR: exit 0" [ "$RC" -eq 0 ]
