@@ -1,13 +1,13 @@
 import { Fragment, useState } from 'react';
-import { MANUAL_PREFIX, getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
+import { getStackImages, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
 import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
-import { readSSE } from '../utils/sse';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useDialogs } from '../hooks/useDialogs';
+import { useImageUpdate } from '../hooks/useImageUpdate';
 import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
@@ -19,19 +19,19 @@ export function StackManagementSection({ isAppliance }) {
   const [images, setImages] = useState([]);
   const [imagesError, setImagesError] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [updating, setUpdating] = useState(false);
-  const [updateLines, setUpdateLines] = useState([]);
+  const [openedAt] = useState(() => new Date());
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(null);  // an update refused because one runs
-  const { confirm, notifyIfGone } = useDialogs();
+  const { confirm } = useDialogs();
   // One banner per rollback outcome: several can arrive together.
   const [rollbackResults, setRollbackResults] = useState([]);
+  // Outcomes are taken only when they can be rendered: one taken while loading
+  // would be dropped by leaving then.
+  const shown = !loading && !isAppliance;
   // the status regions come with the loaded section
   const announce = useLiveRegionReady(!loading);
   const quietResults = announce ? rollbackResults.filter((r) => r.tone !== 'error') : [];
-
-  const manualLines = updateLines.filter((line) => line.startsWith(MANUAL_PREFIX));
 
   // On mount, on Refresh and after an update; a late or superseded answer is
   // dropped (#287).
@@ -50,6 +50,24 @@ export function StackManagementSection({ isAppliance }) {
     failed.deliver('images');
   };
 
+  const failureText = ({ failed: message, line }) => {
+    if (!line) return `Update failed: ${message}`;
+    return message.startsWith('Update finished with') ? message : `Update did not finish: ${message}`;
+  };
+  const imageUpdate = useImageUpdate(async (result, outcome, late) => {
+    if (!result.noticed) {
+      if (result.done) setNotice(`Update complete${lateNote(outcome, late)}.`);
+      if (result.busy) setBusy(result.busy + lateNote(outcome, late));
+      if (result.failed !== undefined) setError(failureText(result) + lateNote(outcome, late));
+    }
+    // Reload images, whatever the outcome: some services may have been updated.
+    // Not when it ended before the page was opened: the list loaded since has it.
+    // One that ended while the page was loading may be newer than that list.
+    if (outcome.finishedAt >= openedAt && !result.refused) await reloadAndTell();
+  }, { shown });
+  const updating = imageUpdate.running;
+  const updateLines = imageUpdate.log ? ['Starting update process...', ...imageUpdate.log] : [];
+
   const handleUpdateAll = async () => {
     if (updating) return;
     if (!(await confirm({
@@ -58,63 +76,16 @@ export function StackManagementSection({ isAppliance }) {
       confirmLabel: 'Update Images',
     }))) return;
 
-    setUpdating(true);
-    setUpdateLines(['Starting update process...']);
     setError(null);
     setNotice(null);
     setBusy(null);
     setRollbackResults([]);
-
-    // An update takes minutes: what went wrong must be said after a page change too.
-    const fail = (message) => {
-      setError(message);
-      notifyIfGone(message, { kind: 'error' });
-    };
-    const refuse = (message) => {
-      setBusy(message);
-      notifyIfGone(`Images were not updated. ${message}`, { kind: 'warning' });
-    };
-    const manual = [];
-
-    try {
-      const response = await updateAllServices();
-      // The stream is HTTP 200 once it starts; its last line says how it went.
-      const lines = await readSSE(response, (line) => {
-        setUpdateLines((prev) => [...prev, line]);
-        if (line.startsWith(MANUAL_PREFIX)) manual.push(line);
-      });
-      const last = lines[lines.length - 1];
-      if (last === undefined) {
-        fail('Update failed: the stream ended without a result');
-      } else if (last === 'Update complete') {
-        setNotice('Update complete.');
-      } else if (isBusyRefusal(new Error(last))) {
-        refuse(busyText(new Error(last)));
-      } else if (last.startsWith('Update finished with')) {
-        fail(last);
-      } else {
-        fail(`Update did not finish: ${last}`);
-      }
-
-      // Reload images, whatever the outcome: some services may have been updated
-      await reload();
-      failed.deliver('images');
-    } catch (err) {
-      if (isBusyRefusal(err)) {
-        refuse(busyText(err));
-        setUpdateLines([]);  // nothing was started
-      } else {
-        fail(`Update failed: ${err.message}`);
-      }
-    } finally {
-      manual.forEach((line) => notifyIfGone(line, { kind: 'warning' }));
-      setUpdating(false);
-    }
+    await imageUpdate.start(failureText);
   };
 
   // A rollback is kept outside the page (utils/serviceActions.js), so it is still
   // busy, and its outcome still shown, after leaving and coming back.
-  const rollbacks = usePageActions('rollback', async (outcome, late) => {
+  const rollbacks = usePageActions(shown ? 'rollback' : null, async (outcome, late) => {
     const { id, name, value: result, error: failure } = outcome;
     let tone = 'success';
     let text;
@@ -181,7 +152,7 @@ export function StackManagementSection({ isAppliance }) {
           <div key={id} className={`${tone}-banner`}>{text}</div>
         ))}
       </div>
-      <ManualUpdates lines={manualLines} />
+      <ManualUpdates lines={imageUpdate.manual} />
 
       <BusyButton
         className="update-all-btn"

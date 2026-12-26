@@ -4,7 +4,7 @@ import { Btn } from './Btn';
 import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { useServiceProgress } from '../hooks/useServiceProgress';
-import { statusColor, statusDetail, statusLabel } from '../utils/statusColor';
+import { isSwitchedOn, statusColor, statusDetail, statusLabel } from '../utils/statusColor';
 import { Toggle } from './Toggle';
 import { LiveStatus } from './LiveStatus';
 import { DotStatus } from './DotStatus';
@@ -13,6 +13,8 @@ import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES, BATCH_HI
 import { appendLines, followLogStream } from '../utils/logTail';
 import { downloadServiceLogs } from '../utils/logDownload';
 import { errorDetail } from '../utils/apiErrors';
+import { STREAMING, useConfirmedStreamNews, useStreamAnnouncement } from '../hooks/useStreamAnnouncement';
+import { useApp } from '../context/useApp';
 import {
   TOOLS_RESTART, isPageActionRunning, pageActionProgress, pageActionsSnapshot, subscribeServiceProgress,
 } from '../utils/serviceActions';
@@ -22,14 +24,17 @@ import './ServiceCard.css';
 const MAX_LOG_LINES = 500;
 
 // Statuses of a service whose container runs: "degraded" is a running container
-// whose probe failed, the case a restart is most often for.
-const RESTARTABLE = new Set(['running', 'degraded']);
+// whose probe failed, the case a restart is most often for. In a "crash_loop" a
+// recreate is how a corrected docker/.env value reaches the container.
+const RESTARTABLE = new Set(['running', 'degraded', 'crash_loop']);
 // Statuses of a container whose log stream is worth following. A stopped
 // container (or a finished batch job) answers the stream with its tail and
 // ends it at once, which would reopen it every 2 seconds. "stopping" is followed
 // too: the switch sets it at once, and the container's last lines are written
-// while it shuts down. "restarting" (a crash loop) is not: its stream ends at
-// once each time, so the card would reopen it every 2 seconds.
+// while it shuts down. "restarting" is not: the stream of a restarting container
+// ends at once, so the card would reopen it every 2 seconds. A "crash_loop" is
+// followed only while its container runs (it has an uptime then), as a slow
+// model load can for minutes before it dies.
 const FOLLOWABLE = new Set(['running', 'starting', 'degraded', 'stopping']);
 // It serves this page and cannot recreate itself (409 from restart-service).
 const SELF = 'loadout-manager';
@@ -43,6 +48,13 @@ const EXPORT_OPTIONS = [
 ];
 
 function ServiceCardExpanded({ service, serviceName }) {
+  const [announcement, watch] = useStreamAnnouncement();
+  const { refreshServices } = useApp();
+  // For the stream's callback: a new poll must not reopen the stream.
+  const statusRef = useRef(service.status);
+  useEffect(() => {
+    statusRef.current = service.status;
+  }, [service.status]);
   const [logs, setLogs] = useState(null);
   const [logsError, setLogsError] = useState(null);
   // null until the stream first opens (or when the card does not follow one),
@@ -55,11 +67,13 @@ function ServiceCardExpanded({ service, serviceName }) {
   const hasContainer = Boolean(service.image);
   // Follow the stream only while the container is up; the effect runs again
   // (a fresh backfill, then the stream) when it comes back.
-  const follow = hasContainer && FOLLOWABLE.has(service.status);
+  const follow = hasContainer && (FOLLOWABLE.has(service.status)
+    || (service.status === 'crash_loop' && service.uptime_seconds > 0));
 
   useEffect(() => {
     let cancelled = false;
     let stopStream = null;
+    const news = watch(() => STREAMING.has(statusRef.current));
 
     const backfillThenStream = async () => {
       // Backfill the last 100 lines so the panel is populated immediately,
@@ -104,7 +118,10 @@ function ServiceCardExpanded({ service, serviceName }) {
         shown: backfilled,
         // { seq, text } lines: each keeps its key as the window slides (#287).
         onLine: (line) => setLogs((prev) => appendLines(prev || [], [line], MAX_LOG_LINES)),
-        onStatus: setStreamStatus,
+        onStatus: (next) => {
+          setStreamStatus(next);
+          news.onStatus(next);
+        },
       });
     };
 
@@ -113,9 +130,10 @@ function ServiceCardExpanded({ service, serviceName }) {
     return () => {
       cancelled = true;
       setStreamStatus(null);
+      news.stop();
       if (stopStream) stopStream();
     };
-  }, [serviceName, hasContainer, follow]);
+  }, [serviceName, hasContainer, follow, watch]);
 
   // Pull a deeper tail than the panel shows and hand it to the browser as a
   // file. The inline view is capped at 500 lines; an export is for the cases
@@ -139,6 +157,13 @@ function ServiceCardExpanded({ service, serviceName }) {
     if (hours > 0) return `${hours}h ${minutes}m`;
     return `${minutes}m`;
   };
+
+  // Silent about a stream that ends because its service is being stopped or has
+  // stopped (a finished job): the line in the header says it is not followed.
+  const { news } = useConfirmedStreamNews(announcement, {
+    expected: follow && service.status !== 'stopping',
+    refresh: refreshServices,
+  });
 
   return (
     <div className="service-card-expanded">
@@ -209,6 +234,9 @@ function ServiceCardExpanded({ service, serviceName }) {
           // `logs` is null until the first answer.
           <div className="logs-empty">{logs ? 'No logs available' : 'Loading logs…'}</div>
         )}
+        {/* Not the header: the export controls are in it. */}
+        {/* Named: several cards can be open. */}
+        <LiveStatus className="visually-hidden">{news && `${serviceName}: ${news}`}</LiveStatus>
       </div>
     </div>
   );
@@ -241,7 +269,8 @@ function ServiceCardInner({
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
   const isBatch = BATCH_SERVICES.has(serviceName);
   // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
-  const startRefused = Boolean(service.disabled_reason) && service.status !== 'running';
+  const switchedOn = isSwitchedOn(service.status);
+  const startRefused = Boolean(service.disabled_reason) && !switchedOn;
   // Off on purpose (container not in use): shown gray, without an Open button.
   const optedOut = isOptedOut(service);
   // Shown as text on the card: a disabled toggle takes no focus and a title is mouse only.
@@ -405,7 +434,7 @@ function ServiceCardInner({
               </Btn>
             )}
             <Toggle
-              checked={service.status === 'running'}
+              checked={switchedOn}
               disabled={toggling || restarting || startRefused}
               keepFocus={toggling || holdFocus}
               busy={toggling}

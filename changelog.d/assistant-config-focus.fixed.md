@@ -1,0 +1,1 @@
+- Creating or deleting a config in the loadout assistant's Configs editor no longer drops the keyboard focus to the top of the page: after Create it is on the new config's Save button, after Delete on the "Saved config" picker.
