@@ -122,9 +122,12 @@ reads it from the repository. Add the custom endpoint under Manage Models, then 
 `Workstation vLLM` entry into your own `chatLanguageModels.json` in VS Code.
 
 **OpenHands.** `docker/compose.codegen.yml` defaults to `LLM_MODEL=openai/kovati-chat` and
-`LLM_BASE_URL=http://loadout-manager:8801/v1`. OpenHands keeps its own saved settings
-after the first start; `bash scripts/deploy-phase11.sh` syncs model and base URL into
-them. With a key, set it once in OpenHands' settings (LLM → API key).
+`LLM_BASE_URL=http://loadout-manager:8801/v1`, but OpenHands (0.59) uses its own saved
+settings and does not fill them in from these. On a new install it has none and starts
+no conversation: open it and save the settings once (Settings → LLM, base URL under
+Advanced), or save anything and run `bash scripts/deploy-phase11.sh`. From then on
+the script syncs model and base URL into them. With a key, set it once in OpenHands'
+settings (LLM → API key).
 The default `LLM_MAX_INPUT_TOKENS` (229,376) fits the default loadout's 262,144-token
 window; a loadout with a smaller window rejects longer prompts.
 
