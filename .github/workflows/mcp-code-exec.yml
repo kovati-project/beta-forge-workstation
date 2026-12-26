@@ -70,6 +70,7 @@ jobs:
             docker/mcp/fetch/tests docker/mcp/code-exec/tests/test_auth.py \
             docker/mcp/code-exec/tests/test_sweep.py docker/mcp/code-exec/tests/test_run_limits.py \
             docker/mcp/code-exec/tests/test_launcher.py docker/mcp/code-exec/tests/test_settings.py \
+            docker/mcp/code-exec/tests/test_sandbox.py \
             docker/mcp/browser/tests/test_browser_auth_proxy.py docker/mcp/browser/tests/test_browser_egress_proxy.py \
             docker/mcp/filesystem/tests
 
