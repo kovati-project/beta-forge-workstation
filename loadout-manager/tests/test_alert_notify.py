@@ -269,6 +269,31 @@ def test_discord_content_is_cut_to_the_message_limit(notify):
     assert len(content) == notify.mod.DISCORD_LIMIT and content.endswith("\u2026")
 
 
+RUNBOOK = "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuhightemperature"
+
+
+def test_text_links_the_runbook_of_a_firing_alert(notify):
+    alert = _alert()
+    alert["annotations"]["runbook_url"] = RUNBOOK
+    assert notify.mod.build_text([alert]).splitlines() == [
+        "FIRING critical: GPUHighTemperature (gpu 0)",
+        "  GPU 0 temperature 91C",
+        f"  runbook: {RUNBOOK}",
+    ]
+    assert f"runbook: {RUNBOOK}" in notify.mod.build_discord([alert])["content"]
+
+
+@pytest.mark.parametrize("status,url", [
+    ("resolved", RUNBOOK),                      # nothing left to do
+    ("firing", ""),                             # a rule without the annotation
+    ("firing", "javascript:alert(1)"),          # only web links are passed on
+])
+def test_text_has_no_runbook_line_when_none_applies(notify, status, url):
+    alert = _alert(status=status)
+    alert["annotations"]["runbook_url"] = url
+    assert "runbook" not in notify.mod.build_text([alert])
+
+
 def test_channels_endpoint_masks_a_discord_url(notify, monkeypatch):
     monkeypatch.setenv("ALERT_WEBHOOK_URL", DISCORD_URL)
     r = notify.client.get("/api/alerts/channels")
