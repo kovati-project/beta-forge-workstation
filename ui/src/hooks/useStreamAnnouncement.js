@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 // What a screen reader hears about a followed log stream. A stream has to stay
 // live this long to count: the one of a stopped container opens, sends its last
@@ -43,4 +43,40 @@ export function useStreamAnnouncement() {
   }, []);
 
   return [announcement, watch];
+}
+
+// For a panel whose stream also ends on purpose (a stop, a finished job), on
+// top of useStreamAnnouncement: a loss is only said once the service list has
+// been asked for again and `expected`, worked out from that answer, is still
+// true. `refresh()` asks and resolves when the answer is in (refreshServices,
+// which shares one request between callers); it is called once per loss, not per
+// retry. `checked`: it has answered for the loss that is going on. `lost`: that
+// loss is real. `news` is the text to announce: "live again" only after a loss
+// that was said here.
+export function useConfirmedStreamNews(announcement, { expected, refresh }) {
+  const dropped = announcement === LOST_TEXT; // until it has been live a while
+  const [answered, setAnswered] = useState(false);
+  useEffect(() => {
+    if (!dropped) return undefined;
+    let cancelled = false;
+    refresh().then(() => {
+      if (!cancelled) setAnswered(true);
+    });
+    return () => {
+      cancelled = true;
+      setAnswered(false);
+    };
+  }, [dropped, refresh]);
+  const checked = dropped && answered;
+  const lost = checked && expected;
+
+  const [said, setSaid] = useState(false); // of the last loss
+  if (lost && !said) setSaid(true);
+  // A new stream, or a new loss not yet judged.
+  if (said && (announcement === '' || (dropped && !answered))) setSaid(false);
+
+  let news = '';
+  if (lost) news = LOST_TEXT;
+  else if (announcement === BACK_TEXT && said) news = BACK_TEXT;
+  return { checked, lost, news };
 }

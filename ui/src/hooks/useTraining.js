@@ -9,10 +9,11 @@ const NO_LINES = { lines: [], total: 0 };
 // `firstSeq` (the sequence number of lines[0], so a line's React key can be
 // firstSeq + index and stays put as the window slides), `error` while
 // disconnected, `announcement` for a screen reader (useStreamAnnouncement: a
-// loss is said once, however often the stream flaps), and `containerRef` for the element to keep scrolled to the
-// bottom (unless autoScrollRef.current is false). The lines start over when
-// the service changes; a dropped stream reconnects after a back-off (2 s ... 30 s)
-// and the replayed tail is not shown twice (#287).
+// loss is said once, however often the stream flaps), and `containerRef` for
+// the element to keep scrolled to the bottom (unless autoScrollRef.current is
+// false). The lines start over when the service changes; a dropped stream
+// reconnects after a back-off (2 s ... 30 s) and the replayed tail is not shown
+// twice (#287).
 export function useLogStream(serviceName) {
   // Tagged with the service it belongs to: lines of the previous service are
   // never shown for the new one.

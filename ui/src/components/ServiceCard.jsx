@@ -13,7 +13,8 @@ import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES, BATCH_HI
 import { appendLines, followLogStream } from '../utils/logTail';
 import { downloadServiceLogs } from '../utils/logDownload';
 import { errorDetail } from '../utils/apiErrors';
-import { STREAMING, useStreamAnnouncement } from '../hooks/useStreamAnnouncement';
+import { STREAMING, useConfirmedStreamNews, useStreamAnnouncement } from '../hooks/useStreamAnnouncement';
+import { useApp } from '../context/useApp';
 import {
   TOOLS_RESTART, isPageActionRunning, pageActionProgress, pageActionsSnapshot, subscribeServiceProgress,
 } from '../utils/serviceActions';
@@ -45,6 +46,7 @@ const EXPORT_OPTIONS = [
 
 function ServiceCardExpanded({ service, serviceName }) {
   const [announcement, watch] = useStreamAnnouncement();
+  const { refreshServices } = useApp();
   // For the stream's callback: a new poll must not reopen the stream.
   const statusRef = useRef(service.status);
   useEffect(() => {
@@ -152,6 +154,13 @@ function ServiceCardExpanded({ service, serviceName }) {
     return `${minutes}m`;
   };
 
+  // Silent about a stream that ends because its service is being stopped or has
+  // stopped (a finished job): the line in the header says it is not followed.
+  const { news } = useConfirmedStreamNews(announcement, {
+    expected: service.status !== 'stopping',
+    refresh: refreshServices,
+  });
+
   return (
     <div className="service-card-expanded">
       <div className="expanded-row">
@@ -222,7 +231,8 @@ function ServiceCardExpanded({ service, serviceName }) {
           <div className="logs-empty">{logs ? 'No logs available' : 'Loading logs…'}</div>
         )}
         {/* Not the header: the export controls are in it. */}
-        <LiveStatus className="visually-hidden">{announcement}</LiveStatus>
+        {/* Named: several cards can be open. */}
+        <LiveStatus className="visually-hidden">{news && `${serviceName}: ${news}`}</LiveStatus>
       </div>
     </div>
   );
