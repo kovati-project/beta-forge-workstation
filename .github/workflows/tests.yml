@@ -42,7 +42,9 @@ jobs:
       # This run also records coverage (#682; pytest-reverse runs the same tests
       # without it). The floor is checked in the next step, so that a failed test
       # and a drop in coverage show up apart.
-      - run: python -m pytest -q -rxXs --cov --cov-report= --cov-fail-under=0
+      # Four processes (pytest-xdist), one for each CPU of the runner, because
+      # measuring slows the tests down. pytest-reverse stays in one process.
+      - run: python -m pytest -q -rxXs -n 4 --cov --cov-report= --cov-fail-under=0
         working-directory: loadout-manager
       - name: coverage report and floor
         id: coverage
