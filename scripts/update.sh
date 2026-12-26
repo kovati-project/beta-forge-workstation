@@ -8,14 +8,28 @@
 # changes.
 #
 # Detects what changed and only rebuilds what's necessary:
-#   UI / Python changed  → rebuild Docker image + restart loadout-manager
+#   UI changed, or loadout-manager (code, Dockerfile, requirements.txt), VERSION or
+#     compose.loadout.yml  → deploy-ui.sh: rebuild the image + restart loadout-manager
+#     (tests, docs, requirements-dev and the lock tools rebuild nothing)
 #   Compose files changed → pull + up -d for the NON-GPU services that already
 #                           exist; GPU services are never started or recreated.
 #                           A stopped service that start-all.sh does not start
 #                           (e.g. Dify without DIFY_AT_BOOT=true) is pulled but
 #                           left stopped, except a database or Redis that an
 #                           applied long-running service depends on
-#   Scripts changed       → logged (takes effect on next run)
+#   docker/mcp changed    → the images of the MCP servers that have a container are
+#     built (`up` does not rebuild a tag that exists), then compose.agentic.yml is
+#     applied; docker/minio likewise for compose.storage.yml
+#   A single mounted file → its container is restarted if it is running:
+#     docker/piper-openai/piper_openai.py (piper-openai),
+#     configs/openhands/security-options.py (openhands),
+#     configs/dify/ssrf-proxy/squid.conf (dify-ssrf-proxy). configs/nccl/nccl.conf
+#     is mounted into GPU services: treated like compose.inference.yml (below)
+#   Copies made of repo files → only reported, with what to run, also in the summary:
+#     Caddyfile.security (/data/caddy/Caddyfile), the systemd unit template,
+#     the SearXNG and init.sql templates, the Open WebUI pipe (mcp-pipe.py)
+#   Read each time they are used → nothing to do: scripts, Authentik blueprints,
+#     kohya and axolotl configs
 #   Monitoring configs    → compose.monitoring.yml is applied, then each running
 #     (configs/prometheus,  service whose config changed is told: SIGHUP for
 #      alertmanager, dcgm,  Prometheus (after promtool accepts it), /-/reload for
@@ -137,6 +151,7 @@ warn_stale_unit() {
 print_manual() {
     warn_stale_unit
     print_database_notes
+    print_notices
 }
 
 # ── Monitoring configs (#401) ─────────────────────────────────────────────────
@@ -191,6 +206,29 @@ reload_monitoring() {
         log "DCGM counters changed: restarting dcgm-exporter..."
         docker restart dcgm-exporter >/dev/null || fail "dcgm-exporter: restart failed"
     fi
+}
+
+# ── Single files mounted into one container ──────────────────────────────────
+# git replaces a changed file by a new one, so the mount shows the old one until
+# the container is restarted. The services here are named like their containers.
+restart_changed() {
+    local entry file svc running
+    for entry in "${MOUNT_CHANGED[@]}"; do
+        read -r file svc <<< "$entry"
+        if ! running=$(docker ps --format '{{.Names}}'); then
+            fail "$svc: not restarted: docker ps failed"
+            continue
+        fi
+        # a stopped one stays stopped (it reads the new file when it is started);
+        # one this run recreated has the new file already
+        grep -qx -- "$svc" <<< "$running" && same_container "$svc" || continue
+        log "$svc: its mounted file changed: restarting..."
+        if ! docker restart "$svc" >/dev/null; then
+            fail "$svc: restart failed"
+            # it may be stopped now: recorded, so that the retry starts it again
+            remember "$file" "$svc" || warn "$svc: could not record it in $RUN_FILE; check that it runs"
+        fi
+    done
 }
 
 # ── 1. Pull latest code ───────────────────────────────────────────────────────
@@ -307,13 +345,39 @@ UI_CHANGED=false
 PYTHON_CHANGED=false
 COMPOSE_CHANGED=""   # space-separated list of changed compose file basenames
 add_compose() { [[ " $COMPOSE_CHANGED " == *" $1 "* ]] || COMPOSE_CHANGED="$COMPOSE_CHANGED $1"; }
+MCP_CHANGED=false
+MOUNT_CHANGED=()   # "<compose file> <service>" with a changed single-file mount
+CADDY_CHANGED=false UNIT_CHANGED=false SEARXNG_CHANGED=false INITSQL_CHANGED=false PIPE_CHANGED=false
 
 while IFS= read -r f; do
     [[ -z "$f" ]] && continue
+    # loadout-manager/tests/test_update_paths.py runs this loop: every file a service
+    # mounts or is built from must change a *_CHANGED here or be listed there.
     case "$f" in
+        # Tests, docs, dev requirements and lock tools are in no image and no service
+        # reads them. These arms come first: `*` also matches `/`.
+        ui/tests/*|ui/tools/*|ui/*.md|ui/eslint.config.js|ui/.gitignore) ;;
+        loadout-manager/tests/*|loadout-manager/*.md|loadout-manager/pytest.ini|loadout-manager/.coveragerc) ;;
+        loadout-manager/lock.sh|loadout-manager/requirements.in|loadout-manager/requirements-*) ;;
+        docker/mcp/tests/*|docker/mcp/*/tests/*|docker/mcp/*.md|docker/mcp/*.in) ;;
+        docker/mcp/.coveragerc|docker/mcp/lock.sh|docker/mcp/requirements-ci.txt) ;;
+        # copies of these are in use elsewhere: reported below
+        configs/caddy/Caddyfile.security)      CADDY_CHANGED=true ;;
+        configs/systemd/*)                     UNIT_CHANGED=true ;;
+        configs/searxng/settings.yml.template) SEARXNG_CHANGED=true ;;
+        configs/postgres/init.sql.template)    INITSQL_CHANGED=true ;;
+        configs/open-webui/mcp-pipe.py)        PIPE_CHANGED=true ;;
+        # single files mounted into a container (restart_changed), or into GPU services
+        docker/piper-openai/piper_openai.py)   MOUNT_CHANGED+=("compose.voice.yml piper-openai") ;;
+        configs/openhands/security-options.py) MOUNT_CHANGED+=("compose.codegen.yml openhands") ;;
+        configs/dify/ssrf-proxy/squid.conf)    MOUNT_CHANGED+=("compose.agentic.yml dify-ssrf-proxy") ;;
+        configs/nccl/nccl.conf)                add_compose compose.inference.yml ;;
+        docker/mcp/*)             MCP_CHANGED=true; add_compose compose.agentic.yml ;;
         ui/*)                     UI_CHANGED=true ;;
-        loadout-manager/*.py|loadout-manager/*.yaml|loadout-manager/*.yml)
-                                  PYTHON_CHANGED=true ;;
+        # The code is mounted and the image holds the packages; VERSION is a mounted
+        # file, and only deploy-ui.sh applies compose.loadout.yml.
+        loadout-manager/*|VERSION) PYTHON_CHANGED=true ;;
+        docker/compose.loadout.yml) PYTHON_CHANGED=true; add_compose compose.loadout.yml ;;
         docker/compose.*)         add_compose "$(basename "$f")" ;;
         docker/minio/*)
             # MinIO image is built locally (docker/minio/Dockerfile)
@@ -333,6 +397,35 @@ if [[ -f "$RUN_FILE" && -r "$RUN_FILE" && -s "$RUN_FILE" ]]; then
     warn "The last run did not finish every stack; what was running then (in $RUN_FILE) is started again"
     while read -r f _; do [[ -z "$f" ]] || add_compose "$f"; done < "$RUN_FILE"
 fi
+
+# ── Copies of repo files: the operator applies these ─────────────────────────
+NOTICES=()
+notice() { NOTICES+=("$1"); warn "$1"; }
+CADDYFILE="${CADDYFILE:-/data/caddy/Caddyfile}"   # as in start-all.sh
+# Only reported while a deployed copy differs: update.sh never writes or reloads it.
+# Not with CADDY_ENABLED=false: phase 13 would start the Caddy the host switched off.
+if $CADDY_CHANGED && ! caddy_disabled && [[ -f "$CADDYFILE" ]] && ! cmp -s configs/caddy/Caddyfile.security "$CADDYFILE"; then
+    notice "configs/caddy/Caddyfile.security changed and $CADDYFILE differs from it (look for local edits first: sudo diff $CADDYFILE configs/caddy/Caddyfile.security). Apply: sudo bash scripts/deploy-phase13.sh (validates it, saves the old file, copies and reloads; also re-runs the rest of phase 13)"
+fi
+if $UNIT_CHANGED && [[ -e "${SYSTEMD_UNIT_FILE:-/etc/systemd/system/ai-workstation.service}" ]]; then
+    notice "configs/systemd/ai-workstation.service.in changed; the installed unit is not rewritten. Apply: sudo bash scripts/setup-systemd-service.sh (it also reinstalls the backup timer: pass BACKUP_ONCALENDAR / BACKUP_MODE again if you changed them)"
+fi
+if $SEARXNG_CHANGED && [[ -e configs/searxng/settings.yml ]]; then
+    notice "configs/searxng/settings.yml.template changed; settings.yml is not re-rendered. Apply (keeps the key, drops other edits of settings.yml): bash scripts/init-secrets.sh --render-searxng && docker restart searxng"
+fi
+if $INITSQL_CHANGED && [[ -e configs/postgres/init.sql ]]; then
+    notice "configs/postgres/init.sql.template changed; postgres runs init.sql only on an empty data directory. Apply what is new to the running database by hand (git diff $(git rev-parse --short "$FROM") $(git rev-parse --short "$AFTER") -- configs/postgres/init.sql.template), and re-render the file: bash scripts/init-secrets.sh --render-postgres-init --force"
+fi
+if $PIPE_CHANGED; then
+    notice "configs/open-webui/mcp-pipe.py changed; Open WebUI keeps its own copy. Apply: paste the file over the installed pipe (Admin Panel -> Functions; docs/runbooks/mcp-client-access.md)"
+fi
+print_notices() {
+    local n
+    [[ ${#NOTICES[@]} -gt 0 ]] || return 0
+    warn "Changed, but not applied by this script:"
+    for n in "${NOTICES[@]}"; do warn "  $n"; done
+    echo ""
+}
 
 # ── 3. Pre-flight: ghcr.io login ─────────────────────────────────────────────
 if [[ -n "$(env_file_value "$REPO_ROOT/docker/.env" GHCR_TOKEN)" ]]; then
@@ -421,7 +514,7 @@ if $UI_CHANGED || $PYTHON_CHANGED; then
     elif $UI_CHANGED; then
         log "UI changed — rebuilding..."
     else
-        log "Python changed — rebuilding container..."
+        log "loadout-manager changed — rebuilding container..."
     fi
 
     bash "$SCRIPT_DIR/deploy-ui.sh" || fail "UI / loadout-manager rebuild failed (scripts/deploy-ui.sh)"
@@ -518,6 +611,8 @@ forget() {
     rm -f "$RUN_FILE.tmp" 2>/dev/null || true
     warn "could not update $RUN_FILE; it still lists $1, so a retry would start those services again"
 }
+
+for entry in "${MOUNT_CHANGED[@]}"; do ID_BEFORE[${entry#* }]=$(container_id "${entry#* }"); done
 
 if [[ -n "$COMPOSE_CHANGED" ]]; then
     log "Compose files changed:$COMPOSE_CHANGED"
@@ -670,6 +765,17 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             || fail "$compose_file: image pull failed (${present[*]})"
 
         log "Applying $compose_file (${present[*]})..."
+        # The MCP servers are built from docker/mcp, and `up` does not rebuild an image
+        # whose tag exists. Stopped ones too, or a later `up` would run the old image.
+        if [[ "$compose_file" == compose.agentic.yml ]] && $MCP_CHANGED; then
+            mcp=()
+            for svc in $existing; do [[ "$svc" != mcp-* ]] || mcp+=("$svc"); done
+            if [[ ${#mcp[@]} -gt 0 ]]; then
+                log "Building the MCP server images (${mcp[*]})..."
+                docker compose -f "$full" build "${mcp[@]}" \
+                    || fail "$compose_file: MCP image build failed (${mcp[*]})"
+            fi
+        fi
         if [[ "$compose_file" == compose.storage.yml ]]; then
             log "Building MinIO image from source (cached after the first build)..."
             docker compose -f "$full" build minio || fail "$compose_file: MinIO image build failed"
@@ -733,8 +839,9 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         if [[ ${#targets[@]} -gt 0 ]]; then
             case "$compose_file" in
                 compose.agentic.yml)
-                    # Force-recreate n8n in case its image changed
-                    if [[ " ${targets[*]} " == *" n8n "* ]]; then
+                    # Force-recreate n8n in case its image changed (not when the stack
+                    # is applied only for a file of another service)
+                    if [[ " ${targets[*]} " == *" n8n "* ]] && grep -qx docker/compose.agentic.yml <<< "$CHANGED"; then
                         docker compose -f "$full" up -d --force-recreate --no-deps n8n \
                             || fail "$compose_file: n8n recreate failed"
                     fi
@@ -786,6 +893,7 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
 else
     log "No compose files changed"
 fi
+restart_changed
 
 # ── 7. Summary ────────────────────────────────────────────────────────────────
 echo ""

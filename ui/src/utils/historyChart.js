@@ -50,9 +50,9 @@ export function tabFromParam(param) {
 
 // Live-value limits used by the Hotspots panel. The history API sends its own
 // thresholds with each series; these are the same numbers for the live view
-// (configs/prometheus/alerts.yml: GPUHighTemperature, GPUCriticalTemperature;
-// power is the RTX A5500's 230 W limit, there is no power alert).
-export const GPU_LIMITS = { tempWarn: 83, tempCrit: 90, powerLimit: 230 };
+// (configs/prometheus/alerts.yml: GPUHighTemperature, GPUCriticalTemperature).
+// The power limit is not fixed: /api/metrics/gpu sends each card's own.
+export const GPU_LIMITS = { tempWarn: 83, tempCrit: 90 };
 
 // ── chart geometry ──────────────────────────────────────────────────────────
 
@@ -67,7 +67,7 @@ export function niceCeil(v) {
 }
 
 // Y axis from 0 to a nice ceiling that holds the data, `floor` (a minimum top,
-// e.g. 100 for percent or 24 for VRAM) and every threshold line.
+// e.g. 100 for percent or a card's VRAM) and every threshold line.
 export function yDomain(seriesMap, thresholds = [], floor = 0) {
   let max = floor;
   for (const points of Object.values(seriesMap || {})) {

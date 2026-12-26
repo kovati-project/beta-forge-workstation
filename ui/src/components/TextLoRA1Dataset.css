@@ -178,3 +178,11 @@
   outline: 2px solid var(--cyan);
   outline-offset: 2px;
 }
+
+/* Phones: the folder path on a source button breaks instead of spilling out. */
+@media (max-width: 600px) {
+  .dataset-mode-tabs .mode-tab {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}

@@ -54,6 +54,11 @@
   padding: 2px 4px;
 }
 
+/* In a narrow card the label wraps before the badge instead of running under it. */
+.gpu-card-bridge-badge + .gpu-card-header .gpu-card-label {
+  padding-right: 52px;
+}
+
 .gpu-card-header {
   display: flex;
   flex-direction: column;

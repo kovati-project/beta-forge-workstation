@@ -93,6 +93,7 @@ export function status({ now = Date.now() } = {}) {
       vram_total_gb: 24,
       vram_free_gb: Math.round((24 - g.vram_used_gb) * 10) / 10,
       power_w: g.power_w,
+      power_limit_w: 230,
       bus_id: `0000:${i + 1}1:00.0`,
       nvlink_bridge: g.bridge,
       claimed_by_profile: i < 3 ? 'inference-4gpu' : null,
@@ -232,7 +233,7 @@ export function metricsGpu() {
   GPU_ROWS.forEach((g, i) => {
     out[`GPU${i}`] = {
       vram_used_gb: g.vram_used_gb, vram_total_gb: 24, utilization: g.utilization_pct,
-      temp: g.temp_c, power_w: g.power_w, active: g.utilization_pct > 5 || g.vram_used_gb > 2,
+      temp: g.temp_c, power_w: g.power_w, power_limit_w: 230, active: g.utilization_pct > 5 || g.vram_used_gb > 2,
     };
   });
   return out;
@@ -241,7 +242,7 @@ export function metricsGpu() {
 export function metricsGpuNvmlDown() {
   const out = { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' };
   for (let i = 0; i < 4; i++) {
-    out[`GPU${i}`] = { vram_used_gb: null, vram_total_gb: null, utilization: null, temp: null, power_w: null, active: false };
+    out[`GPU${i}`] = { vram_used_gb: null, vram_total_gb: null, utilization: null, temp: null, power_w: null, power_limit_w: null, active: false };
   }
   return out;
 }

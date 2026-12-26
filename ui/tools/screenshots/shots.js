@@ -2,9 +2,35 @@
 // `route` is the hash route, `mode` the mock API mode (tools/mock-api), `overrides`
 // replaces single endpoints, `click` (a CSS selector) is clicked before the shot,
 // `steps` ([{ click } | { select, value }]) are done in order after that.
+import { sse } from '../mock-api/index.js';
+
 const incompleteSetup = {
   'GET /api/setup/status': () => ({ complete: false, source: 'none', flag_path: '/data/.setup-complete' }),
 };
+
+// The wizard's later steps. The mock's image pull fails at step 5, so here the
+// pull and the checks succeed.
+const setupThatSucceeds = {
+  ...incompleteSetup,
+  'POST /api/setup/provision': () => sse(['Progress: 7/7', '\u2713 All images provisioned']),
+  'POST /api/setup/validate': () => sse(['\u2713 Docker daemon', 'Progress: 3/3', '\u2713 Validation complete']),
+};
+const next = { click: '.setup-wizard-main .btn-primary' };
+// What gets from each step to the one after it, from step 1 on.
+const toNextStep = [
+  [next],
+  [next],
+  [{ click: '.setup-wizard-main input[type="checkbox"]' }, next],
+  [next, next],
+  [next],
+  [next],
+];
+const laterSetupSteps = toNextStep.map((_, i) => ({
+  name: `setup-step${i + 2}`,
+  route: '/setup',
+  overrides: setupThatSucceeds,
+  steps: toNextStep.slice(0, i + 1).flat(),
+}));
 
 export const SHOTS = [
   { name: 'dashboard', route: '/dashboard' },
@@ -35,6 +61,7 @@ export const SHOTS = [
   { name: 'admin', route: '/admin' },
   { name: 'settings', route: '/settings' },
   { name: 'setup', route: '/setup', overrides: incompleteSetup },
+  ...laterSetupSteps,
   { name: 'help', route: '/help' },
   { name: 'not-found', route: '/no-such-page' },
   // states
