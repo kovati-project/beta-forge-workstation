@@ -27,7 +27,7 @@ export function PlatformSetupSection({ isAppliance }) {
   const [loading, setLoading] = useState(true);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState(null);
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
 
   const handleRerun = async () => {
     if (resetting) return;
@@ -44,6 +44,7 @@ export function PlatformSetupSection({ isAppliance }) {
     } catch (error) {
       console.error('Failed to reset the setup wizard:', error);
       setResetError(error.message);
+      notifyIfGone(`Could not re-open the setup wizard: ${error.message}`, { kind: 'error' });
       setResetting(false);
     }
   };

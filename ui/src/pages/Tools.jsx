@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo } from 'react';
 import { useApp } from '../context/useApp';
+import { useDialogs } from '../hooks/useDialogs';
 import { ServiceGroup } from '../components/ServiceGroup';
 import { ServicesNotice } from '../components/ServicesNotice';
 import { LiveStatus } from '../components/LiveStatus';
@@ -18,6 +19,7 @@ export function Tools() {
   // never throws: a failed poll keeps the list and records why.
   const { state, refreshServices, serviceActionStarted, serviceActionEnded } = useApp();
   const [error, setError] = useState(null);  // { text, busy }
+  const { notifyIfGone } = useDialogs();
   // Restart outcomes, oldest first: { id, name, tone: 'ok' | 'warn' | 'fail', text,
   // alert }. One per service (its latest), so a restart of one service never hides
   // how another went, also when several finished while the page was not shown.
@@ -81,7 +83,10 @@ export function Tools() {
         setError(null);
       } catch (err) {
         const busy = busyText(err, serviceName);
-        setError({ text: busy || `Error ${action}ing ${serviceName}: ${err.message}`, busy: Boolean(busy) });
+        const text = busy || `Error ${shouldStart ? 'starting' : 'stopping'} ${serviceName}: ${err.message}`;
+        setError({ text, busy: Boolean(busy) });
+        // A start or stop can take minutes: say it after a page change too.
+        notifyIfGone(text, { kind: busy ? 'warning' : 'error' });
       } finally {
         // Back to what the server says: fetch the list, then drop the pending
         // status (either way, so a failed action is never stuck on "starting").
@@ -89,7 +94,7 @@ export function Tools() {
         serviceActionEnded(serviceName);
       }
     }),
-    [serviceActionStarted, serviceActionEnded, refreshServices]
+    [serviceActionStarted, serviceActionEnded, refreshServices, notifyIfGone]
   );
 
   const { groups, count: totalServices } = useMemo(() => displayGroups(state.services), [state.services]);
