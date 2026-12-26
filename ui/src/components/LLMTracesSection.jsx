@@ -239,12 +239,6 @@ export function LLMTracesSection() {
                   <span className="trace-name" title={trace.name ? `Name: ${trace.name}` : 'Name'}>
                     {trace.name || '—'}
                   </span>
-                  <span className="tokens" title="Prompt tokens">
-                    {trace.prompt_tokens?.toLocaleString() ?? '—'} in
-                  </span>
-                  <span className="tokens" title="Completion tokens">
-                    {trace.completion_tokens?.toLocaleString() ?? '—'} out
-                  </span>
                   <span className={timed ? `latency latency-${latencyColor.slice(2)}` : 'latency'}>
                     {timed ? `${trace.latency.toFixed(2)}s${trace.latency > 5 ? ' ⚠' : ''}` : '—'}
                   </span>

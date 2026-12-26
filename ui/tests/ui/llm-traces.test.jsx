@@ -158,12 +158,13 @@ describe('a trace row', () => {
     expect(con.unexpected()).toEqual([]);
   });
 
-  it('shows its name and number of scores; the token counts Langfuse does not list are dashes', async () => {
+  it('shows time, name, latency and number of scores, and no token columns', async () => {
     const { container } = await open(list(trace('a', { scores: ['s1', 's2', 's3'] })));
     const [row] = rows(container);
+    expect([...row.children].map((el) => el.classList[0]))
+      .toEqual(['toggle', 'time', 'trace-name', 'latency', 'trace-scores']);
     expect(row.querySelector('.trace-name').textContent).toBe('name-a');
-    expect([...row.querySelectorAll('.tokens, .trace-scores')].map((el) => el.textContent))
-      .toEqual(['— in', '— out', '3 scores']);
+    expect(row.querySelector('.trace-scores').textContent).toBe('3 scores');
     expect(row.querySelector('.trace-scores').title).toBe('Scores');
   });
 

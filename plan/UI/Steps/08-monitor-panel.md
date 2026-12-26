@@ -217,7 +217,7 @@ Source: `GET /api/traces` (Langfuse API proxied, paginated).
 │ [Load More]                                 Showing 4 of 248    │
 └──────────────────────────────────────────────────────────────────┘
 ```
-**[Built]** Traces tab, `ui/src/components/LLMTracesSection.jsx`: time, name, prompt and completion tokens, latency, number of scores. **[Changed]** Langfuse's list of traces has no model, score value or token counts: the name takes the model's place, and the token columns show a dash.
+**[Built]** Traces tab, `ui/src/components/LLMTracesSection.jsx`: time, name, latency, number of scores. **[Changed]** Langfuse's list of traces has no model, score value or token counts: the name takes the model's place, and there are no token columns.
 
 **[Not built]** "Load More": the list shows one page and "Showing N traces". No issue.
 

@@ -2,6 +2,8 @@
 
 import logging
 import os
+import re
+from datetime import date
 from typing import Callable, Dict, List, Optional, Tuple
 import httpx
 from fastapi import APIRouter, HTTPException, Query
@@ -40,6 +42,18 @@ MAX_SCAN_PAGES = 20
 _NO_SUCH_FILTER = (
     "The model and status filters are not supported: Langfuse's traces have neither. "
     "Filter with name=<the exact trace name> instead."
+)
+
+# Langfuse's fromTimestamp and toTimestamp are zod's
+# string().datetime({ offset: true }). zod releases differ in the offsets and
+# hours they take, so this takes what any of them does: what is refused here,
+# Langfuse or its database would refuse.
+_DATETIME = re.compile(
+    r"\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-4]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)",
+    re.ASCII)
+_DATETIME_HELP = (
+    "must be a full date and time with an offset, such as 2026-06-01T00:00:00Z or "
+    "2026-06-01T00:00:00+02:00 (in a URL, write + as %2B)"
 )
 
 _KEYS_HELP = (
@@ -93,6 +107,16 @@ def _read_page(resp: httpx.Response):
     return traces, meta if isinstance(meta, dict) else {}
 
 
+def _is_datetime(value: str) -> bool:
+    if not _DATETIME.fullmatch(value):
+        return False
+    try:
+        date.fromisoformat(value[:10])      # not 2026-02-30
+    except ValueError:
+        return False
+    return True
+
+
 def _latency(trace: Dict) -> float:
     value = trace.get("latency")
     return value if isinstance(value, (int, float)) else 0
@@ -142,10 +166,14 @@ async def get_traces(
                                 description="Only traces of exactly this name"),
     min_latency: Optional[float] = None,
     max_latency: Optional[float] = None,
-    start_date: Optional[str] = Query(default=None, max_length=limits.MAX_ID,
-                                      description="ISO8601 date, e.g. 2026-06-01"),
-    end_date: Optional[str] = Query(default=None, max_length=limits.MAX_ID,
-                                    description="ISO8601 date, e.g. 2026-06-06"),
+    start_date: Optional[str] = Query(
+        default=None, max_length=limits.MAX_ID,
+        description="Traces from this time on: ISO8601 date and time with offset, "
+                    "e.g. 2026-06-01T00:00:00Z"),
+    end_date: Optional[str] = Query(
+        default=None, max_length=limits.MAX_ID,
+        description="Traces before this time: ISO8601 date and time with offset, "
+                    "e.g. 2026-06-07T00:00:00+02:00"),
     model: Optional[str] = Query(default=None, max_length=limits.MAX_SEARCH_TEXT,
                                  deprecated=True, description="Not supported (400): use name"),
     status: Optional[str] = Query(default=None, max_length=limits.MAX_ID,
@@ -167,11 +195,16 @@ async def get_traces(
     keys, keys rejected, unreachable, or an answer that is not a list of
     traces); until #289 that was 200 {"available": false, "reason": ...}.
 
-    400 for model or status. An empty value asks for no filter and is accepted:
-    a panel loaded before name replaced model sends model= with every request.
+    400 for model or status, and for a start_date or end_date that is not a
+    full date and time with offset (a plain date was a 502). An empty value asks
+    for no filter and is accepted: a panel loaded before name replaced model
+    sends model= with every request.
     """
     if model or status:
         raise HTTPException(status_code=400, detail=_NO_SUCH_FILTER)
+    for field, value in (("start_date", start_date), ("end_date", end_date)):
+        if value and not _is_datetime(value):
+            raise HTTPException(status_code=400, detail=f"{field} {_DATETIME_HELP}")
     auth = _langfuse_auth()
     if auth is None:
         raise unavailable(f"Langfuse API keys are not configured: {_KEYS_HELP}")

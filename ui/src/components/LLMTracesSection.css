@@ -81,7 +81,7 @@
   border: none;
   padding: 8px;
   display: grid;
-  grid-template-columns: 24px 60px minmax(100px, 1fr) 60px 60px 80px 72px;
+  grid-template-columns: 24px 60px minmax(100px, 1fr) 80px 72px;
   gap: 8px;
   align-items: center;
   font-size: var(--fs-xs);
@@ -119,12 +119,6 @@
   overflow-wrap: anywhere;
   color: var(--cyan);
   font-weight: 500;
-}
-
-.tokens {
-  text-align: right;
-  color: var(--text2);
-  font-size: var(--fs-2xs);
 }
 
 .latency {
@@ -261,7 +255,7 @@
   opacity: 0.5;
 }
 
-/* Phones: the seven fixed columns do not fit, so a row's values wrap. */
+/* Phones: the columns leave too little for the name, so a row's values wrap. */
 @media (max-width: 600px) {
   .trace-row {
     display: flex;

@@ -198,6 +198,62 @@ def test_empty_filters_ask_for_nothing(api, lf):
     assert body["available"] is True
 
 
+# ── dates: what Langfuse's datetime takes, else a 400 before any request ─────
+
+@pytest.mark.parametrize("value", [
+    "2026-06-01T00:00:00Z",
+    "2026-06-01T12:30:00+02:00",
+    "2026-06-01T12:30:00-0500",
+    "2026-06-01T12:30:00+05",
+    "2026-06-01T12:30:00.5Z",
+    "2026-06-01T12:30:00.123456789+02:00",
+    "2028-02-29T23:59:59Z",
+], ids=["Z", "offset", "offset without colon", "offset of hours", "fraction",
+        "fraction and offset", "leap day"])
+def test_a_date_and_time_with_offset_reaches_langfuse_unchanged(api, lf, value):
+    _get(api, start_date=value, end_date=value)
+
+    (req,) = lf.seen
+    assert (req.url.params["fromTimestamp"], req.url.params["toTimestamp"]) == (value, value)
+
+
+@pytest.mark.parametrize("field", ["start_date", "end_date"])
+@pytest.mark.parametrize("value", [
+    "2026-06-01",
+    "2026-06-01T00:00:00",
+    "2026-06-01T00:00Z",
+    "2026-06-01 00:00:00Z",
+    "2026-06-01t00:00:00z",
+    "2026-06-01T00:00:00 02:00",        # a + that was not written as %2B
+    "2026-06-01T00:00:00Z\n",
+    "2026-02-30T00:00:00Z",
+    "2026-06-01T25:00:00Z",
+    "yesterday",
+], ids=["plain date", "no offset", "no seconds", "a space", "lower case", "bare plus",
+        "a newline", "no such day", "no such hour", "a word"])
+def test_a_date_langfuse_would_refuse_is_a_400_and_not_sent(api, lf, field, value):
+    r = api.client.get("/api/traces", params={field: value})
+
+    assert r.status_code == 400, r.text
+    message = r.json()["detail"]["message"]
+    assert message.startswith(f"{field} must be a full date and time with an offset")
+    assert "2026-06-01T00:00:00Z" in message
+    assert lf.seen == []
+
+
+def test_a_wrong_date_is_refused_without_langfuse_keys_too(api, lf):
+    lf.monkeypatch.setattr(lf.traces, "LANGFUSE_PUBLIC_KEY", "")
+
+    assert api.client.get("/api/traces", params={"start_date": "2026-06-01"}).status_code == 400
+
+
+def test_an_empty_date_is_no_filter(api, lf):
+    _get(api, start_date="", end_date="")
+
+    (req,) = lf.seen
+    assert not {"fromTimestamp", "toTimestamp"} & set(req.url.params)
+
+
 # ── latency is filtered here: across Langfuse's pages, not within one ────────
 
 def _paged(rows, meta=True):

@@ -468,9 +468,11 @@ def test_trace_filters_at_the_limit_are_sent_to_langfuse(api, monkeypatch):
     monkeypatch.setattr(traces, "_langfuse_auth", lambda: ("pk-fake", "sk-fake"))
     seen = _upstream(monkeypatch, traces,
                      lambda request: httpx.Response(200, json={"data": [], "meta": {}}))
+    start, end = (f"2026-06-0{day}T00:00:00." + "0" * 235 + "Z" for day in (1, 2))
+    assert len(start) == len(end) == 256
     r = api.client.get("/api/traces", params={
-        "name": "n" * 512, "start_date": "d" * 256, "end_date": "e" * 256})
+        "name": "n" * 512, "start_date": start, "end_date": end})
     assert r.status_code == 200, r.text[:300]
     sent = seen[0].url.params
     assert (sent["name"], sent["fromTimestamp"], sent["toTimestamp"]) == (
-        "n" * 512, "d" * 256, "e" * 256)
+        "n" * 512, start, end)

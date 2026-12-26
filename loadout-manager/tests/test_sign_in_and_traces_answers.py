@@ -35,12 +35,13 @@ def test_auth_status_is_running_when_authentik_answers_200(lm, monkeypatch):
 
 
 def test_a_date_range_is_sent_to_langfuse_as_timestamps(api, lf):
-    r = api.client.get("/api/traces", params={"start_date": "2026-06-01", "end_date": "2026-06-06"})
+    r = api.client.get("/api/traces", params={"start_date": "2026-06-01T00:00:00Z",
+                                              "end_date": "2026-06-06T00:00:00Z"})
 
     assert r.status_code == 200, r.text
     (req,) = lf.seen
-    assert req.url.params["fromTimestamp"] == "2026-06-01"
-    assert req.url.params["toTimestamp"] == "2026-06-06"
+    assert req.url.params["fromTimestamp"] == "2026-06-01T00:00:00Z"
+    assert req.url.params["toTimestamp"] == "2026-06-06T00:00:00Z"
 
 
 def test_a_latency_ceiling_narrows_the_traces(api, lf):
