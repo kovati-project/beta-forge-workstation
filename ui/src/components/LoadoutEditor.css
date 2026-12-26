@@ -95,6 +95,12 @@
   font-family: var(--mono);
 }
 
+/* A save that got no answer: amber, as the notices. */
+.le-error.le-unconfirmed {
+  color: var(--amber);
+  background: var(--amber-a10);
+}
+
 .le-actions {
   display: flex;
   justify-content: flex-end;
