@@ -184,10 +184,11 @@ def test_converse_reply_is_translated_to_a_canonical_message(lm):
         p.from_converse({"output": {}})
 
 
-def test_a_tool_call_without_an_id_gets_one(lm):
+def test_a_tool_call_without_an_id_is_left_for_the_tool_loop_to_name(lm):
+    # test_assistant_input_shapes.py: the ids it gets there differ from step to step
     p = lm.main.assistant_api.providers
     msg = p.from_anthropic({"content": [{"type": "tool_use", "name": "get_status", "input": {}}]})
-    assert msg["tool_calls"][0]["id"] == "call_0"
+    assert msg["tool_calls"][0]["id"] is None
 
 
 # ── Bedrock endpoint: derived from a validated region, never a URL ───────────

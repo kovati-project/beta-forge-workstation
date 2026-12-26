@@ -150,14 +150,24 @@ def _run_beside_a_good_call(lm, server, bad):
     assert r.status_code == 200, r.text
     assert r.json()["reply"] == "done"
     [action] = r.json()["actions"]          # get_status is not listed as an action
-    assert not action["ok"] and action["args"] == {} and action["tool"] == ""
+    assert not action["ok"] and action["args"] == {}
+    assert action["tool"] == "invalid_tool_call"
     turn, told, other = server.sent[1]["messages"][-3:]
     replayed, good = turn["tool_calls"]
     assert good == _status_call() and "error" not in json.loads(other["content"])
-    assert replayed["function"] == {**replayed["function"], "name": "", "arguments": "{}"}
-    assert told["tool_call_id"] == replayed["id"]
+    # hosted APIs refuse an empty name
+    assert replayed["function"] == {**replayed["function"], "name": "invalid_tool_call",
+                                    "arguments": "{}"}
+    assert replayed["type"] == "function"
+    assert told["tool_call_id"] == replayed["id"] and other["tool_call_id"] == good["id"]
     assert json.loads(told["content"]) == action["result"]
     return action["result"]["error"], replayed
+
+
+def _refused(cid):
+    """A call that named no tool, as it is replayed."""
+    return {"id": cid, "type": "function",
+            "function": {"name": "invalid_tool_call", "arguments": "{}"}}
 
 
 @pytest.mark.parametrize("call", [None, "get_status", 7, ["get_status"]],
@@ -165,8 +175,14 @@ def _run_beside_a_good_call(lm, server, bad):
 def test_a_tool_call_that_is_not_an_object_is_a_tool_error(lm, server, call):
     error, replayed = _run_beside_a_good_call(lm, server, call)
     assert error == "invalid tool call: it must be a JSON object"
-    assert replayed == {"id": "call_0", "type": "function",
-                        "function": {"name": "", "arguments": "{}"}}
+    assert replayed == _refused("call_0_0")
+
+
+@pytest.mark.parametrize("call", [{}, {"function": None}], ids=["empty", "null-function"])
+def test_a_tool_call_with_nothing_in_it_is_given_an_id_and_a_type(lm, server, call):
+    error, replayed = _run_beside_a_good_call(lm, server, call)
+    assert error == "invalid tool call: its function must be a JSON object"
+    assert replayed == _refused("call_0_0")
 
 
 @pytest.mark.parametrize("function", [
@@ -179,16 +195,93 @@ def test_a_function_that_is_not_an_object_is_a_tool_error(lm, server, function):
         bad["function"] = function
     error, replayed = _run_beside_a_good_call(lm, server, bad)
     assert error == "invalid tool call: its function must be a JSON object"
-    assert replayed == {"id": "bad", "type": "function",
-                        "function": {"name": "", "arguments": "{}"}}
+    assert replayed == _refused("bad")
 
 
-@pytest.mark.parametrize("name", [None, 7, ["get_status"], {"n": "get_status"}, "absent"],
-                         ids=["null", "number", "list", "object", "absent"])
+@pytest.mark.parametrize("name", [None, "", 7, ["get_status"], {"n": "get_status"}, "absent"],
+                         ids=["null", "empty", "number", "list", "object", "absent"])
 def test_a_tool_name_that_is_not_a_string_is_a_tool_error(lm, server, name):
     function = {"arguments": '{"name": "idle"}'}
     if name != "absent":
         function["name"] = name
     error, _ = _run_beside_a_good_call(lm, server,
                                        {"id": "bad", "type": "function", "function": function})
-    assert error == "invalid tool call: its function name must be a string"
+    assert error == "invalid tool call: its function name must be a non-empty string"
+
+
+@pytest.mark.parametrize("cid", [7, 0, True, float("nan"), None, "", ["c1"], {"id": "c1"},
+                                 "absent"],
+                         ids=["number", "zero", "bool", "nan", "null", "empty", "list",
+                              "object", "absent"])
+def test_a_tool_call_without_a_usable_id_runs_under_a_new_one(lm, server, cid):
+    call = {"function": {"name": "get_status", "arguments": "{}"}}     # no type either
+    if cid != "absent":
+        call["id"] = cid
+    server.script += [_completion({"tool_calls": [call, call]}), DONE]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    turn, first, second = server.sent[1]["messages"][-3:]
+    assert turn["tool_calls"] == [_status_call("call_0_0"), _status_call("call_0_1")]
+    assert [first["tool_call_id"], second["tool_call_id"]] == ["call_0_0", "call_0_1"]
+    assert "error" not in json.loads(first["content"])
+
+
+BEDROCK = {"provider": "bedrock", "region": "us-east-1", "auth": "api_key",
+           "api_key": "fake-key", "model": "us.anthropic.claude-x"}
+
+
+def _openai_step(n):
+    return DONE if n is None else _completion(
+        {"tool_calls": [{"function": {"name": "get_status", "arguments": "{}"}}]})
+
+
+def _anthropic_step(n):
+    block = ({"type": "text", "text": "done"} if n is None
+             else {"type": "tool_use", "name": "get_status", "input": {}})
+    return {"content": [block]}
+
+
+def _bedrock_step(n):
+    block = ({"text": "done"} if n is None
+             else {"toolUse": {"name": "get_status", "input": {}}})
+    return {"output": {"message": {"content": [block]}}}
+
+
+def _ids(request):
+    """(the ids of the calls, the ids the results answer), of any provider."""
+    calls, results = [], []
+    for m in request["messages"]:
+        calls += [c["id"] for c in m.get("tool_calls") or []]
+        results += [m["tool_call_id"]] if "tool_call_id" in m else []
+        for block in m["content"] if isinstance(m.get("content"), list) else []:
+            if block.get("type") == "tool_use":
+                calls.append(block["id"])
+            elif block.get("type") == "tool_result":
+                results.append(block["tool_use_id"])
+            elif "toolUse" in block:
+                calls.append(block["toolUse"]["toolUseId"])
+            elif "toolResult" in block:
+                results.append(block["toolResult"]["toolUseId"])
+    return calls, results
+
+
+@pytest.mark.parametrize("config,step", [
+    (OPENAI, _openai_step), (ANTHROPIC, _anthropic_step), (BEDROCK, _bedrock_step),
+], ids=["openai", "anthropic", "bedrock"])
+def test_new_ids_differ_from_step_to_step(lm, server, config, step):
+    server.use(config)
+    server.script += [step(0), step(1), step(None)]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert _ids(server.sent[-1]) == (["call_0_0", "call_1_0"], ["call_0_0", "call_1_0"])
+
+
+@pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e999"])
+@pytest.mark.parametrize("where", ["call", "function"])
+def test_a_number_that_is_not_json_beside_the_arguments_is_502(lm, server, where, number):
+    call = _status_call()
+    (call if where == "call" else call["function"])["extra"] = [float(number)]
+    server.script.append(_completion({"tool_calls": [call]}))
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    assert "NaN or an infinite number" in r.json()["detail"]["message"]

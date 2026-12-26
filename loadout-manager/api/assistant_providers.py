@@ -220,10 +220,12 @@ def _canonical(text: str, calls: List[Dict]) -> Dict:
 _TOO_DEEP_ARGS = "[" * (MAX_DEPTH + 1) + "]" * (MAX_DEPTH + 1)
 
 
-def _call(i: int, call_id: Any, name: Any, args: Any) -> Dict:
+def _call(call_id: Any, name: Any, args: Any) -> Dict:
     arguments = (_TOO_DEEP_ARGS if too_deep(args)
                  else json.dumps(args if isinstance(args, dict) else {}))
-    return {"id": call_id or f"call_{i}", "type": "function",
+    # A missing id or name is left to the tool loop, which knows the step: an
+    # id made here would be made again by the next reply.
+    return {"id": call_id, "type": "function",
             "function": {"name": name or "", "arguments": arguments}}
 
 
@@ -329,7 +331,7 @@ def from_anthropic(body: Dict) -> Dict:
         if b.get("type") == "text" and b.get("text"):
             text.append(b["text"])
         elif b.get("type") == "tool_use":
-            calls.append(_call(len(calls), b.get("id"), b.get("name"), b.get("input")))
+            calls.append(_call(b.get("id"), b.get("name"), b.get("input")))
     if calls and body.get("stop_reason") == "max_tokens":
         raise _truncated()
     return _canonical("\n".join(text), calls)
@@ -420,7 +422,7 @@ def from_converse(body: Dict) -> Dict:
             text.append(b["text"])
         elif isinstance(b.get("toolUse"), dict):
             tu = b["toolUse"]
-            calls.append(_call(len(calls), tu.get("toolUseId"), tu.get("name"), tu.get("input")))
+            calls.append(_call(tu.get("toolUseId"), tu.get("name"), tu.get("input")))
     if calls and body.get("stopReason") == "max_tokens":
         raise _truncated()
     return _canonical("\n".join(text), calls)
