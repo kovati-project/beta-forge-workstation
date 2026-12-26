@@ -1759,10 +1759,11 @@ def expected_services() -> List[str]:
 
 def render_metrics() -> str:
     out: List[str] = []
+    _release_interrupted_runs()
 
-    def metric(name: str, help_: str, samples) -> None:
+    def metric(name: str, help_: str, samples, type_: str = "gauge") -> None:
         out.append(f"# HELP {name} {help_}")
-        out.append(f"# TYPE {name} gauge")
+        out.append(f"# TYPE {name} {type_}")
         for labels, value in samples:
             out.append(f"{name}{_labels(**labels)} {value}")
 
@@ -1783,6 +1784,19 @@ def render_metrics() -> str:
            "0 while it can.",
            [({"service": svc}, value)
             for svc, value in {**service_probe.degraded(), **whisper_watch.degraded()}.items()])
+
+    # Scheduled switches (alert ScheduledSwitchFailed). Both series exist from the
+    # start, so the first failure after a restart is an increase Prometheus sees.
+    metric("loadout_scheduled_switches_total",
+           "Scheduled loadout switches that ended since loadout-manager started, by "
+           "result: success (the profile came up) or failure (refused, not started, "
+           "the switch failed, or a restart interrupted it; GET /schedule says why).",
+           [({"result": r}, n) for r, n in dict(_scheduled_switch_results).items()], "counter")
+    metric("loadout_scheduled_switch_last_failure_timestamp_seconds",
+           "Unix time of the last failed scheduled switch since loadout-manager "
+           "started (no series when none has failed).",
+           [] if _scheduled_switch_last_failure is None
+           else [({}, _scheduled_switch_last_failure)])
 
     # The nightly backup (#578), from the runs' manifests (api/backup.py).
     backups = backup_api.health()
@@ -1834,6 +1848,55 @@ _last_fired: Dict[str, str] = {}
 # Strong references to in-flight switch tasks: the event loop only keeps weak
 # ones, so an unreferenced task can be garbage-collected mid-switch.
 _switch_tasks: set = set()
+# Finished scheduled runs since this process started, by result, for /metrics
+# (loadout_scheduled_switches_total, alert ScheduledSwitchFailed). A run counts
+# once, when it ends: "success" when the profile came up, "failure" when it was
+# refused, could not be started, the switch failed, or a restart of this process
+# interrupted it (counted after the restart). Only these two labels:
+# the reason is in GET /schedule and the log, never in a label.
+_scheduled_switch_results: Dict[str, int] = {"success": 0, "failure": 0}
+_scheduled_switch_last_failure: Optional[float] = None
+_scheduled_switch_lock = threading.Lock()
+# Runs a restart interrupted (found "running" by load_schedule), not yet in the
+# counter. A counter that already starts at 1 is no increase() to Prometheus, so
+# they are added only once /metrics has served the value without them for
+# _INTERRUPTED_COUNT_DELAY seconds: three scrapes of the loadout-manager job
+# (scrape_interval 10s in configs/prometheus/prometheus.yml).
+_scheduled_switch_interrupted = 0
+_INTERRUPTED_COUNT_DELAY = 30.0
+_metrics_first_served: Optional[float] = None
+
+
+def _count_scheduled_result(status: str) -> None:
+    global _scheduled_switch_last_failure
+    with _scheduled_switch_lock:
+        if status == "fired":
+            _scheduled_switch_results["success"] += 1
+        elif status == "failed":
+            _scheduled_switch_results["failure"] += 1
+            _scheduled_switch_last_failure = time.time()
+
+
+def _count_interrupted_runs(n: int) -> None:
+    """n scheduled runs were interrupted by a restart: failures, counted later
+    (see _release_interrupted_runs)."""
+    global _scheduled_switch_interrupted, _scheduled_switch_last_failure
+    with _scheduled_switch_lock:
+        _scheduled_switch_interrupted += n
+        _scheduled_switch_last_failure = time.time()
+
+
+def _release_interrupted_runs() -> None:
+    """Called by each /metrics render: the first one only notes the time."""
+    global _scheduled_switch_interrupted, _metrics_first_served
+    now = time.monotonic()
+    with _scheduled_switch_lock:
+        if _metrics_first_served is None:
+            _metrics_first_served = now
+        elif (_scheduled_switch_interrupted
+              and now - _metrics_first_served >= _INTERRUPTED_COUNT_DELAY):
+            _scheduled_switch_results["failure"] += _scheduled_switch_interrupted
+            _scheduled_switch_interrupted = 0
 
 
 def _record_result(entry: Dict, status: str, reason: str = None) -> None:
@@ -1845,6 +1908,7 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
     status: "running" while the switch it started is in progress, then
     "fired" (the profile came up) or "failed" (refused, or the switch itself
     failed; last_error says why). See _record_switch_outcome."""
+    _count_scheduled_result(status)
     entry["last_status"] = status
     entry["last_error"] = reason
     entry["last_run"] = time.time()
@@ -1855,10 +1919,19 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
         logger.warning(f"Could not persist schedule: {e}")
 
 
-def _record_switch_outcome(entry: Dict, profile: str) -> None:
+def _record_switch_outcome(entry: Dict, profile: str, task=None) -> None:
     """Done-callback of a scheduled switch: record what the switch did, not
     just that it was started (#289). do_switch never raises; its outcome is
-    in state."""
+    in state.
+
+    A cancelled switch (the process is shutting down: docker restart, a deploy,
+    a reboot) records nothing: a failure saved and counted here would be lost
+    with the process. The entry stays "running" in the schedule file, and the
+    next start records and counts it as interrupted (load_schedule)."""
+    if task is not None and task.cancelled():
+        logger.warning(f"Schedule {entry['id']}: switch to {profile} cancelled; "
+                       "the next start records it as interrupted")
+        return
     if state["active_profile"] == profile and not state.get("last_error"):
         _record_result(entry, "fired")
     else:
@@ -1938,6 +2011,7 @@ def load_schedule() -> None:
         warn_occasionally(logger, "The schedule file %s cannot be read (%s): no scheduled "
                           "switch runs, and it is not changed", SCHEDULE_PATH, type(e).__name__)
         return
+    interrupted = 0
     for entry in loaded:
         # Entries saved before times were normalized ("7:00") never matched.
         if _normalize_time(entry["time"]):
@@ -1946,6 +2020,14 @@ def load_schedule() -> None:
         if entry.get("last_status") == "running":
             entry["last_status"] = "failed"
             entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
+            interrupted += 1
+    if interrupted:
+        # Saved, so the next start does not count these runs again.
+        try:
+            save_schedule(loaded)
+        except Exception as e:
+            logger.warning(f"Could not persist schedule: {e}")
+        _count_interrupted_runs(interrupted)
     schedule = loaded
     _schedule_unreadable = False
     logger.info(f"Loaded {len(schedule)} schedule entries")
@@ -2042,7 +2124,7 @@ async def _run_due_entry(entry: Dict) -> None:
     _switch_tasks.add(task)
     task.add_done_callback(_switch_tasks.discard)
     task.add_done_callback(
-        lambda _t, e=entry, p=profile: _record_switch_outcome(e, p))
+        lambda t, e=entry, p=profile: _record_switch_outcome(e, p, t))
 
 
 async def scheduler_loop() -> None:

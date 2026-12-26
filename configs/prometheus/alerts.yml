@@ -498,6 +498,30 @@ groups:
           description: "loadout-manager found no finished backup run under /data/backups, or reports no backup metrics at all, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh), check the loadout-manager log, or recreate loadout-manager if it is an older build."
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#backupnodata"
 
+  # Scheduled loadout switches (POST /schedule). loadout-manager counts every
+  # scheduled run when it ends, by result (success or failure: refused, not started,
+  # the switch failed, or a restart interrupted it); GET /schedule keeps the reason.
+  # A failure is one event, not a state: the 12h window keeps the alert up for 12
+  # hours after the last failure, so a failure in the night still shows in the
+  # morning, even if a later scheduled switch succeeded. Both series exist from the
+  # start, and a restart is a counter reset, which increase() handles; a run a
+  # restart interrupted (clean stop or hard kill) is counted by the next start,
+  # after its /metrics has been scraped (main.py). A
+  # failure in the first seconds after a start, before the first scrape, can be
+  # missed.
+  - name: schedule_alerts
+    interval: 30s
+    rules:
+      - alert: ScheduledSwitchFailed
+        expr: increase(loadout_scheduled_switches_total{result="failure"}[12h]) > 0
+        labels:
+          severity: warning
+          component: schedule
+        annotations:
+          summary: "A scheduled loadout switch failed"
+          description: "A scheduled loadout switch failed, was refused or was interrupted in the last 12 hours, so the loadout it should have started may not be running. The alert stays up for 12 hours after the last failure, even if a later switch succeeded. GET /schedule on loadout-manager says which entry and why."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#scheduledswitchfailed"
+
   # Alertmanager itself (job alertmanager). These alerts go out through
   # Alertmanager too, so while every channel fails they show only in Prometheus
   # (/alerts). A stopped Alertmanager is ServiceDown's.
