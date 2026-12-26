@@ -160,6 +160,26 @@ def test_mock_refuses_a_model_without_a_slot_as_the_api(api):
     same(api.client, "POST", "/api/models/vllm/activate", {"model": "m"})
 
 
+# ── stack, voice, users and files ───────────────────────────────────────────
+
+@pytest.mark.parametrize("method,url,body", [
+    ("POST", "/api/stack/rollback/nosuch", None),
+    ("POST", "/api/voice/synthesize", {"text": " "}),
+    ("PATCH", "/api/admin/users/1", {}),
+    ("POST", "/api/admin/users", {"username": "a", "email": "a@b"}),
+    ("DELETE", "/api/storage/file?path=datasets", None),
+    ("DELETE", "/api/storage/file?path=checkpoints/run", None),
+])
+def test_mock_refuses_a_stack_voice_user_or_file_action_as_the_api(api, method, url, body):
+    same(api.client, method, url, body)
+
+
+def test_mock_refuses_a_transcription_without_whisper_as_the_api(lm):
+    r = lm.client.post("/api/voice/transcribe", files={"file": ("a.wav", b"x", "audio/wav")})
+    assert r.status_code == 409, r.text                 # no loadout is active
+    assert mock("POST", "/api/voice/transcribe", activeProfile=None) == (r.status_code, r.json())
+
+
 # ── what the mock knows ──────────────────────────────────────────────────────
 
 _KNOWN = """

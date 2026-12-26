@@ -311,6 +311,37 @@ export function refuseRestart(service, { disabled, active, switching }) {
 }
 export const RESTART_BUSY = 'a profile switch is in progress; retry when it finishes';
 
+// ── stack rollback (api/stack.py _rollback) ─────────────────────────────────
+
+// A service GET /api/stack/images lists with a previous image can be rolled back.
+export function refuseRollback(service) {
+  const row = serviceRow(service);
+  if (!row) return error(404, `Service ${service} not found`);
+  if (row.gpu) {
+    return error(409, `${row.container} is a GPU/loadout service; the active loadout owns it. Roll back its `
+      + 'image on the host, then stop the loadout and activate it again');
+  }
+  if (d.stackImages().images.some((i) => i.service === service && i.previous_digest)) return null;
+  return error(404, `No previous image is recorded for ${row.container} (${row.compose_file}:${row.container}): `
+    + 'POST /api/stack/update has not replaced its image since recording was added');
+}
+
+// ── voice (api/voice.py) ────────────────────────────────────────────────────
+
+// POST /api/voice/transcribe: 409 when the active loadout has no whisper.
+export function refuseTranscribe({ active, switching }) {
+  if (switching) return null;
+  const all = loadoutServices();
+  if (active && all[active]?.includes('whisper')) return null;
+  const owners = Object.keys(all).filter((p) => all[p].includes('whisper')).sort();
+  const where = active ? `not in the active loadout ('${active}')` : 'no loadout is active';
+  return error(409, `Whisper unavailable: ${where}; switch to one that includes it: ${owners.join(', ')}`);
+}
+
+// POST /api/voice/synthesize
+export const refuseSynthesize = (body) => (String(body?.text ?? '').trim()
+  ? null : error(400, 'text must not be empty'));
+
 // ── models, storage, vectors (api/models.py, api/storage.py, api/vectors.py) ─
 
 const VLLM_SLOTS = ['pair-a', 'pair-b', '4gpu'];
@@ -358,6 +389,27 @@ export function refuseStorageDetail(type, name) {
   if (type === 'postgres') return known('postgres') ? null : error(503, 'Postgres unavailable');
   if (type === 'filesystem') return known('filesystem') ? null : error(404, `Directory not found: ${name}`);
   return error(400, `Unknown type: ${type}`);
+}
+
+// DELETE /api/storage/file?path=: only below datasets/ or outputs/ of /data.
+export function refuseDeleteFile(path) {
+  if (path === null) {
+    const [msg, type] = ['Field required', 'missing'];
+    return reply(422, { detail: { message: `path: ${msg}`, errors: [{ loc: ['query', 'path'], msg, type }] } });
+  }
+  const parts = [];
+  for (const part of (path.startsWith('/') ? path : `/data/${path}`).split('/')) {
+    if (part === '..') parts.pop();
+    else if (part && part !== '.') parts.push(part);
+  }
+  const [data, root, ...rest] = parts;
+  if (data !== 'data') return error(400, 'Path is outside the data directory');
+  if (!rest.length) return error(400, 'Refusing to delete a top-level data directory');
+  const denied = ['models/vllm', 'loadout-manager']
+    .find((entry) => `${[root, ...rest].join('/')}/`.startsWith(`${entry}/`));
+  if (denied) return error(403, `Deleting ${denied} through the API is not allowed`);
+  return ['datasets', 'outputs'].includes(root)
+    ? null : error(403, 'Only files under datasets, outputs can be deleted through the API');
 }
 
 // DELETE /api/vectors/collections/{name}
