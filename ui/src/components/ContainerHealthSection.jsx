@@ -44,7 +44,7 @@ export function ContainerHealthSection({ containers }) {
                 <tr key={container.name} className={rowClass}>
                   <td className="service-name">{container.name}</td>
                   <td>{dash(container.restarts)}</td>
-                  <td>{container.memory_mb} MB</td>
+                  <td>{container.memory_mb} MiB</td>
                   <td>{dash(container.cpu_percent, '%')}</td>
                   <td className={oomClass}>
                     {container.oom_killed === null || container.oom_killed === undefined

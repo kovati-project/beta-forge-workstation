@@ -159,6 +159,8 @@ def test_profile_gated_jobs_are_labelled_with_their_container(main_module):
 
     gated = {}
     for name, job in _jobs().items():
+        if name == "caddy":  # DNS discovery, no static target (test_metrics_coverage.py)
+            continue
         targets, labels = _target_labels(job)
         host = targets[0].split(":")[0]
         if labels.get("profile_gated") == "true":

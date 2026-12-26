@@ -476,7 +476,9 @@ async def _restart_to_free_memory() -> None:
         else:
             logger.warning("Restarting whisper to free GPU memory left by a failed model load")
             log_event("service", "whisper restarted to free GPU memory left by a failed model load")
-        await asyncio.to_thread(container.restart, timeout=10)
+        # restart(), unlike stop(), always sends a timeout: docker's 10 s if unset
+        grace = services_api.stop_grace(container)
+        await asyncio.to_thread(container.restart, timeout=10 if grace is None else grace)
     except Exception:
         logger.exception("whisper watch: restart failed")
     finally:
