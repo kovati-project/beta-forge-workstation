@@ -34,9 +34,11 @@ def _detail(api, type_, name="x"):
     return api.client.get("/api/storage/detail", params={"type": type_, "name": name})
 
 
+# The fixture's backends raise OSError: unreachable, so 503. Other errors are
+# 500 (test_5xx_detail_leaks.py).
 @pytest.mark.parametrize("type_, status, message", [
-    ("minio", 500, "MinIO request failed"),
-    ("postgres", 500, "Postgres request failed"),
+    ("minio", 503, "MinIO unavailable"),
+    ("postgres", 503, "Postgres unavailable"),
     ("qdrant", 503, "Qdrant unavailable"),
 ])
 def test_backend_failure_is_a_fixed_message_and_logged(api, storage, caplog, type_, status, message):
@@ -65,19 +67,30 @@ def test_unknown_detail_type_is_400(api, storage):
     assert r.json()["detail"]["message"] == "Unknown type: redis"
 
 
-def test_bucket_list_failure_is_a_fixed_500(api, storage):
+def test_bucket_list_with_minio_unreachable_is_a_fixed_503(api, storage):
     r = api.client.get("/api/storage/buckets")
-    assert r.status_code == 500 and SECRET not in r.text
+    assert r.status_code == 503 and SECRET not in r.text
+    assert r.json()["detail"]["message"] == "MinIO unavailable"
 
 
-def test_bucket_list_without_minio_is_empty(api, storage, monkeypatch):
+def test_bucket_list_without_minio_is_503_not_empty(api, storage, monkeypatch):
     monkeypatch.setattr(storage, "_minio", lambda: None)
-    assert api.client.get("/api/storage/buckets").json() == {"buckets": []}
+    r = api.client.get("/api/storage/buckets")
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": "MinIO unavailable"}}
 
 
-def test_summary_still_answers_with_every_backend_down(api, storage):
-    r = api.client.get("/api/storage/summary")
+def test_summary_still_answers_with_every_backend_down(api, storage, caplog):
+    with caplog.at_level(logging.WARNING, logger="api.storage"):
+        r = api.client.get("/api/storage/summary")
     assert r.status_code == 200, r.text
-    found = r.json()["collections"]
+    body = r.json()
+    found = body["collections"]
     assert found["minio"] == found["qdrant"] == found["postgres"] == []
+    # ...and says they could not be asked, instead of "none found"
+    assert {k: body["errors"].get(k) for k in ("minio", "qdrant", "postgres")} == {
+        "minio": "MinIO unavailable", "qdrant": "Qdrant unavailable",
+        "postgres": "Postgres unavailable"}
+    assert "filesystem" not in body["errors"]
     assert SECRET not in r.text
+    assert SECRET in caplog.text
