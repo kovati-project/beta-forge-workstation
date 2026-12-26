@@ -8,7 +8,8 @@
 #   ./scripts/deploy-ui.sh --docker-only # skip UI build, just rebuild + restart
 #
 # The container is not restarted while the loadout-manager is switching loadouts:
-# the script waits up to DEPLOY_UI_SWITCH_WAIT seconds (default 600), then refuses.
+# the script waits up to DEPLOY_UI_SWITCH_WAIT seconds (default 600, also used when
+# the value is not a whole number), then refuses.
 #
 # Requirements: node >= 18, npm, docker, docker compose v2
 
@@ -84,6 +85,15 @@ if $BUILD_DOCKER; then
   docker compose version >/dev/null 2>&1 || fail "docker compose v2 not found"
   [[ -f "$COMPOSE_FILE" ]] || fail "Compose file not found: $COMPOSE_FILE"
   ok "docker $(docker --version | awk '{print $3}' | tr -d ',')"
+
+  # Checked before the build. In the (( )) of step 5 "10m" is an error that counts as
+  # "not yet", so the limit would never apply; "0600" would be read as octal.
+  switch_wait="${DEPLOY_UI_SWITCH_WAIT:-600}"
+  if [[ ! "$switch_wait" =~ ^[0123456789]{1,6}$ ]]; then
+    echo "  WARNING: DEPLOY_UI_SWITCH_WAIT is not a number of seconds; using 600" >&2
+    switch_wait=600
+  fi
+  switch_wait=$((10#$switch_wait))
 fi
 
 [[ -f "$LM_DIR/Dockerfile" ]]     || fail "Dockerfile not found at $LM_DIR"
@@ -148,9 +158,8 @@ if $BUILD_DOCKER; then
   # Never restart the manager in the middle of a loadout switch (#405): that kills
   # its background `down`/`up`, leaves the GPU stacks half switched and the
   # manager reporting the old profile. GET /status needs no API key. Wait up to
-  # DEPLOY_UI_SWITCH_WAIT seconds (default 600) for the switch to end, then refuse.
+  # DEPLOY_UI_SWITCH_WAIT seconds (switch_wait, step 1) for the switch to end, then refuse.
   # A manager that cannot be reached is not switching anything.
-  switch_wait="${DEPLOY_UI_SWITCH_WAIT:-600}"
   switch_waited=0
   while loadout_read_state && [[ "$LOADOUT_SWITCHING" == "true" ]]; do
     if (( switch_waited >= switch_wait )); then

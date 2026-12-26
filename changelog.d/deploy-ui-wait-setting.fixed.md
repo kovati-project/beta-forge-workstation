@@ -1,0 +1,1 @@
+- `deploy-ui.sh` no longer waits without a limit for a loadout switch when `DEPLOY_UI_SWITCH_WAIT` is not a number of seconds, such as `10m`: it warns before the build and uses the default of 600 seconds. A value with a leading zero is read as a decimal number.
