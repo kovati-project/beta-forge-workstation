@@ -49,6 +49,7 @@
  "GET /api/metrics/gpu": {
   "GPU*": {
    "active": "value",
+   "power_limit_w": "value",
    "power_w": "value",
    "temp": "value",
    "utilization": "value",
@@ -201,6 +202,7 @@
   },
   "page": "value",
   "total": "value",
+  "total_is_lower_bound": "value",
   "traces": [
    {
     "createdAt": "value",
@@ -289,6 +291,7 @@
     "index": "value",
     "name": "value",
     "nvlink_bridge": "value",
+    "power_limit_w": "value",
     "power_w": "value",
     "service_type": "value",
     "temp_c": "value",

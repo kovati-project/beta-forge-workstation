@@ -88,3 +88,29 @@
 .wizard-progress-step.completed .step-label {
   color: var(--cyan);
 }
+
+/* Phones: all seven steps across 360px. */
+@media (max-width: 600px) {
+  .wizard-progress-bar {
+    gap: 2px;
+    padding: 0 4px;
+  }
+
+  .wizard-progress-step {
+    min-width: 0;
+  }
+
+  .step-circle {
+    width: 1.75rem;
+    height: 1.75rem;
+    font-size: var(--fs-md);
+  }
+
+  .wizard-progress-step:not(:last-child)::after {
+    top: 0.875rem;
+  }
+
+  .step-label {
+    font-size: var(--fs-xs);
+  }
+}

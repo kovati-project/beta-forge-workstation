@@ -138,6 +138,21 @@ def test_metrics_are_reshaped_with_units_and_thresholds(prom):
     assert m["utilization"]["thresholds"] == [] and m["vram_used"]["thresholds"] == []
 
 
+@pytest.mark.parametrize("limits,line", [
+    ([300, 300, 300, 300], [300]),          # another card
+    ([230, 300, 230, 300], []),             # mixed: no line is right for all
+    ([300, 300, None, 300], []),            # one card reports none
+    ([300, 300], []),                       # a charted GPU NVML does not list
+    ([], []),                               # NVML lists nothing
+])
+def test_power_line_is_the_limit_the_charted_gpus_report(prom, lm, limits, line):
+    lm.nvml.devices = [{"total_gb": 24.0, "free_gb": 24.0, "limit_w": w or 0} for w in limits]
+    power = prom.client.get("/api/metrics/gpu/history").json()["metrics"]["power"]
+    assert [t["value"] for t in power["thresholds"]] == line
+    assert [t["label"] for t in power["thresholds"]] == [f"Power limit {w} W" for w in line]
+    assert sorted(power["series"]) == ["0", "1", "2", "3"]      # the data stays
+
+
 def test_only_allow_listed_queries_reach_prometheus(prom):
     """Nothing the caller sends can end up in PromQL."""
     prom.client.get("/api/metrics/gpu/history?range=1h&query=up&metric=x&step=1&start=0")

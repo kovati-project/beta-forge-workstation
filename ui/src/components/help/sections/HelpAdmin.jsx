@@ -16,7 +16,7 @@ export function HelpAdmin() {
           <p>A status dashboard for the identity and access system:</p>
           <ul>
             <li><strong>Authentication Service</strong> — <strong>Ready</strong> (green) when Authentik answers; otherwise red, with the reason: <strong>Token not configured</strong> (no <span className="help-code">AUTHENTIK_TOKEN</span>), <strong>Unreachable</strong> or <strong>Not ready</strong>. If Authentik is down, nobody can sign in to the services behind it.</li>
-            <li><strong>Active Users</strong> — the number of accounts in Authentik</li>
+            <li><strong>Active Users</strong> — the number of accounts in Authentik that are not deactivated</li>
             <li><strong>OAuth2 Applications</strong> — the number of OAuth2 providers configured in Authentik</li>
             <li><strong>Recent Auth Events</strong> — how many of the latest sign-in events were read (the Auth Logs tab lists them)</li>
           </ul>
@@ -42,7 +42,7 @@ export function HelpAdmin() {
             </li>
           </ol>
           <h3 style={{marginTop: 12}}>Editing a user</h3>
-          <p><strong>Edit</strong> opens a form under the user&apos;s row: email, name, <strong>Active</strong> (an inactive account cannot sign in) and groups. A blank name is left as it was. <strong>Save</strong> writes the change to Authentik.</p>
+          <p><strong>Edit</strong> opens a form under the user&apos;s row: email, name, <strong>Active</strong> (an inactive account cannot sign in, and is marked <strong>deactivated</strong> in the table) and groups. A blank name is left as it was. <strong>Save</strong> writes the change to Authentik.</p>
           <h3 style={{marginTop: 12}}>Admin role</h3>
           <p>The <strong>Role</strong> column shows <strong>admin</strong> for members of an Authentik superuser group. <strong>Promote</strong> adds a user to that group (<span className="help-code">AUTHENTIK_ADMIN_GROUP</span>, default "authentik Admins"); <strong>Demote</strong> removes them from every superuser group. Both ask first. The admin role of the Loadout Manager API is membership of <span className="help-code">LOADOUT_ADMIN_GROUP</span> (also "authentik Admins" by default): if the two settings name different groups, a user shown as admin here can still be refused there. The only active admin cannot be demoted, deleted, deactivated or edited out of the superuser group, so there is always someone who can undo a change.</p>
           <p>This is the only user-management screen; <Link to="/settings">Settings</Link> → Auth links here.</p>

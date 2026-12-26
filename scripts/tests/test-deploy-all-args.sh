@@ -6,6 +6,7 @@
 #                            with a message, before anything runs
 #   --dry-run                needs no Docker daemon
 #   a missing phase script   the other phases run, then exit 1
+#   --validate               a missing validate script, or a failing one: exit 1
 #
 # The argument checks run the real script in --dry-run mode with a `docker` stub
 # on PATH that fails if called. The exit status checks run a copy in a temporary
@@ -155,6 +156,27 @@ printf '#!/usr/bin/env bash\nexit 7\n' > "$(phase_script 5)"
 deploy --from 3 --to 6 --keep-going
 expect_run "a missing script and a failed phase: exit 1" 1 "3 6" 'Failed: Phase 5'
 expect_run "...and both are reported" 1 "3 6" 'Not deployed, deploy script missing: phase 4\.'
+
+# --validate: each validate script records v<phase>
+fresh
+validate_script() { printf '%s/scripts/validate-phase%02d.sh\n' "$REPO" "$1"; }
+for n in {3..13}; do
+    printf '#!/usr/bin/env bash\necho v%s >> "%s/ran"\n' "$n" "$WORK" > "$(validate_script "$n")"
+done
+deploy --validate --from 12
+expect_run "--validate: each phase is validated, phase 14 has nothing to run: exit 0" 0 "12 v12 13 v13 14" 'Phase 14 has no validation script'
+expect_run "...and that is a success" 0 "12 v12 13 v13 14" 'All phases completed successfully'
+rm "$(validate_script 5)"
+deploy --validate --from 4 --to 6
+expect_run "--validate: a missing validate script: the rest run, exit 1" 1 "4 v4 5 6 v6" 'Deployed but not validated, validation script missing: phase 5\.'
+if grep -Eq 'All phases completed|Phase 5 validation passed' <<<"$OUT"; then fail "...and no success is claimed"; else pass "...and no success is claimed"; fi
+deploy --from 4 --to 6
+expect_run "...without --validate it does not matter" 0 "4 5 6" 'All phases completed successfully'
+printf '#!/usr/bin/env bash\nexit 1\n' > "$(validate_script 6)"
+deploy --validate --from 5 --to 6
+expect_run "...and a failed validation next to it is reported too" 1 "5 6" 'Validation failed: phase 6'
+deploy --validate --dry-run --from 13
+expect_run "--validate --dry-run: names the script, or that there is none" 0 "" 'No validation script for this phase'
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

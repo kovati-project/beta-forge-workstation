@@ -28,7 +28,7 @@ export function HelpMonitor() {
         <div className="help-body">
           <p>What is hot right now, from live readings:</p>
           <ul>
-            <li><strong>GPUs</strong> — temperature, power, utilization and VRAM per GPU against their limits. Temperature turns amber above 83°C and red above 90°C (the same limits as the GPUHighTemperature and GPUCriticalTemperature alerts). Power is drawn against the 230 W limit of the A5500. VRAM turns red under 1 GiB free.</li>
+            <li><strong>GPUs</strong> — temperature, power, utilization and VRAM per GPU against their limits. Temperature turns amber above 83°C and red above 90°C (the same limits as the GPUHighTemperature and GPUCriticalTemperature alerts). Power is drawn against each card&apos;s power limit as the driver reports it (230 W for this workstation&apos;s A5500s); a card that reports none has no power bar. VRAM turns red under 1 GiB free.</li>
             <li><strong>CPU cores</strong> — one cell per core, darker red for busier cores</li>
             <li><strong>Top containers</strong> — the five containers using the most memory, and the five using the most CPU (percent of one core, from cAdvisor). A dash means the value could not be read.</li>
           </ul>
@@ -37,7 +37,7 @@ export function HelpMonitor() {
 
       <Panel title="Overview: Resource history">
         <div className="help-body">
-          <p>Line graphs of GPU utilization, VRAM used, temperature and power for every GPU, and host CPU, RAM and storage. Dashed lines mark the alert thresholds (and the 230 W power limit). Move the pointer over a graph to read the values at that time.</p>
+          <p>Line graphs of GPU utilization, VRAM used, temperature and power for every GPU, and host CPU, RAM and storage. Dashed lines mark the alert thresholds, and the power limit when every GPU in the graph has the same one. Move the pointer over a graph to read the values at that time.</p>
           <ul>
             <li><strong>Time range</strong> — 1h, 4h, 8h, 12h or 24h. One selector drives every graph, and your choice is remembered in this browser.</li>
             <li><strong>Where it comes from</strong> — Prometheus, not the browser tab. History therefore covers times when this page was closed and survives a restart of the Loadout Manager. Each point is the average (utilization, power) or the peak (VRAM, temperature, RAM, storage) of its time step, so short spikes still show on the longer ranges.</li>

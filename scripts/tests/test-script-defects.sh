@@ -1696,7 +1696,7 @@ for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID= SUDO_GID=
     check "$s: as plain root, ownership is left alone"       bash -c '[ "$RC" = 0 ] && ! grep "chown" "$STUB_DOCKER_LOG" | grep -qv " 1000:1000 .*/data/n8n "'
 done
-run_in "$REPO" '' setup-storage-phase07.sh "PATH=$ISTUB:$STUB:$PATH"
+run_in "$REPO" '' setup-storage-phase07.sh "PATH=$ISTUB:$STUB:$PATH" SUDO_UID= SUDO_GID=
 check "phase07 storage: n8n belongs to uid 1000 only"        bash -c 'grep "chown.*/n8n" "$STUB_DOCKER_LOG" | grep -qv "^sudo chown -R 1000:1000 "; [ $? = 1 ]'
 check "phase07 storage: n8n does belong to uid 1000"         log_has "^sudo chown -R 1000:1000 $WORK/data/n8n $WORK/data/n8n-files\$"
 check "phase07 storage: the user gets every other folder"    log_has "^sudo chown -R 4242:4343 $WORK/data/datasets $WORK/data/checkpoints $WORK/data/notebooks $WORK/data/models $WORK/data/outputs $WORK/data/audio\$"
@@ -1911,12 +1911,8 @@ check "phase12: Piper down: no 'Setup Complete'"             no_complete
 ph deploy-phase03.sh
 check "phase03: exits 0"                                     rc_is 0
 check "phase03: no pip3 into the system Python"              bash -c '! grep -q "pip3 install" "$WORK/out"'
-hint=$(sed -n 's/^ *\(source ".*hf-hub.sh" && ensure_hf_hub\)$/\1/p' "$WORK/out")
-printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/binph/python3"
-cp "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
-chmod +x "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
-check "phase03: the printed venv command runs"               bash -c '[ -n "$1" ] && PATH="$2:$PATH" bash -c "$1"' _ "$hint" "$WORK/binph"
-rm -f "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+check "phase03: points pair A at the model it downloaded"    out_has 'ln -sfn qwen3.8-27b-fp8 .*/models/vllm/current'
+check "phase03: no manual download (it needs the venv)"      bash -c '! grep -q "huggingface-cli" "$WORK/out"'
 
 sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase04.sh" > "$REPO/scripts/deploy-phase04.sh"
 touch "$REPO/docker/compose.studio.yml"
@@ -1924,8 +1920,12 @@ mkdir -p "$WORK/data/models/comfyui/checkpoints" "$WORK/data/outputs/comfyui"
 ph deploy-phase04.sh
 check "phase04: exits 0"                                     rc_is 0
 check "phase04: sets up hf-hub before any huggingface-cli"   bash -c '[ "$(grep -m1 -E "ensure_hf_hub|huggingface-cli (download|login)" "$0" | grep -c ensure_hf_hub)" = 1 ]' "$WORK/out"
-hint4=$(sed -n 's/^ *\(source ".*hf-hub.sh" && ensure_hf_hub\)$/\1/p' "$WORK/out")
-check "phase04: prints the same venv command as phase 03"    test "$hint4" = "$hint"
+hint=$(sed -n 's/^ *\(source ".*hf-hub.sh" && ensure_hf_hub\)$/\1/p' "$WORK/out")
+printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/binph/python3"
+cp "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+chmod +x "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+check "phase04: the printed venv command runs"               bash -c '[ -n "$1" ] && PATH="$2:$PATH" bash -c "$1"' _ "$hint" "$WORK/binph"
+rm -f "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
 rm -f "$REPO/docker/.env"
 
 # ══ runbook ═══════════════════════════════════════════════════════════════════

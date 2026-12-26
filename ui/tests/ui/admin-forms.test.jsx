@@ -1,9 +1,12 @@
 // The three forms of the Admin page send their data with fetch. Without
 // preventDefault() the browser would submit them as well and reload the page: the
-// answer, and a new API key that is shown only once, would be gone.
+// answer, and a new API key that is shown only once, would be gone. Then what
+// happens between sending a form and its answer.
 import { act, fireEvent, within } from '@testing-library/react';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { renderPage, settle } from './helpers.jsx';
+import { notices } from './dialogHelpers.jsx';
+import { error } from '../../tools/mock-api/index.js';
 
 const USER = {
   pk: 7, username: 'alice', email: 'alice@example.org', name: 'Alice', type: 'internal',
@@ -64,4 +67,277 @@ it('Generate key stays on the page, and the new key with it', async () => {
   expect(await browserSubmits(form)).toBe(false);
   await settle(api);
   expect(form.querySelector('.key-value').textContent).not.toBe('');
+});
+
+const BO = { ...USER, pk: 8, username: 'bo', email: 'bo@example.org', name: 'Bo' };
+const both = { 'GET /api/admin/users': () => ({ users: [USER, BO], count: 2 }) };
+
+// A request the test answers when it chooses; one answer per request, in order.
+function held() {
+  const waiting = [];
+  return {
+    handler: () => new Promise((resolve) => { waiting.push(resolve); }),
+    async answer(api, body, stillHeld = 0) {
+      await act(async () => { waiting.shift()(body); });
+      await settle(api, { held: stillHeld });
+    },
+  };
+}
+
+async function open(tab, overrides) {
+  const { container, api } = await renderPage(`/admin/${tab}`, { overrides });
+  const view = within(container);
+  const press = async (name, stillHeld = 0, scope = view) => {
+    await act(async () => { fireEvent.click(scope.getByRole('button', { name })); });
+    await settle(api, { held: stillHeld });
+  };
+  const row = (name) => within([...container.querySelectorAll('.user-list .table-row')]
+    .find((r) => r.querySelector('.col-username').textContent.startsWith(name)));
+  const editForm = () => container.querySelector('.edit-user-form');
+  const createForm = () => container.querySelector('.create-form:not(.edit-user-form)');
+  const field = (label) => view.getByLabelText(label);
+  const fillUser = () => {
+    type(field('Username'), 'cy');
+    type(field('Email'), 'cy@example.org');
+    type(field('Password'), 'not-a-real-one');
+  };
+  const typed = () => ['Username', 'Email', 'Password'].map((l) => field(l).value);
+  const listed = () => [...container.querySelectorAll('.user-list .col-email')].slice(1).map((c) => c.textContent);
+  return { container, api, view, press, row, editForm, createForm, field, fillUser, typed, listed };
+}
+
+describe('Admin > Users: a save answered after its form was left', () => {
+  // Sends alice's form, then opens bo's while the request runs.
+  async function aliceThenBo() {
+    const save = held();
+    const page = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
+    await page.press('Edit', 0, page.row('alice'));
+    type(page.field('Email'), 'new@example.org');
+    await page.press('Save', 1);
+    await page.press('Edit', 1, page.row('bo'));
+    type(page.field('Email'), 'half@example.org');
+    return { ...page, save };
+  }
+
+  it('a refusal is a notice naming the user, not an error in the other form', async () => {
+    const { api, save, editForm, field } = await aliceThenBo();
+    expect(within(editForm()).getByRole('button', { name: 'Save' }).disabled).toBe(false);
+    await save.answer(api, error(400, 'email is taken'));
+    expect(within(editForm()).queryByRole('alert')).toBeNull();
+    expect(field('Email').value).toBe('half@example.org');
+    expect(notices()).toEqual(['Could not save user alice: email is taken']);
+  });
+
+  it('a success updates the list and leaves the other form open', async () => {
+    const { api, save, editForm, field, listed } = await aliceThenBo();
+    await save.answer(api, { ...USER, email: 'new@example.org' });
+    expect(listed()).toEqual(['new@example.org', 'bo@example.org']);
+    expect(editForm().querySelector('h3').textContent).toBe('Edit bo');
+    expect(field('Email').value).toBe('half@example.org');
+    expect(notices()).toEqual([]);
+  });
+
+  it('the second form stays busy with its own save when the first one is answered', async () => {
+    const first = held();
+    const second = held();
+    const { api, press, row, editForm } = await open('users', {
+      ...both, 'PATCH /api/admin/users/7': first.handler, 'PATCH /api/admin/users/8': second.handler,
+    });
+    await press('Edit', 0, row('alice'));
+    await press('Save', 1);
+    await press('Edit', 1, row('bo'));
+    await press('Save', 2);
+    await first.answer(api, USER, 1);
+    expect(within(editForm()).getByRole('button', { name: 'Saving…' }).disabled).toBe(true);
+    await second.answer(api, BO);
+    expect(editForm()).toBeNull();
+  });
+
+  it('a refusal after Cancel is a notice', async () => {
+    const save = held();
+    const { api, press, row, editForm } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
+    await press('Edit', 0, row('alice'));
+    await press('Save', 1);
+    await press('Cancel', 1, row('alice'));
+    await save.answer(api, error(400, 'email is taken'));
+    expect(editForm()).toBeNull();
+    expect(notices()).toEqual(['Could not save user alice: email is taken']);
+  });
+
+  it('the same user cannot be opened with the old values until the answer', async () => {
+    const save = held();
+    const { api, press, row, editForm, view } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
+    const active = () => view.getByRole('checkbox', { name: 'Active' });
+    await press('Edit', 0, row('alice'));
+    fireEvent.click(active());
+    await press('Save', 1);
+    await press('Edit', 1, row('bo'));
+    await press('Edit', 1, row('alice'));
+    expect(editForm().querySelector('h3').textContent).toBe('Edit bo');
+    expect(notices()).toEqual(['alice is still being saved. Try again in a moment.']);
+    await save.answer(api, { ...USER, is_active: false });
+    await press('Edit', 0, row('alice'));
+    expect(editForm().querySelector('h3').textContent).toBe('Edit alice');
+    expect(active().checked).toBe(false);
+  });
+
+  it('the same user can be opened again after a refusal, without the error in another form', async () => {
+    const save = held();
+    const { api, press, row, editForm } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
+    await press('Edit', 0, row('alice'));
+    await press('Save', 1);
+    await save.answer(api, error(400, 'email is taken'));
+    expect(within(editForm()).getByRole('alert').textContent).toBe('email is taken');
+    await press('Edit', 0, row('bo'));
+    expect(within(editForm()).queryByRole('alert')).toBeNull();
+    await press('Edit', 0, row('alice'));
+    expect(editForm().querySelector('h3').textContent).toBe('Edit alice');
+  });
+
+  it('a refusal after leaving the Admin page is still told', async () => {
+    const save = held();
+    const { api, press, row } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
+    await press('Edit', 0, row('alice'));
+    await press('Save', 1);
+    await act(async () => { window.location.hash = '#/help'; });
+    await settle(api, { held: 1 });
+    await save.answer(api, error(400, 'email is taken'));
+    expect(notices()).toEqual(['Could not save user alice: email is taken']);
+  });
+});
+
+describe('Admin > Users: Create User and Cancel', () => {
+  const cy = { ...USER, pk: 9, username: 'cy', email: 'cy@example.org' };
+  async function sendThenCancel() {
+    const create = held();
+    const page = await open('users', { ...users, 'POST /api/admin/users': create.handler });
+    await page.press('+ Create User');
+    page.fillUser();
+    await page.press('Create User', 1);
+    await page.press('Cancel', 1);
+    return { ...page, create };
+  }
+
+  it('Cancel forgets what was typed, the password included, and the error', async () => {
+    const { press, createForm, field, typed } = await open('users', users);
+    await press('+ Create User');
+    type(field('Password'), 'not-a-real-one');
+    await press('Create User');
+    type(field('Username'), 'cy');
+    await press('Cancel');
+    await press('+ Create User');
+    expect(typed()).toEqual(['', '', '']);
+    expect(within(createForm()).queryByRole('alert')).toBeNull();
+  });
+
+  it('a refusal after Cancel is a notice, and the next form is clean', async () => {
+    const { api, create, press, createForm } = await sendThenCancel();
+    await create.answer(api, error(400, 'username is taken'));
+    expect(notices()).toEqual(['Could not create user cy: username is taken']);
+    await press('+ Create User');
+    expect(within(createForm()).queryByRole('alert')).toBeNull();
+  });
+
+  it('a success after Cancel puts the user in the list', async () => {
+    const { api, create, createForm, listed } = await sendThenCancel();
+    await create.answer(api, cy);
+    expect(listed()).toEqual(['alice@example.org', 'cy@example.org']);
+    expect(createForm()).toBeNull();
+    expect(notices()).toEqual(['User cy was created.']);
+  });
+
+  it('the second form stays busy with its own request when the first one is answered', async () => {
+    const { api, create, press, createForm, fillUser } = await sendThenCancel();
+    await press('+ Create User', 1);
+    fillUser();
+    await press('Create User', 2, within(createForm()));
+    await create.answer(api, error(400, 'username is taken'), 1);
+    expect(within(createForm()).getByRole('button', { name: 'Creating…' }).disabled).toBe(true);
+    await create.answer(api, cy);
+    expect(createForm()).toBeNull();
+  });
+
+  it.each([
+    ['refusal', error(400, 'username is taken')],
+    ['success', cy],
+  ])('a late %s leaves a form opened since as it is', async (_, late) => {
+    const { api, create, press, createForm, field, typed } = await sendThenCancel();
+    await press('+ Create User', 1);
+    type(field('Username'), 'dee');
+    expect(within(createForm()).getByRole('button', { name: 'Create User' }).disabled).toBe(false);
+    await create.answer(api, late);
+    expect(typed()).toEqual(['dee', '', '']);
+    expect(within(createForm()).queryByRole('alert')).toBeNull();
+  });
+
+  it('the password is a password field that is not filled from saved ones', async () => {
+    const { press, field } = await open('users', users);
+    await press('+ Create User');
+    expect(field('Password').getAttribute('type')).toBe('password');
+    expect(field('Password').getAttribute('autocomplete')).toBe('new-password');
+  });
+
+  it('the form is empty when opened again after a user was created', async () => {
+    const { press, fillUser, typed } = await open('users', { ...users, 'POST /api/admin/users': () => cy });
+    await press('+ Create User');
+    fillUser();
+    await press('Create User');
+    await press('+ Create User');
+    expect(typed()).toEqual(['', '', '']);
+  });
+});
+
+describe('Admin forms: sending', () => {
+  const forms = [
+    ['Create User', 'users', 'POST /api/admin/users', 'Creating…', async (p) => {
+      await p.press('+ Create User');
+      p.fillUser();
+      return { send: 'Create User', form: p.createForm };
+    }],
+    ['Edit user', 'users', 'PATCH /api/admin/users/7', 'Saving…', async (p) => {
+      await p.press('Edit', 0, p.row('alice'));
+      return { send: 'Save', form: p.editForm };
+    }],
+    ['Generate key', 'keys', 'POST /api/keys/generate', 'Generating…', async (p) => {
+      type(p.field('Key name'), 'ci');
+      return { send: 'Generate', form: p.createForm };
+    }],
+  ];
+
+  it.each(forms)('%s: a double click sends one request', async (_, tab, request, busy, fill) => {
+    const send = held();
+    const page = await open(tab, { ...users, [request]: send.handler });
+    const { send: name, form } = await fill(page);
+    const button = within(form()).getByRole('button', { name });
+    await act(async () => { fireEvent.click(button); });
+    await act(async () => { fireEvent.click(button); });
+    await settle(page.api, { held: 1 });
+    expect(within(form()).getByRole('button', { name: busy }).disabled).toBe(true);
+    const [method, path] = request.split(' ');
+    expect(page.api.callsTo(path, method)).toHaveLength(1);
+  });
+
+  it.each(forms)('%s: the last refusal is gone while the next attempt runs', async (_, tab, request, busy, fill) => {
+    const send = held();
+    const page = await open(tab, { ...users, [request]: send.handler });
+    const { send: name, form } = await fill(page);
+    const shown = () => form().querySelector('.form-error');
+    await page.press(name, 1, within(form()));
+    await send.answer(page.api, error(400, 'refused'));
+    expect(shown().textContent).toBe('refused');
+    await page.press(name, 1, within(form()));
+    expect(shown()).toBeNull();
+  });
+
+  it('the last new key is gone while the next one is generated', async () => {
+    const send = held();
+    const { api, container, press, field } = await open('keys', { 'POST /api/keys/generate': send.handler });
+    type(field('Key name'), 'one');
+    await press('Generate', 1);
+    await send.answer(api, { name: 'one', key: 'kov_not_a_real_key', created: '2026-11-29T11:00:00Z' });
+    expect(container.querySelector('.key-value').textContent).toBe('kov_not_a_real_key');
+    type(field('Key name'), 'two');
+    await press('Generate', 1);
+    expect(container.querySelector('.key-value')).toBeNull();
+  });
 });
