@@ -6,12 +6,14 @@ import { TextLoRA3Config } from './TextLoRA3Config';
 import { TextLoRA4GPU } from './TextLoRA4GPU';
 import { TextLoRA5Launch } from './TextLoRA5Launch';
 import { TEXT_LORA_INITIAL } from '../utils/trainingConfig';
+import { useStepFocus } from '../hooks/useStepFocus';
 import './TextLoRAWorkflow.css';
 
 const STEPS = ['Dataset', 'Base Model', 'LoRA Config', 'GPU Assign', 'Launch'];
 
 export function TextLoRAWorkflow({ onSuccess, onBack }) {
   const [step, setStep] = useState(1);
+  const stepsRef = useStepFocus(step);
   // Everything chosen lives here and each step edits it directly, so leaving a
   // step either way loses nothing.
   const [values, setValues] = useState(TEXT_LORA_INITIAL);
@@ -27,7 +29,7 @@ export function TextLoRAWorkflow({ onSuccess, onBack }) {
     <div className="text-lora-workflow">
       <ProgressIndicator currentStep={step} totalSteps={STEPS.length} stepNames={STEPS} />
 
-      <div className="workflow-content">
+      <div className="workflow-content" ref={stepsRef}>
         {step === 1 && <TextLoRA1Dataset {...stepProps} />}
         {step === 2 && <TextLoRA2BaseModel {...stepProps} />}
         {step === 3 && <TextLoRA3Config {...stepProps} />}

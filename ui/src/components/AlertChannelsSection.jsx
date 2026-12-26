@@ -6,6 +6,7 @@ import {
 import { Btn } from './Btn';
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
+import { StaleList } from './StaleList';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { LiveStatus } from './LiveStatus';
 import './AlertChannelsSection.css';
@@ -20,8 +21,11 @@ export function AlertChannelsSection() {
   const [testResult, setTestResult] = useState(null); // { results } | { error }
 
   const failed = useDeliveredFailure(); // the channels, read again after a test
+  // A read that fails keeps the list already shown, with why it may be old
+  // (`staleReason`): the test result stands next to it.
   const load = useCallback(async () => {
-    setData(await getAlertChannels());
+    const next = await getAlertChannels();
+    setData((prev) => (!next.available && prev?.available ? { ...prev, staleReason: next.reason } : next));
   }, []);
 
   useEffect(() => {
@@ -48,7 +52,7 @@ export function AlertChannelsSection() {
     return <div className="loading">Loading alert channels...</div>;
   }
   if (!data.available) {
-    return <Unavailable key={failed.key('channels')} role={failed.role('channels')} what="alert channels" reason={data.reason} />;
+    return <Unavailable what="alert channels" reason={data.reason} />;
   }
 
   const channels = data.channels || {};
@@ -62,6 +66,9 @@ export function AlertChannelsSection() {
         recreating loadout-manager; see <code>docs/runbooks/alert-notifications.md</code>.
         This panel is read-only.
       </p>
+
+      {/* A new region for each read, so that a second failure is announced too. */}
+      <StaleList key={`stale-${failed.key('channels')}`} what="alert channels" reason={data.staleReason} />
 
       <div className="alert-channels-meta">
         Sends: {SEVERITY_LABELS[data.min_severity] || data.min_severity}
