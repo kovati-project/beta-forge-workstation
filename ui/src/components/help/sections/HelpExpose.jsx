@@ -113,7 +113,7 @@ export function HelpExpose() {
             </li>
             <li className="help-step">
               <span className="help-step-number">2</span>
-              <div className="help-step-body">Click <strong>Generate Key</strong>. The key is displayed once: click <strong>Copy Token</strong> before you close the dialog. It will not be shown again.</div>
+              <div className="help-step-body">Click <strong>Generate Key</strong>. The key is displayed once: click <strong>Copy Token</strong> before you close the dialog. It will not be shown again. If you leave the page before it appears, revoke that key and create a new one.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">3</span>

@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
+import { MANUAL_PREFIX, getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
 import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
@@ -11,11 +11,8 @@ import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
 import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
+import { ManualUpdates } from './ManualUpdates';
 import './StackManagementSection.css';
-
-// Start of an update stream line about a database to recreate by hand
-// (MANUAL_PREFIX in loadout-manager/api/stack.py).
-const MANUAL_PREFIX = 'Manual update needed: ';
 
 export function StackManagementSection({ isAppliance }) {
   const [images, setImages] = useState([]);
@@ -33,10 +30,7 @@ export function StackManagementSection({ isAppliance }) {
   const announce = useLiveRegionReady(!loading);
   const quietResults = announce ? rollbackResults.filter((r) => r.tone !== 'error') : [];
 
-  // Databases the update pulled a new image for but never recreates (#233).
-  const manualLines = updateLines
-    .filter((line) => line.startsWith(MANUAL_PREFIX))
-    .map((line) => line.slice(MANUAL_PREFIX.length));
+  const manualLines = updateLines.filter((line) => line.startsWith(MANUAL_PREFIX));
 
   // On mount, on Refresh and after an update; a late or superseded answer is
   // dropped (#287).
@@ -186,14 +180,7 @@ export function StackManagementSection({ isAppliance }) {
           <div key={id} className={`${tone}-banner`}>{text}</div>
         ))}
       </div>
-      {manualLines.length > 0 && (
-        <div className="warning-banner" role="alert">
-          <strong>Databases not recreated, manual update needed</strong>
-          <ul>
-            {manualLines.map((line) => <li key={line}>{line}</li>)}
-          </ul>
-        </div>
-      )}
+      <ManualUpdates lines={manualLines} />
 
       <button
         className="update-all-btn"
