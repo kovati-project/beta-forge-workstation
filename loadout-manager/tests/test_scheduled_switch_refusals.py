@@ -4,16 +4,23 @@ happens when the schedule file cannot be written (#682). The VRAM and
 compatibility gates are in test_vram_gate.py, an unreadable file in
 test_keep_unreadable_files.py.
 
+Also what one due entry's error costs the others, and what a change of the
+schedule answers when it cannot be saved.
+
 The clock is fixed at Monday 03:00 and the loop is run pass by pass. Not proven
 here: the real 30 s cadence, or time zone behaviour.
 """
 
+import asyncio
 import json
 import os
 
 import pytest
 
-from test_keep_unreadable_files import _entry, schedule  # noqa: F401  (schedule is a fixture)
+from test_keep_unreadable_files import _entry, _FixedDatetime, _StopLoop, schedule  # noqa: F401
+
+SECRET = "hf_not-for-the-answer"
+NOT_STARTED = "not started (ValueError); see the loadout-manager log"
 
 
 def _load(schedule, *entries):
@@ -98,8 +105,6 @@ async def test_the_loop_outlives_a_pass_that_fails(schedule, monkeypatch, caplog
 
 
 @pytest.mark.anyio
-@pytest.mark.xfail(strict=True, reason="#682: a due entry that cannot be started is not "
-                                       "recorded as failed")
 async def test_a_due_entry_lost_to_an_error_is_recorded(schedule, monkeypatch):
     _load(schedule, _entry(profile="image-studio"))
 
@@ -110,6 +115,77 @@ async def test_a_due_entry_lost_to_an_error_is_recorded(schedule, monkeypatch):
     await schedule.run()
 
     assert _listed(schedule)["sch-1"].get("last_status") == "failed"
+
+
+def _fail_once(monkeypatch, target, name):
+    """The first call of target.name raises, later ones go through."""
+    real, calls = getattr(target, name), []
+
+    def once(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            raise ValueError(f"line 3: HF_TOKEN: {SECRET}")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(target, name, once)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("step", ["load_profiles", "_gate_telemetry", "validate_activation",
+                                  "_claim_switch", "do_switch"])
+async def test_one_entry_that_raises_does_not_cost_the_next_its_run(schedule, monkeypatch, step):
+    # do_switch raises where it is called, after the switch slot was claimed
+    _load(schedule, _entry(profile="image-studio"),
+          _entry(id="sch-2", profile="image-studio"))
+    _fail_once(monkeypatch, schedule.main, step)
+
+    await schedule.run(times=2)         # the same minute twice: no second try
+
+    first, second = _listed(schedule)["sch-1"], _listed(schedule)["sch-2"]
+    assert (first["last_status"], first["last_error"]) == ("failed", NOT_STARTED)
+    assert second["last_status"] == "fired", second
+    assert _started_once(schedule)
+    assert schedule.lm.state["switching"] is False
+    r = await asyncio.to_thread(schedule.client.get, "/schedule")
+    assert SECRET not in r.text
+    assert SECRET not in schedule.path.read_text()
+
+
+@pytest.mark.anyio
+async def test_the_claim_is_released_when_the_switch_cannot_be_started(schedule, monkeypatch):
+    _load(schedule, _entry(profile="image-studio"))
+    _fail_once(monkeypatch, schedule.main, "do_switch")
+
+    await schedule.run()
+
+    assert schedule.lm.state["switching"] is False
+    assert schedule.lm.docker.writes == []
+
+
+@pytest.mark.anyio
+async def test_cancelling_stops_the_loop_and_is_not_a_failed_run(schedule, monkeypatch):
+    _load(schedule, _entry(profile="image-studio"),
+          _entry(id="sch-2", profile="image-studio"))
+    main = schedule.main
+    reading = asyncio.Event()
+
+    async def never(profile=None):
+        reading.set()
+        await asyncio.Event().wait()
+
+    async def stop(delay):
+        raise _StopLoop()           # reached only if the cancel was swallowed
+    monkeypatch.setattr(main, "_read_gpu_telemetry", never)
+    monkeypatch.setattr(main, "datetime", _FixedDatetime)     # 03:00
+    schedule.lm.sleep_hook = stop
+
+    task = asyncio.create_task(main.scheduler_loop())
+    await asyncio.wait_for(reading.wait(), 5)
+    task.cancel()
+    await asyncio.wait({task}, timeout=5)
+
+    assert task.cancelled()
+    assert schedule.lm.state["switching"] is False
+    assert not any("last_status" in e for e in main.schedule)
 
 
 # ── the file cannot be written ───────────────────────────────────────────────
@@ -137,17 +213,70 @@ async def test_a_switch_still_runs_and_the_file_survives_a_failed_save(schedule,
     assert "Could not persist schedule" in caplog.text
 
 
-@pytest.mark.xfail(strict=True, reason="#682: a schedule change that cannot be saved is "
-                                       "reported as done")
-@pytest.mark.parametrize("method,url,body", [
-    ("post", "/schedule", {"profile": "idle", "time": "04:00"}),
-    ("delete", "/schedule/sch-1", None),
-], ids=["add", "delete"])
-def test_a_change_that_cannot_be_saved_is_not_reported_as_done(schedule, monkeypatch,
-                                                               method, url, body):
-    _load(schedule, _entry())
-    _cannot_replace(monkeypatch, schedule)
+CHANGES = [
+    ("post", "/schedule", {"profile": "idle", "time": "04:00"}, "the entry was not added"),
+    ("delete", "/schedule/sch-1", None, "the entry was not deleted"),
+]
 
-    r = schedule.client.request(method.upper(), url, json=body)
 
-    assert r.status_code >= 500, r.text
+def _not_saved(not_done):
+    return {"detail": {"message": f"Could not save the switch schedule, so {not_done}; "
+                                  "see the loadout-manager log"}}
+
+
+def _fail_half_way(monkeypatch, schedule):
+    def dump(obj, f):
+        f.write('[{"id": "sc')
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(schedule.main.json, "dump", dump)
+
+
+def _fail_open(monkeypatch, schedule):
+    schedule.path.with_suffix(".json.tmp").mkdir()      # also cannot be removed
+
+
+@pytest.mark.parametrize("broken", [_cannot_replace, _fail_half_way, _fail_open])
+@pytest.mark.parametrize("method,url,body,not_done", CHANGES, ids=["add", "delete"])
+def test_a_change_that_cannot_be_saved_is_refused_and_not_made(schedule, monkeypatch,
+                                                               method, url, body, not_done,
+                                                               broken):
+    _load(schedule, _entry(), _entry(id="sch-2"))
+    main = schedule.main
+    main._last_fired.update({"sch-1": "2026-01-05 03:00"})
+    before, listed = schedule.path.read_bytes(), json.dumps(main.schedule)
+    with monkeypatch.context() as m:
+        broken(m, schedule)
+
+        r = schedule.client.request(method.upper(), url, json=body)
+
+    assert (r.status_code, r.json()) == (500, _not_saved(not_done)), r.text
+    assert json.dumps(main.schedule) == listed
+    assert main._last_fired == {"sch-1": "2026-01-05 03:00"}
+    assert schedule.path.read_bytes() == before
+    tmp = schedule.path.with_suffix(".json.tmp")
+    assert tmp.is_dir() if broken is _fail_open else not tmp.exists()
+
+    if broken is _fail_open:
+        tmp.rmdir()
+    r = schedule.client.request(method.upper(), url, json=body)     # it can be saved again
+
+    assert r.status_code == 200, r.text
+    assert json.loads(schedule.path.read_text()) == main.schedule
+    assert len(main.schedule) == (3 if method == "post" else 1)
+
+
+@pytest.mark.anyio
+async def test_a_result_that_could_not_be_saved_outlives_a_refused_change(schedule, monkeypatch):
+    _load(schedule, _entry(profile="image-studio"))
+    with monkeypatch.context() as m:
+        _cannot_replace(m, schedule)
+        await schedule.run()
+        r = await asyncio.to_thread(schedule.client.delete, "/schedule/sch-1")
+    assert r.status_code == 500, r.text
+
+    r = await asyncio.to_thread(schedule.client.post, "/schedule",
+                                json={"profile": "idle", "time": "04:00"})
+
+    assert r.status_code == 200, r.text
+    saved = json.loads(schedule.path.read_text())
+    assert [e.get("last_status") for e in saved] == ["fired", None]

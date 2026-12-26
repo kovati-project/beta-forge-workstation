@@ -1820,7 +1820,11 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
     entry["last_status"] = status
     entry["last_error"] = reason
     entry["last_run"] = time.time()
-    save_schedule()
+    try:
+        save_schedule(schedule)
+    except Exception as e:
+        # A switch must not fail because its result cannot be saved.
+        logger.warning(f"Could not persist schedule: {e}")
 
 
 def _record_switch_outcome(entry: Dict, profile: str) -> None:
@@ -1936,15 +1940,31 @@ def _require_schedule() -> None:
             "switch runs; see the loadout-manager log")
 
 
-def save_schedule() -> None:
+def save_schedule(entries: List[Dict]) -> None:
+    """Replace the schedule file with `entries`. Raises when it cannot, leaving
+    the file as it was."""
+    SCHEDULE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SCHEDULE_PATH.with_suffix(".json.tmp")
     try:
-        SCHEDULE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = SCHEDULE_PATH.with_suffix(".json.tmp")
         with open(tmp, "w") as f:
-            json.dump(schedule, f)
+            json.dump(entries, f)
         os.replace(tmp, SCHEDULE_PATH)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def _save_schedule_change(entries: List[Dict], not_done: str) -> None:
+    """Save a changed schedule before `schedule` takes it, so memory stays what
+    the file holds: 500 when it cannot be saved. The caller must not await
+    between building `entries` and taking them, or a change made in between is
+    lost."""
+    try:
+        save_schedule(entries)
     except Exception as e:
-        logger.warning(f"Could not persist schedule: {e}")
+        logger.error(f"Could not persist schedule: {e}")
+        raise HTTPException(500, f"Could not save the switch schedule, so {not_done}; {_SEE_LOG}")
 
 
 def _entry_due(entry: Dict, now) -> bool:
@@ -1964,6 +1984,39 @@ def _entry_due(entry: Dict, now) -> bool:
     return True
 
 
+async def _run_due_entry(entry: Dict) -> None:
+    """Start the switch of an entry that is due, or record why not."""
+    profile = entry.get("profile")
+    profiles = load_profiles()
+    if profile not in profiles:
+        logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
+        _record_result(entry, "failed", f"unknown profile '{profile}'")
+        return
+    # Same gates as POST /activate; no await between this and the claim.
+    telemetry = await _read_gpu_telemetry(profiles[profile])
+    reason = validate_activation(profile, profiles, telemetry)
+    if reason:
+        logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
+        _record_result(entry, "failed", f"refused: {reason}")
+        return
+    if not _claim_switch():
+        logger.warning(f"Schedule {entry['id']}: switch already in "
+                       f"progress, skipping {profile}")
+        _record_result(entry, "failed", "refused: switch already in progress")
+        return
+    try:
+        logger.info(f"Schedule {entry['id']} firing: activating {profile}")
+        _record_result(entry, "running")
+        task = asyncio.create_task(do_switch(profile))
+    except BaseException:
+        state["switching"] = False      # do_switch, which releases it, was not started
+        raise
+    _switch_tasks.add(task)
+    task.add_done_callback(_switch_tasks.discard)
+    task.add_done_callback(
+        lambda _t, e=entry, p=profile: _record_switch_outcome(e, p))
+
+
 async def scheduler_loop() -> None:
     """Check every 30s for entries due to fire."""
     while True:
@@ -1974,31 +2027,16 @@ async def scheduler_loop() -> None:
             for entry in list(schedule):
                 if not _entry_due(entry, now):
                     continue
-                profile = entry.get("profile")
-                profiles = load_profiles()
-                if profile not in profiles:
-                    logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
-                    _record_result(entry, "failed", f"unknown profile '{profile}'")
-                    continue
-                # Same gates as POST /activate; no await between this and the claim.
-                telemetry = await _read_gpu_telemetry(profiles[profile])
-                reason = validate_activation(profile, profiles, telemetry)
-                if reason:
-                    logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
-                    _record_result(entry, "failed", f"refused: {reason}")
-                    continue
-                if not _claim_switch():
-                    logger.warning(f"Schedule {entry['id']}: switch already in "
-                                   f"progress, skipping {profile}")
-                    _record_result(entry, "failed", "refused: switch already in progress")
-                    continue
-                logger.info(f"Schedule {entry['id']} firing: activating {profile}")
-                _record_result(entry, "running")
-                task = asyncio.create_task(do_switch(profile))
-                _switch_tasks.add(task)
-                task.add_done_callback(_switch_tasks.discard)
-                task.add_done_callback(
-                    lambda _t, e=entry, p=profile: _record_switch_outcome(e, p))
+                try:
+                    await _run_due_entry(entry)
+                except Exception as e:
+                    # The other due entries still run. This one is not tried
+                    # again: _entry_due() has marked its minute.
+                    logger.exception(f"Schedule {entry['id']}: could not start "
+                                     f"{entry.get('profile')}")
+                    # GET /schedule returns this: the kind of error, never its text.
+                    _record_result(entry, "failed",
+                                   f"not started ({switch_steps._error_kind(e)}); {_SEE_LOG}")
         except Exception as e:
             # A bad entry must never kill the loop.
             logger.error(f"Scheduler iteration failed: {e}")
@@ -2042,8 +2080,8 @@ async def add_schedule(entry: Dict):
         "days": days,
         "enabled": bool(entry.get("enabled", True)),
     }
+    _save_schedule_change(schedule + [new], "the entry was not added")
     schedule.append(new)
-    save_schedule()
     return new
 
 
@@ -2054,9 +2092,9 @@ async def delete_schedule(entry_id: str):
     remaining = [e for e in schedule if e["id"] != entry_id]
     if len(remaining) == len(schedule):
         raise HTTPException(404, f"No schedule entry '{entry_id}'")
+    _save_schedule_change(remaining, "the entry was not deleted")
     schedule = remaining
     _last_fired.pop(entry_id, None)
-    save_schedule()
     return {"message": f"Deleted {entry_id}"}
 
 
