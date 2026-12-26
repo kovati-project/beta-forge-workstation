@@ -19,8 +19,8 @@ echo ""
 
 # ── 1. Verify Phase 06 (Loadout Manager) ──────────────────────────────────────
 echo "[1/4] Checking Loadout Manager..."
-if ! curl -sf http://localhost:8800/health &>/dev/null; then
-    echo "  ✗ Loadout Manager not running — Phase 06 required"
+if ! curl -sf --max-time 10 http://localhost:8800/health &>/dev/null; then
+    echo "  ✗ Loadout Manager not answering on :8800 — Phase 06 required"
     exit 1
 fi
 echo "  ✓ Loadout Manager available"

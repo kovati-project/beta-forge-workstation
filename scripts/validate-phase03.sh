@@ -28,16 +28,16 @@ echo ""
 
 # Default stack: vllm-4gpu (Qwen3.8-27B) + vllm-embed
 check "vllm-4gpu container running"      "container_running vllm-4gpu"
-check "vllm-4gpu serving qwen3.8-27b"    "curl -sf http://localhost:8002/v1/models | grep -q '\"qwen3.8-27b\"'"
+check "vllm-4gpu serving qwen3.8-27b"    "curl -sf --max-time 10 http://localhost:8002/v1/models | grep -q '\"qwen3.8-27b\"'"
 check "vllm-embed container running"     "container_running vllm-embed"
-check "vllm-embed serving nomic-embed-text" "curl -sf http://localhost:8003/v1/models | grep -q nomic-embed-text"
+check "vllm-embed serving nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
 check "Ollama container removed"         "! docker inspect ollama >/dev/null 2>&1"
 
 # vLLM pair A (opt-in loadout profile; shares GPUs with the default stack)
 echo ""
 if container_running vllm-pair-a; then
     check "vLLM pair A container running"  "true"
-    check "vLLM pair A API responding"     "curl -sf http://localhost:8000/v1/models"
+    check "vLLM pair A API responding"     "curl -sf --max-time 10 http://localhost:8000/v1/models"
     check "vLLM pair A using GPU 0+3"      "output_has 'CUDA_VISIBLE_DEVICES=0,3' docker exec vllm-pair-a env"
     warn "First-token latency <2s for 32B — test: curl -s http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{\"model\":\"current-model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":5}'"
     warn "GPU0+GPU3 VRAM consumed — check: nvidia-smi"
