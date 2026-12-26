@@ -65,8 +65,9 @@ const STATUS_TEXT = {
 const STEADY_MS = 5000;
 const LOST_TEXT = 'Log stream disconnected, reconnecting';
 const BACK_TEXT = 'Log stream live again';
-// Services whose stream should stay open (FOLLOWABLE in ServiceCard, less "stopping").
-const STREAMING = new Set(['running', 'starting', 'degraded']);
+// Services whose stream should stay open. Not "starting": until the new container
+// runs, the old one's stream sends its last lines and ends.
+const STREAMING = new Set(['running', 'degraded']);
 
 export function LogViewerSection() {
   // null until GET /api/services has answered (or failed): then defaultLogService.
