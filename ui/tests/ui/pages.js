@@ -90,7 +90,7 @@ export const PAGES = [
   },
   {
     id: 'Monitor (traces)', route: '/monitor/traces', title: 'Monitor',
-    normal: [/LLM traces/i, /qwen3-32b/],
+    normal: [/LLM traces/i, /1\.20s/],
     unavailable: [/Traces unavailable: Langfuse API keys are not configured/],
     failed: [/Traces unavailable/],
   },

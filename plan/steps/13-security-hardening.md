@@ -224,7 +224,7 @@ SMB, NFS, ...): `ufw allow` those before `--apply`.
 
 ## Step 7 — Audit Logging
 
-Docker log rotation is set up by phase 02: `scripts/deploy-phase02.sh` writes `/etc/docker/daemon.json` with the `json-file` driver, `max-size` 100m and `max-file` 3 (it leaves a file that already sets `default-runtime` as it is). Do not append to that file by hand: a second JSON object makes it invalid, and Docker then fails on its next restart.
+Docker log rotation is set up by phase 02: `scripts/deploy-phase02.sh` adds the `json-file` driver, `max-size` 100m and `max-file` 3 to `/etc/docker/daemon.json`. It keeps what the file already sets, saves the previous version next to it, and restarts Docker when something was missing. A container keeps the log settings it was created with, so an older one gets the limit only when it is created again; `validate-phase13.sh` and `security-hardening-audit.sh` name the containers without one. Do not append to that file by hand: a second JSON object makes it invalid, and Docker then fails on its next restart.
 
 ```bash
 # Enable auditd for system-level events

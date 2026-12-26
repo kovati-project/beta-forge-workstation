@@ -55,7 +55,7 @@
 
 .btn-red {
   background-color: var(--red);
-  color: var(--white);
+  color: var(--bg);
   border-color: var(--red);
 }
 

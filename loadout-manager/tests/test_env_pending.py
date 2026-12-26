@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from test_backup_api import _make_run
 
 # `api` reads host paths when it is imported: only after conftest.py has redirected them.
 
@@ -696,7 +697,7 @@ def test_the_services_list_and_logs_keep_working(tools, monkeypatch):
 def test_backups_still_run_and_can_be_deleted(pending):
     r = pending.client.post("/api/backup/run")
     assert r.status_code == 200 and "Backup complete" in r.text, r.text
-    (pending.backups / "20261001-020000").mkdir()
+    _make_run(pending, "20261001-020000")
     r = pending.client.delete("/api/backup/20261001-020000")
     assert r.status_code == 200, r.text
     assert [c[:2] for c in pending.exec.calls] == [["docker", "run"]] * 2
