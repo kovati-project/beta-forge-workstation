@@ -260,6 +260,26 @@ loadout's own GPUs, despite the field's name. Whisper's 2 GiB is added on top in
 include it, which is how `inference-4gpu-large` reaches 98 on 96 GiB of cards; the activation gate
 checks the free memory per GPU, not this total.
 
+### What survives a loadout switch
+
+A switch and Stop (`POST /stop`) remove the containers of the inference, training and studio
+stacks (`docker compose down --remove-orphans`). Named volumes and the host directories mounted
+into a container stay; everything else in it is lost, its log included.
+
+| App | Kept (host directory or volume) | Lost |
+|---|---|---|
+| ComfyUI | workflows and settings `/data/comfyui/user`; uploads `/data/comfyui/input`; outputs `/data/outputs/comfyui`; `checkpoints`, `loras`, `vae`, `controlnet`, `embeddings`, `upscale_models` under `/data/models/comfyui`; custom node code (volume `comfyui-custom-nodes`) | Python packages that custom nodes install; models in any other `models/` folder (for example `clip`, `unet`); edits elsewhere in `/opt/ComfyUI` |
+| InvokeAI | `invokeai.yaml` and the rest of its root `/data/invokeai`; boards, workflows and accounts (volume `invokeai-db`); `/data/models/invokeai`; `/data/outputs/invokeai` | Python packages that custom nodes need |
+| Kohya | `/dataset`, `/output/loras`, `/output/checkpoints` | anything saved elsewhere, GUI configs included: save them under `/output/checkpoints` |
+| Unsloth | `/workspace`, `/opt/unsloth-studio` | packages installed outside them |
+| Label Studio | projects, annotations, imported files (volume `label-studio-data`); `/data/datasets` | nothing you create in the app |
+| JupyterLab | `work/` (`/data/notebooks`), `datasets/`, `models/`; settings and workspace layouts | anything else in the home directory, notebooks included (save them under `work/`); `pip install`ed packages |
+| Axolotl | `/data/datasets/text`, `/data/checkpoints/axolotl`, `configs/axolotl` | the rest |
+
+Keep a `requirements.txt` in JupyterLab's `work/` to reinstall packages. The ComfyUI workflows
+and settings in `/data/comfyui` and `invokeai.yaml` in `/data/invokeai` are not yet archived by
+`scripts/backup.sh`.
+
 ---
 
 ## Backup and recovery

@@ -85,7 +85,8 @@ STORAGE_ROOT="${STORAGE_ROOT:-/data}"
 missing_dirs=""
 for d in datasets checkpoints unsloth/workspace unsloth/studio notebooks audio n8n n8n-files \
          models/vllm models/hf-cache models/whisper models/piper models/comfyui models/invokeai \
-         outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg; do
+         outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg \
+         comfyui/user comfyui/input invokeai; do
     [ -d "$STORAGE_ROOT/$d" ] || missing_dirs="$missing_dirs $STORAGE_ROOT/$d"
 done
 if [ -n "$missing_dirs" ]; then

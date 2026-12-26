@@ -66,7 +66,8 @@ printf '#!/usr/bin/env bash\necho ran >> "$STUB_STORAGE_SETUP_LOG"\n' > "$REPO/s
 # start-all.sh checks (never creates) these under STORAGE_ROOT; all present by default.
 STORAGE_DIRS="datasets checkpoints unsloth/workspace unsloth/studio notebooks audio n8n n8n-files
     models/vllm models/hf-cache models/whisper models/piper models/comfyui models/invokeai
-    outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg"
+    outputs/comfyui outputs/invokeai outputs/upscaled outputs/rembg
+    comfyui/user comfyui/input invokeai"
 for d in $STORAGE_DIRS; do mkdir -p "$WORK/data/$d"; done
 cat > "$REPO/scripts/deploy-ui.sh" <<'EOF'
 #!/usr/bin/env bash

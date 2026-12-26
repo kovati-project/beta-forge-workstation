@@ -224,6 +224,10 @@ services:
       # Served behind Caddy at https://ai.local/jupyter/ (Caddy keeps the prefix). The
       # direct port moves to http://<host>:8888/jupyter/ with it: `/` is a 404 now.
       - NOTEBOOK_ARGS=--ServerApp.base_url=/jupyter
+      # Settings and workspace layouts default to ~/.jupyter, inside the container, which
+      # a loadout switch removes. Kept in the mounted work/ instead (/data/notebooks).
+      - JUPYTERLAB_SETTINGS_DIR=/home/jovyan/work/.jupyterlab/user-settings
+      - JUPYTERLAB_WORKSPACES_DIR=/home/jovyan/work/.jupyterlab/workspaces
     # Refuse to start (exit 1, message in `docker logs jupyterlab`) when the token is empty or
     # the old default "changeme"; only this service is affected. Fix: bash scripts/init-secrets.sh
     # --ensure-jupyter-token, then start it again. The restart policy above makes docker retry

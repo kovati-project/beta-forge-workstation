@@ -1639,7 +1639,8 @@ rm -f "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
 
 sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase04.sh" > "$REPO/scripts/deploy-phase04.sh"
 touch "$REPO/docker/compose.studio.yml"
-mkdir -p "$WORK/data/models/comfyui/checkpoints" "$WORK/data/outputs/comfyui"
+mkdir -p "$WORK/data/models/comfyui/checkpoints" "$WORK/data/outputs/comfyui" \
+    "$WORK"/data/comfyui/{user,input} "$WORK/data/invokeai"
 ph deploy-phase04.sh
 check "phase04: exits 0"                                     rc_is 0
 check "phase04: sets up hf-hub before any huggingface-cli"   bash -c '[ "$(grep -m1 -E "ensure_hf_hub|huggingface-cli (download|login)" "$0" | grep -c ensure_hf_hub)" = 1 ]' "$WORK/out"
