@@ -1,134 +1,83 @@
-import { useState } from 'react';
 import { Btn } from './Btn';
-import { TEXT_LORA_DEFAULTS } from '../utils/trainingConfig';
+import { FieldProblem } from './FieldProblem';
+import { TEXT_LORA_LIMITS, TRAINING_PROFILES, fieldProblems } from '../utils/trainingConfig';
 import './TextLoRA3Config.css';
 
-export function TextLoRA3Config({ onNext, onBack, initialValue }) {
-  const [config, setConfig] = useState({
-    rank: initialValue?.rank ?? TEXT_LORA_DEFAULTS.rank,
-    alpha: initialValue?.alpha ?? TEXT_LORA_DEFAULTS.alpha,
-    lr: initialValue?.lr ?? TEXT_LORA_DEFAULTS.lr,
-    epochs: initialValue?.epochs ?? TEXT_LORA_DEFAULTS.epochs,
-    microBatch: initialValue?.microBatch ?? TEXT_LORA_DEFAULTS.microBatch,
-    gradAccum: initialValue?.gradAccum ?? TEXT_LORA_DEFAULTS.gradAccum,
-  });
+const SLIDERS = [
+  { key: 'lora_r', label: 'LoRA Rank', min: 8, max: 128, step: 8 },
+  { key: 'lora_alpha', label: 'LoRA Alpha', min: 16, max: 256, step: 16 },
+];
 
-  const effectiveBatchSize = config.microBatch * config.gradAccum * 4; // 4 GPUs
+const FIELDS = [
+  { key: 'learning_rate', label: 'Learning Rate' },
+  { key: 'num_epochs', label: 'Epochs' },
+  { key: 'micro_batch_size', label: 'Micro Batch Size' },
+  { key: 'gradient_accumulation_steps', label: 'Gradient Accumulation' },
+];
 
-  const handleSliderChange = (field, value) => {
-    setConfig((prev) => ({ ...prev, [field]: parseInt(value) }));
-  };
+const GPU_COUNT = TRAINING_PROFILES.text.gpus.length;
 
-  const handleInputChange = (field, value) => {
-    if (field === 'lr') {
-      setConfig((prev) => ({ ...prev, [field]: value }));
-    } else {
-      setConfig((prev) => ({
-        ...prev,
-        [field]: Math.max(1, parseInt(value) || 0),
-      }));
-    }
-  };
+export function TextLoRA3Config({ values, onChange, onNext, onBack }) {
+  const problems = fieldProblems(values, TEXT_LORA_LIMITS);
+  const usable = Object.keys(problems).length === 0;
+  const batch = ['micro_batch_size', 'gradient_accumulation_steps']
+    .map((key) => (problems[key] ? '—' : Number(values[key])));
+  const effectiveBatchSize = batch.includes('—') ? '—' : batch[0] * batch[1] * GPU_COUNT;
 
   return (
     <div className="text-lora-config">
       <div className="config-header">LoRA CONFIG</div>
 
       <div className="config-grid">
-        {/* LoRA Rank */}
-        <div className="config-field">
-          <label className="field-label">LoRA Rank</label>
-          <div className="slider-group">
-            <span className="slider-min">8</span>
-            <input
-              type="range"
-              min="8"
-              max="128"
-              step="8"
-              value={config.rank}
-              onChange={(e) => handleSliderChange('rank', e.target.value)}
-              className="slider"
-            />
-            <span className="slider-max">128</span>
+        {SLIDERS.map(({ key, label, min, max, step }) => (
+          <div className="config-field" key={key}>
+            <label className="field-label" htmlFor={`text-lora-${key}`}>{label}</label>
+            <div className="slider-group">
+              <span className="slider-min">{min}</span>
+              <input
+                id={`text-lora-${key}`}
+                type="range"
+                min={min}
+                max={max}
+                step={step}
+                value={values[key]}
+                onChange={(e) => onChange({ [key]: Number(e.target.value) })}
+                className="slider"
+              />
+              <span className="slider-max">{max}</span>
+            </div>
+            <div className="field-value">{values[key]}</div>
           </div>
-          <div className="field-value">{config.rank}</div>
-        </div>
+        ))}
 
-        {/* LoRA Alpha */}
-        <div className="config-field">
-          <label className="field-label">LoRA Alpha</label>
-          <div className="slider-group">
-            <span className="slider-min">16</span>
-            <input
-              type="range"
-              min="16"
-              max="256"
-              step="16"
-              value={config.alpha}
-              onChange={(e) => handleSliderChange('alpha', e.target.value)}
-              className="slider"
-            />
-            <span className="slider-max">256</span>
-          </div>
-          <div className="field-value">{config.alpha}</div>
-        </div>
-
-        {/* Learning Rate */}
-        <div className="config-field">
-          <label className="field-label">Learning Rate</label>
-          <input
-            type="text"
-            value={config.lr}
-            onChange={(e) => handleInputChange('lr', e.target.value)}
-            placeholder="e.g. 2e-5"
-            className="text-input"
-          />
-        </div>
-
-        {/* Epochs */}
-        <div className="config-field">
-          <label className="field-label">Epochs</label>
-          <input
-            type="number"
-            min="1"
-            max="20"
-            value={config.epochs}
-            onChange={(e) => handleInputChange('epochs', e.target.value)}
-            className="number-input"
-          />
-        </div>
-
-        {/* Micro Batch Size */}
-        <div className="config-field">
-          <label className="field-label">Micro Batch Size</label>
-          <input
-            type="number"
-            min="1"
-            max="8"
-            value={config.microBatch}
-            onChange={(e) => handleInputChange('microBatch', e.target.value)}
-            className="number-input"
-          />
-        </div>
-
-        {/* Gradient Accumulation */}
-        <div className="config-field">
-          <label className="field-label">Gradient Accumulation</label>
-          <input
-            type="number"
-            min="1"
-            max="16"
-            value={config.gradAccum}
-            onChange={(e) => handleInputChange('gradAccum', e.target.value)}
-            className="number-input"
-          />
-        </div>
+        {FIELDS.map(({ key, label }) => {
+          const range = TEXT_LORA_LIMITS[key]; // none for the learning rate, a text field
+          const id = `text-lora-${key}`;
+          return (
+            <div className="config-field" key={key}>
+              <label className="field-label" htmlFor={id}>{label}</label>
+              <input
+                id={id}
+                type={range ? 'number' : 'text'}
+                min={range?.[0]}
+                max={range?.[1]}
+                value={values[key]}
+                onChange={(e) => onChange({ [key]: e.target.value })}
+                placeholder={range ? undefined : 'e.g. 2e-5'}
+                className={range ? 'number-input' : 'text-input'}
+                aria-invalid={problems[key] ? true : undefined}
+                aria-describedby={problems[key] ? `${id}-problem` : undefined}
+              />
+              <FieldProblem id={`${id}-problem`} problem={problems[key]} />
+            </div>
+          );
+        })}
       </div>
 
       <div className="effective-batch">
         <span className="batch-label">Effective batch size:</span>
         <span className="batch-value">
-          {config.microBatch} × {config.gradAccum} × 4 = {effectiveBatchSize}
+          {batch[0]} × {batch[1]} × {GPU_COUNT} = {effectiveBatchSize}
         </span>
       </div>
 
@@ -139,7 +88,8 @@ export function TextLoRA3Config({ onNext, onBack, initialValue }) {
         <Btn
           variant="cyan"
           size="sm"
-          onClick={() => onNext({ lora_config: config })}
+          onClick={onNext}
+          disabled={!usable}
         >
           Next →
         </Btn>

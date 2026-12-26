@@ -5,9 +5,11 @@ import { act, fireEvent, render, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AppProvider } from '../../src/context/AppContext';
 import { TextLoRA5Launch } from '../../src/components/TextLoRA5Launch';
-import { TextLoRA1Dataset } from '../../src/components/TextLoRA1Dataset';
+import { TextLoRAWorkflow } from '../../src/components/TextLoRAWorkflow';
 import { ImageLoRAWorkflow } from '../../src/components/ImageLoRAWorkflow';
 import { LiveTrainingView } from '../../src/components/LiveTrainingView';
+import { TEXT_LORA_INITIAL } from '../../src/utils/trainingConfig';
+import { textRequest } from '../../src/utils/trainingHandover';
 import { captureConsole, pageText, renderPage, settle } from './helpers.jsx';
 import { createMockApi } from '../../tools/mock-api/index.js';
 
@@ -28,18 +30,20 @@ const click = async (api, el) => {
   await settle(api);
 };
 
-const textConfig = {
-  dataset: '/data/training/text/formatted/a.jsonl',
-  model: 'Qwen/Qwen2.5-7B-Instruct',
-  lora_config: { rank: 16, alpha: 32, lr: '2e-4', epochs: 3 },
-  profile: 'training-lora-text',
+const textValues = {
+  ...TEXT_LORA_INITIAL,
+  dataset_path: '/data/datasets/text/formatted/a.jsonl',
+  base_model: 'qwen2.5-7b-instruct',
+  lora_r: 16,
+  lora_alpha: 32,
+  learning_rate: '2e-4',
 };
 
 describe('Text LoRA launch', () => {
   it('keeps Start Training disabled with a notice and never activates a loadout', async () => {
     const onLaunchSuccess = vi.fn();
     const { api, container } = await mount(
-      <TextLoRA5Launch config={textConfig} onBack={() => {}} onLaunchSuccess={onLaunchSuccess} />
+      <TextLoRA5Launch values={textValues} onBack={() => {}} onLaunchSuccess={onLaunchSuccess} />
     );
     expect(pageText(container)).toMatch(NOTICE);
     const start = within(container).getByRole('button', { name: /Start Training/ });
@@ -74,8 +78,12 @@ describe('Live training view', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     const onStop = vi.fn();
     const { api, container } = await mount(
-      <LiveTrainingView mode="text" config={{ ...textConfig, job: {} }} onStop={onStop} />
+      <LiveTrainingView mode="text" config={{ ...textRequest(textValues), job: {} }} onStop={onStop} />
     );
+    // The view reads the request's own keys.
+    expect(pageText(container)).toMatch(/Training: qwen2\.5-7b-instruct · LoRA rank 16/);
+    expect(pageText(container)).toMatch(/epoch — \/ 3/);
+    expect(pageText(container)).toMatch(/LR:0\.0002/);
     await click(api, within(container).getByRole('button', { name: /Stop Training/ }));
     expect(api.callsTo('/api/training/stop', 'POST')).toHaveLength(1);
     expect(onStop).toHaveBeenCalledTimes(1);
@@ -97,26 +105,26 @@ describe('Text LoRA dataset upload', () => {
     const file = new File([content], 'mine.jsonl', { type: 'application/jsonl' });
     // jsdom's Blob has no text(); the component reads the file with it.
     file.text = async () => content;
-    await act(async () => { within(container).getByRole('button', { name: /Upload .jsonl/ }).click(); });
+    await act(async () => { within(container).getByRole('button', { name: /Check a local .jsonl file/ }).click(); });
     const input = container.querySelector('input[type="file"]');
     await act(async () => { fireEvent.change(input, { target: { files: [file] } }); });
     await settle(api);
   };
 
   it('lists no record count: the storage listing has none', async () => {
-    const { container } = await mount(<TextLoRA1Dataset onNext={() => {}} />);
+    const { container } = await mount(<TextLoRAWorkflow onBack={() => {}} />);
     expect([...container.querySelectorAll('.files-table th')].map((th) => th.textContent))
       .toEqual(['Name', 'Modified']);
   });
 
   it('shows when a file changed as a date, not as the seconds the API sends', async () => {
-    const { container } = await mount(<TextLoRA1Dataset onNext={() => {}} />);
+    const { container } = await mount(<TextLoRAWorkflow onBack={() => {}} />);
     expect(container.querySelector('.files-table tbody tr td:last-child').textContent)
       .toBe(new Date(1763632800 * 1000).toLocaleString());
   });
 
   it('accepts Alpaca rows with an empty input', async () => {
-    const { api, container } = await mount(<TextLoRA1Dataset onNext={() => {}} />);
+    const { api, container } = await mount(<TextLoRAWorkflow onBack={() => {}} />);
     await upload(api, container, [
       { instruction: 'Say hi', input: '', output: 'hi' },
       { instruction: 'Add', input: '1 2', output: '3' },
@@ -126,14 +134,13 @@ describe('Text LoRA dataset upload', () => {
   });
 
   it('still rejects a row with no input field', async () => {
-    const { api, container } = await mount(<TextLoRA1Dataset onNext={() => {}} />);
+    const { api, container } = await mount(<TextLoRAWorkflow onBack={() => {}} />);
     await upload(api, container, [{ instruction: 'Say hi', output: 'hi' }]);
     expect(pageText(container)).toMatch(/Line 1: missing required fields \(input\)/);
   });
 
   it('does not select the bare file name as a dataset path', async () => {
-    const onNext = vi.fn();
-    const { api, container } = await mount(<TextLoRA1Dataset onNext={onNext} />);
+    const { api, container } = await mount(<TextLoRAWorkflow onBack={() => {}} />);
     await upload(api, container, [{ instruction: 'Say hi', input: 'x', output: 'hi' }]);
     const next = within(container).getByRole('button', { name: /Next/ });
     expect(next.disabled).toBe(true);

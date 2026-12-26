@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Btn } from './Btn';
 import { LiveStatus } from './LiveStatus';
+import { useDialogs } from '../hooks/useDialogs';
 import {
   createAssistantConfig,
   deleteAssistantConfig,
@@ -38,6 +39,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   const [busy, setBusy] = useState(false);
   // The guard (#286): two clicks in one tick both see busy === false.
   const busyRef = useRef(false);
+  const { confirm } = useDialogs();
   const hosted = isHosted(provider, f.baseUrl);
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }));
 
@@ -97,9 +99,16 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     setNote({ text: 'Saved' });
   });
 
-  const remove = () => run(async () => {
-    onDeleted(await deleteAssistantConfig(cfg.name));
-  });
+  const remove = async () => {
+    if (busyRef.current) return;
+    if (!(await confirm({
+      title: `Delete assistant config "${cfg.name}"?`,
+      message: `Its saved provider, model and connection settings${cfg.api_key_set ? ', and its stored API key,' : ''} are removed. This cannot be undone.`,
+      confirmLabel: 'Delete',
+      danger: true,
+    }))) return;
+    await run(async () => { onDeleted(await deleteAssistantConfig(cfg.name)); });
+  };
 
   const keySet = !isNew && cfg.provider === provider && cfg.api_key_set;
   const endpointChanged = !isNew && cfg.provider === provider && (

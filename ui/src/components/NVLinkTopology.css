@@ -119,3 +119,27 @@
     animation: none;
   }
 }
+
+/* Phones: scaled to the screen the labels were about 4px. The drawing uses only
+   the left 420 of its 680 units, so it can be drawn wider than the box (only the
+   empty part is cut off), with larger text. */
+@media (max-width: 600px) {
+  .nvlink-topology {
+    overflow: hidden;
+  }
+
+  .nvlink-svg {
+    width: 162%;
+  }
+
+  .nvlink-svg .gpu-label {
+    font-size: var(--fs-md);
+  }
+
+  .nvlink-svg .gpu-vram,
+  .nvlink-svg .gpu-util,
+  .nvlink-svg .gpu-role,
+  .nvlink-svg .bridge-label {
+    font-size: var(--fs-base);
+  }
+}

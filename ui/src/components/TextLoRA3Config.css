@@ -147,3 +147,11 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Touch screens: the 4px track stays, the area that takes the finger is 24px. */
+@media (max-width: 1024px) {
+  .slider {
+    height: 24px;
+    background: linear-gradient(to right, var(--cyan), var(--cyan-dim)) center / 100% 4px no-repeat;
+  }
+}
