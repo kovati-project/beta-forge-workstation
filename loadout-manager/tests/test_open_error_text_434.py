@@ -167,6 +167,10 @@ def test_telemetry_error_keeps_the_stage_not_the_text(lm, caplog, where, stage):
 NVML_ERRORS = [
     (12, "NVMLError_LibraryNotFound", "the NVIDIA driver library was not found"),
     (9, "NVMLError_DriverNotLoaded", "the NVIDIA driver is not loaded"),
+    (4, "NVMLError_NoPermission", "no permission to access the GPUs"),
+    (15, "NVMLError_GpuIsLost", "a GPU is lost"),
+    (16, "NVMLError_ResetRequired", "a GPU needs a reset"),
+    (17, "NVMLError_OperatingSystem", "the operating system blocks access to the GPUs"),
     (18, "NVMLError_LibRmVersionMismatch", "the NVIDIA driver and library versions do not match"),
     (999, "NVMLError_Unknown", "NVIDIA driver error"),
     (31, "NVMLError", "NVIDIA driver error"),
@@ -189,6 +193,26 @@ def test_nvml_errors_are_told_apart_in_fixed_words(lm, monkeypatch, caplog, code
         errors = _telemetry_errors(lm)
     assert errors == [f"nvmlInit: {cause} ({name}, NVML code {code}); {SEE_LOG}"] * 3
     assert SECRET in caplog.text
+
+
+@pytest.mark.parametrize("nvml", [True, False], ids=["nvml-error", "other-error"])
+@pytest.mark.anyio
+async def test_last_error_points_to_the_log_once(lm, monkeypatch, caplog, nvml):
+    """The switch and the rollback both quote the telemetry error, which points
+    to the log itself."""
+    import pynvml
+
+    class NVMLError(Exception):
+        value = 9
+
+    monkeypatch.setattr(pynvml, "NVMLError", NVMLError, raising=False)
+    lm.make_active("inference-pair-b")
+    lm.nvml.init_error = NVMLError(SECRET_TEXT) if nvml else OSError(SECRET_TEXT)
+    with caplog.at_level(logging.WARNING):
+        await lm.main.do_switch("training-unsloth")
+    err = _open_last_error(lm, caplog)
+    assert err.count(SEE_LOG) == 1
+    assert err.count("nvmlInit: ") == 2 and "Rolling back to 'inference-pair-b' failed too" in err
 
 
 # ── GET /api/training/status ─────────────────────────────────────────────────

@@ -66,6 +66,7 @@ _NVML_CAUSES = {
     12: "the NVIDIA driver library was not found",
     15: "a GPU is lost",
     16: "a GPU needs a reset",
+    17: "the operating system blocks access to the GPUs",
     18: "the NVIDIA driver and library versions do not match",
 }
 

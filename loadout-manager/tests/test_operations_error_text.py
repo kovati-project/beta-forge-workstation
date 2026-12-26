@@ -1,11 +1,13 @@
 """
-The 200 answers of the health and diagnostics routes, and the Caddy reason of
-GET /api/network, carry no exception text: fixed words say which step failed
-and how, and the text goes to the log, once while the failure lasts. The GPU
-telemetry error in them is covered here and in test_open_error_text_434.py.
+The 200 answers of the health and diagnostics routes, and the reasons of
+GET /api/network, carry no exception or command text: fixed words say which step
+failed and how, and the text goes to the log, once while the failure lasts. The
+GPU telemetry error in them is covered here and in test_open_error_text_434.py.
 """
 
 import logging
+import sys
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -146,3 +148,57 @@ def test_gpu_failure_in_diagnostics_and_in_a_refused_activation(dk, lm, caplog):
     assert refused.status_code == 409 and said in refused.json()["detail"]["message"]
     assert MARKER not in diagnostics.text and MARKER not in refused.text
     assert MARKER in caplog.text
+
+
+# ── GET /api/network: commands, Caddy's config, interfaces ───────────────────
+
+def _network_twice(dk, caplog):
+    """The body, after checking that MARKER is logged once and not answered."""
+    with caplog.at_level(logging.WARNING, logger="api.network"):
+        first = dk.client.get("/api/network")
+        dk.client.get("/api/network")
+    assert first.status_code == 200 and MARKER not in first.text
+    assert len([r for r in caplog.records if MARKER in r.getMessage()]) == 1
+    return first.json()
+
+
+ENDS = [(1, "exit 1"), (124, "timed out after 180s")]
+
+
+@pytest.mark.parametrize("rc,end", ENDS)
+def test_a_failed_wg_show_says_how_it_ended(dk, caplog, rc, end):
+    dk.exec.on(lambda a: a[0] == "wg", rc=rc, lines=[f"Unable to access interface: {MARKER}"])
+    body = _network_twice(dk, caplog)
+    assert body["wireguard_reason"] == f"wg show failed ({end}); {SEE_LOG}"
+
+
+@pytest.mark.parametrize("rc,end", ENDS)
+def test_a_failed_admin_api_read_says_how_it_ended(dk, caplog, rc, end):
+    dk.host.add("caddy", "running")
+    dk.exec.on(lambda a: "wget" in a, rc=rc, lines=[f"wget: {MARKER}"])
+    body = _network_twice(dk, caplog)
+    assert body["routes_reason"] == (
+        f"could not read Caddy's admin API in the caddy container ({end}); {SEE_LOG}")
+
+
+def test_an_unexpected_caddy_config_is_named_without_the_error(dk, monkeypatch, caplog):
+    from api import network
+
+    def walk(servers):
+        raise TypeError(MARKER)
+
+    dk.host.add("caddy", "running")
+    dk.exec.on(lambda a: "wget" in a, lines=["{}"])
+    monkeypatch.setattr(network, "_routes_from_servers", walk)
+    body = _network_twice(dk, caplog)
+    assert body["routes_reason"] == f"Caddy's config has an unexpected shape; {SEE_LOG}"
+
+
+def test_unreadable_interfaces_name_the_error_class(dk, monkeypatch, caplog):
+    def fail():
+        raise PermissionError(MARKER)
+
+    monkeypatch.setitem(sys.modules, "psutil",
+                        SimpleNamespace(net_if_addrs=fail, net_if_stats=fail))
+    body = _network_twice(dk, caplog)
+    assert body["interfaces"]["reason"] == f"cannot read interfaces: PermissionError; {SEE_LOG}"

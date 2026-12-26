@@ -155,11 +155,12 @@ def test_docker_down_means_routes_unknown(dk):
     assert "socket gone" not in body["routes_reason"]
 
 
-def test_admin_api_failure_is_reported_with_its_output(dk):
+def test_admin_api_failure_is_reported_with_its_exit_code(dk):
     _fake_caddy(dk, rc=1, raw="wget: can't connect to remote host (127.0.0.1): Connection refused")
     body = _net(dk)
     assert body["routes"] == [] and body["routes_available"] is False
-    assert "Connection refused" in body["routes_reason"]
+    assert body["routes_reason"] == ("could not read Caddy's admin API in the caddy container "
+                                     "(exit 1); see the loadout-manager log")
 
 
 @pytest.mark.parametrize("raw", ["<html>nope</html>", "[1, 2]", '{"srv0": "x"}'])
@@ -167,5 +168,6 @@ def test_garbage_from_the_admin_api_is_unavailable(dk, raw):
     _fake_caddy(dk, raw=raw)
     body = _net(dk)
     assert body["routes"] == [] and body["routes_available"] is False
-    assert "unexpected shape" in body["routes_reason"]
+    assert body["routes_reason"] == ("Caddy's config has an unexpected shape; "
+                                     "see the loadout-manager log")
 

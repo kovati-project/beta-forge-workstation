@@ -403,7 +403,8 @@ def test_interfaces_unavailable_when_psutil_fails(dk, monkeypatch):
         raise PermissionError("denied")
     monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(net_if_addrs=boom, net_if_stats=boom))
     ifs = _net(dk)["interfaces"]
-    assert ifs["available"] is False and "denied" in ifs["reason"] and ifs["items"] == []
+    assert ifs["available"] is False and ifs["items"] == []
+    assert ifs["reason"] == "cannot read interfaces: PermissionError; see the loadout-manager log"
 
 
 def test_network_has_none_of_the_old_hard_coded_values(dk):
