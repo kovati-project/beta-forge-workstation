@@ -788,8 +788,9 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                    f"down. Once you have restored data, do not `docker start {container}`: the old "
                    f"container runs the newer version, which may upgrade the restored data one-way, "
                    f"or find it incomplete if the restore failed. Fix the error and repeat the step "
-                   f"that failed; if the container is already gone, run only the `docker compose` "
-                   f"part of the command, in the repository directory. The command, after those steps: "
+                   f"that failed before you go on. Only if that step was the command below and the "
+                   f"container is already gone, run just its `docker compose` part, in the "
+                   f"repository directory. The command, after those steps: "
                    f"{stop_then_recreate(container, compose_file, svc)}")
     owner = _lockstep_owner(compose_file, svc)
     if owner is not None:

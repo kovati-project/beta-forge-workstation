@@ -657,9 +657,10 @@ def test_a_printed_database_recreate_stops_it_cleanly_first(stack, container):
     # after a restore the old container, with the newer version, must not be started
     said = r.json()["detail"]["message"][:-len(command)]
     assert f"Once you have restored data, do not `docker start {container}`" in said
-    assert "repeat the step that failed" in said
-    # the whole command stops at `docker stop` when there is no container any more
-    assert "if the container is already gone, run only the `docker compose` part" in said
+    assert "repeat the step that failed before you go on" in said
+    # `docker stop` fails when there is no container any more; a failed restore still comes first
+    assert ("Only if that step was the command below and the container is already gone, "
+            "run just its `docker compose` part") in said
     assert "brings the old container back" not in said
     assert not [c for c in stack.exec.calls if "stop" in c]     # printed, not run
 
