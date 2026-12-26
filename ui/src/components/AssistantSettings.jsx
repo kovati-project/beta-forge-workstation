@@ -10,6 +10,7 @@ import {
   updateAssistantConfig,
 } from '../utils/loadoutAPI';
 import { HOSTED_NOTICE, PROVIDER_LABELS, isHosted } from '../utils/assistantProviders';
+import { errorNotice } from '../utils/apiErrors';
 
 const NEW = '__new__';
 const DEFAULT_URLS = { openai: 'http://vllm-4gpu:8000/v1', anthropic: 'https://api.anthropic.com' };
@@ -88,11 +89,13 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   });
 
   const save = () => run(async () => {
-    if (isNew) {
-      const trimmed = name.trim();
-      onState(await createAssistantConfig({ name: trimmed, ...payload() }), trimmed);
-    } else {
-      onState(await updateAssistantConfig(cfg.name, payload()), cfg.name);
+    const saved = isNew ? name.trim() : cfg.name;
+    try {
+      onState(await (isNew ? createAssistantConfig({ name: saved, ...payload() })
+        : updateAssistantConfig(saved, payload())), saved);
+    } catch (e) {
+      notifyIfGone(errorNotice(`saving assistant config "${saved}"`, e), { kind: 'error' });
+      throw e;
     }
     setApiKey('');
     setClearKey(false);

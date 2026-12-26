@@ -7,12 +7,14 @@ import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
+import { useInFlight } from '../hooks/useInFlight';
 import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
 import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
-import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
+import { IMAGE_UPDATE_CONFIRM, MANUAL_PREFIX } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
+import { ManualUpdates } from './ManualUpdates';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { PageHeader } from './PageHeader';
@@ -39,9 +41,11 @@ export function OperationsPanel() {
   const [error, setError] = useState(null);
   const [actionInProgress, setActionInProgress] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [manualLines, setManualLines] = useState([]); // of the last image update
   // One banner per restart outcome: several can arrive together.
   const [restartResults, setRestartResults] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
+  const refreshClicks = useInFlight(); // two clicks before `refreshing` renders
   // A section that a Refresh, a run or a selection replaced with "Unavailable".
   const failed = useDeliveredFailure(tab);
   // the status regions come with the loaded page
@@ -143,6 +147,7 @@ export function OperationsPanel() {
     setActionInProgress(key);
     setNotice(null);
     setError(null);
+    setManualLines([]);
     setRestartResults([]);
     try {
       const result = await action();
@@ -171,11 +176,18 @@ export function OperationsPanel() {
       message: IMAGE_UPDATE_CONFIRM,
       confirmLabel: 'Update Images',
     }))) return;
-    return runAction(
+    // Whatever the outcome, these are the databases left to do by hand.
+    const manual = [];
+    await runAction(
       'update',
-      () => operationsAPI.triggerImageUpdate(),
+      () => operationsAPI.triggerImageUpdate((line) => {
+        if (!line.startsWith(MANUAL_PREFIX)) return;
+        manual.push(line);
+        setManualLines([...manual]);
+      }),
       () => 'Image update complete.'
     );
+    manual.forEach((line) => notifyIfGone(line, { kind: 'warning' }));
   };
 
   // A restart is kept outside the page (utils/serviceActions.js), so it is still
@@ -520,7 +532,14 @@ export function OperationsPanel() {
   return (
     <div className="ops-container">
       <PageHeader title="Operations & Maintenance" className="ops-header">
-        <button className="btn-action btn-refresh" onClick={handleRefresh} disabled={refreshing}>
+        {/* aria-disabled while it loads, so the button keeps focus */}
+        <button
+          type="button"
+          className="btn-action btn-refresh"
+          onClick={() => refreshClicks.run('refresh', handleRefresh)}
+          aria-disabled={refreshing || undefined}
+          aria-busy={refreshing || undefined}
+        >
           {refreshing ? 'Refreshing...' : 'Refresh'}
         </button>
         {error && <div className="error-banner" role="alert">{error}</div>}
@@ -528,6 +547,7 @@ export function OperationsPanel() {
             announced; a failure is an alert of its own, outside them. */}
         <LiveStatus className={noticeClass}>{notice?.tone === 'fail' ? null : noticeBody}</LiveStatus>
         {notice?.tone === 'fail' && <div className={noticeClass} role="alert">{noticeBody}</div>}
+        <ManualUpdates lines={manualLines} />
         {/* Restart outcomes: the failures first, each an alert. The region for the
             others is not atomic, so only the one just added is read. An outcome that
             is there when the page opens goes in after the region (`announce`). */}
