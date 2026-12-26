@@ -2,7 +2,7 @@
 
 import logging
 import os
-from typing import Dict, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 import httpx
 from fastapi import APIRouter, HTTPException, Query
 
@@ -28,6 +28,12 @@ LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "")
 LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 
 _TIMEOUT = 10.0
+
+# The latency and status filters are applied here, so matches are looked for
+# across Langfuse's pages: this many traces per request, at most this many
+# requests per answer (2000 traces, newest first).
+SCAN_PAGE_SIZE = 100
+MAX_SCAN_PAGES = 20
 
 _KEYS_HELP = (
     "set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY in docker/.env "
@@ -62,7 +68,7 @@ def _langfuse_auth():
 
 
 def _read_page(resp: httpx.Response):
-    """(traces, total) of Langfuse's answer. 503 when it is not a page of traces:
+    """(traces, meta) of Langfuse's answer. 503 when it is not a page of traces:
     a start-up or proxy page, or JSON of another shape."""
     try:
         body = resp.json()
@@ -77,12 +83,50 @@ def _read_page(resp: httpx.Response):
             "check the langfuse container"
         )
     meta = body.get("meta")
-    return traces, meta.get("totalItems") if isinstance(meta, dict) else None
+    return traces, meta if isinstance(meta, dict) else {}
 
 
 def _latency(trace: Dict) -> float:
     value = trace.get("latency")
     return value if isinstance(value, (int, float)) else 0
+
+
+async def _get_page(client: httpx.AsyncClient, params: Dict, auth):
+    resp = await client.get(f"{LANGFUSE_URL}/api/public/traces", params=params, auth=auth)
+    if resp.status_code == 401:
+        raise unavailable(f"Langfuse rejected the API keys (401): {_KEYS_HELP}")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Langfuse returned {resp.status_code}")
+    return _read_page(resp)
+
+
+async def _scan(client: httpx.AsyncClient, params: Dict, auth,
+                matches: Callable[[Dict], bool], wanted: int) -> Tuple[List[Dict], bool]:
+    """(found, complete): the matching traces of Langfuse's pages from the first
+    one, until there are `wanted` of them, Langfuse has no more, or
+    MAX_SCAN_PAGES were read. complete is True when Langfuse had no more, so
+    `found` is every match."""
+    found: List[Dict] = []
+    seen = set()
+    for number in range(1, MAX_SCAN_PAGES + 1):
+        traces, meta = await _get_page(
+            client, {**params, "page": number, "limit": SCAN_PAGE_SIZE}, auth)
+        for trace in traces:
+            # A trace logged during the scan pushes older ones to the next page.
+            key = trace.get("id")
+            if isinstance(key, str):
+                if key in seen:
+                    continue
+                seen.add(key)
+            if matches(trace):
+                found.append(trace)
+        pages = meta.get("totalPages")
+        last = number >= pages if isinstance(pages, int) else len(traces) < SCAN_PAGE_SIZE
+        if last or not traces:
+            return found, True
+        if len(found) >= wanted:
+            break
+    return found, False
 
 
 @router.get("/traces")
@@ -100,8 +144,13 @@ async def get_traces(
     page: int = Query(default=1, ge=1),
 ) -> Dict:
     """
-    Get LLM traces from Langfuse with server-side filtering.
-    All filter params are pushed to the Langfuse API directly — not post-filtered.
+    Get LLM traces from Langfuse, newest first.
+
+    model and the dates are sent to Langfuse, which then does the paging and
+    the count. min_latency (above 0), max_latency and status are applied here:
+    Langfuse's pages are read until page `page` of the matches is full, at most
+    MAX_SCAN_PAGES of them. total counts the matches; with total_is_lower_bound
+    true the scan stopped early and there may be more.
 
     503 {"detail": {"message": ...}} when Langfuse cannot be queried (no API
     keys, keys rejected, unreachable, or an answer that is not a list of
@@ -111,7 +160,7 @@ async def get_traces(
     if auth is None:
         raise unavailable(f"Langfuse API keys are not configured: {_KEYS_HELP}")
 
-    params: Dict = {"limit": limit, "page": page}
+    params: Dict = {}
 
     if model:
         params["model"] = model
@@ -120,33 +169,33 @@ async def get_traces(
     if end_date:
         params["toTimestamp"] = end_date
 
+    wanted_status = (status or "").lower()
+    # The UI sends min_latency=0 by default, which every trace passes.
+    floor = None if min_latency is not None and min_latency <= 0 else min_latency
+
+    def matches(trace: Dict) -> bool:
+        return ((floor is None or _latency(trace) >= floor)
+                and (max_latency is None or _latency(trace) <= max_latency)
+                and (not wanted_status
+                     or str(trace.get("status") or "").lower() == wanted_status))
+
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            resp = await client.get(
-                f"{LANGFUSE_URL}/api/public/traces",
-                params=params,
-                auth=auth,
-            )
-            if resp.status_code == 401:
-                raise unavailable(f"Langfuse rejected the API keys (401): {_KEYS_HELP}")
-            if resp.status_code != 200:
-                raise HTTPException(status_code=502, detail=f"Langfuse returned {resp.status_code}")
-
-            traces, total = _read_page(resp)
-
-            # Apply latency filters — not a native Langfuse query param
-            if min_latency is not None:
-                traces = [t for t in traces if _latency(t) >= min_latency]
-            if max_latency is not None:
-                traces = [t for t in traces if _latency(t) <= max_latency]
-            if status:
-                traces = [t for t in traces if str(t.get("status") or "").lower() == status.lower()]
+            if floor is None and max_latency is None and not wanted_status:
+                traces, meta = await _get_page(
+                    client, {**params, "limit": limit, "page": page}, auth)
+                total, lower_bound = meta.get("totalItems"), False
+            else:
+                found, complete = await _scan(client, params, auth, matches, page * limit)
+                traces = found[(page - 1) * limit:page * limit]
+                total, lower_bound = len(found), not complete
 
             return {
                 "available": True,
                 "traces": traces,
                 "count": len(traces),
                 "total": total,
+                "total_is_lower_bound": lower_bound,
                 "page": page,
                 "filters": {k: v for k, v in {"model": model, "min_latency": min_latency,
                             "max_latency": max_latency, "start_date": start_date,

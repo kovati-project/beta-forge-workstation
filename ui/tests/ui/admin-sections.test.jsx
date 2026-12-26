@@ -3,8 +3,8 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { renderPage, settle } from './helpers.jsx';
-import { answer } from './dialogHelpers.jsx';
-import { error } from '../../tools/mock-api/index.js';
+import { answer, notices } from './dialogHelpers.jsx';
+import { createMockApi, error } from '../../tools/mock-api/index.js';
 
 const click = async (api, el) => {
   await act(async () => { fireEvent.click(el); });
@@ -45,6 +45,32 @@ describe('Admin: an empty list', () => {
   });
 });
 
+describe('Admin: deactivated accounts', () => {
+  const people = usersAre(
+    user(1, 'ana'), user(2, 'bo', { is_active: false }), user(3, 'cy', { is_active: undefined }),
+  );
+
+  it('are not counted as active users, but stay in the list and its count', async () => {
+    const { view, section, show } = await open('users', people);
+    expect(view.getByRole('tab', { selected: true }).textContent).toBe('Users (3)');
+    await show('Overview');
+    const tile = within(section()).getByRole('heading', { name: 'Active Users' }).parentElement;
+    expect(tile.querySelector('.status-value').textContent).toBe('2');
+  });
+
+  it('are marked in words, and the mark goes when one is activated again', async () => {
+    const { api, view, container, rowOf } = await open('users', {
+      ...people, 'PATCH /api/admin/users/2': () => user(2, 'bo'),
+    });
+    const names = () => [...container.querySelectorAll('.user-list .table-row .col-username')].map((c) => c.textContent);
+    expect(names()).toEqual(['ana', 'bo deactivated', 'cy']);
+    await click(api, within(rowOf('bo deactivated')).getByRole('button', { name: 'Edit' }));
+    await click(api, view.getByRole('checkbox', { name: 'Active' }));
+    await click(api, view.getByRole('button', { name: 'Save' }));
+    expect(names()).toEqual(['ana', 'bo', 'cy']);
+  });
+});
+
 describe('Admin: a list that cannot be read', () => {
   it.each([
     ['apps', 'GET /api/admin/oauth2-apps', 'OAuth2 applications', /^OAuth2 Apps \(\?\)$/],
@@ -56,6 +82,26 @@ describe('Admin: a list that cannot be read', () => {
     expect(view.getByRole('tab', { selected: true }).textContent).toMatch(tabName);
     expect(section().querySelector('.unavailable').textContent).toBe(`Unavailable: ${what}the daemon is down`);
     expect(section().querySelector('.empty, .table-header, .app-card, .policy-item')).toBeNull();
+  });
+
+  it.each([
+    ['apps', '/api/admin/oauth2-apps'],
+    ['policies', '/api/admin/security-policies'],
+    ['logs', '/api/admin/auth-logs'],
+    ['keys', '/api/keys'],
+  ])('%s: a failed Refresh is an alert, and announced again on a repeat', async (tab, path) => {
+    let down = false;
+    const { section, refresh } = await open(tab, {
+      [`GET ${path}`]: (req) => (down ? error(502, 'gone') : createMockApi().handle('GET', req.path).then((r) => JSON.parse(r.text))),
+    });
+    const alerts = () => [...section().querySelectorAll('.unavailable[role="alert"]')];
+    down = true;
+    await refresh();
+    const [first] = alerts();
+    expect(first.textContent).toContain('gone');
+    await refresh();
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0]).not.toBe(first);
   });
 });
 
@@ -164,7 +210,7 @@ describe('Admin > Users: editing', () => {
     [`PATCH /api/admin/users/${stored.pk}`]: (req) => {
       sent.push(req.body);
       const { groups, ...fields } = req.body;
-      return { ...stored, ...fields, group_names: groups };
+      return { ...stored, ...fields, group_names: groups ?? stored.group_names };
     },
   });
   const edit = (api, rowOf, name) => click(api, within(rowOf(name)).getByRole('button', { name: 'Edit' }));
@@ -173,21 +219,114 @@ describe('Admin > Users: editing', () => {
     const ana = user(7, 'ana', { is_active: false });
     const sent = [];
     const { api, view, rowOf } = await open('users', { ...usersAre(ana), ...patching(ana, sent) });
-    await edit(api, rowOf, 'ana');
+    await edit(api, rowOf, 'ana deactivated');
     expect(view.getByRole('checkbox', { name: 'Active' }).checked).toBe(false);
     await type(view.getByLabelText('Email'), 'new@example.org');
     await click(api, view.getByRole('button', { name: 'Save' }));
-    expect(sent).toEqual([{ email: 'new@example.org', name: 'ANA', is_active: false, groups: [] }]);
+    expect(sent).toEqual([{ email: 'new@example.org' }]);
+    expect(rowOf('ana deactivated')).toBeTruthy();
   });
 
-  it('an emptied name is left as it is, not sent', async () => {
+  it('an emptied name is left as it is: with nothing else changed, nothing is sent', async () => {
     const ana = user(7, 'ana');
     const sent = [];
     const { api, view, rowOf } = await open('users', { ...usersAre(ana), ...patching(ana, sent) });
     await edit(api, rowOf, 'ana');
     await type(view.getByLabelText('Name'), '');
     await click(api, view.getByRole('button', { name: 'Save' }));
-    expect(sent).toEqual([{ email: 'ana@example.org', is_active: true, groups: [] }]);
+    expect(sent).toEqual([]);
+    expect(view.queryByLabelText('Name')).toBeNull();
+    expect(notices()).toEqual(['Nothing to save for ana.']);
+  });
+
+  it.each([
+    ['the email emptied', async (view) => type(view.getByLabelText('Email'), ''), { email: '' }],
+    ['the name', async (view) => type(view.getByLabelText('Name'), 'Ana B'), { name: 'Ana B' }],
+    ['Active', async (view) => fireEvent.click(view.getByRole('checkbox', { name: 'Active' })), { is_active: false }],
+    ['the last group removed', async (view) => fireEvent.click(view.getByRole('checkbox', { name: /^users/ })), { groups: [] }],
+  ])('sends only what was changed: %s', async (_, change, body) => {
+    const ana = user(7, 'ana', { group_names: ['users'] });
+    const sent = [];
+    const { api, view, rowOf } = await open('users', { ...usersAre(ana), ...patching(ana, sent) });
+    await edit(api, rowOf, 'ana');
+    await change(view);
+    await click(api, view.getByRole('button', { name: 'Save' }));
+    expect(sent).toEqual([body]);
+  });
+
+  it('groups picked in another order are not a change', async () => {
+    const ana = user(7, 'ana', { group_names: ['authentik Admins', 'users'] });
+    const sent = [];
+    const { api, view, rowOf } = await open('users', { ...usersAre(ana), ...patching(ana, sent) });
+    await edit(api, rowOf, 'ana');
+    const box = () => view.getByRole('checkbox', { name: /^authentik Admins/ });
+    await act(async () => { fireEvent.click(box()); });
+    await act(async () => { fireEvent.click(box()); });
+    await click(api, view.getByRole('button', { name: 'Save' }));
+    expect(sent).toEqual([]);
+  });
+
+  // The API writes the fields first, then one group at a time: a failed save may be
+  // stored in part, so the values put back must be sent, not taken for "no change".
+  it.each([['in the same form', false], ['in a form opened again', true]])(
+    'after a failed save, values put back are sent: %s', async (_, reopen) => {
+      const ana = user(7, 'ana', { group_names: [] });
+      const sent = [];
+      const { api, view, rowOf } = await open('users', { ...usersAre(ana),
+        'PATCH /api/admin/users/7': (req) => { sent.push(req.body); return sent.length === 1 ? error(502, 'half done') : ana; } });
+      const save = () => click(api, view.getByRole('button', { name: 'Save' }));
+      const group = () => act(async () => { fireEvent.click(view.getByRole('checkbox', { name: /^users/ })); });
+      await edit(api, rowOf, 'ana');
+      await type(view.getByLabelText('Email'), 'new@example.org');
+      await group();
+      await save();
+      if (reopen) {
+        await click(api, within(rowOf('ana')).getByRole('button', { name: 'Cancel' }));
+        await edit(api, rowOf, 'ana');
+      } else {
+        await type(view.getByLabelText('Email'), 'ana@example.org');
+        await group();
+      }
+      await save();
+      expect(sent).toEqual([
+        { email: 'new@example.org', groups: ['users'] }, { email: 'ana@example.org', groups: [] },
+      ]);
+      await edit(api, rowOf, 'ana');
+      await save();
+      expect(sent).toHaveLength(2);
+    });
+
+  it('a failed save of one user adds nothing to the save of another', async () => {
+    const bo = user(8, 'bo');
+    const sent = [];
+    const { api, view, rowOf } = await open('users', { ...usersAre(user(7, 'ana'), bo), ...patching(bo, sent),
+      'PATCH /api/admin/users/7': () => error(502, 'half done') });
+    const save = () => click(api, view.getByRole('button', { name: 'Save' }));
+    await edit(api, rowOf, 'ana');
+    await type(view.getByLabelText('Email'), 'new@example.org');
+    await save();
+    await edit(api, rowOf, 'bo');
+    await type(view.getByLabelText('Name'), 'Bo B');
+    await save();
+    expect(sent).toEqual([{ name: 'Bo B' }]);
+  });
+
+  it('a failed save is not forgotten when a later one fails before it is put back', async () => {
+    const ana = user(7, 'ana');
+    const sent = [];
+    const { api, view, rowOf } = await open('users', { ...usersAre(ana),
+      'PATCH /api/admin/users/7': (req) => { sent.push(req.body); return error(502, 'half done'); } });
+    const save = () => click(api, view.getByRole('button', { name: 'Save' }));
+    await edit(api, rowOf, 'ana');
+    await type(view.getByLabelText('Email'), 'new@example.org');
+    await save();
+    await type(view.getByLabelText('Email'), 'ana@example.org');
+    await type(view.getByLabelText('Name'), 'Ana B');
+    await save();
+    await save();
+    expect(sent.slice(1)).toEqual([
+      { email: 'ana@example.org', name: 'Ana B' }, { email: 'ana@example.org', name: 'Ana B' },
+    ]);
   });
 
   it('Cancel sends nothing, and the form opens with the stored values again', async () => {
@@ -225,6 +364,18 @@ describe('Admin > Users: editing', () => {
 });
 
 describe('Admin > API Keys: the list', () => {
+  it('shows created and last used in local time, a dash or Never when there is none', async () => {
+    const keys = [
+      { name: 'used', created: '2026-11-01T09:00:00Z', last_used: '2026-11-28T18:22:00Z', prefix: 'kov_a...' },
+      { name: 'old', created: 'unknown', last_used: null, prefix: 'kov_b...' },
+    ];
+    const { rowOf } = await open('keys', { 'GET /api/keys': () => ({ keys }) });
+    const times = (name) => ['col-created', 'col-last'].map((c) => rowOf(name).querySelector(`.${c}`).textContent);
+    const local = (iso) => new Date(iso).toLocaleString();
+    expect(times('used')).toEqual([local(keys[0].created), local(keys[0].last_used)]);
+    expect(times('old')).toEqual(['—', 'Never']);
+  });
+
   const secret = 'kov_0123456789abcdefghij';
   // An older backend: the answer names no scope and no access.
   const generating = { 'POST /api/keys/generate': () => ({ name: 'ops', key: secret, created: '2026-11-29' }) };
@@ -314,6 +465,17 @@ describe('Admin > Auth Logs', () => {
 });
 
 describe('Admin > Security Policies', () => {
+  it('says what is not reported here, and nothing when the API has no such note', async () => {
+    const note = 'Password rules are set in Authentik.';
+    let reported = { source: 'configuration', policies: {}, not_reported: note };
+    const { section, refresh } = await open('policies', { 'GET /api/admin/security-policies': () => reported });
+    const lines = () => [...section().querySelectorAll('p')].map((p) => p.textContent);
+    expect(lines()).toEqual(['Enforced by loadout-manager: configuration', note]);
+    reported = { source: 'configuration', policies: {} };
+    await refresh();
+    expect(lines()).toEqual(['Enforced by loadout-manager: configuration']);
+  });
+
   it('reads "none" for an empty list', async () => {
     const { section } = await open('policies', {
       'GET /api/admin/security-policies': () => ({ source: 'configuration', policies: { trusted_proxies: [] } }),

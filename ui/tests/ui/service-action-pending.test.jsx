@@ -14,8 +14,8 @@ const row = (status, extra = {}) => ({
 });
 
 // A backend whose start/stop answers only when release() is called.
-async function open(route, overrides) {
-  const mock = createMockApi({ overrides });
+async function open(route, overrides, options = {}) {
+  const mock = createMockApi({ overrides, ...options });
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   const posts = [];
@@ -129,7 +129,7 @@ describe('a pending start/stop', () => {
       'GET /api/services': () => ({
         'vllm-pair-a': row('running'), 'vllm-pair-b': row('running'), 'vllm-4gpu': row('running'),
       }),
-    });
+    }, { activeProfile: 'inference-pair-a' });   // the API stops pair-a only in its loadout
     const restart = () => container.querySelector('.restart-btn');
     const svc = restart().getAttribute('title').replace('Restart ', '');
     await click(api, restart());

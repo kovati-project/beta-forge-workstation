@@ -1,10 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getBackupJob, runBackup } from '../utils/backupRun.js';
 import { useDialogs } from './useDialogs.js';
 
 export const BACKUP_CONFIRM_TITLE = 'Run a backup now?';
 export const BACKUP_CONFIRM = 'It backs up volumes, service data, databases '
   + 'and configs to the backup destination and can take several minutes.';
+
+// The run outputs (BackupRunOutput) with a run in them that are on screen now. The
+// page that asked for a run says how it ended also after the user left it, unless
+// the run is on screen elsewhere: another page follows a run too, but may have its
+// output on a tab that is not open.
+const onScreen = new Set();
+export function useRunOnScreen(shown) {
+  useLayoutEffect(() => {
+    if (!shown) return undefined;
+    const me = {};
+    onScreen.add(me);
+    return () => { onScreen.delete(me); };
+  }, [shown]);
+}
 
 // The state behind every "Run Backup" button: asks first, streams the run's log,
 // and keeps the log and its result ({ tone, text, items }) after it ends. If a
@@ -18,7 +32,7 @@ export function useBackupRun({ onFinished } = {}) {
   useEffect(() => { finished.current = onFinished; }, [onFinished]);
   const busy = useRef(false);
   const alive = useRef(true);
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
 
   const go = useCallback(async (attach) => {
     if (busy.current) return;
@@ -31,11 +45,19 @@ export function useBackupRun({ onFinished } = {}) {
       onLine: (line) => { if (alive.current) setLines((prev) => [...prev, line]); },
     });
     busy.current = false;
-    if (!alive.current) return;
+    if (!alive.current) {
+      // null: the server's result line says neither way (backupRun.js).
+      const { tone, text, items = [] } = result.notice || {};
+      if (!attach && onScreen.size === 0 && text && tone !== 'ok') {
+        const what = /^(the )?backup\b/i.test(text) ? text : `Backup: ${text}`;
+        notifyIfGone([what, items.join('; ')].filter(Boolean).join(' '), { kind: tone === 'fail' ? 'error' : 'warning' });
+      }
+      return;
+    }
     setNotice(result.notice);
     setRunning(false);
     if (finished.current) await finished.current(result);
-  }, []);
+  }, [notifyIfGone]);
 
   const start = useCallback(async () => {
     if (busy.current) return;

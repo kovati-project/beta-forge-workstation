@@ -3,7 +3,7 @@ import { useSharedServices } from '../hooks/useSharedServices';
 import { getInitialLogs } from '../utils/monitorAPI';
 import { downloadServiceLogs } from '../utils/logDownload';
 import {
-  BACKFILL_LINES, MAX_LINES, appendLines, compileGrep, createReplayFilter, reconnectDelay, splitMatches,
+  BACKFILL_LINES, MAX_LINES, appendLines, compileGrep, followLogStream, splitMatches,
 } from '../utils/logTail';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
@@ -87,40 +87,13 @@ export function LogViewerSection() {
   // Load the last lines (GET .../logs answers {logs: [...]}), then follow the SSE
   // stream (plain lines, each in `data:`). Each stream request replays the last
   // BACKFILL_LINES lines, so the ones already shown are dropped by timestamp.
-  // EventSource would reconnect by itself and replay that tail every time; instead
-  // an error closes it and a new one is opened after a back-off (2s, 4s ... 30s),
-  // filtered against what is on screen, so a reconnect never repeats lines (lines
-  // older than the replayed tail that were written during a long outage are lost).
+  // A dropped stream is reopened after a back-off (2s, 4s ... 30s) by
+  // followLogStream, filtered against what is on screen, so a reconnect never
+  // repeats lines (lines older than the replayed tail that were written during a
+  // long outage are lost).
   useEffect(() => {
     let cancelled = false;
-    let source = null;
-    let timer = null;
-    let attempt = 0;
-    let shown = []; // what is on screen, for the replay filter
-
-    const connect = () => {
-      if (cancelled) return;
-      const isReplay = createReplayFilter(shown);
-      const es = new EventSource(`/api/services/${encodeURIComponent(serviceName)}/logs/stream?tail=${BACKFILL_LINES}`);
-      source = es;
-      es.onopen = () => {
-        attempt = 0;
-        if (!cancelled) setStatus('live');
-      };
-      es.onmessage = (event) => {
-        if (cancelled || isReplay(event.data)) return;
-        shown = [...shown, event.data].slice(-MAX_LINES);
-        setLogLines((prev) => appendLines(prev, [event.data], MAX_LINES));
-      };
-      es.onerror = () => {
-        es.close();
-        source = null;
-        if (cancelled) return;
-        setStatus('reconnecting');
-        timer = setTimeout(connect, reconnectDelay(attempt));
-        attempt += 1;
-      };
-    };
+    let stop = null;
 
     const load = async () => {
       setLoading(true);
@@ -129,20 +102,25 @@ export function LogViewerSection() {
       const data = await getInitialLogs(serviceName, BACKFILL_LINES);
       if (cancelled) return;
       const lines = data.logs || [];
-      shown = lines.slice(-MAX_LINES);
+      const shown = lines.slice(-MAX_LINES);
       setLogLines(appendLines([], shown, MAX_LINES));
       setLoadError(data.error || null);
       setLoading(false);
       if (data.error && picked.current) deliver(serviceName);
       if (data.error) return; // nothing to follow
-      connect();
+      stop = followLogStream(serviceName, {
+        tail: BACKFILL_LINES,
+        keep: MAX_LINES,
+        shown,
+        onLine: (line) => setLogLines((prev) => appendLines(prev, [line], MAX_LINES)),
+        onStatus: setStatus,
+      });
     };
 
     load();
     return () => {
       cancelled = true;
-      if (timer) clearTimeout(timer);
-      if (source) source.close();
+      if (stop) stop();
     };
   }, [serviceName, deliver]);
 

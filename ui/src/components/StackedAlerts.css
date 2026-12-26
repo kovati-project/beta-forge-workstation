@@ -1,0 +1,66 @@
+/* Phones, and windows as narrow as the sidebar drawer's: the five columns of an
+   alert table do not fit, so each alert stacks: name and severity on the first
+   line, then its values one below the other, with the column's name before the
+   ones that would not be understood alone.
+   The column headers are only hidden from sight, and the components give the
+   table parts explicit roles: changing `display` drops them in some browsers.
+   `table.` outweighs the cell rules of the two tables. */
+@media (max-width: 768px) {
+  table.stacked-alerts,
+  table.stacked-alerts tbody {
+    display: block;
+  }
+
+  table.stacked-alerts thead {
+    display: block;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  table.stacked-alerts tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 4px 8px;
+    padding: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  table.stacked-alerts tbody tr:last-child {
+    border-bottom: none;
+  }
+
+  table.stacked-alerts tbody td {
+    flex: 0 0 100%;
+    min-width: 0;
+    padding: 0;
+    border-bottom: none;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  table.stacked-alerts tbody td.stacked-title {
+    flex: 1 1 0;
+  }
+
+  table.stacked-alerts tbody td.stacked-badge {
+    flex: none;
+  }
+
+  /* The header already names the column to a screen reader: the second `content`
+     keeps the label from being read twice, where the browser knows that form. */
+  table.stacked-alerts tbody td[data-label]::before {
+    content: attr(data-label);
+    content: attr(data-label) / '';
+    margin-right: 6px;
+    font-size: var(--fs-2xs);
+    font-weight: 600;
+    text-transform: uppercase;
+    color: var(--text3);
+  }
+}

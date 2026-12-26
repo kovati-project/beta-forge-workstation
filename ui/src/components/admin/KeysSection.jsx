@@ -1,4 +1,5 @@
 import { KEY_SCOPES, keyAccess } from '../../utils/keyScopes';
+import { localTime } from '../../utils/localTime';
 import { Unavailable } from '../Unavailable';
 
 export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) {
@@ -58,8 +59,8 @@ export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) 
                 {keyAccess(k) === 'admin' ? 'Full access' : 'Read-only'}
               </span>
               <span className="col-email"><code>{k.prefix}</code></span>
-              <span className="col-created">{k.created || '—'}</span>
-              <span className="col-last">{k.last_used || 'Never'}</span>
+              <span className="col-created">{localTime(k.created)}</span>
+              <span className="col-last">{k.last_used ? localTime(k.last_used) : 'Never'}</span>
               <span className="col-actions">
                 <button
                   className="btn-danger-sm"

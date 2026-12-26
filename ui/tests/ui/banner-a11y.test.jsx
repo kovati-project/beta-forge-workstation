@@ -249,7 +249,10 @@ describe('Operations outcomes delivered on return', () => {
 
 describe('the Models tab restart notice', () => {
   const restart = async (message) => {
-    const mock = createMockApi({ overrides: { 'POST /api/services/vllm-pair-a/start': refuse(message) } });
+    // pair-a is only stopped and started while its loadout is the active one
+    const mock = createMockApi({
+      activeProfile: 'inference-pair-a', overrides: { 'POST /api/services/vllm-pair-a/start': refuse(message) },
+    });
     const { container, api } = await renderPage('/resources?tab=models', { api: mock });
     await click(api, container.querySelector('.restart-btn'));
     await confirmIfAsked(api);

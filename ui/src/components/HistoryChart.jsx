@@ -27,7 +27,7 @@ const SERIES_CLASSES = 4;
  *   metric     one entry of the history API's `metrics`: {unit, series, thresholds}
  *   start,end  window in unix seconds; step: seconds between points
  *   labelFor   (seriesKey) => legend text
- *   floor      minimum top of the Y axis (100 for percent, 24 for VRAM)
+ *   floor      minimum top of the Y axis (100 for percent, a card's VRAM)
  *   colorFor   (seriesKey) => number picking the line colour; defaults to the
  *              position, so GPU charts pass the GPU index to keep a GPU's colour
  *              the same on every chart even when another GPU has no data

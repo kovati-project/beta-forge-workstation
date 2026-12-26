@@ -36,11 +36,12 @@ test('off and misconfigured channels', () => {
 
 test('last delivery result', () => {
   assert.equal(describeLastResult(null), null);
-  assert.deepEqual(describeLastResult({ ok: true, at: '2026-11-29T10:00:00Z', error: null }),
-    { ok: true, text: 'Last delivery succeeded at 2026-11-29T10:00:00Z' });
+  const at = '2026-11-29T10:00:00Z';
+  assert.deepEqual(describeLastResult({ ok: true, at, error: null }),
+    { ok: true, text: `Last delivery succeeded at ${new Date(at).toLocaleString()}` });
   const f = describeLastResult({ ok: false, at: 't', error: 'HTTP 401' });
   assert.equal(f.ok, false);
-  assert.equal(f.text, 'Last delivery failed at t: HTTP 401');
+  assert.equal(f.text, 'Last delivery failed at \u2014: HTTP 401');
 });
 
 test('the test button needs a configured (or broken) channel', () => {

@@ -339,7 +339,8 @@ log "Updated: $(git rev-parse --short "$FROM")..$(git rev-parse --short "$AFTER"
 echo ""
 
 # ── 2. Detect what changed ────────────────────────────────────────────────────
-CHANGED=$(git diff --name-only "$FROM" "$AFTER")
+# --no-renames: a file moved out of a service's folder is also a change there.
+CHANGED=$(git diff --name-only --no-renames "$FROM" "$AFTER")
 
 UI_CHANGED=false
 PYTHON_CHANGED=false
@@ -884,7 +885,7 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
             if [[ -n "$LOADOUT_ACTIVE_PROFILE" ]]; then
                 warn "  Active loadout: $LOADOUT_ACTIVE_PROFILE. To apply, in a planned window:"
                 warn "    curl -X POST $LOADOUT_API/activate/$LOADOUT_ACTIVE_PROFILE"
-                warn "  or rerun with UPDATE_REACTIVATE_LOADOUT=1 (no new pull needed)."
+                warn "  Another run of update.sh does not do it once this one is recorded as applied."
             else
                 warn "  No active loadout recorded; activate one from the UI when you want GPU services."
             fi

@@ -93,6 +93,7 @@ export function status({ now = Date.now() } = {}) {
       vram_total_gb: 24,
       vram_free_gb: Math.round((24 - g.vram_used_gb) * 10) / 10,
       power_w: g.power_w,
+      power_limit_w: 230,
       bus_id: `0000:${i + 1}1:00.0`,
       nvlink_bridge: g.bridge,
       claimed_by_profile: i < 3 ? 'inference-4gpu' : null,
@@ -232,7 +233,7 @@ export function metricsGpu() {
   GPU_ROWS.forEach((g, i) => {
     out[`GPU${i}`] = {
       vram_used_gb: g.vram_used_gb, vram_total_gb: 24, utilization: g.utilization_pct,
-      temp: g.temp_c, power_w: g.power_w, active: g.utilization_pct > 5 || g.vram_used_gb > 2,
+      temp: g.temp_c, power_w: g.power_w, power_limit_w: 230, active: g.utilization_pct > 5 || g.vram_used_gb > 2,
     };
   });
   return out;
@@ -241,7 +242,7 @@ export function metricsGpu() {
 export function metricsGpuNvmlDown() {
   const out = { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' };
   for (let i = 0; i < 4; i++) {
-    out[`GPU${i}`] = { vram_used_gb: null, vram_total_gb: null, utilization: null, temp: null, power_w: null, active: false };
+    out[`GPU${i}`] = { vram_used_gb: null, vram_total_gb: null, utilization: null, temp: null, power_w: null, power_limit_w: null, active: false };
   }
   return out;
 }
@@ -337,9 +338,9 @@ export function systemHistory(range = '1h', now = Date.now()) {
 // ── alerts (api/alerts.py, api/notify.py) ───────────────────────────────────
 
 export const alerts = () => [
-  { name: 'GPUHighTemperature', severity: 'warning', summary: 'GPU 1 temperature above 83C', description: 'GPU 1 has been above 83 °C for 5 minutes (currently 86 °C).', instance: 'dcgm-exporter:9400', starts_at: '2026-11-29T09:14:05Z' },
-  { name: 'FilesystemCritical', severity: 'critical', summary: 'Filesystem above 90%', description: '/data is 91% full', instance: 'node-exporter:9100', starts_at: '2026-11-29T07:02:41Z' },
-  { name: 'ContainerRestarting', severity: 'info', summary: 'langfuse-worker restarted', description: 'langfuse-worker restarted 3 times in 15 minutes', instance: 'cadvisor:8080', starts_at: '2026-11-29T10:40:00Z' },
+  { name: 'GPUHighTemperature', severity: 'warning', summary: 'GPU 1 temperature above 83C', description: 'GPU 1 has been above 83 °C for 5 minutes (currently 86 °C).', instance: 'dcgm-exporter:9400', starts_at: '2026-11-29T09:14:05Z', source: 'alertmanager' },
+  { name: 'FilesystemCritical', severity: 'critical', summary: 'Filesystem above 90%', description: '/data is 91% full', instance: 'node-exporter:9100', starts_at: '2026-11-29T07:02:41Z', source: 'alertmanager' },
+  { name: 'ContainerRestarting', severity: 'info', summary: 'langfuse-worker restarted', description: 'langfuse-worker restarted 3 times in 15 minutes', instance: 'cadvisor:8080', starts_at: '2026-11-29T10:40:00Z', source: 'alertmanager' },
 ];
 
 export const alertHistory = () => ({
@@ -684,12 +685,12 @@ export const trainingStatus = () => ({
 
 export const setupProbe = () => ({
   cpu: { model: 'AMD Ryzen Threadripper 3970X', cores: 32, threads: 64, ram_gb: 251.6 },
-  gpus: [0, 1, 2, 3].map((index) => ({ index, name: 'NVIDIA GeForce RTX 3090', vram_gb: 25.4 })),
+  gpus: [0, 1, 2, 3].map((index) => ({ index, name: 'NVIDIA GeForce RTX 3090', vram_gb: 24 })),
   nvlink_pairs: [[0, 3], [1, 2]],
-  total_vram_gb: 101.6,
-  storage: { data_path: '/data', total_gb: 7300, free_gb: 2100 },
+  total_vram_gb: 96,
+  storage: { data_path: '/data', total_gb: 6800, free_gb: 1950 },
 });
-export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 101.6GB VRAM' });
+export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM' });
 export const setupSecrets = () => ({
   keys: ['POSTGRES_PASSWORD'], secrets: { POSTGRES_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
 });
