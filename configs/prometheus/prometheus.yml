@@ -8,6 +8,12 @@ global:
 rule_files:
   - /etc/prometheus/alerts.yml
 
+# Jobs that need a secret. The prometheus entrypoint (docker/compose.monitoring.yml)
+# links configs/prometheus/optional/<job>.yml into this directory only when the
+# secret is set, so an unconfigured job does not exist instead of being DOWN.
+scrape_config_files:
+  - /tmp/scrape/*.yml
+
 alerting:
   alertmanagers:
     - static_configs:
@@ -22,7 +28,7 @@ alerting:
 # ai-workstation for the Alertmanager webhook, so it is scraped the same way.
 #
 # Every job here serves real Prometheus exposition format (TASK-060 / #28).
-# Services whose stock image has no /metrics (ollama, comfyui, open-webui) are
+# Services whose stock image has no /metrics (comfyui, open-webui) are
 # deliberately NOT scraped; see the note at the end of scrape_configs.
 #
 # Profile-gated targets
@@ -175,10 +181,41 @@ scrape_configs:
           profile_gated: "true"
           gpus: "0,3"
 
+  # Qdrant serves /metrics on its REST port. No API key is set here
+  # (compose.storage.yml). If one is, Qdrant asks for it on /metrics too: add
+  # `authorization.credentials_file` with the key written to a file the way the
+  # MinIO token is (compose.monitoring.yml), never into this file.
+  - job_name: 'qdrant'
+    static_configs:
+      - targets: ['qdrant:6333']
+        labels:
+          service: qdrant
+
+  # Caddy's metrics-only listener (configs/caddy/Caddyfile.security, `:2021`), not
+  # its admin API, which stays on the container's loopback. DNS discovery, not a
+  # static target: a host without Caddy (CADDY_ENABLED=false, or Phase 13 not run
+  # yet) then has no target, instead of a permanent ServiceDown. The other side of
+  # that: a stopped Caddy has no `up` series either (cadvisor still sees it).
+  - job_name: 'caddy'
+    dns_sd_configs:
+      - names: ['caddy']
+        type: A
+        port: 2021
+    relabel_configs:
+      # not the container's IP, which changes when it is recreated
+      - target_label: instance
+        replacement: 'caddy:2021'
+      - target_label: service
+        replacement: caddy
+
+  # MinIO: configs/prometheus/optional/minio.yml (needs a token, see
+  # scrape_config_files above). Postgres serves no Prometheus endpoint; it needs
+  # postgres_exporter, which this stack does not run.
+
   # Not scraped: comfyui, open-webui. Their stock images serve no
   # Prometheus endpoint (/metrics is a 404 or the web UI's HTML; Open WebUI's
   # telemetry is OTLP push), so a job for them could never be UP and only kept
-  # ServiceDown firing. Container liveness and resource use for all three are
+  # ServiceDown firing. Container liveness and resource use for both are
   # already covered by cadvisor (docker-containers job, `name` label). Add a
   # job back only together with an exporter that serves real metrics; if the
   # service is profile-gated, give it the profile_gated/service labels above.
@@ -190,3 +227,11 @@ scrape_configs:
       - targets: ['localhost:9090']
         labels:
           service: prometheus
+
+  # Alertmanager's own metrics: failed notifications and config reloads
+  # (alerts.yml, alertmanager_alerts). Always on, so ServiceDown covers it.
+  - job_name: 'alertmanager'
+    static_configs:
+      - targets: ['alertmanager:9093']
+        labels:
+          service: alertmanager

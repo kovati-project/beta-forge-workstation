@@ -4,7 +4,8 @@
 // elsewhere, and "stopped" was red on the Tools page.
 //
 // Statuses come from /api/services (running, starting, stopping, degraded,
-// restarting, paused, stopped, error) and the runtime API (not_deployed).
+// restarting, crash_loop, paused, stopped, error) and the runtime API
+// (not_deployed).
 
 const COLOURS = {
   running: 'green',
@@ -14,6 +15,7 @@ const COLOURS = {
   degraded: 'amber',
   paused: 'amber',
   error: 'red',
+  crash_loop: 'red',
   dead: 'red',
   unhealthy: 'red',
   stopped: 'gray',
@@ -35,12 +37,23 @@ export function isErrorStatus(status) {
   return statusColor(status) === 'red';
 }
 
-/** Why a service is degraded, from /api/services' status_detail (#246): the
- *  backend sets it when a functional probe turned "running" into "degraded"
- *  (whisper's failed model load, #403). null otherwise, also while a pending
- *  start/stop is laid over the status (the detail is about the old one). */
+// Statuses of a container Docker keeps up: its switch is on and stops it. A
+// start would do nothing to a restarting one.
+const SWITCHED_ON = new Set(['running', 'restarting', 'crash_loop']);
+
+export function isSwitchedOn(status) {
+  return SWITCHED_ON.has(status);
+}
+
+const WITH_DETAIL = new Set(['degraded', 'crash_loop']);
+
+/** Why a service is degraded or in a crash loop, from /api/services'
+ *  status_detail: a functional probe turned "running" into "degraded" (#246,
+ *  whisper's failed model load, #403), or Docker keeps restarting it. null
+ *  otherwise, also while a pending start/stop is laid over the status (the
+ *  detail is about the old one). */
 export function statusDetail(service) {
-  if (service?.status !== 'degraded') return null;
+  if (!WITH_DETAIL.has(service?.status)) return null;
   const detail = service.status_detail;
   return typeof detail === 'string' && detail.trim() ? detail.trim() : null;
 }

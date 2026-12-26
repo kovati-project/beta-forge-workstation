@@ -39,6 +39,7 @@ tests:
             exp_annotations:
               summary: "vLLM requests queueing"
               description: "vLLM p95 queue time 14.75s on vllm-pair-a (host:8000, model current-model): the server is saturated"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#vllmhighlatency"
 
   # Unsaturated server: every request waits <= 10s -> silent, however long it generates.
   - name: vllm_high_latency_quiet_when_fast
@@ -109,6 +110,7 @@ tests:
             exp_annotations:
               summary: "System load very high"
               description: "5-minute load average 20 exceeds the CPU count"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#systemhighload"
 
   - name: system_high_load_quiet_below_cpu_count
     interval: 1m
@@ -152,6 +154,7 @@ tests:
             exp_annotations:
               summary: "CPU temperature high"
               description: "CPU sensor temp1 (k10temp) temperature 90°C exceeds 85°C for 5 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#cpuhightemperature"
 
   # FilesystemCritical must now include the root filesystem.
   - name: filesystem_critical_includes_root
@@ -174,6 +177,7 @@ tests:
             exp_annotations:
               summary: "Filesystem /dev/nvme0n1p2 nearly full"
               description: "Filesystem / is 95% full"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#filesystemcritical"
 
   # NVLink rule uses the real DCGM field name (..._ERROR_COUNT_TOTAL).
   # It fires on NEW errors (#290): the counter rising within 15 minutes.
@@ -193,6 +197,7 @@ tests:
             exp_annotations:
               summary: "NVLink errors on GPU 0"
               description: "NVLink CRC/FLIT errors detected — interconnect degradation"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#nvlinkerrors"
 
   # Old errors from earlier in the driver's life do not keep it firing.
   - name: nvlink_errors_quiet_when_counter_is_flat
@@ -225,6 +230,7 @@ tests:
             exp_annotations:
               summary: "GPU 1 ECC double-bit error detected"
               description: "GPU 1 has 1 double-bit ECC errors — HARDWARE FAULT. Stop workloads immediately."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpueccdoublebiterror"
 
   # ── ServiceDown / ProfileServiceDown (TASK-060, #28) ──────────────────────
   # Target labels below are the ones prometheus.yml attaches: always-on jobs
@@ -250,6 +256,7 @@ tests:
             exp_annotations:
               summary: "Service node-metrics unavailable"
               description: "Service node-metrics (node-exporter:9100) is not responding to scrape"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#servicedown"
 
   # Profile-gated targets whose container is not running (DNS error -> up 0)
   # never fire ServiceDown, and fire nothing at all while no profile expects them.
@@ -300,6 +307,7 @@ tests:
             exp_annotations:
               summary: "Profile service vllm-4gpu unavailable"
               description: "vllm-4gpu should be running for loadout profile inference-4gpu but has not answered a scrape for 10 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#profileservicedown"
       - eval_time: 12m
         alertname: ServiceDown
         exp_alerts: []
@@ -370,6 +378,7 @@ tests:
             exp_annotations:
               summary: "Profile service vllm-huihui-coder-fp8 unavailable"
               description: "vllm-huihui-coder-fp8 should be running for loadout profile inference-huihui-fp8-dual but has not answered a scrape for 10 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#profileservicedown"
 
   # ── FR-18: free-VRAM warning removed, KV-cache alert instead ──────────────
   - name: low_free_vram_alone_does_not_warn
@@ -403,6 +412,7 @@ tests:
             exp_annotations:
               summary: "vLLM KV cache nearly full"
               description: "vLLM KV cache 97% used on vllm-huihui-coder-fp8 (vllm-huihui-coder-fp8:8000, model m) for 10 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#vllmkvcachehigh"
 
   - name: vllm_kv_cache_high_old_metric_name
     interval: 1m
@@ -422,6 +432,7 @@ tests:
             exp_annotations:
               summary: "vLLM KV cache nearly full"
               description: "vLLM KV cache 99% used on vllm-pair-a (vllm-pair-a:8000, model m) for 10 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#vllmkvcachehigh"
 
   - name: vllm_kv_cache_quiet_at_moderate_use
     interval: 1m
@@ -452,6 +463,7 @@ tests:
             exp_annotations:
               summary: "GPU sustained high utilization"
               description: "GPU 1 sustained > 95% average utilization for 30+ min (normal for training)"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpupressure"
 
   # ── FR-17: no alert on normal full-load power draw ────────────────────────
   # The A5500 sits at its 229-230 W cap under load; that must not page. A
@@ -504,6 +516,7 @@ tests:
             exp_annotations:
               summary: "GPU 2 high temperature"
               description: "GPU 2 temperature 86°C exceeds 83°C threshold for 2 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuhightemperature"
 
   # Thermal throttling: the violation counter rising for `for` fires; a flat
   # counter (no throttling) does not.
@@ -523,6 +536,7 @@ tests:
             exp_annotations:
               summary: "GPU 1 thermally throttled"
               description: "GPU 1 has been clock-throttled by temperature for 5 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gputhermalthrottling"
 
   - name: gpu_thermal_throttling_quiet_when_counter_flat
     interval: 1m
@@ -559,6 +573,7 @@ tests:
             exp_annotations:
               summary: "GPU 0 reported an XID error"
               description: "GPU 0 reported a new XID error in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuxiderror"
       - eval_time: 40m
         alertname: GPUXidError
         exp_alerts: []
@@ -579,6 +594,7 @@ tests:
             exp_annotations:
               summary: "GPU 2 CRITICAL temperature"
               description: "GPU 2 temperature 93°C — throttling or shutdown imminent"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpucriticaltemperature"
 
   - name: gpu_vram_critical_fires
     interval: 1m
@@ -596,6 +612,7 @@ tests:
             exp_annotations:
               summary: "GPU 0 VRAM nearly full"
               description: "GPU 0 has only 512 MiB free VRAM"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuvramcritical"
 
   # ── Row remapping (#402) ──────────────────────────────────────────────────
   - name: gpu_row_remap_failure_fires
@@ -619,6 +636,7 @@ tests:
             exp_annotations:
               summary: "GPU 3 VRAM row remapping failed"
               description: "GPU 3 could not remap a faulty memory row — HARDWARE FAULT. Stop workloads and plan to replace the card."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpurowremapfailure"
 
   # A new remapped row fires; rows remapped long ago (gpu 1) never do.
   - name: gpu_uncorrectable_remapped_rows_fires_on_increase_only
@@ -642,6 +660,7 @@ tests:
             exp_annotations:
               summary: "GPU 0 remapped a VRAM row after an uncorrectable error"
               description: "GPU 0 remapped a faulty memory row in the last hour. Reset the GPU (or reboot) to apply it; see `nvidia-smi -q -d ROW_REMAPPER`."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuuncorrectableremappedrows"
       - eval_time: 90m
         alertname: GPUUncorrectableRemappedRows
         exp_alerts: []
@@ -669,6 +688,7 @@ tests:
             exp_annotations:
               summary: "System memory low"
               description: "Available memory 5% — consider stopping tasks"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#systemmemorylow"
 
   - name: system_memory_quiet_with_memory_available
     interval: 1m
@@ -682,27 +702,67 @@ tests:
         alertname: SystemMemoryLow
         exp_alerts: []
 
-  # Only the NICs named in the rule count: a down veth or bridge does not page.
-  - name: network_interface_down_fires_for_named_nic_only
+  # A physical NIC that goes down pages. Virtual devices that do the same, and
+  # a port not up within the rule's 7-day window, do not.
+  - name: network_interface_down_fires_for_physical_nic_that_was_up
     interval: 1m
     input_series:
-      - series: 'node_network_up{device="eno1", instance="node-exporter:9100", job="node-metrics"}'
-        values: '0+0x10'
+      - series: 'node_network_up{device="enp5s0f0", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="enp6s0", instance="node-exporter:9100", job="node-metrics"}'
+        values: '0+0x13'
+      - series: 'node_network_up{device="lo", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
       - series: 'node_network_up{device="docker0", instance="node-exporter:9100", job="node-metrics"}'
-        values: '0+0x10'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="br-0123456789ab", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="veth1a2b3c", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="virbr0", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="tun0", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
+      - series: 'node_network_up{device="wg0", instance="node-exporter:9100", job="node-metrics"}'
+        values: '1 1 1 0+0x10'
     alert_rule_test:
-      - eval_time: 5m
+      - eval_time: 8m
+        alertname: NetworkInterfaceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: network
+              device: enp5s0f0
+              instance: "node-exporter:9100"
+              job: node-metrics
+            exp_annotations:
+              summary: "Network interface enp5s0f0 down"
+              description: "Interface enp5s0f0 was up in the last 7 days and has been down for 2 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
+
+  # A link left down is reported for 7 days after it was last up, then dropped:
+  # a port unplugged on purpose alerts that long (silence it or wait). 5m steps
+  # (the lookback) keep the 8 days of samples small.
+  - name: network_interface_down_stops_after_7_days
+    interval: 5m
+    input_series:
+      - series: 'node_network_up{device="eno1"}'
+        values: '1 0+0x2100'
+    alert_rule_test:
+      - eval_time: 167h
         alertname: NetworkInterfaceDown
         exp_alerts:
           - exp_labels:
               severity: critical
               component: network
               device: eno1
-              instance: "node-exporter:9100"
-              job: node-metrics
             exp_annotations:
               summary: "Network interface eno1 down"
-              description: "Interface eno1 is not operational"
+              description: "Interface eno1 was up in the last 7 days and has been down for 2 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
+      - eval_time: 169h
+        alertname: NetworkInterfaceDown
+        exp_alerts: []
 
   # Prometheus rejecting one sample a second. All five counters need a series:
   # the rule adds them, and a missing one would empty the sum.
@@ -729,6 +789,7 @@ tests:
             exp_annotations:
               summary: "Prometheus scrape failures"
               description: "Prometheus is rejecting scraped samples at 1.00 per second"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#highscrapefail"
 
   - name: high_scrape_fail_quiet_without_rejections
     interval: 1m
@@ -769,6 +830,7 @@ tests:
             exp_annotations:
               summary: "whisper is up but not working"
               description: "whisper has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs whisper."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#loadoutservicedegraded"
 
   - name: loadout_service_degraded_quiet_when_healthy
     interval: 1m
@@ -806,6 +868,7 @@ tests:
             exp_annotations:
               summary: "vllm-4gpu is up but not working"
               description: "vllm-4gpu has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs vllm-4gpu."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#loadoutservicedegraded"
           - exp_labels:
               severity: warning
               component: inference
@@ -815,6 +878,7 @@ tests:
             exp_annotations:
               summary: "piper is up but not working"
               description: "piper has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs piper."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#loadoutservicedegraded"
 
   # ── Nightly backup (#578) ────────────────────────────────────────────────────
   - name: backup_healthy_is_quiet
@@ -861,6 +925,7 @@ tests:
             exp_annotations:
               summary: "Last backup failed"
               description: "The last finished backup run failed or died before the end. See its MANIFEST.txt under /data/backups and `journalctl -u ai-workstation-backup`."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#backuplastrunfailed"
       - eval_time: 7m   # one failure after a recent success is not overdue
         alertname: BackupOverdue
         exp_alerts: []
@@ -890,6 +955,7 @@ tests:
             exp_annotations:
               summary: "No successful backup for more than 26 hours"
               description: "No backup run has succeeded in the last 26 hours. Check the timer (`systemctl list-timers ai-workstation-backup.timer`) and `journalctl -u ai-workstation-backup`."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#backupoverdue"
 
   - name: backup_never_succeeded_is_overdue
     interval: 1m
@@ -910,6 +976,7 @@ tests:
             exp_annotations:
               summary: "No successful backup for more than 26 hours"
               description: "No backup run has succeeded in the last 26 hours. Check the timer (`systemctl list-timers ai-workstation-backup.timer`) and `journalctl -u ai-workstation-backup`."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#backupoverdue"
 
   - name: backup_no_data_is_not_a_pass
     interval: 1m
@@ -931,6 +998,7 @@ tests:
             exp_annotations:
               summary: "No backup data to read"
               description: "loadout-manager found no finished backup run under /data/backups, or reports no backup metrics at all, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh), check the loadout-manager log, or recreate loadout-manager if it is an older build."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#backupnodata"
       - eval_time: 20m
         alertname: BackupOverdue
         exp_alerts: []
@@ -960,6 +1028,7 @@ tests:
             exp_annotations:
               summary: "No backup data to read"
               description: "loadout-manager found no finished backup run under /data/backups, or reports no backup metrics at all, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh), check the loadout-manager log, or recreate loadout-manager if it is an older build."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#backupnodata"
 
   # Down is ServiceDown's to report; a scraped build with the series is judged by them.
   - name: backup_absent_series_quiet_when_down_or_present
@@ -1003,6 +1072,7 @@ tests:
             exp_annotations:
               summary: "GPU 0 high temperature"
               description: "GPU 0 temperature 84°C exceeds 83°C threshold for 2 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuhightemperature"
 
   - name: gpu_critical_temperature_limit_and_wait
     interval: 1m
@@ -1025,6 +1095,7 @@ tests:
             exp_annotations:
               summary: "GPU 0 CRITICAL temperature"
               description: "GPU 0 temperature 91°C — throttling or shutdown imminent"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpucriticaltemperature"
 
   - name: gpu_vram_critical_limit_and_wait
     interval: 1m
@@ -1047,6 +1118,7 @@ tests:
             exp_annotations:
               summary: "GPU 0 VRAM nearly full"
               description: "GPU 0 has only 1000 MiB free VRAM"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuvramcritical"
 
   # The rate exists from the second sample (1m), so `for: 5m` ends at 6m.
   - name: gpu_thermal_throttling_wait
@@ -1068,6 +1140,7 @@ tests:
             exp_annotations:
               summary: "GPU 0 thermally throttled"
               description: "GPU 0 has been clock-throttled by temperature for 5 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gputhermalthrottling"
 
   - name: cpu_high_temperature_limit_and_wait
     interval: 1m
@@ -1094,6 +1167,7 @@ tests:
             exp_annotations:
               summary: "CPU temperature high"
               description: "CPU sensor temp1 (k10temp) temperature 86°C exceeds 85°C for 5 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#cpuhightemperature"
 
   # Load 3 on 2 CPUs. Each CPU has a series per mode; only the idle ones are counted.
   - name: system_high_load_counts_each_cpu_once_and_waits
@@ -1124,6 +1198,7 @@ tests:
             exp_annotations:
               summary: "System load very high"
               description: "5-minute load average 3 exceeds the CPU count"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#systemhighload"
 
   - name: system_memory_low_limit
     interval: 1m
@@ -1150,6 +1225,7 @@ tests:
             exp_annotations:
               summary: "System memory low"
               description: "Available memory 9% — consider stopping tasks"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#systemmemorylow"
 
   # /data is 89% full, and a full tmpfs does not count.
   - name: filesystem_critical_limit_type_and_wait
@@ -1183,17 +1259,18 @@ tests:
             exp_annotations:
               summary: "Filesystem /dev/sda1 nearly full"
               description: "Filesystem / is 91% full"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#filesystemcritical"
 
   - name: network_interface_down_wait
     interval: 1m
     input_series:
       - series: 'node_network_up{device="eno1"}'
-        values: '0+0x10'
+        values: '1 0+0x10'   # down from 1m
     alert_rule_test:
-      - eval_time: 1m
+      - eval_time: 2m
         alertname: NetworkInterfaceDown
         exp_alerts: []
-      - eval_time: 2m
+      - eval_time: 3m
         alertname: NetworkInterfaceDown
         exp_alerts:
           - exp_labels:
@@ -1202,7 +1279,8 @@ tests:
               device: "eno1"
             exp_annotations:
               summary: "Network interface eno1 down"
-              description: "Interface eno1 is not operational"
+              description: "Interface eno1 was up in the last 7 days and has been down for 2 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
 
   - name: service_down_wait
     interval: 1m
@@ -1224,6 +1302,7 @@ tests:
             exp_annotations:
               summary: "Service open-webui unavailable"
               description: "Service open-webui (open-webui:8080) is not responding to scrape"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#servicedown"
 
   # 0.12 rejected samples a second. The 5m rate passes 0.1 at 5m, then `for: 5m` has to elapse.
   - name: high_scrape_fail_limit_and_wait
@@ -1252,6 +1331,7 @@ tests:
             exp_annotations:
               summary: "Prometheus scrape failures"
               description: "Prometheus is rejecting scraped samples at 0.12 per second"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#highscrapefail"
 
   # 0.08 a second stays under the limit.
   - name: high_scrape_fail_quiet_below_limit
@@ -1298,6 +1378,7 @@ tests:
             exp_annotations:
               summary: "vLLM requests queueing"
               description: "vLLM p95 queue time 12.5s on vllm-pair-a (host:8000, model m): the server is saturated"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#vllmhighlatency"
 
   - name: vllm_kv_cache_limit
     interval: 1m
@@ -1322,6 +1403,7 @@ tests:
             exp_annotations:
               summary: "vLLM KV cache nearly full"
               description: "vLLM KV cache 96% used on a (a:8000, model m) for 10 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#vllmkvcachehigh"
 
   - name: gpu_pressure_limit_and_wait
     interval: 1m
@@ -1344,6 +1426,7 @@ tests:
             exp_annotations:
               summary: "GPU sustained high utilization"
               description: "GPU 0 sustained > 95% average utilization for 30+ min (normal for training)"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpupressure"
 
   # An expected service without profile_gated is ServiceDown's to report.
   - name: profile_service_down_only_for_gated_targets
@@ -1367,4 +1450,74 @@ tests:
     alert_rule_test:
       - eval_time: 18m
         alertname: BackupNoData
+        exp_alerts: []
+
+  # A notification given up on every 5 minutes (group_interval) from 5m on.
+  - name: alertmanager_notifications_failing
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_failed_total{instance="alertmanager:9093", job="alertmanager", integration="webhook", reason="other"}'
+        values: '0 0 0 0 0 1 1 1 1 1 2 2 2 2 2 3 3 3 3 3 4 4 4 4 4 5 5 5 5 5'
+      - series: 'alertmanager_notifications_failed_total{instance="alertmanager:9093", job="alertmanager", integration="slack", reason="other"}'
+        values: '0+0x29'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: alerting
+              instance: "alertmanager:9093"
+              integration: webhook
+            exp_annotations:
+              summary: "Alertmanager webhook notifications failing"
+              description: "Alertmanager has been failing to send webhook notifications for 15 minutes, so alerts may not reach you"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#alertmanagernotificationsfailing"
+
+  - name: alertmanager_single_lost_notification_is_quiet
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_failed_total{instance="alertmanager:9093", job="alertmanager", integration="webhook", reason="other"}'
+        values: '0 0 0 0 0 1+0x30'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: AlertmanagerNotificationsFailing
+        exp_alerts: []
+
+  - name: alertmanager_config_reload_failed
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_config_last_reload_successful{instance="alertmanager:9093", job="alertmanager"}'
+        values: '1 1 0+0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: AlertmanagerConfigReloadFailed
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: AlertmanagerConfigReloadFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: alerting
+              instance: "alertmanager:9093"
+              job: alertmanager
+            exp_annotations:
+              summary: "Alertmanager config reload failed"
+              description: "Alertmanager could not load its config and is still running with the previous one"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#alertmanagerconfigreloadfailed"
+
+  - name: alertmanager_config_reload_quiet_once_fixed
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_config_last_reload_successful{instance="alertmanager:9093", job="alertmanager"}'
+        values: '0 0 0 1+0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AlertmanagerConfigReloadFailed
         exp_alerts: []

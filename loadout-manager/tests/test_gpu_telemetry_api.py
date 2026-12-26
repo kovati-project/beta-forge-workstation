@@ -95,3 +95,30 @@ def test_unsupported_power_sensor_is_null_not_zero(lm, monkeypatch):
     monkeypatch.setattr(pynvml, "nvmlDeviceGetPowerUsage", no_power)
     assert lm.client.get("/status").json()["gpus"][0]["power_w"] is None
     assert lm.client.get("/api/metrics/gpu").json()["GPU0"]["power_w"] is None
+
+
+# ── power limit: the card's own, never a fixed figure ────────────────────────
+
+def test_each_gpu_reports_its_own_power_limit(lm):
+    lm.nvml.devices = [{"total_gb": 48.0, "free_gb": 48.0, "limit_w": 300},
+                       {"total_gb": 16.0, "free_gb": 16.0, "limit_w": 285}]
+    gpus = lm.client.get("/status").json()["gpus"]
+    assert [g["power_limit_w"] for g in gpus] == [300, 285]
+    live = lm.client.get("/api/metrics/gpu").json()
+    assert [live[f"GPU{i}"]["power_limit_w"] for i in range(2)] == [300, 285]
+
+
+@pytest.mark.parametrize("answer", ["not supported", "zero"])
+def test_unknown_power_limit_is_null(lm, monkeypatch, answer):
+    import pynvml
+
+    def limit(handle):
+        if answer == "zero":
+            return 0
+        raise RuntimeError("Not Supported")
+
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetPowerManagementLimit", limit)
+    status = lm.client.get("/status").json()
+    assert status["gpu_telemetry"]["available"] is True
+    assert status["gpus"][0]["power_limit_w"] is None
+    assert lm.client.get("/api/metrics/gpu").json()["GPU0"]["power_limit_w"] is None

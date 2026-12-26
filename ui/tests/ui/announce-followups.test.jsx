@@ -198,8 +198,8 @@ describe('Admin', () => {
     await click(api, within(keysForm()).getByRole('button', { name: 'Generate' }));
     expect(alertsIn(keysForm(), '.form-error')).toHaveLength(1);
     const tabs = container.querySelector('.admin-tabs') || container;
-    await click(api, within(tabs).getByRole('button', { name: 'Overview' }));
-    await click(api, within(tabs).getByRole('button', { name: /^API Keys/ }));
+    await click(api, within(tabs).getByRole('tab', { name: 'Overview' }));
+    await click(api, within(tabs).getByRole('tab', { name: /^API Keys/ }));
     expect(alertsIn(keysForm(), '.form-error')).toEqual([]);
   });
 });
@@ -207,7 +207,7 @@ describe('Admin', () => {
 describe('LLM traces', () => {
   const typeFilter = async (api, section, value) => {
     await act(async () => {
-      fireEvent.change(within(section).getByLabelText('Filter by model'), { target: { value } });
+      fireEvent.change(within(section).getByLabelText('Filter by exact name'), { target: { value } });
     });
     await act(() => new Promise((r) => setTimeout(r, 400))); // past the debounce
     await settle(api);

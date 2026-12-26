@@ -204,3 +204,82 @@ def test_tts_does_not_depend_on_the_loadout(api, upstream, lm):
     upstream.routes[("POST", "http://piper.test/v1/audio/speech")] = httpx.Response(200, content=WAV)
     r = api.client.post("/api/voice/synthesize", json={"text": "hi"})
     assert r.status_code == 200
+
+
+NOT_JSON = {"a page": b"<html>upstream-secret</html>", "empty": b"", "not text": b"\xff\xfe\x00",
+            "deeply nested": b"[" * 200000, "a list": b'["upstream-secret"]',
+            "a text": b'"upstream-secret"'}
+JSON_ROUTES = {
+    "transcribe": ("Whisper", "POST", "http://whisper.test/v1/audio/transcriptions",
+                   "/api/voice/transcribe", {"files": {"file": ("clip.wav", WAV, "audio/wav")}}),
+    "models": ("Whisper", "GET", "http://whisper.test/api/ps", "/api/voice/models", {}),
+    "voices": ("Piper", "GET", "http://piper.test/v1/audio/voices", "/api/voice/voices", {}),
+}
+
+
+@pytest.mark.parametrize("content", NOT_JSON.values(), ids=NOT_JSON.keys())
+@pytest.mark.parametrize("route", JSON_ROUTES.values(), ids=JSON_ROUTES.keys())
+def test_an_answer_that_is_not_a_json_object_is_502(api, upstream, caplog, route, content):
+    name, method, url, path, kwargs = route
+    upstream.routes[(method, url)] = httpx.Response(200, content=content)
+
+    r = api.client.request("POST" if "files" in kwargs else "GET", path, **kwargs)
+
+    assert r.status_code == 502, r.text
+    assert r.json() == {"detail": {"message": f"{name} returned an invalid response"}}
+    assert "upstream-secret" not in caplog.text   # a transcript is private
+
+
+@pytest.mark.parametrize("voices", [None, "x", {"a": 1}, ["x"]], ids=["null", "a text", "an object", "a list of text"])
+def test_a_voice_list_of_another_shape_is_502(api, upstream, voices):
+    upstream.routes[("GET", "http://piper.test/v1/audio/voices")] = \
+        httpx.Response(200, json={"voices": voices})
+
+    r = api.client.get("/api/voice/voices")
+
+    assert r.status_code == 502, r.text
+    assert r.json() == {"detail": {"message": "Piper returned an invalid response"}}
+
+
+@pytest.mark.parametrize("name", [5, True, ["x"], {"a": 1}, None, ""],
+                         ids=["a number", "a boolean", "a list", "an object", "null", "empty"])
+def test_a_voice_without_a_text_name_is_skipped(api, upstream, name):
+    upstream.routes[("GET", "http://piper.test/v1/audio/voices")] = \
+        httpx.Response(200, json={"voices": [{"name": name}, {"name": "en_US-ryan-high"}]})
+
+    r = api.client.get("/api/voice/voices")
+
+    assert r.status_code == 200, r.text
+    assert r.json() == {"en_US-ryan-high": {"languages": [], "description": ""}}
+
+
+@pytest.mark.parametrize("models", [None, "upstream-secret", {"a": 1}, 3],
+                         ids=["null", "a text", "an object", "a number"])
+def test_a_loaded_model_list_of_another_shape_is_502(api, upstream, caplog, models):
+    upstream.routes[("GET", "http://whisper.test/api/ps")] = \
+        httpx.Response(200, json={"models": models})
+
+    r = api.client.get("/api/voice/models")
+
+    assert r.status_code == 502, r.text
+    assert r.json() == {"detail": {"message": "Whisper returned an invalid response"}}
+    assert "upstream-secret" not in caplog.text
+
+
+def test_models_is_empty_when_whisper_lists_none(api, upstream):
+    upstream.routes[("GET", "http://whisper.test/api/ps")] = httpx.Response(200, json={})
+
+    r = api.client.get("/api/voice/models")
+
+    assert r.status_code == 200, r.text
+    assert r.json() == {"default": "whisper-1", "loaded": []}
+
+
+def test_an_unreadable_transcription_does_not_count_as_a_working_model(api, upstream):
+    upstream.voice.forget_probe()
+    upstream.routes[("POST", "http://whisper.test/v1/audio/transcriptions")] = \
+        httpx.Response(200, text="<html></html>")
+
+    api.client.post("/api/voice/transcribe", files={"file": ("clip.wav", WAV, "audio/wav")})
+
+    assert not upstream.voice.worked()

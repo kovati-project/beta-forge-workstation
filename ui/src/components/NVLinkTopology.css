@@ -106,3 +106,40 @@
 .nvlink-svg .gpu-box:has(+ .bridge-active) {
   animation: borderPulse 1s ease-in-out infinite;
 }
+
+/* Reduced motion: a bridge in use is drawn solid instead of flowing, so it still
+   differs from an idle one (dashed). */
+@media (prefers-reduced-motion: reduce) {
+  .nvlink-svg .bridge-active {
+    animation: none;
+    stroke-dasharray: none;
+  }
+
+  .nvlink-svg .gpu-box:has(+ .bridge-active) {
+    animation: none;
+  }
+}
+
+/* Phones: scaled to the screen the labels were about 4px. The drawing uses only
+   the left 420 of its 680 units, so it can be drawn wider than the box (only the
+   empty part is cut off), with larger text. */
+@media (max-width: 600px) {
+  .nvlink-topology {
+    overflow: hidden;
+  }
+
+  .nvlink-svg {
+    width: 162%;
+  }
+
+  .nvlink-svg .gpu-label {
+    font-size: var(--fs-md);
+  }
+
+  .nvlink-svg .gpu-vram,
+  .nvlink-svg .gpu-util,
+  .nvlink-svg .gpu-role,
+  .nvlink-svg .bridge-label {
+    font-size: var(--fs-base);
+  }
+}

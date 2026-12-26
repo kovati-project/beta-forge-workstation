@@ -1,0 +1,1 @@
+- Settings > Backups: the schedule editor is gone. It could never be shown, because the API does not change the schedule. The page now says how to change it on the host.

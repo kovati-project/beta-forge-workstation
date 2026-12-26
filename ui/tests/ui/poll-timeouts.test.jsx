@@ -336,11 +336,11 @@ describe('other pollers with a backend that never answers', () => {
 
     const button = () => within(t.container).getByRole('button', { name: 'Refresh network status' });
     await act(async () => { fireEvent.click(button()); });
-    expect(button().disabled).toBe(true);
+    expect(button().getAttribute('aria-disabled')).toBe('true');
     await t.later(30000);
-    expect(button().disabled).toBe(true);           // as long as the poll would now wait
+    expect(button().getAttribute('aria-disabled')).toBe('true'); // as long as the poll would now wait
     await t.later(30000);
-    expect(button().disabled).toBe(false);
+    expect(button().hasAttribute('aria-disabled')).toBe(false);
     expect(t.q('.network-section [role="alert"]')?.textContent).toMatch(/no answer within 60 seconds/);
 
     // The poll rounds skipped during the Refresh leave the poll its longer time.

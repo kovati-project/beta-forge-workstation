@@ -213,6 +213,8 @@ I left this file alone because it is outside `scripts/`; it needs a follow-up ed
 >
 > **Later:** the `deploy-phase02.sh` Step 3 count moved to `scripts/check-nvlink.sh` (same
 > parse), covered by `scripts/tests/test-check-nvlink.sh`.
+> `verify-drivers.sh` check [5] then dropped its own copy of the count and runs
+> `scripts/check-nvlink.sh` too (refactor/verify-drivers-nvlink).
 
 ### TASK-123 — backup→restore via API (read-only review of `loadout-manager/api/backup.py`)
 

@@ -191,6 +191,13 @@
   color: var(--cyan);
 }
 
+/* An item the API could not read in full (the response's per-item `error`), in the
+   summary and in StorageDetail (which renders inside .storage-tab). */
+.row-error {
+  font-size: var(--fs-xs);
+  color: var(--amber);
+}
+
 .collection-empty {
   font-size: var(--fs-xs);
   color: var(--text3);

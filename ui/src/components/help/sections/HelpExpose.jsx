@@ -6,7 +6,9 @@ export function HelpExpose() {
     { service: 'vLLM (4-GPU)', port: '8002', path: '/v1', desc: 'Default: Qwen3.8-27B for chat, coding agents and autocomplete (all 4 GPUs)' },
     { service: 'vLLM (embeddings)', port: '8003', path: '/v1', desc: 'nomic-embed-text for RAG and codebase search' },
     { service: 'vLLM (pair-a)', port: '8000', path: '/v1', desc: 'Optional loadout: 34B–40B models via GPU 0+3' },
-    { service: 'vLLM (pair-b)', port: '8001', path: '/v1', desc: 'Optional loadout: second model on GPU 1+2' },
+    { service: 'vLLM (pair-b)', port: '8001', path: '/v1', desc: 'inference-pair-b (GPU 1+2), or the text model of image-studio' },
+    { service: 'vLLM (Huihui, bf16)', port: '8014, 8015', path: '/v1', desc: 'inference-huihui-4gpu (8014) or inference-huihui-coder-4gpu (8015), on all 4 GPUs' },
+    { service: 'vLLM (Huihui, FP8)', port: '8004, 8005', path: '/v1', desc: 'inference-huihui-fp8-dual: the chat model on GPU 1+2, the Coder model on GPU 0+3' },
     { service: 'Whisper STT', port: '9099', path: '/v1/audio/transcriptions', desc: 'Speech-to-text (audio → text)' },
     { service: 'Piper TTS', port: '5000', path: '/v1/audio/speech', desc: 'Text-to-speech (text → audio)' },
   ];
@@ -14,8 +16,8 @@ export function HelpExpose() {
   const mcpServers = [
     { name: 'mcp-filesystem', port: '3100', desc: 'Read-only access to the documents, datasets, outputs and notebooks folders under /data/ on the workstation.' },
     { name: 'mcp-browser', port: '3101', desc: 'Headless browser control via Playwright. Enables web scraping and automation.' },
-    { name: 'mcp-code-exec', port: '3102', desc: 'Sandboxed Python and shell execution environment.' },
-    { name: 'mcp-fetch', port: '3103', desc: 'HTTP fetch and web scraping tool.' },
+    { name: 'mcp-code-exec', port: '3102', desc: 'Sandboxed Python execution, with no network access.' },
+    { name: 'mcp-fetch', port: '3103', desc: 'HTTP fetch; returns pages as markdown.' },
   ];
 
   return (
@@ -51,7 +53,7 @@ export function HelpExpose() {
             </tbody>
           </table>
           <div className="help-tip" style={{marginTop: 10}}>
-            <strong>How to connect:</strong> Click the copy icon next to the LAN base URL and paste it as the <span className="help-code">base_url</span> in your client, with the key as its API key. The client must resolve <span className="help-code">ai.local</span> and trust Caddy&apos;s certificate. The status indicator shows whether each server is running; only the active loadout&apos;s models answer.
+            <strong>How to connect:</strong> Click the copy button next to the LAN base URL and paste it as the <span className="help-code">base_url</span> in your client, with the key as its API key. The client must resolve <span className="help-code">ai.local</span> and trust Caddy&apos;s certificate. The status indicator shows whether each server is running; only the active loadout&apos;s models answer.
           </div>
         </div>
       </Panel>
@@ -82,15 +84,15 @@ export function HelpExpose() {
           <ol className="help-steps" style={{marginTop: 6}}>
             <li className="help-step">
               <span className="help-step-number">1</span>
-              <div className="help-step-body">Ensure the MCP server is running (start it from the Tools page if needed).</div>
+              <div className="help-step-body">Ensure the MCP server is running: its card has an on/off button (the Tools page has the same switch).</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">2</span>
-              <div className="help-step-body">Click <strong>Test Connection</strong> to verify the server is reachable.</div>
+              <div className="help-step-body">Click <strong>Test</strong> on its card to verify the server is reachable. <strong>Copy</strong> copies its connection string.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">3</span>
-              <div className="help-step-body">Click <strong>Export Config</strong> to download a pre-filled <span className="help-code">claude_desktop_config.json</span> snippet.</div>
+              <div className="help-step-body">Click <strong>Export claude_desktop_config.json</strong> to download a pre-filled snippet (<span className="help-code">kovati-mcp-config-&lt;date&gt;.json</span>) with the servers that are running.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">4</span>
@@ -107,19 +109,19 @@ export function HelpExpose() {
           <ol className="help-steps" style={{marginTop: 6}}>
             <li className="help-step">
               <span className="help-step-number">1</span>
-              <div className="help-step-body">Enter a descriptive name for the key (e.g., <span className="help-code">monitoring-script</span>) and choose a scope: <strong>read-only</strong> can only read, <strong>admin</strong> can change anything.</div>
+              <div className="help-step-body">Click <strong>+ Create New Key</strong>. Enter a descriptive <strong>Key Name</strong> (e.g., <span className="help-code">monitoring-script</span>) and choose a <strong>Scope</strong>: <strong>Read-only</strong> can only read, <strong>Full access</strong> (admin) can change anything.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">2</span>
-              <div className="help-step-body">Click <strong>Generate</strong>. The key is displayed once — copy it immediately. It will not be shown again.</div>
+              <div className="help-step-body">Click <strong>Generate Key</strong>. The key is displayed once: click <strong>Copy Token</strong> before you close the dialog. It will not be shown again. If you leave the page before it appears, revoke that key and create a new one.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">3</span>
-              <div className="help-step-body">The key appears in the active keys list with its creation date and last-used timestamp.</div>
+              <div className="help-step-body">The key appears in the keys list with its scope, creation date and last-used timestamp. <strong>Revoke</strong> deletes it after you confirm.</div>
             </li>
           </ol>
           <div className="help-warn" style={{marginTop: 8}}>
-            <strong>Important:</strong> If you lose a key, you must delete it and generate a new one. There is no way to retrieve the full key value after the initial reveal.
+            <strong>Important:</strong> If you lose a key, you must revoke it and generate a new one. There is no way to retrieve the full key value after the initial reveal.
           </div>
         </div>
       </Panel>

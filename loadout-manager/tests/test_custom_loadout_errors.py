@@ -113,7 +113,107 @@ def test_unreadable_compose_files_keep_builtins_and_say_why(lm, monkeypatch, tmp
     monkeypatch.setattr(lm.main.secrets_api, "COMPOSE_DIR", tmp_path / "no-compose")
     r = lm.client.get("/loadouts")
     assert r.status_code == 200 and "idle" in r.json() and "mine" not in r.json()
-    assert "compose files" in lm.main.custom_loadouts.skipped()["(custom loadouts)"]
+    assert (lm.main.custom_loadouts.skipped()["(custom loadouts)"]
+            == lm.main.custom_loadouts.UNREADABLE_COMPOSE)
+
+
+# ── Why a stored loadout was skipped is served: no exception text in it ──────
+
+MARKER = "SECRET-PATH-7731"
+
+
+def _skipped_served(lm):
+    """What GET /loadouts/catalog serves as `skipped`, as raw text too."""
+    r = lm.client.get("/loadouts/catalog")
+    assert r.status_code == 200, r.text
+    return r.json()["skipped"], r.text
+
+
+def test_unreadable_custom_file_reason_is_fixed_and_logged(lm, monkeypatch, caplog):
+    custom = lm.main.custom_loadouts
+
+    def unreadable(path=None):
+        raise ValueError(f"/{MARKER}/custom-profiles.yaml: mapping values are not allowed here")
+
+    monkeypatch.setattr(custom, "load_specs", unreadable)
+    _stored(lm, "loadouts: {}\n")      # load_profiles() caches until the file changes
+    with caplog.at_level(logging.ERROR, logger=custom.__name__):
+        skipped, raw = _skipped_served(lm)
+    assert skipped["(custom loadouts file)"] == custom.UNREADABLE_FILE
+    assert MARKER not in raw
+    assert MARKER in caplog.text
+
+
+def test_unparsable_custom_file_reason_names_only_the_file_and_position(lm, caplog):
+    """The redacted YamlParseError (#688) is still served; the directory is not."""
+    custom = lm.main.custom_loadouts
+    _stored(lm, f"loadouts: [{MARKER}\n")
+    with caplog.at_level(logging.ERROR, logger=custom.__name__):
+        skipped, raw = _skipped_served(lm)
+    why = skipped["(custom loadouts file)"]
+    assert why.startswith("unreadable: ") and "custom-profiles.yaml at line" in why
+    assert MARKER not in raw and str(custom.CUSTOM_PATH.parent) not in raw
+    assert str(custom.CUSTOM_PATH.parent) in caplog.text
+
+
+def test_unreadable_compose_reason_is_fixed_and_logged(lm, monkeypatch, caplog):
+    custom = lm.main.custom_loadouts
+    assert _post(lm).status_code == 201
+
+    def broken(*a, **k):
+        raise OSError(f"cannot open /{MARKER}/compose.yml")
+
+    # GET /loadouts/catalog would answer its own fixed 503 first; ask merge() directly.
+    monkeypatch.setattr(custom, "compose_catalog", broken)
+    with caplog.at_level(logging.ERROR, logger=custom.__name__):
+        lm.main.load_profiles()
+    skipped = custom.skipped()
+    assert skipped == {"(custom loadouts)": custom.UNREADABLE_COMPOSE}
+    assert MARKER not in json.dumps(skipped)
+    assert MARKER in caplog.text
+
+
+def test_entry_that_fails_unexpectedly_has_a_fixed_reason(lm, monkeypatch, caplog):
+    custom = lm.main.custom_loadouts
+    _stored(lm, "loadouts:\n  broken: {description: d, services: [comfyui]}\n")
+
+    def failing(*a, **k):
+        raise RuntimeError(f"internal state at /{MARKER}")
+
+    monkeypatch.setattr(custom, "normalize", failing)
+    with caplog.at_level(logging.WARNING, logger=custom.__name__):
+        skipped, raw = _skipped_served(lm)
+    assert skipped == {"broken": custom.INVALID_ENTRY}
+    assert MARKER not in raw
+    assert MARKER in caplog.text
+
+
+def test_entry_the_spec_makes_invalid_still_says_what_to_fix(lm):
+    """A LoadoutError describes the stored spec, not the server: it is kept."""
+    _stored(lm, "loadouts:\n  broken: {description: d, services: [no-such-service]}\n")
+    skipped, _ = _skipped_served(lm)
+    assert "no-such-service" in skipped["broken"]
+    assert "not defined in the managed compose files" in skipped["broken"]
+
+
+def test_switch_refusal_past_a_skipped_active_loadout_has_no_exception_text(
+        lm, monkeypatch, caplog):
+    custom = lm.main.custom_loadouts
+    assert _post(lm).status_code == 201
+    lm.main.state["active_profile"] = "mine"
+
+    def failing(*a, **k):
+        raise RuntimeError(f"internal state at /{MARKER}")
+
+    monkeypatch.setattr(custom, "normalize", failing)
+    _stored(lm, custom.CUSTOM_PATH.read_text() + "\n")     # a new mtime: merge again
+    with caplog.at_level(logging.WARNING, logger=custom.__name__):
+        lm.main.load_profiles()
+    message = lm.main.activation_gates._check_incompatibility(
+        "comfyui-only", {"comfyui-only": {"services": ["comfyui"]}}, lm.main.state)
+    assert message is not None and custom.INVALID_ENTRY in message
+    assert MARKER not in message
+    assert MARKER in caplog.text
 
 
 SURROGATE = "\ud800"
@@ -177,6 +277,80 @@ def test_an_unusable_entry_costs_only_itself(lm, entry):
     assert lm.client.post("/activate/idle").status_code == 200
     assert _post(lm).status_code == 201
     assert lm.client.delete("/loadouts/mine").status_code == 200
+
+
+@pytest.mark.parametrize("field", ["accent", "exclusive_gpus", "nonsense"])
+@pytest.mark.parametrize("depth", [40, 500, 2000])
+def test_deeply_nested_spec_is_a_422(lm, field, depth):
+    """A few hundred levels was a RecursionError, answered as a 500."""
+    body = json.dumps({"name": "mine", **SPEC, field: None})
+    body = body.replace(f'"{field}": null', f'"{field}": {"[" * depth}{"]" * depth}')
+    r = lm.client.post("/loadouts", content=body, headers={"content-type": "application/json"})
+    _refused(lm, r, "nested more than 32 levels deep")
+
+
+def test_deeply_nested_update_leaves_the_file_alone(lm):
+    assert _post(lm).status_code == 201
+    path = lm.main.custom_loadouts.CUSTOM_PATH
+    before = path.read_text()
+    body = f'{{"accent": {"[" * 500}{"]" * 500}}}'
+    r = lm.client.put("/loadouts/mine", content=body, headers={"content-type": "application/json"})
+    assert r.status_code == 422, r.text
+    assert path.read_text() == before
+
+
+HEX_INT = "0x" + "f" * 5000      # past Python's int-to-text limit, which YAML hex avoids
+
+
+def test_huge_integer_name_in_the_file_does_not_break_anything(lm):
+    """GET /loadouts was a 500: the name could not be turned into text."""
+    ref = "{services: [comfyui], incompatible_with: [mine]}"
+    _stored(lm, f"loadouts:\n  ? {HEX_INT}\n  : {ref}\n  good: {GOOD}\n")
+    r = lm.client.get("/loadouts")
+    assert r.status_code == 200 and "good" in r.json(), r.text
+    skipped = lm.client.get("/loadouts/catalog").json()["skipped"]
+    assert [k[:6] for k in skipped] == ["0xffff"] and len(next(iter(skipped))) < 50
+    assert _post(lm).status_code == 201
+    r = lm.client.delete("/loadouts/mine")       # the huge entry refers to it
+    assert r.status_code == 409 and "0xffff" in r.json()["detail"]["message"], r.text
+
+
+@pytest.mark.parametrize("entry", [
+    f"bad: {{description: d, services: [comfyui], vram_required_gb: {HEX_INT}}}",
+    f"bad: {{description: d, services: [comfyui], vram_required_gb: -{HEX_INT}}}",
+    f"? {HEX_INT}\n  : {GOOD}",
+], ids=["value", "negative", "key"])
+def test_huge_stored_integer_does_not_stop_a_save(lm, entry):
+    """safe_dump refused it, so every create, update and delete was a 500."""
+    custom = lm.main.custom_loadouts
+    _stored(lm, f"loadouts:\n  {entry}\n")
+    before = custom.load_specs()
+    assert _post(lm).status_code == 201
+    after = custom.load_specs()
+    assert after.pop("mine") == SPEC and after == before
+    assert lm.client.put("/loadouts/mine", json=SPEC).status_code == 200
+    assert lm.client.delete("/loadouts/mine").status_code == 200
+    assert custom.load_specs() == before
+
+
+def test_deeply_nested_stored_entry_is_named_not_a_500(lm):
+    # Deep enough that dumping recurses out, shallow enough that loading does not.
+    _stored(lm, f"loadouts:\n  bad: {'[' * 400}{']' * 400}\n")
+    path = lm.main.custom_loadouts.CUSTOM_PATH
+    before = path.read_text()
+    assert lm.client.get("/loadouts").status_code == 200
+    r = _post(lm)
+    assert r.status_code == 422, r.text
+    assert "'bad'" in r.json()["detail"]["errors"][0]
+    assert path.read_text() == before
+    assert lm.client.delete("/loadouts/bad").status_code == 200
+    assert _post(lm).status_code == 201
+
+
+def test_self_containing_stored_value_still_saves(lm):
+    """A YAML anchor loop is not depth: safe_dump writes it back as an anchor."""
+    _stored(lm, "loadouts:\n  bad: &a [*a]\n")
+    assert _post(lm).status_code == 201
 
 
 def test_delete_names_referencing_loadouts_of_mixed_types(lm):

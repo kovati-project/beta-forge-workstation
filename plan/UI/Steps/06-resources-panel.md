@@ -2,11 +2,34 @@
 ## Resources Panel
 *Models · Datasets · Checkpoints · Vectors · Storage*
 
+## Status as of 2026-12-25 (main 9d704f42)
+
+Compared with `ui/src/` (router in `ui/src/App.jsx`, `ui/src/pages/Resources.jsx`, the tab components, `ui/src/utils/resourcesAPI.js`) and the loadout-manager routes in `loadout-manager/api/`. Ollama was replaced by vLLM (PR #115), so the Models tab manages vLLM model directories and slots instead. The Datasets and Checkpoints tabs say listing is not available, as there is no route for it (PR #240). Markers in the text: **[Built]**, **[Changed]**, **[Not built]**, **[Unclear]**. The plan text below is left as written.
+
+| Section | Built | Changed | Not built | Unclear |
+|---|---|---|---|---|
+| 2. Layout | 2 | 0 | 0 | 0 |
+| 3. Models tab | 0 | 5 | 4 | 0 |
+| 4. Datasets tab | 0 | 0 | 7 | 0 |
+| 5. Checkpoints tab | 0 | 0 | 4 | 0 |
+| 6. Vectors tab | 3 | 1 | 2 | 0 |
+| 7. Storage tab | 3 | 4 | 0 | 0 |
+| 8. API dependencies | 5 | 2 | 5 | 0 |
+| **Total** | 13 | 12 | 22 | 0 |
+
+Not built:
+- Dataset and checkpoint listing (no route; the tabs say so, PR #240): no issue.
+- Dataset upload: `POST /api/storage/upload` does not exist, and the Datasets tab no longer shows a drop zone or file picker (removed in #709).
+- Re-embed: `POST /api/vectors/re-embed` does not exist, and the Vectors tab no longer shows a Re-embed button (removed in #709).
+- LoRA adapters and loading a LoRA (`POST /api/models/load-lora` answers 501), "Merge & Pull", creating a vector collection, Set Default and Copy model ID: no issue.
+- Previewing or deleting a dataset file from this panel: the routes exist (`GET /api/storage/preview`, `DELETE /api/storage/file`) but nothing in this panel calls them. No issue.
+
 ---
 
 > **Design spec, not the current API** (checked 2026-12-25):
 > `/api/models`, dataset upload, bucket listing and re-embedding,
-> among others, were not built.
+> among others, were not built. The upload zone and the Re-embed button below are not
+> in the UI: copy datasets onto the workstation under `/data/datasets/`.
 > See [Routes as built](10-backend-api.md#routes-as-built).
 
 ## 1. Purpose
@@ -29,15 +52,15 @@ The Resources panel is the operator's file manager and artifact browser for ever
 └─────────────────────────────────────────────────────────┘
 ```
 
-Tab bar: horizontal, border-bottom only on active tab (`--cyan`), 10px text.
+Tab bar: horizontal, border-bottom only on active tab (`--cyan`), 10px text. **[Built]** `ui/src/components/ResourcesTabs.jsx`
 
-URL state: `/#/resources?tab=models` (or datasets, checkpoints, vectors, storage) — tabs are URL-addressable.
+URL state: `/#/resources?tab=models` (or datasets, checkpoints, vectors, storage) — tabs are URL-addressable. **[Built]** `ui/src/pages/Resources.jsx` (switching tabs replaces the history entry, #287)
 
 ---
 
 ## 3. Models Tab
 
-Source: `GET /api/models` — merged from Ollama API (`GET :11434/api/tags`) and vLLM loaded models.
+Source: `GET /api/models` — merged from Ollama API (`GET :11434/api/tags`) and vLLM loaded models. **[Changed]** no `GET /api/models`; Ollama is gone (PR #115). The tab reads `GET /api/models/vllm/local` and `GET /api/models/local`, `ui/src/components/models/VllmModelsSection.jsx` and `LocalModelsSection.jsx` (tab: `ui/src/components/ModelsTab.jsx`).
 
 ### Ollama Models Table
 
@@ -52,15 +75,15 @@ Source: `GET /api/models` — merged from Ollama API (`GET :11434/api/tags`) and
 └──────────────────────────────────────────────────────────────┘
 ```
 
-**Actions (in `[▼]` dropdown per row):**
-- Set Default (marks this model for default use in Open WebUI)
-- Pull Update (runs `ollama pull {name}`)
-- Delete (confirms → `DELETE /api/models/{name}`)
-- Copy model ID to clipboard
+**Actions (in `[▼]` dropdown per row):** **[Changed]** the Ollama table became "Ready for vLLM": the model directories, each with a slot picker and Load
+- Set Default (marks this model for default use in Open WebUI) **[Not built]**
+- Pull Update (runs `ollama pull {name}`) **[Not built]** (no Ollama)
+- Delete (confirms → `DELETE /api/models/{name}`) **[Changed]** only incomplete downloads can be deleted, `DELETE /api/models/vllm/incomplete/{name}`
+- Copy model ID to clipboard **[Not built]**
 
 **Name color:** `--cyan` for currently-loaded models, `--text` for others.
 
-**"Pull New Model" button** (top of section): text input + "Pull" button → `POST /api/models/pull {name}`. Shows streaming pull progress.
+**"Pull New Model" button** (top of section): text input + "Pull" button → `POST /api/models/pull {name}`. Shows streaming pull progress. **[Changed]** "Download by repo id" and a Hugging Face browser download from Hugging Face with `POST /api/models/vllm/download`, polled progress and Cancel; "Local Models" registers a model already on disk (`POST /api/models/local/register`).
 
 ### vLLM Loaded Models Table
 
@@ -70,7 +93,7 @@ Endpoint    │ Model ID              │ TP Config    │ VRAM
 :8001/v1    │ (stopped)             │ GPU 1+2      │ —
 ```
 
-Read-only. Source: `GET :8000/v1/models` and `GET :8001/v1/models` (proxied through `/api/models/vllm`).
+Read-only. Source: `GET :8000/v1/models` and `GET :8001/v1/models` (proxied through `/api/models/vllm`). **[Changed]** "Active Slots" shows what each vLLM slot serves (`GET /api/models/vllm/local`), and a model can be loaded into a slot (`POST /api/models/vllm/activate`) or the slot's service restarted.
 
 ### Custom LoRA Adapters (MinIO)
 
@@ -80,13 +103,13 @@ qwen25-32b-20250115.bin │ qwen2.5-32b  │ Jan 15   │ 1.8 GB │ [Load] [Del
 char-lora-v3.safetensors│ sdxl-1.0     │ Jan 10   │ 380 MB │ [Load] [Delete]
 ```
 
-"Load" action: `POST /api/models/load-lora` → triggers Ollama modelfile creation or vLLM adapter load.
+"Load" action: `POST /api/models/load-lora` → triggers Ollama modelfile creation or vLLM adapter load. **[Not built]** no adapter list in the UI, and the route answers 501 (`loadout-manager/api/models.py`).
 
 ---
 
 ## 4. Datasets Tab
 
-Source: `GET /api/storage/buckets/training` (MinIO bucket listing).
+Source: `GET /api/storage/buckets/training` (MinIO bucket listing). **[Not built]** no such route; the tab says listing is not available (PR #240), `ui/src/components/DatasetsTab.jsx`
 
 ### Upload Zone
 
@@ -99,15 +122,15 @@ Source: `GET /api/storage/buckets/training` (MinIO bucket listing).
 └──────────────────────────────────────────────────────────┘
 ```
 
-`border: 2px dashed --border2`, `border-radius: 6px`. Drag-over state: `border-color: --cyan`, `background: --cyan-dim`.
+`border: 2px dashed --border2`, `border-radius: 6px`. Drag-over state: `border-color: --cyan`, `background: --cyan-dim`. **[Not built]** the drop zone and file picker were removed in #709
 
-Upload uses multipart form to `POST /api/storage/upload` with a `path` parameter (user selects destination: text/formatted or images).
+Upload uses multipart form to `POST /api/storage/upload` with a `path` parameter (user selects destination: text/formatted or images). **[Not built]** the route does not exist, and the Datasets tab no longer shows an upload control (removed in #709).
 
-Progress bar shown per file: `VBar` component at 0-100% driven by XHR `upload.onprogress`.
+Progress bar shown per file: `VBar` component at 0-100% driven by XHR `upload.onprogress`. **[Not built]** the upload spinner and result lines were removed in #709
 
 ### File Browser
 
-Three sub-sections, collapsible:
+Three sub-sections, collapsible: **[Not built]** no listing route (see Source above)
 
 **text/raw/** — raw scraped/collected text, not yet formatted  
 **text/formatted/** — JSONL files ready for training  
@@ -120,15 +143,15 @@ Per-section table:
 | alpaca-52k.jsonl | 84 MB | 2d ago | Preview · Download · Delete |
 | custom-instruct-3k.jsonl | 12 MB | 12d ago | Preview · Download · Delete |
 
-**Preview action:** Fetches first 5 lines from `/api/storage/preview?path={path}&n=5`. Displays in a modal with JSONL → formatted table (instruction/input/output columns).
+**Preview action:** Fetches first 5 lines from `/api/storage/preview?path={path}&n=5`. Displays in a modal with JSONL → formatted table (instruction/input/output columns). **[Not built]** in this tab; the route exists and the Training wizard uses it
 
-**Delete action:** Confirmation dialog → `DELETE /api/storage/file?path={path}`.
+**Delete action:** Confirmation dialog → `DELETE /api/storage/file?path={path}`. **[Not built]** in the UI; the route exists (`loadout-manager/api/storage.py`) but nothing calls it
 
 ---
 
 ## 5. Checkpoints Tab
 
-Source: `GET /api/storage/buckets/checkpoints` — grouped by run name.
+Source: `GET /api/storage/buckets/checkpoints` — grouped by run name. **[Not built]** no such route; the tab says listing is not available (PR #240), `ui/src/components/CheckpointsTab.jsx`. No issue.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
@@ -145,16 +168,16 @@ Source: `GET /api/storage/buckets/checkpoints` — grouped by run name.
 **Grouping:** By top-level folder name in `/data/checkpoints/`. Sub-folders are step checkpoints.
 
 **Load action:**
-- Text LoRA: `POST /api/models/load-lora {path, base_model}` — creates an Ollama modelfile merging base + adapter
-- Image LoRA: Opens a dialog asking which ComfyUI workflow to attach to, or copies the safetensors path
+- Text LoRA: `POST /api/models/load-lora {path, base_model}` — creates an Ollama modelfile merging base + adapter **[Not built]** answers 501
+- Image LoRA: Opens a dialog asking which ComfyUI workflow to attach to, or copies the safetensors path **[Not built]**
 
-**One-click merge (text LoRA):** "Merge & Pull" button — calls backend to run `ollama create {name} -f {modelfile}` and stream output.
+**One-click merge (text LoRA):** "Merge & Pull" button — calls backend to run `ollama create {name} -f {modelfile}` and stream output. **[Not built]** (no Ollama)
 
 ---
 
 ## 6. Vectors Tab
 
-Source: `GET /api/vectors/collections` (Qdrant REST API proxied).
+Source: `GET /api/vectors/collections` (Qdrant REST API proxied). **[Built]** `ui/src/components/VectorsTab.jsx`, `loadout-manager/api/vectors.py`
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
@@ -165,19 +188,21 @@ Source: `GET /api/vectors/collections` (Qdrant REST API proxied).
 └──────────────────────────────────────────────────────────────┘
 ```
 
-**Vector counts:** Formatted with `toLocaleString()`.
+**[Changed]** the table's columns are Collection, Points, Dimension and Actions; no disk size (sizes are on the Storage tab).
 
-**Re-embed action:** `POST /api/vectors/re-embed {collection}` — triggers re-ingestion pipeline (runs nomic-embed-text via Ollama, re-populates Qdrant). Shows progress indicator.
+**Vector counts:** Formatted with `toLocaleString()`. **[Built]**
 
-**Delete action:** Two-step confirmation (type collection name to confirm) → `DELETE /api/vectors/collections/{name}`.
+**Re-embed action:** `POST /api/vectors/re-embed {collection}` — triggers re-ingestion pipeline (runs nomic-embed-text via Ollama, re-populates Qdrant). Shows progress indicator. **[Not built]** the route does not exist, and the Vectors tab no longer shows a Re-embed button (removed in #709).
 
-**Create new collection button:** Form: name, dimension (default 768), distance metric (cosine/dot/euclidean). `POST /api/vectors/collections`.
+**Delete action:** Two-step confirmation (type collection name to confirm) → `DELETE /api/vectors/collections/{name}`. **[Built]**
+
+**Create new collection button:** Form: name, dimension (default 768), distance metric (cosine/dot/euclidean). `POST /api/vectors/collections`. **[Not built]** no form, no route
 
 ---
 
 ## 7. Storage Tab
 
-Source: `GET /api/storage/summary` (MinIO + PostgreSQL + disk).
+Source: `GET /api/storage/summary` (MinIO + PostgreSQL + disk). **[Built]** `ui/src/components/StorageTab.jsx` (also Qdrant collections and data directories; a row opens `ui/src/components/StorageDetail.jsx` via `GET /api/storage/detail`)
 
 ### Disk Usage
 
@@ -186,11 +211,11 @@ Source: `GET /api/storage/summary` (MinIO + PostgreSQL + disk).
 [████████████████████████████░░░░░░░░] 74%
 ```
 
-`VBar variant="amber"` (amber at >70%, red at >90%).
+`VBar variant="amber"` (amber at >70%, red at >90%). **[Built]** one card per partition, cyan/amber/red at the same thresholds
 
 ### MinIO Bucket Breakdown
 
-Horizontal stacked bar, then per-bucket breakdown:
+Horizontal stacked bar, then per-bucket breakdown: **[Changed]** a table of buckets (objects, size, mount); no stacked bar
 
 | Bucket | Used | Bar |
 |--------|------|-----|
@@ -208,7 +233,7 @@ n8n            │ 890 MB
 dify           │ 1.1 GB
 ```
 
-Source: `GET /api/storage/postgres-sizes` (query via `pg_database_size`).
+Source: `GET /api/storage/postgres-sizes` (query via `pg_database_size`). **[Changed]** shown as a Databases table from `GET /api/storage/summary`; no separate route
 
 ### Backup Controls
 
@@ -220,14 +245,14 @@ Schedule:       0 6 * * *   (daily at 06:00)
 [Run Backup Now]
 ```
 
-"Run Backup Now" → `POST /api/backup/run` → shows progress banner → records to backup history.
+"Run Backup Now" → `POST /api/backup/run` → shows progress banner → records to backup history. **[Built]** with the script's streamed output, `ui/src/components/BackupRunOutput.jsx`, `ui/src/utils/backupRun.js`. **[Changed]** the schedule is shown, not edited: it is the host's systemd timer and `PATCH /api/backup/config` answers 501.
 
 **Backup history** (last 10):
 
 | Date | Size | Status | Action |
 |------|------|--------|--------|
 | 2026-06-05 06:00 | 42 GB | ✓ success | [Delete] |
-| 2026-06-04 06:00 | 41 GB | ✓ success | [Delete] |
+| 2026-06-04 06:00 | 41 GB | ✓ success | [Delete] **[Changed]** history is shown here without Delete; deleting a backup is on Settings, `ui/src/components/BackupsSection.jsx` |
 
 ---
 
@@ -235,15 +260,15 @@ Schedule:       0 6 * * *   (daily at 06:00)
 
 | Data | Endpoint | Notes |
 |------|----------|-------|
-| Ollama models | `GET /api/models` | Merged from Ollama + vLLM |
-| MinIO datasets | `GET /api/storage/buckets/training` | File listing |
-| File preview | `GET /api/storage/preview?path=&n=` | First N lines |
-| Checkpoints | `GET /api/storage/buckets/checkpoints` | Grouped |
-| Vector collections | `GET /api/vectors/collections` | Qdrant proxy |
-| Storage summary | `GET /api/storage/summary` | MinIO + PG + disk |
-| Backup history | `GET /api/backup/history` | Last 10 |
-| Upload | `POST /api/storage/upload` | Multipart |
-| Pull model | `POST /api/models/pull` | Ollama pull |
-| Load LoRA | `POST /api/models/load-lora` | Merge adapter |
-| Re-embed | `POST /api/vectors/re-embed` | Trigger pipeline |
-| Run backup | `POST /api/backup/run` | Returns job ID |
+| Ollama models | `GET /api/models` | Merged from Ollama + vLLM **[Changed]** `GET /api/models/vllm/local`, `/api/models/local` |
+| MinIO datasets | `GET /api/storage/buckets/training` | File listing **[Not built]** |
+| File preview | `GET /api/storage/preview?path=&n=` | First N lines **[Built]** |
+| Checkpoints | `GET /api/storage/buckets/checkpoints` | Grouped **[Not built]** |
+| Vector collections | `GET /api/vectors/collections` | Qdrant proxy **[Built]** |
+| Storage summary | `GET /api/storage/summary` | MinIO + PG + disk **[Built]** |
+| Backup history | `GET /api/backup/history` | Last 10 **[Built]** |
+| Upload | `POST /api/storage/upload` | Multipart **[Not built]** no upload control in the Datasets tab (removed in #709) |
+| Pull model | `POST /api/models/pull` | Ollama pull **[Changed]** `POST /api/models/vllm/download` (Hugging Face) |
+| Load LoRA | `POST /api/models/load-lora` | Merge adapter **[Not built]** answers 501 |
+| Re-embed | `POST /api/vectors/re-embed` | Trigger pipeline **[Not built]** no Re-embed button in the Vectors tab (removed in #709) |
+| Run backup | `POST /api/backup/run` | Returns job ID **[Built]** `loadout-manager/api/backup.py` |

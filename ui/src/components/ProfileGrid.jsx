@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
+import { useInFlight } from '../hooks/useInFlight';
 import { apiError, busyText } from '../utils/apiErrors';
 import { ProfileCard } from './ProfileCard';
 import { LoadoutEditor } from './LoadoutEditor';
@@ -16,6 +17,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   // state arrives (a second request would get a 409).
   const [activating, setActivating] = useState(null);
   const activatingRef = useRef(false);   // two clicks in one tick both see old state
+  const deleting = useInFlight();        // by loadout name
   // null = closed, {} = new loadout, profile = editing that custom loadout
   const [editing, setEditing] = useState(null);
   // Stored custom loadouts the server left out because they no longer validate.
@@ -27,17 +29,20 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   }, [loadoutCount]);
 
   const handleDelete = async (profile) => {
+    if (deleting.isBusy(profile.name)) return;
     if (!(await confirm({
       title: `Delete custom loadout "${profile.name}"?`,
       confirmLabel: 'Delete',
       danger: true,
     }))) return;
-    try {
-      await deleteLoadout(profile.name);
-      onChanged?.();
-    } catch (e) {
-      notify(`Could not delete: ${e.message}`, { kind: 'error' });
-    }
+    await deleting.run(profile.name, async () => {
+      try {
+        await deleteLoadout(profile.name);
+        await onChanged?.(); // busy until the card is gone: a second DELETE would be a 404
+      } catch (e) {
+        notify(`Could not delete: ${e.message}`, { kind: 'error' });
+      }
+    });
   };
 
   const handleActivate = async (profileName) => {
@@ -46,12 +51,16 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     // active there is nothing to lose, so no question; that has to be known,
     // though, and it is not before /status answers or after it fails.
     const unknown = !state.activeProfile && (!state.gpuTelemetry || Boolean(state.statusError));
-    if ((state.activeProfile || unknown) && !(await confirm({
+    // A vLLM service whose model slot leads nowhere starts and then fails: ask,
+    // also when there is nothing to stop.
+    const warnings = profiles.find((p) => p.name === profileName)?.model_warnings || [];
+    const stops = unknown
+      ? `${state.statusError ? 'The stack status could not be read.' : 'The stack status has not been read yet.'} A switch stops the services of the active loadout first.`
+      : state.activeProfile && `This stops the services of the active loadout "${state.activeProfile}" first.`;
+    if ((stops || warnings.length > 0) && !(await confirm({
       title: `Switch to "${profileName}"?`,
-      message: unknown
-        ? `${state.statusError ? 'The stack status could not be read.' : 'The stack status has not been read yet.'} A switch stops the services of the active loadout first.`
-        : `This stops the services of the active loadout "${state.activeProfile}" first.`,
-      confirmLabel: 'Switch',
+      message: [...warnings.map((w) => `⚠ ${w}.`), stops].filter(Boolean).join('\n\n'),
+      confirmLabel: warnings.length > 0 ? 'Switch anyway' : 'Switch',
     }))) {
       return;
     }
@@ -59,21 +68,25 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     activatingRef.current = true;
     setActivating(profileName);
     try {
-      await activateProfile(profileName);
+      await activateProfile(profileName, warnings);
     } finally {
       activatingRef.current = false;
       setActivating(null);
     }
   };
 
-  const activateProfile = async (profileName) => {
+  const activateProfile = async (profileName, shown) => {
     try {
       const response = await fetch(`/activate/${encodeURIComponent(profileName)}`, { method: 'POST' });
       if (response.ok) {
         startSwitch(profileName);
         // Services the host opted out of (DISABLED_SERVICES): say what is left out.
         const body = await response.json().catch(() => null);
-        if (body?.skipped_services?.length) notify(body.message);
+        // A model warning is news only when the dialog did not show it: the list
+        // it comes from can be a minute old.
+        const news = (body?.model_warnings || []).filter((w) => !shown.includes(w));
+        if (news.length > 0) notify(body.message, { kind: 'warning' });
+        else if (body?.skipped_services?.length) notify(body.message);
       } else {
         // 409s carry the reason (switch in progress, not enough VRAM, telemetry down).
         const error = await apiError(response, `HTTP ${response.status}`);
@@ -143,7 +156,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     )}
     {editing && (
       <LoadoutEditor profile={editing.name ? editing : null}
-                     onClose={() => setEditing(null)}
+                     onClose={(unconfirmed) => { setEditing(null); if (unconfirmed) onChanged?.(); }}
                      onSaved={() => { setEditing(null); onChanged?.(); }} />
     )}
     <div className="profile-grid">
@@ -167,7 +180,10 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
             canEdit={!error}
             onEdit={setEditing}
             onDelete={handleDelete}
+            deleting={deleting.isBusy(profile.name)}
             switching={state.switching || !!activating}
+            busy={activating === profile.name
+              || (state.switching && state.switchTarget?.name === profile.name)}
           />
         );
       })}

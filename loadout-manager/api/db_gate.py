@@ -25,6 +25,7 @@ import yaml
 
 from . import secrets as secrets_api  # _run, ENV_FILE
 from . import service_locks
+from . import yaml_load
 from .envfile import compose_value, escape_line, reference_line
 from .log_limit import warn_occasionally
 
@@ -96,13 +97,14 @@ def is_database(compose_file: str, service: str) -> bool:
 def _services(compose_dir: Path, compose_file: str) -> Dict:
     """The services of a compose file; {} for one that cannot be read."""
     try:
-        doc = yaml.safe_load((Path(compose_dir) / compose_file).read_text(encoding="utf-8")) or {}
+        doc = yaml_load.load(Path(compose_dir) / compose_file) or {}
     except FileNotFoundError:
         return {}
     except (OSError, yaml.YAMLError) as e:
-        # The type only: a YAML error quotes the line, which may hold a password.
+        # An OSError by type only. A YamlParseError has nothing of the content (yaml_load).
         warn_occasionally(logger, "Cannot read %s (%s): what its services depend on is not "
-                          "checked", compose_file, type(e).__name__)
+                          "checked", compose_file,
+                          type(e).__name__ if isinstance(e, OSError) else str(e))
         return {}
     return doc.get("services") or {}
 

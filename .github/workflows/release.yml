@@ -6,7 +6,8 @@ name: release
 #
 # The tag must equal v$(cat VERSION), and VERSION, ui/package.json, the lockfile
 # and the top CHANGELOG entry must agree, and no file may be left in changelog.d/,
-# so a half-bumped tag fails here before a release exists.
+# so a half-bumped tag fails here before a release exists. So does a tag on a
+# commit that is not on main. A second run leaves an existing release as it is.
 
 on:
   push:
@@ -20,8 +21,19 @@ jobs:
   release:
     name: GitHub release from CHANGELOG
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0   # the history, for the check against main
+      - name: tag is on main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! git merge-base --is-ancestor "refs/tags/$TAG^{commit}" refs/remotes/origin/main; then
+            echo "::error::tag $TAG is not on main, or that could not be checked (docs/releasing.md)"
+            exit 1
+          fi
       - name: tag matches VERSION
         env:
           TAG: ${{ github.ref_name }}
@@ -40,5 +52,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::notice::release $TAG already exists and was left as it is"
+            exit 0
+          fi
           gh release create "$TAG" --verify-tag --title "$TAG" \
             --notes-file release-notes.md

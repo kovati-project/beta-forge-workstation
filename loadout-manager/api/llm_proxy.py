@@ -26,6 +26,8 @@ with an Authentik identity (forward auth, a browser) or with LLM_PROXY_LAN_API_K
 LLM_PROXY_API_KEY), also read per request from docker/.env; without either it is
 refused, and so is every keyed request while neither key is set, because Caddy lets
 Bearer requests skip forward auth.
+While docker/.env cannot be read, the keys as last read stay in effect; if it was
+never read since start, every request is refused with 503 access_settings_unavailable.
 
 Routing, per request, from the loadout manager's own state (never from Docker):
   * `model` = MODEL_ALIAS ("kovati-chat") goes to the loadout's primary chat
@@ -44,11 +46,13 @@ main API's exception handlers are not used here.
   503 no_active_model     no loadout, or none with a running vLLM chat server
   503 model_not_ready     the server is not answering yet (vLLM still loading)
   404 model_not_found     a `model` the active loadout does not serve
+  404 not_found           not a plain /v1 path
   413 request_too_large   body over LLM_PROXY_MAX_BODY_BYTES
   504 upstream_timeout    no byte from vLLM within LLM_PROXY_READ_TIMEOUT
 
 GPU rule: this module only forwards. It never starts a service or a loadout and
-never calls Docker; with nothing running it answers 503.
+never calls Docker; with nothing running it answers 503. A client that disconnects
+has its upstream request closed, so that vLLM can stop generating for it.
 """
 
 import asyncio
@@ -57,17 +61,17 @@ import hmac
 import json
 import logging
 import os
+import re
 import socket
 import time
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
-from starlette.background import BackgroundTask
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from . import access
-from .log_limit import warn_env_unreadable
 
 try:
     from config import VLLM_URLS
@@ -140,10 +144,13 @@ def proxy_port() -> int:
     """LLM_PROXY_PORT, 0 = listener off."""
     raw = os.environ.get("LLM_PROXY_PORT", "")
     try:
-        return int(raw) if raw.strip() else DEFAULT_PORT
+        port = int(raw) if raw.strip() else DEFAULT_PORT
     except ValueError:
+        port = -1
+    if not 0 <= port <= 65535:      # bind() raises OverflowError, not OSError
         logger.warning("LLM_PROXY_PORT=%r is not a port; using %s", raw, DEFAULT_PORT)
         return DEFAULT_PORT
+    return port
 
 
 # ── upstream client ──────────────────────────────────────────────────────────
@@ -151,13 +158,19 @@ def proxy_port() -> int:
 # Tests set TRANSPORT (an httpx.MockTransport) and reset _client.
 TRANSPORT: Optional[httpx.AsyncBaseTransport] = None
 _client: Optional[httpx.AsyncClient] = None
+_SSL_CONTEXT = httpx.create_ssl_context(trust_env=False)    # 3 ms to build, so shared
+
+
+def _new_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=timeouts(), transport=TRANSPORT, verify=_SSL_CONTEXT,
+                             follow_redirects=False, trust_env=False)
 
 
 def get_client() -> httpx.AsyncClient:
+    """The shared client, for served_models(). forward() takes one per request."""
     global _client
     if _client is None or _client.is_closed:
-        _client = httpx.AsyncClient(timeout=timeouts(), transport=TRANSPORT,
-                                    follow_redirects=False, trust_env=False)
+        _client = _new_client()
     return _client
 
 
@@ -299,11 +312,7 @@ def _setting(name: str) -> str:
     so it is always the key compose gives OpenHands (#429). A key present in the file
     wins, even when empty; the environment is the fallback (tests, or a run outside
     the container)."""
-    try:
-        file_env = access._env_file_values()
-    except OSError as e:
-        warn_env_unreadable(e)
-        file_env = {}
+    file_env = access.env_file_settings() or {}
     if name in file_env:
         return file_env[name].strip()
     return os.environ.get(name, "").strip()
@@ -350,7 +359,14 @@ def _keys(request: Request) -> List[str]:
     return [k for k in (_setting(n) for n in names) if k]
 
 
+def _keys_unknown() -> bool:
+    """docker/.env was never read since start and cannot be now: it may set a key."""
+    return access.env_file_settings() is None
+
+
 def _authorized(request: Request) -> bool:
+    if _keys_unknown():
+        return False
     keys = _keys(request)
     if _via_caddy(request):
         # From the LAN. Authentik forward auth vouched for the user (a browser session):
@@ -420,18 +436,90 @@ async def get_model(model_id: str, request: Request):
 
 
 def _bad_key(request: Request) -> JSONResponse:
-    if _via_caddy(request) and not _keys(request):
-        return openai_error(401, "The Kovati LLM endpoint at https://ai.local/v1 needs an API key, "
-                                 "and none is set on the workstation: set LLM_PROXY_LAN_API_KEY in "
-                                 "docker/.env.", "invalid_api_key")
+    if _keys_unknown():
+        return openai_error(503, access.UNAVAILABLE_MESSAGE, "access_settings_unavailable")
+    if _via_caddy(request):
+        if not _keys(request):
+            return openai_error(401, "The Kovati LLM endpoint at https://ai.local/v1 needs an API key, "
+                                     "and none is set on the workstation: set LLM_PROXY_LAN_API_KEY in "
+                                     "docker/.env.", "invalid_api_key")
+        # The LAN key is the one for LAN clients. Without it, only LLM_PROXY_API_KEY opens this route.
+        name = LAN_API_KEY_SETTING if _setting(LAN_API_KEY_SETTING) else API_KEY_SETTING
+        return openai_error(401, "Incorrect API key for the Kovati LLM endpoint at https://ai.local/v1: "
+                                 f"use the value of {name} in docker/.env on the workstation.",
+                            "invalid_api_key")
     return openai_error(401, "Incorrect API key for the Kovati LLM endpoint (LLM_PROXY_API_KEY).",
                         "invalid_api_key")
+
+
+# Only plain /v1 paths are forwarded; the same pattern as configs/caddy/Caddyfile.security.
+_PLAIN_V1_PATH = re.compile(r"^/v1(/[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*)*/?([?].*)?$")
+
+
+def _plain_v1_path(request: Request) -> bool:
+    """Judged on the path as sent (raw_path). ASGI allows a server to leave that
+    out; the decoded path, quoted again, is checked instead."""
+    raw = request.scope.get("raw_path")
+    sent = raw.decode("latin-1") if raw else quote(request.scope["path"])
+    return _PLAIN_V1_PATH.fullmatch(sent) is not None
+
+
+# A forwarded request has a client, so a connection pool, of its own: whatever a cancel
+# leaves behind in it goes when the client is closed, and nothing can add up.
+# Accepted: cancelled in a TLS handshake (https upstream only), a socket waits for the GC.
+
+async def _close(client: httpx.AsyncClient) -> None:
+    """Close a request's client. Safe to call twice; a cancel does not stop the close."""
+    await asyncio.shield(client.aclose())
+
+
+class _ClosingResponse(StreamingResponse):
+    """Closes the request's client however the response ends (a BackgroundTask is
+    skipped when the body raises)."""
+
+    def __init__(self, client: httpx.AsyncClient, content, **kwargs):
+        super().__init__(content, **kwargs)
+        self.client = client
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await _close(self.client)
+
+
+async def _client_gone(request: Request) -> None:
+    """Returns once the client has disconnected. Call only when the body is read."""
+    try:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass    # the empty body of a GET, which _read_body() did not read
+    except Exception as e:      # says nothing about the client: never give up on it
+        logger.warning("llm proxy: cannot watch for a disconnect: %s", type(e).__name__)
+        await asyncio.get_running_loop().create_future()
+
+
+async def _send_unless_gone(request: Request, client: httpx.AsyncClient,
+                            upstream_req: httpx.Request) -> Optional[httpx.Response]:
+    """client.send(stream=True); None if the client disconnects first. The caller then
+    closes `client`, and with it the request to the model server, so that it can stop
+    generating (it sends no headers for a non-streamed answer until that is complete)."""
+    send = asyncio.create_task(client.send(upstream_req, stream=True))
+    gone = asyncio.create_task(_client_gone(request))
+    try:
+        await asyncio.wait((send, gone), return_when=asyncio.FIRST_COMPLETED)
+        return None if gone.done() else send.result()
+    finally:
+        gone.cancel()
+        send.cancel()       # if already failed, this only keeps asyncio from logging it
+        await asyncio.wait((send, gone))    # over before StreamingResponse reads receive()
 
 
 @app.api_route("/v1/{path:path}", methods=["GET", "POST"])
 async def forward(path: str, request: Request):
     if not _authorized(request):
         return _bad_key(request)
+    if not _plain_v1_path(request):
+        return openai_error(404, "Unknown path: only plain /v1 paths are accepted.", "not_found")
     try:
         body = await _read_body(request) if request.method == "POST" else b""
         model = None
@@ -441,6 +529,10 @@ async def forward(path: str, request: Request):
                 payload = json.loads(body)
             except ValueError:
                 return openai_error(400, "Request body is not valid JSON.", "invalid_json")
+            except RecursionError:
+                # Too deep for the parser itself. No json_depth limit here: the body is
+                # only passed on, and a tool's schema may be deeper than MAX_DEPTH.
+                return openai_error(400, "Request body is nested too deeply to read.", "invalid_json")
             if isinstance(payload, dict) and isinstance(payload.get("model"), str):
                 model = payload["model"]
         service, url, send_model = await resolve(model)
@@ -452,11 +544,12 @@ async def forward(path: str, request: Request):
 
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _DROP_REQUEST_HEADERS}
     target = f"{url}/v1/{path}"
-    client = get_client()
+    client = _new_client()
     upstream_req = client.build_request(request.method, target, params=request.url.query or None,
                                         headers=headers, content=body or None)
+    upstream = None
     try:
-        upstream = await client.send(upstream_req, stream=True)
+        upstream = await _send_unless_gone(request, client, upstream_req)
     except httpx.TimeoutException:
         return openai_error(504, f"The model server ({service}) did not answer in time.",
                             "upstream_timeout")
@@ -464,6 +557,12 @@ async def forward(path: str, request: Request):
         logger.info("llm proxy: %s unreachable: %s", service, type(e).__name__)
         return openai_error(503, f"The active loadout's model server ({service}) is not reachable; "
                                  "it may still be starting. Retry shortly.", "model_not_ready")
+    finally:
+        if upstream is None:    # an error, the client left, or this handler is cancelled
+            await _close(client)
+    if upstream is None:
+        logger.info("llm proxy: the client left before %s answered; request closed", service)
+        return Response(status_code=499)        # nobody receives it
     logger.debug("llm proxy: %s /v1/%s -> %s (%s)", request.method, path, service, upstream.status_code)
 
     async def body_iter():
@@ -487,8 +586,7 @@ async def forward(path: str, request: Request):
         out_headers["content-encoding"] = upstream.headers["content-encoding"]
     out_headers["X-Accel-Buffering"] = "no"
     out_headers["X-Kovati-Upstream"] = service
-    return StreamingResponse(body_iter(), status_code=upstream.status_code, headers=out_headers,
-                             background=BackgroundTask(upstream.aclose))
+    return _ClosingResponse(client, body_iter(), status_code=upstream.status_code, headers=out_headers)
 
 
 # ── listener ─────────────────────────────────────────────────────────────────

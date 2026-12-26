@@ -23,6 +23,11 @@ read the new shape and would fall back to its defaults; to roll back, restore
 `assistant.json.v1.bak` over `assistant.json` (it holds only the config as it was
 before, so later edits are lost).
 
+`LOADOUT_ASSISTANT_BASE_URL` and `LOADOUT_ASSISTANT_MODEL` change the defaults
+of the OpenAI-compatible provider, and `LOADOUT_ASSISTANT_CONFIG_PATH` the file
+([configuration.md](../configuration.md#loadout-assistant)). A line in
+`docker/.env` does not set them.
+
 * To add one, pick **+ New config…** under **Saved config**, then **Create**.
   Creating does not activate it: choose it in the picker afterwards. **Save**,
   **Test** and **Delete** are in the same panel. The active config cannot be
@@ -36,6 +41,12 @@ before, so later edits are lost).
   was saved for: changing the provider, base URL, Bedrock region or Bedrock
   authentication removes it, so a key is never sent somewhere you did not enter
   it for.
+* A key goes into an HTTP header, so **Save**, **Create** and **Test** refuse
+  (422) one with a character outside plain ASCII, such as an accented letter or a
+  curly quote. A stored key that cannot be sent is left out: the API says
+  `api_key_set: false` and `api_key_unusable: true`, and the config's form offers
+  **Remove stored key**. Entering a new key and saving replaces it. It stays in
+  the file until then, also when the provider or the URL is changed.
 * Test saves nothing. It tries what **Create** or **Save** would store: a new
   config uses only the key typed in the form, never another config's, and a saved
   one with the key field empty uses its own stored key, unless its endpoint was

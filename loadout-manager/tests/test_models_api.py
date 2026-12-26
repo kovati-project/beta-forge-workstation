@@ -5,12 +5,13 @@ registering one into the vLLM model directory.
 The Hub is never contacted: httpx.AsyncClient is swapped for one on a
 MockTransport. Filesystem roots are tmp_path. What this can NOT prove: the live
 Hub's response shape (checked against https://huggingface.co/api/models by hand),
-or that the vLLM containers resolve a registered symlink (needs the compose
-mounts on a real host).
+or what the vLLM containers really mount (test_slot_warnings.py reads that from
+the compose file).
 """
 
 import asyncio
 import os
+import types
 from pathlib import Path
 
 import httpx
@@ -86,10 +87,33 @@ def test_search_proxies_the_hub_and_trims_results(models_api, hub):
     assert "private" not in first
 
 
-def test_search_limit_is_clamped(models_api, hub):
+def test_search_limit_default_and_maximum(models_api, hub):
     _, seen = hub
-    models_api.client.get("/api/models/hf/search", params={"q": "x", "limit": 500})
-    assert seen[0].url.params["limit"] == "50"
+    assert models_api.client.get("/api/models/hf/search", params={"q": "x"}).status_code == 200
+    r = models_api.client.get("/api/models/hf/search",
+                              params={"q": "x", "limit": models_api.models.MAX_HF_SEARCH_RESULTS})
+    assert r.status_code == 200, r.text
+    assert [req.url.params["limit"] for req in seen] == ["20", "50"]
+
+
+@pytest.mark.parametrize("limit, kind", [(51, "less_than_equal"), (500, "less_than_equal"),
+                                         (0, "greater_than_equal"), (-1, "greater_than_equal")])
+def test_search_limit_out_of_range_is_422_and_the_hub_is_not_asked(models_api, hub, limit, kind):
+    """It was clamped to 1..50; now refused, as /api/traces does."""
+    _, seen = hub
+    r = models_api.client.get("/api/models/hf/search", params={"q": "x", "limit": limit})
+    _out_of_range(r, "limit", kind)
+    assert seen == []
+
+
+def _out_of_range(r, param, kind):
+    """422 in the API's error shape, naming the query parameter and the bound."""
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith(f"{param}: ")
+    [err] = detail["errors"]
+    assert err["loc"] == ["query", param] and err["type"] == kind
+    assert set(err) == {"loc", "msg", "type"}           # not the submitted value
 
 
 def test_search_by_task_alone(models_api, hub):
@@ -223,10 +247,116 @@ def test_register_links_checkpoint_into_vllm_dir(models_api, symlinks):
     local = {m["name"]: m for m in models_api.client.get("/api/models/local").json()["models"]}
     assert local["unsloth-merged"]["registered_as"] == "my-finetune"
 
-    r = models_api.client.post("/api/models/vllm/activate",
-                               json={"slot": "pair-a", "model": "my-finetune"})
+
+# ── a model outside the directory the vLLM containers mount ──────────────────
+
+def _register_outside(models_api):
+    src = models_api.root / "models" / "other" / "my-llm"
+    _touch(src / "config.json")
+    r = models_api.client.post("/api/models/local/register",
+                               json={"path": str(src), "name": "outside"})
     assert r.status_code == 200, r.text
-    assert (models_api.models.VLLM_MODEL_DIR / "current").resolve() == src.resolve()
+    return src, r.json()
+
+
+def _activate(models_api, model, slot="pair-a"):
+    return models_api.client.post("/api/models/vllm/activate",
+                                  json={"slot": slot, "model": model})
+
+
+@pytest.mark.parametrize("slot", ["pair-a", "pair-b", "4gpu"])
+def test_a_registered_model_outside_the_vllm_dir_is_not_loaded(models_api, symlinks, slot):
+    _register_outside(models_api)
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    assert _activate(models_api, "qwen", slot).status_code == 200
+
+    r = _activate(models_api, "outside", slot)
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]["message"]
+    assert f"the vLLM containers mount only {vllm.as_posix()}" in detail
+    assert "Remove the link to it first" in detail
+    assert f"then move the model folder under {vllm.as_posix()}" in detail
+    assert "other/my-llm" not in detail                              # #364
+    # The slot keeps what it had.
+    assert os.readlink(vllm / models_api.models.VLLM_SLOTS[slot]) == "qwen"
+
+
+@pytest.mark.parametrize("target", [
+    os.path.join("..", "other", "my-llm"),      # relative, but out of the directory
+    "hop",                                       # a link to a registered model
+])
+def test_a_hand_made_link_out_of_the_vllm_dir_is_not_loaded(models_api, symlinks, target):
+    _register_outside(models_api)
+    vllm = models_api.models.VLLM_MODEL_DIR
+    (vllm / "hop").symlink_to("outside", target_is_directory=True)
+    (vllm / "mine").symlink_to(target, target_is_directory=True)
+    r = _activate(models_api, "mine")
+    assert r.status_code == 409, r.text
+    assert not (vllm / "current").is_symlink()
+
+
+@pytest.mark.parametrize("target", [
+    "{vllm}/qwen",                                  # absolute, into the directory
+    os.path.join("..", "vllm", "qwen"),             # out of the directory and back in
+    "absolute",                                     # through an absolute link
+])
+def test_a_link_the_container_cannot_follow_to_a_model_inside(models_api, symlinks, target):
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    (vllm / "absolute").symlink_to(vllm / "qwen", target_is_directory=True)
+    (vllm / "mine").symlink_to(target.format(vllm=vllm), target_is_directory=True)
+    r = _activate(models_api, "mine")
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]["message"]
+    assert "replace it with a relative link that stays inside, or with a real folder" in detail
+    assert "move the model folder" not in detail
+    assert not (vllm / "current").is_symlink()
+
+
+def test_a_chain_through_a_registered_link_is_not_loaded(models_api, symlinks):
+    src, _ = _register_outside(models_api)
+    _touch(src / "child" / "config.json")
+    vllm = models_api.models.VLLM_MODEL_DIR
+    (vllm / "via").symlink_to(os.path.join("outside", "child"), target_is_directory=True)
+    r = _activate(models_api, "via")
+    assert r.status_code == 409, r.text
+    assert "Remove the link to it first" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("target", [
+    "qwen",
+    os.path.join("sub", "..", "qwen"),
+])
+def test_a_link_that_stays_inside_through_a_subdirectory_is_loaded(models_api, symlinks, target):
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    (vllm / "sub").mkdir()
+    (vllm / "mine").symlink_to(target, target_is_directory=True)
+    assert _activate(models_api, "mine").status_code == 200
+
+
+def test_a_relative_link_within_the_vllm_dir_is_loaded(models_api, symlinks):
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    (vllm / "alias").symlink_to("qwen", target_is_directory=True)
+    assert _activate(models_api, "alias").status_code == 200
+
+
+def test_register_and_both_lists_warn_about_a_model_outside_the_vllm_dir(models_api, symlinks):
+    src, registered = _register_outside(models_api)
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    _touch(models_api.root / "models" / "gguf" / "tiny" / "tiny.gguf")
+    mounted = f"the vLLM containers mount only {vllm.as_posix()}"
+
+    assert mounted in registered["warning"]
+    listed = {m["name"]: m for m in models_api.client.get("/api/models/vllm/local").json()["models"]}
+    assert mounted in listed["outside"]["warning"]
+    assert listed["qwen"]["warning"] is None
+    local = {m["name"]: m for m in models_api.client.get("/api/models/local").json()["models"]}
+    assert mounted in local["other-my-llm"]["warning"]
+    assert local["gguf-tiny"]["warning"] is None          # not registerable anyway
 
 
 @pytest.mark.parametrize("rel,name,code", [
@@ -270,7 +400,11 @@ def downloads(models_api, monkeypatch):
         def start(self):
             started.append(self.target)
 
-    monkeypatch.setattr(models.threading, "Thread", FakeThread)
+    # Only models.py's view of threading: asyncio.to_thread (the start's free
+    # space check) needs the real one.
+    monkeypatch.setattr(models, "threading", types.SimpleNamespace(Thread=FakeThread))
+    # The start lists the repo for its free space check: never the network here.
+    monkeypatch.setattr(models.hf_download, "list_files", lambda repo_id, token: [])
     models_api.started = started
     return models_api
 
@@ -284,7 +418,7 @@ def test_download_starts_for_a_valid_request(downloads):
     r = _download(downloads, "Qwen/Qwen3-8B", "qwen3.8b_v2")
     assert r.status_code == 200, r.text
     assert r.json() == {"status": "started", "repo_id": "Qwen/Qwen3-8B",
-                        "local_name": "qwen3.8b_v2"}
+                        "local_name": "qwen3.8b_v2", "warnings": []}
     assert len(downloads.started) == 1
     status = downloads.client.get("/api/models/vllm/download/status").json()
     assert status["status"] == "running" and status["local_name"] == "qwen3.8b_v2"

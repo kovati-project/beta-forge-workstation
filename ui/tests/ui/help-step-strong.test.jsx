@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanup, render } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it } from 'vitest';
 
 // Every file in the folder, so a new section is covered without editing this.
@@ -23,7 +24,8 @@ afterEach(cleanup);
 
 describe('help step titles', () => {
   it.each(sections)('%s marks the titles and nothing else', (_name, Section) => {
-    const { container } = render(<Section />);
+    // A section can link to a page, and a link needs a router.
+    const { container } = render(<MemoryRouter><Section /></MemoryRouter>);
     for (const el of container.querySelectorAll('.help-step-body strong')) {
       expect(el.classList.contains('help-step-title'), el.textContent).toBe(opensStep(el));
     }

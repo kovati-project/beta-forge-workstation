@@ -1,11 +1,11 @@
 import { GPU_LIMITS } from '../utils/historyChart';
+import { mergeGpuIndices, metricsGpuIndices } from '../utils/gpus';
 import { VBar } from './VBar';
 import { Unavailable } from './Unavailable';
 import { LiveStatus } from './LiveStatus';
 import { useSeen } from '../hooks/useSeen';
 import './Hotspots.css';
 
-const GPU_IDS = [0, 1, 2, 3];
 const TOP_CONTAINERS = 5;
 
 function cpuCellColor(pct) {
@@ -22,6 +22,8 @@ function tempVariant(t) {
   return 'green';
 }
 
+const powerLimit = (g) => (g.power_limit_w > 0 ? g.power_limit_w : null);
+
 // GPUVRAMCritical fires below 1 GiB free.
 function vramVariant(used, total) {
   return total - used < 1 ? 'red' : 'cyan';
@@ -34,14 +36,33 @@ function Cell({ label, children, pct, variant }) {
         <span className="hs-cell-label">{label}</span>
         <span className="hs-cell-value">{children}</span>
       </div>
-      <VBar pct={pct} variant={variant} />
+      {pct !== null && <VBar pct={pct} variant={variant} />}
     </div>
   );
 }
 
-function GpuRows({ gpu }) {
-  const reachable = gpu && GPU_IDS.some((i) => gpu[`GPU${i}`]);
-  if (!gpu) return <div className="hs-note">Loading GPU telemetry...</div>;
+// A GPU's row when there is nothing to chart, saying why.
+function EmptyGpuRow({ index, note }) {
+  return (
+    <div className="hs-gpu">
+      <div className="hs-gpu-name">GPU {index}</div>
+      <div className="hs-note">{note}</div>
+    </div>
+  );
+}
+
+// `known` as in MonitorTiles: the GPUs /status has listed.
+function GpuRows({ gpu, known }) {
+  if (!gpu) {
+    if (!known.length) return <div className="hs-note">Loading GPU telemetry...</div>;
+    return (
+      <div className="hs-gpus">
+        {known.map((i) => <EmptyGpuRow key={i} index={i} note="Loading..." />)}
+      </div>
+    );
+  }
+  const reported = metricsGpuIndices(gpu);
+  const reachable = reported.length > 0;
   if (gpu.available === false || !reachable) {
     return (
       <Unavailable
@@ -50,25 +71,30 @@ function GpuRows({ gpu }) {
       />
     );
   }
+  const indices = mergeGpuIndices(known, reported);
+  // One figure for the note when every card has the same limit, else each cell says its own.
+  const limits = indices.map((i) => gpu[`GPU${i}`])
+    .filter((g) => g && g.temp !== null && g.temp !== undefined)
+    .map(powerLimit);
+  const commonLimit = limits.every((l) => l === limits[0]) ? limits[0] ?? null : null;
+  let powerNote = 'no power bar (no power limit reported)';
+  if (commonLimit !== null) powerNote = `power against the ${commonLimit} W limit`;
+  else if (limits.some((l) => l !== null)) powerNote = "power against each GPU's own limit";
   return (
     <div className="hs-gpus">
-      {GPU_IDS.map((i) => {
+      {indices.map((i) => {
         const g = gpu[`GPU${i}`];
-        if (!g || g.temp === null || g.temp === undefined) {
-          return (
-            <div key={i} className="hs-gpu">
-              <div className="hs-gpu-name">GPU {i}</div>
-              <div className="hs-note">no reading</div>
-            </div>
-          );
-        }
+        if (!g) return <EmptyGpuRow key={i} index={i} note="no reading: reported earlier, not now" />;
+        if (g.temp === null || g.temp === undefined) return <EmptyGpuRow key={i} index={i} note="no reading" />;
         const vramPct = g.vram_total_gb ? (g.vram_used_gb / g.vram_total_gb) * 100 : 0;
+        const limit = powerLimit(g);
+        const powerPct = limit !== null && typeof g.power_w === 'number' ? (g.power_w / limit) * 100 : null;
         return (
           <div key={i} className="hs-gpu">
             <div className="hs-gpu-name">GPU {i}</div>
             <Cell label="Temp" pct={g.temp} variant={tempVariant(g.temp)}>{g.temp}°C</Cell>
-            <Cell label="Power" pct={((g.power_w ?? 0) / GPU_LIMITS.powerLimit) * 100} variant="cyan">
-              {g.power_w ?? '—'} W
+            <Cell label="Power" pct={powerPct} variant="cyan">
+              {g.power_w ?? '—'}{commonLimit === null && limit !== null && ` / ${limit}`} W
             </Cell>
             <Cell label="Util" pct={g.utilization ?? 0} variant="cyan">{g.utilization ?? '—'}%</Cell>
             <Cell label="VRAM" pct={vramPct} variant={vramVariant(g.vram_used_gb, g.vram_total_gb)}>
@@ -78,8 +104,8 @@ function GpuRows({ gpu }) {
         );
       })}
       <div className="hs-note">
-        Bars: temperature in °C (amber above {GPU_LIMITS.tempWarn}, red above {GPU_LIMITS.tempCrit}),
-        power against the {GPU_LIMITS.powerLimit} W limit, util and VRAM in percent (VRAM red under 1 GiB free).
+        Bars: temperature in °C (amber above {GPU_LIMITS.tempWarn}, red above {GPU_LIMITS.tempCrit}),{' '}
+        {powerNote}, util and VRAM in percent (VRAM red under 1 GiB free).
       </div>
     </div>
   );
@@ -92,14 +118,23 @@ function CpuHeatmap({ system }) {
   }
   const cores = Array.isArray(system.cpu_cores) ? system.cpu_cores : [];
   if (!cores.length) return <Unavailable what="per-core CPU load" reason="/api/metrics/system returned no per-core data" />;
+  const coreLoad = (pct, i) => `CPU ${i}: ${pct.toFixed(0)}%`;
   return (
     <>
       <div className="hs-heading">CPU cores ({cores.length}){system.cpu_load_pct != null && ` · ${system.cpu_load_pct}% overall`}</div>
-      <div className="hs-heatmap">
+      {/* Colour, and a title for the pointer. The keyboard, screen readers and
+          touch get the figures from the list below: one Tab stop, not one per core. */}
+      <div className="hs-heatmap" aria-hidden="true">
         {cores.map((pct, i) => (
-          <div key={i} className="hs-core" style={{ backgroundColor: cpuCellColor(pct) }} title={`CPU ${i}: ${pct.toFixed(0)}%`} />
+          <div key={i} className="hs-core" style={{ backgroundColor: cpuCellColor(pct) }} title={coreLoad(pct, i)} />
         ))}
       </div>
+      <details className="hs-core-list">
+        <summary>Load per core as a list</summary>
+        <ul>
+          {cores.map((pct, i) => <li key={i}>{coreLoad(pct, i)}</li>)}
+        </ul>
+      </details>
     </>
   );
 }
@@ -130,7 +165,8 @@ function TopList({ heading, rows, valueOf, format, empty }) {
   );
 }
 
-const formatMemory = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+// memory_mb is MiB (bytes / 1024**2, api/metrics.py).
+const formatMemory = (mib) => (mib >= 1024 ? `${(mib / 1024).toFixed(1)} GiB` : `${Math.round(mib)} MiB`);
 
 function TopContainers({ containers }) {
   const down = containers?.available === false;
@@ -169,12 +205,12 @@ function TopContainers({ containers }) {
   );
 }
 
-export function Hotspots({ gpu, system, containers }) {
+export function Hotspots({ gpu, system, containers, knownGpus = [] }) {
   return (
     <div className="hs">
       <div className="hs-col">
         <div className="hs-heading">GPUs against their limits</div>
-        <GpuRows gpu={gpu} />
+        <GpuRows gpu={gpu} known={knownGpus} />
       </div>
       <div className="hs-col">
         <CpuHeatmap system={system} />

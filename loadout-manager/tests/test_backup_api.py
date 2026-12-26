@@ -7,12 +7,18 @@ backup.sh lays them out. What this can NOT prove: that backup.sh succeeds on
 the host, or that the helper's mounts match the host's paths.
 """
 
+import asyncio
+import contextlib
 import logging
+import os
+import shutil
 import sys
+import time
 from pathlib import Path
 
 import pytest
 import yaml
+from loop_probe import LoopProbe
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -96,6 +102,31 @@ def test_history_honours_n(api):
     for day in range(1, 6):
         _make_run(api, f"202610{day:02d}-020000")
     assert len(api.client.get("/api/backup/history", params={"n": 2}).json()["backups"]) == 2
+
+
+def test_history_n_default_and_maximum(api):
+    for day in range(1, 13):
+        _make_run(api, f"202610{day:02d}-020000")
+    assert len(api.client.get("/api/backup/history").json()["backups"]) == 10
+    r = api.client.get("/api/backup/history", params={"n": api.backup.MAX_HISTORY_RUNS})
+    assert r.status_code == 200 and len(r.json()["backups"]) == 12
+
+
+@pytest.mark.parametrize("n, kind", [(1001, "less_than_equal"), (0, "greater_than_equal"),
+                                     (-1, "greater_than_equal")])
+def test_history_n_out_of_range_is_422(api, n, kind):
+    """It had no maximum, and a negative n was an empty list."""
+    _out_of_range(api.client.get("/api/backup/history", params={"n": n}), "n", kind)
+
+
+def _out_of_range(r, param, kind):
+    """422 in the API's error shape, naming the query parameter and the bound."""
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith(f"{param}: ")
+    [err] = detail["errors"]
+    assert err["loc"] == ["query", param] and err["type"] == kind
+    assert set(err) == {"loc", "msg", "type"}           # not the submitted value
 
 
 def test_config_reports_the_real_schedule_and_last_run(api):
@@ -198,6 +229,15 @@ def test_job_reports_the_finished_run_and_its_log(api):
     assert job["result"].startswith("✗ Backup failed (exit 1)")
     assert "=== Backup FAILED ===" in job["log"]
     assert api.client.get("/api/backup/job", params={"n": 1}).json()["job"]["log"] == [job["result"]]
+    # 0 (what the UI sends to poll the status) and the maximum are accepted
+    assert api.client.get("/api/backup/job", params={"n": 0}).json()["job"]["log"] == []
+    r = api.client.get("/api/backup/job", params={"n": 5000})
+    assert r.status_code == 200 and r.json()["job"]["log"] == job["log"]
+
+
+@pytest.mark.parametrize("n, kind", [(5001, "less_than_equal"), (-1, "greater_than_equal")])
+def test_job_n_out_of_range_is_422(api, n, kind):
+    _out_of_range(api.client.get("/api/backup/job", params={"n": n}), "n", kind)
 
 
 def test_helper_name_in_use_says_an_earlier_run_is_still_going(api):
@@ -328,6 +368,169 @@ def test_failed_delete_is_reported(api, caplog):
     # the helper's output names host paths: logged, not returned (#364)
     assert r.status_code == 500 and "failed" in r.json()["detail"]["message"]
     assert "Read-only" not in r.json()["detail"]["message"] and "Read-only" in caplog.text
+
+
+# ── a run that may still be written is not deleted ──────────────────────────
+# The nightly backup is started by the host's timer, not by this API.
+
+HOUR = 3600
+HALF_WRITTEN = "# Backup Manifest\nMode: all\n\n## Files\n"
+
+
+def _age(run, seconds):
+    at = time.time() - seconds
+    for path in [*run.iterdir(), run]:
+        os.utime(path, (at, at))
+
+
+@contextlib.contextmanager
+def _locked_as_by_backup_sh(run):
+    import fcntl
+    fd = os.open(run, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _refused(api, run):
+    """DELETE answers 409 and starts nothing; the message the UI shows."""
+    r = api.client.delete(f"/api/backup/{run.name}")
+    assert r.status_code == 409, r.text
+    assert api.exec.calls == []
+    return r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("manifest", [None, "", HALF_WRITTEN], ids=["none", "empty", "half"])
+def test_delete_refuses_a_run_that_may_still_be_written(api, manifest):
+    run = _make_run(api, "20261001-020000", manifest=False)
+    if manifest is not None:
+        (run / "MANIFEST.txt").write_text(manifest)
+    _age(run, 5 * HOUR)
+    message = _refused(api, run)
+    assert "may still be running" in message and "no complete MANIFEST.txt" in message
+    assert "written to in the last 6 hours" in message
+    assert "can be deleted in 1 h 0 min" in message
+
+
+def test_delete_allows_an_abandoned_run(api):
+    run = _make_run(api, "20261001-020000", manifest=False)
+    _age(run, api.backup.RUN_TIMEOUT_SECONDS + 60)
+    assert api.client.delete(f"/api/backup/{run.name}").status_code == 200
+
+
+def test_delete_goes_by_an_archive_that_is_still_growing(api):
+    """One large archive changes nothing in the directory for hours."""
+    run = _make_run(api, "20261001-020000", manifest=False)
+    _age(run, 8 * HOUR)
+    os.utime(run / "open-webui.tar.gz")
+    assert "may still be running" in _refused(api, run)
+
+
+def test_delete_goes_by_a_file_that_was_just_renamed_or_removed(api):
+    """That changes the time of the directory only, not of any file in it."""
+    run = _make_run(api, "20261001-020000", manifest=False)
+    _age(run, 8 * HOUR)
+    os.utime(run)
+    assert "may still be running" in _refused(api, run)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_delete_is_not_fooled_by_a_file_that_vanishes_while_it_looks(api):
+    """backup.sh renames docker-env.tmp and removes failed archives as it goes."""
+    run = _make_run(api, "20261001-020000", manifest=False)
+    _age(run, 8 * HOUR)
+    os.utime(run / "open-webui.tar.gz")
+    (run / "docker-env.tmp").symlink_to(api.tmp / "gone")   # listed, but stat finds nothing
+    os.utime(run, (time.time() - 8 * HOUR,) * 2)
+    assert "may still be running" in _refused(api, run)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no flock on Windows")
+@pytest.mark.parametrize("manifest, age", [(True, 0), (False, 8 * HOUR)],
+                         ids=["syncing-to-minio", "quiet-for-hours"])
+def test_delete_refuses_a_run_backup_sh_holds_a_lock_on(api, manifest, age):
+    """A complete manifest is written before the MinIO sync, which writes nothing here."""
+    run = _make_run(api, "20261001-020000", manifest=manifest)
+    _age(run, age)
+    with _locked_as_by_backup_sh(run):
+        assert "backup.sh has not finished with it" in _refused(api, run)
+    assert api.client.delete(f"/api/backup/{run.name}").status_code == 200
+
+
+def test_delete_refuses_a_recent_run_whose_manifest_cannot_be_read(api):
+    run = _make_run(api, "20261001-020000", manifest=False)
+    (run / "MANIFEST.txt").mkdir()              # reading it raises OSError
+    assert "cannot be read" in _refused(api, run)
+    _age(run, api.backup.RUN_TIMEOUT_SECONDS + 60)
+    assert api.client.delete(f"/api/backup/{run.name}").status_code == 200
+
+
+def test_delete_goes_by_the_directory_when_a_run_cannot_be_listed(api, monkeypatch):
+    run = _make_run(api, "20261001-020000", manifest=False)
+    iterdir = type(run).iterdir
+
+    def denied(path):
+        if path == run:
+            raise PermissionError(13, "Permission denied", str(path))
+        return iterdir(path)
+
+    monkeypatch.setattr(type(run), "iterdir", denied)
+    assert "may still be running" in _refused(api, run)
+    os.utime(run, (time.time() - api.backup.RUN_TIMEOUT_SECONDS - 60,) * 2)
+    assert api.client.delete(f"/api/backup/{run.name}").status_code == 200
+
+
+def test_delete_of_a_run_that_goes_away_while_it_is_checked_is_404(api, monkeypatch):
+    run = _make_run(api, "20261001-020000")
+    read_manifest = api.backup._read_manifest
+
+    def pruned(path):
+        shutil.rmtree(path)
+        return read_manifest(path)
+
+    monkeypatch.setattr(api.backup, "_read_manifest", pruned)
+    assert api.client.delete(f"/api/backup/{run.name}").status_code == 404
+    assert api.exec.calls == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_delete_refuses_a_link_in_place_of_a_run(api):
+    """rm would remove the link and report a deleted backup whose files are all still there."""
+    target = _make_run(api, "20261001-020000")
+    link = api.backups / "20261002-020000"
+    link.symlink_to(target, target_is_directory=True)
+    assert "is a link" in _refused(api, link)
+    assert link.is_symlink() and (target / "MANIFEST.txt").exists()
+
+
+# ── a slow backup disk does not stall the API ───────────────────────────────
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("method, path", [
+    ("GET", "/api/backup/config"),
+    ("GET", "/api/backup/history"),
+    ("DELETE", "/api/backup/20261001-020000"),
+])
+async def test_backup_files_are_read_off_the_event_loop(api, async_client, monkeypatch,
+                                                        method, path):
+    _make_run(api, "20261001-020000")
+    units = api.tmp / "units"                   # the timer's unit file is read too
+    units.mkdir()
+    (units / api.backup.TIMER_UNIT).write_text("[Timer]\nOnCalendar=*-*-* 03:30:00\n")
+    monkeypatch.setattr(api.backup, "SYSTEMD_UNIT_DIR", units)
+    probe = LoopProbe(asyncio.get_running_loop())
+    for name in ("is_dir", "iterdir", "read_text"):
+        def probed(self, *a, _real=getattr(type(units), name), _name=name, **kw):
+            if {api.backups, units} & {self, *self.parents}:
+                probe.block(f"{_name} {self.name}")
+            return _real(self, *a, **kw)
+        monkeypatch.setattr(type(units), name, probed)
+
+    r = await async_client.request(method, path)
+    assert r.status_code == 200, r.text
+    probe.assert_loop_stayed_free()
 
 
 # ── deployment ──────────────────────────────────────────────────────────────

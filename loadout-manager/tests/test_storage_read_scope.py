@@ -44,7 +44,7 @@ def data(lm, monkeypatch, tmp_path):
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text('{"x": 1}\n')
     monkeypatch.setattr(storage, "DATA_DIR", root)
-    monkeypatch.setattr(storage, "_get_partitions", lambda: [])
+    monkeypatch.setattr(storage, "_get_partitions", lambda errors=None: [])
     return root
 
 
@@ -254,21 +254,39 @@ def test_the_cap_may_split_a_character(preview):
 
 def test_a_large_file_whose_first_lines_fit_is_not_truncated(preview):
     body = preview(b"one\ntwo\n" + b"z" * 1000, n=2)
-    assert body == {"path": "datasets/p.txt", "lines": ["one", "two"], "total_lines": 3,
+    # The file goes past the cap, so how many lines it has is not known.
+    assert body == {"path": "datasets/p.txt", "lines": ["one", "two"], "total_lines": None,
                     "truncated": False}
 
 
 @pytest.mark.parametrize("content,lines,total", [
-    (b"", [], 1),
+    (b"", [], 0),
+    (b"\n", [""], 1),
     (b"one", ["one"], 1),
+    (b"one\n", ["one"], 1),
+    (b"one\ntwo", ["one", "two"], 2),
+    (b"one\ntwo\n", ["one", "two"], 2),
     (b"one\r\ntwo\rthree\n", ["one", "two", "three"], 3),
     # U+2028 is legal inside a JSON string: not a line break
     ('{"a": "x\u2028y"}\n'.encode(), ['{"a": "x\u2028y"}'], 1),
-    (b"1\n2\n3\n4\n5\n", ["1", "2", "3"], 4),
+    (b"1\n2\n3\n4\n5\n", ["1", "2", "3"], 5),
+    (b"1\n2\n3\n4\n5", ["1", "2", "3"], 5),
 ])
 def test_small_files_read_as_before(preview, content, lines, total):
     body = preview(content)
     assert (body["lines"], body["total_lines"], body["truncated"]) == (lines, total, False)
+
+
+def test_total_lines_does_not_depend_on_n(preview):
+    assert preview(b"1\n2\n3\n", n=0)["total_lines"] == 3
+
+
+@pytest.mark.parametrize("content,total", [
+    (b"123456789\n" * 10, 10),           # exactly the cap: all of it was read
+    (b"123456789\n" * 10 + b"x", None),  # one byte more
+])
+def test_total_lines_is_unknown_past_the_cap(preview, content, total):
+    assert preview(content)["total_lines"] == total
 
 
 def test_the_real_cap_is_finite():
@@ -284,3 +302,48 @@ def test_delete_scope_is_unchanged(data, lm, access, monkeypatch):
     for path in ("training/text/formatted/t.jsonl", "loadout-manager/assistant.json"):
         assert lm.client.delete("/api/storage/file", params={"path": path}).status_code == 403
         assert (data / path).exists()
+
+
+# ── a listing of something that changes under it, or is not a directory ──────
+
+@pytest.fixture
+def vanishing(data, monkeypatch):
+    """datasets/gone.txt (or the link datasets/gone-link) is removed after the
+    directory has been read and before the entry is stat'ed."""
+    from api import storage
+    real = storage._entries
+
+    def entries(directory):
+        for entry, follow in real(directory):
+            if entry.name.startswith("gone"):
+                entry.unlink()
+            yield entry, follow
+    monkeypatch.setattr(storage, "_entries", entries)
+
+    (data / "datasets" / "gone.txt").write_text("x\n")
+    (data / "datasets" / "gone-link").symlink_to(data / "datasets" / "nowhere")
+    return data
+
+
+def test_list_skips_an_entry_that_vanishes(vanishing, lm, access):
+    r = _list(lm.client, "datasets")
+    assert r.status_code == 200, r.text
+    assert [f["name"] for f in r.json()["files"]] == ["text"]
+
+
+def test_detail_skips_an_entry_that_vanishes(vanishing, lm, access):
+    r = _detail(lm.client, "datasets")
+    assert r.status_code == 200, r.text
+    assert [i["name"] for i in r.json()["items"]] == ["text"]
+    assert r.json()["meta"]["item_count"] == 1
+
+
+def test_list_of_a_file_is_404(data, lm, access):
+    r = _list(lm.client, "datasets/text/a.jsonl")
+    assert (r.status_code, r.json()["detail"]["message"]) == (404, "Path not found")
+
+
+def test_detail_of_a_file_is_404(data, lm, access):
+    r = _detail(lm.client, "datasets/text/a.jsonl")
+    assert (r.status_code, r.json()["detail"]["message"]) == (
+        404, "Directory not found: datasets/text/a.jsonl")

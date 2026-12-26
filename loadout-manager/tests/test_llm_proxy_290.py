@@ -383,6 +383,29 @@ def test_invalid_json_is_a_400(proxy):
     _assert_openai_error(r, 400, "invalid_json")
 
 
+@pytest.mark.parametrize("body", [b"[" * 100_000 + b"]" * 100_000,
+                                  b'{"model":"kovati-chat","x":' * 100_000 + b"1" + b"}" * 100_000],
+                         ids=["arrays", "objects"])
+def test_json_too_deep_for_the_parser_is_a_400_not_a_500(proxy, body):
+    client = TestClient(llm_proxy.app, raise_server_exceptions=False)
+    r = client.post("/v1/chat/completions", content=body, headers={"content-type": "application/json"})
+    _assert_openai_error(r, 400, "invalid_json")
+    assert "nested too deeply" in r.json()["error"]["message"]
+    assert proxy.vllm.calls == []
+
+
+def test_a_deeply_nested_but_readable_body_is_still_forwarded(proxy):
+    """The proxy only passes bodies on: no limit of its own below the parser's (a tool
+    schema can be deeper than json_depth.MAX_DEPTH)."""
+    schema = {"type": "string"}
+    for _ in range(100):
+        schema = {"type": "object", "properties": {"a": schema}}
+    r = _chat(proxy, tools=[{"type": "function", "function": {"name": "f", "parameters": schema}}])
+    assert r.status_code == 200
+    sent = json.loads(proxy.vllm.calls[-1].content)
+    assert sent["tools"][0]["function"]["parameters"] == schema
+
+
 # ── optional key ─────────────────────────────────────────────────────────────
 
 def test_no_key_is_needed_by_default(proxy):
@@ -526,6 +549,31 @@ def test_the_identity_header_counts_only_from_caddy(proxy, monkeypatch):
     # and without a key configured the Docker networks stay open, as before #213
     monkeypatch.delenv("LLM_PROXY_API_KEY")
     assert _caddy_chat(other).status_code == 200
+
+
+@pytest.mark.parametrize("configured,named,not_named", [
+    (("LLM_PROXY_LAN_API_KEY",), "LLM_PROXY_LAN_API_KEY", "LLM_PROXY_API_KEY"),
+    (("LLM_PROXY_LAN_API_KEY", "LLM_PROXY_API_KEY"), "LLM_PROXY_LAN_API_KEY", "LLM_PROXY_API_KEY"),
+    # only the Docker-network key is set: it is the one that opens the LAN route
+    (("LLM_PROXY_API_KEY",), "LLM_PROXY_API_KEY", "LLM_PROXY_LAN_API_KEY"),
+])
+def test_a_wrong_key_from_the_lan_names_the_setting_to_use(via_caddy, monkeypatch, configured, named, not_named):
+    for name in configured:
+        monkeypatch.setenv(name, f"fake-{name.lower()}")
+    for r in (_caddy_chat(via_caddy, headers={"Authorization": "Bearer wrong"}),
+              via_caddy.get("/v1/models")):
+        _assert_openai_error(r, 401, "invalid_api_key")
+        message = r.json()["error"]["message"]
+        assert named in message and not_named not in message
+        assert "https://ai.local/v1" in message and "fake-" not in message
+
+
+def test_a_wrong_key_on_the_docker_networks_names_LLM_PROXY_API_KEY(proxy, monkeypatch):
+    monkeypatch.setenv("LLM_PROXY_API_KEY", "fake-inner")
+    monkeypatch.setenv("LLM_PROXY_LAN_API_KEY", "fake-lan")
+    message = _chat(proxy).json()["error"]["message"]
+    assert "LLM_PROXY_API_KEY" in message and "LLM_PROXY_LAN_API_KEY" not in message
+    assert "fake-" not in message
 
 
 # ── listener ─────────────────────────────────────────────────────────────────

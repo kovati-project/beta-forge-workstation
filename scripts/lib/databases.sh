@@ -16,7 +16,8 @@
 # Who starts what before its dependents:
 #   up_keeping_databases  every database and Redis of the file that is not running; a
 #                         missing one is created. Used by start-all.sh and the deploy
-#                         phases, for the storage and auth stacks (nothing boots Dify).
+#                         phases, for the storage and auth stacks; start-all.sh also
+#                         for Dify's services when DIFY_AT_BOOT=true.
 #   update.sh             (its own loop, with wait_for_services and blocked_by) the
 #                         ones with a container that are running, started by a boot,
 #                         or needed by a long-running service it applies (so a stopped
@@ -193,17 +194,22 @@ blocked_by() {
     echo "$out"
 }
 
-# up_keeping_databases <compose file>: `up -d` on the file's default services, except
-# that a database container is only created when it is missing and started when it is
+# up_keeping_databases <compose file> [<prefix>]: `up -d` on the file's default
+# services (with <prefix>, only those whose name starts with it), except that a
+# database container is only created when it is missing and started when it is
 # stopped, never recreated (#233, #406). update.sh leaves a new database image or
 # definition for the operator to apply after a backup; a start must not do it instead.
 # Redis (WAIT_ONLY_SERVICES) is brought up like any service, but ahead of the rest.
 # When one of either does not get healthy, the services that depend on it are not started.
+# Among the services named on one `up`, compose still waits for their depends_on
+# conditions, --no-deps or not (Dify: dify-api healthy before worker, beat and web).
 up_keeping_databases() {
     local file="$1" full="$REPO_ROOT/docker/$1" all svc container why
     local -a kept_dbs=() new_dbs=() wait_only=() with_init=() others=() start_init=() start=()
     UNHEALTHY_DBS=""
     all=$(docker compose -f "$full" config --services) || return 1
+    # no match fails: an empty list must not pass as "nothing to start"
+    [[ -z "${2:-}" ]] || all=$(grep -- "^$2" <<< "$all") || return 1
     for svc in $all; do
         if service_disabled "$svc"; then
             log_step "  $svc is in DISABLED_SERVICES; not starting it."
@@ -266,6 +272,12 @@ configured_image() {
         in_svc && /^    image: / { sub(/^    image: /, ""); gsub(/["\047]/, ""); print }'
 }
 
+# recovery_hint <container>: what to say with a printed stop-then-recreate command: the
+# stop may work and the recreate not. api/stack.py: recovery_hint.
+recovery_hint() {
+    printf '%s\n' "If the recreate fails after the stop, the database stays down: \`docker start $1\` brings the old container back. If compose had already created the new container, this starts that one: check \`docker logs $1\`. If it was the old one, the container has not been recreated yet: fix the error and run the command again. If there is no such container, it was removed (its data is kept outside it), or \`docker ps -a\` shows it under a name like \`<hash>_$1\`: fix the error, then run the \`docker compose\` part of the command again, in the repository directory."
+}
+
 # report_database <compose file path> <service>: say whether the database container
 # is behind (other image, or changed definition) and how to apply it.
 report_database() {
@@ -305,8 +317,10 @@ report_database() {
         fi
         MANUAL+=("$container: $reason.$changed Back up first: bash scripts/backup.sh volumes ; then: $cmd")
         warn "Manual update needed: ${MANUAL[-1]}"
+        warn "  $(recovery_hint "$container")"
     elif [[ -z "$running" || -z "$latest" || -z "$want" || -z "$have" ]]; then
         warn "$file: $container was not recreated (database), and whether it is current could not be checked. To apply after a backup: $cmd"
+        warn "  $(recovery_hint "$container")"
     fi
 }
 
@@ -324,6 +338,9 @@ print_database_notes() {
     [[ ${#MANUAL[@]} -gt 0 ]] || return 0
     warn "Databases are never recreated by this script. Manual update needed:"
     local m
-    for m in "${MANUAL[@]}"; do warn "  $m"; done
+    for m in "${MANUAL[@]}"; do
+        warn "  $m"
+        warn "    $(recovery_hint "${m%%:*}")"   # an entry starts with its container
+    done
     echo ""
 }

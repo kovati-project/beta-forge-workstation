@@ -62,7 +62,7 @@ export function SystemMetrics() {
         color={cpuColor}
       />
       <MetricCard
-        value={show(metrics.ram_used_gb, (v) => `${Math.round(v)} GB`)}
+        value={show(metrics.ram_used_gb, (v) => `${Math.round(v)} GiB`)}
         label="RAM"
         color={ramColor}
       />
@@ -72,7 +72,7 @@ export function SystemMetrics() {
         color="--cyan"
       />
       <MetricCard
-        value={show(metrics.storage_used_tb, (v) => `${v.toFixed(1)} TB`)}
+        value={show(metrics.storage_used_tb, (v) => `${v.toFixed(1)} TiB`)}
         label="Data Storage"
         color={storageColor}
       />

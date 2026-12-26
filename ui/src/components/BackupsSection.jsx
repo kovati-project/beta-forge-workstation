@@ -1,19 +1,26 @@
-import { useState, useEffect } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import {
   getBackupConfig,
   getBackupHistory,
-  updateBackupSchedule,
   deleteBackup,
 } from '../utils/settingsAPI';
-import { backupProblems, backupState } from '../utils/backupStatus';
+import {
+  backupProblems,
+  backupState,
+  historyRequest,
+  historyView,
+  HISTORY_PAGE,
+} from '../utils/backupStatus';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
 import { BackupRunOutput } from './BackupRunOutput';
+import { BusyButton } from './BusyButton';
 import { Unavailable } from './Unavailable';
 import { LiveStatus } from './LiveStatus';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
+import './Btn.css';
 import './BackupsSection.css';
 
 function BackupStatus({ backup, short = false }) {
@@ -33,21 +40,48 @@ function SkippedList({ items }) {
 
 export function BackupsSection({ isAppliance }) {
   const [config, setConfig] = useState(null);
-  const [history, setHistory] = useState([]);
-  const [historyError, setHistoryError] = useState(null);
+  // `runs` is the answer that was asked for with `shown` rows on screen
+  const [history, setHistory] = useState({ runs: [], shown: HISTORY_PAGE, error: null });
+  const [moreError, setMoreError] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [editingSchedule, setEditingSchedule] = useState(false);
-  const [tempSchedule, setTempSchedule] = useState('');
   const [error, setError] = useState(null);
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
   const deleting = useInFlight();
+  const paging = useInFlight();
+
+  const wanted = useRef(HISTORY_PAGE);  // rows to show on the next read: "Show more" raises it
+  const asked = useRef(0);              // history requests sent
+  const answered = useRef(0);           // the newest of them that is on screen
+  const rowCount = useRef(0);
+  const focusFrom = useRef(null);       // the row to focus once "Show more" has gone
+  const moreButton = useRef(null);
+  const historyHeading = useRef(null);
+  const historyRows = useRef(null);
+
+  const fetchHistory = useCallback(async (shown) => {
+    const seq = ++asked.current;
+    const hist = await settle(getBackupHistory(historyRequest(shown)));
+    return { seq, shown, runs: hist.value?.backups || [], error: reasonOf(hist) };
+  }, []);
+
+  // An answer that a later request has overtaken is dropped.
+  const showHistory = useCallback(({ seq, shown, runs, error: failure }) => {
+    if (seq < answered.current) return;
+    answered.current = seq;
+    const next = historyView(runs, shown);
+    if (!next.hasMore && moreButton.current && document.activeElement === moreButton.current) {
+      focusFrom.current = rowCount.current;
+    }
+    rowCount.current = next.rows.length;
+    setHistory({ runs, shown, error: failure });
+    setMoreError(null);
+  }, []);
 
   // A failed request is shown as such, not as "No backups yet".
-  const loadHistory = async () => {
-    const hist = await settle(getBackupHistory());
-    setHistory(hist.value?.backups || []);
-    setHistoryError(reasonOf(hist));
-  };
+  const loadHistory = useCallback(
+    async () => showHistory(await fetchHistory(wanted.current)),
+    [fetchHistory, showHistory],
+  );
 
   const failed = useDeliveredFailure(); // the history, read again after an action
 
@@ -60,6 +94,30 @@ export function BackupsSection({ isAppliance }) {
     else setConfig(cfg);
   };
 
+  // A failure here keeps the rows that are on screen.
+  const showMore = () => paging.run('more', async () => {
+    const before = history.shown;
+    wanted.current = before + HISTORY_PAGE;
+    const answer = await fetchHistory(wanted.current);
+    if (answer.seq < answered.current) return; // a re-read already answered, with as many rows
+    if (!answer.error) {
+      showHistory(answer);
+      return;
+    }
+    if (answer.seq === asked.current) wanted.current = before; // else a re-read has asked for them too
+    setMoreError(answer.error);
+    failed.deliver('more');
+  });
+
+  // The focused "Show more" button left with the last page: go to the first row it
+  // added (the heading if there are no rows) instead of the top of the page.
+  useLayoutEffect(() => {
+    if (focusFrom.current === null) return;
+    const row = Math.min(focusFrom.current, rowCount.current - 1);
+    focusFrom.current = null;
+    (row < 0 ? historyHeading.current : historyRows.current.rows[row].cells[0]).focus();
+  }, [history]);
+
   // Every Run Backup button (here and on the Storage and Operations pages) is
   // this hook: it asks first, streams the log and keeps the result.
   const backup = useBackupRun({ onFinished: reload });
@@ -69,30 +127,10 @@ export function BackupsSection({ isAppliance }) {
     const loadData = async () => {
       const [cfg] = await Promise.all([getBackupConfig(), loadHistory()]);
       setConfig(cfg);
-      setTempSchedule(cfg?.schedule || '');
       setLoading(false);
     };
     loadData();
-  }, []);
-
-  const handleEditSchedule = () => {
-    setEditingSchedule(true);
-  };
-
-  const handleSaveSchedule = async () => {
-    try {
-      await updateBackupSchedule(tempSchedule);
-      setConfig((prev) => ({ ...prev, schedule: tempSchedule }));
-      setEditingSchedule(false);
-      setError(null);
-    } catch (err) {
-      setError(`Failed to update schedule: ${err.message}`);
-    }
-  };
-
-  const handleCancelSchedule = () => {
-    setEditingSchedule(false);
-  };
+  }, [loadHistory]);
 
   const handleRunBackup = backup.start;
 
@@ -112,6 +150,7 @@ export function BackupsSection({ isAppliance }) {
         await reload();
       } catch (err) {
         setError(`Failed to delete backup: ${err.message}`);
+        notifyIfGone(`Failed to delete the backup from ${backup.date || backup.id}: ${err.message}`, { kind: 'error' });
       }
     });
   };
@@ -129,6 +168,7 @@ export function BackupsSection({ isAppliance }) {
   }
 
   const problems = backupProblems(config.health);
+  const { rows, hasMore, heading } = historyView(history.runs, history.shown);
 
   return (
     <div className="backups-section">
@@ -164,39 +204,18 @@ export function BackupsSection({ isAppliance }) {
 
         <div className="config-row">
           <span className="label">Schedule:</span>
-          {editingSchedule ? (
-            <div className="schedule-edit">
-              <input
-                type="text"
-                aria-label="Backup schedule (cron expression)"
-                value={tempSchedule}
-                onChange={(e) => setTempSchedule(e.target.value)}
-                className="schedule-input"
-                placeholder="0 6 * * *"
-              />
-              <button className="save-btn" onClick={handleSaveSchedule}>
-                Save
-              </button>
-              <button className="cancel-btn" onClick={handleCancelSchedule}>
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <div className="schedule-view">
-              <code>{config.schedule || 'unknown'}</code>
-              {config.timer && config.timer !== 'unknown' && (
-                <span className="value"> · timer {config.timer}{config.timer_enabled ? ` (${config.timer_enabled})` : ''}</span>
-              )}
-              {config.schedule_source && (
-                <span className="value"> · {config.schedule_source}</span>
-              )}
-              {!isAppliance && config.schedule_editable !== false && (
-                <button className="edit-btn" onClick={handleEditSchedule}>
-                  Edit Schedule
-                </button>
-              )}
-            </div>
-          )}
+          <div className="schedule-view">
+            <code>{config.schedule || 'unknown'}</code>
+            {config.timer && config.timer !== 'unknown' && (
+              <span className="value"> · timer {config.timer}{config.timer_enabled ? ` (${config.timer_enabled})` : ''}</span>
+            )}
+            {config.schedule_source && (
+              <span className="value"> · {config.schedule_source}</span>
+            )}
+            <span className="schedule-change">
+              To change the time, run this in the repo on the host with the time you want: <code>sudo BACKUP_ONCALENDAR=&apos;*-*-* 03:30:00&apos; bash scripts/install-backup-timer.sh</code>. If the timer was installed with <code>BACKUP_MODE</code>, add it again: without it, every run backs up everything.
+            </span>
+          </div>
         </div>
 
         <div className="config-row">
@@ -208,19 +227,19 @@ export function BackupsSection({ isAppliance }) {
       </div>
 
       {!isAppliance && (
-        <button
+        <BusyButton
           className="run-backup-btn"
           onClick={handleRunBackup}
-          disabled={backingUp}
+          busy={backingUp}
         >
           {backingUp ? '⟳ Backup running...' : 'Run Backup Now'}
-        </button>
+        </BusyButton>
       )}
 
       <BackupRunOutput running={backup.running} lines={backup.lines} notice={backup.notice} />
 
       <div className="history-section">
-        <h3>History (Last 10)</h3>
+        <h3 ref={historyHeading} tabIndex={-1}>{heading}</h3>
         <table className="history-table">
           <thead>
             <tr>
@@ -230,39 +249,46 @@ export function BackupsSection({ isAppliance }) {
               <th>Actions</th>
             </tr>
           </thead>
-          <tbody>
-            {historyError ? (
+          <tbody ref={historyRows}>
+            {history.error ? (
               <tr>
                 <td colSpan="4" className="empty">
-                  <Unavailable key={failed.key('history')} role={failed.role('history')} what="backup history" reason={historyError} />
+                  <Unavailable key={failed.key('history')} role={failed.role('history')} what="backup history" reason={history.error} />
                 </td>
               </tr>
-            ) : history.length === 0 ? (
+            ) : rows.length === 0 ? (
               <tr>
                 <td colSpan="4" className="empty">
                   No backups yet
                 </td>
               </tr>
             ) : (
-              history.map((backup) => (
+              rows.map((backup) => (
                 <tr key={backup.id} className={backupState(backup).kind === 'fail' ? 'fail' : ''}>
-                  <td className="date">{backup.date}</td>
+                  <td className="date" tabIndex={-1}>{backup.date}</td>
                   <td className="size">{backup.size}</td>
                   <td className={`status status-${backupState(backup).kind}`}>
                     <BackupStatus backup={backup} short />
                     {backup.skipped?.length > 0 && <SkippedList items={backup.skipped} />}
                   </td>
                   <td className="actions">
-                    <button
+                    <BusyButton
                       className="delete-btn"
                       onClick={() => handleDeleteBackup(backup)}
-                      disabled={deleting.isBusy(backup.id)}
+                      busy={deleting.isBusy(backup.id)}
                       aria-label={`Delete backup from ${backup.date || backup.id}`}
                     >
                       {deleting.isBusy(backup.id) ? 'Deleting…' : 'Delete'}
-                    </button>
+                    </BusyButton>
+                    {/* aria-disabled while a run is on, so Retry keeps focus;
+                        handleRunBackup then does nothing */}
                     {backup.status === 'fail' && !isAppliance && (
-                      <button className="retry-btn" onClick={handleRunBackup} disabled={backingUp}>
+                      <button
+                        type="button"
+                        className="retry-btn"
+                        onClick={handleRunBackup}
+                        aria-disabled={backingUp || undefined}
+                      >
                         Retry
                       </button>
                     )}
@@ -272,6 +298,21 @@ export function BackupsSection({ isAppliance }) {
             )}
           </tbody>
         </table>
+        {moreError && (
+          <Unavailable key={failed.key('more')} role={failed.role('more')} what="older backups" reason={moreError} />
+        )}
+        {hasMore && (
+          // aria-disabled while it loads, so the button keeps focus
+          <button
+            type="button"
+            ref={moreButton}
+            className="btn btn-gray btn-sm show-more-btn"
+            onClick={showMore}
+            aria-disabled={paging.isBusy() || undefined}
+          >
+            {paging.isBusy() ? 'Loading…' : 'Show more'}
+          </button>
+        )}
       </div>
     </div>
   );

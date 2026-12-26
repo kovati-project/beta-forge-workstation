@@ -152,7 +152,12 @@ test('nested monitor routes keep the Monitor title in the top bar', () => {
     assert.equal(pageNameFor(`/${page}`), page[0].toUpperCase() + page.slice(1));
   }
   assert.equal(pageNameFor('/'), 'Dashboard');
-  assert.equal(pageNameFor('/nowhere'), 'Dashboard');
-  assert.equal(pageNameFor('/constructor'), 'Dashboard');
+  assert.equal(pageNameFor('/nowhere'), 'Page not found');
+  assert.equal(pageNameFor('/constructor'), 'Page not found');
+  assert.equal(pageNameFor('/Loadout/'), 'Loadout');
+  assert.equal(pageNameFor('/admin/users'), 'Admin');
+  assert.equal(pageNameFor('/help/tools'), 'Help');
+  assert.equal(pageNameFor('/dashboard/x'), 'Page not found');
+  assert.equal(pageNameFor('/monitor/logs/x'), 'Page not found');
   assert.equal(pageNameFor(undefined), 'Dashboard');
 });

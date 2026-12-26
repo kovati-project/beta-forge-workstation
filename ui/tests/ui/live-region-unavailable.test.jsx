@@ -31,7 +31,7 @@ describe('Operations', () => {
   const open = async (overrides) => {
     const view = await renderPage('/operations', { overrides });
     const page = view.container.querySelector('.ops-container');
-    const tab = (name) => click(view.api, within(page.querySelector('.ops-tabs')).getByRole('button', { name }));
+    const tab = (name) => click(view.api, within(page.querySelector('.ops-tabs')).getByRole('tab', { name }));
     return { ...view, page, tab };
   };
 
@@ -193,7 +193,7 @@ describe('Operations', () => {
   });
 
   const showTab = (page, name) => act(async () => {
-    fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('button', { name }));
+    fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('tab', { name }));
   });
 
   it('a pick answered while a Refresh is still running is said then, not lost on leaving', async () => {
@@ -259,7 +259,7 @@ describe('Operations', () => {
   ])('a Refresh on another tab leaves the alert to the pending pick, answered in order %j', async (order, said) => {
     const { page, b, pick, refresh, answer, raised } = await heldLogs();
     const open = (name) => act(async () => {
-      fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('button', { name }));
+      fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('tab', { name }));
     });
     await pick(b);
     await open('Health');
@@ -392,7 +392,7 @@ describe('a section replaced by a Refresh', () => {
     });
     const history = container.querySelector('.rh');
     const ranges = history.querySelectorAll('.rh-range-btn');
-    const pick = ranges[index].getAttribute('aria-checked') === 'true' ? ranges[0] : ranges[index];
+    const pick = ranges[index].getAttribute('aria-pressed') === 'true' ? ranges[0] : ranges[index];
     state.down = true;
     await click(api, pick);
     const [first] = alerts(history);
@@ -417,7 +417,7 @@ describe('a section replaced by a Refresh', () => {
     });
     const history = container.querySelector('.rh');
     const ranges = [...history.querySelectorAll('.rh-range-btn')];
-    const [a, b] = ranges.filter((r) => r.getAttribute('aria-checked') !== 'true');
+    const [a, b] = ranges.filter((r) => r.getAttribute('aria-pressed') !== 'true');
     const roles = () => announced(history).map((el) => el.getAttribute('role'));
     return { api, history, gpuState, a, b, roles };
   };
@@ -485,7 +485,7 @@ describe('a section replaced by a Refresh', () => {
     });
     const history = container.querySelector('.rh');
     const ranges = [...history.querySelectorAll('.rh-range-btn')];
-    const first = ranges.find((r) => r.getAttribute('aria-checked') === 'true');
+    const first = ranges.find((r) => r.getAttribute('aria-pressed') === 'true');
     const other = ranges.find((r) => r !== first);
     // Every alert element that appeared, and what it first said.
     const raised = new Map();
@@ -556,7 +556,7 @@ describe('a section replaced by a Refresh', () => {
     const { container, api } = await renderPage('/monitor', { overrides });
     const history = container.querySelector('.rh');
     const ranges = [...history.querySelectorAll('.rh-range-btn')];
-    const [a, b] = ranges.filter((r) => r.getAttribute('aria-checked') !== 'true');
+    const [a, b] = ranges.filter((r) => r.getAttribute('aria-pressed') !== 'true');
     state.down = true;
     await click(api, a);
     expect(alerts(history)).toHaveLength(1);
@@ -571,7 +571,7 @@ describe('a section replaced by a Refresh', () => {
 describe('after other actions', () => {
   it('Log viewer: the logs of a picked service', async () => {
     const { container, api } = await renderPage('/monitor/logs', {
-      overrides: { 'GET /api/services/axolotl/logs': () => fail('no container'),
+      overrides: { 'GET /api/services/loadout-manager/logs': () => fail('no container'),
         'GET /api/services/vllm-embed/logs': () => fail('no container') },
     });
     const section = container.querySelector('.log-viewer-section');
@@ -586,7 +586,7 @@ describe('after other actions', () => {
   it('Log viewer: the last service\'s failure never shows under the new name', async () => {
     const { container, api } = await renderPage('/monitor/logs', {
       overrides: {
-        'GET /api/services/axolotl/logs': () => fail('AXO reason'),
+        'GET /api/services/loadout-manager/logs': () => fail('MANAGER reason'),
         'GET /api/services/vllm-embed/logs': () => fail('EMBED reason'),
       },
     });
@@ -597,7 +597,7 @@ describe('after other actions', () => {
     await act(async () => { fireEvent.change(section.querySelector('select'), { target: { value: 'vllm-embed' } }); });
     await settle(api);
     observer.disconnect();
-    expect(seen.filter((text) => /vllm-embed logs.*AXO/.test(text))).toEqual([]);
+    expect(seen.filter((text) => /vllm-embed logs.*MANAGER/.test(text))).toEqual([]);
     expect(alerts(section).map((el) => el.textContent)).toEqual([expect.stringContaining('EMBED')]);
   });
 
@@ -715,7 +715,7 @@ describe('the backend going away', () => {
 
   it('GPU cards: a failed /status adds no status regions of their own', async () => {
     const { container } = await renderPage('/', { overrides: { 'GET /status': () => fail('down') } });
-    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(4);
+    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(1);
     expect(container.querySelectorAll('.gpu-status-row [role="status"]')).toHaveLength(0);
   });
 
@@ -723,7 +723,7 @@ describe('the backend going away', () => {
     const { container } = await renderPage('/', {
       overrides: { 'GET /status': () => ({ gpus: [], gpu_telemetry: { available: false, error: 'no NVML' } }) },
     });
-    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(4);
+    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(1);
     expect(container.querySelectorAll('.gpu-status-row [role="status"]')).toHaveLength(1);
   });
 });

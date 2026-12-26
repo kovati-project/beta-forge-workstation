@@ -1,5 +1,6 @@
 // Resources API utilities
 import { errorDetail } from './apiErrors.js';
+import { withSaveLimit } from './saveLimit.js';
 
 export async function loadLoRA(path, baseModel) {
   try {
@@ -153,39 +154,30 @@ export async function deleteStorageFile(path) {
 
 // {collections: [{name, count, dimension}]}; count and dimension are null when Qdrant's
 // collection info could not be read (api/vectors.py).
-export async function getVectorCollections() {
+export async function getVectorCollections({ signal } = {}) {
   try {
-    const response = await fetch('/api/vectors/collections');
+    const response = await fetch('/api/vectors/collections', { signal });
     if (response.ok) return await response.json();
     throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {
-    console.error('Failed to fetch vector collections:', error);
+    if (error?.name !== 'AbortError') console.error('Failed to fetch vector collections:', error);
     throw error;
   }
 }
+
+// The API gives Qdrant 30 s to connect, to take the request and to answer, each
+// (api/vectors.py): 90 s at most.
+const VECTOR_DELETE_TIMEOUT_MS = 120000;
 
 export async function deleteVectorCollection(name) {
   try {
-    const response = await fetch(`/api/vectors/collections/${encodeURIComponent(name)}`, { method: 'DELETE' });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `Failed to delete collection (HTTP ${response.status})`));
+    return await withSaveLimit(async (signal) => {
+      const response = await fetch(`/api/vectors/collections/${encodeURIComponent(name)}`, { method: 'DELETE', signal });
+      if (response.ok) return await response.json();
+      throw new Error(await errorDetail(response, `Failed to delete collection (HTTP ${response.status})`));
+    }, VECTOR_DELETE_TIMEOUT_MS);
   } catch (error) {
     console.error('Failed to delete collection:', error);
-    throw error;
-  }
-}
-
-export async function reEmbedCollection(name) {
-  try {
-    const response = await fetch('/api/vectors/re-embed', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ collection: name }),
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `Failed to re-embed collection (HTTP ${response.status})`));
-  } catch (error) {
-    console.error('Failed to re-embed collection:', error);
     throw error;
   }
 }

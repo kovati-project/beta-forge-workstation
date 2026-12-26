@@ -96,11 +96,12 @@ du -sh /data/models/vllm/*-fp8
 The GPUs must be free first. Switch the loadout manager to **idle**. Then start
 a one-off server with the same layout as `vllm-4gpu` (TP=2 × PP=2,
 `CUDA_VISIBLE_DEVICES=0,3,1,2` so each TP pair is one NVLink bridge) on spare
-port 8009:
+port 8009. Like the compose services, publish it on `127.0.0.1` only: vLLM runs
+without `--api-key`, so the LAN must not reach it (#213).
 
 ```bash
 M=huihui-qwen3.8-27b-coder390-abliterated-fp8
-docker run -d --name vllm-fp8-test --gpus all --ipc host -p 8009:8000 \
+docker run -d --name vllm-fp8-test --gpus all --ipc host -p 127.0.0.1:8009:8000 \
   -e CUDA_DEVICE_ORDER=PCI_BUS_ID -e CUDA_VISIBLE_DEVICES=0,3,1,2 \
   -e NCCL_P2P_LEVEL=NVL -e NCCL_SHM_DISABLE=0 \
   -v /data/models/vllm:/models:ro \
@@ -118,7 +119,8 @@ docker logs -f vllm-fp8-test    # wait for "Application startup complete"
 
 Do **not** pass `--quantization fp8`. vLLM reads the format from `config.json`.
 
-Smoke test, then clean up:
+Smoke test on the workstation (no API key: this is vLLM itself, and the served
+name is the `$M` given above), then clean up:
 
 ```bash
 curl -s localhost:8009/v1/chat/completions -H 'Content-Type: application/json' \
@@ -135,8 +137,20 @@ The two Huihui FP8 copies have their own loadout, next to the BF16 ones:
 `vllm-huihui-coder-fp8` on GPU0+3 (port 8005) and `vllm-huihui-fp8` on GPU1+2
 (port 8004), plus `vllm-embed`. Activate it from the loadout manager.
 
-**Ports.** The FP8 pair owns host ports 8004 and 8005, the endpoints
-clients should use for Huihui. The BF16 services (`vllm-huihui`,
+**Clients.** Don't point clients at the vLLM ports: they are bound to
+`127.0.0.1` on the workstation (#213). Use the
+[stable LLM endpoint](stable-llm-endpoint.md), and pick the model with the
+`model` field: `huihui-qwen3.8-27b-coder390-abliterated` or
+`huihui-qwen3.8-27b-abliterated` (the served names have no `-fp8` suffix).
+`kovati-chat` goes to the Coder390 copy in this loadout.
+
+| Client | Base URL | API key |
+| --- | --- | --- |
+| Containers (n8n, Dify, OpenHands) | `http://loadout-manager:8801/v1` | none by default; `LLM_PROXY_API_KEY` when set |
+| LAN (Continue, Copilot) | `https://ai.local/v1` | `LLM_PROXY_LAN_API_KEY`, as a Bearer token ([client setup](stable-llm-endpoint.md#lan-clients-continue-copilot-qwen-mcp-bridge-213)) |
+
+**Ports.** The FP8 pair owns host ports 8004 and 8005, for checks on the
+workstation itself (`curl localhost:8005/v1/models`). The BF16 services (`vllm-huihui`,
 `vllm-huihui-coder`; loadouts `inference-huihui-4gpu` and
 `inference-huihui-coder-4gpu`) are on 8014 and 8015. They use the same GPUs as
 the FP8 pair, so they had been on 8004/8005 as well, which would collide if
@@ -145,8 +159,9 @@ loadout manager refuses to activate one while the other is active
 (`incompatible_with`). Don't start both by hand with
 `docker compose --profile huihui --profile huihui-fp8`: the ports no longer
 clash, but the GPUs do, and the second container fails with out-of-memory.
-The served model names are the same in both, so clients only need the port
-changed to use the BF16 loadouts.
+The served model names are the same in both, so clients on the stable endpoint
+need no change for the BF16 loadouts. Each BF16 loadout serves only its own
+model, so the other name gets `404 model_not_found` there.
 
 For another converted model, copy one of those services in
 `docker/compose.inference.yml`: point it at the `-fp8` directory, and don't

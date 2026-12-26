@@ -127,3 +127,23 @@ export function backupResultNotice(run) {
   }
   return { tone: 'fail', text: 'Backup finished with failures:', items: failed };
 }
+
+// Settings > Backups shows the history a page at a time. GET /api/backup/history
+// takes n (1..HISTORY_MAX) and gives no total, so one run more than is shown is
+// asked for: it says whether there are older ones.
+export const HISTORY_PAGE = 10;
+export const HISTORY_MAX = 1000; // MAX_HISTORY_RUNS in loadout-manager/api/backup.py
+
+export const historyRequest = (shown) => Math.min(shown + 1, HISTORY_MAX);
+
+// What to show of the runs that request answered with. At HISTORY_MAX no extra run
+// can be asked for, so a full answer is not called "all".
+export function historyView(runs, shown) {
+  const rows = runs.slice(0, shown);
+  const hasMore = runs.length > shown && shown < HISTORY_MAX;
+  let heading = 'History';
+  if (rows.length > 0) {
+    heading += hasMore || rows.length === HISTORY_MAX ? ` (last ${rows.length})` : ` (all ${rows.length})`;
+  }
+  return { rows, hasMore, heading };
+}

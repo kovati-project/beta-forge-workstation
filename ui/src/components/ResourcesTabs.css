@@ -3,6 +3,8 @@
   border-bottom: 1px solid var(--border);
   gap: 0;
   margin-bottom: 16px;
+  overflow-x: auto; /* five tabs do not fit a phone */
+  flex-shrink: 0;
 }
 
 .resources-tab {
@@ -17,6 +19,13 @@
   transition: all 0.15s ease;
   white-space: nowrap;
   text-transform: capitalize;
+}
+
+/* The smallest phones: with less padding the five labels still fit their tabs. */
+@media (max-width: 360px) {
+  .resources-tab {
+    padding-inline: 8px;
+  }
 }
 
 .resources-tab:hover {

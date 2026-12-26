@@ -45,9 +45,11 @@ async function noticeFor(lines) {
 }
 
 // Start a backup (`attach`: follow the one already running instead) and resolve
-// with { lines, notice } when it ends. `onLine` gets each output line as it comes.
-// It does not reject: a refused start or a lost stream is a 'fail' or 'warn' notice.
-export async function runBackup({ onLine, attach = false } = {}) {
+// with { lines, notice } when it ends. `onLine` gets each output line as it comes;
+// `onStarted` is called once the server has started the run (not with `attach`).
+// It does not reject: a refused start or a lost stream is a 'fail' or 'warn' notice,
+// with `unknown` set, as it does not say how the run went.
+export async function runBackup({ onLine, onStarted, attach = false } = {}) {
   const lines = [];
   const take = (line) => { lines.push(line); if (onLine) onLine(line); };
   try {
@@ -56,8 +58,9 @@ export async function runBackup({ onLine, attach = false } = {}) {
       : await fetch('/api/backup/run', { method: 'POST' });
     if (!res.ok) {
       const why = await errorDetail(res, `HTTP ${res.status}`);
-      return { lines, notice: { tone: 'fail', text: `Backup not started: ${why}`, items: [] } };
+      return { lines, notice: { tone: 'fail', text: `${attach ? 'Could not follow the running backup' : 'Backup not started'}: ${why}`, items: [], unknown: true } };
     }
+    if (!attach) onStarted?.();
     await readSSE(res, take);
   } catch (err) {
     // The stream broke; the run may still be going on the server.
@@ -67,8 +70,8 @@ export async function runBackup({ onLine, attach = false } = {}) {
   if (notice) return { lines, notice };
   const job = await getBackupJob();
   if (job?.status === 'running') {
-    return { lines, notice: { tone: 'warn', text: 'The backup is still running on the server, but this page lost its output. Reload the page to follow it.', items: [] } };
+    return { lines, notice: { tone: 'warn', text: 'The backup is still running on the server, but its output was lost. Open or reload Settings > Backups to follow it.', items: [], unknown: true } };
   }
   if (job?.result) return { lines, notice: (await noticeFor([job.result])) };
-  return { lines, notice: { tone: 'warn', text: 'The backup stream ended without a result; check Backups for the run and its MANIFEST.txt.', items: [] } };
+  return { lines, notice: { tone: 'warn', text: 'The backup stream ended without a result; check Backups for the run and its MANIFEST.txt.', items: [], unknown: true } };
 }

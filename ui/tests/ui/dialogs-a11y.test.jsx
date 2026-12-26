@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { act, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Modal } from '../../src/components/Modal';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { notices } from './dialogHelpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 
@@ -99,7 +99,7 @@ describe('vector collection delete', () => {
 
   it('icon buttons have names, and the dialog survives a backdrop click but not Escape', async () => {
     const { container, api, dialog } = await openDelete();
-    expect(button(container, 'Re-embed docs')).toBeTruthy();
+    expect(button(container, 'Delete docs')).toBeTruthy();
     fireEvent.mouseDown(dialog.parentElement);
     expect(within(document.body).getByRole('dialog')).toBe(dialog);
     await act(async () => { fireEvent.keyDown(dialog, { key: 'Escape' }); });
@@ -137,6 +137,61 @@ describe('copy on plain HTTP', () => {
     await click(api, button(container, 'Copy LAN base URL'));
     expect(pageText(container)).not.toMatch(/✓ copied/);
     expect(pageText(document.body)).toMatch(/Could not copy https:\/\/ai\.local\/v1/);
+  });
+});
+
+// The "copied" mark is up for two seconds from the last copy.
+describe('the "copied" mark on Expose', () => {
+  const COPIED_MS = 2000;
+  const wait = async (ms) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+  const open = async () => {
+    fakePollTimers();
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    document.execCommand = vi.fn(() => true);
+    const view = await renderPage('/expose');
+    const lan = button(view.container, 'Copy LAN base URL');
+    const embed = button(view.container, 'Copy vllm-embed URL');
+    const marked = () => [...view.container.querySelectorAll('.copy-btn')]
+      .filter((b) => b.textContent === '✓ copied').map((b) => b.getAttribute('aria-label'));
+    return { ...view, lan, embed, marked };
+  };
+  // Spies first: restoring one of a fake timer after useRealTimers() would put the fake back.
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it('is not cleared by the timer of an earlier copy', async () => {
+    const { api, lan, embed, marked } = await open();
+    await click(api, lan);
+    await wait(1500);
+    await click(api, embed);
+    await wait(1000); // past the end of the first copy's two seconds
+    expect(marked()).toEqual(['Copy vllm-embed URL']);
+    await wait(COPIED_MS);
+    expect(marked()).toEqual([]);
+  });
+
+  it('starts over when the same URL is copied again', async () => {
+    const { api, lan, marked } = await open();
+    await click(api, lan);
+    await wait(1500);
+    await click(api, lan);
+    await wait(1000);
+    expect(marked()).toEqual(['Copy LAN base URL']);
+    await wait(COPIED_MS);
+    expect(marked()).toEqual([]);
+  });
+
+  it('leaves no timer behind when the page is left', async () => {
+    const { api, lan } = await open();
+    const set = vi.spyOn(globalThis, 'setTimeout');
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    await click(api, lan);
+    const at = set.mock.calls.findIndex(([, ms]) => ms === COPIED_MS);
+    expect(at).toBeGreaterThanOrEqual(0);
+    const timer = set.mock.results[at].value;
+    expect(clear.mock.calls.map(([id]) => id)).not.toContain(timer);
+    await act(async () => { window.location.hash = '#/help'; });
+    await settle(api);
+    expect(clear.mock.calls.map(([id]) => id)).toContain(timer);
   });
 });
 
@@ -194,7 +249,7 @@ describe('Admin deletes', () => {
     const native = vi.spyOn(window, 'confirm');
     const held = gate({ status: 'deleted' });
     const { container, api } = await renderPage('/admin', { overrides: { 'DELETE /api/admin/users/2': held.handler } });
-    await click(api, within(container).getByRole('button', { name: /^Users/ }));
+    await click(api, within(container).getByRole('tab', { name: /^Users/ }));
     const del = button(container, 'Delete user guest');
 
     await press(del);
@@ -203,8 +258,8 @@ describe('Admin deletes', () => {
 
     await press(del);
     await press(button(dialogNamed('Delete user "guest"?'), 'Delete'));
-    expect(del.disabled).toBe(true);
-    await press(del);                       // disabled: nothing happens
+    expect(buttonState(del)).toBe('busy');
+    await press(del);                       // busy: nothing happens
     expect(within(document.body).queryByRole('dialog')).toBeNull();
     held.release();
     await settle(api);
@@ -216,7 +271,7 @@ describe('Admin deletes', () => {
   it('asks before deleting an API key', async () => {
     const native = vi.spyOn(window, 'confirm');
     const { container, api } = await renderPage('/admin');
-    await click(api, within(container).getByRole('button', { name: /^API Keys/ }));
+    await click(api, within(container).getByRole('tab', { name: /^API Keys/ }));
     await click(api, button(container, 'Revoke API key legacy'));
     await click(api, button(dialogNamed('Revoke API key "legacy"?'), 'Revoke'));
     expect(api.callsTo('/api/keys/legacy', 'DELETE')).toHaveLength(1);
@@ -225,7 +280,7 @@ describe('Admin deletes', () => {
 });
 
 describe('Settings > Backups delete', () => {
-  it('names the backup, and the button is disabled while the DELETE runs', async () => {
+  it('names the backup, and the button is busy while the DELETE runs', async () => {
     const native = vi.spyOn(window, 'confirm');
     const held = gate({ status: 'deleted' });
     const id = '20261128-060000';
@@ -233,7 +288,7 @@ describe('Settings > Backups delete', () => {
     const del = button(container, 'Delete backup from 2026-11-28 06:00');
     await press(del);
     await press(button(dialogNamed('Delete the backup from 2026-11-28 06:00?'), 'Delete'));
-    expect(del.disabled).toBe(true);
+    expect(buttonState(del)).toBe('busy');
     expect(del.textContent).toBe('Deleting…');
     held.release();
     await settle(api);
@@ -241,13 +296,6 @@ describe('Settings > Backups delete', () => {
     expect(native).not.toHaveBeenCalled();
   });
 
-  it('labels the schedule field', async () => {
-    const { container, api } = await renderPage('/settings', {
-      overrides: { 'GET /api/backup/config': () => ({ schedule: '0 6 * * *', destination: '/data/backups', schedule_editable: true }) },
-    });
-    await click(api, button(container, 'Edit Schedule'));
-    expect(within(container).getByRole('textbox', { name: /Backup schedule/ }).value).toBe('0 6 * * *');
-  });
 });
 
 describe('Settings > Stack rollback', () => {
@@ -257,7 +305,7 @@ describe('Settings > Stack rollback', () => {
     const rb = button(container, 'Roll back prometheus');
     await press(rb);
     await press(button(dialogNamed('Roll back prometheus?'), 'Roll back'));
-    expect(rb.disabled).toBe(true);
+    expect(buttonState(rb)).toBe('busy');
     held.release();
     await settle(api);
     expect(api.callsTo('/api/stack/rollback/prometheus', 'POST')).toHaveLength(1);
@@ -422,7 +470,7 @@ describe('Loadout assistant double clicks', () => {
 
 describe('Text LoRA dataset picker', () => {
   it('each file is a button, and a validation error detail is readable', async () => {
-    const { TextLoRA1Dataset } = await import('../../src/components/TextLoRA1Dataset');
+    const { TextLoRAWorkflow } = await import('../../src/components/TextLoRAWorkflow');
     const { AppProvider } = await import('../../src/context/AppContext');
     const { createMockApi } = await import('../../tools/mock-api/index.js');
     const api = createMockApi({
@@ -430,7 +478,7 @@ describe('Text LoRA dataset picker', () => {
     });
     window.fetch = api.fetch;
     globalThis.fetch = api.fetch;
-    const { container } = render(<AppProvider><TextLoRA1Dataset onNext={() => {}} /></AppProvider>);
+    const { container } = render(<AppProvider><TextLoRAWorkflow onBack={() => {}} /></AppProvider>);
     await settle(api);
     const pick = within(container).getByRole('button', { name: 'train.jsonl' });
     expect(pick.getAttribute('aria-pressed')).toBe('false');

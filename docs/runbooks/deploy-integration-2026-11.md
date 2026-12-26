@@ -224,7 +224,7 @@ docker inspect vllm-4gpu --format '{{.State.StartedAt}}'  # unchanged: 2026-11-1
 bash scripts/healthcheck.sh
 ```
 
-From a Windows client: `.\scripts\test-coding-agent.ps1` (tool calls, FIM, embeddings, OpenHands).
+From a Windows client: `.\scripts\test-coding-agent.ps1` (tool calls, FIM, embeddings, and OpenHands through an SSH tunnel; see the top of the script).
 
 ## 9. Nightly backups
 

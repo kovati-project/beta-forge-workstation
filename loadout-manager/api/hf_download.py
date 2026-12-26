@@ -24,6 +24,7 @@ import errno
 import fnmatch
 import hashlib
 import os
+import shutil
 import socket
 import ssl
 from dataclasses import dataclass
@@ -126,6 +127,49 @@ def remove_partials(dest: Path) -> None:
                     os.unlink(os.path.join(root, name))
                 except OSError:
                     pass
+
+
+# Free space a download must leave on the disk: the larger of 2 GiB and 5% of
+# what it writes, so a big model does not fill the disk the other services use.
+GIB = 1 << 30
+SPACE_MARGIN_MIN = 2 * GIB
+SPACE_MARGIN_FRACTION = 0.05
+
+
+def bytes_to_fetch(files: Iterable[RemoteFile], dest: Path) -> int:
+    """Bytes the download still has to write into ``dest``: a file already
+    there under its real name with the listed size counts 0, an ``.incomplete``
+    file counts what is missing from it (it is resumed). Every file must have
+    a size."""
+    total = 0
+    for rf in files:
+        target = dest.joinpath(*PurePosixPath(rf.path).parts)
+        try:
+            if target.is_file() and not target.is_symlink() and target.stat().st_size == rf.size:
+                continue
+            part = part_path(target)
+            have = part.stat().st_size if part.is_file() else 0
+        except OSError:
+            have = 0
+        total += rf.size - have if have <= rf.size else rf.size
+    return total
+
+
+def space_margin(needed: int) -> int:
+    return max(SPACE_MARGIN_MIN, int(needed * SPACE_MARGIN_FRACTION))
+
+
+def free_bytes(dest: Path) -> int:
+    """Free bytes on the file system ``dest`` is (or will be) on: measured at
+    ``dest`` or its nearest existing parent. Raises OSError."""
+    probe = dest
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    return shutil.disk_usage(probe).free
+
+
+def gib(n: int) -> str:
+    return f"{n / GIB:.1f} GiB"
 
 
 def _new_hasher(rf: RemoteFile):

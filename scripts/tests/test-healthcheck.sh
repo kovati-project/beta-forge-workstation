@@ -497,6 +497,46 @@ run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
 check "a copy equal to docker/.env: nothing said, kept" \
     bash -c '! grep -q "did not finish" "$0" && [ -f "$1" ]' "$WORK/out" "$R/docker/.env.bak-write-abc123"
 
+# DIFY_AT_BOOT=true: the boot starts Dify, so a Dify that is down is a failure
+echo "DIFY_AT_BOOT"
+env_clean() { rm -f "$R"/docker/.env.bak-*; }
+env_clean
+DIFY_UP="dify-db dify-api dify-web dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy"
+# the stubs answer HTTP and pg_isready for anything: "down" says so for both
+dify_down() { run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_DOWN_PORTS="5001 3010" STUB_PG_DOWN=dify-db; rc=$?; }
+for value in unset false; do
+    if [ "$value" = unset ]; then printf 'A=fake\n' > "$R/docker/.env"
+    else printf 'DIFY_AT_BOOT=%s\n' "$value" > "$R/docker/.env"; fi
+    dify_down
+    check "off ($value), Dify down: exit 0"                  test "$rc" -eq 0
+    check "off ($value), Dify down: reported as not running" said "Dify API (not running)"
+done
+printf 'DIFY_AT_BOOT=" True "\n' > "$R/docker/.env"
+dify_down
+check "on, Dify down: fails"                                 test "$rc" -ne 0
+for name in "Dify API (HTTP 000" "Dify console API" "Dify Web (HTTP 000" "Dify worker" "Dify beat" \
+            "Dify plugin daemon" "Dify SSRF proxy" "Dify PostgreSQL (pg_isready)"; do
+    check "on, Dify down: $name is a failure"                bash -c 'grep -F -- "$1" "$0" | grep -q "✗"' "$WORK/out" "$name"
+done
+run_hc STUB_RUNNING="$HUIHUI_RUN $DIFY_UP" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "on, Dify up: exit 0"                                  test "$rc" -eq 0
+# DIFY_AT_BOOT does not stop for a Dify name in DISABLED_SERVICES: it is not optional
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_DOWN_PORTS="5001 3010" STUB_PG_DOWN=dify-db DISABLED_SERVICES=dify-web
+check "on, dify-web in DISABLED_SERVICES, down: still a failure" \
+    bash -c 'grep -F "Dify Web (HTTP 000" "$0" | grep -q "✗"' "$WORK/out"
+# off, but Dify is running: its worker being down is still a failure
+printf 'A=fake\n' > "$R/docker/.env"
+run_hc STUB_RUNNING="$HUIHUI_RUN ${DIFY_UP/ dify-worker/}" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "off, Dify running, worker down: fails"                test "$rc" -ne 0
+check "off, Dify running, worker down: named"                bash -c 'grep -F "Dify worker" "$0" | grep -q "✗"' "$WORK/out"
+printf 'DIFY_AT_BOOT=maybe-s3cret\n' > "$R/docker/.env"
+dify_down
+check "invalid value: treated as off, exit 0"                test "$rc" -eq 0
+check "invalid value: says it is not understood"             said "DIFY_AT_BOOT in docker/.env is not understood"
+check "invalid value: the value is not printed"              bash -c '! grep -q maybe-s3cret "$0"' "$WORK/out"
+
 echo ""
 echo "$PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

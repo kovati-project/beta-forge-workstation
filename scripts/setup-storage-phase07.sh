@@ -8,9 +8,9 @@ usage() {
 Usage: bash scripts/setup-storage-phase07.sh [-h|--help]
 
 Creates the dataset, checkpoint, model, output, notebook and n8n directories
-under /data with sudo, and gives them to the user running it (the n8n ones to
-uid 1000; /data/unsloth stays as it is, owned by root when new). Run it as
-yourself, not with sudo, or they end up owned by root.
+under /data with sudo, and gives them to the user running it, also under sudo
+(the n8n ones to uid 1000; /data/unsloth stays as it is, owned by root when
+new). Safe to re-run.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -52,9 +52,14 @@ echo "Creating agentic service directories..."
 sudo mkdir -p /data/n8n
 sudo mkdir -p /data/n8n-files
 
-# Set ownership to current user
+# The invoking user owns these trees, also under `sudo bash ...`. As plain root
+# there is no such user: ownership is left as it is.
 echo "Setting permissions..."
-sudo chown -R "$(id -u):$(id -g)" /data/datasets /data/checkpoints /data/notebooks /data/models /data/outputs /data/audio /data/n8n /data/n8n-files
+OWNER_UID="${SUDO_UID:-$(id -u)}"
+OWNER_GID="${SUDO_GID:-$(id -g)}"
+if [ "$OWNER_UID" != 0 ]; then
+    sudo chown -R "$OWNER_UID:$OWNER_GID" /data/datasets /data/checkpoints /data/notebooks /data/models /data/outputs /data/audio
+fi
 # Not recursive: a re-run must not rewrite the modes of the files in these trees (#407)
 sudo chmod 755 /data/datasets /data/checkpoints /data/notebooks /data/models /data/outputs /data/audio
 # n8n runs as uid 1000 inside the container

@@ -42,3 +42,16 @@
   color: var(--cyan);
   flex: none;
 }
+
+/* Phones: the alert names get their own lines instead of ending in "…". */
+@media (max-width: 600px) {
+  .alert-summary {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+
+  .alert-summary-names {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
+  }
+}

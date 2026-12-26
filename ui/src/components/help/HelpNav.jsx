@@ -16,7 +16,7 @@ export function HelpNav({ active, onChange }) {
   ];
 
   return (
-    <nav className="help-nav">
+    <nav className="help-nav" aria-label="Help sections">
       <div className="help-nav-section-header">Documentation</div>
       {sections.map((item, i) =>
         item === 'divider' ? (
@@ -24,7 +24,9 @@ export function HelpNav({ active, onChange }) {
         ) : (
           <button
             key={item.id}
+            type="button"
             className={`help-nav-item ${active === item.id ? 'active' : ''}`}
+            aria-current={active === item.id ? 'page' : undefined}
             onClick={() => onChange(item.id)}
           >
             {item.label}

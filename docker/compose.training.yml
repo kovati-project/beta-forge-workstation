@@ -27,6 +27,14 @@ services:
       - NVIDIA_VISIBLE_DEVICES=1,2
       - KOHYA_LOG_LEVEL=INFO
       - SAFETENSORS_FAST_GPU=1
+    healthcheck:
+      # The Gradio UI's start page; the image is Python, curl is not guaranteed.
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # importing torch and the GUI is slow, especially on a cold disk cache
+      start_period: 300s
     tmpfs:
       - /tmp
     deploy:
@@ -43,6 +51,8 @@ services:
   # Batch service (restart: no). Set AXOLOTL_CONFIG to choose which config
   # file under /workspace/configs to train with. Defaults to qlora_4gpu.yml.
   # Launched via: docker compose --profile training up axolotl
+  # No healthcheck: a training run listens on nothing that could be probed; its
+  # exit code and logs say how it went.
   axolotl:
     image: winglian/axolotl:${AXOLOTL_TAG:-main-py3.11-cu121-2.3.1@sha256:60a076aecc9085d712b4511239b2fd4f3b58575c71880d83384ec7cec1e4d5c7}
     container_name: axolotl
@@ -108,6 +118,15 @@ services:
       - JUPYTER_PASSWORD=${UNSLOTH_JUPYTER_PASSWORD:-}
       - HF_TOKEN=${HUGGINGFACE_TOKEN:-}
       - WANDB_API_KEY=${WANDB_API_KEY:-}
+    healthcheck:
+      # Unsloth Studio listening. A TCP connect only, so that no route or login of
+      # Studio's is assumed; its JupyterLab (:8888) is not checked.
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 5).close()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # the first start sets up /workspace and Studio's state
+      start_period: 600s
     deploy:
       resources:
         reservations:
@@ -168,6 +187,15 @@ services:
           exit 1
         fi
         exec label-studio
+    healthcheck:
+      # /health answers on the direct port without the Caddy prefix (see above);
+      # python3, as the app is Python and curl is not guaranteed.
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # database migrations run before the server listens
+      start_period: 300s
 
   # ── JupyterLab: experimentation ───────────────────────────────────────────
   jupyterlab:
@@ -211,6 +239,13 @@ services:
           exit 1
         fi
         exec "$$(command -v start-notebook.py || command -v start-notebook.sh)"
+    healthcheck:
+      # /api (the server version) needs no token; it sits under the base URL.
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/jupyter/api', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
     deploy:
       resources:
         reservations:

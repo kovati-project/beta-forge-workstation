@@ -18,10 +18,11 @@ import copy
 import logging
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import docker
 import yaml
+from docker.errors import NotFound as _NotFound     # bound here: tests replace `docker`
 from fastapi import HTTPException
 
 from . import secrets as secrets_api  # owns COMPOSE_DIR
@@ -42,7 +43,39 @@ _warned: Dict[str, Tuple] = {}
 
 
 class DockerUnavailable(Exception):
-    """Docker could not be queried; str(exc) says why."""
+    """Docker could not be queried. str(exc) says why and can name the socket,
+    so it is for the log; ``answer`` is what a response says, in fixed words."""
+
+    def __init__(self, detail: str, answer: str = "Docker cannot be queried") -> None:
+        super().__init__(detail)
+        self.answer = answer
+
+
+def _failure_kind(error: Optional[BaseException]) -> str:
+    """How a Docker call failed, in fixed words. docker-py wraps what requests
+    and the socket raised, so the whole chain is looked at."""
+    chain: List[BaseException] = []
+    while error is not None and error not in chain:
+        chain.append(error)
+        error = error.__cause__ or error.__context__
+    names = {type(e).__name__ for e in chain}
+    if names & {"ReadTimeout", "ConnectTimeout"} or any(isinstance(e, TimeoutError) for e in chain):
+        return "timed out"
+    if any(isinstance(e, PermissionError) for e in chain):
+        return "permission denied"
+    for e in chain:     # the daemon answered, with an error
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if isinstance(status, int):
+            return f"HTTP {status}"
+    if "ConnectionError" in names or any(isinstance(e, (ConnectionError, FileNotFoundError))
+                                         for e in chain):
+        return "not reachable"
+    return type(chain[0]).__name__
+
+
+def _unavailable(what: str, error: Exception) -> DockerUnavailable:
+    return DockerUnavailable(f"{what}: {str(error) or type(error).__name__}",
+                             f"{what}: {_failure_kind(error)}")
 
 
 class CatalogIncomplete(HTTPException):
@@ -143,8 +176,9 @@ def _read_catalog(compose_dir: Path) -> Tuple[List[Dict], List[str], bool]:
     for path in sorted(compose_dir.glob("compose.*.yml")):
         try:
             found = _compose_file_services(path)
-        # ValueError: not UTF-8. TypeError: the wrong shape.
-        except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+        # ValueError: not UTF-8. TypeError: the wrong shape. KeyError: `!!bool x`,
+        # and its text is the value.
+        except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as e:
             _warn_unreadable(path, "its services are missing from the compose catalog", e)
             unreadable.append(path.name)
             retry = retry or isinstance(e, OSError)
@@ -208,18 +242,70 @@ def is_gpu_service(service: Dict) -> bool:
     return any(names & set(p.get("gpu_assignment") or {}) for p in load_profiles().values())
 
 
-def _client():
+def _client(**options):
     try:
-        return docker.from_env()
+        return docker.from_env(**options)
     except Exception as e:
-        raise DockerUnavailable(f"cannot connect to Docker: {e or type(e).__name__}")
+        raise _unavailable("cannot connect to Docker", e)
 
 
-def _container_states_sync() -> Dict[str, Dict]:
+def listed_name(c) -> str:
+    """A container's name, also from a sparse list entry: that has ``Names``
+    (``["/x"]``) and no ``Name``, so docker-py's ``name`` is None there."""
+    names = (getattr(c, "attrs", None) or {}).get("Names") or []
+    if names:
+        return names[0].lstrip("/")
+    return (getattr(c, "name", None) or "").lstrip("/")
+
+
+def list_inspected(client, wanted: Callable[[str, object], bool]) -> List:
+    """``client.containers.list(all=True)``, inspecting only the containers for
+    which ``wanted(name, entry)`` is true (``entry``: the sparse list entry,
+    with ``status`` and ``id``). docker-py's plain list(all=True) inspects every
+    container on the host, one API call each, on every poll; this makes one
+    list call plus one per wanted container. A container removed between the
+    two is left out. Blocking."""
+    out = []
+    for entry in client.containers.list(all=True, sparse=True):
+        if not wanted(listed_name(entry), entry):
+            continue
+        try:
+            out.append(client.containers.get(entry.id))
+        except _NotFound:
+            continue
+    return out
+
+
+def running_names(timeout: float) -> Set[str]:
+    """Names of the running containers, those ``docker ps --filter
+    status=running`` lists: one list call, nothing inspected, no CLI process.
+    ``timeout``: seconds Docker may take to answer each request. Raises
+    DockerUnavailable. Blocking.
+
+    A client of its own on each call, so that nothing is left over from a daemon
+    that has since restarted or been upgraded, and threads share no session."""
+    client = _client(timeout=timeout)
+    try:
+        return {listed_name(c) for c in
+                client.containers.list(sparse=True, filters={"status": "running"})}
+    except Exception as e:
+        raise _unavailable("cannot list containers", e)
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def _container_states_sync(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
     client = _client()
     try:
         states: Dict[str, Dict] = {}
-        for c in client.containers.list(all=True):
+        if names is None:
+            containers = client.containers.list(all=True)
+        else:
+            containers = list_inspected(client, lambda name, _entry: name in names)
+        for c in containers:
             state = (getattr(c, "attrs", None) or {}).get("State") or {}
             attrs = getattr(c, "attrs", None) or {}
             restarts = attrs.get("RestartCount")
@@ -233,7 +319,7 @@ def _container_states_sync() -> Dict[str, Dict]:
     except DockerUnavailable:
         raise
     except Exception as e:
-        raise DockerUnavailable(f"cannot list containers: {e or type(e).__name__}")
+        raise _unavailable("cannot list containers", e)
     finally:
         try:
             client.close()
@@ -241,11 +327,12 @@ def _container_states_sync() -> Dict[str, Dict]:
             pass
 
 
-async def container_states() -> Dict[str, Dict]:
+async def container_states(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
     """{container name: {"status": docker status, "health": str|None,
     "restarts": int|None, "oom_killed": bool|None}} for every
-    container on the host. Raises DockerUnavailable."""
-    return await asyncio.to_thread(_container_states_sync)
+    container on the host, or only for those in ``names`` (the others are not
+    inspected). Raises DockerUnavailable."""
+    return await asyncio.to_thread(_container_states_sync, names)
 
 
 def service_status(service: Dict, states: Dict[str, Dict]) -> Dict:
@@ -271,7 +358,7 @@ def _container_logs_sync(container: str, tail: int) -> Optional[bytes]:
     except DockerUnavailable:
         raise
     except Exception as e:
-        raise DockerUnavailable(f"cannot read logs of {container}: {e or type(e).__name__}")
+        raise _unavailable(f"cannot read logs of {container}", e)
     finally:
         try:
             client.close()
@@ -288,7 +375,7 @@ def _docker_version_sync() -> str:
     try:
         return str(client.version().get("Version") or "unknown version")
     except Exception as e:
-        raise DockerUnavailable(f"Docker did not answer: {e or type(e).__name__}")
+        raise _unavailable("Docker did not answer", e)
     finally:
         try:
             client.close()
@@ -311,7 +398,7 @@ def _read_profiles() -> Dict[str, Dict]:
     try:
         data = _mapping(yaml.safe_load(PROFILES_PATH.read_text()))
         profiles = _mapping(data.get("profiles"))
-    except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as e:
         _warn_unreadable(PROFILES_PATH, "no loadouts are read from it", e)
         return {}
     _warned.pop(str(PROFILES_PATH), None)

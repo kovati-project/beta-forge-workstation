@@ -280,7 +280,7 @@ describe('URLs that say what is shown', () => {
     const { container, api } = await renderPage('/resources');
     expect(window.location.hash).toBe('#/resources');
     const length = window.history.length;
-    await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Datasets' })); });
+    await act(async () => { fireEvent.click(within(container).getByRole('tab', { name: 'Datasets' })); });
     await settle(api);
     expect(window.location.hash).toBe('#/resources?tab=datasets');
     expect(window.history.length).toBe(length);
@@ -310,14 +310,15 @@ describe('LLM traces filter', () => {
   it('asks once when the typing pauses, not on every keystroke', async () => {
     const { container, api } = await renderPage('/monitor/traces');
     expect(api.callsTo('/api/traces')).toHaveLength(1);
-    const input = within(container).getByPlaceholderText('Model filter...');
+    const input = within(container).getByPlaceholderText('Exact name...');
     for (const value of ['q', 'qw', 'qwe', 'qwen']) {
       await act(async () => { fireEvent.change(input, { target: { value } }); });
     }
     await pause(400);
     await settle(api);
     expect(api.callsTo('/api/traces')).toHaveLength(2);
-    expect(api.callsTo('/api/traces')[1].query).toMatch(/model=qwen/);
+    expect(api.callsTo('/api/traces')[1].query).toMatch(/name=qwen/);
+    expect(api.callsTo('/api/traces')[1].query).not.toMatch(/model=/);
     // the list stayed on screen while the new one loaded
     expect(pageText(container)).not.toMatch(/Loading traces/);
   });
@@ -355,7 +356,7 @@ describe('Operations', () => {
         },
       },
     });
-    await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Logs' })); });
+    await act(async () => { fireEvent.click(within(container).getByRole('tab', { name: 'Logs' })); });
     const select = container.querySelector('.ops-section select');
     await act(async () => { fireEvent.change(select, { target: { value: 'caddy' } }); });
     await act(async () => { fireEvent.change(select, { target: { value: 'loadout-manager' } }); });
@@ -368,7 +369,7 @@ describe('Operations', () => {
 
   it('"Run Diagnostics" runs them again', async () => {
     const { container, api } = await renderPage('/operations');
-    await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Maintenance' })); });
+    await act(async () => { fireEvent.click(within(container).getByRole('tab', { name: 'Maintenance' })); });
     await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Run Diagnostics' })); });
     await settle(api);
     expect(api.callsTo('/api/operations/diagnostics')).toHaveLength(2);

@@ -134,15 +134,6 @@
   color: var(--text3);
 }
 
-.status-pulse {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: var(--green);
-  animation: pulse 2s ease-in-out infinite;
-  flex-shrink: 0;
-}
-
 /* Main column */
 
 .main-column {

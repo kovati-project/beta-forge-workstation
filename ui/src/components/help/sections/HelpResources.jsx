@@ -14,14 +14,14 @@ export function HelpResources() {
         <div className="help-body">
           <p><strong>Installed</strong> shows the vLLM side of the workstation:</p>
           <ul>
-            <li><strong>Active slots</strong> — the model each vLLM server is set to, with a restart button</li>
-            <li><strong>Ready for vLLM</strong> — the Hugging Face format models in <span className="help-code">/data/models/vllm/</span>; load one into a slot from here</li>
-            <li><strong>Local models</strong> — models and checkpoints found under <span className="help-code">/data/models/</span> and <span className="help-code">/data/checkpoints/</span>; a Hugging Face format folder can be registered for vLLM, which links it without copying</li>
+            <li><strong>Active slots</strong> — the model each vLLM server is set to, with a <strong>Restart Service</strong> button</li>
+            <li><strong>Ready for vLLM</strong> — the Hugging Face format models in <span className="help-code">/data/models/vllm/</span>; load one into a slot from here. Loading only sets the slot: a vLLM server that is already running keeps its model until it restarts. That happens when you press <strong>Restart Service</strong> or stop the loadout and activate it again, and also after a crash or a restart of the workstation. The model name clients ask for does not change: each server keeps the one set in <span className="help-code">docker/compose.inference.yml</span>, so a newly loaded model answers under it. At <span className="help-code">https://ai.local/v1</span>, <span className="help-code">kovati-chat</span> also reaches the active loadout&apos;s chat model</li>
+            <li><strong>Local models</strong> — models and checkpoints found under <span className="help-code">/data/models/</span> and <span className="help-code">/data/checkpoints/</span>; a Hugging Face format folder can be registered for vLLM, which links it without copying. vLLM cannot load a model linked from outside <span className="help-code">/data/models/vllm/</span>; the page marks such a model and says what to do</li>
           </ul>
           <p><strong>Browse Hugging Face</strong> searches and downloads models. A finished model cannot be exported or deleted from this page.</p>
           <p>A download that was cancelled, failed or cut off is listed under <strong>Incomplete downloads</strong> on the Models page. <strong>Resume</strong> continues it from the same Hugging Face repo; <strong>Delete</strong> removes its files (not while a slot points at it). Downloading under the name of a finished model asks before replacing it.</p>
           <div className="help-tip">
-            <strong>Tip:</strong> To add your own model, copy its folder onto the workstation under <span className="help-code">/data/models/</span>, press <strong>Rescan</strong>, then register it.
+            <strong>Tip:</strong> To use your own model with vLLM, copy its folder (Hugging Face format) onto the workstation under <span className="help-code">/data/models/vllm/</span>. When the copy has finished, press <strong>Rescan</strong> on the Models page.
           </div>
         </div>
       </Panel>
@@ -29,7 +29,7 @@ export function HelpResources() {
       <Panel title="Datasets Tab">
         <div className="help-body">
           <div className="help-warn">
-            <strong>Not available yet:</strong> this tab cannot list datasets, and there is no upload endpoint, so dropping or choosing a file ends in an error. Copy datasets onto the workstation instead: the text LoRA file to <span className="help-code">/data/datasets/text/formatted/train.jsonl</span>, image LoRA images to a folder such as <span className="help-code">/data/datasets/images/tagged/10_myconcept/</span> (see Help → Training).
+            <strong>Not available yet:</strong> this tab cannot list datasets, and the web UI cannot upload them. Copy datasets onto the workstation: the text LoRA file to <span className="help-code">/data/datasets/text/formatted/train.jsonl</span>, image LoRA images to a folder such as <span className="help-code">/data/datasets/images/tagged/10_myconcept/</span> (see Help → Training).
           </div>
           <h3 style={{marginTop: 10}}>Dataset format for text LoRA</h3>
           <p>Axolotl expects JSONL with one JSON object per line. Recommended format (instruction tuning):</p>
@@ -47,7 +47,7 @@ export function HelpResources() {
 
       <Panel title="Vectors Tab">
         <div className="help-body">
-          <p>Lists the collections in the Qdrant vector database, with the number of points and the vector dimension of each. <strong>Delete</strong> drops a collection and all its points after you type its name; it needs the admin role when API enforcement is on. The re-embed button does not work yet: the backend has no endpoint for it.</p>
+          <p>Lists the collections in the Qdrant vector database, with the number of points and the vector dimension of each. <strong>Delete</strong> drops a collection and all its points after you type its name; it needs the admin role when API enforcement is on.</p>
           <p>Collections are typically created by external applications (n8n, Dify, custom code) that use Qdrant for RAG (retrieval-augmented generation). This tab does not create collections or browse their vectors.</p>
         </div>
       </Panel>

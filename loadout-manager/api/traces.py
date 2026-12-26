@@ -2,7 +2,9 @@
 
 import logging
 import os
-from typing import Dict, Optional
+import re
+from datetime import date
+from typing import Callable, Dict, List, Optional, Tuple
 import httpx
 from fastapi import APIRouter, HTTPException, Query
 
@@ -11,6 +13,7 @@ try:
 except ImportError:
     from ..config import LANGFUSE_URL
 
+from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE (docker/.env, written by the Settings page)
 from .envfile import read_env
 from .errors import unavailable
@@ -27,6 +30,31 @@ LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "")
 LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 
 _TIMEOUT = 10.0
+
+# The latency filters are applied here, so matches are looked for
+# across Langfuse's pages: this many traces per request (the most Langfuse
+# takes), at most this many requests per answer (2000 traces, newest first).
+SCAN_PAGE_SIZE = 100
+MAX_SCAN_PAGES = 20
+
+# Refused, not passed on or ignored: Langfuse has no such query parameter and
+# drops it without an error, and its traces have no such field.
+_NO_SUCH_FILTER = (
+    "The model and status filters are not supported: Langfuse's traces have neither. "
+    "Filter with name=<the exact trace name> instead."
+)
+
+# Langfuse 2.95.11's fromTimestamp and toTimestamp are
+# z.string().datetime({ offset: true }) of zod 3.23.8, the version it locks. This
+# is that pattern; date.fromisoformat checks the day (and refuses year 0000,
+# which Langfuse's database does).
+_DATETIME = re.compile(
+    r"\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})",
+    re.ASCII)
+_DATETIME_HELP = (
+    "must be a full date and time with an offset, such as 2026-06-01T00:00:00Z or "
+    "2026-06-01T00:00:00+02:00 (in a URL, write + as %2B)"
+)
 
 _KEYS_HELP = (
     "set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY in docker/.env "
@@ -60,70 +88,173 @@ def _langfuse_auth():
     return None
 
 
+def _read_page(resp: httpx.Response):
+    """(traces, meta) of Langfuse's answer. 503 when it is not a page of traces:
+    a start-up or proxy page, or JSON of another shape."""
+    try:
+        body = resp.json()
+    except (ValueError, RecursionError):
+        body = None
+    traces = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(traces, list) or not all(isinstance(t, dict) for t in traces):
+        # Not the body itself: traces hold prompts.
+        logger.error("Langfuse at %s answered 200 without a list of traces", LANGFUSE_URL)
+        raise unavailable(
+            "Langfuse did not answer with a list of traces; it may still be starting, "
+            "check the langfuse container"
+        )
+    meta = body.get("meta")
+    return traces, meta if isinstance(meta, dict) else {}
+
+
+def _is_datetime(value: str) -> bool:
+    if not _DATETIME.fullmatch(value):
+        return False
+    try:
+        date.fromisoformat(value[:10])      # not 2026-02-30
+    except ValueError:
+        return False
+    return True
+
+
+def _latency(trace: Dict) -> float:
+    value = trace.get("latency")
+    return value if isinstance(value, (int, float)) else 0
+
+
+async def _get_page(client: httpx.AsyncClient, params: Dict, auth):
+    resp = await client.get(f"{LANGFUSE_URL}/api/public/traces", params=params, auth=auth)
+    if resp.status_code == 401:
+        raise unavailable(f"Langfuse rejected the API keys (401): {_KEYS_HELP}")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Langfuse returned {resp.status_code}")
+    return _read_page(resp)
+
+
+async def _scan(client: httpx.AsyncClient, params: Dict, auth,
+                matches: Callable[[Dict], bool], wanted: int,
+                first: int = 1) -> Tuple[List[Dict], bool, Dict]:
+    """(found, complete, meta): the matching traces of Langfuse's pages from page
+    `first` on, until there are `wanted` of them, Langfuse has no more, or
+    MAX_SCAN_PAGES were read. complete is True when Langfuse had no more, so
+    `found` is every match from there. meta is that of the last page read."""
+    found: List[Dict] = []
+    seen = set()
+    for number in range(first, first + MAX_SCAN_PAGES):
+        traces, meta = await _get_page(
+            client, {**params, "page": number, "limit": SCAN_PAGE_SIZE}, auth)
+        for trace in traces:
+            # A trace logged during the scan pushes older ones to the next page.
+            key = trace.get("id")
+            if isinstance(key, str):
+                if key in seen:
+                    continue
+                seen.add(key)
+            if matches(trace):
+                found.append(trace)
+        pages = meta.get("totalPages")
+        last = number >= pages if isinstance(pages, int) else len(traces) < SCAN_PAGE_SIZE
+        if last or not traces:
+            return found, True, meta
+        if len(found) >= wanted:
+            break
+    return found, False, meta
+
+
 @router.get("/traces")
 async def get_traces(
-    model: Optional[str] = None,
+    name: Optional[str] = Query(default=None, max_length=limits.MAX_SEARCH_TEXT,
+                                description="Only traces of exactly this name"),
     min_latency: Optional[float] = None,
     max_latency: Optional[float] = None,
-    start_date: Optional[str] = Query(default=None, description="ISO8601 date, e.g. 2026-06-01"),
-    end_date: Optional[str] = Query(default=None, description="ISO8601 date, e.g. 2026-06-06"),
-    status: Optional[str] = Query(default=None, description="Filter by status: success | error"),
+    start_date: Optional[str] = Query(
+        default=None, max_length=limits.MAX_ID,
+        description="Traces from this time on: ISO8601 date and time with offset, "
+                    "e.g. 2026-06-01T00:00:00Z"),
+    end_date: Optional[str] = Query(
+        default=None, max_length=limits.MAX_ID,
+        description="Traces before this time: ISO8601 date and time with offset, "
+                    "e.g. 2026-06-07T00:00:00+02:00"),
+    model: Optional[str] = Query(default=None, max_length=limits.MAX_SEARCH_TEXT,
+                                 deprecated=True, description="Not supported (400): use name"),
+    status: Optional[str] = Query(default=None, max_length=limits.MAX_ID,
+                                  deprecated=True, description="Not supported (400)"),
     limit: int = Query(default=50, ge=1, le=500),
     page: int = Query(default=1, ge=1),
 ) -> Dict:
     """
-    Get LLM traces from Langfuse with server-side filtering.
-    All filter params are pushed to the Langfuse API directly — not post-filtered.
+    Get LLM traces from Langfuse, newest first.
+
+    name (the whole name, case-sensitive) and the dates are sent to Langfuse,
+    which then does the paging and the count (a limit above 100, the most it
+    takes, is read as several of its pages). min_latency (above 0) and
+    max_latency are applied here: Langfuse's pages are read until page `page`
+    of the matches is full, at most MAX_SCAN_PAGES of them. total counts the
+    matches; with total_is_lower_bound true the scan stopped early and there may
+    be more.
 
     503 {"detail": {"message": ...}} when Langfuse cannot be queried (no API
-    keys, keys rejected, unreachable); until #289 that was 200
-    {"available": false, "reason": ...}.
+    keys, keys rejected, unreachable, or an answer that is not a list of
+    traces); until #289 that was 200 {"available": false, "reason": ...}.
+
+    400 for model or status, and for a start_date or end_date that is not a
+    full date and time with offset (a plain date was a 502). An empty value asks
+    for no filter and is accepted: a panel loaded before name replaced model
+    sends model= with every request.
     """
+    if model or status:
+        raise HTTPException(status_code=400, detail=_NO_SUCH_FILTER)
+    for field, value in (("start_date", start_date), ("end_date", end_date)):
+        if value and not _is_datetime(value):
+            raise HTTPException(status_code=400, detail=f"{field} {_DATETIME_HELP}")
     auth = _langfuse_auth()
     if auth is None:
         raise unavailable(f"Langfuse API keys are not configured: {_KEYS_HELP}")
 
-    params: Dict = {"limit": limit, "page": page}
+    params: Dict = {}
 
-    if model:
-        params["model"] = model
+    if name:
+        params["name"] = name
     if start_date:
         params["fromTimestamp"] = start_date
     if end_date:
         params["toTimestamp"] = end_date
 
+    # The UI sends min_latency=0 by default, which every trace passes.
+    floor = None if min_latency is not None and min_latency <= 0 else min_latency
+
+    def matches(trace: Dict) -> bool:
+        return ((floor is None or _latency(trace) >= floor)
+                and (max_latency is None or _latency(trace) <= max_latency))
+
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            resp = await client.get(
-                f"{LANGFUSE_URL}/api/public/traces",
-                params=params,
-                auth=auth,
-            )
-            if resp.status_code == 401:
-                raise unavailable(f"Langfuse rejected the API keys (401): {_KEYS_HELP}")
-            if resp.status_code != 200:
-                raise HTTPException(status_code=502, detail=f"Langfuse returned {resp.status_code}")
-
-            data = resp.json()
-            traces = data.get("data", [])
-
-            # Apply latency filters — not a native Langfuse query param
-            if min_latency is not None:
-                traces = [t for t in traces if (t.get("latency") or 0) >= min_latency]
-            if max_latency is not None:
-                traces = [t for t in traces if (t.get("latency") or 0) <= max_latency]
-            if status:
-                traces = [t for t in traces if t.get("status", "").lower() == status.lower()]
+            if floor is None and max_latency is None:
+                if limit <= SCAN_PAGE_SIZE:
+                    traces, meta = await _get_page(
+                        client, {**params, "limit": limit, "page": page}, auth)
+                else:
+                    # Start at the Langfuse page that holds this page's first trace.
+                    before, skip = divmod((page - 1) * limit, SCAN_PAGE_SIZE)
+                    found, _, meta = await _scan(client, params, auth, matches,
+                                                 skip + limit, first=before + 1)
+                    traces = found[skip:skip + limit]
+                total, lower_bound = meta.get("totalItems"), False
+            else:
+                found, complete, _ = await _scan(client, params, auth, matches, page * limit)
+                traces = found[(page - 1) * limit:page * limit]
+                total, lower_bound = len(found), not complete
 
             return {
                 "available": True,
                 "traces": traces,
                 "count": len(traces),
-                "total": data.get("meta", {}).get("totalItems"),
+                "total": total,
+                "total_is_lower_bound": lower_bound,
                 "page": page,
-                "filters": {k: v for k, v in {"model": model, "min_latency": min_latency,
+                "filters": {k: v for k, v in {"name": name, "min_latency": min_latency,
                             "max_latency": max_latency, "start_date": start_date,
-                            "end_date": end_date, "status": status}.items() if v is not None},
+                            "end_date": end_date}.items() if v is not None},
             }
     except HTTPException:
         raise

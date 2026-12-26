@@ -9,8 +9,12 @@ Run everything by hand as `kasemo`, on the host. Run `git` and the repo scripts
 **without** `sudo` unless a command shows it.
 
 The commands were checked against the code at `5ab203c`. The host facts come from
-an earlier read-only check and were not re-checked: step 0 does that. None of
-the steps has been run on this host.
+an earlier read-only check and were not re-checked: step 0 does that.
+
+**Steps 0 to 14 are done on this host: do not run them again.** A
+[read-only host check on 2026-12-25 at 16:30 UTC](https://github.com/kovati-project/beta-forge-workstation/issues/75#issuecomment-8071143693)
+found it at `5ab203c`, with the browser account checks still open and steps 16 to 20
+not run.
 
 **After step 14**, continue with [the next deploy](adapress-next-deploy.md): it combines
 steps 15 to 20 with the update to current `main`.
@@ -515,7 +519,8 @@ Expect:
 - `NOT-IN-REPO` only for an `openhands-overseer` container, if you have one;
 - missing keys only for optional settings.
 
-**Stop** on any `MISMATCH`, or an unexpected `NOT-IN-REPO`. A `MISMATCH` is fixed
+**Stop** on any `MISMATCH`, `NOT-CHECKED` (an older script prints
+`warning: ... does not render` instead) or unexpected `NOT-IN-REPO`. A `MISMATCH` is fixed
 by `docker rm -f <container>` if you know what it is; then run the check again.
 Otherwise [abort](#if-you-stop-between-steps-3-and-9).
 
@@ -684,12 +689,22 @@ Rollback: set `authentik_host` back.
 ## 12. Databases `[DATA]` `[IRREVERSIBLE]`
 
 Recreating them moves them to pinned images with healthchecks. Do them one at a
-time and check each.
+time and check each. Each one is stopped first with 60 s to shut down cleanly: the
+old containers have only 10 s.
+
+If a recreate fails after its `docker stop` (wrong directory, a missing variable, a failed
+pull), that service stays down. `docker start <container>` brings the old container back, or
+starts the new one if compose had already made it (check `docker logs <container>`). If it
+was the old one, the container has not been recreated yet: fix the error and run the line again. If
+there is no such container, it was removed, or `docker ps -a` shows it as `<hash>_<container>`;
+its data is kept outside it. Fix the error, then run only the part of the line after `&&`,
+with any variable set there (`QDRANT_TAG=...` below). **Not after the Qdrant rollback at the
+end of this step**, which has its own advice.
 
 ```bash
-docker compose -f docker/compose.storage.yml up -d --no-deps postgres
-docker compose -f docker/compose.auth.yml    up -d --no-deps postgres
-docker compose -f docker/compose.agentic.yml up -d --no-deps dify-db
+docker stop -t 60 postgres && docker compose -f docker/compose.storage.yml up -d --no-deps postgres
+docker stop -t 60 authentik-postgres && docker compose -f docker/compose.auth.yml up -d --no-deps postgres
+docker stop -t 60 dify-db && docker compose -f docker/compose.agentic.yml up -d --no-deps dify-db
 sleep 30
 docker inspect postgres authentik-postgres dify-db --format '{{.Name}} {{.Config.Image}} {{.State.Health.Status}}'
 ```
@@ -713,7 +728,7 @@ Expect: both `1.18.x` and equal, and the collections from
 
 ```bash
 if [[ $now == 1.18.* ]]; then
-  QDRANT_TAG=v1.19.2-unprivileged docker compose -f docker/compose.storage.yml up -d qdrant
+  docker stop -t 60 qdrant && QDRANT_TAG=v1.19.2-unprivileged docker compose -f docker/compose.storage.yml up -d qdrant
 else
   echo "STOP: Qdrant is $now"
 fi
@@ -726,7 +741,7 @@ docker logs qdrant 2>&1 | grep -iE 'error|panic' | tail -5
 Expect: 1.19.2, `healthy`, the same four collections. **Only then:**
 
 ```bash
-docker compose -f docker/compose.storage.yml up -d qdrant
+docker stop -t 60 qdrant && docker compose -f docker/compose.storage.yml up -d qdrant
 sleep 30
 curl -s localhost:6333/; echo; curl -s localhost:6333/collections; echo
 ```
@@ -736,10 +751,13 @@ Expect: 1.20.2, same collections.
 Rollback, to the version you recorded. `restore` must be defined in the current
 shell: paste its definition from [Rollback](#rollback), step 2, first (again in
 every new shell). The commands are chained, so Qdrant starts only if the restore
-worked:
+worked. If a step fails, **do not `docker start qdrant`**: the old container runs the newer
+version, which may upgrade the restored data one-way, or find the volume incomplete if the
+restore failed halfway. Fix the error, then repeat the step that failed: the whole block if
+it was the restore, only from `QDRANT_TAG=` on if it was the `up -d`.
 
 ```bash
-docker stop qdrant && restore qdrant \
+docker stop -t 60 qdrant && restore qdrant \
   && QDRANT_TAG="v$(cat "$BK/qdrant-version")-unprivileged" \
      docker compose -f docker/compose.storage.yml up -d qdrant
 ```
@@ -808,8 +826,8 @@ OpenHands' saved settings win over the environment for the model and base URL, a
 `deploy-phase11.sh` overwrites them, including a choice made on its Settings page.
 
 - If the script cannot read `GET /api/settings` after its wait, it skips the sync
-  without a message. If the `settings.json` check below shows old values, run
-  `bash scripts/deploy-phase11.sh` again.
+  with a warning (older versions: without a message). If the `settings.json` check
+  below shows old values, run `bash scripts/deploy-phase11.sh` again.
 - With `openhands` in `DISABLED_SERVICES`, the script does not start OpenHands and
   skips the sync entirely.
 
@@ -1233,7 +1251,7 @@ to read, hence the `chmod`:
   docker volume inspect ai-storage_postgres-data >/dev/null
   test ! -e "$BK/postgres-before-restore.tar.gz"   # never overwrite an earlier copy
   docker stop langfuse 2>/dev/null || true
-  docker stop postgres
+  docker stop -t 60 postgres
   docker run --rm -v ai-storage_postgres-data:/s:ro -v "$BK":/b alpine tar czf /b/postgres-before-restore.tar.gz -C /s .
   docker rm postgres
   docker volume rm ai-storage_postgres-data
@@ -1255,7 +1273,7 @@ counts postgres admin | diff - "$BK/postgres-counts.txt"
   dump="$BK/run2b/authentik-db-dump.sql.gz"
   gunzip -c "$dump" | tail -n 10 | grep -c 'database cluster dump complete' >/dev/null
   sudo test ! -e /data/authentik/postgres.before-restore
-  docker stop authentik authentik-worker authentik-postgres
+  docker stop -t 60 authentik authentik-worker authentik-postgres
   docker rm authentik-postgres
   sudo mv /data/authentik/postgres /data/authentik/postgres.before-restore
   sudo install -d -m 700 /data/authentik/postgres

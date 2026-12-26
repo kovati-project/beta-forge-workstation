@@ -5,7 +5,7 @@ import logging
 from typing import Callable, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 try:
     from config import COMPOSE_FILES, CONFIG_SCHEMA, CONFIG_SCHEMA_MAP, SERVICE_PROFILES
@@ -13,6 +13,7 @@ except ImportError:
     from ..config import COMPOSE_FILES, CONFIG_SCHEMA, CONFIG_SCHEMA_MAP, SERVICE_PROFILES
 
 from . import access as api_access
+from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE
 from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal, read_env,
                       reference_line, set_env_values)
@@ -31,7 +32,7 @@ ALLOWED_VALUES = {
 
 
 class UpdateConfigRequest(BaseModel):
-    value: str
+    value: str = Field(max_length=limits.MAX_SETTING_VALUE)
 
 
 def _compose_file(service: str):

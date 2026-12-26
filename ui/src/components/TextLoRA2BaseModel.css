@@ -19,7 +19,7 @@
 .model-select {
   width: 100%;
   background-color: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 4px;
   padding: 10px 12px;
   font-size: var(--fs-base);
@@ -35,13 +35,12 @@
 }
 
 .model-select:hover {
-  border-color: var(--border2);
+  border-color: var(--text3);
 }
 
 .model-select:focus {
   outline: none;
   border-color: var(--cyan);
-  box-shadow: 0 0 0 1px var(--cyan-dim);
 }
 
 .model-info {
@@ -72,7 +71,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 12px 14px;
-  background: var(--amber-dim);
+  background: var(--amber-a10);
   border: 1px solid var(--amber);
   border-radius: 6px;
 }

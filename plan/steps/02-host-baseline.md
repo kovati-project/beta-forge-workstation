@@ -153,7 +153,7 @@ NCCL_MIN_NCHANNELS=4
 EOF
 
 # Docker daemon settings. This writes the whole file: if daemon.json already exists,
-# merge these keys into it instead (deploy-phase02.sh writes it only when it has no default-runtime)
+# merge these keys into it instead (deploy-phase02.sh does that: it adds only the missing keys)
 sudo mkdir -p /etc/docker
 cat <<EOF | sudo tee /etc/docker/daemon.json
 {

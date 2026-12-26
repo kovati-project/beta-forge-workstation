@@ -89,7 +89,7 @@ echo '{"80/tcp":[{"HostIp":"","HostPort":"80"}]}' > "$CTR/openhands.running"
 run
 check "passes"                                  says '✓ No OpenHands sandbox containers'
 check "another container is not inspected for it" \
-    bash -c '! grep -Eq "^docker inspect .*HostConfig.* openhands$" "$0"' "$LOG"
+    bash -c '! grep -Eq "^docker inspect .*HostConfig[.](PortBindings|NetworkMode).* openhands$" "$0"' "$LOG"
 
 echo "all bound to the bridge gateway or loopback"
 reset

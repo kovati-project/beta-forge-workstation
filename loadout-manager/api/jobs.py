@@ -17,6 +17,10 @@ logger = logging.getLogger(__name__)
 
 _tasks: Set["asyncio.Task"] = set()   # strong references: the loop keeps only weak ones
 
+# Most log lines GET /api/backup/job and /api/setup/provision/job return (``n``).
+# These runs print a few hundred; the whole output is on the job's /stream.
+MAX_DESCRIBE_LINES = 5000
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -55,6 +59,8 @@ class Job:
         self.add(line)
 
     def describe(self, n: int = 200) -> Dict:
+        """Status and the last ``n`` lines; the routes bound ``n`` to
+        0..MAX_DESCRIBE_LINES."""
         return {
             "status": self.status,
             "started": self.started,

@@ -1,6 +1,8 @@
 import { useState } from 'react';
+import { flushSync } from 'react-dom';
 import { getConfig, updateConfig } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
+import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
@@ -11,12 +13,12 @@ import './ConfigSection.css';
 
 // Batch jobs (BATCH_SERVICES in loadout-manager/config.py): a stopped one is not
 // recreated, so that its log is kept.
-const TRAINING_JOBS = ['axolotl', 'unsloth'];
+const TRAINING_JOBS = ['axolotl'];
 const trainingJobs = (affects) => affects.filter((s) => TRAINING_JOBS.includes(s)).join(', ');
 
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
   const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null);
@@ -52,10 +54,17 @@ export function ConfigSection({ isAppliance }) {
     setError(null);
   }
 
-  function cancelEdit() {
-    setEditing(null);
-    setDraft('');
-    setShowValue(false);
+  // Closing the editor takes its field and Cancel off the page, and the keyboard
+  // focus with them: it goes to the row's Edit button. Focus moved out of the row
+  // while a save ran is left alone.
+  function closeEditor() {
+    const row = document.activeElement?.closest('.config-entry.editing');
+    flushSync(() => {
+      setEditing(null);
+      setDraft('');
+      setShowValue(false);
+    });
+    row?.querySelector('.edit-btn')?.focus();
   }
 
   // A sensitive value is never sent to the browser, so the draft starts empty:
@@ -66,7 +75,7 @@ export function ConfigSection({ isAppliance }) {
 
   async function handleSave(entry) {
     const { key } = entry;
-    // Enter reaches this while the Save button is disabled.
+    // Enter in the field reaches this while the Save button is busy or disabled.
     if (saving !== null || !canSave(entry)) return;
     const jobs = trainingJobs(entry.affects || []);
     if (entry.affects?.length > 0
@@ -85,14 +94,18 @@ export function ConfigSection({ isAppliance }) {
       await updateConfig(key, draft);
       setSaved(key);
       setTimeout(() => setSaved(null), 2000);
-      setEditing(null);
-      setDraft('');
+      closeEditor();
       // Refresh to update value_set indicator
       await reloadAndTell();
     } catch (err) {
       const refused = busyText(err);
-      if (refused) setBusy(refused);
-      else setError(`Failed to save ${key}: ${err.message}`);
+      if (refused) {
+        setBusy(refused);
+        notifyIfGone(`${key} was not saved. ${refused}`, { kind: 'warning' });
+      } else {
+        setError(`Failed to save ${key}: ${err.message}`);
+        notifyIfGone(`Failed to save ${key}: ${err.message}`, { kind: 'error' });
+      }
     } finally {
       setSaving(null);
     }
@@ -175,8 +188,13 @@ export function ConfigSection({ isAppliance }) {
                               placeholder={entry.sensitive ? 'Enter new value...' : 'Enter value...'}
                               autoFocus
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleSave(entry);
-                                if (e.key === 'Escape' && !isSaving) cancelEdit();
+                                if (e.key === 'Enter') {
+                                  // Or the same key press reaches the Cancel button of the
+                                  // question handleSave asks, and answers it "no".
+                                  e.preventDefault();
+                                  handleSave(entry);
+                                }
+                                if (e.key === 'Escape' && !isSaving) closeEditor();
                               }}
                             />
                             {entry.sensitive && (
@@ -210,31 +228,35 @@ export function ConfigSection({ isAppliance }) {
                     <td className="config-actions">
                       {isEditing ? (
                         <>
-                          <button
+                          <BusyButton
                             className="save-btn"
                             onClick={() => handleSave(entry)}
-                            disabled={isSaving || !canSave(entry)}
+                            busy={isSaving}
+                            disabled={!canSave(entry)}
                             title={canSave(entry) ? undefined : 'Type a new value first'}
                           >
                             {isSaving ? 'Saving...' : 'Save'}
-                          </button>
+                          </BusyButton>
                           <button
                             className="cancel-btn"
-                            onClick={cancelEdit}
+                            onClick={closeEditor}
                             disabled={isSaving}
                           >
                             Cancel
                           </button>
                         </>
                       ) : (
-                        <button
+                        // The same component as Save, so it is the same element and keeps
+                        // the focus when the editor closes, while the list still reloads.
+                        <BusyButton
                           className="edit-btn"
                           onClick={() => startEdit(entry)}
+                          busy={isSaving}
                           disabled={editing !== null || saving !== null}
                           title="Edit value"
                         >
                           {wasSaved ? 'Saved' : 'Edit'}
-                        </button>
+                        </BusyButton>
                       )}
                     </td>
                   </tr>

@@ -49,11 +49,9 @@ def test_an_unresolvable_static_path_stays_protected(access, monkeypatch, tmp_pa
     assert access.is_protected("GET", "/a\x00b") is True
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "access._setting() treats an unreadable docker/.env like an absent key, so "
-    "LOADOUT_REQUIRE_AUTH=true set only there reads as false and the API opens. "
-    "Refusing instead can lock the operator out: owner decision."))
 def test_auth_stays_on_when_the_env_file_cannot_be_read(access, monkeypatch):
+    # never read since start; tests/test_env_unavailable.py has the other cases
+    monkeypatch.setattr(access, "_last_read", None)
     monkeypatch.setattr(access, "_env_file_values", _raise(PermissionError("docker/.env")))
     assert access.require_auth_enabled() is True
 

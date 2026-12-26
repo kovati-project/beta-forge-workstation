@@ -54,6 +54,17 @@ log_warn()  { warn "$*"; }
 log_error() { echo -e "  ${RED}✗${NC} $*" >&2; }
 # shellcheck source=lib/nvidia-driver.sh
 source "$REPO_ROOT/scripts/lib/nvidia-driver.sh"
+# shellcheck source=lib/docker-logs.sh
+source "$REPO_ROOT/scripts/lib/docker-logs.sh"
+
+# Temporary download files, removed however the script ends.
+PARTIAL=""
+KEYRING_DIR=""
+remove_downloads() {
+  [[ -z "$KEYRING_DIR" ]] || rm -rf "$KEYRING_DIR"
+  [[ -z "$PARTIAL" ]] || sudo rm -f "$PARTIAL"
+}
+trap remove_downloads EXIT
 
 echo "╔══════════════════════════════════════════════════╗"
 echo "║        Phase 02 — Host OS & Driver Baseline      ║"
@@ -132,12 +143,15 @@ sudo update-initramfs -u -q
 ok "Nouveau blacklisted"
 
 # NVIDIA CUDA repo keyring
+# Downloaded into a private temporary folder. Reading the whole archive fails on
+# a cut-off download.
 KEYRING_DEB="cuda-keyring_1.1-1_all.deb"
-if [[ ! -f "/tmp/$KEYRING_DEB" ]]; then
-  wget -q -O "/tmp/$KEYRING_DEB" \
-    "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/$KEYRING_DEB"
-fi
-sudo dpkg -i "/tmp/$KEYRING_DEB"
+KEYRING_DIR=$(mktemp -d)
+wget -q -O "$KEYRING_DIR/$KEYRING_DEB" \
+  "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/$KEYRING_DEB" \
+  && dpkg-deb --fsys-tarfile "$KEYRING_DIR/$KEYRING_DEB" >/dev/null \
+  || fail "Could not download $KEYRING_DEB (failed or incomplete). Run this again"
+sudo dpkg -i "$KEYRING_DIR/$KEYRING_DEB"
 sudo apt-get update -q
 ok "NVIDIA CUDA repo added"
 
@@ -218,10 +232,17 @@ else
   ok "$USER already in docker group"
 fi
 
-# NVIDIA Container Toolkit (--yes: a run that was cut off may have left the keyring)
+# NVIDIA Container Toolkit
 if ! dpkg -l nvidia-container-toolkit &>/dev/null; then
+  # The keyring is replaced only by a complete one (--yes: mktemp made the file).
+  TOOLKIT_KEYRING=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+  PARTIAL=$(sudo mktemp "$TOOLKIT_KEYRING.XXXXXX")
   curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/gpgkey \
-    | sudo gpg --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+    | sudo gpg --yes --dearmor -o "$PARTIAL" \
+    || fail "Could not download the NVIDIA Container Toolkit key. Run this again"
+  sudo chmod 0644 "$PARTIAL"   # mktemp makes it 0600, and apt reads it as _apt
+  sudo mv -f "$PARTIAL" "$TOOLKIT_KEYRING"
+  PARTIAL=""
   curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
     | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
     | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list > /dev/null
@@ -252,30 +273,41 @@ NCCL_MIN_NCHANNELS=4
 EOF
 ok "NCCL config written to /etc/nccl/nccl.conf"
 
-# Write Docker daemon.json (merge-safe: only write if not already present)
+# Docker daemon.json: add the nvidia default runtime and the log size limit. The
+# toolkit setup above has already created the file, and the owner may have settings
+# of their own in it, so missing keys are added and nothing else is changed.
 DAEMON_JSON=/etc/docker/daemon.json
-if [[ ! -f "$DAEMON_JSON" ]] || ! grep -q '"default-runtime"' "$DAEMON_JSON"; then
-  sudo mkdir -p /etc/docker
-  sudo tee "$DAEMON_JSON" > /dev/null <<'EOF'
-{
-  "default-runtime": "nvidia",
-  "runtimes": {
-    "nvidia": {
-      "path": "nvidia-container-runtime",
-      "runtimeArgs": []
-    }
-  },
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "100m",
-    "max-file": "3"
-  }
-}
-EOF
-  sudo systemctl restart docker
-  ok "Docker daemon.json written"
-else
+DAEMON_OLD=""
+if sudo test -f "$DAEMON_JSON"; then
+  DAEMON_OLD=$(sudo cat "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
+fi
+MERGE_RC=0
+DAEMON_NEW=$(docker_daemon_merge "$DAEMON_OLD") || MERGE_RC=$?
+if [[ $MERGE_RC -eq 3 ]]; then
   ok "Docker daemon.json already configured"
+elif [[ $MERGE_RC -ne 0 ]]; then
+  fail "$DAEMON_JSON is not valid, so it was left as it is. Correct it and run this again"
+else
+  sudo mkdir -p /etc/docker
+  DAEMON_BACKUP=""
+  if [[ -n "$DAEMON_OLD" ]]; then
+    DAEMON_BACKUP="$DAEMON_JSON.bak-$(date +%Y%m%d-%H%M%S)"
+    sudo cp -p "$DAEMON_JSON" "$DAEMON_BACKUP"
+  fi
+  sudo tee "$DAEMON_JSON" > /dev/null <<< "$DAEMON_NEW"
+  if ! sudo systemctl restart docker; then
+    if [[ -n "$DAEMON_BACKUP" ]]; then sudo cp -p "$DAEMON_BACKUP" "$DAEMON_JSON"
+    else sudo rm -f "$DAEMON_JSON"; fi
+    # systemd refuses more starts after several quick failures.
+    sudo systemctl reset-failed docker || true
+    sudo systemctl restart docker || true
+    fail "Docker did not start with the new $DAEMON_JSON, so the old one was put back. See: journalctl -u docker"
+  fi
+  ok "Docker daemon.json written${DAEMON_BACKUP:+ (previous version: $DAEMON_BACKUP)}"
+fi
+if NO_LIMIT=$(containers_without_log_limit) && [[ -n "$NO_LIMIT" ]]; then
+  warn "$(wc -l <<< "$NO_LIMIT") container(s) have no log size limit. They get it when they are created again:"
+  warn "  $(paste -sd' ' <<< "$NO_LIMIT")"
 fi
 
 # ── Step 7: NVLink validation script ─────────────────────────────────────────

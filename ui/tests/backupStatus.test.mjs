@@ -3,7 +3,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { backupProblems, backupResultNotice, backupState } from '../src/utils/backupStatus.js';
+import {
+  backupProblems, backupResultNotice, backupState, historyRequest, historyView, HISTORY_MAX,
+} from '../src/utils/backupStatus.js';
 
 test('a clean success is a success', () => {
   const s = backupState({ status: 'success', failed: [], skipped: [] });
@@ -110,4 +112,12 @@ test('backup health: an age just over the limit does not read as the limit', () 
 test('an unreadable run is its own state, never a success', () => {
   assert.equal(backupState({ status: 'unreadable' }).kind, 'unreadable');
   assert.equal(backupResultNotice({ status: 'unreadable' }).tone, 'warn');
+});
+
+test('at the most the API lists, nothing more is asked for and a full answer is not called "all"', () => {
+  assert.equal(historyRequest(HISTORY_MAX - 10), HISTORY_MAX - 9);
+  assert.equal(historyRequest(HISTORY_MAX), HISTORY_MAX);
+  const full = historyView(Array.from({ length: HISTORY_MAX }, () => ({})), HISTORY_MAX);
+  assert.equal(full.hasMore, false);
+  assert.equal(full.heading, `History (last ${HISTORY_MAX})`);
 });

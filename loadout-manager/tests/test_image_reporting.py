@@ -9,6 +9,8 @@ What this can NOT prove: the shape of attrs on a real docker daemon.
 
 from types import SimpleNamespace
 
+import docker_fakes
+
 DIGEST = "sha256:" + "ab" * 32
 
 
@@ -22,7 +24,9 @@ def _container(name, config_image, tags, image_id=DIGEST, status="exited"):
 
 
 def _client(*containers):
-    return SimpleNamespace(containers=SimpleNamespace(list=lambda all=False, filters=None: list(containers)))
+    return SimpleNamespace(containers=SimpleNamespace(
+        list=lambda all=False, filters=None, sparse=False: docker_fakes.listed(containers, True, sparse),
+        get=lambda cid: docker_fakes.by_id(containers, cid)))
 
 
 def test_stack_images_reports_the_started_reference_not_tags0(api, monkeypatch):
@@ -45,14 +49,15 @@ def test_stack_images_reports_untagged_images(api, monkeypatch):
     assert img["image"] == ref
 
 
-def test_stack_images_keeps_containers_sharing_an_image_id_but_not_a_reference(api, monkeypatch):
+def test_stack_images_lists_every_container_also_those_sharing_an_image(api, monkeypatch):
     from api import stack
     a = _container("vllm-a", "vllm/vllm-openai:v0.23.0", ["vllm/vllm-openai:v0.23.0"])
     b = _container("vllm-b", "vllm/vllm-openai:latest", ["vllm/vllm-openai:v0.23.0"])
     dup = _container("vllm-c", "vllm/vllm-openai:v0.23.0", ["vllm/vllm-openai:v0.23.0"])
-    monkeypatch.setattr(stack, "docker_client", _client(a, b, dup))
+    # docker lists the newest first; the answer is by name, so a recreate moves no row
+    monkeypatch.setattr(stack, "docker_client", _client(dup, b, a))
     imgs = api.client.get("/api/stack/images").json()["images"]
-    assert [i["service"] for i in imgs] == ["vllm-a", "vllm-b"]
+    assert [i["service"] for i in imgs] == ["vllm-a", "vllm-b", "vllm-c"]
 
 
 def test_service_detail_reports_the_started_reference_and_image_id(api, monkeypatch):

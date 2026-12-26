@@ -3,7 +3,11 @@
 # its top), constrained to the runtime lock so both pin the same versions.
 -r requirements.in
 pytest==9.2.0
+# Coverage in CI (.github/workflows/tests.yml); settings and floor in .coveragerc.
+pytest-cov==7.1.0
 httpx>=0.27
 # anyio's pytest plugin (used for the async concurrency tests) ships with
 # starlette/fastapi's dependency tree; listed so the requirement is explicit.
 anyio>=4.0
+# Runs the tests in several processes (`python -m pytest -n 4`); CI uses it.
+pytest-xdist==3.9.0

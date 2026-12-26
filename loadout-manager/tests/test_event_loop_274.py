@@ -20,6 +20,8 @@ from types import SimpleNamespace
 import pytest
 from loop_probe import LoopProbe
 
+import docker_fakes
+
 WAIT = 5.0      # bound on a wait that only a broken build runs into
 
 
@@ -35,9 +37,12 @@ class _SlowDocker:
         self._c = list(containers)
         self.containers = self
 
-    def list(self, all=False, filters=None):
+    def list(self, all=False, filters=None, sparse=False):
         self._probe.block("docker containers.list")
-        return list(self._c)
+        return docker_fakes.listed(self._c, True, sparse)
+
+    def get(self, cid):
+        return docker_fakes.by_id(self._c, cid)
 
 
 class _HeldDocker:
@@ -50,10 +55,13 @@ class _HeldDocker:
         self.release = threading.Event()
         self.released = False
 
-    def list(self, all=False, filters=None):
+    def list(self, all=False, filters=None, sparse=False):
         self.entered.set()
         self.released = self.release.wait(WAIT)
-        return list(self._c)
+        return docker_fakes.listed(self._c, True, sparse)
+
+    def get(self, cid):
+        return docker_fakes.by_id(self._c, cid)
 
 
 # ── /status answers while /api/services is slow ──────────────────────────────
@@ -125,7 +133,7 @@ async def test_storage_summary_does_not_block_the_loop(lm, async_client, monkeyp
     for name in ("_get_minio_collections", "_get_postgres_collections",
                  "_get_filesystem_collections"):
         monkeypatch.setattr(storage, name, slow)
-    monkeypatch.setattr(storage, "_get_partitions", lambda: [])
+    monkeypatch.setattr(storage, "_get_partitions", lambda errors=None: [])
 
     async def no_qdrant(partitions):
         return []

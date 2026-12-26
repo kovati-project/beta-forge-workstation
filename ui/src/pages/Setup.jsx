@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageHeader } from '../components/PageHeader';
 import { EnvWriteBanner } from '../components/EnvWriteBanner';
+import { Btn } from '../components/Btn';
 import SetupWizard from '../components/setup/SetupWizard';
 import { setupAPI } from '../utils/setupAPI';
 import { useGpuStatus } from '../hooks/useGpuStatus';
@@ -55,13 +56,16 @@ export function Setup() {
     content = (
       <div className="setup-status setup-status-column">
         <p role="alert">Could not read the setup status: {error}</p>
-        <button onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Retry</button>
+        {/* Retry goes while it asks again: after another failure the new one takes the focus. */}
+        <Btn autoFocus={attempt > 0} onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Retry</Btn>
       </div>
     );
   } else if (isComplete === null) {
     content = (
-      <div className="setup-status">
+      <div className="setup-status" role="status">
         <div className="spinner"></div>
+        {/* The spinner alone says nothing to a screen reader, nor when motion is reduced. */}
+        <span className="visually-hidden">Checking setup status...</span>
       </div>
     );
   } else if (isComplete) {
@@ -71,7 +75,7 @@ export function Setup() {
       </div>
     );
   } else {
-    content = <SetupWizard />;
+    content = <SetupWizard opening={attempt > 0} />;
   }
 
   return (

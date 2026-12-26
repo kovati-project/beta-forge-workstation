@@ -15,9 +15,9 @@ export function HelpOperations() {
           <p>A quick-glance summary of overall system state:</p>
           <ul>
             <li><strong>Status indicator</strong> — Healthy when Docker answers and the data disk is less than 90% full; Degraded when one of those fails, and Unknown when the disk cannot be read. The reasons are listed under it.</li>
-            <li><strong>Uptime</strong> — time since the workstation last booted, shown in days, hours, and minutes</li>
-            <li><strong>Disk usage gauge</strong> — percentage of total storage consumed</li>
-            <li><strong>Last updated</strong> — when the health status was last refreshed</li>
+            <li><strong>Uptime</strong> — time since the workstation last booted, in days and hours</li>
+            <li><strong>Storage</strong> — GB used of the data disk&apos;s total, with a bar and the percentage</li>
+            <li><strong>Last Updated</strong> — when the health status was last refreshed</li>
           </ul>
         </div>
       </Panel>
@@ -62,10 +62,10 @@ export function HelpOperations() {
         <div className="help-body">
           <p>Action cards for administrative operations:</p>
           <ul>
-            <li><strong>System Backup</strong> — starts a full backup (volumes, service data, databases and configs, not model weights) and shows its output on the card.</li>
-            <li><strong>Image Update</strong> — pulls the container images and recreates the running services that changed. GPU services and databases are not recreated. OS packages and driver updates run on the host.</li>
-            <li><strong>Run Diagnostics</strong> — shortcut to the Diagnostics tab.</li>
-            <li><strong>Documentation</strong> — shortcut to the Runbook tab.</li>
+            <li><strong>System Backup</strong> — <strong>Start Backup</strong> starts a full backup to <span className="help-code">/data/backups</span> (volumes, service data, databases and configs, not model weights) and shows its output on the card.</li>
+            <li><strong>Image Update</strong> — <strong>Update Images</strong> pulls the container images and recreates the running services that changed, after you confirm. GPU services and databases are not recreated; a database with a new image or a changed definition is listed under <strong>manual update needed</strong>, with what to run on the host. OS packages and driver updates run on the host: <span className="help-code">bash scripts/update-system.sh</span>.</li>
+            <li><strong>Diagnostics</strong> — <strong>Run Diagnostics</strong> runs the checks again and opens the Diagnostics tab.</li>
+            <li><strong>Documentation</strong> — <strong>Open Runbook</strong> opens the Runbook tab.</li>
           </ul>
           <div className="help-warn">
             <strong>Warning:</strong> Image Update may restart services. Schedule it during low-activity periods. It takes no backup first: run System Backup before you update.
@@ -75,7 +75,7 @@ export function HelpOperations() {
 
       <Panel title="Logs Tab">
         <div className="help-body">
-          <p>The newest log lines of one container, with time, level and message. Choose the container under <strong>Service</strong>. For live logs use Monitor → Log Viewer.</p>
+          <p>The newest log lines of one container, with time, level and message. Choose the container under <strong>Service</strong>. For live logs use Monitor → Logs.</p>
         </div>
       </Panel>
     </div>

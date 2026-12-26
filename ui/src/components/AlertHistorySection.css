@@ -56,11 +56,25 @@
 
 .duration {
   text-align: center;
+  white-space: nowrap;
   color: var(--text2);
+}
+
+.alerts-table .last-seen {
+  white-space: normal;
+  font-size: var(--fs-2xs);
+  color: var(--text3);
 }
 
 .description {
   color: var(--text3);
   font-size: var(--fs-2xs);
+  width: 40%;
+  overflow-wrap: anywhere;
+}
+
+/* Line breaks are kept, also where the table is stacked: outweighs StackedAlerts.css. */
+table.alerts-table td.description {
+  white-space: pre-wrap;
 }
 

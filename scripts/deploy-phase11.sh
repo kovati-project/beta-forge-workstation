@@ -22,7 +22,7 @@ env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # Verify Phase 06 (Loadout Manager) is running
 echo "Checking Phase 06 (Loadout Manager)..."
-if ! curl -sf http://localhost:8800/health > /dev/null 2>&1; then
+if ! curl -sf --max-time 10 http://localhost:8800/health > /dev/null 2>&1; then
     echo "WARNING: Loadout Manager not running (optional for Phase 11)"
 else
     echo "✓ Loadout Manager running"
@@ -32,13 +32,13 @@ echo ""
 # The coding model (Qwen3.8-27B on vllm-4gpu) serves OpenHands, Continue.dev
 # and Copilot Chat; vllm-embed serves Continue's codebase embeddings.
 echo "Checking vLLM coding model (vllm-4gpu :8002) and embeddings (vllm-embed :8003)..."
-if curl -sf http://localhost:8002/v1/models 2>/dev/null | grep -q '"qwen3.8-27b"'; then
+if curl -sf --max-time 10 http://localhost:8002/v1/models 2>/dev/null | grep -q '"qwen3.8-27b"'; then
     echo "✓ vllm-4gpu serving qwen3.8-27b"
 else
     echo "WARNING: vllm-4gpu is not serving qwen3.8-27b — OpenHands will deploy but needs it at runtime:"
     echo "  docker compose -f docker/compose.inference.yml up -d vllm-4gpu vllm-embed"
 fi
-if curl -sf http://localhost:8003/v1/models 2>/dev/null | grep -q '"nomic-embed-text"'; then
+if curl -sf --max-time 10 http://localhost:8003/v1/models 2>/dev/null | grep -q '"nomic-embed-text"'; then
     echo "✓ vllm-embed serving nomic-embed-text"
 else
     echo "WARNING: vllm-embed is not serving nomic-embed-text (Continue codebase search, Open WebUI RAG)"
@@ -77,7 +77,7 @@ else
     # Wait for OpenHands to be ready
     echo "Waiting for OpenHands to initialize..."
     for i in {1..30}; do
-        if curl -sf http://localhost:3003 > /dev/null 2>&1; then
+        if curl -sf --max-time 5 http://localhost:3003 > /dev/null 2>&1; then
             break
         fi
         if [ $i -eq 30 ]; then
@@ -89,7 +89,7 @@ else
     # Verify OpenHands is responding
     echo ""
     echo "Verifying services..."
-    if curl -sf http://localhost:3003 > /dev/null 2>&1; then
+    if curl -sf --max-time 10 http://localhost:3003 > /dev/null 2>&1; then
         echo "✓ OpenHands responding on :3003"
     else
         echo "⊘ OpenHands initializing (might need more time)"
@@ -102,9 +102,13 @@ else
     # Posting without llm_api_key keeps the stored key.
     WANT_MODEL=$(docker exec openhands printenv LLM_MODEL || true)
     WANT_URL=$(docker exec openhands printenv LLM_BASE_URL || true)
+    # The settings, then a line with the HTTP status (404 until some are saved).
+    settings_rc=0
+    ANSWER=$(curl -sf --max-time 10 -w '\n%{http_code}' http://localhost:3003/api/settings) || settings_rc=$?
     if [ -z "$WANT_MODEL" ] || [ -z "$WANT_URL" ]; then
         echo "WARNING: could not read LLM_MODEL / LLM_BASE_URL from the openhands container; its saved settings were not synced"
-    elif SETTINGS=$(curl -sf http://localhost:3003/api/settings); then
+    elif [ "$settings_rc" = 0 ]; then
+        SETTINGS=${ANSWER%$'\n'*}
         BODY=$(WANT_MODEL="$WANT_MODEL" WANT_URL="$WANT_URL" python3 -c '
 import json, os, sys
 s = json.load(sys.stdin)
@@ -116,12 +120,18 @@ drop = {"llm_api_key_set", "search_api_key_set", "provider_tokens_set", "secrets
 print(json.dumps({k: v for k, v in s.items() if v is not None and k not in drop}))
 ' <<< "$SETTINGS")
         if [ -n "$BODY" ]; then
-            curl -sf -X POST http://localhost:3003/api/settings -H 'Content-Type: application/json' -d "$BODY" > /dev/null \
+            curl -sf --max-time 30 -X POST http://localhost:3003/api/settings -H 'Content-Type: application/json' -d "$BODY" > /dev/null \
                 && echo "✓ OpenHands saved settings now use $WANT_MODEL via $WANT_URL" \
                 || echo "WARNING: could not update OpenHands settings to $WANT_MODEL via $WANT_URL"
         else
             echo "✓ OpenHands saved settings already use $WANT_MODEL via $WANT_URL"
         fi
+    elif [ "${ANSWER##*$'\n'}" = 404 ]; then
+        # It starts no conversation without them, and its form offers a cloud model.
+        echo "-  OpenHands has no saved settings yet. Open it and save them once with model $WANT_MODEL"
+        echo "   and base URL $WANT_URL (under Advanced), or save anything and run this again to sync both"
+    else
+        echo "WARNING: could not read OpenHands' saved settings; they were not synced. Run this again once it answers"
     fi
 fi
 

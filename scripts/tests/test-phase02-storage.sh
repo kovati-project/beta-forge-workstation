@@ -25,7 +25,7 @@ STUB="$WORK/bin"
 DATA="$WORK/data"
 COPY="$WORK/repo"
 mkdir -p "$STUB" "$COPY/scripts/lib" "$COPY/configs/drivers" "$WORK/home"
-cp "$REPO/scripts/lib/nvidia-driver.sh" "$COPY/scripts/lib/"
+cp "$REPO"/scripts/lib/{nvidia-driver,docker-logs}.sh "$COPY/scripts/lib/"
 printf 'exit 0\n' > "$COPY/scripts/enable-gpu-persistence.sh"
 # No root check (CI may differ), and /data is the temp directory.
 # shellcheck disable=SC2016  # the pattern is the script's literal text

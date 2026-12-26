@@ -3,9 +3,8 @@
 import asyncio
 import logging
 import math
-import os
 import time
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 import httpx
 import psutil
 from fastapi import APIRouter
@@ -15,6 +14,7 @@ try:
 except ImportError:
     from ..config import PROMETHEUS_URL
 from . import runtime
+from .env_number import env_number
 from .errors import unavailable
 from .gpu import cached_gpu_telemetry
 from .log_limit import warn_occasionally
@@ -22,10 +22,36 @@ from .log_limit import warn_occasionally
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# Prime psutil's CPU counters once at import, so the first /metrics/system
-# request (interval=None, usage since the last call) reports a real value
-# instead of 0.0. Each later request reports usage since the previous one.
-psutil.cpu_percent(percpu=True)
+# One CPU reading for all clients. psutil (interval=None) measures since the
+# previous call, so a client polling a moment after another would get a few
+# milliseconds of noise: a reading this young is handed out again.
+_CPU_REUSE_SECONDS = 1.0
+# With nobody polling, "since the previous call" keeps growing and stops being
+# the current load: from this age on, take a new short sample instead.
+_CPU_STALE_SECONDS = 30.0
+_CPU_SAMPLE_SECONDS = 0.2
+_cpu_lock = asyncio.Lock()
+_cpu_reading: Optional[Tuple[float, List[float]]] = None   # (time.monotonic(), per core)
+
+
+async def _cpu_percent_per_core() -> List[float]:
+    """Per-core CPU load in percent, shared by all requests.
+
+    Covers the time since the previous reading, or a sample of
+    _CPU_SAMPLE_SECONDS for the first one and after a pause. Keep the psutil
+    calls on the event loop: psutil remembers its previous call per thread.
+    """
+    global _cpu_reading
+    async with _cpu_lock:           # requests that arrive together measure once
+        age = None if _cpu_reading is None else time.monotonic() - _cpu_reading[0]
+        if age is not None and age < _CPU_REUSE_SECONDS:
+            return _cpu_reading[1]
+        if age is None or age >= _CPU_STALE_SECONDS:
+            psutil.cpu_percent(interval=None, percpu=True)     # starts the sample
+            await asyncio.sleep(_CPU_SAMPLE_SECONDS)           # the loop keeps serving
+        cores = psutil.cpu_percent(interval=None, percpu=True)
+        _cpu_reading = (time.monotonic(), cores)
+        return cores
 
 
 def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
@@ -43,6 +69,7 @@ def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
             "utilization":   g["utilization_pct"],
             "temp":          g["temp_c"],
             "power_w":       g["power_w"],
+            "power_limit_w": g["power_limit_w"],
         }
         for g in telemetry["gpus"]
     }
@@ -75,7 +102,8 @@ async def get_gpu_metrics() -> Dict:
     # The GPUs NVML reported; when it could not be read, the slots the
     # Monitor page expects (LOADOUT_GPU_SLOTS, default 4) with null metrics.
     # A fixed range(4) hid a 5th GPU and invented slots on a smaller box (#289).
-    slots = sorted(gpus) if gpus else range(int(os.getenv("LOADOUT_GPU_SLOTS", "4")))
+    slots = sorted(gpus) if gpus else range(env_number("LOADOUT_GPU_SLOTS", 4, minimum=1,
+                                                       maximum=64, integer=True))
     for i in slots:
         g = gpus.get(i)
         if g is not None:
@@ -92,6 +120,7 @@ async def get_gpu_metrics() -> Dict:
                 "utilization":   None,
                 "temp":          None,
                 "power_w":       None,
+                "power_limit_w": None,
                 "active":        False,
             }
 
@@ -103,7 +132,17 @@ async def get_gpu_metrics() -> Dict:
 
 @router.get("/metrics/system")
 async def get_system_metrics() -> Dict:
-    """System metrics via psutil + nvml. No Prometheus dependency."""
+    """System metrics via psutil + nvml. No Prometheus dependency.
+
+    Units: `ram_used_gb`, `ram_total_gb` and `vram_used_gb` are GiB (bytes /
+    1024**3) and `storage_used_tb` is TiB (bytes / 1024**4), despite the `_gb`
+    and `_tb` in their names, which are kept because the UI and API clients read
+    them. Label them GiB and TiB when showing them.
+
+    `cpu_load_pct` and `cpu_cores` are one reading shared by all clients, at most
+    1 s old: the load since the reading before it, or over a 0.2 s sample when
+    there was none in the last 30 s.
+    """
     vm = psutil.virtual_memory()
 
     # Storage: prefer /data (mounted data volume), fall back to root
@@ -117,35 +156,20 @@ async def get_system_metrics() -> Dict:
 
     vram_used_gb = await asyncio.to_thread(_nvml_gpu_vram_used_gb)
 
-    # No sampling window: interval=None reports usage since the last call (the
-    # counters were primed at import), so the async handler never stalls the
-    # event loop. The overall load is the mean of the cores (the value
-    # psutil.cpu_percent() gives).
-    cores = [round(c, 1) for c in psutil.cpu_percent(interval=None, percpu=True)]
+    # The overall load is the mean of the same cores, so the two always agree.
+    cores = [round(c, 1) for c in await _cpu_percent_per_core()]
     cpu_load = round(sum(cores) / len(cores), 1) if cores else None
 
     return {
         "uptime_seconds":  int(time.time() - psutil.boot_time()),
         "cpu_load_pct":    cpu_load,
         "cpu_cores":       cores,         # per-core percent, for the Monitor heatmap
-        "ram_used_gb":     round(vm.used  / 1024 ** 3, 1),
-        "ram_total_gb":    round(vm.total / 1024 ** 3, 1),
+        "ram_used_gb":     round(vm.used  / 1024 ** 3, 1),   # GiB
+        "ram_total_gb":    round(vm.total / 1024 ** 3, 1),   # GiB
         "vram_used_gb":    vram_used_gb,  # GiB; None when NVML telemetry unavailable
-        "storage_used_tb": round(disk.used  / 1024 ** 4, 2),
+        "storage_used_tb": round(disk.used  / 1024 ** 4, 2),  # TiB
         "storage_used_pct": round(disk.percent, 1),
     }
-
-
-async def _prometheus_scalar(query: str) -> float:
-    try:
-        async with httpx.AsyncClient(timeout=3) as client:
-            r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query})
-            data = r.json()
-            if data.get("data", {}).get("result"):
-                return float(data["data"]["result"][0]["value"][1])
-    except Exception:
-        pass
-    return 0.0
 
 
 async def _instant_by_name(client: httpx.AsyncClient, query: str) -> Dict[str, float]:
@@ -175,6 +199,8 @@ async def get_container_metrics() -> Dict:
     known to it); it is never filled with a default. Memory is the container list's
     source: when Prometheus cannot answer, 503 {"detail": {"message": ...}} (until
     #289, 200 {"available": false, "reason": ...}).
+
+    `memory_mb` is MiB (bytes / 1024**2) despite the name.
     """
     try:
         async with httpx.AsyncClient(timeout=5) as client:
@@ -193,7 +219,9 @@ async def get_container_metrics() -> Dict:
             f"Prometheus could not be queried for container metrics ({type(e).__name__})")
 
     try:
-        states: Optional[Dict[str, Dict]] = await runtime.container_states()
+        # Only the containers Prometheus reported are looked up: inspecting
+        # every container on the host cost one Docker API call each.
+        states: Optional[Dict[str, Dict]] = await runtime.container_states(set(memory))
     except runtime.DockerUnavailable as e:
         logger.warning("Container restart counts unavailable: %s", e)
         states = None
@@ -203,7 +231,7 @@ async def get_container_metrics() -> Dict:
         st = (states or {}).get(name) or {}
         containers.append({
             "name": name,
-            "memory_mb": round(mem_bytes / 1024 ** 2, 1),
+            "memory_mb": round(mem_bytes / 1024 ** 2, 1),    # MiB
             "cpu_percent": round(cpu[name], 1) if cpu is not None and name in cpu else None,
             "restarts": st.get("restarts"),
             "oom_killed": st.get("oom_killed"),

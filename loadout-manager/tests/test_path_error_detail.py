@@ -11,6 +11,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
+from test_backup_api import _make_run
 from test_models_api import models_api  # noqa: F401
 from test_mutating_endpoints import am, GOOD_ROUTE  # noqa: F401
 
@@ -163,7 +164,7 @@ def test_restore_hint_does_not_name_the_backup_root(api):
 
 
 def test_failed_backup_delete_output_is_logged_not_returned(api, caplog):
-    (api.backups / "20261001-020000").mkdir()
+    _make_run(api, "20261001-020000")
     api.exec.on(lambda a: "rm" in a, rc=1,
                 lines=[f"rm: can't remove '/srv/{SECRET}/20261001-020000': Read-only file system"])
     with caplog.at_level(logging.ERROR, logger="api.backup"):

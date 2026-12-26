@@ -13,8 +13,9 @@
 # round-trip content and metadata. It deliberately bypasses (BACKUP_ONLY_VOLUMES)
 # compose-name volume resolution, service directories and their tar excludes,
 # the Postgres dumps and the MinIO sync, so it says nothing about those and no
-# database dump is restored here; they are covered by the stubbed
-# scripts/tests/test-backup.sh only.
+# database dump is restored here. scripts/tests/test-backup-restore-kinds.sh
+# restores the other archive kinds (service dirs, volume copies, a dump, host
+# directories, docker-env) with their MANIFEST steps.
 #
 # Only resources this script creates (brc-test-<random> volumes, one mktemp dir)
 # are ever touched; everything is removed by an EXIT trap. Needs docker + alpine.

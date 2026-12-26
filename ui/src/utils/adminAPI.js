@@ -4,6 +4,7 @@
  */
 
 import { errorDetail, formatDetail } from './apiErrors';
+import { withSaveLimit } from './saveLimit';
 
 export const adminAPI = {
   // GET /api/admin/status answers 200 {authentik: 'ready'} or 503 with
@@ -58,7 +59,12 @@ export const adminAPI = {
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      throw new Error(await errorDetail(res, `Update user: ${res.status}`));
+      const detail = (await res.json().catch(() => null))?.detail;
+      const err = new Error(formatDetail(detail) || `Update user: ${res.status}`);
+      // detail.saved: the save failed after part of it was stored (the fields are
+      // saved before the groups), so the list no longer shows what Authentik has.
+      err.partlySaved = Array.isArray(detail?.saved);
+      throw err;
     }
     return res.json();
   },
@@ -104,8 +110,8 @@ export const adminAPI = {
   },
 
   // API Key management
-  async listKeys() {
-    const res = await fetch('/api/keys');
+  async listKeys({ signal } = {}) {
+    const res = await fetch('/api/keys', { signal });
     if (!res.ok) throw new Error(await errorDetail(res, `API keys: HTTP ${res.status}`));
     return res.json();
   },
@@ -114,18 +120,24 @@ export const adminAPI = {
   async generateKey(name, scope) {
     if (!scope) throw new Error('Choose what the key may do');
     const params = new URLSearchParams({ name, scope });
-    const res = await fetch(`/api/keys/generate?${params}`, { method: 'POST' });
-    if (!res.ok) {
-      throw new Error(await errorDetail(res, `Generate key: ${res.status}`));
-    }
-    return res.json();
+    return withSaveLimit(async (signal) => {
+      const res = await fetch(`/api/keys/generate?${params}`, { method: 'POST', signal });
+      if (!res.ok) {
+        const error = new Error(await errorDetail(res, `Generate key: ${res.status}`));
+        error.status = res.status;
+        throw error;
+      }
+      return res.json();
+    });
   },
 
   async deleteKey(name) {
-    const res = await fetch(`/api/keys/${encodeURIComponent(name)}`, { method: 'DELETE' });
-    if (!res.ok) {
-      throw new Error(await errorDetail(res, `Delete key: ${res.status}`));
-    }
-    return res.json();
+    return withSaveLimit(async (signal) => {
+      const res = await fetch(`/api/keys/${encodeURIComponent(name)}`, { method: 'DELETE', signal });
+      if (!res.ok) {
+        throw new Error(await errorDetail(res, `Delete key: ${res.status}`));
+      }
+      return res.json();
+    });
   },
 };
