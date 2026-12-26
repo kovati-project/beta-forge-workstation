@@ -9,3 +9,5 @@
     and Save as of a download.
   - Run Diagnostics in Operations removes its own button, so the focus moves to
     the Diagnostics tab.
+  - A control that disappears when its action succeeds, such as Resume or the
+    Delete of a user, still loses the focus then.
