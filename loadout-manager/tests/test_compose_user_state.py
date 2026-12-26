@@ -134,14 +134,31 @@ def _fail_studio_up(lm, stderr):
 
 
 def test_activation_names_the_setup_command_for_a_missing_directory(lm):
-    """What dockerd says for such a mount; only the fixed hint reaches last_error."""
+    """What dockerd says for such a mount; only the fixed hint reaches last_error. The
+    loadout that was running comes back. Every built-in loadout with services is
+    incompatible with image-studio (/activate answers 409: stop it first), so the
+    outgoing one is a custom loadout that uses no GPU."""
+    assert lm.client.post("/loadouts", json={
+        "name": "labelling", "description": "Label Studio only",
+        "services": ["label-studio"]}).status_code == 201
+    assert lm.activate("labelling").status_code == 200
+    assert lm.state["active_profile"] == "labelling"
+    running = list(lm.state["running_services"])
+    before = len(lm.docker.starts)
     _fail_studio_up(lm, 'Error response from daemon: invalid mount config for type "bind": '
                         "bind source path does not exist: /data/comfyui/user")
     assert lm.activate("image-studio").status_code == 200
+
+    refused, restored = lm.docker.starts[before], lm.docker.starts[-1]
+    assert refused.compose_files == ["compose.studio.yml"]
+    assert restored.compose_files == ["compose.training.yml"]
+    assert restored.cmd[restored.cmd.index("-d") + 1:] == running == ["label-studio"]
+    assert lm.state["active_profile"] == "labelling"
+    assert lm.state["running_services"] == running
     error = lm.state["last_error"]
     assert "bash scripts/setup-storage-phase04.sh" in error
+    assert "Rolled back to 'labelling'" in error
     assert "invalid mount config" not in error
-    assert "image-studio" != lm.state["active_profile"]
 
 
 @pytest.mark.parametrize("stderr", [
