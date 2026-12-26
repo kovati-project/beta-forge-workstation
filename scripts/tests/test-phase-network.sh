@@ -56,8 +56,12 @@ STUB
 echo "-- fake" > "$REPO/configs/postgres/init.sql"
 mkdir -p "$DATA/models/vllm/qwen3.8-27b-fp8" "$DATA/models/hf-cache" \
     "$DATA/models/comfyui/checkpoints" "$DATA/outputs/comfyui"
-echo '{}' > "$DATA/models/vllm/qwen3.8-27b-fp8/config.json"
-echo x > "$DATA/models/vllm/qwen3.8-27b-fp8/model.safetensors"
+# a complete model: phase 03 looks for the weights that the index names, and these files
+for f in config.json tokenizer.json tokenizer_config.json chat_template.jinja preprocessor_config.json \
+    video_preprocessor_config.json layers-0.safetensors; do
+    echo '{}' > "$DATA/models/vllm/qwen3.8-27b-fp8/$f"
+done
+echo '{"weight_map": {"a": "layers-0.safetensors"}}' > "$DATA/models/vllm/qwen3.8-27b-fp8/model.safetensors.index.json"
 
 # ── stubs ────────────────────────────────────────────────────────────────────
 cat > "$WORK/bin/docker" <<'STUB'

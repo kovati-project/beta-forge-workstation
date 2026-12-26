@@ -54,8 +54,12 @@ sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase03.sh" > "$REPO/scr
 # deploy-phase04 too (#406).
 sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase04.sh" > "$REPO/scripts/deploy-phase04.sh"
 mkdir -p "$WORK/data/models/comfyui/checkpoints" "$WORK/data/outputs/comfyui"
-echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
-echo x > "$WORK/data/models/vllm/qwen3.8-27b-fp8/model.safetensors"
+# a complete model: phase 03 looks for the weights that the index names, and these files
+for f in config.json tokenizer.json tokenizer_config.json chat_template.jinja preprocessor_config.json \
+    video_preprocessor_config.json layers-0.safetensors; do
+    echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/$f"
+done
+echo '{"weight_map": {"a": "layers-0.safetensors"}}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/model.safetensors.index.json"
 mkdir -p "$WORK/data/models/hf-cache"
 ln -s qwen3.8-27b-fp8 "$WORK/data/models/vllm/large"
 for s in setup-storage.sh healthcheck.sh; do

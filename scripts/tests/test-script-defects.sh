@@ -1925,8 +1925,12 @@ for s in deploy-phase03.sh deploy-phase07.sh deploy-phase12.sh validate-phase07.
 done
 printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/setup-storage-phase07.sh"
 mkdir -p "$WORK/data/models/vllm/qwen3.8-27b-fp8" "$WORK/data/models/hf-cache" "$WORK/binph"
-echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
-echo x > "$WORK/data/models/vllm/qwen3.8-27b-fp8/model.safetensors"
+# a complete model: phase 03 looks for the weights that the index names, and these files
+for f in config.json tokenizer.json tokenizer_config.json chat_template.jinja preprocessor_config.json \
+    video_preprocessor_config.json layers-0.safetensors; do
+    echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/$f"
+done
+echo '{"weight_map": {"a": "layers-0.safetensors"}}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/model.safetensors.index.json"
 ln -sfn qwen3.8-27b-fp8 "$WORK/data/models/vllm/large"
 # curl: GET /status says no loadout is active. STUB_DOWN="8081 ..." ports never
 # answer; with STUB_SLOW=n each other port refuses its first n probes.
@@ -2027,7 +2031,12 @@ cat > "$WORK/binph/huggingface-cli" <<'EOF'
 echo "$*" >> "$HF_LOG"
 while [ $# -gt 0 ]; do [ "$1" != --local-dir ] || dir=$2; shift; done
 mkdir -p "$dir"
-for f in ${HF_GIVES:-}; do echo x > "$dir/$f"; done
+for f in ${HF_GIVES:-}; do
+    case $f in
+        *.index.json) echo '{"weight_map": {"a": "layers-0.safetensors", "b": "layers-1.safetensors"}}' ;;
+        *) echo x ;;
+    esac > "$dir/$f"
+done
 EOF
 chmod +x "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
 p3() { : > "$HF_LOG"; ph deploy-phase03.sh "$@"; }
@@ -2036,8 +2045,10 @@ model() { # model <name> <file...>: a model folder with an index that names two 
     rm -rf "$d"; mkdir -p "$d"; echo '{}' > "$d/config.json"
     echo '{"weight_map": {"a": "layers-0.safetensors", "b": "layers-1.safetensors", "c": "layers-0.safetensors"}}' \
         > "$d/model.safetensors.index.json"
-    for f in "$@"; do echo x > "$d/$f"; done
+    for f in "$@" $SMALL; do echo x > "$d/$f"; done
 }
+SMALL="tokenizer.json tokenizer_config.json chat_template.jinja preprocessor_config.json video_preprocessor_config.json"
+ALL="config.json model.safetensors.index.json layers-0.safetensors layers-1.safetensors $SMALL"
 downloads() { [ "$(grep -c '^download Qwen/Qwen3.8-27B-FP8 ' "$HF_LOG")" = "$1" ]; }
 slot_is() { [ "$(readlink "$V/large")" = "$1" ]; }
 
@@ -2054,10 +2065,17 @@ p3
 check "phase03 model: still not complete: fails"              rc_nonzero
 check "phase03 model: still not complete: starts nothing"     log_lacks 'up -d'
 rm -rf "$D"; mkdir -p "$D"; echo '{}' > "$D/config.json"
-p3 HF_GIVES="model.safetensors"
+p3 HF_GIVES="$ALL"
 check "phase03 model: only config.json: downloads"            downloads 1
+# How the real download stops: most weights are there, the index that lists them is not.
+model qwen3.8-27b-fp8 layers-0.safetensors; rm "$D/model.safetensors.index.json"
+p3 HF_GIVES="$ALL"
+check "phase03 model: weights but no index: downloads the rest" bash -c '[ "$RC" = 0 ] && [ -s "$HF_LOG" ]'
+model qwen3.8-27b-fp8 layers-0.safetensors layers-1.safetensors; rm "$D/tokenizer.json"
+p3 HF_GIVES="$ALL"
+check "phase03 model: no tokenizer: downloads the rest"       bash -c '[ "$RC" = 0 ] && [ -s "$HF_LOG" ]'
 rm -rf "$D"; rm -f "$V/large"
-p3 HF_GIVES="config.json model.safetensors"
+p3 HF_GIVES="$ALL"
 check "phase03 model: first deploy: downloads, sets the slot" bash -c '[ "$RC" = 0 ] && [ -s "$HF_LOG" ] && [ "$(readlink "$1/large")" = qwen3.8-27b-fp8 ]' _ "$V"
 touch "$D/.downloading"
 p3
@@ -2073,12 +2091,36 @@ check "phase03 slot: another model: kept"                     slot_is my-model
 check "phase03 slot: another model: says so"                  out_has 'Keeping the model you have set: .*large -> my-model'
 check "phase03 slot: another model: default not downloaded"   downloads 0
 check "phase03 slot: another model: no pair A hint for a model that is not there" bash -c '! grep -q "ln -sfn" "$WORK/out"'
+check "phase03 slot: another model: says how to load the default" out_has 'docker restart vllm-4gpu'
+bad_link() { # bad_link <description> <target>
+    ln -sfn "$2" "$V/large"
+    p3
+    check "phase03 slot: $1: stops before it starts anything" bash -c '[ "$RC" != 0 ] && ! grep -q "up -d" "$STUB_DOCKER_LOG"'
+    check "phase03 slot: $1: says why, keeps the link"        bash -c 'grep -q "vLLM cannot reach the model" "$WORK/err" && [ "$(readlink "$1/large")" = "$2" ]' _ "$V" "$2"
+}
+bad_link "absolute link" "$V/my-model"
+bad_link "link that leaves the folder and comes back" "../vllm/my-model"
+mv "$V/my-model" "$WORK/data/elsewhere-model"; ln -s "$WORK/data/elsewhere-model" "$V/registered"
+bad_link "registered model outside the folder" registered
+rm "$V/registered"; mv "$WORK/data/elsewhere-model" "$V/my-model"; ln -sfn my-model "$V/large"
+for files in "model-00001-of-00002.safetensors:in several parts" "training_args.bin:no weight files" \
+    "model.safetensors:" "pytorch_model.bin:" "params.json consolidated.safetensors:"; do
+    rm -rf "$V/my-model"; mkdir "$V/my-model"; echo '{}' > "$V/my-model/config.json"
+    for f in ${files%%:*}; do echo x > "$V/my-model/$f"; done
+    p3
+    if [ -n "${files#*:}" ]; then
+        check "phase03 slot: no index, ${files%%:*}: refused" bash -c '[ "$RC" != 0 ] && grep -q "$1" "$WORK/err"' _ "${files#*:}"
+    else
+        check "phase03 slot: no index, ${files%%:*}: accepted" rc_is 0
+    fi
+done
+model my-model layers-0.safetensors layers-1.safetensors
 rm "$V/my-model/layers-1.safetensors"
 p3
 check "phase03 slot: another model, incomplete: fails"        rc_nonzero
 check "phase03 slot: another model, incomplete: says why, keeps the slot" bash -c 'grep -q "layers-1.safetensors is missing" "$WORK/err" && [ "$(readlink "$1/large")" = my-model ]' _ "$V"
 rm -rf "$V/my-model"
-p3 HF_GIVES="config.json model.safetensors"
+p3 HF_GIVES="$ALL"
 check "phase03 slot: its model is gone: says so, uses the default" bash -c '[ "$RC" = 0 ] && grep -q "points to my-model, which does not exist" "$WORK/err" && [ "$(readlink "$1/large")" = qwen3.8-27b-fp8 ]' _ "$V"
 rm -f "$V/large"; mkdir "$V/large"; echo '{}' > "$V/large/config.json"; echo x > "$V/large/model.safetensors"
 p3
