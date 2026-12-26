@@ -8,6 +8,13 @@ on:
 permissions:
   contents: read
 
+# A new push to a PR cancels the run of its previous commit. A push to main gets a
+# group of its own (the run id), so no run on main is ever cancelled or replaced
+# while it waits: cancel-in-progress: false alone would still drop a waiting run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pytest:
     name: loadout-manager (pytest)
@@ -63,10 +70,30 @@ jobs:
           curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/$v/shellcheck-$v.linux.x86_64.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/shellcheck-$v/shellcheck" --version
           "$RUNNER_TEMP/shellcheck-$v/shellcheck" -S warning scripts/*.sh scripts/lib/*.sh scripts/tests/*.sh configs/drivers/*.sh
+      # Dockerfiles (settings in .hadolint.yaml) and workflows (.github/actionlint.yaml).
+      # Release binaries pinned by version and sha256.
+      - name: hadolint
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/hadolint" https://github.com/hadolint/hadolint/releases/download/v2.17.0/hadolint-linux-x86_64
+          echo "f6b18723466c74b16396a3d9a7018a7822592978a7246ddb6f4e2de1357706b3  $RUNNER_TEMP/hadolint" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/hadolint"
+          git ls-files -z 'Dockerfile*' '*/Dockerfile*' '*.Dockerfile' | xargs -0 "$RUNNER_TEMP/hadolint"
+      # The run: scripts are checked with the shellcheck above. actionlint skips that
+      # check without a word if the path is wrong, hence the test -x.
+      - name: actionlint
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          sc="$RUNNER_TEMP/shellcheck-v0.12.0/shellcheck"
+          test -x "$sc"
+          "$RUNNER_TEMP/actionlint" -shellcheck "$sc" -pyflakes=
       # Stub docker / mc / nvidia-smi on PATH; no daemon or GPU needed.
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
+      # scripts/check-nvlink.sh (deploy-phase02.sh runs it); nvidia-smi is a stub.
+      - run: bash scripts/tests/test-check-nvlink.sh
       - run: bash scripts/tests/test-enable-gpu-persistence.sh
       - run: bash scripts/tests/test-update-system-model-remove.sh
       # #123: update.sh / start-all.sh / deploy-phase03.sh never start a GPU
@@ -95,8 +122,12 @@ jobs:
       - run: bash scripts/tests/test-lib-gpu0-network.sh
       # Phase 07/08/13: DISABLED_SERVICES, the SSH rule check, JupyterLab, wait limits (#455).
       - run: bash scripts/tests/test-phase-leftovers.sh
+      # Phase 02 never chowns existing service data under /data; sudo is a stub.
+      - run: bash scripts/tests/test-phase02-storage.sh
       # #280: phase 06 builds the UI before the loadout-manager image.
       - run: bash scripts/tests/test-deploy-phase06-ui.sh
+      # Phase 13 gives Authentik's empty media/template dirs to uid 1000; docker and sudo are stubs.
+      - run: bash scripts/tests/test-phase13-data-owner.sh
       # #26: ingest-documents.py; standard library only, Qdrant and embeddings are stubs.
       - run: python3 scripts/tests/test_ingest_documents.py
       # deploy-phase11.sh syncs the running container's model and base URL into
@@ -109,7 +140,8 @@ jobs:
       # configs, finds a literal one and prints no value; docker is a stub.
       - run: bash scripts/tests/test-audit-hardcoded-secrets.sh
       # Release plumbing: scripts/release.sh stub test, and VERSION, ui/package.json,
-      # the lockfile and the top CHANGELOG entry must agree (docs/releasing.md).
+      # the lockfile and the top CHANGELOG entry must agree, and the files in
+      # changelog.d/ must be well formed (docs/releasing.md).
       - run: bash scripts/tests/test-release.sh
       # #247: SearXNG settings template (json kept, flaky engines off, names exist upstream).
       - run: pip install pyyaml && bash scripts/tests/test-searxng-settings.sh
@@ -146,6 +178,7 @@ jobs:
       - run: pip install pyyaml && bash scripts/tests/test-phase13-networks.sh
       # Each phase script creates the external ai-workstation network when missing; docker is a stub.
       - run: bash scripts/tests/test-phase-network.sh
+      - run: bash scripts/tests/test-curl-timeouts.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)

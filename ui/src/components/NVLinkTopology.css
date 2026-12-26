@@ -12,6 +12,11 @@
   min-height: 200px;
 }
 
+/* A failed refresh above the last reading. */
+.nvlink-topology > .unavailable {
+  margin-bottom: 12px;
+}
+
 .nvlink-unavailable-title {
   color: var(--amber);
   font-size: var(--fs-base);

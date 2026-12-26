@@ -325,6 +325,43 @@ async def test_a_cancelled_setup_pull_stops_its_plugin_and_stays_cancelled(
     assert len([a for a in api.exec.calls if "pull" in a]) == 1
 
 
+@linux
+async def test_a_setup_pull_whose_output_cannot_be_read_takes_its_plugin_with_it(
+        api, child, monkeypatch):
+    """A line over the stream's 64 KiB limit ends the reading with a ValueError:
+    neither a timeout nor a cancel, and the job goes on to the next stack."""
+    from api import setup
+    from api.jobs import Job
+    monkeypatch.setattr(setup, "_stack_files",
+                        lambda: ["compose.core.yml", "compose.agentic.yml"])
+    c = child()
+    c.script = (f"{c.script.removesuffix(' wait')} "
+                f"while [ ! -s {shlex.quote(str(c.pid_file))} ]; do sleep 0.02; done; "
+                "head -c 200000 /dev/zero | tr '\\0' x; wait")
+    runs(monkeypatch, api, c,
+         lambda a: "pull" in a and any(str(x).endswith("compose.core.yml") for x in a))
+    job = Job()
+    await asyncio.wait_for(setup._provision(job), 30)
+    assert job.status == "fail" and c.started()
+    assert not c.alive() and not c.done.exists()
+    assert "✓ compose.agentic.yml" in job.describe()["log"]
+
+
+@linux
+async def test_a_setup_check_whose_output_cannot_be_read_takes_its_plugin_with_it(
+        api, child, monkeypatch):
+    c = child()
+    runs(monkeypatch, api, c, _docker)
+
+    async def broken(proc, input=None):
+        await until(c.started, "the plugin")
+        raise OSError("read failed")
+    monkeypatch.setattr(asyncio.subprocess.Process, "communicate", broken)
+    with pytest.raises(OSError):
+        await asyncio.wait_for(_through_setup_check(api), 30)
+    assert not c.alive() and not c.done.exists()
+
+
 # ── stack update, client gone ────────────────────────────────────────────────
 
 async def post_update(app, leave: asyncio.Event, sent: list):

@@ -3,7 +3,7 @@
 # Phase 09 deployment: Storage stack (MinIO, Qdrant, PostgreSQL, Langfuse)
 # Deploys S3-compatible artifact storage, vector database, and prompt tracking
 
-set -e
+set -eu
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
@@ -46,8 +46,8 @@ echo ""
 
 # Verify Phase 06 (Loadout Manager) is running
 echo "Checking Phase 06 (Loadout Manager)..."
-if ! curl -sf http://localhost:8800/health > /dev/null 2>&1; then
-    echo "ERROR: Loadout Manager not running on :8800"
+if ! curl -sf --max-time 10 http://localhost:8800/health > /dev/null 2>&1; then
+    echo "ERROR: Loadout Manager not answering on :8800"
     echo "Deploy Phase 06 first: bash scripts/deploy-phase06.sh"
     exit 1
 fi
@@ -197,6 +197,14 @@ fi
 # Wait for services to be ready
 echo "Waiting for services to initialize..."
 STORAGE_TIMEOUT="${PHASE09_TIMEOUT:-120}"
+# set -u takes a word in an arithmetic context for a variable name and ends the script
+# ([0-9] would match more than ASCII digits in some locales)
+if [[ "$STORAGE_TIMEOUT" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
+    STORAGE_TIMEOUT=$((10#${BASH_REMATCH[1]}))
+else
+    echo "WARNING: PHASE09_TIMEOUT is not a whole number of seconds; using 120"
+    STORAGE_TIMEOUT=120
+fi
 wait_for_url http://localhost:9000/minio/health/live "$STORAGE_TIMEOUT" 2 \
     || echo "WARNING: MinIO not answering after ${STORAGE_TIMEOUT}s"
 wait_for_url http://localhost:6333/collections "$STORAGE_TIMEOUT" 2 \
@@ -207,20 +215,20 @@ echo ""
 echo "Verifying services..."
 FAILED=0
 
-if curl -sf http://localhost:9000/minio/health/live > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9000/minio/health/live > /dev/null 2>&1; then
     echo "✓ MinIO running (S3 API on :9000)"
 else
     echo "✗ MinIO not responding"
     FAILED=1
 fi
 
-if curl -sf http://localhost:9001 > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9001 > /dev/null 2>&1; then
     echo "✓ MinIO Console on :9001"
 else
     echo "⊘ MinIO Console (might need time to start)"
 fi
 
-if curl -sf http://localhost:6333/collections > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:6333/collections > /dev/null 2>&1; then
     echo "✓ Qdrant running (REST API on :6333, gRPC on :6334)"
 else
     echo "✗ Qdrant not responding"
@@ -245,7 +253,7 @@ fi
 
 if service_disabled langfuse; then
     echo "⊘ Langfuse is in DISABLED_SERVICES; not started"
-elif curl -sf http://localhost:3002 > /dev/null 2>&1; then
+elif curl -sf --max-time 10 http://localhost:3002 > /dev/null 2>&1; then
     echo "✓ Langfuse running on :3002"
 else
     echo "⊘ Langfuse initializing..."

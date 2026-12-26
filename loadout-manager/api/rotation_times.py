@@ -20,7 +20,7 @@ import os
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, Iterable
+from typing import Callable, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,8 @@ def _write(records: Dict[str, Dict]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(records, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())    # or a power cut can leave the renamed file empty
         os.replace(tmp, PATH)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -66,9 +68,9 @@ def _write(records: Dict[str, Dict]) -> None:
         raise
 
 
-def _update(change: Callable[[Dict[str, Dict]], None]) -> None:
-    """Read, change and replace the file. No lock: rotations hold one claim
-    (secrets._claim_rotation) and this never awaits."""
+def _update(change: Callable[[Dict[str, Dict]], None]) -> bool:
+    """Read, change and replace the file; False if that failed. No lock:
+    rotations hold one claim (secrets._claim_rotation) and this never awaits."""
     try:
         try:
             records = _read()
@@ -82,28 +84,37 @@ def _update(change: Callable[[Dict[str, Dict]], None]) -> None:
         _write(records)
     except OSError as e:
         logger.warning("Could not record the rotation time in %s: %s", PATH, e)
+        return False
+    return True
 
 
-def record_rotated(key: str) -> None:
+def record_rotated(key: str) -> Optional[str]:
     """``key`` got a new value now. Its services count as not recreated until
-    record_recreated, so a rotation cut off before that is not shown as complete."""
+    record_recreated, so a rotation cut off before that is not shown as complete.
+
+    Returns the recorded time, by which record_recreated knows the record as this
+    rotation's, or None if it could not be recorded."""
     at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def change(records):
         records[key] = {"at": at, "all_services_recreated": False}
 
-    _update(change)
+    return at if _update(change) else None
 
 
-def record_recreated(keys: Iterable[str]) -> None:
-    """No service that uses one of ``keys`` was left with the old value."""
-    keys = list(keys)
-    if not keys:
+def record_recreated(rotations: Dict[str, Optional[str]]) -> None:
+    """No service that uses one of these keys was left with the old value.
+
+    ``rotations`` maps each to what record_rotated returned for this rotation. A
+    record with another time, or any where that was None, belongs to an earlier
+    rotation and is left as it is."""
+    rotations = {key: at for key, at in rotations.items() if at}
+    if not rotations:
         return
 
     def change(records):
-        for key in keys:
-            if key in records:
+        for key, at in rotations.items():
+            if records.get(key, {}).get("at") == at:
                 records[key]["all_services_recreated"] = True
 
     _update(change)

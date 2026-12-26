@@ -15,6 +15,7 @@ services:
     image: kovati/minio:RELEASE.2025-10-15T17-29-55Z
     container_name: minio
     restart: unless-stopped
+    stop_grace_period: 30s  # lets in-flight uploads and requests finish
     # Non-root (#43, #68): 10900 is a dedicated UID with no host account; the image
     # still defaults to root, so this is set here and needs no rebuild. /data/minio
     # is chowned to it by minio-init-permissions below. `docker exec minio mc ...`
@@ -54,6 +55,7 @@ services:
     image: qdrant/qdrant:${QDRANT_TAG:-v1.20.2-unprivileged}
     container_name: qdrant
     restart: unless-stopped
+    stop_grace_period: 60s  # drains requests, then flushes segments and WAL
     user: "1000:1000"
     security_opt:
       - no-new-privileges:true
@@ -93,6 +95,7 @@ services:
     image: postgres:16.16-alpine
     container_name: postgres
     restart: unless-stopped
+    stop_grace_period: 60s  # shutdown checkpoint
     security_opt:
       - no-new-privileges:true
     cap_drop:

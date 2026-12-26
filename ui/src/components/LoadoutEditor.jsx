@@ -115,18 +115,21 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
 
       <div className="le-row">
         <label className="le-field">
-          <span>VRAM required (GB)</span>
+          <span>VRAM required (GiB)</span>
           <input type="number" min="0" value={vram} onChange={(e) => setVram(e.target.value)} />
         </label>
         <label className="le-field">
           <span>Accent</span>
           <select value={accent} onChange={(e) => setAccent(e.target.value)}>
-            {(catalog?.accents || ['cyan']).map((a) => <option key={a}>{a}</option>)}
+            {/* Without the catalog, offer the current one: a select with no match shows another. */}
+            {(catalog?.accents || [accent]).map((a) => <option key={a}>{a}</option>)}
           </select>
         </label>
       </div>
       <div className="le-muted">
-        GPUs used: {gpus.length ? gpus.join(', ') : 'none'} (from compose)
+        {catalog
+          ? `GPUs used: ${gpus.length ? gpus.join(', ') : 'none'} (from compose)`
+          : 'GPUs used: unknown until the service list is read'}
       </div>
 
       {error && <pre className="le-error" role="alert">{error}</pre>}

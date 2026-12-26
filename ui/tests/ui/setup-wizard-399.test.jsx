@@ -21,15 +21,15 @@ const click = async (api, el) => {
   await settle(api);
 };
 const SECRETS = '/api/setup/generate-secrets';
-const ACTIVATE = '/activate/dual-stack';
+const ACTIVATE = '/activate/inference-huihui-fp8-dual';
 
 const status = (over) => ({ ...d.status(), ...over });
 
 async function step7(overrides = {}) {
-  atStep(6, { profile: 'dual-stack' });
+  atStep(6, { profile: 'inference-huihui-fp8-dual' });
   const view = await renderPage('/setup', { overrides: { ...incomplete, ...overrides } });
   const q = within(view.container);
-  const start = () => q.getByRole('button', { name: 'Start dual-stack' });
+  const start = () => q.getByRole('button', { name: 'Start inference-huihui-fp8-dual' });
   return { ...view, q, start, posts: () => view.api.callsTo(ACTIVATE, 'POST') };
 }
 
@@ -37,7 +37,7 @@ describe('Step 7: starting the chosen loadout', () => {
   it('asks before stopping another loadout; Cancel sends nothing', async () => {
     const t = await step7();
     await click(t.api, t.start());
-    const dialog = screen.getByRole('dialog', { name: 'Switch to "dual-stack"?' });
+    const dialog = screen.getByRole('dialog', { name: 'Switch to "inference-huihui-fp8-dual"?' });
     expect(dialog.textContent).toMatch(/active loadout "inference-4gpu"/);
     await click(t.api, within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(t.posts()).toHaveLength(0);
@@ -95,7 +95,7 @@ const ONE_TIME = () => {
 
 describe('Step 3: secrets are asked for once', () => {
   it('under StrictMode the one answer with the values is shown', async () => {
-    atStep(2, { profile: 'dual-stack' });
+    atStep(2, { profile: 'inference-huihui-fp8-dual' });
     const api = createMockApi({ overrides: { ...incomplete, [`POST ${SECRETS}`]: ONE_TIME() } });
     window.fetch = api.fetch;
     globalThis.fetch = api.fetch;
@@ -109,7 +109,7 @@ describe('Step 3: secrets are asked for once', () => {
   });
 
   it('going back to the step does not ask again, and offers no empty backup file', async () => {
-    atStep(2, { profile: 'dual-stack' });
+    atStep(2, { profile: 'inference-huihui-fp8-dual' });
     const { container, api } = await renderPage('/setup', {
       overrides: { ...incomplete, [`POST ${SECRETS}`]: ONE_TIME() },
     });
@@ -126,14 +126,14 @@ describe('Step 3: secrets are asked for once', () => {
   });
 
   it('a reload does not ask again either', async () => {
-    atStep(2, { profile: 'dual-stack', secretsGenerated: true });
+    atStep(2, { profile: 'inference-huihui-fp8-dual', secretsGenerated: true });
     const { container, api } = await renderPage('/setup', { overrides: incomplete });
     expect(api.callsTo(SECRETS, 'POST')).toHaveLength(0);
     expect(pageText(container)).toMatch(/generated earlier/);
   });
 
   it('offers no backup file when nothing new was generated', async () => {
-    atStep(2, { profile: 'dual-stack' });
+    atStep(2, { profile: 'inference-huihui-fp8-dual' });
     const { container } = await renderPage('/setup', {
       overrides: { ...incomplete, [`POST ${SECRETS}`]: () => ({ keys: [], secrets: {} }) },
     });

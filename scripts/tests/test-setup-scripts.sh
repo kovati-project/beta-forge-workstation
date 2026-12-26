@@ -4,6 +4,10 @@
 # Hugging Face Python are stubs, and /data is a temp directory (the scripts run
 # from a copy with that path replaced). No daemon, network or root needed.
 #
+# At the end: every script that is run uses `set -u`, and the branches of the
+# scripts that got it which no other harness runs, in an environment without HOME
+# and USER (a systemd unit has neither), so that none stops on "unbound variable".
+#
 # Usage: bash scripts/tests/test-setup-scripts.sh   (exit 0 = all passed)
 
 set -uo pipefail
@@ -210,6 +214,337 @@ printf 'WORKSTATION_HOST=box.example\n' > "$COPY/docker/.env"
 run setup-phase08
 check "again, with a host in docker/.env: exit 0" [ "$RC" -eq 0 ]
 check "...and the file has that host" grep -qF "http://box.example:8800" "$C"
+
+# ══ set -u ═══════════════════════════════════════════════════════════════════
+# A misspelled or missing variable is an error, not an empty string.
+echo "set -u: every script that is run"
+# Still without it. Add it, then take the name off this list; a new script gets
+# no entry: give it `set -u`.
+ALLOWED='
+deploy-phase11.sh
+deploy-phase13.sh
+healthcheck.sh
+security-hardening-audit.sh
+start-all.sh
+validate-phase10.sh
+validate-phase11.sh
+validate-phase13.sh
+'
+nounset() { # the first `set` line of the file turns nounset on
+    local line
+    line=$(grep -m1 -E '^set [-+]' "$1") || return 1
+    [[ "$line" =~ ^set\ -[A-Za-z]*u || "$line" == *"-o nounset"* ]]
+}
+for sample in 'set -u' 'set -eu' 'set -Eeuo pipefail' 'set -e -o nounset'; do
+    printf '#!/bin/bash\n%s\n' "$sample" > "$WORK/sample.sh"
+    check "the check accepts: $sample" nounset "$WORK/sample.sh"
+done
+for sample in 'set -e' 'set -eo pipefail' '# set -u' 'set +u' 'echo set -u'; do
+    printf '#!/bin/bash\n%s\n' "$sample" > "$WORK/sample.sh"
+    check "the check rejects: $sample" eval '! nounset "$WORK/sample.sh"'
+done
+missing="" scanned=0
+for f in "$REPO"/scripts/*.sh; do    # not lib/ (the caller's options) nor archive/
+    name=${f##*/}
+    scanned=$((scanned + 1))
+    if ! nounset "$f"; then
+        grep -qx -- "$name" <<<"$ALLOWED" || missing="$missing $name"
+    elif grep -qx -- "$name" <<<"$ALLOWED"; then
+        echo "  note $name uses set -u now: take it off ALLOWED in this test"
+    fi
+    ! grep -qE '^[[:space:]]*set [^#]*\+u' "$f" || missing="$missing $name(set+u)"
+done
+check "no script without set -u (of $scanned):${missing:- none}" [ -z "$missing" -a "$scanned" -gt 20 ]
+
+# A tree of its own: compose files, configs, stubs. The scripts run from copies
+# with /data, /etc and /tmp/test_* pointed into $WORK.
+T="$WORK/setu"
+S="$WORK/setu-bin"
+mkdir -p "$T/scripts" "$T/docker" "$T/configs/systemd" "$WORK/elsewhere" "$WORK/tmp" "$WORK/units" "$S"
+cp -R "$REPO/scripts/lib" "$T/scripts/"
+cp "$REPO"/docker/compose.*.yml "$T/docker/"                 # never docker/.env
+cp -R "$REPO/configs/prometheus" "$REPO/configs/postgres" "$T/configs/"
+rm -f "$T/configs/postgres/init.sql"
+cp "$REPO"/configs/systemd/* "$T/configs/systemd/"
+for s in deploy-phase09 deploy-phase10 deploy-phase12 validate-phase09 validate-phase12 \
+    sync-checkpoints update-system; do
+    sed "s|/data/|$WORK/setu-data/|g; s|/tmp/test_|$WORK/tmp/test_|g; s|/etc/os-release|$WORK/os-release|g" \
+        "$REPO/scripts/$s.sh" > "$T/scripts/$s.sh"
+done
+# no root check, units into $WORK/units
+sed "s|/etc/systemd/system|$WORK/units|g; s|\"\\\$EUID\" -ne 0|0 -ne 0|" \
+    "$REPO/scripts/setup-systemd-service.sh" > "$T/scripts/setup-systemd-service.sh"
+sed 's|"\$EUID" -ne 0|1 -ne 0|' "$REPO/scripts/setup-systemd-service.sh" > "$T/scripts/setup-systemd-notroot.sh"
+sed 's|/dev/tty|/nonexistent/tty|g' "$REPO/scripts/init-secrets.sh" > "$T/scripts/init-secrets.sh"
+for s in start-all healthcheck backup install-backup-timer setup-minio-buckets; do
+    printf '#!/usr/bin/env bash\nexit ${STUB_%s_RC:-0}\n' "${s//-/_}" > "$T/scripts/$s.sh"
+done
+: > "$T/scripts/setup-qdrant.py"
+
+cat > "$S/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+case "$1 ${2:-}" in
+    "compose "*)
+        file="" prev=""
+        for a in "$@"; do [[ "$prev" != -f ]] || file=$a; prev=$a; done
+        [[ " $* " != *" build "* ]] || exit "${STUB_BUILD_RC:-0}"
+        [[ " $* " != *" config "* || "${file##*/}" != "${STUB_BAD_COMPOSE:-}" ]] || exit 1
+        [[ " $* " != *" config --services "* ]] \
+            || awk '/^[a-z]/ { s = /^services:/ } s && /^  [a-z0-9_-]+:/ { sub(/:.*/, ""); print $1 }' "$file" ;;
+    "ps "*) printf '%s\n' ${STUB_PS:-} ;;
+    "exec "*) exit "${STUB_PG_RC:-0}" ;;
+    "inspect "*)
+        # STUB_ORPHAN=<name>: a running container of that name, of another project
+        if [[ "${!#}" == "${STUB_ORPHAN:-}" ]]; then
+            case "$*" in *Labels*) echo elsewhere ;; *State.Running*) echo true ;; esac
+            exit 0
+        fi
+        grep -q '^docker compose .* up ' "$STUB_LOG" || exit 1
+        case "$*" in
+            *State.Restarting*) [ "${STUB_DB_STATE:-}" != gone ] || exit 1
+                echo "${STUB_DB_STATE:-healthy true false t0}" ;;
+            *State.Running*) echo true ;;
+        esac ;;
+esac
+exit 0
+EOF
+cat > "$S/curl" <<'EOF'
+#!/usr/bin/env bash
+[ -z "${STUB_CURL_FAIL:-}" ] || exit 7
+out="" code="" url=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift ;;
+        -w) code=1; shift ;;
+        http*) url=$1 ;;
+    esac
+    shift
+done
+case "$url" in
+    */transcriptions) body='The quick brown fox' ;;
+    */status) body="{\"active_profile\": null, \"switching\": ${STUB_SWITCHING:-false}, \"running_services\": []}" ;;
+    *) body='{"status":"ok"}' ;;
+esac
+if [ -n "$out" ]; then [ "$out" = /dev/null ] || echo "$body" > "$out"; fi
+if [ -n "$code" ]; then printf 200; elif [ -z "$out" ]; then echo "$body"; fi
+EOF
+# sudo records and runs nothing: `sudo apt`, `sudo reboot`, `sudo mkdir` stay away.
+cat > "$S/sudo" <<'EOF'
+#!/usr/bin/env bash
+echo "sudo $*" >> "$STUB_LOG"
+[[ "$*" != "apt install"* ]] || exit "${STUB_APT_RC:-0}"
+EOF
+cat > "$S/mc" <<'EOF'
+#!/usr/bin/env bash
+echo "mc $*" >> "$STUB_LOG"
+case "$1 ${2:-}" in
+    "alias ls") exit "${STUB_ALIAS_RC:-0}" ;;
+    "alias set") cat > /dev/null ;;
+esac
+EOF
+printf '#!/usr/bin/env bash\n[ "${1:-}" != -c ] || [[ "${2:-}" != *huggingface* ]] || exit 1\nexit "${STUB_PY_RC:-0}"\n' > "$S/python3"
+printf '#!/usr/bin/env bash\necho "huggingface-cli $*" >> "$STUB_LOG"\n' > "$S/hf-cli"
+for c in apt dpkg-query systemctl sleep reboot pip pg_isready chown; do
+    printf '#!/usr/bin/env bash\necho "%s $*" >> "$STUB_LOG"\n' "$c" > "$S/$c"
+done
+printf '#!/usr/bin/env bash\nexit 1\n' > "$S/nvidia-smi"
+# a huggingface venv that is already there
+mkdir -p "$WORK/hf-venv/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/hf-venv/bin/python"
+cp "$S/hf-cli" "$WORK/hf-venv/bin/huggingface-cli"
+chmod +x "$S"/* "$WORK"/hf-venv/bin/*
+
+# urun SCRIPT [VAR=value...] [-- ARGS...]: no HOME, no USER; stdin is $IN
+IN=""
+urun() {
+    local script=$1 vars=()
+    shift
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do vars+=("$1"); shift; done
+    [ $# -eq 0 ] || shift
+    : > "$WORK/log"
+    OUT=$(cd "$T" && printf '%s' "$IN" | env -i PATH="$S:/usr/bin:/bin" STUB_LOG="$WORK/log" TMPDIR="$WORK/tmp" \
+        NVIDIA_PROC_VERSION="$WORK/none" NVIDIA_PCI_DIR="$WORK/none" LOADOUT_STATE_FILE="$WORK/none" \
+        "${vars[@]}" timeout 60 bash "$T/scripts/$script.sh" "$@" 2>&1)
+    RC=$?
+}
+# ran EXIT TEXT: that exit status, that text, and no unbound variable on the way
+ran() { [ "$RC" -eq "$1" ] && has "$2" && hasnt "unbound variable" || { tail -5 <<<"$OUT" | sed 's/^/       /'; return 1; }; }
+
+echo "set -u: update-system.sh"
+urun update-system;                  check "no argument: the help" ran 0 "Usage:"
+for a in help --help -h; do
+    urun update-system -- "$a";      check "$a" ran 0 "Commands:"
+done
+urun update-system -- nonsense;      check "unknown command" ran 1 "Unknown command: nonsense"
+urun update-system -- model-add;     check "model-add without a repo" ran 1 "Hugging Face repo required"
+cp "$S/hf-cli" "$S/huggingface-cli"
+urun update-system VLLM_MODELS="$WORK/models" -- model-add Org/Some-Model
+check "model-add without a local name: the repo's, lower case" ran 0 "$WORK/models/some-model"
+check "...is what is downloaded to" logged "huggingface-cli download Org/Some-Model --local-dir $WORK/models/some-model --exclude *.gguf"
+urun update-system VLLM_MODELS="$WORK/models" -- model-add org/repo mine
+check "model-add with a local name" ran 0 "$WORK/models/mine"
+urun update-system -- model-add org/repo .hidden; check "model-add: a name it refuses" ran 1 "Invalid local name"
+rm "$S/huggingface-cli"
+if [ ! -e /usr/bin/huggingface-cli ] && [ ! -e /bin/huggingface-cli ]; then   # never a real download
+    urun update-system VLLM_MODELS="$WORK/models" HF_VENV="$WORK/hf-venv" -- model-add org/repo
+    check "model-add without huggingface-cli: the venv's" ran 0 "Model 'org/repo' is in"
+fi
+# only sourced: ensure_hf_hub would create that directory
+check "lib/hf-hub.sh without HOME or HF_VENV" env -i PATH=/usr/bin:/bin bash -uc '. "$0"' "$T/scripts/lib/hf-hub.sh"
+urun update-system VLLM_MODELS="$WORK/models" -- model-remove
+check "model-remove without a name" ran 1 "Local model name required"
+urun update-system VLLM_MODELS="$WORK/models" -- model-remove --force
+check "model-remove --force without a name" ran 1 "Local model name required"
+urun update-system VLLM_MODELS="$WORK/models" -- model-remove nothing
+check "model-remove: no such model" ran 1 "No model directory"
+mkdir -p "$WORK/models/old"
+urun update-system VLLM_MODELS="$WORK/models" -- model-remove old
+check "model-remove: no answer on stdin cancels" ran 0 "Cancelled"
+check "...and keeps the model" [ -d "$WORK/models/old" ]
+# a closed stdin: read fails and leaves a variable it did not find unset
+OUT=$(env -i PATH="$S:/usr/bin:/bin" VLLM_MODELS="$WORK/models" \
+    bash "$T/scripts/update-system.sh" model-remove old 2>&1 <&-)
+RC=$?
+check "model-remove with stdin closed cancels" ran 0 "Cancelled"
+urun update-system -- driver --dry-run 595;  check "driver VERSION --dry-run" ran 0 "nvidia-driver-595"
+urun update-system -- driver --open --dry-run 595; check "driver --open" ran 0 "nvidia-driver-595-open"
+urun update-system -- driver --proprietary --dry-run 595; check "driver --proprietary" ran 0 "nvidia-driver-595"
+urun update-system -- driver;                check "driver without a version, nothing newer" ran 0 "Already on latest driver"
+urun update-system -- driver 595;            check "driver: no answer on stdin cancels" ran 0 "Cancelled"
+OUT=$(cd "$T" && env -i PATH="$S:/usr/bin:/bin" STUB_LOG="$WORK/log" NVIDIA_PROC_VERSION="$WORK/none" \
+    NVIDIA_PCI_DIR="$WORK/none" LOADOUT_STATE_FILE="$WORK/none" \
+    bash "$T/scripts/update-system.sh" driver 595 2>&1 <&-)
+RC=$?
+check "driver with stdin closed cancels" ran 0 "Cancelled"
+IN=$'yes\n'
+urun update-system STUB_backup_RC=1 -- driver 595
+check "driver: a failed backup aborts" ran 1 "Backup failed"
+urun update-system STUB_APT_RC=1 -- driver 595
+check "driver: a failed apt install" ran 1 "Driver installation failed"
+check "...does not reboot" not_logged "sudo reboot"
+urun update-system -- driver 595 --force;    check "driver --force, stubbed to the reboot" ran 0 "System will reboot"
+check "...which is only the stub" logged "sudo reboot"
+# a resume marker from an earlier run that did not get to the reboot, no loadout now
+printf 'huihui\n1\n2\n' > "$T/scripts/.resume-loadout"
+urun update-system -- driver 595;            check "driver: an older resume marker" ran 0 "System will reboot"
+rm -f "$T/scripts/.resume-loadout"
+IN=""
+printf 'NAME=x\n' > "$WORK/os-release"       # ID is optional there
+printf 'x\n' > "$T/requirements.txt"
+printf '#!/usr/bin/env bash\necho 595.00\n' > "$S/nvidia-smi"
+urun update-system -- check;                 check "check: os-release without ID" ran 0 "Current: 595.00"
+printf 'ID=ubuntu\n' > "$WORK/os-release"
+urun update-system -- check;                 check "check: ubuntu, nothing to upgrade" ran 0 "Up to date"
+rm "$T/requirements.txt" "$T/docker/compose.voice.yml"
+urun update-system -- check;                 check "check: a compose file is missing" ran 0 "compose.voice.yml not found"
+urun update-system STUB_SWITCHING=true -- images
+check "images: mid-switch, a compose file is missing" ran 0 "mid-switch"
+urun update-system STUB_BAD_COMPOSE=compose.caddy.yml -- images
+check "images: a stack whose services cannot be listed" ran 1 "compose.caddy.yml: could not list services"
+urun update-system STUB_CURL_FAIL=1 -- images --all-profiles
+check "images --all-profiles" ran 0 "pulling every service"
+cp "$REPO/docker/compose.voice.yml" "$T/docker/"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$S/nvidia-smi"
+
+echo "set -u: sync-checkpoints.sh"
+D="$WORK/setu-data"
+rm -rf "$D" "$T/docker/.env"
+urun sync-checkpoints;               check "nothing to sync, no docker/.env" ran 0 "No Kohya training outputs found"
+urun sync-checkpoints STUB_ALIAS_RC=1
+check "no alias, no password anywhere" ran 1 "MINIO_ROOT_PASSWORD is not set"
+: > "$T/docker/.env"
+urun sync-checkpoints STUB_ALIAS_RC=1
+check "no alias, empty docker/.env" ran 1 "MINIO_ROOT_PASSWORD is not set"
+urun sync-checkpoints STUB_ALIAS_RC=1 MINIO_ROOT_PASSWORD=fake-test-value
+check "no alias, the password from the environment" ran 0 "Configuring MinIO alias"
+mkdir -p "$D/checkpoints/"{axolotl,unsloth,kohya}/run "$D/models/comfyui/loras/x"
+urun sync-checkpoints -- some-profile
+check "every source is mirrored" ran 0 "Kohya training outputs synced"
+check "...all four" [ "$(grep -c '^mc mirror' "$WORK/log")" -eq 4 ]
+
+echo "set -u: setup-systemd-service.sh"
+urun setup-systemd-notroot;          check "not root" ran 1 "must be run as root"
+urun setup-systemd-service;          check "no SUDO_USER, HOME or USER (a unit, cron)" ran 0 "Setup Complete"
+check "...renders the unit for whoami" grep -qx "User=$(id -un)" "$WORK/units/ai-workstation.service"
+urun setup-systemd-service SUDO_USER=root BACKUP_ONCALENDAR=hourly -- --help
+check "SUDO_USER and BACKUP_ONCALENDAR" ran 0 "daily at hourly"
+for s in start-all healthcheck backup; do
+    mv "$T/scripts/$s.sh" "$WORK/aside"
+    urun setup-systemd-service;      check "$s.sh missing" ran 1 "$s.sh not found"
+    mv "$WORK/aside" "$T/scripts/$s.sh"
+done
+mv "$T/configs/systemd" "$WORK/aside"
+urun setup-systemd-service;          check "unit template missing" ran 1 "Unit template not found"
+mv "$WORK/aside" "$T/configs/systemd"
+cp -R "$T" "$WORK/with space"
+urun "../../with space/scripts/setup-systemd-service"
+check "a project path with a space is refused" ran 1 "contains whitespace"
+
+echo "set -u: deploy-phase09, 10, 12"
+rm -f "$T/docker/.env"
+urun deploy-phase09;                 check "09 without docker/.env: says what to run" ran 1 "init-secrets.sh"
+: > "$T/docker/.env"
+echo "-- fake" > "$T/configs/postgres/init.sql"
+urun deploy-phase09;                 check "09 with an empty docker/.env" ran 0 "Setup Complete"
+urun deploy-phase09 PHASE09_TIMEOUT=soon
+check "09: a timeout that is a word is warned about" ran 0 "PHASE09_TIMEOUT is not a whole number"
+urun deploy-phase09 STUB_BUILD_RC=1; check "09: the image build fails" ran 1 "MinIO image build failed"
+urun deploy-phase09 STUB_PG_RC=1 PHASE09_TIMEOUT=0
+check "09: PostgreSQL does not answer" ran 1 "PostgreSQL not accepting connections after 0s"
+urun deploy-phase09 STUB_setup_minio_buckets_RC=1; check "09: bucket setup fails" ran 1 "bucket setup failed"
+urun deploy-phase09 STUB_PY_RC=1;    check "09: Qdrant setup fails" ran 1 "collection setup failed"
+urun deploy-phase09 STUB_DB_STATE="none true false t0"
+check "09: databases without a healthcheck" ran 0 "Setup Complete"
+urun deploy-phase09 STUB_DB_STATE="none false true t0" DB_WAIT_TIMEOUT=4
+check "09: a database that keeps restarting" ran 1 "postgres is not healthy"
+urun deploy-phase09 STUB_DB_STATE=gone
+check "09: a database that cannot be inspected" ran 1 "Cannot inspect the container"
+printf "A='never closed\n" > "$T/docker/.env"
+urun deploy-phase09
+check "09: an unclosed quote in docker/.env, no salt added" has "LANGFUSE_SALT was not added"
+check "...and no unbound variable" hasnt "unbound variable"
+: > "$T/docker/.env"
+cp "$T/scripts/init-secrets.sh" "$WORK/aside"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$T/scripts/init-secrets.sh"
+urun deploy-phase09;                 check "09: the salt cannot be added" has "LANGFUSE_SALT is missing"
+check "...and no unbound variable" hasnt "unbound variable"
+mv "$WORK/aside" "$T/scripts/init-secrets.sh"
+urun deploy-phase10 STUB_ORPHAN=grafana
+check "10: a running container of another project is kept" ran 1 "REFUSING to remove running container grafana"
+urun deploy-phase12 STUB_ORPHAN=piper REMOVE_ORPHAN_FORCE=1
+check "12: REMOVE_ORPHAN_FORCE removes it" ran 0 "Removing orphaned container piper"
+urun deploy-phase10;                 check "10 with an empty docker/.env" ran 0 "Setup Complete"
+urun deploy-phase10 PHASE10_TIMEOUT=soon
+check "10: a timeout that is a word is warned about" ran 0 "PHASE10_TIMEOUT is not a whole number"
+urun deploy-phase12;                 check "12 with an empty docker/.env" ran 0 "Setup Complete"
+urun deploy-phase12 PHASE12_TIMEOUT=never
+check "12: a timeout that is a word is warned about" ran 0 "PHASE12_TIMEOUT is not a whole number"
+urun deploy-phase12 PHASE12_TIMEOUT=99999999999999999999
+check "12: so is one that is far too large" ran 0 "PHASE12_TIMEOUT is not a whole number"
+urun deploy-phase12 PHASE12_TIMEOUT=09
+check "12: a leading zero is not octal" ran 0 "up to 9s"
+urun deploy-phase12 STUB_BAD_COMPOSE=compose.voice.yml
+check "12: an invalid compose file" ran 1 "compose.voice.yml has errors"
+rm -f "$T/docker/.env"
+urun deploy-phase10;                 check "10 without docker/.env" ran 0 "Setup Complete"
+urun deploy-phase12;                 check "12 without docker/.env" ran 0 "Setup Complete"
+printf 'A=1\nB=2\n' > "$T/docker/.env.bak-write-one"
+printf 'A=1\n' > "$T/docker/.env.bak-write-two"
+urun deploy-phase12;                 check "12: unfinished writes of docker/.env stop it" ran 1 "did not finish"
+rm -f "$T"/docker/.env.bak-write-one "$T"/docker/.env.bak-write-two
+
+echo "set -u: validate-phase09, 12"
+rm -rf "$D"
+urun validate-phase09 STUB_CURL_FAIL=1 STUB_BAD_COMPOSE=compose.storage.yml
+check "09 with everything failing" ran 1 "compose.storage.yml syntax error"
+urun validate-phase12 STUB_CURL_FAIL=1 STUB_BAD_COMPOSE=compose.voice.yml STUB_PY_RC=1
+check "12 with everything failing" ran 1 "Could not generate test audio"
+mkdir -p "$D/models/whisper/hub/models--Systran--faster-whisper-large-v3/snapshots" "$D/models/piper" "$D/audio"
+: > "$D/models/piper/voice.onnx"
+urun validate-phase12 STUB_PS="whisper piper piper-openai"
+check "12 with everything passing, no docker/.env" ran 0 "Phase 12 READY"
+check "...the round trip too" has "Round trip transcribed: The quick brown fox"
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

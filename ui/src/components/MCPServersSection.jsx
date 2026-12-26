@@ -56,6 +56,9 @@ export function MCPServersSection() {
   const testingRef = useRef(false);  // a double click lands before the re-render
   const { confirm, notify } = useDialogs();
 
+  // The export lists the running servers: without their status it would be empty.
+  const reported = MCP_SERVERS.some((server) => services[server.name]);
+
   const getServerEntry = (server) => ({
     type: 'streamable_http',
     url: `http://${server.name}:${server.port}/mcp`,
@@ -244,6 +247,7 @@ export function MCPServersSection() {
       <Btn
         label="Export claude_desktop_config.json"
         onClick={handleExportConfig}
+        disabled={!reported}
         variant="amber"
       />
     </div>

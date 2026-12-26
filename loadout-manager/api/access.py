@@ -57,6 +57,7 @@ from .envfile import read_env
 from .errors import error_response
 from .filecache import FileCache
 from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
+from .log_limit import warn_env_unreadable
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +197,8 @@ def _setting(key: str, default: str) -> str:
     if value is None:
         try:
             value = _env_file_values().get(key)
-        except OSError:
+        except OSError as e:
+            warn_env_unreadable(e)
             value = None
     # read_env and compose have already removed the quotes (#408); stripping
     # them again would eat a quote that is part of the value (#429).
@@ -656,9 +658,13 @@ def log_startup_posture() -> None:
         logger.info("API auth ENFORCED (%s); admin group %r; trusted proxies %s; %s API key(s)",
                     "appliance mode" if appliance_mode() else f"{REQUIRE_AUTH_SETTING}=true",
                     admin_group(), ", ".join(str(net) for net in trusted_proxies()) or "none",
-                    n if n >= 0 else "?")
+                    "?" if n == -1 else n or 0)
         _warn_webhook_open()
-        if n == 0:
+        if n is None:
+            logger.warning(
+                "The API key file cannot be used, so no API key is accepted and no first key "
+                "can be bootstrapped: repair the file on the host.")
+        elif n == 0:
             logger.warning(
                 "No API keys exist yet. Sign in through https://ai.local/loadout/ (Authentik), "
                 "or create the first key from inside the container: "

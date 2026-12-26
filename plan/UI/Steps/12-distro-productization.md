@@ -4,6 +4,11 @@
 
 ---
 
+> **Design spec, not the current API** (checked 2026-12-25):
+> `/api/license`, `/api/branding` and `POST /api/network` do not
+> exist.
+> See [Routes as built](10-backend-api.md#routes-as-built).
+
 ## 1. Purpose
 
 This spec covers the Phase 15 work: converting the 15-phase workstation build into a bootable Linux distribution product. The UI and backend are largely complete by this point; this phase adds the ISO packaging, tiered licensing enforcement, appliance deployment tooling, and branding system around them.

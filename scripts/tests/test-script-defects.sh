@@ -925,6 +925,10 @@ check "driver: ...and reports the manager's last_error"     err_has 'stop failed
 driver_run STUB_STOP_STATUS='{"active_profile": "inference-4gpu", "switching": true, "last_error": null}' LOADOUT_STOP_WAIT=4
 check "driver: a stop that never finishes aborts before apt" bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo (apt|reboot)" "$STUB_DOCKER_LOG"'
 check "driver: ...and says it did not finish"                err_has 'did not report it finished within 4s'
+driver_run STUB_STOP_STATUS='{"active_profile": "inference-4gpu", "switching": true, "last_error": null}' LOADOUT_STOP_WAIT=soon
+check "driver: a LOADOUT_STOP_WAIT that is a word: the default" err_has 'did not report it finished within 420s'
+check "driver: ...with a warning"                            err_has 'LOADOUT_STOP_WAIT is not a number'
+check "driver: ...and the compose stacks are still brought down" log_has 'compose.inference.yml --profile \* down'
 driver_run STUB_STOP_UNREACH=1
 check "driver: manager not running is only a warning"        bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
 check "driver: ...and says so"                               out_has 'Loadout Manager not reachable'
@@ -1579,6 +1583,8 @@ ph deploy-phase07.sh STUB_DOWN=8081 DISABLED_SERVICES=label-studio
 check "phase07: label-studio disabled: exits 0"              rc_is 0
 check "phase07: label-studio disabled: not started"          log_lacks 'up -d.*label-studio'
 check "phase07: label-studio disabled: jupyterlab starts"    log_has 'up -d jupyterlab$'
+check "phase07: label-studio disabled: next steps say it is off" out_has 'Off on this host \(DISABLED_SERVICES'
+check "phase07: label-studio disabled: no login steps"       bash -c '! grep -q "admin@local.dev" "$WORK/out"'
 ph deploy-phase07.sh DISABLED_SERVICES=label-studio STUB_PS=jupyterlab
 check "phase07: disabled + jupyter running: no bare up -d"   log_lacks 'compose.training.yml up'
 ph_env changeme
@@ -1593,10 +1599,14 @@ ph_env
 ph deploy-phase07.sh STUB_DOWN=8888 STUB_PS=jupyterlab
 check "phase07: running with a good token but down: fails"   rc_nonzero
 
-ph validate-phase07.sh DISABLED_SERVICES=label-studio
+ph validate-phase07.sh DISABLED_SERVICES=label-studio STUB_DOWN=8081
 check "validate-phase07: a disabled label-studio is not checked" bash -c '! grep -q "Label Studio container running" "$WORK/out"'
+check "validate-phase07: ...nor its volume or port"          bash -c '! grep -qE "Label Studio (volume mounted|HTTP responding)" "$WORK/out"'
+check "validate-phase07: ...and no manual Label Studio checks" bash -c '! grep -q "Label Studio login works\|from Label Studio UI" "$WORK/out"'
+check "validate-phase07: ...and says so"                     out_has 'Label Studio is in DISABLED_SERVICES; not checked'
 ph validate-phase07.sh
 check "validate-phase07: otherwise it is"                    out_has 'Label Studio container running'
+check "validate-phase07: ...with its manual checks"          out_has 'Label Studio login works'
 
 ph deploy-phase12.sh
 check "phase12: Piper answers: exits 0"                      rc_is 0

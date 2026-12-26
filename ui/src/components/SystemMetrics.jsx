@@ -37,11 +37,11 @@ export function SystemMetrics() {
     );
   }
 
+  // null is "could not be read" (VRAM without NVML): a dash, never 0.
+  const show = (value, format) => (value == null ? '—' : format(value));
   const cpu   = metrics.cpu_load_pct    ?? 0;
   const ram   = metrics.ram_used_gb     ?? 0;
   const ramTotal = metrics.ram_total_gb ?? 1;
-  const vram  = metrics.vram_used_gb    ?? 0;
-  const storageTb  = metrics.storage_used_tb  ?? 0;
   const storagePct = metrics.storage_used_pct ?? 0;
 
   let cpuColor = '--cyan';
@@ -57,22 +57,22 @@ export function SystemMetrics() {
   return frame(
     <>
       <MetricCard
-        value={`${Math.round(cpu)}%`}
+        value={show(metrics.cpu_load_pct, (v) => `${Math.round(v)}%`)}
         label="CPU Load"
         color={cpuColor}
       />
       <MetricCard
-        value={`${Math.round(ram)} GB`}
+        value={show(metrics.ram_used_gb, (v) => `${Math.round(v)} GB`)}
         label="RAM"
         color={ramColor}
       />
       <MetricCard
-        value={`${Math.round(vram)} GB`}
+        value={show(metrics.vram_used_gb, (v) => `${Math.round(v)} GiB`)}
         label="VRAM Used"
         color="--cyan"
       />
       <MetricCard
-        value={`${storageTb.toFixed(1)} TB`}
+        value={show(metrics.storage_used_tb, (v) => `${v.toFixed(1)} TB`)}
         label="Data Storage"
         color={storageColor}
       />
