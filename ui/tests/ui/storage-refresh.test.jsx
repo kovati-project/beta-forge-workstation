@@ -62,13 +62,14 @@ describe('Resources > Storage', () => {
     await settle(api, { held: 1 });
     const refreshing = button(tab(container), 'Refresh storage');
     expect(refreshing.textContent).toBe('Refreshing…');
-    expect(refreshing.disabled).toBe(true);
+    expect(refreshing.getAttribute('aria-disabled')).toBe('true');
+    expect(refreshing.disabled).toBe(false);
     expect(refreshing.getAttribute('aria-busy')).toBe('true');
     expect(pageText(tab(container))).toMatch(/datasets/);
     expect(pageText(tab(container))).not.toMatch(/Loading storage data/);
     held.resolve(d.storageSummary());
     await settle(api);
-    expect(button(tab(container), 'Refresh storage').disabled).toBe(false);
+    expect(button(tab(container), 'Refresh storage').hasAttribute('aria-disabled')).toBe(false);
   });
 
   it('a failed load offers Retry, and Retry recovers', async () => {
@@ -116,7 +117,8 @@ describe('Resources > Storage', () => {
     await settle(api, { held: 1 });
     const retrying = button(tab(container), 'Retry storage');
     expect(retrying.textContent).toBe('Retrying…');
-    expect(retrying.disabled).toBe(true);
+    expect(retrying.getAttribute('aria-disabled')).toBe('true');
+    expect(retrying.disabled).toBe(false);
     expect(retrying.getAttribute('aria-busy')).toBe('true');
     held.resolve(d.storageSummary());
     await settle(api);
@@ -411,7 +413,7 @@ describe('Expose > External Access', () => {
     expect(section(container).textContent).not.toMatch(/Loading routes/);
     held.resolve(d.network());
     await settle(api);
-    expect(button(section(container), 'Refresh Caddy routes').disabled).toBe(false);
+    expect(button(section(container), 'Refresh Caddy routes').hasAttribute('aria-disabled')).toBe(false);
   });
 
   it('a failed load offers Retry, and Retry recovers', async () => {
