@@ -278,8 +278,15 @@ export function BackupsSection({ isAppliance }) {
                     >
                       {deleting.isBusy(backup.id) ? 'Deleting…' : 'Delete'}
                     </button>
+                    {/* aria-disabled while a run is on, so Retry keeps focus;
+                        handleRunBackup then does nothing */}
                     {backup.status === 'fail' && !isAppliance && (
-                      <button className="retry-btn" onClick={handleRunBackup} disabled={backingUp}>
+                      <button
+                        type="button"
+                        className="retry-btn"
+                        onClick={handleRunBackup}
+                        aria-disabled={backingUp || undefined}
+                      >
                         Retry
                       </button>
                     )}

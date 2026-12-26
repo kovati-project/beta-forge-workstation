@@ -259,7 +259,7 @@
 }
 
 .delete-btn:hover,
-.retry-btn:hover {
+.retry-btn:hover:not([aria-disabled="true"]) {
   background-color: var(--red-a20);
   color: var(--text);   /* red on this tint is under 4.5:1 */
 }

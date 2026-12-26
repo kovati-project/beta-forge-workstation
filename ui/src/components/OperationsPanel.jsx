@@ -7,6 +7,7 @@ import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
+import { useInFlight } from '../hooks/useInFlight';
 import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
@@ -42,6 +43,7 @@ export function OperationsPanel() {
   // One banner per restart outcome: several can arrive together.
   const [restartResults, setRestartResults] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
+  const refreshClicks = useInFlight(); // two clicks before `refreshing` renders
   // A section that a Refresh, a run or a selection replaced with "Unavailable".
   const failed = useDeliveredFailure(tab);
   // the status regions come with the loaded page
@@ -515,7 +517,14 @@ export function OperationsPanel() {
   return (
     <div className="ops-container">
       <PageHeader title="Operations & Maintenance" className="ops-header">
-        <button className="btn-action btn-refresh" onClick={handleRefresh} disabled={refreshing}>
+        {/* aria-disabled while it loads, so the button keeps focus */}
+        <button
+          type="button"
+          className="btn-action btn-refresh"
+          onClick={() => refreshClicks.run('refresh', handleRefresh)}
+          aria-disabled={refreshing || undefined}
+          aria-busy={refreshing || undefined}
+        >
           {refreshing ? 'Refreshing...' : 'Refresh'}
         </button>
         {error && <div className="error-banner" role="alert">{error}</div>}
