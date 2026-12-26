@@ -95,7 +95,7 @@ If any show `DOWN`, check `docker logs <container>` for that service.
 
 ## Step 7 — Alerts
 
-`configs/prometheus/alerts.yml` defines the rules (GPU temperature, errors and memory, host, services, vLLM, backups). Alertmanager is part of this phase. It reads its live config from `/data/loadout-manager/alertmanager/alertmanager.yml` on the host, not from the checkout: `alertmanager-init-permissions` (`configs/alertmanager/init.sh`) creates it from `configs/alertmanager/alertmanager.yml` and leaves an edited one alone (`configs/alertmanager/README.md`). To set where alerts go, see [alert-notifications.md](../../docs/runbooks/alert-notifications.md).
+`configs/prometheus/alerts.yml` defines the rules (GPU temperature, errors and memory, host, services, vLLM, backups). Alertmanager is part of this phase. It reads its live config from `/data/loadout-manager/alertmanager/alertmanager.yml` on the host, not from the checkout: `alertmanager-init-permissions` (`configs/alertmanager/init.sh`) creates it from `configs/alertmanager/alertmanager.yml` (on the first run, from `configs/prometheus/alertmanager.yml` instead if that old file was changed on this host) and leaves an edited one alone (`configs/alertmanager/README.md`). To set where alerts go, see [alert-notifications.md](../../docs/runbooks/alert-notifications.md).
 
 ---
 

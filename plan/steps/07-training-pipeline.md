@@ -42,7 +42,7 @@ In Unsloth, save LoRA output under `/workspace/host/outputs` (`/data/checkpoints
 bash scripts/setup-storage-phase07.sh   # deploy-phase07.sh runs it too
 ```
 
-It creates `/data/datasets/images/{raw,tagged,rejected}`, `/data/datasets/text/{raw,formatted,validation}`, `/data/datasets/audio/{raw,processed}`, `/data/checkpoints/{kohya,axolotl,unsloth}` and `/data/unsloth/{workspace,studio}`, and also the model, output, notebook and n8n directories the later phases use (the script's closing lines list them).
+It creates `/data/datasets/images/{raw,tagged,rejected}`, `/data/datasets/text/{raw,formatted,validation}`, `/data/datasets/audio/{raw,processed}`, `/data/checkpoints/{kohya,axolotl,unsloth}` and `/data/unsloth/{workspace,studio}`, and also the model, output and notebook directories the later phases use (the script's closing lines list them) and `/data/n8n` and `/data/n8n-files` for phase 08.
 
 ---
 

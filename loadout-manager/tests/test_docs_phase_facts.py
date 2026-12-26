@@ -51,10 +51,13 @@ def test_kohya_command_in_the_pages_is_the_one_in_the_template():
 def test_mcp_images_are_built_locally_not_pulled():
     services = _services("compose.agentic.yml")
     mcp = {n: s for n, s in services.items() if n.startswith("mcp-")}
-    assert set(mcp) == {"mcp-filesystem", "mcp-fetch", "mcp-browser", "mcp-code-exec"}
-    for name, svc in mcp.items():
-        assert "build" in svc, name
-        assert svc["image"].startswith("kovati/"), name
+    # Other mcp-* services may be added (#659); these four are the ones the page names.
+    four = {"mcp-filesystem", "mcp-fetch", "mcp-browser", "mcp-code-exec"}
+    assert four <= set(mcp)
+    for name in four:
+        assert "build" in mcp[name], name
+        assert mcp[name]["image"].startswith("kovati/"), name
+        assert not mcp[name].get("ports"), f"{name} is published; the page says it is not"
     assert "--build" in (REPO / "scripts" / "deploy-phase08.sh").read_text(encoding="utf-8")
     assert "node image" not in PHASE08
     assert "builds the MCP images" in PHASE08
@@ -64,6 +67,8 @@ def test_mcp_filesystem_folders_match_the_page():
     volumes = _services("compose.agentic.yml")["mcp-filesystem"]["volumes"]
     hosts = {v.split(":")[0] for v in volumes}
     assert all(v.endswith(":ro") for v in volumes)
+    assert _services("compose.agentic.yml")["mcp-filesystem"]["read_only"] is True
+    assert "read-only container" in PHASE08
     assert hosts == {"/data/documents", "/data/datasets", "/data/outputs", "/data/notebooks"}
     for host in hosts:
         assert f"`{host}`" in PHASE08, host
@@ -74,6 +79,7 @@ def test_alertmanager_is_a_scrape_target_and_the_page_says_so():
     jobs = [j["job_name"] for j in yaml.safe_load(
         (REPO / "configs" / "prometheus" / "prometheus.yml").read_text(encoding="utf-8"))["scrape_configs"]]
     assert "alertmanager" in jobs
+    assert "Caddy, Alertmanager and one per vLLM server" in PHASE10
     assert "not a scrape target" not in PHASE10
     assert "job `alertmanager`" in PHASE10
 
@@ -88,7 +94,42 @@ def test_node_exporter_listens_on_loopback_and_the_docker_gateway_only():
     svc = _services("compose.monitoring.yml")["node-exporter"]
     assert svc["network_mode"] == "host"
     listen = [a.split("=", 1)[1] for a in svc["command"] if a.startswith("--web.listen-address=")]
+    assert len(listen) == 2, listen
     assert listen[0] == "127.0.0.1:9100"
     assert listen[1].startswith("${NODE_EXPORTER_DOCKER_GATEWAY")
     assert "Grafana and Node Exporter are loopback" not in PHASE10
     assert "`127.0.0.1:9100`" in PHASE10 and "NODE_EXPORTER_DOCKER_GATEWAY" in PHASE10
+
+
+def test_only_grafana_is_published_beyond_loopback():
+    for name, svc in _services("compose.monitoring.yml").items():
+        for entry in svc.get("ports") or []:
+            if name == "grafana":
+                assert entry == "3001:3000"
+            else:
+                assert entry.startswith("127.0.0.1:"), (name, entry)
+    assert "all but Grafana are loopback only" in PHASE10
+
+
+def test_deploy_phase10_starts_the_six_services_the_page_names():
+    script = (REPO / "scripts" / "deploy-phase10.sh").read_text(encoding="utf-8")
+    up = re.search(r"compose\.monitoring\.yml up -d ([a-z -]+)\n", script)
+    assert up, "deploy-phase10.sh: no `up -d <services>` line"
+    started = up.group(1).split()
+    assert len(started) == 6
+    assert set(started) | {"alertmanager-init-permissions"} == set(_services("compose.monitoring.yml"))
+    assert "Starts the 6 monitoring containers" in PHASE10
+    assert "`alertmanager-init-permissions`" in PHASE10
+    assert 'PHASE10_TIMEOUT:-120' in script and "Waits up to 120s" in PHASE10
+
+
+def test_storage_page_lists_every_directory_the_setup_script_creates():
+    script = (REPO / "scripts" / "setup-storage-phase07.sh").read_text(encoding="utf-8")
+    created = []
+    for line in script.splitlines():
+        m = re.match(r"\s*sudo mkdir -p (.+)$", line)
+        if m:
+            created += m.group(1).split()
+    assert "/data/datasets/images/{raw,tagged,rejected}" in created
+    for path in created:
+        assert f"`{path}`" in PHASE07, path

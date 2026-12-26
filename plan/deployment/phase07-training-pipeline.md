@@ -120,7 +120,7 @@ docker exec -w /app/sd-scripts kohya accelerate launch --num_processes 1 \
   --mixed_precision bf16 sdxl_train_network.py --config_file /configs/sdxl_lora.toml
 ```
 
-The mount is read-only: to change values, edit `configs/kohya/sdxl_lora.toml` in the checkout (or a copy next to it). Nothing in the repo shows the GUI loading this file; to train from the GUI at `https://kohya.ai.local` instead, enter its values there, with the paths the container sees:
+The mount is read-only, so change values in the checkout. Copy the template rather than edit it (a changed tracked file can stop a later `git pull --ff-only`), for example `cp configs/kohya/sdxl_lora.toml configs/kohya/<name>.toml`, and pass `--config_file /configs/<name>.toml`. Nothing in the repo shows the GUI loading this file; to train from the GUI at `https://kohya.ai.local` instead, enter its values there, with the paths the container sees:
 
 | Setting | Value in the container | On the host |
 |---------|------------------------|-------------|
@@ -135,7 +135,7 @@ The LoRA in `/data/models/comfyui/loras/` is immediately usable in ComfyUI.
 
 ### Return to Inference
 
-**Wait until training has finished**: a stop kills a running job. Kohya's container keeps running after a job ends, so check the GUI or `ssh kasemo@10.10.10.2 "docker logs --tail 20 kohya"`.
+**Wait until training has finished**: a stop kills a running job. Kohya's container keeps running after a job ends, so check the GUI or `ssh kasemo@10.10.10.2 "docker logs --tail 20 kohya"` for a run started there. A run started with `docker exec` shows in neither: it has finished when that `docker exec` command returns.
 
 ```bash
 # (with LOADOUT_REQUIRE_AUTH on, add -H 'Authorization: Bearer <key>' to each curl; the key needs admin scope)
