@@ -57,7 +57,7 @@ describe('Loadout page: a failed switch', () => {
     expect(container.querySelector('.switching-banner')).not.toBeNull();
     expect(failures(container)).toHaveLength(0);
 
-    Object.assign(status.now, { switching: false, last_error: FAILED });
+    Object.assign(status.now, { switching: false, last_error: FAILED, last_error_at: 100 });
     await nextPoll(api);
     expect(container.querySelector('.switching-banner')).toBeNull();
     expect(failures(container).map((e) => [e.textContent, e.getAttribute('role')]))
@@ -66,9 +66,10 @@ describe('Loadout page: a failed switch', () => {
     expect(notices()).toEqual([]);
     expect(within(container).getAllByRole('alert')).toHaveLength(1);
 
+    // The app opened afresh: the failure is there already, so no alert.
     const dashboard = await renderPage('/dashboard', { overrides: { 'GET /status': status.handler } });
     expect(failures(dashboard.container).map((e) => e.outerHTML))
-      .toEqual([`<div class="loadout-error" role="alert">⚠ ${FAILED}</div>`]);
+      .toEqual([`<div class="loadout-error">⚠ ${FAILED}</div>`]);
   });
 
   it('does not show the previous failure during a new switch, before /status reports it', async () => {
@@ -91,7 +92,7 @@ describe('Loadout page: a failed switch', () => {
   });
 
   it('leaves an older failure where it is when an activation is refused, so it is not read out again', async () => {
-    const status = statusOf({ last_error: FAILED });
+    const status = statusOf({ last_error: FAILED, last_error_at: 100 });
     const { container, api } = await renderPage('/loadout', {
       overrides: {
         'GET /status': status.handler,
@@ -104,6 +105,8 @@ describe('Loadout page: a failed switch', () => {
     expect(notices()).toEqual(['Failed to activate loadout: Not enough free VRAM']);
     expect(failures(container)).toHaveLength(1);
     expect(failures(container)[0]).toBe(shown);
+    // Only the notice is new; what was there when the page opened has no role.
+    expect(shown.getAttribute('role')).toBeNull();
   });
 
   // The Dashboard banner says only "unavailable" then; the page does the same.
