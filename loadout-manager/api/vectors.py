@@ -12,6 +12,7 @@ try:
     from config import QDRANT_URL
 except ImportError:
     from ..config import QDRANT_URL
+from .activity import log_event
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,12 @@ async def delete_collection(name: str) -> Dict:
             response = await client.delete(f"{QDRANT_URL}/collections/{quote(name, safe='')}")
     except httpx.HTTPError as e:
         logger.error("Qdrant unavailable while deleting collection %s: %s", name, e)
+        if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+            # No connection, so the request was never sent.
+            log_event("vector", "delete of a collection failed: Qdrant unavailable")
+        else:
+            # Sent, but no answer came: Qdrant may have deleted it.
+            log_event("vector", "delete of a collection may have failed: no answer from Qdrant")
         raise HTTPException(status_code=503, detail="Qdrant unavailable")
     if response.status_code == 404:
         raise HTTPException(status_code=404, detail=f"Collection {name} not found")
@@ -112,6 +119,14 @@ async def delete_collection(name: str) -> Dict:
         # Qdrant's text is its own (it can name storage paths): log it (#364).
         logger.error("Qdrant refused the delete of %s (HTTP %s): %s",
                      name, response.status_code, response.text[:200])
+        if response.status_code == 408 or response.status_code >= 500:
+            # Qdrant's own time limit or an error inside it: the delete may
+            # still go through.
+            log_event("vector", "delete of a collection may have failed: "
+                                f"Qdrant answered HTTP {response.status_code}")
+        else:
+            log_event("vector", "delete of a collection failed: "
+                                f"Qdrant refused it (HTTP {response.status_code})")
         raise HTTPException(status_code=502,
                             detail=f"Qdrant refused the delete (HTTP {response.status_code}); "
                                    "see the loadout-manager log")
@@ -120,11 +135,14 @@ async def delete_collection(name: str) -> Dict:
     except (ValueError, AttributeError):
         # Not Qdrant's answer, so nothing says the collection is gone.
         logger.error("Qdrant delete of %s returned a body that is not a JSON object", name)
+        log_event("vector", "delete of a collection may have failed: "
+                            "Qdrant returned an invalid response")
         raise HTTPException(status_code=502, detail="Qdrant returned an invalid response; reload "
                                                     "the list to see whether the collection is gone")
     # Qdrant answers 200 with result false for a collection that does not exist.
     if deleted is False:
         raise HTTPException(status_code=404, detail=f"Collection {name} not found")
+    log_event("vector", "deleted a collection")
     return {"status": "deleted", "collection": name}
 
 
