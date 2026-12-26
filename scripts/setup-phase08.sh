@@ -44,7 +44,8 @@ Store credential templates here. n8n UI at https://ai.local/n8n/ to add credenti
 2. **Loadout Manager**
    - Type: HTTP Header Auth
    - Base URL: http://${WORKSTATION_HOST}:8800
-   - Header: Authorization: Bearer <API key>, made in the web UI under Expose → API Keys.
+   - Header: Authorization: Bearer <API key>, made in the web UI under Expose → API Keys
+     with Admin access (a read-only key can't activate a loadout).
      Needed only while the API requires sign-in; GET /status works without one
 
 3. **Localhost SSH** (for remote command execution)

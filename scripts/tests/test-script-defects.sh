@@ -1422,6 +1422,8 @@ for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
 done
 run_in "$REPO" '' setup-storage-phase07.sh "PATH=$ISTUB:$STUB:$PATH"
 check "phase07 storage: n8n belongs to uid 1000 only"        bash -c 'grep "chown.*/n8n" "$STUB_DOCKER_LOG" | grep -qv "^sudo chown -R 1000:1000 "; [ $? = 1 ]'
+check "phase07 storage: n8n does belong to uid 1000"         log_has "^sudo chown -R 1000:1000 $WORK/data/n8n $WORK/data/n8n-files\$"
+check "phase07 storage: the user gets every other folder"    log_has "^sudo chown -R 4242:4343 $WORK/data/datasets $WORK/data/checkpoints $WORK/data/notebooks $WORK/data/models $WORK/data/outputs $WORK/data/audio\$"
 check "phase07 storage: exits 0"                             rc_is 0
 check "phase07 storage: no recursive chmod"                  bash -c '! grep -q "^sudo chmod -R" "$STUB_DOCKER_LOG"'
 check "phase07 storage: the top directories are still 755"   log_has "^sudo chmod 755 .*$WORK/data/models( |\$)"
@@ -1490,7 +1492,7 @@ check "images: unknown option is rejected"                   rc_nonzero
 # ══ update-system.sh check (#181) ═════════════════════════════════════════════
 echo "update-system.sh check"
 # With a plain echo a colour variable prints as the text "\033[0;32m".
-check "no script prints colour codes as text"                bash -c '! grep -nE "echo +\"[^\"]*[$][{]?(RED|GREEN|YELLOW|BLUE|CYAN|BOLD|NC)\\b" "$1"/scripts/*.sh "$1"/configs/drivers/*.sh' _ "$REAL_ROOT"
+check "no script prints colour codes as text"                bash -c '! grep -nE "echo +(-n +)?\"[^\"]*[$][{]?(RED|GREEN|GRN|YELLOW|YLW|BLUE|CYAN|BOLD|NC)\\b" "$1"/scripts/*.sh "$1"/configs/drivers/*.sh' _ "$REAL_ROOT"
 run_in "$WORK/elsewhere" '' update-system.sh check
 check "check: exits 0 when the dry-run pull works"           rc_is 0
 check "check: does not report a failure"                     bash -c '! grep -Eqi "check failed|incomplete" "$0" "$1"' "$WORK/out" "$WORK/err"
