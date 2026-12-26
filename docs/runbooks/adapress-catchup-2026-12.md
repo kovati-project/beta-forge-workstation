@@ -519,7 +519,8 @@ Expect:
 - `NOT-IN-REPO` only for an `openhands-overseer` container, if you have one;
 - missing keys only for optional settings.
 
-**Stop** on any `MISMATCH`, or an unexpected `NOT-IN-REPO`. A `MISMATCH` is fixed
+**Stop** on any `MISMATCH`, `NOT-CHECKED` (an older script prints
+`warning: ... does not render` instead) or unexpected `NOT-IN-REPO`. A `MISMATCH` is fixed
 by `docker rm -f <container>` if you know what it is; then run the check again.
 Otherwise [abort](#if-you-stop-between-steps-3-and-9).
 
