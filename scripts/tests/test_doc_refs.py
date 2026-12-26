@@ -24,6 +24,93 @@ TREE = {
 }
 
 
+# Headings in every form, with the anchors GitHub's renderer gives them
+# (POST /markdown, 2026-12-26).
+HEADINGS = """\
+# Plain title
+1. ```bash
+   ls
+   ```
+
+## Verify
+
+## ⚠️ Warning
+
+## ℹ️ Info
+
+## 1️⃣ Step
+
+## 👩‍💻 Dev
+
+Setext One
+=====
+
+Setext Two
+---
+
+> ## In quote
+
+- ## In list
+
+1. ### In number
+
+<h2>Html Head</h2>
+
+## LOADOUT_API_KEY_ and __x
+
+## _emph_ and __strong__ text
+
+## [a](b.md) and [c][ref]
+
+## [`code_x`](y.md) title
+
+## ![alt](x.png) Logo
+
+## See <https://example.org/a_b> now
+
+## A &amp; B \\_b\\_ ½ é
+
+## `<x>` and `_y_`
+
+## Same
+
+## Same
+
+<!--
+## Hidden
+-->
+
+## Tag <b>bold</b> end
+
+[ref]: z.md
+"""
+HEADING_ANCHORS = """
+plain-title
+verify
+️-warning
+ℹ️-info
+1️⃣-step
+‍-dev
+setext-one
+setext-two
+in-quote
+in-list
+in-number
+html-head
+loadout_api_key_-and-__x
+emph-and-strong-text
+a-and-c
+code_x-title
+-logo
+see-httpsexampleorga_b-now
+a--b-_b_--é
+x-and-_y_
+same
+same-1
+tag-bold-end
+""".split()
+
+
 class CheckDocRefs(unittest.TestCase):
     def problems(self, files=None, allow=None):
         with tempfile.TemporaryDirectory() as tmp:
@@ -80,18 +167,25 @@ plain prose may say scripts/gone.sh, and `other/gone.sh` is no top-level directo
                 ('<a id="Own"></a>', "Own")):
             with self.subTest(heading):
                 self.assertEqual(check_doc_refs.anchors(heading), {anchor})
+        self.assertEqual(check_doc_refs.anchors(HEADINGS), set(HEADING_ANCHORS))
+        ids = '<a name=plain></a> <a\n id="split">'
+        self.assertEqual(check_doc_refs.anchors(ids), {"plain", "split"})
+        self.assertEqual(check_doc_refs.anchors("---\ntags:\n  - code\n---\n"), set())
+        # a fence that is never closed does not hide what follows
+        self.assertEqual(check_doc_refs.anchors("```bash\n## Seen\n"), {"seen"})
         self.assertEqual(check_doc_refs.anchors("# A\n## A\n## A\n"), {"a", "a-1", "a-2"})
         self.assertEqual(check_doc_refs.anchors("```bash\n# a comment\n```\n#no-heading\n"), set())
 
     def test_dead_section(self):
-        guide = {"docs/guide.md": "# Guide\n\n## Part one\n"}
+        guide = {"docs/guide.md": "# Guide\n\n## Part one\n\n## Über\n"}
         for text in ("[x](guide.md#part)", "[x](/docs/guide.md#part)", "[x](#part-one)",
                      "[x]: guide.md#Part-one"):
             with self.subTest(text):
                 self.one_problem(["docs/new.md:1", "no such section", "#"],
                                  files={**guide, "docs/new.md": text})
         good = ("# Here\n[a](guide.md#part-one) [b](#here) [c](../docs/guide.md#guide)\n"
-                "[code](../scripts/run.sh#L3) [web](https://example.org/x.md#nowhere)\n")
+                "[code](../scripts/run.sh#L3) [web](https://example.org/x.md#nowhere)\n"
+                "[line](guide.md?plain=1#L3) [encoded](guide.md#%C3%BCber)\n")
         self.assertEqual(self.problems(files={**guide, "docs/new.md": good}), [])
         # a missing file is one problem, not two
         self.one_problem(["broken link"], files={"docs/new.md": "[x](gone.md#part)"})

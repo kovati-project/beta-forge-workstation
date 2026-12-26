@@ -24,7 +24,9 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from fnmatch import fnmatchcase
+from html import unescape
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -77,8 +79,16 @@ COMMAND_SUBSTITUTION = re.compile(r"\$\((?!pwd\))[^()]*\)")
 WINDOWS_PATH = re.compile(r"^(?:\.\\|(?:%s)\\)" % "|".join(re.escape(d[:-1]) for d in TOP_DIRS))
 ACTION = re.compile(r"^docker/[\w-]+@")  # a GitHub action, docker/build-push-action@v6
 BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
-HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
-HTML_ID = re.compile(r"<[a-z][^>]*\s(?:id|name)=[\"']([^\"']+)[\"']", re.I)
+# For the anchors of a doc: what may stand in front of a heading or a code fence
+# (quote and list marks), and the forms a heading can have.
+CONTAINER = re.compile(r"^(?:\s*(?:>|[-*+]\s|\d+[.)]\s))*\s*")
+FENCE_OPEN = re.compile(r"(`{3,}(?=[^`]*$)|~{3,})")
+HEADING = re.compile(r"#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+HTML_HEADING = re.compile(r"<h[1-6][^>]*>(.+?)</h[1-6]>", re.I)
+UNDERLINE = re.compile(r"(?:=+|-+)\s*$")
+COMMENT = re.compile(r"^ {0,3}<!--.*?-->", re.M | re.S)
+HTML_ID = re.compile(r"<[a-z][^>]*\s(?:id|name)=(?:\"([^\"]+)\"|'([^']+)'|([^\s\"'>]+))", re.I)
+LINE_ANCHOR = re.compile(r"L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?")  # file.md?plain=1#L3
 SCRIPT_NAME = re.compile(r"^(?:(?:lib|tests)/)?[\w.*<>${}-]+\.(?:sh|py|ps1)$")
 
 
@@ -178,48 +188,76 @@ def parse(text: str):
             yield number, "link", target, table
 
 
+def heading_text(text: str) -> str:
+    """A heading as shown: without link targets, images, tags and emphasis marks."""
+    kept: list[str] = []  # code spans and escaped characters are taken as they are
+
+    def keep(value: str) -> str:
+        kept.append(value)
+        return f"\0{len(kept) - 1}\0"
+
+    text = CODE_SPAN.sub(lambda m: keep(m.group(2)), text)
+    text = re.sub(r"\\([!-/:-@\[-`{-~])", lambda m: keep(m.group(1)), text)
+    text = re.sub(r"<((?:https?|mailto):[^>\s]+)>", lambda m: keep(m.group(1)), text)
+    text = re.sub(r"!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])", "", text)
+    text = re.sub(r"\[([^\]]*)\](?:\([^)]*\)|\[[^\]]*\])", r"\1", text)
+    text = re.sub(r"</?[a-zA-Z][^>]*>", "", text)
+    text = re.sub(r"(?<!\w)(_+)(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", text)
+    return re.sub("\0(\\d+)\0", lambda m: kept[int(m.group(1))], unescape(text))
+
+
 def slug(heading: str) -> str:
     """The #anchor GitHub gives a heading, before numbering repeated ones."""
-    parts = []
-    last = 0
-    for span in CODE_SPAN.finditer(heading):  # code is taken as it is
-        parts += [plain(heading[last:span.start()]), span.group(2)]
-        last = span.end()
-    parts.append(plain(heading[last:]))
-    text = "".join(parts).strip().lower()
-    return re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
-
-
-def plain(text: str) -> str:
-    """Heading text without link targets, HTML tags and emphasis marks."""
-    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"</?[a-zA-Z][^>]*>", "", text)
-    return re.sub(r"(?<!\w)_+(?=\S)|(?<=\S)_+(?!\w)", "", text)
+    # Kept: letters, accents and other marks, digits, "_" and the like, "-", and
+    # the joiner inside some emoji. Python's \w is not the same set.
+    return "".join(
+        "-" if c == " " else c for c in heading_text(heading.strip()).lower()
+        if c in " -\u200d" or unicodedata.category(c)[0] in "LM"
+        or unicodedata.category(c) in ("Nd", "Pc"))
 
 
 def anchors(text: str) -> set[str]:
     """Every #anchor of a doc: its headings and the ids it sets."""
-    found: set[str] = set()
-    fence = None
-    for line in text.splitlines():
-        mark = FENCE.match(line)
-        if fence:
-            if mark and mark.group(1).startswith(fence) and line.strip() == mark.group(1):
-                fence = None
-            continue
+    names: set[str] = set()
+
+    def add(heading: str) -> None:
+        base = name = slug(heading)
+        again = 0
+        while name in names:
+            again += 1
+            name = f"{base}-{again}"
+        names.add(name)
+
+    lines = COMMENT.sub("", text).splitlines()
+    prose = []
+    before = ""  # the line above, when it can be the text of an underlined heading
+    number = 0
+    while number < len(lines):
+        raw = lines[number]
+        line = CONTAINER.sub("", raw)
+        number += 1
+        mark = FENCE_OPEN.match(line)
         if mark:
-            fence = mark.group(1)
-            continue
-        found.update(HTML_ID.findall(CODE_SPAN.sub("", line)))
-        heading = HEADING.match(line)
+            end = next((n for n in range(number, len(lines))
+                        if closes(lines[n], mark.group(1))), None)
+            if end is not None:  # else it is read as text: better one anchor too many
+                number = end + 1
+                before = ""
+                continue
+        prose.append(CODE_SPAN.sub("", line))
+        heading = HEADING.match(line) or HTML_HEADING.match(line)
         if heading:
-            base = name = slug(heading.group(1))
-            again = 0
-            while name in found:
-                again += 1
-                name = f"{base}-{again}"
-            found.add(name)
-    return found
+            add(heading.group(1))
+        elif before and UNDERLINE.match(line):
+            add(before)
+        item = line != raw.lstrip()  # "- x" and then "---": not a heading
+        before = "" if heading or item or "|" in line else line.strip()
+    return names | {a or b or c for a, b, c in HTML_ID.findall("\n".join(prose))}
+
+
+def closes(line: str, fence: str) -> bool:
+    line = line.strip("> \t")
+    return line.startswith(fence) and not line.strip(fence[0])
 
 
 def check(root: Path, allow: dict[str, str]) -> list[str]:
@@ -233,8 +271,8 @@ def check(root: Path, allow: dict[str, str]) -> list[str]:
 
     def has_section(doc: str, section: str) -> bool:
         if doc not in sections:
-            sections[doc] = anchors((root / doc).read_text(encoding="utf-8"))
-        return section in sections[doc]
+            sections[doc] = anchors((root / doc).read_text(encoding="utf-8-sig"))
+        return section in sections[doc] or bool(LINE_ANCHOR.fullmatch(section))
 
     def report(where: str, ref: str, message: str) -> None:
         hits = [p for p in allow if fnmatchcase(ref, p)]
