@@ -270,22 +270,33 @@ def test_timeouts_are_cached_too(lm, svc, probe, monkeypatch, slow):
 def test_slow_whisper_does_not_block_the_services_list(probe, monkeypatch):
     voice = probe.voice
     monkeypatch.setattr(voice, "BLOCK_BUDGET_SECONDS", 0.05)
+    waits = []                               # the timeout of every asyncio.wait_for
+    wait_for = asyncio.wait_for
 
-    async def slow(request):
-        await asyncio.sleep(0.5)
-        return httpx.Response(200, json={"models": []})
+    async def recorded(aw, timeout):
+        waits.append(timeout)
+        return await wait_for(aw, timeout)
 
-    probe.routes["/api/ps"] = slow
+    monkeypatch.setattr(asyncio, "wait_for", recorded)
 
     async def go():
-        t0 = asyncio.get_running_loop().time()
-        first = await voice.probe_whisper()
-        elapsed = asyncio.get_running_loop().time() - t0
-        await asyncio.sleep(0.6)             # the background check finishes
-        return first, elapsed, await voice.probe_whisper()
+        answer = asyncio.Event()
 
-    first, elapsed, later = asyncio.run(go())
-    assert first == voice.PENDING and elapsed < 0.3
+        async def slow(request):
+            await answer.wait()              # whisper does not answer until told to
+            return httpx.Response(200, json={"models": []})
+
+        probe.routes["/api/ps"] = slow
+        # it comes back while the check is still waiting; 5 s only ends a broken run
+        first = await wait_for(voice.probe_whisper(), 5)
+        budget = waits[0]
+        answer.set()
+        await voice._inflight["task"]        # the background check finishes
+        return first, budget, await voice.probe_whisper()
+
+    first, budget, later = asyncio.run(go())
+    assert first == voice.PENDING
+    assert budget == 0.05                    # and it waited the budget, no longer
     assert later[0] is True
 
 
