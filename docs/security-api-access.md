@@ -326,6 +326,10 @@ what they say and fails closed:
   read, the Alertmanager webhook answers 503 as well, and so does the model
   endpoint on `:8801` (it cannot tell whether a key is set). If it was read,
   `:8801` keeps asking for the keys as last read.
+* Security Policies (`GET /api/admin/security-policies`) is refused with the same
+  503, so the Admin page shows that message in place of the values. Its
+  `require_auth_source` is `unreadable`, never a setting's name, whenever sign-in
+  is enforced while the file cannot be read.
 * "Sign-in was off" is what was last *read*. If you turn sign-in on with an edit
   that also makes the file unreadable, it is not on: check for the 401 below.
 * A missing file does not happen to a running container: compose will not start
@@ -340,6 +344,14 @@ the file's content:
 
 ```bash
 docker logs loadout-manager 2>&1 | grep 'Cannot read docker/.env'
+```
+
+A garbled, cut or emptied file can be what an interrupted write left. Then a
+copy of the content being written is still there, and this says where it is and
+how to put it back (it prints nothing when no write is unfinished):
+
+```bash
+bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'
 ```
 
 1. `PermissionError`: `ls -l docker/.env`. It must be a regular file that the

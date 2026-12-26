@@ -82,9 +82,9 @@ WEBHOOK_PATH = "/api/alerts/webhook"
 
 # The 503 while docker/.env cannot be read. Fixed text: nothing from the file or
 # from the error belongs in it (they go to the log, the error as its type only).
-UNAVAILABLE_MESSAGE = ("Access settings are unavailable: docker/.env cannot be read, so requests "
-                       "that need sign-in are refused. Fix the file on the host "
-                       "(docs/security-api-access.md).")
+UNAVAILABLE_MESSAGE = ("Access settings are unavailable: docker/.env cannot be read, so sign-in "
+                       "is required and requests that need it are refused. Fix the file on the "
+                       "host (docs/security-api-access.md).")
 
 # Caddy is the only front end that may vouch for an Authentik identity, and it
 # reaches this service over the ai-loadout bridge. docker/compose.loadout.yml
@@ -346,10 +346,17 @@ def admin_group() -> str:
 
 def auth_enforcement_source() -> Optional[str]:
     """Why auth_enforced() is true: "env" (LOADOUT_REQUIRE_AUTH), "appliance"
-    (KOVATI_OS_MODE=appliance), "both", or None when it is off.
+    (KOVATI_OS_MODE=appliance), "both", "unreadable", or None when it is off.
 
-    Built from the same two checks as auth_enforced(), so the Security Policies
+    "unreadable" whenever sign-in is enforced while docker/.env cannot be read
+    (settings_unavailable): requests are then refused for that reason, and which
+    setting the file now has on is not known, so none is named. That includes a
+    file never read, where the switch or the mode is simply unknown.
+
+    Built from the same checks as auth_enforced(), so the Security Policies
     report (api/admin.py) names the reason the middleware actually applies."""
+    if settings_unavailable():
+        return "unreadable"
     env, appliance = require_auth_enabled(), appliance_mode()
     if env and appliance:
         return "both"

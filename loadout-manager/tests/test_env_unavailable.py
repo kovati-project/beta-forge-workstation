@@ -7,6 +7,7 @@ sign-in on in them, or with nothing read since start, what needs sign-in is
 refused with 503.
 """
 
+import asyncio
 import errno
 import logging
 import os
@@ -316,6 +317,74 @@ def test_websocket_is_refused(lm, access, break_env, read_first):
         with _client(lm).websocket_connect("/ws", headers=key):
             pass
     assert refused.value.code == 1008
+
+
+# ── Security Policies (api/admin.py, access.auth_enforcement_source) ─────────
+
+def _reported():
+    """(require_auth, require_auth_source) as the route answers. Called directly:
+    while the file cannot be read and sign-in is on, the route itself is a 503."""
+    from api import access, admin
+    policies = asyncio.run(admin.get_security_policies())["policies"]
+    assert (access.auth_enforcement_source() is not None) == access.auth_enforced()
+    assert policies["require_auth"] == access.auth_enforced()
+    return policies["require_auth"], policies["require_auth_source"]
+
+
+@pytest.mark.parametrize("kind", BROKEN)
+def test_a_file_never_read_is_reported_as_the_reason(lm, access, break_env, kind):
+    break_env(kind, OFF)
+    assert _reported() == (True, "unreadable")
+    refused = _client(lm).get("/api/admin/security-policies")
+    _assert_unavailable(access, refused)        # what the page shows instead
+    assert "sign-in is required" in refused.text
+
+
+@pytest.mark.parametrize("kind", BROKEN)
+@pytest.mark.parametrize("text, readable_source", [
+    (ON, "env"),
+    ("KOVATI_OS_MODE=appliance\n", "appliance"),
+    (ON + "KOVATI_OS_MODE=appliance\n", "both"),
+], ids=["env", "appliance", "both"])
+def test_sign_in_as_last_read_is_reported_as_unreadable(lm, access, break_env, kind, text,
+                                                        readable_source):
+    access.ENV_FILE.write_text(text)
+    assert _reported() == (True, readable_source)
+    break_env(kind, text)
+    assert _reported() == (True, "unreadable")
+    break_env.repair(text)
+    assert _reported() == (True, readable_source)
+
+
+@pytest.mark.parametrize("kind", BROKEN)
+def test_sign_in_off_as_last_read_is_reported_off(lm, access, break_env, kind):
+    access.ENV_FILE.write_text(OFF)
+    assert _reported() == (False, None)
+    break_env(kind, OFF)
+    assert _reported() == (False, None)
+    r = _client(lm).get("/api/admin/security-policies")
+    assert r.status_code == 200 and r.json()["policies"]["require_auth"] is False
+
+
+def test_a_switch_on_in_the_environment_still_reports_the_file(lm, access, break_env, monkeypatch):
+    monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", "true")
+    assert _reported() == (True, "env")
+    break_env("undecodable")
+    assert _reported() == (True, "unreadable")
+
+
+def test_an_emptied_file_is_reported_as_unreadable(lm, access):
+    access.ENV_FILE.write_text(ON)
+    assert _reported() == (True, "env")
+    access.ENV_FILE.write_text("")
+    assert _reported() == (True, "unreadable")
+
+
+@pytest.mark.parametrize("content", [None, ""], ids=["missing", "empty"])
+def test_no_settings_and_none_before_is_reported_off(lm, access, content):
+    if content is not None:
+        access.ENV_FILE.write_text(content)
+    assert _reported() == (False, None)
 
 
 # ── the log ──────────────────────────────────────────────────────────────────
