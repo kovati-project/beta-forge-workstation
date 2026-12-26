@@ -34,6 +34,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
 
 from . import limits
+from .json_depth import MAX_DEPTH, too_deep
 from .secrets import blank_forms, in_turn, known_secrets
 from .url_mask import (echo_forms, parseable, request_logged_as, requestable,
                        shown_request, url_secrets)
@@ -170,9 +171,9 @@ def anthropic_url(base_url: str, path: str) -> str:
 def _parse_args(raw: Any) -> Dict:
     try:
         args = json.loads(raw or "{}") if isinstance(raw, str) else raw
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
-    return args if isinstance(args, dict) else {}
+    return args if isinstance(args, dict) and not too_deep(args) else {}
 
 
 def _is_error_result(content: Any) -> bool:
@@ -195,9 +196,16 @@ def _canonical(text: str, calls: List[Dict]) -> Dict:
     return msg
 
 
+# json.dumps cannot write input that is too deep. This stands in for it: just
+# over the limit, so the tool loop refuses it and tells the model why.
+_TOO_DEEP_ARGS = "[" * (MAX_DEPTH + 1) + "]" * (MAX_DEPTH + 1)
+
+
 def _call(i: int, call_id: Any, name: Any, args: Any) -> Dict:
+    arguments = (_TOO_DEEP_ARGS if too_deep(args)
+                 else json.dumps(args if isinstance(args, dict) else {}))
     return {"id": call_id or f"call_{i}", "type": "function",
-            "function": {"name": name or "", "arguments": json.dumps(args if isinstance(args, dict) else {})}}
+            "function": {"name": name or "", "arguments": arguments}}
 
 
 async def _post(url: str, headers: Dict[str, str], payload: bytes, timeout: float,
@@ -217,7 +225,7 @@ async def _post(url: str, headers: Dict[str, str], payload: bytes, timeout: floa
         raise AssistantUnavailable(_error_text(r, host, cfg, headers))
     try:
         body = r.json()
-    except ValueError:
+    except (ValueError, RecursionError):        # or too deep for the parser
         raise AssistantUnavailable(f"{host} returned a reply that is not JSON")
     if not isinstance(body, dict):
         raise AssistantUnavailable(f"{host} returned an unexpected body")
@@ -231,8 +239,10 @@ def _error_text(r: httpx.Response, host: str, cfg: Dict, headers: Dict[str, str]
         if isinstance(body, dict):
             err = body.get("error")
             detail = (err.get("message") if isinstance(err, dict) else err) or body.get("message") or ""
-    except ValueError:
+    except (ValueError, RecursionError):
         pass
+    if too_deep(detail):
+        detail = ""                             # str() would recurse into it
     # what was sent to authenticate, also where cfg has no key (AWS SigV4)
     sent = [v for k, v in headers.items() if k.lower() in _CREDENTIAL_HEADERS]
     detail = scrub(str(detail or r.text), cfg, *sent)
@@ -331,7 +341,8 @@ async def anthropic_list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
     if r.status_code != 200:
         raise AssistantUnavailable(_error_text(r, host, cfg, headers))
     try:
-        return [m["id"] for m in r.json().get("data", []) if m.get("id")]
+        return [m["id"] for m in r.json().get("data", [])
+                if isinstance(m.get("id"), str) and m["id"]]
     except Exception:
         raise AssistantUnavailable(f"{host} returned an unexpected body")
 

@@ -78,6 +78,7 @@ from . import assistant_providers as providers
 from . import limits
 from .assistant_providers import AssistantUnavailable  # noqa: F401  (re-exported)
 from .errors import unavailable
+from .json_depth import TOO_DEEP, too_deep
 from .log_limit import warn_occasionally
 from .url_mask import (mask_url as _mask_url, misread_userinfo, request_logged_as,
                        parseable, requestable, shown_request, userinfo_of)
@@ -803,7 +804,9 @@ async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
     if r.status_code != 200:
         raise AssistantUnavailable(f"{shown} returned HTTP {r.status_code}")
     try:
-        return [m["id"] for m in r.json().get("data", []) if m.get("id")]
+        # only text: anything else would be walked again when it is returned
+        return [m["id"] for m in r.json().get("data", [])
+                if isinstance(m.get("id"), str) and m["id"]]
     except Exception:
         raise AssistantUnavailable(f"{shown} returned an unexpected body")
 
@@ -833,7 +836,8 @@ async def discover_local(timeout: float = 2.0) -> List[Dict]:
                 r = await c.get(url + "/v1/models")
                 if r.status_code == 200:
                     entry["reachable"] = True
-                    entry["models"] = [m.get("id") for m in r.json().get("data", [])]
+                    entry["models"] = [m["id"] for m in r.json().get("data", [])
+                                       if isinstance(m.get("id"), str)]
             except Exception:
                 pass
             out.append(entry)
@@ -1025,6 +1029,10 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
     for _ in range(MAX_STEPS):
         msg = await _complete(cfg, convo, TOOLS)
         calls = msg.get("tool_calls") or []
+        # Both go back to the model server as JSON. Arguments are a string here
+        # and are checked below, where the model can be told.
+        if too_deep([msg.get("content"), calls]):
+            raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
         if not calls:
             return {"reply": _clean(msg.get("content")) or "(no reply)",
                     "actions": actions, "proposals": proposals,
@@ -1037,10 +1045,14 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
             tname = fn.get("name", "")
             try:
                 args = json.loads(fn.get("arguments") or "{}")
+                if too_deep(args):
+                    raise ValueError(f"arguments are {TOO_DEEP}")
                 if not isinstance(args, dict):
                     raise ValueError("arguments must be a JSON object")
-            except ValueError as e:
-                result = {"error": f"invalid arguments: {e}"}
+            except (ValueError, RecursionError) as e:
+                # RecursionError: too deep for the parser itself
+                reason = f"arguments are {TOO_DEEP}" if isinstance(e, RecursionError) else e
+                result = {"error": f"invalid arguments: {reason}"}
                 args = {}
             else:
                 try:
