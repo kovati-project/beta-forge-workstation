@@ -12,6 +12,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Read-only root (#68): Prometheus writes only to /prometheus, the volume.
+    read_only: true
     ports:
       - "127.0.0.1:9091:9090"
     # Every scrape target but node-exporter is reached by container name on
@@ -59,6 +61,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Not read-only (#68): at start Grafana replaces its bundled plugins (the
+    # Prometheus data source among them) with newer releases, and on a read-only
+    # root it cannot remove the old copies under /usr/share/grafana.
     ports:
       - "3001:3000"
     volumes:
@@ -147,6 +152,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Read-only root (#68): node-exporter writes nothing.
+    read_only: true
     # Host network and PID namespaces (#290), as node-exporter's own docs require.
     # In a bridge network it reported the container's eth0 (NetworkInterfaceDown
     # could never fire, network stats were the container's) and only its own
@@ -215,6 +222,7 @@ services:
     restart: "no"
     user: "0:0"
     network_mode: none
+    read_only: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -236,6 +244,11 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Read-only root (#68): state is in the volume; the entrypoint below writes the
+    # webhook token to /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m
     ports:
       - "127.0.0.1:9093:9093"
     volumes:
