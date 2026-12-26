@@ -493,6 +493,8 @@ urun setup-systemd-service;          check "no SUDO_USER, HOME or USER (a unit, 
 check "...renders the unit for whoami" grep -qx "User=$(id -un)" "$WORK/units/ai-workstation.service"
 urun setup-systemd-service SUDO_USER=root BACKUP_ONCALENDAR=hourly
 check "SUDO_USER and BACKUP_ONCALENDAR" ran 0 "daily at hourly"
+urun setup-systemd-service
+check "no BACKUP_ONCALENDAR: names no time (the timer keeps its own)" ran 0 "daily at the installed time shown above"
 for s in start-all healthcheck backup; do
     mv "$T/scripts/$s.sh" "$WORK/aside"
     urun setup-systemd-service;      check "$s.sh missing" ran 1 "$s.sh not found"
