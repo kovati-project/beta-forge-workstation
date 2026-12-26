@@ -26,7 +26,7 @@ export function StackManagementSection({ isAppliance }) {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(null);  // an update refused because one runs
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
   // One banner per rollback outcome: several can arrive together.
   const [rollbackResults, setRollbackResults] = useState([]);
   // the status regions come with the loaded section
@@ -70,21 +70,35 @@ export function StackManagementSection({ isAppliance }) {
     setBusy(null);
     setRollbackResults([]);
 
+    // An update takes minutes: what went wrong must be said after a page change too.
+    const fail = (message) => {
+      setError(message);
+      notifyIfGone(message, { kind: 'error' });
+    };
+    const refuse = (message) => {
+      setBusy(message);
+      notifyIfGone(`Images were not updated. ${message}`, { kind: 'warning' });
+    };
+    const manual = [];
+
     try {
       const response = await updateAllServices();
       // The stream is HTTP 200 once it starts; its last line says how it went.
-      const lines = await readSSE(response, (line) => setUpdateLines((prev) => [...prev, line]));
+      const lines = await readSSE(response, (line) => {
+        setUpdateLines((prev) => [...prev, line]);
+        if (line.startsWith(MANUAL_PREFIX)) manual.push(line);
+      });
       const last = lines[lines.length - 1];
       if (last === undefined) {
-        setError('Update failed: the stream ended without a result');
+        fail('Update failed: the stream ended without a result');
       } else if (last === 'Update complete') {
         setNotice('Update complete.');
       } else if (isBusyRefusal(new Error(last))) {
-        setBusy(busyText(new Error(last)));
+        refuse(busyText(new Error(last)));
       } else if (last.startsWith('Update finished with')) {
-        setError(last);
+        fail(last);
       } else {
-        setError(`Update did not finish: ${last}`);
+        fail(`Update did not finish: ${last}`);
       }
 
       // Reload images, whatever the outcome: some services may have been updated
@@ -92,12 +106,13 @@ export function StackManagementSection({ isAppliance }) {
       failed.deliver('images');
     } catch (err) {
       if (isBusyRefusal(err)) {
-        setBusy(busyText(err));
+        refuse(busyText(err));
         setUpdateLines([]);  // nothing was started
       } else {
-        setError(`Update failed: ${err.message}`);
+        fail(`Update failed: ${err.message}`);
       }
     } finally {
+      manual.forEach((line) => notifyIfGone(line, { kind: 'warning' }));
       setUpdating(false);
     }
   };
