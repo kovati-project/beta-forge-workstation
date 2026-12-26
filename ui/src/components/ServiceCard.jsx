@@ -25,8 +25,11 @@ const MAX_LOG_LINES = 500;
 const RESTARTABLE = new Set(['running', 'degraded']);
 // Statuses of a container whose log stream is worth following. A stopped
 // container (or a finished batch job) answers the stream with its tail and
-// ends it at once, which would reopen it every 2 seconds.
-const FOLLOWABLE = new Set(['running', 'starting', 'degraded']);
+// ends it at once, which would reopen it every 2 seconds. "stopping" is followed
+// too: the switch sets it at once, and the container's last lines are written
+// while it shuts down. "restarting" (a crash loop) is not: its stream ends at
+// once each time, so the card would reopen it every 2 seconds.
+const FOLLOWABLE = new Set(['running', 'starting', 'degraded', 'stopping']);
 // It serves this page and cannot recreate itself (409 from restart-service).
 const SELF = 'loadout-manager';
 // "Max" is the backend's cap on `n` (MAX_LOG_LINES in api/services.py);

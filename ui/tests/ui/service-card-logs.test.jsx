@@ -1,7 +1,7 @@
 // The service card's log panel follows the stream like the log viewer does: a
 // dropped stream (a restart, say) is reopened after a back-off instead of being
 // given up for good, and nothing reconnects once the card is closed.
-import { act, fireEvent, within } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakePollTimers, renderPage, settle } from './helpers.jsx';
 import { error } from '../../tools/mock-api/index.js';
@@ -182,5 +182,48 @@ describe('Service card log stream, service not up', () => {
     expect(streams().every((s) => s.closed)).toBe(true);
     expect(header(card)).toMatch(/not following: exited/);
     expect(header(card)).not.toMatch(/reconnecting|live/);
+  });
+
+  it('keeps following while the service is stopped from its switch, so its last lines are shown', async () => {
+    // postgres is a system service with no switch; mcp-filesystem has one.
+    const NAME = 'mcp-filesystem';
+    const mine = () => FakeEventSource.instances.filter((x) => x.url.startsWith(`/api/services/${NAME}/logs/stream`));
+    fakePollTimers();
+    let st = 'running';
+    const log = [...BACKFILL]; // the container's log, as GET .../logs reads it
+    const write = async (line) => { log.push(line); await act(async () => { mine()[0].emit(line); }); };
+    const view = await renderPage('/tools', {
+      overrides: {
+        'GET /api/services': () => ({ [NAME]: row(st, { port: 3100, image: 'kovati/mcp-filesystem:1.0', compose_file: 'compose.agentic.yml' }) }),
+        [`GET /api/services/${NAME}/logs`]: () => ({ logs: [...log] }),
+        [`POST /api/services/${NAME}/stop`]: () => { st = 'stopping'; return { name: NAME, status: 'stopping' }; },
+      },
+    });
+    const card = view.container.querySelector(`#svc-${NAME}`);
+    await act(async () => { fireEvent.click(within(card).getByRole('button', { name: `${NAME} details` })); });
+    await settle(view.api);
+    const stream = mine()[0];
+    await act(async () => { stream.open(); });
+    expect(header(card)).toMatch(/● live/);
+
+    await act(async () => { fireEvent.click(card.querySelector('input[role="switch"]')); });
+    const dialog = screen.getByRole('dialog', { name: `Stop ${NAME}?` });
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Stop' })); });
+    await settle(view.api);
+    // "stopping": the container is still writing its last lines.
+    expect(stream.closed).toBe(false);
+    await write('2026-11-29T10:06:00.000000000Z shutting down');
+    await write('2026-11-29T10:06:01.000000000Z stopped');
+
+    st = 'stopped';
+    await act(async () => { stream.fail(); });
+    await poll(view.api);
+    expect(lineTexts(card)).toEqual([
+      ...BACKFILL, '2026-11-29T10:06:00.000000000Z shutting down', '2026-11-29T10:06:01.000000000Z stopped',
+    ]);
+    expect(header(card)).toMatch(/not following: stopped/);
+    const opened = mine().length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(mine()).toHaveLength(opened);
   });
 });
