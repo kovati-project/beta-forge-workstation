@@ -208,6 +208,15 @@
   color: var(--amber);
 }
 
+/* The container is not up (stopped, a finished job): the lines are its last. */
+.logs-paused {
+  margin-left: 8px;
+  font-size: var(--fs-base);
+  letter-spacing: 0.04em;
+  text-transform: none;
+  color: var(--text3);
+}
+
 .logs-export-group {
   float: right;
   display: inline-flex;

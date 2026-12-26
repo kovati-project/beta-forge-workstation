@@ -3,7 +3,8 @@
 // given up for good, and nothing reconnects once the card is closed.
 import { act, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderPage, settle } from './helpers.jsx';
+import { fakePollTimers, renderPage, settle } from './helpers.jsx';
+import { error } from '../../tools/mock-api/index.js';
 import { FakeEventSource } from './setup.js';
 
 const BACKFILL = ['2026-11-29T10:00:01.000000000Z ready', '2026-11-29T10:00:02.000000000Z listening'];
@@ -12,9 +13,14 @@ const advance = async (ms) => { await act(async () => { await vi.advanceTimersBy
 const header = (card) => card.querySelector('.expanded-logs-header').textContent;
 const lineTexts = (card) => [...card.querySelectorAll('.log-line')].map((el) => el.textContent);
 
-async function openCard() {
+const row = (st, extra = {}) => ({
+  status: st, status_detail: null, port: 5432, image: 'postgres:16', uptime_seconds: 60,
+  compose_file: 'compose.storage.yml', gpus: [], log_only_reason: null, disabled_reason: null, ...extra,
+});
+
+async function openCard(overrides = {}) {
   const view = await renderPage('/tools', {
-    overrides: { 'GET /api/services/postgres/logs': () => ({ logs: BACKFILL }) },
+    overrides: { 'GET /api/services/postgres/logs': () => ({ logs: BACKFILL }), ...overrides },
   });
   const card = view.container.querySelector('#svc-postgres');
   const toggle = within(card).getByRole('button', { name: 'postgres details' });
@@ -100,5 +106,81 @@ describe('Service card log stream', () => {
     unmount();
     await advance(60000);
     expect(streams()).toHaveLength(1);
+  });
+
+  it('opens no stream while the card is collapsed during the first load', async () => {
+    const view = await renderPage('/tools', {
+      overrides: { 'GET /api/services/postgres/logs': () => ({ logs: BACKFILL }) },
+    });
+    const card = view.container.querySelector('#svc-postgres');
+    const toggle = within(card).getByRole('button', { name: 'postgres details' });
+    // Synchronous acts: the card opens (the backfill is asked for) and is
+    // closed again before the answer is in.
+    act(() => { fireEvent.click(toggle); });
+    expect(card.querySelector('.service-card-expanded')).not.toBeNull();
+    act(() => { fireEvent.click(toggle); });
+    expect(card.querySelector('.service-card-expanded')).toBeNull();
+    await settle(view.api);
+    expect(streams()).toHaveLength(0);
+  });
+});
+
+// A stopped container answers the stream with its tail and ends it at once, and a
+// service without one answers 404: following either would reopen the stream for
+// as long as the card is open. The card follows only while the container is up.
+describe('Service card log stream, service not up', () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const poll = async (api) => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(10100); }); // the next /api/services poll
+    await settle(api);
+  };
+
+  it('does not follow a service without a container, and starts once it has one', async () => {
+    fakePollTimers();
+    let svc = row('stopped', { image: null, uptime_seconds: null });
+    const { card, api } = await openCard({
+      'GET /api/services': () => ({ postgres: svc }),
+      'GET /api/services/postgres/logs': () => (svc.image ? { logs: BACKFILL } : error(404, 'No container')),
+    });
+    expect(card.textContent).toMatch(/No logs yet: the service has no container/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(streams()).toHaveLength(0);
+    expect(header(card)).not.toMatch(/reconnecting|live|not following/);
+
+    svc = row('running');
+    await poll(api);
+    expect(streams()).toHaveLength(1);
+    await act(async () => { streams()[0].open(); });
+    expect(header(card)).toMatch(/● live/);
+    expect(lineTexts(card)).toEqual(BACKFILL);
+  });
+
+  it('does not follow a stopped service, stops when it stops, and resumes when it runs again', async () => {
+    fakePollTimers();
+    let st = 'stopped';
+    const { card, api } = await openCard({ 'GET /api/services': () => ({ postgres: row(st) }) });
+    expect(lineTexts(card)).toEqual(BACKFILL); // its last lines are still shown
+    expect(header(card)).toMatch(/not following: stopped/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(streams()).toHaveLength(0);
+
+    st = 'running';
+    await poll(api);
+    expect(streams()).toHaveLength(1);
+    expect(header(card)).not.toMatch(/not following/);
+    await act(async () => { streams()[0].open(); });
+    expect(header(card)).toMatch(/● live/);
+
+    // It stops: the stream ends and is not reopened.
+    st = 'exited';
+    await act(async () => { streams()[0].fail(); });
+    await poll(api);
+    expect(streams()[0].closed).toBe(true);
+    const opened = streams().length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(streams()).toHaveLength(opened);
+    expect(streams().every((s) => s.closed)).toBe(true);
+    expect(header(card)).toMatch(/not following: exited/);
+    expect(header(card)).not.toMatch(/reconnecting|live/);
   });
 });

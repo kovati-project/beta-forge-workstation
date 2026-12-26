@@ -23,6 +23,10 @@ const MAX_LOG_LINES = 500;
 // Statuses of a service whose container runs: "degraded" is a running container
 // whose probe failed, the case a restart is most often for.
 const RESTARTABLE = new Set(['running', 'degraded']);
+// Statuses of a container whose log stream is worth following. A stopped
+// container (or a finished batch job) answers the stream with its tail and
+// ends it at once, which would reopen it every 2 seconds.
+const FOLLOWABLE = new Set(['running', 'starting', 'degraded']);
 // It serves this page and cannot recreate itself (409 from restart-service).
 const SELF = 'loadout-manager';
 // "Max" is the backend's cap on `n` (MAX_LOG_LINES in api/services.py);
@@ -37,14 +41,17 @@ const EXPORT_OPTIONS = [
 function ServiceCardExpanded({ service, serviceName }) {
   const [logs, setLogs] = useState(null);
   const [logsError, setLogsError] = useState(null);
-  // null until the stream first opens (or when there is none), then 'live' or
-  // 'reconnecting' while a dropped stream waits for its next attempt.
+  // null until the stream first opens (or when the card does not follow one),
+  // then 'live', or 'reconnecting' while a dropped stream waits for its next attempt.
   const [streamStatus, setStreamStatus] = useState(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(null);
   const [exportLines, setExportLines] = useState(5000);
   // /api/services gives no image while the service has no container.
   const hasContainer = Boolean(service.image);
+  // Follow the stream only while the container is up; the effect runs again
+  // (a fresh backfill, then the stream) when it comes back.
+  const follow = hasContainer && FOLLOWABLE.has(service.status);
 
   useEffect(() => {
     let cancelled = false;
@@ -58,7 +65,7 @@ function ServiceCardExpanded({ service, serviceName }) {
       // the ones the backfill already showed are dropped by timestamp.
       let backfilled = [];
       try {
-        const response = await fetch(`/api/services/${serviceName}/logs?n=100`);
+        const response = await fetch(`/api/services/${encodeURIComponent(serviceName)}/logs?n=100`);
         if (response.ok) {
           const data = await response.json();
           backfilled = data.logs || [];
@@ -79,12 +86,14 @@ function ServiceCardExpanded({ service, serviceName }) {
         if (!cancelled) setLogsError(`Failed to load logs: ${error.message}`);
       }
 
-      if (cancelled) return;
+      // Collapsed during the first load: open no stream that nothing would close.
+      if (cancelled || !follow) return;
 
-      // The stream dies with the container, so a restart drops it: it is
-      // reopened after a back-off (2s, 4s ... 30s, as in the log viewer) and
-      // the replayed tail is filtered against what is on screen. The lines
-      // already shown stay up while it reconnects.
+      // A dropped stream (a restart, say) is reopened after a back-off (2s,
+      // 4s ... 30s, as in the log viewer) and the replayed tail is filtered
+      // against what is on screen. The lines already shown stay up while it
+      // reconnects. Each stream replays only the last 100 lines, so lines
+      // older than that, written during a long outage, are lost.
       stopStream = followLogStream(serviceName, {
         tail: 100,
         keep: MAX_LOG_LINES,
@@ -102,7 +111,7 @@ function ServiceCardExpanded({ service, serviceName }) {
       setStreamStatus(null);
       if (stopStream) stopStream();
     };
-  }, [serviceName, hasContainer]);
+  }, [serviceName, hasContainer, follow]);
 
   // Pull a deeper tail than the panel shows and hand it to the browser as a
   // file. The inline view is capped at 500 lines; an export is for the cases
@@ -152,6 +161,11 @@ function ServiceCardExpanded({ service, serviceName }) {
           {streamStatus === 'live' && <span className="logs-live">● live</span>}
           {streamStatus === 'reconnecting' && (
             <span className="logs-reconnecting">disconnected, reconnecting…</span>
+          )}
+          {hasContainer && !follow && (
+            <span className="logs-paused">
+              not following: {statusLabel(service.status).toLowerCase()}
+            </span>
           )}
           <span className="logs-export-group">
             <select
