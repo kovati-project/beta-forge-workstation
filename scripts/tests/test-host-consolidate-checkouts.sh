@@ -259,7 +259,7 @@ check "  not the copy that isn't"                  lacks "$STALE2:"
 run STUB_DIRS="$USED" -- --apply
 check "--apply: exits 1"                           rc_is 1
 check "  keeps that copy"                          [ -f "$STALE1/docker/.env" ]
-check "  and says so"                              says "keeping $STALE1: a container uses it"
+check "  and says so"                              says "keeping $STALE1: in use"
 check "  and lists who, with what to do"           says "     old (exited)"
 check "  and that it is not finished"              says "Not finished: 1 stale copy(s) kept"
 check "  makes no archive of it"                   [ -z "$(find "$WORK/home/stale-checkouts" -name 'ai-workstation-project-*')" ]
@@ -275,6 +275,22 @@ if $HAVE_LINK; then
     ln -s "$WORK/elsewhere" "$STALE1/inner"
     run STUB_DIRS="/web running $WORK/home/way-in/inner/kept" -- --apply
     check "  and when it goes on through a link in the copy" [ -f "$STALE1/docker/.env" ]
+    # A link to a link: the one in the middle is needed too.
+    ln -s "$STALE1/inner" "$WORK/home/way-further"
+    run STUB_DIRS="/web running $WORK/home/way-further" -- --apply
+    check "  and when a link leads out through a link in the copy" [ -f "$STALE1/docker/.env" ]
+    ln -s "$LINKED" "$WORK/home/link-to-link"
+    STALE_LIST="$LINKED"
+    run STUB_DIRS="/web running $WORK/home/link-to-link/docker" -- --apply
+    check "a link that another link needs is kept" [ -L "$LINKED" ]
+    ln -s loop "$WORK/home/loop"
+    run STUB_DIRS="/web running $WORK/home/loop/docker" -- --apply
+    check "a link loop: nothing is removed"        [ "$RC" -eq 1 -a -L "$LINKED" ]
+    mkdir -p "$WORK/elsewhere/project" "$WORK/home/project"
+    STALE_LIST="$LINKED/../project"
+    run -- --apply
+    check "an entry with .. after a link means what the shell means" \
+        [ ! -e "$WORK/elsewhere/project" -a -d "$WORK/home/project" ]
     # With the slash, the link passed for a folder: its target was emptied.
     STALE_LIST="$LINKED/"
     fresh feature
@@ -324,12 +340,18 @@ for order in "$STALE1 $STALE1/docker" "$STALE1/docker $STALE1"; do
     run STUB_DIRS="/web running $STALE1/configs" -- --apply
     check "a copy inside one that is used is kept (${order#"$STALE1"})" [ -f "$STALE1/docker/.env" ]
 done
+fresh feature
+STALE_LIST="$STALE1 $STALE1/docker"
+run -- --apply
+check "a copy inside an unused one goes with it, without a false message" \
+    [ "$RC" -eq 0 -a ! -e "$STALE1" -a "$OUT" = "${OUT/skipping/}" ]
+fresh feature
 STALE_LIST="$STALE1 $STALE2"
 mkdir -p "$WORK/elsewhere/locked"
 chmod 000 "$WORK/elsewhere/locked"
 run STUB_DIRS="/web running $WORK/elsewhere/locked/way-in/docker" -- --apply
 check "a path that can't be followed: --apply exits 1" rc_is 1
-check "  says which"                               says "cannot look into a folder above $WORK/elsewhere/locked/way-in"
+check "  says which"                               says "cannot look into $WORK/elsewhere/locked, on the way to"
 check "  removes nothing"                          [ -d "$STALE1" -a -d "$STALE2" ]
 chmod 700 "$WORK/elsewhere/locked"
 STALE_LIST="$WORK/home/never-existed"

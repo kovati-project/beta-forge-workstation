@@ -65,7 +65,7 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 | Script | Runs on | Purpose |
 | ------ | ------- | ------- |
 | `../sync-and-deploy.ps1` | dev machine (Windows) | `git pull` the host checkout (or copy with `-Method Archive`/`Rsync`), optionally run `deploy-all.sh`; see [Deployment model](#deployment-model) |
-| `host-consolidate-checkouts.sh` | workstation (as kasemo) | report stale repo copies; `--apply` archives and removes them, except copies that a container uses, `--switch-main` also puts the checkout on `main` |
+| `host-consolidate-checkouts.sh` | workstation (as kasemo) | report stale repo copies; `--apply` archives and removes them, except copies that a container or volume uses, `--switch-main` also puts the checkout on `main` |
 | `init-secrets.sh` | workstation | generate the secrets in `docker/.env` and render `init.sql` / SearXNG settings. Re-running backs the old `.env` up to `docker/.env.bak-<time>` and keeps keys it does not generate (`AUTHENTIK_TOKEN`, `HUGGINGFACE_TOKEN`, `VLLM_TAG` ...). `--sync-db-role-passwords` sets Postgres app roles that reject their `docker/.env` password back to it, saving the old hashes first |
 | `reset-secrets.sh` | workstation | stop every stack (profiled GPU services and Caddy included), back up and delete `docker/.env`, and print the real `docker volume rm` names |
 | `setup-storage.sh` | workstation | create `/data/` directory tree (run once, requires sudo) |

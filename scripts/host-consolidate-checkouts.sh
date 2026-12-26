@@ -24,9 +24,15 @@ set -euo pipefail
 
 CANONICAL="${WORKSTATION_REPO_DIR:-/srv/src/src/beta-workstation}"
 read -r -a STALE <<<"${STALE_CHECKOUTS:-/home/kasemo/ai-workstation-project /home/kasemo/ai-workstation}"
-# One spelling per entry: with a slash at the end, a link would pass for a folder, and
-# `rm -rf` would empty its target.
-for i in "${!STALE[@]}"; do STALE[i]=$(realpath -ms -- "${STALE[i]}"); done
+# The real path of each entry, except that an entry which is a link stays that link. With
+# a slash at the end it would pass for a folder, and `rm -rf` would empty its target.
+for i in "${!STALE[@]}"; do
+    d=$(sed 's:/*$::' <<<"${STALE[i]}")
+    case "${d##*/}" in
+        ""|.|..) STALE[i]=$(realpath -m -- "${d:-/}") ;;
+        *) near=$(realpath -m -- "$(dirname -- "$d")"); STALE[i]="${near%/}/${d##*/}" ;;
+    esac
+done
 ARCHIVE_DIR="$HOME/stale-checkouts"
 APPLY=false
 SWITCH_MAIN=false
@@ -80,36 +86,41 @@ done
 
 # What containers use, one "name (state)<TAB>path" per line: the compose folder, compose
 # and env files, mounts, and the folders that volumes point at. Stopped containers too:
-# they need these when they start again. Each path is listed with every folder above it,
-# as given and with links followed, so that a way in through a link is found.
+# they need these when they start again. Each path is walked one step at a time, and every
+# folder, file and link on the way is listed by its real path.
 USED_PATHS=""
 CONTAINERS_READ=false
 declare -A SEEN=()
 
-# 0 if a folder above PATH can't be searched by this user, so a link there is not seen.
-hidden_path() {
-    local p=$1
-    while p=${p%/*}; [[ -n "$p" ]]; do
-        if [[ -d "$p" && ! -x "$p" ]]; then return 0; fi
-    done
-    return 1
-}
-
 add_used() { # add_used <who> <path>; 1 when the path can't be followed
-    local who=$1 p q near
-    [[ "$2" == /* ]] || return 0
-    p=$(realpath -ms -- "$2") || return 1
-    while [[ "$p" != / && -z "${SEEN["$who|$p"]:-}" ]]; do
-        SEEN["$who|$p"]=1
-        q=$(realpath -m -- "$p") && near=$(realpath -m -- "$(dirname -- "$p")") || return 1
-        near="${near%/}/${p##*/}"
-        if hidden_path "$p" || hidden_path "$q" || hidden_path "$near"; then
-            echo "   $who: cannot look into a folder above $p" >&2
+    local who=$1 rest=$2 at="" name target links=0
+    [[ "$rest" == /* ]] || return 0
+    while [[ -n "$rest" ]]; do
+        name=${rest%%/*}
+        if [[ "$rest" == */* ]]; then rest=${rest#*/}; else rest=""; fi
+        case "$name" in
+            ""|.) continue ;;
+            ..) at=${at%/*}; continue ;;
+        esac
+        if [[ -d "$at/" && ! -x "$at/" ]]; then
+            echo "   $who: cannot look into $at, on the way to $2" >&2
             return 1
         fi
-        USED_PATHS+="$who"$'\t'"$p"$'\n'"$who"$'\t'"$q"$'\n'"$who"$'\t'"$near"$'\n'
-        p=${p%/*}
-        p=${p:-/}
+        if [[ -z "${SEEN["$who|$at/$name"]:-}" ]]; then
+            SEEN["$who|$at/$name"]=1
+            USED_PATHS+="$who"$'\t'"$at/$name"$'\n'
+        fi
+        if [[ -L "$at/$name" ]]; then
+            links=$((links + 1))
+            if (( links > 40 )) || ! target=$(readlink -- "$at/$name"); then
+                echo "   $who: cannot follow the link $at/$name" >&2
+                return 1
+            fi
+            if [[ "$target" == /* ]]; then at=""; fi
+            rest="$target/$rest"
+        else
+            at="$at/$name"
+        fi
     done
 }
 
@@ -117,7 +128,7 @@ read_used_paths() {
     # shellcheck disable=SC2016  # Go templates
     local ids volumes out name state path part parts who \
         label='{{with index .Config.Labels "com.docker.compose.project.%s"}}{{$c.Name}} {{$c.State.Status}} {{.}}{{println}}{{end}}' \
-        mounts='{{range .Mounts}}{{if ne .Type "volume"}}{{$c.Name}} {{$c.State.Status}} {{.Source}}{{println}}{{end}}{{end}}' \
+        mounts='{{range .Mounts}}{{if or (ne .Type "volume") (ne .Driver "local")}}{{$c.Name}} {{$c.State.Status}} {{.Source}}{{println}}{{end}}{{end}}' \
         format='{{$c := .}}' key
     for key in working_dir config_files environment_file; do format+=${label/\%s/$key}; done
     format+=$mounts
@@ -146,18 +157,12 @@ read_used_paths() {
     CONTAINERS_READ=true
 }
 
-# users_of <copy>: what uses it or something in it. For a link, only what names the link:
-# removing it leaves the target alone.
+# users_of <copy>: what uses it or something in it. For a link, only what goes through
+# the link: removing it leaves the target alone. -ef finds a copy that is mounted elsewhere.
 users_of() {
-    local who path real near
-    real=$(realpath -m -- "$1")
-    near=$(realpath -m -- "$(dirname -- "$1")")
-    near="${near%/}/${1##*/}"
+    local who path
     while IFS=$'\t' read -r who path; do
-        [[ -n "$path" ]] || continue
-        if [[ "$path/" == "$1"/* || "$path/" == "$near"/* ]]; then echo "$who"
-        elif [[ -L "$1" ]]; then continue
-        elif [[ "$path/" == "$real"/* || "$path" -ef "$1" ]]; then echo "$who"; fi
+        if [[ "$path" == "$1" || ( ! -L "$1" && "$path" -ef "$1" ) ]]; then echo "$who"; fi
     done <<<"$USED_PATHS" | sort -u
 }
 
@@ -181,7 +186,7 @@ fi
 kept=()
 if $CONTAINERS_READ; then
     echo
-    echo "== Stale copies that a container uses (--apply keeps them)"
+    echo "== Stale copies in use by a container or volume (--apply keeps them)"
     canonical_real=$(realpath -m -- "$CANONICAL")
     for d in "${found[@]}"; do
         # skipped below, whoever uses it
@@ -194,11 +199,9 @@ if $CONTAINERS_READ; then
     if (( ${#kept[@]} == 0 )); then echo "   none"; fi
 fi
 is_kept() {
-    local k real
-    real=$(realpath -m -- "$(dirname -- "$1")")
-    real="${real%/}/${1##*/}"
+    local k
     for k in ${kept[@]+"${kept[@]}"}; do
-        if [[ "$1/" == "$k"/* || "$real/" == "$(realpath -m -- "$k")"/* ]]; then return 0; fi
+        if [[ "$1/" == "$k"/* ]]; then return 0; fi
     done
     return 1
 }
@@ -228,8 +231,9 @@ fi
 
 echo
 for d in ${found[@]+"${found[@]}"}; do
+    [[ -e "$d" || -L "$d" ]] || continue  # it was inside a copy that is removed now
     if is_kept "$d"; then
-        echo "   keeping $d: a container uses it (see above)" >&2
+        echo "   keeping $d: in use (see above)" >&2
         continue
     fi
     if [[ -L "$d" ]]; then
@@ -267,8 +271,9 @@ fi
 
 echo
 if (( ${#kept[@]} )); then
-    echo "Not finished: ${#kept[@]} stale copy(s) kept, because a container uses them. Start those services from" >&2
-    echo "$CANONICAL, or remove the containers if they are no longer needed, then run this again." >&2
+    echo "Not finished: ${#kept[@]} stale copy(s) kept, because they are in use (see above). Start those" >&2
+    echo "services from $CANONICAL, or remove the containers and volumes that are no longer" >&2
+    echo "needed, then run this again." >&2
     exit 1
 fi
 echo "Done."
