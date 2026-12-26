@@ -10,9 +10,9 @@ import { readSSE } from './sse';
 
 // A streamed action (backup, image update) answers 200 once it starts; whether it
 // worked is its last line. Resolves with the lines, rejects with the failure line.
-async function streamedResult(res, label, isSuccess) {
+async function streamedResult(res, label, isSuccess, onLine) {
   if (!res.ok) throw await apiError(res, `${label}: ${res.status}`);
-  const lines = await readSSE(res);
+  const lines = await readSSE(res, onLine);
   const last = lines[lines.length - 1];
   if (last === undefined) throw new Error(`${label}: the stream ended without a result`);
   if (!isSuccess(last)) throw new Error(last.replace(/^✗\s*/, ''));
@@ -54,9 +54,10 @@ export const operationsAPI = {
   // Pull the latest images and recreate the running non-GPU services whose image
   // changed (POST /api/stack/update). POST /api/operations/system-update is 501:
   // OS and driver updates are not run from the API.
-  async triggerImageUpdate() {
+  // `onLine` gets every line, also when the update then fails.
+  async triggerImageUpdate(onLine) {
     const res = await fetch('/api/stack/update', { method: 'POST' });
-    return streamedResult(res, 'Update', (last) => last === 'Update complete');
+    return streamedResult(res, 'Update', (last) => last === 'Update complete', onLine);
   },
 
   async runDiagnostics() {
