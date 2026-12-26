@@ -695,7 +695,7 @@ old containers have only 10 s.
 If a recreate fails after its `docker stop` (wrong directory, a missing variable, a failed
 pull), that service stays down. `docker start <container>` brings the old container back, or
 starts the new one if compose had already made it (check `docker logs <container>`). If it
-was the old one, the update is still not applied: fix the error and run the line again. If
+was the old one, the container has not been recreated yet: fix the error and run the line again. If
 there is no such container, it was removed, or `docker ps -a` shows it as `<hash>_<container>`;
 its data is kept outside it. Fix the error, then run only the part of the line after `&&`,
 with any variable set there (`QDRANT_TAG=...` below). **Not after the Qdrant rollback at the

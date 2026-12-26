@@ -466,7 +466,7 @@ def recovery_hint(container: str) -> str:
     return (f"If the recreate fails after the stop, the database stays down: "
             f"`docker start {container}` brings the old container back. If compose had already "
             f"created the new container, this starts that one: check `docker logs {container}`. "
-            f"If it was the old one, the update is still not applied: fix the error and run the "
+            f"If it was the old one, the container has not been recreated yet: fix the error and run the "
             f"command again. If there is no such container, it was removed (its data is kept "
             f"outside it), or `docker ps -a` shows it under a name like `<hash>_{container}`: fix "
             f"the error, then run the `docker compose` part of the command again, in the "
@@ -792,7 +792,9 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                    f"down. Once you have restored data, do not `docker start {container}`: the old "
                    f"container runs the newer version, which may upgrade the restored data one-way, "
                    f"or find it incomplete if the restore failed. Fix the error and repeat the step "
-                   f"that failed. The command, after those steps: "
+                   f"that failed before you go on. Only if that step was the command below and the "
+                   f"container is already gone, run just its `docker compose` part, in the "
+                   f"repository directory. The command, after those steps: "
                    f"{stop_then_recreate(container, compose_file, svc)}")
     owner = _lockstep_owner(compose_file, svc)
     if owner is not None:
