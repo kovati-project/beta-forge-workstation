@@ -90,7 +90,13 @@ function HistoryTable({ alerts, readAt }) {
                   <Tag variant={severityVariant(alert.severity)}>{alert.severity?.toUpperCase()}</Tag>
                 </td>
                 <td className="timestamp">{localTime(alert.fired_at)}</td>
-                <td className="duration">{durationText(alert, readAt)}</td>
+                <td className="duration">
+                  {durationText(alert, readAt)}
+                  {/* A missed "resolved" leaves a record firing; this says how old the news is. */}
+                  {alert.status === 'firing' && (
+                    <div className="last-seen">Last seen {localTime(alert.last_seen)}</div>
+                  )}
+                </td>
                 <td className="description">{alert.description}</td>
               </tr>
             ))
