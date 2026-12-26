@@ -500,20 +500,47 @@ async def get_runbook():
     }
 
 
-_LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s?(.*)$")
+_LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\dT[\d:.]+Z) ?(.*)$")
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_LEVEL_WORD = re.compile(r"\b(CRITICAL|FATAL|ERROR|WARNING|WARN|INFO|DEBUG)\b")
-_LEVEL_KV = re.compile(r"\blevel=\"?(critical|fatal|error|warning|warn|info|debug)\b", re.I)
+# A line's level, the same rule as ui/src/utils/logLevel.js (cases for both:
+# ui/tests/logLevelCases.json). In this order: the level in a service's own line
+# prefix, the level field of a JSON line, a capital word, level=, and last a
+# line that reports a crash. (?a) keeps "any case" to ASCII, as in the UI.
+_LEVEL_PREFIX = re.compile(
+    r"(?:[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9:]{8} )?"                              # nginx
+    r"\[(emerg|alert|crit|error|warn|notice|info|debug)\] [0-9]+#[0-9]+:"
+    r"|([IWEF])[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]"                     # klog (cAdvisor)
+    r"|\[([DIWEC]) [0-9]{4}-[0-9]{2}-[0-9]{2}"                                # Jupyter
+    r"|[0-9]+:[XCSM] [0-9]{1,2} [A-Z][a-z]{2} [0-9]{4} [0-9:.]+ (#)")          # Redis warning
+_LEVEL_NAMES = r"(?ai:(critical|crit|fatal|panic|error|eror|warning|warn|info|debug))"
+_LEVEL_JSON = re.compile(rf'"(?ai:level|lvl|severity)"[ \t]*:[ \t]*"{_LEVEL_NAMES}"')
+_LEVEL_WORD = re.compile(r"\b(CRITICAL|FATAL|ERROR|WARNING|WARN|INFO|DEBUG|PANIC(?=:))\b")
+_LEVEL_KV = re.compile(rf'(?<![\w?&])(?ai:level|lvl)="?{_LEVEL_NAMES}\b')   # not ?level= in a URL
+_FAILURE = re.compile(
+    # After the prefix of a vLLM or torch worker, if any. At the end of a name,
+    # the class is what rstrip() here or trimEnd() in the UI may leave behind.
+    r"(?:\([A-Za-z0-9_.:-]+ pid=[0-9]+\) )?(?:\[rank[0-9]+\]: )?"
+    r"(?:Traceback \(most recent call last\):|panic:|fatal error:"
+    r"|thread '[^']*' (?:\([0-9]+\) )?panicked at"
+    r"|(?:[A-Za-z_][A-Za-z0-9_.]*\.)?"                                  # a dotted exception name
+    r"(?:_*[A-Z][A-Za-z0-9_]*Error|(?:_*[A-Z][A-Za-z0-9_]*)?Exception)(?=:|[\s\x1c-\x1f\x85\ufeff]*\Z))")
+_LEVEL_ALIASES = {
+    "WARN": "WARNING", "EROR": "ERROR", "CRIT": "CRITICAL", "PANIC": "FATAL",
+    "EMERG": "FATAL", "ALERT": "CRITICAL", "NOTICE": "INFO", "#": "WARNING",
+    "C": "CRITICAL", "F": "FATAL", "E": "ERROR", "W": "WARNING", "I": "INFO", "D": "DEBUG",
+}
 DEFAULT_LOG_SERVICE = "loadout-manager"
 MAX_LOG_LINES = 500
 
 
 def _log_level(message: str) -> str:
-    m = _LEVEL_WORD.search(message) or _LEVEL_KV.search(message)
+    m = (_LEVEL_PREFIX.match(message)
+         or (message.startswith("{") and _LEVEL_JSON.search(message))
+         or _LEVEL_WORD.search(message) or _LEVEL_KV.search(message))
     if not m:
-        return "UNKNOWN"
-    level = m.group(1).upper()
-    return "WARNING" if level == "WARN" else level
+        return "ERROR" if _FAILURE.match(message) else "UNKNOWN"
+    level = m.group(m.lastindex).upper()
+    return _LEVEL_ALIASES.get(level, level)
 
 
 def _parse_logs(raw: bytes, redact=secrets_api.redact_log) -> List[Dict]:
@@ -540,7 +567,8 @@ async def get_operation_logs(service: Optional[str] = None,
     itself). ``limit`` is 1..MAX_LOG_LINES, else 422 (it was clamped), and is
     the ``--tail`` given to Docker.
     Read from `docker logs`; the level is taken from the line when it carries
-    one, else UNKNOWN. ``total`` is the number of lines returned.
+    one, ERROR for a line that reports a crash (a traceback header, an
+    exception, a panic), else UNKNOWN. ``total`` is the number of lines returned.
 
     503 ``{"detail": {"message": ...}}`` when Docker cannot be queried or the
     container does not exist (until #289, 200 ``{"available": false}``).
