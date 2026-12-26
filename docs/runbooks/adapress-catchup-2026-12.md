@@ -813,8 +813,8 @@ OpenHands' saved settings win over the environment for the model and base URL, a
 `deploy-phase11.sh` overwrites them, including a choice made on its Settings page.
 
 - If the script cannot read `GET /api/settings` after its wait, it skips the sync
-  without a message. If the `settings.json` check below shows old values, run
-  `bash scripts/deploy-phase11.sh` again.
+  with a warning (older versions: without a message). If the `settings.json` check
+  below shows old values, run `bash scripts/deploy-phase11.sh` again.
 - With `openhands` in `DISABLED_SERVICES`, the script does not start OpenHands and
   skips the sync entirely.
 

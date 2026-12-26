@@ -102,9 +102,13 @@ else
     # Posting without llm_api_key keeps the stored key.
     WANT_MODEL=$(docker exec openhands printenv LLM_MODEL || true)
     WANT_URL=$(docker exec openhands printenv LLM_BASE_URL || true)
+    # The settings, then a line with the HTTP status (404 until some are saved).
+    settings_rc=0
+    ANSWER=$(curl -sf --max-time 10 -w '\n%{http_code}' http://localhost:3003/api/settings) || settings_rc=$?
     if [ -z "$WANT_MODEL" ] || [ -z "$WANT_URL" ]; then
         echo "WARNING: could not read LLM_MODEL / LLM_BASE_URL from the openhands container; its saved settings were not synced"
-    elif SETTINGS=$(curl -sf --max-time 10 http://localhost:3003/api/settings); then
+    elif [ "$settings_rc" = 0 ]; then
+        SETTINGS=${ANSWER%$'\n'*}
         BODY=$(WANT_MODEL="$WANT_MODEL" WANT_URL="$WANT_URL" python3 -c '
 import json, os, sys
 s = json.load(sys.stdin)
@@ -122,6 +126,8 @@ print(json.dumps({k: v for k, v in s.items() if v is not None and k not in drop}
         else
             echo "✓ OpenHands saved settings already use $WANT_MODEL via $WANT_URL"
         fi
+    elif [ "${ANSWER##*$'\n'}" = 404 ]; then
+        echo "✓ OpenHands has no saved settings yet; it uses $WANT_MODEL via $WANT_URL"
     else
         echo "WARNING: could not read OpenHands' saved settings; they were not synced. Run this again once it answers"
     fi
