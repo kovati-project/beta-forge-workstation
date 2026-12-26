@@ -417,6 +417,7 @@ check "...they are only started"                            has_up storage '-d -
 check "...no database can be recreated"                     no_db_recreate
 check "...says how to recreate postgres"                    says 'compose.storage.yml up -d --no-deps postgres'
 check "...and qdrant, with its init"                        says 'compose.storage.yml up -d qdrant'
+check "...stopping it first, with 60 s"                    says 'docker stop -t 60 qdrant && docker compose'
 check "...after a backup"                                   says 'Back up first: bash scripts/backup.sh volumes'
 check "...the other services are still applied"             has_up storage '-d --no-deps langfuse'
 

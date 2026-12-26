@@ -45,6 +45,19 @@ def _log_gpu_telemetry(error: Optional[str], exc: Optional[BaseException] = None
         _gpu_last_error_logged = now
 
 
+_optional_warned: Dict[str, float] = {}     # what -> when it was last warned about
+
+
+def _warn_occasionally(what: str, exc: BaseException) -> None:
+    """For a failure that does not make the telemetry unavailable. A sensor the
+    driver does not support fails on every poll, so it is re-logged only as often
+    as a persisting failure of the whole read."""
+    now = time.monotonic()
+    if what not in _optional_warned or now - _optional_warned[what] >= _GPU_ERROR_RELOG_SECS:
+        _optional_warned[what] = now
+        logger.warning("%s: %s: %s", what, type(exc).__name__, exc)
+
+
 def _gpu_unavailable(stage: str, exc: Optional[BaseException] = None,
                      message: Optional[str] = None) -> Dict:
     if message is None:
@@ -68,6 +81,11 @@ def read_gpu_telemetry() -> Dict:
     is [] and `error` says why. Zero visible devices is also reported as
     unavailable: on this workstation it means the container cannot see the GPUs.
     `power_w` is None when the power sensor is unsupported (unknown, not 0 W).
+
+    Units: `vram_used_gb`, `vram_total_gb` and `vram_free_gb` are GiB
+    (bytes / 1024**3, rounded to 0.1) despite the `_gb` in their names, which
+    are kept because the UI and API clients read them. Label them GiB when
+    showing them. `vram_*_bytes` are the unrounded byte counts.
     """
     try:
         pynvml.nvmlInit()
@@ -90,12 +108,14 @@ def read_gpu_telemetry() -> Dict:
             temp = pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU)
             try:
                 power_w = round(pynvml.nvmlDeviceGetPowerUsage(handle) / 1000, 1)
-            except Exception:
+            except Exception as e:
+                _warn_occasionally(f"Power of GPU {i} is unknown", e)
                 power_w = None
             try:
                 _pci = pynvml.nvmlDeviceGetPciInfo(handle)
                 bus_id = _pci.busId.decode() if isinstance(_pci.busId, bytes) else _pci.busId
-            except Exception:
+            except Exception as e:
+                _warn_occasionally(f"PCI bus id of GPU {i} is unknown", e)
                 bus_id = None
             gpus.append({
                 "index": i,
@@ -115,8 +135,8 @@ def read_gpu_telemetry() -> Dict:
     finally:
         try:
             pynvml.nvmlShutdown()
-        except Exception:
-            pass
+        except Exception as e:
+            _warn_occasionally("nvmlShutdown failed", e)
 
     _log_gpu_telemetry(None)
     return {"available": True, "gpus": gpus, "error": None}

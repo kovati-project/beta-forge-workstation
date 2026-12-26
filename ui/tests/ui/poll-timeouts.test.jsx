@@ -4,7 +4,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
-import { createSharedPoll, startPoll } from '../../src/utils/poll.js';
+import { createSharedPoll, SKIPPED, startPoll } from '../../src/utils/poll.js';
 import { createMockApi } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 
@@ -89,6 +89,37 @@ describe('startPoll deadline', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await vi.advanceTimersByTimeAsync(15000);
     expect(calls.at(-1).error.message).toBe('no answer within 15 seconds');
+    poller.stop();
+  });
+
+  it('a round that asks nothing keeps the longer time', async () => {
+    vi.useFakeTimers();
+    const { calls, tick } = backend();
+    let skip = false;
+    const poller = startPoll((poll) => (skip ? SKIPPED : tick(poll)), 1000);
+    await vi.advanceTimersByTimeAsync(15000);        // timed out: 30 s from here on
+    skip = true;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(poller.allowedMs()).toBe(30000);
+    skip = false;
+    await vi.advanceTimersByTimeAsync(1000 + 29999);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls[1].error.message).toBe('no answer within 30 seconds');
+    poller.stop();
+  });
+
+  it('gives a late timer more time only once', async () => {
+    vi.useFakeTimers();
+    const { calls, tick } = backend();
+    const poller = startPoll(tick, 1000);
+    vi.setSystemTime(Date.now() + 3600000);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(calls[0].signal.aborted).toBe(false);
+    vi.setSystemTime(Date.now() + 3600000);          // late a second time
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(calls[0].signal.aborted).toBe(true);
     poller.stop();
   });
 
@@ -307,8 +338,36 @@ describe('other pollers with a backend that never answers', () => {
     await act(async () => { fireEvent.click(button()); });
     expect(button().disabled).toBe(true);
     await t.later(30000);
+    expect(button().disabled).toBe(true);           // as long as the poll would now wait
+    await t.later(30000);
     expect(button().disabled).toBe(false);
-    expect(t.q('.network-section [role="alert"]')?.textContent).toMatch(/no answer within 30 seconds/);
+    expect(t.q('.network-section [role="alert"]')?.textContent).toMatch(/no answer within 60 seconds/);
+
+    // The poll rounds skipped during the Refresh leave the poll its longer time.
+    for (let i = 0; i < 60 && t.server.open('/api/network') === 0; i++) await advance(1000);
+    expect(t.server.open('/api/network')).toBe(1);
+    await advance(45000);
+    expect(t.server.open('/api/network')).toBe(1);
+  });
+
+  it('Settings > Network: polling goes on after a Refresh', async () => {
+    const t = await open('/settings');
+    const asked = () => t.server.api.calls.filter((r) => r.path === '/api/network').length;
+    await act(async () => { fireEvent.click(within(t.container).getByRole('button', { name: 'Refresh network status' })); });
+    await settle(t.server.api);
+    const before = asked();
+    await t.later(65000);
+    expect(asked()).toBeGreaterThan(before);
+  });
+
+  it('alerts: gives up on the request and asks again', async () => {
+    const t = await open('/monitor');
+    t.server.hang(['/api/alerts']);
+    await t.later(120000);
+    const asked = t.server.held.filter((h) => h.path === '/api/alerts');
+    expect(asked.length).toBeGreaterThan(1);
+    expect(asked[0].signal.aborted).toBe(true);
+    expect(t.server.open('/api/alerts')).toBeLessThanOrEqual(1);
   });
 
   it('Settings > Network: leaving the page aborts a Refresh that is waiting', async () => {

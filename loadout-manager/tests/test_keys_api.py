@@ -121,7 +121,7 @@ def test_corrupt_store_is_not_listed_as_empty(lm, keys):
     keys.path.parent.mkdir(parents=True)
     keys.path.write_text("{not json")
     assert lm.client.get("/api/keys").status_code == 503
-    assert keys.key_count() == 0            # no key of it is accepted
+    assert keys.key_count() is None         # no key of it is accepted
 
 
 # ── concurrent read-modify-write ─────────────────────────────────────────────

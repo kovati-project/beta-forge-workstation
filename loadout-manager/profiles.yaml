@@ -2,15 +2,19 @@
 # gate for GPUs that do not run vLLM (training, ComfyUI): an even share per
 # exclusive GPU, less a driver reserve. On GPUs where every service is vLLM the
 # gate asks for what vLLM asks for instead, --gpu-memory-utilization x the card,
-# read from the compose file (main.py: _vllm_gpu_fractions), so editing the
-# utilization in compose.inference.yml moves the gate with it.
+# read from the compose file (api/activation_gates.py: _vllm_gpu_fractions), so
+# editing the utilization in compose.inference.yml moves the gate with it.
+#
+# Units: vram_required_gb is in GiB (2**30 bytes), the unit api/gpu.py reads
+# from NVML and the gate compares it with, despite the `_gb` name. The cards'
+# "24 GB" is 24 GiB.
 #
 # whisper (speech-to-text, ~2 GB on GPU 2, config.WHISPER_GPU) is a member of
 # the loadouts that leave GPU 2 room for it, and only of those (#250): every
 # service that uses GPU memory belongs to a loadout. Its 2 GB is added to
-# vram_required_gb and, on its GPU, to what the gate asks for (main.py:
-# FIXED_VRAM_GB). Loadouts without it have no speech-to-text; the Voice tab
-# says so. The pair loadouts (their other pair's GPUs are outside
+# vram_required_gb and, on its GPU, to what the gate asks for
+# (config.FIXED_VRAM_GB). Loadouts without it have no speech-to-text; the Voice
+# tab says so. The pair loadouts (their other pair's GPUs are outside
 # exclusive_gpus), image-studio and training do not include it.
 profiles:
 

@@ -187,11 +187,18 @@ loadout_load_api_key() {
 }
 
 # _loadout_wait_stopped: after POST /stop was accepted, wait (up to
-# LOADOUT_STOP_WAIT seconds, default 420: three stack teardowns) until GET
+# LOADOUT_STOP_WAIT seconds, default 420: three stack teardowns; also used when
+# the value is not a whole number) until GET
 # /status no longer reports `switching`, then read the outcome from last_error
 # (null = everything stopped). Returns 0 stopped, 1 otherwise (reason on stderr).
 _loadout_wait_stopped() {
     local wait="${LOADOUT_STOP_WAIT:-420}" waited=0 body err
+    # as in loadout_wait_switched; under set -u a word would end the caller half-way
+    if [[ ! "$wait" =~ ^[0123456789]{1,6}$ ]]; then
+        echo "  WARNING: LOADOUT_STOP_WAIT is not a number of seconds; using 420" >&2
+        wait=420
+    fi
+    wait=$((10#$wait))
     while :; do
         body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) || body=""
         if [[ -n "$body" ]] && ! printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then

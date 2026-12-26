@@ -49,6 +49,7 @@ def _env_number(name: str, default: float) -> float:
 
 
 GPU_COUNT = int(_env_number("LOADOUT_GPU_COUNT", 4))
+# GiB per card, the unit of vram_required_gb and of the GPU telemetry (api/gpu.py).
 CARD_VRAM_GB = _env_number("LOADOUT_GPU_VRAM_GB", 24)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$")
@@ -292,7 +293,7 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
             # not be a number.
             shown = f"{vram:g}" if vram < 1e15 else "(too large)"
             errors.append(f"vram_required_gb {shown} exceeds the "
-                          f"{CARD_VRAM_GB * len(exclusive_set):g} GB of GPUs "
+                          f"{CARD_VRAM_GB * len(exclusive_set):g} GiB of GPUs "
                           f"{sorted(exclusive_set, key=lambda g: (len(g), g))}")
     else:
         if vram not in (None, 0):

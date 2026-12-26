@@ -17,9 +17,9 @@ on is kept as history.
 | Defect 11: umask, `configs/authentik/.env` in the configs archive | Fixed | `4739f34b` | `scripts/backup.sh` 133 (`umask 077`), 608 (`--exclude=.env`). `docker/.env` is now backed up on purpose as `docker-env`, mode 600 (614-615), and not mirrored to MinIO (698) |
 | Defect 12: cron hint with `$HOME/ai-workstation` | Fixed | `4739f34b` | `scripts/backup.sh` 795-797 (systemd timer, cron line from the script's path) |
 | Defect 13a: `find \| tar -T -` without `--null` | Fixed | - | `scripts/backup.sh` 638 (`-print0`, `--null`) |
-| Defect 13b: `/data/configs` is created nowhere | **Still open** (no issue) | - | `scripts/backup.sh` 628 still reads it; skipped on every host run (#45, 2026-12-25) |
+| Defect 13b: `/data/configs` is created nowhere | Fixed (entry removed) | backup-coverage PR | nothing writes or mounts `/data/configs`, so `scripts/backup.sh` no longer reads it and makes no `training-configs` archive |
 | Not backed up: `dify-*`, `invokeai-db`, `comfyui-custom-nodes`, `alertmanager-data`, `docker/.env` | Fixed | #146, #418 | `scripts/backup.sh` 541, 569-575, 590, 593, 614 |
-| Not backed up: `caddy-config` volume, `/data/notebooks`, `/data/datasets` | **Still open** (no issue) | - | none of them in `scripts/backup.sh` (Caddy's `/data/caddy` is, 550) |
+| Not backed up: `caddy-config` volume, `/data/notebooks`, `/data/datasets` | Fixed except `/data/datasets` | backup-coverage PR | `caddy-config` (optional) and `notebooks` (skipped when absent) are archived; `/data/datasets` is left out on purpose until Kasem decides |
 | `plan/steps/14-operations-runbook.md` shows the old script and `~/ai-workstation` | Fixed (marked historical) | #601 | the note at the top links the current scripts; the old text is kept |
 | A real backup run on the host | **Needs a host check** | - | #45 (open, `blocked:deploy`) |
 | TASK-122 defects 1-4: threshold, sync, GiB, GPU and peer checks | Fixed | `4739f34b` | `scripts/deploy-phase02.sh` 299 (`NVLINK_MIN_GBPS`, default 35), 308 (per-device sync), 319, 327. Measured on the host 2026-11-14: 52.7-52.8 GB/s per direction (#46, closed) |
