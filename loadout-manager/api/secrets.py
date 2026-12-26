@@ -60,6 +60,9 @@ ROTATION_ROLLED_BACK = ("Secret rotation failed and was rolled back, nothing was
                         "see the loadout-manager log for the reason")
 ROTATION_DB_STOPPED = ("A database container that holds this secret is stopped; start it, "
                        "then rotate again (the loadout-manager log names it)")
+ROTATION_DB_UNKNOWN = ("Docker could not say whether a database container that holds this secret "
+                       "is running, so nothing was changed; check that Docker answers, then rotate "
+                       "again (the loadout-manager log says why)")
 ROTATION_ENV_UNSAFE = ("docker/.env cannot be rewritten safely, so nothing was changed; "
                        "the loadout-manager log names the line to fix")
 ROTATION_ENV_REFERENCE = ("The current value in docker/.env refers to a variable ($NAME or ${...}), so it "
@@ -812,11 +815,23 @@ async def _host_hint(compose_file: str, service: str, first: List[str],
 
 
 async def _db_container_state(container: str) -> str:
-    """'running', 'stopped', or 'absent' (never created on this host)."""
+    """'running', 'stopped', or 'absent' (never created on this host).
+
+    Absent only where Docker says there is no such container. Any other failure
+    (a timeout, no daemon, permission denied) does not show that there is no copy
+    of the password: RotationError then, saying that nothing was changed, so ask
+    before changing anything."""
     rc, out = await _run(["docker", "container", "inspect", "-f", "{{.State.Running}}", container])
-    if rc != 0:
+    if rc == 0 and out in ("true", "false"):
+        return "running" if out == "true" else "stopped"
+    # its own line: the CLI may print a warning too. Without "response from
+    # daemon" it is the wording of older CLIs.
+    missing = rf"^Error(?: response from daemon)?: No such container: {re.escape(container)}$"
+    if rc == 1 and re.search(missing, out, re.MULTILINE):
         return "absent"
-    return "running" if out.strip() == "true" else "stopped"
+    raise RotationError(f"could not tell the state of {container}: docker container inspect "
+                        f"gave no usable answer (exit {rc}): {log_tail(out)}",
+                        public=ROTATION_DB_UNKNOWN)
 
 
 async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
@@ -826,7 +841,8 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
 
     A database container that does not exist holds no copy of the password and
     is skipped (it is created from docker/.env when first deployed). A stopped
-    one does hold a copy, so rotation refuses rather than leave it behind.
+    one does hold a copy, so rotation refuses rather than leave it behind, as
+    it does where Docker cannot say which of these it is.
     Returns the skipped containers."""
     spec = MANAGED_SECRETS[key]
     # Before any role changes: a line the writer refuses may also be one the
