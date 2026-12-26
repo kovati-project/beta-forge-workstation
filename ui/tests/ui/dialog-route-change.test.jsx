@@ -345,6 +345,16 @@ const ACTIONS = [
     here: 'Update finished with errors: prometheus',
   },
   {
+    what: 'an image update from Operations, with a database to update by hand',
+    route: '/operations',
+    key: 'POST /api/stack/update',
+    result: sse(stackUpdate),
+    start: updateOnOperations,
+    error: ['Image update failed: Update finished with errors: prometheus'],
+    warning: ['Manual update needed: postgres has a new image'],
+    here: 'Update finished with errors: prometheus',
+  },
+  {
     what: 'an image update from Operations',
     route: '/operations',
     key: 'POST /api/stack/update',
