@@ -15,6 +15,7 @@
 #      (.env.bak-write-*, in docker/ or docker/env-pending/) are renamed to
 #      docker/.env.bak-<timestamp>-write-*
 #   3. Deletes the rendered configs/postgres/init.sql and configs/searxng/settings.yml
+#      (exit status 1, with their names, when one of them could not be deleted)
 #   4. Leaves /data/ volumes untouched (PostgreSQL data, MinIO objects, etc.)
 
 set -euo pipefail
@@ -113,20 +114,39 @@ else
     warn "configs/authentik/.env not found — nothing to remove"
 fi
 
+# remove_rendered <how to render it again> <file> [more files]: names what is left over.
+NOT_REMOVED=()
+remove_rendered() {
+    local again=$1 f left=()
+    shift
+    if rm -f -- "$@"; then
+        log "$1 removed (re-render: $again)"
+        return
+    fi
+    for f in "$@"; do
+        if [[ -e "$f" || -L "$f" ]]; then left+=("$f"); fi
+    done
+    err "could not remove ${left[*]} (see above; it may belong to another user)"
+    NOT_REMOVED+=("${left[@]}")
+}
+
 echo "Removing rendered configs/postgres/init.sql..."
 # init-secrets.sh renders it from configs/postgres/init.sql.template on the next run.
-rm -f configs/postgres/init.sql configs/postgres/.init.sql.* 2>/dev/null \
-    || echo "  (could not remove - check its owner; delete it with sudo)"
-log "configs/postgres/init.sql removed (re-render: bash scripts/init-secrets.sh)"
+remove_rendered "bash scripts/init-secrets.sh" configs/postgres/init.sql configs/postgres/.init.sql.*
 
 echo "Removing generated configs/searxng/settings.yml..."
-rm -f configs/searxng/settings.yml 2>/dev/null \
-    || echo "  (could not remove - owned by the container user; delete it with sudo)"
-log "configs/searxng/settings.yml removed (re-render: bash scripts/init-secrets.sh --render-searxng)"
+remove_rendered "bash scripts/init-secrets.sh --render-searxng" configs/searxng/settings.yml
 
 # ── 3. Done ───────────────────────────────────────────────────────────────────
 echo ""
-echo "Reset complete."
+if (( ${#NOT_REMOVED[@]} > 0 )); then
+    err "Reset NOT complete. These files still hold old secrets:"
+    printf '      %s\n' "${NOT_REMOVED[@]}" >&2
+    err "Delete them before you run init-secrets.sh:"
+    err "  (cd $(printf '%q' "$REPO_ROOT") && sudo rm -f$(printf ' %q' "${NOT_REMOVED[@]}"))"
+else
+    echo "Reset complete."
+fi
 echo ""
 if (( ${#STOP_FAILED[@]} > 0 )); then
     warn "Some stacks did not stop cleanly: ${STOP_FAILED[*]}"
@@ -171,3 +191,4 @@ echo "Next steps:"
 echo "  bash scripts/init-secrets.sh"
 echo "  bash scripts/deploy-all.sh"
 echo ""
+(( ${#NOT_REMOVED[@]} == 0 )) || exit 1

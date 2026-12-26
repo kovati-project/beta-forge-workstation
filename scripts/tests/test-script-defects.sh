@@ -284,6 +284,22 @@ check "docker/.env is backed up first (keeps AUTHENTIK_TOKEN)" bash -c 'grep -q 
 check "the backup is mode 600"                               bash -c '[ "$(stat -c %a "$0"/docker/.env.bak-* 2>/dev/null || stat -f %Lp "$0"/docker/.env.bak-*)" = 600 ]' "$REPO"
 check "rendered init.sql and settings.yml are removed"       bash -c '[ ! -e "$0/configs/postgres/init.sql" ] && [ ! -e "$0/configs/searxng/settings.yml" ]' "$REPO"
 
+check "all removed: says the reset is complete"              out_has 'Reset complete.'
+
+# rm fails on a folder for every user, root too
+for file in configs/postgres/init.sql configs/searxng/settings.yml; do
+    seed_secret_files
+    rm "$REPO/$file"
+    mkdir "$REPO/$file"
+    run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh
+    check "$file can't be removed: exits 1"                  rc_is 1
+    check "  does not say it was removed"                    bash -c '! grep -q "$1 removed" "$0"' "$WORK/out" "$file"
+    check "  nor that the reset is complete"                 bash -c '! grep -q "Reset complete" "$0"' "$WORK/out"
+    check "  names it, with the reason from rm"              bash -c 'grep -qx "      $1" "$0" && grep -q "^rm: .*$1" "$0"' "$WORK/err" "$file"
+    check "  the rest is done, the next steps are shown"     bash -c '[ ! -e "$1/docker/.env" ] && grep -q "bash scripts/deploy-all.sh" "$0"' "$WORK/out" "$REPO"
+    rmdir "$REPO/$file"
+done
+
 seed_secret_files
 run_in "$WORK/elsewhere" 'y\n' reset-secrets.sh STUB_VOLUMES=""
 check "no data volumes: says there is nothing to remove"     out_has 'nothing to remove'
