@@ -10,7 +10,7 @@ export const RANGES = { '1h': [3600, 30], '4h': [14400, 60], '8h': [28800, 120],
 export const PROFILES = {
   'inference-4gpu': {
     description: 'Qwen3.8-27B on all 4 GPUs: coding + chat (default)',
-    services: ['vllm-4gpu', 'vllm-embed'],
+    services: ['vllm-4gpu', 'vllm-embed', 'whisper'],
     exclusive_gpus: ['0', '1', '2', '3'],
     vram_required_gb: 88,
     compatible_with: [],
@@ -78,12 +78,11 @@ export function status({ now = Date.now() } = {}) {
     skipped_services: [],
     last_error: null,
     env_write_pending: null,
-    whisper: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: true, error: null },
     gpus: GPU_ROWS.map((g, i) => ({
       index: i,
-      name: 'NVIDIA GeForce RTX 3090',
+      name: 'NVIDIA RTX A5500',
       temp_c: g.temp_c,
       utilization_pct: g.utilization_pct,
       vram_used_gb: g.vram_used_gb,
@@ -107,7 +106,6 @@ export function statusNoTelemetry() {
     running_services: [],
     skipped_services: [],
     last_error: null,
-    whisper: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' },
     gpus: [],
@@ -194,7 +192,13 @@ const CONTAINER_NAMES = { 'whisper-stt': 'whisper', 'piper-tts': 'piper', redis:
 // db_gate.REPORT_ONLY: restarted as they are, never recreated.
 const DATABASES = new Set(['postgres', 'authentik-postgres', 'dify-db', 'qdrant']);
 
+// GET /api/services: managed_by_loadout names the active loadout (status()) on
+// the services its profile includes, null elsewhere (#705). Profiles list
+// compose names; here whisper-stt matches through its container, whisper.
+const ACTIVE = 'inference-4gpu';
+
 export function services() {
+  const members = new Set(PROFILES[ACTIVE].services);
   return Object.fromEntries(Object.entries(SERVICE_ROWS).map(([name, [st, port, image, up, file, gpus]]) => [
     name,
     {
@@ -204,15 +208,16 @@ export function services() {
       container: CONTAINER_NAMES[name] ?? name,
       gpu: gpus.length > 0,
       database: DATABASES.has(name),
+      managed_by_loadout: members.has(name) || members.has(CONTAINER_NAMES[name]) ? ACTIVE : null,
     },
   ]));
 }
 
 export const activity = ({ now = Date.now() } = {}) => ({
   events: [
-    { ts: now / 1000 - 300, type: 'switch', detail: "Activated 'inference-4gpu'" },
-    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning): GPU 1 above 83 C' },
-    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created loadout 'my-coder-pair'" },
+    { ts: now / 1000 - 300, type: 'loadout', detail: "user confirmed assistant-proposed switch to 'inference-4gpu'" },
+    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning)' },
+    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created custom loadout 'my-coder-pair'" },
   ],
 });
 
@@ -365,13 +370,11 @@ export const traces = () => ({
     id: `tr-${1000 + i}`,
     timestamp: `2026-11-29T10:${10 + i}:00Z`,
     name: 'chat-completion',
-    model: i % 2 ? 'huihui-qwen3-coder' : 'qwen3-32b',
     latency: 1.2 + i * 0.7,
     totalCost: 0,
     input: 'Summarise the attached changelog in three bullet points.',
     output: 'Here are the three main points: ...',
     metadata: { user: 'kasem', session: `s-${i}` },
-    status: 'success',
   })),
   count: 4,
   total: 4,
@@ -579,9 +582,9 @@ export const adminApps = () => ({
 });
 export const adminPolicies = () => ({
   available: true,
-  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, LOADOUT_TRUSTED_PROXIES)',
+  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, LOADOUT_TRUSTED_PROXIES)',
   policies: {
-    require_auth: true, trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
+    require_auth: true, require_auth_source: 'env', trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
     open_without_credentials: ['/health', '/api/version'], writes_protected: ['DELETE', 'PATCH', 'POST', 'PUT'], admin_only_prefixes: ['/api/admin', '/api/keys'],
   },
   not_reported: 'Password rules, MFA and session lifetime are configured in Authentik.',

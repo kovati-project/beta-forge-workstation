@@ -10,6 +10,9 @@ config never changes, and a recreate makes a new ID.
 
 Docker is a counting fake (tests/docker_fakes.py). What this can NOT prove: the
 latency of the real Engine API.
+
+The clock services.py reads uptime from is frozen (NOW), so two polls give the
+same uptime_seconds: a real clock could tick between them.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -22,6 +25,14 @@ from config import SERVICE_MAP
 RUNNING = ["grafana", "searxng", "qdrant"]          # container names
 STOPPED = ["minio", "comfyui"]
 OTHERS = ["buildkit", "someone-elses-db", "portainer"]
+
+NOW = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+
+class _FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz) if tz else NOW.replace(tzinfo=None)
 
 
 class Container:
@@ -65,6 +76,7 @@ def host(lm, monkeypatch):
                        *[Container(n, "exited") for n in STOPPED],
                        *[Container(n, "running") for n in OTHERS])
     monkeypatch.setattr(services, "docker_client", d)
+    monkeypatch.setattr(services, "datetime", _FrozenDatetime)
     d.get_services = lambda: _services(lm)
     return d
 
@@ -142,10 +154,10 @@ def test_a_restarted_container_shows_its_new_start_time(host):
     """A running container is inspected on every poll, so a `docker restart`
     (same ID, same listed status) is never hidden by the image cache."""
     before = _by_container(host.get_services())["grafana"]["uptime_seconds"]
-    just_now = datetime.now(timezone.utc) - timedelta(seconds=5)
+    just_now = NOW - timedelta(seconds=5)
     host.find("grafana").attrs["State"]["StartedAt"] = just_now.isoformat().replace("+00:00", "Z")
     after = _by_container(host.get_services())["grafana"]["uptime_seconds"]
-    assert before > 3600 and 0 <= after < 60
+    assert before > 3600 and after == 5
 
 
 def test_a_removed_container_is_forgotten(host):

@@ -22,7 +22,10 @@ NO_DEPS = ["--no-deps"]
 def _depends_on(compose_dir: Path, compose_file: str, service: str) -> Dict:
     try:
         doc = yaml.safe_load((Path(compose_dir) / compose_file).read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError):
+    # Not only YAMLError: a constructor's ValueError or KeyError quotes the value,
+    # and would be logged with its traceback (yaml_load; this module is also
+    # loaded on its own, so it cannot import that one).
+    except Exception:
         return {}
     spec = (doc.get("services") or {}).get(service) or {}
     deps = spec.get("depends_on") or {}

@@ -144,8 +144,9 @@ def _read_catalog(compose_dir: Path) -> Tuple[List[Dict], List[str], bool]:
     for path in sorted(compose_dir.glob("compose.*.yml")):
         try:
             found = _compose_file_services(path)
-        # ValueError: not UTF-8. TypeError: the wrong shape.
-        except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+        # ValueError: not UTF-8. TypeError: the wrong shape. KeyError: `!!bool x`,
+        # and its text is the value.
+        except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as e:
             _warn_unreadable(path, "its services are missing from the compose catalog", e)
             unreadable.append(path.name)
             retry = retry or isinstance(e, OSError)
@@ -209,9 +210,9 @@ def is_gpu_service(service: Dict) -> bool:
     return any(names & set(p.get("gpu_assignment") or {}) for p in load_profiles().values())
 
 
-def _client():
+def _client(**options):
     try:
-        return docker.from_env()
+        return docker.from_env(**options)
     except Exception as e:
         raise DockerUnavailable(f"cannot connect to Docker: {e or type(e).__name__}")
 
@@ -241,6 +242,27 @@ def list_inspected(client, wanted: Callable[[str, object], bool]) -> List:
         except _NotFound:
             continue
     return out
+
+
+def running_names(timeout: float) -> Set[str]:
+    """Names of the running containers, those ``docker ps --filter
+    status=running`` lists: one list call, nothing inspected, no CLI process.
+    ``timeout``: seconds Docker may take to answer each request. Raises
+    DockerUnavailable. Blocking.
+
+    A client of its own on each call, so that nothing is left over from a daemon
+    that has since restarted or been upgraded, and threads share no session."""
+    client = _client(timeout=timeout)
+    try:
+        return {listed_name(c) for c in
+                client.containers.list(sparse=True, filters={"status": "running"})}
+    except Exception as e:
+        raise DockerUnavailable(f"cannot list containers: {e or type(e).__name__}")
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
 
 
 def _container_states_sync(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
@@ -344,7 +366,7 @@ def _read_profiles() -> Dict[str, Dict]:
     try:
         data = _mapping(yaml.safe_load(PROFILES_PATH.read_text()))
         profiles = _mapping(data.get("profiles"))
-    except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as e:
         _warn_unreadable(PROFILES_PATH, "no loadouts are read from it", e)
         return {}
     _warned.pop(str(PROFILES_PATH), None)

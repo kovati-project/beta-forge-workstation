@@ -10,8 +10,8 @@ import secrets as pysecrets
 import psutil
 import shutil
 from pathlib import Path
-from typing import Dict, List, Optional
-from fastapi import APIRouter, HTTPException, Request
+from typing import Annotated, Dict, List, Optional
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 import asyncio
 
@@ -19,8 +19,10 @@ try:
     from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+from . import limits
+from .env_number import env_number
 from .envfile import EnvFileError, EnvPendingError, read_env, set_env_values
-from .jobs import Job, launch
+from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
 router = APIRouter()
@@ -340,10 +342,14 @@ def _wireguard_keypair() -> tuple:
 
 
 def _ip_or_400(field: str, value) -> str:
+    text = str(value).strip()
     try:
-        return str(ipaddress.ip_address(str(value).strip()))
+        # the length: an IPv6 zone id ("fe80::1%...") may be any text at all
+        if len(text) <= limits.MAX_IP:
+            return str(ipaddress.ip_address(text))
     except ValueError:
-        raise HTTPException(status_code=400, detail=f"{field} is not an IP address")
+        pass
+    raise HTTPException(status_code=400, detail=f"{field} is not an IP address")
 
 
 def _as_bool(value) -> bool:
@@ -404,7 +410,8 @@ CORE_STACKS = [f.strip() for f in os.getenv(
     "KOVATI_CORE_STACKS",
     "compose.storage.yml,compose.auth.yml,compose.monitoring.yml,compose.webui.yml",
 ).split(",") if f.strip()]
-PULL_TIMEOUT_S = int(os.getenv("KOVATI_SETUP_PULL_TIMEOUT", "3600"))  # per stack
+PULL_TIMEOUT_S = env_number("KOVATI_SETUP_PULL_TIMEOUT", 3600, minimum=1,
+                            maximum=1_000_000, integer=True)  # per stack
 
 
 def _stack_files() -> List[str]:
@@ -496,9 +503,10 @@ async def provision_stack():
 
 
 @router.get("/setup/provision/job")
-async def get_provision_job(n: int = 200) -> Dict:
+async def get_provision_job(n: Annotated[int, Query(ge=0, le=MAX_DESCRIBE_LINES)] = 200) -> Dict:
     """The last image pull started from the wizard: status, result and the last
-    ``n`` lines. ``{"job": null}`` when none has run."""
+    ``n`` lines (0..MAX_DESCRIBE_LINES, else 422; 0: none). ``{"job": null}``
+    when none has run."""
     return {"job": _provision_job.describe(n) if _provision_job else None}
 
 

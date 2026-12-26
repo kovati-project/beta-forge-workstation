@@ -10,6 +10,8 @@ source =
 
 [report]
 precision = 2
+# A folder of api/ without an __init__.py would be left out otherwise.
+include_namespace_packages = True
 # The floor, in percent of lines and branches together. CI fails below it.
 # Only ever raise it.
-fail_under = 94.0
+fail_under = 95.5

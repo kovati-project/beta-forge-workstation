@@ -6,7 +6,7 @@ Endpoints for diagnostics, backups, service control, and operations
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Optional, Tuple
 import logging
 import asyncio
 import httpx
@@ -32,11 +32,13 @@ except ImportError:
 
 from . import backup as backup_api
 from . import db_gate
+from . import limits
 from . import progress
 from . import optional_services  # DISABLED_SERVICES
 from . import receiver_mask
 from . import runtime
 from . import service_locks
+from . import yaml_load
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
@@ -530,11 +532,13 @@ def _parse_logs(raw: bytes, redact=secrets_api.redact_log) -> List[Dict]:
 
 
 @router.get("/operations/logs")
-async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
+async def get_operation_logs(service: Optional[str] = None,
+                             limit: Annotated[int, Query(ge=1, le=MAX_LOG_LINES)] = 50):
     """Recent log lines of a compose service's container, newest first.
 
     ``service`` is a compose service or container name (default: loadout-manager
-    itself).
+    itself). ``limit`` is 1..MAX_LOG_LINES, else 422 (it was clamped), and is
+    the ``--tail`` given to Docker.
     Read from `docker logs`; the level is taken from the line when it carries
     one, else UNKNOWN. ``total`` is the number of lines returned.
 
@@ -546,7 +550,6 @@ async def get_operation_logs(service: Optional[str] = None, limit: int = 50):
     entry = runtime.find_service(service)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"{service!r} is not a service in the compose files")
-    limit = max(1, min(limit, MAX_LOG_LINES))
     base = {"service": service, "container": entry["container"], "logs": [], "total": 0}
     try:
         raw = await runtime.container_logs(entry["container"], limit)
@@ -581,9 +584,7 @@ def _read_failure(e: Exception) -> str:
     which quotes the line it failed on."""
     if isinstance(e, OSError):
         return e.strerror or type(e).__name__
-    mark = getattr(e, "problem_mark", None)
-    where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
-    return type(e).__name__ + where
+    return type(e).__name__ + yaml_load.position(e)
 
 
 class AlertRoutingUpdate(BaseModel):
@@ -861,6 +862,11 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
     if payload.route is None and payload.receivers is None and payload.inhibit_rules is None:
         raise HTTPException(status_code=400,
                             detail="Nothing to update: send route, receivers and/or inhibit_rules")
+    # Before the masked values are matched and anything is written to the file.
+    if len(json.dumps(payload.model_dump(), ensure_ascii=False)) > limits.MAX_ALERT_ROUTING_CHARS:
+        raise HTTPException(status_code=413, detail=(
+            f"Alert routing config is too large (limit {limits.MAX_ALERT_ROUTING_CHARS} "
+            "characters as JSON); nothing was written"))
     if not os.path.exists(ALERTMANAGER_CONFIG):
         logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
         raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
@@ -895,7 +901,9 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
         try:
             new_text = receiver_mask.dump_config(config)
         except yaml.YAMLError as e:
-            raise HTTPException(status_code=422, detail=f"Config cannot be serialized as YAML: {e}")
+            # the type only: a RepresenterError quotes the value
+            raise HTTPException(status_code=422,
+                                detail=f"Config cannot be serialized as YAML ({type(e).__name__})")
 
         try:
             _write_atomic(ALERTMANAGER_CONFIG, new_text)

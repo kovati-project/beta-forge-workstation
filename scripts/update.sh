@@ -12,9 +12,9 @@
 #   Compose files changed → pull + up -d for the NON-GPU services that already
 #                           exist; GPU services are never started or recreated.
 #                           A stopped service that start-all.sh does not start
-#                           (e.g. Dify) is pulled but left stopped, except a
-#                           database or Redis that an applied long-running service
-#                           depends on
+#                           (e.g. Dify without DIFY_AT_BOOT=true) is pulled but
+#                           left stopped, except a database or Redis that an
+#                           applied long-running service depends on
 #   Scripts changed       → logged (takes effect on next run)
 #   Monitoring configs    → compose.monitoring.yml is applied, then each running
 #     (configs/prometheus,  service whose config changed is told: SIGHUP for
@@ -436,6 +436,9 @@ fi
 # pulled. Never a bare `up -d`: that would create every default service in the
 # file, including new ones nobody asked for.
 GPU_STACK_CHANGED=""   # compose files whose GPU services were left alone
+# a boot_starts setting that is not understood: said once, the run goes on
+dify_problem=$(dify_at_boot_problem)
+[[ -z "$dify_problem" ]] || err "$dify_problem"
 
 # existing_services <compose-file>: services of the file that have a container.
 # Compose errors are shown (not hidden) and make the function fail.

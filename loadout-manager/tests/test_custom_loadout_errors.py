@@ -186,7 +186,7 @@ def test_deeply_nested_spec_is_a_422(lm, field, depth):
     body = json.dumps({"name": "mine", **SPEC, field: None})
     body = body.replace(f'"{field}": null', f'"{field}": {"[" * depth}{"]" * depth}')
     r = lm.client.post("/loadouts", content=body, headers={"content-type": "application/json"})
-    _refused(lm, r, "nested more than")
+    _refused(lm, r, "nested more than 32 levels deep")
 
 
 def test_deeply_nested_update_leaves_the_file_alone(lm):

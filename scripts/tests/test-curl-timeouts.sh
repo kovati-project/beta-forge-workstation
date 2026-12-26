@@ -35,7 +35,6 @@ fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
 # the number; a new call belongs to no allowance: give it --max-time.
 ALLOWED='
 scripts/deploy-phase11.sh 7
-scripts/healthcheck.sh 1
 scripts/security-hardening-audit.sh 1
 scripts/start-all.sh 2
 scripts/validate-phase11.sh 5

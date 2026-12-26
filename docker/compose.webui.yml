@@ -120,6 +120,15 @@ services:
 
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    healthcheck:
+      # The route the image's own HEALTHCHECK probes (curl is in the image); set here
+      # for the start_period, which the image's check lacks.
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "--max-time", "8", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # database migrations run before the server listens (minutes after an upgrade)
+      start_period: 300s
 
   # ── SearXNG: self-hosted web search ────────────────────────────────────────
   searxng:
@@ -144,6 +153,14 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       - ../configs/searxng:/etc/searxng
+    healthcheck:
+      # SearXNG's own probe route. python3, not curl/wget: the app is Python, so
+      # every build of the image has it.
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
 
 volumes:
   open-webui-data:

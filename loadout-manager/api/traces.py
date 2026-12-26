@@ -11,6 +11,7 @@ try:
 except ImportError:
     from ..config import LANGFUSE_URL
 
+from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE (docker/.env, written by the Settings page)
 from .envfile import read_env
 from .errors import unavailable
@@ -60,14 +61,41 @@ def _langfuse_auth():
     return None
 
 
+def _read_page(resp: httpx.Response):
+    """(traces, total) of Langfuse's answer. 503 when it is not a page of traces:
+    a start-up or proxy page, or JSON of another shape."""
+    try:
+        body = resp.json()
+    except (ValueError, RecursionError):
+        body = None
+    traces = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(traces, list) or not all(isinstance(t, dict) for t in traces):
+        # Not the body itself: traces hold prompts.
+        logger.error("Langfuse at %s answered 200 without a list of traces", LANGFUSE_URL)
+        raise unavailable(
+            "Langfuse did not answer with a list of traces; it may still be starting, "
+            "check the langfuse container"
+        )
+    meta = body.get("meta")
+    return traces, meta.get("totalItems") if isinstance(meta, dict) else None
+
+
+def _latency(trace: Dict) -> float:
+    value = trace.get("latency")
+    return value if isinstance(value, (int, float)) else 0
+
+
 @router.get("/traces")
 async def get_traces(
-    model: Optional[str] = None,
+    model: Optional[str] = Query(default=None, max_length=limits.MAX_SEARCH_TEXT),
     min_latency: Optional[float] = None,
     max_latency: Optional[float] = None,
-    start_date: Optional[str] = Query(default=None, description="ISO8601 date, e.g. 2026-06-01"),
-    end_date: Optional[str] = Query(default=None, description="ISO8601 date, e.g. 2026-06-06"),
-    status: Optional[str] = Query(default=None, description="Filter by status: success | error"),
+    start_date: Optional[str] = Query(default=None, max_length=limits.MAX_ID,
+                                      description="ISO8601 date, e.g. 2026-06-01"),
+    end_date: Optional[str] = Query(default=None, max_length=limits.MAX_ID,
+                                    description="ISO8601 date, e.g. 2026-06-06"),
+    status: Optional[str] = Query(default=None, max_length=limits.MAX_ID,
+                                  description="Filter by status: success | error"),
     limit: int = Query(default=50, ge=1, le=500),
     page: int = Query(default=1, ge=1),
 ) -> Dict:
@@ -76,8 +104,8 @@ async def get_traces(
     All filter params are pushed to the Langfuse API directly — not post-filtered.
 
     503 {"detail": {"message": ...}} when Langfuse cannot be queried (no API
-    keys, keys rejected, unreachable); until #289 that was 200
-    {"available": false, "reason": ...}.
+    keys, keys rejected, unreachable, or an answer that is not a list of
+    traces); until #289 that was 200 {"available": false, "reason": ...}.
     """
     auth = _langfuse_auth()
     if auth is None:
@@ -104,22 +132,21 @@ async def get_traces(
             if resp.status_code != 200:
                 raise HTTPException(status_code=502, detail=f"Langfuse returned {resp.status_code}")
 
-            data = resp.json()
-            traces = data.get("data", [])
+            traces, total = _read_page(resp)
 
             # Apply latency filters — not a native Langfuse query param
             if min_latency is not None:
-                traces = [t for t in traces if (t.get("latency") or 0) >= min_latency]
+                traces = [t for t in traces if _latency(t) >= min_latency]
             if max_latency is not None:
-                traces = [t for t in traces if (t.get("latency") or 0) <= max_latency]
+                traces = [t for t in traces if _latency(t) <= max_latency]
             if status:
-                traces = [t for t in traces if t.get("status", "").lower() == status.lower()]
+                traces = [t for t in traces if str(t.get("status") or "").lower() == status.lower()]
 
             return {
                 "available": True,
                 "traces": traces,
                 "count": len(traces),
-                "total": data.get("meta", {}).get("totalItems"),
+                "total": total,
                 "page": page,
                 "filters": {k: v for k, v in {"model": model, "min_latency": min_latency,
                             "max_latency": max_latency, "start_date": start_date,

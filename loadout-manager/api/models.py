@@ -9,14 +9,15 @@ import shutil
 import threading
 from threading import Event, Lock
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 import httpx
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
 from . import hf_download
+from . import limits
 from . import services as services_api
 from .activity import log_event
 from .envfile import read_env
@@ -83,11 +84,18 @@ def _hf_token() -> Optional[str]:
         return None
 
 
+# Most results one GET /api/models/hf/search asks the Hub for.
+MAX_HF_SEARCH_RESULTS = 50
+
+
 @router.get("/models/hf/search")
-async def search_huggingface(q: str = "", limit: int = 20, task: Optional[str] = None) -> Dict:
+async def search_huggingface(q: Annotated[str, Query(max_length=limits.MAX_SEARCH_TEXT)] = "",
+                             limit: Annotated[int, Query(ge=1, le=MAX_HF_SEARCH_RESULTS)] = 20,
+                             task: Annotated[Optional[str], Query(max_length=limits.MAX_ID)] = None) -> Dict:
     """Search the Hugging Face Hub so a repo id does not have to be known up front.
 
     ``task`` is a pipeline tag (text-generation, automatic-speech-recognition, ...).
+    ``limit`` is 1..MAX_HF_SEARCH_RESULTS, else 422 (it was clamped).
     Proxied through the backend rather than called from the browser: the host has
     outbound access and the UI may not, and the HF token stays server-side.
     """
@@ -95,7 +103,6 @@ async def search_huggingface(q: str = "", limit: int = 20, task: Optional[str] =
     task = (task or "").strip() or None
     if not q and not task:
         raise HTTPException(status_code=400, detail="q or task is required")
-    limit = max(1, min(limit, 50))
 
     params = {"limit": limit, "sort": "downloads", "direction": -1}
     if q:
@@ -269,13 +276,15 @@ async def list_local_models() -> Dict:
 
 
 class RegisterRequest(BaseModel):
-    path: str
-    name: str
+    path: str = Field(max_length=limits.MAX_PATH)
+    name: str = Field(max_length=limits.MAX_FILE_NAME_BYTES)
 
 
 def _valid_local_name(name: str) -> bool:
+    # In bytes too: a longer name raises OSError from every Path call on it.
     return (bool(name.strip()) and "/" not in name and "\\" not in name
-            and ".." not in name and not name.startswith("."))
+            and ".." not in name and not name.startswith(".")
+            and len(name.encode("utf-8", "replace")) <= limits.MAX_FILE_NAME_BYTES)
 
 
 _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -461,8 +470,8 @@ async def list_vllm_local() -> Dict:
 
 
 class ActivateRequest(BaseModel):
-    slot: str
-    model: str
+    slot: str = Field(max_length=limits.MAX_ID)
+    model: str = Field(max_length=limits.MAX_FILE_NAME_BYTES)
 
 
 @router.post("/models/vllm/activate")
@@ -589,8 +598,8 @@ async def delete_incomplete_download(name: str) -> Dict:
 
 
 class DownloadRequest(BaseModel):
-    repo_id: str
-    local_name: str
+    repo_id: str = Field(max_length=limits.MAX_REPO_ID)
+    local_name: str = Field(max_length=limits.MAX_FILE_NAME_BYTES)
     # Download into a directory that already holds a finished model (#398).
     overwrite: bool = False
 

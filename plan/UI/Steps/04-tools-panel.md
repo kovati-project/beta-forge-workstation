@@ -21,7 +21,7 @@ Compared with `ui/src/pages/Tools.jsx`, `ui/src/components/ServiceGroup.jsx`, `u
 | 11. Performance | 3 | 0 | 0 | 0 |
 | **Total** | 31 | 16 | 4 | 0 |
 
-Not built: per-container CPU and memory on the expanded card (#20, closed without a fix), log level colours, and the "View full logs" link to Monitor (no issue). Worth noting: the "managed by loadout" lock is in the UI but the API never sends the `managed_by_loadout` field it reads, so it never shows (#705).
+Not built: per-container CPU and memory on the expanded card (#20, closed without a fix), log level colours, and the "View full logs" link to Monitor (no issue). Changed from the plan: there is no "managed by loadout" lock; `GET /api/services` sends `managed_by_loadout` and the card shows "Part of loadout <name>" while the switch keeps working (#705, PR #716).
 
 ---
 
@@ -128,7 +128,7 @@ const SERVICE_URLS = {
 
 ## 5. Loadout Dependency Warning
 
-When a service is part of the currently active loadout profile, its toggle is **disabled** and shows a tooltip: **[Changed]** the UI has the lock (`isManaged` in `ui/src/components/ServiceGroup.jsx`), but `GET /api/services` never sends `managed_by_loadout`, so it is never shown. Instead the backend refuses to start a GPU service outside the active loadout (`_gpu_gate` in `loadout-manager/api/services.py`). #705
+When a service is part of the currently active loadout profile, its toggle is **disabled** and shows a tooltip: **[Changed]** the toggle is not disabled and there is no tint: the card shows a muted line, "Part of loadout <name>", tied to the switch with `aria-describedby` (`ui/src/components/ServiceCard.jsx`). The backend refuses to start a GPU service outside the active loadout (`_gpu_gate` in `loadout-manager/api/services.py`). #705, PR #716
 
 ```
 Managed by loadout [inference-pair-a]
@@ -137,7 +137,7 @@ Switch profile to change
 
 The toggle renders with `disabled` attribute and `cursor: not-allowed`. The row background gets a subtle `--cyan-dim` tint to indicate it's under profile control.
 
-Determination: A service is "managed" if its name appears in `runningServices` from `/status` AND is listed in the active profile's `services` array from `/loadouts`. **[Changed]** the UI reads a `managed_by_loadout` field instead, which the backend does not send
+Determination: A service is "managed" if its name appears in `runningServices` from `/status` AND is listed in the active profile's `services` array from `/loadouts`. **[Changed]** `GET /api/services` sends `managed_by_loadout`: the active loadout's name when its profile `services` include the service, null with no active loadout, during a switch, or when the loadouts cannot be read (`_active_loadout_members` in `loadout-manager/api/services.py`)
 
 ---
 
@@ -165,7 +165,7 @@ Clicking the `▸` chevron expands an additional detail section below the main r
 **Expanded fields:**
 - **Image**: full Docker image tag from `GET /api/services/{name}` **[Built]** read from the `GET /api/services` list
 - **Uptime**: formatted duration since container start **[Built]**
-- **CPU %**: from cAdvisor via Prometheus **[Not built]** the API sends no CPU figure and the card shows a dash (#20, closed without a fix)
+- **CPU %**: from cAdvisor via Prometheus **[Not built]** the API sends no CPU figure and the card has no CPU row (#20, closed without a fix)
 - **Memory**: container memory usage in GB **[Not built]** not sent by the API (#20)
 - **Log tail**: last 3 lines from `GET /api/services/{name}/logs?n=3` **[Changed]** the last 100 lines, then a live SSE stream (`/logs/stream?tail=100`), with an Export button
 
@@ -249,7 +249,7 @@ The focused service card also auto-expands its detail section. **[Built]**
 }
 ```
 
-**[Changed]** `GET /api/services` (`loadout-manager/api/services.py`) has no `cpu_pct`, `mem_gb` or `managed_by_loadout`; it adds `status_detail`, `log_only_reason`, `disabled_reason`, `container`, `gpu` and `database`.
+**[Changed]** `GET /api/services` (`loadout-manager/api/services.py`) has no `cpu_pct` or `mem_gb`; it adds `status_detail`, `log_only_reason`, `disabled_reason`, `container`, `gpu`, `database` and, since #705, `managed_by_loadout` (null unless the active loadout includes the service). `loadout-manager/tests/test_ui_service_fields.py` checks that the UI reads no field the API does not send.
 
 ---
 

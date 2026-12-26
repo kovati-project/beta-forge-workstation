@@ -18,6 +18,9 @@
 	# HTTPS catch-all site below then answers 404 for unknown Host headers.
 	default_sni ai.local
 	fallback_sni ai.local
+
+	# Per-request metrics (caddy_http_*), served by the :2021 site at the end.
+	metrics
 }
 
 (authentik_forward_auth) {
@@ -609,4 +612,17 @@ https:// {
 # HTTP redirect to HTTPS
 :80 {
 	redir https://{host}{uri} permanent
+}
+
+# Prometheus scrapes caddy:2021/metrics (configs/prometheus/prometheus.yml) over
+# ai-workstation. The port is not published (docker/compose.caddy.yml), so only
+# containers on Caddy's networks reach it, and it serves nothing but the metrics.
+# Not the admin API (:2019): that can change the config, and stays on loopback.
+http://:2021 {
+	handle /metrics {
+		metrics
+	}
+	handle {
+		respond 404
+	}
 }

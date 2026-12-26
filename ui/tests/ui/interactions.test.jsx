@@ -8,6 +8,10 @@ import { FakeEventSource } from './setup.js';
 import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
 import { confirmIfAsked, notices } from './dialogHelpers.jsx';
+// Loaded up front. The setup page is lazy, and "does not redirect away after it
+// has been left" has to see it before its redirect timer fires: fetching its
+// code must not be part of that wait.
+import '../../src/pages/Setup';
 
 const click = async (api, el) => {
   await act(async () => { fireEvent.click(el); });
@@ -375,13 +379,13 @@ describe('Tools', () => {
       /Error starting vllm-pair-a: vllm-pair-a belongs to loadout 'inference-pair-a'; activate it first/);
   });
 
-  it('opens a card to show its image, uptime and logs, and no CPU figure the API never sent', async () => {
+  it('opens a card to show its image, uptime and logs, and no CPU row: the API sends no such figure', async () => {
     const { container, api } = await renderPage('/tools');
     await click(api, card(container, 'vllm-4gpu').querySelector('.service-expand-btn'));
     const text = pageText(card(container, 'vllm-4gpu'));
     expect(text).toMatch(/Image:vllm\/vllm-openai:v0\.11\.0/);
     expect(text).toMatch(/Uptime:2h 0m/);
-    expect(text).toMatch(/CPU:—/);
+    expect(text).not.toMatch(/CPU:|Memory:/);
     expect(text).toMatch(/processed batch/);
     expect(api.callsTo('/api/services/vllm-4gpu/logs')[0].query).toBe('?n=100');
   });

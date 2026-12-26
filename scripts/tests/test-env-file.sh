@@ -1091,6 +1091,35 @@ for cut in 'A=fake' ''; do
     is "one copy, docker/.env only cut short ($(wc -c < "$E") bytes): no caution" "0" "$(grep -c CAUTION "$TMP/out")"
 done
 
+# loadout-manager cannot write beside docker/.env: its copies are in docker/env-pending/
+mine=$TMP/lm/docker; api=$mine/env-pending; mkdir -p "$api"
+lib() { rc=0; bash -c 'source "$1/env-file.sh"; "$2" "$3"' _ "$LIB" "$1" "$mine/.env" > "$TMP/out" 2>&1 || rc=$?; }
+printf 'A=fake-a\nB=fake-b\n' > "$api/.env.bak-write-api111"; printf 'A=fake' > "$mine/.env"
+lib env_file_complete
+is "a loadout-manager copy: refused, with the command for it" "1 1" \
+    "$rc $(grep -Fc "test -s $api/.env.bak-write-api111 && cat $api/.env.bak-write-api111 > $mine/.env && rm $api/.env.bak-write-api111" "$TMP/out")"
+eval "$(grep -E '^      test -s ' "$TMP/out")"
+is "...which restores it" "A=fake-a B=fake-b 0" "$(tr '\n' ' ' < "$mine/.env")$(compgen -G "$api/.env.bak-write-*" | wc -l)"
+# two copies, one in each place, or both in loadout-manager's: the command renames all
+for first in "$mine/.env.bak-write-host11" "$api/.env.bak-write-api000"; do
+    rm -f "$mine"/.env.bak-* "$api"/.env.bak-*
+    printf 'A=fake-a\nB=fake-b\n' > "$first"; touch -d '2 hours ago' "$first"
+    printf 'A=fake-a\nC=fake-c\n' > "$api/.env.bak-write-api222"
+    printf 'A=fake' > "$mine/.env"
+    lib env_file_complete
+    pick=$(grep -E '^      test -s "\$chosen" ' "$TMP/out")
+    ( chosen=$first; eval "$pick" ) > "$TMP/picked" 2>&1
+    is "copies ${first#"$mine/"} and env-pending/: both listed, restored, renamed" "1 0 yes 0 2" \
+        "$rc $(size_of "$TMP/picked") $(cmp -s "${first/.bak-write-/.bak-kept-}" "$mine/.env" && echo yes) $(compgen -G "$mine/.env.bak-write-*"  "$api/.env.bak-write-*" | wc -l) $({ compgen -G "$mine/.env.bak-kept-*"; compgen -G "$api/.env.bak-kept-*"; } | wc -l)"
+done
+rm -f "$mine"/.env.bak-* "$api"/.env.bak-*
+# left over once finished: removed, with the temporary files a killed write left
+printf 'A=fake-a\n' > "$mine/.env"; cp "$mine/.env" "$api/.env.bak-write-api333"
+printf 'x' > "$api/.env.bak-new-old222"; touch -d '1 hour ago' "$api/.env.bak-new-old222"
+lib env_file_complete
+is "an equal loadout-manager copy and an old temporary file are removed" "0 0" \
+    "$rc $(find "$api" -type f | wc -l)"
+
 # the read-only predicate changes nothing
 printf 'A=fake-a\n' > "$E"; cp "$E" "$E.bak-write-abc123"
 printf 'x' > "$E.bak-new-old111"; touch -d '1 hour ago' "$E.bak-new-old111"

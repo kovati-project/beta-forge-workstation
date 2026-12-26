@@ -1,0 +1,342 @@
+{
+ "GET /api/admin/security-policies": {
+  "available": "value",
+  "not_reported": "value",
+  "policies": {
+   "admin_only_prefixes": [
+    "value"
+   ],
+   "identity_header": "value",
+   "open_without_credentials": [
+    "value"
+   ],
+   "require_auth": "value",
+   "require_auth_source": "value",
+   "trusted_proxies": [
+    "value"
+   ],
+   "writes_protected": [
+    "value"
+   ]
+  },
+  "source": "value"
+ },
+ "GET /api/alerts": [
+  {
+   "description": "value",
+   "instance": "value",
+   "last_seen": "value",
+   "name": "value",
+   "severity": "value",
+   "source": "value",
+   "starts_at": "value",
+   "summary": "value"
+  }
+ ],
+ "GET /api/keys": {
+  "count": "value",
+  "keys": [
+   {
+    "access": "value",
+    "created": "value",
+    "last_used": "value",
+    "name": "value",
+    "prefix": "value",
+    "scope": "value"
+   }
+  ]
+ },
+ "GET /api/metrics/gpu": {
+  "GPU*": {
+   "active": "value",
+   "power_w": "value",
+   "temp": "value",
+   "utilization": "value",
+   "vram_total_gb": "value",
+   "vram_used_gb": "value"
+  },
+  "available": "value",
+  "error": "value"
+ },
+ "GET /api/metrics/system": {
+  "cpu_cores": [
+   "value"
+  ],
+  "cpu_load_pct": "value",
+  "ram_total_gb": "value",
+  "ram_used_gb": "value",
+  "storage_used_pct": "value",
+  "storage_used_tb": "value",
+  "uptime_seconds": "value",
+  "vram_used_gb": "value"
+ },
+ "GET /api/models/local": {
+  "models": [
+   {
+    "format": "value",
+    "name": "value",
+    "path": "value",
+    "registerable": "value",
+    "registered_as": "value",
+    "root": "value",
+    "size_gb": "value"
+   }
+  ],
+  "roots": [
+   "value"
+  ]
+ },
+ "GET /api/models/vllm/local": {
+  "incomplete": [
+   "value"
+  ],
+  "incomplete_downloads": [
+   {
+    "name": "value",
+    "repo_id": "value",
+    "size_gb": "value"
+   }
+  ],
+  "models": [
+   {
+    "name": "value",
+    "registered_from": "value",
+    "size_gb": "value"
+   }
+  ],
+  "slots": {
+   "4gpu": "value",
+   "pair-a": "value",
+   "pair-b": "value"
+  }
+ },
+ "GET /api/services": {
+  "*": {
+   "compose_file": "value",
+   "container": "value",
+   "database": "value",
+   "disabled_reason": "value",
+   "gpu": "value",
+   "gpus": [
+    "value"
+   ],
+   "image": "value",
+   "log_only_reason": "value",
+   "managed_by_loadout": "value",
+   "port": "value",
+   "status": "value",
+   "status_detail": "value",
+   "uptime_seconds": "value"
+  }
+ },
+ "GET /api/storage/summary": {
+  "collections": {
+   "filesystem": [
+    {
+     "browsable": "value",
+     "mountpoint": "value",
+     "name": "value",
+     "path": "value",
+     "size_bytes": "value",
+     "size_human": "value"
+    }
+   ],
+   "minio": [
+    {
+     "created": "value",
+     "error": "value",
+     "mountpoint": "value",
+     "name": "value",
+     "object_count": "value",
+     "size_bytes": "value",
+     "size_human": "value"
+    }
+   ],
+   "postgres": [
+    {
+     "mountpoint": "value",
+     "name": "value",
+     "size_bytes": "value",
+     "size_human": "value"
+    }
+   ],
+   "qdrant": [
+    {
+     "error": "value",
+     "mountpoint": "value",
+     "name": "value",
+     "points_count": "value",
+     "size_bytes": "value",
+     "size_human": "value",
+     "vectors_config": {
+      "distance": "value",
+      "size": "value"
+     }
+    }
+   ]
+  },
+  "errors": {
+   "*": "value"
+  },
+  "partitions": [
+   {
+    "device": "value",
+    "free": "value",
+    "free_human": "value",
+    "fstype": "value",
+    "mountpoint": "value",
+    "percent": "value",
+    "total": "value",
+    "total_human": "value",
+    "used": "value",
+    "used_human": "value"
+   }
+  ]
+ },
+ "GET /api/traces": {
+  "available": "value",
+  "count": "value",
+  "filters": {
+   "*": "value"
+  },
+  "page": "value",
+  "total": "value",
+  "traces": [
+   {
+    "createdAt": "value",
+    "htmlPath": "value",
+    "id": "value",
+    "input": "value",
+    "latency": "value",
+    "metadata": {
+     "*": "value"
+    },
+    "name": "value",
+    "observations": [
+     "value"
+    ],
+    "output": "value",
+    "projectId": "value",
+    "public": "value",
+    "release": "value",
+    "scores": [
+     "value"
+    ],
+    "sessionId": "value",
+    "tags": [
+     "value"
+    ],
+    "timestamp": "value",
+    "totalCost": "value",
+    "updatedAt": "value",
+    "userId": "value",
+    "version": "value"
+   }
+  ]
+ },
+ "GET /loadouts": {
+  "*": {
+   "accent": "value",
+   "active": "value",
+   "compatible_with": [
+    "value"
+   ],
+   "custom": "value",
+   "description": "value",
+   "exclusive_gpus": [
+    "value"
+   ],
+   "incompatible_with": [
+    "value"
+   ],
+   "nvlink_pairs": [
+    [
+     "value"
+    ]
+   ],
+   "services": [
+    "value"
+   ],
+   "vram_required_gb": "value"
+  }
+ },
+ "GET /status": {
+  "active_profile": "value",
+  "env_write_pending": {
+   "command": "value",
+   "copies": [
+    {
+     "modified": "value",
+     "name": "value",
+     "same_as_env": "value",
+     "size": "value"
+    }
+   ],
+   "message": "value"
+  },
+  "gpu_telemetry": {
+   "available": "value",
+   "error": "value"
+  },
+  "gpus": [
+   {
+    "active_service": "value",
+    "bus_id": "value",
+    "claimed_by_profile": "value",
+    "index": "value",
+    "name": "value",
+    "nvlink_bridge": "value",
+    "power_w": "value",
+    "service_type": "value",
+    "temp_c": "value",
+    "utilization_pct": "value",
+    "vram_free_gb": "value",
+    "vram_total_bytes": "value",
+    "vram_total_gb": "value",
+    "vram_used_bytes": "value",
+    "vram_used_gb": "value"
+   }
+  ],
+  "last_error": "value",
+  "last_stopped": "value",
+  "last_switched": "value",
+  "phase": "value",
+  "running_services": [
+   "value"
+  ],
+  "skipped_services": [
+   {
+    "reason": "value",
+    "service": "value"
+   }
+  ],
+  "switching": "value",
+  "system_mode": "value"
+ },
+ "POST /api/setup/probe": {
+  "cpu": {
+   "cores": "value",
+   "model": "value",
+   "ram_gb": "value",
+   "threads": "value"
+  },
+  "gpus": [
+   {
+    "index": "value",
+    "name": "value",
+    "vram_gb": "value"
+   }
+  ],
+  "nvlink_pairs": [
+   [
+    "value"
+   ]
+  ],
+  "storage": {
+   "data_path": "value",
+   "free_gb": "value",
+   "total_gb": "value"
+  },
+  "total_vram_gb": "value"
+ }
+}

@@ -27,6 +27,7 @@ const Admin = page(() => import('./pages/Admin'), 'Admin');
 const Operations = page(() => import('./pages/Operations'), 'Operations');
 const Help = page(() => import('./pages/Help'), 'Help');
 const Setup = page(() => import('./pages/Setup'), 'Setup');
+const NotFound = page(() => import('./pages/NotFound'), 'NotFound');
 
 // Shown in place of a page while its chunk loads (once per page); the shell stays.
 // LiveStatus puts the text in a moment after the region, so that it is announced,
@@ -76,6 +77,7 @@ export function App() {
                           <Route path="/admin/:tab?" element={<Admin />} />
                           <Route path="/operations" element={<Operations />} />
                           <Route path="/help/:section?" element={<Help />} />
+                          <Route path="*" element={<NotFound />} />
                         </Routes>
                       </Suspense>
                     </PageBoundary>
