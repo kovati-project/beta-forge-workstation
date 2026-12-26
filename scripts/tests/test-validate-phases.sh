@@ -441,7 +441,7 @@ run 10
 check "promtool runs in the prometheus container"         log_has '^docker exec prometheus promtool check config /etc/prometheus/prometheus.yml$'
 check "...and no other container is started for it"       log_lacks '^docker run'
 run 10 STUB_EXEC_RC=1 STUB_EXEC_OUT="FAILED: parsing YAML file"
-check "invalid Prometheus config: fails"                  says '✗ Prometheus configuration not valid'
+check "invalid Prometheus config: fails"                  says '✗ Prometheus configuration check failed'
 check "invalid Prometheus config: promtool's reason shown" says '    FAILED: parsing YAML file'
 check "invalid Prometheus config: exits 1"                rc_is 1
 run 10 STUB_PS=grafana

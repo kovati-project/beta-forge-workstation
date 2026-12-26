@@ -112,7 +112,7 @@ if ! container_running prometheus; then
 elif PROMTOOL_OUT=$(docker exec prometheus promtool check config /etc/prometheus/prometheus.yml 2>&1); then
     check_pass "Prometheus configuration valid (promtool check)"
 else
-    check_fail "Prometheus configuration not valid (promtool check):"
+    check_fail "Prometheus configuration check failed (if the container keeps restarting, see: docker logs prometheus):"
     sed 's/^/    /' <<< "$PROMTOOL_OUT"
 fi
 
