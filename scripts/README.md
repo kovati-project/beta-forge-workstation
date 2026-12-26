@@ -144,7 +144,7 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | `enable-gpu-persistence.sh` | Keep NVIDIA persistence mode on through the distro `nvidia-persistenced` with a drop-in. Dry run by default, `--apply` to change the host *(sudo)* |
 | `check-nvlink.sh` | Read-only: does every GPU have its 4 NVLink links up (`--links N` for another count)? Exits 0 when all are active, 1 when a link is down or a GPU's status cannot be read, 2 when nvidia-smi is missing, fails or lists no GPU. `deploy-phase02.sh --post-reboot` runs it and warns on a non-zero exit |
 | `install-backup-timer.sh` | Install the nightly `backup.sh` systemd timer (`--remove` to delete it) *(sudo)* |
-| `release.sh` | Release helper: `check`, `bump X.Y.Z`, `notes`, `tag`; local only, see `docs/releasing.md` |
+| `release.sh` | Release helper: `check`, `bump X.Y.Z`, `changelog` (joins `changelog.d/` into `CHANGELOG.md`), `notes`, `tag`; local only, see `docs/releasing.md` |
 
 ```bash
 # Common one-liners
