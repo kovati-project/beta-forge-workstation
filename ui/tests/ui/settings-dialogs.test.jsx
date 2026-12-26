@@ -38,6 +38,9 @@ describe('Settings > Secrets: Rotate All', () => {
     const v = await ask();
     expect(v.dialog().textContent).toMatch(/running ones restart, stopped ones stay stopped/);
     expect(document.activeElement).toBe(v.field());
+    // Focus starts below the consequences, so they are read out with the title.
+    expect(document.getElementById(v.dialog().getAttribute('aria-describedby')).textContent)
+      .toMatch(/old container logs are lost/);
     expect(v.field().value).toBe('');
     expect(v.confirmButton().disabled).toBe(true);
     expect(v.hint()).toBe('');
@@ -45,7 +48,7 @@ describe('Settings > Secrets: Rotate All', () => {
     expect(writes(v.api)).toEqual([]);
   });
 
-  it.each(['rotate al', 'Rotate All', 'rotate all ', 'yes'])(
+  it.each(['rotate a;', 'Rotate All', 'rotate all ', 'yes'])(
     'explains %j and sends nothing, by Enter or by the button', async (text) => {
       const v = await ask();
       await typeInDialog(text);
@@ -58,6 +61,17 @@ describe('Settings > Secrets: Rotate All', () => {
       expect(v.dialog()).toBeTruthy();
       expect(writes(v.api)).toEqual([]);
     });
+
+  it('does not call words still being typed wrong, until Enter', async () => {
+    const v = await ask();
+    await typeInDialog('rotate al');
+    expect(v.hint()).toBe('');
+    expect(v.field().getAttribute('aria-invalid')).toBe('false');
+    expect(v.confirmButton().disabled).toBe(true);
+    await key(v.api, v.field(), 'Enter');
+    expect(v.hint()).toBe('Does not match yet: type "rotate all" exactly.');
+    expect(writes(v.api)).toEqual([]);
+  });
 
   it('explains Enter on the empty field', async () => {
     const v = await ask();

@@ -28,6 +28,7 @@ export function DialogProvider({ children }) {
   const timers = useRef(new Map());
   const typeId = useId();
   const hintId = useId();
+  const messageId = useId();
 
   const dismiss = useCallback((id) => {
     clearTimeout(timers.current.get(id));
@@ -61,6 +62,8 @@ export function DialogProvider({ children }) {
   const phrase = pending?.typeToConfirm;
   const typed = pending?.typed || '';
   const matches = !phrase || typed === phrase;
+  // Not while the words are still being typed: only once they go wrong, or on Enter.
+  const wrong = !matches && (!phrase.startsWith(typed) || Boolean(pending.tried));
   // Kept in the question itself, so the next one starts empty.
   const update = (change) => setPending((cur) => cur && { ...cur, ...change });
 
@@ -91,8 +94,8 @@ export function DialogProvider({ children }) {
     <DialogContext.Provider value={api}>
       {children}
       {pending && (
-        <Modal title={pending.title || 'Are you sure?'} onClose={() => answer(false)} className="confirm-dialog">
-          {pending.message && <p className="confirm-message">{pending.message}</p>}
+        <Modal title={pending.title || 'Are you sure?'} onClose={() => answer(false)} className="confirm-dialog" describedBy={pending.message ? messageId : undefined}>
+          {pending.message && <p id={messageId} className="confirm-message">{pending.message}</p>}
           {phrase && (
             <div className="confirm-type">
               <label htmlFor={typeId}>Type &quot;{phrase}&quot; to confirm</label>
@@ -104,12 +107,12 @@ export function DialogProvider({ children }) {
                 spellCheck={false}
                 value={typed}
                 aria-describedby={hintId}
-                aria-invalid={!matches && (typed !== '' || Boolean(pending.tried))}
-                onChange={(e) => update({ typed: e.target.value })}
+                aria-invalid={wrong}
+                onChange={(e) => update({ typed: e.target.value, tried: false })}
                 onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); answer(true); } }}
               />
               <p id={hintId} className="confirm-hint" role="status">
-                {!matches && (typed !== '' || pending.tried) && `Does not match yet: type "${phrase}" exactly.`}
+                {wrong && `Does not match yet: type "${phrase}" exactly.`}
               </p>
             </div>
           )}
