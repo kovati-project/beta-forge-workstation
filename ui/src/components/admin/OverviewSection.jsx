@@ -34,8 +34,8 @@ export function OverviewSection({
 
         <div className="status-card" key={tileKey('users', usersReason)} role={tileRole(usersReason)}>
           <h3>Active Users</h3>
-          <div className="status-value">{usersReason ? '—' : users.length}</div>
-          <p className="status-detail">{usersReason ? `Unavailable: ${usersReason}` : 'Registered accounts'}</p>
+          <div className="status-value">{usersReason ? '—' : users.filter((u) => u.is_active !== false).length}</div>
+          <p className="status-detail">{usersReason ? `Unavailable: ${usersReason}` : 'Accounts that are not deactivated'}</p>
         </div>
 
         <div className="status-card" key={tileKey('apps', appsReason)} role={tileRole(appsReason)}>
