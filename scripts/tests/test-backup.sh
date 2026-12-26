@@ -36,10 +36,16 @@ mkdir -p "$STUB"
 #                             archive, prints to stderr and exits 1
 #   STUB_PG_RUNNING="c d"     containers `docker inspect` reports running
 #   STUB_MC_ALIAS=1          `docker exec <c> mc ls local` succeeds (alias configured)
+#   STUB_MC_ALIAS_FILE=file  `mc alias set` with the container's keys succeeds and creates
+#                            <file>; the alias works once it exists. Unset: it is refused
 #   STUB_MC_PIPE_FAIL=name   `mc pipe` of that file name fails
-#   STUB_MC_PIPE_TERM=name   `mc pipe` of that file name sends SIGTERM to the script
-#   STUB_MC_REPORT_TERM=1    same, for the manifest upload that follows the datasets archive
-#   STUB_MC_RM_FAIL=1        `mc rm` fails
+#   STUB_MC_PIPE_EARLY=name  `mc pipe` of that file name fails without reading anything
+#   STUB_MC_PIPE_TERM=name   `mc pipe` of that file name sends SIGTERM to the script only
+#                            (a manual kill): the upload itself goes on to its end
+#   STUB_MC_PIPE_KILL=name   same with SIGKILL, and nothing is stored (power loss)
+#   STUB_MC_REPORT_TERM=1    as PIPE_TERM, for the manifest upload after the datasets
+#   STUB_CUT=name            the docker CLI dies while it sends that file (Ctrl-C, systemd
+#                            stop): stdin ends early and the script gets SIGTERM
 #   STUB_MINIO_STORE=dir     where `mc pipe` stores objects (<dir>/local/backups/...)
 #   STUB_MINIO_LOG=file      mc invocations are appended here
 #   STUB_DOCKER_LOG=file      `docker run` and `docker kill` append their arguments
@@ -83,34 +89,16 @@ case "$1" in
     shift
     while [ $# -gt 0 ]; do case "$1" in -i|-t|-it) shift ;; -e) shift 2 ;; *) break ;; esac; done
     container=$1; shift
-    if [ "$1" = mc ]; then
-      # mc inside the minio container. The alias is "configured" only with STUB_MC_ALIAS=1.
-      echo "docker exec $container $*" >> "${STUB_MINIO_LOG:-/dev/null}"
-      case "$2" in
-        ls)
-          [ -n "${STUB_MC_ALIAS:-}" ] || exit 1
-          if [ -n "$3" ]; then   # mc ls local/backups/: one line per stored run
-            for d in "$STUB_MINIO_STORE/$3"*/; do
-              [ -d "$d" ] && echo "[2026-01-01 00:00:00 UTC]     0B $(basename "$d")/"
-            done
-          fi
-          exit 0 ;;
-        rm)
-          target=${!#}
-          echo "removed $target" >> "${STUB_MINIO_LOG:-/dev/null}"
-          [ -z "${STUB_MC_RM_FAIL:-}" ] || exit 1
-          rm -rf "$STUB_MINIO_STORE/${target%/}" ;;
-        pipe)
-          lock_state pipe "$BACKUP_ROOT/$(basename "$(dirname "$3")")"
-          if [ -n "${STUB_MC_PIPE_FAIL:-}" ] && [ "$(basename "$3")" = "$STUB_MC_PIPE_FAIL" ]; then
-            echo "mc: <ERROR> Unable to write to bucket." >&2; cat > /dev/null; exit 1
-          fi
-          [ "$(basename "$3")" != "${STUB_MC_PIPE_TERM:-}" ] || kill -TERM "$PPID"
-          if [ -n "${STUB_MC_REPORT_TERM:-}" ] && [ "$(basename "$3")" = MANIFEST.txt ] &&
-             [ -f "$STUB_MINIO_STORE/$(dirname "$3")/datasets.tar.gz" ]; then kill -TERM "$PPID"; fi
-          mkdir -p "$STUB_MINIO_STORE/$(dirname "$3")" && cat > "$STUB_MINIO_STORE/$3" ;;
-        *) echo "stub mc: unhandled: $*" >&2; exit 99 ;;
-      esac
+    if [ "$1" = mc ] || [ "$1" = sh ]; then
+      # Run "inside the minio container": its own keys, and the mc stub below on PATH
+      export STUB_CONTAINER=$container STUB_SCRIPT_PID=$PPID
+      export MINIO_ROOT_USER=fake-root-user MINIO_ROOT_PASSWORD=fake-root-secret
+      if [ -n "${STUB_CUT:-}" ] && [[ " $* " == *"/$STUB_CUT "* ]]; then
+        head -c 5 | PATH="$STUB_CONTAINER_BIN:$PATH" "$@"
+        kill -TERM "$PPID"
+        exit 143
+      fi
+      PATH="$STUB_CONTAINER_BIN:$PATH" exec "$@"
     else
       echo "-- stub dump of $container"
     fi ;;
@@ -176,10 +164,62 @@ case "$1" in
 esac
 EOF
 
-# `chown` as seen inside the stub container: record, do not act
+# `chown` and `mc` as seen inside the stub containers
 mkdir -p "$WORK/container-bin"
 STUB_CONTAINER_BIN="$WORK/container-bin"
 export STUB_CONTAINER_BIN
+
+# mc inside the minio container. As with the real one, `mc pipe` creates the object
+# only when its input ends.
+cat > "$STUB_CONTAINER_BIN/mc" <<'EOF'
+#!/usr/bin/env bash
+echo "docker exec $STUB_CONTAINER mc $*" >> "${STUB_MINIO_LOG:-/dev/null}"
+alias_works() { [ -n "${STUB_MC_ALIAS:-}" ] || [ -f "${STUB_MC_ALIAS_FILE:-/nonexistent}" ]; }
+case "$1" in
+  alias)   # alias set <name> <url>: the two keys come on stdin
+    read -r user; read -r password
+    if [ -n "${STUB_MC_ALIAS_FILE:-}" ] && [ "$user" = "$MINIO_ROOT_USER" ] &&
+       [ "$password" = "$MINIO_ROOT_PASSWORD" ]; then
+      : > "$STUB_MC_ALIAS_FILE"
+    else
+      echo "mc: <ERROR> Unable to initialize new alias from the provided credentials." >&2; exit 1
+    fi ;;
+  ls)
+    alias_works || exit 1
+    if [[ "$2" == */* ]]; then   # mc ls local/backups/: one line per stored run
+      for d in "$STUB_MINIO_STORE/$2"*/; do
+        [ -d "$d" ] && echo "[2026-01-01 00:00:00 UTC]     0B $(basename "$d")/"
+      done
+    fi
+    exit 0 ;;
+  rm)
+    target=${!#}
+    echo "removed $target" >> "${STUB_MINIO_LOG:-/dev/null}"
+    rm -rf "$STUB_MINIO_STORE/${target%/}" ;;
+  pipe)
+    name=$(basename "$2")
+    if [ -n "${STUB_LOCK_LOG:-}" ]; then
+      if flock -n -s "$BACKUP_ROOT/$(basename "$(dirname "$2")")" true; then echo "pipe free"; else echo "pipe held"; fi >> "$STUB_LOCK_LOG"
+    fi
+    if [ "$name" = "${STUB_MC_PIPE_EARLY:-}" ]; then
+      echo "mc: <ERROR> Unable to initialize." >&2; exit 1
+    fi
+    if [ "$name" = "${STUB_MC_PIPE_FAIL:-}" ]; then
+      echo "mc: <ERROR> Unable to write to bucket." >&2; cat > /dev/null; exit 1
+    fi
+    if [ "$name" = "${STUB_MC_PIPE_KILL:-}" ]; then
+      kill -KILL "$STUB_SCRIPT_PID"; cat > /dev/null; exit 1
+    fi
+    [ "$name" != "${STUB_MC_PIPE_TERM:-}" ] || kill -TERM "$STUB_SCRIPT_PID"
+    if [ -n "${STUB_MC_REPORT_TERM:-}" ] && [ "$name" = MANIFEST.txt ] &&
+       [ -f "$STUB_MINIO_STORE/$(dirname "$2")/datasets.tar.gz" ]; then kill -TERM "$STUB_SCRIPT_PID"; fi
+    part=$(mktemp)
+    cat > "$part" && mkdir -p "$STUB_MINIO_STORE/$(dirname "$2")" && mv "$part" "$STUB_MINIO_STORE/$2" ;;
+  *) echo "stub mc: unhandled: $*" >&2; exit 99 ;;
+esac
+EOF
+
+# `chown`: record, do not act
 cat > "$STUB_CONTAINER_BIN/chown" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "${STUB_CHOWN_LOG:-/dev/null}"
@@ -448,7 +488,8 @@ new_env
 stamp
 STUB_PS_FAIL=1 STUB_CONTAINERS="" STUB_VOLUMES="ai-webui_open-webui-data ai-training_label-studio-data ai-storage_postgres-data" run_backup volumes
 check "exits 1" [ "$RC" -eq 1 ]
-check "manifest FAILED lists qdrant and invokeai-db" [ "$(manifest_failed)" = $'invokeai-db\nqdrant' ]
+check "manifest FAILED lists qdrant and invokeai-db, and the MinIO copy (it may be deployed)" \
+    [ "$(manifest_failed)" = $'invokeai-db\nqdrant\nminio-sync' ]
 check "the error says docker could not say" grep -q "docker could not say whether 'qdrant' is deployed" <<<"$OUT"
 
 echo "backup.sh: optional volumes absent, core present -> exit 0"
@@ -514,26 +555,87 @@ STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio" run_backup volumes
 check "exits 1" [ "$RC" -eq 1 ]
 check "says the sync failed" grep -q "MinIO sync failed for 1 file" <<<"$OUT"
 check "manifest FAILED lists minio-sync" [ "$(manifest_failed)" = "minio-sync" ]
-check "still uploads the other files" [ -f "$WORK/minio$N/local/backups/$(basename "$RUN")/MANIFEST.txt" ]
+check "still uploads the other files" [ -f "$WORK/minio$N/local/backups/$(basename "$RUN")/open-webui.tar.gz" ]
+check "the MinIO manifest reports the failure" \
+    cmp -s "$RUN/MANIFEST.txt" "$WORK/minio$N/local/backups/$(basename "$RUN")/MANIFEST.txt"
 check "skips retention" grep -q "Skipping cleanup" <<<"$OUT"
 
-echo "backup.sh: MinIO alias not configured"
+echo "backup.sh: mc gives up before it reads anything -> the run goes on, FAILED"
 new_env
 stamp
+STUB_MINIO_STORE="$WORK/minio$N" STUB_MC_ALIAS=1 STUB_MC_PIPE_EARLY=qdrant.tar.gz \
+STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists minio-sync" [ "$(manifest_failed)" = "minio-sync" ]
+check "no qdrant object in MinIO" [ ! -e "$WORK/minio$N/local/backups/$(basename "$RUN")/qdrant.tar.gz" ]
+
+echo "backup.sh: the manifest upload to MinIO fails"
+new_env
+stamp
+STUB_MINIO_STORE="$WORK/minio$N" STUB_MC_ALIAS=1 STUB_MC_PIPE_FAIL=MANIFEST.txt \
+STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists minio-sync" [ "$(manifest_failed)" = "minio-sync" ]
+check "does not say it synced" bash -c '! grep -q "Synced to MinIO" <<<"$1"' _ "$OUT"
+
+# ── the mc alias: recreating the MinIO container drops it ─────────────────────
+echo "backup.sh: the mc alias is gone -> saved again from the container's own keys, then synced"
+new_env
+stamp
+STORE="$WORK/minio$N"
+LOG="$WORK/minio$N.log"
+STUB_MINIO_STORE="$STORE" STUB_MINIO_LOG="$LOG" STUB_MC_ALIAS_FILE="$WORK/alias$N" \
+STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "says it saves the alias again" grep -q "alias 'local' does not work in 'minio'.*saving it again" <<<"$OUT"
+check "saves the alias, with the keys on stdin" \
+    grep -qx "docker exec minio mc alias set local http://localhost:9000" "$LOG"
+check "syncs" cmp -s "$RUN/qdrant.tar.gz" "$STORE/local/backups/$(basename "$RUN")/qdrant.tar.gz"
+check "and the manifest says nothing failed" \
+    bash -c '! grep -q "## FAILED" "$1" && grep -q "^## Restore Instructions$" "$1"' _ "$RUN/MANIFEST.txt"
+check "prints no key, in the output, the mc calls or the manifest" \
+    bash -c '! grep -q "fake-root" <<<"$1" && ! grep -q "fake-root" "$2" "$3"' _ "$OUT" "$LOG" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: the mc alias cannot be saved -> no MinIO copy, FAILED, exit 1"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
 STUB_MINIO_STORE="$WORK/minio$N" STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio" run_backup volumes
-check "exits 0 (skip is not a failure)" [ "$RC" -eq 0 ]
-check "says the alias is not configured" grep -q "alias 'local' is not configured" <<<"$OUT"
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists minio-sync" [ "$(manifest_failed)" = "minio-sync" ]
+check "the manifest is finished, so it reads as fail" grep -q "^## Restore Instructions$" "$RUN/MANIFEST.txt"
+check "says there is no MinIO copy and where to look" \
+    grep -q "could not be saved in 'minio': this run has NO MinIO copy.*setup-minio-buckets.sh --check" <<<"$OUT"
+check "prints no key" bash -c '! grep -q "fake-root" <<<"$1" && ! grep -q "fake-root" "$2"' _ "$OUT" "$RUN/MANIFEST.txt"
 check "uploads nothing" [ ! -e "$WORK/minio$N" ]
+check "keeps the local archives" [ -f "$RUN/qdrant.tar.gz" ]
+check "skips retention" [ -d "$ROOT/20200101-000000" ]
 check "never calls a host mc" [ ! -e "$WORK/host-mc-called" ]
 
-echo "backup.sh: MinIO container not running"
+echo "backup.sh: MinIO never created on this host -> SKIPPED, run succeeds"
 new_env
 stamp
 STUB_MINIO_STORE="$WORK/minio$N" STUB_MC_ALIAS=1 STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
 check "exits 0 (skip is not a failure)" [ "$RC" -eq 0 ]
 check "says the container is not running" grep -q "container 'minio' is not running" <<<"$OUT"
+check "manifest lists the skipped copy" \
+    grep -q "^SKIPPED minio-sync: MinIO container 'minio' is not running: it was never created" "$RUN/MANIFEST.txt"
 check "uploads nothing" [ ! -e "$WORK/minio$N" ]
 check "never calls a host mc" [ ! -e "$WORK/host-mc-called" ]
+
+for mode in volumes configs; do
+    echo "backup.sh: the MinIO container exists but is stopped (mode $mode) -> FAILED, exit 1"
+    new_env
+    make_repo
+    stamp
+    STUB_MINIO_STORE="$WORK/minio$N" STUB_MC_ALIAS=1 STUB_CONTAINERS="minio" \
+    STUB_VOLUMES="$ALL_VOLUMES" BACKUP_SH="$REPO/scripts/backup.sh" run_backup "$mode"
+    check "exits 1" [ "$RC" -eq 1 ]
+    check "manifest FAILED lists minio-sync" [ "$(manifest_failed)" = "minio-sync" ]
+    check "says there is no MinIO copy" grep -q "this run has NO MinIO copy" <<<"$OUT"
+    check "the manifest is finished" grep -q "^## Restore Instructions$" "$RUN/MANIFEST.txt"
+    check "uploads nothing" [ ! -e "$WORK/minio$N" ]
+done
 
 echo "backup.sh: configs mode works without docker"
 new_env
@@ -542,6 +644,7 @@ echo "lr: 1e-4" > "$DATA/configs/train.yaml"
 stamp
 STUB_DOCKER_DOWN=1 run_backup configs
 check "exits 0" [ "$RC" -eq 0 ]
+check "no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
 check "no longer reads /data/configs (nothing writes there)" \
     bash -c '[ ! -e "$1/training-configs.tar.gz" ] && ! grep -q "training-configs" "$1/MANIFEST.txt"' _ "$RUN"
 check "excludes .env from project configs" \
@@ -1165,13 +1268,14 @@ new_order_env() {
     make_old "$ROOT/20200101-000000"
     mkdir -p "$STORE/local/backups/20200101-000000"
 }
-# run_order [NAME=value...]: mode 'all' with datasets on and MinIO available
+# run_order [NAME=value...]: mode 'all' (or $run_order_mode) with datasets on and
+# MinIO available
 run_order() {
     local setting
     for setting in "$@"; do export "${setting?}"; done
     BACKUP_INCLUDE_DATASETS=true STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio postgres" \
     STUB_MC_ALIAS=1 STUB_MINIO_STORE="$STORE" STUB_MINIO_LOG="$LOG" STUB_DOCKER_LOG="$LOG" \
-    run_backup all
+    run_backup "${run_order_mode:-all}"
     for setting in "$@"; do unset "${setting%%=*}"; done
     MINIO_RUN="$STORE/local/backups/$(basename "$RUN")"
 }
@@ -1267,24 +1371,53 @@ echo "backup.sh: SIGTERM before the datasets step (during the core MinIO sync)"
 new_order_env
 run_order STUB_MC_PIPE_TERM=qdrant.tar.gz
 check "exits 143" [ "$RC" -eq 143 ]
-check "manifest FAILED lists datasets" [ "$(manifest_failed)" = "datasets" ]
+check "manifest FAILED lists the MinIO copy and datasets" \
+    [ "$(manifest_failed | tr '\n' ' ')" = "minio-sync datasets " ]
 check "manifest no longer calls them unfinished" bash -c '! grep -q "^SKIPPED datasets" "$1"' _ "$RUN/MANIFEST.txt"
+check "and is finished, so it reads as fail" finished "$RUN/MANIFEST.txt"
 check "starts no datasets container" bash -c '! grep -q "^docker run .*datasets" "$1"' _ "$LOG"
 check "core archives are there" [ -f "$RUN/qdrant.tar.gz" ]
 
-echo "backup.sh: SIGTERM during the datasets upload -> the cut-off MinIO object is removed"
-for rm_fails in "" 1; do
+# A kill of the script alone: the upload that is running goes on to its end
+echo "backup.sh: SIGTERM to the script during the datasets upload -> the finished object stays"
+new_order_env
+run_order STUB_MC_PIPE_TERM=datasets.tar.gz
+check "exits 143" [ "$RC" -eq 143 ]
+check "manifest FAILED lists datasets-minio-sync" [ "$(manifest_failed)" = "datasets-minio-sync" ]
+check "and is finished, so it reads as fail" finished "$RUN/MANIFEST.txt"
+check "the complete object is still in MinIO" cmp -s "$RUN/datasets.tar.gz" "$MINIO_RUN/datasets.tar.gz"
+check "nothing asks MinIO to remove it" bash -c '! grep -q "mc rm .*datasets" "$1"' _ "$LOG"
+
+echo "backup.sh: the docker CLI dies during the datasets upload -> no cut-off object"
+new_order_env
+run_order STUB_CUT=datasets.tar.gz
+check "exits 143" [ "$RC" -eq 143 ]
+check "manifest FAILED lists datasets-minio-sync" [ "$(manifest_failed)" = "datasets-minio-sync" ]
+check "says the upload stopped short" grep -q "upload stopped after 5 of .* bytes; no object was stored" <<<"$OUT"
+check "no datasets object in MinIO" [ ! -e "$MINIO_RUN/datasets.tar.gz" ]
+check "keeps the local archive" [ -s "$RUN/datasets.tar.gz" ]
+check "keeps the core copy in MinIO" [ -f "$MINIO_RUN/qdrant.tar.gz" ]
+
+echo "backup.sh: the docker CLI dies during a core upload -> no cut-off object, minio-sync FAILED"
+new_env
+stamp
+STUB_MINIO_STORE="$WORK/minio$N" STUB_MC_ALIAS=1 STUB_CUT=qdrant.tar.gz \
+STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio" run_backup volumes
+check "exits 143" [ "$RC" -eq 143 ]
+check "manifest FAILED lists minio-sync" [ "$(manifest_failed)" = "minio-sync" ]
+check "and is finished, so it reads as fail" grep -q "^## Restore Instructions$" "$RUN/MANIFEST.txt"
+check "no qdrant object in MinIO" [ ! -e "$WORK/minio$N/local/backups/$(basename "$RUN")/qdrant.tar.gz" ]
+
+for when in "qdrant.tar.gz volumes" "datasets.tar.gz all"; do
+    read -r name mode <<<"$when"
+    echo "backup.sh: SIGKILL while $name is uploaded -> never a success"
     new_order_env
-    run_order STUB_MC_PIPE_TERM=datasets.tar.gz STUB_MC_RM_FAIL="$rm_fails"
-    check "exits 143 (mc rm fails: ${rm_fails:-no})" [ "$RC" -eq 143 ]
-    check "manifest FAILED lists datasets-minio-sync" [ "$(manifest_failed)" = "datasets-minio-sync" ]
-    check "asks MinIO to remove that object" \
-        grep -q "mc rm --force local/backups/$(basename "$RUN")/datasets.tar.gz$" "$LOG"
-    check "keeps the local archive" [ -s "$RUN/datasets.tar.gz" ]
-    check "keeps the core copy in MinIO" [ -f "$MINIO_RUN/qdrant.tar.gz" ]
-    if [ -z "$rm_fails" ]; then
-        check "no datasets object in MinIO" [ ! -e "$MINIO_RUN/datasets.tar.gz" ]
-    fi
+    run_order_mode=$mode run_order STUB_MC_PIPE_KILL="$name"
+    check "was killed" [ "$RC" -eq 137 ]
+    check "the manifest does not read as a success" not_finished "$RUN/MANIFEST.txt"
+    check "no FAILED section either (nothing ran to write one)" \
+        bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+    check "no object under that name" [ ! -e "$MINIO_RUN/$name" ]
 done
 
 echo "backup.sh: SIGTERM during the last manifest upload -> the uploaded archive stays"

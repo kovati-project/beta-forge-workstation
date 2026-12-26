@@ -332,6 +332,12 @@ Its certificates and local CA are in `/data/caddy`, archived as `caddy`. Jupyter
 `bash scripts/backup.sh datasets` archives it alone whatever the setting. `volumes`, `configs` and
 `models` never include it.
 
+Every run is also copied to the MinIO bucket `local/backups`. If the `mc` alias in the container is
+gone (recreating MinIO drops it), the backup saves it again from the container's own keys. Where the
+`minio` container exists, running or not, a copy that cannot be made marks the run FAILED
+(`minio-sync`); a host that never created it lists the copy as `SKIPPED`. While files are being
+copied the run reads as incomplete, so one that is killed outright then is never a success.
+
 In an `all` run the datasets come last, after the other archives, `MANIFEST.txt`, the MinIO sync and
 the pruning of old runs, so an archive that takes hours or fills the disk costs none of those.
 Until the archive is made and verified, `MANIFEST.txt` lists the datasets as not finished and the

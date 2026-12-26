@@ -95,7 +95,7 @@ def _read_manifest(run: Path) -> Tuple[str, List[str], str]:
     # write_manifest ends with the restore steps: without them the manifest is
     # half written (now, or for good on a full disk) and "## FAILED" may be missing.
     # backup.sh also words their heading differently while it still owes the
-    # datasets archive, so a run killed then is not read as a success.
+    # datasets archive or a MinIO copy, so a run killed then is not read as a success.
     status = ("fail" if failed else
               "success" if "## Restore Instructions" in text else "incomplete")
     return status, failed, text
@@ -473,7 +473,7 @@ def _why_not_delete(backup_id: str) -> Optional[str]:
     if run.is_symlink():
         # rm would remove the link alone, and the checks below would be of its target
         return "is a link, not a directory, so it was not deleted. Check it on the host."
-    if _locked(run):    # a complete manifest too: the MinIO sync follows it
+    if _locked(run):    # a complete manifest too: backup.sh uploads and prunes after it
         return ("is still running: backup.sh has not finished with it. "
                 "It can be deleted once that run has ended.")
     try:
