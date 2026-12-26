@@ -82,6 +82,7 @@ export function status({ now = Date.now() } = {}) {
     gpu_telemetry: { available: true, error: null },
     gpus: GPU_ROWS.map((g, i) => ({
       index: i,
+      name: 'NVIDIA RTX A5500',
       temp_c: g.temp_c,
       utilization_pct: g.utilization_pct,
       vram_used_gb: g.vram_used_gb,
@@ -214,9 +215,9 @@ export function services() {
 
 export const activity = ({ now = Date.now() } = {}) => ({
   events: [
-    { ts: now / 1000 - 300, type: 'switch', detail: "Activated 'inference-4gpu'" },
-    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning): GPU 1 above 83 C' },
-    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created loadout 'my-coder-pair'" },
+    { ts: now / 1000 - 300, type: 'loadout', detail: "user confirmed assistant-proposed switch to 'inference-4gpu'" },
+    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning)' },
+    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created custom loadout 'my-coder-pair'" },
   ],
 });
 
@@ -581,9 +582,9 @@ export const adminApps = () => ({
 });
 export const adminPolicies = () => ({
   available: true,
-  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, LOADOUT_TRUSTED_PROXIES)',
+  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, LOADOUT_TRUSTED_PROXIES)',
   policies: {
-    require_auth: true, trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
+    require_auth: true, require_auth_source: 'env', trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
     open_without_credentials: ['/health', '/api/version'], writes_protected: ['DELETE', 'PATCH', 'POST', 'PUT'], admin_only_prefixes: ['/api/admin', '/api/keys'],
   },
   not_reported: 'Password rules, MFA and session lifetime are configured in Authentik.',

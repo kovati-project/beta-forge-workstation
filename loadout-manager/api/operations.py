@@ -32,6 +32,7 @@ except ImportError:
 
 from . import backup as backup_api
 from . import db_gate
+from . import limits
 from . import progress
 from . import optional_services  # DISABLED_SERVICES
 from . import receiver_mask
@@ -861,6 +862,11 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
     if payload.route is None and payload.receivers is None and payload.inhibit_rules is None:
         raise HTTPException(status_code=400,
                             detail="Nothing to update: send route, receivers and/or inhibit_rules")
+    # Before the masked values are matched and anything is written to the file.
+    if len(json.dumps(payload.model_dump(), ensure_ascii=False)) > limits.MAX_ALERT_ROUTING_CHARS:
+        raise HTTPException(status_code=413, detail=(
+            f"Alert routing config is too large (limit {limits.MAX_ALERT_ROUTING_CHARS} "
+            "characters as JSON); nothing was written"))
     if not os.path.exists(ALERTMANAGER_CONFIG):
         logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
         raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")

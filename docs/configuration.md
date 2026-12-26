@@ -166,6 +166,7 @@ exports.
 | `LOADOUT_STOP_WAIT` | Seconds to wait for a stop of the loadout to finish | `420` | whole number of up to six digits. Anything else gives a warning and `420` |
 | `LOADOUT_PROFILES_FILE` | Profiles file used to see which GPUs a loadout takes | `loadout-manager/profiles.yaml` in the checkout | a path on the host |
 | `LOADOUT_RESUME_FILE` | Records the loadout to start again after a reboot | `.resume-loadout` in the checkout's `scripts/` folder | a path on the host, the same for the script that writes it and `start-all.sh` |
+| `DIFY_START_TIMEOUT` | Longest `start-all.sh` spends starting Dify when `DIFY_AT_BOOT=true` (in `docker/.env`); never more than the boot unit's time limit leaves | `300` | whole number of seconds from 1 to 3600. Anything else gives a warning and `300` |
 
 **The state file has two names.** The container writes `LOADOUT_STATE_PATH`
 ([File locations](#file-locations)); the host scripts read `LOADOUT_STATE_FILE`.

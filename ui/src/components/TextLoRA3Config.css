@@ -97,7 +97,7 @@
 .text-input,
 .number-input {
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 3px;
   padding: 8px;
   font-size: var(--fs-sm);
@@ -109,7 +109,6 @@
 .number-input:focus {
   outline: none;
   border-color: var(--cyan);
-  box-shadow: 0 0 0 1px var(--cyan-dim);
 }
 
 .effective-batch {

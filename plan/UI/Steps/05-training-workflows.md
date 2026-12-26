@@ -100,7 +100,7 @@ Step state is local to the component (`useState`). Validation must pass before a
 
 **Upload mode:** `<input type="file" accept=".jsonl">` + drag-drop zone. On file select, parse first 3 rows client-side for preview (JSONL → JSON.parse per line). Show record count. **[Changed]** the file is checked and previewed in the browser but not uploaded (no upload route); the page says to copy it to `/data/training/text/formatted/` and pick it under Browse. No record count. `ui/src/components/TextLoRA1Dataset.jsx`
 
-**Browse mode:** `GET /api/storage/buckets/training/text/formatted` → file list table. Click to select. Preview fetched from `GET /api/storage/preview?path={path}&n=3`. **[Changed]** lists the host directory with `GET /api/storage/list?path=/data/training/text/formatted` (no per-bucket route); the preview route is **[Built]** as planned. `ui/src/components/TextLoRA1Dataset.jsx`
+**Browse mode:** `GET /api/storage/buckets/training/text/formatted` → file list table. Click to select. Preview fetched from `GET /api/storage/preview?path={path}&n=3`. **[Changed]** lists the host directory with `GET /api/storage/list?path=/data/training/text/formatted` (no per-bucket route); the preview route is **[Built]** as planned. No Records column: the listing gives no record count. `ui/src/components/TextLoRA1Dataset.jsx`
 
 **Validation:** File must be valid JSONL with `instruction`, `input`, `output` keys. Show inline error if malformed. **[Built]** `ui/src/utils/alpaca.js` (first 3 rows of an uploaded file)
 
