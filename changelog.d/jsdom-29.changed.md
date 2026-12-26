@@ -1,0 +1,1 @@
+- The browser stand-in for the UI tests, `jsdom`, goes from 26.1 to 29.1, which clears its security advisory and the `parse5` one. The built UI does not change.

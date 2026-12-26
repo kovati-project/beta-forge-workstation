@@ -1,0 +1,3 @@
+- `validate-phase03.sh` counted the Ollama container as removed when docker was missing or its daemon was down, and as present when only an image or volume was called `ollama`. It now needs docker to answer and looks for a container.
+- `host-consolidate-checkouts.sh --switch-main` refused modified tracked files only after `--apply` had archived and removed the stale copies; it now refuses first and changes nothing. `--help` no longer prints the script's `set -euo pipefail` line.
+- `whisper-realtime.py` exited 0 when it could not reach Whisper or the connection failed; it now exits 1. A missing `pyaudio` or `websockets` printed a traceback instead of the install hint.

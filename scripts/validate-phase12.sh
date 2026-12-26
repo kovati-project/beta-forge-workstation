@@ -2,7 +2,21 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 12 validation: Verify voice I/O stack deployment
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase12.sh [-h|--help]
+
+Checks Phase 12: Piper, Whisper and their directories. Sends test requests to
+both (which loads their models) and writes /tmp/test_*.wav. Run it from the
+repository root. Exit status: 1 if a check failed.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running (exact name)
 # shellcheck source=lib/env-file.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/env-file.sh"       # env_file_value

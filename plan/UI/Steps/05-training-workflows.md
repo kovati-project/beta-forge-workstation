@@ -4,6 +4,11 @@
 
 ---
 
+> **Design spec, not the current API** (checked 2026-12-25):
+> the training API answers 501 to start, stop and export, and
+> `/api/models` and `/api/storage/buckets/...` were not built.
+> See [Routes as built](10-backend-api.md#routes-as-built).
+
 ## 1. Purpose
 
 The Training panel guides operators through launching fine-tuning jobs without requiring direct access to Axolotl configs or Kohya_ss UI. It presents a structured wizard that captures the most common configuration parameters, validates GPU availability, enforces the correct profile switch, and streams live training output.

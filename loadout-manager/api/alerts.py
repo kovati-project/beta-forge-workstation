@@ -338,9 +338,13 @@ async def get_alerts() -> List[Dict]:
         if r["status"] == "firing"
         and (_parse_ts(r.get("last_seen")) or fresh_since) >= fresh_since
     ]
-    if not firing and not _loaded:      # an empty list would read as "all clear"
-        raise unavailable("Alertmanager cannot be reached and the alert history file cannot be "
-                          "read; see the loadout-manager log")
+    if not _loaded:
+        if not firing:      # an empty list would read as "all clear"
+            raise unavailable("Alertmanager cannot be reached and the alert history file cannot "
+                              "be read; see the loadout-manager log")
+        # The answer is a plain list, with no place to say that it is partial.
+        warn_occasionally(logger, "The alerts shown are only those recorded since start-up: the "
+                          "alert history file cannot be read, so older ones may be missing")
     return firing
 
 
