@@ -55,6 +55,24 @@ test('the mock API sends no field the API does not send', async () => {
   assert.equal(wrong.size, 0, `\n${[...wrong].join('\n')}`);
 });
 
+// The API sends its times with a zone; without one the browser reads a UTC time
+// as its own local time.
+test('the mock API sends its times with a zone', async () => {
+  const api = createMockApi({ mode: 'normal' });
+  const times = [];
+  const collect = (value, key) => {
+    if (typeof value === 'string' && /^(timestamp|modified|last_modified|created)$/.test(key)) times.push(value);
+    else if (value && typeof value === 'object') Object.entries(value).forEach(([k, v]) => collect(v, k));
+  };
+  for (const path of ['/api/operations/health', '/api/operations/services', '/api/operations/diagnostics',
+    '/api/storage/summary', '/api/storage/detail', '/api/storage/buckets']) {
+    const before = times.length;
+    collect(JSON.parse((await api.handle('GET', path)).text), '');
+    assert.ok(times.length > before, `${path} sends a time`);
+  }
+  for (const time of times) assert.match(time, /T[\d:.]+(Z|[+-]\d\d:\d\d)$/);
+});
+
 test('extra fields are found at every depth', () => {
   const shape = { 'GPU*': { temp: 'value' }, rows: [{ id: 'value' }], names: { '*': { n: 'value' } } };
   assert.deepEqual(extra({ GPU0: { temp: 1 }, rows: [{ id: 1 }], names: { a: { n: 1 } } }, shape), []);

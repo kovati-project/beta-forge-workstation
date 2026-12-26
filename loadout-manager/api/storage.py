@@ -6,7 +6,7 @@ import logging
 import os
 import shutil
 from stat import S_ISREG
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Dict, Iterator, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query
 from pathlib import Path
@@ -602,7 +602,8 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
                     "is_dir": is_dir,
                     "size_bytes": size,
                     "size_human": _fmt(size) if size else "0 B",
-                    "modified": datetime.fromtimestamp(info.st_mtime).isoformat(),
+                    "modified": datetime.fromtimestamp(info.st_mtime, timezone.utc)
+                        .isoformat().replace("+00:00", "Z"),
                 }
                 if error:
                     item["error"] = error
