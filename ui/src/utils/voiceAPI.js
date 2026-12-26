@@ -3,7 +3,7 @@
  * Wrapper for Whisper STT and Piper TTS endpoints
  */
 
-import { apiError } from './apiErrors';
+import { apiError, formatDetail } from './apiErrors';
 
 // An error of a step of recording, for micErrorText (voiceStatus.js): `stage` is
 // 'insecure' (the page has no navigator.mediaDevices), 'microphone'
@@ -21,9 +21,12 @@ export const voiceAPI = {
     if (res.ok) return res.json();
     // 503 when a service is not ready, with the state of each one in `detail`:
     // the other may work.
-    const detail = res.status === 503 ? (await res.json().catch(() => null))?.detail : null;
-    if (detail?.whisper || detail?.piper) return { whisper: detail.whisper, piper: detail.piper, whisper_reason: detail.whisper_reason };
-    throw new Error(`Status: ${res.status}`);
+    const detail = (await res.json().catch(() => null))?.detail;
+    if (res.status === 503 && (detail?.whisper || detail?.piper)) {
+      return { whisper: detail.whisper, piper: detail.piper, whisper_reason: detail.whisper_reason };
+    }
+    const message = formatDetail(detail);
+    throw new Error(message ? `Status: ${res.status}: ${message}` : `Status: ${res.status}`);
   },
 
   async transcribeAudio(audioBlob, filename = voiceAPI.recordingFilename(audioBlob)) {
