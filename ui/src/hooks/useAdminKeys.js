@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
 import { keyAccess, keyNotShown } from '../utils/keyScopes';
 import { useDialogs } from './useDialogs';
+import { errorNotice } from '../utils/apiErrors';
 
 // The generate form and revoke of Admin > API Keys. Called by AdminPanel, not by
 // the section: the new key, shown only once, stays when another tab is shown.
@@ -15,6 +16,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
   const [createdKey, setCreatedKey] = useState(null);
   const [keyFormError, setKeyFormError] = useState(null);
   const [keyFormBusy, setKeyFormBusy] = useState(false);
+  const generating = useRef(false); // the busy button does not stop a second submit in the same tick
   // An alert, read again on a repeat; coming back to the tab does not repeat it.
   const failKeyForm = (text) => {
     setKeyFormError(text);
@@ -23,10 +25,12 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
 
   const handleGenerateKey = async (e) => {
     e.preventDefault();
+    if (generating.current) return;
     if (!newKeyName.trim()) {
       failKeyForm('Key name is required');
       return;
     }
+    generating.current = true;
     setKeyFormBusy(true);
     setKeyFormError(null);
     setCreatedKey(null);
@@ -45,6 +49,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
       failKeyForm(err.message);
       notifyIfGone(`Could not generate API key ${name}: ${err.message}`, { kind: 'error' });
     } finally {
+      generating.current = false;
       setKeyFormBusy(false);
     }
   };
@@ -62,6 +67,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
         setApiKeys(prev => prev.filter(k => k.name !== name));
       } catch (err) {
         setError(`Revoke key failed: ${err.message}`);
+        notifyIfGone(errorNotice(`revoking API key "${name}"`, err), { kind: 'error' });
       }
     });
   };

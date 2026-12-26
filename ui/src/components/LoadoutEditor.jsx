@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Btn } from './Btn';
 import { Modal } from './Modal';
+import { useDialogs } from '../hooks/useDialogs';
+import { errorNotice } from '../utils/apiErrors';
 import { createLoadout, getCatalog, updateLoadout } from '../utils/loadoutAPI';
 import { LOADOUT_NAME_HINT, loadoutNameProblem } from '../utils/loadoutName';
 import './LoadoutEditor.css';
@@ -17,6 +19,7 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
   const [accent, setAccent] = useState(profile?.accent || 'cyan');
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
+  const { notifyIfGone } = useDialogs();
 
   useEffect(() => {
     getCatalog().then(setCatalog).catch((e) => setError(e.message));
@@ -49,6 +52,8 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
       onSaved();
     } catch (e) {
       setError(e.message);
+      // Back can still leave the page, and this dialog with it.
+      notifyIfGone(errorNotice(`saving loadout "${editing ? profile.name : name}"`, e), { kind: 'error' });
     } finally {
       setSaving(false);
     }
@@ -64,16 +69,18 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
 
   return (
     // Escape or Cancel closes; a click outside does not, or a slip of the
-    // pointer would throw away everything typed (#286).
-    <Modal labelledBy="loadout-editor-title" onClose={onClose}
+    // pointer would throw away everything typed (#286). Neither closes during a
+    // save: a failure would have nowhere to show, and the input would be gone.
+    <Modal labelledBy="loadout-editor-title" onClose={() => { if (!saving) onClose(); }}
            overlayClassName="loadout-editor-backdrop" className="loadout-editor">
       <h2 id="loadout-editor-title" className="loadout-editor-title">
         {editing ? `Edit ${profile.name}` : 'New custom loadout'}
       </h2>
 
+      {/* The fields are locked while saving: a change made then would not be sent. */}
       <label className="le-field">
         <span>Name</span>
-        <input value={name} disabled={editing} placeholder="pair-b-comfy"
+        <input value={name} disabled={editing} readOnly={saving} placeholder="pair-b-comfy"
                aria-invalid={nameProblem ? true : undefined}
                aria-describedby={editing ? undefined
                  : `loadout-editor-name-hint${nameProblem ? ' loadout-editor-name-error' : ''}`}
@@ -87,7 +94,7 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
       )}
       <label className="le-field">
         <span>Description</span>
-        <input value={description} maxLength={200}
+        <input value={description} maxLength={200} readOnly={saving}
                onChange={(e) => setDescription(e.target.value)} />
       </label>
 
@@ -100,7 +107,7 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
             <div className="le-services">
               {entries.map(([svc, e]) => (
                 <label key={svc} className={`le-service ${services.includes(svc) ? 'on' : ''}`}>
-                  <input type="checkbox" checked={services.includes(svc)}
+                  <input type="checkbox" checked={services.includes(svc)} disabled={saving}
                          onChange={() => toggle(svc)} />
                   {svc}
                   <span className="le-muted">
@@ -116,11 +123,11 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
       <div className="le-row">
         <label className="le-field">
           <span>VRAM required (GiB)</span>
-          <input type="number" min="0" value={vram} onChange={(e) => setVram(e.target.value)} />
+          <input type="number" min="0" value={vram} readOnly={saving} onChange={(e) => setVram(e.target.value)} />
         </label>
         <label className="le-field">
           <span>Accent</span>
-          <select value={accent} onChange={(e) => setAccent(e.target.value)}>
+          <select value={accent} disabled={saving} onChange={(e) => setAccent(e.target.value)}>
             {/* Without the catalog, offer the current one: a select with no match shows another. */}
             {(catalog?.accents || [accent]).map((a) => <option key={a}>{a}</option>)}
           </select>
@@ -135,8 +142,8 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
       {error && <pre className="le-error" role="alert">{error}</pre>}
 
       <div className="le-actions">
-        <Btn variant="gray" onClick={onClose}>Cancel</Btn>
-        <Btn variant="cyan" onClick={save} disabled={saving || !services.length || !name || Boolean(nameProblem)}>
+        <Btn variant="gray" onClick={onClose} disabled={saving}>Cancel</Btn>
+        <Btn variant="cyan" onClick={save} busy={saving} disabled={!services.length || !name || Boolean(nameProblem)}>
           {saving ? 'Saving…' : 'Save'}
         </Btn>
       </div>

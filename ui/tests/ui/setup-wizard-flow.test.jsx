@@ -32,6 +32,38 @@ describe('Step 2: profile choice', () => {
   });
 });
 
+describe('Step 2: no recommendation', () => {
+  const none = /No loadout recommendation could be made/;
+  const open = async (answer) => {
+    atStep(1, { hardware: { total_vram_gb: 96, gpus: [{}, {}, {}, {}] } });
+    const page = await renderPage('/setup', {
+      overrides: { ...incomplete, 'POST /api/setup/recommend': answer },
+    });
+    return { ...page, q: within(page.container) };
+  };
+
+  it.each([
+    ['the request fails', () => reply(500, { detail: 'probe data unusable' }), /made: probe data unusable/],
+    ['the answer has none', () => ({ reason: 'unknown hardware' }), /made\./],
+    ['it names a loadout with no card', () => ({ recommended: 'inference-small' }), /made\./],
+  ])('says so when %s, and lets the user pick', async (_name, answer, said) => {
+    const { container, api, q } = await open(answer);
+    expect(q.getByRole('alert').textContent).toMatch(none);
+    expect(q.getByRole('alert').textContent).toMatch(said);
+    expect(pageText(container)).not.toMatch(/we recommend|★/);
+    const next = () => q.getByRole('button', { name: /Next: Secrets/ });
+    expect(next().disabled).toBe(true);
+    await click(api, q.getByRole('radio', { name: 'Idle' }));
+    expect(next().disabled).toBe(false);
+  });
+
+  it('says nothing of the kind when there is one', async () => {
+    const { container } = await open(() => d.setupRecommend());
+    expect(pageText(container)).not.toMatch(none);
+    expect(pageText(container)).toMatch(/we recommend the starred loadout/);
+  });
+});
+
 describe('Step 3: secrets', () => {
   it('are never written to sessionStorage', async () => {
     atStep(2, { profile: 'inference-huihui-fp8-dual' });

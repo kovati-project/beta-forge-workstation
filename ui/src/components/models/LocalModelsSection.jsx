@@ -1,6 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { getLocalModels, registerLocalModel } from '../../utils/resourcesAPI';
 import { Btn } from '../Btn';
+import { LiveStatus } from '../LiveStatus';
+import { distinctWarnings } from '../../utils/models';
+import { WarningLine, WarningNotes } from './ModelWarnings';
+import { errorNotice } from '../../utils/apiErrors';
+import { useDialogs } from '../../hooks/useDialogs';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
 
 const FORMAT_LABELS = {
@@ -10,7 +15,7 @@ const FORMAT_LABELS = {
   safetensors: 'safetensors',
 };
 
-export function LocalModelsSection({ refreshKey, onRegistered }) {
+export function LocalModelsSection({ refreshKey, onScan }) {
   const [data, setData]         = useState(null);    // null until a scan is answered
   const [scanFailed, setScanFailed] = useState(false);  // the last scan: `data` may be an older one
   const [scannedFor, setScannedFor] = useState(null);  // refreshKey of the last finished scan
@@ -18,10 +23,12 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
   const [error, setError]       = useState(null);
   const [names, setNames]       = useState({});      // { path: name to register as }
   const [busy, setBusy]         = useState(null);    // path being registered
+  const [warning, setWarning]   = useState(null);    // what the last Register answered with
   // An error that follows the user's action (Rescan, Register, a finished
   // download) is an alert, read again when it repeats; the first scan's is page
   // content.
   const failed = useDeliveredFailure();
+  const { notifyIfGone } = useDialogs();
   const { deliver, forget } = failed;
 
   // The effect's scan sets no state synchronously (#288): "Scanning…" is derived
@@ -54,18 +61,24 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
     const name = (names[m.path] ?? m.name).trim();
     setBusy(m.path);
     setError(null);
+    setWarning(null);
     try {
-      await registerLocalModel(m.path, name);
+      const result = await registerLocalModel(m.path, name);
+      const said = result?.warning ? `Registered "${name}". ${result.warning}` : null;
+      setWarning(said && { said, text: result.warning });
       await rescan();
-      onRegistered?.();
+      onScan?.();
+      if (said) notifyIfGone(said, { kind: 'warning' });
     } catch (e) {
       setError(e.message);
       deliver('error');
+      notifyIfGone(errorNotice(`registering "${name}"`, e), { kind: 'error' });
     } finally {
       setBusy(null);
     }
   };
 
+  const warnings = distinctWarnings(data?.models);
   const roots = data?.roots?.length ? data.roots : ['/data/models', '/data/checkpoints'];
   let emptyText = `No models found under ${roots.join(' or ')}`;
   if (scanning) emptyText = 'Scanning…';
@@ -75,24 +88,29 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
     <div className="vllm-section">
       <div className="local-header">
         <div className="vllm-section-header">Local Models</div>
-        <Btn size="sm" onClick={rescan} disabled={scanning}>
+        <Btn size="sm" onClick={() => { setWarning(null); onScan?.(); return rescan(); }} busy={scanning}>
           {scanning ? 'Scanning…' : 'Rescan'}
         </Btn>
       </div>
 
       <div className="local-note">
-        Models already on the workstation, including fine-tuned checkpoints. To add your
-        own, copy the model folder onto the host (scp, rsync or a USB drive) under{' '}
-        <code>{roots[0]}/&lt;name&gt;/</code> or <code>{roots[1]}/&lt;run&gt;/</code>,
-        then press Rescan. A folder counts as a model when it holds{' '}
-        <code>config.json</code> (Hugging Face format), <code>*.safetensors</code> or{' '}
-        <code>*.gguf</code> files. Hugging Face format models can be registered for
-        vLLM: the entry links to the folder, so nothing is copied or downloaded.
+        Models already on the workstation, including fine-tuned checkpoints. To use your
+        own with vLLM, copy its folder (Hugging Face format, with a{' '}
+        <code>config.json</code>) onto the host (scp, rsync or a USB drive) under{' '}
+        <code>/data/models/vllm/&lt;name&gt;/</code>. When the copy has finished, press
+        Rescan: the model is then listed under Ready for vLLM. Folders with{' '}
+        <code>config.json</code>,{' '}
+        <code>*.safetensors</code> or <code>*.gguf</code> files elsewhere under{' '}
+        <code>{roots[0]}</code> or <code>{roots[1]}</code> are listed here too, but vLLM
+        cannot load them from there. Registering one only adds a link to its folder.
       </div>
 
       {error && (
         <div key={failed.key('error')} className="error-message" role={failed.role('error')}>{error}</div>
       )}
+      <LiveStatus className="warning-banner">{warning?.said}</LiveStatus>
+      {/* Not twice: Register's answer above may be saying the same. */}
+      <WarningNotes warnings={warnings} shown={warning?.text} />
 
       <table className="models-table">
         <thead>
@@ -129,11 +147,12 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
                         type="text"
                         value={names[m.path] ?? m.name}
                         onChange={e => setNames(prev => ({ ...prev, [m.path]: e.target.value }))}
-                        disabled={busy !== null}
+                        readOnly={busy !== null}
                         aria-label={`Name to register ${m.name} as`}
                       />
                       <Btn
                         size="sm"
+                        busy={busy === m.path}
                         disabled={busy !== null || !(names[m.path] ?? m.name).trim()}
                         onClick={() => handleRegister(m)}
                       >
@@ -148,6 +167,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
                       —
                     </span>
                   )}
+                  {m.warning && <WarningLine warnings={warnings} warning={m.warning} />}
                 </td>
               </tr>
             ))

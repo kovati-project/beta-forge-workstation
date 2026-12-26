@@ -374,7 +374,7 @@ else
 fi
 
 # Check Authentik API responding
-if curl -sf http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
     check_pass "Authentik API responding on :9080"
 else
     check_warn "Authentik API not responding on :9080 (might be initializing)"
