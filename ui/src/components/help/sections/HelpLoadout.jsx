@@ -4,7 +4,7 @@ export function HelpLoadout() {
   // The built-in loadouts of loadout-manager/profiles.yaml.
   const profiles = [
     { name: 'inference-4gpu', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: 'Default: Qwen3.8-27B for chat and coding, with embeddings and Whisper' },
-    { name: 'inference-4gpu-large', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: 'The same server with its own parallelism settings, for 130B+ models; no embeddings' },
+    { name: 'inference-4gpu-large', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: 'The same server with its own parallelism settings, for 130B+ models, with Whisper; no embeddings' },
     { name: 'inference-pair-a', gpus: 'GPU 0 + 3', vram: '48 GiB NVLink', useCase: '32B–40B models (tensor parallelism), with embeddings on GPU 1' },
     { name: 'inference-pair-b', gpus: 'GPU 1 + 2', vram: '48 GiB NVLink', useCase: 'A 32B–40B model on the other NVLink pair' },
     { name: 'inference-huihui-4gpu', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: 'Huihui Qwen3.8-27B abliterated (bf16), with embeddings and Whisper' },
@@ -29,7 +29,7 @@ export function HelpLoadout() {
       <Panel title="What is a Loadout?">
         <div className="help-body">
           <p>Each loadout defines which GPUs are assigned to which stack (vLLM, Kohya, ComfyUI, etc.) and which Docker Compose services are started. Only one loadout is active at a time.</p>
-          <p>Switching a loadout stops the services in the current loadout and starts the services defined in the new one. This takes 30–120 seconds depending on which containers need to start. A loadout that is incompatible with the active one is locked (🔒): stop the active loadout first, with <strong>Stop All</strong> on the Dashboard or by activating <span className="help-code">idle</span>.</p>
+          <p>Switching a loadout stops the services in the current loadout and starts the services defined in the new one. The switch takes longer when an image has to be downloaded first. It ends once the new containers have started, not once their models are loaded: vLLM and Whisper then load their models, which can take a few more minutes, and until then they do not answer requests. A loadout that is incompatible with the active one is locked (🔒): stop the active loadout first, with <strong>Stop All</strong> on the Dashboard or by activating <span className="help-code">idle</span>.</p>
           <div className="help-warn">
             <strong>Warning:</strong> Switching a loadout while a model is actively serving requests or a training job is running will interrupt those jobs. Finish or stop any active work before switching.
           </div>
@@ -79,14 +79,14 @@ export function HelpLoadout() {
             <span className="help-step-number">3</span>
             <div className="help-step-body">
               <strong className="help-step-title">Wait for the switching banner</strong>
-              A <strong>SWITCHING TO</strong> banner with the target&apos;s name appears on the Loadout page, and on the Dashboard&apos;s loadout banner, while the switch is in progress (<strong>SWITCHING LOADOUT</strong>, without a name, for a switch started elsewhere). It clears when the new loadout is fully active.
+              A <strong>SWITCHING TO</strong> banner with the target&apos;s name appears on the Loadout page, and on the Dashboard&apos;s loadout banner, while the switch is in progress (<strong>SWITCHING LOADOUT</strong>, without a name, for a switch started elsewhere). It clears when the new loadout&apos;s containers have started; the models can need a few more minutes to load before they answer.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">4</span>
             <div className="help-step-body">
               <strong className="help-step-title">Verify on Dashboard</strong>
-              The active loadout banner updates to the new loadout name and the service health grid reflects the new running services.
+              The active loadout banner updates to the new loadout name and the service health grid reflects the new running services. A model that is still loading does not answer yet: give it a few minutes before you send requests.
             </div>
           </li>
         </ol>
