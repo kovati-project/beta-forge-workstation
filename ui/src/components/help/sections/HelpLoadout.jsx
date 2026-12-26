@@ -10,7 +10,7 @@ export function HelpLoadout() {
     { name: 'inference-huihui-4gpu', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: 'Huihui Qwen3.8-27B abliterated (bf16), with embeddings and Whisper' },
     { name: 'inference-huihui-coder-4gpu', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: 'Huihui Qwen3.8-27B Coder abliterated (bf16), with embeddings and Whisper' },
     { name: 'inference-huihui-fp8-dual', gpus: '0+3 / 1+2', vram: '48+48 GiB', useCase: 'Both Huihui models (FP8) at once, one per NVLink pair, with embeddings and Whisper' },
-    { name: 'image-studio', gpus: 'GPU 0, GPU 1 + 2', vram: '24 + 48 GiB', useCase: 'ComfyUI and rembg on GPU 0, a text model (vllm-pair-b) on GPU 1+2' },
+    { name: 'image-studio', gpus: 'GPU 0, GPU 1 + 2', vram: '24 + 48 GiB', useCase: 'ComfyUI on GPU 0, a text model (vllm-pair-b) on GPU 1+2, and rembg on the CPU' },
     { name: 'training-lora-image', gpus: 'GPU 1 + 2', vram: '48 GiB', useCase: 'Kohya image LoRA training' },
     { name: 'training-lora-text', gpus: 'All 4 GPUs', vram: '96 GiB', useCase: 'Axolotl FSDP fine-tuning at maximum capacity' },
     { name: 'training-unsloth', gpus: 'GPU 0 + 3', vram: '48 GiB', useCase: 'Unsloth Studio fine-tuning' },
@@ -79,7 +79,7 @@ export function HelpLoadout() {
             <span className="help-step-number">3</span>
             <div className="help-step-body">
               <strong className="help-step-title">Wait for the switching banner</strong>
-              A <strong>SWITCHING TO</strong> banner appears on the Loadout page, and on the Dashboard&apos;s loadout banner, while the switch is in progress. It clears when the new loadout is fully active.
+              A <strong>SWITCHING TO</strong> banner with the target&apos;s name appears on the Loadout page, and on the Dashboard&apos;s loadout banner, while the switch is in progress (<strong>SWITCHING LOADOUT</strong>, without a name, for a switch started elsewhere). It clears when the new loadout is fully active.
             </div>
           </li>
           <li className="help-step">

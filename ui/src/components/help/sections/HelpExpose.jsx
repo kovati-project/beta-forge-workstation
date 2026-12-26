@@ -6,7 +6,7 @@ export function HelpExpose() {
     { service: 'vLLM (4-GPU)', port: '8002', path: '/v1', desc: 'Default: Qwen3.8-27B for chat, coding agents and autocomplete (all 4 GPUs)' },
     { service: 'vLLM (embeddings)', port: '8003', path: '/v1', desc: 'nomic-embed-text for RAG and codebase search' },
     { service: 'vLLM (pair-a)', port: '8000', path: '/v1', desc: 'Optional loadout: 34B–40B models via GPU 0+3' },
-    { service: 'vLLM (pair-b)', port: '8001', path: '/v1', desc: 'Optional loadout: second model on GPU 1+2' },
+    { service: 'vLLM (pair-b)', port: '8001', path: '/v1', desc: 'inference-pair-b (GPU 1+2), or the text model of image-studio' },
     { service: 'vLLM (Huihui, bf16)', port: '8014, 8015', path: '/v1', desc: 'inference-huihui-4gpu (8014) or inference-huihui-coder-4gpu (8015), on all 4 GPUs' },
     { service: 'vLLM (Huihui, FP8)', port: '8004, 8005', path: '/v1', desc: 'inference-huihui-fp8-dual: the chat model on GPU 1+2, the Coder model on GPU 0+3' },
     { service: 'Whisper STT', port: '9099', path: '/v1/audio/transcriptions', desc: 'Speech-to-text (audio → text)' },

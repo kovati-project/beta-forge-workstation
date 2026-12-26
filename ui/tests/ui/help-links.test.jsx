@@ -5,9 +5,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render } from '@testing-library/react';
 import { MemoryRouter, matchRoutes } from 'react-router-dom';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MONITOR_TABS } from '../../src/utils/historyChart';
 
 // Relative to this file, not the working directory (see help-step-strong.test.jsx).
@@ -85,6 +85,20 @@ describe('help links', () => {
     for (const address of addresses(container)) {
       found.push(address);
       expect(problem(address), address).toBeNull();
+    }
+  });
+
+  it('Common Tasks cards open Help sections that exist', () => {
+    // An unknown section quietly shows Common Tasks again.
+    const Section = sections.find(([name]) => name === 'HelpCommonTasks')[1];
+    const onNavigate = vi.fn();
+    const { container } = render(<MemoryRouter><Section onNavigate={onNavigate} /></MemoryRouter>);
+    const cards = container.querySelectorAll('.help-task-card');
+    expect(cards.length).toBeGreaterThan(5);
+    cards.forEach((card) => fireEvent.click(card));
+    expect(onNavigate).toHaveBeenCalledTimes(cards.length);
+    for (const [section] of onNavigate.mock.calls) {
+      expect(TABS['/help/:section?'], section).toContain(section);
     }
   });
 

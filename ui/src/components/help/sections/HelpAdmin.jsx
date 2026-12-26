@@ -44,13 +44,13 @@ export function HelpAdmin() {
           <h3 style={{marginTop: 12}}>Editing a user</h3>
           <p><strong>Edit</strong> opens a form under the user&apos;s row: email, name, <strong>Active</strong> (an inactive account cannot sign in) and groups. A blank name is left as it was. <strong>Save</strong> writes the change to Authentik.</p>
           <h3 style={{marginTop: 12}}>Admin role</h3>
-          <p>The <strong>Role</strong> column shows <strong>admin</strong> for members of an Authentik superuser group. <strong>Promote</strong> adds a user to that group (<span className="help-code">AUTHENTIK_ADMIN_GROUP</span>, default "authentik Admins"); <strong>Demote</strong> removes them from every superuser group. Both ask first. The only active admin cannot be demoted, deleted, deactivated or edited out of the superuser group, so there is always someone who can undo a change.</p>
+          <p>The <strong>Role</strong> column shows <strong>admin</strong> for members of an Authentik superuser group. <strong>Promote</strong> adds a user to that group (<span className="help-code">AUTHENTIK_ADMIN_GROUP</span>, default "authentik Admins"); <strong>Demote</strong> removes them from every superuser group. Both ask first. The admin role of the Loadout Manager API is membership of <span className="help-code">LOADOUT_ADMIN_GROUP</span> (also "authentik Admins" by default): if the two settings name different groups, a user shown as admin here can still be refused there. The only active admin cannot be demoted, deleted, deactivated or edited out of the superuser group, so there is always someone who can undo a change.</p>
           <p>This is the only user-management screen; <Link to="/settings">Settings</Link> → Auth links here.</p>
           <h3 style={{marginTop: 12}}>Deleting a user</h3>
           <p>Click <strong>Delete</strong> in the user&apos;s row and confirm. The account is removed from Authentik, so it can no longer sign in to the services behind it.</p>
           <p>Accounts marked <strong>service account</strong> are used by apps, not people. They have no Delete button, because deleting one can break an app&apos;s sign-in; delete them in Authentik if you are sure. The same applies to an account marked <strong>unknown type</strong>.</p>
           <div className="help-warn" style={{marginTop: 8}}>
-            <strong>Note:</strong> Deleting a user deletes no files. Models, datasets and checkpoints are shared by everyone, not kept per user, and this UI has no file delete. Apps with accounts of their own, such as Open WebUI, keep theirs.
+            <strong>Note:</strong> Deleting a user deletes no files. Models, datasets and checkpoints are shared by everyone, not kept per user, and this UI deletes no finished files (only incomplete model downloads, under Resources → Models). Apps with accounts of their own, such as Open WebUI, keep theirs.
           </div>
         </div>
       </Panel>
@@ -69,7 +69,7 @@ export function HelpAdmin() {
 
       <Panel title="Security Policies Tab">
         <div className="help-body">
-          <p>Read-only: the access policy the Loadout Manager API enforces, read from its live configuration (<span className="help-code">LOADOUT_REQUIRE_AUTH</span>, <span className="help-code">LOADOUT_TRUSTED_PROXIES</span> in <span className="help-code">docker/.env</span>).</p>
+          <p>Read-only: the access policy the Loadout Manager API enforces, read from its live configuration (<span className="help-code">LOADOUT_REQUIRE_AUTH</span>, <span className="help-code">KOVATI_OS_MODE</span>, <span className="help-code">LOADOUT_TRUSTED_PROXIES</span> in <span className="help-code">docker/.env</span>).</p>
           <table className="help-table">
             <thead>
               <tr>
@@ -78,12 +78,12 @@ export function HelpAdmin() {
               </tr>
             </thead>
             <tbody>
-              <tr><td><strong>API access requires credentials</strong></td><td>Whether <span className="help-code">LOADOUT_REQUIRE_AUTH</span> is on (off by default). Appliance mode requires credentials too, even where this says No.</td></tr>
+              <tr><td><strong>API access requires credentials</strong></td><td>Whether callers must sign in. <span className="help-code">LOADOUT_REQUIRE_AUTH</span> turns it on (off by default); appliance mode always requires credentials.</td></tr>
               <tr><td><strong>Trusted proxies (identity header)</strong></td><td>The addresses whose identity header the API believes; by default only Caddy, which sets it after Authentik has signed the user in.</td></tr>
               <tr><td><strong>Identity header</strong></td><td>The header that carries the signed-in user.</td></tr>
               <tr><td><strong>Routes open without credentials</strong></td><td>Everything else needs credentials when enforcement is on.</td></tr>
               <tr><td><strong>Methods that need credentials</strong></td><td>The request methods that change something.</td></tr>
-              <tr><td><strong>Admin-only route prefixes</strong></td><td>Routes that need the admin role (a superuser group member, or an admin API key).</td></tr>
+              <tr><td><strong>Admin-only route prefixes</strong></td><td>Routes that need the admin role: a member of the <span className="help-code">LOADOUT_ADMIN_GROUP</span> group, by default &quot;authentik Admins&quot;, or an API key with full access.</td></tr>
             </tbody>
           </table>
           <p style={{marginTop: 8}}>Password rules, MFA and session lifetime are Authentik settings (its Admin interface, Flows and Policies). This page does not read or change them.</p>

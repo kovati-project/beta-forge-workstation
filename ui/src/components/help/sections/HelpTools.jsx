@@ -16,7 +16,7 @@ export function HelpTools() {
     {
       name: 'Training',
       services: ['Axolotl', 'Kohya SS', 'Unsloth', 'JupyterLab', 'Label Studio'],
-      desc: 'Model fine-tuning and dataset tooling. Axolotl handles text LoRA; Kohya handles image LoRA. JupyterLab provides interactive notebook access; it uses a GPU and is in no built-in loadout, so it needs a custom one. Axolotl and Unsloth are marked BATCH and have no toggle: they start when you activate their training loadout (Help → Training).',
+      desc: 'Model fine-tuning and dataset tooling. Axolotl handles text LoRA; Kohya handles image LoRA. JupyterLab provides interactive notebook access; it uses a GPU and is in no built-in loadout, so it needs a custom one. Axolotl and Unsloth are marked BATCH and have no toggle: their training loadout starts them; Axolotl&apos;s run starts at once, Unsloth Studio is where you train (Help → Training).',
     },
     {
       name: 'Agentic & Workflow',
@@ -89,7 +89,7 @@ export function HelpTools() {
           </li>
         </ol>
         <div className="help-warn" style={{marginTop: 10}}>
-          <strong>Warning:</strong> Some cards have no toggle. <strong>SYSTEM</strong> services (for example Authentik and PostgreSQL) are required for core functionality. <strong>LOGS ONLY</strong> services (the Dify containers, the metrics exporters, Alertmanager, Authentik&apos;s worker and database, and the Loadout Manager) show their status and log but are not started or stopped here; open the card to see why. A service that uses a GPU (for example ComfyUI or JupyterLab) starts and stops only while the active loadout includes it. A card for a service the active loadout includes says <em>Part of loadout</em> and its name; that line changes nothing about what the card can do. <strong>OPTED OUT</strong> services are listed in <span className="help-code">DISABLED_SERVICES</span> in docker/.env: they can be stopped here but not started, and a loadout is started without them.
+          <strong>Warning:</strong> Some cards have no toggle. <strong>SYSTEM</strong> services (for example Authentik and PostgreSQL) are required for core functionality. <strong>LOGS ONLY</strong> services (the Dify containers, the metrics exporters, Alertmanager, Authentik&apos;s worker and database, and the Loadout Manager) show their status and log but are not started or stopped here; open the card to see why. A service that uses a GPU (for example ComfyUI or JupyterLab) starts and stops only while the active loadout includes it. A card for a service the active loadout includes says <em>Part of loadout</em> followed by the active loadout&apos;s name (for example <em>Part of loadout inference-4gpu</em>); that line changes nothing about what the card can do. <strong>OPTED OUT</strong> services are listed in <span className="help-code">DISABLED_SERVICES</span> in docker/.env: they can be stopped here but not started, and a loadout is started without them.
         </div>
         <p style={{marginTop: 10}}>
           <strong>Restart</strong> recreates a running service&apos;s container, so a changed image or docker/.env value is picked up (a database is restarted as it is instead). It asks first, shows what it waits for on the card and says how it went at the top of the page. It is offered only where the toggle is, and not for a GPU service (activate its loadout again), an opted-out service, or while a loadout switch runs. System services are restarted from Operations → Services.
@@ -125,9 +125,9 @@ export function HelpTools() {
             <li><strong>Port</strong> — the host port this service is published on</li>
             <li><strong>GPU tags</strong> — the GPUs a GPU service uses</li>
             <li><strong>Open ↗</strong> — opens the app&apos;s web page, where it has one</li>
-            <li><strong>BATCH</strong> — Axolotl and Unsloth: training jobs that their loadout runs, with no switch</li>
+            <li><strong>BATCH</strong> — Axolotl and Unsloth: no switch; their training loadout starts them. Axolotl&apos;s run starts at once; with Unsloth you train in Unsloth Studio.</li>
           </ul>
-          <p>Starting a GPU service outside a loadout that includes it is refused, and the message names the loadouts that do.</p>
+          <p>Starting a GPU service outside a loadout that includes it is refused, and the message names the loadouts that do, if any.</p>
           <p>The details button (▸) shows the image, the uptime, CPU and memory where they are known (a dash otherwise), and the recent log, live while the service runs. <strong>Export</strong> saves the last lines of the log as a file; choose how many beside it.</p>
           <div className="help-tip">
             <strong>Tip:</strong> If a service fails to start, go to Monitor → Logs, select the failing service, and look for error messages near the bottom of the log.

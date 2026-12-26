@@ -22,7 +22,7 @@ export function HelpDashboard() {
             <li><strong>Service</strong> — the service of the active loadout that runs on the GPU, if any</li>
           </ul>
           <div className="help-tip">
-            <strong>Tip:</strong> A VRAM bar that is consistently above 90% means the active model is close to its memory limit. Consider switching to a loadout with more combined VRAM.
+            <strong>Tip:</strong> vLLM reserves most of a GPU&apos;s memory when it starts (up to 92%), so a full VRAM bar on an inference GPU is normal. On a training or image GPU, a bar that stays near full means the job is close to its memory limit.
           </div>
         </div>
       </Panel>
@@ -52,7 +52,7 @@ export function HelpDashboard() {
           <p>A compact grid showing the run state and port of every managed service. Colors:</p>
           <ul>
             <li><strong style={{color: 'var(--green)'}}>Green dot</strong> — service is running</li>
-            <li><strong style={{color: 'var(--amber)'}}>Amber dot</strong> — service is starting, stopping, restarting, paused or degraded (the tile says why)</li>
+            <li><strong style={{color: 'var(--amber)'}}>Amber dot</strong> — service is starting, stopping, restarting, paused or degraded (a degraded tile says why)</li>
             <li><strong style={{color: 'var(--red)'}}>Red dot</strong> — service is in error, dead or unhealthy</li>
             <li><strong>Gray dot</strong> — service is stopped or not deployed, or <strong>opted out</strong> (listed in <span className="help-code">DISABLED_SERVICES</span>)</li>
           </ul>
