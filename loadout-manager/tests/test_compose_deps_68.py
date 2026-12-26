@@ -24,6 +24,18 @@ def test_services_that_only_wait_for_an_init_drop_no_deps(compose_file, service)
     assert init_dependencies(DOCKER, compose_file, service) == [f"{service}-init-permissions"]
 
 
+@pytest.mark.parametrize("service", ["mcp-browser", "mcp-fetch"])
+def test_the_mcp_servers_bring_their_relay_and_egress_proxy_up(service):
+    assert deps_flag(DOCKER, "compose.agentic.yml", service) == []
+
+
+def test_the_relay_next_to_another_dependency_keeps_no_deps(tmp_path):
+    (tmp_path / "c.yml").write_text(
+        "services:\n  a:\n    depends_on:\n      mcp-relay: {condition: service_started}\n"
+        "      db: {condition: service_healthy}\n")
+    assert deps_flag(tmp_path, "c.yml", "a") == ["--no-deps"]
+
+
 @pytest.mark.parametrize("compose_file,service", [
     ("compose.storage.yml", "langfuse"),          # waits for a healthy postgres
     ("compose.agentic.yml", "dify-api"),          # an init AND dify-db / dify-redis

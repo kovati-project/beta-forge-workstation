@@ -525,6 +525,16 @@ check "stopped Dify: its database is still reported"       out_has 'Manual updat
 check "stopped Dify: what a boot starts is still applied"  up_names '^compose.agentic.yml\|.*n8n'
 run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="n8n $DIFY" \
     STUB_RUNNING="n8n dify-db dify-redis dify-api dify-worker" STUB_STATUS_JSON="$NONE"
+# #68: a host that had mcp-fetch before gets the relay and the egress proxy with it:
+# they are its dependencies, so it is upped without --no-deps.
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="n8n mcp-filesystem mcp-fetch" \
+    STUB_RUNNING="n8n mcp-filesystem mcp-fetch" STUB_STATUS_JSON="$NONE"
+check "mcp-fetch: exits 0"                                 rc_is 0
+check "mcp-fetch: upped with its relay and egress proxy"   grep -qx 'compose|compose.agentic.yml|up|-d mcp-fetch' "$STUB_COMPOSE_LOG"
+check "mcp-fetch: the others keep --no-deps"               grep -Eq '^compose\|compose.agentic.yml\|up\|-d --no-deps .*mcp-filesystem' "$STUB_COMPOSE_LOG"
+check "mcp-fetch: the two are not listed as never created" bash -c '! grep -Eq "not started here:.*mcp-(relay|egress)" "$0"' "$WORK/out"
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="n8n $DIFY" \
+    STUB_RUNNING="n8n dify-db dify-redis dify-api dify-worker" STUB_STATUS_JSON="$NONE"
 for svc in dify-api dify-init-permissions dify-plugin-db-init; do
     check "running Dify: $svc is applied"                  up_names "^compose.agentic.yml\|.*$svc( |\$)"
 done
@@ -982,7 +992,7 @@ for shape in 'FOO="a" MCP_AUTH_TOKEN=tok-hidden' 'MCP_AUTH_TOKEN: tok-hidden'; d
     done
     mcp_env "$shape\n"
     run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
-    check "start-all, $shape: the MCP servers are started"  up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-fetch mcp-browser$'
+    check "start-all, $shape: the MCP servers are started"  up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay$'
 done
 # Compose gets no token and a rewrite of the line would not do: a new last line is appended
 # (compose takes it) and everything starts, the other lines byte-identical.
@@ -1000,7 +1010,7 @@ for shape in 'FOO="a" MCP_AUTH_TOKEN=' 'MCP_AUTH_TOKEN:' 'MCP_AUTH_TOKEN="" OTHE
     done
     mcp_env "$shape\n"
     run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
-    check "start-all, $shape: the MCP servers are started"  up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-fetch mcp-browser$'
+    check "start-all, $shape: the MCP servers are started"  up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay$'
 done
 # A quote that is never closed: compose cannot read the file, so nothing is started, and
 # no message blames something else or says to run a flag that would refuse again.
@@ -1143,7 +1153,7 @@ mkdir -p "$WORK/data/models/whisper" "$WORK/data/n8n-files"
 # #279: no per-start --force-recreate; `up -d` recreates only what changed.
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "recreate: no --force-recreate on any up"            bash -c '! grep -q -- "--force-recreate" "$STUB_COMPOSE_LOG"'
-check "recreate: n8n and the MCP servers: plain up -d"     grep -qx 'compose|compose.agentic.yml|up|-d n8n mcp-filesystem mcp-fetch mcp-browser' "$STUB_COMPOSE_LOG"
+check "recreate: n8n and the MCP servers: plain up -d"     grep -qx 'compose|compose.agentic.yml|up|-d n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay' "$STUB_COMPOSE_LOG"
 
 # #233/#406: a database container is created when missing and started when stopped,
 # never recreated, at a restart or a boot either.
@@ -1605,13 +1615,17 @@ for how in env dotenv; do
         run start-all.sh STUB_STATUS_JSON="$NONE"
     fi
     check "disabled ($how): none of them is named on an up" \
-        bash -c '! grep "|up|" "$STUB_COMPOSE_LOG" | grep -Eq " (langfuse|label-studio|mcp-filesystem|mcp-fetch|mcp-browser|openhands)( |$)"'
+        bash -c '! grep "|up|" "$STUB_COMPOSE_LOG" | grep -Eq " (langfuse|label-studio|mcp-filesystem|mcp-fetch|mcp-browser|mcp-egress|mcp-relay|openhands)( |$)"'
     check "disabled ($how): the codegen stack is not brought up" bash -c '! grep -q "^compose|compose.codegen.yml|up|" "$STUB_COMPOSE_LOG"'
     check "disabled ($how): n8n, storage and the web UI still start" \
         bash -c 'named_up agentic n8n && named_up storage minio && grep -q "^compose|compose.webui.yml|up|" "$STUB_COMPOSE_LOG"'
     check "disabled ($how): nothing is stopped or removed" bash -c '! grep -Eq "^docker (rm|stop|kill)|compose.* (down|stop|rm)( |$)" "$STUB_DOCKER_LOG"'
     check "disabled ($how): exits 0"                       rc_is 0
 done
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" DISABLED_SERVICES="mcp-fetch"
+check "only mcp-fetch disabled: the browser keeps its relay and egress proxy" \
+    up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-browser mcp-egress mcp-relay$'
 seed_env
 run start-all.sh STUB_STATUS_JSON="$NONE" DISABLED_SERVICES="langfuze n8n openhands"
 check "unknown names are reported"                         err_has 'names no optional service: langfuze n8n'
@@ -1668,7 +1682,7 @@ all_dify_upped() {
 }
 # line in compose.log of the first up in compose.<file>.yml
 first_up_line() { grep -nE "^compose\|compose\.$1\.yml\|up\|" "$STUB_COMPOSE_LOG" | head -n1 | cut -d: -f1; }
-MCP_UP='-d n8n mcp-filesystem mcp-fetch mcp-browser'
+MCP_UP='-d n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay'
 
 for value in unset false ' False ' '"FALSE"  # not here'; do
     if [ "$value" = unset ]; then dify_env; else dify_env "$value"; fi

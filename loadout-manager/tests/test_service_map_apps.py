@@ -29,6 +29,7 @@ ONE_SHOT = {
 LOG_ONLY = [
     "dify-web", "dify-api", "dify-worker", "dify-beat", "dify-plugin-daemon",
     "dify-sandbox", "dify-ssrf-proxy", "dify-db", "dify-redis",
+    "mcp-relay", "mcp-egress",
     "dcgm-exporter", "node-exporter", "cadvisor", "alertmanager",
     "authentik-worker", "authentik-postgres", "loadout-manager",
 ]

@@ -205,6 +205,10 @@ async def _probe_server(name: str, port: int, list_tools: bool = False) -> Dict:
                 await session.close()
     except httpx.ConnectError:
         result["error"] = "Connection refused — container not running"
+    except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError):
+        # mcp-relay answers for mcp-browser and mcp-fetch and drops the connection
+        # when the server behind it does not run (#68)
+        result["error"] = "Connection closed without an answer — container not running or still starting"
     except httpx.TimeoutException:
         result["error"] = f"Timeout after {_JSONRPC_TIMEOUT}s"
     except MCPError as e:  # texts built in this module (status codes, no upstream text)

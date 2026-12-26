@@ -275,7 +275,7 @@ instead of in the middle of step 4:
 bash scripts/deploy-ui.sh --build-only                  # ends with "Deploy complete"
 docker compose -f docker/compose.loadout.yml build loadout-manager
 docker compose -f docker/compose.agentic.yml --profile code-exec build \
-  mcp-filesystem mcp-fetch mcp-browser mcp-code-exec
+  mcp-filesystem mcp-fetch mcp-browser mcp-code-exec mcp-relay mcp-egress
 bash scripts/predeploy-check.sh
 ```
 
@@ -946,6 +946,7 @@ changing anything if that path is wrong or git refuses, and names each service t
   done; }
   back compose.storage.yml langfuse
   back compose.monitoring.yml prometheus alertmanager grafana
+  docker rm -f mcp-relay mcp-egress 2>/dev/null || true   # new since; mcp-relay holds the names of the next ones
   back compose.agentic.yml n8n mcp-filesystem mcp-fetch mcp-browser mcp-code-exec \
     dify-plugin-daemon dify-sandbox dify-api dify-worker dify-beat dify-web
   docker compose -f docker/compose.codegen.yml -f docker/openhands.local-override.yml up -d openhands || failed=1

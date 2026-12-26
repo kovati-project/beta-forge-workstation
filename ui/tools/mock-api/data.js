@@ -148,6 +148,8 @@ const SERVICE_ROWS = {
   'whisper-stt': ['running', 9099, 'fedirz/faster-whisper-server:0.5.0-cuda', 3600, 'compose.inference.yml', ['2']],
   'piper-tts': ['running', 5000, 'kovati/piper-openai:1.0', 3600, 'compose.voice.yml', []],
   'mcp-filesystem': ['running', 3100, 'kovati/mcp-filesystem:1.0', 3600, 'compose.agentic.yml', []],
+  'mcp-relay': ['running', null, 'kovati/mcp-relay:1', 3600, 'compose.agentic.yml', []],
+  'mcp-egress': ['running', null, 'kovati/mcp-egress:1', 3600, 'compose.agentic.yml', []],
   qdrant: ['running', 6333, 'qdrant/qdrant:v1.13.4', 86400, 'compose.storage.yml', []],
   minio: ['running', 9000, 'minio/minio:RELEASE.2025-01-20', 86400, 'compose.storage.yml', []],
   postgres: ['running', 5432, 'postgres:16', 86400, 'compose.storage.yml', []],
@@ -180,12 +182,14 @@ const SERVICE_ROWS = {
 
 // config.LOG_ONLY_SERVICES: status and logs, no start/stop (log_only_reason).
 const DIFY = 'one container of Dify; starting or stopping it alone leaves Dify half up';
+const MCP_GATEWAY = 'mcp-browser and mcp-fetch cannot be reached or load pages without it';
 const MONITORING = 'monitoring and alerting depend on it';
 const SIGN_IN = 'part of the sign-in every app is behind';
 const LOG_ONLY = {
   'dify-web': DIFY, 'dify-api': DIFY, 'dify-worker': DIFY, 'dify-beat': DIFY,
   'dify-plugin-daemon': DIFY, 'dify-sandbox': DIFY, 'dify-ssrf-proxy': DIFY,
   'dify-db': DIFY, 'dify-redis': DIFY,
+  'mcp-relay': MCP_GATEWAY, 'mcp-egress': MCP_GATEWAY,
   alertmanager: MONITORING, 'dcgm-exporter': MONITORING, 'node-exporter': MONITORING, cadvisor: MONITORING,
   'authentik-worker': SIGN_IN, 'authentik-postgres': SIGN_IN,
   'loadout-manager': 'it is the Loadout Manager, which serves this page',

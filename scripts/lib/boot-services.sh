@@ -38,7 +38,13 @@ dify_at_boot_problem() {
 }
 
 # opted_out <compose file> <service>: the host switched it off in docker/.env.
+# mcp-relay and mcp-egress only serve mcp-fetch and mcp-browser (#68): without both
+# of those they are not wanted either.
 opted_out() {
+    if [[ "$2" == mcp-relay || "$2" == mcp-egress ]]; then
+        service_disabled mcp-fetch && service_disabled mcp-browser
+        return
+    fi
     if [[ " $OPTIONAL_SERVICES " == *" $2 "* ]] && service_disabled "$2"; then return 0; fi
     [[ "$1" == compose.caddy.yml ]] && caddy_disabled
 }
@@ -50,7 +56,7 @@ boot_starts() {
     case "$1" in
         compose.agentic.yml)
             if [[ "$2" == dify-* ]]; then dify_at_boot
-            else [[ " n8n mcp-filesystem mcp-fetch mcp-browser " == *" $2 "* ]]; fi ;;
+            else [[ " n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay " == *" $2 "* ]]; fi ;;
         compose.training.yml) [[ "$2" == label-studio ]] ;;
         compose.voice.yml)    [[ "$2" == piper || "$2" == piper-openai ]] ;;
         compose.studio.yml)   return 1 ;;

@@ -27,6 +27,8 @@ TESTED_ELSEWHERE = {
     ("agentic", "mcp-fetch"): "mcp-code-exec.yml",
     ("agentic", "mcp-browser"): "mcp-code-exec.yml",
     ("agentic", "mcp-code-exec"): "mcp-code-exec.yml",
+    ("agentic", "mcp-relay"): "mcp-code-exec.yml",
+    ("agentic", "mcp-egress"): "mcp-code-exec.yml",
 }
 
 
