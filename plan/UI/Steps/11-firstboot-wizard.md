@@ -146,7 +146,13 @@ def _detect_nvlink_pairs():
 
 ## 4. Step 2 — Profile Recommendation
 
-**Backend call:** `POST /api/setup/recommend` with hardware probe results. **[Changed]** the recommendation is the first of `inference-4gpu` (the default stack since Ollama was replaced, 96ac9592), `inference-pair-a` and `inference-pair-b` whose GPUs, as `profiles.yaml` lists them, were all found (pair A needs GPU 1 too, for `vllm-embed`), else `idle`: with GPUs numbered from 0, four or more get `inference-4gpu`, three get `inference-pair-b`, one or two get `idle`. The answer's `missing_gpus` lists what each other loadout lacks, and step 2 says so on its card; there is no `dual-stack` or `inference-small` recommendation
+**Backend call:** `POST /api/setup/recommend` with hardware probe results. **[Changed]** the recommendation is the first of `inference-4gpu` (the default stack since Ollama was replaced, 96ac9592), `inference-pair-a` and `inference-pair-b` whose GPUs were all found and are large enough, else `idle`. There is no `dual-stack` or `inference-small` recommendation
+
+- **GPUs:** as `profiles.yaml` lists them (`exclusive_gpus` and `gpu_assignment`), without the services in `DISABLED_SERVICES`, as activation checks them. Pair A needs GPU 1 for `vllm-embed`, unless that is listed there. With GPUs of the needed size numbered from 0, four or more get `inference-4gpu`, three get `inference-pair-b`, one or two get `idle`.
+- **Model server:** a loadout whose vLLM model server is listed in `DISABLED_SERVICES` is not recommended, as it would start without a model (`vllm-embed` and `whisper` are not such a server).
+- **Memory:** each of the loadout's `exclusive_gpus` needs an even share of `vram_required_gb`, less `LOADOUT_VRAM_RESERVE_GB_PER_GPU` (default 0.5): 22 GiB per card for `inference-4gpu`, 21.5 GiB for a pair. Per card, not summed. This is stricter than activation, which asks a vLLM card only for a share of its own size, so a loadout flagged here can still be picked and may pass activation. A card whose memory the report does not give is not refused; the answer's `reason` says it was not checked.
+
+The answer's `missing_gpus` lists the GPUs each loadout lacks and `short_memory` the cards too small for the three above; step 2 says both on the cards.
 
 ```python
 def recommend_profile(hardware: HardwareProbe) -> str:

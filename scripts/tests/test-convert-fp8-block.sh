@@ -168,6 +168,9 @@ run STUB_FREE_KB=4 -- qwen-bf16
 check "too little free space: exit 1"        rc_is 1
 check "  says so"                            says "GB free in $MODELS"
 check "  runs nothing"                       no_docker
+run STUB_FREE_KB=0 -- qwen-bf16 --check
+check "a full disk: --check still runs"      rc_is 0
+check "  with the models read-only"          has_arg "$MODELS:/models:ro"
 
 echo "convert-fp8-block.sh: docker failures"
 run STUB_DOCKER_RC=125 -- qwen-bf16
