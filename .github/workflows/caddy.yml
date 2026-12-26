@@ -70,6 +70,10 @@ jobs:
       - name: route tests
         run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_dify_routes.py tests/test_caddy_langfuse_routes.py
         working-directory: loadout-manager
+      # Every HTTPS site of the Caddyfile at once: a new site without the headers fails.
+      - name: response header tests
+        run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_security_headers.py
+        working-directory: loadout-manager
 
   non-root:
     # #68: compose runs Caddy as 10080 with no capabilities. Start it the way the host

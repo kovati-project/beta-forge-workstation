@@ -216,6 +216,88 @@ open. To see which accounts exist:
 docker exec postgres psql -U langfuse -d langfuse -c 'select email, created_at from users order by created_at'
 ```
 
+## Response headers
+
+Every HTTPS site in `Caddyfile.security` imports `(security_headers)` and gets these
+(`dify.ai.local` sets its frame header itself, see the exception below):
+
+| Header | Value | Why |
+|---|---|---|
+| `X-Content-Type-Options` | `nosniff` | the browser takes the `Content-Type` as sent and does not guess |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | current browsers' own default, written down. Django's CSRF check (Authentik, Label Studio) still gets the `Origin` and `Referer` it needs; `no-referrer` would not |
+| `X-Frame-Options` | `SAMEORIGIN` | another origin cannot put the page in a frame |
+
+Caddy adds a header only to an answer that does not have it (`?`), so **an app's own value
+wins** and nothing is sent twice. By their source (not measured on the running apps),
+Authentik, Grafana and the MinIO console refuse all framing (`DENY`), n8n's editor page
+and Label Studio send their own `Referrer-Policy`, and JupyterLab and Langfuse send a CSP
+with `frame-ancestors`, beside which browsers ignore `X-Frame-Options`.
+
+**Exception: Dify's published web apps.** `dify.ai.local` sends no frame header on
+`/agent`, `/chat`, `/chatbot`, `/completion`, `/webapp-signin`, `/workflow` and what is
+under them, because Dify's *Embed* snippets put those pages in another site's frame. They
+are dify-web 1.20.0's own list of embeddable paths; it refuses framing itself
+(`X-Frame-Options: DENY`) on its other pages. Check the list when `DIFY_TAG` is bumped.
+
+Not set on Caddy's own `502` for an app that is down (an empty answer), on the port 80
+redirect or on the internal metrics port. No HSTS (a browser that has not installed
+Caddy's internal CA could then no longer click past the certificate warning) and no
+`Content-Security-Policy` of Caddy's own.
+
+**What `SAMEORIGIN` blocks.** Each of your hostnames counts as a different one: a page of
+`comfyui.ai.local` in a frame inside `webui.ai.local` stays empty, unless the app sends a
+frame rule of its own that allows it. The apps under a path on `ai.local` share that one
+name and can frame each other.
+
+On `dify.ai.local`, the `/files/...` previews and the `/e/...` plugin pages are not among
+the exceptions. A page of another name cannot frame them, and neither can a web app that is
+itself embedded in such a page (the browser checks every page around a frame). Setting
+`ALLOW_EMBED=true` on `dify-web`, so that Dify lets its other pages be framed, is not
+enough for another name to frame them: turn the rule off here as well.
+
+### If an app breaks
+
+Each change is in `configs/caddy/Caddyfile.security`; then copy and reload as in step 3 of
+"One-time host steps" below.
+
+* **A frame stays empty** (the browser console names `X-Frame-Options`), one hostname: in
+  its site block, replace `import security_headers` with `import security_headers_framable`.
+* **The same on `dify.ai.local`**, whose block has no `import security_headers` line: delete
+  its `header @dify_not_embeddable ?X-Frame-Options SAMEORIGIN` line. To open only some
+  paths, add them to `@dify_not_embeddable` instead, for example `/files/* /e/*`.
+* **The same for one app under a path on `ai.local`**, for example `/n8n/`: in the
+  `ai.local` block, replace the import with
+  ```text
+  import security_headers_framable
+  @frame_protected not path /n8n/*
+  header @frame_protected ?X-Frame-Options SAMEORIGIN
+  ```
+  For a second path, add it to the same matcher (`not path /n8n/* /jupyter/*`). Caddy
+  refuses a file that defines `@frame_protected` twice.
+* **One named origin** may frame a hostname, and no other: use
+  `import security_headers_framable` and add
+  `header ?Content-Security-Policy "frame-ancestors 'self' https://<that origin>"`. On
+  `dify.ai.local`, put it in place of the `X-Frame-Options` line and keep the matcher:
+  `header @dify_not_embeddable ?Content-Security-Policy "..."`. The published web apps
+  there can still be framed by any origin. Two things to know first:
+  * It is not added where the app sends a CSP of its own; if that CSP has no
+    `frame-ancestors`, any origin can then frame those answers.
+  * It overrides an app's own `X-Frame-Options`, `DENY` included (Authentik and the Dify
+    console send that): browsers ignore that header next to `frame-ancestors`. The origin
+    you name can then frame pages the app wanted in no frame.
+* **A script or stylesheet is refused for its MIME type**: remove the
+  `X-Content-Type-Options` line from `(security_headers_framable)`.
+
+Removing the `Referrer-Policy` line does not help an app: the value is what browsers do
+without it, so a referrer check that fails is not caused by it.
+
+Apart from the named origin above, none of this affects a header the app sends itself:
+change it in the app. For example Grafana stops sending `DENY` with `GF_SECURITY_ALLOW_EMBEDDING=true`, and then
+gets Caddy's `SAMEORIGIN` unless its frame rule is turned off here too.
+
+`loadout-manager/tests/test_caddy_security_headers.py` expects the rules as they are in the
+repo. If you commit one of these changes, change that test with it.
+
 ## One-time host steps
 
 Do these in this order. The Caddyfile can be deployed first; the two new hostnames

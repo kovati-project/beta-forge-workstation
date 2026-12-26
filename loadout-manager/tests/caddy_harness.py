@@ -7,9 +7,10 @@ Needs a `caddy` binary: $CADDY_BIN, or `caddy` on PATH. Tests skip without one; 
 `caddy` workflow in CI extracts it from the caddy:2.11.9-alpine image (the one in
 docker/compose.caddy.yml).
 
-What is rewritten, and nothing else: the site address (plain http on a loopback
-port instead of the hostname with `tls internal`), `log` blocks (no /var/log/caddy),
-and upstream addresses (container names become loopback ports).
+Every snippet is included. What is rewritten, and nothing else: the site address (plain
+http on a loopback port instead of the hostname with `tls internal`; the `https://`
+catch-all takes any other Host), `log` blocks (no /var/log/caddy), and upstream
+addresses (container names become loopback ports).
 """
 
 import http.client
@@ -116,13 +117,14 @@ class CaddySite:
 
     def config(self):
         text = CADDYFILE.read_text(encoding="utf-8")
-        parts = [block(text, "(authentik_forward_auth)")] + [block(text, h) for h in self.hostnames]
+        snippets = re.findall(r"^\(([\w-]+)\) \{", text, re.M)        # in file order
+        parts = [block(text, f"({s})") for s in snippets] + [block(text, h) for h in self.hostnames]
         cfg = "\n\n".join(parts)
         cfg = re.sub(r"\n\tlog \{.*?\n\t\}\n", "\n", cfg, flags=re.S)          # access log file
         cfg = re.sub(r"^\ttls internal\n", "", cfg, flags=re.M)
         for host in self.hostnames:
             # "ai.local, localhost" runs as its first name only
-            first = host.split(",")[0].strip()
+            first = host.split(",")[0].strip().removeprefix("https://")      # catch-all: any Host
             cfg = re.sub(rf"^{re.escape(host)} \{{", f"http://{first}:{self.port} {{", cfg, flags=re.M)
         cfg = cfg.replace("authentik:9000", f"127.0.0.1:{self.authentik.port}")
         for name, up in self.upstreams.items():
@@ -158,7 +160,8 @@ class CaddySite:
 
     def request(self, host, raw_path, headers=None, method="GET"):
         """Send `raw_path` exactly as given (http.client does not normalise it).
-        Returns (status, parsed JSON body or None, response headers)."""
+        Returns (status, parsed JSON body or None, response headers: case-insensitive,
+        `.get_all(name)` shows a header sent twice)."""
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.putrequest(method, raw_path, skip_host=True, skip_accept_encoding=True)
@@ -173,6 +176,6 @@ class CaddySite:
                 body = json.loads(data)
             except ValueError:
                 body = None
-            return r.status, body, dict(r.getheaders())
+            return r.status, body, r.headers
         finally:
             conn.close()

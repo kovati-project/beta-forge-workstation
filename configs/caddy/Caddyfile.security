@@ -34,6 +34,25 @@
 	}
 }
 
+# Response headers for every HTTPS site (docs/runbooks/caddy-subpaths.md, "Response
+# headers", says why each value and how to turn one off). `?` sets a header only when
+# the answer does not have it, so a value the app sends itself is never replaced or
+# doubled. Not on Caddy's own 502 for an app that is down (an empty answer).
+(security_headers_framable) {
+	header {
+		?X-Content-Type-Options nosniff
+		# the browser's own default, written down; `no-referrer` would break CSRF checks
+		?Referrer-Policy strict-origin-when-cross-origin
+	}
+}
+
+(security_headers) {
+	import security_headers_framable
+	# X-Frame-Options, not a CSP: browsers ignore it when the app's own CSP has
+	# frame-ancestors, so an app's wider or stricter frame rule still wins.
+	header ?X-Frame-Options SAMEORIGIN
+}
+
 # AI Workstation service discovery
 # `localhost` is listed so local health/validation probes
 # (curl https://localhost/, openssl s_client -connect localhost:443) complete the
@@ -68,6 +87,7 @@
 # the MinIO console and Dify).
 ai.local, localhost {
 	tls internal
+	import security_headers
 
 	# ────── Root UI ──────────────────────────────────────────────────
 	handle / {
@@ -283,6 +303,7 @@ ai.local, localhost {
 # so one login covers ai.local and its subdomains. See docs/runbooks/caddy-subpaths.md.
 webui.ai.local {
 	tls internal
+	import security_headers
 
 	import authentik_forward_auth
 	# socket.io (/ws/socket.io) upgrades pass through untouched.
@@ -328,6 +349,13 @@ webui.ai.local {
 # handle (directive order) and would gate the exempt route too.
 dify.ai.local {
 	tls internal
+	# The published web apps are made to be put in another page's iframe (Dify's
+	# "Embed" snippets). These are dify-web 1.20.0's own EMBEDDABLE_PATH_SEGMENTS
+	# (web/proxy.ts); it sends `X-Frame-Options: DENY` itself on its other pages.
+	# Re-check this list when DIFY_TAG is bumped.
+	import security_headers_framable
+	@dify_not_embeddable not path /agent /agent/* /chat /chat/* /chatbot /chatbot/* /completion /completion/* /webapp-signin /webapp-signin/* /workflow /workflow/*
+	header @dify_not_embeddable ?X-Frame-Options SAMEORIGIN
 
 	@dify_service_api {
 		path_regexp ^/v1(/|$)
@@ -419,6 +447,7 @@ dify.ai.local {
 # Same Authentik requirements as webui.ai.local.
 openhands.ai.local {
 	tls internal
+	import security_headers
 
 	import authentik_forward_auth
 	reverse_proxy openhands:3000
@@ -437,6 +466,7 @@ openhands.ai.local {
 # reaches it. WebSockets pass through. Same Authentik requirements as webui.ai.local.
 comfyui.ai.local {
 	tls internal
+	import security_headers
 
 	import authentik_forward_auth
 	reverse_proxy comfyui:8188
@@ -455,6 +485,7 @@ comfyui.ai.local {
 # reaches it. WebSockets pass through. Same Authentik requirements as webui.ai.local.
 invokeai.ai.local {
 	tls internal
+	import security_headers
 
 	import authentik_forward_auth
 	reverse_proxy invokeai:9090
@@ -473,6 +504,7 @@ invokeai.ai.local {
 # reaches it. WebSockets pass through. Same Authentik requirements as webui.ai.local.
 kohya.ai.local {
 	tls internal
+	import security_headers
 
 	import authentik_forward_auth
 	reverse_proxy kohya:7860
@@ -491,6 +523,7 @@ kohya.ai.local {
 # reaches it. WebSockets pass through. Same Authentik requirements as webui.ai.local.
 unsloth.ai.local {
 	tls internal
+	import security_headers
 
 	import authentik_forward_auth
 	reverse_proxy unsloth:8000
@@ -529,6 +562,7 @@ unsloth.ai.local {
 # each handle, not above them, for the reason given at dify.ai.local.
 langfuse.ai.local {
 	tls internal
+	import security_headers
 
 	@langfuse_public_api {
 		path_regexp ^/api/public(/|$)
@@ -581,6 +615,7 @@ langfuse.ai.local {
 # (AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS), which covers Docker bridge addresses.
 auth.ai.local {
 	tls internal
+	import security_headers
 
 	reverse_proxy authentik:9000 {
 		# Authentik builds its absolute URLs (redirects, OIDC issuer) from the
@@ -606,6 +641,7 @@ auth.ai.local {
 # gets an explicit 404 rather than Caddy's default empty 200.
 https:// {
 	tls internal
+	import security_headers
 	respond 404
 }
 
