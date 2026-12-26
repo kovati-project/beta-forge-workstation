@@ -119,13 +119,13 @@ export async function getAlerts() {
 
 // {alerts: [...]}, or {alerts: [], error} when the history could not be read (an
 // empty list would read as "no alerts").
-export async function getAlertHistory() {
+export async function getAlertHistory({ signal } = {}) {
   try {
-    const response = await fetch('/api/alerts/history');
+    const response = await fetch('/api/alerts/history', { signal });
     if (response.ok) return await response.json();
     return { alerts: [], error: await errorDetail(response, `Alert history request failed (HTTP ${response.status})`) };
   } catch (error) {
-    console.error('Failed to fetch alert history:', error);
+    if (error?.name !== 'AbortError') console.error('Failed to fetch alert history:', error);
     return { alerts: [], error: 'Could not reach the Loadout Manager API' };
   }
 }

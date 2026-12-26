@@ -101,12 +101,10 @@ before working on one.
 
 ### Wrong or incomplete
 
-- **Some file sizes are labelled KB to TB but counted in 1024 steps:** backup
-  sizes (`_human` in `loadout-manager/api/backup.py`), the storage lists (`_fmt` in
-  `loadout-manager/api/storage.py`) and download progress (`formatBytes` in
-  `ui/src/components/models/DownloadStatus.jsx`). The upload limit message in
-  `loadout-manager/api/voice.py` says MB for the same reason. On the dashboard and
-  monitor pages, GPU memory, RAM and the storage tiles now say GiB and TiB.
+- **A few sizes are still labelled MB or GB but counted in 1024 steps:** the upload
+  limit message in `loadout-manager/api/voice.py`, and the free-space messages in
+  `scripts/backup.sh` and `scripts/convert-fp8-block.sh`. Backup sizes, the storage
+  lists, download progress, the dashboard and the monitor pages now say KiB to TiB.
 
 ### Needs a host check
 - **`ai-auth` network warning** when the auth stack starts. See item 4 in
