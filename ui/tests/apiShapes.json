@@ -11,6 +11,7 @@
     "value"
    ],
    "require_auth": "value",
+   "require_auth_source": "value",
    "trusted_proxies": [
     "value"
    ],
