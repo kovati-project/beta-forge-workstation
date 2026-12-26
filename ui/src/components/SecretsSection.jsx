@@ -4,6 +4,7 @@ import { useDialogs } from '../hooks/useDialogs';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { busyText } from '../utils/apiErrors';
 import { RefreshButton } from './RefreshButton';
+import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import './SecretsSection.css';
 
@@ -29,7 +30,17 @@ export function SecretsSection({ isAppliance }) {
   const [busy, setBusy] = useState(null);  // a rotation refused because something runs
   const [loadError, setLoadError] = useState(null);
   const [byHand, setByHand] = useState([]);
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
+
+  // A rotation can outlast the visit: what went wrong must still be said.
+  const fail = (message) => {
+    setError(message);
+    notifyIfGone(message, { kind: 'error' });
+  };
+  const refuse = (message, what) => {
+    setBusy(message);
+    notifyIfGone(`${what} ${message}`, { kind: 'warning' });
+  };
 
   // On mount, on Refresh and after a rotation; an answer that arrives after
   // the panel closed, or after a newer load started, is dropped (#287).
@@ -63,6 +74,11 @@ export function SecretsSection({ isAppliance }) {
   // one that changes no database password must not drop an earlier entry.
   const addByHand = (result) => {
     const next = result.recreate_by_hand || [];
+    if (next.length > 0) {
+      notifyIfGone('A database password was rotated and already works. Not recreated, because they hold a database: '
+        + `${next.map((d) => d.container).join(', ')}. On the host, in the repository directory, back up first (bash scripts/backup.sh volumes), `
+        + `then run: ${next.map((d) => d.command).join(' ; ')}`, { kind: 'warning' });
+    }
     setByHand((prev) => [
       ...prev.filter((p) => !next.some((n) => n.container === p.container)),
       ...next,
@@ -89,13 +105,13 @@ export function SecretsSection({ isAppliance }) {
         const parts = [`${key} was rotated, but not every service has the new value.`];
         if (failed.length) parts.push(`Recreating ${names(failed)} failed.`, ...withDetail(failed));
         parts.push(...heldBack(result));
-        setError(parts.join(' '));
+        fail(parts.join(' '));
       }
       await reload();
     } catch (err) {
       const refused = busyText(err);
-      if (refused) setBusy(refused);
-      else setError(`Failed to rotate ${key}: ${err.message}`);
+      if (refused) refuse(refused, `${key} was not rotated.`);
+      else fail(`Failed to rotate ${key}: ${err.message}`);
     } finally {
       setRotating(null);
     }
@@ -125,13 +141,13 @@ export function SecretsSection({ isAppliance }) {
         const failed = failedServices(result);
         if (failed.length) parts.push(`recreate failed: ${names(failed)}`, ...withDetail(failed));
         parts.push(...heldBack(result));
-        setError(`Rotation incomplete (${parts.join('; ')}).`);
+        fail(`Rotation incomplete (${parts.join('; ')}).`);
       }
       await reload();
     } catch (err) {
       const refused = busyText(err);
-      if (refused) setBusy(refused);
-      else setError(`Failed to rotate all secrets: ${err.message}`);
+      if (refused) refuse(refused, 'No secrets were rotated.');
+      else fail(`Failed to rotate all secrets: ${err.message}`);
     } finally {
       setRotating(null);
     }
@@ -205,9 +221,10 @@ export function SecretsSection({ isAppliance }) {
                   {secret.affects?.join(', ') || '—'}
                 </td>
                 <td className="action">
-                  <button
+                  <BusyButton
                     className="rotate-btn"
                     onClick={() => handleRotate(secret.key)}
+                    busy={rotating === secret.key}
                     disabled={rotating !== null || !secret.rotatable}
                     title={secret.rotatable ? undefined : secret.note}
                   >
@@ -218,7 +235,7 @@ export function SecretsSection({ isAppliance }) {
                     ) : (
                       'Rotate'
                     )}
-                  </button>
+                  </BusyButton>
                 </td>
               </tr>
             ))
@@ -235,13 +252,14 @@ export function SecretsSection({ isAppliance }) {
         </div>
       )}
 
-      <button
+      <BusyButton
         className="rotate-all-btn"
         onClick={handleRotateAll}
+        busy={rotating === 'all'}
         disabled={rotating !== null || secrets.length === 0}
       >
         {rotating === 'all' ? '⟳ Rotating all...' : 'Rotate All Secrets'}
-      </button>
+      </BusyButton>
     </div>
   );
 }

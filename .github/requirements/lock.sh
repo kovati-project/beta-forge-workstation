@@ -3,9 +3,10 @@
 # image (#376):
 #
 #   caddy.in        -> caddy.txt        (caddy.yml, route tests: pytest)
+#   ci-scripts.in   -> ci-scripts.txt   (tests.yml, scripts: PyYAML)
 #   fp8-convert.in  -> fp8-convert.txt  (tests.yml, fp8-convert: CPU torch)
 #
-# Usage: ./lock.sh [caddy] [fp8-convert]   (no argument: both)
+# Usage: ./lock.sh [caddy] [ci-scripts] [fp8-convert]   (no argument: all)
 # Edit the .in files, never the locks, then run ./lock.sh and commit the result.
 # Each job runs this script for its own lock and fails if the committed lock
 # differs from its output, then installs it with pip install --require-hashes.
@@ -34,15 +35,17 @@ fi
 
 common=(--generate-hashes --upgrade --exclude-newer "$EXCLUDE_NEWER"
         --custom-compile-command ./lock.sh --quiet)
-[ $# -gt 0 ] || set -- caddy fp8-convert
+[ $# -gt 0 ] || set -- caddy ci-scripts fp8-convert
 for lock in "$@"; do
     case $lock in
         caddy)
             uv pip compile caddy.in "${common[@]}" --universal --python-version 3.12 -o caddy.txt ;;
+        ci-scripts)
+            uv pip compile ci-scripts.in "${common[@]}" --universal --python-version 3.12 -o ci-scripts.txt ;;
         fp8-convert)
             uv pip compile fp8-convert.in "${common[@]}" --only-binary :all: --torch-backend cpu \
                 --python-version 3.11 --python-platform x86_64-manylinux_2_39 -o fp8-convert.txt ;;
         *)
-            echo "lock.sh: unknown lock '$lock' (caddy, fp8-convert)" >&2; exit 2 ;;
+            echo "lock.sh: unknown lock '$lock' (caddy, ci-scripts, fp8-convert)" >&2; exit 2 ;;
     esac
 done

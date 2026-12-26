@@ -110,12 +110,13 @@
   white-space: nowrap;
 }
 
-.restart-btn:hover:not(:disabled) {
+.restart-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--cyan);
   color: var(--cyan);
 }
 
-.restart-btn:disabled {
+.restart-btn:disabled,
+.restart-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
 }

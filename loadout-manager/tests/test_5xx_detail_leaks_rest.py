@@ -152,22 +152,18 @@ def test_setup_network_failure_is_fixed(api, monkeypatch, caplog):
     _check(r, 500, "Network setup failed", caplog)
 
 
-def test_setup_wg_failures_are_fixed(api, monkeypatch, caplog):
-    def run(*a, **k):
-        raise OSError(f"no wg at /opt/{SECRET}")
-    monkeypatch.setattr(api.setup.subprocess, "run", run)
+def test_setup_wireguard_key_failures_are_fixed(api, monkeypatch, caplog):
+    """Neither the response nor the log carries the error's text, which for a
+    key that does not decode can quote it."""
+    def fail(*a, **k):
+        raise ValueError(f"not a key: {SECRET}")
+    monkeypatch.setattr(api.setup, "_public_key", fail)
     with caplog.at_level(logging.ERROR, logger="api.setup"):
-        with pytest.raises(Exception) as ei:
-            api.setup._run_wg(["genkey"])
-    assert ei.value.status_code == 500 and ei.value.detail == "wg genkey failed; is WireGuard installed?"
-    assert SECRET in caplog.text
-
-    def run_bad(cmd, **k):
-        return types.SimpleNamespace(returncode=1, stdout="", stderr=f"bad {SECRET}")
-    monkeypatch.setattr(api.setup.subprocess, "run", run_bad)
-    with pytest.raises(Exception) as ei:
-        api.setup._run_wg(["genkey"])
-    assert ei.value.detail == "wg genkey failed (exit 1)"
+        r = api.client.post("/api/setup/network", json={})
+    assert r.status_code == 500
+    assert r.json()["detail"]["message"].startswith("The WireGuard key could not be")
+    assert SECRET not in r.text + caplog.text
+    assert "ValueError" in caplog.text
 
 
 def test_setup_complete_and_flag_delete_failures_are_fixed(api, monkeypatch, caplog):

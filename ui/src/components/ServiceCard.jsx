@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Btn } from './Btn';
+import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { useServiceProgress } from '../hooks/useServiceProgress';
 import { isSwitchedOn, statusColor, statusDetail, statusLabel } from '../utils/statusColor';
@@ -186,14 +187,14 @@ function ServiceCardExpanded({ service, serviceName }) {
                 <option key={o.value} value={o.value}>{o.label}</option>
               ))}
             </select>
-            <button
+            <BusyButton
               className="logs-export"
               onClick={handleExport}
-              disabled={exporting}
+              busy={exporting}
               title="Download the last N log lines as a .log file"
             >
               {exporting ? 'Exporting…' : 'Export'}
-            </button>
+            </BusyButton>
           </span>
         </div>
         {exportError && <div className="logs-error" role="alert">{exportError}</div>}

@@ -107,6 +107,69 @@ describe('Step 1 Retry', () => {
   });
 });
 
+describe('Step 4: the saved network choice', () => {
+  const box = (container) => within(container).getByRole('checkbox', { name: /Enable Caddy reverse proxy/ });
+  const post = async (overrides, tick = false) => {
+    atStep(3, { profile: 'inference-huihui-fp8-dual' });
+    const page = await renderPage('/setup', { overrides: { ...incomplete, ...overrides } });
+    if (tick) await click(page.api, box(page.container));
+    const checked = box(page.container).checked;
+    await click(page.api, within(page.container).getByRole('button', { name: /Continue/ }));
+    return { ...page, checked, body: page.api.callsTo('/api/setup/network', 'POST')[0].body };
+  };
+  const off = { 'GET /api/setup/network': () => ({ caddy_enabled: false }) };
+  const answerOff = { 'POST /api/setup/network': () => ({ wireguard_pubkey: 'key=', caddy_enabled: false }) };
+
+  it('is shown and sent back, not replaced by "on"', async () => {
+    const { container, checked, body } = await post({ ...off, ...answerOff });
+    expect(checked).toBe(false);
+    expect(body).toEqual({ enable_caddy: false });
+    expect(pageText(container)).toMatch(/Caddy Reverse ProxyDisabled/);
+  });
+
+  it('can be changed', async () => {
+    const { checked, body } = await post(off, true);
+    expect(checked).toBe(true);
+    expect(body).toEqual({ enable_caddy: true });
+  });
+
+  const unreadable = {
+    'GET /api/setup/network': () => reply(503, { detail: { message: 'docker/.env cannot be read' } }),
+  };
+  const note = /Could not read the saved choice/;
+
+  it('is left alone when it cannot be read: nothing is sent, the answer is shown', async () => {
+    const { container, body } = await post({ ...unreadable, ...answerOff });
+    expect(body).toEqual({});
+    expect(pageText(container)).toMatch(/Caddy Reverse ProxyDisabled/);
+  });
+
+  it('is shown as unknown, not ticked, when it cannot be read; a click decides it', async () => {
+    atStep(3, { profile: 'inference-huihui-fp8-dual' });
+    const { container, api } = await renderPage('/setup', { overrides: { ...incomplete, ...unreadable } });
+    expect(box(container).checked).toBe(false);
+    expect(box(container).indeterminate).toBe(true);
+    expect(pageText(container)).toMatch(note);
+    await click(api, box(container));
+    expect(box(container).checked).toBe(true);
+    expect(box(container).indeterminate).toBe(false);
+    expect(pageText(container)).not.toMatch(note);
+  });
+});
+
+describe('sizes are binary', () => {
+  it('Step 1 and Step 2 label what the probe reports GiB', async () => {
+    atStep(0);
+    const first = await renderPage('/setup', { overrides: incomplete });
+    expect(pageText(first.container)).toMatch(/251\.6 GiB RAM/);
+    expect(pageText(first.container)).toMatch(/24 GiB/);
+    expect(pageText(first.container)).toMatch(/6800 GiB total · 1950 GiB free/);
+    await click(first.api, within(first.container).getByRole('button', { name: /Next: Loadout/ }));
+    expect(pageText(first.container)).toMatch(/96 GiB VRAM, 4 GPUs/);
+    expect(pageText(first.container)).not.toMatch(/\d ?GB\b(?!\/s)/);
+  });
+});
+
 describe('Step 4 Copy without navigator.clipboard (plain HTTP)', () => {
   it('does not throw', async () => {
     const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard');

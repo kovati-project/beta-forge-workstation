@@ -3,13 +3,14 @@ import { getAPIKeys, createAPIKey, revokeAPIKey } from '../utils/exposeAPI';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { RefreshButton } from './RefreshButton';
 import { Btn } from './Btn';
+import { BusyButton } from './BusyButton';
 import { Modal } from './Modal';
 import { useDialogs } from '../hooks/useDialogs';
 import { copyText } from '../utils/clipboard';
 import { localTime } from '../utils/localTime';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
-import { KEY_SCOPES as SCOPES } from '../utils/keyScopes';
+import { KEY_SCOPES as SCOPES, keyNotShown } from '../utils/keyScopes';
 import './APIKeysSection.css';
 
 export function APIKeysSection() {
@@ -27,7 +28,7 @@ export function APIKeysSection() {
   // Refs, not the state: two clicks in one tick both see the old state.
   const creatingRef = useRef(false);
   const revokingRef = useRef(false);
-  const { confirm, notify } = useDialogs();
+  const { confirm, notify, notifyIfGone } = useDialogs();
   const nameId = useId();
   const scopeId = useId();
 
@@ -56,9 +57,11 @@ export function APIKeysSection() {
 
     creatingRef.current = true;
     setCreating(true);
+    const name = newKeyName;
     try {
-      const result = await createAPIKey(newKeyName, newKeyScope);
+      const result = await createAPIKey(name, newKeyScope);
       setGeneratedToken(result.key);
+      notifyIfGone(keyNotShown(result.name ?? name), { kind: 'warning' });
       setCopied(false);
       setCopyFailed(false);
       setShowModal(false);
@@ -153,15 +156,16 @@ export function APIKeysSection() {
                   <td>{localTime(key.created)}</td>
                   <td>{localTime(key.last_used)}</td>
                   <td>
-                    <button
+                    <BusyButton
                       className="revoke-btn"
                       onClick={() => handleRevokeKey(key.name)}
+                      busy={revoking === key.name}
                       disabled={revoking !== null}
                       title="Revoke key"
                       aria-label={`Revoke API key ${key.name}`}
                     >
                       Revoke
-                    </button>
+                    </BusyButton>
                   </td>
                 </tr>
               ))
@@ -213,7 +217,8 @@ export function APIKeysSection() {
             <Btn
               label={creating ? 'Generating…' : 'Generate Key'}
               onClick={handleCreateKey}
-              disabled={creating || !newKeyName.trim()}
+              busy={creating}
+              disabled={!newKeyName.trim()}
             />
           </div>
         </Modal>

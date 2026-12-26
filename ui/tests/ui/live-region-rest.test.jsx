@@ -75,8 +75,8 @@ describe('outcomes of an action', () => {
       overrides: { 'POST /api/services/vllm-pair-a/stop': answerStop },
     });
     const section = view.container.querySelector('.vllm-section');
-    // the last one: the first is above the slots, for a failed list refresh
-    const region = emptyStatuses(section).at(-1);
+    // the second: the first is for a failed list refresh, the third for a Load
+    const region = emptyStatuses(section)[1];
     expect(region?.textContent).toBe('');
     await click(view.api, view.container.querySelector('.restart-btn'));
     await confirmIfAsked(view.api);
