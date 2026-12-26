@@ -70,6 +70,13 @@ export async function renderPage(route, { mode = 'normal', overrides, mock = {},
 
 export const pageText = (container) => container.textContent.replace(/\s+/g, ' ');
 
+// Whether a button can be used: 'busy' while its own action runs (BusyButton:
+// aria-disabled, so it keeps the focus), 'disabled' for any other reason.
+export function buttonState(el) {
+  if (el.disabled) return 'disabled';
+  return el.getAttribute('aria-disabled') === 'true' ? 'busy' : 'ready';
+}
+
 // Fake the timers the pollers use (utils/poll.js chains setTimeout) so a test can
 // jump to the next poll with vi.advanceTimersByTime; the fake clock also follows
 // real time, so settle()'s short waits still end.

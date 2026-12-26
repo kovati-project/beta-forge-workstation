@@ -155,7 +155,7 @@ export function ActiveLoadoutBanner() {
           <Btn variant="cyan" onClick={() => navigate('/loadout')}>
             Switch Loadout →
           </Btn>
-          <Btn variant="red" onClick={handleStopAll} disabled={stopping}>
+          <Btn variant="red" onClick={handleStopAll} busy={stopping}>
             {stopping ? 'Stopping…' : 'Stop All'}
           </Btn>
         </div>

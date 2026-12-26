@@ -2,12 +2,21 @@
  * Step 4: Network Configuration
  */
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { copyText } from '../../utils/clipboard';
+import { LiveStatus } from '../LiveStatus';
 
 export default function Step4Network({ onComplete, onData }) {
-  const [enableCaddy, setEnableCaddy] = useState(true);
+  // The saved choice (null until read, or when it cannot be) and what was clicked
+  // here. With neither, none is sent and the API keeps what is saved: the box used
+  // to start ticked and switch Caddy back on.
+  const [saved, setSaved] = useState(null);
+  const [clicked, setClicked] = useState(null);
+  const [unread, setUnread] = useState(false);
+  const unknown = unread && clicked === null;   // shown as neither on nor off
+  const enableCaddy = clicked ?? saved ?? !unread;
+  const [configured, setConfigured] = useState(true);   // as the API answered
   const [pubkey, setPubkey] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -17,11 +26,24 @@ export default function Step4Network({ onComplete, onData }) {
   // copyText falls back when navigator.clipboard is undefined (plain HTTP); it used to throw.
   const copyPubkey = async () => setCopied((await copyText(pubkey)) ? 'ok' : 'failed');
 
+  useEffect(() => {
+    let cancelled = false;
+    setupAPI.getNetwork().then(
+      (data) => { if (!cancelled) setSaved(data.caddy_enabled); },
+      (err) => {
+        console.error('Reading the saved network choice failed:', err);
+        if (!cancelled) setUnread(true);
+      },
+    );
+    return () => { cancelled = true; };
+  }, []);
+
   const handleSetup = async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await setupAPI.setupNetwork(enableCaddy);
+      const data = await setupAPI.setupNetwork(clicked ?? saved);
+      setConfigured(data.caddy_enabled);
       setPubkey(data.wireguard_pubkey);
       onData(data);
     } catch (err) {
@@ -53,7 +75,7 @@ export default function Step4Network({ onComplete, onData }) {
 
           <div className="config-item">
             <h4>Caddy Reverse Proxy</h4>
-            <p>{enableCaddy ? 'Enabled' : 'Disabled'}</p>
+            <p>{configured ? 'Enabled' : 'Disabled'}</p>
           </div>
         </div>
 
@@ -80,10 +102,14 @@ export default function Step4Network({ onComplete, onData }) {
               type="checkbox"
               aria-label="Enable Caddy reverse proxy (recommended for external access)"
               checked={enableCaddy}
-              onChange={(e) => setEnableCaddy(e.target.checked)}
+              ref={(el) => { if (el) el.indeterminate = unknown; }}
+              onChange={(e) => setClicked(e.target.checked)}
             />
             Enable (recommended for external access)
           </label>
+          <LiveStatus className="detail">
+            {unknown && 'Could not read the saved choice. It stays as it is unless you click the box.'}
+          </LiveStatus>
         </div>
 
         {error && <div className="step-error" role="alert">{error}</div>}

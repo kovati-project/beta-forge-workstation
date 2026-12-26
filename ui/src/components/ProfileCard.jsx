@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Btn } from './Btn';
 import { Tag } from './Tag';
 import { useApp } from '../context/useApp';
@@ -71,8 +72,16 @@ function VramCheck({ profile, gpuMap }) {
 }
 
 // `canEdit` false: the profile may be out of date, and the editor would save its old values back.
-export function ProfileCard({ profile, isActive, isIncompatible, onActivate, canEdit = true, onEdit, onDelete, switching }) {
+// `busy`: this loadout is the one being switched to.
+export function ProfileCard({ profile, isActive, isIncompatible, onActivate, canEdit = true, onEdit, onDelete, switching, busy = false }) {
   const { state } = useApp();
+  const off = isActive || isIncompatible || switching;
+  // Set by its own switch, cleared when focus leaves: the button must keep the focus
+  // also once the switch is over and it reads "Active".
+  const [held, setHeld] = useState(false);
+  if (busy && !held) setHeld(true);
+  // Switching to another window also fires blur, but focus stays on the button.
+  const handleBlur = (e) => { if (document.activeElement !== e.target) setHeld(false); };
 
   // Build GPU map from current status. After a failed /status the list is an old
   // reading, so it is left out.
@@ -84,10 +93,10 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, can
   }
 
   const handleActivate = () => {
-    if (isActive || isIncompatible || switching) {
-      return;
+    if (off) {
+      return undefined;
     }
-    onActivate(profile.name);
+    return onActivate(profile.name); // the promise: no second switch meanwhile
   };
 
   const getAccentColor = () => {
@@ -127,7 +136,10 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, can
       <Btn
         variant={profile.accent || 'cyan'}
         onClick={handleActivate}
-        disabled={isActive || isIncompatible || switching}
+        busy={busy}
+        disabled={off && !held}
+        aria-disabled={(off && held) || undefined}
+        onBlur={handleBlur}
       >
         {isActive ? '✓ Active' : 'Activate'}
       </Btn>

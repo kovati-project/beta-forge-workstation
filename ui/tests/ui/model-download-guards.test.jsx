@@ -3,7 +3,7 @@
 // poll rules.
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 import { vllmLocal } from '../../tools/mock-api/data.js';
 
@@ -55,7 +55,7 @@ describe('downloading under the name of an existing model', () => {
     expect(dialog.textContent).toMatch(/Pair A and 4-GPU serves it/);
     await t.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(t.posts()).toHaveLength(0);
-    expect(t.button('Download').disabled).toBe(false);
+    expect(buttonState(t.button('Download'))).toBe('ready');
   });
 
   it('sends overwrite: true once confirmed', async () => {
@@ -115,11 +115,11 @@ describe('double submit', () => {
     });
     await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
     expect(t.posts()).toHaveLength(1);
-    expect(t.button('Starting…').disabled).toBe(true);
+    expect(buttonState(t.button('Starting…'))).toBe('busy');
     await act(async () => { release({ status: 'started' }); });
     await settle(t.api);
     expect(t.q.queryByRole('alert')).toBeNull();
-    expect(t.button('Downloading…').disabled).toBe(true);
+    expect(buttonState(t.button('Downloading…'))).toBe('busy');
   });
 });
 

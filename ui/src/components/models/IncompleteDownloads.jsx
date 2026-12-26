@@ -8,7 +8,7 @@ import { slotsServing } from '../../utils/models';
 export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
   const deletion = useInFlight();
   const [deleteError, setDeleteError] = useState(null);
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
 
   const handleDelete = (d) => deletion.run(d.name, async () => {
     if (!(await confirm({
@@ -22,6 +22,7 @@ export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
       await deleteIncompleteDownload(d.name);
     } catch (e) {
       setDeleteError(`${d.name}: ${e.message}`);
+      notifyIfGone(`Delete failed: ${d.name}: ${e.message}`, { kind: 'error' });
     }
     await loadVllm(true);
   });
@@ -74,7 +75,8 @@ export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
                         <Btn
                           size="sm"
                           variant="red"
-                          disabled={slots.length > 0 || deletion.isBusy(d.name)}
+                          busy={deletion.isBusy(d.name)}
+                          disabled={slots.length > 0}
                           onClick={() => handleDelete(d)}
                           aria-label={`Delete ${d.name}`}
                         >

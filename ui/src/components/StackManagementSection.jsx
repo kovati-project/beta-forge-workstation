@@ -1,6 +1,7 @@
 import { Fragment, useState } from 'react';
-import { getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
+import { MANUAL_PREFIX, getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
+import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { readSSE } from '../utils/sse';
@@ -11,11 +12,8 @@ import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
 import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
+import { ManualUpdates } from './ManualUpdates';
 import './StackManagementSection.css';
-
-// Start of an update stream line about a database to recreate by hand
-// (MANUAL_PREFIX in loadout-manager/api/stack.py).
-const MANUAL_PREFIX = 'Manual update needed: ';
 
 export function StackManagementSection({ isAppliance }) {
   const [images, setImages] = useState([]);
@@ -26,17 +24,14 @@ export function StackManagementSection({ isAppliance }) {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(null);  // an update refused because one runs
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
   // One banner per rollback outcome: several can arrive together.
   const [rollbackResults, setRollbackResults] = useState([]);
   // the status regions come with the loaded section
   const announce = useLiveRegionReady(!loading);
   const quietResults = announce ? rollbackResults.filter((r) => r.tone !== 'error') : [];
 
-  // Databases the update pulled a new image for but never recreates (#233).
-  const manualLines = updateLines
-    .filter((line) => line.startsWith(MANUAL_PREFIX))
-    .map((line) => line.slice(MANUAL_PREFIX.length));
+  const manualLines = updateLines.filter((line) => line.startsWith(MANUAL_PREFIX));
 
   // On mount, on Refresh and after an update; a late or superseded answer is
   // dropped (#287).
@@ -70,21 +65,35 @@ export function StackManagementSection({ isAppliance }) {
     setBusy(null);
     setRollbackResults([]);
 
+    // An update takes minutes: what went wrong must be said after a page change too.
+    const fail = (message) => {
+      setError(message);
+      notifyIfGone(message, { kind: 'error' });
+    };
+    const refuse = (message) => {
+      setBusy(message);
+      notifyIfGone(`Images were not updated. ${message}`, { kind: 'warning' });
+    };
+    const manual = [];
+
     try {
       const response = await updateAllServices();
       // The stream is HTTP 200 once it starts; its last line says how it went.
-      const lines = await readSSE(response, (line) => setUpdateLines((prev) => [...prev, line]));
+      const lines = await readSSE(response, (line) => {
+        setUpdateLines((prev) => [...prev, line]);
+        if (line.startsWith(MANUAL_PREFIX)) manual.push(line);
+      });
       const last = lines[lines.length - 1];
       if (last === undefined) {
-        setError('Update failed: the stream ended without a result');
+        fail('Update failed: the stream ended without a result');
       } else if (last === 'Update complete') {
         setNotice('Update complete.');
       } else if (isBusyRefusal(new Error(last))) {
-        setBusy(busyText(new Error(last)));
+        refuse(busyText(new Error(last)));
       } else if (last.startsWith('Update finished with')) {
-        setError(last);
+        fail(last);
       } else {
-        setError(`Update did not finish: ${last}`);
+        fail(`Update did not finish: ${last}`);
       }
 
       // Reload images, whatever the outcome: some services may have been updated
@@ -92,12 +101,13 @@ export function StackManagementSection({ isAppliance }) {
       failed.deliver('images');
     } catch (err) {
       if (isBusyRefusal(err)) {
-        setBusy(busyText(err));
+        refuse(busyText(err));
         setUpdateLines([]);  // nothing was started
       } else {
-        setError(`Update failed: ${err.message}`);
+        fail(`Update failed: ${err.message}`);
       }
     } finally {
+      manual.forEach((line) => notifyIfGone(line, { kind: 'warning' }));
       setUpdating(false);
     }
   };
@@ -171,22 +181,15 @@ export function StackManagementSection({ isAppliance }) {
           <div key={id} className={`${tone}-banner`}>{text}</div>
         ))}
       </div>
-      {manualLines.length > 0 && (
-        <div className="warning-banner" role="alert">
-          <strong>Databases not recreated, manual update needed</strong>
-          <ul>
-            {manualLines.map((line) => <li key={line}>{line}</li>)}
-          </ul>
-        </div>
-      )}
+      <ManualUpdates lines={manualLines} />
 
-      <button
+      <BusyButton
         className="update-all-btn"
         onClick={handleUpdateAll}
-        disabled={updating}
+        busy={updating}
       >
         {updating ? '⟳ Updating images...' : 'Update Images'}
-      </button>
+      </BusyButton>
       {' '}
       <RefreshButton onClick={reloadAndTell} refreshing={refreshing} disabled={updating} what="image list" />
 
@@ -226,15 +229,15 @@ export function StackManagementSection({ isAppliance }) {
                   </td>
                   <td className="actions">
                     {image.previous_digest && (
-                      <button
+                      <BusyButton
                         className="rollback-btn"
                         onClick={() => handleRollback(image.service)}
-                        disabled={rollingBack(image.service)}
+                        busy={rollingBack(image.service)}
                         title="Roll back to the previous image"
                         aria-label={`Roll back ${image.service}`}
                       >
                         {rollingBack(image.service) ? 'Rolling back…' : 'Roll back'}
-                      </button>
+                      </BusyButton>
                     )}
                   </td>
                 </tr>

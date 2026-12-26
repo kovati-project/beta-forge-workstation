@@ -480,7 +480,7 @@ export const storageSummary = () => ({
     { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
   ],
   collections: {
-    minio: [{ name: 'datasets', object_count: 12, size_bytes: 4294967296, size_human: '4.0 GiB', created: '2026-09-01T00:00:00', mountpoint: '/data' }],
+    minio: [{ name: 'datasets', object_count: 12, size_bytes: 4294967296, size_human: '4.0 GiB', created: '2026-09-01T00:00:00+00:00', mountpoint: '/data' }],
     qdrant: [{ name: 'docs', points_count: 18234, vectors_config: { size: 768, distance: 'Cosine' }, size_bytes: 0, size_human: '—', mountpoint: '/data' }],
     postgres: [{ name: 'postgres', size_bytes: 8388608, size_human: '8.0 MiB', mountpoint: '/data' }],
     filesystem: [{ name: 'models', path: '/data/models', size_bytes: 1.2e11, size_human: '111.8 GiB', mountpoint: '/data' }],
@@ -490,7 +490,7 @@ export const storageSummary = () => ({
 export const storageDetail = (type, name) => ({
   type, name,
   hardware: { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
-  items: [{ name: 'train.jsonl', size_human: '1.2 GiB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00' }],
+  items: [{ name: 'train.jsonl', size_human: '1.2 GiB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00+00:00' }],
   meta: { object_count: 1 },
 });
 
@@ -607,15 +607,15 @@ export const NO_TOKEN = 'AUTHENTIK_TOKEN is not configured (set it under Setting
 // ── operations (api/operations.py) ──────────────────────────────────────────
 
 export const opsHealth = () => ({
-  status: 'healthy', reasons: [], timestamp: '2026-11-29T11:00:00', uptime_seconds: 381234,
+  status: 'healthy', reasons: [], timestamp: '2026-11-29T11:00:00Z', uptime_seconds: 381234,
   disk_path: '/data', disk_total_gb: 7300, disk_used_gb: 5200, disk_percent: 71.2,
 });
 export const opsHealthDegraded = () => ({
-  status: 'degraded', reasons: ['Docker daemon unavailable: permission denied'], timestamp: '2026-11-29T11:00:00',
+  status: 'degraded', reasons: ['Docker daemon unavailable: permission denied'], timestamp: '2026-11-29T11:00:00Z',
   uptime_seconds: null, disk_path: null, disk_total_gb: null, disk_used_gb: null, disk_percent: null,
 });
 export const opsServices = () => ({
-  available: true, total: 3, running: 2, timestamp: '2026-11-29T11:00:00',
+  available: true, total: 3, running: 2, timestamp: '2026-11-29T11:00:00Z',
   services: [
     { name: 'loadout-manager', container: 'loadout-manager', compose_file: 'compose.loadout.yml', port: 8800, ports: [8800], profiles: [], gpu: false, status: 'running' },
     { name: 'caddy', container: 'caddy', compose_file: 'compose.security.yml', port: 443, ports: [443], profiles: [], gpu: false, status: 'running', health: 'healthy' },
@@ -625,7 +625,7 @@ export const opsServices = () => ({
 // The 503 message when Docker cannot be queried (api/errors.py DOCKER_UNAVAILABLE).
 export const DOCKER_UNAVAILABLE = 'Docker cannot be queried; see the loadout-manager log';
 export const opsDiagnostics = () => ({
-  overall: 'pass', timestamp: '2026-11-29T11:00:00',
+  overall: 'pass', timestamp: '2026-11-29T11:00:00Z',
   diagnostics: [
     { check: 'GPU Memory', status: 'pass', detail: '4 GPU(s) visible, 96.0 GB VRAM total, 61.2 GB in use' },
     { check: 'Docker Daemon', status: 'pass', detail: 'Version 27.3.1' },
@@ -685,12 +685,12 @@ export const trainingStatus = () => ({
 
 export const setupProbe = () => ({
   cpu: { model: 'AMD Ryzen Threadripper 3970X', cores: 32, threads: 64, ram_gb: 251.6 },
-  gpus: [0, 1, 2, 3].map((index) => ({ index, name: 'NVIDIA GeForce RTX 3090', vram_gb: 25.4 })),
+  gpus: [0, 1, 2, 3].map((index) => ({ index, name: 'NVIDIA GeForce RTX 3090', vram_gb: 24 })),
   nvlink_pairs: [[0, 3], [1, 2]],
-  total_vram_gb: 101.6,
-  storage: { data_path: '/data', total_gb: 7300, free_gb: 2100 },
+  total_vram_gb: 96,
+  storage: { data_path: '/data', total_gb: 6800, free_gb: 1950 },
 });
-export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 101.6GB VRAM' });
+export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM' });
 export const setupSecrets = () => ({
   keys: ['POSTGRES_PASSWORD'], secrets: { POSTGRES_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
 });

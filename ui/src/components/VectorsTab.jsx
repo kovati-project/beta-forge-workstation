@@ -3,6 +3,7 @@ import { getVectorCollections, deleteVectorCollection } from '../utils/resources
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { Modal } from './Modal';
+import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
 import './VectorsTab.css';
 
@@ -126,13 +127,14 @@ export function VectorsTab() {
             <button className="btn-cancel" onClick={closeDelete} disabled={deleting}>
               Cancel
             </button>
-            <button
+            <BusyButton
               className="btn-delete"
               onClick={handleConfirmDelete}
-              disabled={deleteInput !== deleteConfirm || deleting}
+              busy={deleting}
+              disabled={deleteInput !== deleteConfirm}
             >
               {deleting ? 'Deleting…' : 'Delete'}
-            </button>
+            </BusyButton>
           </div>
         </Modal>
       )}

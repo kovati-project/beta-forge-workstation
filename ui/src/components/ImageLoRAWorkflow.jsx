@@ -201,7 +201,8 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
                 variant="purple"
                 size="sm"
                 onClick={handleLaunch}
-                disabled={launching || !TRAINING_JOBS_SUPPORTED}
+                busy={launching}
+                disabled={!TRAINING_JOBS_SUPPORTED}
               >
                 {launching ? 'Starting...' : 'Launch Training'}
               </Btn>

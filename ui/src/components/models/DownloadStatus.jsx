@@ -67,7 +67,7 @@ export function DownloadStatus({ dl }) {
               {status === 'cancelling' ? 'Cancelling' : 'Downloading'}{' '}
               <strong>{dlStatus.repo_id}</strong> → {dlStatus.local_name}…
             </span>
-            <Btn size="sm" onClick={dl.cancel} disabled={status === 'cancelling'}>
+            <Btn size="sm" onClick={dl.cancel} busy={status === 'cancelling'}>
               {status === 'cancelling' ? 'Cancelling…' : 'Cancel'}
             </Btn>
           </div>
