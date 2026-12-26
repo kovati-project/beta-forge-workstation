@@ -29,6 +29,7 @@ LOCKS = [
     (MCP, "fetch/requirements-proxy.in", "fetch/requirements-proxy.txt"),
     (MCP, "requirements-ci.in", "requirements-ci.txt"),
     (CI_REQ, "caddy.in", "caddy.txt"),
+    (CI_REQ, "ci-scripts.in", "ci-scripts.txt"),
     (CI_REQ, "fp8-convert.in", "fp8-convert.txt"),
 ]
 LOCK_IDS = [lock for _, _, lock in LOCKS]
@@ -152,9 +153,11 @@ def _job(workflow, start, end=None):
      "pip install --require-hashes -r docker/mcp/requirements-ci.txt"),
     ("caddy.yml", "routes", "non-root", ".github/requirements/lock.sh caddy", ".github/requirements/caddy.txt",
      "pip install --require-hashes -r .github/requirements/caddy.txt"),
+    ("tests.yml", "scripts", "fp8-convert", ".github/requirements/lock.sh ci-scripts",
+     ".github/requirements/ci-scripts.txt", "-r .github/requirements/ci-scripts.txt"),
     ("tests.yml", "fp8-convert", "psscriptanalyzer", ".github/requirements/lock.sh fp8-convert",
      ".github/requirements/fp8-convert.txt", "-r .github/requirements/fp8-convert.txt"),
-], ids=["mcp-code-exec", "caddy", "fp8-convert"])
+], ids=["mcp-code-exec", "caddy", "ci-scripts", "fp8-convert"])
 def test_ci_checks_drift_then_installs_with_require_hashes(workflow, start, end, lock_sh, lock, install):
     job = _job(workflow, start, end).replace(">-\n", "")
     drift = job.index(lock_sh)
@@ -202,3 +205,31 @@ def test_venv_checker(monkeypatch, capsys, freeze, ok):
     else:
         with pytest.raises(SystemExit):
             mod.main()
+
+
+def _workflow_commands():
+    """(workflow, line) for every line of every workflow that is not a comment."""
+    for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
+        for line in path.read_text(encoding="utf-8").replace("\\\n", " ").splitlines():
+            if not line.lstrip().startswith("#"):
+                yield path.name, line.strip()
+
+
+def test_ci_installs_no_python_package_without_a_version():
+    installs = [(name, line) for name, line in _workflow_commands() if re.search(r"\bpip3? install\b", line)]
+    assert installs
+    for name, line in installs:
+        assert "--require-hashes" in line or re.search(r"install [\w.-]+==[\w.]+$", line), (name, line)
+
+
+def test_ci_checks_the_sha256_of_every_release_it_downloads():
+    commands = list(_workflow_commands())
+    downloads = [(i, name, line) for i, (name, line) in enumerate(commands) if "/releases/download/" in line]
+    assert len(downloads) >= 4
+    for i, name, line in downloads:
+        saved = re.search(r'curl -fsSL -o ("\$RUNNER_TEMP/[\w.-]+")', line)
+        assert saved and "|" not in line, (name, line)
+        path = re.escape(saved.group(1).strip('"'))
+        # the check is the next command: nothing unpacks or runs the file before it
+        check = commands[i + 1][1]
+        assert re.fullmatch(rf'echo "[0-9a-f]{{64}}  {path}" \| sha256sum -c -', check), (name, check)
