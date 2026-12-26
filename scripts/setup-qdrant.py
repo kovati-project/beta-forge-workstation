@@ -11,9 +11,10 @@ Usage: python3 scripts/setup-qdrant.py [--check] [--url URL]
   --url     Qdrant REST URL (default $QDRANT_URL or http://localhost:6333)
 
 Exit: 0 ok, 1 missing (--check), a failed create or a vector-size mismatch,
-      2 usage, 3 Qdrant unreachable
+      2 usage, 3 Qdrant unreachable, at the start or on the way
 """
 import argparse
+import http.client
 import json
 import os
 import sys
@@ -33,8 +34,21 @@ COLLECTIONS = [
 ]
 
 
+class NoAnswer(Exception):
+    """No usable answer: refused, dropped, timed out, or a 200 that isn't JSON."""
+
+
 def request(method, url, body=None, timeout=10):
-    """(status, parsed JSON or None). Raises URLError when unreachable."""
+    """(status, parsed JSON or None). Raises NoAnswer when Qdrant can't be reached."""
+    try:
+        return _request(method, url, body, timeout)
+    except (OSError, http.client.HTTPException) as e:  # URLError is an OSError
+        raise NoAnswer(str(getattr(e, "reason", "") or e) or type(e).__name__) from e
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise NoAnswer("the answer is not JSON") from e
+
+
+def _request(method, url, body, timeout):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={"Content-Type": "application/json"})
@@ -55,7 +69,7 @@ def wait_for_qdrant(base, timeout):
             status, _ = request("GET", f"{base}/collections", timeout=5)
             if status == 200:
                 return True
-        except (urllib.error.URLError, OSError):
+        except NoAnswer:
             pass
         if time.time() >= deadline:
             return False
@@ -85,6 +99,16 @@ def main(argv=None):
         print("Start it with: docker compose -f docker/compose.storage.yml up -d qdrant", file=sys.stderr)
         return 3
 
+    try:
+        return setup_collections(base, args.check)
+    except NoAnswer as e:
+        print(f"ERROR: Qdrant at {base} stopped answering: {e}", file=sys.stderr)
+        print("The collections after the last one listed were not checked. Look at "
+              "`docker logs qdrant`, then run this again: it is safe to repeat.", file=sys.stderr)
+        return 3
+
+
+def setup_collections(base, check):
     rc = 0
     for name, description in COLLECTIONS:
         status, info = request("GET", f"{base}/collections/{name}")
@@ -99,7 +123,7 @@ def main(argv=None):
         elif status != 404:
             print(f"  FAILED   {name}: GET returned {status} {info}")
             rc = 1
-        elif args.check:
+        elif check:
             print(f"  MISSING  {name}")
             rc = 1
         else:
@@ -113,7 +137,7 @@ def main(argv=None):
 
     if rc == 0:
         print("Qdrant collections: OK")
-    elif args.check:
+    elif check:
         print("Qdrant collections: missing or mismatched (run without --check to create)")
     return rc
 
