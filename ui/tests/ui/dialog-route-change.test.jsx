@@ -637,6 +637,48 @@ describe('a backup followed from a second page', () => {
     expect(notices()).toEqual([]);
   });
 
+  // A reload keeps only the tab's storage, so each test starts from that.
+  describe('after a reload', () => {
+    const reloaded = async (job, follow, open = 1) => (await renderPage('/settings', { held: open,
+      overrides: { 'GET /api/backup/job': () => ({ job }), 'GET /api/backup/job/stream': follow.reply } })).api;
+
+    it('is reported when the user who started it leaves, once', async () => {
+      sessionStorage.setItem('backup_started', '1');
+      const follow = held(sse(['✗ Backup failed: disk full']));
+      const api = await reloaded({ status: 'running' }, follow);
+      await go(api, '/operations', { held: 2 });
+      await go(api, '/help', { held: 2 });
+      await follow.release(api);
+      expect(notices()).toEqual(['Backup failed: disk full']);
+      expect(sessionStorage.getItem('backup_started')).toBeNull();
+    });
+
+    it('a run that ended meanwhile is forgotten: the next one may be someone else\'s', async () => {
+      sessionStorage.setItem('backup_started', '1');
+      await reloaded({ status: 'success' }, held(sse([])), 0);
+      expect(sessionStorage.getItem('backup_started')).toBeNull();
+    });
+  });
+
+  it('is remembered for a reload while it runs, and not when the start was refused', async () => {
+    const answers = [sse(['Running scripts/backup.sh', '✗ Backup failed: disk full']), error(409, 'A backup is already running')];
+    const set = vi.spyOn(Storage.prototype, 'setItem');
+    const { api } = await renderPage('/settings', { overrides: { 'POST /api/backup/run': () => answers.shift() } });
+    const marks = () => set.mock.calls.filter(([key]) => key === 'backup_started').length;
+    try {
+      await click(api, button('Run Backup Now'));
+      await answer(api, 'Run backup');
+      const first = marks();
+      expect(first).toBeGreaterThan(0);
+      expect(sessionStorage.getItem('backup_started')).toBeNull(); // it has ended
+      await click(api, button('Run Backup Now'));
+      await answer(api, 'Run backup');
+      expect(marks()).toBe(first);
+    } finally {
+      set.mockRestore();
+    }
+  });
+
   it('is reported once when that page is left as well', async () => {
     const { api, run, follow } = await leftOnce();
     await go(api, '/help', { held: 2 });
