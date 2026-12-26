@@ -204,6 +204,24 @@ def test_a_check_still_waiting_for_ps_does_not_hide_a_known_failure(probe, monke
     assert asyncio.run(go()) == ((False, "the model failed to load"),) * 2
 
 
+@pytest.mark.parametrize("transcription", ["still under way", "timed out"])
+def test_an_unanswered_transcription_does_not_hide_leaked_memory(lm, svc, probe, monkeypatch,
+                                                                 transcription):
+    """A model is listed and leaked memory is the only fault: no failed load."""
+    voice = probe.voice
+    if transcription == "timed out":
+        probe.routes["/v1/audio/transcriptions"] = httpx.ReadTimeout("slow")
+    else:
+        probe.server.loaded, probe.server.load = False, "hang"
+        monkeypatch.setattr(voice, "PROBE_TIMEOUT_SECONDS", 0.05)
+    voice.set_fault("memory", "leaked memory")
+
+    body = _whisper(svc)
+
+    assert body["status"] == "degraded" and body["status_detail"] == "leaked memory"
+    assert len(probe.posts()) == 1 and voice.fault("load") is None
+
+
 def test_slow_transcription_is_not_called_degraded(lm, svc, probe):
     probe.routes["/v1/audio/transcriptions"] = httpx.ReadTimeout("slow")
     assert _whisper(svc)["status"] == "running"

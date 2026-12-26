@@ -588,9 +588,9 @@ async def _check() -> Tuple[Optional[bool], str]:
     else:
         result = await transcription_probe(PROBE_TIMEOUT_SECONDS)
     if result is None or result[0] is None:
-        if fault("load"):  # no new answer: the failure already known stands
-            return False, fault("load")
-        return None, result[1] if result else "whisper transcription probe still under way"
+        # no new answer: a failure already known stands
+        return _known_failure() or (
+            None, result[1] if result else "whisper transcription probe still under way")
     if not result[0] and fault("load"):
         return False, fault("load")
     return result
