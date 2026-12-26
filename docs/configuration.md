@@ -1,19 +1,38 @@
 # Environment settings
 
-Settings of the Loadout Manager and the MCP servers that are not described in
-[`docker/.env.example`](../docker/.env.example). Passwords, keys, ports of
-entry, alert channels, image tags and the access settings are described there
-(access also in [security-api-access.md](security-api-access.md)).
+Environment settings of the Loadout Manager, the MCP servers and the
+[host scripts](#host-scripts) that
+[`docker/.env.example`](../docker/.env.example) does not list as lines to fill
+in (`PIPER_VOICE` is the exception, listed here for loadout-manager). Passwords,
+keys, ports of entry, alert channels, image tags and the access settings are
+described there (access also in
+[security-api-access.md](security-api-access.md)).
 
-## Setting one of these
+## Setting a container variable
 
-**A line in `docker/.env` does not set any variable on this page.** The
+This applies to every section except [Host scripts](#host-scripts).
+
+**A line in `docker/.env` alone does not set any of these variables.** The
 containers do not get `docker/.env` as their environment, and no
 `docker/compose.*.yml` passes these names to the service that reads them (some
 other services get a variable of the same name). The exceptions are in
 [Set by compose](#set-by-compose), where the compose file fixes the value.
 
-To change one, add it under `environment:` of the service in its compose file
+> **Warning: never write a password or token into a compose file.** The compose
+> files are tracked by git. For these secrets, set the key in `docker/.env`,
+> which loadout-manager already reads, and leave compose alone:
+>
+> | Instead of | Set in `docker/.env` |
+> |---|---|
+> | `HF_TOKEN` | `HUGGINGFACE_TOKEN` |
+> | `MINIO_SECRET_KEY` | `MINIO_ROOT_PASSWORD` |
+> | `POSTGRES_PASSWORD` | `POSTGRES_ADMIN_PASSWORD` |
+>
+> If an override really is needed, add `- NAME=${NAME:-}` (with the variable's
+> name for `NAME`) under `environment:` and put the value in `docker/.env`.
+> Never put the value itself in the compose file.
+
+To change one that is not a secret, add it under `environment:` of the service in its compose file
 and recreate the container:
 
 ```bash
@@ -25,7 +44,8 @@ docker compose -f docker/compose.agentic.yml --profile code-exec up -d mcp-code-
 
 That is a local change in the checkout: `git pull` refuses to overwrite it when
 the file changes upstream. Values are read when the process starts, unless the
-table says otherwise.
+table says otherwise. A number that cannot be read is ignored and the default is
+used, unless the row says otherwise.
 
 ## Loadout assistant
 
@@ -50,7 +70,7 @@ anything is saved and for a new config that leaves the field out. See
 | `WHISPER_VRAM_GB` | GiB the activation check adds on whisper's GPU | `2.0` | number above 0 |
 | `LOADOUT_GPU_COUNT` | GPUs a custom loadout may use | `4` | whole number |
 | `LOADOUT_GPU_VRAM_GB` | GiB per GPU, the limit for a custom loadout's VRAM figure | `24` | number |
-| `LOADOUT_GPU_SLOTS` | GPU slots the Monitor page shows while the GPUs cannot be read | `4` | whole number |
+| `LOADOUT_GPU_SLOTS` | GPU slots the Monitor page shows while the GPUs cannot be read | `4` | whole number. Anything else makes `GET /api/metrics/gpu` fail while the GPUs cannot be read |
 | `LOADOUT_GPU_TELEMETRY_TTL` | Seconds one GPU reading is reused | `1.5` | number; `0` turns the cache off |
 
 ## API, logs, alerts and voice
@@ -79,8 +99,8 @@ anything is saved and for a new config that leaves the field out. See
 
 | Name | What it does | Default | Valid values |
 |---|---|---|---|
-| `CODE_EXEC_MAX_TIMEOUT` | Longest run time, in seconds, a tool call may ask for | `30` | whole number |
-| `CODE_EXEC_MAX_OUTPUT_BYTES` | Bytes kept of each of stdout and stderr | `65536` | whole number |
+| `CODE_EXEC_MAX_TIMEOUT` | Longest run time, in seconds, a tool call may ask for | `30` | whole number. Anything else stops the start, and the container keeps restarting |
+| `CODE_EXEC_MAX_OUTPUT_BYTES` | Bytes kept of each of stdout and stderr | `65536` | whole number. Anything else stops the start, and the container keeps restarting |
 
 ## Service addresses
 
@@ -127,6 +147,40 @@ when the container is recreated. Changing one does not move the existing file.
 | `ALERTMANAGER_CONFIG` | live Alertmanager config; Alertmanager has to read the same file | `/data/loadout-manager/alertmanager/alertmanager.yml` |
 | `LOADOUT_MODELS_ROOT` | models the Models tab scans | `/data/models` |
 | `LOADOUT_CHECKPOINTS_ROOT` | checkpoints it scans | `/data/checkpoints` |
+
+## Host scripts
+
+`scripts/start-all.sh`, `update.sh`, `update-system.sh` and the other scripts
+that source `scripts/lib/loadout-state.sh` run on the host. They take these from
+the environment only: export them in the shell that runs the script (with
+`sudo`, write `sudo NAME=value bash scripts/...`). A line in `docker/.env` or in
+a compose file does not set them, and a systemd unit does not see your shell's
+exports.
+
+| Name | What it does | Default | Valid values |
+|---|---|---|---|
+| `LOADOUT_API` | Address of the Loadout Manager API | `http://localhost:8800` | base URL |
+| `LOADOUT_STATE_FILE` | State file read while the API does not answer | `/data/loadout-manager/state.json` | a path on the host |
+| `LOADOUT_STOP_WAIT` | Seconds to wait for a stop of the loadout to finish | `420` | whole number |
+| `LOADOUT_PROFILES_FILE` | Profiles file used to see which GPUs a loadout takes | `loadout-manager/profiles.yaml` in the checkout | a path on the host |
+| `LOADOUT_RESUME_FILE` | Records the loadout to start again after a reboot | `.resume-loadout` in the checkout's `scripts/` folder | a path on the host, the same for the script that writes it and `start-all.sh` |
+
+**The state file has two names.** The container writes `LOADOUT_STATE_PATH`
+([File locations](#file-locations)); the host scripts read `LOADOUT_STATE_FILE`.
+If you move the file, change both.
+
+`LOADOUT_API_KEY` and `LOADOUT_SWITCH_WAIT` are described in
+[`docker/.env.example`](../docker/.env.example).
+
+## Internal
+
+Read by the code, but not meant to be changed:
+
+| Name | Default | Why leave it |
+|---|---|---|
+| `MCP_PORT` (`mcp-code-exec`) | `3102` | the port is also fixed in loadout-manager and in `MCP_ALLOWED_HOSTS` |
+| `BACKUP_HELPER_IMAGE` | `loadout-manager:latest` | the image the backup API runs `scripts/backup.sh` in; it has to hold what that script needs |
+| `SYSTEMD_UNIT_DIR` | `/etc/systemd/system` | where the backup API looks for the timer unit; `scripts/install-backup-timer.sh` decides where that is |
 
 ## Set by compose
 
