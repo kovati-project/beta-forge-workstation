@@ -203,8 +203,8 @@ describe('Admin deletes', () => {
 
     await press(del);
     await press(button(dialogNamed('Delete user "guest"?'), 'Delete'));
-    expect(del.disabled).toBe(true);
-    await press(del);                       // disabled: nothing happens
+    expect(buttonState(del)).toBe('busy');
+    await press(del);                       // busy: nothing happens
     expect(within(document.body).queryByRole('dialog')).toBeNull();
     held.release();
     await settle(api);

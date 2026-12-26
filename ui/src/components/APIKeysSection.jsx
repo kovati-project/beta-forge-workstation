@@ -186,7 +186,7 @@ export function APIKeysSection() {
               placeholder="e.g., laptop-kasemo"
               value={newKeyName}
               onChange={(e) => setNewKeyName(e.target.value)}
-              disabled={creating}
+              readOnly={creating}
             />
           </div>
 
