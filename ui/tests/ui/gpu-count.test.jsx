@@ -89,7 +89,7 @@ describe('Monitor', () => {
 
   it.each([
     // the API's own answer then has four empty slots, whatever the host has
-    ['NVML cannot be read', () => d.metricsGpuNvmlDown(), /NVML could not be initialised/],
+    ['NVML cannot be read', () => d.metricsGpuNvmlDown(), /driver and library versions do not match/],
     ['the request fails', () => { throw new TypeError('Failed to fetch'); }, /Could not reach \/api\/metrics\/gpu/],
   ])('says so, and names no GPU, when %s', async (_, answer, why) => {
     const { container } = await renderPage('/monitor', {

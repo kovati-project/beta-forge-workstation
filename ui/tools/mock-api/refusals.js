@@ -61,6 +61,14 @@ export function checkLimits(req) {
   return null;
 }
 
+// api/traces.py _NO_SUCH_FILTER: an empty value asks for no filter.
+export function checkTraceFilters(req) {
+  if (req.method !== 'GET' || req.path !== '/api/traces') return null;
+  if (!req.query.get('model') && !req.query.get('status')) return null;
+  return error(400, "The model and status filters are not supported: Langfuse's traces have neither. "
+    + 'Filter with name=<the exact trace name> instead.');
+}
+
 // ── roles (api/access.py check_admin) ───────────────────────────────────────
 
 export const ADMIN_GROUP = 'authentik Admins';
