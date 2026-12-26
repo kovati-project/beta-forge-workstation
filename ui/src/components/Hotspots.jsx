@@ -22,6 +22,8 @@ function tempVariant(t) {
   return 'green';
 }
 
+const powerLimit = (g) => (g.power_limit_w > 0 ? g.power_limit_w : null);
+
 // GPUVRAMCritical fires below 1 GiB free.
 function vramVariant(used, total) {
   return total - used < 1 ? 'red' : 'cyan';
@@ -34,7 +36,7 @@ function Cell({ label, children, pct, variant }) {
         <span className="hs-cell-label">{label}</span>
         <span className="hs-cell-value">{children}</span>
       </div>
-      <VBar pct={pct} variant={variant} />
+      {pct !== null && <VBar pct={pct} variant={variant} />}
     </div>
   );
 }
@@ -50,6 +52,14 @@ function GpuRows({ gpu }) {
       />
     );
   }
+  // One figure for the note when every card has the same limit, else each cell says its own.
+  const limits = GPU_IDS.map((i) => gpu[`GPU${i}`])
+    .filter((g) => g && g.temp !== null && g.temp !== undefined)
+    .map(powerLimit);
+  const commonLimit = limits.every((l) => l === limits[0]) ? limits[0] ?? null : null;
+  let powerNote = 'no power bar (the driver reports no power limit)';
+  if (commonLimit !== null) powerNote = `power against the ${commonLimit} W limit`;
+  else if (limits.some((l) => l !== null)) powerNote = "power against each GPU's own limit";
   return (
     <div className="hs-gpus">
       {GPU_IDS.map((i) => {
@@ -63,12 +73,14 @@ function GpuRows({ gpu }) {
           );
         }
         const vramPct = g.vram_total_gb ? (g.vram_used_gb / g.vram_total_gb) * 100 : 0;
+        const limit = powerLimit(g);
+        const powerPct = limit !== null && typeof g.power_w === 'number' ? (g.power_w / limit) * 100 : null;
         return (
           <div key={i} className="hs-gpu">
             <div className="hs-gpu-name">GPU {i}</div>
             <Cell label="Temp" pct={g.temp} variant={tempVariant(g.temp)}>{g.temp}°C</Cell>
-            <Cell label="Power" pct={((g.power_w ?? 0) / GPU_LIMITS.powerLimit) * 100} variant="cyan">
-              {g.power_w ?? '—'} W
+            <Cell label="Power" pct={powerPct} variant="cyan">
+              {g.power_w ?? '—'}{commonLimit === null && limit !== null && ` / ${limit}`} W
             </Cell>
             <Cell label="Util" pct={g.utilization ?? 0} variant="cyan">{g.utilization ?? '—'}%</Cell>
             <Cell label="VRAM" pct={vramPct} variant={vramVariant(g.vram_used_gb, g.vram_total_gb)}>
@@ -79,7 +91,7 @@ function GpuRows({ gpu }) {
       })}
       <div className="hs-note">
         Bars: temperature in °C (amber above {GPU_LIMITS.tempWarn}, red above {GPU_LIMITS.tempCrit}),
-        power against the {GPU_LIMITS.powerLimit} W limit, util and VRAM in percent (VRAM red under 1 GiB free).
+        {powerNote}, util and VRAM in percent (VRAM red under 1 GiB free).
       </div>
     </div>
   );
