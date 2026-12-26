@@ -128,15 +128,6 @@ wait_http() {   # <url>
     return 1
 }
 
-# searxng has no compose healthcheck; every other long-running service does
-wait_up() {   # <container>
-    if [ "$1" = searxng ]; then
-        wait_http http://127.0.0.1:8080/healthz
-    else
-        wait_healthy "$1"
-    fi
-}
-
 read_only_root() {   # <container>
     [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$1")" = true ]
 }
@@ -209,7 +200,7 @@ for entry in "${LONG_RUNNING[@]}"; do
     read -r file service container <<< "$entry"
     echo "--- $container"
     echo "      writable: $(writable "$container")"
-    check "$container: up" wait_up "$container"
+    check "$container: up" wait_healthy "$container"
     check "$container: root filesystem is read-only" read_only_root "$container"
     check "$container: a write to / fails" root_write_fails "$container"
 done
@@ -428,7 +419,7 @@ for entry in "${LONG_RUNNING[@]}"; do
 done
 for entry in "${LONG_RUNNING[@]}"; do
     read -r file service container <<< "$entry"
-    check "$container: up again" wait_up "$container"
+    check "$container: up again" wait_healthy "$container"
 done
 for entry in "${PG[@]}"; do
     read -r container user db <<< "$entry"
