@@ -6,5 +6,4 @@
   and Hotspots' top containers. Only labels changed: the field names (`ram_used_gb`,
   `ram_total_gb`, `storage_used_tb`, `memory_mb`) stay and are now documented as binary
   (`tests/test_system_metrics_units.py` pins the divisors). Figures that are decimal
-  (`/ 1e9`: the setup wizard's hardware step, Operations' disk health, model sizes) still
-  say GB.
+  (`/ 1e9`: Operations' disk health, model sizes) still say GB.
