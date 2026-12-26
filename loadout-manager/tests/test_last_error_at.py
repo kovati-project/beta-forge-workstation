@@ -13,10 +13,8 @@ import pytest
 def _said(lm):
     status = lm.client.get("/status").json()
     event = lm.main._state_event()
-    assistant = lm.main._AssistantOps().status()
-    for other in (event, assistant):
-        assert (other["last_error"], other["last_error_at"]) == \
-            (status["last_error"], status["last_error_at"])
+    assert (event["last_error"], event["last_error_at"]) == \
+        (status["last_error"], status["last_error_at"])
     return status["last_error"], status["last_error_at"]
 
 
@@ -68,13 +66,21 @@ async def test_a_switch_that_cannot_finish_has_a_time(lm, main_module, monkeypat
 
 
 @pytest.mark.parametrize("next_action", ["activate", "stop"])
-def test_the_next_switch_or_stop_clears_it(lm, next_action):
+def test_the_next_switch_or_stop_clears_it(lm, monkeypatch, next_action):
     main = lm.main
     main._set_last_error("Stop failed: earlier")
+    stop, during = main.switch_steps.stop_all_services, []
+
+    async def stop_all_services(*args, **kwargs):
+        during.append((main.state["last_error"], main.state["last_error_at"]))
+        return await stop(*args, **kwargs)
+
+    monkeypatch.setattr(main.switch_steps, "stop_all_services", stop_all_services)
     if next_action == "activate":
         assert lm.activate("idle").status_code == 200
     else:
         assert lm.client.post("/stop").status_code == 200
+    assert during and set(during) == {(None, None)}     # when it begins, not only at its end
     assert _said(lm) == (None, None)
 
 

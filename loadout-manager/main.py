@@ -1478,7 +1478,6 @@ class _AssistantOps:
             "skipped_services": [e["service"] for e in
                                  skipped_now(running, now["skipped_services"])],
             "last_error": self._outbound(now["last_error"]),
-            "last_error_at": now["last_error_at"],
             "gpus": [{"index": g["index"], "vram_free_gb": g.get("vram_free_gb"),
                       "vram_total_gb": g.get("vram_total_gb")} for g in telemetry["gpus"]],
             "gpu_telemetry_available": telemetry["available"],
