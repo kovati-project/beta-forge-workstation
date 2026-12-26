@@ -15,8 +15,8 @@ export function HelpResources() {
           <p><strong>Installed</strong> shows the vLLM side of the workstation:</p>
           <ul>
             <li><strong>Active slots</strong> — the model each vLLM server is set to, with a <strong>Restart Service</strong> button</li>
-            <li><strong>Ready for vLLM</strong> — the Hugging Face format models in <span className="help-code">/data/models/vllm/</span>; load one into a slot from here</li>
-            <li><strong>Local models</strong> — models and checkpoints found under <span className="help-code">/data/models/</span> and <span className="help-code">/data/checkpoints/</span>; a Hugging Face format folder can be registered for vLLM, which links it without copying</li>
+            <li><strong>Ready for vLLM</strong> — the Hugging Face format models in <span className="help-code">/data/models/vllm/</span>; load one into a slot from here. Loading only sets the slot: a vLLM server that is already running keeps its model until you press <strong>Restart Service</strong>, or stop the loadout and activate it again</li>
+            <li><strong>Local models</strong> — models and checkpoints found under <span className="help-code">/data/models/</span> and <span className="help-code">/data/checkpoints/</span>; a Hugging Face format folder can be registered for vLLM, which links it without copying. vLLM cannot load a model linked from outside <span className="help-code">/data/models/vllm/</span>; the page says what to do after you register</li>
           </ul>
           <p><strong>Browse Hugging Face</strong> searches and downloads models. A finished model cannot be exported or deleted from this page.</p>
           <p>A download that was cancelled, failed or cut off is listed under <strong>Incomplete downloads</strong> on the Models page. <strong>Resume</strong> continues it from the same Hugging Face repo; <strong>Delete</strong> removes its files (not while a slot points at it). Downloading under the name of a finished model asks before replacing it.</p>

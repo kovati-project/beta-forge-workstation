@@ -3,9 +3,10 @@ import { getVllmLocalModels, activateVllmModel } from '../../utils/resourcesAPI'
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
 import { useDialogs } from '../../hooks/useDialogs';
+import { useApp } from '../../context/useApp';
 import { Unavailable } from '../Unavailable';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
-import { SLOT_LABELS } from '../../utils/models';
+import { SLOT_LABELS, SLOT_TO_SERVICE } from '../../utils/models';
 import { VllmSlotsTable } from './VllmSlotsTable';
 import { IncompleteDownloads } from './IncompleteDownloads';
 import { DownloadByRepoForm } from './DownloadByRepoForm';
@@ -18,6 +19,8 @@ export function VllmModelsSection({ refreshKey, dl }) {
   const [loadTarget, setLoadTarget]   = useState({});     // { modelName: slotKey }
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [loadingModel, setLoadingModel] = useState(null); // model being loaded (#288)
+  const [loaded, setLoaded]           = useState(null);   // the last successful Load
+  const { state } = useApp();
   const { confirm, notifyIfGone } = useDialogs();
 
   const failed = useDeliveredFailure(); // the list, read again after an action
@@ -62,11 +65,11 @@ export function VllmModelsSection({ refreshKey, dl }) {
   const handleLoad = async (modelName) => {
     const slot = loadTarget[modelName] || 'pair-a';
     const current = vllmData?.slots?.[slot];
-    // Replacing what a slot serves cuts off whoever is using it (#288).
+    // Ask before a slot's model is replaced (#288).
     if (current && current !== modelName
         && !(await confirm({
           title: `Replace ${current}?`,
-          message: `${SLOT_LABELS[slot] || slot} is serving ${current}. Replace it with ${modelName}?`,
+          message: `${SLOT_LABELS[slot] || slot} is set to ${current}. Replace it with ${modelName}?`,
           confirmLabel: 'Replace',
         }))) {
       return;
@@ -74,8 +77,10 @@ export function VllmModelsSection({ refreshKey, dl }) {
     setActivating(slot);
     setLoadingModel(modelName);
     setLoadError(null);
+    setLoaded(null);
     try {
       await activateVllmModel(slot, modelName);
+      setLoaded({ slot, model: modelName, lastSwitched: state.lastSwitched });
       await loadVllm(true);
     } catch (e) {
       const message = `${modelName} → ${SLOT_LABELS[slot] || slot}: ${e.message}`;
@@ -86,6 +91,20 @@ export function VllmModelsSection({ refreshKey, dl }) {
       setLoadingModel(null);
     }
   };
+
+  // Load only repoints the slot link, which vLLM reads when it starts. A later
+  // switch has recreated the containers, so there is nothing left to say.
+  let loadedText = null;
+  let serving = false;
+  if (loaded && loaded.lastSwitched === state.lastSwitched) {
+    const service = SLOT_TO_SERVICE[loaded.slot];
+    serving = !state.switching && !state.statusError && state.runningServices.includes(service)
+      && ['running', 'degraded'].includes(state.services[service]?.status);
+    loadedText = `${SLOT_LABELS[loaded.slot]} is now set to ${loaded.model}. ` + (serving
+      ? `${service} is running and keeps the model it started with until it restarts. `
+        + 'To switch it now, press Restart Service under Active Slots.'
+      : `It is used the next time a loadout with ${service} is activated.`);
+  }
 
   const listNotice = vllmError && (
     <Unavailable key={failed.key('vllm')} role={failed.role('vllm')} what="vLLM models" reason={vllmError} />
@@ -102,11 +121,13 @@ export function VllmModelsSection({ refreshKey, dl }) {
       {!inRegion && listNotice}
       {!vllmData ? (!vllmError && <div className="loading">Loading models…</div>) : (
       <>
-      <VllmSlotsTable vllmData={vllmData} />
+      <VllmSlotsTable vllmData={vllmData}
+        onRestart={(slot) => setLoaded((l) => (l?.slot === slot ? null : l))} />
 
       {/* In /data/models/vllm: downloaded or registered */}
       <div className="vllm-subsection-label">Ready for vLLM</div>
       {loadError && <div className="error-message" role="alert">Load failed: {loadError}</div>}
+      <LiveStatus className={serving ? 'warning-banner' : 'local-note'}>{loadedText}</LiveStatus>
       <table className="models-table">
         <thead>
           <tr>
