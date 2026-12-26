@@ -7,7 +7,7 @@ import './TextLoRA1Dataset.css';
 
 const DATASET_DIR = '/data/training/text/formatted';
 
-// List items carry name/size/is_dir/modified, not a path.
+// List items carry name/size/is_dir/modified (seconds since 1970), not a path.
 const filePath = (file) => `${DATASET_DIR}/${file.name}`;
 
 export function TextLoRA1Dataset({ onNext, initialValue }) {
@@ -171,7 +171,7 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
                         {file.name}
                       </button>
                     </td>
-                    <td>{file.modified || '—'}</td>
+                    <td>{file.modified ? new Date(file.modified * 1000).toLocaleString() : '—'}</td>
                   </tr>
                 ))}
               </tbody>
