@@ -291,7 +291,13 @@ containers as `RECREATE`: `update.sh` leaves those alone, step 8 does them. Expe
 - any `jupyterlab`, `kohya` or `unsloth` container: GPU services, left alone.
 
 Its list of keys missing from `docker/.env` and its owner accounts section are for
-information. **STOP** on `MISMATCH`, `STALE` or `UNFINISHED WRITE`.
+information. **STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE` or `NOT-CHECKED` (a compose
+file does not render, or `docker ps` failed: the check prints the command that shows why, and
+its error can quote secrets, so do not paste it). The expected exit 1 hides these, so look for
+the words.
+A `$TARGET` without that check (`grep -c NOT-CHECKED scripts/predeploy-check.sh` prints `0`)
+never prints `NOT-CHECKED`, here or in later steps: **STOP** instead on a
+`warning: ... does not render` line, or on an empty or cut-off table.
 For `UNFINISHED WRITE`, follow
 [A `docker/.env` Write Did Not Finish](../troubleshooting-runbook.md#a-dockerenv-write-did-not-finish).
 
@@ -827,7 +833,9 @@ cd /home/kasemo/share/src/beta-workstation
 **Recreate**, one block at a time. Go on only after its `ok` line. Otherwise **STOP** and read
 `docker logs <container>`. If `up -d` failed after the `docker stop`,
 `docker start <container>` brings the old container back, as long as it has not been replaced
-yet.
+yet (if it has, this starts the new one). If there is no such container, it was removed; its
+data is kept outside it. Fix the error, then run the block again from its `docker compose`
+line, without the `docker stop`.
 
 ```bash
 healthy() {
@@ -952,6 +960,9 @@ bash scripts/predeploy-check.sh
 Expect `back on 5ab203c...`. The check then still shows `RECREATE` for `authentik` and
 `authentik-worker` (next point), `openhands` (override file) and the vLLM
 containers (with or without step 8), which makes it exit 1; and `alertmanager-init-permissions` as `NOT-IN-REPO`.
+This is the `5ab203c` script, which does not fail on what it cannot check, so look: there must
+be no `warning: ... does not render` line, and the table must list the containers you expect
+(an empty or cut-off table means `docker ps` or a render failed).
 
 - **Authentik stays on the new container on purpose.** It is the same build under another
   image name. The old name now holds an image for another processor type, so going back could

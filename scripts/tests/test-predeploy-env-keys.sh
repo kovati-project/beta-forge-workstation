@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The "Keys in docker/.env.example missing" section of scripts/predeploy-check.sh.
+# scripts/predeploy-check.sh: the "Keys in docker/.env.example missing" section, the
+# container table and the exit status when something cannot be checked.
 # Runs the real script from a scratch copy of the repo layout with a stub `docker`
-# (no containers) and a stub `sort` whose order differs from comm's unless LC_ALL=C.
+# (no containers unless a case lists some) and a stub `sort` whose order differs from comm's unless LC_ALL=C.
 # That is what a host whose sort and comm disagree about the locale does: comm
 # failed with "input is not in sorted order" and the script stopped with no list.
 #
@@ -26,7 +27,19 @@ cat > "$TMP/bin/sort" <<EOF
 exec "$real_sort" -r "\$@"
 EOF
 chmod +x "$TMP/bin/docker" "$TMP/bin/sort"
-run() { out="$(env -u LC_ALL PATH="$TMP/bin:$PATH" bash "$TMP/repo/scripts/predeploy-check.sh" 2>&1)"; rc=$?; }
+# The script runs with PATH set to the stub dir alone: the tools it needs are linked
+# there, and anything that would reach the host is a stub that fails.
+for c in bash sh env cat cmp dirname basename sed grep find head mktemp mv rm tr wc printenv comm awk python3 id stat; do
+    ln -s "$(command -v "$c")" "$TMP/bin/$c"
+done
+guard() { printf '#!/bin/sh\nexit 127\n' > "$TMP/bin/$1"; chmod +x "$TMP/bin/$1"; }
+HOST_CMDS="sudo curl wget gpg apt apt-get systemctl mc ssh nvidia-smi"
+for c in $HOST_CMDS; do guard "$c"; done
+for c in docker $HOST_CMDS; do
+    [[ -x "$TMP/bin/$c" && "$(PATH="$TMP/bin" command -v "$c")" == "$TMP/bin/$c" ]] \
+        || { echo "ABORT: $c does not resolve to its stub" >&2; exit 1; }
+done
+run() { out="$(env -u LC_ALL PATH="$TMP/bin" bash "$TMP/repo/scripts/predeploy-check.sh" 2>&1)"; rc=$?; }
 
 printf 'ZED=1\nMCP_A=1\n' > "$TMP/repo/docker/.env"
 run
@@ -79,7 +92,7 @@ check "owners: names the runbook"      'grep -q "fix: docs/troubleshooting-runbo
 printf '#!/bin/sh\ncase "$*" in *schedule) ;; *) echo ;; esac\nprintf 000\nexit 7\n' > "$TMP/bin/curl"
 run
 check "owners: unreachable apps do not end the list" '[ "$rc" = 0 ] && [ "$(grep -c "^  unknown .*: cannot tell.*HTTP 000" <<<"$out")" = 4 ]'
-mv "$TMP/docker.keep" "$TMP/bin/docker"; rm "$TMP/bin/curl"
+mv "$TMP/docker.keep" "$TMP/bin/docker"; guard curl
 
 # A value that is not valid UTF-8 does not end up in the key's name under a UTF-8 locale.
 printf 'ZED=fake\xff\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
@@ -134,7 +147,7 @@ case "\$*" in
 esac
 exit 0
 STUB
-ls_run() { out="$(env -u LC_ALL -u DISABLED_SERVICES PATH="$TMP/bin:$PATH" bash "$TMP/repo/scripts/predeploy-check.sh" "$@" 2>&1)"; rc=$?; }
+ls_run() { out="$(env -u LC_ALL -u DISABLED_SERVICES PATH="$TMP/bin" bash "$TMP/repo/scripts/predeploy-check.sh" "$@" 2>&1)"; rc=$?; }
 printf 'ZED=1\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
 ls_run
 check "label-studio enabled, config changed: RECREATE" 'grep -qE "^RECREATE +label-studio " <<<"$out"'
@@ -162,7 +175,72 @@ STUB_STATE=exited STUB_PROJECT=docker ls_run
 check "disabled, stopped, another project: disabled, exit 0" '[ "$rc" = 0 ] && grep -qE "^disabled +label-studio +docker " <<<"$out"'
 mv "$TMP/docker.keep" "$TMP/bin/docker"
 
-out="$(PATH="$TMP/bin:$PATH" bash "$TMP/repo/scripts/predeploy-check.sh" --help 2>&1)"
+# What cannot be checked fails the check: the deploy runbooks rely on the exit status.
+# STUB_BROKEN / STUB_BAD_JSON / STUB_BAD_HASH name a compose file whose `config` call
+# fails (with a value on stderr, as compose can quote one), STUB_PS_FAIL fails `ps`.
+cp "$TMP/bin/docker" "$TMP/docker.keep"
+cat > "$TMP/bin/docker" <<STUB
+#!/bin/sh
+boom() { echo "invalid interpolation: fake-secret-v12" >&2; exit 15; }
+file=none
+for a; do case "\$a" in */compose.*.yml) file=\${a##*/} ;; esac; done
+case "\$*" in
+  *"config --services"*)
+    [ "\$file" != "\${STUB_BROKEN:-}" ] || boom
+    case "\$file" in compose.auth.yml|compose.storage.yml) echo postgres ;; esac ;;
+  *"config --format json"*)
+    [ "\$file" != "\${STUB_BAD_JSON:-}" ] || boom
+    case "\$file" in
+      compose.auth.yml) echo '{"name":"ai-auth"}' ;;
+      compose.storage.yml) echo '{"name":"ai-storage"}' ;;
+      *) echo '{}' ;;
+    esac ;;
+  *"config --hash"*)
+    [ "\$file" != "\${STUB_BAD_HASH:-}" ] || boom
+    echo "postgres same-hash" ;;
+  "ps -a --format"*)
+    [ -z "\${STUB_PS_FAIL:-}" ] || { echo "permission denied on the docker socket" >&2; exit 1; }
+    echo "authentik-postgres|ai-auth|postgres|$TMP/repo/docker|same-hash|running"
+    echo "postgres|ai-storage|postgres|$TMP/repo/docker|same-hash|running" ;;
+esac
+exit 0
+STUB
+printf 'ZED=1\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
+ls_run --all
+check "all render: exit 0"           '[ "$rc" = 0 ]'
+check "all render: both unchanged"   '[ "$(grep -cE "^unchanged " <<<"$out")" = 2 ]'
+check "all render: nothing unchecked" '! grep -q "NOT-CHECKED" <<<"$out"'
+for broken in STUB_BROKEN STUB_BAD_JSON; do
+    export "$broken=compose.auth.yml"
+    ls_run --all
+    unset "$broken"
+    check "$broken: exit 1"                  '[ "$rc" = 1 ]'
+    check "$broken: names the file"          'grep -q "^NOT-CHECKED: docker/compose.auth.yml does not render" <<<"$out"'
+    check "$broken: says how to see why"     'grep -q "see why: docker compose .*compose.auth.yml.*config --quiet" <<<"$out"'
+    check "$broken: its container unchecked" 'grep -qE "^NOT-CHECKED +authentik-postgres .*compose.auth.yml" <<<"$out"'
+    check "$broken: no false MISMATCH"       '! grep -q "MISMATCH" <<<"$out"'
+    check "$broken: others still compared"   'grep -qE "^unchanged +postgres " <<<"$out"'
+    check "$broken: the report goes on"      'grep -q "^Owner accounts" <<<"$out"'
+    check "$broken: no value printed"        '! grep -q "fake-secret" <<<"$out"'
+done
+# A broken file with no container of its own still fails the check.
+STUB_BROKEN=compose.training.yml ls_run --all
+check "file without containers: exit 1"      '[ "$rc" = 1 ]'
+check "file without containers: named"       'grep -q "^NOT-CHECKED: docker/compose.training.yml does not render" <<<"$out"'
+check "file without containers: rest as is"  '[ "$(grep -cE "^unchanged " <<<"$out")" = 2 ]'
+STUB_BAD_HASH=compose.auth.yml ls_run --all
+check "hash fails: exit 1"            '[ "$rc" = 1 ]'
+check "hash fails: names the file"    'grep -qE "^NOT-CHECKED +authentik-postgres +ai-auth +compose.auth.yml does not render" <<<"$out"'
+check "hash fails: others compared"   'grep -qE "^unchanged +postgres " <<<"$out"'
+check "hash fails: no value printed"  '! grep -q "fake-secret" <<<"$out"'
+STUB_PS_FAIL=1 ls_run
+check "docker ps fails: exit 1"        '[ "$rc" = 1 ]'
+check "docker ps fails: says so"       'grep -q "^NOT-CHECKED: cannot list containers" <<<"$out"'
+check "docker ps fails: report goes on" 'grep -q "^Owner accounts" <<<"$out"'
+check "no tool missing from the stub dir" '! grep -q "command not found" <<<"$out"'
+mv "$TMP/docker.keep" "$TMP/bin/docker"
+
+out="$(PATH="$TMP/bin" bash "$TMP/repo/scripts/predeploy-check.sh" --help 2>&1)"
 check "--help: the whole header" 'grep -q "also list unchanged containers" <<<"$out" && ! grep -q "set -euo" <<<"$out"'
 
 echo "$PASS passed, $FAIL failed"

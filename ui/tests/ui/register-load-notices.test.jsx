@@ -52,7 +52,9 @@ const load = async (api, slot, model = 'qwen3.8-27b') => {
 };
 const EXPLAINED = 'A vLLM server that is already running keeps its model until it restarts; one that '
   + 'is not running reads the slot when it starts. To restart a running one, use Restart Service '
-  + 'under Active Slots, or stop its loadout and activate it again.';
+  + 'under Active Slots, or stop its loadout and activate it again. The model name clients ask '
+  + 'for does not change: each server keeps the one set in docker/compose.inference.yml. At '
+  + 'https://ai.local/v1, kovati-chat also reaches the active loadout\'s chat model.';
 const WAS_SET = / was set to /;
 const lines = () => [...(status(WAS_SET)?.children ?? [])].map((n) => n.textContent);
 const restart = async (api, service) => {

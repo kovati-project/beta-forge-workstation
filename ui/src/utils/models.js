@@ -1,3 +1,6 @@
+export const distinctWarnings = (models) =>
+  [...new Set((models || []).map((m) => m.warning).filter(Boolean))];
+
 export const SLOT_LABELS = {
   'pair-a': 'Pair A',
   'pair-b': 'Pair B',
