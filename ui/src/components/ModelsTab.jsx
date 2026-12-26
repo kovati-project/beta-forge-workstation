@@ -4,6 +4,7 @@ import { useVllmDownload } from '../hooks/useVllmDownload';
 import { VllmModelsSection } from './models/VllmModelsSection';
 import { LocalModelsSection } from './models/LocalModelsSection';
 import { HfBrowseSection } from './models/HfBrowseSection';
+import { DownloadAnnouncement } from './models/DownloadStatus';
 import './ModelsTab.css';
 
 // Ollama was removed: every model is a vLLM checkpoint under /data/models/vllm,
@@ -43,6 +44,7 @@ export function ModelsTab() {
           <HfBrowseSection dl={dl} />
         )}
       </TabPanel>
+      <DownloadAnnouncement dl={dl} />
     </div>
   );
 }

@@ -3,3 +3,5 @@
   instead of the whole panel being replaced by the error.
 - Training: after Continue, Next or Back the keyboard focus is on the new step's heading, instead
   of being lost at the top of the page.
+- Resources > Models: a screen reader is told when a download finishes, is cancelled or
+  fails. Progress is not read out, nor a download that had ended before the page was opened.
