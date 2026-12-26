@@ -98,9 +98,9 @@ Step state is local to the component (`useState`). Validation must pass before a
 └──────────────────────────────────────────────────────────┘
 ```
 
-**Upload mode:** `<input type="file" accept=".jsonl">` + drag-drop zone. On file select, parse first 3 rows client-side for preview (JSONL → JSON.parse per line). Show record count. **[Changed]** the file is checked and previewed in the browser but not uploaded (no upload route); the page says to copy it to `/data/training/text/formatted/` and pick it under Browse. No record count. `ui/src/components/TextLoRA1Dataset.jsx`
+**Upload mode:** `<input type="file" accept=".jsonl">` + drag-drop zone. On file select, parse first 3 rows client-side for preview (JSONL → JSON.parse per line). Show record count. **[Changed]** the file is checked and previewed in the browser but not uploaded (no upload route; the tab reads "Check a local .jsonl file", with no drag-drop); the page says to copy it to `/data/datasets/text/formatted/`, which the Axolotl container mounts, and pick it under Browse. No record count. `ui/src/components/TextLoRA1Dataset.jsx`
 
-**Browse mode:** `GET /api/storage/buckets/training/text/formatted` → file list table. Click to select. Preview fetched from `GET /api/storage/preview?path={path}&n=3`. **[Changed]** lists the host directory with `GET /api/storage/list?path=/data/training/text/formatted` (no per-bucket route); the preview route is **[Built]** as planned. No Records column: the listing gives no record count. `ui/src/components/TextLoRA1Dataset.jsx`
+**Browse mode:** `GET /api/storage/buckets/training/text/formatted` → file list table. Click to select. Preview fetched from `GET /api/storage/preview?path={path}&n=3`. **[Changed]** lists the host directory with `GET /api/storage/list?path=/data/datasets/text/formatted` (no per-bucket route); the preview route is **[Built]** as planned. No Records column: the listing gives no record count. `ui/src/components/TextLoRA1Dataset.jsx`
 
 **Validation:** File must be valid JSONL with `instruction`, `input`, `output` keys. Show inline error if malformed. **[Built]** `ui/src/utils/alpaca.js` (first 3 rows of an uploaded file)
 
@@ -126,7 +126,7 @@ Step state is local to the component (`useState`). Validation must pass before a
 
 Model list populated from `GET /api/models` (merged Ollama + vLLM + MinIO checkpoints). **[Changed]** a fixed list, `BASE_MODELS_TEXT` in `ui/src/utils/trainingConfig.js`; there is no `GET /api/models`, and Ollama was replaced by vLLM (PR #115).
 
-VRAM estimate is static per model (from a hardcoded map — not computed dynamically): **[Built]** `VRAM_ESTIMATES` in `ui/src/utils/trainingConfig.js`, shown in GiB
+VRAM estimate is static per model (from a hardcoded map — not computed dynamically): **[Built]** `VRAM_ESTIMATES` in `ui/src/utils/trainingConfig.js`, shown in GiB as a rough figure. **[Changed]** "Available" is the total memory of the loadout's GPUs as `GET /status` reports it, "unknown" without a reading; the hint names the shipped config's base model (`qwen2.5-14b`)
 ```js
 const VRAM_ESTIMATES = {
   'qwen2.5-32b': 65,
@@ -148,7 +148,7 @@ Two-column form layout.
 | Learning Rate | Text input | `2e-5` | — |
 | Epochs | Number input | 3 | 1–20 |
 | Micro Batch Size | Number input | 2 | 1–8 |
-| Gradient Accumulation | Number input | 4 | 1–16 **[Built]** all six fields, `ui/src/components/TextLoRA3Config.jsx` |
+| Gradient Accumulation | Number input | 4 | 1–16 **[Built]** all six fields, `ui/src/components/TextLoRA3Config.jsx`; a typed field that is empty or outside its range says why and holds Next |
 
 Range sliders show current value as a numeric readout between the min and max labels (updates live on `oninput`). **[Built]** (the value is shown under the slider)
 
@@ -178,7 +178,7 @@ Range sliders show current value as a numeric readout between the min and max la
 └──────────────────────────────────────────────────────────┘
 ```
 
-Profile switch warning: list all currently-running services that will be stopped. Checkbox must be checked to enable "Next". **[Built]** the panel, mini GPU diagram and checkbox, `ui/src/components/TextLoRA4GPU.jsx`. **[Changed]** the warning names fixed services (`vllm-4gpu`, `vllm-embed`), not the ones running now; no issue.
+Profile switch warning: list all currently-running services that will be stopped. Checkbox must be checked to enable "Next". **[Built]** the panel, mini GPU diagram and checkbox, `ui/src/components/TextLoRA4GPU.jsx`. **[Changed]** the warning names the active loadout and its running services from `GET /status`; GPUs and the VRAM need come from `GET /loadouts`. The wizard stops nothing.
 
 ---
 
@@ -196,7 +196,7 @@ Summary:
   Est. duration: ~2h 30m
 ```
 
-Est. duration is static estimate based on model size × dataset size × epochs (rough formula, not guaranteed). **[Changed]** the summary is built (`ui/src/components/TextLoRA5Launch.jsx`) but shows the loadout instead of "all 4, FSDP", and the made-up duration estimate was removed (#288).
+Est. duration is static estimate based on model size × dataset size × epochs (rough formula, not guaranteed). **[Changed]** the summary is built (`ui/src/components/TextLoRA5Launch.jsx`) but shows the loadout instead of "all 4, FSDP", and the made-up duration estimate was removed (#288). Under it are the lines to set in `configs/axolotl/qlora_4gpu.yml` for the choices made (`ui/src/utils/trainingHandover.js`). Every step edits one set of values (`TEXT_LORA_INITIAL` in `ui/src/utils/trainingConfig.js`, the config's key names), so Back and Next lose nothing.
 
 **"Start Training" action:**
 1. `POST /activate/training-lora-text` → wait for `switching: false`
@@ -211,7 +211,7 @@ Est. duration is static estimate based on model size × dataset size × epochs (
 
 ### Step 1 — Dataset
 
-Upload zip of images or browse MinIO `/data/training/images/`. **[Not built]** step 1 is a line of text and Continue (`ui/src/components/ImageLoRAWorkflow.jsx`); no issue.
+Upload zip of images or browse MinIO `/data/training/images/`. **[Not built]** step 1 says where to put the images (`/data/datasets/images/tagged/<repeats>_<name>/`) and Continue (`ui/src/components/ImageLoRAWorkflow.jsx`); no issue.
 
 Thumbnail grid preview (4-per-row, 80px thumbnails) for the selected folder. **[Not built]** no issue
 
@@ -240,13 +240,13 @@ If Label Studio is stopped, clicking the button calls `POST /api/services/label-
 
 ### Step 4 — GPU Assignment
 
-Auto-selects `training-lora-image` (GPU 1+2, NVLink B). Note that GPU 0+3 remain free for inference — show this as a benefit: "GPU 0+3 remain available for inference-pair-a". **[Built]** as one line of text, `ui/src/components/ImageLoRAWorkflow.jsx`
+Auto-selects `training-lora-image` (GPU 1+2, NVLink B). Note that GPU 0+3 remain free for inference — show this as a benefit: "GPU 0+3 remain available for inference-pair-a". **[Changed]** one line of text in `ui/src/components/ImageLoRAWorkflow.jsx` that makes no promise about inference: only one loadout is active at a time
 
 ### Step 5 — Launch
 
 Two options:
 
-**Option A — Guided:** Submit config to Kohya API and stream logs inline (same Live Training View as text LoRA). **[Not built]** "Launch Training" calls `POST /api/training/start`, which answers 501, so it is disabled (#267).
+**Option A — Guided:** Submit config to Kohya API and stream logs inline (same Live Training View as text LoRA). **[Not built]** "Launch Training" calls `POST /api/training/start`, which answers 501, so it is disabled (#267). **[Changed]** the step shows the lines to set in `configs/kohya/sdxl_lora.toml` and the command that runs it (none for SD 3.5).
 
 **Option B — Native UI:** `POST /activate/training-lora-image` (if needed) then open Kohya_ss at `:7860` in new tab. No log streaming in the UI. **[Not built]** no "Open Kohya_ss UI" button on this page; Kohya can be opened from the Tools page. No issue.
 

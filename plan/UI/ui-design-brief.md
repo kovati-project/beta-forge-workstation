@@ -381,7 +381,7 @@ A guided wizard interface for launching fine-tuning jobs.
 - Two large cards: `Text Model (LLM LoRA)` and `Image Model (Diffusion LoRA)`
 - Selecting one reveals the appropriate multi-step form
 
-#### Text LoRA Workflow (Axolotl / Unsloth) **[Built]** steps 1 to 4 (`ui/src/components/TextLoRAWorkflow.jsx`); the `.jsonl` is checked in the browser, never uploaded.
+#### Text LoRA Workflow (Axolotl / Unsloth) **[Built]** steps 1 to 4 (`ui/src/components/TextLoRAWorkflow.jsx`); the `.jsonl` is checked in the browser, never uploaded. The folder browsed is `/data/datasets/text/formatted/`, and step 5 shows the config lines for the choices made.
 
 **Step 1 — Dataset**
 - Upload `.jsonl` file (Alpaca format: `instruction`, `input`, `output` fields) or browse MinIO `/data/training/text/formatted/`
