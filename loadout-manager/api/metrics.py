@@ -15,6 +15,7 @@ try:
 except ImportError:
     from ..config import PROMETHEUS_URL
 from . import runtime
+from .env_number import env_number
 from .errors import unavailable
 from .gpu import cached_gpu_telemetry
 from .log_limit import warn_occasionally
@@ -75,7 +76,8 @@ async def get_gpu_metrics() -> Dict:
     # The GPUs NVML reported; when it could not be read, the slots the
     # Monitor page expects (LOADOUT_GPU_SLOTS, default 4) with null metrics.
     # A fixed range(4) hid a 5th GPU and invented slots on a smaller box (#289).
-    slots = sorted(gpus) if gpus else range(int(os.getenv("LOADOUT_GPU_SLOTS", "4")))
+    slots = sorted(gpus) if gpus else range(env_number("LOADOUT_GPU_SLOTS", 4, minimum=1,
+                                                       maximum=64, integer=True))
     for i in slots:
         g = gpus.get(i)
         if g is not None:

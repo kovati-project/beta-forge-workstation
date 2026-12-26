@@ -19,6 +19,7 @@ try:
     from config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 except ImportError:
     from ..config import DATA_DIR, DOCKER_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+from .env_number import env_number
 from .envfile import EnvFileError, EnvPendingError, read_env, set_env_values
 from .jobs import Job, launch
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
@@ -404,7 +405,8 @@ CORE_STACKS = [f.strip() for f in os.getenv(
     "KOVATI_CORE_STACKS",
     "compose.storage.yml,compose.auth.yml,compose.monitoring.yml,compose.webui.yml",
 ).split(",") if f.strip()]
-PULL_TIMEOUT_S = int(os.getenv("KOVATI_SETUP_PULL_TIMEOUT", "3600"))  # per stack
+PULL_TIMEOUT_S = env_number("KOVATI_SETUP_PULL_TIMEOUT", 3600, minimum=1,
+                            maximum=1_000_000, integer=True)  # per stack
 
 
 def _stack_files() -> List[str]:
