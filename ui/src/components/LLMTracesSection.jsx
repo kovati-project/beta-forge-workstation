@@ -14,6 +14,15 @@ const asText = (value) => {
   return typeof value === 'string' ? value : JSON.stringify(value);
 };
 
+// Metadata is whatever was logged with the trace: plain values stay on one line
+// (key=value), and an object or a list is shown as indented JSON, not as
+// "[object Object]".
+const nestedValue = (value) => value !== null && typeof value === 'object';
+
+const metadataLine = (entries) => entries
+  .map(([k, v]) => `${k}=${v === null ? 'null' : v}`)
+  .join(' · ');
+
 const dateOf = (trace) => {
   const date = new Date(trace.timestamp ?? NaN);
   return Number.isNaN(date.getTime()) ? null : date;
@@ -195,17 +204,24 @@ export function LLMTracesSection() {
             const date = dateOf(trace);
             const isExpanded = expandedId === trace.id;
             const isRevealed = revealedId === trace.id;
+            const detailsId = `trace-details-${trace.id}`;
+            const metadata = trace.metadata ? Object.entries(trace.metadata) : [];
+            const flatMetadata = metadata.filter(([, v]) => !nestedValue(v));
+            const nestedMetadata = metadata.filter(([, v]) => nestedValue(v));
 
             return (
               <div key={trace.id} className="trace-item">
                 <button
+                  type="button"
                   className={`trace-row ${isExpanded ? 'expanded' : ''}`}
+                  aria-expanded={isExpanded}
+                  aria-controls={isExpanded ? detailsId : undefined}
                   onClick={() => {
                     setExpandedId(isExpanded ? null : trace.id);
                     setRevealedId(null); // a row that is opened again starts hidden
                   }}
                 >
-                  <span className="toggle">{isExpanded ? '▾' : '▸'}</span>
+                  <span className="toggle" aria-hidden="true">{isExpanded ? '▾' : '▸'}</span>
                   <span className="time" title={date?.toLocaleString()}>
                     {date ? date.toLocaleTimeString('en-US', { hour12: false }) : '—'}
                   </span>
@@ -219,11 +235,11 @@ export function LLMTracesSection() {
                   <span className={timed ? `latency latency-${latencyColor.slice(2)}` : 'latency'}>
                     {timed ? `${trace.latency.toFixed(2)}s${trace.latency > 5 ? ' ⚠' : ''}` : '—'}
                   </span>
-                  <span className="score">{trace.score || '—'}</span>
+                  <span className="score">{trace.score ?? '—'}</span>
                 </button>
 
                 {isExpanded && (
-                  <div className="trace-details">
+                  <div className="trace-details" id={detailsId}>
                     <div className="detail-row">
                       <span className="detail-label">Prompt:</span>
                       <span className={`detail-value ${isRevealed ? 'revealed' : 'redacted'}`}>
@@ -251,11 +267,15 @@ export function LLMTracesSection() {
                     {trace.metadata && (
                       <div className="detail-row">
                         <span className="detail-label">Metadata:</span>
-                        <span className="detail-value">
-                          {Object.entries(trace.metadata)
-                            .map(([k, v]) => `${k}=${v}`)
-                            .join(' · ')}
-                        </span>
+                        <div className="detail-value metadata">
+                          {flatMetadata.length > 0 && <div>{metadataLine(flatMetadata)}</div>}
+                          {nestedMetadata.map(([k, v]) => (
+                            <div key={k} className="metadata-nested">
+                              <span className="metadata-key">{k}:</span>
+                              <pre>{JSON.stringify(v, null, 2)}</pre>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>
