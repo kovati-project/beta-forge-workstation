@@ -2,7 +2,7 @@
 // answer: the page says why, claims no success and lets the action be tried again.
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, pageText, renderPage, settle } from './helpers.jsx';
 import { answer, notices } from './dialogHelpers.jsx';
 import { error, sse } from '../../tools/mock-api/index.js';
 
@@ -39,20 +39,20 @@ describe('Stop All', () => {
     const held = gate();
     const { api, button } = await stopAll(held.handler, { held: 1 });
     expect(button().textContent).toBe('Stopping…');
-    expect(button().disabled).toBe(true);
+    expect(buttonState(button())).toBe('busy');
 
     await answerHeld(api, held, error(500, 'docker compose down failed for compose.inference.yml'));
     expect(notices()).toEqual(['Failed to stop services: docker compose down failed for compose.inference.yml']);
     expect(document.querySelector('.notice-error')).not.toBeNull();
     expect(button().textContent).toBe('Stop All');
-    expect(button().disabled).toBe(false);
+    expect(buttonState(button())).toBe('ready');
   });
 
   it('says so when the connection is lost', async () => {
     const { button } = await stopAll(lost);
     expect(notices()).toEqual(['Error stopping services: Failed to fetch']);
     expect(button().textContent).toBe('Stop All');
-    expect(button().disabled).toBe(false);
+    expect(buttonState(button())).toBe('ready');
   });
 });
 
@@ -67,19 +67,19 @@ describe('Activate a loadout', () => {
     const activate = (name) => within([...container.querySelectorAll('.profile-card')]
       .find((c) => c.querySelector('.profile-name')?.textContent.startsWith(name)))
       .getByRole('button', { name: 'Activate' });
-    expect(activate('my-coder-pair').disabled).toBe(false);
+    expect(buttonState(activate('my-coder-pair'))).toBe('ready');
 
     await click(api, activate('my-coder-pair'));
     await act(async () => {
       fireEvent.click(within(within(document.body).getByRole('dialog')).getByRole('button', { name: 'Switch' }));
     });
     await settle(api, { held: 1 });
-    expect(activate('my-coder-pair').disabled).toBe(true);
+    expect(buttonState(activate('my-coder-pair'))).toBe('busy');
 
     await answerHeld(api, held);
     expect(notices()).toEqual(['Error activating loadout: Failed to fetch']);
     expect(pageText(container)).not.toMatch(/SWITCHING/);
-    expect(activate('my-coder-pair').disabled).toBe(false);
+    expect(buttonState(activate('my-coder-pair'))).toBe('ready');
   });
 });
 
@@ -121,6 +121,6 @@ describe('Settings > Stack: Update Images that does not complete', () => {
 
     expect(within(section()).getByRole('alert').textContent).toBe(message);
     expect(within(section()).queryAllByRole('status').map((s) => s.textContent).join('')).toBe('');
-    expect(within(section()).getByRole('button', { name: 'Update Images' }).disabled).toBe(false);
+    expect(buttonState(within(section()).getByRole('button', { name: 'Update Images' }))).toBe('ready');
   });
 });

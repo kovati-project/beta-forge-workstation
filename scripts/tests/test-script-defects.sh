@@ -385,6 +385,28 @@ cp "$REPO/docker/.env" "$WORK/old.env"
 run_in "$WORK/elsewhere" 'y\nnewuser\nnewtoken\n' init-secrets-notty.sh
 check "a new GHCR login replaces the old one"                bash -c 'grep -qx "GHCR_USER=newuser" "$0" && grep -qx "GHCR_TOKEN=newtoken" "$0"' "$REPO/docker/.env"
 
+# One of the two alone is no login: asked again, and the saved token is not dropped.
+for row in 'only a username|y\nnewuser\n\n' 'only a token|y\n\nghp_alone\n'; do
+    label=${row%%|*}
+    fresh_init_repo
+    printf '%s' "$OLD_ENV" > "$REPO/docker/.env"
+    run_in "$WORK/elsewhere" "${row#*|}\n\n" init-secrets-notty.sh
+    check "$label, then blank: exits 0"                      rc_is 0
+    check "$label: says that both are needed"                out_has 'enter both, or leave both blank'
+    check "$label, then blank: the old pair is kept"         bash -c 'grep -qx "GHCR_USER=octo" "$0" && grep -qx "GHCR_TOKEN=ghp_oldtoken" "$0"' "$REPO/docker/.env"
+    fresh_init_repo
+    printf '%s' "$OLD_ENV" > "$REPO/docker/.env"
+    run_in "$WORK/elsewhere" "${row#*|}newuser\nnewtoken\n" init-secrets-notty.sh
+    check "$label, then both: the new pair is written"       bash -c 'grep -qx "GHCR_USER=newuser" "$0" && grep -qx "GHCR_TOKEN=newtoken" "$0"' "$REPO/docker/.env"
+    check "$label: the token is not printed"                 bash -c '! grep -Eq "ghp_alone|newtoken" "$0/out" "$0/err"' "$WORK"
+    fresh_init_repo
+    printf '%s' "$OLD_ENV" > "$REPO/docker/.env"
+    cp "$REPO/docker/.env" "$WORK/old.env"
+    run_in "$WORK/elsewhere" "${row#*|}" init-secrets-notty.sh
+    check "$label, then end of input: fails and says why"    bash -c '[ "$0" = 1 ] && grep -q "docker/.env not written" "$1"' "$RC" "$WORK/err"
+    check "$label, then end of input: .env is untouched"     cmp -s "$WORK/old.env" "$REPO/docker/.env"
+done
+
 fresh_init_repo
 printf '%s' "$OLD_ENV" > "$REPO/docker/.env"
 cp "$REPO/docker/.env" "$WORK/old.env"
@@ -688,6 +710,45 @@ for row in 'a short KEY: line|N8N_DB_PASSWORD: fake-short\n' \
     check "render, ${row%%|*}: no value is printed"              bash -c '! grep -Eq "fake-short|[0-9a-f]{32}" "$0/out" "$0/err"' "$WORK"
 done
 
+# A failed write of init.sql is not "rendered". The template is padded and files are
+# limited to 16 KiB, as on a disk that fills up after docker/.env was written.
+cp "$REPO/configs/postgres/init.sql.template" "$WORK/template.orig"
+{ cat "$WORK/template.orig"; printf -- '-- %02000d\n' {1..20}; } > "$REPO/configs/postgres/init.sql.template"
+printf '#!/usr/bin/env bash\ntrap "" XFSZ\nulimit -f 16\nexec bash "%s/scripts/init-secrets-notty.sh" "$@"\n' "$REPO" > "$REPO/scripts/init-secrets-full.sh"
+no_leftover() { ! compgen -G "$REPO/configs/postgres/.init.sql.*" >/dev/null; }
+fresh_init_repo
+run_in "$WORK/elsewhere" '\n\n' init-secrets-full.sh
+check "full disk, full run: docker/.env was written"         grep -Eqx 'DIFY_DB_PASSWORD=[0-9a-f]{32}' "$REPO/docker/.env"
+check "full disk, full run: exits 1"                         rc_is 1
+check "full disk, full run: init.sql is not called rendered" bash -c '! grep -q "init.sql rendered" "$0"' "$WORK/out"
+check "full disk, full run: no init.sql, nothing left over"  bash -c '[ ! -e "$0/configs/postgres/init.sql" ]' "$REPO"
+check "full disk, full run: no temporary file left"          no_leftover
+check "full disk, full run: says what to run next"           err_has 'init-secrets.sh --render-postgres-init --force'
+check "full disk, full run: ...the SearXNG settings too"     err_has 'init-secrets.sh --render-searxng'
+check "full disk, full run: ...and the roles of an existing database" err_has 'docs/runbooks/rotate-postgres-passwords.md'
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-full.sh --render-postgres-init
+check "full disk, render only: exits 1 and says so"          bash -c '[ "$0" = 1 ] && grep -q "could not write configs/postgres/init.sql" "$1"' "$RC" "$WORK/err"
+check "full disk, render only: no temporary file left"       no_leftover
+echo "-- old" > "$REPO/configs/postgres/init.sql"
+run_in "$WORK/elsewhere" '' init-secrets-full.sh --render-postgres-init --force
+check "full disk: an existing init.sql is left as it was"    bash -c '[ "$0" = 1 ] && [ "$(cat "$1")" = "-- old" ]' "$RC" "$REPO/configs/postgres/init.sql"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init --force
+check "with space again, the advised command renders it"     bash -c '[ "$0" = 0 ] && grep -qF "$(sed -n "s/^DIFY_DB_PASSWORD=//p" "$1")" "$2"' "$RC" "$REPO/docker/.env" "$REPO/configs/postgres/init.sql"
+check "  with the secrets already in docker/.env"            cmp -s "$WORK/env.before" "$REPO/docker/.env"
+cp "$WORK/template.orig" "$REPO/configs/postgres/init.sql.template"
+rm -f "$REPO/scripts/init-secrets-full.sh"
+for cmd in mv mktemp; do   # a step that fails otherwise, such as in a folder that is read-only
+    fresh_init_repo
+    cp "$WORK/env.before" "$REPO/docker/.env"
+    printf '#!/usr/bin/env bash\ncase "$*" in *init.sql*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v $cmd)" > "$STUB/$cmd"
+    chmod +x "$STUB/$cmd"
+    run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
+    rm -f "$STUB/$cmd"
+    check "$cmd of init.sql fails: exits 1 and says so"      bash -c '[ "$0" = 1 ] && grep -q "configs/postgres/init.sql" "$1"' "$RC" "$WORK/err"
+    check "$cmd of init.sql fails: no temporary file left"   no_leftover
+done
+
 # A directory where a rendered file belongs (Docker's bind-mount of a missing file).
 fresh_init_repo
 printf 'LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\nN8N_DB_PASSWORD=cccccccccccccccccccc\n' > "$REPO/docker/.env"
@@ -695,11 +756,14 @@ mkdir "$REPO/configs/postgres/init.sql"
 run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init
 check "init.sql is a directory: render fails"                rc_nonzero
 check "init.sql is a directory: says so and how to fix it"   err_has 'is a directory.*|sudo rmdir'
+# "run this again" would mean new secrets when it was the full run
+check "init.sql is a directory: names the command to run"    err_has 'init-secrets.sh --render-postgres-init$'
 check "init.sql is a directory: nothing is moved inside it"  bash -c '[ -z "$(ls -A "$0")" ]' "$REPO/configs/postgres/init.sql"
 rmdir "$REPO/configs/postgres/init.sql"
 mkdir "$REPO/configs/searxng/settings.yml"
 run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-searxng
 check "settings.yml is a directory: render fails"            rc_nonzero
+check "settings.yml is a directory: names the command to run" err_has 'init-secrets.sh --render-searxng$'
 check "settings.yml is a directory: nothing moved inside it" bash -c '[ -z "$(ls -A "$0")" ]' "$REPO/configs/searxng/settings.yml"
 rmdir "$REPO/configs/searxng/settings.yml"
 run_in "$WORK/elsewhere" '' init-secrets-notty.sh --render-postgres-init

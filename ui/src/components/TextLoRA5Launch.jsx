@@ -88,7 +88,8 @@ export function TextLoRA5Launch({ values, onBack, onLaunchSuccess }) {
           variant="amber"
           size="sm"
           onClick={handleLaunch}
-          disabled={launching || !TRAINING_JOBS_SUPPORTED}
+          busy={launching}
+          disabled={!TRAINING_JOBS_SUPPORTED}
         >
           {launching ? 'Starting...' : 'Start Training'}
         </Btn>

@@ -151,7 +151,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     )}
     {editing && (
       <LoadoutEditor profile={editing.name ? editing : null}
-                     onClose={() => setEditing(null)}
+                     onClose={(unconfirmed) => { setEditing(null); if (unconfirmed) onChanged?.(); }}
                      onSaved={() => { setEditing(null); onChanged?.(); }} />
     )}
     <div className="profile-grid">
@@ -176,6 +176,8 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
             onEdit={setEditing}
             onDelete={handleDelete}
             switching={state.switching || !!activating}
+            busy={activating === profile.name
+              || (state.switching && state.switchTarget?.name === profile.name)}
           />
         );
       })}

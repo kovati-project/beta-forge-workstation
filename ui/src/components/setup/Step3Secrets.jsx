@@ -9,7 +9,18 @@ import { setupAPI } from '../../utils/setupAPI';
 // wizard (which stored them in sessionStorage and spread them into steps 4-7).
 // The backend returns new values only once, so the step asks once per wizard run
 // and remembers that it did (`secretsGenerated`, #399).
-export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
+//
+// An empty answer alone does not mean nothing was generated: a request that
+// failed, or was left or reloaded, may have written the file, and the next one
+// then answers empty. So these flags are stored too (never the values), each
+// only ever set to true:
+//   secretsRequested  a request was sent
+//   secretsUncertain  one was sent while an earlier one had no recorded answer
+//   secretsCreated    an answer held new values
+//   secretsNone       an answer held none
+export default function Step3Secrets({
+  onComplete, onData, secretsGenerated, secretsRequested, secretsUncertain, secretsCreated, secretsNone,
+}) {
   const [earlier] = useState(Boolean(secretsGenerated));   // as of this mount
   const [loading, setLoading] = useState(!earlier);
   const [secrets, setSecrets] = useState(null);
@@ -25,10 +36,16 @@ export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
   useEffect(() => {
     if (earlier) return undefined;
     let cancelled = false;
-    requestRef.current ??= setupAPI.generateSecrets().then((data) => {
-      onData({ secretsGenerated: true });   // also when the step has been left
-      return data;
-    });
+    if (!requestRef.current) {
+      // Stored before the POST: its answer may never arrive.
+      onData(secretsRequested ? { secretsUncertain: true } : { secretsRequested: true });
+      requestRef.current = setupAPI.generateSecrets().then((data) => {
+        // also when the step has been left
+        const some = Object.keys(data.secrets || {}).length > 0;
+        onData({ secretsGenerated: true, ...(some ? { secretsCreated: true } : { secretsNone: true }) });
+        return data;
+      });
+    }
     requestRef.current.then((data) => {
       if (cancelled) return;
       setSecrets(data.secrets || {});
@@ -40,7 +57,7 @@ export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
       setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [attempt, earlier, onData]);
+  }, [attempt, earlier, onData, secretsRequested]);
 
   const retry = () => {
     requestRef.current = null;
@@ -49,6 +66,19 @@ export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
     setAttempt((n) => n + 1);
   };
   const count = Object.keys(secrets || {}).length;
+  // Only when this run is known to have generated nothing (a tab from an older
+  // version stored none of these, so it is still asked).
+  const nothingNew = Boolean(secretsNone && !secretsCreated && !secretsUncertain);
+  let description;
+  if (count > 0) {
+    description = `${count} new secrets were generated and written to docker/.env. Secrets already in the file were kept.`;
+  } else if (nothingNew) {
+    description = 'Every platform secret already exists in docker/.env; nothing was changed.';
+  } else if (secretsUncertain && !secretsCreated) {
+    description = 'An earlier request got no answer, so it is not known whether secrets were generated in this setup run. Any that were are in docker/.env on the host.';
+  } else {
+    description = 'Secrets were generated earlier in this setup run; the values are in docker/.env on the host.';
+  }
 
   const downloadSecrets = () => {
     const content = Object.entries(secrets)
@@ -59,7 +89,8 @@ export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = '.env.backup';
+    // Only the values generated now, not a copy of docker/.env.
+    a.download = 'kovati-new-secrets.env';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -79,13 +110,7 @@ export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
         </>
       ) : (
         <>
-          <p className="step-description">
-            {earlier
-              ? 'Secrets were generated earlier in this setup run; the values are in docker/.env on the host.'
-              : count > 0
-                ? `${count} new secrets were generated and written to docker/.env. Secrets already in the file were kept.`
-                : 'Every platform secret already exists in docker/.env; nothing was changed.'}
-          </p>
+          <p className="step-description">{description}</p>
 
           {count > 0 && (
             <>
@@ -105,25 +130,27 @@ export default function Step3Secrets({ onComplete, onData, secretsGenerated }) {
               </button>
 
               <button className="btn-secondary" onClick={downloadSecrets}>
-                ⬇ Download .env Backup
+                ⬇ Download New Secrets
               </button>
             </>
           )}
 
-          <label className="checkbox-label">
-            <input
-              type="checkbox"
-              checked={checked}
-              onChange={(e) => setChecked(e.target.checked)}
-            />
-            I have saved a secure backup of my secrets
-          </label>
+          {!nothingNew && (
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={(e) => setChecked(e.target.checked)}
+              />
+              I have saved a secure backup of my secrets
+            </label>
+          )}
 
           <div className="step-actions">
             <button
               className="btn-primary"
               onClick={() => onComplete()}
-              disabled={!checked}
+              disabled={!nothingNew && !checked}
             >
               Next: Network →
             </button>

@@ -4,6 +4,7 @@ import { useDialogs } from '../hooks/useDialogs';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { busyText } from '../utils/apiErrors';
 import { RefreshButton } from './RefreshButton';
+import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import './SecretsSection.css';
 
@@ -18,6 +19,16 @@ function LastRotated({ secret }) {
       )}
     </>
   );
+}
+
+// The recovery text of the databases left to recreate, said once: each entry's
+// differs only in the container it names.
+function recoveryText(databases) {
+  const entry = databases.find((d) => d.recovery);
+  if (!entry) return '';
+  if (databases.length === 1) return entry.recovery;
+  return ['docker start ', 'docker logs ', '<hash>_'].reduce((text, before) =>
+    text.replaceAll(`${before}${entry.container}\``, `${before}<container>\``), entry.recovery);
 }
 
 export function SecretsSection({ isAppliance }) {
@@ -75,7 +86,8 @@ export function SecretsSection({ isAppliance }) {
     const next = result.recreate_by_hand || [];
     if (next.length > 0) {
       notifyIfGone('A database password was rotated and already works. Not recreated, because they hold a database: '
-        + `${next.map((d) => d.container).join(', ')}. On the host, in the repository directory, back up first (bash scripts/backup.sh volumes), `
+        + `${next.map((d) => d.container).join(', ')}. ${recoveryText(next) && `${recoveryText(next)} `}`
+        + 'On the host, in the repository directory, back up first (bash scripts/backup.sh volumes), '
         + `then run: ${next.map((d) => d.command).join(' ; ')}`, { kind: 'warning' });
     }
     setByHand((prev) => [
@@ -183,6 +195,7 @@ export function SecretsSection({ isAppliance }) {
             for a moment):
           </p>
           {byHand.map((d) => <code key={d.container}>{d.command}</code>)}
+          {recoveryText(byHand) && <p>{recoveryText(byHand)}</p>}
         </>)}
       </LiveStatus>
 
@@ -220,9 +233,10 @@ export function SecretsSection({ isAppliance }) {
                   {secret.affects?.join(', ') || '—'}
                 </td>
                 <td className="action">
-                  <button
+                  <BusyButton
                     className="rotate-btn"
                     onClick={() => handleRotate(secret.key)}
+                    busy={rotating === secret.key}
                     disabled={rotating !== null || !secret.rotatable}
                     title={secret.rotatable ? undefined : secret.note}
                   >
@@ -233,7 +247,7 @@ export function SecretsSection({ isAppliance }) {
                     ) : (
                       'Rotate'
                     )}
-                  </button>
+                  </BusyButton>
                 </td>
               </tr>
             ))
@@ -250,13 +264,14 @@ export function SecretsSection({ isAppliance }) {
         </div>
       )}
 
-      <button
+      <BusyButton
         className="rotate-all-btn"
         onClick={handleRotateAll}
+        busy={rotating === 'all'}
         disabled={rotating !== null || secrets.length === 0}
       >
         {rotating === 'all' ? '⟳ Rotating all...' : 'Rotate All Secrets'}
-      </button>
+      </BusyButton>
     </div>
   );
 }

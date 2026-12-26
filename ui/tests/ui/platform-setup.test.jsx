@@ -37,7 +37,7 @@ describe('Re-run First-Boot Wizard', () => {
     expect(message).toMatch(/only deletes the setup completion marker/);
     expect(message).toMatch(/does not delete or change any secret, configuration file, data or running service/);
     expect(message).toMatch(/only generates secrets that are missing/);
-    expect(message).toMatch(/CADDY_ENABLED/);
+    expect(message).toMatch(/keeps the saved Caddy choice \(CADDY_ENABLED; on when none is saved\) unless you change it/);
     expect(message).toMatch(/pulls the images/);
     await confirmIfAsked(api);
 
