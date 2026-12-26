@@ -128,4 +128,10 @@ export const PAGES = [
     unavailable: [/Common Tasks/],
     failed: [/Common Tasks/],
   },
+  {
+    id: 'Page not found', route: '/no-such-page', title: 'Page not found',
+    normal: [/There is no page at this address/, /\/no-such-page/],
+    unavailable: [/There is no page at this address/],
+    failed: [/There is no page at this address/],
+  },
 ];

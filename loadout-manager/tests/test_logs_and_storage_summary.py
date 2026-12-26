@@ -211,16 +211,29 @@ async def _drive_stream(app, on_first_chunk):
     return result
 
 
+class HeldStream(SlowStream):
+    """Its second read lasts until the test lets it go: Docker with nothing to say."""
+
+    def __init__(self):
+        super().__init__(n=3, delay=0)
+        self.reading = threading.Event()
+        self.release = threading.Event()
+        self.released = None        # False: nobody could let it go in time
+
+    def __next__(self):
+        if self.i == 1 and self.released is None:
+            self.reading.set()
+            # a broken build blocks the loop here; 5 s only bounds how long it takes to fail
+            self.released = self.release.wait(5)
+        return super().__next__()
+
+
 def test_stream_logs_does_not_block_other_requests(api, monkeypatch):
     import asyncio
-    import time
     import httpx
     from api import services
 
-    # The delay is the margin: a blocked loop would make the other request wait
-    # about one delay, an unblocked one answers in milliseconds. 1.0 s against a
-    # 0.5 s threshold leaves a slow CI runner room.
-    stream = SlowStream(n=50, delay=1.0)
+    stream = HeldStream()
     monkeypatch.setattr(services, "_get_container",
                         lambda name: StreamContainer(stream))
     app = api.client.app
@@ -228,12 +241,13 @@ def test_stream_logs_does_not_block_other_requests(api, monkeypatch):
     async def other_request():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://t") as c:
-            t = time.monotonic()
+            while not stream.reading.is_set():      # the stream is in its slow read
+                await asyncio.sleep(0.01)
             await c.get("/api/services")
-            return time.monotonic() - t
+            stream.release.set()                    # answered while it was
 
-    elapsed = asyncio.run(_drive_stream(app, other_request))
-    assert elapsed < 0.5, f"event loop was blocked for {elapsed:.2f}s"
+    asyncio.run(_drive_stream(app, other_request))
+    assert stream.released is True, "the event loop was blocked by the log stream's read"
 
 
 def test_stream_logs_disconnect_closes_docker_stream(api, monkeypatch):

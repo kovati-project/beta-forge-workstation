@@ -64,6 +64,8 @@ export DIFY_REDIS_PASSWORD=ci-only-dify-redis
 export POSTGRES_ADMIN_PASSWORD=ci-only-postgres-admin
 export MINIO_ROOT_PASSWORD=ci-only-minio-root
 export ALERTMANAGER_WEBHOOK_TOKEN=ci-only-webhook-token
+# only that the job is loaded is checked: MinIO itself is not started here
+export MINIO_PROMETHEUS_TOKEN=ci-only-minio-metrics-token
 
 PASS=0
 FAIL=0
@@ -164,15 +166,6 @@ url() {   # <container> <container port>
     echo "http://$(ip_of "$1"):$2"
 }
 
-# searxng has no compose healthcheck; every other long-running service does
-wait_up() {   # <container>
-    if [ "$1" = searxng ]; then
-        wait_http "$(url searxng 8080)/healthz"
-    else
-        wait_healthy "$1"
-    fi
-}
-
 read_only_root() {   # <container>
     [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$1")" = true ]
 }
@@ -255,7 +248,7 @@ for entry in "${LONG_RUNNING[@]}"; do
     read -r file service container <<< "$entry"
     echo "--- $container"
     echo "      writable: $(writable "$container")"
-    check "$container: up" wait_up "$container"
+    check "$container: up" wait_healthy "$container"
     check "$container: root filesystem is read-only" read_only_root "$container"
     check "$container: a write to / fails" root_write_fails "$container"
 done
@@ -408,6 +401,20 @@ prom_reload() {
 }
 check "prometheus: scrapes and answers a query" prom_scrapes
 check "prometheus: config check and SIGHUP reload" prom_reload
+prom_up() {   # <job>
+    for _ in $(seq 1 45); do
+        curl -sf "$PROM/api/v1/query?query=up%7Bjob%3D%22$1%22%7D" \
+            | jq -e '.data.result[0].value[1] == "1"' && return 0
+        sleep 2
+    done
+    return 1
+}
+prom_minio_job() {
+    curl -sf "$PROM/api/v1/targets" \
+        | jq -e 'any(.data.activeTargets[]; .labels.job == "minio")'
+}
+check "prometheus: scrapes qdrant" prom_up qdrant
+check "prometheus: MinIO job loaded when a token is set" prom_minio_job
 
 am_alert() {
     curl -sf -X POST "$AM/api/v2/alerts" -H 'Content-Type: application/json' \
@@ -459,6 +466,7 @@ caddy_reload() {
 }
 check "caddy: TLS, redirect, certificates and access log" caddy_serves
 check "caddy: reload" caddy_reload
+check "caddy: Prometheus scrapes its metrics" prom_up caddy
 # for the CI log: the trust store step Caddy cannot complete as non-root
 docker logs caddy 2>&1 | grep 'install root certificate' | tail -1 | sed 's/^/      /'
 
@@ -477,7 +485,7 @@ for entry in "${LONG_RUNNING[@]}"; do
 done
 for entry in "${LONG_RUNNING[@]}"; do
     read -r file service container <<< "$entry"
-    check "$container: up again" wait_up "$container"
+    check "$container: up again" wait_healthy "$container"
 done
 addresses
 for entry in "${PG[@]}"; do

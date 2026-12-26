@@ -124,6 +124,16 @@ STUB_LIST_FAIL=1 run
 check "GPU list fails: exits 1" [ "$RC" -eq 1 ]
 check "...and check [5] fails as not checked" grep -q 'FAIL.*NVLink could not be checked' <<<"$OUT"
 
+echo "verify-drivers.sh: started through a symlink"
+mkdir -p "$WORK/links"
+ln -s "$SCRIPT" "$WORK/links/direct"
+ln -s direct "$WORK/links/chained"
+for link in direct chained; do
+    OUT=$(cd "$WORK" && PATH="$STUB:$PATH" bash "links/$link" 2>&1); RC=$?
+    check "$link link: exits 0" [ "$RC" -eq 0 ]
+    check "...and check [5] passes" grep -q 'PASS.*NVLink OK' <<<"$OUT"
+done
+
 echo "verify-drivers.sh: check-nvlink.sh missing or misbehaving"
 # A lone copy of verify-drivers.sh, with no scripts/ beside it
 mkdir -p "$WORK/lone"
