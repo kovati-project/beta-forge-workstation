@@ -15,6 +15,7 @@ container ports on the `ai-workstation` network.
 | `caddy` | `caddy:2021` | requests, latency and status codes, upstream health |
 | `minio` | `minio:9000` | capacity, objects, S3 requests; only with a token (below) |
 | `prometheus` | `localhost:9090` | Prometheus itself |
+| `alertmanager` | `alertmanager:9093` | notifications sent and failed, config reloads |
 
 Not collected:
 

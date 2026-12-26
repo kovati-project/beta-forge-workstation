@@ -26,6 +26,8 @@ with an Authentik identity (forward auth, a browser) or with LLM_PROXY_LAN_API_K
 LLM_PROXY_API_KEY), also read per request from docker/.env; without either it is
 refused, and so is every keyed request while neither key is set, because Caddy lets
 Bearer requests skip forward auth.
+While docker/.env cannot be read, the keys as last read stay in effect; if it was
+never read since start, every request is refused with 503 access_settings_unavailable.
 
 Routing, per request, from the loadout manager's own state (never from Docker):
   * `model` = MODEL_ALIAS ("kovati-chat") goes to the loadout's primary chat
@@ -67,7 +69,6 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from . import access
-from .log_limit import warn_env_unreadable
 
 try:
     from config import VLLM_URLS
@@ -302,11 +303,7 @@ def _setting(name: str) -> str:
     so it is always the key compose gives OpenHands (#429). A key present in the file
     wins, even when empty; the environment is the fallback (tests, or a run outside
     the container)."""
-    try:
-        file_env = access._env_file_values()
-    except OSError as e:
-        warn_env_unreadable(e)
-        file_env = {}
+    file_env = access.env_file_settings() or {}
     if name in file_env:
         return file_env[name].strip()
     return os.environ.get(name, "").strip()
@@ -353,7 +350,14 @@ def _keys(request: Request) -> List[str]:
     return [k for k in (_setting(n) for n in names) if k]
 
 
+def _keys_unknown() -> bool:
+    """docker/.env was never read since start and cannot be now: it may set a key."""
+    return access.env_file_settings() is None
+
+
 def _authorized(request: Request) -> bool:
+    if _keys_unknown():
+        return False
     keys = _keys(request)
     if _via_caddy(request):
         # From the LAN. Authentik forward auth vouched for the user (a browser session):
@@ -423,6 +427,8 @@ async def get_model(model_id: str, request: Request):
 
 
 def _bad_key(request: Request) -> JSONResponse:
+    if _keys_unknown():
+        return openai_error(503, access.UNAVAILABLE_MESSAGE, "access_settings_unavailable")
     if _via_caddy(request) and not _keys(request):
         return openai_error(401, "The Kovati LLM endpoint at https://ai.local/v1 needs an API key, "
                                  "and none is set on the workstation: set LLM_PROXY_LAN_API_KEY in "

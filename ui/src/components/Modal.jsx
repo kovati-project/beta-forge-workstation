@@ -10,10 +10,12 @@ import './Modal.css';
 // one-time token must not vanish because the pointer slipped outside the box.
 //
 // `title` renders an <h2> that labels the dialog; a caller with its own heading
-// passes `labelledBy` with that heading's id instead.
+// passes `labelledBy` with that heading's id instead. `describedBy` is the id of the
+// text to read out with the title, for when focus starts below it.
 export function Modal({
   title,
   labelledBy,
+  describedBy,
   onClose,
   closeOnBackdrop = false,
   className = '',
@@ -55,6 +57,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy || (title ? titleId : undefined)}
+        aria-describedby={describedBy}
         tabIndex={-1}
         onKeyDown={onKeyDown}
       >

@@ -2,7 +2,7 @@
 
 Covers FR-02 (#120) and FR-03 (#121). Code: `loadout-manager/api/access.py`,
 `api/keys.py`, `main.py`. Tests: `tests/test_api_secure_by_default.py`,
-`tests/test_csrf.py`, `tests/test_api_access.py`.
+`tests/test_csrf.py`, `tests/test_api_access.py`, `tests/test_env_unavailable.py`.
 
 The Loadout Manager listens on `:8800` and its container holds `docker.sock`, so
 anyone who can call it is effectively root on the host. Treat the API like SSH.
@@ -299,6 +299,153 @@ enforcement on, carry a key or trusted-proxy identity. Browsers cannot set
 headers on a WebSocket, so a browser client works through Caddy only. The UI
 does not use `/ws` today.
 
+### When docker/.env cannot be read (503)
+
+The switches above live in `docker/.env`. If that file is there but cannot be
+read (no permission, an I/O error, bytes that are not UTF-8, something that is
+not a file, or a file that has lost every setting it had), the API cannot tell
+what they say and fails closed:
+
+| `docker/.env` | A request that needs sign-in |
+|---|---|
+| readable | as the settings in it say |
+| unreadable, sign-in was on when last read | 503 |
+| unreadable, sign-in was off when last read | allowed, as before |
+| unreadable, never read since loadout-manager started | 503 (but an emptied file is then allowed: sign-in off) |
+| missing | allowed: no settings, the defaults apply (sign-in off) |
+
+* The 503 body is `{"detail": {"message": "Access settings are unavailable:
+  docker/.env cannot be read, ..."}}`. A valid API key or an Authentik sign-in
+  does not get past it: the way back in is the file on the host.
+* `/health`, `/metrics`, the dashboard's own reads and the UI files (the
+  allowlist above) keep answering. In appliance mode those reads still need
+  credentials if the mode was read before; if the file was never read, the mode
+  is unknown and they are open.
+* The other settings from the file (admin group, trusted proxies, allowed hosts
+  and origins, webhook token) also stay as last read. If the file was never
+  read, the Alertmanager webhook answers 503 as well, and so does the model
+  endpoint on `:8801` (it cannot tell whether a key is set). If it was read,
+  `:8801` keeps asking for the keys as last read.
+* Security Policies (`GET /api/admin/security-policies`) is refused with the same
+  503, so the Admin page shows that message in place of the values. Its
+  `require_auth_source` is `unreadable`, never a setting's name, whenever sign-in
+  is enforced while the file cannot be read.
+* "Sign-in was off" is what was last *read*. If you turn sign-in on with an edit
+  that also makes the file unreadable, it is not on: check for the 401 below.
+* A missing file does not happen to a running container: compose will not start
+  loadout-manager without `docker/.env`, and the mount keeps the file.
+* Not detected: a file that was cut short but still holds some settings, or that
+  is valid UTF-8 with wrong content, is read as it is. So is an empty file that
+  was never read with settings in it (defaults, sign-in off).
+
+**Getting back in.** All on the host, from the repository root. Confirm the
+cause first; the log names the type of error once, when it starts, and never
+the file's content:
+
+```bash
+docker logs loadout-manager 2>&1 | grep 'Cannot read docker/.env'
+```
+
+A garbled, cut or emptied file can be what an interrupted write left. Then a
+copy of the content being written is still there, and this says where it is and
+how to put it back (it prints nothing when no write is unfinished):
+
+```bash
+bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'
+```
+
+1. `PermissionError`: `ls -l docker/.env`. It must be a regular file that the
+   container's root user can read. Give it back to the user who runs the stack
+   and keep it private: `sudo chown "$USER" docker/.env && chmod 600 docker/.env`.
+   With Docker user namespaces or a network file system, root in the container
+   may not be that owner; fix the mapping or the mount rather than making the
+   file world-readable (it holds every secret).
+2. `UnicodeDecodeError`: find out what is in the file. `file docker/.env` names
+   the encoding, and this prints the numbers of the lines that are not UTF-8
+   (numbers only, the lines can hold secrets):
+   `LC_ALL=C.UTF-8 grep -naxv '.*' docker/.env | cut -d: -f1`.
+
+   **A few bad lines** in a file that is otherwise fine: copy the file first,
+   then re-type those values in an editor and save as UTF-8.
+
+   ```bash
+   (umask 077 && cp docker/.env "docker/.env.bak-encoding-$(date +%Y%m%d-%H%M%S)")
+   ```
+
+   **The whole file** in another encoding: run the block below from the
+   repository root, with `from=` set to what `file` said: `utf-16` for `UTF-16`,
+   `latin1` for `ISO-8859`, `cp1252` for `Non-ISO extended-ASCII`. For anything
+   else, restore a backup or re-type the file. Do not convert by hand: with the
+   wrong `-f`, `iconv` can report success and write garbage that is valid UTF-8,
+   which lifts the 503 with sign-in off. The block copies the file, converts into
+   a second file, and writes that into `docker/.env` only if it is valid UTF-8,
+   has no NUL bytes and has the same setting names as before. It refuses a
+   `latin1` / `cp1252` conversion of a file that already has UTF-8 text in it.
+
+   <!-- tests/test_env_encoding_doc.py runs this block -->
+   ```bash
+   from=CHANGE-ME
+   f=docker/.env
+   b=$f.bak-encoding-$(date +%Y%m%d-%H%M%S)
+   t=$f.bak-converted
+   names() { tr -d '\000\376\377' < "$1" | LC_ALL=C grep -a -o '^[A-Za-z_][A-Za-z0-9_]*='; }
+   mixed() { LC_ALL=C.UTF-8 grep -ax '.*' "$1" | LC_ALL=C grep -q '[^[:print:][:space:]]'; }
+   if (umask 077 && cp "$f" "$b" && rm -f "$t" && iconv -f "$from" -t utf-8 "$b" > "$t") &&
+     { [ "$from" = utf-16 ] || ! mixed "$b"; } &&
+     iconv -f utf-8 -t utf-8 "$t" > /dev/null &&
+     [ "$(tr -dc '\000' < "$t" | wc -c)" -eq 0 ] &&
+     [ -n "$(names "$t")" ] &&
+     [ "$(names "$b")" = "$(names "$t")" ]
+   then
+     if cat "$t" > "$f"; then
+       rm -f "$t"
+       echo "converted; the original is kept in $b"
+     else
+       echo "WRITE FAILED: $f may be incomplete. Restore it from $b now: cat $b > $f"
+     fi
+   else
+     echo "NOT converted; $f is unchanged (copy, if made: $b)"
+   fi
+   ```
+
+   `cat` writes into the same file, so its owner and mode stay and the container
+   sees the change. Keep the copy until the check at the end of this section has
+   passed. After `WRITE FAILED` (a full disk, say), free space and restore the
+   copy before anything else: a file cut short can read as sign-in off.
+3. `IsADirectoryError`: something put a directory there. Remove it, restore
+   the file from a backup (or create it with `bash scripts/init-secrets.sh`) and
+   restart loadout-manager.
+4. `OSError`: an I/O error. Check `dmesg` and the disk before writing anything;
+   restore the file from a backup if it is damaged.
+5. `EmptyEnvFile`: the file holds no settings, although it did when last read.
+   Restore it from a backup by writing into it (`cat <backup> > docker/.env`).
+   If you cleared it on purpose, leave this state by writing at least one setting
+   line into it (the file then applies as written: without a sign-in line,
+   sign-in is off), or by restarting loadout-manager (the empty file then reads
+   as no settings: sign-in off).
+
+**Restart or not.** A change of owner or mode, and an edit that writes into the
+same file, apply at the next request. loadout-manager mounts the file itself,
+so a tool that saves by writing a new file and renaming it over the old one
+(`sed -i`, `mv`, some editors) leaves the container with the old one. Run
+`docker restart loadout-manager` (not during a loadout switch) if it still
+answers 503, and also if it was started while the file was unreadable: the CORS
+origins are built at start.
+
+**Do not restart before the file is fixed**: the settings as last read are lost.
+A file that cannot be read (permission, encoding, I/O error, a directory) then
+gets 503 for everything that needs sign-in. An emptied, comment-only or
+NUL-filled file is not refused: **it reads as sign-in off after a restart, and
+the API is open.** Restore it before restarting, and before anything else
+restarts loadout-manager (a reboot does).
+
+**Then check** that the API answers normally:
+`curl -i http://<host>:8800/api/secrets` answers 401 with sign-in on, not 503.
+A 200 there means sign-in is now off: compare the sign-in lines with your copy
+(`grep -E '^(LOADOUT_REQUIRE_AUTH|KOVATI_OS_MODE)=' docker/.env`) and set them
+again. Only when the answer is right, remove the copies; each one holds every
+secret: `rm -f docker/.env.bak-encoding-* docker/.env.bak-converted`.
+
 ### Trusted proxy
 
 Caddy is the only thing that may vouch for an Authentik identity. It reaches
@@ -470,7 +617,8 @@ Every error response of the API, whatever its status, has one body:
   without parsing text: `GET /api/admin/status` (`authentik`, `url`) and
   `GET /api/voice/status` (`whisper`, `piper`, `whisper_reason`).
 * The access layer's own answers (400 Host not allowed, 403 Origin / CSRF /
-  admin only / read-only key, 401 with `WWW-Authenticate: Bearer`) use the same
+  admin only / read-only key, 401 with `WWW-Authenticate: Bearer`, 503 while
+  [docker/.env cannot be read](#when-dockerenv-cannot-be-read-503)) use the same
   body. In appliance mode the 401 used to be the plain text `Unauthorized`.
 * An unexpected exception is a 500 with the message
   `Internal server error; see the loadout-manager log`.

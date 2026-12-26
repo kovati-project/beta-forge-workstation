@@ -358,3 +358,15 @@
   outline: none;
   border-color: var(--cyan);
 }
+
+/* Phones: the name field and its button wrap, so the table fits. */
+@media (max-width: 600px) {
+  .models-table .load-row {
+    flex-wrap: wrap;
+  }
+
+  .models-table .register-name {
+    width: 100%;
+    min-width: 96px;
+  }
+}

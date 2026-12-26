@@ -308,9 +308,13 @@ filesystem reports errors in `dmesg`.
 
 ## NetworkInterfaceDown
 
-**Means:** a host network interface the rule watches (`eth0` or `eno1`) has been down
-for 2 minutes. The rule's interface names are a guess (see the comment in
-`configs/prometheus/alerts.yml`); check them against the host.
+**Means:** a physical network interface (`device` label: `en*`, `eth*`, `wl*`, `ww*`,
+`ib*` or `bond*`) that was up in the last 7 days has been down for 2 minutes. A
+port that has not been up in that time does not alert, and virtual interfaces
+(Docker, VPN, bridges) never do. A port that was up before a reboot and comes back
+unplugged does alert. The alert clears 7 days after the link was last up even if it
+is still down. The long window keeps a fault over a weekend from being reported as
+resolved; the cost is that a port unplugged on purpose alerts for up to 7 days.
 
 **Check:**
 ```bash
@@ -318,9 +322,9 @@ ip -br link
 ip -br addr
 ```
 
-**Causes and fix:** an unplugged or faulty cable, a switch port down, or an interface
-that is meant to be unused. If the interface is not meant to be up, the rule's device
-list needs changing, not the host. Otherwise reseat the cable and check the switch.
+**Causes and fix:** an unplugged or faulty cable, or a switch port down: reseat the
+cable and check the switch. If the link was taken down on purpose, silence the alert
+or wait: it clears by itself within 7 days.
 
 **Escalate:** if the link stays down with a known-good cable and port: the NIC.
 
@@ -534,3 +538,42 @@ running: check that `/status` shows `switching: false`, then
 
 **Escalate:** if runs exist under `/data/backups` and loadout-manager still reports
 none.
+
+## AlertmanagerNotificationsFailing
+
+**Means:** for 15 minutes Alertmanager has kept failing to send notifications of one
+kind (`integration` label: `webhook` is the in-app channel, plus any you added), so
+alerts may not reach you. This alert goes through Alertmanager too: with only the
+in-app channel configured, look at `http://localhost:9091/alerts`. Failures in what
+loadout-manager forwards on (ntfy, Discord, email) are not counted here.
+
+**Check:**
+```bash
+docker logs --since 1h alertmanager 2>&1 | grep -i 'notify' | tail
+docker ps --filter name=loadout-manager
+```
+
+**Causes and fix:** for `webhook`, loadout-manager is down or not answering (start or
+restart it), or it rejects the token: `ALERTMANAGER_WEBHOOK_TOKEN` in `docker/.env`
+changed and one of the two containers still has the old one (recreate both;
+loadout-manager only when `/status` shows `switching: false`). For an added channel, a wrong URL or credential, or the service or network is unreachable.
+
+**Escalate:** if the log shows no cause and sends still fail after those fixes.
+
+## AlertmanagerConfigReloadFailed
+
+**Means:** Alertmanager could not load its config file on the last reload, for 5
+minutes. It keeps running with the previous config, so the last edit has no effect.
+
+**Check:**
+```bash
+docker logs --since 1h alertmanager 2>&1 | grep -iE 'config|reload' | tail
+docker exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml
+```
+
+**Causes and fix:** a syntax or value error in the live config under
+`/data/loadout-manager/alertmanager/`. Correct it
+([configs/alertmanager/README.md](../../configs/alertmanager/README.md)), then
+`curl -X POST http://localhost:9093/-/reload`.
+
+**Escalate:** if `amtool` accepts the file and the reload still fails.
