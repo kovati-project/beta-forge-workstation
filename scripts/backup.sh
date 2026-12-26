@@ -2,7 +2,7 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 14 — Operations Runbook: Backup Script
 # Backs up critical Docker volumes and configurations
-# Usage: bash scripts/backup.sh [all|volumes|configs|models]
+# Usage: bash scripts/backup.sh [all|volumes|configs|models|datasets]
 #
 # Exit codes: 0 = everything requested was backed up (or skipped because an
 #                 OPTIONAL source does not exist, or is regenerable data whose
@@ -42,6 +42,11 @@
 #   BACKUP_PROMETHEUS    archive the Prometheus TSDB volume (default: unset =
 #                        skip it; it is the bulk of every nightly backup and a
 #                        tar of a live TSDB is not crash-consistent)
+#   BACKUP_INCLUDE_DATASETS
+#                        true = mode 'all' also archives $DATA_ROOT/datasets
+#                        (default false). Read from docker/.env; an exported
+#                        variable wins. Any other value than true/false/1/0 marks
+#                        the run FAILED. Mode 'datasets' archives it regardless.
 
 set -Eeuo pipefail
 
@@ -76,12 +81,16 @@ log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 
 usage() {
     cat <<'USAGE'
-Usage: bash scripts/backup.sh [all|volumes|configs|models]   (default: all)
+Usage: bash scripts/backup.sh [all|volumes|configs|models|datasets]   (default: all)
 
   all      Docker volumes, bind-mounted service data, Postgres dumps and configs
   volumes  Docker volumes, bind-mounted service data and Postgres dumps only
   configs  project configs, docker/.env, LoRA adapters, recent checkpoints
   models   vLLM model weights (large; never part of 'all')
+  datasets $DATA_ROOT/datasets only (large)
+
+BACKUP_INCLUDE_DATASETS=true (in docker/.env; default false) makes 'all' archive
+$DATA_ROOT/datasets too.
 
 BACKUP_PROMETHEUS=1 also archives the Prometheus TSDB (skipped by default: it
 is the bulk of every nightly backup, and a tar of a live TSDB is not
@@ -97,7 +106,7 @@ case "$BACKUP_MODE" in
         usage
         exit 0
         ;;
-    all|volumes|configs|models) ;;
+    all|volumes|configs|models|datasets) ;;
     *)
         log_error "Unknown mode: '$BACKUP_MODE'"
         usage >&2
@@ -124,8 +133,8 @@ if ! [[ "$BACKUP_MIN_FREE_GB" =~ ^[0-9]+$ ]]; then
     exit 2
 fi
 
-# Prerequisites. Only the volume backups use docker; configs/models are plain tar.
-if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
+# Prerequisites. Volume and dataset backups use docker; configs/models are plain tar.
+if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ] || [ "$BACKUP_MODE" = "datasets" ]; then
     if ! command -v docker &>/dev/null; then
         log_error "docker is not installed (needed for mode '$BACKUP_MODE')"
         exit 2
@@ -217,6 +226,12 @@ write_manifest() {
         echo "#   docker compose --env-file docker/.env -f docker/compose.caddy.yml up -d caddy"
         echo "#   docker compose --env-file docker/.env -f docker/compose.storage.yml up -d minio qdrant"
         echo ""
+        if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
+            echo "# To restore the datasets (first stop the containers that mount them: label-studio,"
+            echo "# jupyterlab, kohya, axolotl, unsloth, mcp-filesystem, loadout-manager):"
+            echo "docker run --rm -v $DATA_ROOT/datasets:/target -v \$(pwd):/source alpine tar xzf /source/datasets.tar.gz -C /target"
+            echo ""
+        fi
         echo "# To restore a PostgreSQL dump into a fresh, running container:"
         echo "gunzip -c <file>.sql.gz | docker exec -i <container> psql -U <user> -d postgres"
         echo ""
@@ -650,7 +665,7 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         # directory that exists holds user work, and an archive of it that cannot be
         # made fails the run like any other service directory.
         backup_service_dir "$DATA_ROOT/notebooks" "notebooks"
-        # /data/datasets is deliberately NOT backed up yet (size; Kasem decides).
+        # /data/datasets is not part of 'volumes': see "Datasets" below.
         # MinIO object data. Two top-level buckets are skipped:
         #   backups - holds the MinIO copies of these very runs (mc pipe ->
         #             local/backups/<run>/), so including it would nest every run
@@ -780,6 +795,51 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "models" ]; then
     echo ""
 fi
 
+# Datasets (large, off by default). Archived last, so that a disk they fill up
+# does not cost the other archives. Read as root in a container, like the service
+# directories: Label Studio and JupyterLab write there under their own users.
+DATASETS_STATUS=""   # reported in the summary; empty = the mode is not about them
+if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "datasets" ]; then
+    echo -e "${BLUE}Datasets:${NC}"
+    include=true
+    if [ "$BACKUP_MODE" = "all" ]; then
+        env_rc=0
+        if [ -n "${BACKUP_INCLUDE_DATASETS+set}" ]; then
+            include=$BACKUP_INCLUDE_DATASETS
+        else
+            include=$(env_file_value "$REPO_ROOT/docker/.env" BACKUP_INCLUDE_DATASETS) || env_rc=$?
+        fi
+        case "${include,,}" in
+            true|1) include=true ;;
+            false|0|"") include=false ;;
+            *) include=invalid ;;
+        esac
+        [ "$env_rc" -eq 0 ] || include=invalid
+    fi
+
+    case "$include" in
+        true)
+            backup_service_dir "$DATA_ROOT/datasets" "datasets"
+            if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
+                DATASETS_STATUS="included (datasets.tar.gz)"
+            else
+                DATASETS_STATUS="NOT included (see the skipped or failed list)"
+            fi
+            ;;
+        false)
+            DATASETS_STATUS="NOT included (set BACKUP_INCLUDE_DATASETS=true in docker/.env to back up $DATA_ROOT/datasets)"
+            log_warn "Datasets are $DATASETS_STATUS"
+            SKIPPED+=("SKIPPED datasets: not included in this backup (set BACKUP_INCLUDE_DATASETS=true in docker/.env to back up $DATA_ROOT/datasets)")
+            ;;
+        *)
+            DATASETS_STATUS="NOT included (BACKUP_INCLUDE_DATASETS is invalid)"
+            log_error "BACKUP_INCLUDE_DATASETS must be true or false (docker/.env or the environment): datasets NOT backed up"
+            FAILED+=("datasets")
+            ;;
+    esac
+    echo ""
+fi
+
 if [ "$CREATED" -eq 0 ] && [ "${#FAILED[@]}" -eq 0 ]; then
     log_error "Nothing was backed up (mode: $BACKUP_MODE) — every source was missing"
     FAILED+=("nothing-backed-up")
@@ -905,6 +965,7 @@ echo "Location:   $BACKUP_DIR"
 echo "Size:       $total_size"
 echo "Files:      $file_count"
 echo "Skipped:    ${#SKIPPED[@]}"
+if [ -n "$DATASETS_STATUS" ]; then echo "Datasets:   $DATASETS_STATUS"; fi
 echo "Manifest:   $manifest"
 echo ""
 echo "Scheduled nightly at 03:30 by ai-workstation-backup.timer (scripts/install-backup-timer.sh)."
