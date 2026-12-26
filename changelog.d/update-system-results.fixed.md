@@ -1,0 +1,3 @@
+- `update-system.sh images` no longer removes untagged images: they can be the previous versions that Roll back in the UI needs. It says how many there are, and how to remove them yourself.
+- `update-system.sh images FILE` fails when that compose file does not exist, and lists the names. Before, it ended as a success without pulling anything.
+- `update-system.sh check` calls the NVIDIA driver up to date only when apt answers and its package list is at most a week old. `driver latest` stops when apt fails instead of saying that the driver is the latest.

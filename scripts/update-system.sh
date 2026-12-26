@@ -64,6 +64,7 @@ ${YELLOW}Commands:${NC}
                          Pull images for the active loadout's services plus the
                          non-GPU defaults (all stacks, or one compose FILE).
                          --all-profiles pulls every image, GPU ones included.
+                         Removes no old images: Roll back in the UI needs them
   model-add <REPO> [NAME]  Download a Hugging Face model for vLLM
   model-remove <NAME> [--force]  Remove a vLLM model directory (refuses if in use)
   check                  Check for available updates (driver, and images of every stack)
@@ -81,6 +82,30 @@ ${YELLOW}Examples:${NC}
 EOF
 }
 
+# apt_upgradable: the names of the packages apt can upgrade, one per line. Fails, with
+# apt's message on stderr, when apt does: an empty answer must not look like "no update".
+apt_upgradable() {
+    local out err
+    err=$(mktemp) || return 1
+    if ! out=$(apt list --upgradable 2> "$err"); then
+        sed 's/^/  /' "$err" >&2
+        rm -f "$err"
+        return 1
+    fi
+    rm -f "$err"
+    cut -d/ -f1 <<< "$out"
+}
+
+# apt_list_age: whole days since the last successful `apt update` (the stamp Ubuntu
+# writes then, else the change time of the list folder); fails when that is not known.
+APT_STATE_DIR="${APT_STATE_DIR:-/var/lib/apt}"
+apt_list_age() {
+    local at
+    at=$(stat -c %Y "$APT_STATE_DIR/periodic/update-success-stamp" 2>/dev/null) \
+        || at=$(stat -c %Y "$APT_STATE_DIR/lists" 2>/dev/null) || return 1
+    echo $(( ($(date +%s) - at) / 86400 ))
+}
+
 # Check for available updates
 cmd_check() {
     local failed=0
@@ -90,17 +115,32 @@ cmd_check() {
     # NVIDIA driver
     echo -e "${BLUE}NVIDIA Driver:${NC}"
     if command -v nvidia-smi &>/dev/null; then
-        current=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)
-        echo "  Current: $current"
-        
+        # its error text goes to stdout, so the exit code decides
+        if current=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null); then
+            echo "  Current: $(head -n 1 <<< "$current")"
+        else
+            echo -e "  Current: ${RED}unknown, nvidia-smi gives an error${NC}"
+        fi
+
         if [ -f /etc/os-release ]; then
             . /etc/os-release
             if [ "${ID:-}" = "ubuntu" ]; then   # ID is optional in os-release
-                available=$(apt list --upgradable 2>/dev/null | grep nvidia-driver | cut -d/ -f1 | head -1)
-                if [ -n "$available" ]; then
-                    echo "  Available: $available"
+                local upgradable age
+                if ! upgradable=$(apt_upgradable); then
+                    log_error "Driver update check failed: apt could not list the upgrades"
+                    failed=1
                 else
-                    echo -e "  Status: ${GREEN}Up to date${NC}"
+                    available=$(grep nvidia-driver <<< "$upgradable" | head -n 1)
+                    age=$(apt_list_age) || age=""
+                    if [ -n "$available" ]; then
+                        echo "  Available: $available"
+                    elif [ -z "$age" ]; then
+                        log_warn "  No newer driver in apt's list, but its age is unknown. Run: sudo apt update"
+                    elif [ "$age" -gt 7 ]; then
+                        log_warn "  No newer driver in apt's list, but that list is $age days old. Run: sudo apt update"
+                    else
+                        echo -e "  Status: ${GREEN}Up to date${NC} (apt's list is $age days old)"
+                    fi
                 fi
             fi
         fi
@@ -189,8 +229,11 @@ cmd_driver() {
         # apt's lines end in "[upgradable from: ...]"; the package name is what
         # precedes the first "/" (#407). Only the branch is taken from it (and,
         # with nothing installed to go by, the variant). Several listed: the highest.
-        listed=$(apt list --upgradable 2>/dev/null | cut -d/ -f1 \
-            | grep -E '^nvidia-driver-[0-9]+(-server)?(-open)?$' | LC_ALL=C sort -t- -k3,3n | tail -n 1)
+        if ! listed=$(apt_upgradable); then
+            log_error "Cannot tell the latest driver: apt could not list the upgrades"
+            return 1
+        fi
+        listed=$(grep -E '^nvidia-driver-[0-9]+(-server)?(-open)?$' <<< "$listed" | LC_ALL=C sort -t- -k3,3n | tail -n 1)
         if [ -n "$listed" ]; then
             version=${listed#nvidia-driver-}
             version=${version%%-*}
@@ -352,7 +395,13 @@ cmd_images() {
     if [ -z "$target" ] || [ "$target" = "all" ]; then
         files=("${COMPOSE_FILES[@]}")
     else
+        target=${target#docker/}
         files=("docker/$target")
+        if [ ! -f "$REPO_ROOT/docker/$target" ]; then
+            log_error "No compose file docker/$target. Choose one of:"
+            printf '  %s\n' "${COMPOSE_FILES[@]#docker/}" >&2
+            return 1
+        fi
     fi
 
     local active=""
@@ -426,9 +475,13 @@ cmd_images() {
     echo "     bash scripts/init-secrets.sh --ensure-mcp-token; the MCP servers need MCP_AUTH_TOKEN)"
     echo "  (a bare \`up -d\` on compose.inference.yml starts nothing: its services are profiled)"
     
-    # Cleanup old images
-    log_step "Cleaning up old images..."
-    docker image prune -f
+    # Not removed here: an update leaves the previous image without a tag, and Roll back
+    # in the UI (loadout-manager api/stack.py) needs exactly that image.
+    local untagged
+    if untagged=$(docker images -f dangling=true -q) && [ -n "$untagged" ]; then
+        log_step "Old images without a tag, kept because Roll back in the UI may need them: $(sort -u <<< "$untagged" | wc -l)"
+        echo "  When you are sure you will not roll back, free the space with: docker image prune"
+    fi
     [ ${#failed[@]} -eq 0 ] || return 1
 }
 
