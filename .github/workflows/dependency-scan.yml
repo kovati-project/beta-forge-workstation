@@ -1,0 +1,142 @@
+name: dependency scan
+
+# Known security advisories in what the lock files pin: pip-audit for every
+# Python lock (every tracked requirements*.txt, and any other *.txt with hashes,
+# so a new or renamed lock is scanned without editing this file) and npm audit
+# for every package-lock.json. Nothing is installed from them.
+# Results are in the run's summary; how to act on one is in README.md
+# ("Dependency security scan").
+#
+# A new advisory can appear with no change in the repo, so this is not a gate:
+# the weekly run turns red, while on a pull request findings (and an audit that
+# could not run) are a warning and the job passes. Do not add the jobs to the
+# required checks.
+
+on:
+  schedule:
+    - cron: "47 6 * * 1"   # Mondays 06:47 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "**/*requirements*.txt"
+      - ".github/requirements/*.txt"
+      - "**/package-lock.json"
+      - ".github/workflows/dependency-scan.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    name: pip-audit (Python locks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit==2.10.0
+      # --require-hashes --disable-pip: the pins are read from the lock as they
+      # are; nothing is resolved, downloaded or installed.
+      - name: audit every Python lock
+        shell: bash
+        run: |
+          # By name, so that an unhashed requirements file fails; by content, so
+          # that a lock under another name is not left out.
+          mapfile -t locks < <({
+            git ls-files | grep -E 'requirements.*\.txt$' || true
+            git grep -l -e '--hash=sha256:' -- '*.txt'
+          } | sort -u)
+          if [ "${#locks[@]}" -eq 0 ]; then
+            echo '::error::no Python lock found'
+            exit 1
+          fi
+          failed=()
+          for lock in "${locks[@]}"; do
+            # A local version (torch==2.16.0+cpu) is not on PyPI, so pip-audit
+            # cannot audit it: audit the public release it is a build of.
+            sed -E 's/^([^#[:space:]]+==[^[:space:];+\\]+)\+[A-Za-z0-9._-]+/\1/' "$lock" > "$RUNNER_TEMP/lock.txt"
+            rc=0
+            # --strict: a pin that cannot be audited fails instead of being skipped.
+            pip-audit -r "$RUNNER_TEMP/lock.txt" --require-hashes --disable-pip --strict \
+              --progress-spinner off --desc off -f markdown \
+              > "$RUNNER_TEMP/report.md" 2> "$RUNNER_TEMP/report.log" || rc=$?
+            echo "== $lock (exit $rc)"
+            cat "$RUNNER_TEMP/report.log" "$RUNNER_TEMP/report.md"
+            {
+              echo "## $lock"
+              echo '```'
+              cat "$RUNNER_TEMP/report.log"
+              echo '```'
+              cat "$RUNNER_TEMP/report.md"
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" -ne 0 ]; then
+              failed+=("$lock")
+            fi
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              echo "::warning::pip-audit reported findings (or could not run) for: ${failed[*]}"
+              exit 0
+            fi
+            echo "::error::pip-audit reported findings (or could not run) for: ${failed[*]}"
+            exit 1
+          fi
+
+  npm-audit:
+    name: npm audit (package locks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      # Fails on high or critical advisories in what is shipped (--omit=dev: the
+      # build and test tools are not in the built UI). Everything else, dev tools
+      # and lower severities included, is listed in the summary without failing.
+      - name: audit every package-lock.json
+        shell: bash
+        run: |
+          mapfile -t locks < <(git ls-files | grep -E '(^|/)package-lock\.json$')
+          if [ "${#locks[@]}" -eq 0 ]; then
+            echo '::error::no package-lock.json found'
+            exit 1
+          fi
+          failed=()
+          for lock in "${locks[@]}"; do
+            dir=$(dirname "$lock")
+            rc=0
+            (cd "$dir" && npm audit --package-lock-only --omit=dev --audit-level=high) \
+              > "$RUNNER_TEMP/shipped.txt" 2>&1 || rc=$?
+            # Report only: its exit status is not used.
+            (cd "$dir" && npm audit --package-lock-only) > "$RUNNER_TEMP/all.txt" 2>&1 || true
+            echo "== $lock, shipped dependencies (exit $rc)"
+            cat "$RUNNER_TEMP/shipped.txt"
+            echo "== $lock, all dependencies"
+            cat "$RUNNER_TEMP/all.txt"
+            {
+              echo "## $lock"
+              echo '### Shipped dependencies (fails on high and critical)'
+              echo '```'
+              cat "$RUNNER_TEMP/shipped.txt"
+              echo '```'
+              echo '### All dependencies, dev tools included (report only)'
+              echo '```'
+              cat "$RUNNER_TEMP/all.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" -ne 0 ]; then
+              failed+=("$lock")
+            fi
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              echo "::warning::npm audit reported high or critical findings (or could not run) for: ${failed[*]}"
+              exit 0
+            fi
+            echo "::error::npm audit reported high or critical findings (or could not run) for: ${failed[*]}"
+            exit 1
+          fi

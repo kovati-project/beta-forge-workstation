@@ -10,22 +10,32 @@ at their host paths, not inside this container.
 Restore is deliberately not offered here. Restoring volumes and databases means
 stopping their consumers and has never been tested end to end; each run's
 MANIFEST.txt carries the manual restore steps.
+
+A run is not deleted while it may still be written (_still_running), whoever
+started it. The backup disk can be large and slow, so it is only read in worker
+threads, never on the event loop.
 """
 
 import asyncio
 import logging
+import math
 import os
 import re
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Dict, List, Optional
+from typing import Annotated, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from . import secrets as secrets_api  # _run: subprocesses that never raise
+
+try:
+    import fcntl
+except ImportError:     # Windows, where the tests also run
+    fcntl = None
 
 logger = logging.getLogger(__name__)
 
@@ -54,8 +64,9 @@ INSTALLED_BY = "installed by scripts/install-backup-timer.sh"
 # plus room for the timer's random delay and a longer run). configs/prometheus/alerts.yml
 # (BackupOverdue) and scripts/healthcheck.sh use the same number.
 OVERDUE_AFTER_SECONDS = 26 * 3600
-# TimeoutStartSec of scripts/install-backup-timer.sh. A run with no complete manifest
-# that has written nothing for this long has died; a younger one is still running.
+# TimeoutStartSec of scripts/install-backup-timer.sh. A run with no complete manifest,
+# whose lock nobody holds, that has written nothing for this long has died; a younger
+# one may still be running.
 RUN_TIMEOUT_SECONDS = 6 * 3600
 
 _run_lock = asyncio.Lock()
@@ -69,30 +80,36 @@ def _human(n: int) -> str:
     return f"{n:.1f} TB"
 
 
+def _read_manifest(run: Path) -> Tuple[str, List[str], str]:
+    """A run's status ("success", "fail" or "incomplete"), what it says failed, and
+    the text of its MANIFEST.txt."""
+    manifest = run / "MANIFEST.txt"
+    if not manifest.exists():
+        return "incomplete", [], ""     # still running, or the script died before the end
+    failed: List[str] = []
+    text = manifest.read_text(errors="replace")
+    if "## FAILED" in text:
+        failed = [l.strip() for l in text.split("## FAILED", 1)[1].split("##", 1)[0]
+                  .splitlines() if l.strip()]
+    # write_manifest ends with the restore steps: without them the manifest is
+    # half written (now, or for good on a full disk) and "## FAILED" may be missing.
+    status = ("fail" if failed else
+              "success" if "## Restore Instructions" in text else "incomplete")
+    return status, failed, text
+
+
 def _describe(run: Path) -> Dict:
     """One backup run as the UI shows it, read from what is on disk."""
     files = [f for f in run.iterdir() if f.is_file()]
-    manifest = run / "MANIFEST.txt"
-    failed: List[str] = []
+    status, failed, text = _read_manifest(run)
     skipped: List[str] = []
-    if not manifest.exists():
-        status = "incomplete"  # still running, or the script died before the end
-    else:
-        text = manifest.read_text(errors="replace")
-        if "## FAILED" in text:
-            failed = [l.strip() for l in text.split("## FAILED", 1)[1].split("##", 1)[0]
-                      .splitlines() if l.strip()]
-        # write_manifest ends with the restore steps: without them the manifest is
-        # half written (now, or for good on a full disk) and "## FAILED" may be missing.
-        status = ("fail" if failed else
-                  "success" if "## Restore Instructions" in text else "incomplete")
-        # Sources backup.sh left out on purpose (not present, container down, ...).
-        # Not a failure, so `status` stays "success"; this is what lets a caller
-        # tell "everything was backed up" from "backed up, minus these".
-        m = _SKIPPED_SECTION.search(text)
-        if m:
-            skipped = [re.sub(r"^SKIPPED\s+", "", l.strip()) for l in m.group(1).splitlines()
-                       if l.strip()]
+    # Sources backup.sh left out on purpose (not present, container down, ...).
+    # Not a failure, so `status` stays "success"; this is what lets a caller
+    # tell "everything was backed up" from "backed up, minus these".
+    m = _SKIPPED_SECTION.search(text)
+    if m:
+        skipped = [re.sub(r"^SKIPPED\s+", "", l.strip()) for l in m.group(1).splitlines()
+                   if l.strip()]
     size = sum(f.stat().st_size for f in files)
     return {
         "id": run.name,
@@ -168,7 +185,47 @@ def _ended_at(run: Path, status: str) -> float:
     local time on the host but UTC for a run started from the API."""
     if status != "incomplete":
         return (run / "MANIFEST.txt").stat().st_mtime
-    return max(p.stat().st_mtime for p in [run, *run.iterdir()])
+    return _last_write(run)
+
+
+def _last_write(run: Path) -> float:
+    """When anything in the run directory was last written: a file in it (an archive
+    that is growing) or the directory itself (an entry added, renamed or removed)."""
+    latest = 0.0
+    for path in run.iterdir():
+        try:
+            latest = max(latest, path.stat().st_mtime)
+        except FileNotFoundError:
+            pass    # renamed or removed meanwhile: the directory's time says so
+    return max(latest, run.stat().st_mtime)     # read last, for that reason
+
+
+def _locked(run: Path) -> bool:
+    """Whether a backup.sh is at work on the run: it holds a flock on the run
+    directory until it exits, also through the MinIO sync, which writes nothing
+    here. False too when that cannot be asked."""
+    if fcntl is None:
+        return False
+    try:
+        fd = os.open(run, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)     # closing releases it
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return False
+
+
+def _still_running(run: Path, status: str, last_write: float, now: float) -> bool:
+    """Whether a run without a complete manifest is still being made: backup.sh holds
+    its lock, or (no lock to go by) it was written to within RUN_TIMEOUT_SECONDS."""
+    return (status not in ("success", "fail")
+            and (_locked(run) or now - last_write < RUN_TIMEOUT_SECONDS))
 
 
 def health(now: Optional[float] = None) -> Dict:
@@ -197,8 +254,8 @@ def health(now: Optional[float] = None) -> Dict:
         except OSError as e:
             unreadable, error = unreadable + 1, e
             continue    # the other runs still count
-        if status == "incomplete" and now - at < RUN_TIMEOUT_SECONDS:
-            continue    # still running
+        if _still_running(run, status, at, now):
+            continue
         ended.append((at, status))
     if unreadable:
         logger.warning("Cannot read the backup runs under %s: %d skipped", BACKUP_ROOT,
@@ -270,7 +327,7 @@ async def _timer_state() -> Dict:
 
     unit = SYSTEMD_UNIT_DIR / TIMER_UNIT
     try:
-        m = _ON_CALENDAR.search(unit.read_text())
+        m = _ON_CALENDAR.search(await asyncio.to_thread(unit.read_text))
     except OSError:
         m = None
     if m:
@@ -285,7 +342,7 @@ async def _timer_state() -> Dict:
 
 @router.get("/backup/config")
 async def get_backup_config() -> Dict:
-    runs = _runs()
+    runs = await asyncio.to_thread(_runs)
     last = runs[0] if runs else None
     return {
         **await _timer_state(),
@@ -294,7 +351,7 @@ async def get_backup_config() -> Dict:
         "last_backup": ({"date": last["date"], "size": last["size"], "status": last["status"],
                          "failed": last["failed"], "skipped": last["skipped"]}
                         if last else None),
-        "health": health(),
+        "health": await asyncio.to_thread(health),
     }
 
 
@@ -314,7 +371,7 @@ MAX_HISTORY_RUNS = 1000
 @router.get("/backup/history")
 async def get_backup_history(n: Annotated[int, Query(ge=1, le=MAX_HISTORY_RUNS)] = 10) -> Dict:
     """The last ``n`` runs, newest first; ``n`` is 1..MAX_HISTORY_RUNS, else 422."""
-    return {"backups": _runs()[:n]}
+    return {"backups": (await asyncio.to_thread(_runs))[:n]}
 
 
 _job: Optional[Job] = None           # the last backup started from the API
@@ -403,14 +460,52 @@ async def restore_backup(backup_id: str):
                "MANIFEST.txt (in the backup root on the host), stopping the affected services first.")
 
 
+def _why_not_delete(backup_id: str) -> Optional[str]:
+    """Why the run is not to be removed now (and when it can be), or None; 404 if
+    there is no such run. Reads the disk: call it in a worker thread."""
+    run = BACKUP_ROOT / backup_id
+    missing = HTTPException(status_code=404, detail=f"Backup {backup_id} not found")
+    if not run.is_dir():
+        raise missing
+    if run.is_symlink():
+        # rm would remove the link alone, and the checks below would be of its target
+        return "is a link, not a directory, so it was not deleted. Check it on the host."
+    if _locked(run):    # a complete manifest too: the MinIO sync follows it
+        return ("is still running: backup.sh has not finished with it. "
+                "It can be deleted once that run has ended.")
+    try:
+        try:
+            status = _read_manifest(run)[0]
+        except OSError:
+            logger.warning("Cannot read the backup run %s", run, exc_info=True)
+            status = "unreadable"       # not known to have finished
+        try:
+            last_write = _last_write(run)
+        except OSError:
+            last_write = run.stat().st_mtime    # cannot be listed
+    except FileNotFoundError:
+        raise missing from None         # removed meanwhile
+    now = time.time()
+    if not _still_running(run, status, last_write, now):
+        return None
+    why = "cannot be read" if status == "unreadable" else "has no complete MANIFEST.txt"
+    hours, minutes = divmod(max(math.ceil((last_write + RUN_TIMEOUT_SECONDS - now) / 60), 1), 60)
+    return (f"may still be running: it {why} and was written to in the last "
+            f"{RUN_TIMEOUT_SECONDS // 3600} hours. If nothing more is written to it, it can "
+            f"be deleted in {f'{hours} h ' if hours else ''}{minutes} min.")
+
+
 @router.delete("/backup/{backup_id}")
 async def delete_backup(backup_id: str) -> Dict:
     if not RUN_ID.fullmatch(backup_id):
         raise HTTPException(status_code=400, detail="Invalid backup id")
-    if not (BACKUP_ROOT / backup_id).is_dir():
-        raise HTTPException(status_code=404, detail=f"Backup {backup_id} not found")
+    # Right before the rm: the nightly run is started by the host's timer, so
+    # _run_lock says nothing about it.
+    why_not = await asyncio.to_thread(_why_not_delete, backup_id)
     if _run_lock.locked():
         raise HTTPException(status_code=409, detail="A backup is running")
+    if why_not:
+        raise HTTPException(status_code=409, detail=f"Backup {backup_id} {why_not}")
     # Run files are root-owned mode 600 and BACKUP_ROOT is read-only here, so
     # the delete runs as root in a throwaway container.
     root = BACKUP_ROOT.as_posix()

@@ -1076,8 +1076,9 @@ curl -i http://localhost:9080/-/health/live/   # Authentik is on 9080 (9000 is M
 
 The same verdict is on Settings → Backups, and `bash scripts/healthcheck.sh` (no root needed)
 also says whether `ai-workstation-backup.timer` is active. A run in progress does not change
-it: the previous result stands until the run ends, and a run that has written nothing for 6
-hours counts as failed. Any successful run counts, a manual `backup.sh configs` included.
+it: the previous result stands until the run ends. A run with no complete `MANIFEST.txt` counts
+as failed once it has written nothing for 6 hours and `backup.sh` no longer holds it. Any
+successful run counts, a manual `backup.sh configs` included.
 
 **Diagnosis:**
 ```bash

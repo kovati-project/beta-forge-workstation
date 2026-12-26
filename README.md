@@ -224,6 +224,24 @@ The install scripts, `scripts/deploy-phase02.sh` and `configs/drivers/install-nv
 bash scripts/update-system.sh check
 ```
 
+### Dependency security scan
+
+`.github/workflows/dependency-scan.yml` checks the lock files for known advisories: `pip-audit` on every `requirements*.txt` (and any other `*.txt` lock with hashes), and `npm audit` on every `package-lock.json`. It runs weekly (Mondays), by hand (Actions → dependency scan → Run workflow) and on pull requests that change a `*requirements*.txt`, a file in `.github/requirements/`, a `package-lock.json` or the workflow. It blocks no merge: on a pull request, findings are a warning on the run and the jobs pass; the weekly and manual runs fail. The run's summary lists the results per file.
+
+`pip-audit` fails on any advisory, and on a pin it cannot audit (`--strict`); until such a pin is dealt with, it hides the other findings in its lock. `npm audit` fails on high or critical ones in the shipped dependencies; dev tools and lower severities are listed only.
+
+Limits:
+
+- Pins whose platform marker does not match the Linux runner (`sys_platform == 'win32'`, for example) are not audited.
+- The `npm install -g` in the MCP filesystem image (`docker/mcp/filesystem/Dockerfile`) has no lock file and is outside the scan.
+
+To act on a finding:
+
+1. Note the package, the advisory ID and the fixed version from the summary.
+2. Python: the lock scripts (`loadout-manager/lock.sh`, `docker/mcp/lock.sh`, `.github/requirements/lock.sh`) ignore releases newer than their `EXCLUDE_NEWER` date, so move that date past the fixed release, raise the version in the `.in` file if it is pinned there, run the script and commit the result. Never edit a lock by hand. `loadout-manager/requirements-uv.txt` is regenerated as its header describes.
+3. npm: in `ui/`, run `npm update <package>` (or `npm audit fix`) and commit `package-lock.json`.
+4. No fixed version, or the flaw cannot be reached from this code: record that in an issue. The weekly run stays red until it is fixed.
+
 ---
 
 ## Loadout profiles
@@ -332,6 +350,12 @@ ticket or a chat. Restore `docker-env` to `docker/.env` with mode 600. MinIO cop
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
 manual: follow the steps in the run's `MANIFEST.txt`, stopping the affected services first.
+
+Delete (Settings → Backups) removes the local run, not its MinIO copy. It is refused, with the
+reason, while the run may still be in use, also when the nightly timer started it: as long as
+`backup.sh` is working on it (it holds a lock on the run directory until it ends, MinIO sync
+included), and, for a run with no complete `MANIFEST.txt`, until nothing in it has been written
+for 6 hours. A link in place of a run directory is not deleted either.
 
 ---
 

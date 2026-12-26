@@ -8,9 +8,11 @@ set here with os.utime.
 
 import os
 import re
+import sys
 import time
 
-from test_backup_api import _make_run
+import pytest
+from test_backup_api import _locked_as_by_backup_sh, _make_run
 
 HOUR = 3600
 NOW = 1_800_000_000
@@ -134,6 +136,16 @@ def test_a_long_run_still_writing_an_archive_is_running(api):
     run = _run(api, "20261001-020000", 8, manifest=False)
     os.utime(run / "open-webui.tar.gz", (NOW - 60,) * 2)
     assert _health(api)["data_available"] is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no flock on Windows")
+def test_a_quiet_run_backup_sh_still_holds_has_not_died(api):
+    _run(api, "20261001-020000", 30)
+    run = _run(api, "20261002-020000", 7, manifest=False)
+    with _locked_as_by_backup_sh(run):
+        h = _health(api)
+    assert (h["last_run_status"], h["failed"]) == ("success", False)
+    assert _health(api)["last_run_status"] == "incomplete"
 
 
 def test_a_half_written_manifest_is_not_a_success(api):
