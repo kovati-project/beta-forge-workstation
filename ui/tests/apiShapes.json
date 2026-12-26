@@ -207,7 +207,9 @@
   "total_is_lower_bound": "value",
   "traces": [
    {
+    "bookmarked": "value",
     "createdAt": "value",
+    "externalId": "value",
     "htmlPath": "value",
     "id": "value",
     "input": "value",

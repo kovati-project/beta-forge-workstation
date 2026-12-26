@@ -162,6 +162,15 @@ test('an out-of-range or non-integer limit is FastAPI\'s 422 with the errors lis
   refused(await send(api, 'GET', '/api/services/vllm-4gpu/logs?n=20001'), 400, 'n must be between 1 and 20000');
 });
 
+test('the trace filters Langfuse does not have are 400; empty ones ask for nothing', async () => {
+  const api = createMockApi();
+  const message = "The model and status filters are not supported: Langfuse's traces have neither. "
+    + 'Filter with name=<the exact trace name> instead.';
+  refused(await send(api, 'GET', '/api/traces?model=qwen'), 400, message);
+  refused(await send(api, 'GET', '/api/traces?status=error&name=chat'), 400, message);
+  assert.equal((await send(api, 'GET', '/api/traces?model=&status=&name=chat')).status, 200);
+});
+
 test('models, buckets and collections the API does not have are 404', async () => {
   const api = createMockApi();
   refused(await send(api, 'POST', '/api/models/vllm/activate', { slot: 'pair-a', model: 'nosuch' }),
