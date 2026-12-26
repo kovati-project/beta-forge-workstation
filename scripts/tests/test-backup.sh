@@ -1043,7 +1043,7 @@ for value in true TRUE 1; do
     check "read from /data/datasets" grep -q -- "-v $DATA/datasets:/source:ro .* datasets\.tar\.gz" "$WORK/docker-run$N.log"
     check "manifest lists it" grep -q "  datasets.tar.gz$" "$RUN/MANIFEST.txt"
     check "manifest has its restore command" \
-        grep -qF "docker run --rm -v $DATA/datasets:/target -v \$(pwd):/source alpine tar xzf /source/datasets.tar.gz -C /target" "$RUN/MANIFEST.txt"
+        grep -qF "docker run --rm -v \"$DATA/datasets\":/target -v \"\$(pwd)\":/source alpine tar xzf /source/datasets.tar.gz -C /target" "$RUN/MANIFEST.txt"
     check "not listed as skipped" bash -c '! grep -q "^SKIPPED datasets" "$1"' _ "$RUN/MANIFEST.txt"
     check "summary says included" grep -q "^Datasets:   included" <<<"$OUT"
 done

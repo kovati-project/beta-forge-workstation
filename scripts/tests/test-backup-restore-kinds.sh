@@ -5,8 +5,10 @@
 #
 #   host part (no Docker daemon; a stub `docker` that fails is put on PATH):
 #     project-configs, lora-adapters, vllm-models   "To restore a host directory"
-#     recent-checkpoints                             (its own line, extracted at /)
-#     docker-env                                     "## Secrets" (mode 600, inode kept)
+#     recent-checkpoints                             (its own line, extracted at / over
+#                                                    the current dir, older files kept)
+#     docker-env                                     "## Secrets" (current .env saved,
+#                                                    mode 600, owner, inode kept)
 #   docker part (real daemon, like the cycle test; skipped with --host-only):
 #     bind-mounted service dirs (dir:)               "To restore a bind-mounted dir"
 #     several copies of one volume (copies:)         "## Volume copies" + volume steps
@@ -55,7 +57,7 @@ cleanup() {
     # Safety: only ever remove names this run generated
     for x in ${CREATED_CTRS[@]+"${CREATED_CTRS[@]}"}; do
         case "$x" in
-            "$PG_SRC"|"$PG_DST") docker rm -f "$x" >/dev/null 2>&1 || echo "WARN: could not remove container $x" >&2 ;;
+            "$PG_SRC"|"$PG_DST") docker rm -fv "$x" >/dev/null 2>&1 || echo "WARN: could not remove container $x" >&2 ;;
             *) echo "REFUSING to remove unexpected container: $x" >&2 ;;
         esac
     done
@@ -238,30 +240,45 @@ else
         tar tzf "$CONF_RUN/recent-checkpoints.tar.gz" >&2
         die "recent-checkpoints has members outside $prefix; not extracting it at /"
     fi
-    rm -rf -- "${DATA:?}/checkpoints"
+    # The manifest says: keep the current directory (the archive holds only the last
+    # 7 days) and extract over it. Change a backed-up file and remove another; the
+    # file outside the window must survive the restore.
+    echo "changed after the backup" > "$DATA/checkpoints/run 1/step-10/adapter.bin"
+    rm -f -- "${DATA:?}/checkpoints/run 1/trainer_state.json"
     run_step "$CONF_RUN" "${DIR_STEPS[1]}"
-    (cd "$DATA/checkpoints" && find . -type f -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' p; do
+    cmp -s <(echo "too old") "$DATA/checkpoints/old/stale.bin" || fail "the checkpoint outside the 7-day window was lost"
+    (cd "$DATA/checkpoints" && find . -type f -mtime -7 -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' p; do
         printf '%s|%s|%s\n' "$p" "$(stat -c %a:%s:%Y "$p")" "$(sha256sum < "$p" | cut -d' ' -f1)"; done) > "$WORK/ckpt.after"
     compare recent-checkpoints "$WORK/ckpt.before" "$WORK/ckpt.after"
 fi
 
 echo "-- docker-env -> <repo>/docker/.env"
 mapfile -t ENV_STEPS < <(manifest_steps "$CONF_RUN/MANIFEST.txt" '^# Restore docker-env to')
-[ "${#ENV_STEPS[@]}" -eq 1 ] || { printf '%s\n' ${ENV_STEPS[@]+"${ENV_STEPS[@]}"} >&2; die "expected 1 docker-env restore command, got ${#ENV_STEPS[@]}"; }
-umask 022   # a usual login umask: the step itself must make the file 600
-# a) docker/.env is gone
+[ "${#ENV_STEPS[@]}" -eq 2 ] || { printf '%s\n' ${ENV_STEPS[@]+"${ENV_STEPS[@]}"} >&2; die "expected 2 docker-env restore commands (save, restore), got ${#ENV_STEPS[@]}"; }
+case "${ENV_STEPS[1]}" in *"chown --reference=<repo>/docker <repo>/docker/.env"*) ;; *) die "the docker-env step does not hand the file to the owner of <repo>/docker: ${ENV_STEPS[1]}" ;; esac
+umask 022   # a usual login umask: the steps themselves must make the files 600
+saved_envs() { find "$REPO/docker" -maxdepth 1 -name '.env.before-restore-*' | wc -l; }
+# a) docker/.env is gone: nothing to save
 rm -f -- "${REPO:?}/docker/.env"
-run_step "$CONF_RUN" "${ENV_STEPS[0]}" "<repo>=$REPO"
+for step in "${ENV_STEPS[@]}"; do run_step "$CONF_RUN" "$step" "<repo>=$REPO"; done
+[ "$(saved_envs)" -eq 0 ] || fail "a copy of a missing docker/.env was saved"
 cmp -s "$WORK/env.before" "$REPO/docker/.env" || fail "docker/.env content differs after the restore"
 [ "$(stat -c %a "$REPO/docker/.env")" = 600 ] || fail "restored docker/.env is mode $(stat -c %a "$REPO/docker/.env"), not 600"
-# b) docker/.env exists (a bind-mounted file): restored in place, same inode
-echo "OVERWRITTEN=1" > "$REPO/docker/.env"; chmod 644 "$REPO/docker/.env"
+[ "$(stat -c %u:%g "$REPO/docker/.env")" = "$(stat -c %u:%g "$REPO/docker")" ] || fail "restored docker/.env is not owned like <repo>/docker"
+# b) docker/.env exists (a bind-mounted file): saved first, then restored in place, same inode
+echo "ROTATED=1" > "$REPO/docker/.env"; chmod 644 "$REPO/docker/.env"
 inode=$(stat -c %i "$REPO/docker/.env")
-run_step "$CONF_RUN" "${ENV_STEPS[0]}" "<repo>=$REPO"
+for step in "${ENV_STEPS[@]}"; do run_step "$CONF_RUN" "$step" "<repo>=$REPO"; done
+[ "$(saved_envs)" -eq 1 ] || fail "the current docker/.env was not saved before the restore"
+saved=$(find "$REPO/docker" -maxdepth 1 -name '.env.before-restore-*' | head -n 1)
+if [ -n "$saved" ]; then
+    [ "$(cat "$saved")" = "ROTATED=1" ] || fail "the saved copy does not hold the current docker/.env"
+    [ "$(stat -c %a "$saved")" = 600 ] || fail "the saved copy of docker/.env is mode $(stat -c %a "$saved"), not 600"
+fi
 cmp -s "$WORK/env.before" "$REPO/docker/.env" || fail "docker/.env content differs after restoring over an existing file"
 [ "$(stat -c %a "$REPO/docker/.env")" = 600 ] || fail "docker/.env restored over an existing file is mode $(stat -c %a "$REPO/docker/.env"), not 600"
 [ "$(stat -c %i "$REPO/docker/.env")" = "$inode" ] || fail "restoring docker/.env replaced the file (new inode), so a bind mount of it would keep the old one"
-echo "  docker-env: content and mode 600 restored (new file, and in place)"
+echo "  docker-env: current .env saved (600), content and mode 600 restored (new file, and in place)"
 
 if [ "$HOST_ONLY" -eq 1 ]; then
     [ "$FAIL" -eq 0 ] || { echo "RESULT: FAIL" >&2; exit 1; }
@@ -384,7 +401,7 @@ snapshot() { docker run --rm -v "$1":/v:ro "$IMAGE" sh -ec "$SNAP_SH" | LC_ALL=C
 echo "-- bind-mounted dirs -> \$DATA_ROOT/<dir>"
 mapfile -t BIND_STEPS < <(manifest_steps "$D_MAN" '^# To restore a bind-mounted dir')
 [ "${#BIND_STEPS[@]}" -eq 1 ] || { printf '%s\n' ${BIND_STEPS[@]+"${BIND_STEPS[@]}"} >&2; die "expected 1 bind-mount restore command, got ${#BIND_STEPS[@]}"; }
-case "${BIND_STEPS[0]}" in "docker run "*"$DDATA/<dir>:/target"*) ;; *) die "bind-mount step does not use DATA_ROOT ($DDATA): ${BIND_STEPS[0]}" ;; esac
+case "${BIND_STEPS[0]}" in "docker run "*"\"$DDATA/<dir>\":/target"*) ;; *) die "bind-mount step does not use DATA_ROOT ($DDATA): ${BIND_STEPS[0]}" ;; esac
 for d in authentik notebooks; do
     snapshot "$DDATA/$d" > "$WORK/$d.before"
     docker run --rm -v "$DDATA":/d "$IMAGE" rm -rf "/d/$d"   # the manifest says: move it aside
@@ -419,7 +436,13 @@ grep -q "copy 1" <(docker run --rm -v "${COPY_DSTS[1]}":/v:ro "$IMAGE" cat /v/ma
 
 echo "-- PostgreSQL dump -> a fresh container"
 mapfile -t PG_STEPS < <(manifest_steps "$D_MAN" '^# To restore a PostgreSQL dump')
-[ "${#PG_STEPS[@]}" -eq 1 ] || die "expected 1 PostgreSQL restore command, got ${#PG_STEPS[@]}"
+[ "${#PG_STEPS[@]}" -eq 2 ] || die "expected 2 PostgreSQL restore commands (check, restore), got ${#PG_STEPS[@]}"
+# The completeness check passes on the real dump and fails on a cut-off one
+run_step "$D_RUN" "${PG_STEPS[0]}" "<file>=$PG_SRC-dump"
+gunzip -c "$D_RUN/$PG_SRC-dump.sql.gz" > "$WORK/full-dump.sql"
+head -n 40 "$WORK/full-dump.sql" | gzip > "$WORK/cut-dump.sql.gz"
+cmd=${PG_STEPS[0]//<file>/cut-dump}
+if (cd "$WORK" && eval "$cmd") >/dev/null 2>&1; then fail "the dump check passed a cut-off dump"; fi
 pg_start "$PG_DST"
 # Like configs/postgres/init.sql on a fresh shared postgres: the roles and
 # databases of the services exist, empty, before the dump is restored.
@@ -427,7 +450,7 @@ psql_in "$PG_DST" -d postgres <<'SQL'
 CREATE ROLE app LOGIN PASSWORD 'another';
 CREATE DATABASE app OWNER app;
 SQL
-run_step "$D_RUN" "${PG_STEPS[0]} 2> $WORK/pg-restore.err" \
+run_step "$D_RUN" "${PG_STEPS[1]} 2> $WORK/pg-restore.err" \
     "<file>=$PG_SRC-dump" "<container>=$PG_DST" "<user>=admin"
 # The manifest says "already exists" errors are expected and no other is
 if grep -qv 'already exists' < <(grep -i 'error' "$WORK/pg-restore.err"); then
@@ -446,4 +469,4 @@ if [ "$FAIL" -ne 0 ]; then
     echo "RESULT: FAIL" >&2
     exit 1
 fi
-echo "RESULT: PASS (every archive kind restored with the MANIFEST steps)"
+echo "RESULT: PASS (these archive kinds restored with the MANIFEST steps)"
