@@ -1,7 +1,8 @@
 #!/bin/bash
 # Real-image test of the services compose runs with a read-only root filesystem
-# (#68). Each one is started from its own compose file, with no override, so what
-# is tested is what gets deployed. For every service:
+# (#68). Each one is started from its own compose file, so what is tested is what
+# gets deployed. The one override (ci_override) takes the host ports away: the
+# runner may have something of its own on one. For every service:
 #   - the container's root filesystem is read-only, and a write to it fails;
 #   - it turns healthy and does its job (a write and a read back, a reload, ...);
 #   - it comes back after a restart, when its tmpfs mounts are empty again;
@@ -52,6 +53,8 @@ ONE_SHOT=(
     "monitoring alertmanager-init-permissions alertmanager-init-permissions"
     "caddy caddy-init-permissions caddy-init-permissions"
 )
+# the compose files, in the order they are torn down
+STACKS=(caddy voice webui monitoring storage agentic auth)
 
 # Fake values: nothing here is a secret.
 export AUTHENTIK_PG_PASSWORD=ci-only-authentik-pg
@@ -88,7 +91,30 @@ check() {
 dc() {   # <compose file> <args...>
     local file=$1
     shift
-    docker compose -f "$REPO_ROOT/docker/compose.$file.yml" "$@"
+    docker compose -f "$REPO_ROOT/docker/compose.$file.yml" -f "$WORK/ci.$file.yml" "$@"
+}
+
+# No host ports: a runner can have a listener of its own on one (443 has been
+# taken), and what is tested is the container, not Docker's port publishing. The
+# requests below go to the container's own address instead. node-exporter runs in
+# the host's network, so it has no `ports:` to take away: its listen port, and the
+# healthcheck that asks it, move from 9100 to a free one.
+ci_override() {   # <compose file>
+    local file=$1 services service
+    services=$(docker compose -f "$REPO_ROOT/docker/compose.$file.yml" config --services) || return 1
+    echo "services:"
+    for service in $services; do
+        printf '  %s:\n    ports: !reset []\n' "$service"
+        [ "$service" = node-exporter ] || continue
+        docker compose -f "$REPO_ROOT/docker/compose.$file.yml" config --format json |
+            jq -er --arg port "$NODE_EXPORTER_PORT" '
+                # `config` may or may not have escaped a literal $ again
+                def moved: gsub(":9100\\b"; ":" + $port) | gsub("\\$+"; "$$");
+                .services["node-exporter"]
+                | "    command: \(.command | map(moved) | tojson)",
+                  "    healthcheck: \({test: (.healthcheck.test | map(moved))} | tojson)"' ||
+            return 1
+    done
 }
 
 cleanup() {
@@ -101,7 +127,7 @@ cleanup() {
         done
     fi
     docker rm -f piper > /dev/null 2>&1
-    for file in caddy voice webui monitoring storage agentic auth; do
+    for file in "${STACKS[@]}"; do
         dc "$file" down -v > /dev/null 2>&1
     done
     rm -rf "$WORK"
@@ -128,10 +154,20 @@ wait_http() {   # <url>
     return 1
 }
 
+# On the runner, without a published port. Looked up each time: a restart can
+# give a container another address.
+ip_of() {   # <container>
+    docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$1" |
+        awk '{ print $1 }'
+}
+url() {   # <container> <container port>
+    echo "http://$(ip_of "$1"):$2"
+}
+
 # searxng has no compose healthcheck; every other long-running service does
 wait_up() {   # <container>
     if [ "$1" = searxng ]; then
-        wait_http http://127.0.0.1:8080/healthz
+        wait_http "$(url searxng 8080)/healthz"
     else
         wait_healthy "$1"
     fi
@@ -180,6 +216,16 @@ sed -e 's/@SEARXNG_SECRET_KEY@/ci-only-searxng-secret-0123456789abcdef/' \
 chmod 0644 "$REPO_ROOT/configs/postgres/init.sql" "$REPO_ROOT/configs/searxng/settings.yml"
 
 # ── start ────────────────────────────────────────────────────────────────────
+
+# for the CI log: what the runner itself listens on
+docker compose version
+sudo ss -Hltnp | sed 's/^/      /'
+
+NODE_EXPORTER_PORT=$(python3 -c \
+    'import socket; s = socket.socket(); s.bind(("", 0)); print(s.getsockname()[1])') || exit 1
+for file in "${STACKS[@]}"; do
+    ci_override "$file" > "$WORK/ci.$file.yml" || { bad "CI override for $file"; exit 1; }
+done
 
 start() {   # <compose file> <args...>
     dc "$@" || { bad "compose $*"; exit 1; }
@@ -312,7 +358,12 @@ for container in authentik-redis dify-redis; do
     check "$container: snapshot to /data" redis_bgsave "$container"
 done
 
-QD=http://127.0.0.1:6333
+addresses() {   # call again after a restart
+    QD=$(url qdrant 6333)
+    PROM=$(url prometheus 9090)
+    AM=$(url alertmanager 9093)
+}
+addresses
 qd() { curl -sf --max-time 60 "$@"; }
 qdrant_write() {
     qd -X PUT "$QD/collections/ro" -H 'Content-Type: application/json' \
@@ -339,7 +390,6 @@ check "qdrant: write" qdrant_write
 check "qdrant: read back" qdrant_count ro
 check "qdrant: snapshot, download, upload and full snapshot" qdrant_snapshots
 
-PROM=http://127.0.0.1:9091
 prom_scrapes() {
     for _ in $(seq 1 30); do
         curl -sf "$PROM/api/v1/query?query=up%7Bjob%3D%22prometheus%22%7D" \
@@ -359,7 +409,6 @@ prom_reload() {
 check "prometheus: scrapes and answers a query" prom_scrapes
 check "prometheus: config check and SIGHUP reload" prom_reload
 
-AM=http://127.0.0.1:9093
 am_alert() {
     curl -sf -X POST "$AM/api/v2/alerts" -H 'Content-Type: application/json' \
         -d '[{"labels":{"alertname":"RoProof","severity":"warning"}}]' || return 1
@@ -373,13 +422,13 @@ check "alertmanager: webhook token written, config reloads" am_reload
 
 node_metrics() {
     local metrics
-    metrics=$(curl -sf http://127.0.0.1:9100/metrics) || return 1
+    metrics=$(curl -sf "http://127.0.0.1:$NODE_EXPORTER_PORT/metrics") || return 1
     grep -q '^node_filesystem_avail_bytes{.*mountpoint="/"' <<< "$metrics"
 }
 check "node-exporter: reports the host's filesystems" node_metrics
 
 searxng_search() {
-    curl -sf --max-time 60 'http://127.0.0.1:8080/search?q=kovati&format=json' | jq -e '.query == "kovati"'
+    curl -sf --max-time 60 "$(url searxng 8080)/search?q=kovati&format=json" | jq -e '.query == "kovati"'
 }
 check "searxng: answers a JSON search" searxng_search
 # declared by the image, so writable without a line in the compose file
@@ -389,14 +438,14 @@ searxng_cache_is_volume() {
 }
 check "searxng: /var/cache/searxng is a volume" searxng_cache_is_volume
 
-check "piper-openai: /health reaches the Wyoming port" wait_http http://127.0.0.1:5000/health
+check "piper-openai: /health reaches the Wyoming port" wait_http "$(url piper-openai 8000)/health"
 
 # the real Caddyfile: `tls internal` issues certificates and the site logs
 caddy_serves() {
     local code
     for _ in $(seq 1 30); do
         code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 \
-            --resolve ai.local:443:127.0.0.1 https://ai.local/)
+            --resolve "ai.local:443:$(ip_of caddy)" https://ai.local/)
         [ "$code" = 302 ] && break
         sleep 2
     done
@@ -430,6 +479,7 @@ for entry in "${LONG_RUNNING[@]}"; do
     read -r file service container <<< "$entry"
     check "$container: up again" wait_up "$container"
 done
+addresses
 for entry in "${PG[@]}"; do
     read -r container user db <<< "$entry"
     check "$container: data still there" pg_read "$container" "$user" "$db"
