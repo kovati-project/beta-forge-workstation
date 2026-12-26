@@ -19,14 +19,14 @@ const ROLE_ACTIONS = {
 
 // The fields that differ from what the form was opened with. The rest is not sent:
 // the form may have been filled from a list that was out of date. A blank name
-// means "leave it", as the API has no way to clear it here.
-function changedFields(opened, now) {
-  const changed = {};
-  if (now.email !== opened.email) changed.email = now.email;
-  if (now.name && now.name !== opened.name) changed.name = now.name;
-  if (now.is_active !== opened.is_active) changed.is_active = now.is_active;
-  if ([...now.groups].sort().join('\n') !== [...opened.groups].sort().join('\n')) changed.groups = now.groups;
-  return changed;
+// means "leave it", as the API has no way to clear it here. `unsure` are the fields of
+// a save that failed: part of it may be stored, so they are sent whatever they are.
+const comparable = (v) => (Array.isArray(v) ? [...v].sort().join('\n') : v);
+function fieldsToSend(opened, now, unsure = []) {
+  return Object.fromEntries(['email', 'name', 'is_active', 'groups']
+    .filter((k) => unsure.includes(k) || comparable(now[k]) !== comparable(opened[k]))
+    .filter((k) => k !== 'name' || now.name)
+    .map((k) => [k, now[k]]));
 }
 
 // Which opening of a form is on screen: null when it is closed, else a new number
@@ -64,6 +64,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
   const [editError, setEditError] = useState(null);
   const [savingForm, setSavingForm] = useState(null); // the form being sent
   const savingUsers = useRef(new Set()); // pks with a save not answered yet
+  const unsureFields = useRef(new Map()); // pk -> fields of its last save, when that failed
 
   // Cancel drops what was typed, the password with it.
   const closeCreateUser = () => {
@@ -130,17 +131,22 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
     e.preventDefault();
     const form = editForm.id;
     const { pk } = editUser;
-    const payload = changedFields(openedUser, editUser);
-    if (Object.keys(payload).length === 0) return closeEditUser();
     const username = users.find(u => u.pk === pk)?.username;
+    const payload = fieldsToSend(openedUser, editUser, unsureFields.current.get(pk));
+    if (Object.keys(payload).length === 0) {
+      notify(`Nothing to save for ${username}.`);
+      return closeEditUser();
+    }
     setSavingForm(form);
     savingUsers.current.add(pk);
     setEditError(null);
     try {
       const updated = await adminAPI.updateUser(pk, payload);
+      unsureFields.current.delete(pk);
       setUsers(prev => prev.map(u => (u.pk === pk ? updated : u)));
       if (editForm.isCurrent(form)) closeEditUser();
     } catch (err) {
+      unsureFields.current.set(pk, Object.keys(payload));
       if (editForm.isCurrent(form)) setEditError(err.message);
       else notify(`Could not save user ${username}: ${err.message}`, { kind: 'error' });
     } finally {

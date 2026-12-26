@@ -174,6 +174,7 @@ describe('Admin > Users: a save answered after its form was left', () => {
     expect(await opens('alice', 2)).toBe(false);
     await second.answer(api, BO, 1);
     expect(await opens('alice', 1)).toBe(false);
+    expect(notices()).toEqual(['alice is still being saved. Try again in a moment.']); // once, not twice
     expect(await opens('bo', 1)).toBe(true);
     await first.answer(api, USER);
     expect(await opens('alice', 0)).toBe(true);
