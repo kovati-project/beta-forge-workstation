@@ -44,7 +44,7 @@ if service_disabled label-studio && ! container_running label-studio; then
     echo "-  Label Studio is in DISABLED_SERVICES; not checked"
 else
     check "Label Studio container running" "container_running label-studio"
-    check "Label Studio HTTP responding" "curl -sf http://localhost:8081/"
+    check "Label Studio HTTP responding" "curl -sf --max-time 10 http://localhost:8081/"
 fi
 # Absent for a reason deploy-phase07.sh does not start it for: nothing to check.
 JUPYTER_SKIP=""
@@ -60,7 +60,7 @@ if [[ -n "$JUPYTER_SKIP" ]]; then
 else
     check "JupyterLab container running" "container_running jupyterlab"
     JUPYTER_FAIL_BEFORE=$FAIL
-    check "JupyterLab HTTP responding" "curl -sf http://localhost:8888/jupyter/login"
+    check "JupyterLab HTTP responding" "curl -sf --max-time 10 http://localhost:8888/jupyter/login"
     # A running container from before the /jupyter base URL answers 404 there for
     # good, as deploy-phase07.sh detects (#455, #469): say how to fix it.
     if (( FAIL > JUPYTER_FAIL_BEFORE )) && container_running jupyterlab; then

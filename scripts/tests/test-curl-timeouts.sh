@@ -3,7 +3,8 @@
 # and never answers (a frozen container behind docker's port proxy does that).
 #
 #   1. static: no script gains a curl without a bound. Bounds: --max-time / -m,
-#      --speed-limit / --speed-time (downloads), or `timeout N curl`.
+#      --speed-limit / --speed-time (downloads), or `timeout N curl`. The option
+#      must be curl's own, not of a later command or in a comment.
 #   2. behaviour: copies of the real scripts run against a listener on 127.0.0.1
 #      that accepts and never answers. They must finish, with the right verdict.
 #
@@ -33,13 +34,10 @@ fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
 # Unbounded calls that are still there, as "<file> <how many>". Fix one and lower
 # the number; a new call belongs to no allowance: give it --max-time.
 ALLOWED='
-scripts/deploy-phase02.sh 3
-scripts/deploy-phase07.sh 1
 scripts/deploy-phase11.sh 7
 scripts/healthcheck.sh 1
 scripts/security-hardening-audit.sh 1
 scripts/start-all.sh 2
-scripts/validate-phase07.sh 2
 scripts/validate-phase11.sh 5
 '
 
@@ -56,6 +54,38 @@ CALL = re.compile(r"""(?<![\w.-])curl(?=\s+(?:-|["'$]|https?:|localhost|127\.))"
 BOUND = re.compile(r"""(?<!\S)(?:--max-time|--speed-limit|--speed-time)\b|(?<!\S)-[a-zA-Z]*m\s*["']?[$0-9]""")
 TIMEOUT = re.compile(r"""(?<![\w-])timeout(?:\s+-\S+(?:\s+[0-9]+[smhd]?)?)*\s+["']?[$0-9][^\s|;&]*\s+$""")
 
+# Where the command that starts at code[begin] ends: an unquoted | ; & or comment,
+# the ) of its $( ), or the quote of the string it is in.
+def command_end(code, begin):
+    stack, base, i = [], None, 0      # open quotes and brackets; their number at begin
+    while i < len(code):
+        if i == begin:
+            base = len(stack)
+        c, top = code[i], stack[-1] if stack else ""
+        own = len(stack) == base      # not inside a quote or bracket of the command
+        if c == "\\" and top != "'":
+            i += 1
+        elif c == top:
+            stack.pop()
+            if base is not None and len(stack) < base:
+                return i
+        elif top == "'" and not own:
+            pass
+        elif code.startswith("$(", i):
+            stack.append(")")
+            i += 1
+        elif own and (c in "|;" or (c == "#" and code[i - 1].isspace())
+                      or (c == "&" and code[i - 1] not in "<>" and code[i + 1:i + 2] != ">")):
+            return i
+        elif top == '"' and not own:
+            pass
+        elif c in "\"'":
+            stack.append(c)
+        elif c == "(":
+            stack.append(")")
+        i += 1
+    return len(code)
+
 start, logical = 0, ""
 for number, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
     line = line.rstrip("\n")
@@ -70,7 +100,9 @@ for number, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
     code = PRINTED.sub(r'\1\2 ""', logical)
     calls = list(CALL.finditer(code))
     for i, call in enumerate(calls):
-        end = calls[i + 1].start() if i + 1 < len(calls) else len(code)
+        end = command_end(code, call.start())
+        if i + 1 < len(calls):
+            end = min(end, calls[i + 1].start())
         if not BOUND.search(code[call.end():end]) and not TIMEOUT.search(code[:call.start()]):
             print(f"{start}: {logical.strip()}")
     logical = ""
@@ -87,6 +119,14 @@ curl -sf --max-time 5 "$a" && curl -sf "$b"
 curl -sf http://localhost:1/g | python3 -m json.tool
 curl --connect-timeout 5 -o file \
     https://example.invalid/big
+curl -sf http://localhost:1/h # --max-time 5
+curl -sf "$u" | wc -m 5
+curl -sf "$u"; rm -m 0 x
+curl -sf "$u" && sort -m 1
+x=$(curl -sf "$u") || head -m 1 f
+echo "got $(curl -s "$u")" -m 5
+check "text" "curl -sf http://localhost:1/i" -m 5
+check "text" "curl -sf http://localhost:1/j | wc -m 5"
 EOF
 cat > "$WORK/good.sh" <<'EOF'
 # curl -sf http://localhost:1/comment
@@ -102,9 +142,15 @@ timeout 10 curl -sf "$url"
 curl -fL --speed-limit 1000 --speed-time 60 -o f "$url"
 apt-get install -y git curl wget htop
 command -v curl >/dev/null
+curl -sf "http://localhost:1/a?x=1&y=2;z|w #v" --max-time 5
+curl -sf http://localhost:1/page#part --max-time 5
+curl -sf -H 'X: a|b;c' -d "d # e \" | f" --max-time 5 "$url"
+curl -sf "$(printf '%s|%s' a b)" $(date +%s; true) --max-time 5
+curl -sf "$url" 2>&1 >&2 &>/dev/null --max-time 5
+check "text" "curl -sf 'http://localhost:1/a?x&y' --max-time 5"
 EOF
 found=$(python3 "$WORK/scan.py" "$WORK/bad.sh" | cut -d: -f1 | paste -sd' ')
-if [[ "$found" == "1 2 3 4 5 6 7 8" ]]; then pass "finds every unbounded call"; else fail "unbounded samples found on lines: $found"; fi
+if [[ "$found" == "1 2 3 4 5 6 7 8 10 11 12 13 14 15 16 17" ]]; then pass "finds every unbounded call"; else fail "unbounded samples found on lines: $found"; fi
 found=$(python3 "$WORK/scan.py" "$WORK/good.sh")
 if [[ -z "$found" ]]; then pass "leaves bounded calls and printed text alone"; else fail "false alarms: $found"; fi
 
@@ -161,7 +207,8 @@ for f in "$REAL_ROOT"/scripts/{deploy,validate}-phase*.sh; do
     sed "s#/data/#$DATA/#g" "$f" > "$REPO/scripts/${f##*/}"
 done
 cp "$REAL_ROOT/scripts/deploy-ui.sh" "$REPO/scripts/deploy-ui-real.sh"
-for s in deploy-ui.sh init-secrets.sh setup-storage-phase04.sh setup-minio-buckets.sh; do
+for s in deploy-ui.sh init-secrets.sh setup-storage-phase04.sh setup-storage-phase07.sh \
+    setup-minio-buckets.sh; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/$s"
 done
 : > "$REPO/scripts/setup-qdrant.py"
@@ -306,6 +353,10 @@ limit_was 30 '/search?q=test&format=json'
 run . validate-phase06.sh
 expect "phase 06" fail '✗ API responding at :8800' '✗ GET /status returns GPU info' '✗ Web UI loads' \
     'the profile list could not be read from GET /loadouts' 'Phase 06 NOT READY'
+run . validate-phase07.sh STUB_PS="label-studio jupyterlab" JUPYTER_TOKEN=fake-token-for-test
+expect "phase 07" fail '✗ Label Studio HTTP responding' '✗ JupyterLab HTTP responding' 'Phase 07 NOT READY'
+limit_was 10 :8081/
+limit_was '10 5' :8888/jupyter/login    # the check, then the 404 question
 run . validate-phase08.sh
 expect "phase 08" fail '✗ n8n HTTP responding' 'Phase 08 NOT READY'
 run . validate-phase09.sh
@@ -336,6 +387,9 @@ expect "phase 06: /health hung, gives up" fail '✗ Not responding after 60s'
 run ':8800/(loadouts)?$' deploy-phase06.sh
 expect "phase 06: listing hangs after a healthy start, deploy succeeds" 0 \
     '⚠ /health answers but / does not serve the UI' '(could not list them' 'Monitor switching:'
+run . deploy-phase07.sh
+expect "phase 07: manager hung" fail '✗ Loadout Manager not answering on :8800'
+limit_was 10 :8800/health
 run . deploy-phase08.sh
 expect "phase 08: manager hung" fail '✗ Loadout Manager not answering'
 run . deploy-phase09.sh
