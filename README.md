@@ -308,13 +308,16 @@ Its certificates and local CA are in `/data/caddy`, archived as `caddy`. Jupyter
 
 In an `all` run the datasets come last, after the other archives, `MANIFEST.txt`, the MinIO sync and
 the pruning of old runs, so an archive that takes hours or fills the disk costs none of those.
-`MANIFEST.txt` lists the datasets as not finished until the archive is made; then it is written
-again and copied to MinIO with `datasets.tar.gz`. A datasets step that fails (including the timer's
-6 h timeout, or a setting that is neither `true` nor `false`) marks the run FAILED and leaves no
-partial `datasets.tar.gz`, but old runs are still pruned: only a failure in the rest of the backup
-stops that. So if the datasets keep failing, after 30 days no copy of them is left. A run that is
-killed outright (power loss, `SIGKILL`) can leave `datasets.tar.gz.partial` in its directory, which
-is not a usable archive. In mode `datasets`, where they are the whole run, a failure prunes nothing.
+Until the archive is made and verified, `MANIFEST.txt` lists the datasets as not finished and the
+API and health checks read the run as incomplete, never as a success (so also for good after a
+power loss or `SIGKILL`); then it is written again and copied to MinIO with `datasets.tar.gz`.
+
+A datasets step that fails (including the timer's 6 h timeout, or a setting that is neither `true`
+nor `false`) marks the run FAILED and leaves no partial `datasets.tar.gz`, but old runs are still
+pruned: only a failure in the rest of the backup stops that. So if the datasets keep failing, after
+30 days no copy of them is left. A run that is killed outright can leave `datasets.tar.gz.partial`
+in its directory, which is not a usable archive. In mode `datasets`, where they are the whole run,
+a failure prunes nothing.
 
 The archive is a full gzip copy with nothing excluded, pruned after 30 days like every run and
 copied to MinIO like the other archives, so plan for up to 30 copies under `/data/backups` plus as

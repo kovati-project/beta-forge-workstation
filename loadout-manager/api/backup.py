@@ -84,6 +84,8 @@ def _describe(run: Path) -> Dict:
                       .splitlines() if l.strip()]
         # write_manifest ends with the restore steps: without them the manifest is
         # half written (now, or for good on a full disk) and "## FAILED" may be missing.
+        # backup.sh also words their heading differently while it still owes the
+        # datasets archive, so a run killed then is not read as a success.
         status = ("fail" if failed else
                   "success" if "## Restore Instructions" in text else "incomplete")
         # Sources backup.sh left out on purpose (not present, container down, ...).

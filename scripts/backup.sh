@@ -51,7 +51,9 @@
 # Order in mode 'all' with datasets included: the core archives, the manifest,
 # the MinIO sync and the pruning of old runs all finish before the datasets are
 # archived, so a slow or failed datasets archive (it can take hours; the timer
-# allows 6 h) costs none of them. The manifest is then written again and the
+# allows 6 h) costs none of them. Until the archive is made and verified, the
+# manifest reads as "incomplete" to the API and health checks, not as a success.
+# The manifest is then written again and the
 # datasets archive and the new manifest are copied to MinIO. A failed datasets
 # step (or an invalid setting) still ends in exit 1 but does not stop the
 # pruning; in mode 'datasets', where it is the whole run, it does.
@@ -84,7 +86,7 @@ COPIES=()   # "<archive> <- volume <name>" where one source has several volumes
 CREATED=0
 # The datasets step of mode 'all', which runs after everything else (see below)
 DATASETS_PENDING=""   # the manifest's Skipped line while the archive is not made yet
-DATASETS_STEP=""      # "archive" or "upload" while that step runs; read by on_exit
+DATASETS_STEP=""      # "archive", "upload" or "report" while that step runs; read by on_exit
 DATASETS_INVALID=0    # 1: BACKUP_INCLUDE_DATASETS has an unusable value
 DATASETS_CONTAINER="ai-backup-datasets-$DATE-$$"
 # Why this run has no docker-env, for the manifest's Secrets note
@@ -231,7 +233,15 @@ manifest_body() {
         echo "# The archives (n8n, authentik, databases) hold credentials. Treat the whole"
         echo "# run as secret: do not copy it to shared or unencrypted storage."
         echo ""
-        echo "## Restore Instructions"
+        # The API and health checks (loadout-manager/api/backup.py) count a run as a
+        # success only with this exact heading, else as incomplete. So while the
+        # datasets are owed it is worded differently: a run killed outright then
+        # (power loss, OOM, SIGKILL) never reads as a success.
+        if [ -n "$DATASETS_PENDING" ]; then
+            echo "## Restore steps (run NOT finished: the datasets are still owed)"
+        else
+            echo "## Restore Instructions"
+        fi
         echo "# Run every restore command below from inside this backup directory (the one that"
         echo "# holds MANIFEST.txt): they mount \$(pwd) as /source. <file> is the archive name"
         echo "# without .tar.gz, as listed under Files."
@@ -289,7 +299,7 @@ update_manifest() {
 abort_datasets_step() {
     local name=datasets
     trap '' INT TERM    # a second signal must not stop the cleanup
-    if [ "$DATASETS_STEP" = "upload" ]; then
+    if [ "$DATASETS_STEP" = "upload" ] || [ "$DATASETS_STEP" = "report" ]; then
         name=datasets-minio-sync
     else
         # The container runs under dockerd and would go on filling the disk
@@ -300,6 +310,11 @@ abort_datasets_step() {
     DATASETS_PENDING=""
     [[ " ${FAILED[*]} " == *" $name "* ]] || FAILED+=("$name")
     update_manifest || true
+    # A cut-off upload can leave a shorter object under the archive's name. Done
+    # last, so a MinIO that hangs cannot keep the failure out of the manifest.
+    if [ "$DATASETS_STEP" = "upload" ]; then
+        docker exec "$MINIO_CONTAINER" mc rm --force "local/backups/$DATE/datasets.tar.gz" >/dev/null 2>&1 || true
+    fi
 }
 
 # If anything aborts the script from here on (an unexpected error under set -e,
@@ -922,7 +937,7 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "datasets" ]; then
         [ "$env_rc" -eq 0 ] || include=invalid
         if [ "$include" = true ] && [ -d "$DATA_ROOT/datasets" ]; then
             include=last
-            DATASETS_PENDING="SKIPPED datasets: archived after the rest of the backup and not finished when this was written; if this line is still here after the run ended, there is no datasets archive"
+            DATASETS_PENDING="SKIPPED datasets: archived after the rest of the backup and not finished when this was written; if this line is still here after the run ended, the datasets step never finished"
         fi
     fi
 
@@ -1090,13 +1105,16 @@ if [ -n "$DATASETS_PENDING" ]; then
     update_manifest || FAILED+=("manifest")
 
     if [ "$MINIO_AVAILABLE" -eq 1 ]; then
-        DATASETS_STEP=upload
-        if [ -f "$BACKUP_DIR/datasets.tar.gz" ] && ! minio_upload "$BACKUP_DIR/datasets.tar.gz"; then
-            log_error "  MinIO upload failed: datasets.tar.gz (local backup is intact)"
-            FAILED+=("datasets-minio-sync")
-            update_manifest || true
+        if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
+            DATASETS_STEP=upload
+            if ! minio_upload "$BACKUP_DIR/datasets.tar.gz"; then
+                log_error "  MinIO upload failed: datasets.tar.gz (local backup is intact)"
+                FAILED+=("datasets-minio-sync")
+                update_manifest || true
+            fi
         fi
         # Last, so that the copy in MinIO says how the datasets step went
+        DATASETS_STEP=report
         if ! minio_upload "$manifest"; then
             log_error "  MinIO upload failed: MANIFEST.txt"
             [[ " ${FAILED[*]} " == *" datasets-minio-sync "* ]] || FAILED+=("datasets-minio-sync")

@@ -38,6 +38,8 @@ mkdir -p "$STUB"
 #   STUB_MC_ALIAS=1          `docker exec <c> mc ls local` succeeds (alias configured)
 #   STUB_MC_PIPE_FAIL=name   `mc pipe` of that file name fails
 #   STUB_MC_PIPE_TERM=name   `mc pipe` of that file name sends SIGTERM to the script
+#   STUB_MC_REPORT_TERM=1    same, for the manifest upload that follows the datasets archive
+#   STUB_MC_RM_FAIL=1        `mc rm` fails
 #   STUB_MINIO_STORE=dir     where `mc pipe` stores objects (<dir>/local/backups/...)
 #   STUB_MINIO_LOG=file      mc invocations are appended here
 #   STUB_DOCKER_LOG=file      `docker run` and `docker kill` append their arguments
@@ -88,13 +90,17 @@ case "$1" in
           fi
           exit 0 ;;
         rm)
-          echo "removed $5" >> "${STUB_MINIO_LOG:-/dev/null}"
-          rm -rf "$STUB_MINIO_STORE/${5%/}" ;;
+          target=${!#}
+          echo "removed $target" >> "${STUB_MINIO_LOG:-/dev/null}"
+          [ -z "${STUB_MC_RM_FAIL:-}" ] || exit 1
+          rm -rf "$STUB_MINIO_STORE/${target%/}" ;;
         pipe)
           if [ -n "${STUB_MC_PIPE_FAIL:-}" ] && [ "$(basename "$3")" = "$STUB_MC_PIPE_FAIL" ]; then
             echo "mc: <ERROR> Unable to write to bucket." >&2; cat > /dev/null; exit 1
           fi
           [ "$(basename "$3")" != "${STUB_MC_PIPE_TERM:-}" ] || kill -TERM "$PPID"
+          if [ -n "${STUB_MC_REPORT_TERM:-}" ] && [ "$(basename "$3")" = MANIFEST.txt ] &&
+             [ -f "$STUB_MINIO_STORE/$(dirname "$3")/datasets.tar.gz" ]; then kill -TERM "$PPID"; fi
           mkdir -p "$STUB_MINIO_STORE/$(dirname "$3")" && cat > "$STUB_MINIO_STORE/$3" ;;
         *) echo "stub mc: unhandled: $*" >&2; exit 99 ;;
       esac
@@ -1162,12 +1168,17 @@ run_order() {
     MINIO_RUN="$STORE/local/backups/$(basename "$RUN")"
 }
 no_leftovers() { [ -z "$(find "$RUN" \( -name '*.partial' -o -name '.MANIFEST*' \))" ]; }
+# the heading loadout-manager/api/backup.py needs before it calls a run a success
+finished() { grep -q "^## Restore Instructions$" "$1"; }
+not_finished() { [ -f "$1" ] && ! grep -q "## Restore Instructions" "$1"; }
 
 echo "backup.sh: core archives, manifest, MinIO sync and pruning come before the datasets"
 new_order_env
 run_order STUB_SNAPSHOT_SOURCE="$DATA/datasets" STUB_SNAPSHOT_DIR="$SNAP"
 check "exits 0" [ "$RC" -eq 0 ]
-check "the manifest is complete when the datasets start" grep -q "## Restore Instructions" "$SNAP/run/MANIFEST.txt"
+check "the manifest has the restore steps when the datasets start" \
+    grep -q "^docker volume create <volume-name>$" "$SNAP/run/MANIFEST.txt"
+check "but not the heading the API reads as success" not_finished "$SNAP/run/MANIFEST.txt"
 check "and lists the core archives" grep -q "  qdrant.tar.gz$" "$SNAP/run/MANIFEST.txt"
 check "and says the datasets are not finished" \
     grep -q "^SKIPPED datasets: archived after the rest of the backup and not finished" "$SNAP/run/MANIFEST.txt"
@@ -1179,6 +1190,7 @@ check "no core upload after the datasets start" \
     awk '/^docker run .*datasets\.tar\.gz/{d=1} d && /mc pipe/ && !/(datasets\.tar\.gz|MANIFEST\.txt)$/{bad=1} END{exit (bad || !d)}' "$LOG"
 check "the manifest then lists the datasets" grep -q "  datasets.tar.gz$" "$RUN/MANIFEST.txt"
 check "and no longer calls them unfinished" bash -c '! grep -q "^SKIPPED datasets" "$1"' _ "$RUN/MANIFEST.txt"
+check "and reads as finished" finished "$RUN/MANIFEST.txt"
 check "MinIO gets the datasets archive" cmp -s "$RUN/datasets.tar.gz" "$MINIO_RUN/datasets.tar.gz"
 check "and the updated manifest" cmp -s "$RUN/MANIFEST.txt" "$MINIO_RUN/MANIFEST.txt"
 check "datasets archive is mode 600" [ "$(stat -c %a "$RUN/datasets.tar.gz")" = "600" ]
@@ -1190,6 +1202,7 @@ run_order STUB_FAIL_SOURCES="$DATA/datasets"
 check "exits 1" [ "$RC" -eq 1 ]
 check "manifest FAILED lists datasets only" [ "$(manifest_failed)" = "datasets" ]
 check "manifest does not call them unfinished" bash -c '! grep -q "^SKIPPED datasets" "$1"' _ "$RUN/MANIFEST.txt"
+check "and has the usual heading, so it reads as fail" finished "$RUN/MANIFEST.txt"
 check "no partial archive, under either name" bash -c '[ -z "$(find "$1" -name "datasets*")" ]' _ "$RUN"
 check "core archives are there" [ -f "$RUN/qdrant.tar.gz" ]
 check "old local run is pruned" [ ! -e "$ROOT/20200101-000000" ]
@@ -1251,13 +1264,57 @@ check "manifest no longer calls them unfinished" bash -c '! grep -q "^SKIPPED da
 check "starts no datasets container" bash -c '! grep -q "^docker run .*datasets" "$1"' _ "$LOG"
 check "core archives are there" [ -f "$RUN/qdrant.tar.gz" ]
 
-echo "backup.sh: the manifest cannot be replaced after the datasets -> the core one stays"
+echo "backup.sh: SIGTERM during the datasets upload -> the cut-off MinIO object is removed"
+for rm_fails in "" 1; do
+    new_order_env
+    run_order STUB_MC_PIPE_TERM=datasets.tar.gz STUB_MC_RM_FAIL="$rm_fails"
+    check "exits 143 (mc rm fails: ${rm_fails:-no})" [ "$RC" -eq 143 ]
+    check "manifest FAILED lists datasets-minio-sync" [ "$(manifest_failed)" = "datasets-minio-sync" ]
+    check "asks MinIO to remove that object" \
+        grep -q "mc rm --force local/backups/$(basename "$RUN")/datasets.tar.gz$" "$LOG"
+    check "keeps the local archive" [ -s "$RUN/datasets.tar.gz" ]
+    check "keeps the core copy in MinIO" [ -f "$MINIO_RUN/qdrant.tar.gz" ]
+    if [ -z "$rm_fails" ]; then
+        check "no datasets object in MinIO" [ ! -e "$MINIO_RUN/datasets.tar.gz" ]
+    fi
+done
+
+echo "backup.sh: SIGTERM during the last manifest upload -> the uploaded archive stays"
+new_order_env
+run_order STUB_MC_REPORT_TERM=1
+check "exits 143" [ "$RC" -eq 143 ]
+check "manifest FAILED lists datasets-minio-sync" [ "$(manifest_failed)" = "datasets-minio-sync" ]
+check "keeps the datasets object in MinIO" cmp -s "$RUN/datasets.tar.gz" "$MINIO_RUN/datasets.tar.gz"
+
+echo "backup.sh: SIGKILL (power loss, OOM) while the datasets are archived -> never a success"
+new_order_env
+PIDFILE="$WORK/case$N/hang.pid"
+env BACKUP_INCLUDE_DATASETS=true DISABLED_SERVICES= PATH="$STUB:$PATH" DATA_ROOT="$DATA" \
+    BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 STUB_VOLUMES="$ALL_VOLUMES" STUB_DOCKER_LOG="$LOG" \
+    STUB_HANG_SOURCE="$DATA/datasets" STUB_HANG_PIDFILE="$PIDFILE" \
+    bash "$SCRIPT" all > "$WORK/case$N/out" 2>&1 &
+script_pid=$!
+while [ ! -s "$PIDFILE" ] && kill -0 "$script_pid" 2>/dev/null; do sleep 0.1; done
+kill -KILL "$script_pid" 2>/dev/null
+wait "$script_pid" 2>/dev/null
+RC=$?
+kill "$(cat "$PIDFILE")" 2>/dev/null    # the stub container outlives the script
+RUN=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" | head -1)
+check "was killed" [ "$RC" -eq 137 ]
+check "the manifest does not read as a success" not_finished "$RUN/MANIFEST.txt"
+check "it says the datasets are not finished" \
+    grep -q "^SKIPPED datasets: archived after the rest of the backup and not finished" "$RUN/MANIFEST.txt"
+check "it still has the core archives and the restore steps" \
+    bash -c 'grep -q "  qdrant.tar.gz$" "$1" && grep -q "^docker volume create <volume-name>$" "$1"' _ "$RUN/MANIFEST.txt"
+check "no file under the archive's name" [ ! -e "$RUN/datasets.tar.gz" ]
+
+echo "backup.sh: the manifest cannot be replaced after the datasets -> the run stays unfinished"
 new_order_env
 run_order STUB_BLOCK_UPDATE="$DATA/datasets"
 check "exits 1" [ "$RC" -eq 1 ]
 check "says so" grep -q "Could not update" <<<"$OUT"
-check "the core manifest is still complete" \
-    bash -c 'grep -q "## Restore Instructions" "$1" && grep -q "  qdrant.tar.gz$" "$1"' _ "$RUN/MANIFEST.txt"
+check "the manifest does not read as a success" not_finished "$RUN/MANIFEST.txt"
+check "it still has the core archives" grep -q "  qdrant.tar.gz$" "$RUN/MANIFEST.txt"
 
 echo "backup.sh: datasets off -> one manifest upload, no datasets step"
 new_order_env
@@ -1268,6 +1325,8 @@ check "exits 0" [ "$RC" -eq 0 ]
 check "uploads the manifest once" [ "$(grep -c 'mc pipe .*/MANIFEST.txt$' "$LOG_OFF")" -eq 1 ]
 check "starts no datasets container" bash -c '! grep -q -e "datasets" -e "docker kill" "$1"' _ "$LOG_OFF"
 check "prunes as before" [ ! -e "$ROOT/20200101-000000" ]
+RUN_OFF=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" | head -1)
+check "the manifest has the usual heading" finished "$RUN_OFF/MANIFEST.txt"
 
 echo "backup.sh: mode 'datasets' fails -> nothing was backed up, so nothing is pruned"
 new_datasets_env
