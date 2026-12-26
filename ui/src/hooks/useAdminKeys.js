@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
 import { keyAccess, keyNotShown } from '../utils/keyScopes';
 import { useDialogs } from './useDialogs';
+import { errorNotice } from '../utils/apiErrors';
 
 // The generate form and revoke of Admin > API Keys. Called by AdminPanel, not by
 // the section: the new key, shown only once, stays when another tab is shown.
@@ -62,6 +63,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed }) {
         setApiKeys(prev => prev.filter(k => k.name !== name));
       } catch (err) {
         setError(`Revoke key failed: ${err.message}`);
+        notifyIfGone(errorNotice(`revoking API key "${name}"`, err), { kind: 'error' });
       }
     });
   };
