@@ -2,14 +2,14 @@ import { Panel } from '../../Panel';
 
 export function HelpLoadout() {
   const profiles = [
-    { name: 'inference-small', gpus: 'GPU 0', vram: '24 GB', useCase: '7B–13B models (single-GPU inference)' },
-    { name: 'inference-pair-a', gpus: 'GPU 0 + 3', vram: '48 GB NVLink', useCase: '34B–40B models (tensor parallelism)' },
-    { name: 'inference-pair-b', gpus: 'GPU 1 + 2', vram: '48 GB NVLink', useCase: 'Second parallel inference stack (run two models simultaneously with pair-a)' },
-    { name: 'inference-4gpu', gpus: 'All 4 GPUs', vram: '96 GB NVLink', useCase: '70B+ models at full precision' },
-    { name: 'image-studio', gpus: 'GPU 0', vram: '24 GB', useCase: 'ComfyUI / InvokeAI image generation; frees GPUs 1, 2, 3 for other work' },
-    { name: 'training-lora-image', gpus: 'GPU 1 + 2', vram: '48 GB', useCase: 'Kohya image LoRA training; GPU 0 available for inference' },
-    { name: 'training-lora-text', gpus: 'All 4 GPUs', vram: '96 GB', useCase: 'Axolotl FSDP fine-tuning at maximum capacity' },
-    { name: 'inference-huihui-fp8-dual', gpus: '0+3 / 1+2', vram: '48+48 GB', useCase: 'Run two inference models simultaneously, one per NVLink pair' },
+    { name: 'inference-small', gpus: 'GPU 0', vram: '24 GiB', useCase: '7B–13B models (single-GPU inference)' },
+    { name: 'inference-pair-a', gpus: 'GPU 0 + 3', vram: '48 GiB NVLink', useCase: '34B–40B models (tensor parallelism)' },
+    { name: 'inference-pair-b', gpus: 'GPU 1 + 2', vram: '48 GiB NVLink', useCase: 'Second parallel inference stack (run two models simultaneously with pair-a)' },
+    { name: 'inference-4gpu', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: '70B+ models at full precision' },
+    { name: 'image-studio', gpus: 'GPU 0', vram: '24 GiB', useCase: 'ComfyUI / InvokeAI image generation; frees GPUs 1, 2, 3 for other work' },
+    { name: 'training-lora-image', gpus: 'GPU 1 + 2', vram: '48 GiB', useCase: 'Kohya image LoRA training; GPU 0 available for inference' },
+    { name: 'training-lora-text', gpus: 'All 4 GPUs', vram: '96 GiB', useCase: 'Axolotl FSDP fine-tuning at maximum capacity' },
+    { name: 'inference-huihui-fp8-dual', gpus: '0+3 / 1+2', vram: '48+48 GiB', useCase: 'Run two inference models simultaneously, one per NVLink pair' },
   ];
 
   return (
@@ -17,7 +17,7 @@ export function HelpLoadout() {
       <div className="help-section-header">
         <h2 className="help-section-title">Loadout</h2>
         <p className="help-section-subtitle">
-          A loadout is a named GPU allocation. Switching loadouts reallocates the 4× RTX A5500 GPUs (96 GB total NVLink VRAM) between inference, training, and imaging workloads.
+          A loadout is a named GPU allocation. Switching loadouts reallocates the 4× RTX A5500 GPUs (96 GiB total NVLink VRAM) between inference, training, and imaging workloads.
         </p>
       </div>
 
@@ -91,8 +91,8 @@ export function HelpLoadout() {
         <div className="help-body">
           <p>The workstation has two NVLink bridges connecting GPUs in pairs:</p>
           <ul>
-            <li><strong>Bridge A:</strong> GPU 0 ↔ GPU 3 (48 GB unified memory)</li>
-            <li><strong>Bridge B:</strong> GPU 1 ↔ GPU 2 (48 GB unified memory)</li>
+            <li><strong>Bridge A:</strong> GPU 0 ↔ GPU 3 (48 GiB unified memory)</li>
+            <li><strong>Bridge B:</strong> GPU 1 ↔ GPU 2 (48 GiB unified memory)</li>
           </ul>
           <p>When using a paired or 4-GPU loadout, vLLM uses tensor parallelism across the bridged GPUs — this is faster than PCIe because NVLink has much higher bandwidth. The topology diagram on the Loadout page visualizes which GPUs are linked.</p>
           <div className="help-tip">

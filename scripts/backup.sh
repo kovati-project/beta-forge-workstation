@@ -79,7 +79,7 @@ Usage: bash scripts/backup.sh [all|volumes|configs|models]   (default: all)
 
   all      Docker volumes, bind-mounted service data, Postgres dumps and configs
   volumes  Docker volumes, bind-mounted service data and Postgres dumps only
-  configs  project configs, training configs, LoRA adapters, recent checkpoints
+  configs  project configs, docker/.env, LoRA adapters, recent checkpoints
   models   vLLM model weights (large; never part of 'all')
 
 BACKUP_PROMETHEUS=1 also archives the Prometheus TSDB (skipped by default: it
@@ -206,10 +206,11 @@ write_manifest() {
         echo "docker run --rm -v <volume-name>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
         echo ""
         echo "# To restore a bind-mounted dir (n8n, authentik, minio, loadout-manager,"
-        echo "# n8n-files, caddy; stop the containers first; the minio archive excludes the backups and models buckets):"
+        echo "# n8n-files, caddy, notebooks; stop the containers first; the minio archive excludes the backups and models buckets):"
         echo "docker run --rm -v /data/<dir>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
         echo "# openhands-state is the exception: its <dir> is openhands/state."
-        echo "# caddy, minio and the qdrant-data volume belong to non-root users (#68); an archive from"
+        echo "# caddy-config is the Docker volume ai-caddy_caddy-config (Caddy's autosave.json; optional)."
+        echo "# caddy, caddy-config, minio and the qdrant-data volume belong to non-root users (#68); an archive from"
         echo "# before that restores root-owned files. Start those three again WITHOUT --no-deps, so"
         echo "# their <service>-init-permissions container hands the files back first:"
         echo "#   docker compose --env-file docker/.env -f docker/compose.caddy.yml up -d caddy"
@@ -603,6 +604,21 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         backup_service_dir "$DATA_ROOT/openhands/state" "openhands-state"
         # Caddy local CA and certs (compose.caddy.yml)
         backup_service_dir "$DATA_ROOT/caddy" "caddy"
+        # Caddy's /config: the caddy-config volume of compose.caddy.yml (Docker
+        # names it ai-caddy_caddy-config). It holds only autosave.json, the config
+        # Caddy last loaded, which Caddy writes again from /data/caddy/Caddyfile at
+        # every start; its certificates and local CA are in /data/caddy/certs (the
+        # caddy archive above). Regenerable, so optional: no volume, or only stale
+        # copies, is a skip with the reason, never a failure.
+        backup_volume "caddy-config" "caddy-config" optional
+        # JupyterLab notebooks (compose.training.yml bind-mounts /data/notebooks).
+        # JupyterLab is started by a loadout, never by start-all.sh, so a host may
+        # never have used it: no directory is a skip, not a failure. It is not in
+        # OPTIONAL_SERVICES, so DISABLED_SERVICES cannot opt out of it (#24): a
+        # directory that exists holds user work, and an archive of it that cannot be
+        # made fails the run like any other service directory.
+        backup_service_dir "$DATA_ROOT/notebooks" "notebooks"
+        # /data/datasets is deliberately NOT backed up yet (size; Kasem decides).
         # MinIO object data. Two top-level buckets are skipped:
         #   backups - holds the MinIO copies of these very runs (mc pipe ->
         #             local/backups/<run>/), so including it would nest every run
@@ -678,9 +694,6 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "configs" ]; then
         log_warn "File not found: $REPO_ROOT/docker/.env (skipping)"
         SKIPPED+=("SKIPPED docker-env: $REPO_ROOT/docker/.env not present")
     fi
-
-    # Training configs in /data
-    backup_directory "$DATA_ROOT/configs" "training-configs"
 
     # LoRA adapters
     backup_directory "$DATA_ROOT/models/comfyui/loras" "lora-adapters"

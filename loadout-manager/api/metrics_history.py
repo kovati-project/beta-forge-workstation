@@ -99,7 +99,7 @@ GPU_METRICS: Dict[str, Dict[str, Any]] = {
     "utilization": _spec("avg by (gpu) (avg_over_time(DCGM_FI_DEV_GPU_UTIL[{step}s]))",
                          "%", "avg", "Utilization", group="gpu"),
     "vram_used":   _spec("max by (gpu) (max_over_time(DCGM_FI_DEV_FB_USED[{step}s]))",
-                         "GB", "max", "VRAM used", group="gpu", scale=1 / 1024),
+                         "GiB", "max", "VRAM used", group="gpu", scale=1 / 1024),
     "temperature": _spec("max by (gpu) (max_over_time(DCGM_FI_DEV_GPU_TEMP[{step}s]))",
                          "°C", "max", "Temperature", group="gpu"),
     "power":       _spec("avg by (gpu) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[{step}s]))",

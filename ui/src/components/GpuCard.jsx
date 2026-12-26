@@ -90,7 +90,7 @@ function GpuCardContent({ gpu, telemetryError, index, announce }) {
         <div className="gpu-card-metric-label">VRAM</div>
         <VBar pct={vramPct} variant={vramVariant} />
         <div className="gpu-card-metric-value">
-          {gpu.vram_used_gb.toFixed(1)} / {gpu.vram_total_gb} GB
+          {gpu.vram_used_gb.toFixed(1)} / {gpu.vram_total_gb} GiB
         </div>
       </div>
 

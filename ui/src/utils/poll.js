@@ -20,12 +20,15 @@
 //   slow endpoint gets through and a struggling one is asked less often.
 //   `stop()` aborts it too (an AbortError, with `active()` false). Not for
 //   actions (start, stop, switch, ...): those can take minutes.
+// - A `tick` that sends no request this time returns SKIPPED: that says nothing
+//   about how fast the backend is, so the time allowed stays as it is.
 //
 // `intervalMs` is a number or a function returning one (read before each wait).
 export const POLL_TIMEOUT_MS = 15000;
 // For routes that have to ask Docker or Prometheus before they can answer.
 export const SLOW_POLL_TIMEOUT_MS = 30000;
 const MAX_STRETCH = 4;
+export const SKIPPED = Symbol('skipped');
 // A timeout timer this late was not running (see startDeadline).
 const LATE_MS = 5000;
 
@@ -92,8 +95,9 @@ export function startPoll(tick, intervalMs, { doc = globalThis.document, timeout
     inFlight = request;
     const started = Date.now();
     const callOff = startDeadline(request, allowed);
+    let result;
     try {
-      await tick({ active, signal: request.signal });
+      result = await tick({ active, signal: request.signal });
     } catch {
       // A tick reports its own failures; a throw must not end the loop.
     } finally {
@@ -101,9 +105,11 @@ export function startPoll(tick, intervalMs, { doc = globalThis.document, timeout
       inFlight = null;
       // Timed out: more time next time. Answered: back towards `timeoutMs`, but
       // never to less than twice what this answer needed.
-      allowed = request.signal.aborted
-        ? Math.min(allowed * 2, timeoutMs * MAX_STRETCH)
-        : Math.min(allowed, Math.max(timeoutMs, 2 * (Date.now() - started)));
+      if (request.signal.aborted) {
+        allowed = Math.min(allowed * 2, timeoutMs * MAX_STRETCH);
+      } else if (result !== SKIPPED) {
+        allowed = Math.min(allowed, Math.max(timeoutMs, 2 * (Date.now() - started)));
+      }
       running = false;
       served.forEach((resolve) => resolve());
     }
@@ -156,6 +162,7 @@ export function startPoll(tick, intervalMs, { doc = globalThis.document, timeout
       doc?.removeEventListener?.('visibilitychange', onVisibility);
     },
     active,
+    allowedMs: () => allowed, // the time the next request gets
   };
 }
 
