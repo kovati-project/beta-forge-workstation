@@ -4,3 +4,6 @@
 - Setup wizard and training wizards: the line between two steps no longer runs through the
   numbered circles or the step names.
 - Loadout: the NVLink diagram no longer shows a link speed, which was never measured.
+- Monitor > Alerts: the alert channels can be read again with a Refresh button (Retry after a
+  failed read), without sending another test, and a late older answer no longer replaces a newer
+  one.

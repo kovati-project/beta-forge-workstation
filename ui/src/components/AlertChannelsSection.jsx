@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useRef } from 'react';
 import { getAlertChannels, sendAlertTest } from '../utils/monitorAPI';
 import {
   CHANNEL_LABELS, SEVERITY_LABELS, describeChannel, describeLastResult, canTest,
@@ -7,7 +7,9 @@ import { Btn } from './Btn';
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
 import { StaleList } from './StaleList';
+import { RefreshButton } from './RefreshButton';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
+import { useRefreshable } from '../hooks/useRefreshable';
 import { LiveStatus } from './LiveStatus';
 import './AlertChannelsSection.css';
 
@@ -20,19 +22,21 @@ export function AlertChannelsSection() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null); // { results } | { error }
 
-  const failed = useDeliveredFailure(); // the channels, read again after a test
-  // A read that fails keeps the list already shown, with why it may be old
-  // (`staleReason`): the test result stands next to it.
-  const load = useCallback(async () => {
-    const next = await getAlertChannels();
-    setData((prev) => (!next.available && prev?.available ? { ...prev, staleReason: next.reason } : next));
-  }, []);
+  const failed = useDeliveredFailure(); // the channels, read again
+  const asked = useRef(false); // false for the read on opening: page content
 
-  useEffect(() => {
-    let live = true;
-    getAlertChannels().then((d) => { if (live) setData(d); });
-    return () => { live = false; };
-  }, []);
+  // A read that fails keeps the list already shown, with why it may be old
+  // (`staleReason`): the test result stands next to it. Only the newest read lands.
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const next = await getAlertChannels();
+    if (!isCurrent()) return;
+    setData((prev) => (!next.available && prev?.available ? { ...prev, staleReason: next.reason } : next));
+    if (asked.current) failed.deliver('channels');
+  });
+  const readAgain = () => {
+    asked.current = true;
+    reload();
+  };
 
   const handleTest = async () => {
     setTesting(true);
@@ -44,15 +48,26 @@ export function AlertChannelsSection() {
     } finally {
       setTesting(false);
       // the test updates each channel's last result
-      load().then(() => failed.deliver('channels'));
+      readAgain();
     }
   };
 
   if (data === null) {
     return <div className="loading">Loading alert channels...</div>;
   }
+  // One button for both, at the same place, so that it keeps the keyboard focus
+  // when a retry works.
+  const retryRead = (
+    <RefreshButton row onClick={readAgain} refreshing={refreshing}
+      retry={!data.available || Boolean(data.staleReason)} what="alert channels" />
+  );
   if (!data.available) {
-    return <Unavailable what="alert channels" reason={data.reason} />;
+    return (
+      <div className="alert-channels-section">
+        {retryRead}
+        <Unavailable key={failed.key('channels')} role={failed.role('channels')} what="alert channels" reason={data.reason} />
+      </div>
+    );
   }
 
   const channels = data.channels || {};
@@ -60,6 +75,7 @@ export function AlertChannelsSection() {
 
   return (
     <div className="alert-channels-section">
+      {retryRead}
       <p className="alert-channels-note">
         Alerts are always recorded in Alert History. These channels also forward them off the box.
         They are configured in <code>docker/.env</code> (<code>ALERT_*</code>) and applied by
