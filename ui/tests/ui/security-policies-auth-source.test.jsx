@@ -103,5 +103,7 @@ describe('Security Policies: values wrap instead of being clipped', () => {
     expect(body).toMatch(/overflow-wrap\s*:\s*anywhere/);
     expect(body).toMatch(/min-width\s*:\s*0/);
     expect(rulesFor('.policy-item').join(';')).toMatch(/flex-wrap\s*:\s*wrap/);
+    // An unlabelled policy is shown by its key, one word wider than a card.
+    expect(rulesFor('.policy-key').join(';')).toMatch(/overflow-wrap\s*:\s*anywhere/);
   });
 });

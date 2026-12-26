@@ -44,7 +44,7 @@ export function BackupsSection({ isAppliance }) {
   const [moreError, setMoreError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
   const deleting = useInFlight();
   const paging = useInFlight();
 
@@ -149,6 +149,7 @@ export function BackupsSection({ isAppliance }) {
         await reload();
       } catch (err) {
         setError(`Failed to delete backup: ${err.message}`);
+        notifyIfGone(`Failed to delete the backup from ${backup.date || backup.id}: ${err.message}`, { kind: 'error' });
       }
     });
   };
