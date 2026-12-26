@@ -198,6 +198,10 @@ export function LoadoutAssistant({ onChanged }) {
       </div>
 
       {config?.hosted && !showSettings && <div className="la-muted la-hosted-note">{HOSTED_NOTICE}</div>}
+      {/* A chat goes without it, which fails where the server wants a key. AWS credentials use none. */}
+      {config?.api_key_unusable && config.auth !== 'aws' && !showSettings && (
+        <div className="la-muted la-action-warn">The stored API key cannot be used. Open Configs to replace or remove it.</div>
+      )}
 
       {showSettings && config && <AssistantSettings config={config} onState={setConfig} />}
 

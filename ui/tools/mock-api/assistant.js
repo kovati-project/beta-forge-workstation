@@ -1,7 +1,9 @@
 // Stateful mock of the loadout assistant's saved configs (main.py /api/assistant/*).
 // The state lives in the mock API instance (`store`), so one test or screenshot
 // run sees its own creates, edits and activations, and nothing leaks between runs.
-// Like the backend, it never returns an API key: `api_key_set` only.
+// Like the backend, it never returns an API key: `api_key_set` and
+// `api_key_unusable` only. createMockApi's `unusableKeys` names configs whose
+// stored key cannot be sent.
 
 import { isHosted } from '../../src/utils/assistantProviders.js';
 
@@ -20,9 +22,13 @@ const defaults = (provider) => ({
   ...(provider === 'bedrock' ? { region: '', auth: 'aws' } : {}),
 });
 
+// As api/assistant.py _sendable_key.
+// eslint-disable-next-line no-control-regex -- control characters are what it looks for
+const sendable = (key) => !/[^\x01-\x09\x0e-\x7f]|[ \t]$/.test(key);
+
 // What the real API holds after the first install plus two hosted configs.
-function init() {
-  return {
+function init(unusableKeys) {
+  const st = {
     active: 'default',
     configs: {
       default: { ...defaults('openai'), model: 'qwen3.8-27b' },
@@ -31,15 +37,17 @@ function init() {
         model: 'us.anthropic.claude-sonnet-5-5-v1:0' },
     },
   };
+  for (const name of unusableKeys) st.configs[name].api_key = 'mock-unusable-k\u00e9y';
+  return st;
 }
 
-const store = (s) => (s.assistant ??= init());
+const store = (s) => (s.assistant ??= init(s.unusableKeys ?? []));
 
 const endpoint = (c) => (c.provider === 'bedrock' ? (c.region ? `bedrock-runtime.${c.region}.amazonaws.com` : '') : c.base_url);
 
 const publicConfig = (name, c) => {
   const { api_key: key, ...rest } = c;
-  return { name, ...rest, api_key_set: !!key, hosted: isHosted(c.provider, c.base_url), endpoint: endpoint(c) };
+  return { name, ...rest, api_key_set: !!key && sendable(key), api_key_unusable: !sendable(key), hosted: isHosted(c.provider, c.base_url), endpoint: endpoint(c) };
 };
 
 function self(c) {
@@ -73,6 +81,9 @@ function merge(base, update) {
   const unknown = Object.keys(update).filter((k) => !COMMON.includes(k) && !FIELDS[provider].includes(k));
   if (unknown.length) return { error: `unknown setting(s) ${JSON.stringify(unknown)} for provider '${provider}'` };
   c.provider = provider;
+  if (typeof update.api_key === 'string' && !sendable(update.api_key.trim())) {
+    return { error: 'api_key holds a character that cannot be sent in an HTTP header, such as an accented letter or a curly quote; enter it again' };
+  }
   for (const k of [...COMMON, ...FIELDS[provider]]) {
     if (k in update && update[k] !== null) c[k] = typeof update[k] === 'string' ? update[k].trim() : update[k];
   }
@@ -81,6 +92,8 @@ function merge(base, update) {
     if (c.auth === 'aws') c.api_key = '';
   }
   if (endpointId(c) !== endpointId(base) && (update.api_key ?? null) === null) c.api_key = '';
+  // A key that cannot be sent stays until it is replaced or cleared.
+  if (!sendable(base.api_key) && (update.api_key ?? null) === null) c.api_key = base.api_key;
   return { cfg: c };
 }
 
@@ -123,12 +136,16 @@ export function activate(s, name) {
 // The answer to a Test of `cfg`. Like the real API, a hosted provider with no key fails.
 function probe(cfg) {
   const shown = { provider: cfg.provider, endpoint: endpoint(cfg), base_url: cfg.base_url ?? null };
+  const unusable = !sendable(cfg.api_key);
+  const key = unusable ? '' : cfg.api_key;      // what a request would carry
   if (cfg.provider === 'bedrock') {
-    if (cfg.auth === 'api_key' && !cfg.api_key) return { ok: false, ...shown, error: 'No Bedrock API key is set for this config.' };
+    if (cfg.auth === 'api_key' && !key) {
+      return { ok: false, ...shown, error: unusable ? 'The stored API key cannot be used; enter it again.' : 'No Bedrock API key is set for this config.' };
+    }
     if (!cfg.model) return { ok: false, ...shown, error: 'Enter a model or inference profile ID to test Bedrock: the test sends one short message to it' };
     return { ok: true, ...shown, models: [cfg.model] };
   }
-  if (cfg.provider === 'anthropic' && isHosted(cfg.provider, cfg.base_url) && !cfg.api_key) {
+  if (cfg.provider === 'anthropic' && isHosted(cfg.provider, cfg.base_url) && !key) {
     return { ok: false, ...shown, error: 'api.anthropic.com returned HTTP 401 (the key or credentials were refused)' };
   }
   if (cfg.provider === 'anthropic') return { ok: true, ...shown, models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] };
