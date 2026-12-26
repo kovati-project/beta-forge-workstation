@@ -278,18 +278,26 @@ Each change is in `configs/caddy/Caddyfile.security`; then copy and reload as in
   `import security_headers_framable` and add
   `header ?Content-Security-Policy "frame-ancestors 'self' https://<that origin>"`. On
   `dify.ai.local`, put it in place of the `X-Frame-Options` line and keep the matcher:
-  `header @dify_not_embeddable ?Content-Security-Policy "..."`. It is not added where the
-  app sends a CSP of its own; if that CSP has no `frame-ancestors`, any origin can then
-  frame those answers.
+  `header @dify_not_embeddable ?Content-Security-Policy "..."`. The published web apps
+  there can still be framed by any origin. Two things to know first:
+  * It is not added where the app sends a CSP of its own; if that CSP has no
+    `frame-ancestors`, any origin can then frame those answers.
+  * It overrides an app's own `X-Frame-Options`, `DENY` included (Authentik and the Dify
+    console send that): browsers ignore that header next to `frame-ancestors`. The origin
+    you name can then frame pages the app wanted in no frame.
 * **A script or stylesheet is refused for its MIME type**: remove the
   `X-Content-Type-Options` line from `(security_headers_framable)`.
 
 Removing the `Referrer-Policy` line does not help an app: the value is what browsers do
 without it, so a referrer check that fails is not caused by it.
 
-A header the app sends itself is not affected by any of this: change it in the app. For
+Apart from the named origin above, a header the app sends itself is not affected by any of this:
+change it in the app. For
 example Grafana stops sending `DENY` with `GF_SECURITY_ALLOW_EMBEDDING=true`, and then
 gets Caddy's `SAMEORIGIN` unless its frame rule is turned off here too.
+
+`loadout-manager/tests/test_caddy_security_headers.py` expects the rules as they are in the
+repo. If you commit one of these changes, change that test with it.
 
 ## One-time host steps
 
