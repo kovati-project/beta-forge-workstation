@@ -1399,6 +1399,118 @@ check "exits 0" [ "$RC" -eq 0 ]
 check "says so" grep -q "Could not lock $RUN" <<<"$OUT"
 check "writes the manifest" grep -q "## Restore Instructions" "$RUN/MANIFEST.txt"
 
+# Checkpoints a training job writes or rotates away while they are archived.
+# make_ckpt_tar: a host tar for the recent-checkpoints archive only (the one
+# called with --null -T). STUB_CKPT_TAR picks what it does:
+#   changed  archive for real, then report "file changed as we read it", exit 1
+#   fatal    archive for real, then report a read error, exit 2
+#   vanish   remove $STUB_CKPT_VANISH first, then the real tar (Cannot stat, exit 2)
+REAL_TAR="$(command -v tar)"
+make_ckpt_tar() {
+    mkdir -p "$WORK/case$N/bin"
+    cat > "$WORK/case$N/bin/tar" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" --null "*) ;; *) exec "$REAL_TAR" "\$@" ;; esac
+case "\${STUB_CKPT_TAR:-}" in
+  changed) "$REAL_TAR" "\$@" || exit \$?
+           echo "tar: \$STUB_CKPT_FILE: file changed as we read it" >&2; exit 1 ;;
+  fatal)   "$REAL_TAR" "\$@" || exit \$?
+           echo "tar: \$STUB_CKPT_FILE: Read error at byte 0: Input/output error" >&2
+           echo "tar: Exiting with failure status due to previous errors" >&2; exit 2 ;;
+  vanish)  rm -f "\$STUB_CKPT_VANISH" ;;
+esac
+exec "$REAL_TAR" "\$@"
+EOF
+    chmod +x "$WORK/case$N/bin/tar"
+    mkdir -p "$DATA/checkpoints/run1"
+    echo "step 100" > "$DATA/checkpoints/run1/step-100.pt"
+    echo "step 200" > "$DATA/checkpoints/run1/step-200.pt"
+}
+manifest_warnings() { # lines under "## Warnings" in the manifest
+    awk '/^## Warnings/{f=1; next} /^##/{f=0} f && NF' "$RUN/MANIFEST.txt"
+}
+
+echo "backup.sh: recent checkpoints archived cleanly -> no Warnings section"
+new_env
+make_repo
+make_ckpt_tar
+stamp
+PATH="$WORK/case$N/bin:$PATH" BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 0" [ "$RC" -eq 0 ]
+check "archives both checkpoints" bash -c '[ "$(tar tzf "$1" | grep -c "step-.*\.pt$")" -eq 2 ]' _ "$RUN/recent-checkpoints.tar.gz"
+check "manifest has no Warnings section" bash -c '! grep -q "^## Warnings" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest has no FAILED section" bash -c '! grep -q "^## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+
+echo "backup.sh: a checkpoint changes while it is read (tar exit 1) -> warning, not a failure"
+new_env
+make_repo
+make_ckpt_tar
+make_old "$ROOT/20200101-000000"
+stamp
+PATH="$WORK/case$N/bin:$PATH" STUB_CKPT_TAR=changed STUB_CKPT_FILE="${DATA#/}/checkpoints/run1/step-200.pt" \
+    BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 0" [ "$RC" -eq 0 ]
+check "says Backup Complete" grep -q "Backup Complete" <<<"$OUT"
+check "keeps the archive" gzip -t "$RUN/recent-checkpoints.tar.gz"
+check "manifest has no FAILED section" bash -c '! grep -q "^## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest warns about the changed file" \
+    [ "$(manifest_warnings)" = "WARNING recent-checkpoints: 1 file(s) changed while being read, their archived copy may be inconsistent" ]
+check "manifest still reads as a success" grep -q "^## Restore Instructions" "$RUN/MANIFEST.txt"
+check "shows tar's message in the log" grep -q "file changed as we read it" <<<"$OUT"
+check "retention still runs" [ ! -e "$ROOT/20200101-000000" ]
+
+echo "backup.sh: a checkpoint is rotated away between find and tar -> warning, not a failure"
+new_env
+make_repo
+make_ckpt_tar
+stamp
+PATH="$WORK/case$N/bin:$PATH" STUB_CKPT_TAR=vanish STUB_CKPT_VANISH="$DATA/checkpoints/run1/step-100.pt" \
+    BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no FAILED section" bash -c '! grep -q "^## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest warns about the removed file" \
+    [ "$(manifest_warnings)" = "WARNING recent-checkpoints: 1 file(s) removed after they were listed, not in the archive" ]
+check "archives the remaining checkpoint" bash -c 'tar tzf "$1" | grep -q "step-200\.pt$"' _ "$RUN/recent-checkpoints.tar.gz"
+check "the removed one is not in the archive" bash -c '! tar tzf "$1" | grep -q "step-100\.pt$"' _ "$RUN/recent-checkpoints.tar.gz"
+check "shows tar's message in the log" grep -q "Cannot stat: No such file or directory" <<<"$OUT"
+
+echo "backup.sh: a fatal tar error on the checkpoints (exit 2) still fails"
+new_env
+make_repo
+make_ckpt_tar
+make_old "$ROOT/20200101-000000"
+stamp
+PATH="$WORK/case$N/bin:$PATH" STUB_CKPT_TAR=fatal STUB_CKPT_FILE="${DATA#/}/checkpoints/run1/step-200.pt" \
+    BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 1" [ "$RC" -eq 1 ]
+check "says Backup FAILED" grep -q "Backup FAILED" <<<"$OUT"
+check "manifest FAILED lists recent-checkpoints" [ "$(manifest_failed)" = "recent-checkpoints" ]
+check "manifest has no Warnings section" bash -c '! grep -q "^## Warnings" "$1"' _ "$RUN/MANIFEST.txt"
+check "removes the archive" [ ! -e "$RUN/recent-checkpoints.tar.gz" ]
+check "shows tar's error in the log" grep -q "Input/output error" <<<"$OUT"
+check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
+
+echo "backup.sh: a rotated checkpoint next to a fatal error still fails"
+new_env
+make_repo
+make_ckpt_tar
+mkdir -p "$WORK/case$N/bin2"
+cat > "$WORK/case$N/bin2/tar" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" --null "*) ;; *) exec "$REAL_TAR" "\$@" ;; esac
+"$WORK/case$N/bin/tar" "\$@"
+echo "tar: \$STUB_CKPT_FILE: Read error at byte 0: Input/output error" >&2
+exit 2
+EOF
+chmod +x "$WORK/case$N/bin2/tar"
+stamp
+PATH="$WORK/case$N/bin2:$PATH" STUB_CKPT_TAR=vanish STUB_CKPT_VANISH="$DATA/checkpoints/run1/step-100.pt" \
+    STUB_CKPT_FILE="${DATA#/}/checkpoints/run1/step-200.pt" BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists recent-checkpoints" [ "$(manifest_failed)" = "recent-checkpoints" ]
+check "removes the archive" [ ! -e "$RUN/recent-checkpoints.tar.gz" ]
+check "leaves no temporary file in the run directory" bash -c '[ -z "$(find "$1" -name list -o -name stderr)" ]' _ "$RUN"
+
 echo "backup.sh: footer matches the timer (03:30)"
 new_env
 stamp
