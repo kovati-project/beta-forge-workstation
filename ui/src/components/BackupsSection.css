@@ -259,12 +259,13 @@
   font-weight: 600;
 }
 
-.delete-btn:hover,
+.delete-btn:hover:not([aria-disabled="true"]),
 .retry-btn:hover:not([aria-disabled="true"]) {
   background-color: var(--red-a20);
   color: var(--text);   /* red on this tint is under 4.5:1 */
 }
 
+.delete-btn[aria-disabled="true"],
 .retry-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;

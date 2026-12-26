@@ -162,7 +162,12 @@
   text-transform: uppercase;
 }
 
-.rollback-btn:hover {
+.rollback-btn:hover:not([aria-disabled="true"]) {
   background-color: var(--amber-a20);
+}
+
+.rollback-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 

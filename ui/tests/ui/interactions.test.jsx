@@ -412,10 +412,10 @@ describe('Log viewer', () => {
 
   it('reads {logs: [...]} from the API and follows the stream', async () => {
     const { container, api } = await open();
-    expect(api.callsTo('/api/services/axolotl/logs')[0].query).toBe('?n=200');
+    expect(api.callsTo('/api/services/loadout-manager/logs')[0].query).toBe('?n=200');
     expect(pageText(container)).toMatch(/Showing 20 of 20 lines/);
-    const stream = FakeEventSource.instances.find((s) => s.url.startsWith('/api/services/axolotl/logs/stream'));
-    expect(stream.url).toBe('/api/services/axolotl/logs/stream?tail=200');
+    const stream = FakeEventSource.instances.find((s) => s.url.startsWith('/api/services/loadout-manager/logs/stream'));
+    expect(stream.url).toBe('/api/services/loadout-manager/logs/stream?tail=200');
     // the stream starts by replaying the tail the load already showed: dropped
     await act(async () => { stream.emit('2026-11-29T10:19:00.000000000Z DEBUG vllm.engine: step 19 processed batch size=8'); });
     expect(pageText(container)).toMatch(/Showing 20 of 20 lines/);
@@ -425,7 +425,7 @@ describe('Log viewer', () => {
   });
 
   describe('stream reconnect', () => {
-    const streams = () => FakeEventSource.instances.filter((s) => s.url.startsWith('/api/services/axolotl/logs/stream'));
+    const streams = () => FakeEventSource.instances.filter((s) => s.url.startsWith('/api/services/loadout-manager/logs/stream'));
     const advance = async (ms) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
     const replayTail = '2026-11-29T10:19:00.000000000Z DEBUG vllm.engine: step 19 processed batch size=8';
 
@@ -445,7 +445,7 @@ describe('Log viewer', () => {
         await advance(1);
         expect(streams()).toHaveLength(2);               // reopened after 2s
         const second = streams()[1];
-        expect(second.url).toBe('/api/services/axolotl/logs/stream?tail=200');
+        expect(second.url).toBe('/api/services/loadout-manager/logs/stream?tail=200');
 
         await act(async () => { second.open(); });
         expect(pageText(container)).toMatch(/· live/);
@@ -527,7 +527,7 @@ describe('Log viewer', () => {
   it('shows log text as text, never as markup', async () => {
     const hostile = '2026-11-29T10:30:00.000000000Z INFO <img src=x onerror="window.pwned=1"> <b>bold</b>';
     const { container, filter } = await open({
-      overrides: { 'GET /api/services/axolotl/logs': () => ({ logs: [hostile] }) },
+      overrides: { 'GET /api/services/loadout-manager/logs': () => ({ logs: [hostile] }) },
     });
     expect(container.querySelector('.log-content img')).toBeNull();
     expect(container.querySelector('.log-content b')).toBeNull();
@@ -543,12 +543,39 @@ describe('Log viewer', () => {
     expect(pageText(container)).toMatch(/Showing 4 of 20 lines/);
   });
 
+  it('counts a line as an error only for a whole-word level, as the API does', async () => {
+    const ts = (s) => `2026-11-29T10:00:0${s}.000000000Z`;
+    const lines = [
+      `${ts(1)} INFO no errors found`,
+      `${ts(2)} worker stats error_count=0`,
+      `${ts(3)} ERROR out of memory`,
+      `${ts(4)} level=error msg="listen failed"`,
+      `${ts(5)} CRITICAL disk full`,
+      `${ts(6)} WARNING: 0 errors, 1 warning`,
+    ];
+    const { container, api } = await open({
+      overrides: { 'GET /api/services/loadout-manager/logs': () => ({ logs: lines }) },
+    });
+    await click(api, button(container, 'ERROR'));
+    expect(pageText(container)).toMatch(/Showing 3 of 6 lines/);
+    const shown = [...container.querySelectorAll('.log-line')].map((l) => l.textContent);
+    expect(shown.join('\n')).not.toMatch(/no errors|error_count|0 errors/);
+    await click(api, button(container, 'INFO'));
+    expect(pageText(container)).toMatch(/Showing 1 of 6 lines/);
+    await click(api, button(container, 'WARN'));
+    expect(pageText(container)).toMatch(/Showing 1 of 6 lines/);
+    // error_count=0 has no level: only under ALL, colored as debug.
+    await click(api, button(container, 'ALL'));
+    const plain = [...container.querySelectorAll('.log-line')].find((l) => /error_count/.test(l.textContent));
+    expect(plain.className).toContain('level-debug');
+  });
+
   it('says why when the service has no container to read', async () => {
     const { container } = await open({
-      overrides: { 'GET /api/services/axolotl/logs': () => reply(404, { detail: 'Container axolotl not found' }) },
+      overrides: { 'GET /api/services/loadout-manager/logs': () => reply(404, { detail: 'Container loadout-manager not found' }) },
     });
-    expect(pageText(container)).toMatch(/Unavailable: axolotl logs/);
-    expect(pageText(container)).toMatch(/Container axolotl not found/);
+    expect(pageText(container)).toMatch(/Unavailable: loadout-manager logs/);
+    expect(pageText(container)).toMatch(/Container loadout-manager not found/);
     expect(FakeEventSource.instances).toHaveLength(0);
   });
 });
