@@ -580,11 +580,27 @@ def test_a_failed_listing_leaves_no_empty_directory(dl, monkeypatch):
     assert not (dl.vllm / "qwen3").exists()
 
 
+def test_cancel_before_the_first_file_leaves_a_finished_model_usable(dl):
+    # The start lists the repo (free space check); a cancel before the worker
+    # has written anything must not mark the finished model incomplete.
+    d = _model(dl)
+    assert _post(dl, overwrite=True).status_code == 200
+    assert dl.client.post("/api/models/vllm/download/cancel").status_code == 200
+    dl.started[-1]()
+    assert _status(dl)["status"] == "cancelled"
+    assert not (d / dl.models.DOWNLOADING_MARKER).exists()
+
+
 def test_cancel_while_listing_leaves_a_finished_model_usable(dl, monkeypatch):
+    # The list could not be had at the start, so the worker lists the repo.
     d = _model(dl)
     remote = hf_download.list_files(REPO, None)
+    calls = []
 
     def cancel_during(repo_id, token):
+        calls.append(repo_id)
+        if len(calls) == 1:
+            raise httpx.ConnectError("no route")
         dl.client.post("/api/models/vllm/download/cancel")
         return remote
     monkeypatch.setattr(hf_download, "list_files", cancel_during)
@@ -709,3 +725,130 @@ def test_no_download_starts_into_a_directory_being_deleted(dl, monkeypatch):
     monkeypatch.setattr(dl.models, "_deleting", {"qwen3"})
     r = _post(dl)
     assert r.status_code == 409 and "being deleted" in r.text, r.text
+
+
+# ── free disk space before a download starts ─────────────────────────────────
+
+GIB = 1 << 30
+
+
+def _big_repo(monkeypatch, sizes):
+    files = [hf_download.RemoteFile(f"model-{i}.safetensors", n, "ab" * 32)
+             for i, n in enumerate(sizes)]
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: files)
+    return files
+
+
+def _free(monkeypatch, free, seen=None):
+    def disk_usage(path):
+        if seen is not None:
+            seen.append(path)
+        return types.SimpleNamespace(total=free * 2, used=free, free=free)
+    monkeypatch.setattr(hf_download.shutil, "disk_usage", disk_usage)
+
+
+def test_download_starts_when_the_files_fit(dl, monkeypatch):
+    _big_repo(monkeypatch, [10 * GIB])
+    seen = []
+    _free(monkeypatch, 13 * GIB, seen)          # 10 GiB + the 2 GiB margin fit
+    r = _post(dl)
+    assert r.status_code == 200, r.text
+    assert r.json()["warnings"] == [] and _status(dl)["warnings"] == []
+    assert len(dl.started) == 1
+    # qwen3 does not exist yet: measured on its nearest existing parent
+    assert seen == [dl.vllm]
+
+
+def test_download_is_refused_when_the_disk_lacks_the_space(dl, monkeypatch):
+    _big_repo(monkeypatch, [6 * GIB, 4 * GIB])
+    _free(monkeypatch, 11 * GIB)               # 10 GiB fit, but not the margin
+    r = _post(dl)
+    assert r.status_code == 507, r.text
+    detail = r.json()["detail"]
+    assert detail["message"] == (
+        "Not enough free disk space to download Qwen/Qwen3-8B: it needs 12.0 GiB "
+        "(10.0 GiB of files plus a 2.0 GiB margin), and 11.0 GiB is free on the model disk")
+    assert detail["code"] == "insufficient_storage"
+    assert (detail["needed_bytes"], detail["margin_bytes"], detail["free_bytes"]) == (
+        10 * GIB, 2 * GIB, 11 * GIB)
+    assert str(dl.vllm) not in r.text
+    assert dl.started == [] and _status(dl) == {}
+    assert not (dl.vllm / "qwen3").exists()
+    assert "refused" in dl.activity.activity_log[0]["detail"]
+    # The refusal released the start: another download may begin.
+    _free(monkeypatch, 100 * GIB)
+    assert _post(dl).status_code == 200
+
+
+def test_the_margin_grows_with_a_large_download(dl, monkeypatch):
+    _big_repo(monkeypatch, [100 * GIB])
+    _free(monkeypatch, 104 * GIB)              # margin is 5 GiB (5%), not 2
+    r = _post(dl)
+    assert r.status_code == 507 and "plus a 5.0 GiB margin" in r.text, r.text
+
+
+def test_files_already_on_disk_do_not_count(dl, monkeypatch):
+    """Finished files are skipped and partial files resumed: only the rest counts."""
+    files = _big_repo(monkeypatch, [3000, 5000])
+    d = dl.vllm / "qwen3"
+    d.mkdir()
+    (d / dl.models.DOWNLOADING_MARKER).write_text(REPO + "\n")
+    (d / files[0].path).write_bytes(b"x" * 3000)
+    (d / (files[1].path + ".incomplete")).write_bytes(b"x" * 4000)
+    assert hf_download.bytes_to_fetch(files, d) == 1000
+    # nothing left to fetch: no margin needed either
+    (d / (files[1].path + ".incomplete")).write_bytes(b"x" * 5000)
+    assert hf_download.bytes_to_fetch(files, d) == 0
+    _free(monkeypatch, 0)
+    assert _post(dl).status_code == 200
+
+
+def test_unknown_size_does_not_block_the_download(dl, monkeypatch):
+    calls = []
+
+    def unreachable(repo_id, token):
+        calls.append(repo_id)
+        if len(calls) == 1:
+            raise httpx.ConnectError("no route")
+        return _remote()
+    monkeypatch.setattr(hf_download, "list_files", unreachable)
+    r = _post(dl)
+    assert r.status_code == 200, r.text
+    assert r.json()["warnings"] == [dl.models.SPACE_UNKNOWN]
+    assert _status(dl)["warnings"] == [dl.models.SPACE_UNKNOWN]
+    dl.started[-1]()                            # the worker lists the repo itself
+    assert _status(dl)["status"] == "done" and len(calls) == 2
+
+
+def test_unreadable_free_space_does_not_block_the_download(dl, monkeypatch):
+    def broken(path):
+        raise PermissionError(13, "denied", str(path))
+    monkeypatch.setattr(hf_download.shutil, "disk_usage", broken)
+    r = _post(dl)
+    assert r.status_code == 200, r.text
+    assert r.json()["warnings"] == [dl.models.SPACE_UNKNOWN]
+
+
+def test_worker_refuses_when_the_list_came_only_after_the_start(dl, monkeypatch):
+    calls = []
+    big = [hf_download.RemoteFile("model.safetensors", 50 * GIB, "ab" * 32)]
+
+    def late(repo_id, token):
+        calls.append(repo_id)
+        if len(calls) == 1:
+            raise httpx.ConnectError("no route")
+        return big
+    monkeypatch.setattr(hf_download, "list_files", late)
+    _free(monkeypatch, 10 * GIB)
+    assert _post(dl).status_code == 200
+    dl.started[-1]()
+    s = _status(dl)
+    assert s["status"] == "error" and "Not enough free disk space" in s["error"], s
+    assert not (dl.vllm / "qwen3").exists()
+
+
+def test_no_second_download_or_delete_while_the_start_checks_space(dl, monkeypatch):
+    monkeypatch.setattr(dl.models, "_starting", "qwen3")
+    r = _post(dl, local_name="other")
+    assert r.status_code == 409 and "already in progress" in r.text, r.text
+    assert dl.models._is_downloading("qwen3")

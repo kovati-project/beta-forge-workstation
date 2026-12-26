@@ -71,6 +71,10 @@ export function DownloadStatus({ dl }) {
             </Btn>
           </div>
           <DownloadProgress s={dlStatus} />
+          {/* e.g. the free disk space could not be checked before the start */}
+          {(dlStatus.warnings || []).map((w) => (
+            <div key={w} className="busy-message">{w}</div>
+          ))}
           <LiveStatus className="busy-message">
             {stale && 'The download status could not be read; this is the last progress received. Retrying.'}
           </LiveStatus>

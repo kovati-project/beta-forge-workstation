@@ -586,11 +586,15 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
 
 # Incomplete downloads being deleted right now; a download may not start into one.
 _deleting: set = set()
+# local_name of a download whose start is checking the free space (the repo
+# is listed then), or None.
+_starting: Optional[str] = None
 
 
 def _is_downloading(name: str) -> bool:
-    return (_download_state.get("status") in ("running", "cancelling")
-            and _download_state.get("local_name") == name)
+    return (_starting == name
+            or (_download_state.get("status") in ("running", "cancelling")
+                and _download_state.get("local_name") == name))
 
 
 def _container_serving(name: str) -> Optional[str]:
@@ -685,8 +689,15 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     Runs in a thread; GET .../download/status reports its progress and
     POST .../download/cancel stops it (#361). A name that already holds a model
     is a 409 unless ``overwrite`` is set; an incomplete download is resumed by
-    the repo it came from only (#398)."""
-    if _download_state.get("status") in ("running", "cancelling"):
+    the repo it came from only (#398).
+
+    Before the start the repo is listed and the size still to fetch (files
+    already there and partial files count as fetched) is compared with the free
+    space on the model disk: 507 when it lacks the size plus a margin. When the
+    size or the free space cannot be determined the download starts anyway and
+    ``warnings`` (in the answer and the status) says the check was skipped."""
+    global _download_cancel, _starting
+    if _starting is not None or _download_state.get("status") in ("running", "cancelling"):
         raise HTTPException(status_code=409, detail="A download is already in progress")
 
     repo_id = req.repo_id.strip()
@@ -723,7 +734,14 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
                     f"{local_name} already exists in the vLLM model directory; send "
                     "overwrite: true to download into it, or pick another name"))
 
-    global _download_cancel
+    # Claimed before the first await: no second download, and no delete of
+    # this name, while the repo is listed for the free space check.
+    _starting = local_name
+    try:
+        prelisted, warnings = await _check_space_before_start(repo_id, dest)
+    finally:
+        _starting = None
+
     cancel = Event()
     with _download_lock:
         _download_cancel = cancel
@@ -740,6 +758,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             "files_total": None,
             "current_file": None,
             "files": [],
+            "warnings": list(warnings),
         })
 
     def _run():
@@ -753,7 +772,14 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             if created:
                 (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
             token = _hf_token()
-            files = hf_download.list_files(repo_id, token)
+            files = prelisted
+            if files is None:
+                # The list could not be had before the start: check the
+                # space now, before anything is written.
+                files = hf_download.list_files(repo_id, token)
+                refusal, _ = _space_verdict(repo_id, files, dest)
+                if refusal:
+                    raise hf_download.DownloadError(refusal["message"])
             if cancel.is_set():
                 raise hf_download.Cancelled()
             (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
@@ -790,7 +816,59 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             log_event("model", f"download of {repo_id} failed: {message}")
 
     threading.Thread(target=_run, daemon=True).start()
-    return {"status": "started", "repo_id": repo_id, "local_name": local_name}
+    return {"status": "started", "repo_id": repo_id, "local_name": local_name,
+            "warnings": list(warnings)}
+
+
+# How long the start waits for the Hub's file list before it starts without
+# the free space check (the download then lists the repo itself).
+LIST_TIMEOUT = 30.0
+SPACE_UNKNOWN = ("The download size or the free disk space could not be determined, so "
+                 "free space was not checked before the start")
+
+
+def _space_verdict(repo_id: str, files, dest: Path):
+    """(refusal, warning) for downloading ``files`` into ``dest``. ``refusal``
+    is the 507 ``detail`` when the disk lacks the space plus a margin; ``warning``
+    is set when the free space cannot be read. Never both."""
+    needed = hf_download.bytes_to_fetch(files, dest)
+    try:
+        free = hf_download.free_bytes(dest)
+    except OSError as e:
+        logger.warning("Cannot read the free space for the download of %s (%s); not checked",
+                       repo_id, type(e).__name__)
+        return None, SPACE_UNKNOWN
+    margin = hf_download.space_margin(needed)
+    if needed == 0 or needed + margin <= free:
+        return None, None
+    gib = hf_download.gib
+    return {"message": (f"Not enough free disk space to download {repo_id}: it needs "
+                        f"{gib(needed + margin)} ({gib(needed)} of files plus a "
+                        f"{gib(margin)} margin), and {gib(free)} is free on the model disk"),
+            "code": "insufficient_storage",
+            "needed_bytes": needed, "margin_bytes": margin, "free_bytes": free}, None
+
+
+async def _check_space_before_start(repo_id: str, dest: Path):
+    """List the repo and refuse (507) when its files do not fit on the disk.
+    Returns (files, warnings); files is None when the list could not be had in
+    time, and the download then starts unchecked (it lists the repo itself and
+    reports any error with the status, as before)."""
+    try:
+        token = _hf_token()
+        files = await asyncio.wait_for(
+            asyncio.to_thread(hf_download.list_files, repo_id, token), LIST_TIMEOUT)
+    except Exception as e:      # the Hub, the network, a timeout: unknown, not a refusal
+        logger.warning("Cannot list %s before the download (%s); free space not checked",
+                       repo_id, type(e).__name__)
+        return None, [SPACE_UNKNOWN]
+    refusal, warning = await asyncio.to_thread(_space_verdict, repo_id, files, dest)
+    if refusal:
+        log_event("model", f"download of {repo_id} refused: {refusal['message']}")
+        raise HTTPException(status_code=507, detail=refusal)
+    if warning:
+        return files, [warning]
+    return files, []
 
 
 def _set_file_list(files) -> None:
