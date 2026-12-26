@@ -263,7 +263,7 @@ _DETACHED: set = set()   # strong refs so detached apply tasks are not garbage c
 LOCKSTEP: Dict[str, List[str]] = {"authentik": ["authentik-worker"]}
 
 # Start of a stream line about a database the operator has to recreate by hand; the
-# UI (StackManagementSection) lists these lines separately.
+# UI (ManualUpdates.jsx) lists these lines separately.
 MANUAL_PREFIX = "Manual update needed: "
 
 

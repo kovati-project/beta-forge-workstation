@@ -61,11 +61,18 @@ export const setupAPI = {
     return json(res, 'Secret generation');
   },
 
+  // The saved network choice: {caddy_enabled}.
+  async getNetwork() {
+    const res = await fetch('/api/setup/network');
+    return json(res, 'Reading the network choice');
+  },
+
+  // `enableCaddy` null: not sent, and the saved choice stays.
   async setupNetwork(enableCaddy) {
     const res = await fetch('/api/setup/network', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enable_caddy: enableCaddy }),
+      body: JSON.stringify({ enable_caddy: enableCaddy ?? undefined }),
     });
     // An error answers {detail}: say what the server said.
     if (!res.ok) throw new Error(await errorDetail(res, `Network setup failed (HTTP ${res.status})`));

@@ -3,7 +3,7 @@ import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Shell } from './components/Shell';
 import { ErrorBoundary, PageBoundary } from './components/ErrorBoundary';
 import { Dashboard } from './pages/Dashboard';
-import { DialogProvider } from './components/Dialogs';
+import { CloseQuestionOnLeave, DialogProvider } from './components/Dialogs';
 import { FirstRunGate } from './components/FirstRunGate';
 import { LiveStatus } from './components/LiveStatus';
 import { PageLoadError } from './utils/pageLoadError';
@@ -47,6 +47,7 @@ export function App() {
         {/* React Router 7 navigates in a React transition unless told not to: a
             click on a slow page would then change nothing until it has loaded. */}
         <HashRouter useTransitions={false}>
+          <CloseQuestionOnLeave />
           <Routes>
             <Route
               path="/setup"

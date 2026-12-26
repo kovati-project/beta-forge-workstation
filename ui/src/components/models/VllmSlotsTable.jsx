@@ -27,11 +27,11 @@ async function readEnvWritePending(lastPolled) {
   }
 }
 
-export function VllmSlotsTable({ vllmData }) {
+export function VllmSlotsTable({ vllmData, onRestart }) {
   const [restarting, setRestarting]   = useState(null);   // slotKey being restarted
   const [restartError, setRestartError] = useState(null);  // { text, busy }
   const restartingRef = useRef(false);  // two clicks in one tick both see the old state
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
   // A start/stop of a slot's service this tab has in flight, from any page.
   const { state, serviceActionStarted, serviceActionEnded, refreshServices } = useApp();
   // A ref: the answer to the confirm dialog comes after the render that asked.
@@ -50,6 +50,11 @@ export function VllmSlotsTable({ vllmData }) {
     restartingRef.current = true;
     setRestarting(slot);
     setRestartError(null);
+    // It can leave the service stopped: said also after a tab or page change.
+    const fail = (text, busy = false) => {
+      setRestartError({ text, busy });
+      notifyIfGone(text, { kind: busy ? 'warning' : 'error' });
+    };
     try {
       // One hold for both requests, so nothing else starts or stops it in between.
       await withService(svc, async (send) => {
@@ -69,20 +74,22 @@ export function VllmSlotsTable({ vllmData }) {
         // Asked now, as the last poll may be from before a write failed.
         const pending = await readEnvWritePending(envPendingRef.current);
         if (pending) {
-          setRestartError({ text: `Restart of ${svc} refused: ${pending.message}`, busy: false });
+          fail(`Restart of ${svc} refused: ${pending.message}`);
           return;
         }
+        const restarted = onRestart?.(slot);
         try {
           await call('stop');
           stopped = true;
           await new Promise(r => setTimeout(r, 1000));
           await call('start');
+          restarted?.();
         } catch (e) {
           const busy = busyText(e, svc);
           const why = e.action ? `${e.action} failed: ${e.message}` : e.message;
           // Not "has not been started": whoever holds the service may be starting it.
           const left = stopped ? ` This restart stopped ${svc} but did not start it.` : '';
-          setRestartError({ text: busy ? (left ? asSentence(busy) + left : busy) : `Restart of ${svc} failed: ${why}`, busy: Boolean(busy) });
+          fail(busy ? (left ? asSentence(busy) + left : busy) : `Restart of ${svc} failed: ${why}`, Boolean(busy));
         } finally {
           await refreshServices();
           serviceActionEnded(svc);

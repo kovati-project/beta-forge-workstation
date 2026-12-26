@@ -744,7 +744,6 @@ LAUNCHES = {
         (1, "SDK restart: asks first"),
     ("api/hostpath.py", "mounted_source", "subprocess.run"): (1, "docker inspect: reads"),
     ("api/setup.py", "_detect_nvlink_pairs", "subprocess.run"): (1, "nvidia-smi: reads"),
-    ("api/setup.py", "_run_wg", "subprocess.run"): (1, "wg: key tool, no container"),
     ("main.py", "_running_containers", "subprocess.run"): (1, "docker ps: reads"),
     ("main.py", "", "uvicorn.run"): (1, "serves this API"),
     ("main.py", "_start_service_probe", "service_probe.start"): (1, "a polling task in this process"),

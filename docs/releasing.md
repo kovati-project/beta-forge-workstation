@@ -80,8 +80,10 @@ section just released. Move the entry to `changelog.d/` before merging it.
    `release.sh changelog` again in a new PR. It puts the entries under a new
    `## [Unreleased]` heading: move them into the `## [X.Y.Z]` section by hand and
    delete that heading, or the release notes will not have them.
-6. The `release` workflow verifies that the tag equals `v$(cat VERSION)` and that
-   the files agree, then creates the GitHub release. If it fails, fix on `main`
+6. The `release` workflow verifies that the tag is on `main`, that it equals
+   `v$(cat VERSION)` and that the files agree, then creates the GitHub release. It
+   leaves a release that already exists, drafts included, as it is, so it can be
+   run again (for tags after v0.3.0). If it fails, fix on `main`
    and move the tag: delete the tag locally and on the remote, and tag again.
    A tag that already has a published release should not be moved; use the next
    patch version instead.

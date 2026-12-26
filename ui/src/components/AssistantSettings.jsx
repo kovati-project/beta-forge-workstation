@@ -10,6 +10,7 @@ import {
   updateAssistantConfig,
 } from '../utils/loadoutAPI';
 import { HOSTED_NOTICE, PROVIDER_LABELS, isHosted } from '../utils/assistantProviders';
+import { errorNotice } from '../utils/apiErrors';
 
 const NEW = '__new__';
 const DEFAULT_URLS = { openai: 'http://vllm-4gpu:8000/v1', anthropic: 'https://api.anthropic.com' };
@@ -39,7 +40,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   const [busy, setBusy] = useState(false);
   // The guard (#286): two clicks in one tick both see busy === false.
   const busyRef = useRef(false);
-  const { confirm } = useDialogs();
+  const { confirm, notifyIfGone } = useDialogs();
   const hosted = isHosted(provider, f.baseUrl);
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }));
 
@@ -88,11 +89,13 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   });
 
   const save = () => run(async () => {
-    if (isNew) {
-      const trimmed = name.trim();
-      onState(await createAssistantConfig({ name: trimmed, ...payload() }), trimmed);
-    } else {
-      onState(await updateAssistantConfig(cfg.name, payload()), cfg.name);
+    const saved = isNew ? name.trim() : cfg.name;
+    try {
+      onState(await (isNew ? createAssistantConfig({ name: saved, ...payload() })
+        : updateAssistantConfig(saved, payload())), saved);
+    } catch (e) {
+      notifyIfGone(errorNotice(`saving assistant config "${saved}"`, e), { kind: 'error' });
+      throw e;
     }
     setApiKey('');
     setClearKey(false);
@@ -107,7 +110,14 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
       confirmLabel: 'Delete',
       danger: true,
     }))) return;
-    await run(async () => { onDeleted(await deleteAssistantConfig(cfg.name)); });
+    await run(async () => {
+      try {
+        onDeleted(await deleteAssistantConfig(cfg.name));
+      } catch (e) {
+        notifyIfGone(`Could not delete assistant config "${cfg.name}": ${e.message}`, { kind: 'error' });
+        throw e;
+      }
+    });
   };
 
   const keySet = !isNew && cfg.provider === provider && cfg.api_key_set;
