@@ -68,7 +68,7 @@ def _timeout_seconds(name: str, default: int) -> int:
 # container that was never created runs `compose up -d`, which may pull a
 # multi-GB image; without a bound a hung compose kept the request, and the
 # slot that keeps switches out, forever. Same variable and default as the
-# switch's `up` (main.UP_TIMEOUT_S).
+# switch's `up` (api/switch_steps.py UP_TIMEOUT_S).
 COMPOSE_TIMEOUT_S = _timeout_seconds("LOADOUT_UP_TIMEOUT", 300)
 
 
