@@ -182,7 +182,7 @@ new_env() {
 # so a test can control REPO_ROOT, which backup.sh derives from its own path.
 make_repo() {
     REPO="$WORK/case$N/repo"
-    mkdir -p "$REPO/scripts" "$REPO/configs" "$REPO/docker"
+    mkdir -p "$REPO/scripts/lib" "$REPO/configs" "$REPO/docker"
     cp "$SCRIPT" "$REPO/scripts/backup.sh"
     cp -R "$(dirname "$SCRIPT")/lib" "$REPO/scripts/"
     echo "x: 1" > "$REPO/configs/a.yml"
@@ -814,6 +814,100 @@ BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
 unset BACKUP_SH
 check "exits 0" [ "$RC" -eq 0 ]
 check "manifest SKIPPED line for docker-env" grep -q "^SKIPPED docker-env:" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: unfinished write of docker/.env -> docker-env FAILED, the rest backed up (exit 1)"
+new_env
+make_repo
+printf 'AUTHENTIK_SECRET_KEY=fake-key\nDB_PASSWORD=fake-pw\n' > "$REPO/docker/.env.bak-write-abc123"
+head -c 30 "$REPO/docker/.env.bak-write-abc123" > "$REPO/docker/.env"
+mkdir -p "$ROOT/20200101-000000"; touch -d '60 days ago' "$ROOT/20200101-000000"
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 1" [ "$RC" -eq 1 ]
+check "no docker-env, no temporary file" bash -c '! compgen -G "$0/docker-env*"' "$RUN"
+check "manifest lists docker-env as FAILED, only it" \
+    [ "$(sed -n '/^## FAILED$/,/^$/p' "$RUN/MANIFEST.txt" | sed '1d;/^$/d')" = docker-env ]
+check "the rest is backed up" [ -f "$RUN/project-configs.tar.gz" ]
+check "names the leftover file" grep -q "$REPO/docker/.env.bak-write-abc123" <<<"$OUT"
+check "prints no value" bash -c '! grep -qE "fake-key|fake-pw" <<<"$1" && ! grep -qE "fake-key|fake-pw" "$2"' _ "$OUT" "$RUN/MANIFEST.txt"
+check "does not say Backup Complete" bash -c '! grep -q "Backup Complete" <<<"$1"' _ "$OUT"
+check "old runs are not pruned" [ -d "$ROOT/20200101-000000" ]
+check "env file and copy untouched" [ "$(wc -c < "$REPO/docker/.env") $(ls "$REPO/docker/.env.bak-write-abc123")" = "30 $REPO/docker/.env.bak-write-abc123" ]
+
+echo "backup.sh: unfinished write and no docker/.env at all -> FAILED, not SKIPPED"
+new_env
+make_repo
+mv "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest lists docker-env as FAILED" grep -qx "docker-env" "$RUN/MANIFEST.txt"
+check "not listed as skipped" bash -c '! grep -q "^SKIPPED docker-env" "$0"' "$RUN/MANIFEST.txt"
+
+echo "backup.sh: a leftover copy equal to docker/.env is not a pending write"
+new_env
+make_repo
+cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 0" [ "$RC" -eq 0 ]
+check "docker-env is the file" cmp -s "$REPO/docker/.env" "$RUN/docker-env"
+check "the copy is left alone" [ -f "$REPO/docker/.env.bak-write-abc123" ]
+
+# cat stub for the rewrite cases: while docker/.env is being read, rewrite it in place
+# (as set_env_values does, with no .bak-write-* copy). STUB_REWRITE=once|always.
+REWRITE="$WORK/rewrite-bin"
+mkdir -p "$REWRITE"
+cat > "$REWRITE/cat" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == */docker/.env ]] && { [ "\$STUB_REWRITE" = always ] || [ ! -e "$WORK/rewritten" ]; }; then
+    touch "$WORK/rewritten"
+    head -c 10 "\$1"                      # what was read before the write
+    echo "ADDED=fake-added" >> "\$1"
+    exec tail -c +11 "\$1"
+fi
+exec "$(command -v cat)" "\$@"
+EOF
+chmod +x "$REWRITE/cat"
+
+echo "backup.sh: docker/.env rewritten while it is read -> read again"
+new_env
+make_repo
+stamp
+PATH="$REWRITE:$PATH" STUB_REWRITE=once BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "the stub rewrote it" [ -e "$WORK/rewritten" ]
+check "exits 0" [ "$RC" -eq 0 ]
+check "docker-env is the file after the write" cmp -s "$REPO/docker/.env" "$RUN/docker-env"
+check "docker-env is mode 600" [ "$(stat -c %a "$RUN/docker-env")" = "600" ]
+
+echo "backup.sh: docker/.env never stops changing -> docker-env FAILED"
+new_env
+make_repo
+stamp
+PATH="$REWRITE:$PATH" STUB_REWRITE=always BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 1" [ "$RC" -eq 1 ]
+check "no docker-env, no temporary file" bash -c '! compgen -G "$0/docker-env*"' "$RUN"
+check "manifest lists docker-env as FAILED" grep -qx "docker-env" "$RUN/MANIFEST.txt"
+check "says why" grep -q "kept changing" <<<"$OUT"
+
+echo "backup.sh: a write that finishes while the backup waits -> backed up"
+new_env
+make_repo
+printf 'A=fake-new\n' > "$REPO/docker/.env.bak-write-abc123"
+mkdir -p "$WORK/case$N/bin"
+cat > "$WORK/case$N/bin/sleep" <<EOF
+#!/usr/bin/env bash
+if [ -f "$REPO/docker/.env.bak-write-abc123" ]; then
+    cat "$REPO/docker/.env.bak-write-abc123" > "$REPO/docker/.env"
+    rm "$REPO/docker/.env.bak-write-abc123"
+fi
+EOF
+chmod +x "$WORK/case$N/bin/sleep"
+stamp
+PATH="$WORK/case$N/bin:$PATH" BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 0" [ "$RC" -eq 0 ]
+check "docker-env has the finished content" grep -qx "A=fake-new" "$RUN/docker-env"
+unset BACKUP_SH
 
 echo "backup.sh: MinIO copies are pruned like local runs"
 new_env

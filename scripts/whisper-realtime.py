@@ -11,7 +11,6 @@ machine open an SSH tunnel first and the default URL below goes through it:
 WHISPER_WS overrides the URL (e.g. when running on the workstation itself).
 """
 import asyncio
-import websockets
 import json
 import os
 import sys

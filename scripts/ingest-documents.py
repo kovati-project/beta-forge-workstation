@@ -180,7 +180,7 @@ def ingest_directory(directory: str, collection: str, extensions: List[str]) -> 
     if total > 0:
         print(f"\n✓ Total: {total} chunks ingested into '{collection}'")
     else:
-        print(f"\n⊘ No documents ingested")
+        print("\n⊘ No documents ingested")
     
     return total
 
@@ -260,7 +260,7 @@ def main(argv=None):
         count = ingest_directory(directory, collection, extensions)
         total_ingested += count
     
-    print(f"\n=== Summary ===")
+    print("\n=== Summary ===")
     print(f"Total documents ingested: {total_ingested} chunks")
     print("\nNext steps:")
     print("  1. Open WebUI: Admin → Documents → Qdrant configuration")
