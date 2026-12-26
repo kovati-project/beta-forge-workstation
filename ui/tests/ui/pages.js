@@ -90,7 +90,7 @@ export const PAGES = [
   },
   {
     id: 'Monitor (traces)', route: '/monitor/traces', title: 'Monitor',
-    normal: [/LLM traces/i, /qwen3-32b/],
+    normal: [/LLM traces/i, /1\.20s/],
     unavailable: [/Traces unavailable: Langfuse API keys are not configured/],
     failed: [/Traces unavailable/],
   },
@@ -127,5 +127,11 @@ export const PAGES = [
     normal: [/Common Tasks/, /Documentation/],
     unavailable: [/Common Tasks/],
     failed: [/Common Tasks/],
+  },
+  {
+    id: 'Page not found', route: '/no-such-page', title: 'Page not found',
+    normal: [/There is no page at this address/, /\/no-such-page/],
+    unavailable: [/There is no page at this address/],
+    failed: [/There is no page at this address/],
   },
 ];

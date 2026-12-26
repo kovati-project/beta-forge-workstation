@@ -42,7 +42,7 @@ describe('page headings', () => {
       overrides: { 'GET /api/admin/users': () => held.promise },
       wait: false,
     });
-    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    await settle(api, { held: 1 }); // the page's code is loaded (it is lazy), the users are not
     expect(container.querySelectorAll('h1')).toHaveLength(1);
     held.resolve({ users: [] });
     await settle(api);

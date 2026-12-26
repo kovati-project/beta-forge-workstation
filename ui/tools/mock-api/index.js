@@ -218,7 +218,7 @@ const ROUTES = [
 ].map(([method, path, normal, unavailable]) => ({ method, path, ...compile(path), normal, unavailable: unavailable || normal }));
 
 // Not served by the backend (the UI asks for them anyway; see the tests that name them).
-// /api/storage/buckets/:bucket, /api/vectors/re-embed, /api/storage/upload.
+// /api/storage/buckets/:bucket.
 
 export function createMockApi({ mode = 'normal', overrides = {}, now = Date.now() } = {}) {
   if (!MODES.includes(mode)) throw new Error(`unknown mock API mode: ${mode}`);
