@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { getLocalModels, registerLocalModel } from '../../utils/resourcesAPI';
 import { Btn } from '../Btn';
+import { LiveStatus } from '../LiveStatus';
 import { errorNotice } from '../../utils/apiErrors';
 import { useDialogs } from '../../hooks/useDialogs';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
@@ -20,6 +21,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
   const [error, setError]       = useState(null);
   const [names, setNames]       = useState({});      // { path: name to register as }
   const [busy, setBusy]         = useState(null);    // path being registered
+  const [warning, setWarning]   = useState(null);    // what the last Register answered with
   // An error that follows the user's action (Rescan, Register, a finished
   // download) is an alert, read again when it repeats; the first scan's is page
   // content.
@@ -57,10 +59,14 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
     const name = (names[m.path] ?? m.name).trim();
     setBusy(m.path);
     setError(null);
+    setWarning(null);
     try {
-      await registerLocalModel(m.path, name);
+      const result = await registerLocalModel(m.path, name);
+      const said = result?.warning ? `Registered "${name}". ${result.warning}` : null;
+      setWarning(said);
       await rescan();
       onRegistered?.();
+      if (said) notifyIfGone(said, { kind: 'warning' });
     } catch (e) {
       setError(e.message);
       deliver('error');
@@ -79,7 +85,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
     <div className="vllm-section">
       <div className="local-header">
         <div className="vllm-section-header">Local Models</div>
-        <Btn size="sm" onClick={rescan} busy={scanning}>
+        <Btn size="sm" onClick={() => { setWarning(null); return rescan(); }} busy={scanning}>
           {scanning ? 'Scanning…' : 'Rescan'}
         </Btn>
       </div>
@@ -97,6 +103,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
       {error && (
         <div key={failed.key('error')} className="error-message" role={failed.role('error')}>{error}</div>
       )}
+      <LiveStatus className="warning-banner">{warning}</LiveStatus>
 
       <table className="models-table">
         <thead>

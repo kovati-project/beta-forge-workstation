@@ -1,3 +1,4 @@
+import { Btn } from '../Btn';
 import { GroupPicker } from './GroupPicker';
 
 export function CreateUserForm({ groups, groupsReason, actions }) {
@@ -32,9 +33,9 @@ export function CreateUserForm({ groups, groupsReason, actions }) {
           onChange={sel => setNewUser(v => ({ ...v, groups: sel }))}
         />
       </fieldset>
-      <button type="submit" className="btn-primary" disabled={userFormBusy}>
+      <Btn type="submit" variant="cyan" disabled={userFormBusy}>
         {userFormBusy ? 'Creating…' : 'Create User'}
-      </button>
+      </Btn>
     </form>
   );
 }

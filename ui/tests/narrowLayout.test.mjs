@@ -149,3 +149,50 @@ test('the active alerts can be scrolled to at any width', () => {
     assert.ok(SCROLLS.includes(body['overflow-x']), size);
   }
 });
+
+// The header and each row of these two tables are grids of their own: a track
+// sized by its content (`auto`, or `fr` alone) put them out of line.
+test('the columns of the Admin users and API keys tables line up', () => {
+  const file = 'components/AdminPanel.css';
+  for (const [selector, columns] of [
+    ['.user-list', (size) => ['header', 'row'].map((part) => style(file, `.user-list .table-${part}`, size))],
+    ['.keys-table', (size) => ['header', 'row'].map((part) => style(file, `:where(.admin-container) .keys-table .table-${part}`, size))],
+  ]) {
+    for (const size of ['1200x800', ...DESKTOP]) {
+      const [head, row] = columns(size).map((given) => given['grid-template-columns']);
+      assert.equal(head, row, `${selector} at ${size}`);
+      const tracks = row.match(/minmax\([^)]*\)|\S+/g);
+      for (const track of tracks) {
+        assert.match(track, /^(minmax\(0, [\d.]+fr\)|[\d.]+(px|rem))$/, `${selector} at ${size}`);
+      }
+    }
+  }
+});
+
+// Seven columns in 230 to 900 px cut names, addresses and buttons off.
+test('Admin users and API keys are stacked where the columns do not fit', () => {
+  const file = 'components/AdminPanel.css';
+  for (const size of ['320', '360', '390', '667x375', '768x1024', '1024x768', '1199x800']) {
+    const row = style(file, '.users-table .table-row', size);
+    assert.equal(row.display, 'flex', size);
+    assert.ok(WRAPS.includes(row['flex-wrap']), size);
+    const cell = style(file, '.users-table .table-row > span', size);
+    assert.equal(cell['overflow-wrap'], 'anywhere', size);
+    assert.ok(['0', '0px'].includes(cell['min-width']), size);
+    assert.equal(style(file, '.users-table .table-row > .col-actions', size)['flex-basis'], '100%', size);
+    assert.equal(style(file, '.users-table .table-header', size)['clip-path'], 'inset(50%)', size);
+    assert.equal(style(file, '.users-table .table-row > span[data-label]::before', size).content, 'attr(data-label)', size);
+  }
+  for (const size of ['1200x800', ...DESKTOP]) {
+    assert.equal(style(file, '.users-table .table-row', size).display, undefined, size);
+    assert.equal(style(file, '.users-table .table-header', size)['clip-path'], undefined, size);
+  }
+});
+
+test('the Admin forms fit a phone: fields wrap, and so does a new key', () => {
+  const file = 'components/AdminPanel.css';
+  assert.ok(WRAPS.includes(style(file, '.inline-form', '320')['flex-wrap']));
+  assert.equal(style(file, '.key-value', '320')['overflow-wrap'], 'anywhere');
+  assert.equal(style(file, '.create-form', '320')['flex-direction'], 'column');
+  assert.ok(['0', '0px'].includes(style(file, '.create-form .group-fieldset', '320')['min-width']));
+});

@@ -429,10 +429,16 @@ async def get_model(model_id: str, request: Request):
 def _bad_key(request: Request) -> JSONResponse:
     if _keys_unknown():
         return openai_error(503, access.UNAVAILABLE_MESSAGE, "access_settings_unavailable")
-    if _via_caddy(request) and not _keys(request):
-        return openai_error(401, "The Kovati LLM endpoint at https://ai.local/v1 needs an API key, "
-                                 "and none is set on the workstation: set LLM_PROXY_LAN_API_KEY in "
-                                 "docker/.env.", "invalid_api_key")
+    if _via_caddy(request):
+        if not _keys(request):
+            return openai_error(401, "The Kovati LLM endpoint at https://ai.local/v1 needs an API key, "
+                                     "and none is set on the workstation: set LLM_PROXY_LAN_API_KEY in "
+                                     "docker/.env.", "invalid_api_key")
+        # The LAN key is the one for LAN clients. Without it, only LLM_PROXY_API_KEY opens this route.
+        name = LAN_API_KEY_SETTING if _setting(LAN_API_KEY_SETTING) else API_KEY_SETTING
+        return openai_error(401, "Incorrect API key for the Kovati LLM endpoint at https://ai.local/v1: "
+                                 f"use the value of {name} in docker/.env on the workstation.",
+                            "invalid_api_key")
     return openai_error(401, "Incorrect API key for the Kovati LLM endpoint (LLM_PROXY_API_KEY).",
                         "invalid_api_key")
 
@@ -450,6 +456,10 @@ async def forward(path: str, request: Request):
                 payload = json.loads(body)
             except ValueError:
                 return openai_error(400, "Request body is not valid JSON.", "invalid_json")
+            except RecursionError:
+                # Too deep for the parser itself. No json_depth limit here: the body is
+                # only passed on, and a tool's schema may be deeper than MAX_DEPTH.
+                return openai_error(400, "Request body is nested too deeply to read.", "invalid_json")
             if isinstance(payload, dict) and isinstance(payload.get("model"), str):
                 model = payload["model"]
         service, url, send_model = await resolve(model)
