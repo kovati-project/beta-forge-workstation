@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Btn } from './Btn';
 import { Modal } from './Modal';
 import { useDialogs } from '../hooks/useDialogs';
@@ -20,6 +20,9 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
   const { notifyIfGone } = useDialogs();
+  // A save got no answer: closing then tells the page to read the list again.
+  const unconfirmed = useRef(false);
+  const close = () => onClose(unconfirmed.current);
 
   useEffect(() => {
     getCatalog().then(setCatalog).catch((e) => setError(e.message));
@@ -51,9 +54,11 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
       else await createLoadout(name, spec);
       onSaved();
     } catch (e) {
-      setError(e.message);
+      if (e.unanswered) unconfirmed.current = true;
+      setError(e.unanswered ? `${e.message} Close this form to see the loadouts as they are now.` : e.message);
       // Back can still leave the page, and this dialog with it.
-      notifyIfGone(errorNotice(`saving loadout "${editing ? profile.name : name}"`, e), { kind: 'error' });
+      notifyIfGone(errorNotice(`saving loadout "${editing ? profile.name : name}"`, e),
+        { kind: e.unanswered ? 'warning' : 'error' });
     } finally {
       setSaving(false);
     }
@@ -71,7 +76,8 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
     // Escape or Cancel closes; a click outside does not, or a slip of the
     // pointer would throw away everything typed (#286). Neither closes during a
     // save: a failure would have nowhere to show, and the input would be gone.
-    <Modal labelledBy="loadout-editor-title" onClose={() => { if (!saving) onClose(); }}
+    // The save has a time limit, so the form cannot stay locked (saveLimit.js).
+    <Modal labelledBy="loadout-editor-title" onClose={() => { if (!saving) close(); }}
            overlayClassName="loadout-editor-backdrop" className="loadout-editor">
       <h2 id="loadout-editor-title" className="loadout-editor-title">
         {editing ? `Edit ${profile.name}` : 'New custom loadout'}
@@ -142,7 +148,7 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
       {error && <pre className="le-error" role="alert">{error}</pre>}
 
       <div className="le-actions">
-        <Btn variant="gray" onClick={onClose} disabled={saving}>Cancel</Btn>
+        <Btn variant="gray" onClick={close} disabled={saving}>Cancel</Btn>
         <Btn variant="cyan" onClick={save} busy={saving} disabled={!services.length || !name || Boolean(nameProblem)}>
           {saving ? 'Saving…' : 'Save'}
         </Btn>

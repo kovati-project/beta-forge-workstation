@@ -7,6 +7,7 @@ import { RefreshButton } from './RefreshButton';
 import { Modal } from './Modal';
 import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
+import { errorNotice } from '../utils/apiErrors';
 import './VectorsTab.css';
 
 export function VectorsTab() {
@@ -18,6 +19,8 @@ export function VectorsTab() {
   const [deleting, setDeleting] = useState(false);
   // Two clicks in one tick both see deleting=false; the ref sees the first.
   const deletingRef = useRef(false);
+  // A delete got no answer: closing the dialog then reads the list again.
+  const unconfirmed = useRef(false);
   const { notify } = useDialogs();
 
   // On mount, on Refresh (or Retry) and after a delete: one loader, so each
@@ -60,9 +63,15 @@ export function VectorsTab() {
     try {
       await deleteVectorCollection(deleteConfirm);
       setDeleteConfirm(null);
+      unconfirmed.current = false; // the list is read again below
       await reloadAndTell();
     } catch (error) {
-      notify(`Delete of ${deleteConfirm} failed: ${error.message}`, { kind: 'error' });
+      if (error.unanswered) {
+        unconfirmed.current = true;
+        notify(errorNotice(`deleting collection ${deleteConfirm}`, error), { kind: 'warning' });
+      } else {
+        notify(`Delete of ${deleteConfirm} failed: ${error.message}`, { kind: 'error' });
+      }
     } finally {
       deletingRef.current = false;
       setDeleting(false);
@@ -70,7 +79,12 @@ export function VectorsTab() {
   };
 
   const closeDelete = () => {
-    if (!deleting) setDeleteConfirm(null);
+    if (deleting) return;
+    setDeleteConfirm(null);
+    if (unconfirmed.current) {
+      unconfirmed.current = false;
+      reloadAndTell();
+    }
   };
 
   return (

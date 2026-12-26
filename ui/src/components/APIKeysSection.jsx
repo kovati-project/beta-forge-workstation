@@ -11,6 +11,7 @@ import { localTime } from '../utils/localTime';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { KEY_SCOPES as SCOPES, keyNotShown } from '../utils/keyScopes';
+import { errorNotice } from '../utils/apiErrors';
 import './APIKeysSection.css';
 
 export function APIKeysSection() {
@@ -28,6 +29,8 @@ export function APIKeysSection() {
   // Refs, not the state: two clicks in one tick both see the old state.
   const creatingRef = useRef(false);
   const revokingRef = useRef(false);
+  // A create got no answer: closing the dialog then reads the list again.
+  const unconfirmed = useRef(false);
   const { confirm, notify, notifyIfGone } = useDialogs();
   const nameId = useId();
   const scopeId = useId();
@@ -52,6 +55,15 @@ export function APIKeysSection() {
     failed.deliver('keys');
   };
 
+  const closeCreate = () => {
+    if (creating) return;
+    setShowModal(false);
+    if (unconfirmed.current) {
+      unconfirmed.current = false;
+      reloadAndTell();
+    }
+  };
+
   const handleCreateKey = async () => {
     if (!newKeyName.trim() || creatingRef.current) return;
 
@@ -65,11 +77,20 @@ export function APIKeysSection() {
       setCopied(false);
       setCopyFailed(false);
       setShowModal(false);
+      unconfirmed.current = false; // the list is read again below
       setNewKeyName('');
       setNewKeyScope('read-only');
       await reloadAndTell();
     } catch (error) {
-      notify(`Failed to create key: ${error.message}`, { kind: 'error' });
+      if (error.unanswered) {
+        unconfirmed.current = true;
+        // Names are unique, so an older key of this name must not be revoked for it.
+        notify(`${errorNotice(`creating API key "${name}"`, error)} If it was created, its value cannot be `
+          + `shown again: if the key list has "${name}" with a Created time of just now, revoke it and `
+          + 'create a new one.', { kind: 'warning' });
+      } else {
+        notify(`Failed to create key: ${error.message}`, { kind: 'error' });
+      }
     } finally {
       creatingRef.current = false;
       setCreating(false);
@@ -104,7 +125,12 @@ export function APIKeysSection() {
       await revokeAPIKey(name);
       await reloadAndTell();
     } catch (error) {
-      notify(`Failed to revoke key: ${error.message}`, { kind: 'error' });
+      if (error.unanswered) {
+        notify(errorNotice(`revoking API key "${name}"`, error), { kind: 'warning' });
+        await reloadAndTell();
+      } else {
+        notify(`Failed to revoke key: ${error.message}`, { kind: 'error' });
+      }
     } finally {
       revokingRef.current = false;
       setRevoking(null);
@@ -177,7 +203,7 @@ export function APIKeysSection() {
       {showModal && (
         // Escape and Cancel close it; a backdrop click does not (a stray click
         // would throw away what was typed).
-        <Modal title="Create New API Key" onClose={() => { if (!creating) setShowModal(false); }} className="modal-dialog">
+        <Modal title="Create New API Key" onClose={closeCreate} className="modal-dialog">
           <div className="form-group">
             <label htmlFor={nameId}>Key Name</label>
             <input
@@ -209,7 +235,7 @@ export function APIKeysSection() {
           <div className="modal-buttons">
             <button
               className="btn-cancel"
-              onClick={() => setShowModal(false)}
+              onClick={closeCreate}
               disabled={creating}
             >
               Cancel

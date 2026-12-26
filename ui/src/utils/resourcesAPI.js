@@ -1,5 +1,6 @@
 // Resources API utilities
 import { errorDetail } from './apiErrors.js';
+import { withSaveLimit } from './saveLimit.js';
 
 export async function loadLoRA(path, baseModel) {
   try {
@@ -164,11 +165,17 @@ export async function getVectorCollections() {
   }
 }
 
+// The API gives Qdrant 30 s to connect, to take the request and to answer, each
+// (api/vectors.py): 90 s at most.
+const VECTOR_DELETE_TIMEOUT_MS = 120000;
+
 export async function deleteVectorCollection(name) {
   try {
-    const response = await fetch(`/api/vectors/collections/${encodeURIComponent(name)}`, { method: 'DELETE' });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `Failed to delete collection (HTTP ${response.status})`));
+    return await withSaveLimit(async (signal) => {
+      const response = await fetch(`/api/vectors/collections/${encodeURIComponent(name)}`, { method: 'DELETE', signal });
+      if (response.ok) return await response.json();
+      throw new Error(await errorDetail(response, `Failed to delete collection (HTTP ${response.status})`));
+    }, VECTOR_DELETE_TIMEOUT_MS);
   } catch (error) {
     console.error('Failed to delete collection:', error);
     throw error;
