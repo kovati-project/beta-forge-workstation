@@ -194,7 +194,9 @@ async def get_container_metrics() -> Dict:
             f"Prometheus could not be queried for container metrics ({type(e).__name__})")
 
     try:
-        states: Optional[Dict[str, Dict]] = await runtime.container_states()
+        # Only the containers Prometheus reported are looked up: inspecting
+        # every container on the host cost one Docker API call each.
+        states: Optional[Dict[str, Dict]] = await runtime.container_states(set(memory))
     except runtime.DockerUnavailable as e:
         logger.warning("Container restart counts unavailable: %s", e)
         states = None

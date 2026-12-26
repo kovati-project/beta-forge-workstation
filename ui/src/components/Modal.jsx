@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef } from 'react';
-import { focusables, trapTab } from '../utils/focus';
+import { focusables, returnFocus, trapTab } from '../utils/focus';
 import './Modal.css';
 
 // The one dialog shell (#286): role="dialog" + aria-modal, labelled by its title,
-// Escape closes, Tab stays inside, and focus goes back to whatever opened it.
+// Escape closes, Tab stays inside, and focus goes back to whatever opened it, or
+// to the main region if a confirmed action removes that control.
 //
 // A click on the backdrop does nothing unless `closeOnBackdrop` is set: a form or a
 // one-time token must not vanish because the pointer slipped outside the box.
@@ -28,9 +29,8 @@ export function Modal({
     // First focusable field or button, else the dialog itself.
     const first = focusables(box)[0];
     (first || box)?.focus();
-    return () => {
-      if (opener && typeof opener.focus === 'function' && document.contains(opener)) opener.focus();
-    };
+    // Back to the opener, or to the page when the opener is gone (utils/focus.js).
+    return () => returnFocus(opener);
   }, []);
 
   const onKeyDown = (e) => {
