@@ -6,6 +6,8 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 
 **Version:** see `VERSION`, [CHANGELOG.md](CHANGELOG.md) (what changed, and the upgrade notes for a running host) and [docs/releasing.md](docs/releasing.md) (a pull request adds its entry to [changelog.d/](changelog.d/README.md), not to `CHANGELOG.md`); a running host reports it at `GET /api/version`
 
+**Docs:** [docs/README.md](docs/README.md) lists the runbooks and other pages in `docs/`.
+
 ---
 
 ## What's running
@@ -187,6 +189,10 @@ bash scripts/update-system.sh model-add <org>/<repo> <name>
 ln -sfn <name> /data/models/vllm/current     # pair A slot
 bash scripts/update-system.sh model-remove <old-name>
 ```
+
+A link must stay inside `/data/models/vllm/`, the only model directory the vLLM
+containers see. The Loadout page warns before a switch when a slot holds no model they
+can load.
 
 A slot's vLLM flags in `compose.inference.yml` are written for the model it holds now
 (see the comments on `vllm-pair-a` there): a pair slot fits a pre-quantized model or a
