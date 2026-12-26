@@ -22,7 +22,6 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_doc_refs import repo_files  # noqa: E402
 
-FOLDERS = ("scripts/", "configs/", "docker/", "loadout-manager/")  # and the root
 SHEBANG = re.compile(rb"#!.*[/ ](ba|da|z|k)?sh(\s|$)")
 # Run every script for --help only: not a test of any one of them.
 GENERIC = {"scripts/tests/test-script-help.sh"}
@@ -112,6 +111,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
 
 # Script -> why it has no test. This list only gets shorter.
 UNTESTED: dict[str, str] = {
+    ".github/requirements/lock.sh": "CI runs it to check two locks, but no test does",
     "docker/mcp/lock.sh": "regenerates the MCP dependency locks; tests only read lock files",
     "loadout-manager/lock.sh": "CI runs it to check the locks, but no test does",
     "scripts/archive/deploy-integration-2026-11.sh": "archived one-off deploy; a test only reads its text",
@@ -122,10 +122,10 @@ UNTESTED: dict[str, str] = {
 
 
 def scripts(root: Path, files: set[str]) -> set[str]:
-    """The shell and PowerShell scripts we ship; tests are not among them."""
+    """Every shell and PowerShell script in the repository, tests apart."""
     found = set()
     for f in files:
-        if "tests" in f.split("/")[:-1] or ("/" in f and not f.startswith(FOLDERS)):
+        if "tests" in f.split("/")[:-1]:
             continue
         name = f.rsplit("/", 1)[-1]
         if name.endswith((".sh", ".sh.in", ".ps1")):

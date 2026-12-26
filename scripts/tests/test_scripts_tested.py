@@ -48,14 +48,15 @@ class CheckScriptsTested(unittest.TestCase):
 
     def test_new_script_without_a_test(self):
         for name in ("top.ps1", "scripts/new.sh", "scripts/lib/new.sh", "configs/a/new.sh.in",
-                     "docker/x/new.sh", "loadout-manager/new.sh", "scripts/no-extension"):
+                     "docker/x/new.sh", "loadout-manager/new.sh", "ui/new.sh",
+                     "new-folder/new.sh", "scripts/no-extension"):
             with self.subTest(name):
                 self.one_problem([name, "no test is recorded", "UNTESTED"],
                                  files={name: "#!/usr/bin/env bash\n"})
 
     def test_out_of_scope(self):
         files = {name: "#!/bin/sh\n" for name in (
-            "scripts/tests/helper.sh", "docker/mcp/x/tests/run.sh", "ui/build.sh")}
+            "scripts/tests/helper.sh", "docker/mcp/x/tests/run.sh")}
         files.update({"scripts/tool": "#!/usr/bin/env python3\n", "docker/Dockerfile": "FROM x\n"})
         self.assertEqual(self.problems(files=files), [])
 
