@@ -86,7 +86,7 @@ export const PAGES = [
     id: 'Monitor (logs)', route: '/monitor/logs', title: 'Monitor',
     normal: [/Log viewer/, /processed batch/, /Showing \d+ of \d+ lines/],
     unavailable: [/Log viewer/, /No log lines yet/],
-    failed: [/Unavailable: axolotl logs/],
+    failed: [/Unavailable: loadout-manager logs/],
   },
   {
     id: 'Monitor (traces)', route: '/monitor/traces', title: 'Monitor',
