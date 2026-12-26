@@ -1,0 +1,1 @@
+- The FP8 conversion runbook now sends clients to the stable LLM endpoint (with its API keys) instead of the loopback-only vLLM ports, and its load-test server is published on `127.0.0.1` only.
