@@ -67,6 +67,10 @@ jobs:
           docker cp "$id":/usr/bin/caddy "$RUNNER_TEMP/caddy"
           docker rm "$id"
           "$RUNNER_TEMP/caddy" version
+      # What the LLM port lets through: skipped without CADDY_BIN, so tests.yml never runs them.
+      - name: LLM route tests
+        run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_llm_routes.py
+        working-directory: loadout-manager
       - name: route tests
         run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_dify_routes.py tests/test_caddy_langfuse_routes.py
         working-directory: loadout-manager

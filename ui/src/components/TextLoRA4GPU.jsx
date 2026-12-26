@@ -1,11 +1,47 @@
-import { useState } from 'react';
 import { Btn } from './Btn';
+import { useApp } from '../context/useApp';
+import { useLoadouts } from '../hooks/useLoadouts';
 import { TRAINING_PROFILES } from '../utils/trainingConfig';
 import './TextLoRA4GPU.css';
 
-export function TextLoRA4GPU({ onNext, onBack }) {
-  const [acknowledged, setAcknowledged] = useState(false);
-  const profile = TRAINING_PROFILES.text;
+// What is running now and what that means for training, from /status.
+function activeNow({ statusError, gpuTelemetry, activeProfile, runningServices }) {
+  // gpuTelemetry is null until the first /status answer.
+  if (statusError || !gpuTelemetry) {
+    return {
+      title: 'Training takes inference offline:',
+      detail: 'What is running now could not be read.',
+    };
+  }
+  if (!activeProfile || activeProfile === 'idle') {
+    // idle holds no GPU and every loadout can be activated over it.
+    return {
+      title: activeProfile ? 'The idle loadout is active.' : 'No loadout is active.',
+      detail: 'Nothing has to be stopped first.',
+    };
+  }
+  const running = runningServices.length ? runningServices.join(', ') : 'nothing';
+  if (activeProfile === TRAINING_PROFILES.text.name) {
+    return {
+      title: `${activeProfile} is active already (running: ${running}).`,
+      detail: 'Stop it before you edit the config, then activate it again for a new run.',
+    };
+  }
+  return {
+    title: `Active now: ${activeProfile} (running: ${running}).`,
+    detail: 'Stop it before you activate the training loadout. This wizard stops nothing.',
+  };
+}
+
+export function TextLoRA4GPU({ values, onChange, onNext, onBack }) {
+  const { state } = useApp();
+  const { profiles } = useLoadouts();
+  const { name } = TRAINING_PROFILES.text;
+  const loadout = profiles?.find((p) => p.name === name);
+  const gpus = loadout?.gpus?.length ? loadout.gpus : TRAINING_PROFILES.text.gpus;
+  const bridges = [...new Set(state.gpus.filter((g) => gpus.includes(g.index))
+    .map((g) => g.nvlink_bridge).filter(Boolean))].sort();
+  const now = activeNow(state);
 
   return (
     <div className="text-lora-gpu">
@@ -13,36 +49,38 @@ export function TextLoRA4GPU({ onNext, onBack }) {
 
       <div className="gpu-info">
         <div className="info-row">
-          <span className="info-label">Recommended:</span>
-          <span className="info-value">{profile.name}</span>
+          <span className="info-label">Loadout:</span>
+          <span className="info-value">{name}</span>
         </div>
         <div className="info-row">
           <span className="info-label">GPU Configuration:</span>
-          <span className="info-value">All 4 GPUs · FSDP · {profile.vram} GiB VRAM</span>
+          <span className="info-value">
+            GPU {gpus.join(', ')} · FSDP
+            {loadout?.vram_required_gb ? ` · needs ${loadout.vram_required_gb} GiB free VRAM` : ''}
+          </span>
         </div>
       </div>
 
       {/* Mini GPU Diagram */}
       <div className="gpu-diagram">
-        {[0, 1, 2, 3].map((gpu) => (
+        {gpus.map((gpu) => (
           <div key={gpu} className="gpu-mini-box">
             {gpu}■
           </div>
         ))}
-        <div className="bridge-line">
-          Bridge A ━━━━━ Bridge B ━━━━━
-        </div>
+        {bridges.length > 0 && (
+          <div className="bridge-line">
+            {bridges.map((bridge) => `${bridge} ━━━━━`).join(' ')}
+          </div>
+        )}
       </div>
 
       {/* Warning */}
       <div className="warning-box">
         <span className="warning-icon">⚠</span>
         <div className="warning-text">
-          <div className="warning-title">This will stop active services:</div>
-          <div className="warning-services">
-            • vllm-4gpu
-            <br />• vllm-embed
-          </div>
+          <div className="warning-title">{now.title}</div>
+          <div className="warning-services">{now.detail}</div>
         </div>
       </div>
 
@@ -51,8 +89,8 @@ export function TextLoRA4GPU({ onNext, onBack }) {
         <input
           type="checkbox"
           id="ack-checkbox"
-          checked={acknowledged}
-          onChange={(e) => setAcknowledged(e.target.checked)}
+          checked={values.interruption_accepted}
+          onChange={(e) => onChange({ interruption_accepted: e.target.checked })}
           className="ack-checkbox"
         />
         <label htmlFor="ack-checkbox" className="ack-label">
@@ -67,8 +105,8 @@ export function TextLoRA4GPU({ onNext, onBack }) {
         <Btn
           variant="cyan"
           size="sm"
-          onClick={() => onNext({ profile: profile.name })}
-          disabled={!acknowledged}
+          onClick={onNext}
+          disabled={!values.interruption_accepted}
         >
           Next →
         </Btn>
