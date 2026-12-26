@@ -147,7 +147,7 @@ async def stop_process(proc) -> None:
 # While a write of docker/.env by the host scripts is unfinished the file may be
 # cut short, and nothing is applied or started from it, as the scripts themselves
 # do not (env_file_complete). The routes refuse before they change anything;
-# start_process (and main._run_blocking) refuse the command itself, so a new path
+# start_process (and switch_steps._run_blocking) refuse the command itself, so a new path
 # cannot miss it. Stopping is allowed: it applies nothing, and it is what an
 # operator may need to do meanwhile. A compose `down` still reads the file, and a
 # cut anywhere in it can make compose reject it, so it can fail by itself; a

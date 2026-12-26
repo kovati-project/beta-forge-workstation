@@ -2,7 +2,7 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Run on the workstation after deploy-phase03.sh and model downloads complete.
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, container_exists, output_has (no `docker ... | grep -q` under pipefail)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0; WARN=0
@@ -31,7 +31,9 @@ check "vllm-4gpu container running"      "container_running vllm-4gpu"
 check "vllm-4gpu serving qwen3.8-27b"    "curl -sf --max-time 10 http://localhost:8002/v1/models | grep -q '\"qwen3.8-27b\"'"
 check "vllm-embed container running"     "container_running vllm-embed"
 check "vllm-embed serving nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
-check "Ollama container removed"         "! docker inspect ollama >/dev/null 2>&1"
+# docker must answer first: a missing docker or a stopped daemon is not "removed".
+# container_exists: a leftover ollama image or volume is not a container.
+check "Ollama container removed"         "docker ps -aq >/dev/null && ! container_exists ollama"
 
 # vLLM pair A (opt-in loadout profile; shares GPUs with the default stack)
 echo ""

@@ -103,7 +103,8 @@ async def test_unexpected_error_in_a_switch(lm, monkeypatch, caplog, target, say
         _oserror()
 
     with monkeypatch.context() as m:
-        m.setattr(lm.main, target, async_oserror if target == "stop_all_services" else _oserror)
+        owner = lm.main if target == "load_profiles" else lm.main.switch_steps
+        m.setattr(owner, target, async_oserror if target == "stop_all_services" else _oserror)
         with caplog.at_level(logging.WARNING):
             await lm.main.do_switch("training-unsloth")
     assert says in _open_last_error(lm, caplog)
@@ -114,21 +115,21 @@ async def test_unexpected_error_in_a_stop(lm, monkeypatch, caplog):
     async def broken():
         _oserror()
 
-    monkeypatch.setattr(lm.main, "stop_all_services", broken)
+    monkeypatch.setattr(lm.main.switch_steps, "stop_all_services", broken)
     with caplog.at_level(logging.WARNING):
         await lm.main.do_stop()
     assert _open_last_error(lm, caplog) == f"Stop failed: OSError; {SEE_LOG}"
 
 
 def test_unexpected_error_in_the_rollback(lm, monkeypatch, caplog):
-    real = lm.main._start_plan
+    real = lm.main.switch_steps._start_plan
 
     def plan(name, profile):
         if name == "inference-pair-b":
             _oserror()
         return real(name, profile)
 
-    monkeypatch.setattr(lm.main, "_start_plan", plan)
+    monkeypatch.setattr(lm.main.switch_steps, "_start_plan", plan)
     _fail(lm, "up", "exit")
     lm.make_active("inference-pair-b")
     with caplog.at_level(logging.WARNING):
@@ -138,7 +139,7 @@ def test_unexpected_error_in_the_rollback(lm, monkeypatch, caplog):
 
 
 def test_legacy_whisper_that_cannot_be_removed(lm, monkeypatch, caplog):
-    monkeypatch.setattr(lm.main.services_api, "_sdk_find", _oserror)
+    monkeypatch.setattr(lm.main.switch_steps.services_api, "_sdk_find", _oserror)
     with caplog.at_level(logging.WARNING):
         lm.client.post("/stop")
     err = _open_last_error(lm, caplog)
