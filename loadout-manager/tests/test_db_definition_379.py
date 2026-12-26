@@ -215,7 +215,7 @@ def test_rotation_names_the_databases_left_to_recreate(seeded, key, expected):
 
 
 def test_a_database_that_was_never_created_needs_no_recreate(seeded):
-    seeded.exec.rules.insert(0, lambda a: (1, ["No such container"])
+    seeded.exec.rules.insert(0, lambda a: (1, ["Error response from daemon: No such container: dify-db"])
                              if a[:3] == ["docker", "container", "inspect"] and a[-1] == "dify-db"
                              else None)
     body = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate").json()
