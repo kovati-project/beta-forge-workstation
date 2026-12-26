@@ -466,7 +466,7 @@ def recovery_hint(container: str) -> str:
     return (f"If the recreate fails after the stop, the database stays down: "
             f"`docker start {container}` brings the old container back. If compose had already "
             f"created the new container, this starts that one: check `docker logs {container}`. "
-            f"If it was the old one, the update is still not applied: fix the error and run the "
+            f"If it was the old one, the container has not been recreated yet: fix the error and run the "
             f"command again. If there is no such container, it was removed (its data is kept "
             f"outside it), or `docker ps -a` shows it under a name like `<hash>_{container}`: fix "
             f"the error, then run the `docker compose` part of the command again, in the "
@@ -553,7 +553,8 @@ async def update_all_services():
        the client connection, because recreating Caddy drops this stream. Stopped services are left stopped.
        Authentik's worker (LOCKSTEP) is recreated right after the server so both run
        the same image. Database containers (REPORT_ONLY) are never recreated by
-       the update, only reported when their image or definition is behind. A
+       the update, only reported when their image or definition is behind, just
+       before Caddy so that the report still arrives. A
        service whose database or Redis is not running and healthy (after up to
        DB_WAIT_TIMEOUT seconds, with progress lines while it waits), or whose Redis
        still has another password than docker/.env, is left as it is and named as
@@ -610,7 +611,16 @@ async def update_all_services():
             todo = [(n, f) for n, f in UPDATE_FILES.items()
                     if f in pulled and not _is_gpu_service(n) and (f, _compose_service(n)) not in databases]
             todo.sort(key=lambda nf: (_apply_rank(nf[0]), nf[1], nf[0]))
-            for name, compose_file in todo:
+            # The database notes go out before Caddy cuts the stream, but not sooner:
+            # their commands stop a database that the other services are waiting for.
+            before_cut = sum(n not in SELF_CUTTING for n, _f in todo)
+            for name, compose_file in [*todo[:before_cut], (None, None), *todo[before_cut:]]:
+                if name is None:
+                    for container, (db_file, svc) in REPORT_ONLY.items():
+                        note = await _report_only_note(container, db_file, svc) if db_file in pulled else None
+                        if note:
+                            yield _sse(note)
+                    continue
                 changing = asyncio.Event()
                 if name in SELF_CUTTING:
                     # Recreating Caddy drops the very connection this stream
@@ -628,12 +638,6 @@ async def update_all_services():
                     yield _sse(m)
                 if result["err"]:
                     errors.append(result["err"])
-
-            for container, (compose_file, svc) in REPORT_ONLY.items():
-                if compose_file in pulled:
-                    note = await _report_only_note(container, compose_file, svc)
-                    if note:
-                        yield _sse(note)
         except EnvPendingError as e:
             # a host write failed while this ran: nothing further is pulled or applied
             logger.error("stack update stopped: %s", e)
@@ -788,7 +792,9 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                    f"down. Once you have restored data, do not `docker start {container}`: the old "
                    f"container runs the newer version, which may upgrade the restored data one-way, "
                    f"or find it incomplete if the restore failed. Fix the error and repeat the step "
-                   f"that failed. The command, after those steps: "
+                   f"that failed before you go on. Only if that step was the command below and the "
+                   f"container is already gone, run just its `docker compose` part, in the "
+                   f"repository directory. The command, after those steps: "
                    f"{stop_then_recreate(container, compose_file, svc)}")
     owner = _lockstep_owner(compose_file, svc)
     if owner is not None:

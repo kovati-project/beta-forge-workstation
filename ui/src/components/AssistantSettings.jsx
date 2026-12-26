@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Btn } from './Btn';
 import { LiveStatus } from './LiveStatus';
 import { useDialogs } from '../hooks/useDialogs';
@@ -88,11 +89,12 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     else setNote({ text: `OK \u2014 models: ${r.models.join(', ') || 'none'}` });
   });
 
-  const save = () => run('save', async () => {
+  const save = ({ currentTarget }) => run('save', async () => {
     const saved = isNew ? name.trim() : cfg.name;
     try {
-      onState(await (isNew ? createAssistantConfig({ name: saved, ...payload() })
-        : updateAssistantConfig(saved, payload())), saved);
+      const state = await (isNew ? createAssistantConfig({ name: saved, ...payload() })
+        : updateAssistantConfig(saved, payload()));
+      onState(state, saved, document.activeElement === currentTarget);
     } catch (e) {
       notifyIfGone(errorNotice(`saving assistant config "${saved}"`, e), { kind: 'error' });
       throw e;
@@ -102,7 +104,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     setNote({ text: 'Saved' });
   });
 
-  const remove = async () => {
+  const remove = async ({ currentTarget }) => {
     if (busyRef.current) return;
     if (!(await confirm({
       title: `Delete assistant config "${cfg.name}"?`,
@@ -112,7 +114,8 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     }))) return;
     await run('delete', async () => {
       try {
-        onDeleted(await deleteAssistantConfig(cfg.name));
+        const state = await deleteAssistantConfig(cfg.name);
+        onDeleted(state, document.activeElement === currentTarget);
       } catch (e) {
         notifyIfGone(`Could not delete assistant config "${cfg.name}": ${e.message}`, { kind: 'error' });
         throw e;
@@ -215,7 +218,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
       <div className="la-row">
         {!isNew && canDelete && <Btn variant="gray" size="sm" onClick={remove} busy={busy === 'delete'} disabled={busy !== null}>Delete</Btn>}
         <Btn variant="gray" size="sm" onClick={test} busy={busy === 'test'} disabled={busy !== null}>Test</Btn>
-        <Btn variant="cyan" size="sm" onClick={save} busy={busy === 'save'} disabled={busy !== null || (isNew && !name.trim())}>
+        <Btn data-save variant="cyan" size="sm" onClick={save} busy={busy === 'save'} disabled={busy !== null || (isNew && !name.trim())}>
           {isNew ? 'Create' : 'Save'}
         </Btn>
       </div>
@@ -230,8 +233,15 @@ export function AssistantSettings({ config, onState }) {
   // A config that was deleted or renamed falls back to the active one.
   const selected = picked === NEW || config.configs.some((c) => c.name === picked) ? picked : config.name;
   const cfg = selected === NEW ? null : config.configs.find((c) => c.name === selected);
+  const root = useRef(null);
+  // Create and Delete rebuild the form, and the pressed button goes with it. Had it
+  // still the focus, `next` gets it: otherwise it falls to the top of the page.
+  const show = (state, name, hadFocus, next) => {
+    flushSync(() => { onState(state); setPicked(name); });
+    if (hadFocus) root.current?.querySelector(next)?.focus();
+  };
   return (
-    <div className="la-settings">
+    <div className="la-settings" ref={root}>
       <label>Saved config
         <select aria-label="Edit config" value={selected} onChange={(e) => setPicked(e.target.value)}>
           {config.configs.map((c) => (
@@ -242,8 +252,8 @@ export function AssistantSettings({ config, onState }) {
       </label>
       <ConfigForm key={selected} cfg={cfg} services={config.managed_services}
                   canDelete={cfg ? !cfg.active : false}
-                  onState={(state, name) => { onState(state); setPicked(name); }}
-                  onDeleted={(state) => { onState(state); setPicked(state.name); }} />
+                  onState={(state, name, hadFocus) => show(state, name, hadFocus, '[data-save]')}
+                  onDeleted={(state, hadFocus) => show(state, state.name, hadFocus, '[aria-label="Edit config"]')} />
     </div>
   );
 }
