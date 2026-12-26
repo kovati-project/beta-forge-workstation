@@ -57,10 +57,14 @@ source "$REPO_ROOT/scripts/lib/nvidia-driver.sh"
 # shellcheck source=lib/docker-logs.sh
 source "$REPO_ROOT/scripts/lib/docker-logs.sh"
 
-# A download in progress; removed if the script stops before it is moved into place.
+# Temporary download files, removed however the script ends.
 PARTIAL=""
-remove_partial() { [[ -z "$PARTIAL" ]] || sudo rm -f "$PARTIAL"; }
-trap remove_partial EXIT
+KEYRING_DIR=""
+remove_downloads() {
+  [[ -z "$KEYRING_DIR" ]] || rm -rf "$KEYRING_DIR"
+  [[ -z "$PARTIAL" ]] || sudo rm -f "$PARTIAL"
+}
+trap remove_downloads EXIT
 
 echo "╔══════════════════════════════════════════════════╗"
 echo "║        Phase 02 — Host OS & Driver Baseline      ║"
@@ -139,20 +143,15 @@ sudo update-initramfs -u -q
 ok "Nouveau blacklisted"
 
 # NVIDIA CUDA repo keyring
-# A file that exists is not enough: a cut-off download must not be taken for the
-# package. Reading the whole archive fails on one, so it is downloaded again.
+# Downloaded into a private temporary folder. Reading the whole archive fails on
+# a cut-off download.
 KEYRING_DEB="cuda-keyring_1.1-1_all.deb"
-KEYRING_PATH="/tmp/$KEYRING_DEB"
-if ! dpkg-deb --fsys-tarfile "$KEYRING_PATH" >/dev/null 2>&1; then
-  PARTIAL=$(mktemp "$KEYRING_PATH.XXXXXX")
-  wget -q -O "$PARTIAL" \
-    "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/$KEYRING_DEB" \
-    && dpkg-deb --fsys-tarfile "$PARTIAL" >/dev/null \
-    || fail "Could not download $KEYRING_DEB (failed or incomplete). Run this again"
-  mv -f "$PARTIAL" "$KEYRING_PATH"
-  PARTIAL=""
-fi
-sudo dpkg -i "$KEYRING_PATH"
+KEYRING_DIR=$(mktemp -d)
+wget -q -O "$KEYRING_DIR/$KEYRING_DEB" \
+  "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/$KEYRING_DEB" \
+  && dpkg-deb --fsys-tarfile "$KEYRING_DIR/$KEYRING_DEB" >/dev/null \
+  || fail "Could not download $KEYRING_DEB (failed or incomplete). Run this again"
+sudo dpkg -i "$KEYRING_DIR/$KEYRING_DEB"
 sudo apt-get update -q
 ok "NVIDIA CUDA repo added"
 

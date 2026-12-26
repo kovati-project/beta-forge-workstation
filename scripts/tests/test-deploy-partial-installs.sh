@@ -2,7 +2,8 @@
 # Stub test for partial installs: deploy-phase02.sh keeps no half-downloaded
 # keyring and recovers from one, and deploy-phase04.sh does not print "Deploy
 # complete" when ComfyUI-Manager failed to install. Runs copies of the scripts;
-# sudo, wget, curl, gpg, docker, git and pip are stubs, dpkg-deb is real.
+# sudo, wget, curl, gpg, docker, git and pip are stubs, dpkg-deb is real. PATH
+# holds the stubs and links to the few real tools listed below, nothing else.
 # No root, network or daemon needed.
 #
 # Usage: bash scripts/tests/test-deploy-partial-installs.sh   (exit 0 = all passed)
@@ -26,13 +27,24 @@ out_lacks() { ! out_has "$1"; }
 logged() { grep -qF -- "$1" "$STUB_LOG"; }
 not_logged() { ! logged "$1"; }
 stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$1"; chmod +x "$1"; }
+# The only real tools a script under test can reach.
+REAL="$WORK/real"
+mkdir -p "$REAL"
+for c in bash env dirname readlink cat cp mv rm mkdir chmod mktemp head tail tr wc grep sed awk cut \
+    paste date stat python3 dpkg-deb tar gzip xz zstd; do
+    ln -s "$(command -v "$c")" "$REAL/$c" || exit 1
+done
 # Stops the test before a script could reach a real command that is stubbed.
+# Commands a case does not provide fail.
 only_stubs() {   # only_stubs <dir> <command>...
     local dir=$1 c
     shift
+    for c in sudo docker curl wget gpg apt apt-get systemctl mc; do
+        [ -e "$dir/$c" ] || stub "$dir/$c" 'exit 1'
+    done
     chmod +x "$dir"/*
-    for c in "$@"; do
-        [ "$(PATH="$dir:$PATH" command -v "$c")" = "$dir/$c" ] \
+    for c in sudo docker curl wget gpg apt apt-get systemctl mc "$@"; do
+        [ "$(PATH="$dir:$REAL" command -v "$c")" = "$dir/$c" ] \
             || { echo "ERROR: $c is not stubbed" >&2; exit 1; }
     done
 }
@@ -42,7 +54,7 @@ export STUB_LOG="$WORK/calls.log"
 # ── deploy-phase02.sh ─────────────────────────────────────────────────────────
 STUB="$WORK/bin2"
 COPY="$WORK/repo2"
-TMP="$WORK/tmp"            # stands for /tmp
+TMP="$WORK/tmp"            # TMPDIR of the script
 KEYS="$WORK/keyrings"      # stands for /usr/share/keyrings
 export DATA="$WORK/data"
 mkdir -p "$STUB" "$COPY/scripts/lib" "$COPY/configs/drivers" "$TMP" "$KEYS" "$WORK/home" \
@@ -52,7 +64,6 @@ printf 'exit 0\n' > "$COPY/scripts/check-nvlink.sh"
 printf 'exit 0\n' > "$COPY/scripts/enable-gpu-persistence.sh"
 # shellcheck disable=SC2016  # the pattern is the script's literal text
 sed -e 's#\[\[ \$EUID -ne 0 \]\]#true#' \
-    -e "s#\"/tmp/\\\$KEYRING_DEB\"#\"$TMP/\$KEYRING_DEB\"#" \
     -e "s#/usr/share/keyrings#$KEYS#g" \
     -e "s#/etc/#$WORK/etc/#g" \
     -e "s#/data\([/ \"';]\|\$\)#$DATA\1#g" \
@@ -72,6 +83,9 @@ echo "sudo $*" >> "$STUB_LOG"
 case "$1" in
   mktemp|chmod|mv|rm) case "${*: -1}" in "$STUB_WORK"/*) exec "$@" ;; esac ;;
   gpg) exec "$@" ;;
+  dpkg)   # keeps what was installed, and the mode of its folder
+    cp "${*: -1}" "$STUB_WORK/installed.deb"
+    stat -c %a "$(dirname "${*: -1}")" > "$STUB_WORK/installed.mode" ;;
   tee) cat > /dev/null ;;
 esac
 exit 0
@@ -118,39 +132,42 @@ run_phase02() {   # run_phase02 <flag or ''> [VAR=value]...
     shift
     : > "$STUB_LOG"
     # shellcheck disable=SC2086  # an empty flag is no argument
-    OUT=$(env PATH="$STUB:$PATH" HOME="$WORK/home" USER=tester STUB_WORK="$WORK" \
+    OUT=$(env PATH="$STUB:$REAL" HOME="$WORK/home" USER=tester STUB_WORK="$WORK" TMPDIR="$TMP" \
         "$@" bash "$COPY/scripts/deploy-phase02.sh" $flag 2>&1)
     RC=$?
 }
-DEB="$TMP/cuda-keyring_1.1-1_all.deb"
-tmp_files() { find "$TMP" -type f | wc -l; }
+tmp_left() { find "$TMP" -mindepth 1 | wc -l; }
 
 echo "deploy-phase02.sh: the download fails"
 run_phase02 '' STUB_WGET=fail
 check "exits non-zero"                              test "$RC" != 0
 check "says what failed"                            out_has "Could not download cuda-keyring"
-check "no keyring file, whole or partial, is left"  test "$(tmp_files)" = 0
+check "the temporary folder is removed"             test "$(tmp_left)" = 0
 check "nothing is installed from it"                not_logged "sudo dpkg -i"
 
 echo "deploy-phase02.sh: wget succeeds with a cut-off file"
 run_phase02 '' STUB_WGET=short
 check "exits non-zero"                              test "$RC" != 0
-check "no keyring file is left"                     test "$(tmp_files)" = 0
+check "the temporary folder is removed"             test "$(tmp_left)" = 0
+check "nothing is installed from it"                not_logged "sudo dpkg -i"
 
-echo "deploy-phase02.sh: an earlier run left a partial file"
-cp "$WORK/cut.deb" "$DEB"
-run_phase02 ''
-[ "$RC" = 0 ] || echo "$OUT"
-check "exits 0"                                     test "$RC" = 0
-check "it is downloaded again"                      logged "wget "
-check "the whole package is in place"               cmp -s "$DEB" "$WORK/good.deb"
-check "and nothing else"                            test "$(tmp_files)" = 1
-check "it is installed"                             logged "sudo dpkg -i $DEB"
-
-echo "deploy-phase02.sh: a whole file is kept"
-run_phase02 ''
-check "exits 0"                                     test "$RC" = 0
-check "nothing is downloaded"                       test "$(grep -c '^wget ' "$STUB_LOG")" = 0
+installed_from_tmp() {
+    grep -qE "^sudo dpkg -i $TMP/[^/]+/cuda-keyring_1\.1-1_all\.deb\$" "$STUB_LOG"
+}
+# A cut-off file under the package's name, as an earlier run could leave it.
+cp "$WORK/cut.deb" "$TMP/cuda-keyring_1.1-1_all.deb"
+for run in first second; do
+    echo "deploy-phase02.sh: $run complete run"
+    rm -f "$WORK/installed.deb" "$WORK/installed.mode"
+    run_phase02 ''
+    [ "$RC" = 0 ] || echo "$OUT"
+    check "exits 0"                                 test "$RC" = 0
+    check "downloads the package"                   logged "wget "
+    check "installs it from a folder of its own"    installed_from_tmp
+    check "the whole package is installed"          cmp -s "$WORK/installed.deb" "$WORK/good.deb"
+    check "the folder is private"                   test "$(cat "$WORK/installed.mode")" = 700
+    check "the folder is removed"                   test "$(tmp_left)" = 1
+done
 
 KEY="$KEYS/nvidia-container-toolkit-keyring.gpg"
 echo "deploy-phase02.sh: the toolkit key download fails"
@@ -203,7 +220,7 @@ stub "$STUB/pip" '[ "${STUB_PIP:-ok}" = ok ]'
 only_stubs "$STUB" docker git pip
 
 run_phase04() {   # run_phase04 [VAR=value]...
-    OUT=$(env PATH="$STUB:$PATH" NODES="$NODES" "$@" bash "$COPY/scripts/deploy-phase04.sh" 2>&1)
+    OUT=$(env PATH="$STUB:$REAL" NODES="$NODES" "$@" bash "$COPY/scripts/deploy-phase04.sh" 2>&1)
     RC=$?
 }
 warned() {

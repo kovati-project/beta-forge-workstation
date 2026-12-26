@@ -1259,8 +1259,7 @@ mkdir -p "$REPO/configs/drivers" "$WORK/lonely/configs/drivers" "$WORK/tmp"
 # Copies: no root check (CI may differ), and a nouveau blacklist that already
 # exists, so nothing depends on the host's /etc.
 # shellcheck disable=SC2016  # the pattern is the script's literal text
-sed -e 's#\[\[ \$EUID -ne 0 \]\]#true#' -e "s#\"/tmp/\\\$KEYRING_DEB\"#\"$WORK/tmp/\$KEYRING_DEB\"#" \
-    "$REAL_ROOT/scripts/deploy-phase02.sh" > "$REPO/scripts/deploy-phase02.sh"
+sed 's#\[\[ \$EUID -ne 0 \]\]#true#' "$REAL_ROOT/scripts/deploy-phase02.sh" > "$REPO/scripts/deploy-phase02.sh"
 : > "$WORK/blacklist-nouveau.conf"
 sed "s#/etc/modprobe.d/blacklist-nouveau.conf#$WORK/blacklist-nouveau.conf#" \
     "$REAL_ROOT/configs/drivers/install-nvidia.sh" > "$REPO/configs/drivers/install-nvidia.sh"
