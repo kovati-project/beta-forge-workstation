@@ -97,8 +97,8 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
         Models already on the workstation, including fine-tuned checkpoints. To use your
         own with vLLM, copy its folder (Hugging Face format, with a{' '}
         <code>config.json</code>) onto the host (scp, rsync or a USB drive) under{' '}
-        <code>/data/models/vllm/&lt;name&gt;/</code> and reload this page: it is then
-        listed under Ready for vLLM. Folders with <code>config.json</code>,{' '}
+        <code>/data/models/vllm/&lt;name&gt;/</code>. When the copy has finished, reload
+        this page: the model is then listed under Ready for vLLM. Folders with <code>config.json</code>,{' '}
         <code>*.safetensors</code> or <code>*.gguf</code> files elsewhere under{' '}
         <code>{roots[0]}</code> or <code>{roots[1]}</code> are listed here too, but vLLM
         cannot load them from there. Registering one only adds a link to its folder.

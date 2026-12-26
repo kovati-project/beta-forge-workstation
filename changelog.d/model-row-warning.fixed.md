@@ -1,4 +1,4 @@
-- The model lists on the Models page now mark every model that vLLM cannot load, such
+- The model lists on the Models page now mark every model that vLLM cannot reach, such
   as one registered from outside `/data/models/vllm`, and say what to do about it.
   **Load** is switched off for such a model instead of failing when pressed.
 - After **Load**, and in Help, the Models page now says that the model name clients ask

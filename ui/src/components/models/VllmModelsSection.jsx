@@ -157,7 +157,7 @@ export function VllmModelsSection({ refreshKey, dl }) {
           {(vllmData.models || []).length === 0 ? (
             <tr>
               <td colSpan="3" className="empty">
-                No models yet. Download one, or register one from Local Models below.
+                No models yet. Download one, or copy your own: see Local Models below.
               </td>
             </tr>
           ) : (
