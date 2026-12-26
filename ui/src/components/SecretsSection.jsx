@@ -20,6 +20,16 @@ function LastRotated({ secret }) {
   );
 }
 
+// The recovery text of the databases left to recreate, said once: each entry's
+// differs only in the container it names.
+function recoveryText(databases) {
+  const entry = databases.find((d) => d.recovery);
+  if (!entry) return '';
+  if (databases.length === 1) return entry.recovery;
+  return ['start', 'logs'].reduce((text, verb) =>
+    text.replaceAll(`docker ${verb} ${entry.container}\``, `docker ${verb} <container>\``), entry.recovery);
+}
+
 export function SecretsSection({ isAppliance }) {
   const [secrets, setSecrets] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -75,7 +85,7 @@ export function SecretsSection({ isAppliance }) {
     const next = result.recreate_by_hand || [];
     if (next.length > 0) {
       notifyIfGone('A database password was rotated and already works. Not recreated, because they hold a database: '
-        + `${next.map((d) => d.container).join(', ')}. ${next.map((d) => d.recovery).filter(Boolean).map((r) => `${r} `).join('')}`
+        + `${next.map((d) => d.container).join(', ')}. ${recoveryText(next) && `${recoveryText(next)} `}`
         + 'On the host, in the repository directory, back up first (bash scripts/backup.sh volumes), '
         + `then run: ${next.map((d) => d.command).join(' ; ')}`, { kind: 'warning' });
     }
@@ -184,7 +194,7 @@ export function SecretsSection({ isAppliance }) {
             for a moment):
           </p>
           {byHand.map((d) => <code key={d.container}>{d.command}</code>)}
-          {byHand.map((d) => d.recovery && <p key={d.container}>{d.recovery}</p>)}
+          {recoveryText(byHand) && <p>{recoveryText(byHand)}</p>}
         </>)}
       </LiveStatus>
 

@@ -190,8 +190,10 @@ def seeded(api):
 
 def _recovery(container):
     return ("If the recreate fails after the stop, the database stays down: "
-            f"`docker start {container}` brings the old container back. If there is no such "
-            "container, it was removed (its data is kept outside it): fix the error, then run "
+            f"`docker start {container}` brings the old container back. If compose had already "
+            f"created the new container, this starts that one: check `docker logs {container}`. "
+            "If there is no such container, it was removed (its data is kept outside it): fix "
+            "the error, then run "
             "the `docker compose` part of the command again, in the repository directory.")
 
 

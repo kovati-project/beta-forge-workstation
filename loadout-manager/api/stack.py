@@ -464,8 +464,10 @@ def recovery_hint(container: str) -> str:
     before the command where both share a line, so that the command still ends it.
     databases.sh: recovery_hint."""
     return (f"If the recreate fails after the stop, the database stays down: "
-            f"`docker start {container}` brings the old container back. If there is no such "
-            f"container, it was removed (its data is kept outside it): fix the error, then run "
+            f"`docker start {container}` brings the old container back. If compose had already "
+            f"created the new container, this starts that one: check `docker logs {container}`. "
+            f"If there is no such container, it was removed (its data is kept outside it): fix "
+            f"the error, then run "
             f"the `docker compose` part of the command again, in the repository directory.")
 
 

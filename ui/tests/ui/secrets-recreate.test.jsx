@@ -6,7 +6,7 @@ import { SecretsSection } from '../../src/components/SecretsSection';
 
 const COMMAND = 'docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres';
 const RECOVERY = 'If the recreate fails after the stop, `docker start postgres` brings the old container back.';
-const KEYS =['POSTGRES_ADMIN_PASSWORD', 'WEBUI_SECRET_KEY'];
+const KEYS = ['POSTGRES_ADMIN_PASSWORD', 'WEBUI_SECRET_KEY'];
 
 const json = (body) => ({ ok: true, status: 200, json: async () => body });
 
@@ -61,6 +61,25 @@ describe('secret rotation that leaves a database to recreate', () => {
     await rotate(0);
     await vi.waitFor(() => expect(byHand()?.textContent).toContain(COMMAND));
     expect(regions).toContain(byHand());
+  });
+
+  it('says how to recover once for several databases', async () => {
+    const entry = (container) => ({
+      container, command: `recreate ${container}`,
+      recovery: `Run \`docker start ${container}\`, then check \`docker logs ${container}\`.`,
+    });
+    globalThis.fetch = window.fetch = vi.fn(async (url) => {
+      if (url === '/api/secrets/WEBUI_SECRET_KEY/rotate') {
+        return json({ status: 'rotated', recreate_by_hand: [entry('postgres'), entry('dify-db')] });
+      }
+      return json({ secrets: [{ key: 'WEBUI_SECRET_KEY', affects: [], rotatable: true }] });
+    });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<SecretsSection />);
+    await rotate(0);
+    await vi.waitFor(() => expect(byHand()?.textContent).toContain('recreate dify-db'));
+    expect(byHand().textContent.split('docker start')).toHaveLength(2);
+    expect(byHand().textContent).toContain('Run `docker start <container>`, then check `docker logs <container>`.');
   });
 
   it('shows nothing for a secret no database holds', async () => {
