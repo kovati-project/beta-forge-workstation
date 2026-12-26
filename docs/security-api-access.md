@@ -311,7 +311,7 @@ what they say and fails closed:
 | readable | as the settings in it say |
 | unreadable, sign-in was on when last read | 503 |
 | unreadable, sign-in was off when last read | allowed, as before |
-| unreadable, never read since loadout-manager started | 503 |
+| unreadable, never read since loadout-manager started | 503 (but an emptied file is then allowed: sign-in off) |
 | missing | allowed: no settings, the defaults apply (sign-in off) |
 
 * The 503 body is `{"detail": {"message": "Access settings are unavailable:
@@ -378,20 +378,28 @@ docker logs loadout-manager 2>&1 | grep 'Cannot read docker/.env'
    t=$f.bak-converted
    names() { tr -d '\000\376\377' < "$1" | LC_ALL=C grep -a -o '^[A-Za-z_][A-Za-z0-9_]*='; }
    mixed() { LC_ALL=C.UTF-8 grep -ax '.*' "$1" | LC_ALL=C grep -q '[^[:print:][:space:]]'; }
-   (umask 077 && cp "$f" "$b" && rm -f "$t" && iconv -f "$from" -t utf-8 "$b" > "$t") &&
+   if (umask 077 && cp "$f" "$b" && rm -f "$t" && iconv -f "$from" -t utf-8 "$b" > "$t") &&
      { [ "$from" = utf-16 ] || ! mixed "$b"; } &&
      iconv -f utf-8 -t utf-8 "$t" > /dev/null &&
      [ "$(tr -dc '\000' < "$t" | wc -c)" -eq 0 ] &&
      [ -n "$(names "$t")" ] &&
-     [ "$(names "$b")" = "$(names "$t")" ] &&
-     cat "$t" > "$f" && rm "$t" &&
-     echo "converted; the original is kept in $b" ||
-     echo "NOT converted; the original is in $b"
+     [ "$(names "$b")" = "$(names "$t")" ]
+   then
+     if cat "$t" > "$f"; then
+       rm -f "$t"
+       echo "converted; the original is kept in $b"
+     else
+       echo "WRITE FAILED: $f may be incomplete. Restore it from $b now: cat $b > $f"
+     fi
+   else
+     echo "NOT converted; $f is unchanged (copy, if made: $b)"
+   fi
    ```
 
    `cat` writes into the same file, so its owner and mode stay and the container
    sees the change. Keep the copy until the check at the end of this section has
-   passed.
+   passed. After `WRITE FAILED` (a full disk, say), free space and restore the
+   copy before anything else: a file cut short can read as sign-in off.
 3. `IsADirectoryError`: something put a directory there. Remove it, restore
    the file from a backup (or create it with `bash scripts/init-secrets.sh`) and
    restart loadout-manager.
@@ -399,6 +407,10 @@ docker logs loadout-manager 2>&1 | grep 'Cannot read docker/.env'
    restore the file from a backup if it is damaged.
 5. `EmptyEnvFile`: the file holds no settings, although it did when last read.
    Restore it from a backup by writing into it (`cat <backup> > docker/.env`).
+   If you cleared it on purpose, leave this state by writing at least one setting
+   line into it (the file then applies as written: without a sign-in line,
+   sign-in is off), or by restarting loadout-manager (the empty file then reads
+   as no settings: sign-in off).
 
 **Restart or not.** A change of owner or mode, and an edit that writes into the
 same file, apply at the next request. loadout-manager mounts the file itself,
@@ -406,8 +418,14 @@ so a tool that saves by writing a new file and renaming it over the old one
 (`sed -i`, `mv`, some editors) leaves the container with the old one. Run
 `docker restart loadout-manager` (not during a loadout switch) if it still
 answers 503, and also if it was started while the file was unreadable: the CORS
-origins are built at start. Do not restart *before* the file is fixed: the
-settings as last read are lost and everything that needs sign-in is refused.
+origins are built at start.
+
+**Do not restart before the file is fixed**: the settings as last read are lost.
+A file that cannot be read (permission, encoding, I/O error, a directory) then
+gets 503 for everything that needs sign-in. An emptied, comment-only or
+NUL-filled file is not refused: **it reads as sign-in off after a restart, and
+the API is open.** Restore it before restarting, and before anything else
+restarts loadout-manager (a reboot does).
 
 **Then check** that the API answers normally:
 `curl -i http://<host>:8800/api/secrets` answers 401 with sign-in on, not 503.

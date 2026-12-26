@@ -36,8 +36,9 @@ def _block() -> str:
     return "".join(line[len(indent):] for line in body.splitlines(keepends=True))
 
 
-def _convert(tmp_path, content: bytes, encoding: str):
-    """Run the block on ``content``; (docker/.env, the copies it kept, its output)."""
+def _convert(tmp_path, content: bytes, encoding: str, before: str = ""):
+    """Run the block on ``content``, after ``before``; (docker/.env, the copies it
+    kept, its output)."""
     env = tmp_path / "docker" / ".env"
     env.parent.mkdir()
     env.write_bytes(content)
@@ -45,8 +46,8 @@ def _convert(tmp_path, content: bytes, encoding: str):
     inode = env.stat().st_ino
     script = _block()
     assert script.startswith("from=CHANGE-ME\n")
-    done = subprocess.run(["bash", "-c", script.replace("CHANGE-ME", encoding, 1)], cwd=tmp_path,
-                          capture_output=True, text=True, timeout=60)
+    done = subprocess.run(["bash", "-c", before + script.replace("CHANGE-ME", encoding, 1)],
+                          cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert env.stat().st_ino == inode, "the single-file mount would keep the old file"
     assert stat.S_IMODE(env.stat().st_mode) == 0o640
     copies = sorted(env.parent.glob(".env.bak-encoding-*"))
@@ -69,6 +70,19 @@ def test_converts_and_keeps_the_settings_and_the_original(tmp_path, written, sta
     assert read_env(env)["LOADOUT_REQUIRE_AUTH"] == "true"
     assert [c.read_bytes() for c in copies] == [original]
     assert not (env.parent / ".env.bak-converted").exists()
+
+
+def test_a_write_that_fails_partway_says_the_file_may_be_incomplete(tmp_path):
+    original = TEXT.encode("latin-1")
+    # the block's only cat is the final write: it gets 10 bytes out, as on a full disk
+    env, copies, out = _convert(tmp_path, original, "latin1",
+                                before='cat() { head -c 10 "$1"; return 1; }\n')
+    assert env.read_bytes() == TEXT.encode("utf-8")[:10]
+    (copy,) = copies
+    assert copy.read_bytes() == original
+    assert out.startswith("WRITE FAILED: docker/.env may be incomplete."), out
+    assert f"cat docker/{copy.name} > docker/.env" in out
+    assert "converted" not in out
 
 
 def _even(data: bytes) -> bytes:
