@@ -21,7 +21,7 @@ export function HelpResources() {
           <p><strong>Browse Hugging Face</strong> searches and downloads models. A finished model cannot be exported or deleted from this page.</p>
           <p>A download that was cancelled, failed or cut off is listed under <strong>Incomplete downloads</strong> on the Models page. <strong>Resume</strong> continues it from the same Hugging Face repo; <strong>Delete</strong> removes its files (not while a slot points at it). Downloading under the name of a finished model asks before replacing it.</p>
           <div className="help-tip">
-            <strong>Tip:</strong> To add your own model, copy its folder onto the workstation under <span className="help-code">/data/models/</span>, press <strong>Rescan</strong>, then register it.
+            <strong>Tip:</strong> To use your own model with vLLM, copy its folder (Hugging Face format) onto the workstation under <span className="help-code">/data/models/vllm/</span> and reload the Models page.
           </div>
         </div>
       </Panel>
