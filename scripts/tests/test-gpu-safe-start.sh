@@ -1682,7 +1682,7 @@ all_dify_upped() {
 }
 # line in compose.log of the first up in compose.<file>.yml
 first_up_line() { grep -nE "^compose\|compose\.$1\.yml\|up\|" "$STUB_COMPOSE_LOG" | head -n1 | cut -d: -f1; }
-MCP_UP='-d n8n mcp-filesystem mcp-fetch mcp-browser'
+MCP_UP='-d n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay'
 
 for value in unset false ' False ' '"FALSE"  # not here'; do
     if [ "$value" = unset ]; then dify_env; else dify_env "$value"; fi
