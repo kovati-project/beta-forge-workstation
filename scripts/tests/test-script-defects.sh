@@ -1506,7 +1506,10 @@ elif args[:2] == ["ilm", "rule"]:
         json.dump(rules, f)
 EOF
 chmod +x "$MSTUB"/*
-cp "$REAL_ROOT"/scripts/{setup-minio-buckets,sync-checkpoints}.sh "$REPO/scripts/"
+cp "$REAL_ROOT"/scripts/setup-minio-buckets.sh "$REPO/scripts/"
+# /data pointed away: sync-checkpoints.sh checks what it uploaded against the local
+# files, and the stub mc below uploads nothing
+sed "s|/data/|$WORK/no-data/|g" "$REAL_ROOT/scripts/sync-checkpoints.sh" > "$REPO/scripts/sync-checkpoints.sh"
 rm -f "$WORK/rules.json"
 PW='p@ss:w0rd/ "q" $x `y` \n %20'
 for s in setup-minio-buckets.sh sync-checkpoints.sh; do
