@@ -36,15 +36,12 @@ export function LiveTrainingView({ mode, config, onStop }) {
       await stopTraining();
       onStop?.();
     } catch (error) {
-      // 501: the API cannot stop jobs (none were started through it), so there is
-      // nothing to wait for; leave the view rather than trap the user in it.
-      if (error.status === 501) {
-        onStop?.();
-        return;
-      }
       console.error('Failed to stop training:', error);
-      setExportError(`Stop failed: ${error.message}`);
-      notifyIfGone(errorNotice('stopping training', error), { kind: 'error' });
+      // 501: the API cannot stop jobs, so the run goes on. The view stays open:
+      // closing it would look like a stop.
+      const refused = error.status === 501 ? `The run was not stopped. ${error.message}` : null;
+      setExportError(refused ?? `Stop failed: ${error.message}`);
+      notifyIfGone(refused ?? errorNotice('stopping training', error), { kind: 'error' });
     } finally {
       setStopping(false);
     }

@@ -21,6 +21,28 @@ const ACTION_LABELS = {
   stop_loadouts: 'Proposed: stop all',
 };
 
+// The notice for an answer that arrives after the page was left: the reply and
+// its Confirm buttons are gone, so it says what was changed and what was not.
+function lateAnswer({ actions = [], proposals = [] }) {
+  const names = (tool) => [...new Set(actions.filter((a) => a.ok && a.tool === tool).map((a) => a.args?.name))];
+  const created = names('create_loadout');
+  const updated = names('update_loadout').filter((n) => !created.includes(n));
+  const list = (verb, of) => of.length > 0
+    && `It ${verb} loadout${of.length > 1 ? 's' : ''} ${of.map((n) => `"${n}"`).join(', ')}.`;
+  const dropped = proposals.map((p) => (p.action === 'stop' ? 'stopping every service' : `switching to loadout "${p.name}"`));
+  const facts = [
+    list('created', created),
+    list('updated', updated),
+    actions.some((a) => !a.ok) && 'Something it tried to do failed.',
+    dropped.length > 0
+      && `Not done without your confirmation: ${dropped.join(', ')}. Ask the assistant again if you still want it.`,
+  ].filter(Boolean);
+  return {
+    message: ['The loadout assistant answered after you left the page, and its answer was not kept.', ...facts].join(' '),
+    kind: facts.length ? 'warning' : 'info',
+  };
+}
+
 function ActionChip({ action }) {
   const target = action.args?.name ? ` ${action.args.name}` : '';
   const label = `${ACTION_LABELS[action.tool] || action.tool}${target}`;
@@ -130,6 +152,8 @@ export function LoadoutAssistant({ onChanged }) {
       setMessages([...next, { role: 'assistant', content: r.reply, actions: r.actions,
                               proposals: r.proposals }]);
       if (r.actions?.some((a) => a.ok)) onChanged?.();
+      const late = lateAnswer(r);
+      notifyIfGone(late.message, { kind: late.kind });
     } catch (e) {
       setError(e.message);
       // it may have used its tools before the answer failed
