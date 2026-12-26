@@ -34,9 +34,10 @@
 #                              Rsync: the working tree, uncommitted changes included.
 #   -Delete                    Rsync only: delete host files that are gone locally
 #                              (excluded paths are never deleted). The target must be a
-#                              copy made by this script (it has the deploy stamp).
+#                              directory that this script made or found empty (it has
+#                              the marker .synced-copy).
 #   -Force                     allow Archive/Rsync into a git checkout, and -Delete in a
-#                              directory without a deploy stamp.
+#                              directory without that marker, which it then gets.
 
 [CmdletBinding()]
 param(
@@ -65,6 +66,9 @@ $RepoRoot = $PSScriptRoot   # directory containing this script
 # Deploy stamp: records which commit is deployed so scripts/healthcheck.sh can show
 # it and warn when the host is behind. Ignored by git (.gitignore).
 $StampRel = "scripts/.deployed-commit"
+# Marks a target that was missing or empty before the first Archive/Rsync, so that
+# everything in it is ours and -Delete is safe. Ignored by git (.gitignore).
+$MarkerRel = ".synced-copy"
 
 if (-not $RemoteHost) {
     throw ("No workstation given. Pass -Host <ssh target> or set `$env:WORKSTATION_HOST " +
@@ -179,10 +183,17 @@ $dirtyOut  = Invoke-Git @('status', '--porcelain', '--', '.', ":(exclude)$StampR
 $localDirty = [bool]$dirtyOut
 
 # Does the target exist, and is it a git checkout (.git is a file in a worktree or
-# submodule) or an earlier copy made by this script?
-$probe = Invoke-Remote -Capture "if [ -e $Dir/.git ]; then echo git; elif [ -f $Dir/$StampRel ]; then echo copy; elif [ -d $Dir ]; then echo dir; else echo none; fi"
+# submodule), a copy that is all ours, or empty? A directory that cannot be listed is "dir".
+$probe = Invoke-Remote -Capture "if [ -e $Dir/.git ]; then echo git; elif [ -f $Dir/$MarkerRel ]; then echo copy; elif f=`$(ls -A $Dir 2>/dev/null) && case `$f in ?*) false;; esac; then echo empty; elif [ -d $Dir ]; then echo dir; else echo none; fi"
 $targetKind = ("$probe").Trim()
 Write-Host "Target:      $targetKind"
+
+# Before the copy starts, so that one that fails half-way can be repeated with -Delete.
+function Initialize-RemoteCopy {
+    $mark = ''
+    if ($targetKind -in 'none', 'empty' -or ($targetKind -eq 'dir' -and $Delete)) { $mark = "; : > $Dir/$MarkerRel" }
+    Invoke-Remote "set -e; mkdir -p $Dir$mark" | Out-Null
+}
 
 switch ($Method) {
     'Pull' {
@@ -235,7 +246,7 @@ switch ($Method) {
             $n = (& git -C $RepoRoot ls-tree -r --name-only HEAD | Measure-Object).Count
             Write-Host "[dry-run] $n tracked files at HEAD; untracked and ignored files (docker/.env, init.sql, ...) are never sent."
         } else {
-            Invoke-Remote "mkdir -p $Dir" | Out-Null
+            Initialize-RemoteCopy
             Write-Host "Streaming git archive HEAD..."
             Send-GitArchive
             Write-Host "Deploy stamp ($StampRel):"
@@ -247,12 +258,12 @@ switch ($Method) {
         if ($targetKind -eq 'git' -and -not $Force) {
             throw "$RemoteDir is a git checkout: rsync into it only with -Force (it will leave it dirty for git pull)."
         }
-        # Without a stamp this can be any directory, a home directory included.
+        # Without the marker this can be any directory, a home directory included.
         if ($Delete -and $targetKind -eq 'dir') {
             if ($DryRun) {
-                Write-Host "NOTE: $RemoteDir has no deploy stamp; without -DryRun, -Delete needs -Force here." -ForegroundColor Yellow
+                Write-Host "NOTE: $RemoteDir has no $MarkerRel; without -DryRun, -Delete needs -Force here." -ForegroundColor Yellow
             } elseif (-not $Force) {
-                throw "$RemoteDir is not a copy made by this script (no $StampRel): -Delete would remove everything else in it. Check with -DryRun, then use -Force."
+                throw "$RemoteDir held files before this script copied to it, or was copied to by an older version (no $MarkerRel): -Delete would remove everything else in it. Check with -DryRun, then use -Force."
             }
         }
         $rsyncCmd = Get-Command rsync -ErrorAction SilentlyContinue
@@ -266,10 +277,8 @@ switch ($Method) {
             "--exclude=*.pyc",
             "--exclude=__pycache__/",
             "--include=.env.example",
-            "--exclude=*.env",
-            "--exclude=*.env.*",
-            "--exclude=*.env-*",
-            "--exclude=*.env~",
+            # Any name with ".env" in it: .env.old, ".env - Copy", prod.env, .env2, .ENV
+            "--exclude=*.[eE][nN][vV]*",
             "--exclude=*.bak-*",
             "--exclude=plan/",
             "--exclude=distro/",
@@ -283,6 +292,7 @@ switch ($Method) {
             "--exclude=/configs/postgres/init.sql",
             "--exclude=/configs/searxng/settings.yml",
             "--exclude=/loadout-manager/static/",
+            "--exclude=/.synced-copy",
             "--exclude=/scripts/.deployed-commit",
             "--exclude=/scripts/.last-applied-commit",
             "--exclude=/scripts/.last-applied-commit.running*",
@@ -293,6 +303,7 @@ switch ($Method) {
         # A relative source: a Windows path such as D:\... would be read as host:path.
         $rsyncArgs += @("./", "${RemoteHost}:${RemoteDir}/")
 
+        if (-not $DryRun) { Initialize-RemoteCopy }
         Push-Location $RepoRoot
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"

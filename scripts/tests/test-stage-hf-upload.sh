@@ -16,7 +16,7 @@ set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d)" || exit 1
 trap 'rm -rf "$WORK"' EXIT
-WORK="$(realpath "$WORK")"
+WORK="$(realpath "$WORK")" || exit 1
 
 PASSES=0
 FAILS=0
@@ -234,7 +234,24 @@ done
 check "...the served model stays" holds "$V/$MODEL/model-00001.safetensors" weights-1
 check "...and no folder is made in it" [ ! -e "$V/sub" ]
 
+mkdir -p "$WORK/data/models/comfyui/checkpoints"
+echo served > "$WORK/data/models/comfyui/checkpoints/a.safetensors"
+run STAGE_DIR="$WORK/data/models/comfyui" -- "$MODEL" o/checkpoints "$CARD" org/base@abc123
+check "STAGE_DIR with other files in it: exit 1" [ "$RC" -eq 1 ]
+check "...says why" says "did not put there"
+check "...the files stay" holds "$WORK/data/models/comfyui/checkpoints/a.safetensors" served
+mkdir "$WORK/data/models/staging"
+run STAGE_DIR="$WORK/data/models/staging"
+check "an empty STAGE_DIR: exit 0" [ "$RC" -eq 0 ]
+run STAGE_DIR="$WORK/data/models/staging"
+check "...and again, when it is no longer empty" [ "$RC" -eq 0 ]
+check "...the marker is not in the folder that is uploaded" [ ! -e "$WORK/data/models/staging/coder/.hf-upload-staging" ]
+
 echo "unusual paths"
+models
+mv "$V/qwen3.8-27b-fp8" "$V/license from"
+run LICENSE_FROM="license from"
+check "LICENSE_FROM with a space" holds "$S/coder/LICENSE" "the license"
 models
 mv "$WORK/data/models" "$WORK/data/disk"
 ln -s "$WORK/data/disk" "$WORK/data/models"

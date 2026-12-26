@@ -23,7 +23,9 @@ as yourself (needs `hf auth login` with a write token):
 
 Environment:
   MODELS_DIR    converted models (default /data/models/vllm)
-  STAGE_DIR     output, under the parent of MODELS_DIR (default /data/models/hf-upload)
+  STAGE_DIR     output (default /data/models/hf-upload); a directory of its own under
+                the parent of MODELS_DIR: not in MODELS_DIR, and new, empty, used by
+                this script before, or named hf-upload
   LICENSE_FROM  model in MODELS_DIR whose LICENSE is copied (default qwen3.8-27b-fp8)
   IMAGE         container image used (default vllm/vllm-openai:VLLM_TAG)
   VLLM_TAG      tag for the default image (default v0.23.0)
@@ -82,7 +84,13 @@ docker run --rm --network none \
   -e MREL="$MODELS_REL" -e SREL="$STAGE_REL" \
   --entrypoint sh "$IMAGE" -euc '
     ln -s "/d/$MREL" /models
-    out="/d/$SREL/$NAME"; rm -rf "$out"; mkdir -p "$out"
+    # Other served models can be beside MODELS_DIR: only delete in a directory of ours.
+    stage="/d/$SREL"; mark="$stage/.hf-upload-staging"
+    if [ "${SREL##*/}" != hf-upload ] && [ ! -e "$mark" ] && [ -d "$stage" ] && [ -n "$(ls -A "$stage")" ]; then
+      echo "ERROR: STAGE_DIR holds files that this script did not put there" >&2; exit 1
+    fi
+    mkdir -p "$stage"; : > "$mark"
+    out="$stage/$NAME"; rm -rf "$out"; mkdir -p "$out"
     cp -al "/models/$MODEL/." "$out/"
     # Never edit a staged weight in place: it is the same file as the served one.
     # The files written below are unlinked first and replaced, not modified.

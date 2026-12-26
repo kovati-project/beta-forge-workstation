@@ -31,8 +31,8 @@ $env:WORKSTATION_HOST = 'kasemo@kovati.home.arpa'   # ssh target (user@host or a
 | `-RemoteDir` | `$env:WORKSTATION_REPO_DIR`, else `/srv/src/src/beta-workstation` | |
 | `-Method Pull` | yes | `git pull --ff-only` on the host; local uncommitted changes are not deployed |
 | `-Method Archive` | | streams `git archive HEAD` into `tar -x` on the host: committed files only, never `.env`, `init.sql` or other untracked files |
-| `-Method Rsync` | | sends the working tree (needs an `rsync` on PATH); skips everything `.gitignore` lists plus host-rendered files; `-Delete` removes host files deleted locally (only in an earlier copy made by the script, else it needs `-Force`). Files go as checked out on Windows: with `core.autocrlf=true`, files without an `eol` attribute arrive with CRLF |
-| `-Force` | | Archive and Rsync refuse a target that is a git checkout without it: copied files leave it dirty and the next `git pull` fails |
+| `-Method Rsync` | | sends the working tree (needs an `rsync` on PATH); skips everything `.gitignore` lists plus host-rendered files; `-Delete` removes host files deleted locally (only in a directory that was new or empty before the first copy, else it needs `-Force`). Files go as checked out on Windows: with `core.autocrlf=true`, files without an `eol` attribute arrive with CRLF |
+| `-Force` | | Archive and Rsync refuse a target that is a git checkout without it: copied files leave it dirty and the next `git pull` fails. Also allows `-Delete` in a directory that held other files before |
 
 Every ssh, git, tar and rsync exit code is checked; the script stops at the first failure. It writes `scripts/.deployed-commit` on the host, which `healthcheck.sh` shows.
 

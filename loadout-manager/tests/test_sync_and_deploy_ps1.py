@@ -28,7 +28,7 @@ RSYNC = shutil.which("rsync")
 pytestmark = pytest.mark.skipif(os.name == "nt" or not SHELL or not RSYNC,
                                 reason="needs PowerShell, rsync and POSIX stubs")
 
-TOOLS = ("bash", "sh", "env", "cat", "mkdir", "tar", "base64", "sed", "head", "date", "chmod")
+TOOLS = ("bash", "sh", "env", "cat", "mkdir", "tar", "base64", "sed", "head", "date", "chmod", "ls")
 
 # One program for all stubs: argv[1] says which.
 FAKE = r'''
@@ -387,6 +387,7 @@ def test_archive_sends_the_committed_files_only(world, where):
                         target=where if where.startswith("~/") else target))
     sent = snapshot(target)
     assert sent.pop("scripts/.deployed-commit")
+    assert sent.pop(".synced-copy") == b""
     assert sorted(sent) == sorted(world.git(world.local, "ls-files").splitlines())
     assert sent["configs/app.conf"] == b"v1\n"
     assert "only committed files" in done.text
@@ -432,7 +433,9 @@ def test_a_failed_stamp_is_not_followed_by_a_deploy(world):
 # What must stay on the Windows machine, and the host's own copy on the host.
 PRIVATE = (
     "docker/.env", "configs/authentik/.env", "extra/prod.env", "docker/.env.bak-20260101",
-    "docker/.env.local", "docker/.env.old", "docker/prod.env.old", "docker/.env-copy", "docker/.env~", "docker/postgres-roles.bak-1.sql", "configs/postgres/init.sql",
+    "docker/.env.local", "docker/.env.old", "docker/prod.env.old",
+    "docker/.env - Copy", "docker/.env (1)", "docker/.env_old", "docker/.env2", "docker/.env~",
+    "docker/#.env#", "docker/.ENV", "docker/postgres-roles.bak-1.sql", "configs/postgres/init.sql",
     "configs/searxng/settings.yml", ".claude/settings.local.json", "plan/notes.md",
     "distro/x", "ui/node_modules/m.js", "lib/__pycache__/m.pyc", "loadout-manager/static/app.js",
     "scripts/.last-applied-commit", "scripts/.resume-loadout", "debug.log",
@@ -548,12 +551,48 @@ def test_delete_needs_an_earlier_copy_or_force(world, where):
     before = snapshot(target)
     given = where if where.startswith("~/") else target
     failed(world.run("-Method", "Rsync", "-Delete", "-Deploy", target=given),
-           "not a copy made by this script")
+           "held files before this script copied to it")
     assert snapshot(target) == before
     assert world.calls("rsync") == [] and world.deployed() == []
     done = ok(world.run("-Method", "Rsync", "-Delete", "-DryRun", target=given))
     assert "-Delete needs -Force here" in done.text and "deleting documents/" in done.text
     assert snapshot(target) == before
+
+
+@pytest.mark.parametrize("method", ["Archive", "Rsync"])
+def test_copying_into_a_used_directory_does_not_make_it_ours(world, method):
+    target = world.root / "t"
+    write(target, "documents/letter.txt", "host\n")
+    ok(world.run("-Method", method, target=target))
+    failed(world.run("-Method", "Rsync", "-Delete", target=target),
+           "held files before this script copied to it")
+    assert (target / "documents/letter.txt").exists()
+    ok(world.run("-Method", "Rsync", "-Delete", "-Force", target=target))
+    assert not (target / "documents").exists()
+    write(target, "gone.txt")
+    ok(world.run("-Method", "Rsync", "-Delete", target=target))     # ours since -Force
+    assert not (target / "gone.txt").exists()
+
+
+@pytest.mark.parametrize("first", ["none", "empty", "failed", "Archive"])
+def test_delete_needs_no_force_in_our_own_copy(world, first):
+    target = world.root / "t"
+    if first == "empty":
+        target.mkdir()
+    if first == "failed":
+        failed(world.run("-Method", "Rsync", target=target, fail_rsync=23))
+    if first == "Archive":
+        ok(world.run("-Method", "Archive", target=target))
+    if first in ("failed", "Archive"):
+        write(target, "gone.txt")
+    ok(world.run("-Method", "Rsync", "-Delete", target=target))
+    assert not (target / "gone.txt").exists() and (target / "configs/app.conf").exists()
+
+
+def test_force_into_a_git_checkout_leaves_no_marker(world):
+    host = world.clone()
+    ok(world.run("-Method", "Rsync", "-Force", target=host))
+    assert not (host / ".synced-copy").exists()
 
 
 def test_a_home_directory_with_a_space(world):
