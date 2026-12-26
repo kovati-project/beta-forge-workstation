@@ -46,8 +46,8 @@ class Handler(BaseHTTPRequestHandler):
         elif trouble == "cut":
             self.answer(200, b"{", length=100)
             self.close_connection = True
-        elif trouble == "html":
-            self.answer(200, b"<html>")
+        elif isinstance(trouble, bytes):
+            self.answer(200, trouble)
         elif trouble:
             self.answer(trouble, b"no")
         elif self.path == "/collections":
@@ -67,7 +67,7 @@ class Handler(BaseHTTPRequestHandler):
 class SetupQdrant(unittest.TestCase):
     def setUp(self):
         self.sizes = {}     # collection -> vector size
-        self.trouble = {}   # "GET /collections/x" -> "drop", "cut", "html" or a status
+        self.trouble = {}   # "GET /collections/x" -> "drop", "cut", an answer (bytes) or a status
         self.calls = []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.qdrant = self
@@ -110,16 +110,32 @@ class SetupQdrant(unittest.TestCase):
         self.assertIn("security", self.sizes)
 
     def test_not_there_from_the_start_is_status_3(self):
-        for trouble in ("drop", "cut", "html", 503):
+        for trouble, reason in (("drop", "closed connection"), ("cut", "IncompleteRead"), (503, "HTTP 503"),
+                                (b"<html>", "not JSON"), (b"", "not a JSON object"), (b"[1]", "not a JSON object")):
             with self.subTest(trouble):
                 self.trouble["GET /collections"] = trouble
                 rc, _, err = self.run_script()
                 self.assertEqual(rc, 3)
                 self.assertIn("not reachable", err)
+                self.assertIn(reason, err)
+
+    def test_an_unusable_url_is_a_usage_error_without_waiting(self):
+        for url in ("http://127.0.0.1:abc", "http://a b/", "http://[::1", "localhost:6333", ""):
+            with self.subTest(url), mock.patch.object(setup_qdrant, "wait_for_qdrant") as wait:
+                with self.assertRaises(SystemExit) as stop:
+                    self.run_script("--url", url)
+                self.assertEqual(stop.exception.code, 2)
+                wait.assert_not_called()
+
+    def test_help_lists_the_exit_statuses(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            setup_qdrant.main(["--help"])
+        self.assertIn("3 Qdrant unreachable", out.getvalue())
 
     def test_going_away_on_the_way_is_status_3(self):
         for call in ("GET /collections/code", "PUT /collections/code"):
-            for trouble in ("drop", "cut", "html"):
+            for trouble in ("drop", "cut", b"<html>", b"", b"[1]"):
                 with self.subTest(call=call, trouble=trouble):
                     self.sizes, self.calls = {}, []
                     self.trouble = {call: trouble}
