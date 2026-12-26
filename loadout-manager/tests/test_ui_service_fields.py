@@ -28,8 +28,6 @@ COMMENT = re.compile(r"/\*.*?\*/|(?:^|(?<=\s))//[^\n]*", re.S | re.M)
 # when the API sends it; test_not_sent_list_is_not_stale fails until you do.
 NOT_SENT = {
     "name": "added by ServiceGroup from the key of state.services",
-    "cpu_pct": "no CPU figure is sent; the card shows a dash",
-    "mem_gb": "no memory figure is sent; the card shows nothing",
 }
 
 

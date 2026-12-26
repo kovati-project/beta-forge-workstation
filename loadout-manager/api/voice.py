@@ -23,10 +23,11 @@ from typing import Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, File, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import httpx
 import os
 
+from . import limits
 from .env_number import env_number
 
 logger = logging.getLogger(__name__)
@@ -43,8 +44,8 @@ DEFAULT_VOICE = os.getenv("PIPER_VOICE", "en_US-lessac-high")
 
 
 class SynthesizeRequest(BaseModel):
-    text: str
-    voice: Optional[str] = None
+    text: str = Field(max_length=limits.MAX_SPEECH_CHARS)
+    voice: Optional[str] = Field(None, max_length=limits.MAX_ID)
 
 
 WHISPER_SERVICE = "whisper"  # compose service name in profiles.yaml
@@ -158,7 +159,11 @@ async def transcribe_audio(file: UploadFile = File(...)):
     """Transcribe audio file using Whisper."""
     _require_whisper_loadout()
     audio_data = await _read_capped(file, MAX_UPLOAD_BYTES)
-    files = {"file": (file.filename or "audio.wav", audio_data,
+    # Cut to its end, so that the extension Whisper goes by is kept; "ignore"
+    # drops what is left of a character the cut went through.
+    name = (file.filename or "audio.wav").encode("utf-8", "replace")
+    filename = name[-limits.MAX_FILE_NAME_BYTES:].decode("utf-8", "ignore")
+    files = {"file": (filename, audio_data,
                       file.content_type or "application/octet-stream")}
     data = {"model": WHISPER_MODEL_ALIAS}
     try:
