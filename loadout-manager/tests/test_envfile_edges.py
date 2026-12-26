@@ -249,6 +249,12 @@ def _rotate(api, content: bytes):
     return api.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
 
 
+def _ran(api):
+    """The commands a rotation ran, but for the read-only question whether the
+    daemon answers, which it asks before it looks at any key."""
+    return [argv for argv, _ in api.exec.procs if argv[:2] != ["docker", "version"]]
+
+
 @pytest.mark.parametrize("content", [
     b'LANGFUSE_DB_PASSWORD=stale\nA="x" LANGFUSE_DB_PASSWORD=live\n',
     b'LANGFUSE_DB_PASSWORD="live" B=2\n',
@@ -267,7 +273,7 @@ def test_rotation_refuses_before_any_role_changes(api, content):
     assert r.status_code == 409
     assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_UNSAFE
     assert api.env_file.read_bytes() == content
-    assert api.exec.procs == []            # no psql, no compose
+    assert _ran(api) == []            # no psql, no compose
 
 
 def test_rotation_of_an_export_tab_line_can_be_rolled_back(api, monkeypatch):
@@ -398,7 +404,7 @@ def test_rotation_and_config_refuse_a_file_with_such_a_line(api, line):
     r = _rotate(api, content)
     assert r.status_code == 409
     assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_UNSAFE
-    assert api.exec.procs == []
+    assert _ran(api) == []
     r = api.client.patch("/api/config/WANDB_API_KEY", json={"value": "c"})
     assert r.status_code == 409 and "line 3" in r.json()["detail"]["message"]
     assert "fake-pw" not in r.text and api.env_file.read_bytes() == content
@@ -416,7 +422,7 @@ def test_rotation_refuses_a_database_password_it_could_not_put_back(api, value):
     assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_REFERENCE
     assert "fake" not in r.text
     assert api.env_file.read_bytes() == content
-    assert api.exec.procs == []            # no psql, no compose
+    assert _ran(api) == []            # no psql, no compose
 
 
 @pytest.mark.parametrize("value, password", [
@@ -466,7 +472,7 @@ def test_rotation_refuses_a_database_password_with_such_an_escape(api, value):
     assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_ESCAPE
     assert "fake" not in r.text
     assert api.env_file.read_bytes() == content
-    assert api.exec.procs == []
+    assert _ran(api) == []
 
 
 @pytest.mark.parametrize("value", [
