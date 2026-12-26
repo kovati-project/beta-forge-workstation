@@ -41,9 +41,15 @@ mkdir -p "$STUB"
 #   STUB_MINIO_LOG=file      mc invocations are appended here
 #   STUB_DOCKER_LOG=file      `docker run` appends its arguments
 #   STUB_CHOWN_LOG=file       the container-side chown appends its arguments
+#   STUB_LOCK_LOG=file        each `docker run` and `mc pipe` appends whether the run
+#                             directory is locked at that moment
 cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
 in_list() { local x; for x in $2; do [ "$x" = "$1" ] && return 0; done; return 1; }
+lock_state() { # lock_state <what> <run dir>
+  [ -n "${STUB_LOCK_LOG:-}" ] || return 0
+  if flock -n -s "$2" true; then echo "$1 free"; else echo "$1 held"; fi >> "$STUB_LOCK_LOG"
+}
 case "$1" in
   info)
     if [ -n "${STUB_DOCKER_DOWN:-}" ]; then
@@ -85,6 +91,7 @@ case "$1" in
           echo "removed $5" >> "${STUB_MINIO_LOG:-/dev/null}"
           rm -rf "$STUB_MINIO_STORE/${5%/}" ;;
         pipe)
+          lock_state pipe "$BACKUP_ROOT/$(basename "$(dirname "$3")")"
           if [ -n "${STUB_MC_PIPE_FAIL:-}" ] && [ "$(basename "$3")" = "$STUB_MC_PIPE_FAIL" ]; then
             echo "mc: <ERROR> Unable to write to bucket." >&2; cat > /dev/null; exit 1
           fi
@@ -111,6 +118,7 @@ case "$1" in
         *) shift ;;
       esac
     done
+    lock_state run "$dst"
     # remaining: sh -c '<script>' sh <name>.tar.gz   (script uses /source, /backup)
     script=$3 file=$5
     out="$dst/$file"
@@ -1105,6 +1113,50 @@ new_datasets_env
 BACKUP_INCLUDE_DATASETS=true STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
 check "exits 0" [ "$RC" -eq 0 ]
 check "no datasets archive" [ ! -e "$RUN/datasets.tar.gz" ]
+
+echo "backup.sh: the run directory is locked until the script ends (the API's delete goes by it)"
+new_env
+stamp
+STUB_LOCK_LOG="$WORK/lock$N.log" STUB_MINIO_STORE="$WORK/minio$N" STUB_MC_ALIAS=1 \
+STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="minio" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "locked while archives are written" grep -qx "run held" "$WORK/lock$N.log"
+check "locked during the MinIO upload, after the manifest" grep -qx "pipe held" "$WORK/lock$N.log"
+check "never seen unlocked while the script ran" bash -c '! grep -q " free$" "$1"' _ "$WORK/lock$N.log"
+check "unlocked once it has ended" flock -n -x "$RUN" true
+
+echo "backup.sh: waits for its lock while the API is checking the run (a short shared lock)"
+new_env
+mkdir -p "$WORK/case$N/bin"
+# The first call finds the directory share-locked for another second, then is the real flock.
+cat > "$WORK/case$N/bin/flock" <<STUB
+#!/bin/sh
+if [ ! -e "$WORK/case$N/asked" ]; then
+  : > "$WORK/case$N/asked"
+  exec 8< "\$(readlink /proc/\$\$/fd/9)"
+  "$(command -v flock)" -s 8
+  sleep 1 9<&- > /dev/null 2>&1 &
+  exec 8<&-
+fi
+exec "$(command -v flock)" "\$@"
+STUB
+chmod +x "$WORK/case$N/bin/flock"
+stamp
+PATH="$WORK/case$N/bin:$PATH" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "was made to wait" [ -e "$WORK/case$N/asked" ]
+check "gets the lock" bash -c '! grep -q "Could not lock" <<<"$1"' _ "$OUT"
+
+echo "backup.sh: a run directory that cannot be locked is backed up all the same"
+new_env
+mkdir -p "$WORK/case$N/bin"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/case$N/bin/flock"
+chmod +x "$WORK/case$N/bin/flock"
+stamp
+PATH="$WORK/case$N/bin:$PATH" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "says so" grep -q "Could not lock $RUN" <<<"$OUT"
+check "writes the manifest" grep -q "## Restore Instructions" "$RUN/MANIFEST.txt"
 
 echo "backup.sh: footer matches the timer (03:30)"
 new_env

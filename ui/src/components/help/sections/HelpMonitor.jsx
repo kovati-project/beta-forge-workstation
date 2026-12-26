@@ -97,7 +97,7 @@ export function HelpMonitor() {
           <p>Displays all active and historical alerts raised by the monitoring system:</p>
           <ul>
             <li><strong>Active alerts</strong> — listed in full at the top of the tab. The count is also shown on the Monitor nav badge in the sidebar and on the Overview summary line.</li>
-            <li><strong>Alert history</strong> — the last 7 days, in the table below the active alerts, with when each fired, how long it lasted and its description</li>
+            <li><strong>Alert history</strong> — the last 7 days, in the table below the active alerts, with when each fired (your local time), how long it lasted (or <em>firing</em>, with the time so far) and its description. It is read again every 30 seconds while the page is visible; if that fails, the last list stays on screen with a note saying why</li>
             <li><strong>Alert channels</strong> — where notifications are sent. They are set in <span className="help-code">docker/.env</span> (<span className="help-code">ALERT_*</span>); <strong>Send test</strong> sends one through each, and needs the admin role when API enforcement is on</li>
           </ul>
           <p>Alerts cannot be dismissed or fixed from this tab. An alert clears by itself once its condition goes away, so fix the cause (for example, restart a service from Operations → Services).</p>

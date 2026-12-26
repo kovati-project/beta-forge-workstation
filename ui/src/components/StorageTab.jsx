@@ -163,7 +163,7 @@ function BackupSection({ backupConfig, backups, historyError, historyFailed, bac
                 return (
                   <tr key={idx}>
                     <td>{backup.date}</td>
-                    <td>{backup.size || backup.size_human || '—'}</td>
+                    <td>{backup.size || '—'}</td>
                     <td className={st.kind === 'success' ? 'success' : st.kind === 'skipped' ? 'skipped' : 'failed'}
                         title={st.title}>
                       {st.icon} {st.label}

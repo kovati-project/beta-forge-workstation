@@ -4,7 +4,7 @@ Endpoints for Authentik integration and admin operations
 """
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Annotated, Dict, List, Optional
 import logging
 import asyncio
@@ -14,7 +14,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-from . import access
+from . import access, limits
 from .envfile import read_env
 from .errors import error_body, unavailable
 from .log_limit import warn_env_unreadable
@@ -121,22 +121,26 @@ def _read_unavailable(e: Exception) -> HTTPException:
     return unavailable("Authentik is unreachable")
 
 
+# A group name or pk; an unknown one is quoted back in the error.
+GroupRef = Annotated[str, Field(max_length=limits.MAX_ID)]
+
+
 class UserCreate(BaseModel):
-    username: str
-    email: str
-    password: str
-    name: Optional[str] = ""
+    username: str = Field(max_length=limits.MAX_USERNAME)
+    email: str = Field(max_length=limits.MAX_EMAIL)
+    password: str = Field(max_length=limits.MAX_PASSWORD)
+    name: Optional[str] = Field("", max_length=limits.MAX_DISPLAY_NAME)
     # Authentik groups to put the user in, by name ("Developer") or pk (UUID).
-    groups: Optional[List[str]] = None
+    groups: Optional[List[GroupRef]] = Field(None, max_length=limits.MAX_LIST_ITEMS)
 
 
 class UserUpdate(BaseModel):
-    email: Optional[str] = None
-    name: Optional[str] = None
+    email: Optional[str] = Field(None, max_length=limits.MAX_EMAIL)
+    name: Optional[str] = Field(None, max_length=limits.MAX_DISPLAY_NAME)
     is_active: Optional[bool] = None
     # Replaces the user's group membership (names or pks); [] removes every
     # group, None leaves membership untouched.
-    groups: Optional[List[str]] = None
+    groups: Optional[List[GroupRef]] = Field(None, max_length=limits.MAX_LIST_ITEMS)
 
 
 # ── Authentik group helpers ─────────────────────────────────────────────────
@@ -739,11 +743,19 @@ async def get_security_policies():
     they are not listed rather than invented.
     """
     open_routes = sorted(access.OPEN_PATHS | access.OPEN_READ_PATHS | {access.BOOTSTRAP_PATH})
+    # The effective state the auth middleware applies: the switch, or appliance
+    # mode, which enforces sign-in whatever the switch says. The reason is read
+    # only when it is on, so a settings change between the two reads can never
+    # pair "off" with a reason (at worst "on" without one, shown as plain Yes).
+    require_auth = access.auth_enforced()
     return {
         "available": True,
-        "source": "loadout-manager configuration (LOADOUT_REQUIRE_AUTH, LOADOUT_TRUSTED_PROXIES)",
+        "source": "loadout-manager configuration (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, "
+                  "LOADOUT_TRUSTED_PROXIES)",
         "policies": {
-            "require_auth": access.require_auth_enabled(),
+            "require_auth": require_auth,
+            # "env", "appliance", "both", or None while auth is not enforced.
+            "require_auth_source": access.auth_enforcement_source() if require_auth else None,
             "trusted_proxies": [str(n) for n in access.trusted_proxies()],
             "identity_header": access.IDENTITY_HEADER,
             # Default-deny: everything not listed here needs credentials. The static
