@@ -133,6 +133,8 @@ ws://10.10.10.2:9099/v1/audio/transcriptions/realtime
 
 Speak into the microphone; transcribed text prints in real time. `Ctrl+C` to stop.
 
+The system's default input is used. `--list-devices` shows the inputs; `--device NUMBER_OR_NAME` picks one.
+
 ---
 
 ## Step 7 — Validate

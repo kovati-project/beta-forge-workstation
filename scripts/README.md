@@ -165,7 +165,7 @@ sudo bash scripts/setup-systemd-service.sh
 | `setup-minio-buckets.sh` | Create the 5 MinIO buckets and the 90-day expiry on `outputs` (idempotent; `--check` to verify only). Run by `deploy-phase09.sh` |
 | `setup-qdrant.py` | Create the 4 Qdrant collections (768-dim, `nomic-embed-text`); idempotent, standard library only, `--check` to verify. Run by `deploy-phase09.sh` |
 | `ingest-documents.py` | Chunk and embed documents into Qdrant: the `/data/documents/{research,code,security}` directories, or named files (`FILE... [--collection documents]`). A re-run replaces a file's chunks |
-| `whisper-realtime.py` | Stream microphone audio to Whisper over WebSocket |
+| `whisper-realtime.py` | Stream microphone audio to Whisper over WebSocket. Records from the system's default input; `--list-devices` shows the inputs and `--device NUMBER_OR_NAME` picks one. Ctrl+C sends the audio already captured, then exits; exits 1 if the microphone or the connection fails |
 | `convert_labelstudio_to_alpaca.py` | Convert Label Studio JSON exports to Alpaca fine-tuning format. `--default-instruction TEXT` for exports without an instruction field (captioning); of several annotations on a task, the first non-cancelled one with textarea text is used; exits 1 if no record is produced. Needs write access to the output's directory (it writes a temporary file there and renames it); a read-only output file is refused |
 
 ```bash
@@ -180,7 +180,9 @@ python3 -m venv ~/.local/share/beta-forge/ingest-venv
 # whisper-realtime.py: distro packages (PEP 668 hosts refuse pip into the system Python).
 # From a client machine, open the SSH tunnel described at the top of the script first.
 sudo apt install -y python3-pyaudio python3-websockets
-python3 scripts/whisper-realtime.py      # live speech transcription
+python3 scripts/whisper-realtime.py      # live speech transcription, default microphone
+python3 scripts/whisper-realtime.py --list-devices
+python3 scripts/whisper-realtime.py --device usb   # or its number from the list
 ```
 
 ---
