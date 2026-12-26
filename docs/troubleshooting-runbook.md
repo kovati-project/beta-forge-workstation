@@ -43,6 +43,22 @@ journalctl -u ai-workstation -n 100 --no-pager   # the start at boot
 | `port already in use` | Service already running or port conflict | Find the holder: `docker ps --filter publish=<port>`, else `sudo ss -ltnp`; stop that one (`docker stop <name>`) |
 | `image not found` | Image pull failed (network) | `docker pull <image>` manually; MinIO, the MCP servers and Loadout Manager are built here: `docker compose -f docker/compose.<stack>.yml build <service>` |
 
+### Dify Is Down After a Reboot
+
+**Symptom:** after a reboot or a restart of `ai-workstation.service`, n8n and the MCP servers
+run but Dify does not.
+
+**Cause:** the unit's stop step stops Dify, and `start-all.sh` starts it again only with
+`DIFY_AT_BOOT=true` in `docker/.env` (see the README's start order before turning that on).
+
+**Fix:** start it by hand, from the checkout, with the command `deploy-phase08.sh` prints plus
+`--no-recreate`, so `dify-db` and `dify-redis` are not recreated if the compose file or `docker/.env`
+changed since the last deploy:
+
+```bash
+docker compose -f docker/compose.agentic.yml up -d --no-recreate dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox dify-ssrf-proxy dify-db dify-redis
+```
+
 ### Services Start But Don't Respond
 
 **Symptom:** Container running but HTTP checks timeout
@@ -1076,8 +1092,9 @@ curl -i http://localhost:9080/-/health/live/   # Authentik is on 9080 (9000 is M
 
 The same verdict is on Settings → Backups, and `bash scripts/healthcheck.sh` (no root needed)
 also says whether `ai-workstation-backup.timer` is active. A run in progress does not change
-it: the previous result stands until the run ends, and a run that has written nothing for 6
-hours counts as failed. Any successful run counts, a manual `backup.sh configs` included.
+it: the previous result stands until the run ends. A run with no complete `MANIFEST.txt` counts
+as failed once it has written nothing for 6 hours and `backup.sh` no longer holds it. Any
+successful run counts, a manual `backup.sh configs` included.
 
 **Diagnosis:**
 ```bash

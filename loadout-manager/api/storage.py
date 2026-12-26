@@ -105,11 +105,12 @@ from .vectors import _COLLECTION_RE as _QDRANT_COLLECTION_RE
 
 
 def _fmt(n: int) -> str:
-    for unit in ("B", "KB", "MB", "GB", "TB"):
+    """Bytes in binary units: each step divides by 1024, so KiB, MiB, GiB, TiB, PiB."""
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
         if n < 1024:
             return f"{n:.1f} {unit}"
         n /= 1024
-    return f"{n:.1f} PB"
+    return f"{n:.1f} PiB"
 
 
 # Filesystems that are not storage: kernel/pseudo, overlay and tmpfs-likes.
@@ -421,7 +422,8 @@ def _under_data(path: str, *, follow_symlinks: bool = True) -> Path:
 # copies docker/.env there), loadout-manager/ (assistant.json, the VPN key,
 # alertmanager.yml) and other services' own state. An allowlist, so that a new
 # directory under /data is private until somebody adds it here. training/ is what
-# the UI's Text LoRA dataset picker browses.
+# the UI's Text LoRA dataset picker browsed before it moved to datasets/, which
+# the trainers mount; it stays readable for files put there.
 READABLE_ROOTS = ("datasets", "outputs", "models", "checkpoints", "training")
 
 # models/hf-cache and models/whisper are HF_HOME of the model servers

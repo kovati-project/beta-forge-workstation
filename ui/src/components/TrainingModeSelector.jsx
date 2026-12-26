@@ -14,7 +14,7 @@ export function TrainingModeSelector({ onSelect }) {
         >
           <div className="mode-icon">◉</div>
           <div className="mode-title">Text Model</div>
-          <div className="mode-subtitle">LLM LoRA via<br />Axolotl / Unsloth</div>
+          <div className="mode-subtitle">LLM LoRA via<br />Axolotl</div>
           <div className="mode-gpu-tag">
             <Tag variant="amber">GPU 0+1+2+3</Tag>
           </div>

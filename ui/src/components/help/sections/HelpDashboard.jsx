@@ -39,7 +39,7 @@ export function HelpDashboard() {
           <p>Shows host-level resource utilization:</p>
           <ul>
             <li><strong>CPU Load</strong> — percentage across all cores (Threadripper Pro 5955WX, 16 cores)</li>
-            <li><strong>RAM</strong> — memory in use (of 512 GB)</li>
+            <li><strong>RAM</strong> — memory in use vs. total, in GiB (the total is what the kernel reports, a little below the installed RAM)</li>
             <li><strong>VRAM Used</strong> — GPU memory in use across all four GPUs</li>
             <li><strong>Data Storage</strong> — space used on the <span className="help-code">/data</span> disk</li>
           </ul>

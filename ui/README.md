@@ -18,7 +18,7 @@ npm run test:coverage  # test:ui with coverage of src/
 | `npm run test:node` | `tests/*.test.mjs`: pure helpers (`node --test`) | Node |
 | `npm run test:ui` | `tests/ui/*.test.jsx`: pages and interactions (Vitest, Testing Library, jsdom) | Node, no browser |
 | `npm run test:coverage` | `test:ui` with coverage of all of `src/`; fails below the floor in `vite.config.js`. Report in `coverage/`. What `test:node` covers is not counted | Node, no browser |
-| `npm run screenshots` | PNG of every page, 1440 and 900 px wide (opt-in, not in CI) | an installed Chrome/Chromium |
+| `npm run screenshots` | PNG of every page, 1440 and 900 px wide, `WIDTHS=` for others (opt-in, not in CI) | an installed Chrome/Chromium |
 
 CI (`.github/workflows/tests.yml`, job `ui`) runs lint, `test:node`, `test:coverage` and the build. `test:ui` takes about 15 s.
 
@@ -49,7 +49,7 @@ Monitor tab routing and the 1h-24h range selector (and that it is remembered); t
 
 ## Screenshots (`npm run screenshots`)
 
-Starts the Vite dev server (with `CHOKIDAR_USEPOLLING=1`), opens each page of `tools/screenshots/shots.js` in a headless Chrome that is **already installed** (nothing is downloaded), answers every API request from the mock API, and writes `NN-name-WIDTH.png` plus `report.json` to `tools/screenshots/out/` (git-ignored). The shell scrolls inside `.main-content`, so each picture is taken at the page's full height. The summary lists pictures with notes: a `console.error` with a healthy backend, a sideways scrollbar, a request the backend does not serve.
+Starts the Vite dev server (with `CHOKIDAR_USEPOLLING=1`), opens each page of `tools/screenshots/shots.js` in a headless Chrome that is **already installed** (nothing is downloaded), answers every API request from the mock API, and writes `NN-name-WIDTH.png` plus `report.json` to `tools/screenshots/out/` (git-ignored). The shell scrolls inside `.main-content`, so each picture is taken at the page's full height. The summary lists pictures with notes: a `console.error` with a healthy backend, a sideways scrollbar, content cut off with nothing to scroll it (a control past the edge of a panel or of the screen), a request the backend does not serve. For phones and tablets run `WIDTHS=360,390,768,1024`.
 
 ```
 CHROME_PATH=/usr/bin/chromium npm run screenshots

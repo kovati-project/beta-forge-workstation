@@ -34,7 +34,7 @@ describe('the disk the item is on', () => {
   it('is named without /dev/, with its sizes', async () => {
     const { container } = await open('minio');
     expect(hardware(container)).toEqual({
-      Device: 'sda1', Mount: '/data', Filesystem: 'ext4', Total: '7.3 TB', Used: '5.2 TB', Free: '2.1 TB',
+      Device: 'sda1', Mount: '/data', Filesystem: 'ext4', Total: '7.3 TiB', Used: '5.2 TiB', Free: '2.1 TiB',
     });
   });
 
@@ -129,28 +129,28 @@ describe('the other stores', () => {
   it('lists objects with the day they changed, or a dash', async () => {
     const when = '2026-06-15T12:00:00';
     const { container } = await open('minio', { items: [
-      { name: 'a.bin', size_human: '1.0 KB', last_modified: when },
+      { name: 'a.bin', size_human: '1.0 KiB', last_modified: when },
       { name: 'b.bin', last_modified: null },
     ] });
     expect(tableRows(container)).toEqual([
-      ['a.bin', '1.0 KB', new Date(when).toLocaleDateString()],
+      ['a.bin', '1.0 KiB', new Date(when).toLocaleDateString()],
       ['b.bin', '—', '—'],
     ]);
   });
 
   it('lists database tables by name and size', async () => {
-    const { container } = await open('postgres', { items: [{ name: 'users', size_human: '8.0 KB' }] });
-    expect(tableRows(container)).toEqual([['users', '8.0 KB']]);
+    const { container } = await open('postgres', { items: [{ name: 'users', size_human: '8.0 KiB' }] });
+    expect(tableRows(container)).toEqual([['users', '8.0 KiB']]);
   });
 
   it('marks the directories among the files', async () => {
     const when = '2026-06-15T12:00:00';
     const { container } = await open('filesystem', { items: [
-      { name: 'run-7', is_dir: true, size_human: '1.0 GB', modified: when },
+      { name: 'run-7', is_dir: true, size_human: '1.0 GiB', modified: when },
       { name: 'notes.txt', is_dir: false, size_human: '12.0 B', modified: null },
     ] });
     expect(tableRows(container)).toEqual([
-      ['📁 run-7', '1.0 GB', new Date(when).toLocaleDateString()],
+      ['📁 run-7', '1.0 GiB', new Date(when).toLocaleDateString()],
       ['notes.txt', '12.0 B', '—'],
     ]);
   });

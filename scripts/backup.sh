@@ -39,6 +39,12 @@
 #                        MinIO sync or old-run pruning. Needs mode 'volumes'.
 #                        Used by scripts/tests/test-backup-restore-cycle.sh, which
 #                        must also set BACKUP_TEST_HOOK=brc-test (else exit 2).
+#                        Entries with a prefix take the other code paths
+#                        (scripts/tests/test-backup-restore-kinds.sh):
+#                        dir:<name> archives $DATA_ROOT/<name> as a service dir,
+#                        copies:<base> every volume matching <base> as
+#                        <base>.<volume>.tar.gz, postgres:<container>:<user> a
+#                        pg_dumpall of <container> as <container>-dump.sql.gz.
 #   BACKUP_PROMETHEUS    archive the Prometheus TSDB volume (default: unset =
 #                        skip it; it is the bulk of every nightly backup and a
 #                        tar of a live TSDB is not crash-consistent)
@@ -164,6 +170,13 @@ mkdir -p "$BACKUP_DIR" || {
 # the mode of BACKUP_ROOT and the umask of the caller.
 chmod 700 "$BACKUP_DIR"
 
+# A lock on the run directory, held until this script exits. The loadout-manager
+# API (loadout-manager/api/backup.py) does not delete a run while it is held. File
+# times alone cannot tell: the MinIO sync below writes nothing here.
+if ! { exec 9< "$BACKUP_DIR" && flock -x -w 10 9; }; then
+    log_warn "Could not lock $BACKUP_DIR; the backup goes on. Do not delete this run before it has ended"
+fi
+
 if [ "$BACKUP_MIN_FREE_GB" -gt 0 ]; then
     free_kb=$(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}')
     if [ "$((free_kb / 1024 / 1024))" -lt "$BACKUP_MIN_FREE_GB" ]; then
@@ -192,6 +205,7 @@ write_manifest() {
             echo "# Several Docker volumes matched one name, so each was archived separately. Restore into"
             echo "# the volume the service mounts now, after checking which copy holds the data you want:"
             echo "#   docker inspect <container> --format '{{range .Mounts}}{{.Name}} -> {{.Destination}}{{println}}{{end}}'"
+            echo "# Use the volume steps under Restore Instructions, with <file> = <name>.<volume>."
             printf '%s\n' "${COPIES[@]}"
         fi
         if [ "${#SKIPPED[@]}" -gt 0 ]; then
@@ -209,7 +223,13 @@ write_manifest() {
         if [ -f "$BACKUP_DIR/docker-env" ]; then
             echo "# docker-env is a copy of docker/.env (Authentik secret key, DB passwords). It is"
             echo "# mode 600 inside this owner-only (700) run directory and is NOT uploaded to MinIO."
-            echo "# Restore docker-env to <repo>/docker/.env with mode 600."
+            echo "# Restore docker-env to <repo>/docker/.env: this REPLACES the content of the current"
+            echo "# .env with the backed-up one. A password rotated after this backup is only in the"
+            echo "# current .env, so the first command saves it (mode 600, skipped if there is no .env)."
+            echo "# The cp writes into the existing file (the loadout manager bind-mounts it), makes it"
+            echo "# mode 600 and gives it to the owner of <repo>/docker (run from a root shell):"
+            echo "[ ! -f <repo>/docker/.env ] || install -m 600 <repo>/docker/.env <repo>/docker/.env.bak-before-restore-\$(date +%Y%m%d-%H%M%S)"
+            echo "cp docker-env <repo>/docker/.env && chmod 600 <repo>/docker/.env && chown --reference=<repo>/docker <repo>/docker/.env"
         else
             echo "# This backup has no copy of docker/.env: $NO_ENV_COPY."
         fi
@@ -217,16 +237,27 @@ write_manifest() {
         echo "# run as secret: do not copy it to shared or unencrypted storage."
         echo ""
         echo "## Restore Instructions"
-        echo "# Run every restore command below from inside this backup directory (the one that"
-        echo "# holds MANIFEST.txt): they mount \$(pwd) as /source. <file> is the archive name"
-        echo "# without .tar.gz, as listed under Files."
+        echo "# Work from a root shell (sudo -i): the run directory of a nightly backup is root-owned"
+        echo "# (mode 700), and tar -p restores the archived owners and modes. Run every restore"
+        echo "# command below from inside this backup directory (the one that holds MANIFEST.txt):"
+        echo "# they mount \$(pwd) as /source. <file> is the archive name without .tar.gz (without"
+        echo "# .sql.gz for a dump), as listed under Files."
+        echo "# First check that the archive reads to the end (no output and exit 0 = good):"
+        echo "#   tar tzf <file>.tar.gz >/dev/null"
+        echo "# Restore into an EMPTY volume or directory, with the containers that use it stopped:"
+        echo "# tar adds files and deletes none, so files newer than the backup would stay mixed in"
+        echo "# (for a database, a corrupt mix). Never delete the current data: MOVE it aside (rename"
+        echo "# it) and keep it until the restore is checked. recent-checkpoints is the exception:"
+        echo "# see its step at the end."
         echo "# To restore a volume (name is the real Docker volume, see 'docker volume ls'):"
         echo "docker volume create <volume-name>"
-        echo "docker run --rm -v <volume-name>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
+        echo "docker run --rm -v <volume-name>:/target -v \"\$(pwd)\":/source alpine tar xzf /source/<file>.tar.gz -C /target"
         echo ""
         echo "# To restore a bind-mounted dir (n8n, authentik, minio, loadout-manager,"
         echo "# n8n-files, caddy, notebooks; stop the containers first; the minio archive excludes the backups and models buckets):"
-        echo "docker run --rm -v /data/<dir>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
+        echo "#   mv \"$DATA_ROOT/<dir>\" \"$DATA_ROOT/<dir>.before-restore\""
+        echo "docker run --rm -v \"$DATA_ROOT/<dir>\":/target -v \"\$(pwd)\":/source alpine tar xzf /source/<file>.tar.gz -C /target"
+        echo "# For minio, then move the backups and models buckets back from <dir>.before-restore."
         echo "# openhands-state is the exception: its <dir> is openhands/state."
         echo "# caddy-config is the Docker volume ai-caddy_caddy-config (Caddy's autosave.json; optional)."
         echo "# caddy, caddy-config, minio and the qdrant-data volume belong to non-root users (#68); an archive from"
@@ -238,14 +269,34 @@ write_manifest() {
         if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
             echo "# To restore the datasets (first stop the containers that mount them: label-studio,"
             echo "# jupyterlab, kohya, axolotl, unsloth, mcp-filesystem, loadout-manager):"
-            echo "docker run --rm -v $DATA_ROOT/datasets:/target -v \$(pwd):/source alpine tar xzf /source/datasets.tar.gz -C /target"
+            echo "docker run --rm -v \"$DATA_ROOT/datasets\":/target -v \"\$(pwd)\":/source alpine tar xzf /source/datasets.tar.gz -C /target"
             echo ""
         fi
-        echo "# To restore a PostgreSQL dump into a fresh, running container:"
+        echo "# A database is restored EITHER from its dump (below) OR from its data directory (the"
+        echo "# bind-mounted dir or volume above), never both: the dump goes into a fresh, empty one."
+        echo "# To restore a PostgreSQL dump into a fresh, running container: the first command checks"
+        echo "# that the dump is complete (it prints the line; no output = cut off, do not restore it,"
+        echo "# psql would restore part of it without failing):"
+        echo "gunzip -c <file>.sql.gz | tail -n 20 | grep 'database cluster dump complete'"
         echo "gunzip -c <file>.sql.gz | docker exec -i <container> psql -U <user> -d postgres"
+        echo "# <file> <container> <user>: postgres-dump postgres admin, dify-db-dump dify-db dify,"
+        echo "# authentik-db-dump authentik-postgres authentik. Restore before the services that use"
+        echo "# the database start (they would create their tables first). Errors that a role or"
+        echo "# database \"already exists\" are expected (the container's init made them); others are not."
         echo ""
-        echo "# To restore a directory:"
-        echo "tar xzf <file>.tar.gz -C <target-directory>"
+        echo "# To restore a host directory (project-configs, lora-adapters, vllm-models): the archive"
+        echo "# holds the directory itself (configs/, loras/, vllm/), so move the current one aside and"
+        echo "# extract the archive into the PARENT: project-configs -> <repo>,"
+        echo "# lora-adapters -> $DATA_ROOT/models/comfyui, vllm-models -> $DATA_ROOT/models"
+        echo "# Move <repo>/configs aside to a place OUTSIDE the repo (it holds secrets, and git does"
+        echo "# not ignore a moved copy inside the checkout), e.g. mv <repo>/configs /root/configs.before-restore"
+        echo "tar xpzf <file>.tar.gz -C <parent-directory>"
+        echo "# recent-checkpoints is NOT a full copy: it holds only the files under"
+        echo "# $DATA_ROOT/checkpoints changed in the 7 days before the backup. Leave the current"
+        echo "# checkpoints directory in place (do not move or remove it, or every older checkpoint"
+        echo "# is lost) and extract over it: files with the same path are overwritten by their"
+        echo "# backed-up version. Members are full paths without the leading / (${DATA_ROOT#/}/checkpoints/...):"
+        echo "tar xpzf recent-checkpoints.tar.gz -C /"
     } > "$manifest"
     MANIFEST_WRITTEN=1
 }
@@ -635,6 +686,14 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
     if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
         # Exact names only: no "<project>_<name>" fallback matching
         for v in $BACKUP_ONLY_VOLUMES; do
+            case "$v" in
+                dir:?*) backup_service_dir "$DATA_ROOT/${v#dir:}" "${v#dir:}"; continue ;;
+                copies:?*) backup_volume_copies "${v#copies:}" "${v#copies:}"; continue ;;
+                postgres:?*:?*)
+                    pg=${v#postgres:}
+                    backup_postgres "${pg%%:*}" "${pg#*:}" "${pg%%:*}-dump"
+                    continue ;;
+            esac
             if docker volume inspect "$v" &>/dev/null; then
                 tar_in_container "$v" "$v"
             else

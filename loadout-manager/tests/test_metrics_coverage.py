@@ -50,6 +50,14 @@ def test_qdrant_job():
     assert not [e for e in _service("compose.storage.yml", "qdrant")["environment"] if "API_KEY" in e]
 
 
+def test_alertmanager_job():
+    job = _jobs(PROM_DIR / "prometheus.yml")["alertmanager"]
+    assert job["static_configs"][0]["targets"] == ["alertmanager:9093"]
+    command = _service("compose.monitoring.yml", "alertmanager")["command"][0]
+    assert "--web.listen-address=:9093" in command
+    assert _networks("compose.monitoring.yml", "prometheus") & _networks("compose.monitoring.yml", "alertmanager")
+
+
 def test_caddy_metrics_listener_is_not_the_admin_api_and_not_published():
     job = _jobs(PROM_DIR / "prometheus.yml")["caddy"]
     # DNS discovery: no target (so no ServiceDown) on a host without Caddy

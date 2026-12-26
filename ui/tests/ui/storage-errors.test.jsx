@@ -80,9 +80,9 @@ describe('StorageDetail: an item the API could not read', () => {
   it('marks it in the items table', async () => {
     const detail = d.storageDetail('filesystem', 'datasets');
     detail.items = [
-      { name: 'big', is_dir: true, size_human: '1.0 GB', size_bytes: 1, modified: null,
+      { name: 'big', is_dir: true, size_human: '1.0 GiB', size_bytes: 1, modified: null,
         error: 'Cannot read the whole directory; the size is incomplete' },
-      { name: 'ok.jsonl', is_dir: false, size_human: '1.0 KB', size_bytes: 1, modified: null },
+      { name: 'ok.jsonl', is_dir: false, size_human: '1.0 KiB', size_bytes: 1, modified: null },
     ];
     const { container } = await renderPage('/resources?tab=storage&detail=filesystem:datasets', {
       overrides: { 'GET /api/storage/detail': () => detail },

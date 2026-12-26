@@ -76,3 +76,18 @@
 .progress-current + .progress-step .step-connector {
   background-color: var(--cyan);
 }
+
+/* Narrow screens: the five steps wrap instead of running off the page. */
+@media (max-width: 768px) {
+  .progress-indicator {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 0;
+  }
+
+  /* The line before a step runs over its first letter, and leads nowhere at the
+     start of a wrapped row. */
+  .step-connector {
+    display: none;
+  }
+}

@@ -1,0 +1,1 @@
+- `plan/KNOWN_GAPS.md` is up to date: the open issues with what each still waits for, a new section of gaps that have no issue, and the API routes that answer 501 by design (#626, #749).
