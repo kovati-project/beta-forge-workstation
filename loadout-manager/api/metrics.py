@@ -143,18 +143,6 @@ async def get_system_metrics() -> Dict:
     }
 
 
-async def _prometheus_scalar(query: str) -> float:
-    try:
-        async with httpx.AsyncClient(timeout=3) as client:
-            r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query})
-            data = r.json()
-            if data.get("data", {}).get("result"):
-                return float(data["data"]["result"][0]["value"][1])
-    except Exception:
-        pass
-    return 0.0
-
-
 async def _instant_by_name(client: httpx.AsyncClient, query: str) -> Dict[str, float]:
     """{container name: value} for a Prometheus instant query. Raises on any failure."""
     r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query})

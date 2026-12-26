@@ -19,6 +19,7 @@ export const PROFILES = {
     nvlink_pairs: [[0, 3], [1, 2]],
     active: true,
     custom: false,
+    model_warnings: [],
   },
   'inference-pair-a': {
     description: 'NVLink pair A [GPU0,GPU3]: 32B-40B models, fast',
@@ -31,6 +32,7 @@ export const PROFILES = {
     nvlink_pairs: [[0, 3]],
     active: false,
     custom: false,
+    model_warnings: [],
   },
   'image-studio': {
     description: 'ComfyUI + InvokeAI on GPU 1 and 2',
@@ -43,6 +45,7 @@ export const PROFILES = {
     nvlink_pairs: [],
     active: false,
     custom: false,
+    model_warnings: [],
   },
   'my-coder-pair': {
     description: 'Custom: Huihui coder on pair B',
@@ -55,6 +58,7 @@ export const PROFILES = {
     nvlink_pairs: [[1, 2]],
     active: false,
     custom: true,
+    model_warnings: [],
   },
 };
 
@@ -82,6 +86,7 @@ export function status({ now = Date.now() } = {}) {
     gpu_telemetry: { available: true, error: null },
     gpus: GPU_ROWS.map((g, i) => ({
       index: i,
+      name: 'NVIDIA RTX A5500',
       temp_c: g.temp_c,
       utilization_pct: g.utilization_pct,
       vram_used_gb: g.vram_used_gb,
@@ -214,9 +219,9 @@ export function services() {
 
 export const activity = ({ now = Date.now() } = {}) => ({
   events: [
-    { ts: now / 1000 - 300, type: 'switch', detail: "Activated 'inference-4gpu'" },
-    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning): GPU 1 above 83 C' },
-    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created loadout 'my-coder-pair'" },
+    { ts: now / 1000 - 300, type: 'loadout', detail: "user confirmed assistant-proposed switch to 'inference-4gpu'" },
+    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning)' },
+    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created custom loadout 'my-coder-pair'" },
   ],
 });
 
