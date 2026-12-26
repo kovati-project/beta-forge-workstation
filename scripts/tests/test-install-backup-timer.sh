@@ -103,7 +103,7 @@ echo "install"
 run
 check "exit 0" [ "$RC" -eq 0 ]
 check "the service runs backup.sh of this checkout, all" \
-    line_in "$SVC" "ExecStart=/usr/bin/bash $PROJ/scripts/backup.sh all"
+    line_in "$SVC" "ExecStart=/usr/bin/bash \"$PROJ/scripts/backup.sh\" all"
 check "...in the checkout" line_in "$SVC" "WorkingDirectory=$PROJ"
 check "...once per start" line_in "$SVC" "Type=oneshot"
 check "...after Docker" line_in "$SVC" "After=docker.service"
@@ -124,11 +124,11 @@ check "says what was installed" says "installed: ai-workstation-backup.timer (*-
 
 run BACKUP_MODE=configs "BACKUP_ONCALENDAR=Sun *-*-* 01:00:00"
 check "update: exit 0" [ "$RC" -eq 0 ]
-check "...new mode" line_in "$SVC" "ExecStart=/usr/bin/bash $PROJ/scripts/backup.sh configs"
+check "...new mode" line_in "$SVC" "ExecStart=/usr/bin/bash \"$PROJ/scripts/backup.sh\" configs"
 check "...new time" line_in "$TMR" "OnCalendar=Sun *-*-* 01:00:00"
 check "...the time was checked as one argument" called "systemd-analyze calendar Sun *-*-* 01:00:00"
 run BACKUP_MODE=volumes
-check "volumes is accepted" line_in "$SVC" "ExecStart=/usr/bin/bash $PROJ/scripts/backup.sh volumes"
+check "volumes is accepted" line_in "$SVC" "ExecStart=/usr/bin/bash \"$PROJ/scripts/backup.sh\" volumes"
 
 echo "refused before anything is written"
 clear_units
@@ -214,7 +214,7 @@ check "WorkingDirectory is the whole path" line_in "$SVC" "WorkingDirectory=$SPA
 # systemd splits ExecStart= into words; quotes and backslashes keep one together, as for xargs.
 second_word() { sed -n 's/^ExecStart=//p' "$SVC" | xargs printf '%s\n' | sed -n 2p; }
 check "the ExecStart line was read" [ -n "$(second_word)" ]
-known_gap "ExecStart passes backup.sh to bash as one argument" [ "$(second_word)" = "$SPACED/scripts/backup.sh" ]
+check "ExecStart passes backup.sh to bash as one argument" [ "$(second_word)" = "$SPACED/scripts/backup.sh" ]
 
 echo
 echo "$PASSES passed, $FAILS failed"

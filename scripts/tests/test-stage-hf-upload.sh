@@ -6,9 +6,6 @@
 # PATH holds only the stubs and links to the few tools used. No daemon, network,
 # root or model needed.
 #
-# `known_gap` asserts what the script should do and does not yet: it passes while
-# the gap is there and fails once it is closed (then make it a `check`).
-#
 # What this can NOT prove: that the real image has these tools, or that Docker
 # mounts the directories as the stub does.
 #
@@ -29,11 +26,6 @@ check() { # check <description> <command...>
     local desc=$1
     shift
     if "$@"; then pass "$desc"; else fail "$desc"; fi
-}
-known_gap() { # known_gap <description> <command...>
-    local desc=$1
-    shift
-    if "$@"; then fail "known gap now passes, make it a check: $desc"; else pass "known gap: $desc"; fi
 }
 says()  { grep -qF -- "$1" <<<"$OUT"; }
 lacks() { ! says "$1"; }
@@ -218,46 +210,49 @@ check "a failed container: its exit code" [ "$RC" -eq 7 ]
 check "...no success message" lacks "Staged:"
 check "...the temporary folder is removed" tmp_is_empty
 
-echo "known gaps"
+echo "the served models and other staged folders are safe"
 models
 echo "model's own license" > "$V/$MODEL/LICENSE"
 echo "model's own converter" > "$V/$MODEL/convert-fp8-block.py"
 run
 check "a model that has these files is staged" [ "$RC" -eq 0 ]
-known_gap "the served LICENSE is not written through its hard link" holds "$V/$MODEL/LICENSE" "model's own license"
-known_gap "...nor the served converter" holds "$V/$MODEL/convert-fp8-block.py" "model's own converter"
+check "...with the LICENSE of LICENSE_FROM" holds "$S/coder/LICENSE" "the license"
+check "the served LICENSE is not written through its hard link" holds "$V/$MODEL/LICENSE" "model's own license"
+check "...nor the served converter" holds "$V/$MODEL/convert-fp8-block.py" "model's own converter"
 
-models
 mkdir -p "$S/another"
-run -- "$MODEL" kovati-ai/ "$CARD" org/base@abc123
-known_gap "an empty repo name is refused" [ "$RC" -ne 0 ]
-known_gap "...and other staged folders are not deleted" [ -d "$S/another" ]
+for id in kovati-ai/ kovati-ai/. kovati-ai/.. /coder "o/a b"; do
+    refused "repo id '$id'" 1 "org/name" -- "$MODEL" "$id" "$CARD" org/base@abc123
+done
+check "...other staged folders stay" [ -d "$S/another" ]
 
-models
-run STAGE_DIR="$V" -- "$MODEL" "kovati-ai/$MODEL" "$CARD" org/base@abc123
-known_gap "STAGE_DIR = MODELS_DIR leaves the served model" [ -f "$V/$MODEL/model-00001.safetensors" ]
+ln -s vllm "$WORK/data/models/link"
+for dir in vllm vllm/ vllm/sub "vllm/$MODEL" link . hf-upload/..; do
+    refused "STAGE_DIR '$dir'" 1 "a directory of its own" STAGE_DIR="$WORK/data/models/$dir" \
+        -- "$MODEL" "kovati-ai/$MODEL" "$CARD" org/base@abc123
+done
+check "...the served model stays" holds "$V/$MODEL/model-00001.safetensors" weights-1
+check "...and no folder is made in it" [ ! -e "$V/sub" ]
 
+echo "unusual paths"
 models
 mv "$WORK/data/models" "$WORK/data/disk"
 ln -s "$WORK/data/disk" "$WORK/data/models"
 run
 check "a models directory reached by a symlink: exit 0" [ "$RC" -eq 0 ]
-known_gap "...and the folder is where the script says" [ -f "$S/coder/README.md" ]
+check "...the folder is where the script says" [ -f "$S/coder/README.md" ]
+rm "$WORK/data/models"
 
 models
 mv "$V/$MODEL" "$V/coder fp8"
 run -- "coder fp8" kovati-ai/coder "$CARD" org/base@abc123
-check "a model directory with a space reaches the container" logged "docker run"
-known_gap "...and is staged" [ "$RC" -eq 0 ]
+check "a model directory with a space: exit 0" [ "$RC" -eq 0 ]
+check "...is staged" same_file "$S/coder/model-00001.safetensors" "$V/coder fp8/model-00001.safetensors"
 
 models
 printf '# {{REPO_ID}}\n{{SHA256}} {{revision}}\n' > "$WORK/unfilled.md"
-run -- "$MODEL" o/n "$WORK/unfilled.md" o/s@1
-known_gap "a placeholder with lower case or digits is refused" [ "$RC" -ne 0 ]
-
-models
-run -- "$MODEL" o/n "$CARD" org/base@
-known_gap "an empty revision is refused" [ "$RC" -ne 0 ]
+refused "a placeholder with lower case or digits" 1 "placeholders" -- "$MODEL" o/n "$WORK/unfilled.md" o/s@1
+refused "an empty revision" 1 "org/repo@commit" -- "$MODEL" o/n "$CARD" org/base@
 
 echo
 echo "$PASSES passed, $FAILS failed"

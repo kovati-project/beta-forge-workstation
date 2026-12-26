@@ -12,8 +12,6 @@ Needs PowerShell (`pwsh`, on GitHub's Linux runners), bash and rsync.
 What this can NOT prove: anything Windows does differently (PowerShell 5.1
 argument passing, CRLF checkouts, a Windows rsync) or how a real ssh and a remote
 rsync treat paths with spaces.
-
-A known gap is a strict xfail: it fails the run once the gap is closed.
 """
 import json
 import os
@@ -84,7 +82,7 @@ if name == "rsync":
         sys.exit(conf["fail_rsync"])
     dest = args[-1][len("testhost:"):]
     if dest.startswith("~/"):
-        dest = os.path.join(conf["host_home"], dest[2:])
+        dest = os.path.join(conf["host_home"], dest[2:].lstrip("/"))
     if not dest.startswith(conf["root"] + "/"):
         refuse("destination outside the test directory")
     sys.exit(subprocess.call([conf["rsync"], *args[:-1], dest]))
@@ -168,7 +166,7 @@ class World:
         """Run the script; `target` is the -RemoteDir, a path or ~/path."""
         target = str(target)
         passed, target = target, target or str(expect)
-        quoted = "${HOME}/'%s'" % target[2:] if target.startswith("~/") else f"'{target}'"
+        quoted = "~/'%s'" % target[2:] if target.startswith("~/") else f"'{target}'"
         (self.root / "conf.json").write_text(json.dumps({
             "log": str(self.log), "root": str(self.root), "dir": quoted,
             "host_home": str(self.host_home), "remote_HOME": self.remote_home, "git": shutil.which("git"), "rsync": RSYNC,
@@ -434,7 +432,7 @@ def test_a_failed_stamp_is_not_followed_by_a_deploy(world):
 # What must stay on the Windows machine, and the host's own copy on the host.
 PRIVATE = (
     "docker/.env", "configs/authentik/.env", "extra/prod.env", "docker/.env.bak-20260101",
-    "docker/.env.local", "docker/postgres-roles.bak-1.sql", "configs/postgres/init.sql",
+    "docker/.env.local", "docker/.env.old", "docker/prod.env.old", "docker/.env-copy", "docker/.env~", "docker/postgres-roles.bak-1.sql", "configs/postgres/init.sql",
     "configs/searxng/settings.yml", ".claude/settings.local.json", "plan/notes.md",
     "distro/x", "ui/node_modules/m.js", "lib/__pycache__/m.pyc", "loadout-manager/static/app.js",
     "scripts/.last-applied-commit", "scripts/.resume-loadout", "debug.log",
@@ -448,6 +446,7 @@ def test_rsync_sends_the_working_tree_without_private_files(world, where):
         write(world.local, name, "SECRET\n")
     write(world.local, "configs/app.conf", "not committed\n")
     write(world.local, "configs/new.conf", "untracked\n")
+    write(world.local, "docker/.env.example", "template\n")
     done = ok(world.run("-Method", "Rsync", "-Deploy",
                         target=where if where.startswith("~/") else target))
     sent = snapshot(target)
@@ -455,6 +454,7 @@ def test_rsync_sends_the_working_tree_without_private_files(world, where):
     assert not (target / ".git").exists()
     assert sent["configs/app.conf"] == b"not committed\n"
     assert sent["configs/new.conf"] == b"untracked\n"
+    assert sent["docker/.env.example"] == b"template\n"
     assert os.access(target / "scripts/deploy-all.sh", os.X_OK)
     assert os.access(target / "scripts/tool.py", os.X_OK)
     assert stamp(target)["dirty"] == "true"
@@ -482,7 +482,7 @@ def test_rsync_deletes_only_when_asked_and_never_the_hosts_own_files(world, dele
 
 
 # Named in an --exclude of its own, so kept whether or not the target has a .gitignore.
-HOST_RENDERED = ("docker/.env", "configs/postgres/init.sql", "configs/searxng/settings.yml",
+HOST_RENDERED = ("docker/.env", "docker/.env.local", "configs/postgres/init.sql", "configs/searxng/settings.yml",
                  "loadout-manager/static/app.js", "scripts/.last-applied-commit",
                  "scripts/.resume-loadout")
 
@@ -492,7 +492,7 @@ def test_delete_on_a_first_copy_spares_what_the_host_renders(world):
     for name in HOST_RENDERED:
         write(target, name, "host\n")
     write(target, "gone.txt", "old\n")
-    ok(world.run("-Method", "Rsync", "-Delete", target=target))
+    ok(world.run("-Method", "Rsync", "-Delete", "-Force", target=target))
     left = snapshot(target)
     assert {name: left.get(name) for name in HOST_RENDERED} == dict.fromkeys(HOST_RENDERED, b"host\n")
     assert "gone.txt" not in left
@@ -517,38 +517,47 @@ def test_rsync_missing(world):
     assert not target.exists() and world.deployed() == []
 
 
-# -- known gaps ----------------------------------------------------------------
-# In a `git worktree` or a submodule, .git is a file and not a directory.
+# -- targets and sources that are easy to get wrong ----------------------------
 
-@pytest.mark.xfail(strict=True, reason="only a .git directory makes the target a git checkout")
-def test_a_worktree_as_target_needs_force(world):
+@pytest.mark.parametrize("method", ["Archive", "Rsync"])
+def test_a_worktree_as_target_needs_force(world, method):
+    # In a `git worktree` or a submodule, .git is a file and not a directory.
     target = world.root / "worktree"
     world.git(world.local, "worktree", "add", "-q", "--detach", str(target))
     before = snapshot(target)
-    failed(world.run("-Method", "Archive", target=target), "only with -Force")
+    failed(world.run("-Method", method, target=target), "only with -Force")
     assert snapshot(target) == before
 
 
-@pytest.mark.xfail(strict=True, reason="rsync excludes the .git directory, not a .git file")
-def test_rsync_from_a_worktree_sends_no_git_file(world):
+def test_rsync_neither_sends_nor_deletes_a_git_file(world):
     tree = world.root / "local worktree"
     world.git(world.local, "worktree", "add", "-q", "--detach", str(tree))
     world.local = tree
-    ok(world.run("-Method", "Rsync", target=world.root / "t"))
-    assert not (world.root / "t" / ".git").exists()
-
-
-@pytest.mark.xfail(strict=True, reason="-Delete knows what is ignored from the target's own "
-                                       ".gitignore, which a first copy does not have yet")
-def test_delete_spares_ignored_host_files_on_a_first_copy(world):
     target = world.root / "t"
-    write(target, "docker/.env.local", "host\n")
-    ok(world.run("-Method", "Rsync", "-Delete", target=target))
-    assert (target / "docker/.env.local").exists()
+    ok(world.run("-Method", "Rsync", target=target))
+    assert not (target / ".git").exists()
+    write(target, ".git", "host's own\n")
+    ok(world.run("-Method", "Rsync", "-Delete", "-Force", target=target))
+    assert (target / ".git").read_text() == "host's own\n"
 
 
-@pytest.mark.xfail(strict=True, reason="${HOME} is not quoted in the remote command")
+@pytest.mark.parametrize("where", ["t", "~/", "~/bw"])
+def test_delete_needs_an_earlier_copy_or_force(world, where):
+    target = world.host_home / where[2:] if where.startswith("~/") else world.root / where
+    write(target, "documents/letter.txt", "host\n")
+    before = snapshot(target)
+    given = where if where.startswith("~/") else target
+    failed(world.run("-Method", "Rsync", "-Delete", "-Deploy", target=given),
+           "not a copy made by this script")
+    assert snapshot(target) == before
+    assert world.calls("rsync") == [] and world.deployed() == []
+    done = ok(world.run("-Method", "Rsync", "-Delete", "-DryRun", target=given))
+    assert "-Delete needs -Force here" in done.text and "deleting documents/" in done.text
+    assert snapshot(target) == before
+
+
 def test_a_home_directory_with_a_space(world):
     world.remote_home = str(world.host_home)
     assert " " in world.remote_home
-    ok(world.run("-Method", "Archive", target="~/bw"))
+    ok(world.run("-Method", "Archive", "-Deploy", target="~/bw dir"))
+    assert world.deployed() == [(str(world.host_home / "bw dir"), "")]

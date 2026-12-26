@@ -33,8 +33,10 @@
 #                              files only; never ships .env or other untracked files).
 #                              Rsync: the working tree, uncommitted changes included.
 #   -Delete                    Rsync only: delete host files that are gone locally
-#                              (excluded paths are never deleted).
-#   -Force                     allow Archive/Rsync into a git checkout.
+#                              (excluded paths are never deleted). The target must be a
+#                              copy made by this script (it has the deploy stamp).
+#   -Force                     allow Archive/Rsync into a git checkout, and -Delete in a
+#                              directory without a deploy stamp.
 
 [CmdletBinding()]
 param(
@@ -78,10 +80,11 @@ if ($Delete -and $Method -ne 'Rsync') { throw "-Delete only applies to -Method R
 
 # -- Helpers -------------------------------------------------------------------
 
-# Single-quote a path for the remote shell; a leading ~/ becomes ${HOME}/.
+# Single-quote a path for the remote shell; a leading ~/ stays outside the quotes
+# (the shell expands it, and does not split the result at spaces).
 function ConvertTo-ShPath {
     param([string]$Path)
-    if ($Path.StartsWith('~/')) { return '${HOME}/' + "'" + $Path.Substring(2) + "'" }
+    if ($Path.StartsWith('~/')) { return '~/' + "'" + $Path.Substring(2) + "'" }
     return "'" + $Path + "'"
 }
 $Dir = ConvertTo-ShPath $RemoteDir
@@ -175,8 +178,9 @@ $localHead = Invoke-Git @('rev-parse', 'HEAD')
 $dirtyOut  = Invoke-Git @('status', '--porcelain', '--', '.', ":(exclude)$StampRel")
 $localDirty = [bool]$dirtyOut
 
-# Does the target exist, and is it a git checkout?
-$probe = Invoke-Remote -Capture "if [ -d $Dir/.git ]; then echo git; elif [ -d $Dir ]; then echo dir; else echo none; fi"
+# Does the target exist, and is it a git checkout (.git is a file in a worktree or
+# submodule) or an earlier copy made by this script?
+$probe = Invoke-Remote -Capture "if [ -e $Dir/.git ]; then echo git; elif [ -f $Dir/$StampRel ]; then echo copy; elif [ -d $Dir ]; then echo dir; else echo none; fi"
 $targetKind = ("$probe").Trim()
 Write-Host "Target:      $targetKind"
 
@@ -243,6 +247,14 @@ switch ($Method) {
         if ($targetKind -eq 'git' -and -not $Force) {
             throw "$RemoteDir is a git checkout: rsync into it only with -Force (it will leave it dirty for git pull)."
         }
+        # Without a stamp this can be any directory, a home directory included.
+        if ($Delete -and $targetKind -eq 'dir') {
+            if ($DryRun) {
+                Write-Host "NOTE: $RemoteDir has no deploy stamp; without -DryRun, -Delete needs -Force here." -ForegroundColor Yellow
+            } elseif (-not $Force) {
+                throw "$RemoteDir is not a copy made by this script (no $StampRel): -Delete would remove everything else in it. Check with -DryRun, then use -Force."
+            }
+        }
         $rsyncCmd = Get-Command rsync -ErrorAction SilentlyContinue
         if (-not $rsyncCmd) { throw "rsync not found; use -Method Pull (default) or -Method Archive." }
 
@@ -250,12 +262,14 @@ switch ($Method) {
             "-rlptvz", "--chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r",
             # Never send or delete what git ignores (.env files, build output, caches).
             "--filter=:- .gitignore",
-            "--exclude=.git/",
+            "--exclude=.git",
             "--exclude=*.pyc",
             "--exclude=__pycache__/",
-            "--exclude=.env",
+            "--include=.env.example",
             "--exclude=*.env",
-            "--exclude=.env.bak*",
+            "--exclude=*.env.*",
+            "--exclude=*.env-*",
+            "--exclude=*.env~",
             "--exclude=*.bak-*",
             "--exclude=plan/",
             "--exclude=distro/",
