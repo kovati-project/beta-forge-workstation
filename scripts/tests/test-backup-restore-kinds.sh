@@ -363,13 +363,17 @@ for f in authentik.tar.gz notebooks.tar.gz "$PG_SRC-dump.sql.gz" \
     [ -f "$D_RUN/$f" ] || { ls -l "$D_RUN" >&2; die "missing $f"; }
 done
 
+# A symlink's owner is not compared: busybox tar (the alpine of the restore steps)
+# restores a symlink owned by root, whoever owned it. Linux ignores a symlink's
+# owner for access, except fs.protected_symlinks in sticky world-writable dirs,
+# which service data does not use. Its target is compared.
 SNAP_SH='
 cd /v
 find . -exec sh -c '"'"'
     for p; do
         t=$(stat -c %F "$p")
         case "$t" in
-            "symbolic link") printf "%s|%s|%s|->%s\n" "$p" "$t" "$(stat -c %a:%u:%g "$p")" "$(readlink "$p")" ;;
+            "symbolic link") printf "%s|%s|->%s\n" "$p" "$t" "$(readlink "$p")" ;;
             "regular"*file) printf "%s|%s|%s|%s|%s\n" "$p" "$t" "$(stat -c %a:%u:%g:%s "$p")" "$(stat -c %Y "$p")" "$(sha256sum < "$p")" ;;
             *) printf "%s|%s|%s\n" "$p" "$t" "$(stat -c %a:%u:%g "$p")" ;;
         esac
