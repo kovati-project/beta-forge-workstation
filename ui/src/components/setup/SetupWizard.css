@@ -506,3 +506,41 @@
   margin: 1rem 0;
   word-break: break-word;
 }
+
+/* Phones: one column, with Back and Skip under the step instead of beside it
+   (side by side they pushed the step off the screen). */
+@media (max-width: 600px) {
+  .setup-wizard-main {
+    flex-direction: column;
+    justify-content: flex-start;
+    padding: 1rem;
+  }
+
+  .setup-step {
+    padding: 1.25rem;
+    min-width: 0;
+  }
+
+  .step-actions {
+    flex-wrap: wrap;
+  }
+
+  .completion-banner {
+    margin: -1.25rem -1.25rem 1.25rem;
+    padding: 1.25rem;
+  }
+
+  .completion-banner h2 {
+    font-size: var(--fs-3xl);
+  }
+
+  .secret-item {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .secret-key {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
+  }
+}

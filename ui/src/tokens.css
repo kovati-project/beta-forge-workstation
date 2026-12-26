@@ -339,3 +339,25 @@ textarea:focus-visible {
     animation: none;
   }
 }
+
+/* Phones and tablets: a control is at least 24x24 CSS px (WCAG 2.2 AA, 2.5.8).
+   :where() keeps the specificity at zero, so a component that wants one larger
+   still wins. A checkbox or radio is reached through its label; a slider has its
+   own rule (TextLoRA3Config.css). No field is wider than what holds it. */
+@media (max-width: 1024px) {
+  :where(button, select, textarea, input:not([type="checkbox"], [type="radio"], [type="range"])) {
+    min-height: 24px;
+  }
+
+  :where(button) {
+    min-width: 24px;
+  }
+
+  :where(label:has(> input[type="checkbox"], > input[type="radio"]), .toggle) {
+    min-height: 24px;
+  }
+
+  :where(select, input) {
+    max-width: 100%;
+  }
+}

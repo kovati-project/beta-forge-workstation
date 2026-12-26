@@ -243,3 +243,31 @@
   font-size: var(--fs-2xs);
   color: var(--amber);
 }
+
+/* Phones: columns as wide as their content, not fixed shares that spill into
+   each other; Save and Cancel may stack. */
+@media (max-width: 600px) {
+  .config-table {
+    table-layout: auto;
+    overflow: visible;
+  }
+
+  .config-table th:nth-child(n) {
+    width: auto;
+  }
+
+  .config-table th,
+  .config-table td {
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+
+  .config-table .config-actions {
+    white-space: normal;
+  }
+
+  .config-table .config-input {
+    min-width: 96px;
+    width: 96px;
+  }
+}

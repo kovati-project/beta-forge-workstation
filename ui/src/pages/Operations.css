@@ -12,3 +12,16 @@
     padding-bottom: 1rem;
   }
 }
+
+/* Phones: the stacked tabs leave no room for a scroll area of its own under
+   them, so the whole page scrolls. */
+@media (max-width: 768px) {
+  .operations-page,
+  .operations-page .ops-container {
+    height: auto;
+  }
+
+  .operations-page .ops-content {
+    flex: none;
+  }
+}
