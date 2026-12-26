@@ -127,7 +127,7 @@ describe.each(refusedUpdate)('Update Images refused with %s', (_, plain, text) =
       ? createMockApi({ overrides: { 'POST /api/stack/update': plain } })
       : answering('/api/stack/update', sse(RACE));
     const view = await renderPage(route, { api });
-    if (open) await click(api, within(view.container).getByRole('button', { name: open }));
+    if (open) await click(api, within(view.container).getByRole('tab', { name: open }));
     await click(api, within(view.container).getByRole('button', { name: 'Update Images' }));
     await answer(api, 'Update Images');
     return view;

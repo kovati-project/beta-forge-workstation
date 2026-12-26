@@ -7,6 +7,23 @@
 
 set -eu
 
+usage() {
+    cat <<'USAGE'
+Usage: sudo bash scripts/setup-systemd-service.sh [-h|--help]
+
+Writes ai-workstation.service (start at boot; not enabled here), installs the
+nightly backup timer (install-backup-timer.sh), and writes and enables a timer
+that runs healthcheck.sh every 6 hours.
+
+Environment (with sudo, write them after it: sudo BACKUP_MODE=configs bash ...):
+  BACKUP_ONCALENDAR  systemd calendar time of the backup (default *-*-* 03:30:00)
+  BACKUP_MODE        all, volumes or configs (default all)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'

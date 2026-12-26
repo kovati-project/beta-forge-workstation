@@ -35,6 +35,11 @@ for arg in "$@"; do
       echo "  Run without flags first. Reboot when prompted. Then re-run with --post-reboot."
       exit 0
       ;;
+    *)
+      echo "ERROR: unknown argument: $arg" >&2
+      echo "Usage: $0 [--post-reboot]" >&2
+      exit 2
+      ;;
   esac
 done
 

@@ -2,6 +2,24 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Validate Phase 07: Training Pipeline
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase07.sh [-h|--help]
+
+Checks Phase 07: directories, Label Studio, JupyterLab, the training compose file
+and configs. Changes nothing. Run it from the repository root.
+Exit status: the number of failed checks.
+
+Environment (each read from docker/.env when unset):
+  DISABLED_SERVICES  label-studio in it: skipped while it has no container running
+  JUPYTER_TOKEN      empty or "changeme": JupyterLab is not expected to run
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/jupyter-token.sh"      # jupyter_token_usable

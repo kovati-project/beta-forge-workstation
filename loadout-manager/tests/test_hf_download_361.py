@@ -8,7 +8,6 @@ bytes come from an ``httpx.MockTransport``.
 import hashlib
 import sys
 import types
-from pathlib import Path
 
 import httpx
 import pytest

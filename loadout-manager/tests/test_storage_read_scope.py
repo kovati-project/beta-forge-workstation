@@ -44,7 +44,7 @@ def data(lm, monkeypatch, tmp_path):
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text('{"x": 1}\n')
     monkeypatch.setattr(storage, "DATA_DIR", root)
-    monkeypatch.setattr(storage, "_get_partitions", lambda: [])
+    monkeypatch.setattr(storage, "_get_partitions", lambda errors=None: [])
     return root
 
 

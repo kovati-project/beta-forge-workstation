@@ -61,6 +61,13 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Read-only root (#68). Outside the volume Qdrant writes a start-up marker and
+    # its snapshots (by default in /qdrant, which is now read-only), so both are
+    # moved below: the marker to the tmpfs, snapshots into the volume. Snapshots
+    # were lost on every recreate before; now they stay, and backup.sh includes them.
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
     ports:
       - "127.0.0.1:6333:6333"      # REST API
       - "127.0.0.1:6334:6334"      # gRPC
@@ -70,6 +77,8 @@ services:
       - QDRANT__SERVICE__HTTP_PORT=6333
       - QDRANT__SERVICE__GRPC_PORT=6334
       - QDRANT__LOG_LEVEL=INFO
+      - QDRANT__STORAGE__SNAPSHOTS_PATH=/qdrant/storage/snapshots
+      - QDRANT_INIT_FILE_PATH=/tmp/.qdrant-initialized
     depends_on:
       qdrant-init-permissions:
         condition: service_completed_successfully
@@ -99,6 +108,12 @@ services:
       - FOWNER
       - SETGID
       - SETUID
+    # Read-only root (#68): PGDATA is the volume; the server also writes its socket
+    # and lock file, and /tmp.
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:size=1m
+      - /tmp:size=64m
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -190,6 +205,7 @@ services:
     restart: "no"
     user: "0:0"
     network_mode: none
+    read_only: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -220,6 +236,7 @@ services:
     restart: "no"
     user: "0:0"
     network_mode: none
+    read_only: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
