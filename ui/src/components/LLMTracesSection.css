@@ -113,9 +113,12 @@
   font-size: var(--fs-2xs);
 }
 
-/* The whole name, wrapped: the filter needs it exact. */
+/* The whole name, spaces kept, wrapped and selectable (the row is a button, whose
+   text is not by itself): the filter needs it exact. */
 .trace-name {
   min-width: 0;
+  white-space: pre-wrap;
+  user-select: text;
   overflow-wrap: anywhere;
   color: var(--cyan);
   font-weight: 500;

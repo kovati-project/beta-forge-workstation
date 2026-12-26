@@ -204,12 +204,11 @@ def test_empty_filters_ask_for_nothing(api, lf):
     "2026-06-01T00:00:00Z",
     "2026-06-01T12:30:00+02:00",
     "2026-06-01T12:30:00-0500",
-    "2026-06-01T12:30:00+05",
     "2026-06-01T12:30:00.5Z",
     "2026-06-01T12:30:00.123456789+02:00",
     "2028-02-29T23:59:59Z",
-], ids=["Z", "offset", "offset without colon", "offset of hours", "fraction",
-        "fraction and offset", "leap day"])
+], ids=["Z", "offset", "offset without colon", "fraction", "fraction and offset",
+        "leap day"])
 def test_a_date_and_time_with_offset_reaches_langfuse_unchanged(api, lf, value):
     _get(api, start_date=value, end_date=value)
 
@@ -227,10 +226,11 @@ def test_a_date_and_time_with_offset_reaches_langfuse_unchanged(api, lf, value):
     "2026-06-01T00:00:00 02:00",        # a + that was not written as %2B
     "2026-06-01T00:00:00Z\n",
     "2026-02-30T00:00:00Z",
-    "2026-06-01T25:00:00Z",
+    "2026-06-01T24:00:00Z",
+    "2026-06-01T12:30:00+05",
     "yesterday",
 ], ids=["plain date", "no offset", "no seconds", "a space", "lower case", "bare plus",
-        "a newline", "no such day", "no such hour", "a word"])
+        "a newline", "no such day", "hour 24", "offset of hours only", "a word"])
 def test_a_date_langfuse_would_refuse_is_a_400_and_not_sent(api, lf, field, value):
     r = api.client.get("/api/traces", params={field: value})
 
@@ -257,9 +257,12 @@ def test_an_empty_date_is_no_filter(api, lf):
 # ── latency is filtered here: across Langfuse's pages, not within one ────────
 
 def _paged(rows, meta=True):
-    """A fake Langfuse that pages `rows` by its page and limit parameters."""
+    """A fake Langfuse that pages `rows` by its page and limit parameters. Like
+    the real one it refuses a limit above 100."""
     def handler(request):
         page, limit = int(request.url.params["page"]), int(request.url.params["limit"])
+        if limit > 100:
+            return httpx.Response(400, json={"message": "Invalid request data"})
         body = {"data": rows[(page - 1) * limit:page * limit]}
         if meta:
             body["meta"] = {"page": page, "limit": limit, "totalItems": len(rows),
@@ -333,6 +336,75 @@ def test_a_trace_that_moved_to_the_next_page_is_counted_once(api, lf):
     body = _get(api, min_latency=5)
 
     assert [t["id"] for t in body["traces"]] == ["t99"] and body["total"] == 1
+
+
+# ── a limit above Langfuse's 100 ─────────────────────────────────────────────
+
+def _sent(lf):
+    return [(int(r.url.params["page"]), int(r.url.params["limit"])) for r in lf.seen]
+
+
+@pytest.mark.parametrize("limit,page,first,last,asked", [
+    (101, 1, 0, 101, [1, 2]),
+    (250, 1, 0, 250, [1, 2, 3]),
+    (150, 2, 150, 300, [2, 3]),           # starts in the middle of Langfuse's page 2
+    (500, 2, 500, 620, [6, 7]),           # the last, short page
+], ids=["101", "250", "from the middle", "the end"])
+def test_a_limit_above_100_is_read_in_pages_of_100(api, lf, limit, page, first, last, asked):
+    lf.state["handler"] = _paged(_rows(620))
+
+    body = _get(api, limit=limit, page=page, name="chat")
+
+    assert [t["id"] for t in body["traces"]] == [f"t{i}" for i in range(first, last)]
+    assert body["count"] == last - first
+    assert body["total"] == 620 and body["total_is_lower_bound"] is False   # Langfuse's
+    assert _sent(lf) == [(n, 100) for n in asked]
+    assert {r.url.params["name"] for r in lf.seen} == {"chat"}
+
+
+def test_a_large_page_past_the_scan_bound_is_still_read(api, lf):
+    lf.state["handler"] = _paged(_rows(2600))
+
+    body = _get(api, limit=500, page=5)
+
+    assert [t["id"] for t in body["traces"]] == [f"t{i}" for i in range(2000, 2500)]
+    assert body["total"] == 2600 and body["total_is_lower_bound"] is False
+    assert _sent(lf) == [(n, 100) for n in range(21, 26)]
+
+
+def test_a_large_page_after_the_last_is_empty_with_the_true_total(api, lf):
+    lf.state["handler"] = _paged(_rows(150))
+
+    body = _get(api, limit=200, page=3)
+
+    assert body["traces"] == [] and body["total"] == 150
+    assert body["total_is_lower_bound"] is False
+
+
+def test_a_large_page_does_not_invent_a_total(api, lf):
+    lf.state["handler"] = _paged(_rows(250), meta=False)
+
+    body = _get(api, limit=200)
+
+    assert body["count"] == 200 and body["total"] is None
+
+
+@pytest.mark.parametrize("limit", [1, 100])
+def test_a_limit_up_to_100_is_one_request_as_asked(api, lf, limit):
+    lf.state["handler"] = _paged(_rows(250))
+
+    assert _get(api, limit=limit, page=2)["count"] == limit
+
+    assert _sent(lf) == [(2, limit)]
+
+
+def test_a_large_limit_with_a_latency_filter_asks_100_at_a_time(api, lf):
+    lf.state["handler"] = _paged(_rows(250, slow={10, 210}))
+
+    body = _get(api, limit=500, min_latency=5)
+
+    assert [t["id"] for t in body["traces"]] == ["t10", "t210"] and body["total"] == 2
+    assert _sent(lf) == [(1, 100), (2, 100), (3, 100)]
 
 
 def test_an_error_on_a_later_page_is_not_a_partial_answer(api, lf):

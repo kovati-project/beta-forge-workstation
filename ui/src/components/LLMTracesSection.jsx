@@ -6,6 +6,8 @@ import './LLMTracesSection.css';
 export const TRACE_FILTER_DEBOUNCE_MS = 300;
 // Traces per page: GET /api/traces takes a limit of 1 to 500 (a 422 outside).
 export const TRACES_PAGE_SIZE = 50;
+// The longest name GET /api/traces takes (limits.MAX_SEARCH_TEXT; a 422 beyond).
+export const TRACE_NAME_MAX_LENGTH = 512;
 
 // GET /api/traces passes Langfuse's traces on: input and output are whatever was
 // logged, a text or JSON (chat messages).
@@ -28,10 +30,18 @@ const dateOf = (trace) => {
   return Number.isNaN(date.getTime()) ? null : date;
 };
 
+// A dash that a screen reader reads as what is missing.
+const missing = (what) => (
+  <>
+    <span aria-hidden="true">—</span>
+    <span className="visually-hidden">{what}</span>
+  </>
+);
+
 // Langfuse's list gives the ids of a trace's scores, not their names or values.
 const scoreCount = ({ scores }) => {
   const count = Array.isArray(scores) ? scores.length : 0;
-  if (count === 0) return '—';
+  if (count === 0) return missing('no scores');
   return count === 1 ? '1 score' : `${count} scores`;
 };
 
@@ -169,6 +179,7 @@ export function LLMTracesSection() {
             placeholder="Exact name..."
             aria-label="Filter by exact name"
             title="Shows the traces with exactly this name, capitals included"
+            maxLength={TRACE_NAME_MAX_LENGTH}
             className="filter-input"
             onChange={(e) => changeFilter({ name: e.target.value })}
           />
@@ -237,7 +248,7 @@ export function LLMTracesSection() {
                     {date ? date.toLocaleTimeString('en-US', { hour12: false }) : '—'}
                   </span>
                   <span className="trace-name" title={trace.name ? `Name: ${trace.name}` : 'Name'}>
-                    {trace.name || '—'}
+                    {trace.name || missing('no name')}
                   </span>
                   <span className={timed ? `latency latency-${latencyColor.slice(2)}` : 'latency'}>
                     {timed ? `${trace.latency.toFixed(2)}s${trace.latency > 5 ? ' ⚠' : ''}` : '—'}

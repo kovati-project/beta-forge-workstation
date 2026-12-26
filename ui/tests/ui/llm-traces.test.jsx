@@ -1,5 +1,7 @@
 // Monitor > LLM traces (#682): why there is no list, prompts that stay hidden
 // until asked for, rows with values missing, and a slow answer to an old filter.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { act, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reply } from '../../tools/mock-api/index.js';
@@ -40,6 +42,11 @@ const trace = (id, patch = {}) => ({
   ...patch,
 });
 const list = (...traces) => () => ({ available: true, traces });
+// What a cell shows: without the text that is for screen readers only.
+const visible = (cell) => [...cell.childNodes]
+  .filter((node) => !node.classList?.contains('visually-hidden'))
+  .map((node) => node.textContent)
+  .join('');
 
 describe('no list of traces', () => {
   it.each([
@@ -179,7 +186,7 @@ describe('a trace row', () => {
     ['a number', 2, '—'],
   ])('with its scores %s shows "%s"', async (_, scores, text) => {
     const { container, con } = await open(list(trace('a', { scores })));
-    expect(rows(container)[0].querySelector('.trace-scores').textContent).toBe(text);
+    expect(visible(rows(container)[0].querySelector('.trace-scores'))).toBe(text);
     expect(con.unexpected()).toEqual([]);
   });
 
@@ -190,14 +197,39 @@ describe('a trace row', () => {
   ])('with its name %s shows a dash', async (_, name) => {
     const { container } = await open(list(trace('a', { name })));
     const cell = rows(container)[0].querySelector('.trace-name');
-    expect(cell.textContent).toBe('—');
+    expect(visible(cell)).toBe('—');
     expect(cell.title).toBe('Name');
+  });
+
+  it('reads a missing name and no scores to a screen reader as words, not as dashes', async () => {
+    const { container } = await open(list(trace('a', { name: null })));
+    const row = within(section(container)).getByRole('button', { name: /no name.*no scores/ });
+    expect(row).toBe(rows(container)[0]);
+    for (const cell of row.querySelectorAll('.trace-name, .trace-scores')) {
+      expect(cell.querySelector('[aria-hidden="true"]').textContent).toBe('—');
+      expect(cell.querySelector('.visually-hidden').textContent).toMatch(/^no (name|scores)$/);
+    }
+  });
+
+  it('keeps the spaces of a name, so that it can be copied exactly', async () => {
+    const style = document.createElement('style');
+    style.textContent = readFileSync(join(process.cwd(), 'src/components/LLMTracesSection.css'), 'utf8');
+    document.head.append(style);
+    try {
+      const { container } = await open(list(trace('a', { name: 'eval  run  2' })));
+      const cell = rows(container)[0].querySelector('.trace-name');
+      expect(cell.textContent).toBe('eval  run  2');
+      expect(getComputedStyle(cell).whiteSpace).toBe('pre-wrap');
+      expect(getComputedStyle(cell).userSelect).toBe('text');   // the row is a button
+    } finally {
+      style.remove();
+    }
   });
 
   it('shows the traces of the mock API with their names and score counts', async () => {
     const { container } = await open();
     expect(rows(container).map((row) => [
-      row.querySelector('.trace-name').textContent, row.querySelector('.trace-scores').textContent,
+      visible(row.querySelector('.trace-name')), visible(row.querySelector('.trace-scores')),
     ])).toEqual([
       ['chat-completion', '1 score'], ['chat-completion', '—'], ['—', '—'], ['rag-answer', '3 scores'],
     ]);
@@ -228,6 +260,31 @@ describe('the name filter', () => {
     const asked = new URLSearchParams(api.callsTo('/api/traces').at(-1).query);
     expect(asked.get('name')).toBe('RAG answer');
     expect(asked.has('model')).toBe(false);
+  });
+
+  it('takes no longer a name than the API does', async () => {
+    const { container } = await open(list(trace('a')));
+    const input = within(container).getByLabelText('Filter by exact name');
+    expect(input.getAttribute('maxlength')).toBe('512');     // limits.MAX_SEARCH_TEXT
+  });
+
+  it('with no name filter, an empty list says nothing about names', async () => {
+    fakePollTimers();
+    const { container, api } = await open(list());
+    const hint = () => expect(shown(container)).not.toContain('whole names');
+    hint();
+    await act(async () => {
+      fireEvent.change(within(container).getByLabelText('Minimum latency in seconds'),
+        { target: { value: '5' } });
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(TRACE_FILTER_DEBOUNCE_MS); });
+    await settle(api);
+    hint();
+    await filterName(api, container, 'chat');
+    expect(shown(container)).toContain('whole names');
+    await filterName(api, container, '');
+    hint();
+    expect(shown(container)).toContain('No traces found');
   });
 
   it('with no match says that only whole names are matched', async () => {

@@ -32,8 +32,8 @@ LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 _TIMEOUT = 10.0
 
 # The latency filters are applied here, so matches are looked for
-# across Langfuse's pages: this many traces per request, at most this many
-# requests per answer (2000 traces, newest first).
+# across Langfuse's pages: this many traces per request (the most Langfuse
+# takes), at most this many requests per answer (2000 traces, newest first).
 SCAN_PAGE_SIZE = 100
 MAX_SCAN_PAGES = 20
 
@@ -44,12 +44,12 @@ _NO_SUCH_FILTER = (
     "Filter with name=<the exact trace name> instead."
 )
 
-# Langfuse's fromTimestamp and toTimestamp are zod's
-# string().datetime({ offset: true }). zod releases differ in the offsets and
-# hours they take, so this takes what any of them does: what is refused here,
-# Langfuse or its database would refuse.
+# Langfuse 2.95.11's fromTimestamp and toTimestamp are
+# z.string().datetime({ offset: true }) of zod 3.23.8, the version it locks. This
+# is that pattern; date.fromisoformat checks the day (and refuses year 0000,
+# which Langfuse's database does).
 _DATETIME = re.compile(
-    r"\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-4]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)",
+    r"\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})",
     re.ASCII)
 _DATETIME_HELP = (
     "must be a full date and time with an offset, such as 2026-06-01T00:00:00Z or "
@@ -132,14 +132,15 @@ async def _get_page(client: httpx.AsyncClient, params: Dict, auth):
 
 
 async def _scan(client: httpx.AsyncClient, params: Dict, auth,
-                matches: Callable[[Dict], bool], wanted: int) -> Tuple[List[Dict], bool]:
-    """(found, complete): the matching traces of Langfuse's pages from the first
-    one, until there are `wanted` of them, Langfuse has no more, or
+                matches: Callable[[Dict], bool], wanted: int,
+                first: int = 1) -> Tuple[List[Dict], bool, Dict]:
+    """(found, complete, meta): the matching traces of Langfuse's pages from page
+    `first` on, until there are `wanted` of them, Langfuse has no more, or
     MAX_SCAN_PAGES were read. complete is True when Langfuse had no more, so
-    `found` is every match."""
+    `found` is every match from there. meta is that of the last page read."""
     found: List[Dict] = []
     seen = set()
-    for number in range(1, MAX_SCAN_PAGES + 1):
+    for number in range(first, first + MAX_SCAN_PAGES):
         traces, meta = await _get_page(
             client, {**params, "page": number, "limit": SCAN_PAGE_SIZE}, auth)
         for trace in traces:
@@ -154,10 +155,10 @@ async def _scan(client: httpx.AsyncClient, params: Dict, auth,
         pages = meta.get("totalPages")
         last = number >= pages if isinstance(pages, int) else len(traces) < SCAN_PAGE_SIZE
         if last or not traces:
-            return found, True
+            return found, True, meta
         if len(found) >= wanted:
             break
-    return found, False
+    return found, False, meta
 
 
 @router.get("/traces")
@@ -185,7 +186,8 @@ async def get_traces(
     Get LLM traces from Langfuse, newest first.
 
     name (the whole name, case-sensitive) and the dates are sent to Langfuse,
-    which then does the paging and the count. min_latency (above 0) and
+    which then does the paging and the count (a limit above 100, the most it
+    takes, is read as several of its pages). min_latency (above 0) and
     max_latency are applied here: Langfuse's pages are read until page `page`
     of the matches is full, at most MAX_SCAN_PAGES of them. total counts the
     matches; with total_is_lower_bound true the scan stopped early and there may
@@ -228,11 +230,18 @@ async def get_traces(
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             if floor is None and max_latency is None:
-                traces, meta = await _get_page(
-                    client, {**params, "limit": limit, "page": page}, auth)
+                if limit <= SCAN_PAGE_SIZE:
+                    traces, meta = await _get_page(
+                        client, {**params, "limit": limit, "page": page}, auth)
+                else:
+                    # Start at the Langfuse page that holds this page's first trace.
+                    before, skip = divmod((page - 1) * limit, SCAN_PAGE_SIZE)
+                    found, _, meta = await _scan(client, params, auth, matches,
+                                                 skip + limit, first=before + 1)
+                    traces = found[skip:skip + limit]
                 total, lower_bound = meta.get("totalItems"), False
             else:
-                found, complete = await _scan(client, params, auth, matches, page * limit)
+                found, complete, _ = await _scan(client, params, auth, matches, page * limit)
                 traces = found[(page - 1) * limit:page * limit]
                 total, lower_bound = len(found), not complete
 
