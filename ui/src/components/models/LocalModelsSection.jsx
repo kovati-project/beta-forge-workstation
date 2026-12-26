@@ -15,7 +15,7 @@ const FORMAT_LABELS = {
   safetensors: 'safetensors',
 };
 
-export function LocalModelsSection({ refreshKey, onRegistered }) {
+export function LocalModelsSection({ refreshKey, onScan }) {
   const [data, setData]         = useState(null);    // null until a scan is answered
   const [scanFailed, setScanFailed] = useState(false);  // the last scan: `data` may be an older one
   const [scannedFor, setScannedFor] = useState(null);  // refreshKey of the last finished scan
@@ -67,7 +67,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
       const said = result?.warning ? `Registered "${name}". ${result.warning}` : null;
       setWarning(said && { said, text: result.warning });
       await rescan();
-      onRegistered?.();
+      onScan?.();
       if (said) notifyIfGone(said, { kind: 'warning' });
     } catch (e) {
       setError(e.message);
@@ -88,7 +88,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
     <div className="vllm-section">
       <div className="local-header">
         <div className="vllm-section-header">Local Models</div>
-        <Btn size="sm" onClick={() => { setWarning(null); return rescan(); }} busy={scanning}>
+        <Btn size="sm" onClick={() => { setWarning(null); onScan?.(); return rescan(); }} busy={scanning}>
           {scanning ? 'Scanning…' : 'Rescan'}
         </Btn>
       </div>
@@ -97,8 +97,9 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
         Models already on the workstation, including fine-tuned checkpoints. To use your
         own with vLLM, copy its folder (Hugging Face format, with a{' '}
         <code>config.json</code>) onto the host (scp, rsync or a USB drive) under{' '}
-        <code>/data/models/vllm/&lt;name&gt;/</code>. When the copy has finished, reload
-        this page: the model is then listed under Ready for vLLM. Folders with <code>config.json</code>,{' '}
+        <code>/data/models/vllm/&lt;name&gt;/</code>. When the copy has finished, press
+        Rescan: the model is then listed under Ready for vLLM. Folders with{' '}
+        <code>config.json</code>,{' '}
         <code>*.safetensors</code> or <code>*.gguf</code> files elsewhere under{' '}
         <code>{roots[0]}</code> or <code>{roots[1]}</code> are listed here too, but vLLM
         cannot load them from there. Registering one only adds a link to its folder.

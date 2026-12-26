@@ -57,9 +57,9 @@ export function VllmModelsSection({ refreshKey, dl }) {
     });
   }, [deliver, forget]);
 
-  // The first read is page content. A later refreshKey is a Register or a
-  // finished download: the user's action, so a failure is an alert, again on
-  // a repeat.
+  // The first read is page content. A later refreshKey is a Register, a Rescan
+  // or a finished download: the user's action, so a failure is an alert, again
+  // on a repeat.
   const mountKey = useRef(refreshKey);
   useEffect(() => { loadVllm(refreshKey !== mountKey.current); }, [loadVllm, refreshKey]);
 
