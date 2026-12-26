@@ -6,6 +6,8 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 
 **Version:** see `VERSION`, [CHANGELOG.md](CHANGELOG.md) (what changed, and the upgrade notes for a running host) and [docs/releasing.md](docs/releasing.md) (a pull request adds its entry to [changelog.d/](changelog.d/README.md), not to `CHANGELOG.md`); a running host reports it at `GET /api/version`
 
+**Docs:** [docs/README.md](docs/README.md) lists the runbooks and other pages in `docs/`.
+
 ---
 
 ## What's running

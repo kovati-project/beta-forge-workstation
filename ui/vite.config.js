@@ -53,8 +53,8 @@ export default defineConfig({
       ],
       // The floor, in percent. CI fails below it. Only ever raise it.
       thresholds: {
-        lines: 90,
-        branches: 80,
+        lines: 90.5,
+        branches: 82.1,
       },
     },
   },

@@ -739,11 +739,19 @@ async def get_security_policies():
     they are not listed rather than invented.
     """
     open_routes = sorted(access.OPEN_PATHS | access.OPEN_READ_PATHS | {access.BOOTSTRAP_PATH})
+    # The effective state the auth middleware applies: the switch, or appliance
+    # mode, which enforces sign-in whatever the switch says. The reason is read
+    # only when it is on, so a settings change between the two reads can never
+    # pair "off" with a reason (at worst "on" without one, shown as plain Yes).
+    require_auth = access.auth_enforced()
     return {
         "available": True,
-        "source": "loadout-manager configuration (LOADOUT_REQUIRE_AUTH, LOADOUT_TRUSTED_PROXIES)",
+        "source": "loadout-manager configuration (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, "
+                  "LOADOUT_TRUSTED_PROXIES)",
         "policies": {
-            "require_auth": access.require_auth_enabled(),
+            "require_auth": require_auth,
+            # "env", "appliance", "both", or None while auth is not enforced.
+            "require_auth_source": access.auth_enforcement_source() if require_auth else None,
             "trusted_proxies": [str(n) for n in access.trusted_proxies()],
             "identity_header": access.IDENTITY_HEADER,
             # Default-deny: everything not listed here needs credentials. The static
