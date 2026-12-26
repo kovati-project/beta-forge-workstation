@@ -90,27 +90,11 @@ ssh kasemo@10.10.10.2 "ls -lh /data/audio/test-tts.wav"
 
 ---
 
-## Step 5 — Configure Open WebUI Audio
+## Step 5 — Check Open WebUI Audio
 
-In Open WebUI: **Admin Panel → Settings → Audio**
+`docker/compose.webui.yml` already points Open WebUI at Whisper (`http://whisper:8000/v1`) and Piper (`http://piper-openai:8000/v1`) inside the Docker network. The host ports 9099 and 5000 are loopback only, so Open WebUI cannot use them.
 
-**Speech to Text (STT):**
-
-| Setting | Value |
-| ------- | ----- |
-| Engine | OpenAI (compatible) |
-| API Base URL | `http://10.10.10.2:9099/v1` |
-| API Key | `EMPTY` |
-| Model | `whisper-1` |
-
-**Text to Speech (TTS):**
-
-| Setting | Value |
-| ------- | ----- |
-| Engine | OpenAI (compatible) |
-| API Base URL | `http://10.10.10.2:5000/v1` |
-| API Key | `EMPTY` |
-| Voice | `en_US-lessac-high` |
+If **Admin Panel → Settings → Audio** shows other addresses, they were saved there earlier and win over the compose file: enter the two above, engine OpenAI, key `EMPTY`, speech-to-text model `whisper-1`, text-to-speech model `piper`, voice `en_US-lessac-high` (or your `PIPER_VOICE`).
 
 Test: click the microphone icon in a chat, speak a sentence, release — the transcription should appear in the input box within 2–3 seconds.
 
@@ -118,20 +102,22 @@ Test: click the microphone icon in a chat, speak a sentence, release — the tra
 
 ## Step 6 — Test Realtime Transcription (WebSocket)
 
-`scripts/whisper-realtime.py` streams microphone audio to Whisper over WebSocket and prints live transcription.
+`scripts/whisper-realtime.py` streams microphone audio to Whisper over WebSocket (`/v1/audio/transcriptions`) and prints the words as Whisper sends them.
 
-Run from the workstation (requires PyAudio):
+Run it on the machine that has the microphone. Port 9099 is loopback only on the workstation, so open a tunnel first and leave it running:
 ```bash
-ssh kasemo@10.10.10.2 "pip3 install -q pyaudio websockets"
-ssh kasemo@10.10.10.2 "python3 ~/ai-workstation/scripts/whisper-realtime.py"
+ssh -N -L 9099:127.0.0.1:9099 <user>@<workstation>
 ```
 
-Or run from a local machine that can reach the workstation — the WebSocket URL is:
-```
-ws://10.10.10.2:9099/v1/audio/transcriptions/realtime
+Then, in a second terminal in your copy of the repo (Ubuntu or Debian):
+```bash
+sudo apt install -y python3-pyaudio python3-websockets
+python3 scripts/whisper-realtime.py
 ```
 
-Speak into the microphone; transcribed text prints in real time. `Ctrl+C` to stop.
+Start speaking within 5 seconds. Text appears in pieces while you speak. Whisper ends the session by itself after a pause of about 2.5 seconds (not in the first 5 seconds); the script says so and exits, so run it again to continue. `Ctrl+C` stops the microphone and waits for the last words; a second `Ctrl+C` quits without them.
+
+The system's default input is used. `--list-devices` shows the inputs; `--device NUMBER_OR_NAME` picks one.
 
 ---
 
@@ -175,5 +161,6 @@ ssh kasemo@10.10.10.2 "docker logs -f whisper"
 | `CUDA out of memory` in Whisper logs | GPU 0 occupied by another container. Check `nvidia-smi` and switch to a voice-compatible loadout profile |
 | Open WebUI microphone icon does nothing | STT API base must include `/v1` — check the Settings → Audio config |
 | Piper TTS returns empty audio | Voice model not yet downloaded — `docker logs piper` will show download progress |
-| WebSocket realtime disconnects immediately | Model still loading — wait for `curl http://localhost:9099/v1/models` to return successfully |
+| Realtime transcription ends on its own | Whisper ends a session after about 2.5 s without speech (not in the first 5 s). `Nothing was transcribed` means it heard no speech: check the input with `--list-devices` and `--device` |
+| Realtime transcription: `Whisper did not answer within 60s` | Whisper answers only once its model is loaded, and the script waits 60 s; a first download can take longer. Follow `docker logs -f whisper`, then run it again |
 | Piper has no GPU reservation | Correct by design — Piper is CPU-only. TTS is fast enough on CPU; no GPU needed |
