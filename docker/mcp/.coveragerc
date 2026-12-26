@@ -2,8 +2,9 @@
 # .github/workflows/mcp-code-exec.yml. From the repository root, with
 # requirements-ci.txt installed (the workflow lists the test paths):
 #   python -m pytest --cov --cov-config=docker/mcp/.coveragerc <test paths>
-# Not counted: the tests against the built containers (sandbox.py runs only
-# there, so it shows as 0) and the browser server's JavaScript.
+# Not counted: the tests against the built containers and the browser server's
+# JavaScript. The unit tests of sandbox.py fake seccomp, so their coverage of it
+# says nothing about what the kernel refuses; the container tests do that.
 [run]
 branch = True
 source = docker/mcp
@@ -22,4 +23,4 @@ precision = 2
 include_namespace_packages = True
 # The floor, in percent of lines and branches together. CI fails below it.
 # Only ever raise it.
-fail_under = 76.0
+fail_under = 97.0
