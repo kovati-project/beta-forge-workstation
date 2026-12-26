@@ -35,6 +35,16 @@ test('a user is created with its groups and can then be edited', async () => {
   assert.equal((await send(api, 'GET', '/api/admin/users')).body.count, 2);
 });
 
+test('a second edit of a listed user keeps the first', async () => {
+  const api = createMockApi();
+  await send(api, 'PATCH', '/api/admin/users/2', { name: 'G2' });
+  const { body } = await send(api, 'PATCH', '/api/admin/users/2', { is_active: false });
+  assert.deepEqual([body.name, body.is_active], ['G2', false]);
+  // and a user created afterwards gets a pk of its own
+  const made = await send(api, 'POST', '/api/admin/users', { username: 'c', email: 'c@b', password: 'x' });
+  assert.equal(made.body.pk, 3);
+});
+
 test('creating and editing a user refuse as the API does', async () => {
   const api = createMockApi();
   message(await send(api, 'POST', '/api/admin/users', { username: 'a', email: 'a@b' }), 422, 'password: Field required');
@@ -55,6 +65,8 @@ test('rotating all secrets rotates the rotatable ones and skips the rest', async
   assert.equal(body.total, 2);
   assert.deepEqual(body.skipped, [{ key: 'MINIO_ROOT_PASSWORD', reason: 'rotate it in the MinIO console first' }]);
   assert.deepEqual(body.services.map((s) => s.service), body.affects);
+  // POSTGRES_PASSWORD affects the database, which is not recreated
+  assert.deepEqual(body.affects, ['langfuse', 'mcp-filesystem', 'mcp-fetch']);
 });
 
 test('a rollback answers for a service with a previous image, else the API\'s refusal', async () => {
@@ -65,7 +77,13 @@ test('a rollback answers for a service with a previous image, else the API\'s re
   });
   message(await send(api, 'POST', '/api/stack/rollback/nosuch'), 404, 'Service nosuch not found');
   assert.equal((await send(api, 'POST', '/api/stack/rollback/vllm-4gpu')).status, 409);
-  assert.match((await send(api, 'POST', '/api/stack/rollback/searxng')).body.detail.message, /^No previous image is recorded/);
+  message(await send(api, 'POST', '/api/stack/rollback/qdrant'), 409,
+    'qdrant holds a database, so it is not rolled back here.');
+  assert.match((await send(api, 'POST', '/api/stack/rollback/searxng')).body.detail.message,
+    /^No previous image is recorded for searxng \(compose\.webui\.yml:searxng\): /);
+  // no compose file known: none is named
+  assert.match((await send(api, 'POST', '/api/stack/rollback/n8n')).body.detail.message,
+    /^No previous image is recorded for n8n: /);
 });
 
 test('speech is transcribed and synthesized, and refused as the API does', async () => {
@@ -81,16 +99,6 @@ test('speech is transcribed and synthesized, and refused as the API does', async
     /^Whisper unavailable: /);
   const down = createMockApi({ mode: 'unavailable' });
   message(await send(down, 'POST', '/api/voice/transcribe'), 502, 'Whisper unreachable');
-});
-
-test('a file under datasets or outputs can be deleted', async () => {
-  const api = createMockApi();
-  const del = (path) => send(api, 'DELETE', `/api/storage/file?path=${encodeURIComponent(path)}`);
-  assert.deepEqual((await del('/data/datasets/a.jsonl')).body, { status: 'deleted', path: '/data/datasets/a.jsonl' });
-  assert.equal((await del('/data/datasets')).status, 400);
-  assert.equal((await del('/data/datasets/../../etc/passwd')).status, 400);
-  assert.equal((await del('/data/models/vllm/m')).status, 403);
-  assert.equal((await del('/data/checkpoints/run')).status, 403);
 });
 
 test('the setup streams end with the lines the wizard looks for', async () => {

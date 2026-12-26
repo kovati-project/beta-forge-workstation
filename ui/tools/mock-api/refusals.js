@@ -314,15 +314,20 @@ export const RESTART_BUSY = 'a profile switch is in progress; retry when it fini
 // ── stack rollback (api/stack.py _rollback) ─────────────────────────────────
 
 // A service GET /api/stack/images lists with a previous image can be rolled back.
+// Not copied: the API's answers for a lock-step companion and for a service the
+// stack update does not apply; here they are "No previous image".
 export function refuseRollback(service) {
   const row = serviceRow(service);
   if (!row) return error(404, `Service ${service} not found`);
+  if (row.database) return error(409, `${row.container} holds a database, so it is not rolled back here.`);
   if (row.gpu) {
     return error(409, `${row.container} is a GPU/loadout service; the active loadout owns it. Roll back its `
       + 'image on the host, then stop the loadout and activate it again');
   }
   if (d.stackImages().images.some((i) => i.service === service && i.previous_digest)) return null;
-  return error(404, `No previous image is recorded for ${row.container} (${row.compose_file}:${row.container}): `
+  // the mock does not know the compose file of every service
+  const key = row.compose_file ? ` (${row.compose_file}:${row.container})` : '';
+  return error(404, `No previous image is recorded for ${row.container}${key}: `
     + 'POST /api/stack/update has not replaced its image since recording was added');
 }
 
@@ -389,27 +394,6 @@ export function refuseStorageDetail(type, name) {
   if (type === 'postgres') return known('postgres') ? null : error(503, 'Postgres unavailable');
   if (type === 'filesystem') return known('filesystem') ? null : error(404, `Directory not found: ${name}`);
   return error(400, `Unknown type: ${type}`);
-}
-
-// DELETE /api/storage/file?path=: only below datasets/ or outputs/ of /data.
-export function refuseDeleteFile(path) {
-  if (path === null) {
-    const [msg, type] = ['Field required', 'missing'];
-    return reply(422, { detail: { message: `path: ${msg}`, errors: [{ loc: ['query', 'path'], msg, type }] } });
-  }
-  const parts = [];
-  for (const part of (path.startsWith('/') ? path : `/data/${path}`).split('/')) {
-    if (part === '..') parts.pop();
-    else if (part && part !== '.') parts.push(part);
-  }
-  const [data, root, ...rest] = parts;
-  if (data !== 'data') return error(400, 'Path is outside the data directory');
-  if (!rest.length) return error(400, 'Refusing to delete a top-level data directory');
-  const denied = ['models/vllm', 'loadout-manager']
-    .find((entry) => `${[root, ...rest].join('/')}/`.startsWith(`${entry}/`));
-  if (denied) return error(403, `Deleting ${denied} through the API is not allowed`);
-  return ['datasets', 'outputs'].includes(root)
-    ? null : error(403, 'Only files under datasets, outputs can be deleted through the API');
 }
 
 // DELETE /api/vectors/collections/{name}

@@ -131,7 +131,8 @@ function compile(path) {
 function rotateAll() {
   const { secrets } = d.secrets();
   const rotatable = secrets.filter((s) => s.rotatable);
-  const affects = [...new Set(rotatable.flatMap((s) => s.affects))];
+  // a database is never recreated (#233)
+  const affects = [...new Set(rotatable.flatMap((s) => s.affects))].filter((n) => !d.services()[n]?.database);
   return {
     status: 'rotated', total: rotatable.length, rotated: rotatable.map((s) => s.key), failed: [],
     skipped: secrets.filter((s) => !s.rotatable).map((s) => ({ key: s.key, reason: s.note })),
@@ -282,8 +283,6 @@ const ROUTES = [
   ['GET', '/api/storage/list', () => ({ files: [{ name: 'train.jsonl', size: 1288490188, is_dir: false, modified: 1763632800 }], path: '/data/datasets/text/formatted' }),
     () => ({ files: [], path: '/data/datasets/text/formatted' })],
   ['GET', '/api/storage/preview', (r) => ({ path: r.query.get('path'), lines: ['{"text": "hello"}'], total_lines: 1 })],
-  ['DELETE', '/api/storage/file', (r) => no.refuseDeleteFile(r.query.get('path'))
-    ?? { status: 'deleted', path: r.query.get('path') }],
   ['GET', '/api/vectors/collections', () => d.vectorCollections(), () => ({ collections: [] })],
   ['DELETE', '/api/vectors/collections/:name', (r) => no.refuseDeleteCollection(r.params.name)
     ?? { status: 'deleted', collection: r.params.name }],
