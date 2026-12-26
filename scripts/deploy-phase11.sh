@@ -127,7 +127,9 @@ print(json.dumps({k: v for k, v in s.items() if v is not None and k not in drop}
             echo "✓ OpenHands saved settings already use $WANT_MODEL via $WANT_URL"
         fi
     elif [ "${ANSWER##*$'\n'}" = 404 ]; then
-        echo "✓ OpenHands has no saved settings yet; it uses $WANT_MODEL via $WANT_URL"
+        # It starts no conversation without them, and its form offers a cloud model.
+        echo "-  OpenHands has no saved settings yet. Open it and save them once with model $WANT_MODEL"
+        echo "   and base URL $WANT_URL (under Advanced), or save anything and run this again to sync both"
     else
         echo "WARNING: could not read OpenHands' saved settings; they were not synced. Run this again once it answers"
     fi

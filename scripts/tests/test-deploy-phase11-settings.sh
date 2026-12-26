@@ -109,7 +109,8 @@ unset POST_RC
 # OpenHands answers 404 until settings are saved for the first time.
 export GET_RC=22 GET_STATUS=404
 run_phase11 openai/qwen3-coder http://vllm-coder:8000/v1
-if [ "$RC" = 0 ] && [ ! -f "$POSTED" ] && grep -q "has no saved settings yet; it uses openai/qwen3-coder" <<< "$OUT" \
+if [ "$RC" = 0 ] && [ ! -f "$POSTED" ] && grep -q "has no saved settings yet.*save them once with model openai/qwen3-coder" <<< "$OUT" \
+    && grep -q "base URL http://vllm-coder:8000/v1" <<< "$OUT" \
     && ! grep -q "could not read OpenHands" <<< "$OUT"; then
     pass "a fresh install without saved settings gives no warning"
 else
