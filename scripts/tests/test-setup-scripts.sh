@@ -208,8 +208,14 @@ check "exit 0" [ "$RC" -eq 0 ]
 check "writes both files" [ -s "$C" -a -s "$W" ]
 check "uses the default host" grep -qF "http://10.10.10.2:8800" "$C"
 check "points at the stable model endpoint" grep -qF "http://loadout-manager:8801/v1" "$C"
-check "gives no password, only where it is" bash -c 'grep -q "Password: DIFY_DB_PASSWORD from docker/.env" "$1" && ! grep -q "difypassword" "$1"' _ "$C"
+check "gives no password, only where it is" bash -c 'grep -q "Password: N8N_DB_PASSWORD from docker/.env" "$1" && ! grep -q "difypassword" "$1"' _ "$C"
+# n8n is not on Dify's database network, and mounts one shared folder (compose.agentic.yml).
+check "the database is one n8n can reach" bash -c 'grep -q "Host: postgres$" "$1" && ! grep -q "Host: dify-db" "$1"' _ "$C"
+check "...with a user that init.sql creates" grep -q "^CREATE DATABASE n8n OWNER n8n;" "$REPO/configs/postgres/init.sql.template"
+check "n8n mounts the folder the notes name" grep -qF -- "- /data/n8n-files:/files" "$REPO/docker/compose.agentic.yml"
+check "file triggers watch folders n8n has" bash -c 'grep -q "Trigger: Local File Trigger" "$1" && ! grep "Trigger: .*File" "$1" | grep -qv "watch /files/"' _ "$W"
 check "the workflow notes name no fixed model" bash -c 'grep -q kovati-chat "$1" && ! grep -qi qwen "$1"' _ "$W"
+check "training goes through a loadout, not an API that only answers 501" bash -c 'grep -q "POST /activate/training-lora-text" "$1" && ! grep -q "api/training" "$1"' _ "$W"
 N8N_DIRS="$DATA/n8n-credentials $DATA/n8n-workflows"
 run setup-phase08 SUDO_UID= SUDO_GID=
 if [ "$(id -u)" != 0 ]; then

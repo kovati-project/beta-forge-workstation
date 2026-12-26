@@ -54,19 +54,27 @@ Store credential templates here. n8n UI at https://ai.local/n8n/ to add credenti
    - User: kasemo
    - Auth: key-pair or password
 
-4. **PostgreSQL** (for Dify database)
-   - Host: dify-db
+4. **PostgreSQL** (tables for your own workflows; n8n itself uses SQLite)
+   - Host: postgres
    - Port: 5432
-   - User: dify
-   - Password: DIFY_DB_PASSWORD from docker/.env
-   - Database: dify
+   - User: n8n
+   - Password: N8N_DB_PASSWORD from docker/.env
+   - Database: n8n
+
+   Dify's database can't be used here: it is on a network of its own, which n8n is not on.
 EOF
 
 sudo mkdir -p /data/n8n-workflows
 sudo tee /data/n8n-workflows/README.md <<'EOF'
 # n8n Workflow Templates
 
-Reference workflows for common AI workstation tasks:
+Reference workflows for common AI workstation tasks.
+
+**Files:** of the shared folders, n8n sees only /data/n8n-files, as /files. A node can't
+open other paths under /data; reach those with an SSH node (Localhost SSH credential).
+Create the folders used below once, on the workstation:
+
+    sudo install -d -o 1000 -g 1000 /data/n8n-files/{inbox,processed,images}
 
 ## 1. Health Monitor
 Check Loadout Manager every 5 minutes:
@@ -78,9 +86,10 @@ Check Loadout Manager every 5 minutes:
 ## 2. Training Pipeline
 Trigger training job and monitor:
 - Trigger: Webhook (POST /training)
-- Node: Activate Loadout Manager profile
-- Node: Docker Run → Axolotl training
-- Node: Poll for completion (check /data/checkpoints/)
+- Node: HTTP Request → Loadout Manager POST /activate/training-lora-text
+  (stops the running loadout; the axolotl container starts training at once)
+- Node: SSH → docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' axolotl, repeat
+  until it says "exited"; checkpoints are in /data/checkpoints/axolotl
 - Node: Notify via webhook
 
 ## 3. Content Generation
@@ -89,25 +98,25 @@ Text → prompt enhancement → image generation:
 - Node: LLM (Kovati LLM credential, model kovati-chat) → Enhance prompt
 - Node: HTTP Request → ComfyUI API queue
 - Node: Poll ComfyUI /queue → get result
-- Node: Real-ESRGAN upscale
-- Node: Save + return
+  (upscale in the same ComfyUI workflow: "Upscale Image (using Model)")
+- Node: Save under /files + return
 
 ## 4. RAG Document Ingestion
 Watch folder → chunk → embed → store:
-- Trigger: File (watch /data/documents/inbox/)
-- Node: PDFParser → extract text
+- Trigger: Local File Trigger (watch /files/inbox)
+- Node: Read/Write Files from Disk → Extract From File → text
 - Node: Chunk node (1000 token chunks)
 - Node: Embeddings (Embeddings credential, model nomic-embed-text)
-- Node: Qdrant → upsert embeddings
-- Node: Move file to /data/documents/processed/
+- Node: Qdrant Vector Store (http://qdrant:6333) → insert
+- Node: Execute Command → mv the file to /files/processed
 
 ## 5. Dataset Curation
 Filter quality → tag → move to training:
-- Trigger: File (watch /data/datasets/raw/)
-- Node: Load image
+- Trigger: Local File Trigger (watch /files/images)
+- Node: Read/Write Files from Disk → load image
 - Node: LLM vision check → quality score
 - Node: IF score > 0.7 → Label Studio auto-tag
-- Node: Move to /data/datasets/formatted/
+- Node: SSH → copy /data/n8n-files/images/<file> to /data/datasets/images/raw/
 - Node: Update training queue
 EOF
 

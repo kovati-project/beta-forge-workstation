@@ -142,10 +142,10 @@ Access at `https://dify.ai.local` (Caddy, Authentik sign-in). Port 3010 is bound
 | Pattern | Trigger | What It Does |
 |---------|---------|--------------|
 | Health Monitor | Cron (5 min) | Poll Loadout Manager `/status`, alert if GPU temp > 85°C |
-| Training Pipeline | Webhook | Activate training profile → run Axolotl → notify on completion |
+| Training Pipeline | Webhook | Activate `training-lora-text` (starts Axolotl) → wait for the container to exit → notify on completion |
 | Content Generation | Webhook | Enhance prompt via `kovati-chat` → queue ComfyUI → upscale → save |
-| RAG Ingestion | File watcher | Watch `/data/documents/inbox/` → chunk → embed → Qdrant upsert |
-| Dataset Curation | File watcher | Quality-score via LLM → auto-tag → move to formatted/ or rejected/ |
+| RAG Ingestion | File watcher | Watch `/files/inbox` (`/data/n8n-files/inbox` on the host) → chunk → embed → Qdrant upsert |
+| Dataset Curation | File watcher | Quality-score via LLM → auto-tag → copy to `/data/datasets/images/raw/` over SSH |
 
 ---
 
