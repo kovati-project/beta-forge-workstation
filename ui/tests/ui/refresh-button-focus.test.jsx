@@ -94,6 +94,8 @@ it.each([
   ['components/Btn.css', '.btn'],
   ['components/OperationsPanel.css', '.btn-action'],
   ['components/BackupsSection.css', '.retry-btn'],
+  ['components/BackupsSection.css', '.delete-btn'],
+  ['components/StackManagementSection.css', '.rollback-btn'],
 ])('%s: a button that does nothing for now looks it', (file, button) => {
   const busy = style(file, `${button}[aria-disabled="true"]`, '1280');
   expect(Number(busy.opacity)).toBeLessThan(1);

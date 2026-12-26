@@ -140,7 +140,7 @@ function BackupSection({ backupConfig, backups, historyError, historyAlert, load
         <Btn
           label={backup.running ? 'Running…' : 'Run Backup Now'}
           onClick={backup.start}
-          disabled={backup.running}
+          busy={backup.running}
           variant="amber"
         />
         <BackupRunOutput running={backup.running} lines={backup.lines} notice={backup.notice} />

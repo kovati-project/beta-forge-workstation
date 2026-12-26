@@ -15,6 +15,7 @@ import { withBase } from '../../utils/basePath';
 import { busyText, errorNotice } from '../../utils/apiErrors';
 import { getServiceUrl } from '../../utils/serviceRegistry';
 import { LiveStatus } from '../LiveStatus';
+import { BusyButton } from '../BusyButton';
 
 // The wizard is outside the Shell, so the handoff has its own /status poll (#399);
 // the one in pages/Setup.jsx only feeds the docker/.env banner.
@@ -94,9 +95,9 @@ function LoadoutHandoff({ profile }) {
       )}
       {!statusError && skipped.map((s) => <p className="detail" key={s.service}>{s.reason}</p>)}
       {canStart && (
-        <button className="btn-secondary" onClick={startProfile} disabled={starting || status?.switching}>
+        <BusyButton className="btn-secondary" onClick={startProfile} busy={starting || Boolean(status?.switching)}>
           {starting ? 'Starting…' : `Start ${profile}`}
-        </button>
+        </BusyButton>
       )}
       <LiveStatus className="step-busy">{startError?.busy}</LiveStatus>
       {startError && !startError.busy && (

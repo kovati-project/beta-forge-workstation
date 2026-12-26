@@ -16,6 +16,7 @@ import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
 import { BackupRunOutput } from './BackupRunOutput';
+import { BusyButton } from './BusyButton';
 import { Unavailable } from './Unavailable';
 import { LiveStatus } from './LiveStatus';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
@@ -226,13 +227,13 @@ export function BackupsSection({ isAppliance }) {
       </div>
 
       {!isAppliance && (
-        <button
+        <BusyButton
           className="run-backup-btn"
           onClick={handleRunBackup}
-          disabled={backingUp}
+          busy={backingUp}
         >
           {backingUp ? '⟳ Backup running...' : 'Run Backup Now'}
-        </button>
+        </BusyButton>
       )}
 
       <BackupRunOutput running={backup.running} lines={backup.lines} notice={backup.notice} />
@@ -271,14 +272,14 @@ export function BackupsSection({ isAppliance }) {
                     {backup.skipped?.length > 0 && <SkippedList items={backup.skipped} />}
                   </td>
                   <td className="actions">
-                    <button
+                    <BusyButton
                       className="delete-btn"
                       onClick={() => handleDeleteBackup(backup)}
-                      disabled={deleting.isBusy(backup.id)}
+                      busy={deleting.isBusy(backup.id)}
                       aria-label={`Delete backup from ${backup.date || backup.id}`}
                     >
                       {deleting.isBusy(backup.id) ? 'Deleting…' : 'Delete'}
-                    </button>
+                    </BusyButton>
                     {/* aria-disabled while a run is on, so Retry keeps focus;
                         handleRunBackup then does nothing */}
                     {backup.status === 'fail' && !isAppliance && (
