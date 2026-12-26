@@ -58,14 +58,28 @@ def _warn_occasionally(what: str, exc: BaseException) -> None:
         logger.warning("%s: %s: %s", what, type(exc).__name__, exc)
 
 
+# NVML error codes (NVML_ERROR_*) an operator acts on differently, in our words.
+# The class name, given with them, tells the others apart.
+_NVML_CAUSES = {
+    4: "no permission to access the GPUs",
+    9: "the NVIDIA driver is not loaded",
+    12: "the NVIDIA driver library was not found",
+    15: "a GPU is lost",
+    16: "a GPU needs a reset",
+    18: "the NVIDIA driver and library versions do not match",
+}
+
+
 def _gpu_unavailable(stage: str, exc: Optional[BaseException] = None,
                      message: Optional[str] = None) -> Dict:
     if message is None:
-        # /status and /health return this without credentials (#434). NVML's own
-        # errors are its fixed strings ("Driver Not Loaded"); any other text can
-        # name paths, so it only goes to the log (the traceback below).
+        # /status and /health return this without credentials (#434): fixed words
+        # and the error's class, never its text, which is in the traceback logged below.
         if isinstance(exc, getattr(pynvml, "NVMLError", ())):
-            message = f"{type(exc).__name__}: {exc}"
+            code = getattr(exc, "value", None)
+            number = "" if code is None else f", NVML code {code}"
+            message = (f"{_NVML_CAUSES.get(code, 'NVIDIA driver error')} "
+                       f"({type(exc).__name__}{number}); see the loadout-manager log")
         else:
             message = f"{type(exc).__name__} (see the loadout-manager log)"
     error = f"{stage}: {message}"[:300]

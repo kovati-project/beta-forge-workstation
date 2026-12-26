@@ -112,7 +112,7 @@ export function statusNoTelemetry() {
     skipped_services: [],
     last_error: null,
     system_mode: 'workstation',
-    gpu_telemetry: { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' },
+    gpu_telemetry: { available: false, error: 'nvmlInit: the NVIDIA driver and library versions do not match (NVMLError_LibRmVersionMismatch, NVML code 18); see the loadout-manager log' },
     gpus: [],
   };
 }
@@ -240,7 +240,7 @@ export function metricsGpu() {
 }
 
 export function metricsGpuNvmlDown() {
-  const out = { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' };
+  const out = { available: false, error: 'nvmlInit: the NVIDIA driver and library versions do not match (NVMLError_LibRmVersionMismatch, NVML code 18); see the loadout-manager log' };
   for (let i = 0; i < 4; i++) {
     out[`GPU${i}`] = { vram_used_gb: null, vram_total_gb: null, utilization: null, temp: null, power_w: null, power_limit_w: null, active: false };
   }
@@ -628,7 +628,7 @@ export const opsHealth = () => ({
   disk_path: '/data', disk_total_gb: 7300, disk_used_gb: 5200, disk_percent: 71.2,
 });
 export const opsHealthDegraded = () => ({
-  status: 'degraded', reasons: ['Docker daemon unavailable: permission denied'], timestamp: '2026-11-29T11:00:00Z',
+  status: 'degraded', reasons: ['Docker daemon unavailable: cannot connect to Docker: permission denied (see the loadout-manager log)'], timestamp: '2026-11-29T11:00:00Z',
   uptime_seconds: null, disk_path: null, disk_total_gb: null, disk_used_gb: null, disk_percent: null,
 });
 export const opsServices = () => ({
@@ -646,7 +646,7 @@ export const opsDiagnostics = () => ({
   diagnostics: [
     { check: 'GPU Memory', status: 'pass', detail: '4 GPU(s) visible, 96.0 GB VRAM total, 61.2 GB in use' },
     { check: 'Docker Daemon', status: 'pass', detail: 'Version 27.3.1' },
-    { check: 'Storage Capacity', status: 'unknown', detail: 'cannot read /data: permission denied' },
+    { check: 'Storage Capacity', status: 'unknown', detail: 'cannot read /data: PermissionError (see the loadout-manager log)' },
   ],
 });
 export const opsRunbook = () => ({

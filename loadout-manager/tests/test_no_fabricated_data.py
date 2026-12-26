@@ -244,7 +244,8 @@ def test_diagnostics_report_what_was_measured(dk, lm):
 def test_diagnostics_fail_when_docker_is_down(dk, lm):
     dk.host.error = dk.host.DockerException("no socket")
     body, checks = _checks(dk)
-    assert checks["Docker Daemon"]["status"] == "fail" and "no socket" in checks["Docker Daemon"]["detail"]
+    assert checks["Docker Daemon"]["status"] == "fail"
+    assert checks["Docker Daemon"]["detail"].startswith("cannot connect to Docker: ")
     assert body["overall"] == "fail"
 
 
@@ -284,7 +285,8 @@ def test_health_is_degraded_when_docker_is_down(dk, monkeypatch):
     dk.host.error = dk.host.DockerException("no socket")
     body = _health(dk)
     assert body["status"] == "degraded"
-    assert any("Docker" in r and "no socket" in r for r in body["reasons"])
+    assert any(r.startswith("Docker daemon unavailable: cannot connect to Docker: ")
+               for r in body["reasons"])
 
 
 def test_health_is_degraded_when_the_disk_is_nearly_full(dk, monkeypatch):
@@ -427,7 +429,8 @@ def test_caddy_is_unknown_when_docker_is_unreachable(dk):
     dk.host.error = dk.host.DockerException("no socket")
     body = _net(dk)
     assert body["caddy_running"] is None and body["caddy_status"] == "unknown"
-    assert "no socket" in body["caddy_reason"]
+    assert body["caddy_reason"] == ("cannot connect to Docker: DockerException; "
+                                    "see the loadout-manager log")
 
 
 def test_wireguard_is_unknown_when_wg_cannot_run(dk):

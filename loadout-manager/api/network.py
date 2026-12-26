@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 from . import access as api_access
 from . import runtime
 from . import secrets as secrets_api  # owns ENV_FILE; _run for subprocesses
+from .log_limit import warn_occasionally
 
 router = APIRouter()
 
@@ -79,7 +80,9 @@ async def _caddy_state() -> Dict:
     try:
         states = await runtime.container_states()
     except runtime.DockerUnavailable as e:
-        return {"running": None, "status": "unknown", "reason": str(e)}
+        warn_occasionally(logger, "Network status: Docker unavailable: %s", e)
+        return {"running": None, "status": "unknown",
+                "reason": f"{e.answer}; see the loadout-manager log"}
     st = states.get("caddy")
     if st is None:
         return {"running": False, "status": runtime.NOT_DEPLOYED, "reason": None}

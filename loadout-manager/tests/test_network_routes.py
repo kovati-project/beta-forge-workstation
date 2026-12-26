@@ -150,7 +150,9 @@ def test_caddy_not_deployed_means_no_routes(dk):
 def test_docker_down_means_routes_unknown(dk):
     dk.host.error = dk.host.DockerException("socket gone")
     body = _net(dk)
-    assert body["routes_available"] is False and "socket gone" in body["routes_reason"]
+    assert body["routes_available"] is False
+    assert body["routes_reason"] == f"cannot tell whether caddy is running: {body['caddy_reason']}"
+    assert "socket gone" not in body["routes_reason"]
 
 
 def test_admin_api_failure_is_reported_with_its_output(dk):

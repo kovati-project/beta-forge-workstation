@@ -163,19 +163,32 @@ def test_telemetry_error_keeps_the_stage_not_the_text(lm, caplog, where, stage):
     assert SECRET in caplog.text
 
 
-def test_nvml_own_error_strings_are_kept(lm, monkeypatch):
-    """NVML's errors are its fixed vocabulary and say what to repair."""
+# NVML code, class name as pynvml has it, what is said. 31 has no class of its own.
+NVML_ERRORS = [
+    (12, "NVMLError_LibraryNotFound", "the NVIDIA driver library was not found"),
+    (9, "NVMLError_DriverNotLoaded", "the NVIDIA driver is not loaded"),
+    (18, "NVMLError_LibRmVersionMismatch", "the NVIDIA driver and library versions do not match"),
+    (999, "NVMLError_Unknown", "NVIDIA driver error"),
+    (31, "NVMLError", "NVIDIA driver error"),
+]
+
+
+@pytest.mark.parametrize("code,name,cause", NVML_ERRORS, ids=[n[1] + str(n[0]) for n in NVML_ERRORS])
+def test_nvml_errors_are_told_apart_in_fixed_words(lm, monkeypatch, caplog, code, name, cause):
     import pynvml
 
     class NVMLError(Exception):
-        pass
+        def __init__(self, value):
+            super().__init__(SECRET_TEXT)
+            self.value = value
 
-    class NVMLError_DriverNotLoaded(NVMLError):
-        pass
-
+    kind = NVMLError if name == "NVMLError" else type(name, (NVMLError,), {})
     monkeypatch.setattr(pynvml, "NVMLError", NVMLError, raising=False)
-    lm.nvml.init_error = NVMLError_DriverNotLoaded("Driver Not Loaded")
-    assert _telemetry_errors(lm) == ["nvmlInit: NVMLError_DriverNotLoaded: Driver Not Loaded"] * 3
+    lm.nvml.init_error = kind(code)
+    with caplog.at_level(logging.ERROR, logger="api.gpu"):
+        errors = _telemetry_errors(lm)
+    assert errors == [f"nvmlInit: {cause} ({name}, NVML code {code}); {SEE_LOG}"] * 3
+    assert SECRET in caplog.text
 
 
 # ── GET /api/training/status ─────────────────────────────────────────────────
