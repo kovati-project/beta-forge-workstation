@@ -4,6 +4,11 @@
 
 ---
 
+> **Design spec, not the current API** (checked 2026-12-25):
+> GPU history is `/api/metrics/gpu/history` and the trace filters are
+> `start_date` and `min_latency`.
+> See [Routes as built](10-backend-api.md#routes-as-built).
+
 ## 1. Purpose
 
 The Monitor panel is the operator's observability hub. It aggregates data from four separate sources (pynvml, Prometheus, Langfuse, Docker) into a unified interface. The alert badge on the sidebar nav item is driven by live Prometheus alerts — the Monitor panel is where the operator goes to diagnose and resolve them.
