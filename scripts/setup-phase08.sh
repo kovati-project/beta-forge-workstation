@@ -87,22 +87,30 @@ Check Loadout Manager every 5 minutes:
 Trigger training job and monitor:
 - Trigger: Webhook (POST /training)
 - Node: HTTP Request → Loadout Manager POST /activate/training-lora-text
-  (stops the running loadout; the axolotl container starts training at once)
-- Node: SSH → docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' axolotl, repeat
-  until it says "exited"; checkpoints are in /data/checkpoints/axolotl
+  (stops the running loadout; the axolotl container starts training by itself)
+- Node: HTTP Request → GET /status, repeat until "switching" is false
+- Node: IF → "active_profile" is training-lora-text and "last_error" is null; if not,
+  the switch failed: notify and stop. Don't look at the container before this: it can
+  still be the one of an earlier run
+- Node: SSH → docker ps -aq --filter name=^axolotl$ --filter status=exited, repeat
+  until it prints an ID
+- Node: SSH → docker wait axolotl: prints the exit code, 0 = training succeeded.
+  Checkpoints are in /data/checkpoints/axolotl
 - Node: Notify via webhook
 
 ## 3. Content Generation
-Text → prompt enhancement → image generation:
+Text → prompt enhancement → image generation. Works only while the loadout
+image-studio is active: it runs ComfyUI and a chat model.
 - Trigger: Webhook (POST /generate)
 - Node: LLM (Kovati LLM credential, model kovati-chat) → Enhance prompt
-- Node: HTTP Request → ComfyUI API queue
-- Node: Poll ComfyUI /queue → get result
+- Node: HTTP Request → ComfyUI POST http://comfyui:8188/prompt → "prompt_id"
+- Node: HTTP Request → poll /history/<prompt_id> until it lists outputs, then GET /view
   (upscale in the same ComfyUI workflow: "Upscale Image (using Model)")
 - Node: Save under /files + return
 
 ## 4. RAG Document Ingestion
-Watch folder → chunk → embed → store:
+Watch folder → chunk → embed → store. Embeddings work only while the active loadout
+runs vllm-embed, as the default inference-4gpu does.
 - Trigger: Local File Trigger (watch /files/inbox)
 - Node: Read/Write Files from Disk → Extract From File → text
 - Node: Chunk node (1000 token chunks)
@@ -111,13 +119,15 @@ Watch folder → chunk → embed → store:
 - Node: Execute Command → mv the file to /files/processed
 
 ## 5. Dataset Curation
-Filter quality → tag → move to training:
+Filter quality → tag → copy to the training images:
 - Trigger: Local File Trigger (watch /files/images)
 - Node: Read/Write Files from Disk → load image
-- Node: LLM vision check → quality score
-- Node: IF score > 0.7 → Label Studio auto-tag
+- Node: Quality check → score. kovati-chat can't do this: it takes no images. Use a
+  vision model of your own, or a rule such as a minimum size
+- Node: IF score > 0.7 → continue
 - Node: SSH → copy /data/n8n-files/images/<file> to /data/datasets/images/raw/
-- Node: Update training queue
+- Tag the images in Label Studio. A loadout switch stops it; training-lora-image
+  starts it again
 EOF
 
 # The invoking user owns them, also under `sudo bash ...`. As plain root there is

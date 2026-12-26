@@ -215,7 +215,12 @@ check "...with a user that init.sql creates" grep -q "^CREATE DATABASE n8n OWNER
 check "n8n mounts the folder the notes name" grep -qF -- "- /data/n8n-files:/files" "$REPO/docker/compose.agentic.yml"
 check "file triggers watch folders n8n has" bash -c 'grep -q "Trigger: Local File Trigger" "$1" && ! grep "Trigger: .*File" "$1" | grep -qv "watch /files/"' _ "$W"
 check "the workflow notes name no fixed model" bash -c 'grep -q kovati-chat "$1" && ! grep -qi qwen "$1"' _ "$W"
-check "training goes through a loadout, not an API that only answers 501" bash -c 'grep -q "POST /activate/training-lora-text" "$1" && ! grep -q "api/training" "$1"' _ "$W"
+check "training goes through a loadout" grep -q "POST /activate/training-lora-text" "$W"
+check "...that exists" grep -q "^  training-lora-text:" "$REPO/loadout-manager/profiles.yaml"
+check "...and looks at the container only after the switch" bash -c '[ "$(grep -n "\"switching\" is false" "$1" | cut -d: -f1)" -lt "$(grep -n "status=exited" "$1" | cut -d: -f1)" ]' _ "$W"
+check "no step uses what the stack doesn't have" bash -c '! grep -E "Docker Run|Real-ESRGAN|LLM vision|training queue|/data/documents" "$1"' _ "$W"
+# Text in double braces is an expression to n8n when it is pasted into a node.
+check "no command has double braces" bash -c '! grep -F "{{" "$1"' _ "$W"
 N8N_DIRS="$DATA/n8n-credentials $DATA/n8n-workflows"
 run setup-phase08 SUDO_UID= SUDO_GID=
 if [ "$(id -u)" != 0 ]; then

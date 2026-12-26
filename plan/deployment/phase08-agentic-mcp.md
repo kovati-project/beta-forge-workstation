@@ -118,7 +118,7 @@ Once registered, select the MCP pipe as a model in chat to give the agent tool a
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase08.sh"
 ```
 
-Manual checks are listed at the end. Its `n8n data volume mounted` check still looks for a volume named `n8n-data`, while n8n now mounts `/data/n8n`.
+Manual checks are listed at the end.
 
 ---
 
@@ -142,10 +142,10 @@ Access at `https://dify.ai.local` (Caddy, Authentik sign-in). Port 3010 is bound
 | Pattern | Trigger | What It Does |
 |---------|---------|--------------|
 | Health Monitor | Cron (5 min) | Poll Loadout Manager `/status`, alert if GPU temp > 85°C |
-| Training Pipeline | Webhook | Activate `training-lora-text` (starts Axolotl) → wait for the container to exit → notify on completion |
-| Content Generation | Webhook | Enhance prompt via `kovati-chat` → queue ComfyUI → upscale → save |
+| Training Pipeline | Webhook | Activate `training-lora-text` (starts Axolotl) → wait until the switch is done, then until the container exits → notify with its exit code |
+| Content Generation | Webhook | While `image-studio` is active: enhance prompt via `kovati-chat` → queue ComfyUI (upscale there) → save |
 | RAG Ingestion | File watcher | Watch `/files/inbox` (`/data/n8n-files/inbox` on the host) → chunk → embed → Qdrant upsert |
-| Dataset Curation | File watcher | Quality-score via LLM → auto-tag → copy to `/data/datasets/images/raw/` over SSH |
+| Dataset Curation | File watcher | Quality check (not `kovati-chat`, it takes no images) → copy to `/data/datasets/images/raw/` over SSH → tag in Label Studio |
 
 ---
 
