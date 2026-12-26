@@ -1682,7 +1682,7 @@ tests:
               summary: "Container axolotl ran out of memory"
               description: "The kernel killed a process of axolotl for lack of memory in the last 15 minutes"
               runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
-      - eval_time: 25m
+      - eval_time: 24m
         alertname: ContainerOOMKilled
         exp_alerts:
           - exp_labels:
@@ -1693,7 +1693,7 @@ tests:
               summary: "Container axolotl ran out of memory"
               description: "The kernel killed a process of axolotl for lack of memory in the last 15 minutes"
               runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
-      - eval_time: 26m
+      - eval_time: 25m
         alertname: ContainerOOMKilled
         exp_alerts: []
 
