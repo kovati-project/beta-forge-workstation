@@ -68,17 +68,17 @@ Grafana is pre-provisioned with Prometheus as the default datasource. Verify: **
 
 ---
 
-## Step 5 — Import Official Dashboards
+## Step 5 — Open the Dashboards
 
-In Grafana: **Dashboards → Import → Enter ID**
+Three dashboards are already there, in **Dashboards → Kovati**. Grafana loads them from `configs/grafana/provisioning/dashboards/json/`; change them there, not in the browser.
 
-| Dashboard ID | Name | What it shows |
-| ------------ | ---- | -------------- |
-| 12239 | NVIDIA DCGM Exporter Dashboard | Per-GPU utilisation, memory, temperature, NVLink bandwidth |
-| 1860 | Node Exporter Full | CPU, RAM, disk I/O, network per host |
-| 893 | Docker Container Stats | Per-container CPU, memory, network via cAdvisor |
+| Name | What it shows |
+| ---- | ------------- |
+| NVIDIA DCGM Exporter Dashboard | Per-GPU figures from the DCGM exporter |
+| Node Exporter Full | CPU, RAM, disk I/O and network of the host |
+| vLLM | Queue, tokens per second, latency and KV cache per vLLM server ([metrics.md](../../docs/runbooks/metrics.md#vllm-dashboard)) |
 
-For each import: set the Prometheus datasource to the provisioned `Prometheus` instance.
+Optional, for CPU, memory and network per container: **Dashboards → Import**, ID 893 (Docker Container Stats), with the `Prometheus` data source.
 
 ---
 
@@ -86,7 +86,7 @@ For each import: set the Prometheus datasource to the provisioned `Prometheus` i
 
 In Prometheus: **Status → Targets** (`https://ai.local/prometheus/targets`; port 9091 is loopback only)
 
-The jobs are listed in `configs/prometheus/prometheus.yml`: Prometheus, DCGM, Node Exporter (`host.docker.internal:9100`), cAdvisor, Loadout Manager and one per vLLM server. A vLLM target is `DOWN` while the active loadout does not run that server; there is no Ollama target. Alertmanager is where Prometheus sends alerts, not a scrape target.
+The jobs are listed in `configs/prometheus/prometheus.yml`: Prometheus, DCGM, Node Exporter (`host.docker.internal:9100`), cAdvisor, Loadout Manager, Qdrant, Caddy and one per vLLM server. A vLLM target is `DOWN` while the active loadout does not run that server. Caddy has no target until phase 13 has started it. MinIO is optional and needs a token: see `configs/prometheus/optional/minio.yml`. There is no Ollama target. Alertmanager is where Prometheus sends alerts, not a scrape target.
 
 If any show `DOWN`, check `docker logs <container>` for that service.
 

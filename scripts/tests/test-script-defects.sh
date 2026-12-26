@@ -22,6 +22,9 @@
 #   install-nvidia.sh     under set -e; a refusal changes nothing
 #   remove_orphan         refuses a running container, removes a stopped one (#169)
 #   runbook step 6        renders init.sql and searxng before the first `up`
+#   setup-minio-buckets.sh  password kept out of argv (#407); outputs expiry: its own
+#                         rule is changed, not doubled, the operator's rules are
+#                         left alone, --check changes nothing
 #
 # (start-all.sh, update.sh, deploy-phase03.sh and deploy-phase07.sh are covered
 # in test-gpu-safe-start.sh, which has the stubs for them.)
@@ -1358,7 +1361,7 @@ done
 
 # ══ MinIO password stays out of argv (#407) ═══════════════════════════════════
 echo "setup-minio-buckets.sh / sync-checkpoints.sh"
-# A docker that runs the in-container script for real, and an mc that records its
+# A docker that runs the in-container commands for real, and an mc that records its
 # arguments and, for `alias set`, what it got on stdin.
 MSTUB="$WORK/minio-bin"
 mkdir -p "$MSTUB"
@@ -1368,22 +1371,79 @@ echo "docker $*" >> "$STUB_DOCKER_LOG"
 case "$1" in
   inspect) echo true ;;
   exec)
-    while [ "$1" != sh ]; do shift; done
+    shift
+    while [ "$1" = -e ]; do shift 2; done
+    shift   # the container
     exec "$@" ;;
 esac
 EOF
 cat > "$MSTUB/mc" <<'EOF'
-#!/usr/bin/env bash
-echo "mc $*" >> "$STUB_DOCKER_LOG"
-case "$1 $2" in
-  "alias set") cat > "$WORK/mc.stdin" ;;
-  "alias ls") exit 1 ;;
-  "ilm rule") echo '{"Expiration":{"Days":90}}' ;;
-esac
-exit 0
+#!/usr/bin/env python3
+# mc as far as these scripts use it. The lifecycle rules of local/outputs are
+# $WORK/rules.json; answers and errors are shaped like the pinned mc release's.
+# STUB_MC_FAIL="ls add edit rm": those rule commands are refused.
+# STUB_MC_LS: print this as the answer of `ilm rule ls`, whatever it is.
+# STUB_MC_NO_BUCKET="a b": those buckets are missing and cannot be made.
+import json, os, sys
+
+args = sys.argv[1:]
+work = os.environ["WORK"]
+with open(os.environ["STUB_DOCKER_LOG"], "a") as log:
+    log.write("mc " + " ".join(args) + "\n")
+
+
+def error(code, message):
+    cause = {"message": message, "error": {"Code": code}}
+    print(json.dumps({"status": "error", "error": {"message": "Unable to do that", "cause": cause}},
+                     separators=(",", ":")))
+    sys.exit(1)
+
+
+if args[:2] == ["alias", "set"]:
+    with open(work + "/mc.stdin", "w") as f:
+        f.write(sys.stdin.read())
+elif args[:2] == ["alias", "ls"]:
+    sys.exit(1)
+elif args[0] in ("ls", "mb"):
+    sys.exit(args[-1].rpartition("/")[2] in os.environ.get("STUB_MC_NO_BUCKET", "").split())
+elif args[:2] == ["ilm", "rule"]:
+    verb, target = args[2], args[-1]
+    opts = dict(zip(args[3:-1:2], args[4:-1:2]))
+    path = work + "/rules.json"
+    rules = []
+    if os.path.exists(path):
+        with open(path) as f:
+            rules = json.load(f)
+    if verb in os.environ.get("STUB_MC_FAIL", "").split():
+        error("AccessDenied", "Access Denied.")
+    if target != "local/outputs":
+        error("NoSuchBucket", "unexpected target " + target)
+    if verb == "ls":
+        if "STUB_MC_LS" in os.environ:
+            print(os.environ["STUB_MC_LS"])
+            sys.exit(0)
+        if not rules:
+            error("NoSuchLifecycleConfiguration", "The lifecycle configuration does not exist")
+        print(json.dumps({"status": "success", "target": target, "config": {"Rules": rules}},
+                         separators=(",", ":")))
+        sys.exit(0)
+    if verb == "add":
+        rules.append({"Expiration": {"Days": int(opts["--expire-days"])},
+                      "ID": "nnnnnnnnnnnnnnnnnn%02d" % len(rules), "Status": "Enabled"})
+    else:
+        found = [r for r in rules if r["ID"] == opts["--id"]]
+        if not found:
+            error("", "Unable to find rule id")
+        if verb == "edit":
+            found[0]["Expiration"]["Days"] = int(opts["--expire-days"])
+        else:
+            rules.remove(found[0])
+    with open(path, "w") as f:
+        json.dump(rules, f)
 EOF
 chmod +x "$MSTUB"/*
 cp "$REAL_ROOT"/scripts/{setup-minio-buckets,sync-checkpoints}.sh "$REPO/scripts/"
+rm -f "$WORK/rules.json"
 PW='p@ss:w0rd/ "q" $x `y` \n %20'
 for s in setup-minio-buckets.sh sync-checkpoints.sh; do
     : > "$WORK/mc.stdin"
@@ -1401,6 +1461,222 @@ for s in setup-minio-buckets.sh sync-checkpoints.sh; do
 done
 : > "$REPO/docker/.env"
 
+# ══ outputs expiry: one rule of the script's own, the operator's left alone ════
+echo "setup-minio-buckets.sh: outputs expiry"
+unset OUTPUTS_EXPIRY_DAYS
+echo "MINIO_ROOT_PASSWORD=stub-pw" > "$REPO/docker/.env"
+# own <days> <n> [status]: a rule as this script adds it
+own() { printf '{"Expiration":{"Days":%d},"ID":"cu0000000000000000%02d","Status":"%s"}' "$1" "$2" "${3:-Enabled}"; }
+NEW90='{"Expiration":{"Days":90},"ID":"nnnnnnnnnnnnnnnnnn00","Status":"Enabled"}'
+TMP90='{"Expiration":{"Days":90},"ID":"cu000000000000000050","Filter":{"Prefix":"tmp/"},"Status":"Enabled"}'
+TAGS7='{"Expiration":{"Days":7},"ID":"cu000000000000000051","Filter":{"And":{"Tags":[{"Key":"k","Value":"v"},{"Key":"a","Value":"b"}]}},"Status":"Enabled"}'
+BIG12='{"Expiration":{"Days":12},"ID":"cu000000000000000052","Filter":{"ObjectSizeGreaterThan":1048576},"Status":"Enabled"}'
+OLDP='{"Expiration":{"Days":5},"ID":"cu000000000000000053","Prefix":"old/","Status":"Enabled"}'
+MORE400='{"Expiration":{"Days":400},"ID":"cu000000000000000054","NoncurrentVersionExpiration":{"NoncurrentDays":5},"Status":"Enabled"}'
+NAMED365='{"Expiration":{"Days":365},"ID":"keep-a-year","Status":"Enabled"}'
+NAMED20='{"Expiration":{"Days":20},"ID":"short-by-hand","Status":"Enabled"}'
+seed() { local IFS=,; echo "[$*]" > "$WORK/rules.json"; }
+rules_are() {
+    local IFS=,
+    python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.loads(sys.argv[2]))' \
+        "$WORK/rules.json" "[$*]"
+}
+no_rule_change() { ! grep -Eq '^mc ilm rule (add|edit|rm) ' "$STUB_DOCKER_LOG"; }
+expiry() { run_in "$REPO" '' setup-minio-buckets.sh "PATH=$MSTUB:$PATH" "$@"; }
+
+rm -f "$WORK/rules.json"
+expiry --check
+check "no rule, --check: exit 1"                              rc_is 1
+check "...says it is missing"                                out_has 'MISSING +outputs expiry 90 days'
+check "...changes nothing"                                   no_rule_change
+expiry
+check "no rule: one is added"                                rc_is 0
+check "...of 90 days"                                        rules_are "$NEW90"
+expiry
+check "again: exit 0, nothing changed"                       rc_is 0
+check "...no rule command but the listing"                   no_rule_change
+
+seed "$(own 90 1)"
+expiry OUTPUTS_EXPIRY_DAYS=30 --check
+check "another period, --check: exit 1"                      rc_is 1
+check "...reports the period found"                          out_has 'DIFFERS +outputs expiry: wanted 30 days, found 90$'
+check "...changes nothing"                                   no_rule_change
+expiry OUTPUTS_EXPIRY_DAYS=30
+check "another period: exit 0"                               rc_is 0
+check "...the rule is changed, not doubled"                  rules_are "$(own 30 1)"
+check "...by editing it in place"                            bash -c '! grep -Eq "^mc ilm rule (add|rm) " "$0"' "$STUB_DOCKER_LOG"
+expiry OUTPUTS_EXPIRY_DAYS=30 --check
+check "...and --check is satisfied"                          rc_is 0
+
+seed "$(own 90 1)" "$(own 30 2)"
+expiry OUTPUTS_EXPIRY_DAYS=30 --check
+check "two rules of its own, --check: exit 1, both periods"  out_has 'found 90 30$'
+check "...exit 1"                                            rc_is 1
+expiry OUTPUTS_EXPIRY_DAYS=30
+check "two rules of its own: the other one is removed"       rules_are "$(own 30 2)"
+check "...exit 0"                                            rc_is 0
+seed "$(own 30 1)" "$(own 90 2)"
+expiry OUTPUTS_EXPIRY_DAYS=45
+check "neither has the period: one is edited, one removed"   rules_are "$(own 45 1)"
+
+# A period chosen earlier survives a deploy, which sets no OUTPUTS_EXPIRY_DAYS.
+for days in 30 365; do
+    seed "$(own "$days" 1)"
+    expiry
+    check "unset, $days days there: exit 0"                  rc_is 0
+    check "...kept, and said so"                             out_has "kept +outputs expiry $days days, not the default 90"
+    check "...nothing changed"                               no_rule_change
+    expiry --check
+    check "...--check: exit 0, reports $days"                bash -c '[ "$RC" = 0 ] && grep -q "expiry '"$days"' days" "$WORK/out"'
+done
+seed "$(own 90 1)" "$(own 30 2)"
+expiry
+check "unset, two rules: says the shortest wins"             out_has '2 expiry rules \(days: 90 30\); the shortest wins'
+check "...nothing changed"                                   no_rule_change
+seed "$NAMED365"
+expiry
+check "unset, a rule with a name of its own: none added beside it" no_rule_change
+seed "$NAMED20" "$(own 90 1)"
+expiry
+check "unset, a shorter rule of the operator's: says whose it is" out_has 'expiry 20 days, from a rule this script did not add'
+check "...nothing changed"                                   no_rule_change
+seed "$(own 90 1 Disabled)"
+expiry
+check "unset, disabled rule: stays off"                      no_rule_change
+check "...and says so"                                       out_has 'outputs expiry is off'
+
+# The operator's rules stay as they are, whatever is asked for.
+OTHERS=("$TMP90" "$TAGS7" "$BIG12" "$OLDP" "$MORE400" "$NAMED365" "$(own 15 9 Disabled)")
+seed "${OTHERS[@]}" "$(own 90 1)"
+expiry OUTPUTS_EXPIRY_DAYS=30
+check "operator's rules beside its own: exit 0"              rc_is 0
+check "...only its own is changed"                           rules_are "${OTHERS[@]}" "$(own 30 1)"
+check "...every rule command is for outputs"                 bash -c '! grep "^mc ilm" "$0" | grep -qv " local/outputs$"' "$STUB_DOCKER_LOG"
+seed "$TMP90" "$TAGS7" "$OLDP"
+expiry
+check "rules for a prefix or tags are not the expiry of outputs" rules_are "$TMP90" "$TAGS7" "$OLDP" \
+    '{"Expiration":{"Days":90},"ID":"nnnnnnnnnnnnnnnnnn03","Status":"Enabled"}'
+seed "$NAMED20"
+expiry OUTPUTS_EXPIRY_DAYS=90
+check "a shorter rule of the operator's: its own is added"   rules_are "$NAMED20" \
+    '{"Expiration":{"Days":90},"ID":"nnnnnnnnnnnnnnnnnn01","Status":"Enabled"}'
+check "...and the shorter one is pointed out"                out_has 'another rule, not added by this script, expires outputs after 20 days'
+seed "$NAMED365"
+expiry OUTPUTS_EXPIRY_DAYS=365
+check "the operator already has the period asked: nothing added" no_rule_change
+check "...exit 0"                                            rc_is 0
+
+# A failure part way never leaves outputs without its rules.
+seed "$(own 90 1)" "$(own 60 2)"
+expiry OUTPUTS_EXPIRY_DAYS=30 STUB_MC_FAIL=edit
+check "edit refused: exit 1"                                 rc_is 1
+check "...says so"                                           err_has 'FAILED +changing outputs expiry from 90 to 30 days'
+check "...both rules are still there"                        rules_are "$(own 90 1)" "$(own 60 2)"
+expiry OUTPUTS_EXPIRY_DAYS=30 STUB_MC_FAIL=rm
+check "removal refused: exit 1"                              rc_is 1
+check "...says which rule is left"                           err_has 'FAILED +removing the old 60-day rule'
+check "...the new period is in place"                        rules_are "$(own 30 1)" "$(own 60 2)"
+rm -f "$WORK/rules.json"
+expiry STUB_MC_FAIL=add
+check "add refused: exit 1"                                  rc_is 1
+check "...says so"                                           err_has 'FAILED +outputs expiry rule'
+seed "$(own 30 1)"
+for asked in "" 90; do
+    expiry OUTPUTS_EXPIRY_DAYS=$asked STUB_MC_FAIL=ls
+    check "rules unreadable (asked '$asked'): exit 1"        rc_is 1
+    check "...with mc's reason"                              err_has 'cannot read the lifecycle rules of outputs: Access Denied'
+    check "...nothing changed"                               no_rule_change
+done
+
+# Whole-bucket expiry in other forms: there already, and not the script's.
+DATED='{"Expiration":{"Date":"2099-01-01T00:00:00Z"},"ID":"cu000000000000000060","Status":"Enabled"}'
+ALLV='{"Expiration":{"Days":90,"ExpiredObjectAllVersions":true},"ID":"cu000000000000000061","Status":"Enabled"}'
+MARKER='{"Expiration":{"Days":90,"ExpiredObjectDeleteMarker":true},"ID":"cu000000000000000062","Status":"Enabled"}'
+ALLV300='{"AllVersionsExpiration":{"Days":300},"ID":"cu000000000000000063","Status":"Enabled"}'
+NOEXPIRY='{"ID":"cu000000000000000064","NoncurrentVersionExpiration":{"NoncurrentDays":5},"Status":"Enabled"}'
+MARKERS='{"Expiration":{"ExpiredObjectDeleteMarker":true},"DelMarkerExpiration":{"Days":3},"ID":"cu000000000000000065","Status":"Enabled"}'
+DATEPRE='{"Expiration":{"Date":"2099-01-01T00:00:00Z"},"ID":"cu000000000000000066","Filter":{"Prefix":"tmp/"},"Status":"Enabled"}'
+
+seed "$DATED"
+expiry
+check "a rule by date, unset: exit 0"                        rc_is 0
+check "...no rule in days is added beside it"                no_rule_change
+check "...says what was found"                               out_has 'expires everything in outputs from 2099-01-01'
+check "...and that none was added"                           out_has 'no 90-day rule added'
+expiry --check
+check "...--check: exit 0, says the date"                    bash -c '[ "$RC" = 0 ] && grep -q "from 2099-01-01" "$WORK/out"'
+expiry OUTPUTS_EXPIRY_DAYS=30 --check
+check "a rule by date, variable set, --check: exit 1"        rc_is 1
+check "...the days are missing"                              out_has 'MISSING +outputs expiry 30 days'
+check "...and the date is said"                              out_has 'from 2099-01-01'
+check "...changes nothing"                                   no_rule_change
+expiry OUTPUTS_EXPIRY_DAYS=30
+check "a rule by date, variable set: its own is added"       rules_are "$DATED" \
+    '{"Expiration":{"Days":30},"ID":"nnnnnnnnnnnnnnnnnn01","Status":"Enabled"}'
+expiry OUTPUTS_EXPIRY_DAYS=45
+check "...and changed later, the date rule left"             rules_are "$DATED" \
+    '{"Expiration":{"Days":45},"ID":"nnnnnnnnnnnnnnnnnn01","Status":"Enabled"}'
+seed "$DATED" "$(own 90 1)"
+expiry
+check "a rule by date beside its own, unset: both said"      bash -c 'grep -q "from 2099-01-01" "$WORK/out" && grep -q "ok  *outputs expiry 90 days" "$WORK/out"'
+check "...nothing changed"                                   no_rule_change
+
+for form in "$ALLV" "$MARKER"; do
+    seed "$form" "$(own 60 1)"
+    expiry OUTPUTS_EXPIRY_DAYS=30
+    check "days with another action is not its own: left"    rules_are "$form" "$(own 30 1)"
+done
+seed "$ALLV300"
+expiry
+check "expiry of all versions counts: none added"            no_rule_change
+check "...with its period"                                   out_has 'expiry 300 days, from a rule this script did not add'
+seed "$NOEXPIRY" "$MARKERS" "$DATEPRE"
+expiry
+check "old versions, markers, a prefix by date: not the expiry of outputs" rules_are \
+    "$NOEXPIRY" "$MARKERS" "$DATEPRE" '{"Expiration":{"Days":90},"ID":"nnnnnnnnnnnnnnnnnn03","Status":"Enabled"}'
+
+# --check writes nothing when the variable is set and there is no rule of its own.
+for state in none "$NAMED365"; do
+    rm -f "$WORK/rules.json"
+    [ "$state" = none ] || seed "$state"
+    expiry OUTPUTS_EXPIRY_DAYS=30 --check
+    check "variable set, no rule of its own, --check: exit 1" rc_is 1
+    check "...says it is missing"                            out_has 'MISSING +outputs expiry 30 days'
+    check "...changes nothing"                               no_rule_change
+done
+
+# An answer the script cannot read is not "no rules".
+seed "$(own 30 1)"
+for answer in '' 'not json' '{}' '{"status":"success"}' '{"status":"success","config":{"Rules":null}}' \
+    '{"status":"success","config":{"Rules":[{"Expiration":{"Date":5},"ID":"x","Status":"Enabled"}]}}'; do
+    for asked in "" 90; do
+        expiry OUTPUTS_EXPIRY_DAYS=$asked "STUB_MC_LS=$answer"
+        check "answer '$answer' (asked '$asked'): exit 1"    rc_is 1
+        check "...says it cannot read the rules"             err_has 'cannot read the lifecycle rules of outputs: unexpected answer from mc'
+        check "...nothing changed"                           no_rule_change
+    done
+done
+
+# After a failed bucket step the expiry is looked at only if outputs is there.
+rm -f "$WORK/rules.json"
+for mode in --check ""; do
+    expiry $mode STUB_MC_NO_BUCKET=outputs
+    check "no outputs bucket ($mode): exit 1"                rc_is 1
+    check "...no lifecycle command at all"                   bash -c '! grep -q "^mc ilm" "$0"' "$STUB_DOCKER_LOG"
+    check "...and no word about the expiry"                  bash -c '! grep -q "expiry" "$WORK/out" "$WORK/err"'
+done
+expiry STUB_MC_NO_BUCKET=models
+check "another bucket fails: exit 1"                         rc_is 1
+check "...the expiry on outputs is still set"                rules_are "$NEW90"
+
+for bad in 0 -1 030 1.5 30d ' ' 100000; do
+    expiry "OUTPUTS_EXPIRY_DAYS=$bad"
+    check "OUTPUTS_EXPIRY_DAYS='$bad': exit 2"               rc_is 2
+    check "...before docker is asked anything"               test ! -s "$STUB_DOCKER_LOG"
+done
+rm -f "$WORK/rules.json"
+: > "$REPO/docker/.env"
+
 # ══ storage setup: owner and modes (#407) ═════════════════════════════════════
 echo "setup-storage*.sh"
 # `id` is stubbed so the result does not depend on who runs the tests.
@@ -1411,16 +1687,19 @@ chmod +x "$ISTUB/id"
 for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
     sed "s#/data\([/ \"']\|\$\)#$WORK/data\1#g" "$REAL_ROOT/scripts/$s" > "$REPO/scripts/$s"
 done
-for s in setup-storage.sh setup-storage-phase04.sh; do
+for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" SUDO_UID= SUDO_GID=
     check "$s: exits 0"                                      rc_is 0
     check "$s: chowns to the invoking user"                  log_has '^sudo chown -R 4242:4343 '
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID=1234 SUDO_GID=1235
     check "$s: under sudo, chowns to the user behind it, not root" log_has '^sudo chown -R 1234:1235 '
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID= SUDO_GID=
-    check "$s: as plain root, ownership is left alone"       bash -c '[ "$RC" = 0 ] && ! grep -q "chown" "$STUB_DOCKER_LOG"'
+    check "$s: as plain root, ownership is left alone"       bash -c '[ "$RC" = 0 ] && ! grep "chown" "$STUB_DOCKER_LOG" | grep -qv " 1000:1000 .*/data/n8n "'
 done
 run_in "$REPO" '' setup-storage-phase07.sh "PATH=$ISTUB:$STUB:$PATH"
+check "phase07 storage: n8n belongs to uid 1000 only"        bash -c 'grep "chown.*/n8n" "$STUB_DOCKER_LOG" | grep -qv "^sudo chown -R 1000:1000 "; [ $? = 1 ]'
+check "phase07 storage: n8n does belong to uid 1000"         log_has "^sudo chown -R 1000:1000 $WORK/data/n8n $WORK/data/n8n-files\$"
+check "phase07 storage: the user gets every other folder"    log_has "^sudo chown -R 4242:4343 $WORK/data/datasets $WORK/data/checkpoints $WORK/data/notebooks $WORK/data/models $WORK/data/outputs $WORK/data/audio\$"
 check "phase07 storage: exits 0"                             rc_is 0
 check "phase07 storage: no recursive chmod"                  bash -c '! grep -q "^sudo chmod -R" "$STUB_DOCKER_LOG"'
 check "phase07 storage: the top directories are still 755"   log_has "^sudo chmod 755 .*$WORK/data/models( |\$)"
@@ -1488,6 +1767,8 @@ check "images: unknown option is rejected"                   rc_nonzero
 
 # ══ update-system.sh check (#181) ═════════════════════════════════════════════
 echo "update-system.sh check"
+# With a plain echo a colour variable prints as the text "\033[0;32m".
+check "no script prints colour codes as text"                bash -c '! grep -nE "echo +(-n +)?\"[^\"]*[$][{]?(RED|GREEN|GRN|YELLOW|YLW|BLUE|CYAN|BOLD|NC)\\b" "$1"/scripts/*.sh "$1"/configs/drivers/*.sh' _ "$REAL_ROOT"
 run_in "$WORK/elsewhere" '' update-system.sh check
 check "check: exits 0 when the dry-run pull works"           rc_is 0
 check "check: does not report a failure"                     bash -c '! grep -Eqi "check failed|incomplete" "$0" "$1"' "$WORK/out" "$WORK/err"
@@ -1630,12 +1911,8 @@ check "phase12: Piper down: no 'Setup Complete'"             no_complete
 ph deploy-phase03.sh
 check "phase03: exits 0"                                     rc_is 0
 check "phase03: no pip3 into the system Python"              bash -c '! grep -q "pip3 install" "$WORK/out"'
-hint=$(sed -n 's/^ *\(source ".*hf-hub.sh" && ensure_hf_hub\)$/\1/p' "$WORK/out")
-printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/binph/python3"
-cp "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
-chmod +x "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
-check "phase03: the printed venv command runs"               bash -c '[ -n "$1" ] && PATH="$2:$PATH" bash -c "$1"' _ "$hint" "$WORK/binph"
-rm -f "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+check "phase03: points pair A at the model it downloaded"    out_has 'ln -sfn qwen3.8-27b-fp8 .*/models/vllm/current'
+check "phase03: no manual download (it needs the venv)"      bash -c '! grep -q "huggingface-cli" "$WORK/out"'
 
 sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase04.sh" > "$REPO/scripts/deploy-phase04.sh"
 touch "$REPO/docker/compose.studio.yml"
@@ -1643,8 +1920,12 @@ mkdir -p "$WORK/data/models/comfyui/checkpoints" "$WORK/data/outputs/comfyui"
 ph deploy-phase04.sh
 check "phase04: exits 0"                                     rc_is 0
 check "phase04: sets up hf-hub before any huggingface-cli"   bash -c '[ "$(grep -m1 -E "ensure_hf_hub|huggingface-cli (download|login)" "$0" | grep -c ensure_hf_hub)" = 1 ]' "$WORK/out"
-hint4=$(sed -n 's/^ *\(source ".*hf-hub.sh" && ensure_hf_hub\)$/\1/p' "$WORK/out")
-check "phase04: prints the same venv command as phase 03"    test "$hint4" = "$hint"
+hint=$(sed -n 's/^ *\(source ".*hf-hub.sh" && ensure_hf_hub\)$/\1/p' "$WORK/out")
+printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/binph/python3"
+cp "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+chmod +x "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
+check "phase04: the printed venv command runs"               bash -c '[ -n "$1" ] && PATH="$2:$PATH" bash -c "$1"' _ "$hint" "$WORK/binph"
+rm -f "$WORK/binph/python3" "$WORK/binph/huggingface-cli"
 rm -f "$REPO/docker/.env"
 
 # ══ runbook ═══════════════════════════════════════════════════════════════════

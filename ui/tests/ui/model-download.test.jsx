@@ -46,8 +46,8 @@ describe('Resources > Models download progress and cancel (#361)', () => {
     const box = within(container).getByTestId('download-progress');
     const text = box.textContent.replace(/\s+/g, ' ');
     expect(text).toMatch(/Downloading Qwen\/Qwen3-8B → qwen3-8b/);
-    expect(text).toMatch(/768\.0 MB of 1\.0 GB \(75%\) · 1 of 2 files/);
-    expect(text).toMatch(/model\.safetensors: 768\.0 MB of 1024\.0 MB/);
+    expect(text).toMatch(/768\.0 MiB of 1\.0 GiB \(75%\) · 1 of 2 files/);
+    expect(text).toMatch(/model\.safetensors: 768\.0 MiB of 1024\.0 MiB/);
     const bar = within(box).getByRole('progressbar', { name: /Download progress of Qwen\/Qwen3-8B/ });
     expect(bar.getAttribute('value')).toBe('75');
     expect(bar.getAttribute('max')).toBe('100');
