@@ -51,6 +51,8 @@ log_lacks() { ! grep -Eq -- "$1" "$LOG"; }
 
 # ── stubs ─────────────────────────────────────────────────────────────────────
 # STUB_PS: lines "name working_dir" for `docker ps`; STUB_PS_FAIL=1: it fails.
+# STUB_DIRS: what `docker inspect` answers, lines "/name state directory";
+# STUB_INSPECT_FAIL=1: it fails, as when a container is removed in between.
 BIN="$WORK/bin"
 LOG="$WORK/calls.log"
 mkdir -p "$BIN"
@@ -60,8 +62,12 @@ echo "docker \$*" >> "$LOG"
 case "\$1" in
   ps)
     [ "\${STUB_PS_FAIL:-0}" = 1 ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+    if [ "\$2" = -aq ]; then [ -z "\${STUB_DIRS:-}\${STUB_INSPECT_FAIL:-}" ] || echo 0123abcd; exit 0; fi
     [ -n "\${STUB_PS:-}" ] && printf '%s\n' "\$STUB_PS"
     exit 0 ;;
+  inspect)
+    [ -z "\${STUB_INSPECT_FAIL:-}" ] || { echo "Error: No such container: 0123abcd" >&2; exit 1; }
+    printf '%s\n' "\$STUB_DIRS" ;;
   *) echo "stub docker: unhandled: \$*" >&2; exit 99 ;;
 esac
 EOF
@@ -232,6 +238,56 @@ else
     echo "  skip symlink case (ln -s made no symlink here)"
 fi
 check "no sudo or systemctl"                       log_lacks '^(sudo|systemctl) '
+
+echo "host-consolidate-checkouts.sh: copies that containers use"
+STALE_LIST="$STALE1 $STALE2/"
+fresh feature
+USED="$(printf '%s\n' "/web running $STALE1/configs/web dir" "/web running $STALE1/docker" "/old exited $STALE1" \
+    "/other running $STALE2-new/docker" "/exporter running /" "/ok running $CANON/docker")"
+run STUB_DIRS="$USED" --
+check "report: exits 0"                            rc_is 0
+check "report: lists the copy that is used"        says "$STALE1:"
+check "  by a running container, once"             [ "$(grep -c '^     web (running)$' <<<"$OUT")" -eq 1 ]
+check "  by a stopped one too"                     says "     old (exited)"
+check "  not the copy that isn't"                  lacks "$STALE2/:"
+run STUB_DIRS="$USED" -- --apply
+check "--apply: exits 1"                           rc_is 1
+check "  keeps that copy"                          [ -f "$STALE1/docker/.env" ]
+check "  and says who uses it"                     says "keeping $STALE1: used by old (exited), web (running)"
+check "  makes no archive of it"                   [ -z "$(find "$WORK/home/stale-checkouts" -name 'ai-workstation-project-*')" ]
+check "  removes the other copy"                   [ ! -e "$STALE2" ]
+check "  does not say Done"                        lacks "Done."
+if $HAVE_LINK; then
+    fresh feature
+    ln -s "$STALE1" "$WORK/home/way-in"
+    run STUB_DIRS="/web running $WORK/home/way-in/docker" -- --apply
+    check "a mount through a link: the copy is kept" [ -f "$STALE1/docker/.env" ]
+    STALE_LIST="$LINKED"
+    run STUB_DIRS="/web running $LINKED/docker" -- --apply
+    check "a link that a container uses is kept"   [ -L "$LINKED" ]
+    run STUB_DIRS="/web running $LINK_TARGET/docker" -- --apply
+    check "a container on the link's target: the link can go" [ "$RC" -eq 0 -a ! -L "$LINKED" ]
+fi
+STALE_LIST="$STALE1 $STALE2"
+fresh feature
+run STUB_PS_FAIL=1 -- --apply
+check "docker ps fails: --apply exits 1"           rc_is 1
+check "  says why"                                 says "Cannot tell which copies containers use"
+check "  removes nothing"                          [ -d "$STALE1" -a -d "$STALE2" ]
+run STUB_INSPECT_FAIL=1 -- --apply
+check "docker inspect fails: --apply exits 1"      rc_is 1
+check "  removes nothing"                          [ -d "$STALE1" -a -d "$STALE2" ]
+run STUB_INSPECT_FAIL=1 --
+check "  the report still ends well"               rc_is 0
+OUT=$(cd "$WORK" && env -i HOME="$WORK/home" PATH="$NODOCKER" WORKSTATION_REPO_DIR="$CANON" \
+    STALE_CHECKOUTS="$STALE_LIST" "$(command -v bash)" "$SCRIPT" --apply 2>&1 </dev/null)
+RC=$?
+check "docker missing: --apply exits 1"            rc_is 1
+check "  removes nothing"                          [ -d "$STALE1" -a -d "$STALE2" ]
+STALE_LIST="$WORK/srv"
+run -- --apply
+check "a folder with the canonical checkout in it is skipped" says "$WORK/srv contains the canonical checkout"
+check "  and kept"                                 [ -d "$CANON/.git" ]
 
 echo "host-consolidate-checkouts.sh: a failed archive keeps the copy"
 STALE_LIST="$STALE1 $STALE2"
