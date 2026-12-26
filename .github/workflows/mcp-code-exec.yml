@@ -173,13 +173,13 @@ jobs:
           docker exec mcp-fetch /opt/fetch/bin/python -c "
           import socket
           try:
-              socket.create_connection(('mcp-relay', 3103), 5)
+              socket.create_connection(('mcp-browser-isolated', 3101), 5)
           except PermissionError as e:
               print('refused:', e)
           else:
-              raise SystemExit('the fetch venv reached mcp-relay')"
+              raise SystemExit('the fetch venv reached mcp-browser')"
           # ...that the unguarded proxy venv reaches (so the refusal is the guard's)
-          docker exec mcp-fetch /opt/mcp-proxy/bin/python -c "import socket; socket.create_connection(('mcp-relay', 3103), 5).close()"
+          docker exec mcp-fetch /opt/mcp-proxy/bin/python -c "import socket; socket.create_connection(('mcp-browser-isolated', 3101), 5).close()"
           # and the real fetch tool: internal URL fails, a public page loads
           docker exec -i -e T="$MCP_AUTH_TOKEN" mcp-fetch /opt/mcp-proxy/bin/python - < docker/mcp/fetch/tests/fetch_probe.py
 

@@ -1,7 +1,7 @@
 /*
  * TCP relay in front of mcp-browser and mcp-fetch (#68).
  *
- *   node relay.mjs <listen port>=<host>:<port> [...]
+ *   node relay.mjs --listen=<own name or address> <listen port>=<host>:<port> [...]
  *
  * Both servers are on an internal network that clients are not on. This is the
  * only container on both networks: on ai-workstation it answers to the names
@@ -9,8 +9,13 @@
  * reads none: the bearer token, the Host header and event streams pass through
  * unchanged, and the servers still check them.
  *
- * It only dials the targets on its command line, so a server that is taken over
- * reaches nothing through it but the other server. A target is looked up on
+ * It listens on one address only, the one --listen resolves to: a name it has on
+ * the clients' network and nowhere else. The servers' side cannot connect to it, so
+ * neither server can reach the other through it or use up its connections. There is
+ * no idle limit, because an MCP event stream may be silent for hours; a client that
+ * is gone is noticed by TCP keepalive.
+ *
+ * It only dials the targets on its command line. A target is looked up on
  * every connection: either one may be missing (DISABLED_SERVICES) or be recreated
  * with another address. The client's connection is then reset, and the relay
  * stays up.
@@ -37,6 +42,11 @@ export function parseRoute(text) {
   return valid(port) && valid(targetPort) ? { port, host: m[2], targetPort } : null;
 }
 
+/** "name" from "--listen=name", or null. */
+export function parseListen(text) {
+  return /^--listen=([a-z0-9][a-z0-9.-]*)$/i.exec(text ?? '')?.[1] ?? null;
+}
+
 export function createRelay({ host, targetPort }, { log = console.error } = {}) {
   const target = `${host}:${targetPort}`;
   const reported = new Set();
@@ -44,8 +54,8 @@ export function createRelay({ host, targetPort }, { log = console.error } = {}) 
 
   const server = net.createServer({ allowHalfOpen: true }, (client) => {
     const from = (client.remoteAddress ?? 'unknown').replace(/^::ffff:/, '');
-    // loopback is the healthcheck
-    if (from !== '127.0.0.1' && !reported.has(from) && reported.size < MAX_REPORTED_CLIENTS) {
+    // its own address is the healthcheck
+    if (client.remoteAddress !== client.localAddress && !reported.has(from) && reported.size < MAX_REPORTED_CLIENTS) {
       reported.add(from);
       log(`mcp-relay: client ${from} connected to ${target}`);
     }
@@ -93,7 +103,9 @@ function die(message) {
 }
 
 function main() {
-  const args = process.argv.slice(2);
+  const [first, ...args] = process.argv.slice(2);
+  const listen = parseListen(first);
+  if (!listen) die(`expected --listen=<own name or address> first, got: ${first ?? 'nothing'}`);
   const routes = args.map(parseRoute);
   if (routes.length === 0 || routes.includes(null)) {
     die(`expected <listen port>=<host>:<port> [...], got: ${args.join(' ') || 'nothing'}`);
@@ -102,8 +114,8 @@ function main() {
   for (const route of routes) {
     const server = createRelay(route);
     server.on('error', (err) => die(`port ${route.port}: ${err.message}`));
-    server.listen(route.port, '0.0.0.0', () => {
-      console.error(`mcp-relay: :${route.port} -> ${route.host}:${route.targetPort}`);
+    server.listen(route.port, listen, () => {
+      console.error(`mcp-relay: ${server.address().address}:${route.port} -> ${route.host}:${route.targetPort}`);
     });
   }
   // PID 1 gets no default signal handling.

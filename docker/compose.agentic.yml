@@ -811,14 +811,16 @@ services:
     container_name: mcp-relay
     restart: unless-stopped
     command:
+      # Only on its ai-workstation address: this name exists on that network alone.
+      - --listen=mcp-relay-clients
       - 3101=mcp-browser-isolated:3101
       - 3103=mcp-fetch-isolated:3103
     networks:
       default:
-        aliases: [mcp-browser, mcp-fetch]
+        aliases: [mcp-browser, mcp-fetch, mcp-relay-clients]
       mcp-isolated: {}
     healthcheck:
-      test: ["CMD", "node", "-e", "for (const p of [3101, 3103]) require('net').connect(p, '127.0.0.1').on('connect', function () { this.destroy() }).on('error', () => process.exit(1))"]
+      test: ["CMD", "node", "-e", "for (const p of [3101, 3103]) require('net').connect(p, 'mcp-relay-clients').on('connect', function () { this.destroy() }).on('error', () => process.exit(1))"]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -924,4 +926,5 @@ networks:
     driver_opts:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
   # The internet side of mcp-egress, which is alone on it.
-  mcp-outbound: {}
+  mcp-outbound:
+    enable_ipv6: false

@@ -23,6 +23,16 @@ PHASE13_MCP_NETWORK=mcp-isolated
 # shellcheck disable=SC2034  # read by the test that compares the lists
 PHASE13_OPEN_NETWORKS=(mcp-outbound)
 
+# docker_isolates_gateway: does this Docker know the isolated gateway mode of
+# mcp-isolated (28 and newer)? Without it the host stays reachable from that network,
+# or the network cannot be created. 0 = yes, 1 = too old, 2 = docker did not say.
+docker_isolates_gateway() {
+    local version
+    version=$(docker version --format '{{.Server.Version}}' 2>/dev/null) || return 2
+    [[ "$version" =~ ^([0-9]+)\. ]] || return 2
+    (( 10#${BASH_REMATCH[1]} >= 28 )) || return 1
+}
+
 # network_listed <name> <list>: is exactly this name a line of
 # `docker network ls --format '{{.Name}}'` output? (ai-auth is not ai-auth-backend.)
 network_listed() {

@@ -287,6 +287,15 @@ else
     ISOLATED+=("${DIFY_FOUND[@]}")
     find_mcp_network || check_warn "Network '$PHASE13_MCP_NETWORK' not checked: cannot query docker"
     ISOLATED+=("${MCP_FOUND[@]}")
+    if [ "${#MCP_FOUND[@]}" -gt 0 ]; then
+        _rc=0
+        docker_isolates_gateway || _rc=$?
+        case $_rc in
+            0) check_pass "Docker can keep the host off '$PHASE13_MCP_NETWORK' (28 or newer)" ;;
+            1) check_fail "Docker is older than 28: the host is reachable from '$PHASE13_MCP_NETWORK'" ;;
+            *) check_warn "Docker did not give its version: not known whether '$PHASE13_MCP_NETWORK' keeps the host off" ;;
+        esac
+    fi
     for net in "${ISOLATED[@]}"; do
         case $(network_internal "$net") in
             true)  check_pass "Network '$net' is internal" ;;

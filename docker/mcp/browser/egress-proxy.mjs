@@ -97,7 +97,9 @@ export async function resolveAllowed(host, isBlocked = isBlockedAddress) {
   }
   const blocked = addresses.filter((a) => isBlocked(a));
   if (addresses.length === 0 || blocked.length > 0) {
-    throw new Error(`${host} resolves to a private, loopback or link-local address (${blocked.join(', ')})`);
+    // The addresses are for the log only: whoever asked is not told what a name is here.
+    throw Object.assign(new Error(`${host} resolves to a private, loopback or link-local address`),
+      { detail: ` (${blocked.join(', ')})` });
   }
   return addresses[0];
 }
@@ -197,7 +199,7 @@ export function createEgressProxy({
       if (next) await checkBeforeUpstream(url.hostname, isBlocked);
       else address = await resolveAllowed(url.hostname, isBlocked);
     } catch (err) {
-      refuse(url.host, err.message);
+      refuse(url.host, err.message + (err.detail ?? ''));
       req.resume();
       const body = message(name, err.message);
       res.writeHead(403, { 'content-type': 'text/plain', 'content-length': Buffer.byteLength(body), connection: 'close' });
@@ -233,7 +235,7 @@ export function createEgressProxy({
       if (next) await checkBeforeUpstream(target.host, isBlocked);
       else address = await resolveAllowed(target.host, isBlocked);
     } catch (err) {
-      refuse(req.url, err.message);
+      refuse(req.url, err.message + (err.detail ?? ''));
       client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
     }

@@ -96,6 +96,7 @@ chmod 600 "$REPO/docker/.env"
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 case "$1 ${2:-}" in
+    "version --format") [[ -n "${STUB_VERSION-29.10.2}" ]] || exit 1; echo "${STUB_VERSION-29.10.2}" ;;
     "network ls")
         [[ -z "${STUB_LS_FAIL:-}" ]] || exit 1
         if [[ "$*" == *label=com.docker.compose.network=* ]]; then
@@ -196,6 +197,13 @@ check "...so that passes"                          rc_is 0
 run validate-phase13.sh "$CLEAN ai-agentic_mcp-isolated" STUB_INTERNAL="$INTERNAL ai-agentic_mcp-isolated"
 check "the MCP servers' network is internal: passes" rc_is 0
 check "...and is named"                            says "✓ Network 'ai-agentic_mcp-isolated' is internal"
+for version in 27.5.1 ""; do
+    run validate-phase13.sh "$CLEAN ai-agentic_mcp-isolated" STUB_INTERNAL="$INTERNAL ai-agentic_mcp-isolated" STUB_VERSION="$version"
+    check "...but Docker '$version' cannot isolate it: fails" rc_is 1
+    check "...and says so"                         says '✗ Docker is older than 28 or did not give its version'
+    run validate-phase13.sh "$CLEAN" STUB_VERSION="$version"
+    check "...which does not matter without that network" rc_is 0
+done
 run validate-phase13.sh "$CLEAN ai-agentic_mcp-isolated"
 check "the MCP servers' network is not internal: fails" rc_is 1
 run validate-phase13.sh "$CLEAN"
@@ -236,6 +244,11 @@ check "another compose project name: a non-internal Dify network fails" \
     says "✗ Network 'myproj_dify-backend' is not internal"
 run security-hardening-audit.sh "$CLEAN ai-agentic_mcp-isolated"
 check "a non-internal network of the MCP servers fails" says "✗ Network 'ai-agentic_mcp-isolated' is not internal"
+check "...on a Docker that can isolate it"         says "✓ Docker can keep the host off 'mcp-isolated'"
+run security-hardening-audit.sh "$CLEAN ai-agentic_mcp-isolated" STUB_VERSION=26.1.4
+check "Docker 26 cannot: fails"                    says '✗ Docker is older than 28'
+run security-hardening-audit.sh "$CLEAN ai-agentic_mcp-isolated" STUB_VERSION=
+check "an unknown Docker version is a warning"     says '⊘ Docker did not give its version'
 run security-hardening-audit.sh "$CLEAN"
 check "the next section's heading is printed" says 'Secrets Management:'
 check "the section ends with a blank line"    blank_line_before 'Secrets Management:'

@@ -24,6 +24,7 @@ def test_the_network_has_no_way_out_and_nobody_else_on_it():
     assert net["driver_opts"]["com.docker.network.bridge.gateway_mode_ipv4"] == "isolated"
     members = {n for n in SVCS if "mcp-isolated" in _networks(n)}
     assert members == {*SERVERS, "mcp-relay", "mcp-egress"}
+    assert DOC["networks"]["mcp-outbound"]["enable_ipv6"] is False
     assert {n for n in SVCS if "mcp-outbound" in _networks(n)} == {"mcp-egress"}
 
 
@@ -37,7 +38,9 @@ def test_who_is_on_which_network():
 
 def test_the_relay_takes_the_names_and_dials_each_server_by_its_own_alias():
     relay = _networks("mcp-relay")
-    assert sorted(relay["default"]["aliases"]) == sorted(SERVERS)
+    # It listens on the address of a name it has on the clients' network only.
+    assert sorted(relay["default"]["aliases"]) == sorted([*SERVERS, "mcp-relay-clients"])
+    assert not relay["mcp-isolated"].get("aliases")
     routes = {}
     for name, port in SERVERS.items():
         # On mcp-isolated the plain name means the server, on ai-workstation the
@@ -45,7 +48,10 @@ def test_the_relay_takes_the_names_and_dials_each_server_by_its_own_alias():
         alias = f"{name}-isolated"
         assert _networks(name)["mcp-isolated"]["aliases"] == [alias]
         routes[f"{port}={alias}:{port}"] = name
-    assert sorted(SVCS["mcp-relay"]["command"]) == sorted(routes)
+    listen, *command = SVCS["mcp-relay"]["command"]
+    assert listen == "--listen=mcp-relay-clients"
+    assert sorted(command) == sorted(routes)
+    assert "'mcp-relay-clients'" in SVCS["mcp-relay"]["healthcheck"]["test"][-1]
 
 
 def test_both_servers_send_their_requests_to_the_egress_proxy():

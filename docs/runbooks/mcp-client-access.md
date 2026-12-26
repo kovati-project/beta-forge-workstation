@@ -196,7 +196,8 @@ internet <--(mcp-outbound)-- mcp-egress <--(mcp-isolated)---------+
   do not resolve there either.
 - `mcp-relay` is on `ai-workstation` under the names `mcp-browser` and `mcp-fetch`,
   so URLs and tokens stay the same. It copies bytes and holds no token. If one of
-  the servers is not running, it drops that server's connections.
+  the servers is not running, it drops that server's connections. It listens on its
+  `ai-workstation` address only, so the servers cannot connect to it.
 - `mcp-egress` is the only way out: a proxy that looks up each name itself and
   connects to public addresses only (the code of the browser's filter). It is not on
   `ai-workstation`.
@@ -204,4 +205,8 @@ internet <--(mcp-outbound)-- mcp-egress <--(mcp-isolated)---------+
 Both are started and updated together with the two servers. If they are missing:
 `docker compose -f docker/compose.agentic.yml up -d mcp-browser mcp-fetch`, without
 `--no-deps`. `mcp-isolated` uses Docker's isolated gateway mode, which needs
-**Docker 28 or newer**; on an older one the network cannot be created.
+**Docker 28 or newer**. An older one either refuses to create the network or ignores
+the setting, and the host then stays reachable from it: `deploy-phase08.sh` stops
+there, and `validate-phase13.sh` and `security-hardening-audit.sh` report it. The
+host also needs reverse path filtering, which Ubuntu has on
+(`sysctl net.ipv4.conf.all.rp_filter` prints 1 or 2).

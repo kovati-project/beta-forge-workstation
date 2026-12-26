@@ -40,6 +40,10 @@ const lookup = (name) => dns.lookup(name).then((a) => a.address, () => 'no addre
   // The host does have a link-local IPv6 address on the bridge; no IPv6 here, no way to it.
   const v6 = Object.values(os.networkInterfaces()).flat().filter((i) => !i.internal && i.family === 'IPv6');
   expect('IPv6 addresses', v6.length, v6.length === 0);
+  for (const port of [3101, 3103]) {
+    const got = await dial(`mcp-relay:${port}`);
+    expect(`mcp-relay:${port} from the servers' side`, got, got === 'ECONNREFUSED');
+  }
   for (const name of ['mcp-filesystem', 'example.com']) {
     const got = await lookup(name);
     expect(`lookup of ${name}`, got, got === 'no address');

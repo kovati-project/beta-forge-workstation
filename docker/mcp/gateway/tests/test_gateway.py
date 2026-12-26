@@ -9,6 +9,7 @@ without it). The network itself is checked by isolation_probe.sh in CI.
 import http.client
 import http.server
 import json
+import re
 import shutil
 import socket
 import subprocess
@@ -25,6 +26,7 @@ pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
 MCP = Path(__file__).resolve().parents[2]
 RELAY = MCP / "gateway" / "relay.mjs"
 EGRESS = MCP / "browser" / "egress-proxy.mjs"
+LISTEN = "--listen=127.0.0.1"
 
 
 def _free_port() -> int:
@@ -81,7 +83,7 @@ def relay():
     procs = []
 
     def run(*routes):
-        proc = subprocess.Popen([NODE, str(RELAY), *routes], stderr=subprocess.PIPE, text=True)
+        proc = subprocess.Popen([NODE, str(RELAY), LISTEN, *routes], stderr=subprocess.PIPE, text=True)
         procs.append(proc)
         for route in routes:
             _wait_listening(int(route.split("=")[0]), proc)
@@ -153,11 +155,72 @@ def test_when_one_side_is_gone_so_is_the_other(relay, side):
     assert proc.poll() is None
 
 
-@pytest.mark.parametrize("args", [[], ["3101"], ["3101=host"], ["0=host:1"], ["1=host:70000"], ["1=:2"],
-                                  ["3101=a:1", "3101=b:1"], ["--host=0.0.0.0"]])
+def test_the_relay_listens_on_one_address_only(relay):
+    echo = _Echo()
+    port = _free_port()
+    relay(f"{port}=127.0.0.1:{echo.port}")
+    assert _exchange(port, b"a") == b"A<end>"
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.2", port), 3).close()
+    echo.close()
+
+
+def test_a_port_takes_256_connections_and_the_other_port_still_answers(relay):
+    echo = _Echo()
+    held, other = _free_port(), _free_port()
+    relay(f"{held}=127.0.0.1:{echo.port}", f"{other}=127.0.0.1:{echo.port}")
+    open_ = []
+
+    def answered():
+        s = socket.create_connection(("127.0.0.1", held), 10)
+        open_.append(s)
+        try:
+            s.sendall(b"a")
+            return s.recv(1) == b"A"
+        except ConnectionError:
+            return False
+
+    deadline = time.monotonic() + 10      # the start-up check's connection may still count
+    while not answered() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert sum(answered() for _ in range(270)) == 255
+    assert _exchange(other, b"b") == b"B<end>"
+    for s in open_:
+        s.close()
+    echo.close()
+
+
+@pytest.mark.parametrize("args", [[], [LISTEN], ["3101=host:1"], ["--listen=", "3101=host:1"],
+                                  ["3101=host:1", LISTEN],
+                                  *([LISTEN, *bad] for bad in (
+                                      ["3101"], ["3101=host"], ["0=host:1"], ["1=host:70000"], ["1=:2"],
+                                      ["3101=a:1", "3101=b:1"], ["--host=0.0.0.0"]))])
 def test_the_relay_refuses_a_bad_command_line(args):
     r = subprocess.run([NODE, str(RELAY), *args], capture_output=True, text=True, timeout=30)
     assert r.returncode == 1 and "mcp-relay:" in r.stderr
+
+
+# ── mcp-egress ──────────────────────────────────────────────────────────────
+
+def test_mcp_egress_refuses_internal_targets_and_does_not_name_their_address(tmp_path):
+    for script in (EGRESS, MCP / "gateway" / "egress.mjs"):     # side by side, as in the image
+        shutil.copy(script, tmp_path)
+    port = _free_port()
+    proc = subprocess.Popen([NODE, str(tmp_path / "egress.mjs"), str(port)], stderr=subprocess.PIPE, text=True)
+    try:
+        _wait_listening(port, proc)
+        for host in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "[::1]", "localhost"):
+            status, body = _post(port, f"http://{host}/")
+            assert status == 403 and b"mcp-egress egress policy" in body
+            conn = _tunnel(port, f"{host}:443")
+            with pytest.raises(OSError, match="403"):
+                conn.request("POST", "/", "x")
+            conn.close()
+        assert b"127.0.0.1" not in body and b"::1" not in body   # localhost: only the log says
+    finally:
+        proc.kill()
+    assert re.search(r"refused localhost: .*\((127\.0\.0\.1|::1)", proc.stderr.read())
+    proc.stderr.close()
 
 
 # ── the browser filter, sending on through a second proxy ───────────────────

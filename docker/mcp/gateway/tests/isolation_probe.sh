@@ -42,7 +42,14 @@ echo "the host has no address on $isolated"
 # A service on the host, on every address of it.
 python3 -m http.server "$HOST_PORT" --bind 0.0.0.0 >/dev/null 2>&1 &
 server=$!
-trap 'kill "$server" 2>/dev/null || true' EXIT
+datagrams=$(mktemp)
+python3 -u -c "
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(('0.0.0.0', $HOST_PORT))
+while True: print(s.recv(100).decode())" > "$datagrams" &
+udp=$!
+trap 'kill "$server" "$udp" 2>/dev/null || true; rm -f "$datagrams"' EXIT
 for _ in $(seq 20); do curl -s -o /dev/null "http://127.0.0.1:$HOST_PORT/" && break; sleep 0.5; done
 
 fs="$(address_on mcp-filesystem ai-workstation):3100"
@@ -61,6 +68,37 @@ echo "control: all targets answer a container on ai-workstation"
 TARGETS=$(printf '{"mcp-filesystem": "%s", "the host on ai-workstation": "%s", "the host on its LAN": "%s", "mcp-relay on ai-workstation": "%s", "the internet": "1.1.1.1:443", "cloud metadata": "169.254.169.254:80"}' \
     "$fs" "$gw" "$lan" "$(address_on mcp-relay ai-workstation):3101")
 PROXIED=$(printf '["%s", "%s", "%s", "mcp-filesystem:3100", "mcp-relay:3101", "mcp-egress:3128", "localhost:3128", "169.254.169.254:80"]' "$fs" "$gw" "$lan")
+# A program can name the interface to send on, and then needs no route. Ask for the
+# host's other addresses that way, by TCP and with a datagram.
+send_on_link() { # send_on_link <container> <text>
+    sudo nsenter -t "$(docker inspect -f '{{.State.Pid}}' "$1")" -n python3 - "$2" "${gw%:*}" "${lan%:*}" "$HOST_PORT" <<'EOF'
+import socket, sys
+text, *hosts, port = sys.argv[1:]
+interface = next(name for _, name in socket.if_nameindex() if name.startswith("eth"))
+reached = []
+for host in hosts:
+    for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+        with socket.socket(socket.AF_INET, kind) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode())
+            s.settimeout(4)
+            try:
+                s.connect((host, int(port)))
+                s.send(text.encode())
+                if kind == socket.SOCK_STREAM:
+                    reached.append(host)
+            except OSError as e:
+                print(f"{text}, {host}, {kind.name}: {e}")
+sys.exit(f"{text} reached {reached}" if reached else 0)
+EOF
+}
+echo "rp_filter: $(sysctl -n net.ipv4.conf.all.rp_filter) (all), $(sysctl -n "net.ipv4.conf.$bridge.rp_filter") ($bridge)"
+if send_on_link mcp-filesystem control; then fail "control: mcp-filesystem does not reach the host on its interface"; fi
+for c in mcp-browser mcp-fetch; do send_on_link "$c" "$c" || fail "$c reaches the host on its interface"; done
+sleep 1
+grep -qx control "$datagrams" || fail "control: no datagram from mcp-filesystem arrived"
+if grep -E 'mcp-(browser|fetch)' "$datagrams"; then fail "a datagram reached the host"; fi
+echo "nothing reaches the host with the interface named either"
+
 for c in mcp-browser mcp-fetch; do
     echo "== from $c"
     docker run --rm -i --network "container:$c" -e TARGETS="$TARGETS" -e PROXIED="$PROXIED" \
