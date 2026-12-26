@@ -1454,14 +1454,15 @@ tests:
 
   # ── Scheduled switches ───────────────────────────────────────────────────────
   # One failed scheduled run at minute 5: the counter steps 0 -> 1. The alert
-  # fires at once (no `for`) and resolves when the step leaves the 1h window.
+  # fires at once (no `for`), is still up 11 hours later although a scheduled
+  # switch succeeded since, and resolves when the step leaves the 12h window.
   - name: scheduled_switch_failure_fires_then_resolves
     interval: 1m
     input_series:
       - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="failure"}'
-        values: '0+0x4 1+0x80'
+        values: '0+0x4 1+0x780'
       - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="success"}'
-        values: '0+0x85'
+        values: '0+0x60 1+0x724'
     alert_rule_test:
       - eval_time: 4m
         alertname: ScheduledSwitchFailed
@@ -1469,21 +1470,25 @@ tests:
       - eval_time: 6m
         alertname: ScheduledSwitchFailed
         exp_alerts:
-          - exp_labels:
+          - exp_labels: &scheduled_switch_labels
               severity: warning
               component: schedule
               instance: "loadout-manager:8800"
               job: loadout-manager
               result: failure
-            exp_annotations:
+            exp_annotations: &scheduled_switch_annotations
               summary: "A scheduled loadout switch failed"
-              description: "A scheduled loadout switch failed or was refused in the last hour, so the loadout it should have started may not be running. GET /schedule on loadout-manager says which entry and why."
+              description: "A scheduled loadout switch failed, was refused or was interrupted in the last 12 hours, so the loadout it should have started may not be running. The alert stays up for 12 hours after the last failure, even if a later switch succeeded. GET /schedule on loadout-manager says which entry and why."
               runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#scheduledswitchfailed"
-      - eval_time: 70m
+      - eval_time: 11h
+        alertname: ScheduledSwitchFailed
+        exp_alerts:
+          - exp_labels: *scheduled_switch_labels
+            exp_annotations: *scheduled_switch_annotations
+      - eval_time: 12h10m
         alertname: ScheduledSwitchFailed
         exp_alerts: []
 
-  # Successful runs, and a restart of loadout-manager (counters back to 0), are quiet.
   - name: scheduled_switch_success_and_restart_are_quiet
     interval: 1m
     input_series:
@@ -1518,8 +1523,26 @@ tests:
               result: failure
             exp_annotations:
               summary: "A scheduled loadout switch failed"
-              description: "A scheduled loadout switch failed or was refused in the last hour, so the loadout it should have started may not be running. GET /schedule on loadout-manager says which entry and why."
+              description: "A scheduled loadout switch failed, was refused or was interrupted in the last 12 hours, so the loadout it should have started may not be running. The alert stays up for 12 hours after the last failure, even if a later switch succeeded. GET /schedule on loadout-manager says which entry and why."
               runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#scheduledswitchfailed"
+
+  # A restart interrupted a scheduled switch: the new process starts at 0 and
+  # counts the interrupted run only after it has been scraped (minute 14), so
+  # Prometheus sees 3 (old process) -> 0 -> 1 and the alert fires.
+  - name: scheduled_switch_interrupted_by_a_restart_fires
+    interval: 1m
+    input_series:
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="failure"}'
+        values: '3+0x10 0+0x3 1+0x10'
+    alert_rule_test:
+      - eval_time: 12m      # the restart alone
+        alertname: ScheduledSwitchFailed
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ScheduledSwitchFailed
+        exp_alerts:
+          - exp_labels: *scheduled_switch_labels
+            exp_annotations: *scheduled_switch_annotations
 
   # A notification given up on every 5 minutes (group_interval) from 5m on.
   - name: alertmanager_notifications_failing

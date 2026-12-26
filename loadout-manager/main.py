@@ -1759,6 +1759,7 @@ def expected_services() -> List[str]:
 
 def render_metrics() -> str:
     out: List[str] = []
+    _release_interrupted_runs()
 
     def metric(name: str, help_: str, samples, type_: str = "gauge") -> None:
         out.append(f"# HELP {name} {help_}")
@@ -1789,8 +1790,8 @@ def render_metrics() -> str:
     metric("loadout_scheduled_switches_total",
            "Scheduled loadout switches that ended since loadout-manager started, by "
            "result: success (the profile came up) or failure (refused, not started, "
-           "or the switch failed; GET /schedule says why).",
-           [({"result": r}, n) for r, n in _scheduled_switch_results.items()], "counter")
+           "the switch failed, or a restart interrupted it; GET /schedule says why).",
+           [({"result": r}, n) for r, n in dict(_scheduled_switch_results).items()], "counter")
     metric("loadout_scheduled_switch_last_failure_timestamp_seconds",
            "Unix time of the last failed scheduled switch since loadout-manager "
            "started (no series when none has failed).",
@@ -1850,19 +1851,52 @@ _switch_tasks: set = set()
 # Finished scheduled runs since this process started, by result, for /metrics
 # (loadout_scheduled_switches_total, alert ScheduledSwitchFailed). A run counts
 # once, when it ends: "success" when the profile came up, "failure" when it was
-# refused, could not be started, or the switch failed. Only these two labels:
+# refused, could not be started, the switch failed, or a restart of this process
+# interrupted it (counted after the restart). Only these two labels:
 # the reason is in GET /schedule and the log, never in a label.
 _scheduled_switch_results: Dict[str, int] = {"success": 0, "failure": 0}
 _scheduled_switch_last_failure: Optional[float] = None
+_scheduled_switch_lock = threading.Lock()
+# Runs a restart interrupted (found "running" by load_schedule), not yet in the
+# counter. A counter that already starts at 1 is no increase() to Prometheus, so
+# they are added only once /metrics has served the value without them for
+# _INTERRUPTED_COUNT_DELAY seconds: three scrapes of the loadout-manager job
+# (scrape_interval 10s in configs/prometheus/prometheus.yml).
+_scheduled_switch_interrupted = 0
+_INTERRUPTED_COUNT_DELAY = 30.0
+_metrics_first_served: Optional[float] = None
 
 
 def _count_scheduled_result(status: str) -> None:
     global _scheduled_switch_last_failure
-    if status == "fired":
-        _scheduled_switch_results["success"] += 1
-    elif status == "failed":
-        _scheduled_switch_results["failure"] += 1
+    with _scheduled_switch_lock:
+        if status == "fired":
+            _scheduled_switch_results["success"] += 1
+        elif status == "failed":
+            _scheduled_switch_results["failure"] += 1
+            _scheduled_switch_last_failure = time.time()
+
+
+def _count_interrupted_runs(n: int) -> None:
+    """n scheduled runs were interrupted by a restart: failures, counted later
+    (see _release_interrupted_runs)."""
+    global _scheduled_switch_interrupted, _scheduled_switch_last_failure
+    with _scheduled_switch_lock:
+        _scheduled_switch_interrupted += n
         _scheduled_switch_last_failure = time.time()
+
+
+def _release_interrupted_runs() -> None:
+    """Called by each /metrics render: the first one only notes the time."""
+    global _scheduled_switch_interrupted, _metrics_first_served
+    now = time.monotonic()
+    with _scheduled_switch_lock:
+        if _metrics_first_served is None:
+            _metrics_first_served = now
+        elif (_scheduled_switch_interrupted
+              and now - _metrics_first_served >= _INTERRUPTED_COUNT_DELAY):
+            _scheduled_switch_results["failure"] += _scheduled_switch_interrupted
+            _scheduled_switch_interrupted = 0
 
 
 def _record_result(entry: Dict, status: str, reason: str = None) -> None:
@@ -1968,6 +2002,7 @@ def load_schedule() -> None:
         warn_occasionally(logger, "The schedule file %s cannot be read (%s): no scheduled "
                           "switch runs, and it is not changed", SCHEDULE_PATH, type(e).__name__)
         return
+    interrupted = 0
     for entry in loaded:
         # Entries saved before times were normalized ("7:00") never matched.
         if _normalize_time(entry["time"]):
@@ -1976,6 +2011,14 @@ def load_schedule() -> None:
         if entry.get("last_status") == "running":
             entry["last_status"] = "failed"
             entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
+            interrupted += 1
+    if interrupted:
+        # Saved, so the next start does not count these runs again.
+        try:
+            save_schedule(loaded)
+        except Exception as e:
+            logger.warning(f"Could not persist schedule: {e}")
+        _count_interrupted_runs(interrupted)
     schedule = loaded
     _schedule_unreadable = False
     logger.info(f"Loaded {len(schedule)} schedule entries")

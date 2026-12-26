@@ -541,19 +541,25 @@ none.
 
 ## ScheduledSwitchFailed
 
-**Means:** in the last hour a scheduled loadout switch ended without its loadout
-coming up: it was refused (unknown loadout, the VRAM or compatibility gate, or a
-switch or rotation already running), could not be started because of an error, or
-started and failed. The alert resolves on its own an hour after the failure; the
-entry is not retried and runs again at its next scheduled time, so until you act
-the loadout that should be running may not be.
+**Means:** in the last 12 hours a scheduled loadout switch ended without its
+loadout coming up: it was refused (unknown loadout, the VRAM or compatibility gate,
+or a switch or rotation already running), could not be started because of an error,
+started and failed, or was interrupted because loadout-manager restarted during the
+switch. The alert stays up for 12 hours after the last failure, even if a later
+scheduled switch succeeded, and then resolves on its own; check `/status` for what
+runs now. The entry is not retried and runs again at its next scheduled time, so
+until you act the loadout that should be running may not be.
+
+A second failure while the alert is up sends no message of its own: it shows in the
+alert's repeat notification, up to 4 hours later (`repeat_interval`), and in
+`GET /schedule`.
 
 **Check:**
 ```bash
 curl -s http://localhost:8800/schedule | jq '.schedule[] | select(.last_status == "failed") | {id, profile, time, last_error, last_run}'
 curl -s http://localhost:8800/status | jq '{active_profile, switching, last_error}'
 curl -s http://localhost:8800/metrics | grep '^loadout_scheduled_switch'
-docker logs --since 2h loadout-manager 2>&1 | grep -E 'Schedule |switch' | tail -30
+docker logs --since 13h loadout-manager 2>&1 | grep -E 'Schedule |switch' | tail -30
 ```
 `last_error` says why; `last_run` is a Unix time. With `LOADOUT_REQUIRE_AUTH=true`
 add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
@@ -571,9 +577,17 @@ add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
   then the logs of the containers the loadout starts. Fix the cause and start the
   loadout by hand ([Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout))
   if it should be running now.
+- `interrupted: loadout-manager restarted during the switch`: the container was
+  restarted or recreated (a deploy, a crash, a host reboot) while the switch ran.
+  Find out why in `docker ps -a` and the log, then start the loadout by hand if it
+  should be running. loadout-manager counts this failure about 30 seconds after it
+  is back, once Prometheus has scraped it.
 
-A restart of loadout-manager zeroes the counters, so a failure just before a restart
-can go unseen; `GET /schedule` still lists it.
+**Not seen by this alert:** a failure in the seconds between a start of
+loadout-manager and its first scrape, or just before it stops; and a switch whose
+minute passed while loadout-manager was down, which is not run and not counted at
+all. `GET /schedule` (`last_run`) shows the first kind; for the second, compare the
+entry's time with when loadout-manager was down (`docker ps -a`, the log).
 
 **Escalate:** if the same entry fails on consecutive runs for a reason you cannot fix.
 
