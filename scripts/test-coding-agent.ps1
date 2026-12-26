@@ -5,7 +5,7 @@
 # Must parse on Windows PowerShell 5.1.
 #
 #   .\scripts\test-coding-agent.ps1
-#   .\scripts\test-coding-agent.ps1 -Server 192.168.1.102
+#   .\scripts\test-coding-agent.ps1 -Model qwen3.8-27b -MinContext 262144   # a 4-GPU loadout
 #   .\scripts\test-coding-agent.ps1 -LongContext    # also fill ~120k tokens and find a needle
 #
 # The models are reached the way every LAN client reaches them since #213: the vLLM
@@ -13,21 +13,27 @@
 # stable LLM endpoint, docs/runbooks/stable-llm-endpoint.md) with the API key
 # LLM_PROXY_LAN_API_KEY from docker/.env, passed as -ApiKey or $env:KOVATI_LLM_API_KEY.
 # The client must resolve ai.local and trust Caddy's internal CA (docs/runbooks/caddy-subpaths.md).
-# -Server (OpenHands only) defaults to $env:WORKSTATION_HOST, else kovati.lan.
+#
+# -Model is the stable endpoint's own name for the active loadout's chat model, so the
+# script fits every chat loadout. -MinContext is the smallest window such a loadout has.
+#
+# OpenHands' port is loopback only on the workstation too, and https://openhands.ai.local
+# asks for a browser sign-in. To include its check, open a tunnel first, in another window:
+#   ssh -N -L 3003:127.0.0.1:3003 <user>@<workstation>
+# Without one the check is skipped, and the last line says so.
 #
 # Copilot agent mode streams its requests, OpenHands does not; both paths are
 # checked because a tool parser can return structured calls on one and leak
 # raw <tool_call> text on the other.
 
 param(
-    [string]$Server = $(if ($env:WORKSTATION_HOST) { $env:WORKSTATION_HOST } else { "kovati.lan" }),
     [string]$BaseUrl = "https://ai.local/v1",
     [string]$ApiKey = $env:KOVATI_LLM_API_KEY,
-    [string]$Model = "qwen3.8-27b",
-    [int]$MinContext = 262144,
+    [string]$Model = "kovati-chat",
+    [int]$MinContext = 131072,
     [string]$EmbedModel = "nomic-embed-text",
     [int]$StreamTrials = 3,
-    [int]$OpenHandsPort = 3003,
+    [string]$OpenHandsUrl = "http://localhost:3003",
     [switch]$LongContext,
     [int]$LongContextTokens = 120000
 )
@@ -38,11 +44,13 @@ $embedApi = $api
 $auth = @{}
 if ($ApiKey) { $auth["Authorization"] = "Bearer $ApiKey" }
 else { Write-Host "  WARN  no -ApiKey / KOVATI_LLM_API_KEY: https://ai.local/v1 answers 401 without one" -ForegroundColor Yellow }
-$openhands = "http://${Server}:$OpenHandsPort"
+$openhands = $OpenHandsUrl.TrimEnd("/")
 $failures = 0
+$skipped = @()
 
 function Pass($msg) { Write-Host "  PASS  $msg" -ForegroundColor Green }
 function Fail($msg) { Write-Host "  FAIL  $msg" -ForegroundColor Red; $script:failures++ }
+function Skip($what, $why) { Write-Host "  SKIP  ${what}: $why" -ForegroundColor Yellow; $script:skipped += $what }
 
 # POST JSON as UTF-8 (PowerShell 5.1 would send the string as Latin-1).
 function Post($url, $obj, $timeout = 300) {
@@ -54,7 +62,7 @@ function Post($url, $obj, $timeout = 300) {
 # Thinking off: the checks below want the answer, not the reasoning trace.
 $noThink = @{ enable_thinking = $false }
 
-Write-Host "Coding stack smoke test against $Server"
+Write-Host "Coding stack smoke test against $api"
 
 # 1. Model server up, right model, full window
 try {
@@ -65,11 +73,12 @@ try {
     } elseif ($m.max_model_len -lt $MinContext) {
         Fail "$Model max_model_len $($m.max_model_len), expected at least $MinContext"
     } else {
-        Pass "$Model served at $api (max_model_len $($m.max_model_len))"
+        $real = if ($m.root -and $m.root -ne $Model) { " = $($m.root)" } else { "" }
+        Pass "$Model$real served at $api (max_model_len $($m.max_model_len))"
     }
 } catch {
-    Fail "vLLM not reachable at ${api}: $($_.Exception.Message)"
-    Write-Host "The model server is down; skipping the remaining checks."
+    Fail "no model list from ${api}: $($_.Exception.Message)"
+    Write-Host "401: wrong or missing key. 503: no chat loadout active, or its model is still loading. Skipping the remaining checks."
     exit 1
 }
 
@@ -156,14 +165,16 @@ try {
     Fail "FIM request failed: $($_.Exception.Message)"
 }
 
-# 5. Embeddings (Continue codebase search, Open WebUI RAG)
-try {
+# 5. Embeddings (Continue codebase search, Open WebUI RAG). Not every loadout has them.
+if (-not ($models.data | Where-Object { $_.id -eq $EmbedModel })) {
+    Skip "embeddings" "the active loadout does not serve $EmbedModel"
+} else { try {
     $e = Post "$embedApi/embeddings" @{ model = $EmbedModel; input = @("search_query: reverse a string") } 60
     $dim = $e.data[0].embedding.Count
     if ($dim -eq 768) { Pass "embeddings from $EmbedModel ($dim dims)" } else { Fail "embeddings from $EmbedModel have $dim dims, expected 768" }
 } catch {
     Fail "embeddings at $embedApi failed: $($_.Exception.Message)"
-}
+} }
 
 # 6. Generation speed (wall clock, so it includes time to first token)
 try {
@@ -181,8 +192,15 @@ try {
 }
 
 # 7. OpenHands up and pointed at vLLM
-try {
-    Invoke-RestMethod "$openhands/health" -TimeoutSec 10 | Out-Null
+$tunnel = $true
+try { Invoke-RestMethod "$openhands/health" -TimeoutSec 10 | Out-Null }
+catch {
+    # An answer with an error status is a failure; no answer means there is no tunnel.
+    if ($_.Exception.Response) { Fail "OpenHands at $openhands/health: $($_.Exception.Message)" }
+    else { Skip "OpenHands" "nothing answers at $openhands (needs an SSH tunnel, see the top of this script)" }
+    $tunnel = $false
+}
+if ($tunnel) { try {
     Pass "OpenHands reachable at $openhands"
     $s = Invoke-RestMethod "$openhands/api/settings" -TimeoutSec 10
     # #290: OpenHands uses loadout-manager's stable address, not a vLLM container.
@@ -193,7 +211,7 @@ try {
     }
 } catch {
     Fail "OpenHands check failed: $($_.Exception.Message)"
-}
+} }
 
 # 8. Long context: bury a needle 40% into ~LongContextTokens of code and ask for it.
 if ($LongContext) {
@@ -232,7 +250,8 @@ if ($LongContext) {
 
 Write-Host ""
 if ($failures -eq 0) {
-    Write-Host "All checks passed." -ForegroundColor Green
+    $note = if ($skipped) { " Not checked: $($skipped -join ', ')." } else { "" }
+    Write-Host "All checks passed.$note" -ForegroundColor Green
     exit 0
 }
 Write-Host "$failures check(s) failed." -ForegroundColor Red
