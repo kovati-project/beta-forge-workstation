@@ -57,7 +57,8 @@ export async function settle(api, { ticks = 4, limitMs = 5000, held = 0 } = {}) 
 }
 
 // Render the app at `route` (e.g. '/monitor/alerts') with the backend in `mode`.
-export async function renderPage(route, { mode = 'normal', overrides, api = createMockApi({ mode, overrides }), wait = true } = {}) {
+// `mock` is more createMockApi options (activeProfile, role, disabledServices ...).
+export async function renderPage(route, { mode = 'normal', overrides, mock = {}, api = createMockApi({ mode, overrides, ...mock }), wait = true } = {}) {
   window.fetch = api.fetch;
   globalThis.fetch = api.fetch;
   window.location.hash = `#${route}`;
