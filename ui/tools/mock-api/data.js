@@ -369,23 +369,33 @@ export const alertChannelsTest = () => ({
   results: { webhook: { ok: true, at: '2026-11-29T11:00:00Z', error: null } },
 });
 
-export const traces = () => ({
-  available: true,
-  traces: Array.from({ length: 4 }, (_, i) => ({
-    id: `tr-${1000 + i}`,
-    timestamp: `2026-11-29T10:${10 + i}:00Z`,
-    name: 'chat-completion',
-    latency: 1.2 + i * 0.7,
-    totalCost: 0,
-    input: 'Summarise the attached changelog in three bullet points.',
-    output: 'Here are the three main points: ...',
-    metadata: { user: 'kasem', session: `s-${i}` },
-  })),
-  count: 4,
-  total: 4,
-  page: 1,
-  filters: {},
-});
+// GET /api/traces pages its answer: `page` and `limit` (1-500, default 50; out of
+// range is a 422 from refusals.js), `total` the count of every page.
+const TRACE_LIST = Array.from({ length: 4 }, (_, i) => ({
+  id: `tr-${1000 + i}`,
+  timestamp: `2026-11-29T10:${10 + i}:00Z`,
+  name: 'chat-completion',
+  latency: 1.2 + i * 0.7,
+  totalCost: 0,
+  input: 'Summarise the attached changelog in three bullet points.',
+  output: 'Here are the three main points: ...',
+  metadata: { user: 'kasem', session: `s-${i}` },
+}));
+
+export const traces = (query = new URLSearchParams()) => {
+  const page = Number(query.get('page') || 1);
+  const limit = Number(query.get('limit') || 50);
+  const shown = TRACE_LIST.slice((page - 1) * limit, page * limit);
+  return {
+    available: true,
+    traces: shown,
+    count: shown.length,
+    total: TRACE_LIST.length,
+    total_is_lower_bound: false,
+    page,
+    filters: {},
+  };
+};
 
 export const logLines = () => ({
   logs: Array.from({ length: 20 }, (_, i) =>
@@ -451,10 +461,16 @@ export const networkNoCaddy = () => ({
 
 // ── resources (api/models.py, api/storage.py, api/vectors.py) ───────────────
 
+// api/models.py _not_mounted_message, for a model outside the vLLM model directory
+export const NOT_MOUNTED = 'vLLM cannot load this model: the vLLM containers mount only /data/models/vllm. '
+  + 'Remove the link to it first, if there is one (a registered model is a link), '
+  + 'then move the model folder under /data/models/vllm and load it';
+
 export const vllmLocal = () => ({
   models: [
-    { name: 'qwen3.8-27b', size_gb: 54.2, registered_from: null },
-    { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: '/data/checkpoints/huihui' },
+    { name: 'qwen3.8-27b', size_gb: 54.2, registered_from: null, warning: null },
+    { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: null, warning: null },
+    { name: 'run-6-final', size_gb: 3.1, registered_from: '/data/checkpoints/run-6/final', warning: NOT_MOUNTED },
   ],
   slots: { 'pair-a': 'qwen3.8-27b', 'pair-b': null, '4gpu': 'qwen3.8-27b' },
   incomplete: [],
@@ -464,8 +480,9 @@ export const vllmLocal = () => ({
 export const localModels = () => ({
   roots: ['/data/models', '/data/checkpoints'],
   models: [
-    { name: 'vllm-qwen3.8-27b', path: '/data/models/vllm/qwen3.8-27b', root: '/data/models', format: 'hf', size_gb: 54.2, registerable: true, registered_as: 'qwen3.8-27b' },
-    { name: 'run-7-final', path: '/data/checkpoints/run-7/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: null },
+    { name: 'vllm-qwen3.8-27b', path: '/data/models/vllm/qwen3.8-27b', root: '/data/models', format: 'hf', size_gb: 54.2, registerable: true, registered_as: 'qwen3.8-27b', warning: null },
+    { name: 'run-6-final', path: '/data/checkpoints/run-6/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: 'run-6-final', warning: NOT_MOUNTED },
+    { name: 'run-7-final', path: '/data/checkpoints/run-7/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: null, warning: NOT_MOUNTED },
   ],
 });
 
@@ -480,7 +497,7 @@ export const storageSummary = () => ({
     { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
   ],
   collections: {
-    minio: [{ name: 'datasets', object_count: 12, size_bytes: 4294967296, size_human: '4.0 GiB', created: '2026-09-01T00:00:00', mountpoint: '/data' }],
+    minio: [{ name: 'datasets', object_count: 12, size_bytes: 4294967296, size_human: '4.0 GiB', created: '2026-09-01T00:00:00+00:00', mountpoint: '/data' }],
     qdrant: [{ name: 'docs', points_count: 18234, vectors_config: { size: 768, distance: 'Cosine' }, size_bytes: 0, size_human: '—', mountpoint: '/data' }],
     postgres: [{ name: 'postgres', size_bytes: 8388608, size_human: '8.0 MiB', mountpoint: '/data' }],
     filesystem: [{ name: 'models', path: '/data/models', size_bytes: 1.2e11, size_human: '111.8 GiB', mountpoint: '/data' }],
@@ -490,7 +507,7 @@ export const storageSummary = () => ({
 export const storageDetail = (type, name) => ({
   type, name,
   hardware: { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
-  items: [{ name: 'train.jsonl', size_human: '1.2 GiB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00' }],
+  items: [{ name: 'train.jsonl', size_human: '1.2 GiB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00+00:00' }],
   meta: { object_count: 1 },
 });
 
@@ -607,15 +624,15 @@ export const NO_TOKEN = 'AUTHENTIK_TOKEN is not configured (set it under Setting
 // ── operations (api/operations.py) ──────────────────────────────────────────
 
 export const opsHealth = () => ({
-  status: 'healthy', reasons: [], timestamp: '2026-11-29T11:00:00', uptime_seconds: 381234,
+  status: 'healthy', reasons: [], timestamp: '2026-11-29T11:00:00Z', uptime_seconds: 381234,
   disk_path: '/data', disk_total_gb: 7300, disk_used_gb: 5200, disk_percent: 71.2,
 });
 export const opsHealthDegraded = () => ({
-  status: 'degraded', reasons: ['Docker daemon unavailable: permission denied'], timestamp: '2026-11-29T11:00:00',
+  status: 'degraded', reasons: ['Docker daemon unavailable: permission denied'], timestamp: '2026-11-29T11:00:00Z',
   uptime_seconds: null, disk_path: null, disk_total_gb: null, disk_used_gb: null, disk_percent: null,
 });
 export const opsServices = () => ({
-  available: true, total: 3, running: 2, timestamp: '2026-11-29T11:00:00',
+  available: true, total: 3, running: 2, timestamp: '2026-11-29T11:00:00Z',
   services: [
     { name: 'loadout-manager', container: 'loadout-manager', compose_file: 'compose.loadout.yml', port: 8800, ports: [8800], profiles: [], gpu: false, status: 'running' },
     { name: 'caddy', container: 'caddy', compose_file: 'compose.security.yml', port: 443, ports: [443], profiles: [], gpu: false, status: 'running', health: 'healthy' },
@@ -625,7 +642,7 @@ export const opsServices = () => ({
 // The 503 message when Docker cannot be queried (api/errors.py DOCKER_UNAVAILABLE).
 export const DOCKER_UNAVAILABLE = 'Docker cannot be queried; see the loadout-manager log';
 export const opsDiagnostics = () => ({
-  overall: 'pass', timestamp: '2026-11-29T11:00:00',
+  overall: 'pass', timestamp: '2026-11-29T11:00:00Z',
   diagnostics: [
     { check: 'GPU Memory', status: 'pass', detail: '4 GPU(s) visible, 96.0 GB VRAM total, 61.2 GB in use' },
     { check: 'Docker Daemon', status: 'pass', detail: 'Version 27.3.1' },

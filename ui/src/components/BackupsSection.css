@@ -132,11 +132,12 @@
   letter-spacing: 0.2px;
 }
 
-.run-backup-btn:hover:not(:disabled) {
+.run-backup-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--green-a20);
 }
 
-.run-backup-btn:disabled {
+.run-backup-btn:disabled,
+.run-backup-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -258,9 +259,15 @@
   font-weight: 600;
 }
 
-.delete-btn:hover,
-.retry-btn:hover {
+.delete-btn:hover:not([aria-disabled="true"]),
+.retry-btn:hover:not([aria-disabled="true"]) {
   background-color: var(--red-a20);
   color: var(--text);   /* red on this tint is under 4.5:1 */
+}
+
+.delete-btn[aria-disabled="true"],
+.retry-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 

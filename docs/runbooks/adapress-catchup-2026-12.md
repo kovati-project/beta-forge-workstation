@@ -519,7 +519,8 @@ Expect:
 - `NOT-IN-REPO` only for an `openhands-overseer` container, if you have one;
 - missing keys only for optional settings.
 
-**Stop** on any `MISMATCH`, or an unexpected `NOT-IN-REPO`. A `MISMATCH` is fixed
+**Stop** on any `MISMATCH`, `NOT-CHECKED` (an older script prints
+`warning: ... does not render` instead) or unexpected `NOT-IN-REPO`. A `MISMATCH` is fixed
 by `docker rm -f <container>` if you know what it is; then run the check again.
 Otherwise [abort](#if-you-stop-between-steps-3-and-9).
 
@@ -691,6 +692,15 @@ Recreating them moves them to pinned images with healthchecks. Do them one at a
 time and check each. Each one is stopped first with 60 s to shut down cleanly: the
 old containers have only 10 s.
 
+If a recreate fails after its `docker stop` (wrong directory, a missing variable, a failed
+pull), that service stays down. `docker start <container>` brings the old container back, or
+starts the new one if compose had already made it (check `docker logs <container>`). If it
+was the old one, the update is still not applied: fix the error and run the line again. If
+there is no such container, it was removed, or `docker ps -a` shows it as `<hash>_<container>`;
+its data is kept outside it. Fix the error, then run only the part of the line after `&&`,
+with any variable set there (`QDRANT_TAG=...` below). **Not after the Qdrant rollback at the
+end of this step**, which has its own advice.
+
 ```bash
 docker stop -t 60 postgres && docker compose -f docker/compose.storage.yml up -d --no-deps postgres
 docker stop -t 60 authentik-postgres && docker compose -f docker/compose.auth.yml up -d --no-deps postgres
@@ -741,7 +751,10 @@ Expect: 1.20.2, same collections.
 Rollback, to the version you recorded. `restore` must be defined in the current
 shell: paste its definition from [Rollback](#rollback), step 2, first (again in
 every new shell). The commands are chained, so Qdrant starts only if the restore
-worked:
+worked. If a step fails, **do not `docker start qdrant`**: the old container runs the newer
+version, which may upgrade the restored data one-way, or find the volume incomplete if the
+restore failed halfway. Fix the error, then repeat the step that failed: the whole block if
+it was the restore, only from `QDRANT_TAG=` on if it was the `up -d`.
 
 ```bash
 docker stop -t 60 qdrant && restore qdrant \
@@ -813,8 +826,8 @@ OpenHands' saved settings win over the environment for the model and base URL, a
 `deploy-phase11.sh` overwrites them, including a choice made on its Settings page.
 
 - If the script cannot read `GET /api/settings` after its wait, it skips the sync
-  without a message. If the `settings.json` check below shows old values, run
-  `bash scripts/deploy-phase11.sh` again.
+  with a warning (older versions: without a message). If the `settings.json` check
+  below shows old values, run `bash scripts/deploy-phase11.sh` again.
 - With `openhands` in `DISABLED_SERVICES`, the script does not start OpenHands and
   skips the sync entirely.
 

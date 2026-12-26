@@ -20,6 +20,20 @@ export function useRunOnScreen(shown) {
   }, [shown]);
 }
 
+// Remembers across a reload of this tab which run its user started, by the job's
+// start time: the page that follows that run afterwards then speaks for it. Storage
+// can throw (blocked, full), and a backup must run all the same.
+const STARTED_KEY = 'backup_started';
+const rememberRun = async () => {
+  const job = await getBackupJob();
+  if (job?.status !== 'running' || !job.started) return;
+  try { sessionStorage.setItem(STARTED_KEY, job.started); } catch { /* no notice after a reload */ }
+};
+const isRemembered = (job) => {
+  try { return Boolean(job.started) && sessionStorage.getItem(STARTED_KEY) === job.started; } catch { return false; }
+};
+let spokenFor = false; // one page at a time says how the user's run ended
+
 // The state behind every "Run Backup" button: asks first, streams the run's log,
 // and keeps the log and its result ({ tone, text, items }) after it ends. If a
 // backup is already running on the server when the page opens, it follows that
@@ -34,21 +48,26 @@ export function useBackupRun({ onFinished } = {}) {
   const alive = useRef(true);
   const { confirm, notifyIfGone } = useDialogs();
 
+  // `attach`: the job on the server to follow, instead of starting one.
   const go = useCallback(async (attach) => {
     if (busy.current) return;
     busy.current = true;
+    const speaks = !attach || (isRemembered(attach) && !spokenFor);
+    if (speaks) spokenFor = true;
     setRunning(true);
     setLines([]);
     setNotice(null);
     const result = await runBackup({
-      attach,
+      attach: Boolean(attach),
+      onStarted: rememberRun,
       onLine: (line) => { if (alive.current) setLines((prev) => [...prev, line]); },
     });
     busy.current = false;
+    if (speaks) spokenFor = false;
     if (!alive.current) {
       // null: the server's result line says neither way (backupRun.js).
       const { tone, text, items = [] } = result.notice || {};
-      if (!attach && onScreen.size === 0 && text && tone !== 'ok') {
+      if (speaks && onScreen.size === 0 && text && tone !== 'ok') {
         const what = /^(the )?backup\b/i.test(text) ? text : `Backup: ${text}`;
         notifyIfGone([what, items.join('; ')].filter(Boolean).join(' '), { kind: tone === 'fail' ? 'error' : 'warning' });
       }
@@ -62,13 +81,13 @@ export function useBackupRun({ onFinished } = {}) {
   const start = useCallback(async () => {
     if (busy.current) return;
     if (!(await confirm({ title: BACKUP_CONFIRM_TITLE, message: BACKUP_CONFIRM, confirmLabel: 'Run backup' }))) return;
-    go(false);
+    go(null);
   }, [go, confirm]);
 
   useEffect(() => {
     alive.current = true;
     getBackupJob().then((job) => {
-      if (alive.current && job?.status === 'running') go(true);
+      if (alive.current && job?.status === 'running') go(job);
     });
     return () => { alive.current = false; };
   }, [go]);

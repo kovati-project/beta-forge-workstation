@@ -136,7 +136,7 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
 
       <div className="le-actions">
         <Btn variant="gray" onClick={onClose}>Cancel</Btn>
-        <Btn variant="cyan" onClick={save} disabled={saving || !services.length || !name || Boolean(nameProblem)}>
+        <Btn variant="cyan" onClick={save} busy={saving} disabled={!services.length || !name || Boolean(nameProblem)}>
           {saving ? 'Saving…' : 'Save'}
         </Btn>
       </div>

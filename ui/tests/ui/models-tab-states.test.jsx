@@ -5,7 +5,7 @@ import { act, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
-import { fakePollTimers, renderPage, settle } from './helpers.jsx';
+import { buttonState, fakePollTimers, renderPage, settle } from './helpers.jsx';
 import { confirmIfAsked } from './dialogHelpers.jsx';
 
 afterEach(() => { vi.useRealTimers(); });
@@ -93,10 +93,11 @@ describe('loading a model into a slot', () => {
     // pair-b is empty, so nothing is replaced and nothing is asked
     await type(within(container).getByLabelText('Slot to load huihui-qwen3-coder into'), 'pair-b');
     await click(api, button(container, 'Load huihui-qwen3-coder'), { held: 1 });
-    expect(loads().map((b) => [b.disabled, b.textContent])).toEqual([[true, 'Load'], [true, 'Loading…']]);
+    expect(loads().map((b) => [buttonState(b), b.textContent])).toEqual([['disabled', 'Load'], ['busy', 'Loading…'], ['disabled', 'Load']]);
     gate.resolve({ status: 'active' });
     await settle(api);
-    expect(loads().map((b) => b.disabled)).toEqual([false, false]);
+    // run-6-final: the API would refuse it
+    expect(loads().map(buttonState)).toEqual(['ready', 'ready', 'disabled']);
   });
 
   it('removes the last failure when the next load starts', async () => {
@@ -136,7 +137,7 @@ describe('the download-by-repo form', () => {
     await type(nameInput(container), '  ');
     expect(download().disabled).toBe(true);
     await type(nameInput(container), 'name');
-    expect(download().disabled).toBe(false);
+    expect(buttonState(download())).toBe('ready');
   });
 
   it('sends the repo id and name without the spaces around them', async () => {
@@ -218,11 +219,11 @@ describe('Restart Service', () => {
     const gate = deferred();
     const { container, api } = await open({ [STOP]: () => gate.promise });
     await confirmRestart(api, restarts(container)[0], { held: 1 });
-    expect(restarts(container).map((b) => [b.disabled, b.textContent]))
-      .toEqual([[true, 'Restarting…'], [true, 'Restart Service']]);
+    expect(restarts(container).map((b) => [buttonState(b), b.textContent]))
+      .toEqual([['busy', 'Restarting…'], ['disabled', 'Restart Service']]);
     gate.resolve(fail('stop refused', 409));
     await settle(api);
-    expect(restarts(container).map((b) => b.disabled)).toEqual([false, false]);
+    expect(restarts(container).map(buttonState)).toEqual(['ready', 'ready']);
   });
 
   it('removes the last failure when the next restart starts', async () => {

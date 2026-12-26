@@ -10,6 +10,7 @@ import {
   updateAssistantConfig,
 } from '../utils/loadoutAPI';
 import { HOSTED_NOTICE, PROVIDER_LABELS, isHosted } from '../utils/assistantProviders';
+import { errorNotice } from '../utils/apiErrors';
 
 const NEW = '__new__';
 const DEFAULT_URLS = { openai: 'http://vllm-4gpu:8000/v1', anthropic: 'https://api.anthropic.com' };
@@ -36,8 +37,8 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   const [clearKey, setClearKey] = useState(false);
   const [servers, setServers] = useState(null);
   const [note, setNote] = useState(null);  // { text, failed }
-  const [busy, setBusy] = useState(false);
-  // The guard (#286): two clicks in one tick both see busy === false.
+  const [busy, setBusy] = useState(null);  // 'test', 'save' or 'delete'
+  // The guard (#286): two clicks in one tick both see busy === null.
   const busyRef = useRef(false);
   const { confirm, notifyIfGone } = useDialogs();
   const hosted = isHosted(provider, f.baseUrl);
@@ -72,14 +73,14 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     return body;
   };
 
-  const run = async (fn) => {
+  const run = async (kind, fn) => {
     if (busyRef.current) return;
     busyRef.current = true;
-    setBusy(true);
-    try { await fn(); } catch (e) { setNote({ text: e.message, failed: true }); } finally { busyRef.current = false; setBusy(false); }
+    setBusy(kind);
+    try { await fn(); } catch (e) { setNote({ text: e.message, failed: true }); } finally { busyRef.current = false; setBusy(null); }
   };
 
-  const test = () => run(async () => {
+  const test = () => run('test', async () => {
     setNote({ text: 'Testing…' });
     const r = await testAssistantConfig(cfg?.name ?? null, payload());
     if (!r.ok) setNote({ text: r.error, failed: true });
@@ -87,12 +88,14 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     else setNote({ text: `OK \u2014 models: ${r.models.join(', ') || 'none'}` });
   });
 
-  const save = () => run(async () => {
-    if (isNew) {
-      const trimmed = name.trim();
-      onState(await createAssistantConfig({ name: trimmed, ...payload() }), trimmed);
-    } else {
-      onState(await updateAssistantConfig(cfg.name, payload()), cfg.name);
+  const save = () => run('save', async () => {
+    const saved = isNew ? name.trim() : cfg.name;
+    try {
+      onState(await (isNew ? createAssistantConfig({ name: saved, ...payload() })
+        : updateAssistantConfig(saved, payload())), saved);
+    } catch (e) {
+      notifyIfGone(errorNotice(`saving assistant config "${saved}"`, e), { kind: 'error' });
+      throw e;
     }
     setApiKey('');
     setClearKey(false);
@@ -107,7 +110,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
       confirmLabel: 'Delete',
       danger: true,
     }))) return;
-    await run(async () => {
+    await run('delete', async () => {
       try {
         onDeleted(await deleteAssistantConfig(cfg.name));
       } catch (e) {
@@ -210,9 +213,9 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
       {note?.failed && <div className="la-muted la-note" role="alert">{note.text}</div>}
       <LiveStatus className="la-muted la-note">{note?.failed ? null : note?.text}</LiveStatus>
       <div className="la-row">
-        {!isNew && canDelete && <Btn variant="gray" size="sm" onClick={remove} disabled={busy}>Delete</Btn>}
-        <Btn variant="gray" size="sm" onClick={test} disabled={busy}>Test</Btn>
-        <Btn variant="cyan" size="sm" onClick={save} disabled={busy || (isNew && !name.trim())}>
+        {!isNew && canDelete && <Btn variant="gray" size="sm" onClick={remove} busy={busy === 'delete'} disabled={busy !== null}>Delete</Btn>}
+        <Btn variant="gray" size="sm" onClick={test} busy={busy === 'test'} disabled={busy !== null}>Test</Btn>
+        <Btn variant="cyan" size="sm" onClick={save} busy={busy === 'save'} disabled={busy !== null || (isNew && !name.trim())}>
           {isNew ? 'Create' : 'Save'}
         </Btn>
       </div>

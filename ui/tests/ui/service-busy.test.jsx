@@ -5,7 +5,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
-import { renderPage, settle, pageText } from './helpers.jsx';
+import { buttonState, renderPage, settle, pageText } from './helpers.jsx';
 import { answer, confirmIfAsked } from './dialogHelpers.jsx';
 
 const busy = (name) => `${name} is busy: a restart is in progress. Try again when it has finished.`;
@@ -63,7 +63,7 @@ describe('a 409 "busy" from the backend', () => {
     expect(container.querySelector('.busy-message[role="status"]').textContent).toBe(`Busy: ${busy('vllm-pair-a')}`);
     expect(pageText(container)).not.toContain('Restart of vllm-pair-a failed');
     expect(api.callsTo('/api/services/vllm-pair-a/start', 'POST')).toHaveLength(0);
-    expect(container.querySelector('.restart-btn').disabled).toBe(false);
+    expect(buttonState(container.querySelector('.restart-btn'))).toBe('ready');
   });
 });
 
