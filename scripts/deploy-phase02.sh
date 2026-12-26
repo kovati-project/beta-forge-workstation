@@ -35,6 +35,11 @@ for arg in "$@"; do
       echo "  Run without flags first. Reboot when prompted. Then re-run with --post-reboot."
       exit 0
       ;;
+    *)
+      echo "ERROR: unknown argument: $arg" >&2
+      echo "Usage: $0 [--post-reboot]" >&2
+      exit 2
+      ;;
   esac
 done
 
@@ -198,7 +203,8 @@ nvcc --version | head -1 && ok "nvcc available" || warn "nvcc not in PATH yet â€
 step "Step 5/8 â€” Docker + NVIDIA Container Toolkit"
 
 if ! command -v docker &>/dev/null; then
-  curl -fsSL https://get.docker.com | sudo sh
+  # Downloads here have no total limit: one under 1000 B/s for 60 s is given up on.
+  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://get.docker.com | sudo sh
   ok "Docker installed"
 else
   ok "Docker already installed ($(docker --version | awk '{print $3}' | tr -d ','))"
@@ -212,11 +218,11 @@ else
   ok "$USER already in docker group"
 fi
 
-# NVIDIA Container Toolkit
+# NVIDIA Container Toolkit (--yes: a run that was cut off may have left the keyring)
 if ! dpkg -l nvidia-container-toolkit &>/dev/null; then
-  curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-    | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-  curl -sL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/gpgkey \
+    | sudo gpg --yes --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
     | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
     | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list > /dev/null
   sudo apt-get update -q

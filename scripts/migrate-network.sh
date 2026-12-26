@@ -10,15 +10,25 @@
 #   bash scripts/migrate-network.sh --check  # report only, no changes
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/migrate-network.sh [--check] [-h|--help]
+
+Moves the containers on the docker_default network to ai-workstation, creating
+that network when it is missing.
+
+  --check  report only, change nothing; exit 1 if something is left to do
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+help_arg "$@"
+CHECK_ONLY=false
+if [[ "${1-}" == --check ]]; then CHECK_ONLY=true; shift; fi
+[ $# -eq 0 ] || usage_error "unknown argument: $1"
+
 TARGET="ai-workstation"
 SOURCE="docker_default"
-CHECK_ONLY=false
-
-case "${1:-}" in
-    "") ;;
-    --check) CHECK_ONLY=true ;;
-    *) echo "Unknown option: $1 (only --check is known)" >&2; exit 2 ;;
-esac
 
 # Create target network if it doesn't exist
 if ! docker network inspect "$TARGET" &>/dev/null; then
