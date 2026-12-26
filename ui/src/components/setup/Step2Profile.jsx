@@ -24,6 +24,8 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
   // Coming back to this step keeps the earlier choice.
   const [selected, setSelected] = useState(profile || null);
   const [failure, setFailure] = useState(null);
+  // {profile id: GPU indices it needs that the probe did not find}
+  const [missing, setMissing] = useState({});
 
   useEffect(() => {
     let cancelled = false;
@@ -34,6 +36,7 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
         // A name with no card here cannot be starred or shown as chosen: none.
         const id = PROFILES.some((p) => p.id === data.recommended) ? data.recommended : null;
         setRecommended(id);
+        setMissing(data.missing_gpus || {});
         setSelected((current) => current || id);
       } catch (err) {
         console.error('Profile recommendation failed:', err);
@@ -75,24 +78,35 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
           </p>
 
           <div className="profiles-grid" role="radiogroup" aria-label="Profile">
-            {PROFILES.map(p => (
-              <label
-                key={p.id}
-                className={`profile-card ${p.id === recommended ? 'recommended' : ''} ${p.id === selected ? 'selected' : ''}`}
-              >
-                <input
-                  type="radio"
-                  name="setup-profile"
-                  value={p.id}
-                  checked={p.id === selected}
-                  onChange={() => setSelected(p.id)}
-                  aria-label={p.name}
-                />
-                {p.id === recommended && <span className="badge">★ Recommended</span>}
-                <h3>{p.name}</h3>
-                <p>{p.desc}</p>
-              </label>
-            ))}
+            {PROFILES.map(p => {
+              // Still selectable (cards can be added later), but not without a word.
+              const lacking = missing[p.id];
+              const noteId = lacking ? `setup-profile-${p.id}-missing` : undefined;
+              return (
+                <label
+                  key={p.id}
+                  className={`profile-card ${p.id === recommended ? 'recommended' : ''} ${p.id === selected ? 'selected' : ''}`}
+                >
+                  <input
+                    type="radio"
+                    name="setup-profile"
+                    value={p.id}
+                    checked={p.id === selected}
+                    onChange={() => setSelected(p.id)}
+                    aria-label={p.name}
+                    aria-describedby={noteId}
+                  />
+                  {p.id === recommended && <span className="badge">★ Recommended</span>}
+                  <h3>{p.name}</h3>
+                  <p>{p.desc}</p>
+                  {lacking && (
+                    <p id={noteId}>
+                      Cannot start here: {lacking.length === 1 ? `GPU ${lacking[0]} was` : `GPUs ${lacking.join(', ')} were`} not found.
+                    </p>
+                  )}
+                </label>
+              );
+            })}
           </div>
 
           <div className="step-actions">

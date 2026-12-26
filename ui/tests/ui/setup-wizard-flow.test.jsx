@@ -95,7 +95,7 @@ describe('Back and resume', () => {
     sessionStorage.setItem('setup_completed', JSON.stringify([0, 1]));
     const { container } = await renderPage('/setup', { overrides: incomplete });
     const text = pageText(container);
-    expect(text).toMatch(/✓Hardware✓Loadout/);
+    expect(text).toMatch(/✓Hardwarecompleted✓Loadoutcompleted/);
   });
 });
 

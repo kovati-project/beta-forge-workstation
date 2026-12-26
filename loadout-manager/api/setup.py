@@ -24,7 +24,7 @@ try:
     from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
 except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
-from . import limits
+from . import activation_gates, limits, runtime
 from .env_number import env_number
 from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env, refuse_pending,
                       set_env_values)
@@ -210,28 +210,50 @@ class HardwareReport(BaseModel):
     total_vram_gb: float = Field(0, ge=0, allow_inf_nan=False)
 
 
+# The loadouts the wizard recommends, best first: inference-4gpu is the default
+# stack (Qwen3.8-27B for every LLM client), then one NVLink pair.
+RECOMMENDED_IN_ORDER = ("inference-4gpu", "inference-pair-a", "inference-pair-b")
+
+
+def _needed_gpus() -> Dict[str, set]:
+    """GPU indices each built-in loadout needs, from profiles.yaml; a loadout
+    whose entry cannot be read is left out."""
+    needs = {}
+    for name, profile in runtime.load_profiles().items():
+        try:
+            needs[name] = activation_gates.required_gpus(profile)
+        except (TypeError, ValueError, AttributeError) as e:
+            logger.warning("Cannot tell which GPUs loadout %s needs: %s", name, e)
+    return needs
+
+
 @router.post("/setup/recommend")
 async def recommend_profile(hardware: HardwareReport) -> Dict:
-    """Recommend profile based on hardware."""
+    """Recommend a loadout the found GPUs can start, else idle.
+
+    `missing_gpus` names, for each built-in loadout that cannot start here, the
+    GPU indices it needs that the report does not have."""
     n_gpus = len(hardware.gpus)
     has_nvlink = len(hardware.nvlink_pairs) > 0
     total_vram = hardware.total_vram_gb
+    # an entry without a whole-number index names no GPU (the probe sends one)
+    found = {g["index"] for g in hardware.gpus if type(g.get("index")) is int}
 
-    # inference-4gpu is the default stack (Qwen3.8-27B for every LLM client);
-    # inference-huihui-fp8-dual runs two models instead. Below two GPUs there is no
-    # LLM profile: every vLLM service needs a GPU pair or all four.
-    if n_gpus == 4:
-        profile = "inference-4gpu"
-    elif n_gpus == 2 and has_nvlink:
-        profile = "inference-pair-a"
-    elif n_gpus == 2:
-        profile = "inference-pair-b"
-    else:
-        profile = "idle"
-    
+    needs = _needed_gpus()
+    profile = next((name for name in RECOMMENDED_IN_ORDER
+                    if name in needs and needs[name] <= found), "idle")
+    reason = f"{n_gpus} GPU(s), {'NVLink' if has_nvlink else 'no NVLink'}, {total_vram:g}GiB VRAM"
+    if profile == "idle":
+        wanted = ", ".join(f"{name} needs GPUs {' '.join(map(str, sorted(needs[name])))}"
+                           for name in RECOMMENDED_IN_ORDER if name in needs)
+        reason += (f"; no loadout with a language model has all of its GPUs here ({wanted})"
+                   if wanted else "; the loadouts in profiles.yaml could not be read")
+
     return {
         "recommended": profile,
-        "reason": f"{n_gpus} GPU(s), {'NVLink' if has_nvlink else 'no NVLink'}, {total_vram:g}GiB VRAM"
+        "reason": reason,
+        "missing_gpus": {name: sorted(gpus - found)
+                         for name, gpus in needs.items() if gpus - found},
     }
 
 
