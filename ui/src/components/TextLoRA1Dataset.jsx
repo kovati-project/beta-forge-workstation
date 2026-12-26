@@ -149,7 +149,6 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
               <thead>
                 <tr>
                   <th>Name</th>
-                  <th>Records</th>
                   <th>Modified</th>
                 </tr>
               </thead>
@@ -172,7 +171,6 @@ export function TextLoRA1Dataset({ onNext, initialValue }) {
                         {file.name}
                       </button>
                     </td>
-                    <td>{file.records?.toLocaleString() || '—'}</td>
                     <td>{file.modified || '—'}</td>
                   </tr>
                 ))}

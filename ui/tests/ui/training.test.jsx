@@ -103,6 +103,12 @@ describe('Text LoRA dataset upload', () => {
     await settle(api);
   };
 
+  it('lists no record count: the storage listing has none', async () => {
+    const { container } = await mount(<TextLoRA1Dataset onNext={() => {}} />);
+    expect([...container.querySelectorAll('.files-table th')].map((th) => th.textContent))
+      .toEqual(['Name', 'Modified']);
+  });
+
   it('accepts Alpaca rows with an empty input', async () => {
     const { api, container } = await mount(<TextLoRA1Dataset onNext={() => {}} />);
     await upload(api, container, [
