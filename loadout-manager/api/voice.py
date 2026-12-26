@@ -159,8 +159,10 @@ async def transcribe_audio(file: UploadFile = File(...)):
     """Transcribe audio file using Whisper."""
     _require_whisper_loadout()
     audio_data = await _read_capped(file, MAX_UPLOAD_BYTES)
-    # its end, so that the extension Whisper goes by is kept
-    filename = (file.filename or "audio.wav")[-limits.MAX_FILE_NAME_BYTES:]
+    # Cut to its end, so that the extension Whisper goes by is kept; "ignore"
+    # drops what is left of a character the cut went through.
+    name = (file.filename or "audio.wav").encode("utf-8", "replace")
+    filename = name[-limits.MAX_FILE_NAME_BYTES:].decode("utf-8", "ignore")
     files = {"file": (filename, audio_data,
                       file.content_type or "application/octet-stream")}
     data = {"model": WHISPER_MODEL_ALIAS}

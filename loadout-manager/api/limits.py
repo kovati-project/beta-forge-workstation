@@ -41,6 +41,8 @@ MAX_ALERT_ROUTING_CHARS = 1_000_000
 # One string of an Alertmanager notification. Cut, not refused: Alertmanager does
 # not send a notification again after a 4xx, so the alert would be lost.
 MAX_ALERT_TEXT = 8192
+MAX_ALERT_LABELS = 256          # entries of one labels or annotations map
+MAX_ALERTS = 1000               # of one notification; the history keeps 500
 
 
 def _clip_alert_text(value: str) -> str:

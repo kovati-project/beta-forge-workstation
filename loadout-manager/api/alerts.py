@@ -25,11 +25,11 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Annotated, Dict, List, Optional, Tuple
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel, model_validator
 
 from . import access
 from . import notify
@@ -37,7 +37,7 @@ from . import state_files
 from .activity import log_event
 from .env_number import env_number
 from .errors import unavailable
-from .limits import AlertText
+from .limits import MAX_ALERT_LABELS, MAX_ALERTS, AlertText
 from .log_limit import warn_occasionally
 
 logger = logging.getLogger(__name__)
@@ -69,13 +69,29 @@ _loaded = False     # the file has been read, or there is none: only then is it 
 
 # ── Alertmanager webhook payload (version 4) ─────────────────────────────────
 
-# AlertText cuts a long string (api/limits.py): it goes into the history file, the
-# activity feed and the notifications.
+# What is too long or too many is cut (api/limits.py), never refused: it goes into
+# the history file, the activity feed and the notifications.
+
+# The labels and annotations read here and in api/notify.py. Alertmanager sends a
+# map sorted by key, so these are kept wherever they stand in it.
+_READ_KEYS = frozenset(("alertname", "severity", "component", "instance", "gpu",
+                        "summary", "description", "runbook_url"))
+
+
+def _clip_map(values: Dict[str, str]) -> Dict[str, str]:
+    if len(values) <= MAX_ALERT_LABELS:
+        return values
+    kept = sorted(values, key=lambda k: k not in _READ_KEYS)[:MAX_ALERT_LABELS]
+    return {k: values[k] for k in kept}
+
+
+AlertMap = Annotated[Dict[AlertText, AlertText], AfterValidator(_clip_map)]
+
 
 class WebhookAlert(BaseModel):
     status: AlertText
-    labels: Dict[str, AlertText] = {}
-    annotations: Dict[str, AlertText] = {}
+    labels: AlertMap = {}
+    annotations: AlertMap = {}
     startsAt: AlertText = ""
     endsAt: AlertText = ""
     generatorURL: AlertText = ""
@@ -88,11 +104,21 @@ class WebhookPayload(BaseModel):
     truncatedAlerts: int = 0
     status: AlertText = ""
     receiver: AlertText = ""
-    groupLabels: Dict[str, AlertText] = {}
-    commonLabels: Dict[str, AlertText] = {}
-    commonAnnotations: Dict[str, AlertText] = {}
+    groupLabels: AlertMap = {}
+    commonLabels: AlertMap = {}
+    commonAnnotations: AlertMap = {}
     externalURL: AlertText = ""
     alerts: List[WebhookAlert] = []
+
+    @model_validator(mode="after")
+    def _clip_alerts(self):
+        dropped = len(self.alerts) - MAX_ALERTS
+        if dropped > 0:
+            logger.warning("Alertmanager notification with %d alerts: the last %d are dropped",
+                           len(self.alerts), dropped)
+            del self.alerts[MAX_ALERTS:]
+            self.truncatedAlerts += dropped     # as Alertmanager counts what it leaves out
+        return self
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
