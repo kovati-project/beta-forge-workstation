@@ -116,6 +116,10 @@ On the workstation itself the loopback ports still work (`curl localhost:8002/v1
 
 ## Configure the tools
 
+**VS Code Copilot Chat.** `configs/vscode/chatLanguageModels.json` is a template: nothing
+reads it from the repository. Add the custom endpoint under Manage Models, then copy the
+`Workstation vLLM` entry into your own `chatLanguageModels.json` in VS Code.
+
 **OpenHands.** `docker/compose.codegen.yml` defaults to `LLM_MODEL=openai/kovati-chat` and
 `LLM_BASE_URL=http://loadout-manager:8801/v1`. OpenHands keeps its own saved settings
 after the first start; `bash scripts/deploy-phase11.sh` syncs model and base URL into
