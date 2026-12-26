@@ -186,6 +186,13 @@ jobs:
       # Each phase script creates the external ai-workstation network when missing; docker is a stub.
       - run: bash scripts/tests/test-phase-network.sh
       - run: bash scripts/tests/test-curl-timeouts.sh
+      # validate-phase03.sh, host-consolidate-checkouts.sh (scratch git repos, HOME
+      # and copies), convert-fp8-block.sh (the docker run line) and whisper-realtime.py
+      # (fake pyaudio and websockets); docker, curl, df, nproc and sudo are stubs.
+      - run: bash scripts/tests/test-validate-phase03.sh
+      - run: bash scripts/tests/test-host-consolidate-checkouts.sh
+      - run: bash scripts/tests/test-convert-fp8-block.sh
+      - run: python3 scripts/tests/test_whisper_realtime.py
       # Every scripts/*.sh (but those in its NOT_DONE list) answers --help and refuses an
       # unknown argument before it does anything. Runs copies; docker, sudo, curl, git ... are stubs.
       - run: bash scripts/tests/test-script-help.sh
