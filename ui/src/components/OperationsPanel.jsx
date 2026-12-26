@@ -3,6 +3,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
@@ -128,8 +129,11 @@ export function OperationsPanel() {
   };
 
   // "Run diagnostics" runs them again, then shows the result.
-  const handleRunDiagnostics = () => working.run('diagnostics', async () => {
-    setTab('diagnostics');
+  const handleRunDiagnostics = ({ currentTarget }) => working.run('diagnostics', async () => {
+    // The switch removes the button: its focus goes to the tab now shown.
+    const focused = document.activeElement === currentTarget;
+    flushSync(() => setTab('diagnostics'));
+    if (focused) document.getElementById('ops-tab-diagnostics').focus();
     const di = await settle(operationsAPI.runDiagnostics());
     if (!mounted.current) return;
     setDiagnostics(di.value ?? null);
