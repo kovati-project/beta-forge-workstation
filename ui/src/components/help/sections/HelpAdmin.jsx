@@ -107,7 +107,7 @@ export function HelpAdmin() {
       <Panel title="API Keys Tab">
         <div className="help-body">
           <p>The same keys as <Link to="/expose">Expose</Link> → API Keys, managed from here too. A key opens the Loadout Manager API (port 8800) only, not the model endpoints or the other services. Keys have no owner: every admin sees and manages every key.</p>
-          <p>Enter a key name, choose its access (<strong>Full access</strong> or <strong>Read-only</strong>) and click <strong>Generate</strong>. The key is shown once; copy it then. <strong>Revoke</strong> deletes a key after you confirm, and anything using it loses access at once.</p>
+          <p>Enter a key name, choose its access (<strong>Full access</strong> or <strong>Read-only</strong>) and click <strong>Generate</strong>. The key is shown once; copy it then. If you leave the page before it appears, a notice says so: revoke that key and generate a new one. <strong>Revoke</strong> deletes a key after you confirm, and anything using it loses access at once.</p>
         </div>
       </Panel>
     </div>
