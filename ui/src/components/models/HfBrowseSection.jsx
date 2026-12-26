@@ -138,7 +138,7 @@ export function HfBrowseSection({ dl }) {
                 ) : (
                   <Btn
                     size="sm"
-                    busy={dl.busy && pressed === r.id}
+                    busy={dl.busy && pressed === r.id && (!dl.running || dl.dlStatus.repo_id === r.id)}
                     disabled={dl.busy}
                     onClick={() => handleDownload(r)}
                     title={`Download into /data/models/vllm/${r.suggested_name}`}

@@ -13,7 +13,7 @@ const change = async (api, fire) => {
 };
 
 // `download` answers the ?download=1 request; the panel's own request gets JSON.
-async function downloadLogs(download, service = 'axolotl') {
+async function downloadLogs(download, service = 'loadout-manager') {
   const blobs = [];
   const names = [];
   vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => { blobs.push(b); return 'blob:mock'; });
@@ -25,7 +25,7 @@ async function downloadLogs(download, service = 'axolotl') {
       [`GET /api/services/${service}/logs`]: (r) => (r.query.get('download') ? download : { logs: [] }),
     },
   });
-  if (service !== 'axolotl') {
+  if (service !== 'loadout-manager') {
     await change(api, () => fireEvent.change(screen.getByRole('combobox', { name: 'Service' }), { target: { value: service } }));
   }
   await change(api, () => fireEvent.click(screen.getByRole('button', { name: 'Download' })));
@@ -72,7 +72,7 @@ describe('Log viewer download state', () => {
   ));
   const button = () => screen.getByRole('button', { name: /^Download/ });
 
-  // The axolotl download stays unanswered until `answer(reply)`.
+  // The loadout-manager download stays unanswered until `answer(reply)`.
   async function slowDownload() {
     let answer;
     const held = new Promise((resolve) => { answer = resolve; });
@@ -83,7 +83,7 @@ describe('Log viewer download state', () => {
     });
     const { api } = await renderPage('/monitor/logs', {
       overrides: {
-        'GET /api/services/axolotl/logs': (r) => (r.query.get('download') ? held : { logs: [] }),
+        'GET /api/services/loadout-manager/logs': (r) => (r.query.get('download') ? held : { logs: [] }),
       },
     });
     // Not settle(): the request is still in flight.
@@ -91,7 +91,7 @@ describe('Log viewer download state', () => {
     return { names, answer: (reply) => change(api, () => answer(reply)) };
   }
 
-  // Changes the selection while the axolotl request is still unanswered.
+  // Changes the selection while the loadout-manager request is still unanswered.
   const selectWhileBusy = async (value) => {
     await act(async () => {
       fireEvent.change(screen.getByRole('combobox', { name: 'Service' }), { target: { value } });
@@ -112,12 +112,12 @@ describe('Log viewer download state', () => {
     await selectWhileBusy('whisper-stt');
     expect(button().textContent).toBe('Download');
     expect(button().disabled).toBe(false);
-    await selectWhileBusy('axolotl');
+    await selectWhileBusy('loadout-manager');
     expect(button().disabled).toBe(true);
     await selectWhileBusy('whisper-stt');
     await answer(raw);
     expect(names).toHaveLength(1);
-    expect(names[0]).toMatch(/^axolotl-\d{4}-.*\.log$/);
+    expect(names[0]).toMatch(/^loadout-manager-\d{4}-.*\.log$/);
   });
 
   it('shows a failure that happened while another service was selected', async () => {
@@ -126,7 +126,7 @@ describe('Log viewer download state', () => {
     await answer(error(500, 'Could not read the logs'));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(button().disabled).toBe(false);
-    await selectWhileBusy('axolotl');
+    await selectWhileBusy('loadout-manager');
     expect(screen.getByRole('alert').textContent).toBe('Download failed: Could not read the logs');
   });
 
@@ -134,7 +134,7 @@ describe('Log viewer download state', () => {
     const { api } = await downloadLogs(error(500, 'Could not read the logs'));
     expect(screen.getByRole('alert')).toBeTruthy();
     await select(api, 'whisper-stt');
-    await select(api, 'axolotl');
+    await select(api, 'loadout-manager');
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
