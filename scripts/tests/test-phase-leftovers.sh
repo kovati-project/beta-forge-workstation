@@ -65,6 +65,7 @@ cat > "$STUB/docker" <<'STUBEOF'
 echo "docker $*" >> "$LOG"
 case "$1" in
   ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
+  version) echo "${STUB_DOCKER_VERSION-29.10.2}" ;;
   inspect)
     # only `.State.Running` is answered; no labels, so remove_orphan finds nothing
     [[ "$*" == *State.Running* && " ${STUB_PS:-} " == *" ${!#} "* ]] || exit 1
@@ -147,6 +148,15 @@ check "deploy: ...starts mcp-code-exec"                     log_has 'up -d --bui
 check "deploy: ...and lists it in the summary"              says 'MCP code-exec    → mcp-code-exec:3102/mcp'
 run deploy-phase08.sh STUB_PS="n8n mcp-filesystem"
 check "deploy: nothing opted out: a missing server fails"   rc_is 1
+# mcp-fetch and mcp-browser need the isolated gateway mode of Docker 28 (#68)
+for version in 27.5.1 ""; do
+    run deploy-phase08.sh STUB_DOCKER_VERSION="$version" STUB_PS="n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay"
+    check "deploy: Docker '$version': refused"                  rc_is 1
+    check "deploy: ...and says why"                             says 'mcp-fetch and mcp-browser need Docker 28 or newer'
+    check "deploy: ...before anything is started"               log_lacks 'compose .* up '
+done
+run deploy-phase08.sh STUB_DOCKER_VERSION=27.5.1 DISABLED_SERVICES="mcp-fetch mcp-browser" STUB_PS="n8n mcp-filesystem"
+check "deploy: Docker 27 is fine with both opted out"       rc_is 0
 run validate-phase08.sh DISABLED_SERVICES="mcp-fetch,mcp-browser" STUB_PS="n8n mcp-filesystem"
 check "validate: an opted-out server that is not there is not checked" lacks 'MCP fetch: initialize'
 check "validate: ...and says so"                            says 'mcp-browser is in DISABLED_SERVICES; not checked'
