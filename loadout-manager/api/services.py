@@ -78,15 +78,19 @@ def _missing_secrets(service_name: str) -> list:
         return []
     try:
         env_vars = read_env(_ENV_FILE)      # {} when there is no file
-    except Exception:
-        return required
+    except (OSError, ValueError) as e:      # ValueError: not UTF-8
+        # Not "missing": that sends the user to init-secrets.sh for secrets that
+        # may well be there.
+        logger.error("Cannot read docker/.env to check the secrets of %s: %s", service_name, e)
+        raise unavailable("docker/.env cannot be read, so the required secrets cannot be "
+                          "checked; see the loadout-manager log")
     return [k for k in required if not env_vars.get(k)]
 
 try:
     docker_client = docker.from_env()
 except Exception as e:
     docker_client = None
-    print(f"Warning: Docker client not available: {e}")
+    logger.warning("Docker client not available: %s", e)
 
 
 def _active_profile_env():
@@ -483,6 +487,7 @@ async def start_service(name: str, request: Request = None) -> Dict:
     of (DISABLED_SERVICES) always. One that is not running is also refused (409)
     while a database or Redis it depends on is not running and healthy, and any
     start while another action on the service runs (api/service_locks.py).
+    503 when docker/.env cannot be read to check the secrets it requires.
 
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py)."""
@@ -866,7 +871,8 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
                 try:
                     close()
                 except Exception:
-                    logger.debug("closing log stream failed", exc_info=True)
+                    # the reader thread and its slot may now stay busy
+                    logger.warning("Closing the log stream of %s failed", name, exc_info=True)
             if pending is not None:
                 pending.cancel()     # nobody awaits it now; keeps the loop quiet
             if job is not None and not job.done():
