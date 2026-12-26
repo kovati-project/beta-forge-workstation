@@ -1213,7 +1213,10 @@ cat /tmp/logs.txt
 #    60 s (stop_grace_period in the compose files). Do not pass a shorter
 #    -t / --timeout. Recreating a database (postgres, qdrant, authentik-postgres,
 #    dify-db) by hand: back up first, then `docker stop -t 60 <container>` before
-#    the `up -d`, to give it the full time on this first recreate.
+#    the `up -d`, to give it the full time on this first recreate. If that `up -d`
+#    fails, the database stays down: `docker start <container>` brings the old
+#    container back. If there is no such container, it was removed (its data is
+#    kept outside it): fix the error and run the `up -d` again.
 for stack in webui codegen voice training studio inference loadout caddy monitoring; do
   docker compose -f docker/compose.$stack.yml --profile '*' down
 done

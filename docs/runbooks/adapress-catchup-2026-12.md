@@ -691,6 +691,12 @@ Recreating them moves them to pinned images with healthchecks. Do them one at a
 time and check each. Each one is stopped first with 60 s to shut down cleanly: the
 old containers have only 10 s.
 
+If a recreate fails after its `docker stop` (wrong directory, a missing variable, a failed
+pull), that service stays down. `docker start <container>` brings the old container back, or
+starts the new one if compose had already made it (check `docker logs <container>`). If there
+is no such container, it was removed; its data is kept outside it. Fix the error, then run
+only the part of the line after `&&`, with any variable set there (`QDRANT_TAG=...` below).
+
 ```bash
 docker stop -t 60 postgres && docker compose -f docker/compose.storage.yml up -d --no-deps postgres
 docker stop -t 60 authentik-postgres && docker compose -f docker/compose.auth.yml up -d --no-deps postgres

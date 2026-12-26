@@ -5,7 +5,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { SecretsSection } from '../../src/components/SecretsSection';
 
 const COMMAND = 'docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres';
-const KEYS = ['POSTGRES_ADMIN_PASSWORD', 'WEBUI_SECRET_KEY'];
+const RECOVERY = 'If the recreate fails after the stop, `docker start postgres` brings the old container back.';
+const KEYS =['POSTGRES_ADMIN_PASSWORD', 'WEBUI_SECRET_KEY'];
 
 const json = (body) => ({ ok: true, status: 200, json: async () => body });
 
@@ -16,7 +17,7 @@ function backend() {
       return json({
         status: 'rotated', key, services: [], not_deployed: [],
         recreate_by_hand: key === 'POSTGRES_ADMIN_PASSWORD'
-          ? [{ container: 'postgres', command: COMMAND }] : [],
+          ? [{ container: 'postgres', command: COMMAND, recovery: RECOVERY }] : [],
       });
     }
     return json({ secrets: KEYS.map((k) => ({ key: k, affects: [], rotatable: true })) });
@@ -45,6 +46,9 @@ describe('secret rotation that leaves a database to recreate', () => {
     fireEvent.click((await screen.findAllByRole('button', { name: 'Rotate' }))[1]);
     await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/secrets'));
     expect(byHand().textContent).toContain(COMMAND);
+    expect(byHand().textContent).toContain(RECOVERY);
+    // the command stays on its own, so that selecting it copies nothing else
+    expect(byHand().querySelector(':scope > code').textContent).toBe(COMMAND);
   });
 
   it('puts the command into a status region that was there before the rotation', async () => {

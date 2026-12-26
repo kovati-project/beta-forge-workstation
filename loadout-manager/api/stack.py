@@ -459,6 +459,16 @@ def stop_then_recreate(container: str, compose_file: str, svc: str) -> str:
     return f"docker stop -t 60 {container} && {recreate_command(compose_file, svc)}"
 
 
+def recovery_hint(container: str) -> str:
+    """What to say with stop_then_recreate: the stop may work and the recreate not. Put
+    before the command where both share a line, so that the command still ends it.
+    databases.sh: recovery_hint."""
+    return (f"If the recreate fails after the stop, the database stays down: "
+            f"`docker start {container}` brings the old container back. If there is no such "
+            f"container, it was removed (its data is kept outside it): fix the error, then run "
+            f"the `docker compose` part of the command again, in the repository directory.")
+
+
 async def _container_absent(container: str) -> bool:
     """True only when docker lists its containers and this one is not among them."""
     rc, out = await secrets_api._run(["docker", "ps", "-a", "--format", "{{.Names}}"])
@@ -488,13 +498,14 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     the image the compose file resolves to now, or its definition changed, or docker
     cannot tell. None when it is current or not present."""
     command = stop_then_recreate(container, compose_file, svc)
+    recovery = recovery_hint(container)
     running = await _running_image(container)
     if running is None:
         if await _container_absent(container):
             return None
         logger.warning("could not inspect the database container %s", container)
         return (f"Note: {container} holds a database, so it was not recreated, and docker could not "
-                f"inspect it, so whether it is current is unknown. If it needs applying, after a "
+                f"inspect it, so whether it is current is unknown. {recovery} If it needs applying, after a "
                 f"backup (bash scripts/backup.sh volumes): {command}")
     image_id, running_ref = running
     image_ref = await _configured_image(compose_file, svc) or running_ref
@@ -511,7 +522,7 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     if not reasons:
         if definition_changed is None or not image_known:
             return (f"Note: {container} holds a database, so it was not recreated, and whether it is "
-                    f"current could not be checked. To apply after a backup "
+                    f"current could not be checked. {recovery} To apply after a backup "
                     f"(bash scripts/backup.sh volumes): {command}")
         return None
     changed = ""
@@ -521,7 +532,7 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     if definition_changed:
         changed += await _compose_version_note(container)
     return (f"{MANUAL_PREFIX}{container} holds a database, so it was not recreated: "
-            f"{' and '.join(reasons)}.{changed} On the host, in the repository directory, back up "
+            f"{' and '.join(reasons)}.{changed} {recovery} On the host, in the repository directory, back up "
             f"first: bash scripts/backup.sh volumes ; then recreate it (its clients lose the "
             f"connection for a moment): {command}")
 
@@ -769,7 +780,8 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                    f"upgrades are one-way). By hand, on the host: back up (bash scripts/backup.sh "
                    f"volumes), read the release notes, set the older version in "
                    f"docker/{compose_file} or docker/.env, restore data written by that version if "
-                   f"the newer one upgraded it, then: "
+                   f"the newer one upgraded it. {recovery_hint(container)} The command, after those "
+                   f"steps: "
                    f"{stop_then_recreate(container, compose_file, svc)}")
     owner = _lockstep_owner(compose_file, svc)
     if owner is not None:

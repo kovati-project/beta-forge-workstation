@@ -75,7 +75,8 @@ export function SecretsSection({ isAppliance }) {
     const next = result.recreate_by_hand || [];
     if (next.length > 0) {
       notifyIfGone('A database password was rotated and already works. Not recreated, because they hold a database: '
-        + `${next.map((d) => d.container).join(', ')}. On the host, in the repository directory, back up first (bash scripts/backup.sh volumes), `
+        + `${next.map((d) => d.container).join(', ')}. ${next.map((d) => d.recovery).filter(Boolean).map((r) => `${r} `).join('')}`
+        + 'On the host, in the repository directory, back up first (bash scripts/backup.sh volumes), '
         + `then run: ${next.map((d) => d.command).join(' ; ')}`, { kind: 'warning' });
     }
     setByHand((prev) => [
@@ -183,6 +184,7 @@ export function SecretsSection({ isAppliance }) {
             for a moment):
           </p>
           {byHand.map((d) => <code key={d.container}>{d.command}</code>)}
+          {byHand.map((d) => d.recovery && <p key={d.container}>{d.recovery}</p>)}
         </>)}
       </LiveStatus>
 
