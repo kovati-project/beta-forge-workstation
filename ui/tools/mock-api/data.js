@@ -10,7 +10,7 @@ export const RANGES = { '1h': [3600, 30], '4h': [14400, 60], '8h': [28800, 120],
 export const PROFILES = {
   'inference-4gpu': {
     description: 'Qwen3.8-27B on all 4 GPUs: coding + chat (default)',
-    services: ['vllm-4gpu', 'vllm-embed'],
+    services: ['vllm-4gpu', 'vllm-embed', 'whisper'],
     exclusive_gpus: ['0', '1', '2', '3'],
     vram_required_gb: 88,
     compatible_with: [],
@@ -195,7 +195,8 @@ const CONTAINER_NAMES = { 'whisper-stt': 'whisper', 'piper-tts': 'piper', redis:
 const DATABASES = new Set(['postgres', 'authentik-postgres', 'dify-db', 'qdrant']);
 
 // GET /api/services: managed_by_loadout names the active loadout (status()) on
-// the services its profile includes, null elsewhere (#705).
+// the services its profile includes, null elsewhere (#705). Profiles list
+// compose names; here whisper-stt matches through its container, whisper.
 const ACTIVE = 'inference-4gpu';
 
 export function services() {
@@ -209,7 +210,7 @@ export function services() {
       container: CONTAINER_NAMES[name] ?? name,
       gpu: gpus.length > 0,
       database: DATABASES.has(name),
-      managed_by_loadout: members.has(name) ? ACTIVE : null,
+      managed_by_loadout: members.has(name) || members.has(CONTAINER_NAMES[name]) ? ACTIVE : null,
     },
   ]));
 }

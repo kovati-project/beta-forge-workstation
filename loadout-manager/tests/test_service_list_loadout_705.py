@@ -70,3 +70,14 @@ def test_the_list_answers_with_null_without_the_loadout_state(lm, svc, monkeypat
     r = svc.api.client.get("/api/services")
     assert r.status_code == 200
     assert all(s["managed_by_loadout"] is None for s in r.json().values())
+
+
+def test_the_list_answers_with_null_when_the_loadout_state_is_broken(lm, svc, monkeypatch):
+    class Broken(dict):        # the fixture's teardown still update()s it
+        def get(self, key, default=None):
+            raise RuntimeError("state unreadable")
+    monkeypatch.setattr(svc.mod._loadout_main(), "state", Broken(svc.mod._loadout_main().state))
+    svc.install()
+    r = svc.api.client.get("/api/services")
+    assert r.status_code == 200
+    assert all(s["managed_by_loadout"] is None for s in r.json().values())

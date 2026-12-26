@@ -176,7 +176,7 @@ COMPOSE_FILES = {
 }
 ```
 
-### `GET /api/services` **[Changed]** `loadout-manager/api/services.py`: no `managed_by_loadout`, `cpu_pct` or `mem_gb`; adds `status_detail`, `container`, `gpu` and `database`.
+### `GET /api/services` **[Changed]** `loadout-manager/api/services.py`: no `cpu_pct` or `mem_gb`; adds `status_detail`, `container`, `gpu` and `database`; `managed_by_loadout` is the active loadout's name or null (#705).
 
 Returns all services with status from Docker API.
 
