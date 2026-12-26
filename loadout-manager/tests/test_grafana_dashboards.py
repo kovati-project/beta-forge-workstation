@@ -113,3 +113,46 @@ def test_no_row_or_panel_is_empty_and_none_overlap(path):
                 for y in range(g["y"], g["y"] + g["h"]):
                     assert (x, y) not in cells, (panel["title"], cells[(x, y)])
                     cells[(x, y)] = panel["title"]
+
+
+VLLM = REPO / "configs/grafana/provisioning/dashboards/json/vllm.json"
+# The vLLM series the dashboard shows. kv_cache_usage_perc is the v0.23 name of
+# gpu_cache_usage_perc (alerts.yml, vLLMKVCacheHigh).
+VLLM_METRICS = {
+    "vllm:num_requests_running",
+    "vllm:num_requests_waiting",
+    "vllm:prompt_tokens_total",
+    "vllm:generation_tokens_total",
+    "vllm:time_to_first_token_seconds_bucket",
+    "vllm:e2e_request_latency_seconds_bucket",
+    "vllm:request_queue_time_seconds_bucket",
+    "vllm:kv_cache_usage_perc",
+    "vllm:gpu_cache_usage_perc",
+}
+
+
+def test_vllm_dashboard_shows_the_expected_metrics():
+    used = {m for _, expr in _queries(VLLM) for m in re.findall(r"\bvllm:[a-z0-9_]+", expr)}
+    assert used == VLLM_METRICS
+
+
+def test_vllm_queries_follow_the_variables_and_keep_servers_apart():
+    doc = json.loads(VLLM.read_text(encoding="utf-8"))
+    assert [v["name"] for v in doc["templating"]["list"]] == ["instance", "model_name"]
+    for title, expr in _queries(VLLM):
+        selectors = re.findall(r"\bvllm:[a-z0-9_]+(\{[^}]*\})?", expr)
+        assert selectors, title
+        for selector in selectors:
+            assert 'instance=~"$instance"' in selector, title
+            assert 'model_name=~"$model_name"' in selector, title
+        assert re.search(r"by \((le, )?instance, model_name\)", expr), title
+        if "histogram_quantile" in expr:
+            assert "by (le," in expr, title
+
+
+def test_vllm_dashboard_uses_the_provisioned_datasource():
+    path = REPO / "configs/grafana/provisioning/datasources/prometheus.yml"
+    uid = yaml.safe_load(path.read_text(encoding="utf-8"))["datasources"][0]["uid"]
+    doc = json.loads(VLLM.read_text(encoding="utf-8"))
+    for item in doc["panels"] + doc["templating"]["list"]:
+        assert item["datasource"] == {"type": "prometheus", "uid": uid}, item.get("title") or item["name"]
