@@ -164,6 +164,7 @@
 
 :where(.backups-section) .cancel-btn:hover {
   background-color: var(--red-a20);
+  color: var(--text);
 }
 
 .run-backup-btn {
@@ -305,5 +306,6 @@
 .delete-btn:hover,
 .retry-btn:hover {
   background-color: var(--red-a20);
+  color: var(--text);   /* red on this tint is under 4.5:1 */
 }
 
