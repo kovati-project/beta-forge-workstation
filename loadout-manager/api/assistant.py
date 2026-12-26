@@ -867,9 +867,12 @@ async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
         raise AssistantUnavailable(f"chat/completions returned HTTP {r.status_code}: "
                                    f"{providers.scrub(r.text, cfg)}")
     try:
-        return r.json()["choices"][0]["message"]
+        msg = r.json()["choices"][0]["message"]
     except Exception:
+        msg = None
+    if not isinstance(msg, dict):
         raise AssistantUnavailable("chat/completions returned an unexpected body")
+    return msg
 
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
@@ -1018,11 +1021,32 @@ def _tool_args(raw: Any) -> Tuple[Dict, Optional[str]]:
 def _replayable(call: Dict, args: Dict, problem: Optional[str]) -> Dict:
     """The call as it goes back to the model server, which accepts only a JSON
     object in a string as arguments and would otherwise fail the next request."""
-    fn = call.get("function") or {}
+    fn = call["function"]
     raw = fn.get("arguments")
     if problem is None and isinstance(raw, str) and raw:
         return call
     return {**call, "function": {**fn, "arguments": json.dumps(args)}}
+
+
+def _read_call(call: Any, index: int) -> Tuple[Dict, Dict, Optional[str]]:
+    """One tool call as the server sent it: (the call to send back, its
+    arguments, None), or (..., {}, why it is not run). The call sent back is
+    always an object holding a `function` object with a string `name`."""
+    shape = None
+    if not isinstance(call, dict):
+        call, shape = {"id": f"call_{index}", "type": "function"}, "it must be a JSON object"
+    fn = call.get("function")
+    if not isinstance(fn, dict):
+        fn, shape = {}, shape or "its function must be a JSON object"
+    if not isinstance(fn.get("name"), str):
+        fn, shape = {**fn, "name": ""}, shape or "its function name must be a string"
+    call = {**call, "function": fn}
+    if shape:
+        args, error = {}, f"invalid tool call: {shape}"
+    else:
+        args, problem = _tool_args(fn.get("arguments"))
+        error = problem and f"invalid arguments: {problem}"
+    return _replayable(call, args, error), args, error
 
 
 def _sanitize_history(messages: Any) -> List[Dict]:
@@ -1035,7 +1059,10 @@ def _sanitize_history(messages: Any) -> List[Dict]:
             continue
         content = m.get("content")
         if isinstance(content, str) and content.strip():
-            out.append({"role": m["role"], "content": content[:MAX_MESSAGE_CHARS]})
+            # An unpaired surrogate cannot be sent on. Replaced, not refused: the
+            # UI sends the whole history again, so one would fail every later turn.
+            out.append({"role": m["role"],
+                        "content": providers.well_formed(content[:MAX_MESSAGE_CHARS])})
     if not out or out[-1]["role"] != "user":
         raise ValueError("the last message must be from the user")
     return out
@@ -1063,16 +1090,24 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
     proposals: List[Dict] = []
     for _ in range(MAX_STEPS):
         msg = await _complete(cfg, convo, TOOLS)
-        calls = msg.get("tool_calls") or []
-        parsed = [_tool_args((c.get("function") or {}).get("arguments")) for c in calls]
-        calls = [_replayable(c, *p) for c, p in zip(calls, parsed)]
+        sent_calls = msg.get("tool_calls") or []
+        if not isinstance(sent_calls, list):
+            raise AssistantUnavailable("the model's reply has tool_calls that are not a list")
+        read = [_read_call(c, i) for i, c in enumerate(sent_calls)]
+        calls = [call for call, _, _ in read]
+        content = msg.get("content")
         # Both go back to the model server as JSON. Arguments are strings by
-        # now; what was wrong with them is told to the model below.
-        if too_deep([msg.get("content"), calls]):
+        # now; what was wrong with a call is told to the model below.
+        if too_deep([content, calls]):
             raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
+        if not isinstance(content, str):
+            # Beside tool calls it can be left out; on its own it was the answer.
+            if content and not calls:
+                raise AssistantUnavailable("the model's reply has content that is not text")
+            content = None
         # The text, tool names and ids are echoed to the client and the model
         # server. Arguments were judged above, as the model sent them.
-        content, calls = providers.well_formed([msg.get("content"), calls])
+        content, calls = providers.well_formed([content, calls])
         if not calls:
             return {"reply": _clean(content) or "(no reply)",
                     "actions": actions, "proposals": proposals,
@@ -1080,10 +1115,10 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
                     "self": self_info}
         convo.append({"role": "assistant", "content": content or "",
                       "tool_calls": calls})
-        for call, (args, problem) in zip(calls, parsed):
-            tname = (call.get("function") or {}).get("name", "")
-            if problem:
-                result = {"error": f"invalid arguments: {problem}"}
+        for call, (_, args, error) in zip(calls, read):
+            tname = call["function"]["name"]
+            if error:
+                result = {"error": error}
             else:
                 try:
                     result = await _run_tool(tname, args, ops, refusal)
