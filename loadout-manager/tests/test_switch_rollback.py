@@ -176,8 +176,8 @@ def test_gate_accepts_room_for_the_assigned_gpu(lm):
 def test_assigned_gpu_that_is_not_visible_is_refused(lm, monkeypatch):
     profile = dict(lm.profiles["inference-pair-a"])
     profile["gpu_assignment"] = {**profile["gpu_assignment"], "vllm-embed": ["7"]}
-    reason = lm.main._check_vram("inference-pair-a", profile, lm.main.get_gpu_telemetry(),
-                                 outgoing_running=False)
+    reason = lm.main.activation_gates._check_vram("inference-pair-a", profile, lm.main.get_gpu_telemetry(),
+                                                  outgoing_running=False)
     assert reason and "[7]" in reason
 
 
