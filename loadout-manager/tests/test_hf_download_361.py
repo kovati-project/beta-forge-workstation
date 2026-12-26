@@ -849,10 +849,12 @@ def test_worker_refuses_when_the_list_came_only_after_the_start(dl, monkeypatch)
 
 def _during_the_check(monkeypatch, action):
     """Run ``action()`` while the start lists the repo for its space check."""
-    answers = []
+    answers, entered = [], []
 
     def listing(repo_id, token):
-        answers.append(action())
+        if not entered:     # once: a start that got through must not recurse
+            entered.append(True)
+            answers.append(action())
         return _remote()
     monkeypatch.setattr(hf_download, "list_files", listing)
     return answers
