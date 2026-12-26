@@ -43,9 +43,12 @@ done
 [[ -d "$MODELS_DIR/$REFERENCE" ]] || { echo "ERROR: reference $MODELS_DIR/$REFERENCE not found" >&2; exit 1; }
 
 # Need roughly half the source size free (FP8 weights + BF16 embeddings/lm_head).
-need_kb=$(( $(du -sk "$MODELS_DIR/$SRC" | cut -f1) * 6 / 10 ))
-free_kb=$(df -Pk "$MODELS_DIR" | awk 'NR==2 {print $4}')
-(( free_kb > need_kb )) || { echo "ERROR: need ~$((need_kb/1048576)) GB free in $MODELS_DIR, have $((free_kb/1048576)) GB" >&2; exit 1; }
+# --check writes nothing, so a full disk doesn't matter to it.
+if [[ $MOUNT_MODE == rw ]]; then
+  need_kb=$(( $(du -sk "$MODELS_DIR/$SRC" | cut -f1) * 6 / 10 ))
+  free_kb=$(df -Pk "$MODELS_DIR" | awk 'NR==2 {print $4}')
+  (( free_kb > need_kb )) || { echo "ERROR: need ~$((need_kb/1048576)) GB free in $MODELS_DIR, have $((free_kb/1048576)) GB" >&2; exit 1; }
+fi
 
 echo "convert: $MODELS_DIR/$SRC -> $MODELS_DIR/$DST"
 echo "         reference $REFERENCE, image $VLLM_IMAGE, $THREADS threads, --cpus $CPUS"

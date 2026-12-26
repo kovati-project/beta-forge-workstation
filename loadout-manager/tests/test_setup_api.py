@@ -250,8 +250,23 @@ def test_wireguard_key_default_is_on_a_path_compose_persists():
 
 def _report(*indices, nvlink=()):
     """A probe answer's part the recommendation reads, for GPUs at `indices`."""
-    return {"gpus": [{"index": i, "name": "NVIDIA RTX A5500", "vram_gb": 24} for i in indices],
-            "nvlink_pairs": [list(p) for p in nvlink], "total_vram_gb": 24 * len(indices)}
+    return _cards({i: 24 for i in indices}, nvlink=nvlink)
+
+
+def _cards(sizes, nvlink=()):
+    """The same, for {index: GiB of the card}."""
+    return {"gpus": [{"index": i, "name": "NVIDIA RTX A5500", "vram_gb": v} for i, v in sizes.items()],
+            "nvlink_pairs": [list(p) for p in nvlink], "total_vram_gb": round(sum(sizes.values()), 1)}
+
+
+def _telemetry(sizes):
+    """What NVML would show the activation gate for idle cards of those sizes."""
+    return {"available": True, "error": None,
+            "gpus": [{"index": i, "vram_total_gb": v, "vram_free_gb": v} for i, v in sizes.items()]}
+
+
+def _disable(api, names):
+    api.env_file.write_text(f"DISABLED_SERVICES={names}\n")
 
 
 # What each built-in loadout needs: its exclusive_gpus and whatever else
@@ -276,20 +291,19 @@ def test_recommendation(api, hardware, expected):
     assert r.status_code == 200 and r.json()["recommended"] == expected, r.json()
 
 
+@pytest.mark.parametrize("disabled", ["", "vllm-embed", "vllm-embed,whisper"])
 @pytest.mark.parametrize("indices", [c for n in range(6)
                                      for c in itertools.combinations(range(5), n)])
-def test_the_recommendation_agrees_with_the_activation_gate(api, lm, indices):
-    """For every set of GPUs: what is recommended is not refused as missing a GPU,
-    and `missing_gpus` names exactly the loadouts that would be."""
-    from api import activation_gates
-
+def test_the_recommendation_agrees_with_the_activation_gate(api, lm, indices, disabled):
+    """For every set of GPUs: what is recommended is not refused by activation,
+    and `missing_gpus` names exactly the loadouts that would be, for a GPU that
+    is not there."""
+    _disable(api, disabled)
     r = api.client.post("/api/setup/recommend", json=_report(*indices)).json()
-    telemetry = {"available": True, "error": None,
-                 "gpus": [{"index": i, "vram_total_gb": 1000.0, "vram_free_gb": 1000.0}
-                          for i in indices]}
+    telemetry = _telemetry({i: 1000.0 for i in indices})
     refused = set()
-    for name, profile in lm.profiles.items():
-        reason = activation_gates._check_vram(name, profile, telemetry, outgoing_running=False)
+    for name in lm.profiles:
+        reason = lm.main.validate_activation(name, lm.profiles, telemetry)
         if reason:
             assert "are not visible" in reason, reason
             named = json.loads(re.search(r"\[[\d, ]*\]", reason).group())    # in the gate's order
@@ -297,6 +311,192 @@ def test_the_recommendation_agrees_with_the_activation_gate(api, lm, indices):
             refused.add(name)
     assert set(r["missing_gpus"]) == refused
     assert r["recommended"] not in refused
+
+
+@pytest.mark.parametrize("disabled, indices, expected, pair_a_lacks", [
+    ("", (0, 3), "idle", [1]),                              # vllm-embed runs on GPU 1
+    ("vllm-embed", (0, 3), "inference-pair-a", None),
+    ("vllm-embed", (0, 1, 3), "inference-pair-a", None),
+    ("vllm-embed", (0, 1), "idle", [3]),
+    ('"openhands, vllm-embed"  # this host', (0, 3), "inference-pair-a", None),
+    ("openhands", (0, 3), "idle", [1]),
+])
+def test_recommendation_leaves_out_disabled_services(api, disabled, indices, expected, pair_a_lacks):
+    _disable(api, disabled)
+    r = api.client.post("/api/setup/recommend", json=_report(*indices)).json()
+    assert r["recommended"] == expected, r
+    assert r["missing_gpus"].get("inference-pair-a") == pair_a_lacks, r
+
+
+@pytest.mark.parametrize("disabled, expected", [
+    ("vllm-4gpu", "inference-pair-a"),
+    ("vllm-4gpu,vllm-pair-a", "inference-pair-b"),
+    ("vllm-4gpu,vllm-pair-a,vllm-pair-b", "idle"),
+    ("vllm-embed", "inference-4gpu"),             # not the loadout's model
+    ("whisper", "inference-4gpu"),
+    ("vllm-embed,whisper", "inference-4gpu"),
+])
+def test_a_loadout_without_its_model_server_is_not_recommended(api, disabled, expected):
+    _disable(api, disabled)
+    r = api.client.post("/api/setup/recommend", json=_report(0, 1, 2, 3)).json()
+    assert r["recommended"] == expected, r
+
+
+def test_the_reason_names_the_disabled_model_server(api):
+    head = "4 GPU(s), no NVLink, 96GiB VRAM; "
+    four = "inference-4gpu would start without its model (vllm-4gpu is listed in DISABLED_SERVICES)"
+    _disable(api, "vllm-4gpu")
+    r = api.client.post("/api/setup/recommend", json=_report(0, 1, 2, 3)).json()
+    assert r["reason"] == head + four
+    _disable(api, "vllm-4gpu,vllm-pair-a,vllm-pair-b")
+    r = api.client.post("/api/setup/recommend", json=_report(0, 1, 2, 3)).json()
+    pairs = ", ".join(f"inference-pair-{x} would start without its model "
+                      f"(vllm-pair-{x} is listed in DISABLED_SERVICES)" for x in "ab")
+    assert r["reason"] == f"{head}no loadout with a language model can run here ({four}, {pairs})"
+
+
+def test_recommendation_with_an_unreadable_env_file(api):
+    """None of the recommended loadouts has a service a host can opt out of, so
+    activation does not refuse them then either."""
+    api.env_file.mkdir()
+    r = api.client.post("/api/setup/recommend", json=_report(0, 1, 2, 3))
+    assert r.status_code == 200 and r.json()["recommended"] == "inference-4gpu", r.text
+
+
+# ── GPU memory ───────────────────────────────────────────────────────────────
+# 90 GiB over four cards and 44 over two, less the 0.5 GiB driver reserve: at
+# least 22 GiB per card for inference-4gpu and 21.5 for a pair.
+
+A5500 = round(24564 / 1024, 1)          # as this workstation's cards report
+A5500_ECC = round(23028 / 1024, 1)      # with ECC on
+ALL4 = (0, 1, 2, 3)
+
+
+def _four(a, b=None, c=None, d=None):
+    return dict(zip(ALL4, (a, a if b is None else b, a if c is None else c, a if d is None else d)))
+
+
+# (card sizes, recommended, {loadout short of memory: the GPUs that are too small})
+MEMORY_TABLE = {
+    "4x24": (_four(24), "inference-4gpu", {}),
+    "4xA5500": (_four(A5500), "inference-4gpu", {}),
+    "4xA5500, ECC on": (_four(A5500_ECC), "inference-4gpu", {}),
+    "4x22, the least": (_four(22), "inference-4gpu", {}),
+    "4x21.9": (_four(21.9), "inference-pair-a", {"inference-4gpu": [0, 1, 2, 3]}),
+    "4x21.4": (_four(21.4), "idle", {"inference-4gpu": [0, 1, 2, 3],
+                                     "inference-pair-a": [0, 3], "inference-pair-b": [1, 2]}),
+    "4x16": (_four(16), "idle", {"inference-4gpu": [0, 1, 2, 3],
+                                 "inference-pair-a": [0, 3], "inference-pair-b": [1, 2]}),
+    "4x8": (_four(8), "idle", {"inference-4gpu": [0, 1, 2, 3],
+                               "inference-pair-a": [0, 3], "inference-pair-b": [1, 2]}),
+    "2x24": ({0: 24, 1: 24}, "idle", {}),
+    "3x8": ({0: 8, 1: 8, 2: 8}, "idle", {"inference-pair-b": [1, 2]}),
+    "3xA5500, ECC on": ({i: A5500_ECC for i in range(3)}, "inference-pair-b", {}),
+    "small GPU3": (_four(24, d=8), "inference-pair-b",
+                   {"inference-4gpu": [3], "inference-pair-a": [3]}),
+    "small GPU1 (only embeds for pair A)": (_four(24, b=8), "inference-pair-a",
+                                            {"inference-4gpu": [1], "inference-pair-b": [1]}),
+    "large cards do not make up for a small one": (
+        _four(48, d=8), "inference-pair-b", {"inference-4gpu": [3], "inference-pair-a": [3]}),
+    "4x48": (_four(48), "inference-4gpu", {}),
+}
+
+
+@pytest.mark.parametrize("sizes, expected, short", MEMORY_TABLE.values(), ids=MEMORY_TABLE)
+def test_recommendation_by_gpu_memory(api, lm, sizes, expected, short):
+    r = api.client.post("/api/setup/recommend", json=_cards(sizes))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["recommended"] == expected, body
+    assert {n: [s["gpu"] for s in e["short"]] for n, e in body["short_memory"].items()} == short, body
+    for entry in body["short_memory"].values():
+        assert all(s["vram_gb"] == sizes[s["gpu"]] for s in entry["short"]), body
+    # and what is recommended passes activation on those cards, idle
+    assert lm.main.validate_activation(expected, lm.profiles, _telemetry(sizes)) is None
+
+
+@pytest.mark.parametrize("sizes", [v[0] for v in MEMORY_TABLE.values()], ids=MEMORY_TABLE)
+def test_memory_rule_is_the_gates_whole_card_rule(api, lm, monkeypatch, sizes):
+    """Without a readable --gpu-memory-utilization the gate asks each card for
+    the share of vram_required_gb; on idle cards that is what the wizard asks."""
+    from api import activation_gates
+
+    monkeypatch.setattr(activation_gates, "_vllm_gpu_fractions", lambda profile: {})
+    r = api.client.post("/api/setup/recommend", json=_cards(sizes)).json()
+    for name in api.setup.RECOMMENDED_IN_ORDER:
+        if name not in r["missing_gpus"]:
+            reason = activation_gates._check_vram(name, lm.profiles[name], _telemetry(sizes),
+                                                  outgoing_running=False)
+            assert (reason or "").startswith("Insufficient VRAM") == (name in r["short_memory"]), (
+                name, reason, r)
+
+
+@pytest.mark.parametrize("total_mib, expected", [(24564, "inference-4gpu"),
+                                                 (23028, "inference-4gpu"),
+                                                 (8192, "idle")])
+def test_recommendation_of_the_probes_own_answer(api, total_mib, expected):
+    NVML.devices = [{"total_gb": total_mib / 1024, "free_gb": total_mib / 1024} for _ in range(4)]
+    probed = api.client.post("/api/setup/probe").json()
+    r = api.client.post("/api/setup/recommend", json=probed)
+    assert r.status_code == 200 and r.json()["recommended"] == expected, r.json()
+
+
+def test_recommendation_uses_the_configured_driver_reserve(api, monkeypatch):
+    from api import activation_gates
+
+    monkeypatch.setattr(activation_gates, "VRAM_RESERVE_GB_PER_GPU", 0.0)
+    r = api.client.post("/api/setup/recommend", json=_cards(_four(22))).json()
+    assert r["recommended"] == "inference-pair-a", r
+    assert r["short_memory"]["inference-4gpu"]["min_per_gpu_gb"] == 22.5
+
+
+def test_short_memory_states_what_is_needed_and_what_was_found(api):
+    r = api.client.post("/api/setup/recommend",
+                        json=_cards(_four(24, d=8), nvlink=[(0, 3), (1, 2)])).json()
+    assert r["short_memory"]["inference-4gpu"] == {
+        "required_gb": 90, "gpus": [0, 1, 2, 3], "min_per_gpu_gb": 22,
+        "short": [{"gpu": 3, "vram_gb": 8}]}
+    assert r["reason"] == (
+        "4 GPU(s), NVLink, 80GiB VRAM; inference-4gpu needs at least 22GiB on each of GPUs "
+        "0 1 2 3 (GPU 3 has 8GiB); inference-pair-a needs at least 21.5GiB on each of GPUs "
+        "0 3 (GPU 3 has 8GiB)")
+
+
+def test_idle_says_which_obstacle_each_loadout_has(api):
+    r = api.client.post("/api/setup/recommend", json=_cards({1: 8, 2: 16})).json()
+    assert r["recommended"] == "idle"
+    assert r["reason"] == (
+        "2 GPU(s), no NVLink, 24GiB VRAM; no loadout with a language model can run here "
+        "(inference-4gpu needs GPUs 0 1 2 3, inference-pair-a needs GPUs 0 1 3, "
+        "inference-pair-b needs at least 21.5GiB on each of GPUs 1 2 "
+        "(GPU 1 has 8GiB, GPU 2 has 16GiB))")
+
+
+# A figure that says nothing about the card: unknown, so it is not refused on.
+@pytest.mark.parametrize("vram", [
+    "absent", None, "8", True, False, [], [8], {}, 0, -1, 10 ** 400, "NaN", "Infinity",
+    "-Infinity"], ids=str)
+def test_recommendation_without_a_usable_memory_figure(api, vram):
+    gpus = [{"index": i} if vram == "absent" else {"index": i, "vram_gb": vram} for i in ALL4]
+    content = json.dumps({"gpus": gpus})
+    if vram in ("NaN", "Infinity", "-Infinity"):
+        content = content.replace(f'"{vram}"', vram)     # the bare JSON-extension token
+    r = api.client.post("/api/setup/recommend", content=content,
+                        headers={"Content-Type": "application/json"})
+    assert r.status_code == 200, r.text
+    assert r.json()["recommended"] == "inference-4gpu" and r.json()["short_memory"] == {}, r.json()
+    if vram != 10 ** 400:       # a number, if an absurd one
+        assert r.json()["reason"].endswith(
+            "; memory not checked for GPU(s) 0 1 2 3: the report has no usable vram_gb"), r.json()
+
+
+def test_a_known_small_card_is_refused_beside_unknown_ones(api):
+    r = api.client.post("/api/setup/recommend", json={"gpus": [
+        {"index": 0}, {"index": 1}, {"index": 2}, {"index": 3, "vram_gb": 8}]}).json()
+    assert r["recommended"] == "inference-pair-b", r
+    assert r["short_memory"]["inference-4gpu"]["short"] == [{"gpu": 3, "vram_gb": 8}]
+    assert r["reason"].endswith(
+        "; memory not checked for GPU(s) 1 2: the report has no usable vram_gb"), r
 
 
 def test_recommendation_says_why_nothing_fits(api):
@@ -324,6 +524,10 @@ def test_a_gpu_entry_without_a_usable_index_names_no_gpu(api, gpu):
     ({}, "could not be read"),
     ({"inference-4gpu": None, "inference-pair-a": {"exclusive_gpus": ["x"]},
       "inference-pair-b": {"gpu_assignment": ["1"]}}, "could not be read"),
+    # a requirement activation would refuse as invalid
+    ({"inference-4gpu": {"exclusive_gpus": ["0"], "vram_required_gb": "lots"},
+      "inference-pair-a": {"exclusive_gpus": ["0"], "vram_required_gb": 10 ** 400},
+      "inference-pair-b": {"services": [{}]}}, "could not be read"),
 ])
 def test_recommendation_without_readable_loadouts(api, monkeypatch, profiles, why):
     monkeypatch.setattr(api.setup.runtime, "load_profiles", lambda: profiles)
