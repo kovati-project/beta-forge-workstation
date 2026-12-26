@@ -530,9 +530,14 @@ async def delete_backup(backup_id: str) -> Dict:
         # The helper's output names host paths (#364): log it, do not return it.
         logger.error("Deleting backup %s failed (exit %s): %s", backup_id, proc.returncode,
                      secrets_api.log_tail((out or b"").decode(errors="replace")))
-        # rm -rf goes on past an error, so part of the run may be gone.
-        log_event("backup", f"delete of a backup failed (exit {proc.returncode}); "
-                            "part of it may be gone")
+        if proc.returncode in (125, 126, 127):
+            # docker run itself failed (or could not start the helper's
+            # command): rm did not run, so nothing was deleted.
+            log_event("backup", f"delete of a backup failed (exit {proc.returncode})")
+        else:
+            # rm -rf goes on past an error, so part of the run may be gone.
+            log_event("backup", f"delete of a backup failed (exit {proc.returncode}); "
+                                "part of it may be gone")
         raise HTTPException(status_code=500, detail=f"Deleting backup {backup_id} failed; "
                                                     "see the loadout-manager log")
     log_event("backup", "deleted a backup")

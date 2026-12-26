@@ -168,8 +168,13 @@ def test_deleting_a_collection_is_logged_without_its_name(api, monkeypatch):
      "delete of a collection may have failed: no answer from Qdrant"),
     (httpx.RemoteProtocolError(f"{SECRET_URL} closed the connection {PASSWORD}"), 503,
      "delete of a collection may have failed: no answer from Qdrant"),
+    (_Resp(400, text=f"/qdrant/storage/collections/{COLLECTION}: {PASSWORD}"), 502,
+     "delete of a collection failed: Qdrant refused it (HTTP 400)"),
+    # Qdrant's own time limit or an internal error: the delete may still happen.
+    (_Resp(408, text=f"/qdrant/storage/collections/{COLLECTION}: {PASSWORD}"), 502,
+     "delete of a collection may have failed: Qdrant answered HTTP 408"),
     (_Resp(500, text=f"/qdrant/storage/collections/{COLLECTION}: {PASSWORD}"), 502,
-     "delete of a collection failed: Qdrant refused it (HTTP 500)"),
+     "delete of a collection may have failed: Qdrant answered HTTP 500"),
     (_Resp(200, None, text=PASSWORD), 502,
      "delete of a collection may have failed: Qdrant returned an invalid response"),
 ])
@@ -202,6 +207,15 @@ def test_a_failed_backup_delete_says_part_may_be_gone(api):
     assert api.client.delete(f"/api/backup/{RUN}").status_code == 500
     assert _events() == [("backup", "delete of a backup failed (exit 1); part of it may be gone")]
     _no_leak(PASSWORD, "Read-only", api.backups.as_posix(), RUN, "20261001")
+
+
+def test_a_backup_delete_that_docker_could_not_run_says_failed_only(api):
+    _make_run(api, RUN)
+    api.exec.on(lambda a: "rm" in a, rc=125,
+                lines=[f"docker: Error response from daemon: {api.backups} {PASSWORD}"])
+    assert api.client.delete(f"/api/backup/{RUN}").status_code == 500
+    assert _events() == [("backup", "delete of a backup failed (exit 125)")]
+    _no_leak(PASSWORD, "daemon", api.backups.as_posix(), RUN)
 
 
 def test_a_backup_delete_without_docker_is_logged(api, monkeypatch):
@@ -250,18 +264,20 @@ def test_a_failed_restart_is_logged_without_compose_output(dk):
 
 def test_a_restart_that_timed_out_may_still_complete(dk):
     dk.exec.on(lambda a: "up" in a, rc=124,
-               lines=[f"timed out after 180s {PASSWORD}"])
+               lines=[f"timed out after 180s; {dk.tmp} {PASSWORD}"])
     dk.host.add("grafana", "running")
     assert _restart(dk, "grafana").status_code == 502
     assert _events() == [("service", "recreating grafana timed out and may still complete")]
-    _no_leak(PASSWORD, "failed")
+    _no_leak(PASSWORD, "180s", "failed", str(dk.tmp), dk.tmp.as_posix())
 
 
 def test_a_restart_that_leaves_the_service_down_is_logged(dk):
     container = dk.host.add("grafana", "running")
-    dk.exec.on(lambda a: "up" in a, rc=0, effect=lambda a: setattr(container, "status", "exited"))
+    dk.exec.on(lambda a: "up" in a, rc=0, lines=[f"Container grafana Started {dk.tmp} {PASSWORD}"],
+               effect=lambda a: setattr(container, "status", "exited"))
     assert _restart(dk, "grafana").status_code == 502
     assert _events() == [("service", "grafana was recreated but is exited")]
+    _no_leak(PASSWORD, "Started", str(dk.tmp), dk.tmp.as_posix())
 
 
 def test_a_refused_restart_is_not_logged(dk):

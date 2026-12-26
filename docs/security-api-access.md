@@ -46,8 +46,9 @@ its events carry no alert text (name and severity only; the rest is in
 `/api/alerts/history`) and no assistant backend URL (#409). A line for a
 deleted storage item, vector collection or backup uses fixed wording without the
 item's name ("deleted a file under datasets", "deleted a collection", "deleted a
-backup"); a service restart names the service. No line carries an error text,
-command output or host path; those are in the loadout-manager log.
+backup"); a service restart names the service. These delete and restart lines
+carry no error text, command output or host path; those are in the
+loadout-manager log.
 
 So `/api/storage/*` (including `preview`), `/api/services/*/logs`, `/api/network`,
 `/api/stack/images`, `/api/operations/*`, `/api/traces`, `/api/metrics/*/history`

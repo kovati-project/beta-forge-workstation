@@ -119,8 +119,14 @@ async def delete_collection(name: str) -> Dict:
         # Qdrant's text is its own (it can name storage paths): log it (#364).
         logger.error("Qdrant refused the delete of %s (HTTP %s): %s",
                      name, response.status_code, response.text[:200])
-        log_event("vector", "delete of a collection failed: "
-                            f"Qdrant refused it (HTTP {response.status_code})")
+        if response.status_code == 408 or response.status_code >= 500:
+            # Qdrant's own time limit or an error inside it: the delete may
+            # still go through.
+            log_event("vector", "delete of a collection may have failed: "
+                                f"Qdrant answered HTTP {response.status_code}")
+        else:
+            log_event("vector", "delete of a collection failed: "
+                                f"Qdrant refused it (HTTP {response.status_code})")
         raise HTTPException(status_code=502,
                             detail=f"Qdrant refused the delete (HTTP {response.status_code}); "
                                    "see the loadout-manager log")
