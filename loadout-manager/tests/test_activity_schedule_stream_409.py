@@ -8,7 +8,6 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-import pytest
 
 from test_alerts_webhook import _alert, _payload, alerts  # noqa: F401
 from test_mutating_endpoints import _post_update, _running, stack  # noqa: F401
