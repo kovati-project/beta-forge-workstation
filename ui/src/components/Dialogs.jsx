@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { DialogContext, INFO_MS } from '../hooks/useDialogs';
 import { Modal } from './Modal';
 import { Btn } from './Btn';
@@ -13,6 +13,9 @@ import './Modal.css';
 //                         confirmLabel: 'Delete', danger: true }))) return;
 //   notify(`Delete failed: ${err.message}`, { kind: 'error' });
 //
+// `typeToConfirm: 'some words'` adds a text field for the actions that need more
+// than a click: the confirm button and Enter do nothing until exactly that is typed.
+//
 // Error notices go to an assertive live region and stay until dismissed; warnings
 // (amber) and info notices each go to a polite one. Warnings stay too, and a
 // repeated one replaces its earlier copy; info notices fade after INFO_MS.
@@ -23,6 +26,8 @@ export function DialogProvider({ children }) {
   const [pending, setPending] = useState(null);
   const [notices, setNotices] = useState([]);
   const timers = useRef(new Map());
+  const typeId = useId();
+  const hintId = useId();
 
   const dismiss = useCallback((id) => {
     clearTimeout(timers.current.get(id));
@@ -53,7 +58,17 @@ export function DialogProvider({ children }) {
     });
   }), []);
 
+  const phrase = pending?.typeToConfirm;
+  const typed = pending?.typed || '';
+  const matches = !phrase || typed === phrase;
+  // Kept in the question itself, so the next one starts empty.
+  const update = (change) => setPending((cur) => cur && { ...cur, ...change });
+
   const answer = (value) => {
+    if (value && !matches) {
+      update({ tried: true });  // Enter on a wrong or unfinished text
+      return;
+    }
     pending?.resolve(value);
     setPending(null);
   };
@@ -78,9 +93,29 @@ export function DialogProvider({ children }) {
       {pending && (
         <Modal title={pending.title || 'Are you sure?'} onClose={() => answer(false)} className="confirm-dialog">
           {pending.message && <p className="confirm-message">{pending.message}</p>}
+          {phrase && (
+            <div className="confirm-type">
+              <label htmlFor={typeId}>Type &quot;{phrase}&quot; to confirm</label>
+              <input
+                id={typeId}
+                type="text"
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                value={typed}
+                aria-describedby={hintId}
+                aria-invalid={!matches && (typed !== '' || Boolean(pending.tried))}
+                onChange={(e) => update({ typed: e.target.value })}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); answer(true); } }}
+              />
+              <p id={hintId} className="confirm-hint" role="status">
+                {!matches && (typed !== '' || pending.tried) && `Does not match yet: type "${phrase}" exactly.`}
+              </p>
+            </div>
+          )}
           <div className="confirm-actions">
             <Btn variant="gray" onClick={() => answer(false)}>{pending.cancelLabel || 'Cancel'}</Btn>
-            <Btn variant={pending.danger ? 'red' : 'cyan'} onClick={() => answer(true)}>
+            <Btn variant={pending.danger ? 'red' : 'cyan'} onClick={() => answer(true)} disabled={!matches}>
               {pending.confirmLabel || 'Confirm'}
             </Btn>
           </div>

@@ -107,14 +107,10 @@ export function SecretsSection({ isAppliance }) {
     if (!(await confirm({
       title: `Rotate ${rotatable.length} secrets?`,
       message: 'Services that use them are recreated with the new values: running ones restart, stopped ones stay stopped. Their old container logs are lost.',
-      confirmLabel: 'Continue',
+      typeToConfirm: 'rotate all',
+      confirmLabel: 'Rotate All',
       danger: true,
     }))) return;
-
-    const confirmation = prompt(
-      'This will temporarily restart the affected services. Type "rotate all" to confirm:'
-    );
-    if (confirmation !== 'rotate all') return;
 
     setRotating('all');
     setError(null);
