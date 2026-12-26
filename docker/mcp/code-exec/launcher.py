@@ -42,6 +42,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SANDBOX = os.path.join(HERE, "sandbox.py")
 SERVER = ["/opt/mcp/bin/python", os.path.join(HERE, "server.py")]
 MAX_MSG = 256 * 1024
+MAX_CPU_SECONDS = 3600     # the largest CODE_EXEC_MAX_TIMEOUT server.py accepts
 
 runs = {}        # pid -> run id
 reaped = {}      # pid of a sweep helper -> its exit status
@@ -68,14 +69,15 @@ def sandbox_pids() -> list:
         if not entry.isdigit():
             continue
         try:
-            with open(f"/proc/{entry}/status") as f:
+            # bytes: the Name line is whatever the process called itself
+            with open(f"/proc/{entry}/status", "rb") as f:
                 for line in f:
-                    if line.startswith("Uid:"):
+                    if line.startswith(b"Uid:"):
                         if int(line.split()[1]) == SANDBOX_UID:
                             pids.append(int(entry))
                         break
-        except OSError:
-            pass
+        except (FileNotFoundError, ProcessLookupError):
+            pass       # it has exited since the listing
     return pids
 
 
@@ -108,6 +110,7 @@ def on_term(*_):
 
 def start_run(msg: dict, fds: list) -> None:
     code = msg["code"]
+    reaped.clear()     # an earlier process's status must not pass for this child's
     pid = os.fork()
     if pid == 0:
         try:
@@ -119,13 +122,18 @@ def start_run(msg: dict, fds: list) -> None:
             os.dup2(null, 0)
             os.closerange(3, 65536)
             os.chdir(SCRATCH)
+            cpu = int(msg.get("cpu", 10))
+            if not 1 <= cpu <= MAX_CPU_SECONDS:
+                raise ValueError("CPU limit out of range")
             fd = os.open("main.py", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            os.write(fd, code.encode("utf-8", "surrogatepass"))
+            data = memoryview(code.encode("utf-8", "surrogatepass"))
+            while data:                   # a write may take only part of it
+                data = data[os.write(fd, data):]
             os.close(fd)
             env = {
                 "PATH": "/usr/bin:/bin", "HOME": SCRATCH, "TMPDIR": SCRATCH,
                 "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
-                "SANDBOX_CPU_SECONDS": str(int(msg.get("cpu", 10))),
+                "SANDBOX_CPU_SECONDS": str(cpu),
             }
             os.execve(PYTHON, [PYTHON, "-I", SANDBOX, os.path.join(SCRATCH, "main.py")], env)
         finally:
@@ -133,7 +141,11 @@ def start_run(msg: dict, fds: list) -> None:
     for fd in fds:
         os.close(fd)
     runs[pid] = msg["id"]
+    status = reaped.pop(pid, None)     # it ended before it was recorded
     send({"op": "started", "id": msg["id"], "pid": pid})
+    if status is not None:
+        del runs[pid]
+        send({"op": "exit", "id": msg["id"], "status": status})
 
 
 ACLS = ("system.posix_acl_access", "system.posix_acl_default")
@@ -238,8 +250,13 @@ def sweep(msg: dict) -> None:
         time.sleep(0.05)
         # Zombies of killed runs are reaped by on_sigchld; anything left with
         # the sandbox uid is still alive. A helper that failed, or that found
-        # files it could not remove, is a failed sweep too.
-        if reaped.pop(pid, None) == 0 and not sandbox_pids():
+        # files it could not remove, is a failed sweep too, and so is a
+        # process that cannot be checked.
+        try:
+            clean = reaped.pop(pid, None) == 0 and not sandbox_pids()
+        except OSError:
+            clean = False
+        if clean:
             ok = True
             break
     send({"op": "swept", "id": msg["id"], "ok": ok})
