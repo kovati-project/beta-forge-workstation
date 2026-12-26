@@ -172,7 +172,7 @@ Source: `GET /api/auth/status` + `GET /api/auth/users`. **[Changed]** Settings >
 ```
 **[Not built]** The "Forward Auth enabled: ..." line: no issue.
 
-**[Changed]** The users table is on Admin > Users (`ui/src/components/AdminPanel.jsx`, #288); Settings > Auth links there.
+**[Changed]** The users table is on Admin > Users (`ui/src/components/admin/UsersSection.jsx` and `UsersTable.jsx`; page: `ui/src/components/AdminPanel.jsx`, #288); Settings > Auth links there.
 
 **"Open ↗"** → opens Authentik admin UI (`:9080`) in new tab. **[Built]** `ui/src/components/AuthSection.jsx`, using the service's address for this browser, not a fixed port
 
