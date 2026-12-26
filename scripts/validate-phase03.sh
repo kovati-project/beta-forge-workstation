@@ -23,12 +23,24 @@ warn() {
     WARN=$((WARN + 1))
 }
 
+# The host GPUs Docker reserves for a container (compose's device_ids), such as "0,3".
+# Not its CUDA_VISIBLE_DEVICES: Docker renumbers the GPUs inside, so compose leaves that out.
+reserved_gpus() {
+    docker inspect --type container \
+        -f '{{range .HostConfig.DeviceRequests}}{{join .DeviceIDs ","}}{{end}}' "$1"
+}
+
 echo "=== Phase 03 Validation ==="
 echo ""
 
-# Default stack: vllm-4gpu (Qwen3.8-27B) + vllm-embed
-check "vllm-4gpu container running"      "container_running vllm-4gpu"
-check "vllm-4gpu serving qwen3.8-27b"    "curl -sf --max-time 10 http://localhost:8002/v1/models | grep -q '\"qwen3.8-27b\"'"
+# Default stack: vllm-4gpu (Qwen3.8-27B) + vllm-embed. vllm-4gpu needs all four GPUs,
+# so it cannot run beside pair A.
+if container_running vllm-pair-a && ! container_running vllm-4gpu; then
+    echo -e "${YELLOW}—${NC} vllm-4gpu not checked: vLLM pair A is using its GPUs"
+else
+    check "vllm-4gpu container running"      "container_running vllm-4gpu"
+    check "vllm-4gpu serving qwen3.8-27b"    "curl -sf --max-time 10 http://localhost:8002/v1/models | grep -q '\"qwen3.8-27b\"'"
+fi
 check "vllm-embed container running"     "container_running vllm-embed"
 check "vllm-embed serving nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
 # docker must answer first: a missing docker or a stopped daemon is not "removed".
@@ -40,7 +52,7 @@ echo ""
 if container_running vllm-pair-a; then
     check "vLLM pair A container running"  "true"
     check "vLLM pair A API responding"     "curl -sf --max-time 10 http://localhost:8000/v1/models"
-    check "vLLM pair A using GPU 0+3"      "output_has 'CUDA_VISIBLE_DEVICES=0,3' docker exec vllm-pair-a env"
+    check "vLLM pair A using GPU 0+3"      "output_has '^0,3\$' reserved_gpus vllm-pair-a"
     warn "First-token latency <2s for 32B — test: curl -s http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{\"model\":\"current-model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":5}'"
     warn "GPU0+GPU3 VRAM consumed — check: nvidia-smi"
     warn "No NCCL errors — check: docker logs vllm-pair-a 2>&1 | grep -i nccl"

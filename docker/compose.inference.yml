@@ -37,7 +37,7 @@ services:
   # unpinned tag changes the engine, its flags and its driver floor on any pull.
   # ── vLLM: NVLink Pair A [GPU0, GPU3] ─────────────────────────────────────────
   # High-throughput serving for 32B–40B models.
-  # CUDA_VISIBLE_DEVICES=0,3 maps to the confirmed NVLink bridge.
+  # GPUs 0 and 3 (device_ids below) share an NVLink bridge.
   # Model path is a symlink — update /data/models/vllm/current before starting.
   # Not started by default — use profile "pair-a" or the loadout manager.
   vllm-pair-a:
@@ -189,7 +189,7 @@ services:
   # inference-4gpu-large); keys outside its allowlist are rejected there. They
   # sit in `command`, so only set values the manager has validated. A value in
   # docker/.env also applies, but the profile's value wins.
-  # CUDA_VISIBLE_DEVICES above still assumes 2 NVLink-pair TP groups.
+  # CUDA_VISIBLE_DEVICES below still assumes 2 NVLink-pair TP groups.
   vllm-4gpu:
     image: vllm/vllm-openai:${VLLM_TAG:-v0.23.0}
     container_name: vllm-4gpu
