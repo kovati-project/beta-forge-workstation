@@ -18,9 +18,9 @@ afterEach(() => {
   window.sessionStorage.clear();
 });
 
-// What jsdom itself reports ("Not implemented: window.alert", an uncaught error in
-// a listener) goes to the console the tests spy on (captureConsole). Vitest 4 ties
-// jsdom to an earlier console object, so the checks for unexpected errors missed it.
+// What jsdom itself reports ("Not implemented: Window's alert() method") goes to the
+// console the tests spy on (captureConsole). Vitest 4 ties jsdom to an earlier
+// console object, so the checks for unexpected errors missed it.
 window.jsdom.virtualConsole.removeAllListeners('jsdomError');
 window.jsdom.virtualConsole.on('jsdomError', (e) => console.error((e.cause ?? e).stack));
 
