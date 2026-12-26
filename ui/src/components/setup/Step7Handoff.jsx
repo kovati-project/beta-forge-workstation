@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useDialogs } from '../../hooks/useDialogs';
+import { useStepFocus } from '../../hooks/useStepFocus';
 import { usePoll } from '../../hooks/usePoll';
 import { STATUS_POLL_MS, STATUS_POLL_SWITCHING_MS } from '../../hooks/useGpuStatus';
 import { setupAPI, clearWizardState } from '../../utils/setupAPI';
@@ -25,6 +26,8 @@ function LoadoutHandoff({ profile }) {
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState(null);
   const startingRef = useRef(false);   // two clicks in one tick both see old state
+  const heading = useRef(null);
+  const pressed = useRef(false);       // Start was, on this visit
   const { confirm, notifyIfGone } = useDialogs();
 
   const refresh = usePoll(async ({ active, signal }) => {
@@ -41,6 +44,7 @@ function LoadoutHandoff({ profile }) {
   const startProfile = async () => {
     if (startingRef.current) return;
     startingRef.current = true;
+    pressed.current = true;
     setStarting(true);
     setStartError(null);
     try {
@@ -81,9 +85,15 @@ function LoadoutHandoff({ profile }) {
   const whyNot = canStart && switching && !statusError
     ? 'Start is unavailable while a loadout is being switched or stopped.' : null;
 
+  // Once the chosen loadout is active its Start button goes: if the focus went
+  // with it, the section's heading takes it.
+  useEffect(() => {
+    if (!canStart && pressed.current && document.activeElement === document.body) heading.current.focus();
+  }, [canStart]);
+
   return (
     <div className="handoff-section">
-      <h3>Loadout</h3>
+      <h3 ref={heading} tabIndex={-1}>Loadout</h3>
       <p>Chosen: {profile || 'none'}</p>
       {statusError ? (
         <p className="detail" role="alert">Could not read the stack status: {statusError}</p>
@@ -118,6 +128,8 @@ export default function Step7Handoff({ profile }) {
   const [phase, setPhase] = useState('completing'); // completing | failed | done
   const [error, setError] = useState(null);
   const [attempt, setAttempt] = useState(0);
+  // Retry goes with the error it was under: the heading takes the focus.
+  const stepRef = useStepFocus(attempt);
 
   useEffect(() => {
     let cancelled = false;
@@ -148,7 +160,7 @@ export default function Step7Handoff({ profile }) {
   // stays the same element and keeps the focus Next gave it.
   if (phase === 'completing') {
     return (
-      <div className="setup-step handoff">
+      <div className="setup-step handoff" ref={stepRef}>
         <div><h2 tabIndex={-1}>Step 7: Finishing setup</h2></div>
         <p>Marking setup complete…</p>
       </div>
@@ -157,7 +169,7 @@ export default function Step7Handoff({ profile }) {
 
   if (phase === 'failed') {
     return (
-      <div className="setup-step handoff">
+      <div className="setup-step handoff" ref={stepRef}>
         <div><h2 tabIndex={-1}>Step 7: Finishing setup</h2></div>
         <div className="step-error" role="alert">Could not mark setup complete: {error}</div>
         <div className="step-actions">
@@ -173,7 +185,7 @@ export default function Step7Handoff({ profile }) {
   ].filter((l) => l.url);
 
   return (
-    <div className="setup-step handoff">
+    <div className="setup-step handoff" ref={stepRef}>
       <div className="completion-banner">
         <h2 tabIndex={-1}>✓ Setup is complete.</h2>
       </div>

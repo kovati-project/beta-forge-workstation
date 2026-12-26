@@ -56,7 +56,8 @@ export function Setup() {
     content = (
       <div className="setup-status setup-status-column">
         <p role="alert">Could not read the setup status: {error}</p>
-        <Btn onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Retry</Btn>
+        {/* Retry goes while it asks again: after another failure the new one takes the focus. */}
+        <Btn autoFocus={attempt > 0} onClick={() => { setError(null); setAttempt((n) => n + 1); }}>Retry</Btn>
       </div>
     );
   } else if (isComplete === null) {
@@ -74,7 +75,7 @@ export function Setup() {
       </div>
     );
   } else {
-    content = <SetupWizard />;
+    content = <SetupWizard opening={attempt > 0} />;
   }
 
   return (

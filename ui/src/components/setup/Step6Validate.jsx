@@ -9,6 +9,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { readSSE } from './sseLines';
+import { useStepFocus } from '../../hooks/useStepFocus';
 
 export default function Step6Validate({ onComplete, onData, validated }) {
   const [checks, setChecks] = useState(validated ? ['✓ Validation passed (earlier in this setup)'] : []);
@@ -54,8 +55,16 @@ export default function Step6Validate({ onComplete, onData, validated }) {
     return () => controller.current?.abort();
   }, [validate]);
 
+  // "Re-run checks" goes while they run: the heading takes the focus.
+  const [reruns, setReruns] = useState(0);
+  const stepRef = useStepFocus(reruns);
+  const rerun = () => {
+    setReruns((n) => n + 1);
+    validate();
+  };
+
   return (
-    <div className="setup-step">
+    <div className="setup-step" ref={stepRef}>
       <h2 tabIndex={-1}>Step 6: Stack Validation</h2>
       <p className="step-description">
         Checking secrets and the core services' health...
@@ -84,7 +93,7 @@ export default function Step6Validate({ onComplete, onData, validated }) {
 
       {status === 'ok' && (
         <div className="step-actions">
-          <button className="btn-secondary" onClick={validate}>Re-run checks</button>
+          <button className="btn-secondary" onClick={rerun}>Re-run checks</button>
           <button className="btn-primary" onClick={() => onComplete()}>
             Next: Complete →
           </button>
@@ -92,7 +101,7 @@ export default function Step6Validate({ onComplete, onData, validated }) {
       )}
       {status === 'failed' && (
         <div className="step-actions">
-          <button className="btn-primary" onClick={validate}>Re-run checks</button>
+          <button className="btn-primary" onClick={rerun}>Re-run checks</button>
         </div>
       )}
     </div>

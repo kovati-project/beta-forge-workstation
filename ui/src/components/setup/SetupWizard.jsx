@@ -35,7 +35,9 @@ function readJSON(key, fallback) {
   }
 }
 
-export default function SetupWizard() {
+// `opening`: the user brought the wizard up (Retry on the status error), so the
+// heading of the step it opens on takes the focus.
+export default function SetupWizard({ opening = false }) {
   const navigate = useNavigate();
   // Restore state from sessionStorage in the initial state, not in an effect: the effect
   // rendered step 1 first, which probed the hardware (and stored the result) even when the
@@ -60,8 +62,8 @@ export default function SetupWizard() {
   });
 
   // Next and Back take the pressed button off the page: the new step's heading
-  // takes the keyboard focus. Not on the step the page opens on.
-  const stepRef = useStepFocus(currentStep);
+  // takes the keyboard focus. Not on the step the page loads on.
+  const stepRef = useStepFocus(currentStep, { opening });
 
   const goTo = (step) => {
     setCurrentStep(step);

@@ -4,7 +4,9 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { renderPage, settle } from './helpers.jsx';
-import { answer } from './dialogHelpers.jsx';
+import { answer, confirmIfAsked } from './dialogHelpers.jsx';
+import { error, sse } from '../../tools/mock-api/index.js';
+import * as d from '../../tools/mock-api/data.js';
 
 const click = async (api, el) => {
   el.focus();
@@ -131,6 +133,103 @@ describe('Setup wizard: the last Next', () => {
     await settle(api);
     expect(document.activeElement.tagName).toBe('H2');
     expect(document.activeElement.textContent).toMatch(/Setup is complete/);
+  });
+});
+
+describe('Setup wizard: buttons that go away', () => {
+  const STATUS = 'GET /api/setup/status';
+  const incomplete = () => ({ complete: false, source: 'none', flag_path: '/data/.setup-complete' });
+  const boom = () => error(500, 'boom');
+  const open = async (step, overrides = {}, data = {}) => {
+    sessionStorage.setItem('setup_step', String(step));
+    sessionStorage.setItem('setup_data', JSON.stringify(data));
+    const view = await renderPage('/setup', { overrides: { [STATUS]: incomplete, ...overrides } });
+    return { ...view, q: within(view.container) };
+  };
+  const onHeading = (heading) => {
+    expect(document.activeElement.tagName).toBe('H2');
+    expect(document.activeElement.textContent).toMatch(heading);
+  };
+
+  it.each([
+    ['Hardware: Retry', 0, /^Retry$/, /^Step 1/, { 'POST /api/setup/probe': boom }],
+    ['Secrets: Retry', 2, /^Retry$/, /^Step 3/, { 'POST /api/setup/generate-secrets': boom }],
+    ['Network: Continue', 3, /^Continue/, /^Step 4/, {}],
+    ['Provision: Retry pull', 4, /^Retry pull$/, /^Step 5/, {}],
+    ['Provision: Pull again', 4, /^Pull again$/, /^Step 5/,
+      { 'POST /api/setup/provision': () => sse(['\u2713 All images provisioned']) }],
+    ['Validate: Re-run after a failure', 5, /^Re-run checks$/, /^Step 6/, {}],
+    ['Validate: Re-run after a pass', 5, /^Re-run checks$/, /^Step 6/,
+      { 'POST /api/setup/validate': () => sse(['\u2713 Validation complete']) }],
+  ])('%s keeps the focus in the step', async (_, step, button, heading, overrides) => {
+    const { api, q } = await open(step, overrides);
+    expect(document.activeElement).toBe(document.body);
+    await click(api, q.getByRole('button', { name: button }));
+    onHeading(heading);
+  });
+
+  it('Network: Continue follows to the result, unless the focus has left the step', async () => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const moved = await open(3, {
+      'POST /api/setup/network': async () => { await held; return { caddy_enabled: true, wireguard_pubkey: 'key' }; },
+    });
+    const back = moved.q.getByRole('button', { name: /Back: Secrets/ });
+    await act(async () => { fireEvent.click(moved.q.getByRole('button', { name: /^Continue/ })); });
+    back.focus();
+    await act(async () => { release(); });
+    await settle(moved.api);
+    expect(moved.q.getByRole('button', { name: /Next: Provision/ })).toBeTruthy();
+    expect(document.activeElement).toBe(back);
+    moved.unmount();
+
+    const stayed = await open(3);
+    await click(stayed.api, stayed.q.getByRole('button', { name: /^Continue/ }));
+    onHeading(/^Step 4/);
+  });
+
+  it('Complete: Retry keeps the focus on the heading', async () => {
+    let down = true;
+    const { api, q } = await open(6, { 'POST /api/setup/complete': () => (down ? boom() : { status: 'complete' }) });
+    expect(document.activeElement).toBe(document.body);
+    down = false;
+    await click(api, q.getByRole('button', { name: /^Retry$/ }));
+    onHeading(/Setup is complete/);
+  });
+
+  it('Complete: starting the chosen loadout ends on its section, not on load', async () => {
+    let active = 'inference-pair-a';
+    const overrides = {
+      'GET /status': () => ({ ...d.status(), active_profile: active }),
+      'POST /activate/inference-pair-a': () => { active = 'inference-pair-a'; return { status: 'activated' }; },
+    };
+    const data = { profile: 'inference-pair-a' };
+    const already = await open(6, overrides, data);
+    expect(already.q.queryByRole('button', { name: /^Start/ })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    already.unmount();
+
+    active = null;
+    const { api, q } = await open(6, overrides, data);
+    await click(api, q.getByRole('button', { name: 'Start inference-pair-a' }));
+    await confirmIfAsked(api);
+    expect(q.queryByRole('button', { name: /^Start/ })).toBeNull();
+    expect(document.activeElement.textContent).toBe('Loadout');
+  });
+
+  it('status error: Retry ends on the step, or on the new Retry', async () => {
+    let down = true;
+    const { api, container } = await renderPage('/setup', {
+      overrides: { [STATUS]: () => (down ? boom() : incomplete()) },
+    });
+    const q = within(container);
+    const retry = () => q.getByRole('button', { name: 'Retry' });
+    expect(document.activeElement).toBe(document.body);
+    await click(api, retry());
+    expect(document.activeElement).toBe(retry());
+    down = false;
+    await click(api, retry());
+    onHeading(/^Step 1/);
   });
 });
 

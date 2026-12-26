@@ -3,8 +3,9 @@
   wizard wrap, the "Checkpoints" tab fits its label, and the MCP cards on Expose
   show the whole connection string.
 - Keyboard users keep their place: after closing the editor in Settings >
-  Configuration, after Next and Back in the first-boot setup, while a log
-  download runs, and when opening a storage item or going back from it.
+  Configuration, while a log download runs, when opening a storage item or going
+  back from it, and in the first-boot setup, after Next, Back, Continue, Retry,
+  "Pull again", "Re-run checks" and starting the chosen loadout.
 - Settings > Configuration: pressing Enter in a field whose change restarts a
   service now asks to confirm. Before, the question closed at once and nothing
   was saved.

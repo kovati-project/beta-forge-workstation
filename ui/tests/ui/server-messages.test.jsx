@@ -54,6 +54,11 @@ it('voice status: a 503 that names no service says why', async () => {
   await expect(voiceAPI.getStatus()).rejects.toThrow('Status: 503: Access settings are unavailable');
 });
 
+it('voice status: only a 503 is read as the state of each service', async () => {
+  answer(500, { detail: { message: 'boom', whisper: 'ready', piper: 'ready' } });
+  await expect(voiceAPI.getStatus()).rejects.toThrow('Status: 500: boom');
+});
+
 it('the pages show it', async () => {
   const boom = () => error(500, MESSAGE);
   const ops = await renderPage('/operations', {

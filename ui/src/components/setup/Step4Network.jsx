@@ -4,6 +4,7 @@
 
 import { useState, useEffect } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
+import { useStepFocus } from '../../hooks/useStepFocus';
 import { copyText } from '../../utils/clipboard';
 import { LiveStatus } from '../LiveStatus';
 import { BusyButton } from '../BusyButton';
@@ -23,6 +24,10 @@ export default function Step4Network({ onComplete, onData }) {
   const [error, setError] = useState(null);
 
   const [copied, setCopied] = useState(null); // null | 'ok' | 'failed'
+  // The result replaces the form, and Continue with it: the heading takes the
+  // focus, unless that was moved out of the step while the request ran.
+  const [toResult, setToResult] = useState(false);
+  const stepRef = useStepFocus(toResult);
 
   // copyText falls back when navigator.clipboard is undefined (plain HTTP); it used to throw.
   const copyPubkey = async () => setCopied((await copyText(pubkey)) ? 'ok' : 'failed');
@@ -44,6 +49,9 @@ export default function Step4Network({ onComplete, onData }) {
     setError(null);
     try {
       const data = await setupAPI.setupNetwork(clicked ?? saved);
+      const at = document.activeElement;
+      setToResult(Boolean(data.wireguard_pubkey)
+        && (at === document.body || Boolean(stepRef.current?.contains(at))));
       setConfigured(data.caddy_enabled);
       setPubkey(data.wireguard_pubkey);
       onData(data);
@@ -57,7 +65,7 @@ export default function Step4Network({ onComplete, onData }) {
 
   if (pubkey) {
     return (
-      <div className="setup-step">
+      <div className="setup-step" ref={stepRef}>
         <h2 tabIndex={-1}>Step 4: Network Configuration</h2>
         <p className="step-description">Network configured successfully</p>
 
@@ -90,7 +98,7 @@ export default function Step4Network({ onComplete, onData }) {
   }
 
   return (
-    <div className="setup-step">
+    <div className="setup-step" ref={stepRef}>
       <h2 tabIndex={-1}>Step 4: Network Configuration</h2>
 
       <div className="network-form">
