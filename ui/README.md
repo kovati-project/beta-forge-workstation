@@ -8,6 +8,7 @@ npm run dev          # http://localhost:5173, proxies the API to :8800
 npm run build        # -> ../loadout-manager/static
 npm run lint
 npm test             # test:node + test:ui
+npm run test:coverage  # test:ui with coverage of src/
 ```
 
 ## Tests
@@ -16,9 +17,10 @@ npm test             # test:node + test:ui
 |---|---|---|
 | `npm run test:node` | `tests/*.test.mjs`: pure helpers (`node --test`) | Node |
 | `npm run test:ui` | `tests/ui/*.test.jsx`: pages and interactions (Vitest, Testing Library, jsdom) | Node, no browser |
+| `npm run test:coverage` | `test:ui` with coverage of all of `src/`; fails below the floor in `vite.config.js`. Report in `coverage/`. What `test:node` covers is not counted | Node, no browser |
 | `npm run screenshots` | PNG of every page, 1440 and 900 px wide (opt-in, not in CI) | an installed Chrome/Chromium |
 
-CI (`.github/workflows/tests.yml`, job `ui`) runs lint, both test commands and the build. `test:ui` takes about 15 s.
+CI (`.github/workflows/tests.yml`, job `ui`) runs lint, `test:node`, `test:coverage` and the build. `test:ui` takes about 15 s.
 
 ### The mock API (`tools/mock-api`)
 
