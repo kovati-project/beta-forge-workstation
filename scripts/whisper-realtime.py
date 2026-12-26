@@ -3,16 +3,24 @@
 Real-time speech-to-text transcription via faster-whisper WebSocket API.
 Streams audio input from microphone and displays live transcription.
 
+Written for the server docker/compose.inference.yml deploys, faster-whisper-server
+0.5.0: 16 kHz mono 16-bit audio goes to /v1/audio/transcriptions, and every reply
+{"text": ...} is the whole transcript so far, of which only the new words are printed.
+The server ends the session by itself after about 2.5 s without speech (not in the
+first 5 s of audio) or 1 s without audio. The script says so and exits: run it again
+to continue.
+
 Whisper's port 9099 is bound to the workstation's loopback (#213), so from a client
 machine open an SSH tunnel first and the default URL below goes through it:
 
     ssh -N -L 9099:127.0.0.1:9099 <user>@<workstation>
 
-WHISPER_WS overrides the URL (e.g. when running on the workstation itself).
+WHISPER_WS overrides the URL (e.g. when running on the workstation itself). The server
+reads options such as ?language=de from it; response_format has to stay json.
 
 The system's default input is used; --list-devices shows the others and --device picks one.
-Ctrl+C stops the microphone, sends the audio already captured and exits; a second
-Ctrl+C quits at once.
+Ctrl+C stops the microphone, sends the audio already captured, waits for the last
+words and exits; a second Ctrl+C quits at once, without them (exit status 130).
 """
 import argparse
 import asyncio
@@ -28,16 +36,19 @@ try:
     import websockets
 except ImportError as e:
     print(f"ERROR: {e.name or e} not installed")
-    print("Install with: pip3 install websockets pyaudio")
+    print("Install with: sudo apt install python3-pyaudio python3-websockets")
     sys.exit(1)
 
-WHISPER_WS = os.environ.get("WHISPER_WS", "ws://127.0.0.1:9099/v1/audio/transcriptions/realtime")
+WHISPER_WS = os.environ.get("WHISPER_WS", "ws://127.0.0.1:9099/v1/audio/transcriptions")
 SAMPLE_RATE = 16000
 CHUNK_SIZE = 1024
 AUDIO_FORMAT = pyaudio.paInt16
 QUEUE_SECONDS = 30   # most audio held back for a server that is slower than the microphone
 MIC_TIMEOUT = 5.0    # seconds without audio before the microphone counts as failed
+MIC_GAP = 0.5        # no audio for this long when the server ends the session: the microphone failed
 SEND_TIMEOUT = 10.0  # while stopping: seconds without progress before giving up
+END_TIMEOUT = 15.0   # after the last audio: seconds for the server to send the rest and close
+OPEN_TIMEOUT = 60.0  # the server answers only once its model is loaded
 CLOSE_WAIT = 1.0     # after a failed send: seconds for the receiver to see a clean close
 
 
@@ -57,6 +68,7 @@ class Microphone:
         self.captured = 0
         self.sent = 0
         self.dropped = 0
+        self.heard = loop.time()   # when the latest chunk arrived
         self.finished = False   # no more audio will come
 
     def callback(self, data, frame_count, time_info, status):
@@ -70,6 +82,7 @@ class Microphone:
             if not self.dropped:
                 print("\nWARNING: Whisper is slower than the microphone; dropping the oldest audio")
             self.dropped += 1
+        self.heard = self.loop.time()
         self.chunks.append(data)   # a full deque discards its oldest item
         self.ready.set()
 
@@ -97,10 +110,16 @@ class Microphone:
                 return
 
 
+def device_name(info):
+    """PyAudio hands out a name it cannot decode as bytes."""
+    name = info['name']
+    return name.decode(errors="replace") if isinstance(name, bytes) else name
+
+
 def input_devices(audio):
     """[(index, name)] of the devices that can record."""
     infos = (audio.get_device_info_by_index(i) for i in range(audio.get_device_count()))
-    return [(i, info['name']) for i, info in enumerate(infos) if info['maxInputChannels'] > 0]
+    return [(i, device_name(info)) for i, info in enumerate(infos) if info['maxInputChannels'] > 0]
 
 
 def print_input_devices(audio):
@@ -126,7 +145,7 @@ def find_device(audio, wanted):
             raise ValueError(f"There is no audio device {index}")
         info = audio.get_device_info_by_index(index)
         if info['maxInputChannels'] <= 0:
-            raise ValueError(f"Device {index} ({info['name']}) has no input")
+            raise ValueError(f"Device {index} ({device_name(info)}) has no input")
         return index
     needle = wanted.lower()
     matches = [(i, name) for i, name in input_devices(audio) if needle and needle in name.lower()]
@@ -148,66 +167,101 @@ def stop_microphone(stream):
 
 
 async def stream_audio(ws, mic, stream, receive):
-    """Send the microphone to ws while `receive` reads it, until one of them ends.
+    """Send the microphone to ws while `receive` reads it, until the session is over.
 
-    Returns the exit status.
+    Returns the exit status. The connection is gone afterwards.
     """
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
+    session = asyncio.ensure_future(run_session(ws, mic, stream, receive, stop))
+    presses = 0
 
     def on_sigint(signum, frame):
-        signal.signal(signal.SIGINT, signal.default_int_handler)   # the next one quits at once
-        loop.call_soon_threadsafe(stop.set)
+        nonlocal presses
+        presses += 1
+        loop.call_soon_threadsafe(stop.set if presses == 1 else session.cancel)
 
     previous = signal.signal(signal.SIGINT, on_sigint)
+    try:
+        return await session
+    except asyncio.CancelledError:
+        if presses < 2:
+            raise
+        print("\nQuit before Whisper finished: the end of the transcription is missing")
+        return 130
+    finally:
+        # after a Ctrl+C the default handler stays
+        signal.signal(signal.SIGINT, signal.default_int_handler if presses else previous)
+        # The server is the side that ends a session; where it has not, it is not answering.
+        # abort() does not wait, while close() can hang on a server that stopped reading.
+        ws.transport.abort()
+        await ws.wait_closed()   # with websockets 10.4, a close() before this raises
+
+
+async def run_session(ws, mic, stream, receive, stop):
+    """One session, from starting the microphone until the server ends it or `stop`."""
     tasks = []
     try:
         receiver = asyncio.ensure_future(receive)
         tasks = [receiver]
         stream.start_stream()
+        mic.heard = mic.loop.time()
         sender = asyncio.ensure_future(mic.send_to(ws))
         stopper = asyncio.ensure_future(stop.wait())
         watchdog = asyncio.ensure_future(mic.stalled())
         tasks = [receiver, sender, stopper, watchdog]
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
 
-        if receiver.done():        # the server ended the stream, or the connection broke
-            return 0 if receiver.result() else 1
-
-        status = 0
-        if not sender.done():      # Ctrl+C or a dead microphone: send what was captured
-            if stop.is_set():
-                print("\n\nStopping transcription...")
-            else:
-                print(f"\nERROR: No audio from the microphone for {MIC_TIMEOUT:g}s "
-                      "(unplugged, or a read error)")
-                status = 1
-            stop_microphone(stream)
-            await asyncio.sleep(0)   # let the chunks handed over by the callback arrive
-            mic.finish()
-            while not (sender.done() or receiver.done()):
-                sent = mic.sent
-                await asyncio.wait([sender, receiver], timeout=SEND_TIMEOUT,
-                                   return_when=asyncio.FIRST_COMPLETED)
-                if mic.sent == sent and not (sender.done() or receiver.done()):
-                    print(f"ERROR: Whisper stopped accepting audio; {len(mic.chunks)} chunks not sent")
-                    return 1
-
-        if sender.done() and sender.exception():
-            # A send after a clean close by the server is not an error.
+        if not stop.is_set() and (receiver.done() or sender.done()):
+            # The server ended the session, or the connection broke. A send can be the
+            # first to notice; after a clean close by the server that is not an error.
             await asyncio.wait([receiver], timeout=CLOSE_WAIT)
-            if receiver.done() and receiver.result():
-                return status
-            print(f"ERROR in send_audio: {sender.exception()}")
-            return 1
+            if not receiver.done():
+                print(f"ERROR in send_audio: {sender.exception()}")
+                return 1
+            if not receiver.result():
+                return 1
+            if mic.loop.time() - mic.heard > MIC_GAP:
+                print("\nERROR: No audio from the microphone (unplugged, or a read error)")
+                return 1
+            print("\nWhisper ended the session: it does that after about 2.5 s without speech "
+                  "(not in the first 5 s), or 1 s without audio. Run the script again to continue.")
+            return 0
 
+        status = 0                 # Ctrl+C or a dead microphone: send what was captured
+        if stop.is_set():
+            print("\nStopping transcription, waiting for the last words...")
+        else:
+            print(f"\nERROR: No audio from the microphone for {MIC_TIMEOUT:g}s "
+                  "(unplugged, or a read error)")
+            status = 1
+        stop_microphone(stream)
+        await asyncio.sleep(0)     # let the chunks handed over by the callback arrive
+        mic.finish()
+        while not (sender.done() or receiver.done()):
+            sent = mic.sent
+            await asyncio.wait([sender, receiver], timeout=SEND_TIMEOUT,
+                               return_when=asyncio.FIRST_COMPLETED)
+            if mic.sent == sent and not (sender.done() or receiver.done()):
+                print(f"ERROR: Whisper stopped accepting audio; {len(mic.chunks)} chunks not sent")
+                return 1
+
+        # Do not close: the server can send nothing after our close frame. With no more audio
+        # it waits 1 s, transcribes the rest, sends it and closes.
+        await asyncio.wait([receiver], timeout=END_TIMEOUT)
         if not receiver.done():
-            await ws.close()       # the receiver still prints what arrives before the close
-        return status if await receiver else 1
+            print(f"ERROR: Whisper did not finish within {END_TIMEOUT:g}s; "
+                  "the last words may be missing")
+            return 1
+        if not receiver.result():
+            return 1
+        unsent = mic.captured - mic.sent - mic.dropped
+        if unsent:
+            print(f"ERROR: Whisper ended the session before all the audio was sent ({unsent} chunks)")
+            return 1
+        return status
     finally:
         stop_microphone(stream)
-        if not stop.is_set():     # after a Ctrl+C the default handler stays: the next one quits
-            signal.signal(signal.SIGINT, previous)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -220,9 +274,9 @@ async def transcribe_realtime(device=None):
     """Stream audio from microphone to Whisper and display live transcription.
 
     `device` is the --device value; None means the system's default input.
-    Returns the exit status: 0 when the server ended the stream or Ctrl+C stopped
+    Returns the exit status: 0 when the server ended the session or Ctrl+C stopped
     it, 1 when the device or Whisper could not be used, or either failed during
-    the stream.
+    the stream, 130 when a second Ctrl+C did not wait for the rest.
     """
     status = 0
 
@@ -230,7 +284,7 @@ async def transcribe_realtime(device=None):
     print("=" * 60)
     print(f"Whisper endpoint: {WHISPER_WS}")
     print("Sample rate: 16kHz, mono")
-    print("Press Ctrl+C to stop")
+    print("Press Ctrl+C to stop. Whisper also ends the session after a pause of about 2.5 s")
     print()
     
     # Initialize audio
@@ -256,48 +310,36 @@ async def transcribe_realtime(device=None):
     
     # Connect to WebSocket
     try:
-        async with websockets.connect(
-            WHISPER_WS,
-            subprotocols=["whisper-binary"],
-            close_timeout=10
-        ) as ws:
+        print("Connecting (Whisper loads its model first if it has to)...")
+        async with websockets.connect(WHISPER_WS, open_timeout=OPEN_TIMEOUT, close_timeout=2) as ws:
             print("Connected to Whisper WebSocket")
-            print("Listening for audio...")
+            print("Listening for audio (start speaking within 5 seconds)...")
             print()
-            
-            current_text = ""
-            final_text = ""
+
+            text = ""
 
             async def receive_transcriptions():
-                """Receive transcriptions. True if the server closed cleanly."""
-                nonlocal current_text, final_text
+                """Print what each reply adds. True if the server closed cleanly."""
+                nonlocal text
                 try:
                     async for message in ws:
                         try:
-                            result = json.loads(message)
-                            
-                            if result.get("result"):
-                                # Partial result
-                                current_text = result["result"][0].get("partial", "")
-                                print(f"\r[partial] {current_text}", end="", flush=True)
-                            
-                            if result.get("result_final"):
-                                # Final transcription
-                                final_result = result["result"][0].get("result", "")
-                                if final_result:
-                                    final_text += " " + final_result
-                                    print(f"\n[final] {final_result}")
-                                    print(f"Full text: {final_text.strip()}")
-                                    print()
-                                    current_text = ""
-                        except json.JSONDecodeError:
+                            # the server puts two spaces between words
+                            latest = " ".join(json.loads(message)["text"].split())
+                        except (ValueError, KeyError, TypeError, AttributeError):
                             print(f"ERROR: Could not parse message: {message}")
+                            continue
+                        if latest and latest != text:
+                            added = latest[len(text):] if latest.startswith(text) else latest
+                            print(added.strip(), flush=True)
+                            text = latest
                     return True
                 except Exception as e:
                     print(f"ERROR in receive_transcriptions: {e}")
                     return False
 
             status = await stream_audio(ws, mic, stream, receive_transcriptions())
+            print(f"\nFull text: {text}" if text else "\nNothing was transcribed.")
 
     except ConnectionRefusedError:
         print(f"ERROR: Could not connect to Whisper WebSocket at {WHISPER_WS}")

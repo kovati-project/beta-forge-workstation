@@ -7,6 +7,12 @@ microphone or a network connection. The fake microphone calls the stream
 callback from a thread of its own, as PortAudio does; Ctrl+C is a real SIGINT
 raised in this process. An interval timer fails a run that hangs (POSIX only).
 
+The fake connection follows faster-whisper-server 0.5.0, which the script is
+written for: each reply is {"text": the whole transcript so far}, the server ends
+the session (after silence, or when no more audio arrives) and sends nothing once
+the client has closed. Like websockets, its close() waits for a peer that stopped
+reading until the transport is aborted.
+
 Usage: python3 scripts/tests/test_whisper_realtime.py      (exit 0 = all passed)
 """
 
@@ -30,6 +36,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "whisper-realtime.py"
 
 TICK = 0.002      # seconds between two chunks of the fake microphone
 HANG_AFTER = 20   # seconds before a run counts as hung
+IDLE = 0.3        # after the microphone stopped: the fake server's "no more audio"
 
 
 class Hung(BaseException):
@@ -131,53 +138,91 @@ class FakePyAudio:
 
 
 class FakeWS:
-    """Yields the scripted messages once audio has arrived, then closes.
+    """Yields the scripted replies once audio has arrived, then ends the session.
 
-    A message that is an exception instance is raised instead (the connection
+    A reply that is an exception instance is raised instead (the connection
     breaks). state keys change that:
-      stays_open   do not close until the client does
+      stays_open   end only when the client stopped its microphone and sends nothing more
+      never_ends   the server stopped reading: it never ends, and close() blocks
+      idle_ends    end after this many seconds without audio, whatever the client does
+      at_end       replies sent just before the session ends for want of audio
       send_error   raised by send() once `send_after` chunks were accepted
-      send_hangs   send() never returns after `send_after` chunks
+      send_hangs   send() does not return after `send_after` chunks
       send_delay   seconds every send() takes
       on_send      async hook(ws), run after each accepted chunk
-      at_close     messages that arrive while the client is closing
-      no_audio     send the messages without waiting for audio
+      no_audio     send the replies without waiting for audio
     """
 
     def __init__(self, state):
         self.state = state
         self.messages = list(state.get("messages", []))
         self.sent = []
-        self.closed = False
-        self.client_closed = False
+        self.closed = False          # the closing handshake is done
+        self.aborted = False
+        self.client_closed_first = False
+        self.stays_open = any(state.get(k) is not None
+                              for k in ("stays_open", "never_ends", "idle_ends"))
+        self.last_audio = None
+        self.lost = asyncio.Event()  # the TCP connection is gone
+        self.transport = types.SimpleNamespace(abort=self.abort)
+
+    def abort(self):
+        if not self.aborted:
+            self.aborted = True
+            asyncio.get_running_loop().call_soon(self.lost.set)   # connection_lost()
+
+    async def wait_closed(self):
+        if not self.closed:
+            await self.lost.wait()
 
     async def send(self, data):
-        if self.closed:
+        if self.closed or self.aborted:
             raise ConnectionError("connection closed")
         if len(self.sent) >= self.state.get("send_after", 0):
             if self.state.get("send_error"):
                 raise self.state["send_error"]
             if self.state.get("send_hangs"):
-                await asyncio.sleep(3600)
+                await self.lost.wait()
+                raise ConnectionError("connection closed")
         await asyncio.sleep(self.state.get("send_delay", 0))
         self.sent.append(data)
+        self.last_audio = time.monotonic()
         if self.state.get("on_send"):
             await self.state["on_send"](self)
 
     async def close(self):
-        self.client_closed = True
-        self.messages += self.state.get("at_close", [])
+        if self.closed or self.lost.is_set():
+            return
+        self.client_closed_first = True
+        if self.aborted:       # websockets 10.4, before connection_lost()
+            raise ConnectionError("sent 1000 (OK); no close frame received")
+        if self.state.get("never_ends"):
+            await self.lost.wait()
+        self.closed = True
+
+    def out_of_audio(self):
+        if self.state.get("never_ends") or self.last_audio is None:
+            return False
+        idle = time.monotonic() - self.last_audio
+        if self.state.get("idle_ends"):
+            return idle >= self.state["idle_ends"]
+        return FakePyAudio.last.stream.stopped and idle >= IDLE
 
     def __aiter__(self):
         return self
 
     async def __anext__(self):
         await asyncio.sleep(0.02)   # let the sender run in between
-        while not (self.sent or self.client_closed or self.state.get("no_audio")):
+        while not (self.sent or self.closed or self.aborted or self.state.get("no_audio")):
             await asyncio.sleep(TICK)
-        while not self.messages and self.state.get("stays_open") and not self.client_closed:
+        while not self.messages and self.stays_open and not (self.closed or self.aborted):
+            if self.out_of_audio():
+                self.stays_open = False
+                self.messages += self.state.get("at_end", [])
             await asyncio.sleep(TICK)
-        if not self.messages:
+        if self.aborted:
+            raise ConnectionError("no close frame received")
+        if self.client_closed_first or not self.messages:
             self.closed = True
             raise StopAsyncIteration
         msg = self.messages.pop(0)
@@ -197,7 +242,7 @@ class FakeConnect:
         return self.ws
 
     async def __aexit__(self, *exc):
-        self.ws.closed = True
+        await self.ws.close()
         return False
 
 
@@ -263,12 +308,19 @@ def ctrl_c_after(count, times=1):
     return hook
 
 
-def partial(text):
-    return json.dumps({"result": [{"partial": text}]})
+def reply(text):
+    """What the server sends: the transcript so far, two spaces between words."""
+    return json.dumps({"text": "  ".join(text.split())})
 
 
-def final(text):
-    return json.dumps({"result": [{"result": text}], "result_final": True})
+def ctrl_c_later(after_chunk, *delays):
+    """An on_send hook: Ctrl+C `delays` seconds after that many chunks were accepted."""
+    async def hook(ws):
+        if len(ws.sent) == after_chunk:
+            for delay in delays:
+                asyncio.get_running_loop().call_later(delay, signal.raise_signal, signal.SIGINT)
+
+    return hook
 
 
 class WhisperRealtime(unittest.TestCase):
@@ -291,7 +343,7 @@ class WhisperRealtime(unittest.TestCase):
 
     def test_default_url_goes_through_the_tunnel(self):
         mod = load(self.state)
-        self.assertEqual(mod.WHISPER_WS, "ws://127.0.0.1:9099/v1/audio/transcriptions/realtime")
+        self.assertEqual(mod.WHISPER_WS, "ws://127.0.0.1:9099/v1/audio/transcriptions")
 
     def test_whisper_ws_overrides_the_url(self):
         mod = load(self.state, env={"WHISPER_WS": "ws://localhost:1/x"})
@@ -300,21 +352,21 @@ class WhisperRealtime(unittest.TestCase):
         self.assertEqual(self.state["url"], "ws://localhost:1/x")
         self.assertIn("Whisper endpoint: ws://localhost:1/x", out)
 
-    def test_success_prints_partials_and_finals(self):
+    def test_success_prints_what_each_reply_adds(self):
         mod = load(self.state)
-        self.state["messages"] = [partial("hel"), final("hello"), partial("wor"), final("world")]
+        self.state["messages"] = [reply("hel lo"), reply("hel lo"), reply("hel lo wor ld")]
         code, out = run_main(mod)
         self.assertEqual(code, 0, out)
         self.assertIn("Connected to Whisper WebSocket", out)
-        self.assertIn("[partial] hel", out)
-        self.assertIn("[final] hello", out)
-        self.assertIn("Full text: hello world", out)
+        self.assertIn("\nhel lo\nwor ld\n", out)
+        self.assertIn("Full text: hel lo wor ld\n", out)
         self.assertIn("Audio stream closed", out)
-        # 16 kHz mono 16-bit from the system's default input, binary subprotocol
+        # 16 kHz mono 16-bit from the system's default input
         kw = FakePyAudio.last.open_kwargs
         self.assertEqual((kw["rate"], kw["channels"], kw["format"], kw["input"]), (16000, 1, 8, True))
-        self.assertEqual(self.state["kw"]["subprotocols"], ["whisper-binary"])
         self.assertIsNone(kw.get("input_device_index"))
+        # the server answers only once its model is loaded
+        self.assertGreaterEqual(self.state["kw"]["open_timeout"], 60)
         # audio was streamed in CHUNK_SIZE chunks, handed over by the stream callback
         ws = self.state["ws"]
         self.assertTrue(ws.sent)
@@ -326,43 +378,54 @@ class WhisperRealtime(unittest.TestCase):
         self.assertTrue(FakePyAudio.last.stream.closed)
         self.assertTrue(FakePyAudio.last.terminated)
 
-    def test_a_clean_close_is_not_reported_as_an_error(self):
+    def test_the_server_ending_the_session_is_explained(self):
         mod = load(self.state)
-        self.state["messages"] = [final("bye")]
+        self.state["messages"] = [reply("bye")]
         code, out = run_main(mod)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Whisper ended the session: it does that after about 2.5 s without speech", out)
         self.assertNotIn("ERROR", out)
+
+    def test_a_reply_that_changes_earlier_words_is_printed_whole(self):
+        mod = load(self.state)
+        self.state["messages"] = [reply("one too"), reply("one two three")]
+        code, out = run_main(mod)
+        self.assertIn("\none too\none two three\n", out)
+        self.assertIn("Full text: one two three\n", out)
 
     def test_a_connection_lost_while_receiving_fails(self):
         mod = load(self.state)
-        self.state["messages"] = [final("hello"), ConnectionResetError("connection lost")]
+        self.state["messages"] = [reply("hello"), ConnectionResetError("connection lost")]
         code, out = run_main(mod)
-        self.assertIn("[final] hello", out)
+        self.assertIn("Full text: hello", out)
         self.assertIn("ERROR in receive_transcriptions: connection lost", out)
         self.assertEqual(code, 1, "a stream that broke must not exit 0")
         self.assertIn("Audio stream closed", out)
 
     def test_a_failed_send_fails(self):
         mod = load(self.state)
-        self.state["messages"] = [partial("a"), final("b")]
+        self.state["messages"] = [reply("a"), reply("a b")]
         self.state["send_error"] = ConnectionResetError("broken pipe")
         code, out = run_main(mod)
         self.assertIn("ERROR in send_audio: broken pipe", out)
         self.assertEqual(code, 1)
 
-    def test_an_empty_final_prints_nothing(self):
+    def test_an_empty_reply_prints_nothing(self):
         mod = load(self.state)
-        self.state["messages"] = [final("")]
+        self.state["messages"] = [reply("")]
         code, out = run_main(mod)
-        self.assertEqual(code, 0)
-        self.assertNotIn("[final]", out)
+        self.assertEqual(code, 0, out)
+        self.assertIn("\nNothing was transcribed.", out)
+        self.assertNotIn("Full text", out)
 
     def test_a_bad_message_is_reported_and_the_stream_goes_on(self):
         mod = load(self.state)
-        self.state["messages"] = ["not json", final("after")]
+        bad = ["not json", '{"other": 1}', '"text"', '{"text": 5}']
+        self.state["messages"] = [*bad, reply("after")]
         code, out = run_main(mod)
-        self.assertIn("ERROR: Could not parse message: not json", out)
-        self.assertIn("[final] after", out)
+        for message in bad:
+            self.assertIn(f"ERROR: Could not parse message: {message}", out)
+        self.assertIn("Full text: after", out)
         self.assertEqual(code, 0)
 
     def test_connection_refused_explains_the_tunnel_and_fails(self):
@@ -400,26 +463,27 @@ class WhisperRealtime(unittest.TestCase):
     def test_server_messages_are_handled_while_the_microphone_is_silent(self):
         mod = load(self.state)
         FakePyAudio.chunk_limit = 0
-        self.state.update(messages=[final("early")], no_audio=True)
+        self.state.update(messages=[reply("early")], no_audio=True)
         code, out = run_main(mod)
         self.assertEqual(code, 0, out)
-        self.assertIn("[final] early", out)
+        self.assertIn("Full text: early", out)
 
     def test_ctrl_c_sends_everything_captured_and_prints_the_last_words(self):
         mod = load(self.state)
         # the server takes 5 times as long per chunk as the microphone: there is a backlog
         self.state.update(stays_open=True, send_delay=5 * TICK, on_send=ctrl_c_after(10),
-                          at_close=[final("last words")])
+                          at_end=[reply("last words")])
         code, out = run_main(mod)
         self.assertEqual(code, 0, out)
         stream = FakePyAudio.last.stream
         self.assertGreater(len(stream.delivered), 11)
         self.assertEqual(self.state["ws"].sent, stream.delivered)
-        self.assertIn("Stopping transcription...", out)
-        self.assertIn("[final] last words", out)
+        self.assertIn("Stopping transcription, waiting for the last words...", out)
+        self.assertIn("Full text: last words", out)
         self.assertNotIn("ERROR", out)
         self.assertNotIn("WARNING", out)
-        self.assertTrue(self.state["ws"].client_closed)
+        self.assertFalse(self.state["ws"].client_closed_first,
+                         "the server cannot send the last words after the client's close")
         self.assert_released()
 
     def test_the_last_buffer_is_sent_even_if_the_sender_is_about_to_finish(self):
@@ -448,30 +512,71 @@ class WhisperRealtime(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.state["ws"].sent, FakePyAudio.last.stream.delivered)
 
-    def test_ctrl_c_with_a_stuck_server_gives_up_and_fails(self):
+    def run_quickly(self, mod):
+        began = time.monotonic()
+        code, out = run_main(mod)
+        self.assertLess(time.monotonic() - began, 8, out)
+        self.assert_released()
+        return code, out
+
+    def test_ctrl_c_with_a_server_that_stops_reading_gives_up_and_fails(self):
         mod = load(self.state)
         mod.SEND_TIMEOUT = 0.2
-
-        async def interrupt_later(ws):
-            if len(ws.sent) == 2:
-                asyncio.get_running_loop().call_later(0.05, signal.raise_signal, signal.SIGINT)
-
-        self.state.update(stays_open=True, send_after=2, send_hangs=True, on_send=interrupt_later)
-        code, out = run_main(mod)
+        self.state.update(never_ends=True, send_after=2, send_hangs=True,
+                          on_send=ctrl_c_later(2, 0.05))
+        code, out = self.run_quickly(mod)
         self.assertEqual(code, 1, out)
         self.assertIn("ERROR: Whisper stopped accepting audio", out)
         self.assertIn("Audio stream closed", out)
-        self.assert_released()
 
-    def test_a_second_ctrl_c_quits_at_once(self):
-        mod = load(self.state)          # SEND_TIMEOUT stays long
-        self.state.update(stays_open=True, send_delay=1, on_send=ctrl_c_after(1, times=2))
-        began = time.monotonic()
+    def test_ctrl_c_with_a_server_that_never_finishes_gives_up_and_fails(self):
+        mod = load(self.state)
+        mod.END_TIMEOUT = 0.2
+        self.state.update(never_ends=True, messages=[reply("so far")], on_send=ctrl_c_later(5, 0))
+        code, out = self.run_quickly(mod)
+        self.assertEqual(code, 1, out)
+        self.assertIn("ERROR: Whisper did not finish within 0.2s; the last words may be missing", out)
+        self.assertIn("Full text: so far", out)
+        self.assertNotIn("ERROR: sent", out)
+
+    def test_a_second_ctrl_c_quits_while_audio_is_stuck(self):
+        mod = load(self.state)          # SEND_TIMEOUT and END_TIMEOUT stay long
+        self.state.update(never_ends=True, send_after=2, send_hangs=True,
+                          on_send=ctrl_c_later(2, 0.05, 0.1))
+        code, out = self.run_quickly(mod)
+        self.assertEqual(code, 130, out)
+        self.assertIn("Quit before Whisper finished", out)
+        self.assertNotIn("ERROR", out)
+
+    def test_a_second_ctrl_c_quits_while_waiting_for_the_last_words(self):
+        mod = load(self.state)
+        self.state.update(never_ends=True, on_send=ctrl_c_later(5, 0.05, 0.3))
+        code, out = self.run_quickly(mod)
+        self.assertEqual(code, 130, out)
+        self.assertIn("Quit before Whisper finished", out)
+        self.assertNotIn("ERROR", out)
+
+    def test_two_ctrl_c_in_a_row_quit(self):
+        mod = load(self.state)
+        self.state.update(never_ends=True, on_send=ctrl_c_after(3, times=2))
+        code, out = self.run_quickly(mod)
+        self.assertEqual(code, 130, out)
+
+    def test_a_session_ended_while_audio_is_still_queued_fails(self):
+        mod = load(self.state)
+
+        async def interrupt_then_end(ws):
+            if len(ws.sent) == 3:
+                signal.raise_signal(signal.SIGINT)
+                while not FakePyAudio.last.stream.stopped:
+                    await asyncio.sleep(TICK)
+                ws.closed = True          # silence: the server ends before the rest arrives
+
+        FakePyAudio.flush, FakePyAudio.chunk_limit = True, 3
+        self.state.update(stays_open=True, on_send=interrupt_then_end)
         code, out = run_main(mod)
-        self.assertEqual(code, 0, out)
-        self.assertIn("Exiting...", out)
-        self.assertLess(time.monotonic() - began, 8)
-        self.assert_released()
+        self.assertEqual(code, 1, out)
+        self.assertIn("ERROR: Whisper ended the session before all the audio was sent (1 chunks)", out)
 
     def test_a_server_slower_than_the_microphone_loses_the_oldest_audio_and_says_so(self):
         mod = load(self.state)
@@ -494,6 +599,18 @@ class WhisperRealtime(unittest.TestCase):
         seconds = (len(delivered) - 5) * mod.CHUNK_SIZE / mod.SAMPLE_RATE
         self.assertIn(f"WARNING: {seconds:.1f}s of audio was dropped", out)
 
+    def test_a_microphone_that_died_is_reported_when_the_server_ends_the_session(self):
+        # the real server gives up after 1 s without audio, before the watchdog does
+        mod = load(self.state)
+        mod.MIC_GAP = 0.05
+        FakePyAudio.chunk_limit = 3
+        self.state.update(idle_ends=0.2)
+        code, out = run_main(mod)
+        self.assertEqual(code, 1, out)
+        self.assertIn("ERROR: No audio from the microphone (unplugged, or a read error)", out)
+        self.assertNotIn("Whisper ended the session", out)
+        self.assert_released()
+
     def test_a_microphone_that_stops_delivering_fails_after_sending_the_rest(self):
         mod = load(self.state)
         mod.MIC_TIMEOUT = 0.5
@@ -505,7 +622,6 @@ class WhisperRealtime(unittest.TestCase):
         self.assertIn("ERROR: No audio from the microphone for 0.5s", out)
         self.assertEqual(self.state["ws"].sent, FakePyAudio.last.stream.delivered)
         self.assertEqual(len(self.state["ws"].sent), 5)
-        self.assertTrue(self.state["ws"].client_closed)
         self.assertIn("Audio stream closed", out)
         self.assert_released()
 
@@ -524,10 +640,11 @@ class WhisperRealtime(unittest.TestCase):
         async def server_closes(ws):
             ws.closed = True          # the next send fails, the receiver ends cleanly
 
-        self.state.update(on_send=server_closes, messages=[final("bye")])
+        self.state.update(on_send=server_closes, messages=[reply("bye")])
         code, out = run_main(mod)
         self.assertEqual(code, 0, out)
-        self.assertIn("[final] bye", out)
+        self.assertIn("Full text: bye", out)
+        self.assertIn("Whisper ended the session", out)
         self.assertNotIn("ERROR", out)
 
     def test_the_microphone_starts_only_once_connected(self):
@@ -598,6 +715,24 @@ class WhisperRealtime(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("  none", out)
 
+    def test_a_name_pyaudio_could_not_decode(self):
+        devices = [{"name": b"Mikrofon \xfc", "maxInputChannels": 1},
+                   {"name": b"Lautspr. \xfc", "maxInputChannels": 0},
+                   {"name": "USB Mic", "maxInputChannels": 1}]
+        for wanted, index in (("usb", 2), ("mikrofon", 0)):
+            with self.subTest(wanted=wanted):
+                FakePyAudio.reset()
+                FakePyAudio.devices = devices
+                code, out = run_main(load(self.state), "--device", wanted)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(FakePyAudio.last.open_kwargs["input_device_index"], index)
+        FakePyAudio.reset()
+        FakePyAudio.devices = devices
+        code, out = run_main(load(self.state), "--list-devices")
+        self.assertIn("  0: Mikrofon \ufffd\n  2: USB Mic\n", out)
+        code, out = run_main(load(self.state), "--device", "1")
+        self.assertIn("Device 1 (Lautspr. \ufffd) has no input", out)
+
     def test_ctrl_c_exits_0(self):
         mod = load(self.state)
 
@@ -632,7 +767,7 @@ class WhisperRealtime(unittest.TestCase):
                     load(self.state, modules=mods)
                 self.assertEqual(cm.exception.code, 1)
                 self.assertIn(f"ERROR: {missing} not installed", out.getvalue())
-                self.assertIn("pip3 install websockets pyaudio", out.getvalue())
+                self.assertIn("sudo apt install python3-pyaudio python3-websockets", out.getvalue())
 
 
 if __name__ == "__main__":
