@@ -2,19 +2,43 @@
 ## Frontend Shell
 *React 18 + Vite · CSS custom properties · JetBrains Mono*
 
+## Status as of 2026-12-25 (main 9d704f42)
+
+Compared with `ui/src/` (router in `ui/src/App.jsx`, `ui/src/components/Shell.jsx`, `ui/src/components/Sidebar.jsx`, `ui/src/components/Topbar.jsx`, `ui/src/context/`, `ui/src/hooks/`) and `ui/vite.config.js`. Markers in the text: **[Built]**, **[Changed]**, **[Not built]**, **[Unclear]**. The plan text below is left as written.
+
+| Section | Built | Changed | Not built | Unclear |
+|---|---|---|---|---|
+| 1. Purpose | 7 | 0 | 0 | 0 |
+| 2. Technology Stack | 7 | 1 | 0 | 0 |
+| 3. File Structure | 0 | 1 | 0 | 0 |
+| 4. Routing | 1 | 1 | 0 | 0 |
+| 5. Global State | 1 | 0 | 0 | 0 |
+| 6. Polling Hooks | 3 | 0 | 0 | 0 |
+| 7. Shell Layout | 2 | 3 | 0 | 0 |
+| 8. Topbar | 4 | 0 | 0 | 0 |
+| 9. Reusable Component API | 6 | 0 | 0 | 0 |
+| 10. CSS Tokens | 2 | 0 | 0 | 0 |
+| 11. Vite Config | 0 | 2 | 0 | 0 |
+| 12. Responsiveness | 0 | 2 | 0 | 0 |
+| 13. Appliance Mode | 3 | 1 | 1 | 0 |
+| 14. Build & Deploy | 1 | 0 | 0 | 0 |
+| **Total** | 37 | 11 | 1 | 0 |
+
+Not built: the lock icon on the Settings nav item in appliance mode (no issue).
+
 ---
 
 ## 1. Purpose
 
 The shell is the persistent structural frame within which all panels render. It owns:
 
-- The full-height two-column layout (sidebar + main area)
-- Client-side routing between the eight panels
-- The top bar (breadcrumb, global status tags, clock)
-- The sidebar (logo, nav items with active state, alert badges, hardware summary)
-- Global CSS tokens
-- Polling lifecycle management (start/stop polling on mount/unmount)
-- Global state context (active profile, service counts, alert count)
+- The full-height two-column layout (sidebar + main area) **[Built]** `ui/src/components/Shell.jsx`
+- Client-side routing between the eight panels **[Built]** `ui/src/App.jsx`; 12 pages plus Help and Setup, not eight
+- The top bar (breadcrumb, global status tags, clock) **[Built]** `ui/src/components/Topbar.jsx`
+- The sidebar (logo, nav items with active state, alert badges, hardware summary) **[Built]** `ui/src/components/Sidebar.jsx`
+- Global CSS tokens **[Built]** `ui/src/tokens.css`
+- Polling lifecycle management (start/stop polling on mount/unmount) **[Built]** `ui/src/hooks/usePoll.js`
+- Global state context (active profile, service counts, alert count) **[Built]** `ui/src/context/AppContext.jsx`
 
 Nothing in the shell is page-specific. All page content is rendered as a child inside the main column.
 
@@ -24,14 +48,14 @@ Nothing in the shell is page-specific. All page content is rendered as a child i
 
 | Concern | Choice | Notes |
 |---------|--------|-------|
-| Framework | React 18 | Functional components, hooks throughout |
-| Build tool | Vite 5 | Dev server proxies `/api` to `:8800` |
-| Routing | React Router v6 | Hash routing (`/#/dashboard`) — no server config required |
-| Styling | Plain CSS custom properties | No CSS-in-JS, no Tailwind. One global `tokens.css`, component `.css` files co-located |
-| Font | JetBrains Mono (Google Fonts) | Loaded in `index.html` `<link>`, not via JS |
-| Icons | Unicode / CSS — no icon library | Keeps the bundle lean; specific glyphs per component |
-| State | React Context + `useReducer` | `AppContext` for cross-panel state; local state for panel-internal |
-| Build output | `loadout-manager/static/` → served by FastAPI | `build.outDir` in `ui/vite.config.js` |
+| Framework | React 18 | Functional components, hooks throughout **[Built]** |
+| Build tool | Vite 5 | Dev server proxies `/api` to `:8800` **[Built]** |
+| Routing | React Router v7 | Hash routing (`/#/dashboard`) — no server config required **[Built]** |
+| Styling | Plain CSS custom properties | No CSS-in-JS, no Tailwind. One global `tokens.css`, component `.css` files co-located **[Built]** |
+| Font | JetBrains Mono (Google Fonts) | Loaded in `index.html` `<link>`, not via JS **[Changed]** bundled with the UI in `ui/src/fonts.css`, no Google Fonts (#288) |
+| Icons | Unicode / CSS — no icon library | Keeps the bundle lean; specific glyphs per component **[Built]** |
+| State | React Context + `useReducer` | `AppContext` for cross-panel state; local state for panel-internal **[Built]** `ui/src/context/appReducer.js` |
+| Build output | `loadout-manager/static/` → served by FastAPI | `build.outDir` in `ui/vite.config.js` **[Built]** |
 
 ---
 
@@ -73,6 +97,8 @@ ui/src/
     └── Setup.jsx          # First-boot wizard (separate route)
 ```
 
+**[Changed]** the layout is as planned, but there are many more files: 20 hooks, `ui/src/utils/` (API clients such as `ui/src/utils/loadoutAPI.js`), `ui/src/components/help/` and `ui/src/components/setup/`, and the pages Voice, Admin, Operations and Help. `AppProvider` wraps `App` in `ui/src/main.jsx`; the router is in `ui/src/App.jsx`.
+
 ---
 
 ## 4. Routing
@@ -101,7 +127,9 @@ import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 </HashRouter>
 ```
 
-The `/setup` route renders outside `<Shell>` — it is a full-page flow with its own layout.
+**[Changed]** `ui/src/App.jsx` also has `/voice`, `/admin/:tab?`, `/operations`, `/help/:section?` and `/monitor/:tab?`; every page but the Dashboard is lazy-loaded (#287), and a `FirstRunGate` sends a host that has not finished setup to `/setup`.
+
+The `/setup` route renders outside `<Shell>` — it is a full-page flow with its own layout. **[Built]** `ui/src/pages/Setup.jsx`
 
 ---
 
@@ -127,13 +155,15 @@ const initialState = {
 // SET_SYSTEM_MODE   — payload: 'workstation' | 'appliance'
 ```
 
+**[Built]** `ui/src/context/appReducer.js`, with more fields than planned (switch phase, errors, pending service actions, alerts list).
+
 Context is consumed via `useApp()` hook. Polling hooks dispatch to this reducer.
 
 ---
 
 ## 6. Polling Hooks
 
-### `useGpuStatus.js`
+### `useGpuStatus.js` **[Built]** `ui/src/hooks/useGpuStatus.js` (3 s, 1 s while switching)
 
 ```js
 // Adaptive polling: 1s when switching, 3s otherwise
@@ -147,7 +177,7 @@ useEffect(() => {
 }, [switching]);
 ```
 
-### `useServices.js`
+### `useServices.js` **[Built]** `ui/src/hooks/useServices.js` (10 s)
 
 ```js
 // 10s polling, aggregates Docker /containers/json via backend proxy
@@ -160,7 +190,7 @@ useEffect(() => {
 }, []);
 ```
 
-### `useTraining.js`
+### `useTraining.js` **[Built]** `ui/src/hooks/useTraining.js` (SSE with reconnect)
 
 ```js
 // SSE stream — only active when Training panel is mounted and a job is running
@@ -199,14 +229,16 @@ const connect = (serviceName) => {
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+**[Changed]** layout as drawn; the sidebar now lists Dashboard, Loadout, Tools, Training, Resources, Expose, Voice, Monitor, Operations, Admin, Settings, and Help below them (`ui/src/components/Sidebar.jsx`).
+
 ### Sidebar Sections
 
-**Logo block** (border-bottom):
+**Logo block** (border-bottom): **[Changed]** sub-label is the version from `GET /api/version` and the GPU count telemetry reports, not a fixed string
 - Square logomark (26px, background `--cyan`, text `--bg`, font-weight 600)
 - Product name: `KOVATI OS` (11px, font-weight 500)
 - Sub-label: `v1.0.0-beta · 4× A5500` (9px, `--text3`)
 
-**Nav section headers** (non-clickable, 9px all-caps `--text3`, `letter-spacing: 1px`):
+**Nav section headers** (non-clickable, 9px all-caps `--text3`, `letter-spacing: 1px`): **[Changed]** PLATFORM also holds Voice, Operations and Admin
 - "CONTROL" above Dashboard, Loadout, Tools
 - "WORKLOADS" above Training, Resources
 - "PLATFORM" above Expose, Monitor, Settings
@@ -215,9 +247,9 @@ const connect = (serviceName) => {
 - 11px, `--text2` default
 - Hover: background `rgba(0,217,255,0.05)`, color `--text`
 - Active: `border-left: 2px solid --cyan`, background `--cyan-dim`, color `--cyan`
-- Alert badge (Monitor): red pill, count from `alertCount` in context
+- Alert badge (Monitor): red pill, count from `alertCount` in context **[Built]** `ui/src/components/NavItem.jsx`
 
-**Status footer** (border-top):
+**Status footer** (border-top): **[Built]** GPU summary and uptime; the dot is backend reachability from `/status` (green/red), not a pulse (#287)
 - Animated pulse dot (6px circle, background `--green`, CSS `@keyframes pulse`)
 - GPU summary line
 - Uptime line (9px, `--text3`)
@@ -235,36 +267,36 @@ KOVATI OS › [current page name]
 Page name in `--cyan`. Breadcrumb label is always one level deep (no nesting).
 
 Right side (flex row, gap 12px):
-- **Active loadout tag** — `tag-cyan` component, text is `activeProfile` from context
-- **Running count tag** — `tag-green`, e.g. "23 running"
-- **Idle count tag** — `tag-amber`, e.g. "3 idle"
-- **Live clock** — `10px`, `--text3`, `HH:MM:SS` 24h format, updates every second via `setInterval`
+- **Active loadout tag** — `tag-cyan` component, text is `activeProfile` from context **[Built]** `ui/src/components/Topbar.jsx`
+- **Running count tag** — `tag-green`, e.g. "23 running" **[Built]**
+- **Idle count tag** — `tag-amber`, e.g. "3 idle" **[Built]**; a red error count tag was added (#288)
+- **Live clock** — `10px`, `--text3`, `HH:MM:SS` 24h format, updates every second via `setInterval` **[Built]**
 
 ---
 
 ## 9. Reusable Component API
 
-### `<Tag variant="cyan|green|amber|red|purple|gray">`
+### `<Tag variant="cyan|green|amber|red|purple|gray">` **[Built]** `ui/src/components/Tag.jsx`
 ```jsx
 <Tag variant="cyan">inference-pair-a</Tag>
 // renders: background --cyan-dim, color --cyan, border 1px solid rgba(0,217,255,.25)
 // 10px font, font-weight 500, letter-spacing .2px, padding 2px 7px, border-radius 3px
 ```
 
-### `<Btn variant="cyan|gray|red|amber" size="sm|md">`
+### `<Btn variant="cyan|gray|red|amber" size="sm|md">` **[Built]** `ui/src/components/Btn.jsx`
 ```jsx
 <Btn variant="cyan" onClick={handleActivate}>Activate</Btn>
 // md: padding 5px 12px, 10px font
 // sm: padding 2px 8px, 9px font
 ```
 
-### `<Toggle checked={bool} onChange={fn} disabled={bool}>`
+### `<Toggle checked={bool} onChange={fn} disabled={bool}>` **[Built]** `ui/src/components/Toggle.jsx`
 ```jsx
 <Toggle checked={service.running} onChange={() => toggleService(name)} />
 // 28×14px track, 10px thumb, cyan when checked
 ```
 
-### `<Panel title="GPU Status" subtitle="3s refresh">`
+### `<Panel title="GPU Status" subtitle="3s refresh">` **[Built]** `ui/src/components/Panel.jsx`
 ```jsx
 <Panel title="GPU Status" subtitle="NVLink: A(0↔3)">
   {children}
@@ -273,13 +305,13 @@ Right side (flex row, gap 12px):
 // panel-body: padding 12px 14px
 ```
 
-### `<VBar pct={89} variant="cyan|amber|green">`
+### `<VBar pct={89} variant="cyan|amber|green">` **[Built]** `ui/src/components/VBar.jsx`
 ```jsx
 <VBar pct={89} variant="cyan" />
 // 6px height track, border-radius 3px, fill width = pct%
 ```
 
-### `<DotStatus status="green|amber|red|gray">`
+### `<DotStatus status="green|amber|red|gray">` **[Built]** `ui/src/components/DotStatus.jsx`
 ```jsx
 <DotStatus status="green" />
 // 7px circle, inline-block, margin-right 4px
@@ -324,7 +356,9 @@ Right side (flex row, gap 12px):
 }
 ```
 
-All components consume these tokens. No hardcoded hex values in component CSS.
+**[Built]** `ui/src/tokens.css`, with font-size tokens added.
+
+All components consume these tokens. No hardcoded hex values in component CSS. **[Built]** no hex colours in `ui/src/components/*.css`
 
 ---
 
@@ -353,7 +387,9 @@ export default defineConfig({
 });
 ```
 
-In production, FastAPI mounts the built static directory:
+**[Changed]** `ui/vite.config.js` also proxies `/stop`, sends the backend's own `Origin` on proxied requests (the backend checks it on writes), uses `base: './'` so the build works under a Caddy subpath, and configures Vitest.
+
+In production, FastAPI mounts the built static directory: **[Changed]** mounted through a `StaticFiles` subclass, `loadout-manager/api/ui_files.py`
 ```python
 from fastapi.staticfiles import StaticFiles
 app.mount("/", StaticFiles(directory="static", html=True), name="static")
@@ -366,19 +402,19 @@ app.mount("/", StaticFiles(directory="static", html=True), name="static")
 | Breakpoint | Behavior |
 |-----------|----------|
 | ≥1920px | Full layout, full density |
-| ≥1280px | Sidebar shrinks to 160px, some grid columns collapse |
-| ≥768px (iPad) | Sidebar collapses to icon-only (44px), tap to expand overlay |
+| ≥1280px | Sidebar shrinks to 160px, some grid columns collapse **[Changed]** the sidebar is 160px at 1920px and below (`ui/src/shell.css`) |
+| ≥768px (iPad) | Sidebar collapses to icon-only (44px), tap to expand overlay **[Changed]** no icon-only rail: at 768px and below the sidebar is a drawer opened from a menu button in the top bar (#516) |
 | <768px | Not targeted for v1 |
 
 ---
 
 ## 13. Appliance Mode
 
-When `systemMode === 'appliance'` (set from `/api/network` response):
-- Settings nav item shows lock icon
-- Settings panel hides Secrets rotate buttons, Network edit, Stack Update button
-- First-boot re-run button is hidden
-- Logo sub-label shows "Managed Appliance" instead of hardware summary
+When `systemMode === 'appliance'` (set from `/api/network` response): **[Changed]** set from `system_mode` in `GET /status` (`ui/src/hooks/useGpuStatus.js`), detected from `docker/.env` (#284)
+- Settings nav item shows lock icon **[Not built]** no issue
+- Settings panel hides Secrets rotate buttons, Network edit, Stack Update button **[Built]** `ui/src/components/SecretsSection.jsx`, `ui/src/components/StackManagementSection.jsx`
+- First-boot re-run button is hidden **[Built]** `ui/src/components/PlatformSetupSection.jsx`
+- Logo sub-label shows "Managed Appliance" instead of hardware summary **[Built]** `ui/src/components/Sidebar.jsx`
 
 ---
 
@@ -396,3 +432,5 @@ npm run build
 # FastAPI serves both API and UI from :8800
 uvicorn main:app --host 0.0.0.0 --port 8800
 ```
+
+**[Built]** `npm run dev` / `npm run build` in `ui/package.json`; the image runs that uvicorn command (`loadout-manager/Dockerfile`).

@@ -2,6 +2,70 @@
 ## Backend API
 *FastAPI extension · all routes · SSE streaming · Docker integration · auth middleware*
 
+## Status as of 2026-12-25 (main 9d704f42)
+
+Compared with the loadout-manager routes in `loadout-manager/main.py` and `loadout-manager/api/`, and with the calls the UI makes (`ui/src/utils/*API.js`). Markers in the text: **[Built]**, **[Changed]**, **[Not built]**, **[Unclear]**. The plan text below is left as written. Route by route differences are also in "Routes as built" below (#641); this block counts the spec's own sections.
+
+| Section | Built | Changed | Not built | Unclear |
+|---|---|---|---|---|
+| 2. Architecture | 0 | 1 | 0 | 0 |
+| 3. Module structure | 1 | 0 | 0 | 0 |
+| 4. Existing endpoints | 2 | 0 | 0 | 0 |
+| 5. Service management | 4 | 2 | 0 | 0 |
+| 6. Metrics | 1 | 2 | 0 | 0 |
+| 7. Training | 0 | 1 | 4 | 0 |
+| 8. Storage | 1 | 2 | 1 | 0 |
+| 9. Secrets | 1 | 0 | 0 | 0 |
+| 10. Stack management | 0 | 2 | 0 | 0 |
+| 11. Network and Caddy | 0 | 1 | 1 | 0 |
+| 12. Activity log | 1 | 1 | 0 | 0 |
+| 13. Auth middleware | 0 | 2 | 0 | 0 |
+| 14. CORS and static files | 1 | 1 | 0 | 0 |
+| 15. Error handling | 0 | 1 | 0 | 0 |
+| 16. Dependencies | 0 | 1 | 0 | 0 |
+| **Total** | 12 | 17 | 6 | 0 |
+
+Not built:
+
+- Training job start, stop and export, and the Axolotl config template: the routes answer 501 (#267 made the UI say so). No open issue to build them.
+- `POST /api/storage/upload`: no route, although `ui/src/components/DatasetsTab.jsx` still posts to it. A known gap in `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
+- `PATCH /api/network/routes/{service}`: Caddy routes are read-only (#171). No issue.
+
+---
+
+## Routes as built
+
+> **Design spec, not the current API.** Compared with `main` on 2026-12-25. For the
+> current routes read `/openapi.json` on a running loadout manager; for who may call
+> them, [docs/security-api-access.md](../../../docs/security-api-access.md). The text
+> below is left as written.
+
+Where the UI specs (this one and its neighbours) differ from what was built:
+
+| In the specs | As built |
+|---|---|
+| `GET /api/metrics/gpu` with 30 minutes of history | live reading only; history is `GET /api/metrics/gpu/history` (and `/api/metrics/system/history`) |
+| `GET /api/models` (Ollama + vLLM) | Ollama is gone: `GET /api/models/vllm/local`, `/api/models/vllm/models` and `/api/models/local` |
+| `POST /api/models/pull` | `POST /api/models/vllm/download` (Hugging Face) |
+| `DELETE /api/models/{name}` | not built; only `DELETE /api/models/vllm/incomplete/{name}` |
+| `POST /api/models/load-lora` | answers 501 |
+| `GET /api/storage/buckets/{bucket}` | not built: `GET /api/storage/buckets` lists buckets, `GET /api/storage/list?path=` lists a data directory |
+| `POST /api/storage/upload` | not built |
+| `GET /api/storage/postgres-sizes` | not built; database sizes are in `GET /api/storage/summary` |
+| `POST /api/vectors/collections`, `POST /api/vectors/re-embed` | not built |
+| `POST /api/training/start`, `/stop`, `/export` | answer 501; jobs run inside the training containers |
+| `GET /api/traces?date_from=&latency_min=` | the parameters are `start_date` and `min_latency` |
+| `PATCH /api/network {jumpbox_ip}` | the setting was removed; the route changes nothing |
+| `PATCH /api/network/routes/{service}` | not built; `GET /api/network` reports Caddy's routes, read-only |
+| `POST /api/network {mode}` | `PATCH /api/config/KOVATI_OS_MODE` |
+| `GET /api/auth/users` | removed; `GET /api/admin/users` |
+| `PATCH /api/backup/config` | answers 501; the schedule is the host's systemd timer |
+| `GET /api/license`, `GET /api/branding` | not built |
+
+Routes added since (loadouts editing, the loadout assistant, `/schedule`, admin,
+operations, voice, configuration, version, alert channels, `/ws` and others) are not
+listed in these specs.
+
 ---
 
 ## 1. Purpose
@@ -37,6 +101,8 @@ FastAPI (:8800)
     └── /                    → Static files (React build)
 ```
 
+**[Changed]** No Ollama (vLLM only); `/api/metrics/system` reads the host with psutil, not Prometheus; `/api/network` reports WireGuard and Caddy but changes nothing. Many routers were added: admin, alerts, assistant, config, operations, setup, voice and others (`loadout-manager/api/__init__.py`).
+
 ---
 
 ## 3. Module Structure
@@ -69,6 +135,8 @@ loadout-manager/
 └── static/              # Built React frontend (gitignored, built by CI)
 ```
 
+**[Built]** `loadout-manager/api/` has every module listed, and more (about 50); `main.py` still holds the loadout routes.
+
 ---
 
 ## 4. Existing Endpoints (Unchanged)
@@ -81,7 +149,9 @@ POST /stop             → Stop all managed services
 GET  /health           → Basic health check
 ```
 
-These are not modified. The v1.1 addition to `/status` is a new optional field `nvlink_bridge` (A or B) on each GPU object — backward compatible.
+**[Built]** `loadout-manager/main.py`; `/loadouts` also takes POST, PUT and DELETE for custom loadouts, and `/schedule` and `/ws` were added.
+
+These are not modified. The v1.1 addition to `/status` is a new optional field `nvlink_bridge` (A or B) on each GPU object — backward compatible. **[Built]** `nvlink_bridge` is set per GPU in `loadout-manager/main.py`.
 
 ---
 
@@ -106,7 +176,7 @@ COMPOSE_FILES = {
 }
 ```
 
-### `GET /api/services`
+### `GET /api/services` **[Changed]** `loadout-manager/api/services.py`: no `managed_by_loadout`, `cpu_pct` or `mem_gb`; adds `status_detail`, `container`, `gpu` and `database`.
 
 Returns all services with status from Docker API.
 
@@ -131,11 +201,11 @@ async def list_services():
     return result
 ```
 
-### `GET /api/services/{name}`
+### `GET /api/services/{name}` **[Built]**
 
 Returns detailed info for one service (includes image digest, full uptime, resource stats).
 
-### `POST /api/services/{name}/start`
+### `POST /api/services/{name}/start` **[Built]** `compose up -d`, refused for a GPU service outside the active loadout.
 
 ```python
 @router.post("/api/services/{name}/start")
@@ -148,11 +218,11 @@ async def start_service(name: str, background_tasks: BackgroundTasks):
     return {"status": "starting", "service": name}
 ```
 
-### `POST /api/services/{name}/stop`
+### `POST /api/services/{name}/stop` **[Changed]** stops the container through the Docker SDK, not `compose down`; refused for system services.
 
 Similar pattern with `compose down --no-deps {name}`.
 
-### `GET /api/services/{name}/logs`
+### `GET /api/services/{name}/logs` **[Built]**
 
 ```python
 @router.get("/api/services/{name}/logs")
@@ -162,7 +232,7 @@ async def get_logs(name: str, n: int = 200):
     return {"lines": logs.splitlines()}
 ```
 
-### `GET /api/services/{name}/logs/stream` (SSE)
+### `GET /api/services/{name}/logs/stream` (SSE) **[Built]**
 
 ```python
 @router.get("/api/services/{name}/logs/stream")
@@ -180,7 +250,7 @@ async def stream_logs(name: str, request: Request):
 
 ## 6. Metrics (`/api/metrics`)
 
-### `GET /api/metrics/gpu`
+### `GET /api/metrics/gpu` **[Changed]** live reading only; history is `GET /api/metrics/gpu/history` (`loadout-manager/api/metrics_history.py`).
 
 Returns 30 min of GPU VRAM history at 3s resolution.
 
@@ -202,7 +272,7 @@ async def gpu_history_endpoint():
     return {str(i): list(gpu_history[i]) for i in range(4)}
 ```
 
-### `GET /api/metrics/system`
+### `GET /api/metrics/system` **[Changed]** psutil and NVML, no Prometheus; no disk or network throughput. History: `GET /api/metrics/system/history`.
 
 Proxies Prometheus queries:
 
@@ -219,7 +289,7 @@ async def system_metrics():
     return {"ram_used_bytes": ram, "cpu_pct": cpu, "disk_read_bps": disk_read, "net_rx_bps": net_rx}
 ```
 
-### `GET /api/metrics/containers`
+### `GET /api/metrics/containers` **[Built]** cAdvisor via Prometheus, plus restarts and OOM state from Docker (`loadout-manager/api/metrics.py`).
 
 Queries cAdvisor-sourced metrics from Prometheus:
 
@@ -235,7 +305,7 @@ queries = {
 
 ## 7. Training (`/api/training`)
 
-### `POST /api/training/start`
+### `POST /api/training/start` **[Not built]** answers 501 (`loadout-manager/api/training.py`).
 
 ```python
 @dataclass
@@ -255,7 +325,7 @@ async def start_training(cfg: TrainingConfig, background_tasks: BackgroundTasks)
     return {"status": "starting", "run_id": run_id}
 ```
 
-### Config Generation
+### Config Generation **[Not built]** no template; the training containers read their own configs.
 
 For Axolotl, generate `axolotl-config.yml` from Jinja2 template:
 
@@ -279,15 +349,15 @@ gradient_accumulation_steps: {{ lora_config.grad_accum }}
 output_dir: /data/checkpoints/text/{{ run_name }}/
 ```
 
-### `GET /api/training/status`
+### `GET /api/training/status` **[Changed]** reports the training containers' states, not a job.
 
 Returns whether a training job is active, its run metadata, and parsed metrics (step, loss, ETA).
 
-### `POST /api/training/stop`
+### `POST /api/training/stop` **[Not built]** answers 501.
 
 Sends `SIGTERM` to the training container, waits for graceful shutdown.
 
-### `POST /api/training/export`
+### `POST /api/training/export` **[Not built]** answers 501.
 
 Copies the latest checkpoint to the canonical MinIO path.
 
@@ -295,7 +365,7 @@ Copies the latest checkpoint to the canonical MinIO path.
 
 ## 8. Storage (`/api/storage`)
 
-### MinIO Integration
+### MinIO Integration **[Changed]** no `/api/storage/buckets/{bucket}`; `GET /api/storage/buckets` lists buckets and `GET /api/storage/list` lists a data directory.
 
 ```python
 from minio import Minio
@@ -311,21 +381,21 @@ async def list_bucket(bucket: str, prefix: str = ""):
     return [{"name": o.object_name, "size": o.size, "modified": o.last_modified} for o in objects]
 ```
 
-### `POST /api/storage/upload`
+### `POST /api/storage/upload` **[Not built]** known gap in `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`).
 
 Multipart upload via `python-multipart`. Streams directly to MinIO using `put_object`.
 
-### `GET /api/storage/preview`
+### `GET /api/storage/preview` **[Changed]** reads a file in a data directory on disk, not from MinIO.
 
 Fetches first N bytes of a file from MinIO, parses JSONL, returns first N records.
 
-### `GET /api/storage/summary`
+### `GET /api/storage/summary` **[Built]** `loadout-manager/api/storage.py`.
 
 Aggregates MinIO bucket sizes, PostgreSQL database sizes (via `pg_database_size()`), and disk usage (`shutil.disk_usage('/data')`).
 
 ---
 
-## 9. Secrets (`/api/secrets`)
+## 9. Secrets (`/api/secrets`) **[Built]** `loadout-manager/api/secrets.py`: names only, never values; rotation recreates the affected services, and `POST /api/secrets/rotate-all` was added.
 
 ```python
 ENV_FILE = Path("/home/kasemo/ai-workstation/docker/.env")
@@ -351,7 +421,7 @@ async def rotate_secret(key: str, background_tasks: BackgroundTasks):
 
 ## 10. Stack Management (`/api/stack`)
 
-### `POST /api/stack/update`
+### `POST /api/stack/update` **[Changed]** SSE stream, but it updates only running non-GPU services whose image changed (`loadout-manager/api/stack.py`).
 
 Returns an SSE stream:
 
@@ -376,7 +446,7 @@ async def update_stack(request: Request):
     return StreamingResponse(event_gen(), media_type="text/event-stream")
 ```
 
-### Image Digest Store
+### Image Digest Store **[Changed]** a JSON file (`STACK_PREVIOUS_IMAGES_PATH`), not SQLite; rollback is `POST /api/stack/rollback/{service}`.
 
 SQLite table (simple, no ORM):
 
@@ -395,7 +465,7 @@ Rollback: queries previous digest → `docker pull {image}@{digest}` → restart
 
 ## 11. Network & Caddy (`/api/network`)
 
-### `GET /api/network`
+### `GET /api/network` **[Changed]** no `jumpbox_ip` (#218); the mode is set through `PATCH /api/config/KOVATI_OS_MODE`.
 
 ```python
 @router.get("/api/network")
@@ -412,7 +482,7 @@ async def get_network():
     }
 ```
 
-### `PATCH /api/network/routes/{service}`
+### `PATCH /api/network/routes/{service}` **[Not built]** no issue; routes are read-only (#171).
 
 Rewrites the Caddyfile entry for a service and sends `docker exec caddy caddy reload`.
 
@@ -420,7 +490,7 @@ Rewrites the Caddyfile entry for a service and sends `docker exec caddy caddy re
 
 ## 12. Activity Log (`/api/activity`)
 
-In-memory deque (last 100 events). Persisted to SQLite on write.
+In-memory deque (last 100 events). Persisted to SQLite on write. **[Changed]** persisted to a JSONL file (`ACTIVITY_LOG_PATH`), not SQLite (`loadout-manager/api/activity.py`).
 
 ```python
 activity_log = deque(maxlen=100)
@@ -433,13 +503,13 @@ def log_event(event_type: str, detail: str):
 # Called from: activate(), stop(), training/start, training/stop, backup/run, stack/update
 ```
 
-`GET /api/activity` returns the last 10 (configurable with `?n=` param).
+`GET /api/activity` returns the last 10 (configurable with `?n=` param). **[Built]**
 
 ---
 
 ## 13. Auth Middleware
 
-### JWT / Session Validation
+### JWT / Session Validation **[Changed]** `loadout-manager/api/access.py`: API keys or Authentik headers from a trusted proxy only, when `LOADOUT_REQUIRE_AUTH=true` or in appliance mode; no JWT.
 
 In workstation mode: No auth by default. Optional: enable API key check via `X-API-Key` header.
 
@@ -457,7 +527,7 @@ async def auth_middleware(request: Request, call_next):
     return await call_next(request)
 ```
 
-### Role Gating
+### Role Gating **[Changed]** admin is the `LOADOUT_ADMIN_GROUP` group or an admin-scoped key, checked whenever authentication is on, not only in appliance mode.
 
 Settings panel destructive actions check role:
 
@@ -487,6 +557,8 @@ app.add_middleware(CORSMiddleware,
 app.mount("/", StaticFiles(directory="static", html=True), name="static")
 ```
 
+**[Changed]** CORS allows only the origins from `allowed_origins()` in `loadout-manager/api/access.py`, not `*`. **[Built]** the UI build is served by `loadout-manager/api/ui_files.py`.
+
 React Router uses hash routing (`/#/...`) so all routes resolve to `index.html` without server-side config.
 
 ---
@@ -508,6 +580,8 @@ async def generic_handler(request, exc):
         content={"error": type(exc).__name__, "detail": str(exc)})
 ```
 
+**[Changed]** the envelope is `{"detail": {"message": ..., "errors": [...]}}` (`loadout-manager/api/errors.py`, #289, #361).
+
 Docker-related errors (container not found, daemon unreachable) are caught and returned as `503 Service Unavailable` with a human-readable message — not raw Docker SDK stack traces.
 
 ---
@@ -526,3 +600,5 @@ jinja2 = ">=3.1"         # Training config templating
 pynvml = ">=11.5"        # Existing
 python-multipart = ">=0.0.9"  # File uploads
 ```
+
+**[Changed]** `loadout-manager/requirements.in` has these (with `nvidia-ml-py` for pynvml) plus psutil, huggingface_hub, boto3 and psycopg2.

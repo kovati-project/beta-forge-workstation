@@ -9,6 +9,8 @@ What this can NOT prove: the shape of attrs on a real docker daemon.
 
 from types import SimpleNamespace
 
+import docker_fakes
+
 DIGEST = "sha256:" + "ab" * 32
 
 
@@ -22,7 +24,9 @@ def _container(name, config_image, tags, image_id=DIGEST, status="exited"):
 
 
 def _client(*containers):
-    return SimpleNamespace(containers=SimpleNamespace(list=lambda all=False, filters=None: list(containers)))
+    return SimpleNamespace(containers=SimpleNamespace(
+        list=lambda all=False, filters=None, sparse=False: docker_fakes.listed(containers, True, sparse),
+        get=lambda cid: docker_fakes.by_id(containers, cid)))
 
 
 def test_stack_images_reports_the_started_reference_not_tags0(api, monkeypatch):

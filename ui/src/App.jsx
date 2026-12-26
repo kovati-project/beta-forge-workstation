@@ -43,7 +43,9 @@ export function App() {
   return (
     <ErrorBoundary scope="app">
       <DialogProvider>
-        <HashRouter>
+        {/* React Router 7 navigates in a React transition unless told not to: a
+            click on a slow page would then change nothing until it has loaded. */}
+        <HashRouter useTransitions={false}>
           <Routes>
             <Route
               path="/setup"

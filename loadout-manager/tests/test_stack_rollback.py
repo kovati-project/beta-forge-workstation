@@ -400,7 +400,6 @@ def test_record_is_written_atomically(stack, monkeypatch):
     """A failure while writing leaves the old file intact and no temp files behind."""
     _record(stack)
     before = stack.record_path.read_text()
-    import os as _os
     monkeypatch.setattr(stack.stack.os, "replace",
                         lambda *a: (_ for _ in ()).throw(OSError("disk full")))
     with pytest.raises(OSError):
