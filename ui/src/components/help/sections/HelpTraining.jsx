@@ -8,6 +8,9 @@ export function HelpTraining() {
         <p className="help-section-subtitle">
           The Training page provides a guided wizard for fine-tuning models. Text LoRA uses Axolotl to fine-tune LLMs; Image LoRA uses Kohya to fine-tune diffusion models.
         </p>
+        <div className="help-warn">
+          <strong>Not available yet:</strong> the Training page cannot start a job, so its Launch buttons stay disabled, and the live view, Stop and Export described below do not work. To train, activate a training loadout on the Loadout page: <span className="help-code">training-lora-text</span> starts an Axolotl run with the <span className="help-code">AXOLOTL_CONFIG</span> file at once; with <span className="help-code">training-lora-image</span> and <span className="help-code">training-unsloth</span> you train in the Kohya or Unsloth Studio web UI.
+        </div>
       </div>
 
       <Panel title="Choosing a Training Mode">
@@ -42,7 +45,7 @@ export function HelpTraining() {
             </table>
           </div>
           <div className="help-warn" style={{marginTop: 10}}>
-            <strong>Prerequisite:</strong> Switch to the required loadout before launching a training job. Training uses all GPUs in the loadout — inference and image generation will not be available during training.
+            <strong>Note:</strong> Activating a training loadout stops what is running. Training uses all GPUs in the loadout — inference and image generation will not be available during training.
           </div>
         </div>
       </Panel>
@@ -81,14 +84,14 @@ export function HelpTraining() {
             <span className="help-step-number">4</span>
             <div className="help-step-body">
               <strong className="help-step-title">GPU Assignment</strong>
-              Select the loadout to use. Use <span className="help-code">training-lora-text</span> (all 4 GPUs) for maximum throughput. Ensure this loadout is active before launching.
+              Select the loadout to use. Use <span className="help-code">training-lora-text</span> (all 4 GPUs) for maximum throughput.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">5</span>
             <div className="help-step-body">
               <strong className="help-step-title">Launch</strong>
-              Review the configuration summary and click Launch. The training job starts and the Live Training View opens automatically.
+              Review the configuration summary. Launch is disabled for now: the wizard does not start a job.
             </div>
           </li>
         </ol>

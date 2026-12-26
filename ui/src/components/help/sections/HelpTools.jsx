@@ -16,7 +16,7 @@ export function HelpTools() {
     {
       name: 'Training',
       services: ['Axolotl', 'Kohya SS', 'Unsloth', 'JupyterLab', 'Label Studio'],
-      desc: 'Model fine-tuning and dataset tooling. Axolotl handles text LoRA; Kohya handles image LoRA. JupyterLab provides interactive notebook access. Axolotl and Unsloth have no toggle: start a training run from the Training page.',
+      desc: 'Model fine-tuning and dataset tooling. Axolotl handles text LoRA; Kohya handles image LoRA. JupyterLab provides interactive notebook access. Axolotl and Unsloth have no toggle: activate the training-lora-text or training-unsloth loadout on the Loadout page. Axolotl starts its run at once; with Unsloth you train in Unsloth Studio.',
     },
     {
       name: 'Agentic',

@@ -9,13 +9,13 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Fine-tune a model with my own data',
-      desc: 'Upload a dataset and run the 5-step Text LoRA wizard to train a custom model.',
+      desc: 'Upload a dataset, set AXOLOTL_CONFIG and activate the training-lora-text loadout. The Training page cannot start a job yet.',
       section: 'training',
       tags: [{ label: '/#/training', color: 'purple' }],
     },
     {
       title: 'Train an image LoRA (Stable Diffusion)',
-      desc: 'Use the Image LoRA workflow to fine-tune a diffusion model on your image dataset.',
+      desc: 'Activate the training-lora-image loadout and train in Kohya. The Training page cannot start a job yet.',
       section: 'training',
       tags: [{ label: '/#/training', color: 'purple' }],
     },

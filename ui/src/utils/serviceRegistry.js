@@ -122,5 +122,12 @@ export const ALWAYS_ON_SERVICES = new Set([
   'grafana',
 ]);
 
-// Batch training jobs: they exit by design. No toggle; launch from the Training page.
+// Training containers without a toggle; a training loadout starts them. The
+// Training page cannot (the API answers 501). Axolotl trains on container start
+// and exits; Unsloth serves Studio, where the training is done.
+export const BATCH_HINTS = {
+  axolotl: 'No toggle: activate the training-lora-text loadout (Loadout page). It starts a run with the AXOLOTL_CONFIG file.',
+  unsloth: 'No toggle: activate the training-unsloth loadout (Loadout page), then train in Unsloth Studio.',
+};
+// A literal: loadout-manager/tests/test_ui_service_names.py reads it.
 export const BATCH_SERVICES = new Set(['axolotl', 'unsloth']);
