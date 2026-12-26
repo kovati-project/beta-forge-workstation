@@ -19,6 +19,7 @@ export const PROFILES = {
     nvlink_pairs: [[0, 3], [1, 2]],
     active: true,
     custom: false,
+    model_warnings: [],
   },
   'inference-pair-a': {
     description: 'NVLink pair A [GPU0,GPU3]: 32B-40B models, fast',
@@ -31,6 +32,7 @@ export const PROFILES = {
     nvlink_pairs: [[0, 3]],
     active: false,
     custom: false,
+    model_warnings: [],
   },
   'image-studio': {
     description: 'ComfyUI + InvokeAI on GPU 1 and 2',
@@ -43,6 +45,7 @@ export const PROFILES = {
     nvlink_pairs: [],
     active: false,
     custom: false,
+    model_warnings: [],
   },
   'my-coder-pair': {
     description: 'Custom: Huihui coder on pair B',
@@ -55,6 +58,7 @@ export const PROFILES = {
     nvlink_pairs: [[1, 2]],
     active: false,
     custom: true,
+    model_warnings: [],
   },
 };
 
@@ -82,6 +86,7 @@ export function status({ now = Date.now() } = {}) {
     gpu_telemetry: { available: true, error: null },
     gpus: GPU_ROWS.map((g, i) => ({
       index: i,
+      name: 'NVIDIA RTX A5500',
       temp_c: g.temp_c,
       utilization_pct: g.utilization_pct,
       vram_used_gb: g.vram_used_gb,
@@ -214,9 +219,9 @@ export function services() {
 
 export const activity = ({ now = Date.now() } = {}) => ({
   events: [
-    { ts: now / 1000 - 300, type: 'switch', detail: "Activated 'inference-4gpu'" },
-    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning): GPU 1 above 83 C' },
-    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created loadout 'my-coder-pair'" },
+    { ts: now / 1000 - 300, type: 'loadout', detail: "user confirmed assistant-proposed switch to 'inference-4gpu'" },
+    { ts: now / 1000 - 900, type: 'alert', detail: 'GPUHighTemperature firing (warning)' },
+    { ts: now / 1000 - 5400, type: 'loadout', detail: "assistant created custom loadout 'my-coder-pair'" },
   ],
 });
 
@@ -470,21 +475,21 @@ export const hfSearch = (q) => ({
 
 export const storageSummary = () => ({
   partitions: [
-    { device: '/dev/nvme0n1p2', mountpoint: '/', fstype: 'ext4', total_human: '1.8 TB', used_human: '740 GB', free_human: '1.0 TB', percent: 41.2 },
-    { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TB', used_human: '5.2 TB', free_human: '2.1 TB', percent: 71.4 },
+    { device: '/dev/nvme0n1p2', mountpoint: '/', fstype: 'ext4', total_human: '1.8 TiB', used_human: '740.0 GiB', free_human: '1.0 TiB', percent: 41.2 },
+    { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
   ],
   collections: {
-    minio: [{ name: 'datasets', object_count: 12, size_bytes: 4294967296, size_human: '4.0 GB', created: '2026-09-01T00:00:00', mountpoint: '/data' }],
+    minio: [{ name: 'datasets', object_count: 12, size_bytes: 4294967296, size_human: '4.0 GiB', created: '2026-09-01T00:00:00', mountpoint: '/data' }],
     qdrant: [{ name: 'docs', points_count: 18234, vectors_config: { size: 768, distance: 'Cosine' }, size_bytes: 0, size_human: '—', mountpoint: '/data' }],
-    postgres: [{ name: 'postgres', size_bytes: 8388608, size_human: '8.0 MB', mountpoint: '/data' }],
-    filesystem: [{ name: 'models', path: '/data/models', size_bytes: 1.2e11, size_human: '120 GB', mountpoint: '/data' }],
+    postgres: [{ name: 'postgres', size_bytes: 8388608, size_human: '8.0 MiB', mountpoint: '/data' }],
+    filesystem: [{ name: 'models', path: '/data/models', size_bytes: 1.2e11, size_human: '111.8 GiB', mountpoint: '/data' }],
   },
 });
 
 export const storageDetail = (type, name) => ({
   type, name,
-  hardware: { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TB', used_human: '5.2 TB', free_human: '2.1 TB', percent: 71.4 },
-  items: [{ name: 'train.jsonl', size_human: '1.2 GB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00' }],
+  hardware: { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
+  items: [{ name: 'train.jsonl', size_human: '1.2 GiB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00' }],
   meta: { object_count: 1 },
 });
 
@@ -500,9 +505,9 @@ export const vectorCollections = () => ({
 // api/backup.py: MANIFEST-derived runs; the second one ran with skips.
 export const backupHistory = () => ({
   backups: [
-    { id: '20261129-060000', date: '2026-11-29 06:00', size: '12.3 GB', size_bytes: 13207024435, files: 14, status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'], path: '/data/backups/20261129-060000', restorable: false },
-    { id: '20261128-060000', date: '2026-11-28 06:00', size: '12.1 GB', size_bytes: 12992276275, files: 16, status: 'success', failed: [], skipped: [], path: '/data/backups/20261128-060000', restorable: false },
-    { id: '20261127-060000', date: '2026-11-27 06:00', size: '1.0 MB', size_bytes: 1048576, files: 2, status: 'fail', failed: ['postgres dump'], skipped: [], path: '/data/backups/20261127-060000', restorable: false },
+    { id: '20261129-060000', date: '2026-11-29 06:00', size: '12.3 GiB', size_bytes: 13207024435, files: 14, status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'], path: '/data/backups/20261129-060000', restorable: false },
+    { id: '20261128-060000', date: '2026-11-28 06:00', size: '12.1 GiB', size_bytes: 12992276275, files: 16, status: 'success', failed: [], skipped: [], path: '/data/backups/20261128-060000', restorable: false },
+    { id: '20261127-060000', date: '2026-11-27 06:00', size: '1.0 MiB', size_bytes: 1048576, files: 2, status: 'fail', failed: ['postgres dump'], skipped: [], path: '/data/backups/20261127-060000', restorable: false },
   ],
 });
 
@@ -510,7 +515,7 @@ export const backupConfig = () => ({
   timer: 'active', timer_enabled: 'enabled', schedule: '*-*-* 06:00:00',
   schedule_source: 'systemd ai-workstation-backup.timer (scripts/install-backup-timer.sh), read with systemctl',
   schedule_editable: false, destination: '/data/backups',
-  last_backup: { date: '2026-11-29 06:00', size: '12.3 GB', status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'] },
+  last_backup: { date: '2026-11-29 06:00', size: '12.3 GiB', status: 'success', failed: [], skipped: ['langfuse-clickhouse (container not running)', 'dify volumes (not present)'] },
   health: backupHealth(),
 });
 
@@ -581,9 +586,9 @@ export const adminApps = () => ({
 });
 export const adminPolicies = () => ({
   available: true,
-  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, LOADOUT_TRUSTED_PROXIES)',
+  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, LOADOUT_TRUSTED_PROXIES)',
   policies: {
-    require_auth: true, trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
+    require_auth: true, require_auth_source: 'env', trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
     open_without_credentials: ['/health', '/api/version'], writes_protected: ['DELETE', 'PATCH', 'POST', 'PUT'], admin_only_prefixes: ['/api/admin', '/api/keys'],
   },
   not_reported: 'Password rules, MFA and session lifetime are configured in Authentik.',

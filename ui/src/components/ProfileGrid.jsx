@@ -46,12 +46,16 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     // active there is nothing to lose, so no question; that has to be known,
     // though, and it is not before /status answers or after it fails.
     const unknown = !state.activeProfile && (!state.gpuTelemetry || Boolean(state.statusError));
-    if ((state.activeProfile || unknown) && !(await confirm({
+    // A vLLM service whose model slot leads nowhere starts and then fails: ask,
+    // also when there is nothing to stop.
+    const warnings = profiles.find((p) => p.name === profileName)?.model_warnings || [];
+    const stops = unknown
+      ? `${state.statusError ? 'The stack status could not be read.' : 'The stack status has not been read yet.'} A switch stops the services of the active loadout first.`
+      : state.activeProfile && `This stops the services of the active loadout "${state.activeProfile}" first.`;
+    if ((stops || warnings.length > 0) && !(await confirm({
       title: `Switch to "${profileName}"?`,
-      message: unknown
-        ? `${state.statusError ? 'The stack status could not be read.' : 'The stack status has not been read yet.'} A switch stops the services of the active loadout first.`
-        : `This stops the services of the active loadout "${state.activeProfile}" first.`,
-      confirmLabel: 'Switch',
+      message: [...warnings.map((w) => `⚠ ${w}.`), stops].filter(Boolean).join('\n\n'),
+      confirmLabel: warnings.length > 0 ? 'Switch anyway' : 'Switch',
     }))) {
       return;
     }
@@ -59,21 +63,25 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     activatingRef.current = true;
     setActivating(profileName);
     try {
-      await activateProfile(profileName);
+      await activateProfile(profileName, warnings);
     } finally {
       activatingRef.current = false;
       setActivating(null);
     }
   };
 
-  const activateProfile = async (profileName) => {
+  const activateProfile = async (profileName, shown) => {
     try {
       const response = await fetch(`/activate/${encodeURIComponent(profileName)}`, { method: 'POST' });
       if (response.ok) {
         startSwitch(profileName);
         // Services the host opted out of (DISABLED_SERVICES): say what is left out.
         const body = await response.json().catch(() => null);
-        if (body?.skipped_services?.length) notify(body.message);
+        // A model warning is news only when the dialog did not show it: the list
+        // it comes from can be a minute old.
+        const news = (body?.model_warnings || []).filter((w) => !shown.includes(w));
+        if (news.length > 0) notify(body.message, { kind: 'warning' });
+        else if (body?.skipped_services?.length) notify(body.message);
       } else {
         // 409s carry the reason (switch in progress, not enough VRAM, telemetry down).
         const error = await apiError(response, `HTTP ${response.status}`);

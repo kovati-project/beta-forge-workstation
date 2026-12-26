@@ -3,20 +3,23 @@
 import logging
 import asyncio
 import copy
+import errno
 import os
 import re
 import shutil
+import stat
 import threading
 from threading import Event, Lock
 from pathlib import Path
 from typing import Annotated, Dict, List, Optional
 import httpx
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
 from . import hf_download
+from . import limits
 from . import services as services_api
 from .activity import log_event
 from .envfile import read_env
@@ -88,9 +91,9 @@ MAX_HF_SEARCH_RESULTS = 50
 
 
 @router.get("/models/hf/search")
-async def search_huggingface(q: str = "",
+async def search_huggingface(q: Annotated[str, Query(max_length=limits.MAX_SEARCH_TEXT)] = "",
                              limit: Annotated[int, Query(ge=1, le=MAX_HF_SEARCH_RESULTS)] = 20,
-                             task: Optional[str] = None) -> Dict:
+                             task: Annotated[Optional[str], Query(max_length=limits.MAX_ID)] = None) -> Dict:
     """Search the Hugging Face Hub so a repo id does not have to be known up front.
 
     ``task`` is a pipeline tag (text-generation, automatic-speech-recognition, ...).
@@ -275,13 +278,15 @@ async def list_local_models() -> Dict:
 
 
 class RegisterRequest(BaseModel):
-    path: str
-    name: str
+    path: str = Field(max_length=limits.MAX_PATH)
+    name: str = Field(max_length=limits.MAX_FILE_NAME_BYTES)
 
 
 def _valid_local_name(name: str) -> bool:
+    # In bytes too: a longer name raises OSError from every Path call on it.
     return (bool(name.strip()) and "/" not in name and "\\" not in name
-            and ".." not in name and not name.startswith("."))
+            and ".." not in name and not name.startswith(".")
+            and len(name.encode("utf-8", "replace")) <= limits.MAX_FILE_NAME_BYTES)
 
 
 _REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -398,6 +403,78 @@ def _is_partial(d: Path) -> bool:
         return False
 
 
+def _leaves_model_dir(link: Path) -> bool:
+    """Whether a slot link leads out of VLLM_MODEL_DIR on its way to the model.
+
+    The vLLM containers see that directory only, as /models (compose.inference.yml;
+    #84 is to mount the others), so an absolute target, as a registered model has,
+    resolves in this container and not in theirs."""
+    for _ in range(40):                 # a loop: os.stat has already refused it
+        if not link.is_symlink():
+            return False
+        target = os.readlink(link)
+        if os.path.isabs(target):
+            return True
+        link = Path(os.path.normpath(link.parent / target))
+        if VLLM_MODEL_DIR not in link.parents:
+            return True
+    return False
+
+
+def _slot_problem(link: Path) -> Optional[str]:
+    """Why vLLM would find no model behind a slot link; None when it would.
+    Raises OSError when that cannot be told."""
+    try:
+        if not stat.S_ISDIR(os.stat(link).st_mode):
+            return "is not a directory"
+    except FileNotFoundError:
+        return ("points to a directory that does not exist" if link.is_symlink()
+                else "does not exist")
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.ENOTDIR):
+            return "does not lead to a directory"
+        raise
+    if _leaves_model_dir(link):
+        return (f"leads outside {VLLM_MODEL_DIR.as_posix()}, which the vLLM container does "
+                f"not see; copy the model there")
+    names = os.listdir(link)
+    if DOWNLOADING_MARKER in names:
+        return "points to an incomplete download"
+    # params.json: Mistral's own format, which vLLM reads too.
+    if "config.json" not in names and "params.json" not in names:
+        return "points to a directory without a model (no config.json)"
+    return None
+
+
+def slot_warnings(services: List[str]) -> List[str]:
+    """Why vLLM services among `services` would find no model to load: one line per
+    service whose slot link does not lead to a model. A loadout is started anyway
+    (the switch reports success once the container runs, and vLLM then exits and
+    restarts), so this is said beforehand.
+
+    What cannot be read is unknown, not missing: no warning. Never raises."""
+    warnings = []
+    try:
+        if not VLLM_MODEL_DIR.is_dir():
+            return []
+    except OSError:
+        return []
+    for slot, service in SLOT_TO_SERVICE.items():
+        if service not in services:
+            continue
+        try:
+            why = _slot_problem(VLLM_MODEL_DIR / VLLM_SLOTS[slot])
+        except OSError as e:
+            warn_occasionally(logger, "Cannot check the vLLM %s slot (%s)", slot,
+                              type(e).__name__)
+            continue
+        if why:
+            warnings.append(f"{service} has no model to load: the slot link "
+                            f"'{VLLM_SLOTS[slot]}' {why}. Set slot {slot} under "
+                            f"Resources > Models")
+    return warnings
+
+
 def _marker_repo_id(d: Path) -> Optional[str]:
     """The repo a partial download came from, as written in its marker; None when
     the marker cannot be read or does not hold a repo id."""
@@ -467,8 +544,8 @@ async def list_vllm_local() -> Dict:
 
 
 class ActivateRequest(BaseModel):
-    slot: str
-    model: str
+    slot: str = Field(max_length=limits.MAX_ID)
+    model: str = Field(max_length=limits.MAX_FILE_NAME_BYTES)
 
 
 @router.post("/models/vllm/activate")
@@ -595,8 +672,8 @@ async def delete_incomplete_download(name: str) -> Dict:
 
 
 class DownloadRequest(BaseModel):
-    repo_id: str
-    local_name: str
+    repo_id: str = Field(max_length=limits.MAX_REPO_ID)
+    local_name: str = Field(max_length=limits.MAX_FILE_NAME_BYTES)
     # Download into a directory that already holds a finished model (#398).
     overwrite: bool = False
 

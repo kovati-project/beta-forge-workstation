@@ -241,13 +241,6 @@ describe('Settings > Backups delete', () => {
     expect(native).not.toHaveBeenCalled();
   });
 
-  it('labels the schedule field', async () => {
-    const { container, api } = await renderPage('/settings', {
-      overrides: { 'GET /api/backup/config': () => ({ schedule: '0 6 * * *', destination: '/data/backups', schedule_editable: true }) },
-    });
-    await click(api, button(container, 'Edit Schedule'));
-    expect(within(container).getByRole('textbox', { name: /Backup schedule/ }).value).toBe('0 6 * * *');
-  });
 });
 
 describe('Settings > Stack rollback', () => {

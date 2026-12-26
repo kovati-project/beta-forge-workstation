@@ -47,12 +47,15 @@ function LoadoutHandoff({ profile }) {
       const now = await setupAPI.getLoadoutStatus().catch(() => null);
       if (now?.active_profile !== profile) {
         // A switch stops the running loadout's services first (#270).
-        if ((!now || now.active_profile) && !(await confirm({
+        // On a new host the model slots may still be empty: ask then too.
+        const warnings = await setupAPI.getModelWarnings(profile);
+        const stops = now
+          ? now.active_profile && `This stops the services of the active loadout "${now.active_profile}" first.`
+          : 'The stack status could not be read. A switch stops the services of the active loadout first.';
+        if ((stops || warnings.length > 0) && !(await confirm({
           title: `Switch to "${profile}"?`,
-          message: now
-            ? `This stops the services of the active loadout "${now.active_profile}" first.`
-            : 'The stack status could not be read. A switch stops the services of the active loadout first.',
-          confirmLabel: 'Switch',
+          message: [...warnings.map((w) => `⚠ ${w}.`), stops].filter(Boolean).join('\n\n'),
+          confirmLabel: warnings.length > 0 ? 'Switch anyway' : 'Switch',
         }))) return;
         await setupAPI.activateProfile(profile);
       }

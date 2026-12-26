@@ -103,6 +103,18 @@ describe('Text LoRA dataset upload', () => {
     await settle(api);
   };
 
+  it('lists no record count: the storage listing has none', async () => {
+    const { container } = await mount(<TextLoRA1Dataset onNext={() => {}} />);
+    expect([...container.querySelectorAll('.files-table th')].map((th) => th.textContent))
+      .toEqual(['Name', 'Modified']);
+  });
+
+  it('shows when a file changed as a date, not as the seconds the API sends', async () => {
+    const { container } = await mount(<TextLoRA1Dataset onNext={() => {}} />);
+    expect(container.querySelector('.files-table tbody tr td:last-child').textContent)
+      .toBe(new Date(1763632800 * 1000).toLocaleString());
+  });
+
   it('accepts Alpaca rows with an empty input', async () => {
     const { api, container } = await mount(<TextLoRA1Dataset onNext={() => {}} />);
     await upload(api, container, [

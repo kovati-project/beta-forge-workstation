@@ -38,7 +38,7 @@
 .progress-completed .step-number {
   background-color: var(--green);
   border-color: var(--green);
-  color: var(--white);
+  color: var(--bg);
 }
 
 .progress-completed .step-name {
@@ -49,7 +49,7 @@
 .progress-current .step-number {
   background-color: var(--cyan);
   border-color: var(--cyan);
-  color: var(--white);
+  color: var(--bg);
 }
 
 .progress-current .step-name {
