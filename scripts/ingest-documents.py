@@ -110,10 +110,9 @@ def delete_chunks(client, collection: str, source: str, first_index: int = 0):
 def ingest_file(filepath: Path, collection: str) -> int:
     """Ingest one file into Qdrant; returns the number of chunks (0: no text)."""
     client = QdrantClient(url=QDRANT_URL)
-    # Absolute, so the IDs do not depend on the directory the script is run from.
-    source = str(filepath.resolve())
-
     try:
+        # Absolute, so the IDs do not depend on the directory the script is run from.
+        source = str(filepath.resolve())  # RuntimeError on a symlink loop
         text = read_text(filepath)
     except IngestError:
         raise
@@ -193,7 +192,9 @@ def ingest_directory(directory: str, collection: str, extensions: List[str]) -> 
 
     for ext in extensions:
         for filepath in sorted(dir_path.rglob(f"*{ext}")):
-            if filepath.is_dir():  # a package folder called chart.js, say
+            # A package folder called chart.js, say. Not Path.is_dir(): it raises
+            # where the folder may be listed but not entered; the read reports that.
+            if os.path.isdir(filepath):
                 continue
             try:
                 total += ingest_file(filepath, collection)

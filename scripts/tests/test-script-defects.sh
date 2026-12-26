@@ -1382,6 +1382,8 @@ cat > "$MSTUB/mc" <<'EOF'
 # mc as far as these scripts use it. The lifecycle rules of local/outputs are
 # $WORK/rules.json; answers and errors are shaped like the pinned mc release's.
 # STUB_MC_FAIL="ls add edit rm": those rule commands are refused.
+# STUB_MC_LS: print this as the answer of `ilm rule ls`, whatever it is.
+# STUB_MC_NO_BUCKET="a b": those buckets are missing and cannot be made.
 import json, os, sys
 
 args = sys.argv[1:]
@@ -1402,6 +1404,8 @@ if args[:2] == ["alias", "set"]:
         f.write(sys.stdin.read())
 elif args[:2] == ["alias", "ls"]:
     sys.exit(1)
+elif args[0] in ("ls", "mb"):
+    sys.exit(args[-1].rpartition("/")[2] in os.environ.get("STUB_MC_NO_BUCKET", "").split())
 elif args[:2] == ["ilm", "rule"]:
     verb, target = args[2], args[-1]
     opts = dict(zip(args[3:-1:2], args[4:-1:2]))
@@ -1415,6 +1419,9 @@ elif args[:2] == ["ilm", "rule"]:
     if target != "local/outputs":
         error("NoSuchBucket", "unexpected target " + target)
     if verb == "ls":
+        if "STUB_MC_LS" in os.environ:
+            print(os.environ["STUB_MC_LS"])
+            sys.exit(0)
         if not rules:
             error("NoSuchLifecycleConfiguration", "The lifecycle configuration does not exist")
         print(json.dumps({"status": "success", "target": target, "config": {"Rules": rules}},
@@ -1580,6 +1587,87 @@ for asked in "" 90; do
     check "...with mc's reason"                              err_has 'cannot read the lifecycle rules of outputs: Access Denied'
     check "...nothing changed"                               no_rule_change
 done
+
+# Whole-bucket expiry in other forms: there already, and not the script's.
+DATED='{"Expiration":{"Date":"2099-01-01T00:00:00Z"},"ID":"cu000000000000000060","Status":"Enabled"}'
+ALLV='{"Expiration":{"Days":90,"ExpiredObjectAllVersions":true},"ID":"cu000000000000000061","Status":"Enabled"}'
+MARKER='{"Expiration":{"Days":90,"ExpiredObjectDeleteMarker":true},"ID":"cu000000000000000062","Status":"Enabled"}'
+ALLV300='{"AllVersionsExpiration":{"Days":300},"ID":"cu000000000000000063","Status":"Enabled"}'
+NOEXPIRY='{"ID":"cu000000000000000064","NoncurrentVersionExpiration":{"NoncurrentDays":5},"Status":"Enabled"}'
+MARKERS='{"Expiration":{"ExpiredObjectDeleteMarker":true},"DelMarkerExpiration":{"Days":3},"ID":"cu000000000000000065","Status":"Enabled"}'
+DATEPRE='{"Expiration":{"Date":"2099-01-01T00:00:00Z"},"ID":"cu000000000000000066","Filter":{"Prefix":"tmp/"},"Status":"Enabled"}'
+
+seed "$DATED"
+expiry
+check "a rule by date, unset: exit 0"                        rc_is 0
+check "...no rule in days is added beside it"                no_rule_change
+check "...says what was found"                               out_has 'expires everything in outputs from 2099-01-01'
+check "...and that none was added"                           out_has 'no 90-day rule added'
+expiry --check
+check "...--check: exit 0, says the date"                    bash -c '[ "$RC" = 0 ] && grep -q "from 2099-01-01" "$WORK/out"'
+expiry OUTPUTS_EXPIRY_DAYS=30 --check
+check "a rule by date, variable set, --check: exit 1"        rc_is 1
+check "...the days are missing"                              out_has 'MISSING +outputs expiry 30 days'
+check "...and the date is said"                              out_has 'from 2099-01-01'
+check "...changes nothing"                                   no_rule_change
+expiry OUTPUTS_EXPIRY_DAYS=30
+check "a rule by date, variable set: its own is added"       rules_are "$DATED" \
+    '{"Expiration":{"Days":30},"ID":"nnnnnnnnnnnnnnnnnn01","Status":"Enabled"}'
+expiry OUTPUTS_EXPIRY_DAYS=45
+check "...and changed later, the date rule left"             rules_are "$DATED" \
+    '{"Expiration":{"Days":45},"ID":"nnnnnnnnnnnnnnnnnn01","Status":"Enabled"}'
+seed "$DATED" "$(own 90 1)"
+expiry
+check "a rule by date beside its own, unset: both said"      bash -c 'grep -q "from 2099-01-01" "$WORK/out" && grep -q "ok  *outputs expiry 90 days" "$WORK/out"'
+check "...nothing changed"                                   no_rule_change
+
+for form in "$ALLV" "$MARKER"; do
+    seed "$form" "$(own 60 1)"
+    expiry OUTPUTS_EXPIRY_DAYS=30
+    check "days with another action is not its own: left"    rules_are "$form" "$(own 30 1)"
+done
+seed "$ALLV300"
+expiry
+check "expiry of all versions counts: none added"            no_rule_change
+check "...with its period"                                   out_has 'expiry 300 days, from a rule this script did not add'
+seed "$NOEXPIRY" "$MARKERS" "$DATEPRE"
+expiry
+check "old versions, markers, a prefix by date: not the expiry of outputs" rules_are \
+    "$NOEXPIRY" "$MARKERS" "$DATEPRE" '{"Expiration":{"Days":90},"ID":"nnnnnnnnnnnnnnnnnn03","Status":"Enabled"}'
+
+# --check writes nothing when the variable is set and there is no rule of its own.
+for state in none "$NAMED365"; do
+    rm -f "$WORK/rules.json"
+    [ "$state" = none ] || seed "$state"
+    expiry OUTPUTS_EXPIRY_DAYS=30 --check
+    check "variable set, no rule of its own, --check: exit 1" rc_is 1
+    check "...says it is missing"                            out_has 'MISSING +outputs expiry 30 days'
+    check "...changes nothing"                               no_rule_change
+done
+
+# An answer the script cannot read is not "no rules".
+seed "$(own 30 1)"
+for answer in '' 'not json' '{}' '{"status":"success"}' '{"status":"success","config":{"Rules":null}}' \
+    '{"status":"success","config":{"Rules":[{"Expiration":{"Date":5},"ID":"x","Status":"Enabled"}]}}'; do
+    for asked in "" 90; do
+        expiry OUTPUTS_EXPIRY_DAYS=$asked "STUB_MC_LS=$answer"
+        check "answer '$answer' (asked '$asked'): exit 1"    rc_is 1
+        check "...says it cannot read the rules"             err_has 'cannot read the lifecycle rules of outputs: unexpected answer from mc'
+        check "...nothing changed"                           no_rule_change
+    done
+done
+
+# After a failed bucket step the expiry is looked at only if outputs is there.
+rm -f "$WORK/rules.json"
+for mode in --check ""; do
+    expiry $mode STUB_MC_NO_BUCKET=outputs
+    check "no outputs bucket ($mode): exit 1"                rc_is 1
+    check "...no lifecycle command at all"                   bash -c '! grep -q "^mc ilm" "$0"' "$STUB_DOCKER_LOG"
+    check "...and no word about the expiry"                  bash -c '! grep -q "expiry" "$WORK/out" "$WORK/err"'
+done
+expiry STUB_MC_NO_BUCKET=models
+check "another bucket fails: exit 1"                         rc_is 1
+check "...the expiry on outputs is still set"                rules_are "$NEW90"
 
 for bad in 0 -1 030 1.5 30d ' ' 100000; do
     expiry "OUTPUTS_EXPIRY_DAYS=$bad"

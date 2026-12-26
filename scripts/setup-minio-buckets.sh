@@ -11,10 +11,13 @@
 # Idempotent, so safe to re-run (deploy-phase09.sh runs it on every deploy).
 #
 # Expiry on outputs: without OUTPUTS_EXPIRY_DAYS, a 90-day rule is added only if
-# the bucket has no expiry rule, and an existing period is kept. With it set, the
-# rule this script added (whole bucket, expiry only) is changed to that many days
-# and extra copies of it are removed. Rules with a prefix, tags, size limits,
-# other actions or a name of their own are never changed or removed.
+# the bucket has no expiry rule (in days or by date), and an existing one is kept.
+# With it set, the rule this script added (whole bucket, a number of days and
+# nothing else) is changed to that many days and extra copies of it are removed.
+# A rule you added by hand with mc for the whole bucket with only a number of days
+# looks the same, so it is changed or removed too. Rules with a prefix, tags, size
+# limits, an expiry date, other actions or a name of their own are never changed
+# or removed.
 #
 # Runs the MinIO client (mc) that ships inside the minio server image, via
 # `docker exec`, so nothing has to be installed on the host and no separate mc
@@ -43,7 +46,7 @@ CHECK_ONLY=0
 case "${1:-}" in
     "") ;;
     --check) CHECK_ONLY=1 ;;
-    -h|--help) sed -n '3,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '3,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown argument: $1 (usage: $0 [--check])" >&2; exit 2 ;;
 esac
 
@@ -109,9 +112,11 @@ exit $rc
 SH
 
 # Reads `mc ilm rule ls --json` and prints the rules that expire the whole bucket,
-# one per line: "own|other Enabled|Disabled <days> <id>". "own" is exactly what
-# this script adds: expiry in days and nothing else, under an ID mc made up. Rules
-# with a filter or prefix are not listed, so nothing below can touch them.
+# one per line: "own|other|date Enabled|Disabled <days, or the date> <id>". "own"
+# is exactly what this script adds: expiry in days and nothing else, under an ID
+# mc made up. Rules with a filter or prefix are not listed, so nothing below can
+# touch them. Nor are rules that only remove old versions, delete markers or
+# unfinished uploads.
 read -r -d '' RULES_PY <<'PY' || true
 import json, re, sys
 try:
@@ -123,12 +128,17 @@ try:
             sys.exit(0)
         sys.exit(cause["message"])
     for rule in doc["config"]["Rules"]:
-        days = rule.get("Expiration", {}).get("Days")
-        if not days or rule.get("Filter") or rule.get("Prefix"):
+        if rule.get("Filter") or rule.get("Prefix"):
             continue
-        own = (set(rule) == {"Expiration", "ID", "Status"} and set(rule["Expiration"]) == {"Days"}
-               and re.fullmatch("[0-9a-v]{20}", rule["ID"]))
-        print("own" if own else "other", rule["Status"], int(days), rule["ID"] if own else "-")
+        expiration = rule.get("Expiration", {})
+        days = [int(part["Days"]) for part in (expiration, rule.get("AllVersionsExpiration", {}))
+                if part.get("Days")]
+        if days:
+            own = (set(rule) == {"Expiration", "ID", "Status"} and set(expiration) == {"Days"}
+                   and re.fullmatch("[0-9a-v]{20}", rule["ID"]))
+            print("own" if own else "other", rule["Status"], min(days), rule["ID"] if own else "-")
+        elif expiration.get("Date"):
+            print("date", rule["Status"], expiration["Date"][:10], "-")
 except (AttributeError, KeyError, TypeError, ValueError):
     sys.exit("unexpected answer from mc")
 PY
@@ -149,7 +159,7 @@ add_expiry_rule() {
 outputs_expiry() {
     local json rules kind status days id i keep=0
     local shortest="" other="" disabled=""
-    local own_ids=() own_days=()
+    local own_ids=() own_days=() dates=()
 
     json=$(mc_in ilm rule ls --json local/outputs) || true   # the answer says why
     if ! rules=$(python3 -c "$RULES_PY" <<<"$json" 2>&1); then
@@ -159,6 +169,7 @@ outputs_expiry() {
     while read -r kind status days id; do
         [ -n "$kind" ] || continue
         if [ "$status" != Enabled ]; then disabled=1; continue; fi
+        if [ "$kind" = date ]; then dates+=("$days"); continue; fi
         if [ -z "$shortest" ] || (( days < shortest )); then shortest=$days; fi
         if [ "$kind" = own ]; then
             own_ids+=("$id"); own_days+=("$days")
@@ -167,6 +178,11 @@ outputs_expiry() {
         fi
     done <<<"$rules"
 
+    # A rule by date is never changed, with the variable or without it.
+    if (( ${#dates[@]} )); then
+        echo "  note     a rule this script did not add expires everything in outputs from ${dates[*]}; left as it is"
+    fi
+
     if [ -z "$EXPIRY_ASKED" ]; then
         if [ "$shortest" = "$EXPIRY_DAYS" ]; then
             echo "  ok       outputs expiry $shortest days"
@@ -174,6 +190,8 @@ outputs_expiry() {
             echo "  kept     outputs expiry $shortest days, from a rule this script did not add"
         elif [ -n "$shortest" ]; then
             echo "  kept     outputs expiry $shortest days, not the default $EXPIRY_DAYS (set OUTPUTS_EXPIRY_DAYS to change it)"
+        elif (( ${#dates[@]} )); then
+            echo "  kept     no $EXPIRY_DAYS-day rule added beside it (set OUTPUTS_EXPIRY_DAYS to add one)"
         elif [ -n "$disabled" ]; then
             echo "  kept     outputs expiry is off: the rule is disabled (set OUTPUTS_EXPIRY_DAYS to add one)"
         elif [ "$CHECK_ONLY" = 1 ]; then

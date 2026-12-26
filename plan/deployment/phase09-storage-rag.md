@@ -36,7 +36,7 @@ The script (it exits without the Loadout Manager):
 4. Creates the 5 buckets (`scripts/setup-minio-buckets.sh`); objects in `outputs` expire after 90 days
 5. Creates the Qdrant collections (`scripts/setup-qdrant.py`)
 
-To keep outputs for another number of days, run `OUTPUTS_EXPIRY_DAYS=30 bash scripts/setup-minio-buckets.sh`. It changes the rule the script added; later runs without the variable keep that period. Rules you added with a prefix, tags, size limits, other actions or a name of their own are left alone. With `--check` it only reports, with the period it found.
+To keep outputs for another number of days, run `OUTPUTS_EXPIRY_DAYS=30 bash scripts/setup-minio-buckets.sh`. It changes the rule the script added; later runs without the variable keep that period. A rule you added by hand with `mc` for the whole bucket with only a number of days looks the same as the script's: it is changed too, or removed as an extra copy. Rules with a prefix, tags, size limits, an expiry date, other actions or a name of their own are left alone. A rule by date also stays in force beside the period you set, and without the variable no 90-day rule is added next to it. With `--check` the script only reports, with the period or date it found.
 
 ---
 
@@ -208,6 +208,6 @@ python3 scripts/setup-qdrant.py
 | Qdrant ingestion fails or hangs | Embedding server not up: `curl -s localhost:8003/v1/models` (`vllm-embed`, `docker/compose.inference.yml`) |
 | Postgres `init.sql` not run | It runs only when the `ai-storage_postgres-data` volume is first created; follow what `deploy-phase09.sh` prints |
 | Langfuse login fails | Postgres not yet initialised — `docker logs postgres` to confirm init.sql ran |
-| Open WebUI RAG returns no results | Collections empty — run `ingest-documents.py` (venv from Step 7) and confirm `points_count > 0` |
+| Open WebUI RAG returns no results | Open WebUI does not read the collections `ingest-documents.py` fills. Upload the files to a knowledge base (Workspace → Knowledge) and reference it with `#` in the chat; `vllm-embed` must be running to embed them |
 | Qdrant dimension mismatch error | Embedding model changed — delete and recreate collections (see note above) |
 | MinIO console inaccessible | Container still starting — `docker logs minio`; first start can take 10–15s |

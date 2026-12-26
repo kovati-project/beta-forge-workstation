@@ -164,7 +164,7 @@ sudo bash scripts/setup-systemd-service.sh
 
 | Script | Purpose |
 | ------ | ------- |
-| `setup-minio-buckets.sh` | Create the 5 MinIO buckets and the 90-day expiry on `outputs` (idempotent; `--check` to verify only). `OUTPUTS_EXPIRY_DAYS=N` changes the period; without it an existing period is kept. Rules with a prefix, tags or a name of their own are never touched. Run by `deploy-phase09.sh` |
+| `setup-minio-buckets.sh` | Create the 5 MinIO buckets and the 90-day expiry on `outputs` (idempotent; `--check` to verify only). `OUTPUTS_EXPIRY_DAYS=N` changes the period; without it an existing rule, in days or by date, is kept. A rule added by hand with `mc` for the whole bucket with only a number of days looks like the script's own: with the variable set it is changed, or removed as an extra copy. Rules with a prefix, tags, size limits, an expiry date, other actions or a name of their own are never touched. Run by `deploy-phase09.sh` |
 | `setup-qdrant.py` | Create the 4 Qdrant collections (768-dim, `nomic-embed-text`); idempotent, standard library only, `--check` to verify. Run by `deploy-phase09.sh` |
 | `ingest-documents.py` | Chunk and embed documents into Qdrant: the `/data/documents/{research,code,security}` directories, or named files (`FILE... [--collection documents]`). A re-run replaces a file's chunks. Exits 1 if a file was not ingested, or if none of the three directories exists |
 | `whisper-realtime.py` | Stream microphone audio to Whisper over WebSocket |

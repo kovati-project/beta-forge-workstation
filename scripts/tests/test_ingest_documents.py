@@ -282,6 +282,33 @@ class IngestTest(unittest.TestCase):
         self.assertIn(str(locked), out)
         self.assertEqual(self.store.count("research"), 1)
 
+    @unittest.skipIf(os.geteuid() == 0, "root enters every directory")
+    def test_folder_that_can_be_listed_but_not_entered_fails_its_files(self):
+        locked = self.dir / "research" / "locked"
+        locked.mkdir(parents=True)
+        (self.dir / "code").mkdir()
+        self.write("research/locked/b.md", "one")
+        self.write("research/z.md", "two")
+        self.write("code/c.md", "three")
+        locked.chmod(0o644)
+        self.addCleanup(locked.chmod, 0o700)
+        rc, out = self.run_directories("research", "code")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(str(locked / "b.md"), out)
+        self.assertIn("1 file(s) or folder(s) not ingested", out)
+        self.assertEqual(self.store.count("research"), 1)
+        self.assertEqual(self.store.count("code"), 1)
+
+    def test_symlink_to_itself_fails_that_file_only(self):
+        (self.dir / "research").mkdir()
+        (self.dir / "research" / "a.md").symlink_to("a.md")
+        self.write("research/z.md", "two")
+        rc, out = self.run_directories("research")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("a.md", out)
+        self.assertIn("1 file(s) or folder(s) not ingested", out)
+        self.assertEqual(self.store.count("research"), 1)
+
     def test_no_arguments_ingests_the_three_directories(self):
         self.assertEqual([(d, c) for d, c, _ in self.ingest.DIRECTORIES],
                          [(f"/data/documents/{c}", c) for c in ("research", "code", "security")])
