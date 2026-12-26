@@ -13,24 +13,26 @@ export function HelpSettings() {
 
       <Panel title="Secrets">
         <div className="help-body">
-          <p>Manages the 14 environment variables and cryptographic secrets used across all services. Examples: PostgreSQL password, encryption keys, API tokens for external integrations.</p>
+          <p>The platform-managed secrets in <span className="help-code">docker/.env</span>: database and cache passwords, service keys and tokens. Only their names are listed. A value is never shown, and the page cannot download or export them. Needs the admin role when API enforcement is on.</p>
           <ul>
-            <li><strong>Mask/Reveal</strong> — secrets are hidden by default. Click the eye icon on a specific secret to reveal its value temporarily.</li>
-            <li><strong>Download Backup</strong> — exports all secrets as a <span className="help-code">.env</span> file for offline safekeeping.</li>
+            <li><strong>Rotate</strong> — writes a new value and recreates the running services that use it. Some secrets cannot be rotated here.</li>
+            <li><strong>Rotate All Secrets</strong> — rotates every secret that can be, after you type a confirmation</li>
+            <li><strong>Last Rotated</strong> — rotations made on this page or through the API. "Not recorded" does not mean never rotated.</li>
           </ul>
           <div className="help-warn">
-            <strong>Security:</strong> Never share the downloaded <span className="help-code">.env</span> backup. It contains all credentials needed to fully access the system. Store it encrypted (e.g., in a password manager).
+            <strong>Security:</strong> <span className="help-code">docker/.env</span> on the host holds every credential. A backup of it is as sensitive as the file itself.
           </div>
         </div>
       </Panel>
 
       <Panel title="Network">
         <div className="help-body">
-          <p>Network configuration for external access:</p>
+          <p>The network as it is now. Nothing here can be changed; what cannot be read is shown as unknown.</p>
           <ul>
-            <li><strong>WireGuard public/private keys</strong> — VPN tunnel credentials for secure remote access</li>
-            <li><strong>Caddy toggle</strong> — enable or disable the Caddy reverse proxy</li>
-            <li><strong>TLS certificate info</strong> — current certificate status and expiration date</li>
+            <li><strong>WireGuard</strong> — whether the tunnel is connected, and the number of peers</li>
+            <li><strong>Caddy Proxy</strong> — the state of the reverse proxy container</li>
+            <li><strong>Interfaces</strong> — network interfaces as the Loadout Manager sees them</li>
+            <li><strong>Mode</strong> — workstation or appliance</li>
           </ul>
           <div className="help-tip">
             <strong>Tip:</strong> To restrict management access, dry run <span className="help-code">sudo scripts/setup-ufw.sh --allow-from &lt;CIDR&gt; --docker-user</span> on the host, then add <span className="help-code">--apply</span>. Read <span className="help-code">docs/runbooks/ufw-setup.md</span> first. The firewall is not on until you apply it.
@@ -42,6 +44,12 @@ export function HelpSettings() {
         <div className="help-body">
           <p>Whether the Authentik sign-in service is running, the port it is published on, and an <strong>Open ↗</strong> link to it from this browser.</p>
           <p>Users and admin roles are not managed here: the panel links to <strong>Admin → Users</strong>, the one place to create, edit, promote, demote and delete users.</p>
+        </div>
+      </Panel>
+
+      <Panel title="Configuration">
+        <div className="help-body">
+          <p>Edits the settings in <span className="help-code">docker/.env</span> that are safe to change from the browser. Secret values are masked. Saving shows which services are recreated to apply the change. Needs the admin role when API enforcement is on.</p>
         </div>
       </Panel>
 
@@ -78,11 +86,9 @@ export function HelpSettings() {
 
       <Panel title="Platform Setup">
         <div className="help-body">
-          <p>Re-runs or resets the first-boot setup wizard:</p>
+          <p>Shows whether the first-boot wizard has been completed, and what decided that.</p>
           <ul>
-            <li><strong>Re-run Setup Wizard</strong> — navigate back to <span className="help-code">/#/setup</span> to step through hardware detection, loadout selection, secrets generation, and network configuration again</li>
-            <li><strong>Verify Prerequisites</strong> — checks that all system requirements are still met (GPU drivers, Docker, required ports free)</li>
-            <li><strong>Reset Setup State</strong> — clears the setup completion flag, allowing the wizard to run again on next page load. Use this if setup was interrupted or the system was reconfigured from scratch.</li>
+            <li><strong>Re-run First-Boot Wizard</strong> — removes the setup completion marker and opens the wizard at <span className="help-code">/#/setup</span>. It changes no secret, file or service by itself. Not offered in appliance mode; needs the admin role when API enforcement is on.</li>
           </ul>
         </div>
       </Panel>

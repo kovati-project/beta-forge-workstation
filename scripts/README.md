@@ -58,6 +58,8 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 
 ## Deployment scripts
 
+`bash scripts/<name>.sh --help` (or `-h`) prints a usage text and changes nothing. **Not in every script yet:** those in the `NOT_DONE` list of `scripts/tests/test-script-help.sh` do not look for it, so `--help` runs them. A new script uses `scripts/lib/args.sh`; CI runs that test over every `scripts/*.sh`. It also needs a test that runs it, named in `scripts/tests/check_scripts_tested.py`, or a line there saying why it has none.
+
 ### Orchestration
 
 | Script | Runs on | Purpose |
@@ -139,10 +141,10 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | `deploy-ui.sh` | Build the React UI, then rebuild and restart the loadout-manager container (`--build-only`, `--docker-only`). Does not restart it while a loadout switch is running |
 | `test-coding-agent.ps1` | From a Windows client: smoke test of the coding stack (model and context window, tool calls, autocomplete, embeddings, speed, OpenHands settings) |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
-| `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` to MinIO |
+| `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` and the LoRAs in `/data/models/comfyui/loras/` to MinIO |
 | `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch; also reports Postgres roles that reject their `docker/.env` password. Exits 1 on an unfinished write of `docker/.env` (a `docker/.env.bak-write-*` that differs from it), as it does for a vLLM container that would be recreated, a project mismatch or a rejected password that a service uses; 2 on usage errors, an env file it cannot read or a missing docker |
 | `enable-gpu-persistence.sh` | Keep NVIDIA persistence mode on through the distro `nvidia-persistenced` with a drop-in. Dry run by default, `--apply` to change the host *(sudo)* |
-| `check-nvlink.sh` | Read-only: does every GPU have its 4 NVLink links up (`--links N` for another count)? Exits 0 when all are active, 1 when a link is down or a GPU's status cannot be read, 2 when nvidia-smi is missing, fails or lists no GPU. `deploy-phase02.sh --post-reboot` runs it and warns on a non-zero exit |
+| `check-nvlink.sh` | Read-only: does every GPU have its 4 NVLink links up (`--links N` for another count)? Exits 0 when all are active, 1 when a link is down or a GPU's status cannot be read, 2 when nvidia-smi is missing, fails or lists no GPU. `deploy-phase02.sh --post-reboot` runs it and warns on a non-zero exit; `configs/drivers/verify-drivers.sh` check [5] runs it and fails on any non-zero exit |
 | `install-backup-timer.sh` | Install the nightly `backup.sh` systemd timer (`--remove` to delete it) *(sudo)* |
 | `release.sh` | Release helper: `check`, `bump X.Y.Z`, `changelog` (joins `changelog.d/` into `CHANGELOG.md`), `notes`, `tag`; local only, see `docs/releasing.md` |
 

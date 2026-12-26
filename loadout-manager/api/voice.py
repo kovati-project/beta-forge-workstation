@@ -27,6 +27,8 @@ from pydantic import BaseModel
 import httpx
 import os
 
+from .env_number import env_number
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["voice"])
@@ -132,7 +134,8 @@ async def get_voice_status():
 
 # Largest audio upload /voice/transcribe accepts (#289): the upload is held in
 # memory to forward it to Whisper. 25 MB is OpenAI's own limit for this API.
-MAX_UPLOAD_BYTES = int(float(os.getenv("VOICE_MAX_UPLOAD_MB", "25")) * 1024 * 1024)
+MAX_UPLOAD_BYTES = int(env_number("VOICE_MAX_UPLOAD_MB", 25, minimum=0.001,
+                                  maximum=1_000_000) * 1024 * 1024)
 _READ_CHUNK = 1024 * 1024
 
 
@@ -545,7 +548,7 @@ async def _check() -> Tuple[Optional[bool], str]:
 async def _run_check() -> Tuple[Optional[bool], str]:
     try:
         result = await _check()
-    except Exception as e:  # never let a probe bug escape the shared task
+    except Exception:  # never let a probe bug escape the shared task
         logger.exception("whisper probe error")
         result = (None, "whisper probe error")
     # undecided results are cached too: a timeout must not trigger a new check

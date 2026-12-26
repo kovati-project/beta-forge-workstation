@@ -36,6 +36,7 @@ from .errors import DOCKER_UNAVAILABLE, busy, unavailable  # noqa: E402
 from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
 from . import receiver_mask  # noqa: E402
 from . import operations as operations_api  # noqa: E402  (ALERTMANAGER_CONFIG)
+from . import runtime  # noqa: E402  (list_inspected)
 
 router = APIRouter()
 
@@ -67,7 +68,7 @@ def _timeout_seconds(name: str, default: int) -> int:
 # container that was never created runs `compose up -d`, which may pull a
 # multi-GB image; without a bound a hung compose kept the request, and the
 # slot that keeps switches out, forever. Same variable and default as the
-# switch's `up` (main.UP_TIMEOUT_S).
+# switch's `up` (api/switch_steps.py UP_TIMEOUT_S).
 COMPOSE_TIMEOUT_S = _timeout_seconds("LOADOUT_UP_TIMEOUT", 300)
 
 
@@ -78,15 +79,19 @@ def _missing_secrets(service_name: str) -> list:
         return []
     try:
         env_vars = read_env(_ENV_FILE)      # {} when there is no file
-    except Exception:
-        return required
+    except (OSError, ValueError) as e:      # ValueError: not UTF-8
+        # Not "missing": that sends the user to init-secrets.sh for secrets that
+        # may well be there.
+        logger.error("Cannot read docker/.env to check the secrets of %s: %s", service_name, e)
+        raise unavailable("docker/.env cannot be read, so the required secrets cannot be "
+                          "checked; see the loadout-manager log")
     return [k for k in required if not env_vars.get(k)]
 
 try:
     docker_client = docker.from_env()
 except Exception as e:
     docker_client = None
-    print(f"Warning: Docker client not available: {e}")
+    logger.warning("Docker client not available: %s", e)
 
 
 def _active_profile_env():
@@ -226,6 +231,31 @@ def _profiles_for_list() -> Dict:
         return {}
 
 
+def _active_loadout_members(profiles: Dict):
+    """(name, compose services) of the active loadout, for ``managed_by_loadout``
+    in GET /api/services; None when there is none to name.
+
+    None while a switch runs: the outgoing loadout is being taken down and the
+    incoming one is not up yet, so neither is said to own anything until
+    /status reports the switch done (the GPU annotation in main does the same).
+    None with no active loadout, with the active one missing from the profiles,
+    or without the loadout state; the list answers either way (#705)."""
+    lm = _loadout_main()
+    if lm is None:
+        return None
+    try:
+        st = lm.state
+        if st.get("switching"):
+            return None
+        active = st.get("active_profile")
+        if not active or active not in profiles:
+            return None
+        return active, set(((profiles.get(active) or {}).get("services")) or [])
+    except Exception as e:
+        logger.warning("Service list: cannot read the active loadout: %s", e)
+        return None
+
+
 def _gpu_gate(name: str, action: str):
     """Refuse (409) a GPU service outside the active profile, or while a switch
     is running. Returns (main module, label) when the operation was registered
@@ -289,6 +319,57 @@ def _list_named(docker_name: str):
     a substring match; _find_exact picks the exact one). A plain list(all=True)
     inspects every container on the host, one API call each (#274). Blocking."""
     return docker_client.containers.list(all=True, filters={"name": docker_name})
+
+
+# Config.Image of each managed container seen, by container ID. A container's
+# config never changes (a recreate makes a new ID), so a stopped one is not
+# inspected again on every GET /api/services. Kept to the IDs of the last list.
+_image_by_id: Dict[str, Optional[str]] = {}
+_image_lock = threading.Lock()
+
+
+class _Stopped:
+    """A managed container that is not running, from the sparse list entry and
+    the image remembered for its ID: what list_services reads of it."""
+
+    def __init__(self, name: str, status: str, image: Optional[str]):
+        self.name = name
+        self.status = status
+        self.attrs = {"Config": {"Image": image}}
+
+
+def _managed_containers() -> list:
+    """The SERVICE_MAP containers on the host, for list_services: one list call,
+    and an inspect only for a container that is running (its uptime needs
+    State.StartedAt) or whose image is not known yet. A plain list(all=True)
+    inspects every container on the host, one Docker API call each, every
+    10 s. Blocking."""
+    wanted = set(SERVICE_MAP.values())
+    seen: Dict[str, tuple] = {}         # id -> (name, listed status), of the wanted ones
+    with _image_lock:
+        known = dict(_image_by_id)
+
+    def inspect(name, entry) -> bool:
+        if name not in wanted:
+            return False
+        seen[entry.id] = (name, entry.status)
+        return entry.status == "running" or entry.id not in known
+
+    inspected = runtime.list_inspected(docker_client, inspect)
+    out = list(inspected)
+    id_of = {name: cid for cid, (name, _status) in seen.items()}
+    images = {id_of[_container_name(c)]: (c.attrs.get("Config") or {}).get("Image")
+              for c in inspected if _container_name(c) in id_of}
+    got = set(images)
+    for cid, (name, status) in seen.items():
+        if cid not in got and status != "running" and cid in known:
+            out.append(_Stopped(name, status, known[cid]))
+    with _image_lock:
+        for cid in list(_image_by_id):
+            if cid not in seen:
+                del _image_by_id[cid]
+        _image_by_id.update(images)
+    return out
 
 
 def _get_container(name: str):
@@ -385,9 +466,9 @@ async def list_services() -> Dict:
     if not docker_client:
         raise unavailable(DOCKER_UNAVAILABLE)
 
-    # One inspect per container: off the event loop (#274).
+    # Docker API calls: off the event loop (#274).
     try:
-        containers = await asyncio.to_thread(docker_client.containers.list, all=True)
+        containers = await asyncio.to_thread(_managed_containers)
     except (docker.errors.DockerException, OSError) as e:   # requests errors are OSErrors
         logger.warning("Service list: Docker unavailable: %s", e)
         raise unavailable(DOCKER_UNAVAILABLE)
@@ -396,7 +477,9 @@ async def list_services() -> Dict:
 
     by_name = {_container_name(c): c for c in containers}
     opted_out = _opted_out()
-    gpu = _gpu_services(_profiles_for_list())
+    profiles = _profiles_for_list()
+    gpu = _gpu_services(profiles)
+    owner = _active_loadout_members(profiles)
 
     for svc_name, docker_name in SERVICE_MAP.items():
         container = by_name.get(docker_name)
@@ -424,6 +507,11 @@ async def list_services() -> Dict:
             # A database is restarted as it is (docker restart), never recreated,
             # so a new image or docker/.env value is not applied (db_gate).
             "database": db_gate.is_database(COMPOSE_FILES.get(svc_name), _compose_service(svc_name)),
+            # The active loadout's name when its profile includes this service,
+            # else None (no loadout, a switch running, loadouts unreadable).
+            # Shown on the Tools card; it locks nothing (#705).
+            "managed_by_loadout": (owner[0] if owner and (
+                svc_name in owner[1] or _compose_service(svc_name) in owner[1]) else None),
         }
     
     return result
@@ -490,6 +578,7 @@ async def start_service(name: str, request: Request = None) -> Dict:
     of (DISABLED_SERVICES) always. One that is not running is also refused (409)
     while a database or Redis it depends on is not running and healthy, and any
     start while another action on the service runs (api/service_locks.py).
+    503 when docker/.env cannot be read to check the secrets it requires.
 
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py)."""
@@ -873,7 +962,8 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
                 try:
                     close()
                 except Exception:
-                    logger.debug("closing log stream failed", exc_info=True)
+                    # the reader thread and its slot may now stay busy
+                    logger.warning("Closing the log stream of %s failed", name, exc_info=True)
             if pending is not None:
                 pending.cancel()     # nobody awaits it now; keeps the loop quiet
             if job is not None and not job.done():

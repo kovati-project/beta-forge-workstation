@@ -62,7 +62,12 @@ value or a hash of one), shown in the Last Rotated column and returned by `GET /
 
 A failed or rolled back rotation leaves the earlier record as it was, also one that could not
 be fully rolled back (the response says so). `all_services_recreated` is what happened at the
-time: recreating a service by hand afterwards does not change it.
+time: recreating a service by hand afterwards does not change it, only a later rotation of that
+secret does. If the time cannot be written (`Could not record the rotation time` in the
+loadout-manager log) the rotation still succeeds and the record can stay the earlier one. If
+the time is written but the later write, that every service was recreated, fails, the record
+shows the new time with `all_services_recreated` `false` although they all were. The log line
+is the same, and the record stays so until another rotation of that secret.
 
 **"Not recorded" does not mean never rotated.** Not tracked: the manual steps below,
 `scripts/init-secrets.sh` (a full run over an existing `docker/.env` generates new values),
@@ -76,25 +81,27 @@ recreates a database container, so its definition now differs and Update stack a
 `update.sh` report "Manual update needed" until you do. The new password works already
 (Postgres ignores `POSTGRES_PASSWORD` on an existing data volume). Back up first
 (`sudo bash scripts/backup.sh volumes`; stop if it fails), then run **only** the block
-for each password that changed. A recreate restarts that database, and on a host
-without Dify or Authentik their command would create the container.
+for each password that changed. A recreate restarts that database. Each command stops
+it first with 60 s to shut down cleanly (a container made before the compose files set
+that has only 10 s). On a host without Dify or Authentik the stop fails with
+`No such container` and nothing is created.
 
 `POSTGRES_ADMIN_PASSWORD`:
 
 ```bash
-docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres
+docker stop -t 60 postgres && docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres
 ```
 
 `DIFY_DB_PASSWORD`:
 
 ```bash
-docker compose --env-file docker/.env -f docker/compose.agentic.yml up -d --no-deps dify-db
+docker stop -t 60 dify-db && docker compose --env-file docker/.env -f docker/compose.agentic.yml up -d --no-deps dify-db
 ```
 
 `AUTHENTIK_PG_PASSWORD`:
 
 ```bash
-docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres
+docker stop -t 60 authentik-postgres && docker compose --env-file docker/.env -f docker/compose.auth.yml up -d --no-deps postgres
 ```
 
 All values in this document are placeholders. Never paste a real password into a

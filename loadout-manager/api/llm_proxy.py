@@ -140,10 +140,13 @@ def proxy_port() -> int:
     """LLM_PROXY_PORT, 0 = listener off."""
     raw = os.environ.get("LLM_PROXY_PORT", "")
     try:
-        return int(raw) if raw.strip() else DEFAULT_PORT
+        port = int(raw) if raw.strip() else DEFAULT_PORT
     except ValueError:
+        port = -1
+    if not 0 <= port <= 65535:      # bind() raises OverflowError, not OSError
         logger.warning("LLM_PROXY_PORT=%r is not a port; using %s", raw, DEFAULT_PORT)
         return DEFAULT_PORT
+    return port
 
 
 # ── upstream client ──────────────────────────────────────────────────────────

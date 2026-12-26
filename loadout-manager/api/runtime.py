@@ -9,30 +9,85 @@ status strings (#124): /api/operations/{services,logs,diagnostics,runbook},
 * Container state comes from the Docker SDK (the socket loadout-manager already
   mounts). When Docker cannot be reached that is an error to report
   (``DockerUnavailable``), never a guess.
+* A compose file or profiles.yaml that cannot be read is logged, and a name
+  that is then not found is not called unknown (``CatalogIncomplete``).
 """
 
 import asyncio
 import copy
+import logging
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import docker
 import yaml
+from docker.errors import NotFound as _NotFound     # bound here: tests replace `docker`
+from fastapi import HTTPException
 
 from . import secrets as secrets_api  # owns COMPOSE_DIR
 from .filecache import FileCache
+
+logger = logging.getLogger(__name__)
 
 # One value per compose service that has no container: it was never created
 # on this host (or was removed), which is different from "exited".
 NOT_DEPLOYED = "not_deployed"
 
+CATALOG_UNREADABLE = "Could not read the compose files; see the loadout-manager log"
+
 _VAR = re.compile(r"\$\{[^}]*\}")
-_catalog_cache: Dict = {"key": None, "services": []}
+_catalog_cache: Dict = {"value": None}     # (key, services, unreadable file names)
+# path -> what was last warned about it, so a broken file is logged once per change
+_warned: Dict[str, Tuple] = {}
 
 
 class DockerUnavailable(Exception):
     """Docker could not be queried; str(exc) says why."""
+
+
+class CatalogIncomplete(HTTPException):
+    """A name was not found, but a compose file that could define it could not be
+    read, so it cannot be called unknown. An HTTPException, so that a route which
+    does not catch it answers 500 with this message instead of 404."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=500, detail=CATALOG_UNREADABLE)
+
+
+class NotAMapping(TypeError):
+    """Valid YAML without the mapping that compose or profiles.yaml needs there."""
+
+
+def _mapping(value) -> Dict:
+    """``value`` if it is a mapping; {} for an empty document or key."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise NotAMapping()
+    return value
+
+
+def _stamp(path: Path) -> Optional[Tuple]:
+    """What changes when a file is edited or its permissions are; None if it
+    cannot be stat'ed."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
+def _warn_unreadable(path: Path, consequence: str, exc: Exception) -> None:
+    """Log that ``path`` could not be read, once until the file changes. Only the
+    error's type and YAML position: its text can quote the file."""
+    seen = (_stamp(path), type(exc).__name__)
+    if _warned.get(str(path)) == seen:
+        return
+    _warned[str(path)] = seen
+    mark = getattr(exc, "problem_mark", None)
+    where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+    logger.warning("Cannot read %s, %s: %s%s", path, consequence, type(exc).__name__, where)
 
 
 def _host_port(entry) -> Optional[int]:
@@ -61,53 +116,85 @@ def _device_ids(spec: Dict) -> List[str]:
     return ids
 
 
-def _read_catalog(compose_dir: Path) -> List[Dict]:
+def _compose_file_services(path: Path) -> List[Dict]:
+    """The catalog entries of one compose file."""
+    data = _mapping(yaml.safe_load(path.read_text()))
     services: List[Dict] = []
-    for path in sorted(compose_dir.glob("compose.*.yml")):
-        try:
-            data = yaml.safe_load(path.read_text()) or {}
-        except (OSError, yaml.YAMLError):
-            continue                                     # an unreadable file lists nothing
-        for name, spec in (data.get("services") or {}).items():
-            spec = spec or {}
-            ports = [p for p in (_host_port(e) for e in spec.get("ports") or []) if p]
-            services.append({
-                "name": name,
-                "container": spec.get("container_name") or name,
-                "compose_file": path.name,
-                "ports": ports,
-                "port": ports[0] if ports else None,
-                "profiles": list(spec.get("profiles") or []),
-                "device_ids": _device_ids(spec),
-            })
+    for name, spec in _mapping(data.get("services")).items():
+        spec = _mapping(spec)
+        ports = [p for p in (_host_port(e) for e in spec.get("ports") or []) if p]
+        services.append({
+            "name": name,
+            "container": spec.get("container_name") or name,
+            "compose_file": path.name,
+            "ports": ports,
+            "port": ports[0] if ports else None,
+            "profiles": list(spec.get("profiles") or []),
+            "device_ids": _device_ids(spec),
+        })
     return services
 
 
-def compose_catalog() -> List[Dict]:
-    """Every service defined in COMPOSE_DIR/compose.*.yml, in file order.
+def _read_catalog(compose_dir: Path) -> Tuple[List[Dict], List[str], bool]:
+    """(services, names of the files that could not be read, whether reading
+    again may work although no file changed)."""
+    services: List[Dict] = []
+    unreadable: List[str] = []
+    retry = False
+    for path in sorted(compose_dir.glob("compose.*.yml")):
+        try:
+            found = _compose_file_services(path)
+        # ValueError: not UTF-8. TypeError: the wrong shape.
+        except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+            _warn_unreadable(path, "its services are missing from the compose catalog", e)
+            unreadable.append(path.name)
+            retry = retry or isinstance(e, OSError)
+        else:
+            _warned.pop(str(path), None)
+            services += found
+    return services, unreadable, retry
 
-    Cached on the files' names and mtimes so the polled endpoints do not parse
-    a dozen YAML files per request.
+
+def catalog_state() -> Tuple[List[Dict], List[str]]:
+    """(every service defined in COMPOSE_DIR/compose.*.yml, in file order; the
+    names of the compose files that could not be read, whose services are
+    therefore missing).
+
+    Cached on the files' names and stats so the polled endpoints do not parse a
+    dozen YAML files per request. Not after an OSError (too many open files,
+    say), which can pass without the file changing.
     """
     compose_dir = Path(secrets_api.COMPOSE_DIR)
-    try:
-        key = tuple((p.name, p.stat().st_mtime_ns) for p in sorted(compose_dir.glob("compose.*.yml")))
-    except OSError:
-        key = ()
-    if _catalog_cache["key"] != (str(compose_dir), key):
-        _catalog_cache["services"] = _read_catalog(compose_dir)
-        _catalog_cache["key"] = (str(compose_dir), key)
-    return [dict(s) for s in _catalog_cache["services"]]
+    key = (str(compose_dir),
+           tuple((p.name, _stamp(p)) for p in sorted(compose_dir.glob("compose.*.yml"))))
+    cached = _catalog_cache["value"]
+    if cached is None or cached[0] != key:
+        services, unreadable, retry = _read_catalog(compose_dir)
+        cached = _catalog_cache["value"] = (None if retry else key, services, unreadable)
+    return [dict(s) for s in cached[1]], list(cached[2])
+
+
+def compose_catalog() -> List[Dict]:
+    """The services of ``catalog_state()``: only those of the files that could be read."""
+    return catalog_state()[0]
 
 
 def find_service(name: str) -> Optional[Dict]:
     """A catalog entry by container name, else by compose service name. Container
     names are unique; service names are not (``postgres`` is both the shared
     database in compose.storage.yml and Authentik's own in compose.auth.yml, whose
-    container is ``authentik-postgres``), so a container name wins."""
-    catalog = compose_catalog()
-    return (next((s for s in catalog if s["container"] == name), None)
-            or next((s for s in catalog if s["name"] == name), None))
+    container is ``authentik-postgres``), so a container name wins.
+
+    None for a name no compose file has. Raises CatalogIncomplete when a file
+    could not be read and no container has this name: it may be in that file,
+    and a match by service name could then be the wrong service."""
+    catalog, unreadable = catalog_state()
+    match = next((s for s in catalog if s["container"] == name), None)
+    if match is None:
+        if unreadable:
+            raise CatalogIncomplete()
+        match = next((s for s in catalog if s["name"] == name), None)
+    return match
 
 
 def is_gpu_service(service: Dict) -> bool:
@@ -129,11 +216,42 @@ def _client():
         raise DockerUnavailable(f"cannot connect to Docker: {e or type(e).__name__}")
 
 
-def _container_states_sync() -> Dict[str, Dict]:
+def listed_name(c) -> str:
+    """A container's name, also from a sparse list entry: that has ``Names``
+    (``["/x"]``) and no ``Name``, so docker-py's ``name`` is None there."""
+    names = (getattr(c, "attrs", None) or {}).get("Names") or []
+    if names:
+        return names[0].lstrip("/")
+    return (getattr(c, "name", None) or "").lstrip("/")
+
+
+def list_inspected(client, wanted: Callable[[str, object], bool]) -> List:
+    """``client.containers.list(all=True)``, inspecting only the containers for
+    which ``wanted(name, entry)`` is true (``entry``: the sparse list entry,
+    with ``status`` and ``id``). docker-py's plain list(all=True) inspects every
+    container on the host, one API call each, on every poll; this makes one
+    list call plus one per wanted container. A container removed between the
+    two is left out. Blocking."""
+    out = []
+    for entry in client.containers.list(all=True, sparse=True):
+        if not wanted(listed_name(entry), entry):
+            continue
+        try:
+            out.append(client.containers.get(entry.id))
+        except _NotFound:
+            continue
+    return out
+
+
+def _container_states_sync(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
     client = _client()
     try:
         states: Dict[str, Dict] = {}
-        for c in client.containers.list(all=True):
+        if names is None:
+            containers = client.containers.list(all=True)
+        else:
+            containers = list_inspected(client, lambda name, _entry: name in names)
+        for c in containers:
             state = (getattr(c, "attrs", None) or {}).get("State") or {}
             attrs = getattr(c, "attrs", None) or {}
             restarts = attrs.get("RestartCount")
@@ -155,11 +273,12 @@ def _container_states_sync() -> Dict[str, Dict]:
             pass
 
 
-async def container_states() -> Dict[str, Dict]:
+async def container_states(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
     """{container name: {"status": docker status, "health": str|None,
     "restarts": int|None, "oom_killed": bool|None}} for every
-    container on the host. Raises DockerUnavailable."""
-    return await asyncio.to_thread(_container_states_sync)
+    container on the host, or only for those in ``names`` (the others are not
+    inspected). Raises DockerUnavailable."""
+    return await asyncio.to_thread(_container_states_sync, names)
 
 
 def service_status(service: Dict, states: Dict[str, Dict]) -> Dict:
@@ -223,9 +342,13 @@ _profiles_cache = FileCache()
 
 def _read_profiles() -> Dict[str, Dict]:
     try:
-        return (yaml.safe_load(PROFILES_PATH.read_text()) or {}).get("profiles") or {}
-    except (OSError, yaml.YAMLError):
+        data = _mapping(yaml.safe_load(PROFILES_PATH.read_text()))
+        profiles = _mapping(data.get("profiles"))
+    except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+        _warn_unreadable(PROFILES_PATH, "no loadouts are read from it", e)
         return {}
+    _warned.pop(str(PROFILES_PATH), None)
+    return profiles
 
 
 def load_profiles() -> Dict[str, Dict]:

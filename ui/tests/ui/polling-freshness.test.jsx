@@ -65,6 +65,49 @@ describe('startPoll', () => {
     expect(tick).toHaveBeenCalledTimes(2);
     poller.stop();
   });
+
+  it('asks for nothing when it starts in a hidden tab, until the tab is shown', async () => {
+    vi.useFakeTimers();
+    setVisibility('hidden');
+    const tick = vi.fn(async () => {});
+    const poller = startPoll(tick, 1000);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(tick).not.toHaveBeenCalled();
+    setVisibility('visible');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(tick).toHaveBeenCalledTimes(2);          // at once, and the loop goes on
+    poller.stop();
+  });
+
+  it('does not go on when the answer comes after the tab was hidden', async () => {
+    vi.useFakeTimers();
+    const gate = deferred();
+    const tick = vi.fn(() => gate.promise);
+    const poller = startPoll(tick, 1000);
+    setVisibility('hidden');                        // the first request is still out
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(tick).toHaveBeenCalledTimes(1);
+    setVisibility('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tick).toHaveBeenCalledTimes(2);
+    poller.stop();
+  });
+
+  it('does not ask twice when the tab is shown again while a request is out', async () => {
+    vi.useFakeTimers();
+    const gate = deferred();
+    const tick = vi.fn(() => gate.promise);
+    const poller = startPoll(tick, 1000);
+    setVisibility('hidden');
+    setVisibility('visible');
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(tick).toHaveBeenCalledTimes(1);          // that answer is new enough
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tick).toHaveBeenCalledTimes(2);
+    poller.stop();
+  });
 });
 
 describe('usePoll', () => {
@@ -237,7 +280,7 @@ describe('URLs that say what is shown', () => {
     const { container, api } = await renderPage('/resources');
     expect(window.location.hash).toBe('#/resources');
     const length = window.history.length;
-    await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Datasets' })); });
+    await act(async () => { fireEvent.click(within(container).getByRole('tab', { name: 'Datasets' })); });
     await settle(api);
     expect(window.location.hash).toBe('#/resources?tab=datasets');
     expect(window.history.length).toBe(length);
@@ -278,6 +321,17 @@ describe('LLM traces filter', () => {
     // the list stayed on screen while the new one loaded
     expect(pageText(container)).not.toMatch(/Loading traces/);
   });
+
+  // GET /api/traces reads min_latency and ignores names it does not know, so the
+  // old latency_min left the filter doing nothing without any error.
+  it('sends the latency filter under the name the API reads', async () => {
+    const { container, api } = await renderPage('/monitor/traces');
+    const input = within(container).getByLabelText('Minimum latency in seconds');
+    await act(async () => { fireEvent.change(input, { target: { value: '5' } }); });
+    await pause(400);
+    await settle(api);
+    expect(api.callsTo('/api/traces')[1].query).toMatch(/min_latency=5/);
+  });
 });
 
 describe('Operations', () => {
@@ -301,7 +355,7 @@ describe('Operations', () => {
         },
       },
     });
-    await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Logs' })); });
+    await act(async () => { fireEvent.click(within(container).getByRole('tab', { name: 'Logs' })); });
     const select = container.querySelector('.ops-section select');
     await act(async () => { fireEvent.change(select, { target: { value: 'caddy' } }); });
     await act(async () => { fireEvent.change(select, { target: { value: 'loadout-manager' } }); });
@@ -314,7 +368,7 @@ describe('Operations', () => {
 
   it('"Run Diagnostics" runs them again', async () => {
     const { container, api } = await renderPage('/operations');
-    await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Maintenance' })); });
+    await act(async () => { fireEvent.click(within(container).getByRole('tab', { name: 'Maintenance' })); });
     await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Run Diagnostics' })); });
     await settle(api);
     expect(api.callsTo('/api/operations/diagnostics')).toHaveLength(2);

@@ -925,6 +925,10 @@ check "driver: ...and reports the manager's last_error"     err_has 'stop failed
 driver_run STUB_STOP_STATUS='{"active_profile": "inference-4gpu", "switching": true, "last_error": null}' LOADOUT_STOP_WAIT=4
 check "driver: a stop that never finishes aborts before apt" bash -c '[ "$RC" != 0 ] && ! grep -Eq "^sudo (apt|reboot)" "$STUB_DOCKER_LOG"'
 check "driver: ...and says it did not finish"                err_has 'did not report it finished within 4s'
+driver_run STUB_STOP_STATUS='{"active_profile": "inference-4gpu", "switching": true, "last_error": null}' LOADOUT_STOP_WAIT=soon
+check "driver: a LOADOUT_STOP_WAIT that is a word: the default" err_has 'did not report it finished within 420s'
+check "driver: ...with a warning"                            err_has 'LOADOUT_STOP_WAIT is not a number'
+check "driver: ...and the compose stacks are still brought down" log_has 'compose.inference.yml --profile \* down'
 driver_run STUB_STOP_UNREACH=1
 check "driver: manager not running is only a warning"        bash -c '[ "$RC" = 0 ] && grep -q "^sudo apt install" "$STUB_DOCKER_LOG"'
 check "driver: ...and says so"                               out_has 'Loadout Manager not reachable'

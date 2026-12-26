@@ -55,7 +55,7 @@ export function HelpMonitor() {
         </div>
       </Panel>
 
-      <Panel title="Log Viewer">
+      <Panel title="Logs tab">
         <div className="help-body">
           <p>Streams live log output from a service&apos;s container.</p>
           <ol className="help-steps">
@@ -79,13 +79,13 @@ export function HelpMonitor() {
         </div>
       </Panel>
 
-      <Panel title="LLM Traces">
+      <Panel title="Traces tab">
         <div className="help-body">
           <p>Shows inference request telemetry from Langfuse. Each trace represents one LLM call and includes:</p>
           <ul>
-            <li><strong>Latency</strong> — time-to-first-token (TTFT) and total generation time</li>
-            <li><strong>Token counts</strong> — prompt tokens, completion tokens, total</li>
-            <li><strong>Input / output samples</strong> — truncated previews of the request and response</li>
+            <li><strong>Latency</strong> — total time of the call</li>
+            <li><strong>Token counts</strong> — prompt tokens in, completion tokens out</li>
+            <li><strong>Prompt and completion</strong> — hidden until you expand a trace and press Reveal</li>
             <li><strong>Model</strong> — which model served the request</li>
           </ul>
           <p>Langfuse must be running (Storage & Vector group in Tools) for traces to appear. Configure your inference clients to send telemetry to the Langfuse endpoint.</p>
@@ -97,10 +97,11 @@ export function HelpMonitor() {
           <p>Displays all active and historical alerts raised by the monitoring system:</p>
           <ul>
             <li><strong>Active alerts</strong> — listed in full at the top of the tab. The count is also shown on the Monitor nav badge in the sidebar and on the Overview summary line.</li>
-            <li><strong>Severity levels</strong> — INFO (blue), WARN (amber), ERROR (red)</li>
-            <li><strong>Quick fixes</strong> — some alerts include a suggested action button (e.g., "Restart service")</li>
+            <li><strong>Alert history</strong> — the last 7 days, in the table below the active alerts, with when each fired, how long it lasted and its description</li>
+            <li><strong>Alert channels</strong> — where notifications are sent. They are set in <span className="help-code">docker/.env</span> (<span className="help-code">ALERT_*</span>); <strong>Send test</strong> sends one through each, and needs the admin role when API enforcement is on</li>
           </ul>
-          <p>Historical alerts are stored in the table below the active alerts with timestamps and descriptions. Dismiss an alert after resolving the underlying issue.</p>
+          <p>Alerts cannot be dismissed or fixed from this tab. An alert clears by itself once its condition goes away, so fix the cause (for example, restart a service from Operations → Services).</p>
+          <p>What each alert means, what to check first and how to fix it is in <span className="help-code">docs/runbooks/alerts.md</span> in the repository, one section per alert. The notifications link to the alert&apos;s section.</p>
         </div>
       </Panel>
     </div>

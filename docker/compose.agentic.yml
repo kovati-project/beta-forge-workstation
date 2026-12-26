@@ -74,6 +74,7 @@ services:
     container_name: dify-init-permissions
     restart: "no"
     user: "0:0"
+    read_only: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -377,6 +378,7 @@ services:
     image: postgres:15.20-alpine
     container_name: dify-plugin-db-init
     restart: "no"
+    read_only: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -552,6 +554,12 @@ services:
       - FOWNER
       - SETGID
       - SETUID
+    # Read-only root (#68): PGDATA is the volume; the server also writes its socket
+    # and lock file, and /tmp (scripts/tests/test-readonly-rootfs.sh).
+    read_only: true
+    tmpfs:
+      - /var/run/postgresql:size=1m
+      - /tmp:size=64m
     environment:
       - POSTGRES_USER=dify
       - POSTGRES_PASSWORD=${DIFY_DB_PASSWORD}
@@ -585,6 +593,8 @@ services:
       - CHOWN
       - SETGID
       - SETUID
+    # Read-only root (#68): redis writes only to /data, the volume.
+    read_only: true
     # Password (#290): dify-redis was on the shared ai-workstation network, so without
     # one any container there could read or rewrite Dify's queues and cache. It is
     # on dify-backend only now (#68); the password stays as a second layer.
@@ -784,12 +794,12 @@ services:
     profiles: ["code-exec"]
     # Context is docker/mcp: the image shares common/bearer_auth.py. The tag
     # was bumped with #138 so an old, unauthenticated image is never reused,
-    # with #376 for the hash-locked server venv, and again for a change to the
-    # launcher's post-run cleanup.
+    # with #376 for the hash-locked server venv, for a change to the launcher's
+    # post-run cleanup, and for the checked CODE_EXEC_* settings.
     build:
       context: ./mcp
       dockerfile: code-exec/Dockerfile
-    image: kovati/mcp-code-exec:6
+    image: kovati/mcp-code-exec:7
     container_name: mcp-code-exec
     restart: unless-stopped
     # Not published (#138): it runs arbitrary code, so only containers on

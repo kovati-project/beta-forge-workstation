@@ -34,7 +34,28 @@ export default defineConfig({
     include: ['tests/ui/**/*.test.{js,jsx}'],
     setupFiles: ['tests/ui/setup.js'],
     css: false,
+    // Both before each test: restoreMocks undoes vi.spyOn, mockReset clears the
+    // calls and overrides of vi.fn mocks (the ones in setup.js, for example).
     restoreMocks: true,
+    mockReset: true,
     testTimeout: 15000,
+    // Only with `npm run test:coverage` (CI); `npm run test:ui` measures nothing.
+    // Vitest's tests only: what `node --test` covers in src/utils is not counted.
+    coverage: {
+      provider: 'v8',
+      // Every source file counts, one that no test imports too.
+      include: ['src/**/*.{js,jsx}'],
+      reporter: [
+        ['text', { file: 'coverage.txt', maxCols: 120 }],
+        'text-summary',
+        'json-summary',
+        'html',
+      ],
+      // The floor, in percent. CI fails below it. Only ever raise it.
+      thresholds: {
+        lines: 90,
+        branches: 80,
+      },
+    },
   },
 });

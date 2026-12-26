@@ -14,21 +14,23 @@ export function HelpDashboard() {
         <div className="help-body">
           <p>Each card represents one GPU (GPU 0–3). Cards show:</p>
           <ul>
-            <li><strong>VRAM bar</strong> — current memory usage vs. total (24 GiB per A5500)</li>
-            <li><strong>Utilization %</strong> — compute load at the current moment</li>
-            <li><strong>Temperature</strong> — GPU core temperature in °C</li>
-            <li><strong>NVLink pairs</strong> — which GPUs are linked (0+3 and 1+2)</li>
+            <li><strong>VRAM</strong> — current memory usage vs. total (24 GiB per A5500)</li>
+            <li><strong>Util</strong> — compute load at the current moment</li>
+            <li><strong>Temp</strong> — GPU core temperature in °C</li>
+            <li><strong>Power</strong> — current power draw in watts</li>
+            <li><strong>NVLink bridge</strong> — a badge naming the bridge the GPU is on (GPUs 0+3 and 1+2 are linked)</li>
+            <li><strong>Service</strong> — the service of the active loadout that runs on the GPU, if any</li>
           </ul>
           <div className="help-tip">
-            <strong>Tip:</strong> A VRAM bar that is consistently above 90% means the active model is close to its memory limit. Consider switching to a loadout with more combined VRAM.
+            <strong>Tip:</strong> vLLM reserves most of a GPU&apos;s memory when it starts (up to 92%), so a full VRAM bar on an inference GPU is normal. On a training or image GPU, a bar that stays near full means the job is close to its memory limit.
           </div>
         </div>
       </Panel>
 
       <Panel title="Active Loadout Banner">
         <div className="help-body">
-          <p>The banner at the top of the dashboard shows the currently active loadout name (e.g., <span className="help-code">inference-pair-a</span>). If no loadout is active, the banner is hidden.</p>
-          <p>A spinning indicator appears while a loadout switch is in progress — avoid starting new workloads during this time.</p>
+          <p>The banner below the GPU cards shows the active loadout&apos;s name (e.g., <span className="help-code">inference-pair-a</span>), when it was switched to and its running services. <strong>Switch Loadout →</strong> opens the Loadout page; <strong>Stop All</strong> stops every service of the loadout after you confirm. If no loadout is active, the banner says so and offers <strong>Go to Loadout</strong>.</p>
+          <p>A spinning indicator and a progress bar appear while a loadout switch is in progress — avoid starting new workloads during this time.</p>
         </div>
       </Panel>
 
@@ -36,35 +38,37 @@ export function HelpDashboard() {
         <div className="help-body">
           <p>Shows host-level resource utilization:</p>
           <ul>
-            <li><strong>CPU</strong> — percentage across all cores (Threadripper Pro 5955WX, 16 cores)</li>
-            <li><strong>RAM</strong> — used vs. total (512 GB)</li>
-            <li><strong>Disk</strong> — storage pool utilization</li>
+            <li><strong>CPU Load</strong> — percentage across all cores (Threadripper Pro 5955WX, 16 cores)</li>
+            <li><strong>RAM</strong> — memory in use (of 512 GB)</li>
+            <li><strong>VRAM Used</strong> — GPU memory in use across all four GPUs</li>
+            <li><strong>Data Storage</strong> — space used on the <span className="help-code">/data</span> disk</li>
           </ul>
-          <p>These update automatically every few seconds via polling.</p>
+          <p>These update automatically every 10 seconds. A dash means the value could not be read.</p>
         </div>
       </Panel>
 
       <Panel title="Service Health Grid">
         <div className="help-body">
-          <p>A compact grid showing the run state of every managed service. Colors:</p>
+          <p>A compact grid showing the run state and port of every managed service. Colors:</p>
           <ul>
             <li><strong style={{color: 'var(--green)'}}>Green dot</strong> — service is running</li>
-            <li><strong style={{color: 'var(--amber)'}}>Amber dot</strong> — service is starting or stopping</li>
-            <li><strong style={{color: 'var(--red)'}}>Red dot</strong> — service is stopped or in error</li>
+            <li><strong style={{color: 'var(--amber)'}}>Amber dot</strong> — service is starting, stopping, restarting, paused or degraded (a degraded tile says why)</li>
+            <li><strong style={{color: 'var(--red)'}}>Red dot</strong> — service is in error, dead or unhealthy</li>
+            <li><strong>Gray dot</strong> — service is stopped or not deployed, or <strong>opted out</strong> (listed in <span className="help-code">DISABLED_SERVICES</span>)</li>
           </ul>
-          <p>Click any service to jump to the Tools page for detailed controls.</p>
+          <p>Click any service to jump to its card on the Tools page for detailed controls.</p>
         </div>
       </Panel>
 
       <Panel title="Activity Feed">
         <div className="help-body">
-          <p>A chronological log of recent system events: model loads, training job starts and completions, loadout switches, and user actions. Useful for quickly seeing what changed on the system.</p>
+          <p>A chronological log of recent events the Loadout Manager records: alerts firing and resolving, failed or test alert notifications, model downloads and deletions, changes to custom loadouts and assistant settings, switches confirmed through the loadout assistant, and automatic Whisper restarts. It is not a full audit log: an ordinary loadout switch and a training run do not appear in it.</p>
         </div>
       </Panel>
 
       <Panel title="Topbar Alert Indicator">
         <div className="help-body">
-          <p>When active alerts are present, the Monitor link in the sidebar shows a red badge with the count. The topbar also shows a service status summary (running / idle counts). Go to Monitor → Alert History to review and dismiss alerts.</p>
+          <p>When active alerts are present, the Monitor link in the sidebar shows a red badge with the count. The topbar also shows a service status summary (running, error and idle counts); on a narrow screen the alert count is on the menu button. Go to Monitor → Alerts to review them. An alert cannot be dismissed there: it goes away when its condition clears.</p>
         </div>
       </Panel>
     </div>
