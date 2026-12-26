@@ -72,22 +72,41 @@ def _timeout_seconds(name: str, default: int) -> int:
 COMPOSE_TIMEOUT_S = _timeout_seconds("LOADOUT_UP_TIMEOUT", 300)
 
 
-# Missing keys that must not send the user to a full init-secrets.sh: over an
-# existing docker/.env it offers to replace every secret.
-_SECRET_HINTS = {
-    "LANGFUSE_SALT": "For LANGFUSE_SALT run: bash scripts/init-secrets.sh --ensure-langfuse-salt",
-    "AUTHENTIK_REDIS_PASSWORD": "Add AUTHENTIK_REDIS_PASSWORD to docker/.env by hand "
-                                "(see docker/.env.example)",
+# The scripts/init-secrets.sh modes that add one of these keys and change nothing else.
+_ENSURE_FLAGS = {
+    "JUPYTER_TOKEN": "--ensure-jupyter-token",
+    "LANGFUSE_SALT": "--ensure-langfuse-salt",
 }
+# Keys whose value the service's own data holds from its setup: a different one
+# written into docker/.env does not change what is stored there.
+_SET_UP_WITH = frozenset({
+    "AUTHENTIK_PG_PASSWORD", "AUTHENTIK_SECRET_KEY", "GF_ADMIN_PASSWORD",
+    "LABEL_STUDIO_PASSWORD", "LANGFUSE_DB_PASSWORD", "POSTGRES_ADMIN_PASSWORD",
+})
 
 
 def _secrets_hint(missing: list) -> str:
-    """How to set the ``missing`` keys of docker/.env."""
-    hints = [_SECRET_HINTS[k] for k in missing if k in _SECRET_HINTS]
-    rest = [k for k in missing if k not in _SECRET_HINTS]
-    if rest:
-        which = f"For {', '.join(rest)} run" if hints else "Run"
-        hints.append(f"{which}: bash scripts/init-secrets.sh")
+    """How to set the ``missing`` keys of docker/.env. The full init-secrets.sh
+    only where there is no docker/.env: over one it offers to replace every
+    secret."""
+    if not _ENV_FILE.exists():
+        return "Run: bash scripts/init-secrets.sh"
+    hints = []
+    by_hand = [k for k in missing if k not in _ENSURE_FLAGS]
+    if by_hand:
+        hints.append(f"Add {', '.join(by_hand)} to docker/.env by hand (see docker/.env.example)")
+    kept = [k for k in by_hand if k in _SET_UP_WITH]
+    if kept:
+        hints.append(f"If the service was set up before, do not make up a new value for "
+                     f"{', '.join(kept)}: its data still holds the old one (an older "
+                     f"docker/.env.bak-* or a backup's docker-env may have it)")
+    # the one of these whose stored copy a script can set to a new value
+    if "LANGFUSE_DB_PASSWORD" in kept:
+        hints.append("If the old LANGFUSE_DB_PASSWORD is lost, add a new one of 16 or more "
+                     "letters and digits, then use bash scripts/init-secrets.sh "
+                     "--sync-db-role-passwords to give it to the Postgres role")
+    hints += [f"For {k} run: bash scripts/init-secrets.sh {_ENSURE_FLAGS[k]}"
+              for k in missing if k in _ENSURE_FLAGS]
     return ". ".join(hints)
 
 

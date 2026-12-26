@@ -129,12 +129,13 @@ def test_a_missing_redis_password_is_added_by_hand(lm, svc):
     assert "init-secrets" not in message
 
 
-def test_the_other_missing_secrets_keep_the_generic_hint(lm, svc):
+def test_the_other_missing_secrets_are_added_by_hand(lm, svc):
     message = _refused_start(svc, "langfuse", "LANGFUSE_DB_PASSWORD=fake-pw\n")
-    assert "--ensure-langfuse-salt" in message
-    assert message.endswith("For LANGFUSE_NEXTAUTH_SECRET run: bash scripts/init-secrets.sh")
+    assert "Add LANGFUSE_NEXTAUTH_SECRET to docker/.env by hand" in message
+    assert message.endswith("bash scripts/init-secrets.sh --ensure-langfuse-salt")
     message = _refused_start(svc, "minio", "")
-    assert message.endswith("Run: bash scripts/init-secrets.sh")
+    assert message.endswith(
+        "Add MINIO_ROOT_PASSWORD to docker/.env by hand (see docker/.env.example)")
 
 
 def test_an_unsloth_that_exits_on_start_is_reported(lm, svc, monkeypatch):
