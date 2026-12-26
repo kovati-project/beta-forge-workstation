@@ -29,8 +29,10 @@ except ValueError as e:
 
 runtimes.setdefault("nvidia", {"path": "nvidia-container-runtime", "runtimeArgs": []})
 conf.setdefault("default-runtime", "nvidia")
-# Another driver (journald, local, ...) has limits and options of its own.
-if conf.setdefault("log-driver", "json-file") == "json-file" and "max-size" not in opts:
+# Another driver (journald, local, ...) has limits and options of its own. An empty
+# one means Docker's default.
+conf["log-driver"] = conf.get("log-driver") or "json-file"
+if conf["log-driver"] == "json-file" and "max-size" not in opts:
     conf["log-opts"] = {"max-file": "3", **opts, "max-size": "100m"}
 if conf == before:
     sys.exit(3)
@@ -49,8 +51,8 @@ import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     text = f.read()
 conf = json.loads(text) if text.strip() else {}
-size = str((conf.get("log-opts") or {}).get("max-size", "-1"))
-limited = conf.get("log-driver", "json-file") != "json-file" or size != "-1"
+size = (conf.get("log-opts") or {}).get("max-size") or "-1"
+limited = (conf.get("log-driver") or "json-file") != "json-file" or str(size) != "-1"
 print("limited" if limited else "unlimited")
 PYEOF
 }

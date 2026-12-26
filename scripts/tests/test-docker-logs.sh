@@ -160,6 +160,8 @@ check "only log-driver (passed the old check)"     test "$(state '{"log-driver":
 check "max-size"                                   test "$(state '{"log-opts": {"max-size": "100m"}}')" = limited
 check "max-size -1 means no limit"                 test "$(state '{"log-opts": {"max-size": "-1"}}')" = unlimited
 check "another driver"                             test "$(state '{"log-driver": "local"}')" = limited
+check "an empty driver is the default one"         test "$(state '{"log-driver": ""}')" = unlimited
+check "an empty max-size is no limit"              test "$(state '{"log-opts": {"max-size": ""}}')" = unlimited
 check "broken file"                                test "$(state '{')" = unreadable
 
 echo "containers_without_log_limit"
@@ -169,9 +171,23 @@ check "no containers"                              test -z "$(list X=1)"
 list STUB_DOCKER_DOWN=1 > /dev/null; DOWN_RC=$?
 check "docker down is an error, not an empty list" test "$DOWN_RC" = 1
 
-echo "the audit and the phase 13 check use it"
+# The block of the two checks that uses all this, run on its own.
+echo "the audit and the phase 13 check"
 for s in security-hardening-audit validate-phase13; do
-    check "$s.sh"                                  grep -q 'docker_log_limit_state /etc/docker/daemon.json' "$REPO/scripts/$s.sh"
+    sed -n '/docker_log_limit_state/,/^echo ""$/p' "$REPO/scripts/$s.sh" | sed "s#/etc/docker#$ETC#g" > "$WORK/block.sh"
+    block() { # block <daemon.json> [VAR=value]
+        fresh; printf '%s' "$1" > "$CONF"; shift
+        OUT=$(env PATH="$STUB:$PATH" "$@" bash -ec 'check_pass() { echo "PASS $1"; }; check_warn() { echo "WARN $1"; }
+            source "$0"; source "$1"' "$REPO/scripts/lib/docker-logs.sh" "$WORK/block.sh" 2>&1)
+    }
+    block '{"log-opts": {"max-size": "100m"}}' STUB_CONTAINERS='/a json-file 100m'
+    check "$s: all limited passes"                 test "$(grep -c '^PASS ' <<< "$OUT")/$(grep -c '^WARN ' <<< "$OUT")" = 2/0
+    block '{"log-driver": "json-file"}' STUB_CONTAINERS='/a json-file '
+    check "$s: no limit warns"                     has "WARN Container logs have no size limit"
+    check "$s: names the container"                has "WARN 1 container(s) have no log size limit: a"
+    block '{' STUB_DOCKER_DOWN=1
+    check "$s: unreadable file is not a pass"      has "WARN Log size limit not checked"
+    check "$s: docker down is not a pass"          has "WARN Log size limit of the containers not checked"
 done
 
 echo
