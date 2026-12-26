@@ -51,10 +51,12 @@ run but Dify does not.
 **Cause:** the unit's stop step stops Dify, and `start-all.sh` starts it again only with
 `DIFY_AT_BOOT=true` in `docker/.env` (see the README's start order before turning that on).
 
-**Fix:** start it by hand, from the checkout, with the command `deploy-phase08.sh` prints:
+**Fix:** start it by hand, from the checkout, with the command `deploy-phase08.sh` prints plus
+`--no-recreate`, so `dify-db` and `dify-redis` are not recreated if the compose file or `docker/.env`
+changed since the last deploy:
 
 ```bash
-docker compose -f docker/compose.agentic.yml up -d dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox dify-ssrf-proxy dify-db dify-redis
+docker compose -f docker/compose.agentic.yml up -d --no-recreate dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox dify-ssrf-proxy dify-db dify-redis
 ```
 
 ### Services Start But Don't Respond
