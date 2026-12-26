@@ -496,7 +496,8 @@ echo "lr: 1e-4" > "$DATA/configs/train.yaml"
 stamp
 STUB_DOCKER_DOWN=1 run_backup configs
 check "exits 0" [ "$RC" -eq 0 ]
-check "archives training configs" [ -f "$RUN/training-configs.tar.gz" ]
+check "no longer reads /data/configs (nothing writes there)" \
+    bash -c '[ ! -e "$1/training-configs.tar.gz" ] && ! grep -q "training-configs" "$1/MANIFEST.txt"' _ "$RUN"
 check "excludes .env from project configs" \
     bash -c '! tar tzf "$1" | grep -q "/\.env$"' _ "$RUN/project-configs.tar.gz"
 
@@ -838,6 +839,53 @@ STUB_MINIO_STORE="$STORE" STUB_MC_ALIAS=1 STUB_VOLUMES="$ALL_VOLUMES" \
 STUB_FAIL_SOURCES="ai-storage_postgres-data" STUB_PG_RUNNING="minio" run_backup volumes
 check "exits 1" [ "$RC" -eq 1 ]
 check "old MinIO run is kept" [ -d "$STORE/local/backups/20200101-000000" ]
+
+# ── caddy-config volume, /data/notebooks; /data/datasets left out ─────────────
+echo "backup.sh: caddy-config volume and /data/notebooks are archived"
+new_env
+mkdir -p "$DATA/notebooks" "$DATA/datasets"
+echo "{}" > "$DATA/notebooks/a.ipynb"
+echo "x" > "$DATA/datasets/big.bin"
+stamp
+STUB_DOCKER_LOG="$WORK/docker-run$N.log" STUB_VOLUMES="$ALL_VOLUMES ai-caddy_caddy-config" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "archives caddy-config" [ -s "$RUN/caddy-config.tar.gz" ]
+check "from the compose-prefixed volume" \
+    grep -q -- "-v ai-caddy_caddy-config:/source:ro .* caddy-config\.tar\.gz" "$WORK/docker-run$N.log"
+check "archives notebooks" [ -s "$RUN/notebooks.tar.gz" ]
+check "from /data/notebooks" grep -q -- "-v $DATA/notebooks:/source:ro .* notebooks\.tar\.gz" "$WORK/docker-run$N.log"
+check "manifest lists both" bash -c 'grep -q "  caddy-config.tar.gz$" "$1" && grep -q "  notebooks.tar.gz$" "$1"' _ "$RUN/MANIFEST.txt"
+check "restore steps name notebooks and caddy-config" \
+    bash -c 'grep -q "n8n-files, caddy, notebooks;" "$1" && grep -q "ai-caddy_caddy-config" "$1"' _ "$RUN/MANIFEST.txt"
+check "does not archive /data/datasets" \
+    bash -c '! grep -q -- "$1/datasets" "$2" && [ -z "$(find "$3" -name "*datasets*")" ]' _ "$DATA" "$WORK/docker-run$N.log" "$RUN"
+
+echo "backup.sh: no caddy-config volume, no /data/notebooks -> both SKIPPED, run succeeds"
+new_env
+stamp
+STUB_CONTAINERS="$CORE_CONTAINERS caddy jupyterlab" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest SKIPPED caddy-config" grep -qx "SKIPPED caddy-config: volume not found" "$RUN/MANIFEST.txt"
+check "manifest SKIPPED notebooks" grep -qx "SKIPPED notebooks: $DATA/notebooks not present" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: stale caddy-config copies, none mounted -> SKIPPED (regenerable), run succeeds"
+new_env
+stamp
+STUB_VOLUMES="$ALL_VOLUMES docker_caddy-config ai-caddy_caddy-config" \
+STUB_VOLUMES_IN_USE="$CORE_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest SKIPPED caddy-config" \
+    grep -qx "SKIPPED caddy-config: several stale volumes match, none in use" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: /data/notebooks exists but cannot be archived -> notebooks FAILED (user work)"
+new_env
+mkdir -p "$DATA/notebooks"
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" STUB_FAIL_SOURCES="$DATA/notebooks" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists notebooks" [ "$(manifest_failed)" = "notebooks" ]
+check "leaves no partial archive" [ ! -e "$RUN/notebooks.tar.gz" ]
 
 echo "backup.sh: footer matches the timer (03:30)"
 new_env
