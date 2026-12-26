@@ -703,7 +703,7 @@ tests:
         exp_alerts: []
 
   # A physical NIC that goes down pages. Virtual devices that do the same, and
-  # a port that was never up (unused or unplugged since boot), do not.
+  # a port not up within the rule's 7-day window, do not.
   - name: network_interface_down_fires_for_physical_nic_that_was_up
     interval: 1m
     input_series:
@@ -737,17 +737,19 @@ tests:
               job: node-metrics
             exp_annotations:
               summary: "Network interface enp5s0f0 down"
-              description: "Interface enp5s0f0 was up in the last 24 hours and has been down for 2 minutes"
+              description: "Interface enp5s0f0 was up in the last 7 days and has been down for 2 minutes"
               runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
 
-  # A link left down is reported for a day after it was last up, then dropped.
-  - name: network_interface_down_stops_after_a_day
-    interval: 1m
+  # A link left down is reported for 7 days after it was last up, then dropped:
+  # a port unplugged on purpose alerts that long (silence it or wait). 5m steps
+  # (the lookback) keep the 8 days of samples small.
+  - name: network_interface_down_stops_after_7_days
+    interval: 5m
     input_series:
       - series: 'node_network_up{device="eno1"}'
-        values: '1 0+0x1600'
+        values: '1 0+0x2100'
     alert_rule_test:
-      - eval_time: 23h
+      - eval_time: 167h
         alertname: NetworkInterfaceDown
         exp_alerts:
           - exp_labels:
@@ -756,9 +758,9 @@ tests:
               device: eno1
             exp_annotations:
               summary: "Network interface eno1 down"
-              description: "Interface eno1 was up in the last 24 hours and has been down for 2 minutes"
+              description: "Interface eno1 was up in the last 7 days and has been down for 2 minutes"
               runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
-      - eval_time: 25h
+      - eval_time: 169h
         alertname: NetworkInterfaceDown
         exp_alerts: []
 
@@ -1277,7 +1279,7 @@ tests:
               device: "eno1"
             exp_annotations:
               summary: "Network interface eno1 down"
-              description: "Interface eno1 was up in the last 24 hours and has been down for 2 minutes"
+              description: "Interface eno1 was up in the last 7 days and has been down for 2 minutes"
               runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
 
   - name: service_down_wait

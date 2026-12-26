@@ -258,22 +258,28 @@ groups:
       #   lo, docker0, br-*, veth*, virbr*, tun/tap/wg and VPN or container
       #   devices of any new kind cannot page. A NIC renamed by hand to
       #   something else is not watched.
-      # - max_over_time(...[24h]) == 1 requires the link to have been up in the
-      #   last day, so a port that is unused or unplugged since boot never fires.
-      #   A link left down stops alerting about 24h after it was last up.
+      # - max_over_time(...[7d]) == 1 requires the link to have been up in the
+      #   last 7 days, so a port not up within that window never fires. A reboot
+      #   does not reset it: a port that was up before and comes back unplugged
+      #   does fire.
+      # - The window is a trade-off. A link left down stops alerting 7 days
+      #   after it was last up, and Alertmanager then reports it resolved, so a
+      #   short window records recoveries that never happened (a Friday cable
+      #   fault "resolved" over the weekend). The cost: a port unplugged on
+      #   purpose alerts for up to 7 days; silence it or wait.
       # A NIC that disappears altogether (no series) is not seen by this rule.
       - alert: NetworkInterfaceDown
         expr: |
           node_network_up{device=~"(en|eth|wl|ww|ib|bond).*"} == 0
             and on (instance, device)
-          max_over_time(node_network_up[24h]) == 1
+          max_over_time(node_network_up[7d]) == 1
         for: 2m
         labels:
           severity: critical
           component: network
         annotations:
           summary: "Network interface {{ $labels.device }} down"
-          description: "Interface {{ $labels.device }} was up in the last 24 hours and has been down for 2 minutes"
+          description: "Interface {{ $labels.device }} was up in the last 7 days and has been down for 2 minutes"
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#networkinterfacedown"
 
   - name: service_alerts

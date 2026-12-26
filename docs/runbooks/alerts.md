@@ -309,10 +309,12 @@ filesystem reports errors in `dmesg`.
 ## NetworkInterfaceDown
 
 **Means:** a physical network interface (`device` label: `en*`, `eth*`, `wl*`, `ww*`,
-`ib*` or `bond*`) that was up in the last 24 hours has been down for 2 minutes. A
+`ib*` or `bond*`) that was up in the last 7 days has been down for 2 minutes. A
 port that has not been up in that time does not alert, and virtual interfaces
-(Docker, VPN, bridges) never do. The alert clears about 24 hours after the link was
-last up even if it is still down.
+(Docker, VPN, bridges) never do. A port that was up before a reboot and comes back
+unplugged does alert. The alert clears 7 days after the link was last up even if it
+is still down. The long window keeps a fault over a weekend from being reported as
+resolved; the cost is that a port unplugged on purpose alerts for up to 7 days.
 
 **Check:**
 ```bash
@@ -321,8 +323,8 @@ ip -br addr
 ```
 
 **Causes and fix:** an unplugged or faulty cable, or a switch port down: reseat the
-cable and check the switch. If the link was taken down on purpose, silence the alert;
-it also clears by itself after a day.
+cable and check the switch. If the link was taken down on purpose, silence the alert
+or wait: it clears by itself within 7 days.
 
 **Escalate:** if the link stays down with a known-good cable and port: the NIC.
 
