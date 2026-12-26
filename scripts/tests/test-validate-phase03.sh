@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# Test harness for scripts/validate-phase03.sh: a passing default stack, the
+# opt-in vLLM pair A, and each failure (container down, wrong model, API down,
+# Ollama left over, docker missing or failing, model directories missing). The
+# exit code is the number of failed checks.
+#
+# The script runs as a copy in a throwaway repo with /data/ rewritten to a
+# scratch directory (as test-validate-phases.sh does), against stub `docker`
+# and `curl` first on PATH. Nothing touches Docker, the network or the GPUs.
+#
+# Usage: bash scripts/tests/test-validate-phase03.sh      (exit 0 = all passed)
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+PASSES=0
+FAILS=0
+pass() { PASSES=$((PASSES + 1)); echo "  ok   $1"; }
+fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
+check() { # check <description> <command...>
+    local desc=$1
+    shift
+    if "$@"; then pass "$desc"; else fail "$desc"; sed 's/^/       /' <<<"${OUT:-}" | tail -15; fi
+}
+says()    { grep -qF -- "$1" <<<"$OUT"; }
+lacks()   { ! grep -qF -- "$1" <<<"$OUT"; }
+rc_is()   { [[ "$RC" -eq "$1" ]]; }
+crosses() { [[ "$(grep -c '✗' <<<"$OUT")" -eq "$1" ]]; }
+log_lacks() { ! grep -Eq -- "$1" "$LOG"; }
+plain()   { sed 's/\x1b\[[0-9;]*m//g'; }   # drop the colour codes
+
+# ── throwaway repo ────────────────────────────────────────────────────────────
+REPO="$WORK/repo"
+DATA="$WORK/data"
+mkdir -p "$REPO/scripts/lib" "$WORK/home"
+sed "s#/data/#$DATA/#g" "$ROOT/scripts/validate-phase03.sh" > "$REPO/scripts/validate-phase03.sh"
+cp "$ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+grep -q "$DATA/models/vllm" "$REPO/scripts/validate-phase03.sh" || { echo "FAIL: /data/ was not rewritten"; exit 1; }
+
+# ── stubs ─────────────────────────────────────────────────────────────────────
+# Knobs:
+#   STUB_RUNNING     space-separated running container names
+#   STUB_DOCKER_DOWN=1  every docker call fails (daemon not running)
+#   STUB_OLLAMA=1    an ollama container exists (running or not)
+#   STUB_OLLAMA_OTHER=1  "ollama" names an image/volume only: a bare inspect finds it
+#   STUB_PAIR_GPUS   CUDA_VISIBLE_DEVICES in vllm-pair-a (default 0,3)
+#   STUB_MODEL_8002 / STUB_MODEL_8003   model id each port serves
+#   STUB_CURL_DOWN   space-separated ports that refuse connections
+BIN="$WORK/bin"
+LOG="$WORK/calls.log"
+mkdir -p "$BIN"
+cat > "$BIN/docker" <<EOF
+#!/usr/bin/env bash
+echo "docker \$*" >> "$LOG"
+[ "\${STUB_DOCKER_DOWN:-0}" = 1 ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+case "\$*" in
+  "ps --format {{.Names}}") for n in \${STUB_RUNNING:-}; do echo "\$n"; done ;;
+  "ps -aq") [ "\${STUB_OLLAMA:-0}" = 1 ] && echo 0123456789ab; exit 0 ;;
+  "inspect --type container ollama") [ "\${STUB_OLLAMA:-0}" = 1 ] && { echo '[{}]'; exit 0; }; echo '[]'; exit 1 ;;
+  "inspect ollama") { [ "\${STUB_OLLAMA:-0}" = 1 ] || [ "\${STUB_OLLAMA_OTHER:-0}" = 1 ]; } && { echo '[{}]'; exit 0; }; exit 1 ;;
+  "exec vllm-pair-a env") echo PATH=/usr/bin; echo "CUDA_VISIBLE_DEVICES=\${STUB_PAIR_GPUS:-0,3}" ;;
+  *) echo "stub docker: unhandled: \$*" >&2; exit 99 ;;
+esac
+EOF
+cat > "$BIN/curl" <<EOF
+#!/usr/bin/env bash
+echo "curl \$*" >> "$LOG"
+url=\${!#}
+port=\${url#http://localhost:}; port=\${port%%/*}
+for p in \${STUB_CURL_DOWN:-}; do [ "\$p" = "\$port" ] && exit 7; done
+case "\$port" in
+  8002) echo "{\"object\":\"list\",\"data\":[{\"id\":\"\${STUB_MODEL_8002:-qwen3.8-27b}\",\"object\":\"model\"}]}" ;;
+  8003) echo "{\"object\":\"list\",\"data\":[{\"id\":\"\${STUB_MODEL_8003:-nomic-embed-text}\",\"object\":\"model\"}]}" ;;
+  8000) echo '{"object":"list","data":[{"id":"current-model","object":"model"}]}' ;;
+  *) exit 7 ;;
+esac
+EOF
+# Anything that would change the host records its call and fails.
+for c in sudo systemctl nvidia-smi; do
+    printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 1\n' "$c" "$LOG" > "$BIN/$c"
+done
+chmod +x "$BIN"/*
+
+DEFAULT_RUNNING="vllm-4gpu vllm-embed loadout-manager"
+run() { # run [VAR=value ...]: sets OUT and RC
+    : > "$LOG"
+    OUT=$(env HOME="$WORK/home" PATH="$BIN:$PATH" STUB_RUNNING="$DEFAULT_RUNNING" \
+        LOADOUT_STATE_FILE="$WORK/state.json" "$@" \
+        timeout 60 bash "$REPO/scripts/validate-phase03.sh" 2>&1 </dev/null)
+    RC=$?
+    OUT=$(plain <<<"$OUT")
+}
+mkdir -p "$DATA/models/vllm" "$DATA/models/hf-cache"
+
+echo "validate-phase03.sh: default stack healthy"
+run
+check "exits 0"                                rc_is 0
+check "every automated check passes (7)"       says "Result: 7 passed, 0 failed, 0 manual checks"
+check "says READY"                             says "Phase 03 READY"
+check "no check fails"                         crosses 0
+check "vllm-4gpu serving qwen3.8-27b"          says "✓ vllm-4gpu serving qwen3.8-27b"
+check "Ollama container removed"               says "✓ Ollama container removed"
+check "pair A reported as not running"         says "vLLM pair A not running (opt-in profile: inference-pair-a)"
+check "model directories found"                says "✓ $DATA/models/hf-cache exists"
+check "asks the APIs with a time limit"        grep -q -- "curl -sf --max-time 10 http://localhost:8002/v1/models" "$LOG"
+check "only reads: no sudo, systemctl or nvidia-smi" log_lacks '^(sudo|systemctl|nvidia-smi) '
+check "only reads: no docker start/stop/rm/run" log_lacks '^docker (start|stop|rm|run|compose|kill|restart)'
+
+echo "validate-phase03.sh: failures"
+run STUB_RUNNING="vllm-embed"
+check "vllm-4gpu down: exit 1"                 rc_is 1
+check "vllm-4gpu down: reported"               says "✗ vllm-4gpu container running"
+check "vllm-4gpu down: says NOT READY"         says "Phase 03 NOT READY"
+
+run STUB_MODEL_8002=qwen3.8-27b-fp8
+check "another model on 8002 is not qwen3.8-27b (exact id)" says "✗ vllm-4gpu serving qwen3.8-27b"
+check "  exit 1"                               rc_is 1
+
+run STUB_CURL_DOWN="8002 8003"
+check "both APIs down: exit 2"                 rc_is 2
+check "  embed API reported"                   says "✗ vllm-embed serving nomic-embed-text"
+
+run STUB_MODEL_8003=bge-m3
+check "embed serving another model fails"      says "✗ vllm-embed serving nomic-embed-text"
+
+run STUB_OLLAMA=1
+check "a leftover ollama container fails"      says "✗ Ollama container removed"
+check "  exit 1"                               rc_is 1
+
+run STUB_OLLAMA_OTHER=1
+check "an ollama image or volume is not an ollama container" says "✓ Ollama container removed"
+check "  exit 0"                               rc_is 0
+
+run STUB_DOCKER_DOWN=1
+check "docker daemon down: the 3 docker checks fail" crosses 3
+check "  Ollama is not counted as removed"     says "✗ Ollama container removed"
+check "  exit 3"                               rc_is 3
+
+# docker missing: a PATH without any docker (bash runs by its full path).
+NODOCKER="$WORK/nodocker"
+mkdir -p "$NODOCKER"
+cp "$BIN/curl" "$NODOCKER/"
+for t in bash grep sed tr cat env dirname; do   # wrappers: no docker among them
+    p=$(command -v "$t") && printf '#!%s\nexec %q "$@"\n' "$(command -v sh)" "$p" > "$NODOCKER/$t"
+done
+chmod +x "$NODOCKER"/*
+BASH_BIN=$(command -v bash)
+: > "$LOG"
+OUT=$(env -i HOME="$WORK/home" PATH="$NODOCKER" LOADOUT_STATE_FILE="$WORK/state.json" \
+    "$BASH_BIN" "$REPO/scripts/validate-phase03.sh" 2>&1 </dev/null)
+RC=$?
+OUT=$(plain <<<"$OUT")
+check "docker missing: the 3 docker checks fail" crosses 3
+check "  Ollama is not counted as removed"     says "✗ Ollama container removed"
+check "  still prints the summary"             says "Result: 4 passed, 3 failed"
+check "  exit 3"                               rc_is 3
+
+rm -rf "$DATA/models/hf-cache"
+run
+check "hf-cache missing: reported"             says "✗ $DATA/models/hf-cache exists"
+check "  exit 1"                               rc_is 1
+rm -rf "$DATA/models"
+run
+check "both model directories missing: exit 2" rc_is 2
+mkdir -p "$DATA/models/vllm" "$DATA/models/hf-cache"
+
+echo "validate-phase03.sh: vLLM pair A"
+run STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a"
+check "pair A healthy: exits 0"                rc_is 0
+check "  API checked on :8000"                 says "✓ vLLM pair A API responding"
+check "  on GPU 0+3"                           says "✓ vLLM pair A using GPU 0+3"
+check "  4 manual checks listed"               says "Result: 10 passed, 0 failed, 4 manual checks"
+check "  NCCL manual check named"              says "No NCCL errors"
+check "  nvidia-smi is only suggested, not run" log_lacks '^nvidia-smi'
+
+run STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a" STUB_PAIR_GPUS=1,2
+check "pair A on the wrong GPUs fails"         says "✗ vLLM pair A using GPU 0+3"
+check "  exit 1"                               rc_is 1
+
+run STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a" STUB_CURL_DOWN=8000
+check "pair A API down fails"                  says "✗ vLLM pair A API responding"
+
+echo ""
+echo "$PASSES passed, $FAILS failed"
+[[ "$FAILS" -eq 0 ]]

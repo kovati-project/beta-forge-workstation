@@ -11,11 +11,17 @@ machine open an SSH tunnel first and the default URL below goes through it:
 WHISPER_WS overrides the URL (e.g. when running on the workstation itself).
 """
 import asyncio
-import websockets
 import json
 import os
 import sys
-import pyaudio
+
+try:
+    import pyaudio
+    import websockets
+except ImportError as e:
+    print(f"ERROR: {e.name or e} not installed")
+    print("Install with: pip3 install websockets pyaudio")
+    sys.exit(1)
 
 WHISPER_WS = os.environ.get("WHISPER_WS", "ws://127.0.0.1:9099/v1/audio/transcriptions/realtime")
 SAMPLE_RATE = 16000
@@ -23,15 +29,13 @@ CHUNK_SIZE = 1024
 AUDIO_FORMAT = pyaudio.paInt16
 
 async def transcribe_realtime():
-    """Stream audio from microphone to Whisper and display live transcription."""
-    
-    try:
-        import websockets
-    except ImportError:
-        print("ERROR: websockets not installed")
-        print("Install with: pip3 install websockets pyaudio")
-        sys.exit(1)
-    
+    """Stream audio from microphone to Whisper and display live transcription.
+
+    Returns the exit status: 0 when the stream ended, 1 when Whisper could not
+    be reached or the connection failed.
+    """
+    status = 0
+
     print("Real-time Transcription")
     print("=" * 60)
     print(f"Whisper endpoint: {WHISPER_WS}")
@@ -134,13 +138,16 @@ async def transcribe_realtime():
         print("Make sure the SSH tunnel to the workstation is open (see the top of this script) "
               "and Whisper is running: it only runs in loadouts that include it "
               "(docker ps --filter name=whisper; switch loadout in the Loadout Manager)")
+        status = 1
     except Exception as e:
         print(f"ERROR: {e}")
+        status = 1
     finally:
         stream.stop_stream()
         stream.close()
         audio.terminate()
         print("Audio stream closed")
+    return status
 
 def main():
     """Main entry point."""
@@ -149,13 +156,14 @@ def main():
         sys.exit(1)
     
     try:
-        asyncio.run(transcribe_realtime())
+        status = asyncio.run(transcribe_realtime())
     except KeyboardInterrupt:
         print("\nExiting...")
         sys.exit(0)
     except Exception as e:
         print(f"FATAL ERROR: {e}")
         sys.exit(1)
+    sys.exit(status)
 
 if __name__ == "__main__":
     main()
