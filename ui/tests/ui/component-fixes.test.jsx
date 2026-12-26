@@ -100,13 +100,13 @@ describe('Settings > Configuration', () => {
     });
     await click(api, within(row(container, 'HUGGINGFACE_TOKEN')).getByText('Edit'));
     expect(row(container, 'HUGGINGFACE_TOKEN').textContent)
-      .toMatch(/training job \(axolotl, unsloth\) is not recreated and keeps the old value/);
+      .toMatch(/training job \(axolotl\) is not recreated and keeps the old value/);
     await act(async () => {
       fireEvent.change(row(container, 'HUGGINGFACE_TOKEN').querySelector('input'), { target: { value: 'hf_new' } });
     });
     await click(api, buttonByText(row(container, 'HUGGINGFACE_TOKEN'), 'Save'));
     expect(openDialog('Save HUGGINGFACE_TOKEN?').textContent)
-      .toMatch(/training job \(axolotl, unsloth\) is not recreated.*keeps the old value/);
+      .toMatch(/training job \(axolotl\) is not recreated.*keeps the old value/);
     await confirmIfAsked(api, { yes: false });
   });
 
