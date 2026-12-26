@@ -707,7 +707,7 @@ export const setupProbe = () => ({
   total_vram_gb: 96,
   storage: { data_path: '/data', total_gb: 6800, free_gb: 1950 },
 });
-export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM' });
+export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM', missing_gpus: {} });
 export const setupSecrets = () => ({
   keys: ['POSTGRES_PASSWORD'], secrets: { POSTGRES_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
 });
