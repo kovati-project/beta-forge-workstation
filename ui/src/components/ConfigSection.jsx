@@ -12,7 +12,7 @@ import './ConfigSection.css';
 
 // Batch jobs (BATCH_SERVICES in loadout-manager/config.py): a stopped one is not
 // recreated, so that its log is kept.
-const TRAINING_JOBS = ['axolotl', 'unsloth'];
+const TRAINING_JOBS = ['axolotl'];
 const trainingJobs = (affects) => affects.filter((s) => TRAINING_JOBS.includes(s)).join(', ');
 
 export function ConfigSection({ isAppliance }) {

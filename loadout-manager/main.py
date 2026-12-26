@@ -2077,14 +2077,19 @@ async def list_schedule():
     return {"schedule": schedule, "timezone": _schedule_tz_label()}
 
 
-@app.post("/schedule")
-async def add_schedule(entry: Dict):
+def _schedule_fields(entry: Dict) -> Dict:
+    """profile, time, days and enabled of a POST /schedule body. 422 for a
+    missing or wrongly typed field and for an unknown loadout, 400 for a time
+    or day list of the right type with an unusable value. Nothing is coerced:
+    bool("false") is True."""
     profile = entry.get("profile")
-    at = entry.get("time")
-    if not profile or not at:
-        raise HTTPException(400, "profile and time are required")
+    if not isinstance(profile, str) or not profile:
+        raise HTTPException(422, "profile is required and must be a string (a loadout name)")
     if profile not in load_profiles():
-        raise HTTPException(404, f"Unknown profile '{profile}'")
+        raise HTTPException(422, f"Unknown profile '{profile}'")
+    at = entry.get("time")
+    if not isinstance(at, str):
+        raise HTTPException(422, "time is required and must be a string, HH:MM (24h)")
     at = _normalize_time(at)
     if at is None:
         raise HTTPException(400, "time must be HH:MM (24h)")
@@ -2092,22 +2097,25 @@ async def add_schedule(entry: Dict):
     if days is not None:
         # bool is an int subclass: True/False would pass as 1/0.
         if not isinstance(days, list) or any(
-                isinstance(d, bool) or not isinstance(d, int) or d < 0 or d > 6
-                for d in days):
+                isinstance(d, bool) or not isinstance(d, int) for d in days):
+            raise HTTPException(422, "days must be a list of ints 0-6 (Mon=0)")
+        if any(d < 0 or d > 6 for d in days):
             raise HTTPException(400, "days must be a list of ints 0-6 (Mon=0)")
         # The scheduler reads an empty list as "no restriction": it fired daily.
         if not days:
             raise HTTPException(400, "days must name at least one day; omit it to run daily")
         days = sorted(set(days))
+    enabled = entry.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise HTTPException(422, "enabled must be true or false (a JSON boolean)")
+    return {"profile": profile, "time": at, "days": days, "enabled": enabled}
 
+
+@app.post("/schedule")
+async def add_schedule(entry: Dict):
+    fields = _schedule_fields(entry)
     _require_schedule()
-    new = {
-        "id": f"sch-{int(time.time() * 1000)}",
-        "profile": profile,
-        "time": at,
-        "days": days,
-        "enabled": bool(entry.get("enabled", True)),
-    }
+    new = {"id": f"sch-{int(time.time() * 1000)}", **fields}
     _save_schedule_change(schedule + [new], "the entry was not added")
     schedule.append(new)
     return new

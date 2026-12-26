@@ -41,7 +41,7 @@ Nothing to set. n8n creates its own key in `/data/n8n/config` on first start, an
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/deploy-phase08.sh"
 ```
 
-Starts n8n and the filesystem, fetch and browser MCP servers (code-exec only with `ENABLE_MCP_CODE_EXEC=1`; `DISABLED_SERVICES` is honoured). Dify is not started (see "Deploy Dify" below). The script adds missing MCP tokens to `docker/.env`, builds the MCP images and waits for n8n.
+Starts n8n and the filesystem, fetch and browser MCP servers (code-exec only with `ENABLE_MCP_CODE_EXEC=1`; `DISABLED_SERVICES` is honoured). Dify is not started (see "Deploy Dify" below). The script creates `/data/n8n-files` and the folders `mcp-filesystem` serves (`/data/{documents,datasets,outputs,notebooks}`), adds missing MCP tokens to `docker/.env`, builds the MCP images from `docker/mcp/` (`up -d --build`) and waits for n8n.
 
 ---
 
@@ -118,7 +118,7 @@ Once registered, select the MCP pipe as a model in chat to give the agent tool a
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase08.sh"
 ```
 
-Manual checks are listed at the end. Its `n8n data volume mounted` check still looks for a volume named `n8n-data`, while n8n now mounts `/data/n8n`.
+Manual checks are listed at the end.
 
 ---
 
@@ -142,10 +142,10 @@ Access at `https://dify.ai.local` (Caddy, Authentik sign-in). Port 3010 is bound
 | Pattern | Trigger | What It Does |
 |---------|---------|--------------|
 | Health Monitor | Cron (5 min) | Poll Loadout Manager `/status`, alert if GPU temp > 85°C |
-| Training Pipeline | Webhook | Activate training profile → run Axolotl → notify on completion |
-| Content Generation | Webhook | Enhance prompt via `kovati-chat` → queue ComfyUI → upscale → save |
-| RAG Ingestion | File watcher | Watch `/data/documents/inbox/` → chunk → embed → Qdrant upsert |
-| Dataset Curation | File watcher | Quality-score via LLM → auto-tag → move to formatted/ or rejected/ |
+| Training Pipeline | Webhook | Stop the active loadout → activate `training-lora-text` (starts Axolotl) → wait until the switch is done, then until the container exits → notify with its exit code |
+| Content Generation | Webhook | While `image-studio` is active: enhance prompt via `kovati-chat` → queue ComfyUI (upscale there) → save |
+| RAG Ingestion | File watcher | Watch `/files/inbox` (`/data/n8n-files/inbox` on the host) → chunk → embed → Qdrant upsert |
+| Dataset Curation | File watcher | Quality check (not `kovati-chat`, it takes no images) → copy to `/data/datasets/images/raw/` over SSH → tag in Label Studio |
 
 ---
 
@@ -182,8 +182,8 @@ ssh kasemo@10.10.10.2 "docker compose -f ~/share/src/beta-workstation/docker/com
 |---------|-------|
 | n8n won't start | Check `docker logs n8n`. Its data and key are in `/data/n8n`; do not delete it |
 | n8n can't reach the model | Check that a loadout is active (the endpoint answers 503 `no_active_model` otherwise) |
-| MCP server not responding | `docker logs mcp-filesystem` (or whichever); container may still be pulling the node image on first start |
+| MCP server not responding | `docker logs mcp-filesystem` (or whichever). The images are built locally from `docker/mcp/` (`kovati/mcp-*` tags in `compose.agentic.yml`) and install nothing at start; a server refuses to start without its token (`MCP_<SERVER>_TOKEN`, else `MCP_AUTH_TOKEN`) |
 | Webhook URL wrong in n8n UI | Verify `WEBHOOK_URL=https://ai.local/n8n/` in compose file |
-| MCP filesystem permission denied | `/data` is mounted read-only by default; write access requires adjusting the volume mount |
+| MCP filesystem permission denied | It serves only `/data/documents`, `/data/datasets`, `/data/outputs` and `/data/notebooks`, each mounted read-only, in a read-only container; nothing else under host `/data` is visible to it. Write access needs a changed volume mount |
 | Dify fails to start | Ensure `dify-db` and `dify-redis` start before `dify-api`; check `docker logs dify-api` |
 | n8n credentials unreadable | `/data/n8n/config` was lost or replaced; restore it from a backup |

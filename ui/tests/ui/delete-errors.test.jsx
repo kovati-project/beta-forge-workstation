@@ -46,7 +46,7 @@ describe('Admin: a refused delete', () => {
     await click(api, byName(container, 'Revoke API key legacy'));
     await answer(api, 'Revoke');
     expect(banner(container)).toBe('Revoke key failed: the key store is not writable');
-    expect(byName(container, 'Revoke API key legacy').disabled).toBe(false);
+    expect(buttonState(byName(container, 'Revoke API key legacy'))).toBe('ready');
 
     del.allow();
     await click(api, byName(container, 'Revoke API key legacy'));
@@ -70,7 +70,7 @@ describe('Admin: a refused user form', () => {
 
     expect(view.getByRole('alert').textContent).toBe('A user named "ana" already exists');
     expect(view.getByLabelText('Username').value).toBe('ana');
-    expect(view.getByRole('button', { name: 'Create User' }).disabled).toBe(false);
+    expect(buttonState(view.getByRole('button', { name: 'Create User' }))).toBe('ready');
     expect(byName(container, 'Delete user ana')).toBeNull();
 
     create.allow();
@@ -86,13 +86,13 @@ describe('Admin: a refused user form', () => {
     });
     const view = within(container);
     const row = [...container.querySelectorAll('.table-row')].find((r) => r.textContent.includes('guest'));
-    await click(api, within(row).getByRole('button', { name: 'Edit' }));
+    await click(api, within(row).getByRole('button', { name: 'Edit user guest' }));
     await type(view.getByLabelText('Email'), 'new@example.org');
     await click(api, view.getByRole('button', { name: 'Save' }));
 
     expect(view.getByRole('alert').textContent).toBe('Authentik rejected the change');
     expect(view.getByLabelText('Email').value).toBe('new@example.org');
-    expect(view.getByRole('button', { name: 'Save' }).disabled).toBe(false);
+    expect(buttonState(view.getByRole('button', { name: 'Save' }))).toBe('ready');
     // the list still shows what the server has
     expect(row.querySelector('.col-email').textContent).toBe('guest@example.org');
   });

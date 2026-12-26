@@ -18,11 +18,22 @@ const PROFILES = [
   { id: 'idle', name: 'Idle', desc: 'No model loaded; start one later from Loadout' },
 ];
 
+// Activation asks a vLLM card only for a share of its own size, so it can accept a
+// loadout flagged here: this does not say "Cannot start here".
+const memoryNote = ({ gpus, min_per_gpu_gb, short }) =>
+  `Not enough GPU memory: needs at least ${min_per_gpu_gb} GiB on each of GPUs ${gpus.join(', ')}; `
+  + `${short.map((s) => `GPU ${s.gpu} has ${s.vram_gb} GiB`).join(', ')}.`;
+
 export default function Step2Profile({ onComplete, onData, hardware, profile }) {
   const [loading, setLoading] = useState(true);
   const [recommended, setRecommended] = useState(null);
   // Coming back to this step keeps the earlier choice.
   const [selected, setSelected] = useState(profile || null);
+  const [failure, setFailure] = useState(null);
+  // {profile id: GPU indices it needs that the probe did not find}
+  const [missing, setMissing] = useState({});
+  // {profile id: {required_gb, gpus, min_per_gpu_gb, short: [{gpu, vram_gb}]}}
+  const [shortMemory, setShortMemory] = useState({});
 
   useEffect(() => {
     let cancelled = false;
@@ -30,10 +41,15 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
       try {
         const data = await setupAPI.recommendProfile(hardware);
         if (cancelled) return;
-        setRecommended(data.recommended);
-        setSelected((current) => current || data.recommended);
+        // A name with no card here cannot be starred or shown as chosen: none.
+        const id = PROFILES.some((p) => p.id === data.recommended) ? data.recommended : null;
+        setRecommended(id);
+        setMissing(data.missing_gpus || {});
+        setShortMemory(data.short_memory || {});
+        setSelected((current) => current || id);
       } catch (err) {
         console.error('Profile recommendation failed:', err);
+        if (!cancelled) setFailure(err.message);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -58,31 +74,50 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
         <p>Analyzing hardware...</p>
       ) : (
         <>
+          {!recommended && (
+            <div className="step-error" role="alert">
+              No loadout recommendation could be made{failure ? `: ${failure}` : '.'}
+            </div>
+          )}
+
           <p className="step-description">
-            {hardware
+            {hardware && recommended
               ? `Based on your hardware (${hardware.total_vram_gb} GiB VRAM, ${gpus} GPU${gpus === 1 ? '' : 's'}), we recommend the starred loadout. Pick the one to start with:`
               : 'Pick the loadout to start with:'}
           </p>
 
           <div className="profiles-grid" role="radiogroup" aria-label="Profile">
-            {PROFILES.map(p => (
-              <label
-                key={p.id}
-                className={`profile-card ${p.id === recommended ? 'recommended' : ''} ${p.id === selected ? 'selected' : ''}`}
-              >
-                <input
-                  type="radio"
-                  name="setup-profile"
-                  value={p.id}
-                  checked={p.id === selected}
-                  onChange={() => setSelected(p.id)}
-                  aria-label={p.name}
-                />
-                {p.id === recommended && <span className="badge">★ Recommended</span>}
-                <h3>{p.name}</h3>
-                <p>{p.desc}</p>
-              </label>
-            ))}
+            {PROFILES.map(p => {
+              // Still selectable (cards can be added later), but not without a word.
+              const lacking = missing[p.id];
+              const small = shortMemory[p.id];
+              const noteId = lacking || small ? `setup-profile-${p.id}-note` : undefined;
+              return (
+                <label
+                  key={p.id}
+                  className={`profile-card ${p.id === recommended ? 'recommended' : ''} ${p.id === selected ? 'selected' : ''}`}
+                >
+                  <input
+                    type="radio"
+                    name="setup-profile"
+                    value={p.id}
+                    checked={p.id === selected}
+                    onChange={() => setSelected(p.id)}
+                    aria-label={p.name}
+                    aria-describedby={noteId}
+                  />
+                  {p.id === recommended && <span className="badge">★ Recommended</span>}
+                  <h3>{p.name}</h3>
+                  <p>{p.desc}</p>
+                  {lacking && (
+                    <p id={noteId}>
+                      Cannot start here: {lacking.length === 1 ? `GPU ${lacking[0]} was` : `GPUs ${lacking.join(', ')} were`} not found.
+                    </p>
+                  )}
+                  {small && <p id={noteId}>{memoryNote(small)}</p>}
+                </label>
+              );
+            })}
           </div>
 
           <div className="step-actions">

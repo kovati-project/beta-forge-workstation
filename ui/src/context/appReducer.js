@@ -1,6 +1,7 @@
 // The app-wide state and its reducer (#288: kept apart from AppProvider so
 // AppContext.jsx exports only a component and Fast Refresh keeps working).
 import { keepUnchanged } from '../utils/keepUnchanged';
+import { mergeGpuIndices } from '../utils/gpus';
 
 // Initial state
 export const initialState = {
@@ -12,6 +13,7 @@ export const initialState = {
   skippedServices: [],       // [{service, reason}] the active loadout was started without
   lastError: null,           // string | null — /status last_error (failed switch/stop)
   gpus: [],                  // GPU status array from /status
+  knownGpus: [],             // indices of every GPU /status has listed since the page was loaded
   gpuTelemetry: null,        // { available, error } from /status; null until first poll
   switchTarget: null,        // { name, since, confirmed } for a switch this UI started
   services: {},              // { [name]: { status, port, gpus, uptime, cpu, mem } }
@@ -87,6 +89,10 @@ export function appReducer(state, action) {
         lastError: lastError !== undefined ? lastError : state.lastError,
         envWritePending: envWritePending !== undefined ? envWritePending : state.envWritePending,
         gpus: Array.isArray(p.gpus) ? p.gpus : state.gpus,
+        // Only ever grows: a GPU that drops out of `gpus` is then shown as missing.
+        knownGpus: Array.isArray(p.gpus)
+          ? mergeGpuIndices(state.knownGpus, p.gpus.map((g) => g.index))
+          : state.knownGpus,
         gpuTelemetry: gpuTelemetry !== undefined ? gpuTelemetry : state.gpuTelemetry,
         runningServices: Array.isArray(runningServices) ? runningServices : state.runningServices,
         skippedServices: Array.isArray(skippedServices) ? skippedServices : state.skippedServices,

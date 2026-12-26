@@ -11,7 +11,7 @@ caller. Nothing here imports main.py.
 import logging
 import os
 import re
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 from . import custom_loadouts
 from . import secrets as secrets_api
@@ -138,6 +138,13 @@ def _assigned_gpus(profile: Dict) -> List[int]:
     (or TypeError) when one is not an integer."""
     return sorted({int(i) for idxs in (profile.get("gpu_assignment") or {}).values()
                    for i in idxs or []})
+
+
+def required_gpus(profile: Dict) -> Set[int]:
+    """Every GPU index that has to be visible to activate the profile, as
+    _check_vram requires: exclusive_gpus and whatever gpu_assignment adds to
+    them. Raises ValueError, TypeError or AttributeError on a malformed one."""
+    return {int(i) for i in profile.get("exclusive_gpus") or []} | set(_assigned_gpus(profile))
 
 
 def _incompatible(a: str, b: str, profiles: Dict) -> bool:

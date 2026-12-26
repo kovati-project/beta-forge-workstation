@@ -20,7 +20,11 @@ is set back too and the response says the outcome is uncertain: the first statem
 running and apply afterwards. Once the database answers, check that services can log in, or rotate
 that secret again (the loadout-manager log names the role). A database
 container that was never created (e.g. `dify-db` on a host without Dify) is skipped and
-reported as `not_deployed`; a stopped one blocks the rotation until it is started.
+reported as `not_deployed`; a stopped one blocks the rotation until it is started. Only
+Docker's `No such container` answer counts as never created: if the check fails in any other
+way (it timed out, the daemon does not answer, permission denied), that secret is not rotated
+and nothing is changed for it. Fix Docker access (the loadout-manager log has the error), then
+rotate again. "Rotate all" still rotates the secrets whose checks succeed.
 A running consumer whose database or Redis does not get healthy within
 `DB_WAIT_TIMEOUT` seconds is not recreated: the response lists it as `held back` with
 the reason, the command that gets the database or Redis in the way going, and, after
@@ -89,6 +93,15 @@ for each password that changed. A recreate restarts that database. Each command 
 it first with 60 s to shut down cleanly (a container made before the compose files set
 that has only 10 s). On a host without Dify or Authentik the stop fails with
 `No such container` and nothing is created.
+
+**If the recreate fails after the stop** (run outside the repository directory, a variable
+missing from `docker/.env`, a failed pull), the database stays down.
+`docker start <container>` (`postgres`, `dify-db` or `authentik-postgres`) brings the old
+container back; fix the error and run the block again later. If compose had already made the
+new container, this starts that one: check `docker logs <container>`. If there is no such
+container, it was removed, or `docker ps -a` shows it as `<hash>_<container>` (an interrupted
+recreate). Its data is kept outside it: fix the error, then run only the
+`docker compose` part of the block (after `&&`), in the repository directory.
 
 `POSTGRES_ADMIN_PASSWORD`:
 

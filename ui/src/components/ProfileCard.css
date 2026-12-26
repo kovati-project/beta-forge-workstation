@@ -80,8 +80,11 @@
 
 .mini-gpu-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 3px;
   justify-content: flex-start;
+  /* The row keeps its place before the host's GPUs are known. */
+  min-height: 16px;
 }
 
 .mini-gpu-box {
@@ -102,6 +105,13 @@
   background-color: var(--cyan-dim);
   border-color: var(--cyan);
   color: var(--cyan);
+}
+
+/* Named by the loadout, but the host has no such GPU. */
+.mini-gpu-box.absent {
+  background-color: transparent;
+  border: 1px dashed var(--amber);
+  color: var(--amber);
 }
 
 .mini-bridge-indicator {

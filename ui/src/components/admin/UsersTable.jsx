@@ -60,6 +60,7 @@ export function UsersTable({ users, groups, groupsReason, deleting, actions }) {
                 size="sm"
                 onClick={() => (editUser?.pk === user.pk ? closeEditUser() : startEditUser(user))}
                 title="Edit user"
+                aria-label={`${editUser?.pk === user.pk ? 'Cancel editing' : 'Edit user'} ${user.username}`}
               >
                 {editUser?.pk === user.pk ? 'Cancel' : 'Edit'}
               </Btn>
@@ -67,7 +68,7 @@ export function UsersTable({ users, groups, groupsReason, deleting, actions }) {
                 <Btn
                   size="sm"
                   onClick={() => handleRoleChange('demote', user)}
-                  disabled={deleting.isBusy(`role:${user.pk}`)}
+                  busy={deleting.isBusy(`role:${user.pk}`)}
                   title="Remove admin rights"
                   aria-label={`Demote ${user.username}`}
                 >
@@ -77,7 +78,7 @@ export function UsersTable({ users, groups, groupsReason, deleting, actions }) {
                 <Btn
                   size="sm"
                   onClick={() => handleRoleChange('promote', user)}
-                  disabled={deleting.isBusy(`role:${user.pk}`)}
+                  busy={deleting.isBusy(`role:${user.pk}`)}
                   title="Make admin"
                   aria-label={`Promote ${user.username}`}
                 >
@@ -89,7 +90,7 @@ export function UsersTable({ users, groups, groupsReason, deleting, actions }) {
                   variant="red"
                   size="sm"
                   onClick={() => handleDeleteUser(user.pk || user.id, user.username)}
-                  disabled={deleting.isBusy(`user:${user.pk || user.id}`)}
+                  busy={deleting.isBusy(`user:${user.pk || user.id}`)}
                   title="Delete user"
                   aria-label={`Delete user ${user.username}`}
                 >
