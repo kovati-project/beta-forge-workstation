@@ -142,7 +142,7 @@ Access at `https://dify.ai.local` (Caddy, Authentik sign-in). Port 3010 is bound
 | Pattern | Trigger | What It Does |
 |---------|---------|--------------|
 | Health Monitor | Cron (5 min) | Poll Loadout Manager `/status`, alert if GPU temp > 85°C |
-| Training Pipeline | Webhook | Activate `training-lora-text` (starts Axolotl) → wait until the switch is done, then until the container exits → notify with its exit code |
+| Training Pipeline | Webhook | Stop the active loadout → activate `training-lora-text` (starts Axolotl) → wait until the switch is done, then until the container exits → notify with its exit code |
 | Content Generation | Webhook | While `image-studio` is active: enhance prompt via `kovati-chat` → queue ComfyUI (upscale there) → save |
 | RAG Ingestion | File watcher | Watch `/files/inbox` (`/data/n8n-files/inbox` on the host) → chunk → embed → Qdrant upsert |
 | Dataset Curation | File watcher | Quality check (not `kovati-chat`, it takes no images) → copy to `/data/datasets/images/raw/` over SSH → tag in Label Studio |

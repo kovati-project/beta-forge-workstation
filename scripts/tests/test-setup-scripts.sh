@@ -217,7 +217,9 @@ check "file triggers watch folders n8n has" bash -c 'grep -q "Trigger: Local Fil
 check "the workflow notes name no fixed model" bash -c 'grep -q kovati-chat "$1" && ! grep -qi qwen "$1"' _ "$W"
 check "training goes through a loadout" grep -q "POST /activate/training-lora-text" "$W"
 check "...that exists" grep -q "^  training-lora-text:" "$REPO/loadout-manager/profiles.yaml"
-check "...and looks at the container only after the switch" bash -c '[ "$(grep -n "\"switching\" is false" "$1" | cut -d: -f1)" -lt "$(grep -n "status=exited" "$1" | cut -d: -f1)" ]' _ "$W"
+check "...after a stop, and looks at the container only after the switch" bash -c '
+    [ "$(grep -oE "POST /stop|POST /activate/training-lora-text|\"switching\" is false|status=exited" "$1" | sed "/status=exited/q" | tr "\n" "|")" = \
+        "POST /stop|\"switching\" is false|POST /activate/training-lora-text|\"switching\" is false|status=exited|" ]' _ "$W"
 check "no step uses what the stack doesn't have" bash -c '! grep -E "Docker Run|Real-ESRGAN|LLM vision|training queue|/data/documents" "$1"' _ "$W"
 # Text in double braces is an expression to n8n when it is pasted into a node.
 check "no command has double braces" bash -c '! grep -F "{{" "$1"' _ "$W"

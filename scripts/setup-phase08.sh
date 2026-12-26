@@ -86,16 +86,20 @@ Check Loadout Manager every 5 minutes:
 ## 2. Training Pipeline
 Trigger training job and monitor:
 - Trigger: Webhook (POST /training)
-- Node: HTTP Request → Loadout Manager POST /activate/training-lora-text
-  (stops the running loadout; the axolotl container starts training by itself)
-- Node: HTTP Request → GET /status, repeat until "switching" is false
-- Node: IF → "active_profile" is training-lora-text and "last_error" is null; if not,
-  the switch failed: notify and stop. Don't look at the container before this: it can
-  still be the one of an earlier run
+- Node: HTTP Request → Loadout Manager POST /stop. A training loadout is refused while
+  another one is active. This ends whatever runs, also a training run in progress
+- Node: HTTP Request → GET /status, repeat until "switching" is false; go on only if
+  "active_profile" and "last_error" are both null
+- Node: HTTP Request → POST /activate/training-lora-text: the axolotl container starts
+  training by itself
+- Node: HTTP Request → GET /status, repeat until "switching" is false; go on only if
+  "active_profile" is training-lora-text and "last_error" is null
 - Node: SSH → docker ps -aq --filter name=^axolotl$ --filter status=exited, repeat
-  until it prints an ID
+  until it prints an ID. Give up when /status no longer shows training-lora-text as
+  active: a stop or a switch removes the container
 - Node: SSH → docker wait axolotl: prints the exit code, 0 = training succeeded.
   Checkpoints are in /data/checkpoints/axolotl
+- On an HTTP error or a check that fails: notify and end the workflow
 - Node: Notify via webhook
 
 ## 3. Content Generation
@@ -127,7 +131,7 @@ Filter quality → tag → copy to the training images:
 - Node: IF score > 0.7 → continue
 - Node: SSH → copy /data/n8n-files/images/<file> to /data/datasets/images/raw/
 - Tag the images in Label Studio. A loadout switch stops it; training-lora-image
-  starts it again
+  starts it again, after a POST /stop
 EOF
 
 # The invoking user owns them, also under `sudo bash ...`. As plain root there is
