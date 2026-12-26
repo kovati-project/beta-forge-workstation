@@ -234,7 +234,7 @@ if [ "$(uname -s)" != Linux ]; then
 else
     # Extracting at / is only safe if every member is below our scratch DATA_ROOT
     prefix="${DATA#/}/checkpoints/"
-    if tar tzf "$CONF_RUN/recent-checkpoints.tar.gz" | grep -v -- "^$prefix" | grep -q .; then
+    if grep -qv -- "^$prefix" < <(tar tzf "$CONF_RUN/recent-checkpoints.tar.gz"); then
         tar tzf "$CONF_RUN/recent-checkpoints.tar.gz" >&2
         die "recent-checkpoints has members outside $prefix; not extracting it at /"
     fi
@@ -312,8 +312,9 @@ done
 wait_pg() {
     local i
     for i in $(seq 1 60); do
-        if docker exec "$1" pg_isready -U admin -d postgres -q 2>/dev/null \
-           && docker exec "$1" psql -U admin -d postgres -tAc 'select 1' >/dev/null 2>&1; then
+        # Over TCP: the entrypoint's temporary init server listens on the socket
+        # only, and is shut down (dropping connections) once init is done.
+        if docker exec -e PGPASSWORD=brc-test "$1" psql -h 127.0.0.1 -U admin -d postgres -tAc 'select 1' >/dev/null 2>&1; then
             return 0
         fi
         sleep 1
@@ -425,7 +426,7 @@ SQL
 run_step "$D_RUN" "${PG_STEPS[0]} 2> $WORK/pg-restore.err" \
     "<file>=$PG_SRC-dump" "<container>=$PG_DST" "<user>=admin"
 # The manifest says "already exists" errors are expected and no other is
-if grep -i 'error' "$WORK/pg-restore.err" | grep -v 'already exists' | grep -q .; then
+if grep -qv 'already exists' < <(grep -i 'error' "$WORK/pg-restore.err"); then
     cat "$WORK/pg-restore.err" >&2
     fail "the dump restore printed errors other than \"already exists\""
 fi
