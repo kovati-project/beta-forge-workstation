@@ -1760,9 +1760,9 @@ def expected_services() -> List[str]:
 def render_metrics() -> str:
     out: List[str] = []
 
-    def metric(name: str, help_: str, samples) -> None:
+    def metric(name: str, help_: str, samples, type_: str = "gauge") -> None:
         out.append(f"# HELP {name} {help_}")
-        out.append(f"# TYPE {name} gauge")
+        out.append(f"# TYPE {name} {type_}")
         for labels, value in samples:
             out.append(f"{name}{_labels(**labels)} {value}")
 
@@ -1783,6 +1783,19 @@ def render_metrics() -> str:
            "0 while it can.",
            [({"service": svc}, value)
             for svc, value in {**service_probe.degraded(), **whisper_watch.degraded()}.items()])
+
+    # Scheduled switches (alert ScheduledSwitchFailed). Both series exist from the
+    # start, so the first failure after a restart is an increase Prometheus sees.
+    metric("loadout_scheduled_switches_total",
+           "Scheduled loadout switches that ended since loadout-manager started, by "
+           "result: success (the profile came up) or failure (refused, not started, "
+           "or the switch failed; GET /schedule says why).",
+           [({"result": r}, n) for r, n in _scheduled_switch_results.items()], "counter")
+    metric("loadout_scheduled_switch_last_failure_timestamp_seconds",
+           "Unix time of the last failed scheduled switch since loadout-manager "
+           "started (no series when none has failed).",
+           [] if _scheduled_switch_last_failure is None
+           else [({}, _scheduled_switch_last_failure)])
 
     # The nightly backup (#578), from the runs' manifests (api/backup.py).
     backups = backup_api.health()
@@ -1834,6 +1847,22 @@ _last_fired: Dict[str, str] = {}
 # Strong references to in-flight switch tasks: the event loop only keeps weak
 # ones, so an unreferenced task can be garbage-collected mid-switch.
 _switch_tasks: set = set()
+# Finished scheduled runs since this process started, by result, for /metrics
+# (loadout_scheduled_switches_total, alert ScheduledSwitchFailed). A run counts
+# once, when it ends: "success" when the profile came up, "failure" when it was
+# refused, could not be started, or the switch failed. Only these two labels:
+# the reason is in GET /schedule and the log, never in a label.
+_scheduled_switch_results: Dict[str, int] = {"success": 0, "failure": 0}
+_scheduled_switch_last_failure: Optional[float] = None
+
+
+def _count_scheduled_result(status: str) -> None:
+    global _scheduled_switch_last_failure
+    if status == "fired":
+        _scheduled_switch_results["success"] += 1
+    elif status == "failed":
+        _scheduled_switch_results["failure"] += 1
+        _scheduled_switch_last_failure = time.time()
 
 
 def _record_result(entry: Dict, status: str, reason: str = None) -> None:
@@ -1845,6 +1874,7 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
     status: "running" while the switch it started is in progress, then
     "fired" (the profile came up) or "failed" (refused, or the switch itself
     failed; last_error says why). See _record_switch_outcome."""
+    _count_scheduled_result(status)
     entry["last_status"] = status
     entry["last_error"] = reason
     entry["last_run"] = time.time()

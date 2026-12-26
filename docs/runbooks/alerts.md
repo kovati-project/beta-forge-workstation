@@ -539,6 +539,44 @@ running: check that `/status` shows `switching: false`, then
 **Escalate:** if runs exist under `/data/backups` and loadout-manager still reports
 none.
 
+## ScheduledSwitchFailed
+
+**Means:** in the last hour a scheduled loadout switch ended without its loadout
+coming up: it was refused (unknown loadout, the VRAM or compatibility gate, or a
+switch or rotation already running), could not be started because of an error, or
+started and failed. The alert resolves on its own an hour after the failure; the
+entry is not retried and runs again at its next scheduled time, so until you act
+the loadout that should be running may not be.
+
+**Check:**
+```bash
+curl -s http://localhost:8800/schedule | jq '.schedule[] | select(.last_status == "failed") | {id, profile, time, last_error, last_run}'
+curl -s http://localhost:8800/status | jq '{active_profile, switching, last_error}'
+curl -s http://localhost:8800/metrics | grep '^loadout_scheduled_switch'
+docker logs --since 2h loadout-manager 2>&1 | grep -E 'Schedule |switch' | tail -30
+```
+`last_error` says why; `last_run` is a Unix time. With `LOADOUT_REQUIRE_AUTH=true`
+add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
+
+**Causes and fix:**
+- `unknown profile '…'`: the loadout was renamed or deleted after the entry was
+  made. Delete the entry (`DELETE /schedule/<id>`) and add one for the loadout that
+  exists now.
+- `refused: …` (for example not enough free VRAM, an incompatible loadout, an
+  invalid environment, or a switch already in progress): the reason says which
+  gate. Most often something else held the GPUs or the switch slot at that minute:
+  check for a process outside the loadouts (`nvidia-smi`) or another entry at the
+  same time, and move one of them.
+- `not started (…)` or a switch error: read the loadout-manager log at `last_run`,
+  then the logs of the containers the loadout starts. Fix the cause and start the
+  loadout by hand ([Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout))
+  if it should be running now.
+
+A restart of loadout-manager zeroes the counters, so a failure just before a restart
+can go unseen; `GET /schedule` still lists it.
+
+**Escalate:** if the same entry fails on consecutive runs for a reason you cannot fix.
+
 ## AlertmanagerNotificationsFailing
 
 **Means:** for 15 minutes Alertmanager has kept failing to send notifications of one

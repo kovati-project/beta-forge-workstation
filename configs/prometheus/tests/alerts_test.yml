@@ -1452,6 +1452,75 @@ tests:
         alertname: BackupNoData
         exp_alerts: []
 
+  # ── Scheduled switches ───────────────────────────────────────────────────────
+  # One failed scheduled run at minute 5: the counter steps 0 -> 1. The alert
+  # fires at once (no `for`) and resolves when the step leaves the 1h window.
+  - name: scheduled_switch_failure_fires_then_resolves
+    interval: 1m
+    input_series:
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="failure"}'
+        values: '0+0x4 1+0x80'
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="success"}'
+        values: '0+0x85'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ScheduledSwitchFailed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ScheduledSwitchFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: schedule
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+              result: failure
+            exp_annotations:
+              summary: "A scheduled loadout switch failed"
+              description: "A scheduled loadout switch failed or was refused in the last hour, so the loadout it should have started may not be running. GET /schedule on loadout-manager says which entry and why."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#scheduledswitchfailed"
+      - eval_time: 70m
+        alertname: ScheduledSwitchFailed
+        exp_alerts: []
+
+  # Successful runs, and a restart of loadout-manager (counters back to 0), are quiet.
+  - name: scheduled_switch_success_and_restart_are_quiet
+    interval: 1m
+    input_series:
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="failure"}'
+        values: '2+0x10 0+0x20'
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="success"}'
+        values: '0+0x5 1+0x5 0+0x10 1+0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ScheduledSwitchFailed
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ScheduledSwitchFailed
+        exp_alerts: []
+
+  # A failure right after a restart, before the first scrape: the counter goes
+  # from 2 (old process) to 1 (new one). increase() reads the reset as +1.
+  - name: scheduled_switch_failure_across_a_restart_fires
+    interval: 1m
+    input_series:
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="failure"}'
+        values: '2+0x10 1+0x10'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ScheduledSwitchFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: schedule
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+              result: failure
+            exp_annotations:
+              summary: "A scheduled loadout switch failed"
+              description: "A scheduled loadout switch failed or was refused in the last hour, so the loadout it should have started may not be running. GET /schedule on loadout-manager says which entry and why."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#scheduledswitchfailed"
+
   # A notification given up on every 5 minutes (group_interval) from 5m on.
   - name: alertmanager_notifications_failing
     interval: 1m
