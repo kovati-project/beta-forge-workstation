@@ -2,7 +2,8 @@
 # Stub test for partial installs: deploy-phase02.sh keeps no half-downloaded
 # keyring or package list and recovers from one, and deploy-phase04.sh does not
 # print "Deploy complete" when ComfyUI-Manager failed to install, tells a complete
-# install from a half one and keeps what a half one held. Runs copies of the scripts;
+# install from a half one and keeps what a half one held; validate-phase04.sh
+# judges it the same way (scripts/lib/comfyui-manager.sh). Runs copies of the scripts;
 # sudo, wget, curl, gpg, docker, git and pip are stubs, dpkg-deb is real. PATH
 # holds the stubs and links to the few real tools listed below, nothing else.
 # No root, network or daemon needed.
@@ -249,6 +250,7 @@ echo 'container_running() { return 0; }' > "$COPY/scripts/lib/loadout-state.sh"
 echo 'wait_for_url() { [[ "$1" != *8188* || "${STUB_COMFY_BACK:-1}" = 1 ]]; }' \
     > "$COPY/scripts/lib/wait-helpers.sh"
 sed "s#/data/#$DATA/#g" "$REPO/scripts/deploy-phase04.sh" > "$COPY/scripts/deploy-phase04.sh"
+sed "s#/data/#$DATA/#g" "$REPO/scripts/validate-phase04.sh" > "$COPY/scripts/validate-phase04.sh"
 
 # "docker exec comfyui bash -c <script>" runs the script here, in $NODES.
 cat > "$STUB/docker" <<'EOF'
@@ -269,21 +271,38 @@ mkdir ComfyUI-Manager ComfyUI-Manager/.git || exit 128
 : > ComfyUI-Manager/requirements.txt
 : > ComfyUI-Manager/.git/index
 EOF
-# With --no-index, pip succeeds only if everything is installed already.
+# Like pip, it needs the -r file. With --no-index it succeeds only if everything is
+# installed already. STUB_CONFLICT=1: an indirect dependency is at a wrong version,
+# which only --no-deps does not look at.
 cat > "$STUB/pip" <<'EOF'
 #!/usr/bin/env bash
 echo "pip $*" >> "$STUB_LOG"
-case " $* " in *" --no-index "*) [ -e "$PKGS" ]; exit ;; esac
+[ -f "${!#}" ] || exit 1
+case " $* " in
+    *" --no-index "*)
+        [ -z "${STUB_CONFLICT:-}" ] || [[ " $* " == *" --no-deps "* ]] || exit 1
+        [ -e "$PKGS" ]; exit ;;
+esac
 [ "${STUB_PIP:-ok}" = ok ] && [ -z "${STUB_OFFLINE:-}" ] || exit 1
 : > "$PKGS"
 EOF
 only_stubs "$STUB" docker git pip
+# the other libs are partly stubbed above; this one is under test
+check "the Manager check under test is the repo's" \
+    cmp -s "$REPO/scripts/lib/comfyui-manager.sh" "$COPY/scripts/lib/comfyui-manager.sh"
 
 run_phase04() {   # run_phase04 [VAR=value]...
     : > "$STUB_LOG"
     OUT=$(env PATH="$STUB:$REAL" NODES="$NODES" PKGS="$PKGS" "$@" \
         bash "$COPY/scripts/deploy-phase04.sh" 2>&1)
     RC=$?
+}
+# validate-phase04.sh's line for the Manager; its other checks are not looked at
+validated() {   # validated <✓|✗>
+    local out
+    out=$(env PATH="$STUB:$REAL" NODES="$NODES" PKGS="$PKGS" \
+        bash "$COPY/scripts/validate-phase04.sh" 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
+    grep -qxF -- "$1 ComfyUI Manager installed" <<< "$out"
 }
 downloaded() { grep -qE '^(git|pip) ' < <(grep -v -- --no-index "$STUB_LOG"); }
 not_downloaded() { ! downloaded; }
@@ -323,11 +342,18 @@ check "says it is already installed"                out_has "✓ ComfyUI Manager
 check "prints 'Deploy complete'"                    out_has "=== Deploy complete ==="
 check "downloads nothing"                           not_downloaded
 check "does not restart ComfyUI"                    not_logged "docker restart"
+check "validate-phase04 agrees"                     validated ✓
+
+echo "deploy-phase04.sh: a conflict further down the dependencies"
+run_phase04 STUB_CONFLICT=1 STUB_OFFLINE=1
+check "still counts as installed"                   out_has "✓ ComfyUI Manager already installed"
+check "does not restart ComfyUI"                    not_logged "docker restart"
 
 # What a loadout switch or Stop leaves: the volume, a container without the packages.
 echo "deploy-phase04.sh: the container was recreated, no network"
 echo "mine" > "$MANAGER/config.ini"
 rm -f "$PKGS"
+check "validate-phase04: not installed"             validated ✗
 run_phase04 STUB_OFFLINE=1
 warned
 check "the folder and its settings stay"            test "$(cat "$MANAGER/config.ini")" = mine
@@ -358,6 +384,10 @@ interrupted() {
 }
 echo "deploy-phase04.sh: an interrupted clone"
 interrupted
+: > "$PKGS"   # the requirements alone do not make it complete
+check "validate-phase04: not installed"             validated ✗
+check "validate-phase04 changes nothing"            test -e "$MANAGER/snapshots/one.json" -a -z "$(aside)"
+rm -f "$PKGS"
 run_phase04
 [ "$RC" = 0 ] || echo "$OUT"
 check "exits 0"                                     test "$RC" = 0
@@ -379,6 +409,25 @@ mkdir -p "$MANAGER/.git"
 run_phase04
 check "says it is installed"                        out_has "✓ ComfyUI Manager installed"
 check "a fresh clone is in place"                   test -e "$MANAGER/__init__.py"
+
+# Each of these alone makes a folder unfinished, the requirements being met.
+for broken in "no __init__.py" "no requirements.txt" "a .git that is a file"; do
+    echo "deploy-phase04.sh: $broken"
+    interrupted
+    : > "$MANAGER/.git/index"
+    : > "$PKGS"
+    case $broken in
+        "no __init__.py")        rm "$MANAGER/__init__.py" ;;
+        "no requirements.txt")   rm "$MANAGER/requirements.txt" ;;
+        "a .git that is a file") rm -r "$MANAGER/.git"; echo "gitdir: ../gone" > "$MANAGER/.git" ;;
+    esac
+    run_phase04
+    [ "$RC" = 0 ] || echo "$OUT"
+    check "is not taken for installed"              out_lacks "already installed"
+    check "says it is installed afterwards"         out_has "✓ ComfyUI Manager installed"
+    check "a whole clone is in place"               test -f "$MANAGER/__init__.py" -a -f "$MANAGER/requirements.txt" -a -f "$MANAGER/.git/index"
+    check "what the old folder held is kept"        test "$(cat "$(aside)/snapshots/one.json")" = mine
+done
 
 echo "deploy-phase04.sh: ComfyUI does not come back"
 rm -rf "$MANAGER" "$PKGS"

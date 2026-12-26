@@ -214,6 +214,16 @@ warning_phase 6 7
 deploy --from 4 --to 6 --keep-going
 expect_run "...next to a failed phase: both are reported" 1 "4 5 6" 'Failed: Phase 6'
 expect_run "...the warning too" 1 "4 5 6" '^  Phase 4: ⚠ and another$'
+# no temporary file for the warnings: the phases run all the same, and the summary
+# does not claim there were none
+printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/run-bin/mktemp"
+chmod +x "$WORK/run-bin/mktemp"
+warning_phase 6 0
+deploy --from 4 --to 6
+expect_run "mktemp fails: the phases still run, exit 0" 0 "4 5 6" 'their warnings were not collected'
+expect_run "...the warning is still in the output" 0 "4 5 6" '^⚠ and another$'
+check_lacks "...and no success is claimed" 'All phases completed successfully'
+rm "$WORK/run-bin/mktemp"
 # run on its own, a phase script prints the warning and keeps its exit status
 if OUT=$(env -u DEPLOY_WARNINGS_FILE bash "$(phase_script 4)" 2>&1) && grep -q 'did not start' <<<"$OUT"; then
     pass "a phase run directly prints its warning and exits 0"

@@ -35,6 +35,8 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"
 # shellcheck source=lib/env-file.sh
 source "$REPO_ROOT/scripts/lib/env-file.sh"      # env_file_complete
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 
 echo "=== Phase 03: Text Inference Deploy ==="
 echo ""
@@ -235,7 +237,7 @@ for c in vllm-4gpu vllm-embed; do
         # Never recreate it here (a restart reloads the model: minutes of
         # downtime), but do not stay silent when it no longer matches the repo.
         if compose_config_drifted "$c" "$REPO_ROOT/docker/compose.inference.yml" "$c"; then
-            echo "  WARNING: $c was created from an older compose config than the one in this repo" >&2
+            phase_warning "  WARNING: $c was created from an older compose config than the one in this repo" >&2
             echo "           (service definition or .env changed) and is still running that old config." >&2
             echo "           To apply it at a quiet moment (recreates it and reloads the model):" >&2
             echo "             docker compose -f docker/compose.inference.yml up -d $c" >&2

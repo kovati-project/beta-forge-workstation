@@ -36,6 +36,8 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # container_running
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
+# shellcheck source=lib/comfyui-manager.sh
+source "$REPO_ROOT/scripts/lib/comfyui-manager.sh"  # manager_complete, MANAGER_UNFINISHED
 COMFYUI_TIMEOUT="${PHASE04_COMFYUI_TIMEOUT:-300}"
 REMBG_TIMEOUT="${PHASE04_REMBG_TIMEOUT:-180}"
 
@@ -84,20 +86,10 @@ fi
 # exit. It still must not end in "Deploy complete".
 MANAGER_FAILED=false
 echo "[3/3] Installing ComfyUI Manager..."
-# custom_nodes is a volume, but pip installs into the container, which a loadout
-# switch or Stop removes: neither the folder nor a marker in it says that the
-# Manager works. git writes .git/index after the checkout, so a clone without it
-# was interrupted. --no-index: a complete install is confirmed without a network.
-# shellcheck disable=SC2016  # $d is expanded in the container
-MANAGER_UNFINISHED='d=ComfyUI-Manager; [ ! -f $d/__init__.py ] || [ ! -f $d/requirements.txt ] || { [ -e $d/.git ] && [ ! -f $d/.git/index ]; }'
 if ! container_running comfyui; then
     echo "  -  Skipped: ComfyUI is not running. It starts with the image-studio loadout; activate it"
     echo "     (UI, or: curl -X POST http://localhost:8800/activate/image-studio) and run this script again."
-elif docker exec comfyui bash -c "
-        cd /opt/ComfyUI/custom_nodes || exit 1
-        unfinished() { $MANAGER_UNFINISHED; }
-        ! unfinished && pip install -q --no-index -r ComfyUI-Manager/requirements.txt
-    " > /dev/null 2>&1; then
+elif manager_complete; then
     echo "  ✓ ComfyUI Manager already installed"
 else
     # An unfinished folder is moved aside, never deleted: it may hold settings or

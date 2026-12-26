@@ -18,7 +18,8 @@
 # Exit: 0 every phase in the range ran (and passed --validate), 1 bad arguments or
 #       pre-flight, a phase failed or failed validation, or a phase was skipped or
 #       not validated because its script is missing. Phase 14 has no validation script.
-#       A phase that carried on after a failed step is listed with its warning; still 0.
+#       What a phase noted as a failed step or as left for you to do is repeated in the
+#       summary (still 0). Not every warning is: read the phases' output too.
 
 set -euo pipefail
 
@@ -72,7 +73,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run)    DRY_RUN=true;    shift ;;
         --keep-going) KEEP_GOING=true; shift ;;
         --help|-h)
-            sed -n '3,22p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -178,9 +179,13 @@ fi
 
 # Phase scripts note here what they carried on from (lib/phase-warnings.sh).
 if [[ "$DRY_RUN" == false ]]; then
-    DEPLOY_WARNINGS_FILE=$(mktemp)
+    if DEPLOY_WARNINGS_FILE=$(mktemp); then
+        trap 'rm -f "$DEPLOY_WARNINGS_FILE"' EXIT
+    else
+        warn "mktemp failed: the summary will not repeat the phases' warnings"
+        DEPLOY_WARNINGS_FILE=/dev/null
+    fi
     export DEPLOY_WARNINGS_FILE
-    trap 'rm -f "$DEPLOY_WARNINGS_FILE"' EXIT
 fi
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
@@ -279,7 +284,9 @@ echo -e "${BLUE}━━━ Deployment Summary ━━━${NC}"
 echo ""
 
 if [[ ${#FAILED_PHASES[@]} -eq 0 && ${#SKIPPED_PHASES[@]} -eq 0 && ${#VALIDATION_FAILED[@]} -eq 0 && ${#NOT_VALIDATED[@]} -eq 0 ]]; then
-    if [[ ${#PHASE_WARNINGS[@]} -eq 0 ]]; then
+    if [[ "${DEPLOY_WARNINGS_FILE:-}" == /dev/null ]]; then
+        echo -e "${YELLOW}⚠ All phases completed; their warnings were not collected, read the output above${NC}"
+    elif [[ ${#PHASE_WARNINGS[@]} -eq 0 ]]; then
         echo -e "${GREEN}✓ All phases completed successfully${NC}"
     else
         echo -e "${YELLOW}⚠ All phases completed, some with warnings${NC}"

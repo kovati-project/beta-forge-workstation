@@ -63,7 +63,7 @@ for _dir in /data/authentik/media /data/authentik/custom-templates; do
     if [ -z "$_entry" ]; then
         sudo chown 1000:1000 "$_dir"
     elif [ "$(sudo stat -L -c %u "$_dir")" != 1000 ]; then
-        warn "$_dir has files and is not owned by uid 1000 (Authentik); owner left as is. See docs/troubleshooting-runbook.md, \"Authentik cannot save uploads or read custom templates\"."
+        phase_warning "WARNING: $_dir has files and is not owned by uid 1000 (Authentik); owner left as is. See docs/troubleshooting-runbook.md, \"Authentik cannot save uploads or read custom templates\"."
     fi
 done
 echo "✓ Authentik directories created"
@@ -311,3 +311,5 @@ echo "    Services that need elevated privileges (Loadout, OpenHands, cAdvisor)"
 echo "    should have explicit comments in compose files explaining why."
 echo ""
 print_database_notes
+[[ ${#MANUAL[@]} -eq 0 ]] \
+    || phase_warning "WARNING: not recreated, update by hand (see the phase's output): ${MANUAL[*]%%:*}"

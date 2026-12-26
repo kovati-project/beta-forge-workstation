@@ -94,6 +94,9 @@ mkdir -p "$STUB"
 #                           compose file basenames
 #   STUB_DOCKER_LOG=file    every call appended as "docker <args>"
 #   STUB_PS="a b"           running containers (`docker ps --format '{{.Names}}'`)
+#   STUB_FAIL_UP="f ..."    like STUB_FAIL_DOWN, for `up`
+#   STUB_FAIL_RELOAD=1      `caddy reload` inside the container exits 1
+#   STUB_DRIFT=1            containers were created from another compose config
 cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_DOCKER_LOG"
@@ -106,6 +109,13 @@ case "$1" in
       case "$a" in down|up|pull|config) verb=$a ;; esac
       prev=$a
     done
+    if [ "$verb" = config ] && [[ " $* " == *" --hash "* ]]; then
+      [ -z "${STUB_DRIFT:-}" ] || echo "${!#} new"
+      exit 0
+    fi
+    if [ "$verb" = up ] && [[ " ${STUB_FAIL_UP:-} " == *" $file "* ]]; then
+      echo "stub: compose up failed for $file" >&2; exit 1
+    fi
     if [ "$verb" = config ]; then
       # `config --services`: services of the file; those behind `profiles:` only
       # when --profile '*' was given.
@@ -136,6 +146,7 @@ case "$1" in
   inspect)
     # the health probe of lib/databases.sh: the databases and redis are healthy
     case "$*" in *State.Restarting*) echo "healthy true false t0"; exit 0 ;; esac
+    case "$*" in *config-hash*) [ -z "${STUB_DRIFT:-}" ] || { echo old; exit 0; } ;; esac
     # STUB_ORPHANS="name:project:running ..." (running = true|false)
     name="" fmt=""
     for a in "${@:2}"; do case "$a" in --format|-*) ;; *Labels*|*State.Running*|*Config.Image*) ;; *) name=$a ;; esac; done
@@ -149,6 +160,7 @@ case "$1" in
     done
     exit 1 ;;
   ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
+  exec) [[ -z "${STUB_FAIL_RELOAD:-}" || "$*" != "exec caddy caddy reload"* ]] || exit 1 ;;
   images) for i in ${STUB_DANGLING:-}; do echo "$i"; done ;;
   *) exit 0 ;;
 esac
@@ -987,6 +999,19 @@ check "foreign running caddy: the refusal is shown"          err_has 'REFUSING t
 check "foreign running caddy: the phase says Caddy was not started" out_has 'Caddy not \(re\)started'
 check "foreign running caddy: caddy is not brought up"       bash -c '! grep -q "compose.caddy.yml up" "$STUB_DOCKER_LOG"'
 check "foreign running caddy: Authentik was already started" log_has 'compose.auth.yml up -d'
+w13="$WORK/warnings13b"
+rm -f "$w13"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_FAIL_UP=compose.caddy.yml DEPLOY_WARNINGS_FILE="$w13"
+check "Caddy does not start: the phase still exits 0"        rc_is 0
+check "Caddy does not start: noted for deploy-all.sh"        grep -q "Caddy failed to start" "$w13"
+rm -f "$w13"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_PS="$STUB_PS caddy" STUB_FAIL_RELOAD=1 DEPLOY_WARNINGS_FILE="$w13"
+check "Caddy reload fails: the phase still exits 0"          rc_is 0
+check "Caddy reload fails: noted for deploy-all.sh"          grep -q "Caddy reload failed" "$w13"
+rm -f "$w13"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_DRIFT=1 STUB_ORPHANS="authentik-postgres:ai-auth-stack:true" DEPLOY_WARNINGS_FILE="$w13"
+check "a database left as it was: exits 0"                   rc_is 0
+check "a database left as it was: noted for deploy-all.sh"   grep -q "update by hand.*: authentik-postgres$" "$w13"
 run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_PS="authentik authentik-postgres authentik-redis"
 check "authentik-worker not running: the phase fails (#291)" rc_nonzero
 check "authentik-worker not running: it is named"            out_has 'authentik-worker not running'
@@ -2058,6 +2083,13 @@ ph deploy-phase12.sh STUB_SLOW=2
 check "phase12: Piper slow to start: waits, exits 0"         rc_is 0
 ph deploy-phase12.sh STUB_DOWN=9099
 check "phase12: Whisper absent: still exits 0"               rc_is 0
+rm -f "$WORK/warnings12"
+ph deploy-phase12.sh STUB_DOWN="8002 3000 9099" DEPLOY_WARNINGS_FILE="$WORK/warnings12"
+check "phase12: prerequisites missing: exits 0"              rc_is 0
+for w in 'vllm-4gpu not answering' 'Open WebUI not answering' 'Whisper model not found'; do
+    check "phase12: noted for deploy-all.sh: $w"             grep -q "$w" "$WORK/warnings12"
+done
+check "phase12: Whisper STT not running is not noted"        bash -c '! grep -q "Whisper STT" "$0"' "$WORK/warnings12"
 ph deploy-phase12.sh STUB_DOWN=5000
 check "phase12: Piper down: fails"                           rc_nonzero
 check "phase12: Piper down: names it"                        err_has 'Phase 12 FAILED: Piper is not serving'
@@ -2068,6 +2100,10 @@ check "phase03: exits 0"                                     rc_is 0
 check "phase03: no pip3 into the system Python"              bash -c '! grep -q "pip3 install" "$WORK/out"'
 check "phase03: points pair A at the model it downloaded"    out_has 'ln -sfn qwen3.8-27b-fp8 .*/models/vllm/current'
 check "phase03: no manual download (it needs the venv)"      bash -c '! grep -q "huggingface-cli" "$WORK/out"'
+rm -f "$WORK/warnings03"
+ph deploy-phase03.sh STUB_PS=vllm-4gpu STUB_DRIFT=1 DEPLOY_WARNINGS_FILE="$WORK/warnings03"
+check "phase03: older config still running: exits 0"         rc_is 0
+check "phase03: older config still running: noted for deploy-all.sh" grep -q "vllm-4gpu was created from an older compose config" "$WORK/warnings03"
 
 # Which model phase 03 uses, and whether it is complete. huggingface-cli stub: logs the
 # call, then puts the files of $HF_GIVES in the model folder.
