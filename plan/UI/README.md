@@ -13,12 +13,12 @@ specs describe item by item, so the total counts some items more than once.
 
 | File | Built | Changed | Not built | Unclear |
 |---|---|---|---|---|
-| `plan/UI/ui-design-brief.md` | 45 | 22 | 15 | 0 |
+| `plan/UI/ui-design-brief.md` | 44 | 23 | 15 | 0 |
 | `plan/UI/Steps/00-master-spec.md` | 66 | 25 | 3 | 0 |
 | `plan/UI/Steps/01-frontend-shell.md` | 37 | 11 | 1 | 0 |
-| `plan/UI/Steps/02-dashboard.md` | 39 | 10 | 0 | 0 |
+| `plan/UI/Steps/02-dashboard.md` | 38 | 11 | 0 | 0 |
 | `plan/UI/Steps/03-loadout-manager.md` | 22 | 13 | 3 | 0 |
-| `plan/UI/Steps/04-tools-panel.md` | 32 | 15 | 4 | 0 |
+| `plan/UI/Steps/04-tools-panel.md` | 31 | 16 | 4 | 0 |
 | `plan/UI/Steps/05-training-workflows.md` | 15 | 8 | 13 | 0 |
 | `plan/UI/Steps/06-resources-panel.md` | 14 | 13 | 20 | 0 |
 | `plan/UI/Steps/07-expose-panel.md` | 20 | 8 | 4 | 0 |
@@ -27,7 +27,7 @@ specs describe item by item, so the total counts some items more than once.
 | `plan/UI/Steps/10-backend-api.md` | 12 | 17 | 6 | 0 |
 | `plan/UI/Steps/11-firstboot-wizard.md` | 21 | 15 | 2 | 0 |
 | `plan/UI/Steps/12-distro-productization.md` | 6 | 13 | 24 | 0 |
-| **Total** | 382 | 199 | 111 | 0 |
+| **Total** | 379 | 202 | 111 | 0 |
 
 In short:
 
@@ -45,7 +45,7 @@ In short:
   `MISSING` in `loadout-manager/tests/test_ui_api_contract.py`; and the Tools
   "Managed by loadout" lock, which reads a `managed_by_loadout` field that
   `GET /api/services` does not send (#705).
-- **The activity feed** gets none of the events the Dashboard plan lists: training and
+- **The activity feed** gets few of the events the Dashboard plan lists: training and
   backups log nothing, and a loadout switch is logged only when services were skipped
   or the assistant proposed it.
 

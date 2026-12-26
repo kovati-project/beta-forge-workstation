@@ -11,7 +11,7 @@ Compared with `ui/src/pages/Tools.jsx`, `ui/src/components/ServiceGroup.jsx`, `u
 | 1. Purpose | 4 | 1 | 0 | 0 |
 | 2. Layout | 1 | 1 | 0 | 0 |
 | 3. Accordion Groups | 7 | 4 | 0 | 0 |
-| 4. Service Card (Collapsed) | 8 | 1 | 0 | 0 |
+| 4. Service Card (Collapsed) | 7 | 2 | 0 | 0 |
 | 5. Loadout Dependency Warning | 0 | 2 | 0 | 0 |
 | 6. Service Card (Expanded) | 3 | 1 | 4 | 0 |
 | 7. Toggle Behavior | 2 | 1 | 0 | 0 |
@@ -19,7 +19,7 @@ Compared with `ui/src/pages/Tools.jsx`, `ui/src/components/ServiceGroup.jsx`, `u
 | 9. Service Data Schema | 0 | 1 | 0 | 0 |
 | 10. API Dependencies | 3 | 2 | 0 | 0 |
 | 11. Performance | 3 | 0 | 0 | 0 |
-| **Total** | 32 | 15 | 4 | 0 |
+| **Total** | 31 | 16 | 4 | 0 |
 
 Not built: per-container CPU and memory on the expanded card (#20, closed without a fix), log level colours, and the "View full logs" link to Monitor (no issue). Worth noting: the "managed by loadout" lock is in the UI but the API never sends the `managed_by_loadout` field it reads, so it never shows (#705).
 
@@ -99,7 +99,7 @@ One row per service. `display: flex; align-items: center; gap: 10px;`
 | Service name | 11px, font-weight 500, `--text`, flex:1, min-width 0, truncate **[Built]** |
 | Port badge | `:8000` — 9px, `--text3`, background `--surface3`, padding 1px 6px **[Built]** |
 | GPU tags | `Tag variant="cyan"` per GPU, e.g. `GPU0`, `GPU3` — only for GPU-consuming services **[Built]** |
-| Status tag | `Tag` — green "running", amber "starting/degraded", red "error/stopped", gray "disabled" **[Built]**, with a status detail and SYSTEM, BATCH, LOGS ONLY and OPTED OUT badges |
+| Status tag | `Tag` — green "running", amber "starting/degraded", red "error/stopped", gray "disabled" **[Changed]** a stopped service is gray, not red (`ui/src/utils/statusColor.js`); the tag also has a status detail and SYSTEM, BATCH, LOGS ONLY and OPTED OUT badges |
 | Open button | `Btn variant="gray" size="sm"` → `window.open(serviceUrl, '_blank')` **[Built]** |
 | Toggle | `Toggle` component — start/stop container **[Built]** |
 | Expand chevron | `▸` / `▾` — toggles detail view **[Built]** |

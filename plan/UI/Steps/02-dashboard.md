@@ -13,12 +13,12 @@ Compared with `ui/src/pages/Dashboard.jsx`, the components it renders, the polli
 | 3. GPU Status Row | 8 | 3 | 0 | 0 |
 | 4. Active Loadout Banner | 6 | 2 | 0 | 0 |
 | 5. System Metrics Panel | 4 | 1 | 0 | 0 |
-| 6. Service Health Grid | 3 | 1 | 0 | 0 |
+| 6. Service Health Grid | 2 | 2 | 0 | 0 |
 | 7. Activity Feed | 2 | 2 | 0 | 0 |
 | 8. API Dependencies | 5 | 0 | 0 | 0 |
 | 9. Empty / Error States | 3 | 0 | 0 | 0 |
 | 10. Performance Notes | 3 | 0 | 0 | 0 |
-| **Total** | 39 | 10 | 0 | 0 |
+| **Total** | 38 | 11 | 0 | 0 |
 
 Not built as a UI element: nothing. But the activity feed does not get the events the plan lists: the API logs `loadout`, `model`, `service`, `alert` and `alert_notify` events; a normal loadout switch is logged only when services were skipped or the assistant proposed it, and training runs and backups log nothing (no issue). Smaller changes: the feed's tag colours never match an event type, the active loadout banner has no NVLink tag, description or VRAM figure, an idle GPU gets no gray tag, the temperature colours differ, system metrics come from psutil, and the health tiles have their own order.
 
@@ -181,7 +181,7 @@ A CSS grid of small service tiles: `grid-template-columns: repeat(auto-fill, min
   :8000         ← port (9px --text3)
 ```
 
-**Dot colors:** green = running/healthy, amber = degraded/starting, red = stopped/error, gray = disabled **[Built]**; gray also marks a service opted out with `DISABLED_SERVICES`
+**Dot colors:** green = running/healthy, amber = degraded/starting, red = stopped/error, gray = disabled **[Changed]** a stopped service is gray, not red (`ui/src/utils/statusColor.js`); red is for error, dead and unhealthy, and gray also marks a service opted out with `DISABLED_SERVICES`
 
 **Clicking a tile** navigates to `/#/tools` and scrolls to that service's card. Implement via URL state: `/#/tools?focus=vllm-pair-a`. **[Built]** read in `ui/src/components/ServiceCard.jsx`
 

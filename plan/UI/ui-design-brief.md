@@ -12,7 +12,7 @@ This brief was turned into the step specs in `plan/UI/Steps/` (00 to 12), which 
 | 3. Service catalog | 7 | 2 | 0 | 0 | `plan/UI/Steps/04-tools-panel.md` |
 | 4. Loadout profiles and API | 1 | 2 | 0 | 0 | `plan/UI/Steps/03-loadout-manager.md` |
 | 5.1 Navigation | 0 | 1 | 0 | 0 | `plan/UI/Steps/01-frontend-shell.md` |
-| 5.2 Dashboard | 4 | 0 | 0 | 0 | `plan/UI/Steps/02-dashboard.md` |
+| 5.2 Dashboard | 3 | 1 | 0 | 0 | `plan/UI/Steps/02-dashboard.md` |
 | 5.3 Loadout switcher | 3 | 0 | 2 | 0 | `plan/UI/Steps/03-loadout-manager.md` |
 | 5.4 Tools | 2 | 1 | 1 | 0 | `plan/UI/Steps/04-tools-panel.md` |
 | 5.5 Training | 2 | 1 | 3 | 0 | `plan/UI/Steps/05-training-workflows.md` |
@@ -24,7 +24,7 @@ This brief was turned into the step specs in `plan/UI/Steps/` (00 to 12), which 
 | 7. Distro target | 1 | 3 | 2 | 0 | `plan/UI/Steps/11-firstboot-wizard.md`, `plan/UI/Steps/12-distro-productization.md` |
 | 8. Design constraints | 3 | 2 | 0 | 0 | `plan/UI/Steps/01-frontend-shell.md` |
 | 10. Open questions | 4 | 1 | 0 | 0 | |
-| **Total** | 45 | 22 | 15 | 0 | |
+| **Total** | 44 | 23 | 15 | 0 | |
 
 Not built, with no issue unless named:
 
@@ -305,7 +305,7 @@ The landing view. Operator opens the UI and immediately sees system state.
 - Each tile: service name + colored dot (green = healthy, amber = degraded, red = down, gray = disabled/stopped)
 - Clicking a tile opens the Tools panel pre-scrolled to that service
 
-**Recent Activity Feed** (right column): **[Built]** `ui/src/components/ActivityFeed.jsx`
+**Recent Activity Feed** (right column): **[Changed]** `ui/src/components/ActivityFeed.jsx` shows `GET /api/activity`, but training and backups log no events, and a switch is logged only when services were skipped or the assistant proposed it.
 - Last 10 events: profile switches, training job completions, service restarts, backup runs
 - Timestamp + brief description
 

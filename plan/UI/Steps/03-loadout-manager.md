@@ -70,7 +70,7 @@ Each GPU box (`80×56px` SVG rect):
 - **VRAM text**: `{used}/{total} GB` — 9px, `--text2`
 - **Utilization + Temp**: `{util}% · {temp}°C` — 8px, `--text3`
 
-### Color States **[Built]** as CSS classes in `ui/src/components/NVLinkTopology.css` (#354); idle means under 5 GiB used (`ui/src/components/NVLinkTopology.jsx`), not under 5%
+### Color States **[Built]** as CSS classes in `ui/src/components/NVLinkTopology.css` (#354); a GPU box is idle under 5 GiB used (`ui/src/components/NVLinkTopology.jsx`), not under 5%, and a bridge line goes active above 1 GiB
 
 | State | Box Fill | Box Stroke | Bridge Line |
 |-------|----------|------------|-------------|
