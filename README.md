@@ -300,8 +300,15 @@ Caddy's `caddy-config` volume (`ai-caddy_caddy-config`, only Caddy's `autosave.j
 writes again at every start) is optional: a missing volume, or only stale copies, is `SKIPPED`.
 Its certificates and local CA are in `/data/caddy`, archived as `caddy`. JupyterLab's notebooks
 (`/data/notebooks`) are archived as `notebooks`; a host that has no such directory skips them.
-`/data/datasets` is deliberately **not** backed up yet (it can be large; the decision is open),
-so keep your own copy of datasets you cannot fetch again. `/data/configs` is no longer read:
+`/data/datasets` is **not** backed up by default (it can be large): each `all` run lists it as
+`SKIPPED datasets` with how to turn it on. Set `BACKUP_INCLUDE_DATASETS=true` in `docker/.env`
+(`true`/`false`; any other value marks the run FAILED) and `all` also writes `datasets.tar.gz`, after
+everything else; `bash scripts/backup.sh datasets` archives it alone whatever the setting.
+`volumes`, `configs` and `models` never include it. The archive is a full gzip copy with nothing
+excluded, pruned after 30 days like every run and copied to MinIO like the other archives, so plan
+for up to 30 copies under `/data/backups` plus as many in MinIO; `BACKUP_MIN_FREE_GB` (default 20)
+is only checked before the run starts and does not estimate the dataset size. Its restore command
+is in the run's `MANIFEST.txt`. `/data/configs` is no longer read:
 nothing writes there (training configs live in the repository's `configs/`, which is archived
 as `project-configs`).
 
