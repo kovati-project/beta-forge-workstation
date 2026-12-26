@@ -325,7 +325,11 @@ async def _recreate_and_verify(entry: Dict, previous_status: str,
     doing, done = ("Restarting", "restarted") if database else ("Recreating", "recreated")
     if rc != 0:
         logger.error("%s %s failed (exit %s): %s", doing, label, rc, secrets_api.log_tail(out))
-        log_event("service", f"{doing.lower()} {label} failed (exit {rc})")
+        if rc == 124:
+            # _run stopped the CLI, but docker may still finish the operation.
+            log_event("service", f"{doing.lower()} {label} timed out and may still complete")
+        else:
+            log_event("service", f"{doing.lower()} {label} failed (exit {rc})")
         raise HTTPException(status_code=502,
                             detail=f"{doing} {label} failed (exit {rc}); see the loadout-manager log")
     try:
