@@ -56,6 +56,16 @@ describe('Step 7: starting the chosen loadout', () => {
     expect(t.posts()).toHaveLength(1);
   });
 
+  it('says so when the loadout starts without a model', async () => {
+    const message = "Switching to 'x'. Warning: vllm-4gpu has no model to load";
+    const t = await step7({
+      'GET /status': () => status({ active_profile: null }),
+      [`POST ${ACTIVATE}`]: () => ({ message, status: 'switching', skipped_services: [], model_warnings: ['x'] }),
+    });
+    await click(t.api, t.start());
+    expect(document.body.textContent).toContain(message);
+  });
+
   it('asks when the status cannot be read', async () => {
     let failing = false;
     const t = await step7({ 'GET /status': () => (failing ? reply(500, { detail: 'boom' }) : status()) });

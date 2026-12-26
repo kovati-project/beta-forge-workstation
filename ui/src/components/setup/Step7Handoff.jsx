@@ -24,7 +24,7 @@ function LoadoutHandoff({ profile }) {
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState(null);
   const startingRef = useRef(false);   // two clicks in one tick both see old state
-  const { confirm } = useDialogs();
+  const { confirm, notify } = useDialogs();
 
   const refresh = usePoll(async ({ active, signal }) => {
     try {
@@ -54,7 +54,9 @@ function LoadoutHandoff({ profile }) {
             : 'The stack status could not be read. A switch stops the services of the active loadout first.',
           confirmLabel: 'Switch',
         }))) return;
-        await setupAPI.activateProfile(profile);
+        const started = await setupAPI.activateProfile(profile);
+        // On a new host the model slots may still be empty.
+        if (started?.model_warnings?.length) notify(started.message, { kind: 'warning' });
       }
       await refresh();
     } catch (err) {

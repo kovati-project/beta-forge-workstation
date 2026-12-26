@@ -6,6 +6,7 @@ import copy
 import os
 import re
 import shutil
+import stat
 import threading
 from threading import Event, Lock
 from pathlib import Path
@@ -396,6 +397,43 @@ def _is_partial(d: Path) -> bool:
         return (d / DOWNLOADING_MARKER).exists()
     except OSError:
         return False
+
+
+def slot_warnings(services: List[str]) -> List[str]:
+    """Why vLLM services among `services` would find no model to load: one line per
+    service whose slot link does not lead to a finished model directory. A loadout
+    is started anyway (the switch reports success once the container runs, and
+    vLLM then exits and restarts), so this is said beforehand.
+
+    What cannot be read is unknown, not missing: no warning. Never raises."""
+    try:
+        if not VLLM_MODEL_DIR.is_dir():
+            return []
+    except OSError:
+        return []
+    warnings = []
+    for slot, service in SLOT_TO_SERVICE.items():
+        if service not in services:
+            continue
+        link = VLLM_MODEL_DIR / VLLM_SLOTS[slot]
+        try:
+            if not stat.S_ISDIR(os.stat(link).st_mode):
+                why = "is not a directory"
+            elif _is_partial(link):
+                why = "points to an incomplete download"
+            else:
+                continue
+        except FileNotFoundError:
+            why = ("points to a directory that does not exist" if link.is_symlink()
+                   else "does not exist")
+        except OSError as e:
+            warn_occasionally(logger, "Cannot check the vLLM %s slot (%s)", slot,
+                              type(e).__name__)
+            continue
+        warnings.append(f"{service} has no model to load: the slot link "
+                        f"'{VLLM_SLOTS[slot]}' {why}. Set slot {slot} under "
+                        f"Resources > Models")
+    return warnings
 
 
 def _marker_repo_id(d: Path) -> Optional[str]:
