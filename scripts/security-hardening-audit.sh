@@ -89,7 +89,8 @@ scan_hardcoded_secrets() {
             v = tolower(v)
             return v == "" || v ~ /^</ || v ~ /^@[a-z0-9_]+@$/ || v ~ /^empty(;empty)*;?$/ \
                 || v ~ /^(replace|change[-_]this|your[-_])/ \
-                || v ~ /^(0|1|true|false|null|none|local-llm|\.\.\.|\*\*\*)$/
+                || v ~ /^(0|1|true|false|null|none|local-llm|\.\.\.|\*\*\*)$/ \
+                || v ~ /^enable_community_sharing=unset-[a-z_]+$/ # compose.webui.yml, SSO not set
         }
         # Whether a key of this name holds a secret.
         function secret_name(n) {
