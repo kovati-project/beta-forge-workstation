@@ -8,6 +8,7 @@ import { LiveStatus } from './LiveStatus';
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
 import './AlertHistorySection.css';
+import './StackedAlerts.css';
 
 export const ALERT_HISTORY_POLL_MS = 30000;
 
@@ -65,39 +66,40 @@ export function AlertHistorySection() {
 function HistoryTable({ alerts, readAt }) {
   return (
     <div className="alert-history-section">
-      <table className="alerts-table">
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Severity</th>
-            <th>Fired</th>
-            <th>Duration</th>
-            <th>Description</th>
+      {/* The roles are explicit for the stacked layout on phones (StackedAlerts.css). */}
+      <table className="alerts-table stacked-alerts" role="table">
+        <thead role="rowgroup">
+          <tr role="row">
+            <th role="columnheader">Name</th>
+            <th role="columnheader">Severity</th>
+            <th role="columnheader">Fired</th>
+            <th role="columnheader">Duration</th>
+            <th role="columnheader">Description</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {alerts.length === 0 ? (
-            <tr>
-              <td colSpan="5" className="empty">
+            <tr role="row">
+              <td role="cell" colSpan="5" className="empty">
                 No alerts (last 7 days)
               </td>
             </tr>
           ) : (
             alerts.map((alert, idx) => (
-              <tr key={alert.id ?? idx}>
-                <td className="alert-name">{alert.name}</td>
-                <td>
+              <tr role="row" key={alert.id ?? idx}>
+                <td role="cell" className="alert-name stacked-title">{alert.name}</td>
+                <td role="cell" className="stacked-badge">
                   <Tag variant={severityVariant(alert.severity)}>{alert.severity?.toUpperCase()}</Tag>
                 </td>
-                <td className="timestamp">{localTime(alert.fired_at)}</td>
-                <td className="duration">
+                <td role="cell" className="timestamp" data-label="Fired">{localTime(alert.fired_at)}</td>
+                <td role="cell" className="duration" data-label="Duration">
                   {durationText(alert, readAt)}
                   {/* A missed "resolved" leaves a record firing; this says how old the news is. */}
                   {alert.status === 'firing' && (
                     <div className="last-seen">Last seen {localTime(alert.last_seen)}</div>
                   )}
                 </td>
-                <td className="description">{alert.description}</td>
+                <td role="cell" className="description">{alert.description}</td>
               </tr>
             ))
           )}
