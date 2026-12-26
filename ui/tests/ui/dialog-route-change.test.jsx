@@ -555,9 +555,9 @@ describe('a confirmed action still running when the user leaves', () => {
 
 // A page opened while a backup runs follows it too, on a tab or view of its own.
 describe('a backup followed from a second page', () => {
-  async function leftOnce(to = '/operations') {
-    const run = held(sse(['✗ Backup failed: disk full']));
-    const follow = held(sse(['✗ Backup failed: disk full']));
+  async function leftOnce(to = '/operations', followed = sse(['✗ Backup failed: disk full']), result = '✗ Backup failed: disk full') {
+    const run = held(sse([result]));
+    const follow = held(followed);
     let job = null;
     const view = await renderPage('/settings', {
       overrides: {
@@ -606,6 +606,16 @@ describe('a backup followed from a second page', () => {
     expect(button(/Backup/)).toBeTruthy();
     await run.release(api);
     expect(notices()).toEqual(['Backup failed: disk full']);
+  });
+
+  it('is reported by a notice when the other page could not follow the run', async () => {
+    const { api, run, follow } = await leftOnce('/operations', error(500, 'boom'), '✗ disk full');
+    await click(api, screen.getByRole('tab', { name: 'Maintenance' }), { held: 2 });
+    await follow.release(api, { held: 1 });
+    expect(screen.getByRole('alert').textContent).toContain('Backup not started: boom');
+    await run.release(api);
+
+    expect(notices()).toEqual(['Backup: disk full']);
   });
 
   it('that nobody here asked for is not reported after leaving', async () => {
