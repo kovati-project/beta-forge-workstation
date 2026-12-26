@@ -125,6 +125,7 @@ VLLM_METRICS = {
     "vllm:generation_tokens_total",
     "vllm:time_to_first_token_seconds_bucket",
     "vllm:e2e_request_latency_seconds_bucket",
+    "vllm:request_queue_time_seconds_bucket",
     "vllm:kv_cache_usage_perc",
     "vllm:gpu_cache_usage_perc",
 }

@@ -28,8 +28,8 @@ Not collected:
 Grafana's **vLLM** dashboard (Kovati folder,
 `configs/grafana/provisioning/dashboards/json/vllm.json`) shows the request queue
 (running and waiting), prompt and generation tokens per second, time to first
-token and end-to-end latency (p50, p95, p99) and KV cache usage, filtered by
-instance and model. A server has data only while the loadout that owns it runs.
+token, end-to-end latency and queue time (p50, p95, p99) and KV cache usage,
+filtered by instance and model. A server has data only while the loadout that owns it runs.
 
 ## MinIO
 
