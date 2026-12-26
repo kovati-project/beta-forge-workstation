@@ -126,7 +126,9 @@ def test_unreadable_history_is_503_and_kept_while_alerts_go_on(alerts, caplog):
     live = alerts.client.get("/api/alerts").json()
     assert [(a["name"], a["source"]) for a in live] == [("new", "history")]
     assert alerts.path.is_dir() and not alerts.copy.exists()
-    assert len(_warnings(caplog, "api.alerts")) == 1
+    # once for the file, once for the partial list
+    assert len(_warnings(caplog, "api.alerts")) == 2
+    assert "older ones may be missing" in _warnings(caplog, "api.alerts")[1]
 
 
 DAMAGED = {
@@ -463,6 +465,25 @@ def test_no_read_again_during_a_switch_or_after_a_save(state_file):
     assert state_file.copy.read_text() == RECORDED
 
 
+def test_an_old_state_file_is_not_read_over_a_save_that_failed(state_file, monkeypatch):
+    state_file.path.write_text(RECORDED)
+    _fail_reads(monkeypatch, state_file.path, 1)
+    state_file.main.load_state()
+
+    def refuse(*_):
+        raise PermissionError(13, "denied")
+    with monkeypatch.context() as m:
+        m.setattr(os, "rename", refuse)
+        state_file.main.state["active_profile"] = "idle"
+        state_file.main.save_state()
+    state_file.main._retry_state_read()
+    assert state_file.main.state["active_profile"] == "idle"
+    assert state_file.path.read_text() == RECORDED
+    state_file.main.save_state()            # the next one that works keeps it
+    assert state_file.copy.read_text() == RECORDED
+    assert json.loads(state_file.path.read_text())["active_profile"] == "idle"
+
+
 @pytest.mark.anyio
 async def test_the_scheduler_loop_reads_the_state_file_again(state_file, lm, monkeypatch):
     state_file.path.write_text(RECORDED)
@@ -543,7 +564,7 @@ def _refused_routes(keys, content):
 def test_broken_key_file_is_unreadable_not_a_500(keys, content):
     keys.path.write_text(content)
     assert keys.mod.verify_api_key("nk_x") is None
-    assert keys.mod.key_count() == 0
+    assert keys.mod.key_count() is None
     _refused_routes(keys, content)
     with pytest.raises(Exception) as e:
         keys.mod.create_key("admin", only_if_empty=True)
@@ -589,3 +610,28 @@ def test_a_repaired_key_file_works_again_without_a_restart(keys):
     assert keys.client.get("/api/keys").status_code == 503
     keys.path.write_text("{}")
     assert keys.client.get("/api/keys").json() == {"keys": [], "count": 0}
+
+
+@pytest.mark.parametrize("content", ["{not json", '{"bad": 1}', None],
+                         ids=["unreadable", "no usable entry", "no file"])
+def test_startup_suggests_bootstrap_only_when_it_would_work(keys, caplog, monkeypatch, content):
+    from api import access
+    monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", "true")
+    if content is not None:
+        keys.path.write_text(content)
+    with caplog.at_level(logging.INFO, logger="api.access"):
+        access.log_startup_posture()
+    text = "\n".join(_warnings(caplog, "api.access"))
+    assert ("No API keys exist" in text and "keys/bootstrap" in text) == (content is None)
+    assert ("repair the file on the host" in text) == (content is not None)
+    assert "0 API key(s)" in caplog.text
+
+
+def test_startup_counts_the_keys_that_work_next_to_a_bad_entry(keys, caplog, monkeypatch):
+    from api import access
+    monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", "true")
+    keys.path.write_text('{"bad": 1, "good": {"hash": "abc"}}')
+    with caplog.at_level(logging.INFO, logger="api.access"):
+        access.log_startup_posture()
+    assert keys.mod.key_count() == 1 and "1 API key(s)" in caplog.text
+    assert "No API keys exist" not in caplog.text and "repair the file on" not in caplog.text
