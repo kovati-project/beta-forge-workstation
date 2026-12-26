@@ -977,7 +977,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
         # `docker inspect` answers for a stopped one too.
         created = await _running_image(container)
         if created is not None and created[0] != image_id:
-            state = "but runs" if is_running else "and is not running, with"
+            state = "but runs" if is_running else "and is not running, with" if rc == 0 else "with"
             raise HTTPException(
                 status_code=502,
                 detail=f"Rollback failed: {container} was recreated {state} image {created[0][:19]} "
@@ -991,8 +991,8 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                 problem = (f"{container} is running after the recreate, but its image could not be read "
                            f"back, so the rollback is NOT verified.")
             elif rc != 0 or created is None:
-                problem = (f"{container} was recreated, but docker did not confirm that it runs, or on "
-                           f"which image, so the rollback is NOT verified; see the loadout-manager log.")
+                unknown = "that it runs" if created else "that it runs on the previous image"
+                problem = (f"{container} was recreated, but docker did not confirm {unknown}, so the rollback is NOT verified; see the loadout-manager log.")
                 logger.error("rollback of %s not verified: compose ps exit %s, image %s", container, rc,
                              "unreadable" if created is None else "read")
             else:

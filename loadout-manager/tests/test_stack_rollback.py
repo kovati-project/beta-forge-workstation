@@ -264,6 +264,17 @@ def test_a_stopped_container_on_a_different_image_puts_the_tag_back(stack):
     assert _key() in _stored(stack)
 
 
+def test_a_different_image_is_not_called_stopped_when_the_status_is_unknown(stack):
+    _record(stack)
+    _labels(stack)
+    _tag_was_newer(stack)
+    stack.exec.on(_is("ps"), rc=1)
+    _runs(stack, image_id=NEW, ref="grafana/grafana:12.0")
+    message = _rollback(stack).json()["detail"]["message"]
+    assert "Rollback failed" in message and "pointed back" in message
+    assert "not running" not in message
+
+
 @pytest.mark.parametrize("service,project,compose_file,ref,verb,up", [
     # built on this host: an update pulls nothing for it
     ("minio", "ai-storage", "compose.storage.yml", "kovati/minio:1", "build", "minio"),
