@@ -144,6 +144,12 @@ def test_middleware_lets_lifespan_through_and_closes_websockets():
     assert sent == [{"type": "websocket.close", "code": 1008}] and calls == ["lifespan"]
 
 
+def test_middleware_passes_no_other_kind_of_request_on_without_the_token():
+    app, calls = _app()
+    sent = asyncio.run(_call(BearerAuthMiddleware(app, TOKEN), {"type": "something-new", "headers": []}))
+    assert sent == [] and calls == []
+
+
 def test_middleware_refuses_a_weak_token():
     for weak in ("", "short", "x" * (bearer_auth.MIN_TOKEN_LENGTH - 1)):
         with pytest.raises(ValueError):

@@ -14,7 +14,7 @@ export function HelpResources() {
         <div className="help-body">
           <p><strong>Installed</strong> shows the vLLM side of the workstation:</p>
           <ul>
-            <li><strong>Active slots</strong> — the model each vLLM server is set to, with a restart button</li>
+            <li><strong>Active slots</strong> — the model each vLLM server is set to, with a <strong>Restart Service</strong> button</li>
             <li><strong>Ready for vLLM</strong> — the Hugging Face format models in <span className="help-code">/data/models/vllm/</span>; load one into a slot from here</li>
             <li><strong>Local models</strong> — models and checkpoints found under <span className="help-code">/data/models/</span> and <span className="help-code">/data/checkpoints/</span>; a Hugging Face format folder can be registered for vLLM, which links it without copying</li>
           </ul>

@@ -6,7 +6,7 @@
 # and counts the links that are up. An up link prints "Link N: 14.062 GB/s",
 # a down one "Link N: <inactive>"; the word "Active" does not appear on the
 # 4x RTX A5500 workstation (a line that says "Active" still counts, for other
-# driver formats). Same parse as configs/drivers/verify-drivers.sh.
+# driver formats). configs/drivers/verify-drivers.sh check [5] runs this script.
 #
 # This only reads link state. For the measured bandwidth of each NVLink pair,
 # run /opt/scripts/validate-nvlink.py (installed by deploy-phase02.sh step 7).

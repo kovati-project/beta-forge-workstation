@@ -1,0 +1,26 @@
+# Coverage of the MCP servers' Python code, as run by the unit tests of
+# .github/workflows/mcp-code-exec.yml. From the repository root, with
+# requirements-ci.txt installed (the workflow lists the test paths):
+#   python -m pytest --cov --cov-config=docker/mcp/.coveragerc <test paths>
+# Not counted: the tests against the built containers and the browser server's
+# JavaScript. The unit tests of sandbox.py fake seccomp, so their coverage of it
+# says nothing about what the kernel refuses; the container tests do that.
+[run]
+branch = True
+source = docker/mcp
+omit =
+    # the tests themselves
+    */tests/*
+# The tests start server.py and mcp_proxy_auth.py as processes of their own and
+# stop them with SIGTERM.
+patch = subprocess
+sigterm = True
+
+[report]
+precision = 2
+# The server directories have no __init__.py; without this a file that no test
+# runs would be left out.
+include_namespace_packages = True
+# The floor, in percent of lines and branches together. CI fails below it.
+# Only ever raise it.
+fail_under = 97.0

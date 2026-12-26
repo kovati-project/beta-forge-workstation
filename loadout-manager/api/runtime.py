@@ -18,10 +18,11 @@ import copy
 import logging
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import docker
 import yaml
+from docker.errors import NotFound as _NotFound     # bound here: tests replace `docker`
 from fastapi import HTTPException
 
 from . import secrets as secrets_api  # owns COMPOSE_DIR
@@ -143,8 +144,9 @@ def _read_catalog(compose_dir: Path) -> Tuple[List[Dict], List[str], bool]:
     for path in sorted(compose_dir.glob("compose.*.yml")):
         try:
             found = _compose_file_services(path)
-        # ValueError: not UTF-8. TypeError: the wrong shape.
-        except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+        # ValueError: not UTF-8. TypeError: the wrong shape. KeyError: `!!bool x`,
+        # and its text is the value.
+        except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as e:
             _warn_unreadable(path, "its services are missing from the compose catalog", e)
             unreadable.append(path.name)
             retry = retry or isinstance(e, OSError)
@@ -215,11 +217,42 @@ def _client():
         raise DockerUnavailable(f"cannot connect to Docker: {e or type(e).__name__}")
 
 
-def _container_states_sync() -> Dict[str, Dict]:
+def listed_name(c) -> str:
+    """A container's name, also from a sparse list entry: that has ``Names``
+    (``["/x"]``) and no ``Name``, so docker-py's ``name`` is None there."""
+    names = (getattr(c, "attrs", None) or {}).get("Names") or []
+    if names:
+        return names[0].lstrip("/")
+    return (getattr(c, "name", None) or "").lstrip("/")
+
+
+def list_inspected(client, wanted: Callable[[str, object], bool]) -> List:
+    """``client.containers.list(all=True)``, inspecting only the containers for
+    which ``wanted(name, entry)`` is true (``entry``: the sparse list entry,
+    with ``status`` and ``id``). docker-py's plain list(all=True) inspects every
+    container on the host, one API call each, on every poll; this makes one
+    list call plus one per wanted container. A container removed between the
+    two is left out. Blocking."""
+    out = []
+    for entry in client.containers.list(all=True, sparse=True):
+        if not wanted(listed_name(entry), entry):
+            continue
+        try:
+            out.append(client.containers.get(entry.id))
+        except _NotFound:
+            continue
+    return out
+
+
+def _container_states_sync(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
     client = _client()
     try:
         states: Dict[str, Dict] = {}
-        for c in client.containers.list(all=True):
+        if names is None:
+            containers = client.containers.list(all=True)
+        else:
+            containers = list_inspected(client, lambda name, _entry: name in names)
+        for c in containers:
             state = (getattr(c, "attrs", None) or {}).get("State") or {}
             attrs = getattr(c, "attrs", None) or {}
             restarts = attrs.get("RestartCount")
@@ -241,11 +274,12 @@ def _container_states_sync() -> Dict[str, Dict]:
             pass
 
 
-async def container_states() -> Dict[str, Dict]:
+async def container_states(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
     """{container name: {"status": docker status, "health": str|None,
     "restarts": int|None, "oom_killed": bool|None}} for every
-    container on the host. Raises DockerUnavailable."""
-    return await asyncio.to_thread(_container_states_sync)
+    container on the host, or only for those in ``names`` (the others are not
+    inspected). Raises DockerUnavailable."""
+    return await asyncio.to_thread(_container_states_sync, names)
 
 
 def service_status(service: Dict, states: Dict[str, Dict]) -> Dict:
@@ -311,7 +345,7 @@ def _read_profiles() -> Dict[str, Dict]:
     try:
         data = _mapping(yaml.safe_load(PROFILES_PATH.read_text()))
         profiles = _mapping(data.get("profiles"))
-    except (OSError, ValueError, TypeError, yaml.YAMLError) as e:
+    except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as e:
         _warn_unreadable(PROFILES_PATH, "no loadouts are read from it", e)
         return {}
     _warned.pop(str(PROFILES_PATH), None)

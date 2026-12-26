@@ -286,3 +286,37 @@ body {
 [role="tab"]:focus-visible {
   outline-offset: -2px;
 }
+
+/* Text for screen readers only, for a busy indicator that shows nothing else. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Reduced motion: the "reduce motion" system setting stops every animation and
+   transition (they run once, at once) and smooth scrolling. Motion that says
+   something is busy has a still look of its own, next to the rule that moves it
+   (tests/ui/reduced-motion.test.jsx); a script asks utils/motion.js. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Still looks: a spinner is a ring with its arc stopped, a placeholder a flat bar.
+   Text next to each spinner says what is loading. */
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .skeleton-bar {
+    animation: none;
+  }
+}

@@ -100,8 +100,6 @@ before working on one.
 
 ### Wrong or incomplete
 
-- **Not in the backup.** `scripts/backup.sh` does not cover the `caddy-config`
-  volume, `/data/notebooks` or `/data/datasets`. Whether it should is undecided.
 - **GiB shown as GB.** `loadout-manager/api/gpu.py` divides by 1024³ and names the
   fields `_gb`. The VRAM gate is not affected.
 
