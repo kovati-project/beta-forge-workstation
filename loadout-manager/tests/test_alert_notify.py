@@ -68,6 +68,7 @@ class Net:
         self.responses = []      # status codes to return in order; then 200
         self.smtp = []           # one dict per SMTP connection
         self.smtp_errors = []    # exceptions to raise from send_message, in order
+        self.smtp_refusals = []  # what send_message returns, {address: (code, text)}, in order
 
     def handler(self, request):
         if request.url.host == "alertmanager":       # GET /api/alerts' upstream
@@ -118,10 +119,12 @@ def notify(lm, monkeypatch, tmp_path):
         def login(self, user, password):
             self.rec["login"] = (user, password)
 
-        def send_message(self, msg):
+        def send_message(self, msg, to_addrs=None):
+            self.rec["to"] = to_addrs
             if net.smtp_errors:
                 raise net.smtp_errors.pop(0)
             self.rec["messages"].append(msg)
+            return net.smtp_refusals.pop(0) if net.smtp_refusals else {}
 
     class FakeSMTPSSL(FakeSMTP):
         ssl = True
@@ -491,6 +494,80 @@ async def test_email_temporary_failure_is_retried(notify, monkeypatch):
     result = await notify.mod.deliver(_payload(_alert()))
     assert result["email"]["ok"] is True
     assert len(notify.net.smtp) == 3
+
+
+ME, YOU = "me@example.org", "you@example.org"
+
+
+def _sent_to(notify):
+    return [conn["to"] for conn in notify.net.smtp]
+
+
+@pytest.mark.anyio
+async def test_email_refused_for_some_is_a_failure_with_the_number(notify, monkeypatch, caplog):
+    _email_env(monkeypatch)
+    notify.net.smtp_refusals = [{YOU: (550, b"no such user you@example.org")}]
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert result["email"]["ok"] is False
+    assert result["email"]["error"] == "1 of 2 recipients not reached (SMTP 550)"
+    assert _sent_to(notify) == [[ME, YOU]]              # refused for good: no retry
+    logged = caplog.text + str(list(notify.activity.activity_log))
+    assert "1 of 2 recipients" in logged and "you@" not in logged
+
+
+@pytest.mark.anyio
+async def test_email_retry_goes_only_to_those_without_the_mail(notify, monkeypatch):
+    _email_env(monkeypatch)
+    notify.net.smtp_refusals = [{YOU: (451, b"greylisted")}]
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert result["email"]["ok"] is True
+    assert _sent_to(notify) == [[ME, YOU], [YOU]]
+    assert notify.net.smtp[1]["messages"][0]["To"] == f"{ME}, {YOU}"
+
+
+@pytest.mark.anyio
+async def test_email_refusal_for_good_is_remembered_over_the_retry(notify, monkeypatch):
+    _email_env(monkeypatch)
+    notify.net.smtp_refusals = [{ME: (550, b"no"), YOU: (451, b"later")}]
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert _sent_to(notify) == [[ME, YOU], [YOU]]
+    assert result["email"]["error"] == "1 of 2 recipients not reached (SMTP 550)"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("answers, tries, error", [
+    ({ME: (451, b"x"), YOU: (452, b"x")}, 3, "2 of 2 recipients not reached (SMTP 451, SMTP 452)"),
+    ({ME: (550, b"x"), YOU: (550, b"x")}, 1, "2 of 2 recipients not reached (SMTP 550)"),
+    # 421: smtplib gives up at once, and the answer lists only the addresses tried so far
+    ({ME: (421, b"x")}, 3, "2 of 2 recipients not reached (SMTP 421)"),
+])
+async def test_email_refused_for_all(notify, monkeypatch, answers, tries, error):
+    _email_env(monkeypatch)
+    notify.net.smtp_errors = [smtplib.SMTPRecipientsRefused(answers) for _ in range(3)]
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert result["email"]["ok"] is False and result["email"]["error"] == error
+    assert _sent_to(notify) == [[ME, YOU]] * tries
+
+
+@pytest.mark.anyio
+async def test_email_other_failure_on_the_retry_keeps_the_number(notify, monkeypatch):
+    _email_env(monkeypatch)
+    calls = []
+
+    def send(cfg, subject, body, to):
+        calls.append(to)
+        if len(calls) == 1:
+            return {YOU: (451, b"later")}
+        raise ConnectionRefusedError("smtp.example.org")
+    monkeypatch.setattr(notify.mod, "_send_email_blocking", send)
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert calls == [[ME, YOU], [YOU], [YOU]]
+    assert result["email"]["error"] == "1 of 2 recipients not reached (ConnectionRefusedError)"
+    # The next notification starts with everybody again.
+    calls.clear()
+    monkeypatch.setattr(notify.mod, "_send_email_blocking", lambda cfg, s, b, to: calls.append(to) or {})
+    assert (await notify.mod.deliver(_payload(_alert())))["email"]["ok"] is True
+    assert calls == [[ME, YOU]]
 
 
 @pytest.mark.anyio
