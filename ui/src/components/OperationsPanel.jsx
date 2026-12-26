@@ -7,12 +7,13 @@ import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
+import { useImageUpdate } from '../hooks/useImageUpdate';
 import { useInFlight } from '../hooks/useInFlight';
 import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
 import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
-import { IMAGE_UPDATE_CONFIRM, MANUAL_PREFIX } from '../utils/settingsAPI';
+import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { ManualUpdates } from './ManualUpdates';
 import { BusyButton } from './BusyButton';
@@ -41,11 +42,10 @@ export function OperationsPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
-  const [manualLines, setManualLines] = useState([]); // of the last image update
   // One banner per restart outcome: several can arrive together.
   const [restartResults, setRestartResults] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
-  const working = useInFlight(); // 'refresh', 'update' and 'diagnostics' can overlap
+  const working = useInFlight(); // 'refresh' and 'diagnostics' can overlap
   // A section that a Refresh, a run or a selection replaced with "Unavailable".
   const failed = useDeliveredFailure(tab);
   // the status regions come with the loaded page
@@ -137,51 +137,35 @@ export function OperationsPanel() {
     failed.deliver('diagnostics');
   });
 
-  const { confirm, notifyIfGone } = useDialogs();
-
-  // Run one action; `notice` says what happened, `error` says what went wrong.
-  // successMessage returns a string or { tone: 'ok' | 'warn' | 'fail', text, items }.
-  const runAction = async (action, successMessage) => {
-    setNotice(null);
-    setError(null);
-    setManualLines([]);
-    setRestartResults([]);
-    try {
-      const result = await action();
-      const msg = successMessage(result);
-      setNotice(typeof msg === 'string' ? { tone: 'ok', text: msg, items: [] } : msg);
-    } catch (err) {
-      const busy = busyText(err);
-      if (busy) {
-        setNotice({ tone: 'warn', text: busy, items: [] });
-        notifyIfGone(`Images were not updated. ${busy}`, { kind: 'warning' });
-      } else {
-        setError(err.message);
-        notifyIfGone(`Image update failed: ${err.message}`, { kind: 'error' });
-      }
-    }
-  };
+  const { confirm } = useDialogs();
 
   // The same run, confirmation, log and result as the Backups and Storage pages.
   const backup = useBackupRun();
 
+  const failureText = ({ failed: message, line, missing }) => {
+    if (missing) return `Update: ${message}`;
+    return line ? message.replace(/^✗\s*/, '') : message;
+  };
+  const imageUpdate = useImageUpdate((result, outcome, late) => {
+    const note = lateNote(outcome, late);
+    if (result.noticed) return;
+    if (result.done) setNotice({ tone: 'ok', text: `Image update complete${note}.`, items: [] });
+    if (result.busy) setNotice({ tone: 'warn', text: result.busy + note, items: [] });
+    if (result.failed !== undefined) setError(failureText(result) + note);
+  }, { shown: !loading });
+
   const handleImageUpdate = async () => {
+    if (imageUpdate.running) return;
     if (!(await confirm({
       title: 'Update images?',
       message: IMAGE_UPDATE_CONFIRM,
       confirmLabel: 'Update Images',
     }))) return;
-    // Whatever the outcome, these are the databases left to do by hand.
-    const manual = [];
-    await working.run('update', () => runAction(
-      () => operationsAPI.triggerImageUpdate((line) => {
-        if (!line.startsWith(MANUAL_PREFIX)) return;
-        manual.push(line);
-        setManualLines([...manual]);
-      }),
-      () => 'Image update complete.'
-    ));
-    manual.forEach((line) => notifyIfGone(line, { kind: 'warning' }));
+    setNotice(null);
+    setError(null);
+    setRestartResults([]);
+    // a refused request's own text starts with "Update failed: " when the API gave none
+    await imageUpdate.start((result) => `Image update failed: ${failureText(result).replace(/^Update failed: /, '')}`);
   };
 
   // A restart is kept outside the page (utils/serviceActions.js), so it is still
@@ -426,10 +410,13 @@ export function OperationsPanel() {
           <BusyButton
             className="btn-action btn-update"
             onClick={handleImageUpdate}
-            busy={working.isBusy('update')}
+            busy={imageUpdate.running}
           >
-            {working.isBusy('update') ? 'Updating...' : 'Update Images'}
+            {imageUpdate.running ? 'Updating...' : 'Update Images'}
           </BusyButton>
+          {imageUpdate.running && imageUpdate.log.length > 0 && (
+            <p className="restart-progress">{imageUpdate.log[imageUpdate.log.length - 1]}</p>
+          )}
         </div>
 
         <div className="maintenance-card">
@@ -541,7 +528,7 @@ export function OperationsPanel() {
             announced; a failure is an alert of its own, outside them. */}
         <LiveStatus className={noticeClass}>{notice?.tone === 'fail' ? null : noticeBody}</LiveStatus>
         {notice?.tone === 'fail' && <div className={noticeClass} role="alert">{noticeBody}</div>}
-        <ManualUpdates lines={manualLines} />
+        <ManualUpdates lines={imageUpdate.manual} />
         {/* Restart outcomes: the failures first, each an alert. The region for the
             others is not atomic, so only the one just added is read. An outcome that
             is there when the page opens goes in after the region (`announce`). */}
