@@ -31,22 +31,32 @@ fi
 exit 0
 STUB
 
-# GET /api/settings returns SAVED_SETTINGS; a POST body is kept in $POSTED
+# GET /api/settings returns SAVED_SETTINGS and the status asked for with -w. With
+# GET_STATUS / GET_RC it fails as `curl -f` does (no body). A POST body is kept in
+# $POSTED, its time limit in $POSTED.limit; POST_RC makes it fail.
 cat > "$WORK/bin/curl" <<'STUB'
 #!/bin/bash
-post=0; body=""; url=""
+post=0; body=""; url=""; limit=none; show=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -X) [ "$2" = POST ] && post=1; shift ;;
         -d) body="$2"; shift ;;
         -H) shift ;;
+        -w) show="$2"; shift ;;
+        --max-time) limit="$2"; shift ;;
         http*) url="$1" ;;
     esac
     shift
 done
 case "$url" in
     */api/settings)
-        if [ "$post" = 1 ]; then printf '%s' "$body" > "$POSTED"; else printf '%s' "$SAVED_SETTINGS"; fi ;;
+        if [ "$post" = 1 ]; then
+            printf '%s' "$body" > "$POSTED"; echo "$limit" > "$POSTED.limit"
+            exit "${POST_RC:-0}"
+        fi
+        [ "${GET_RC:-0}" != 0 ] || printf '%s' "$SAVED_SETTINGS"
+        [ -z "$show" ] || printf '\n%s' "${GET_STATUS:-200}"
+        exit "${GET_RC:-0}" ;;
 esac
 exit 0
 STUB
@@ -56,7 +66,7 @@ export POSTED="$WORK/posted.json"
 export SAVED_SETTINGS='{"llm_model":"openai/kovati-chat","llm_base_url":"http://loadout-manager:8801/v1","llm_api_key_set":true,"agent":"CodeActAgent"}'
 
 run_phase11() { # <container model> <container base url>
-    rm -f "$POSTED"
+    rm -f "$POSTED" "$POSTED.limit"
     OUT=$(CONTAINER_LLM_MODEL="$1" CONTAINER_LLM_BASE_URL="$2" WORKSTATION_HOST=host.test \
         PATH="$WORK/bin:$PATH" bash "$REPO_ROOT/scripts/deploy-phase11.sh" 2>&1)
     RC=$?
@@ -79,6 +89,45 @@ if [ -f "$POSTED" ] && [ "$(posted agent)" = CodeActAgent ] && [ -z "$(posted ll
 else
     fail "posted settings: $(cat "$POSTED" 2>/dev/null)"
 fi
+
+if [ "$(cat "$POSTED.limit" 2>/dev/null)" = 30 ]; then
+    pass "saving the settings has a time limit of 30s"
+else
+    fail "limit of the POST: $(cat "$POSTED.limit" 2>/dev/null)"
+fi
+
+export POST_RC=28
+run_phase11 openai/qwen3-coder http://vllm-coder:8000/v1
+if [ "$RC" = 0 ] && grep -q "WARNING: could not update OpenHands settings" <<< "$OUT" \
+    && grep -q "Setup Complete" <<< "$OUT"; then
+    pass "a POST that times out is reported and the script carries on"
+else
+    fail "POST timed out (rc=$RC): $OUT"
+fi
+unset POST_RC
+
+# OpenHands answers 404 until settings are saved for the first time.
+export GET_RC=22 GET_STATUS=404
+run_phase11 openai/qwen3-coder http://vllm-coder:8000/v1
+if [ "$RC" = 0 ] && [ ! -f "$POSTED" ] && grep -q "has no saved settings yet.*save them once with model openai/qwen3-coder" <<< "$OUT" \
+    && grep -q "base URL http://vllm-coder:8000/v1" <<< "$OUT" \
+    && ! grep -q "could not read OpenHands" <<< "$OUT"; then
+    pass "a fresh install without saved settings gives no warning"
+else
+    fail "no saved settings (rc=$RC): $OUT"
+fi
+# a refused or cut-off answer (000 or 200, but curl failed) and a server error are warnings
+for case in "7 000" "28 200" "22 500"; do
+    export GET_RC=${case% *} GET_STATUS=${case#* }
+    run_phase11 openai/qwen3-coder http://vllm-coder:8000/v1
+    if [ "$RC" = 0 ] && [ ! -f "$POSTED" ] && grep -q "could not read OpenHands' saved settings" <<< "$OUT" \
+        && grep -q "Setup Complete" <<< "$OUT"; then
+        pass "settings not readable (curl $GET_RC, status $GET_STATUS): a warning"
+    else
+        fail "settings not readable, curl $GET_RC (rc=$RC): $OUT"
+    fi
+done
+unset GET_RC GET_STATUS
 
 run_phase11 openai/kovati-chat http://loadout-manager:8801/v1
 if [ "$RC" = 0 ] && [ ! -f "$POSTED" ] && grep -q "already use openai/kovati-chat" <<< "$OUT"; then
