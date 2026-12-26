@@ -6,7 +6,6 @@ so that neither list drifts from what the containers do.
 import re
 from pathlib import Path
 
-import pytest
 import yaml
 
 from test_service_gates_and_storage_delete import FakeContainer, start, svc  # noqa: F401
