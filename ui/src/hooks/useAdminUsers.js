@@ -50,6 +50,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
   const [editUser, setEditUser] = useState(null);
   const [editError, setEditError] = useState(null);
   const [savingForm, setSavingForm] = useState(null); // the form being sent
+  const savingUsers = useRef(new Set()); // pks with a save not answered yet
 
   // Cancel drops what was typed, the password with it.
   const closeCreateUser = () => {
@@ -78,6 +79,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
       const created = await adminAPI.createUser(newUser);
       setUsers(prev => [...prev, created]);
       if (createForm.isCurrent(form)) closeCreateUser();
+      else notify(`User ${username} was created.`);
     } catch (err) {
       if (createForm.isCurrent(form)) setUserFormError(err.message);
       else notify(`Could not create user ${username}: ${err.message}`, { kind: 'error' });
@@ -91,7 +93,13 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
     setEditUser(null);
   };
 
+  // The row still holds the old values while a save runs. A form filled from it now
+  // would send them all again and undo that save.
   const startEditUser = (user) => {
+    if (savingUsers.current.has(user.pk)) {
+      notify(`${user.username} is still being saved. Try again in a moment.`);
+      return;
+    }
     editForm.open();
     setEditError(null);
     setEditUser({
@@ -106,11 +114,12 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
   const handleUpdateUser = async (e) => {
     e.preventDefault();
     const form = editForm.id;
-    const username = users.find(u => u.pk === editUser.pk)?.username;
+    const { pk, ...payload } = editUser;
+    const username = users.find(u => u.pk === pk)?.username;
     setSavingForm(form);
+    savingUsers.current.add(pk);
     setEditError(null);
     try {
-      const { pk, ...payload } = editUser;
       if (!payload.name) delete payload.name;  // blank = leave unchanged
       const updated = await adminAPI.updateUser(pk, payload);
       setUsers(prev => prev.map(u => (u.pk === pk ? updated : u)));
@@ -119,6 +128,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
       if (editForm.isCurrent(form)) setEditError(err.message);
       else notify(`Could not save user ${username}: ${err.message}`, { kind: 'error' });
     } finally {
+      savingUsers.current.delete(pk);
       setSavingForm(cur => (cur === form ? null : cur));
     }
   };

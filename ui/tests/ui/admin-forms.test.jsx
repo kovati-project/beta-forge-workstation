@@ -153,16 +153,45 @@ describe('Admin > Users: a save answered after its form was left', () => {
     expect(editForm()).toBeNull();
   });
 
-  it('the same user opened again is a new form', async () => {
+  it('a refusal after Cancel is a notice', async () => {
     const save = held();
     const { api, press, row, editForm } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
     await press('Edit', 0, row('alice'));
     await press('Save', 1);
     await press('Cancel', 1, row('alice'));
-    await press('Edit', 1, row('alice'));
     await save.answer(api, error(400, 'email is taken'));
-    expect(within(editForm()).queryByRole('alert')).toBeNull();
+    expect(editForm()).toBeNull();
     expect(notices()).toEqual(['Could not save user alice: email is taken']);
+  });
+
+  it('the same user cannot be opened with the old values until the answer', async () => {
+    const save = held();
+    const { api, press, row, editForm, view } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
+    const active = () => view.getByRole('checkbox', { name: 'Active' });
+    await press('Edit', 0, row('alice'));
+    fireEvent.click(active());
+    await press('Save', 1);
+    await press('Edit', 1, row('bo'));
+    await press('Edit', 1, row('alice'));
+    expect(editForm().querySelector('h3').textContent).toBe('Edit bo');
+    expect(notices()).toEqual(['alice is still being saved. Try again in a moment.']);
+    await save.answer(api, { ...USER, is_active: false });
+    await press('Edit', 0, row('alice'));
+    expect(editForm().querySelector('h3').textContent).toBe('Edit alice');
+    expect(active().checked).toBe(false);
+  });
+
+  it('the same user can be opened again after a refusal, without the error in another form', async () => {
+    const save = held();
+    const { api, press, row, editForm } = await open('users', { ...both, 'PATCH /api/admin/users/7': save.handler });
+    await press('Edit', 0, row('alice'));
+    await press('Save', 1);
+    await save.answer(api, error(400, 'email is taken'));
+    expect(within(editForm()).getByRole('alert').textContent).toBe('email is taken');
+    await press('Edit', 0, row('bo'));
+    expect(within(editForm()).queryByRole('alert')).toBeNull();
+    await press('Edit', 0, row('alice'));
+    expect(editForm().querySelector('h3').textContent).toBe('Edit alice');
   });
 
   it('a refusal after leaving the Admin page is still told', async () => {
@@ -213,6 +242,18 @@ describe('Admin > Users: Create User and Cancel', () => {
     const { api, create, createForm, listed } = await sendThenCancel();
     await create.answer(api, cy);
     expect(listed()).toEqual(['alice@example.org', 'cy@example.org']);
+    expect(createForm()).toBeNull();
+    expect(notices()).toEqual(['User cy was created.']);
+  });
+
+  it('the second form stays busy with its own request when the first one is answered', async () => {
+    const { api, create, press, createForm, fillUser } = await sendThenCancel();
+    await press('+ Create User', 1);
+    fillUser();
+    await press('Create User', 2, within(createForm()));
+    await create.answer(api, error(400, 'username is taken'), 1);
+    expect(within(createForm()).getByRole('button', { name: 'Creating…' }).disabled).toBe(true);
+    await create.answer(api, cy);
     expect(createForm()).toBeNull();
   });
 
