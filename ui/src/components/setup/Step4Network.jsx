@@ -5,6 +5,7 @@
 import { useState, useEffect } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { copyText } from '../../utils/clipboard';
+import { LiveStatus } from '../LiveStatus';
 
 export default function Step4Network({ onComplete, onData }) {
   // The saved choice (null until read, or when it cannot be) and what was clicked
@@ -12,7 +13,9 @@ export default function Step4Network({ onComplete, onData }) {
   // to start ticked and switch Caddy back on.
   const [saved, setSaved] = useState(null);
   const [clicked, setClicked] = useState(null);
-  const enableCaddy = clicked ?? saved ?? true;
+  const [unread, setUnread] = useState(false);
+  const unknown = unread && clicked === null;   // shown as neither on nor off
+  const enableCaddy = clicked ?? saved ?? !unread;
   const [configured, setConfigured] = useState(true);   // as the API answered
   const [pubkey, setPubkey] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -27,7 +30,10 @@ export default function Step4Network({ onComplete, onData }) {
     let cancelled = false;
     setupAPI.getNetwork().then(
       (data) => { if (!cancelled) setSaved(data.caddy_enabled); },
-      (err) => console.error('Reading the saved network choice failed:', err),
+      (err) => {
+        console.error('Reading the saved network choice failed:', err);
+        if (!cancelled) setUnread(true);
+      },
     );
     return () => { cancelled = true; };
   }, []);
@@ -96,10 +102,14 @@ export default function Step4Network({ onComplete, onData }) {
               type="checkbox"
               aria-label="Enable Caddy reverse proxy (recommended for external access)"
               checked={enableCaddy}
+              ref={(el) => { if (el) el.indeterminate = unknown; }}
               onChange={(e) => setClicked(e.target.checked)}
             />
             Enable (recommended for external access)
           </label>
+          <LiveStatus className="detail">
+            {unknown && 'Could not read the saved choice. It stays as it is unless you click the box.'}
+          </LiveStatus>
         </div>
 
         {error && <div className="step-error" role="alert">{error}</div>}

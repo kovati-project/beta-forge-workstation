@@ -133,13 +133,27 @@ describe('Step 4: the saved network choice', () => {
     expect(body).toEqual({ enable_caddy: true });
   });
 
+  const unreadable = {
+    'GET /api/setup/network': () => reply(503, { detail: { message: 'docker/.env cannot be read' } }),
+  };
+  const note = /Could not read the saved choice/;
+
   it('is left alone when it cannot be read: nothing is sent, the answer is shown', async () => {
-    const { container, body } = await post({
-      'GET /api/setup/network': () => reply(503, { detail: { message: 'docker/.env cannot be read' } }),
-      ...answerOff,
-    });
+    const { container, body } = await post({ ...unreadable, ...answerOff });
     expect(body).toEqual({});
     expect(pageText(container)).toMatch(/Caddy Reverse ProxyDisabled/);
+  });
+
+  it('is shown as unknown, not ticked, when it cannot be read; a click decides it', async () => {
+    atStep(3, { profile: 'inference-huihui-fp8-dual' });
+    const { container, api } = await renderPage('/setup', { overrides: { ...incomplete, ...unreadable } });
+    expect(box(container).checked).toBe(false);
+    expect(box(container).indeterminate).toBe(true);
+    expect(pageText(container)).toMatch(note);
+    await click(api, box(container));
+    expect(box(container).checked).toBe(true);
+    expect(box(container).indeterminate).toBe(false);
+    expect(pageText(container)).not.toMatch(note);
   });
 });
 
@@ -151,7 +165,7 @@ describe('sizes are binary', () => {
     expect(pageText(first.container)).toMatch(/24 GiB/);
     expect(pageText(first.container)).toMatch(/6800 GiB total · 1950 GiB free/);
     await click(first.api, within(first.container).getByRole('button', { name: /Next: Loadout/ }));
-    expect(pageText(first.container)).toMatch(/96 GiB VRAM/);
+    expect(pageText(first.container)).toMatch(/96 GiB VRAM, 4 GPUs/);
     expect(pageText(first.container)).not.toMatch(/\d ?GB\b(?!\/s)/);
   });
 });

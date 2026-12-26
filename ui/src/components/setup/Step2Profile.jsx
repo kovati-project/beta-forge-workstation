@@ -60,7 +60,7 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
         <>
           <p className="step-description">
             {hardware
-              ? `Based on your hardware (${hardware.total_vram_gb} GiB VRAM,${gpus} GPU${gpus === 1 ? '' : 's'}), we recommend the starred loadout. Pick the one to start with:`
+              ? `Based on your hardware (${hardware.total_vram_gb} GiB VRAM, ${gpus} GPU${gpus === 1 ? '' : 's'}), we recommend the starred loadout. Pick the one to start with:`
               : 'Pick the loadout to start with:'}
           </p>
 
