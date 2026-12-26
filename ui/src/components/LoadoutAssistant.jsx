@@ -3,7 +3,7 @@ import { Btn } from './Btn';
 import { AssistantSettings } from './AssistantSettings';
 import { LiveStatus } from './LiveStatus';
 import { HOSTED_NOTICE, PROVIDER_LABELS } from '../utils/assistantProviders';
-import { busyText } from '../utils/apiErrors';
+import { busyText, errorNotice } from '../utils/apiErrors';
 import { useDialogs } from '../hooks/useDialogs';
 import {
   activateAssistantConfig,
@@ -96,6 +96,7 @@ export function LoadoutAssistant({ onChanged }) {
   const busyRef = useRef(false);  // Enter + click in one tick both see busy === false
   const [error, setError] = useState(null);
   const logRef = useRef(null);
+  const { notifyIfGone } = useDialogs();
 
   useEffect(() => {
     getAssistantConfig().then(setConfig).catch((e) => setError(e.message));
@@ -111,6 +112,7 @@ export function LoadoutAssistant({ onChanged }) {
       setConfig(await activateAssistantConfig(name));
     } catch (e) {
       setError(e.message);
+      notifyIfGone(errorNotice(`switching the assistant to config "${name}"`, e), { kind: 'error' });
     }
   };
 
@@ -130,6 +132,7 @@ export function LoadoutAssistant({ onChanged }) {
       if (r.actions?.some((a) => a.ok)) onChanged?.();
     } catch (e) {
       setError(e.message);
+      notifyIfGone(`The loadout assistant did not answer: ${e.message}`, { kind: 'error' });
     } finally {
       busyRef.current = false;
       setBusy(false);
