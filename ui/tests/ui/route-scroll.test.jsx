@@ -100,6 +100,17 @@ describe('Back and Forward', () => {
     expect(scroll.at()).toBe(300);
   });
 
+  it('a scrolled box in the page (a log, a list) does not count as the page', async () => {
+    const { api, scroll } = await open('/dashboard');
+    await scroll.to(800);
+    const box = scroll.main.appendChild(document.createElement('div'));
+    await act(async () => { box.scrollTop = 40; fireEvent.scroll(box); });
+    box.remove();
+    await click(api, switchLoadout());
+    await history(api, 'back', '#/dashboard');
+    expect(scroll.at()).toBe(800);
+  });
+
   it('return there also after the query had changed', async () => {
     const { api, scroll } = await open('/dashboard');
     await go(api, '/resources');
