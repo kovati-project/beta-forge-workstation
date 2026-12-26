@@ -1080,7 +1080,10 @@ async def do_switch(profile_name: str):
 
     except switch_steps._SwitchAborted as e:
         logger.error(f"Profile switch aborted: {e}")
-        _set_last_error(f"{e}; {_SEE_LOG}")
+        # e can quote the GPU telemetry error, twice with a rollback, and that
+        # text points to the log too: once, at the end, is enough.
+        said = str(e).replace(f"; {_SEE_LOG}", "").replace(f" ({_SEE_LOG})", "")
+        _set_last_error(f"{said}; {_SEE_LOG}")
     except Exception as e:
         logger.exception("Profile switch failed")
         state["active_profile"] = None

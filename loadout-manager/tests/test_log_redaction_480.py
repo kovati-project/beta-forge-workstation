@@ -3,6 +3,8 @@
 blanked, like the same output in the manager's own log.
 """
 
+import logging
+
 import pytest
 
 from test_logs_and_storage_summary import (  # noqa: F401
@@ -247,12 +249,20 @@ def test_backup_output(env):
 
 
 @pytest.mark.anyio
-async def test_network_failure_reasons(env):
+async def test_network_failure_reasons(env, caplog):
+    """The reasons of GET /api/network carry no output; the log has it, redacted."""
     from api import network
     env.exec.on(lambda a: "wg" in a or "wget" in a, rc=1, lines=LINES)
-    _clean((await network._get_wireguard_status())["reason"])
-    routes = await network._caddy_routes({"running": True, "status": "running", "reason": None})
-    _clean(routes["reason"])
+    with caplog.at_level(logging.WARNING, logger="api.network"):
+        wg = await network._get_wireguard_status()
+        routes = await network._caddy_routes(
+            {"running": True, "status": "running", "reason": None})
+    for reason in (wg["reason"], routes["reason"]):
+        assert "exit 1" in reason and "REAL-REASON" not in reason
+    said = [r.getMessage() for r in caplog.records if r.name == "api.network"]
+    assert len(said) == 2
+    for line in said:
+        _clean(line)
 
 
 # ── the helper ───────────────────────────────────────────────────────────────

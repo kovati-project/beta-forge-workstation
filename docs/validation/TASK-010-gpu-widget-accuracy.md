@@ -112,7 +112,7 @@ TASK-010 is re-run on the host.
 
 | Finding | Change |
 | --- | --- |
-| 1. Failure swallowed as `[]` | `get_gpu_telemetry()` in `loadout-manager/main.py` returns `available` / `gpus` / `error`. `/status` and `/health` keep `gpus` (always a list) and add `gpu_telemetry: {available, error}`. The error is `stage: ExceptionType: message` and is logged with a traceback on first occurrence and on change (repeats are re-logged every 5 min, recovery is logged). Zero visible devices is reported as unavailable, not as "no GPUs". `GpuStatusRow` / `GpuCard` render a distinct "Telemetry unavailable" card with the error instead of the skeleton. |
+| 1. Failure swallowed as `[]` | `get_gpu_telemetry()` in `loadout-manager/main.py` returns `available` / `gpus` / `error`. `/status` and `/health` keep `gpus` (always a list) and add `gpu_telemetry: {available, error}`. The error names the stage and the exception's class in fixed text (for an NVML error also its NVML code); the exception's text is logged with a traceback on first occurrence and on change (repeats are re-logged every 5 min, recovery is logged). Zero visible devices is reported as unavailable, not as "no GPUs". `GpuStatusRow` / `GpuCard` render a distinct "Telemetry unavailable" card with the error instead of the skeleton. |
 | 2. Fields the backend never emitted | Each GPU now carries `nvlink_bridge` (derived from the `inference-pair-a/b` profiles' `exclusive_gpus`, giving Bridge A = 0+3, Bridge B = 1+2), and `claimed_by_profile`, `active_service`, `service_type` from the active profile's `exclusive_gpus` / `gpu_assignment`. |
 | 3. Container pynvml failure | Nothing in the Dockerfile, `requirements.txt` or `compose.loadout.yml` is evidently wrong (see hypotheses below), so none were changed. The `error` string is now readable via `curl /status`, which removes the need for `docker logs` access to root-cause it. |
 
@@ -139,14 +139,14 @@ new `gpu_telemetry.error` will say which of these it is.
    and `docker exec loadout-manager ls /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1`.
    Fix: `docker compose -f docker/compose.loadout.yml up -d --force-recreate`.
 2. Driver/library mismatch after a host driver update (`NVMLError_LibraryNotFound`
-   or "Driver/library version mismatch"). Same remedy: recreate the container.
+   or `NVMLError_LibRmVersionMismatch`). Same remedy: recreate the container.
 3. Stale or conflicting image: built before `nvidia-ml-py` replaced `pynvml==11.5.0`
    (`plan/steps/06-loadout-manager.md`), leaving both packages providing `pynvml`.
    Check `docker exec loadout-manager pip list | grep -i nvml`; rebuild the image.
 4. Device cgroup / permission restriction on `/dev/nvidiactl` (`NVMLError_NoPermission`),
    e.g. rootless Docker or `no-cgroups = true` in the toolkit config.
 5. A Python-level error inside the per-GPU query loop rather than at init. Unlikely
-   given the above, and now reported as `query GPU <n>: <Type>: <message>`.
+   given the above, and now reported as `query GPU <n>: <cause>; see the loadout-manager log`.
 
 Unrelated defect noticed: the Dockerfile does not `COPY config.py`, which `api/*`
 imports; the container only works because `compose.loadout.yml` bind-mounts
