@@ -113,7 +113,7 @@ describe('Resources > Storage', () => {
 
   it('offers no way into a directory the API will not list', async () => {
     const directory = (name, browsable) =>
-      ({ name, path: `/data/${name}`, browsable, size_human: '8.0 GB', mountpoint: '/data' });
+      ({ name, path: `/data/${name}`, browsable, size_human: '8.0 GiB', mountpoint: '/data' });
     const { container, api } = await renderPage('/resources?tab=storage', {
       overrides: { 'GET /api/storage/summary': () => ({
         partitions: [],
@@ -126,7 +126,7 @@ describe('Resources > Storage', () => {
     expect(view.queryByRole('button', { name: 'Open backups' })).toBeNull();
     const row = [...container.querySelectorAll('.collection-row')]
       .find((tr) => tr.textContent.includes('/data/backups'));
-    expect(row.textContent).toMatch(/8\.0 GB/);
+    expect(row.textContent).toMatch(/8\.0 GiB/);
     fireEvent.click(row);
     await settle(api);
     expect(api.callsTo('/api/storage/detail', 'GET')).toEqual([]);
