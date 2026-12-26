@@ -4,12 +4,6 @@ export const SLOT_LABELS = {
   '4gpu':   '4-GPU',
 };
 
-export const SLOT_TO_SERVICE = {
-  'pair-a': 'vllm-pair-a',
-  'pair-b': 'vllm-pair-b',
-  '4gpu':   'vllm-4gpu',
-};
-
 // Labels of the slots that point at the model directory `name`.
 export const slotsServing = (data, name) => Object.entries(data?.slots || {})
   .filter(([, model]) => model === name)

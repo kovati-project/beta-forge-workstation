@@ -2,7 +2,7 @@
 // page says both.
 import { act, fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import * as data from '../../tools/mock-api/data.js';
+import { error } from '../../tools/mock-api/index.js';
 import { renderPage, settle } from './helpers.jsx';
 import { answer, confirmIfAsked, openDialog } from './dialogHelpers.jsx';
 
@@ -50,36 +50,61 @@ const load = async (api, slot, model = 'qwen3.8-27b') => {
   await click(api, button(`Load ${model}`));
   await confirmIfAsked(api);
 };
-const NEXT = /is used the next time a loadout with/;
-const RUNNING = /is running and keeps the model it started with until it restarts/;
+const EXPLAINED = 'A vLLM server that is already running keeps its model until it restarts; one that '
+  + 'is not running reads the slot when it starts. To restart a running one, use Restart Service '
+  + 'under Active Slots, or stop its loadout and activate it again.';
+const WAS_SET = / was set to /;
+const lines = () => [...(status(WAS_SET)?.children ?? [])].map((n) => n.textContent);
+const restart = async (api, service) => {
+  await click(api, screen.getByTitle(`Restart ${service}`));
+  await answer(api, 'Restart');
+  // handleRestart waits a second between the stop and the start
+  await act(async () => { await new Promise((r) => setTimeout(r, 1100)); });
+  await settle(api);
+};
+const PAIR_A = 'Pair A was set to huihui-qwen3-coder.';
+const FOUR = '4-GPU was set to huihui-qwen3-coder.';
+const loadBoth = async (api) => {
+  await load(api, '4gpu', 'huihui-qwen3-coder');
+  await load(api, 'pair-a', 'huihui-qwen3-coder');
+};
 
 describe('Load', () => {
-  it('says when the slot is used if its server is not running', async () => {
+  it('keeps a line for each slot, and says once when a server uses it', async () => {
     const { api } = await renderPage(ROUTE);
-    await load(api, 'pair-b');
-    expect(status(NEXT).textContent).toBe(
-      'Pair B is now set to qwen3.8-27b. It is used the next time a loadout with vllm-pair-b is activated.');
-    expect(status(RUNNING)).toBeUndefined();
-  });
-
-  it('says a running server keeps its model, until Restart Service is pressed', async () => {
-    const { api } = await renderPage(ROUTE);
-    await load(api, '4gpu', 'huihui-qwen3-coder');
-    expect(status(RUNNING).textContent).toBe(
-      '4-GPU is now set to huihui-qwen3-coder. vllm-4gpu is running and keeps the model it started with '
-      + 'until it restarts. To switch it now, press Restart Service under Active Slots.');
-    await click(api, screen.getAllByTitle('Restart vllm-4gpu')[0]);
-    await answer(api, 'Restart');
-    expect(status(RUNNING)).toBeUndefined();
-  });
-
-  it('does not claim a stopped service is running', async () => {
-    const services = data.services();
-    services['vllm-4gpu'].status = 'stopped';
-    const { api } = await renderPage(ROUTE, { overrides: { 'GET /api/services': () => services } });
+    await loadBoth(api);
+    expect(lines()).toEqual([PAIR_A, FOUR, EXPLAINED]);
     await load(api, '4gpu');
-    expect(status(RUNNING)).toBeUndefined();
-    expect(status(NEXT)).toBeTruthy();
+    expect(lines()).toEqual([PAIR_A, '4-GPU was set to qwen3.8-27b.', EXPLAINED]);
+  });
+
+  it('keeps the line when a restart fails', async () => {
+    const { api } = await renderPage(ROUTE, {
+      overrides: { 'POST /api/services/vllm-4gpu/start': () => error(500, 'exited') },
+    });
+    await loadBoth(api);
+    await restart(api, 'vllm-4gpu');
+    expect(api.calls.some((c) => c.path === '/api/services/vllm-4gpu/start')).toBe(true);
+    expect(lines()).toEqual([PAIR_A, FOUR, EXPLAINED]);
+  });
+
+  it('removes the line of a slot once its restart has succeeded', async () => {
+    const { api } = await renderPage(ROUTE);
+    await loadBoth(api);
+    await restart(api, 'vllm-4gpu');
+    expect(lines()).toEqual([PAIR_A, EXPLAINED]);
+  });
+
+  it('leaves the lines when a later Load fails', async () => {
+    let fail = false;
+    const { api } = await renderPage(ROUTE, {
+      overrides: { 'POST /api/models/vllm/activate': () => (fail ? error(500, 'no') : { status: 'active' }) },
+    });
+    await loadBoth(api);
+    fail = true;
+    await load(api, '4gpu');
+    expect(screen.getByRole('alert').textContent).toContain('Load failed');
+    expect(lines()).toEqual([PAIR_A, FOUR, EXPLAINED]);
   });
 
   it('asks about what the slot is set to, not what it serves', async () => {
@@ -87,6 +112,6 @@ describe('Load', () => {
     await click(api, button('Load huihui-qwen3-coder'));
     expect(openDialog().textContent).toContain('Pair A is set to qwen3.8-27b. Replace it with huihui-qwen3-coder?');
     await answer(api, 'Cancel');
-    expect(status(NEXT)).toBeUndefined();
+    expect(status(WAS_SET)).toBeUndefined();
   });
 });

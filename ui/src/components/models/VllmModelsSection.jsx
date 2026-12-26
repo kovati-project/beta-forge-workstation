@@ -3,10 +3,9 @@ import { getVllmLocalModels, activateVllmModel } from '../../utils/resourcesAPI'
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
 import { useDialogs } from '../../hooks/useDialogs';
-import { useApp } from '../../context/useApp';
 import { Unavailable } from '../Unavailable';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
-import { SLOT_LABELS, SLOT_TO_SERVICE } from '../../utils/models';
+import { SLOT_LABELS } from '../../utils/models';
 import { VllmSlotsTable } from './VllmSlotsTable';
 import { IncompleteDownloads } from './IncompleteDownloads';
 import { DownloadByRepoForm } from './DownloadByRepoForm';
@@ -19,8 +18,8 @@ export function VllmModelsSection({ refreshKey, dl }) {
   const [loadTarget, setLoadTarget]   = useState({});     // { modelName: slotKey }
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [loadingModel, setLoadingModel] = useState(null); // model being loaded (#288)
-  const [loaded, setLoaded]           = useState(null);   // the last successful Load
-  const { state } = useApp();
+  const [loaded, setLoaded]           = useState({});     // { slotKey: model } of successful Loads
+  const loads = useRef({});                               // { slotKey: how many succeeded }
   const { confirm, notifyIfGone } = useDialogs();
 
   const failed = useDeliveredFailure(); // the list, read again after an action
@@ -77,10 +76,10 @@ export function VllmModelsSection({ refreshKey, dl }) {
     setActivating(slot);
     setLoadingModel(modelName);
     setLoadError(null);
-    setLoaded(null);
     try {
       await activateVllmModel(slot, modelName);
-      setLoaded({ slot, model: modelName, lastSwitched: state.lastSwitched });
+      loads.current[slot] = (loads.current[slot] || 0) + 1;
+      setLoaded((l) => ({ ...l, [slot]: modelName }));
       await loadVllm(true);
     } catch (e) {
       const message = `${modelName} → ${SLOT_LABELS[slot] || slot}: ${e.message}`;
@@ -92,19 +91,16 @@ export function VllmModelsSection({ refreshKey, dl }) {
     }
   };
 
-  // Load only repoints the slot link, which vLLM reads when it starts. A later
-  // switch has recreated the containers, so there is nothing left to say.
-  let loadedText = null;
-  let serving = false;
-  if (loaded && loaded.lastSwitched === state.lastSwitched) {
-    const service = SLOT_TO_SERVICE[loaded.slot];
-    serving = !state.switching && !state.statusError && state.runningServices.includes(service)
-      && ['running', 'degraded'].includes(state.services[service]?.status);
-    loadedText = `${SLOT_LABELS[loaded.slot]} is now set to ${loaded.model}. ` + (serving
-      ? `${service} is running and keeps the model it started with until it restarts. `
-        + 'To switch it now, press Restart Service under Active Slots.'
-      : `It is used the next time a loadout with ${service} is activated.`);
-  }
+  // Called when a restart begins; what it returns, when the restart has succeeded.
+  // A Load made in between keeps its line.
+  const onRestart = useCallback((slot) => {
+    const before = loads.current[slot];
+    return () => {
+      if (loads.current[slot] !== before) return;
+      setLoaded((l) => Object.fromEntries(Object.entries(l).filter(([k]) => k !== slot)));
+    };
+  }, []);
+  const loadedSlots = Object.keys(SLOT_LABELS).filter((slot) => loaded[slot]);
 
   const listNotice = vllmError && (
     <Unavailable key={failed.key('vllm')} role={failed.role('vllm')} what="vLLM models" reason={vllmError} />
@@ -121,13 +117,26 @@ export function VllmModelsSection({ refreshKey, dl }) {
       {!inRegion && listNotice}
       {!vllmData ? (!vllmError && <div className="loading">Loading models…</div>) : (
       <>
-      <VllmSlotsTable vllmData={vllmData}
-        onRestart={(slot) => setLoaded((l) => (l?.slot === slot ? null : l))} />
+      <VllmSlotsTable vllmData={vllmData} onRestart={onRestart} />
 
       {/* In /data/models/vllm: downloaded or registered */}
       <div className="vllm-subsection-label">Ready for vLLM</div>
       {loadError && <div className="error-message" role="alert">Load failed: {loadError}</div>}
-      <LiveStatus className={serving ? 'warning-banner' : 'local-note'}>{loadedText}</LiveStatus>
+      {/* Load only repoints the slot link, which vLLM reads when it starts. */}
+      <LiveStatus className="local-note">
+        {loadedSlots.length > 0 && (
+          <>
+            {loadedSlots.map((slot) => (
+              <div key={slot}>{SLOT_LABELS[slot]} was set to {loaded[slot]}.</div>
+            ))}
+            <div>
+              A vLLM server that is already running keeps its model until it restarts; one that
+              is not running reads the slot when it starts. To restart a running one, use Restart
+              Service under Active Slots, or stop its loadout and activate it again.
+            </div>
+          </>
+        )}
+      </LiveStatus>
       <table className="models-table">
         <thead>
           <tr>
