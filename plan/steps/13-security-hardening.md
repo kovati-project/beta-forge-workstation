@@ -173,6 +173,8 @@ ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a lan print <channel>
 ipmitool -I lanplus -C 17 -H <bmc-ip> -U ADMIN -a lan print <channel>
 #    Recovery if locked out: run "sudo ipmitool lan set <channel> cipher_privs
 #    <old-string>" on the workstation itself (in-band), or use the BMC web UI.
+#    In-band needs ipmitool installed there and the kernel modules loaded:
+#    "sudo modprobe ipmi_si" and "sudo modprobe ipmi_devintf".
 #
 #    The new string must be exactly 15 characters. Start from the current value
 #    and copy the other characters, including the trailing ones, unchanged.
