@@ -272,6 +272,11 @@
   color: var(--amber);
 }
 
+.account-badge.inactive {
+  background-color: var(--surface2);
+  color: var(--text2);
+}
+
 .user-list .table-row {
   border-bottom: 1px solid var(--border);
 }
@@ -433,6 +438,8 @@
   color: var(--text);
   flex: 1 1 10rem;
   min-width: 0;
+  /* A policy the UI has no label for yet is shown by its key, one long word. */
+  overflow-wrap: anywhere;
 }
 
 .policy-value {

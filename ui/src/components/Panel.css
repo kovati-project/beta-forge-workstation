@@ -30,3 +30,17 @@
 .panel-body {
   padding: 12px 14px;
 }
+
+/* Narrow screens: a table wider than its panel scrolls inside it (the panel
+   itself clips, which put columns and buttons out of reach). Browsers let the
+   keyboard into such a scroller; its focus ring is drawn inside, where the panel
+   does not clip it. */
+@media (max-width: 1024px) {
+  .panel-body {
+    overflow-x: auto;
+  }
+
+  .panel-body:focus-visible {
+    outline-offset: -2px;
+  }
+}

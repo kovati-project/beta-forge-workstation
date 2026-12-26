@@ -321,15 +321,19 @@ def read_text(path: Path) -> str:
 
 def read_env(path: Path) -> Dict[str, str]:
     """KEY=value pairs from a .env file, as compose reads them (the last line
-    for a key wins); {} when it does not exist.
+    for a key wins); {} when it does not exist. Any other failure to read it
+    raises: api/access.py fails closed on that, so "cannot tell" must never
+    come out as "missing" (Path.exists() does that from Python 3.14 on).
 
     As in env-file.sh, only the first line of a value over several lines is
     returned (opening quote included), and a second assignment on a line
     (``A="x" B=y``) is not read, although compose takes it."""
-    if not path.exists():
+    try:
+        text = read_text(path)
+    except FileNotFoundError:
         return {}
     env = {}
-    lines = read_text(path).removeprefix(_BOM).split("\n")
+    lines = text.removeprefix(_BOM).split("\n")
     for entry in _entries(lines).entries:
         pair = _pair(lines[entry.first])
         if pair:

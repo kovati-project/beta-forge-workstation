@@ -54,7 +54,7 @@ def test_latency_ceiling_and_status_narrow_the_traces(api, lf):
     body = api.client.get("/api/traces", params={"max_latency": 2, "status": "success"}).json()
 
     assert [t["id"] for t in body["traces"]] == ["fast-ok"]
-    assert body["count"] == 1 and body["total"] is None      # no meta: not invented
+    assert body["count"] == 1 and body["total"] == 1         # counted here, without meta
 
 
 def test_an_answer_that_is_not_json_is_a_langfuse_failure(api, lf):
@@ -123,4 +123,4 @@ def test_a_trace_with_odd_fields_does_not_break_a_filter(api, lf, params, ids):
 
     assert r.status_code == 200, r.text
     assert [t["id"] for t in r.json()["traces"]] == ids
-    assert r.json()["total"] == 3
+    assert r.json()["total"] == len(ids)

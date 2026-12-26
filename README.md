@@ -224,6 +224,24 @@ The install scripts, `scripts/deploy-phase02.sh` and `configs/drivers/install-nv
 bash scripts/update-system.sh check
 ```
 
+### Dependency security scan
+
+`.github/workflows/dependency-scan.yml` checks the lock files for known advisories: `pip-audit` on every `requirements*.txt` (and any other `*.txt` lock with hashes), and `npm audit` on every `package-lock.json`. It runs weekly (Mondays), by hand (Actions → dependency scan → Run workflow) and on pull requests that change a `*requirements*.txt`, a file in `.github/requirements/`, a `package-lock.json` or the workflow. It blocks no merge: on a pull request, findings are a warning on the run and the jobs pass; the weekly and manual runs fail. The run's summary lists the results per file.
+
+`pip-audit` fails on any advisory, and on a pin it cannot audit (`--strict`); until such a pin is dealt with, it hides the other findings in its lock. `npm audit` fails on high or critical ones in the shipped dependencies; dev tools and lower severities are listed only.
+
+Limits:
+
+- Pins whose platform marker does not match the Linux runner (`sys_platform == 'win32'`, for example) are not audited.
+- The `npm install -g` in the MCP filesystem image (`docker/mcp/filesystem/Dockerfile`) has no lock file and is outside the scan.
+
+To act on a finding:
+
+1. Note the package, the advisory ID and the fixed version from the summary.
+2. Python: the lock scripts (`loadout-manager/lock.sh`, `docker/mcp/lock.sh`, `.github/requirements/lock.sh`) ignore releases newer than their `EXCLUDE_NEWER` date, so move that date past the fixed release, raise the version in the `.in` file if it is pinned there, run the script and commit the result. Never edit a lock by hand. `loadout-manager/requirements-uv.txt` is regenerated as its header describes.
+3. npm: in `ui/`, run `npm update <package>` (or `npm audit fix`) and commit `package-lock.json`.
+4. No fixed version, or the flaw cannot be reached from this code: record that in an issue. The weekly run stays red until it is fixed.
+
 ---
 
 ## Loadout profiles
@@ -310,13 +328,28 @@ Its certificates and local CA are in `/data/caddy`, archived as `caddy`. Jupyter
 (`/data/notebooks`) are archived as `notebooks`; a host that has no such directory skips them.
 `/data/datasets` is **not** backed up by default (it can be large): each `all` run lists it as
 `SKIPPED datasets` with how to turn it on. Set `BACKUP_INCLUDE_DATASETS=true` in `docker/.env`
-(`true`/`false`; any other value marks the run FAILED) and `all` also writes `datasets.tar.gz`, after
-everything else; `bash scripts/backup.sh datasets` archives it alone whatever the setting.
-`volumes`, `configs` and `models` never include it. The archive is a full gzip copy with nothing
-excluded, pruned after 30 days like every run and copied to MinIO like the other archives, so plan
-for up to 30 copies under `/data/backups` plus as many in MinIO; `BACKUP_MIN_FREE_GB` (default 20)
-is only checked before the run starts and does not estimate the dataset size. Its restore command
-is in the run's `MANIFEST.txt`. `/data/configs` is no longer read:
+(`true`/`false`; any other value marks the run FAILED) and `all` also writes `datasets.tar.gz`;
+`bash scripts/backup.sh datasets` archives it alone whatever the setting. `volumes`, `configs` and
+`models` never include it.
+
+In an `all` run the datasets come last, after the other archives, `MANIFEST.txt`, the MinIO sync and
+the pruning of old runs, so an archive that takes hours or fills the disk costs none of those.
+Until the archive is made and verified, `MANIFEST.txt` lists the datasets as not finished and the
+API and health checks read the run as incomplete, never as a success (so also for good after a
+power loss or `SIGKILL`); then it is written again and copied to MinIO with `datasets.tar.gz`.
+
+A datasets step that fails (including the timer's 6 h timeout, or a setting that is neither `true`
+nor `false`) marks the run FAILED and leaves no partial `datasets.tar.gz`, but old runs are still
+pruned: only a failure in the rest of the backup stops that. So if the datasets keep failing, after
+30 days no copy of them is left. A run that is killed outright can leave `datasets.tar.gz.partial`
+in its directory, which is not a usable archive. In mode `datasets`, where they are the whole run,
+a failure prunes nothing.
+
+The archive is a full gzip copy with nothing excluded, pruned after 30 days like every run and
+copied to MinIO like the other archives, so plan for up to 30 copies under `/data/backups` plus as
+many in MinIO; `BACKUP_MIN_FREE_GB` (default 20) is only checked before the run starts and does not
+estimate the dataset size. Its restore command is in the run's `MANIFEST.txt`.
+`/data/configs` is no longer read:
 nothing writes there (training configs live in the repository's `configs/`, which is archived
 as `project-configs`).
 
@@ -332,6 +365,12 @@ ticket or a chat. Restore `docker-env` to `docker/.env` with mode 600. MinIO cop
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
 manual: follow the steps in the run's `MANIFEST.txt`, stopping the affected services first.
+
+Delete (Settings → Backups) removes the local run, not its MinIO copy. It is refused, with the
+reason, while the run may still be in use, also when the nightly timer started it: as long as
+`backup.sh` is working on it (it holds a lock on the run directory until it ends, MinIO sync
+included), and, for a run with no complete `MANIFEST.txt`, until nothing in it has been written
+for 6 hours. A link in place of a run directory is not deleted either.
 
 ---
 

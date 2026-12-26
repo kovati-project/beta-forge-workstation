@@ -38,6 +38,13 @@ Settings are read from the process environment first, then from docker/.env
 (ENV_FILE), so the Settings page can toggle them without a recreate. The
 default for LOADOUT_REQUIRE_AUTH is still off (see docs/security-api-access.md
 for why); startup logs a loud warning while it is.
+
+A docker/.env that exists but cannot be read (permissions, I/O error, not
+UTF-8, emptied after it had settings) fails closed. The settings as last read
+stay in effect, and if sign-in is on in them, or the file was never read since
+this process started, every request that needs sign-in is refused with 503
+(settings_unavailable). A missing file is not unreadable: it has no settings,
+so the defaults apply.
 """
 
 import hmac
@@ -57,7 +64,6 @@ from .envfile import read_env
 from .errors import error_response
 from .filecache import FileCache
 from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
-from .log_limit import warn_env_unreadable
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +77,14 @@ WORKSTATION_HOST_SETTING = "WORKSTATION_HOST"
 CADDY_IP_SETTING = "CADDY_LOADOUT_IP"
 WEBHOOK_TOKEN_SETTING = "ALERTMANAGER_WEBHOOK_TOKEN"
 ALLOWED_HOSTS_SETTING = "LOADOUT_ALLOWED_HOSTS"
+
+WEBHOOK_PATH = "/api/alerts/webhook"
+
+# The 503 while docker/.env cannot be read. Fixed text: nothing from the file or
+# from the error belongs in it (they go to the log, the error as its type only).
+UNAVAILABLE_MESSAGE = ("Access settings are unavailable: docker/.env cannot be read, so sign-in "
+                       "is required and requests that need it are refused. Fix the file on the "
+                       "host (docs/security-api-access.md).")
 
 # Caddy is the only front end that may vouch for an Authentik identity, and it
 # reaches this service over the ai-loadout bridge. docker/compose.loadout.yml
@@ -101,7 +115,7 @@ READ_METHODS = {"GET", "HEAD"}
 # present a key, any method: Prometheus scrapes /metrics, Docker/uptime checks
 # call /health, Alertmanager posts to its webhook (it can only append to the
 # alert history).
-OPEN_PATHS = {"/health", "/metrics", "/api/alerts/webhook"}
+OPEN_PATHS = {"/health", "/metrics", WEBHOOK_PATH}
 # Read-only GET/HEAD the dashboard polls or the setup wizard needs before any
 # credential exists. Nothing here returns secrets, file contents or logs.
 # (GET /api/alerts, the active-alert list, is deliberately NOT here: it needs a key
@@ -182,24 +196,66 @@ Network = Union[ipaddress.IPv4Network, ipaddress.IPv6Network]
 
 
 _env_cache = FileCache()
+# The last successful read of docker/.env since start, and the type of the error
+# while it cannot be read.
+_last_read: Optional[Dict[str, str]] = None
+_read_error: Optional[str] = None
 
 
 def _env_file_values() -> Dict[str, str]:
     """docker/.env, parsed again only when it changes. The middleware reads
     several settings per request, static assets included (#274). Raises
-    OSError like read_env. Callers must not modify the result."""
+    OSError or UnicodeError like read_env. Callers must not modify the result."""
     path = Path(ENV_FILE)
     return _env_cache.get([path], lambda: read_env(path))
+
+
+class EmptyEnvFile(OSError):
+    """docker/.env is there and holds no settings, although it did before."""
+
+
+def env_file_settings() -> Optional[Dict[str, str]]:
+    """The settings of docker/.env: as it is now or, while it cannot be read, as
+    last read. None when it has not been read since start. Callers must not
+    modify the result. Logs when reading starts to fail, fails differently or
+    works again, not on every call.
+
+    A file that has lost every setting it had counts as unreadable: it holds all
+    secrets, so it is being rewritten or was cut short, and taking it at its word
+    would turn sign-in off."""
+    global _last_read, _read_error
+    try:
+        values = _env_file_values()
+        if not values and _last_read and os.path.exists(ENV_FILE):
+            raise EmptyEnvFile()
+    except (OSError, UnicodeError) as e:
+        error = type(e).__name__    # the type only: the text can quote the file
+        if error != _read_error:
+            _read_error = error
+            logger.error(
+                "Cannot read docker/.env (%s): %s. See docs/security-api-access.md.", error,
+                "it has not been read since start, so every request that needs sign-in is "
+                "refused (503)" if _last_read is None else
+                "the access settings as last read stay in effect, and if sign-in is on in "
+                "them every request that needs it is refused (503)")
+        return _last_read
+    if _read_error is not None:
+        _read_error = None
+        logger.warning("docker/.env can be read again: its access settings are in effect")
+    _last_read = values
+    return values
+
+
+def _unknown(key: str) -> bool:
+    """Whether there is no telling what ``key`` is set to: not in the process
+    environment, and docker/.env cannot be read and never was."""
+    return key not in os.environ and env_file_settings() is None
 
 
 def _setting(key: str, default: str) -> str:
     value = os.environ.get(key)
     if value is None:
-        try:
-            value = _env_file_values().get(key)
-        except OSError as e:
-            warn_env_unreadable(e)
-            value = None
+        value = (env_file_settings() or {}).get(key)
     # read_env and compose have already removed the quotes (#408); stripping
     # them again would eat a quote that is part of the value (#429).
     value = (value or "").strip()
@@ -207,7 +263,8 @@ def _setting(key: str, default: str) -> str:
 
 
 def require_auth_enabled() -> bool:
-    return _setting(REQUIRE_AUTH_SETTING, "false").lower() in _TRUE
+    """The switch; on while it cannot be known (fail closed)."""
+    return _unknown(REQUIRE_AUTH_SETTING) or _setting(REQUIRE_AUTH_SETTING, "false").lower() in _TRUE
 
 
 SYSTEM_MODE_SETTING = "KOVATI_OS_MODE"
@@ -235,8 +292,24 @@ def appliance_mode() -> bool:
 
 
 def auth_enforced() -> bool:
-    """Whether callers must authenticate: the switch, or appliance mode."""
-    return require_auth_enabled() or appliance_mode()
+    """Whether callers must authenticate: the switch, or appliance mode (on
+    while the mode cannot be known)."""
+    return require_auth_enabled() or appliance_mode() or _unknown(SYSTEM_MODE_SETTING)
+
+
+def settings_unavailable() -> bool:
+    """Whether docker/.env cannot be read now and sign-in is, or may be, on."""
+    env_file_settings()
+    return _read_error is not None and auth_enforced()
+
+
+def _refused_as_unavailable(method: str, path: str) -> bool:
+    """Whether (method, path) is answered 503 because docker/.env cannot be read."""
+    # The webhook has its own secret, which only the file holds: a token as
+    # last read is still asked for, but with none read it may not stay open.
+    if _norm(path) == WEBHOOK_PATH:
+        return method.upper() != "OPTIONS" and _unknown(WEBHOOK_TOKEN_SETTING)
+    return is_protected(method, path) and settings_unavailable()
 
 
 def _default_trusted_proxies() -> str:
@@ -273,10 +346,17 @@ def admin_group() -> str:
 
 def auth_enforcement_source() -> Optional[str]:
     """Why auth_enforced() is true: "env" (LOADOUT_REQUIRE_AUTH), "appliance"
-    (KOVATI_OS_MODE=appliance), "both", or None when it is off.
+    (KOVATI_OS_MODE=appliance), "both", "unreadable", or None when it is off.
 
-    Built from the same two checks as auth_enforced(), so the Security Policies
+    "unreadable" whenever sign-in is enforced while docker/.env cannot be read
+    (settings_unavailable): requests are then refused for that reason, and which
+    setting the file now has on is not known, so none is named. That includes a
+    file never read, where the switch or the mode is simply unknown.
+
+    Built from the same checks as auth_enforced(), so the Security Policies
     report (api/admin.py) names the reason the middleware actually applies."""
+    if settings_unavailable():
+        return "unreadable"
     env, appliance = require_auth_enabled(), appliance_mode()
     if env and appliance:
         return "both"
@@ -622,7 +702,11 @@ def check_permissions(request: Request) -> Optional[JSONResponse]:
 
 
 def check_request(request: Request) -> Optional[JSONResponse]:
-    """None when the request may proceed; a 400/401/403 response otherwise."""
+    """None when the request may proceed; a 400/401/403/503 response otherwise."""
+    # First: without docker/.env the host and origin lists can be incomplete,
+    # and their 400/403 would hide the actual problem.
+    if _refused_as_unavailable(request.method, request.url.path):
+        return error_response(503, UNAVAILABLE_MESSAGE)
     denied = check_csrf(request) or check_host(request)
     if denied is not None:
         return denied
@@ -643,6 +727,8 @@ def check_websocket(websocket: HTTPConnection) -> Optional[str]:
     also authenticate (API key header, or identity from a trusted proxy);
     browsers cannot set custom headers on a WebSocket, so a browser client
     needs the Authentik session via Caddy."""
+    if _refused_as_unavailable("GET", websocket.url.path):
+        return "access settings unavailable: docker/.env cannot be read"
     if not host_allowed(websocket.headers.get("host", "")):
         return f"host {websocket.headers.get('host', '')!r} not allowed"
     origin = websocket.headers.get("origin")
@@ -665,6 +751,10 @@ def _warn_webhook_open() -> None:
 
 def log_startup_posture() -> None:
     """Say, loudly, whether the API is protected. Called once at startup."""
+    if settings_unavailable():
+        logger.error("API access REFUSED: docker/.env cannot be read and sign-in is, or may be, "
+                     "on. Fix the file on the host (docs/security-api-access.md).")
+        return
     if auth_enforced():
         try:
             n = key_count()

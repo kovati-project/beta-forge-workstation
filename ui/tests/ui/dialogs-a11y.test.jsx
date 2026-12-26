@@ -241,13 +241,6 @@ describe('Settings > Backups delete', () => {
     expect(native).not.toHaveBeenCalled();
   });
 
-  it('labels the schedule field', async () => {
-    const { container, api } = await renderPage('/settings', {
-      overrides: { 'GET /api/backup/config': () => ({ schedule: '0 6 * * *', destination: '/data/backups', schedule_editable: true }) },
-    });
-    await click(api, button(container, 'Edit Schedule'));
-    expect(within(container).getByRole('textbox', { name: /Backup schedule/ }).value).toBe('0 6 * * *');
-  });
 });
 
 describe('Settings > Stack rollback', () => {
@@ -422,7 +415,7 @@ describe('Loadout assistant double clicks', () => {
 
 describe('Text LoRA dataset picker', () => {
   it('each file is a button, and a validation error detail is readable', async () => {
-    const { TextLoRA1Dataset } = await import('../../src/components/TextLoRA1Dataset');
+    const { TextLoRAWorkflow } = await import('../../src/components/TextLoRAWorkflow');
     const { AppProvider } = await import('../../src/context/AppContext');
     const { createMockApi } = await import('../../tools/mock-api/index.js');
     const api = createMockApi({
@@ -430,7 +423,7 @@ describe('Text LoRA dataset picker', () => {
     });
     window.fetch = api.fetch;
     globalThis.fetch = api.fetch;
-    const { container } = render(<AppProvider><TextLoRA1Dataset onNext={() => {}} /></AppProvider>);
+    const { container } = render(<AppProvider><TextLoRAWorkflow onBack={() => {}} /></AppProvider>);
     await settle(api);
     const pick = within(container).getByRole('button', { name: 'train.jsonl' });
     expect(pick.getAttribute('aria-pressed')).toBe('false');

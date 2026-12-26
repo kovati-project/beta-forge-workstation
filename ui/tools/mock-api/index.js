@@ -15,7 +15,19 @@
 //   500          every request fails: {"detail": {"message": "Internal server error; ..."}}
 //
 // Every error body has the API's one shape (api/errors.py): {"detail": {"message",
-// "errors"?}}; build it with error(status, message, extra).
+// "errors"?}}; build it with error(status, message, extra) from ./refusals.js.
+//
+// Like the API, the mock refuses (refusals.js): an unknown service, loadout,
+// model, bucket or collection is a 404, and the 4xx of the real handlers are
+// given with their status and message (a GPU service outside its loadout, an
+// opted-out service, a second switch, an out-of-range limit ...). Options:
+//   activeProfile    the active loadout (default: data.js's, inference-4gpu); the GPU
+//                    gates of start, stop and restart go by it, GET /status names it
+//   role             'admin' (default) or 'user': a user gets the API's 403 on admin routes
+//   disabledServices compose names in DISABLED_SERVICES: their start is refused
+//   switching        a loadout switch is running (GET /status says so; a switch is busy)
+//   holdSwitch       an accepted activation leaves the switch running until
+//                    api.setSwitching(false); without it a switch ends at once
 //
 // `overrides` replaces single endpoints: { 'GET /api/alerts': (req) => reply } where
 // `reply` is a body (200) or the result of reply(status, body) / sse([...]).
@@ -24,12 +36,12 @@
 
 import * as d from './data.js';
 import * as assistant from './assistant.js';
+import * as no from './refusals.js';
+import { error, reply } from './refusals.js';
 
 export const MODES = ['normal', 'unavailable', 'network', '401', '500'];
 
-export const reply = (status, body) => ({ __reply: true, status, body });
-// An error answer in the API's shape: {"detail": {"message": ..., ...extra}}.
-export const error = (status, message, extra = {}) => reply(status, { detail: { message, ...extra } });
+export { busy, error, reply } from './refusals.js';
 export const sse = (lines) => ({
   __reply: true, status: 200, contentType: 'text/event-stream',
   text: lines.map((l) => `data: ${l}\n\n`).join(''),
@@ -44,6 +56,66 @@ const logsReply = (r, body) => (r.query.get('download')
   ? { __reply: true, status: 200, contentType: 'text/plain; charset=utf-8', text: body.logs.map((l) => `${l}\n`).join('') }
   : body);
 
+// main.py SERVICE_TYPES
+const SERVICE_TYPES = {
+  'vllm-pair-a': 'inference', 'vllm-pair-b': 'inference', 'vllm-4gpu': 'inference', 'vllm-embed': 'inference',
+  'vllm-huihui': 'inference', 'vllm-huihui-coder': 'inference', 'vllm-huihui-fp8': 'inference',
+  'vllm-huihui-coder-fp8': 'inference', axolotl: 'training', kohya: 'training', unsloth: 'training',
+  comfyui: 'image', invokeai: 'image', rembg: 'image',
+};
+
+// GET /status's active_profile, running_services and GPU rows for the activeProfile
+// and switching options, as main.py _annotate_gpus: a GPU is claimed by the
+// loadout when it is one of its exclusive_gpus or one of its services runs on
+// it (the GPUs of the service in data.js stand in for gpu_assignment);
+// active_service joins those services with " + ", service_type is theirs when
+// they share one. During a switch no GPU is claimed.
+function activeOf(st) {
+  if (!st.activeSet && !st.switching) return {};
+  const active = st.activeSet ? st.active : d.status().active_profile;
+  const profile = active && !st.switching ? d.PROFILES[active] : null;
+  const gpusOf = Object.fromEntries(Object.values(d.services()).map((s) => [s.container, s.gpus]));
+  const rows = d.status().gpus.map((g) => {
+    const i = String(g.index);
+    const svcs = (profile?.services ?? []).filter((svc) => gpusOf[svc]?.includes(i));
+    const types = new Set(svcs.map((svc) => SERVICE_TYPES[svc] ?? null));
+    const claimed = Boolean(profile) && (profile.exclusive_gpus.includes(i) || svcs.length > 0);
+    return {
+      ...g,
+      claimed_by_profile: claimed ? active : null,
+      active_service: claimed && svcs.length ? svcs.join(' + ') : null,
+      service_type: claimed && svcs.length && types.size === 1 ? [...types][0] : null,
+    };
+  });
+  if (!st.activeSet) return { gpus: rows };
+  return {
+    active_profile: active,
+    running_services: d.PROFILES[active] ? [...d.PROFILES[active].services] : [],
+    gpus: rows,
+  };
+}
+
+// GET /loadouts with `active` on the activeProfile option's loadout.
+function loadoutsOf(st) {
+  const all = d.loadouts();
+  if (st.activeSet) for (const [name, p] of Object.entries(all)) p.active = name === st.active;
+  return all;
+}
+
+// GET /api/services with the activeProfile and disabledServices options applied:
+// managed_by_loadout and disabled_reason as api/services.py sets them.
+function servicesOf(st) {
+  const list = d.services();
+  if (!st.activeSet && !st.switching && st.disabled.length === 0) return list;
+  const members = new Set(st.active && !st.switching ? d.PROFILES[st.active].services : []);
+  for (const [name, row] of Object.entries(list)) {
+    // null for all during a switch
+    if (st.activeSet || st.switching) row.managed_by_loadout = members.has(name) || members.has(row.container) ? st.active : null;
+    row.disabled_reason = no.optOutReason(row.container, st.disabled);
+  }
+  return list;
+}
+
 // path template -> RegExp; ":name" matches one segment.
 function compile(path) {
   const names = [];
@@ -57,14 +129,19 @@ function compile(path) {
 // [method, path, normal, unavailable?]. `unavailable` defaults to `normal`.
 const ROUTES = [
   // core
-  ['GET', '/status', (r) => d.status({ now: r.now }), () => d.statusNoTelemetry()],
-  ['GET', '/loadouts', () => d.loadouts(), () => ({})],
+  ['GET', '/status', (r) => ({ ...d.status({ now: r.now }), ...activeOf(r.state), switching: r.state.switching }),
+    (r) => ({ ...d.statusNoTelemetry(), switching: r.state.switching })],
+  ['GET', '/loadouts', (r) => loadoutsOf(r.state), () => ({})],
   ['GET', '/loadouts/catalog', () => d.catalog()],
-  ['POST', '/loadouts', () => reply(201, { name: 'new-loadout', created: true })],
-  ['PUT', '/loadouts/:name', (r) => ({ name: r.params.name, updated: true })],
-  ['DELETE', '/loadouts/:name', (r) => ({ name: r.params.name, deleted: true })],
-  ['POST', '/activate/:name', (r) => ({ message: `Switching to '${r.params.name}'`, status: 'switching' })],
-  ['POST', '/stop', () => ({ message: 'All services stopped', status: 'stopped' })],
+  ['POST', '/loadouts', (r) => (typeof r.body?.name === 'string' && no.refuseLoadoutWrite('create', r.body.name, r.state))
+    || reply(201, { name: 'new-loadout', created: true })],
+  ['PUT', '/loadouts/:name', (r) => no.refuseLoadoutWrite('update', r.params.name, r.state) ?? { name: r.params.name, updated: true }],
+  ['DELETE', '/loadouts/:name', (r) => no.refuseLoadoutWrite('delete', r.params.name, r.state) ?? { name: r.params.name, deleted: true }],
+  ['POST', '/activate/:name', (r) => no.refuseActivation(r.params.name, r.state) ?? (() => {
+    if (r.state.holdSwitch) r.state.switching = true;
+    return { message: `Switching to '${r.params.name}'`, status: 'switching' };
+  })()],
+  ['POST', '/stop', (r) => no.refuseStopAll(r.state) ?? { message: 'All services stopped', status: 'stopped' }],
   ['GET', '/health', () => ({ status: 'ok' })],
   ['GET', '/api/version', () => d.version()],
   ['GET', '/api/activity', (r) => d.activity({ now: r.now }), () => ({ events: [] })],
@@ -90,12 +167,14 @@ const ROUTES = [
   ['POST', '/api/assistant/dismiss', () => ({ dismissed: true })],
 
   // services
-  ['GET', '/api/services', () => d.services(), () => error(503, d.DOCKER_UNAVAILABLE)],
-  ['POST', '/api/services/:name/start', (r) => ({ name: r.params.name, status: 'starting' })],
-  ['POST', '/api/services/:name/stop', (r) => ({ name: r.params.name, status: 'stopping' })],
+  ['GET', '/api/services', (r) => servicesOf(r.state), () => error(503, d.DOCKER_UNAVAILABLE)],
+  ['POST', '/api/services/:name/start', (r) => no.refuseStart(r.params.name, r.state) ?? { name: r.params.name, status: 'starting' }],
+  ['POST', '/api/services/:name/stop', (r) => no.refuseStop(r.params.name, r.state) ?? { name: r.params.name, status: 'stopping' }],
   // ?download=1 is the same lines as a text/plain attachment.
-  ['GET', '/api/services/:name/logs', (r) => logsReply(r, d.logLines()), (r) => logsReply(r, { logs: [] })],
-  ['GET', '/api/services/:name/logs/stream', () => sse(['2026-11-29T11:00:00.000000000Z INFO stream line one'])],
+  ['GET', '/api/services/:name/logs', (r) => no.refuseLogs(r.params.name, r.query, 'n') ?? logsReply(r, d.logLines()),
+    (r) => no.refuseLogs(r.params.name, r.query, 'n') ?? logsReply(r, { logs: [] })],
+  ['GET', '/api/services/:name/logs/stream', (r) => no.refuseLogs(r.params.name, r.query, 'tail')
+    ?? sse(['2026-11-29T11:00:00.000000000Z INFO stream line one'])],
 
   // monitor
   ['GET', '/api/metrics/gpu', () => d.metricsGpu(), () => d.metricsGpuNvmlDown()],
@@ -126,26 +205,33 @@ const ROUTES = [
   ['GET', '/api/models/vllm/local', () => d.vllmLocal(), () => ({ models: [], slots: { 'pair-a': null, 'pair-b': null, '4gpu': null } })],
   ['GET', '/api/models/local', () => d.localModels(), () => ({ roots: ['/data/models'], models: [] })],
   ['GET', '/api/models/hf/search', (r) => d.hfSearch(r.query.get('q'))],
-  ['POST', '/api/models/vllm/activate', (r) => ({ slot: r.body?.slot, model: r.body?.model, status: 'active' })],
+  ['POST', '/api/models/vllm/activate', (r) => no.refuseModelActivate(r.body)
+    ?? { slot: r.body?.slot, model: r.body?.model, status: 'active' }],
   ['POST', '/api/models/vllm/download', () => ({ status: 'started' })],
   ['GET', '/api/models/vllm/download/status', () => ({}), () => ({})],
   ['POST', '/api/models/vllm/download/cancel', () => error(409, 'No download is in progress')],
-  ['DELETE', '/api/models/vllm/incomplete/:name', (r) => ({ status: 'deleted', name: r.params.name })],
-  ['POST', '/api/models/local/register', (r) => ({ name: r.body?.name, status: 'registered' })],
+  ['DELETE', '/api/models/vllm/incomplete/:name', (r) => no.refuseDeleteIncomplete(r.params.name)
+    ?? { status: 'deleted', name: r.params.name }],
+  ['POST', '/api/models/local/register', (r) => no.refuseRegister(r.body) ?? { name: r.body?.name, status: 'registered' }],
   ['POST', '/api/models/load-lora', () => error(501, 'Loading a LoRA is not implemented')],
   ['GET', '/api/storage/summary', () => d.storageSummary(),
     () => ({ partitions: [], collections: { minio: [], qdrant: [], postgres: [], filesystem: [] } })],
-  ['GET', '/api/storage/detail', (r) => d.storageDetail(r.query.get('type'), r.query.get('name'))],
+  ['GET', '/api/storage/detail', (r) => no.refuseStorageDetail(r.query.get('type'), r.query.get('name'))
+    ?? d.storageDetail(r.query.get('type'), r.query.get('name'))],
   ['GET', '/api/storage/buckets', () => ({ buckets: [{ name: 'datasets', size: 4294967296, created: '2026-09-01T00:00:00' }] }), () => ({ buckets: [] })],
   ['GET', '/api/storage/list', () => ({ files: [{ name: 'train.jsonl', size: 1288490188, is_dir: false, modified: 1763632800 }], path: '/data/datasets/text/formatted' }),
     () => ({ files: [], path: '/data/datasets/text/formatted' })],
   ['GET', '/api/storage/preview', (r) => ({ path: r.query.get('path'), lines: ['{"text": "hello"}'], total_lines: 1 })],
   ['GET', '/api/vectors/collections', () => d.vectorCollections(), () => ({ collections: [] })],
-  ['DELETE', '/api/vectors/collections/:name', (r) => ({ status: 'deleted', collection: r.params.name })],
+  ['DELETE', '/api/vectors/collections/:name', (r) => no.refuseDeleteCollection(r.params.name)
+    ?? { status: 'deleted', collection: r.params.name }],
 
   // backups (api/backup.py) and the Operations alias
   ['GET', '/api/backup/config', () => d.backupConfig(), () => d.backupConfigNoTimer()],
-  ['GET', '/api/backup/history', () => d.backupHistory(), () => ({ backups: [] })],
+  ['GET', '/api/backup/history', (r) => {
+    const all = d.backupHistory().backups;
+    return { backups: all.slice(0, Number(r.query.get('n') || 10)) };
+  }, () => ({ backups: [] })],
   ['PATCH', '/api/backup/config', () => error(501, 'The backup schedule is the systemd timer on the host.')],
   ['POST', '/api/backup/run', () => sse(['Running scripts/backup.sh in a helper container...', '✓ Backup complete'])],
   ['GET', '/api/backup/job', () => ({ job: null })],
@@ -185,7 +271,7 @@ const ROUTES = [
   ['GET', '/api/operations/logs', (r) => d.opsLogs(r.query.get('service') || undefined),
     (r) => error(503, `container ${r.query.get('service') || 'loadout-manager'} does not exist on this host`)],
   ['POST', '/api/operations/backup', () => sse(['Running scripts/backup.sh in a helper container...', '✓ Backup complete'])],
-  ['POST', '/api/operations/restart-service', (r) => ({
+  ['POST', '/api/operations/restart-service', (r) => no.refuseRestart(r.body?.service ?? r.query.get('service'), r.state) ?? ({
     status: 'restarted', service: r.body?.service, container: r.body?.service,
     previous_status: 'running', current_status: 'running',
   })],
@@ -221,9 +307,20 @@ const ROUTES = [
 // Not served by the backend (the UI asks for them anyway; see the tests that name them).
 // /api/storage/buckets/:bucket.
 
-export function createMockApi({ mode = 'normal', overrides = {}, now = Date.now() } = {}) {
+export function createMockApi({
+  mode = 'normal', overrides = {}, now = Date.now(),
+  role = 'admin', disabledServices = [], switching = false, holdSwitch = false, activeProfile,
+} = {}) {
   if (!MODES.includes(mode)) throw new Error(`unknown mock API mode: ${mode}`);
-  const state = { mode };
+  if (activeProfile !== undefined && activeProfile !== null && !d.PROFILES[activeProfile]) {
+    throw new Error(`unknown loadout: ${activeProfile}`);
+  }
+  // what the backend is doing (the refusals read it as req.state)
+  const state = {
+    mode, switching, holdSwitch, disabled: [...disabledServices],
+    active: activeProfile === undefined ? d.status().active_profile : activeProfile,
+    activeSet: activeProfile !== undefined,
+  };
   const store = {};       // per-instance state for the stateful mocks (assistant configs)
   const calls = [];       // { method, path, query, body }
   const unmocked = [];    // "METHOD /path" with no route
@@ -234,7 +331,7 @@ export function createMockApi({ mode = 'normal', overrides = {}, now = Date.now(
     const path = url.pathname;
     let body = bodyText;
     try { body = bodyText ? JSON.parse(bodyText) : undefined; } catch { /* leave as text (FormData etc.) */ }
-    const req = { method, path, query: url.searchParams, body, now, params: {}, store };
+    const req = { method, path, query: url.searchParams, body, now, params: {}, store, state };
     calls.push({ method, path, query: url.search, body });
 
     if (state.mode === 'network') throw new TypeError('Failed to fetch');
@@ -245,12 +342,15 @@ export function createMockApi({ mode = 'normal', overrides = {}, now = Date.now(
     if (state.mode === '401' || state.mode === '500') {
       result = FAILURES[state.mode]();
       if (!route && !overrides[key]) unmocked.push(key);
+    } else if (no.checkRole(req, role)) {
+      // api/access.py runs before any route
+      result = no.checkRole(req, role);
     } else if (overrides[key]) {
       result = overrides[key](req);
     } else if (route) {
       const m = route.re.exec(path);
       route.names.forEach((n, i) => { req.params[n] = decodeURIComponent(m[i + 1]); });
-      result = (state.mode === 'unavailable' ? route.unavailable : route.normal)(req);
+      result = no.checkLimits(req) ?? (state.mode === 'unavailable' ? route.unavailable : route.normal)(req);
     } else {
       unmocked.push(key);
       result = error(404, 'Not Found');
@@ -289,6 +389,9 @@ export function createMockApi({ mode = 'normal', overrides = {}, now = Date.now(
   return {
     get mode() { return state.mode; },
     setMode(next) { state.mode = next; },
+    // A loadout switch is running (true) or has ended (false).
+    get switching() { return state.switching; },
+    setSwitching(next) { state.switching = Boolean(next); },
     calls,
     unmocked,
     get inflight() { return inflight; },

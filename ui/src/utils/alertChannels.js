@@ -1,5 +1,6 @@
 // How the alert channels (GET /api/alerts/channels) are described in the UI.
 // The API returns settings only; nothing here can show a secret.
+import { localTime } from './localTime.js';
 
 export const CHANNEL_LABELS = { webhook: 'Webhook', email: 'Email' };
 
@@ -33,7 +34,7 @@ export function describeChannel(state) {
 // loadout-manager started (the result is held in memory).
 export function describeLastResult(result) {
   if (!result || typeof result !== 'object') return null;
-  const when = result.at ? ` at ${result.at}` : '';
+  const when = ` at ${localTime(result.at)}`;
   return result.ok
     ? { ok: true, text: `Last delivery succeeded${when}` }
     : { ok: false, text: `Last delivery failed${when}${result.error ? `: ${result.error}` : ''}` };

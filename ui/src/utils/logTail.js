@@ -96,3 +96,56 @@ export function splitMatches(line, re) {
 export function reconnectDelay(attempt) {
   return Math.min(30000, 2000 * 2 ** Math.max(0, attempt));
 }
+
+// Follow /api/services/{name}/logs/stream?tail=`tail` and call onLine(text) with
+// each new line. The stream replays its tail on every (re)connect; lines already
+// shown (`shown`, then whatever onLine was given, the last `keep` of them) are
+// dropped by timestamp. EventSource would reconnect by itself and replay that
+// tail every time; instead an error closes it and a new one is opened after
+// reconnectDelay (2s, 4s ... 30s; back to 2s once a connection opens), so a dead
+// service costs one request every 30 seconds. onStatus('live') when a
+// connection opens, onStatus('reconnecting') when it drops. Returns stop(),
+// which closes the stream and cancels a pending reconnect; nothing is called
+// after it.
+export function followLogStream(serviceName, { tail, keep = MAX_LINES, shown: initial = [], onLine, onStatus }) {
+  let stopped = false;
+  let source = null;
+  let timer = null;
+  let attempt = 0;
+  let shown = initial.slice(-keep);
+
+  const connect = () => {
+    timer = null;
+    if (stopped) return;
+    const isReplay = createReplayFilter(shown);
+    const es = new EventSource(`/api/services/${encodeURIComponent(serviceName)}/logs/stream?tail=${tail}`);
+    source = es;
+    es.onopen = () => {
+      if (stopped) return;
+      attempt = 0;
+      onStatus?.('live');
+    };
+    es.onmessage = (event) => {
+      if (stopped || isReplay(event.data)) return;
+      shown = [...shown, event.data].slice(-keep);
+      onLine(event.data);
+    };
+    es.onerror = () => {
+      es.close();
+      source = null;
+      if (stopped) return;
+      onStatus?.('reconnecting');
+      timer = setTimeout(connect, reconnectDelay(attempt));
+      attempt += 1;
+    };
+  };
+
+  connect();
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (source) source.close();
+    source = null;
+  };
+}
