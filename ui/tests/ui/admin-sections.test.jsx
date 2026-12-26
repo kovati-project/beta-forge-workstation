@@ -64,7 +64,7 @@ describe('Admin: deactivated accounts', () => {
     });
     const names = () => [...container.querySelectorAll('.user-list .table-row .col-username')].map((c) => c.textContent);
     expect(names()).toEqual(['ana', 'bo deactivated', 'cy']);
-    await click(api, within(rowOf('bo deactivated')).getByRole('button', { name: 'Edit' }));
+    await click(api, within(rowOf('bo deactivated')).getByRole('button', { name: /^Edit user/ }));
     await click(api, view.getByRole('checkbox', { name: 'Active' }));
     await click(api, view.getByRole('button', { name: 'Save' }));
     expect(names()).toEqual(['ana', 'bo', 'cy']);
@@ -173,7 +173,7 @@ describe('Admin > Users: groups', () => {
       ...usersAre(user(7, 'ana', { group_names: ['users'] })),
       'PATCH /api/admin/users/7': (req) => { sent.push(req.body); return user(7, 'ana', { group_names: ['authentik Admins'] }); },
     });
-    await click(api, within(rowOf('ana')).getByRole('button', { name: 'Edit' }));
+    await click(api, within(rowOf('ana')).getByRole('button', { name: /^Edit user/ }));
     expect(groupBox(view, 'users').checked).toBe(true);
     expect(groupBox(view, 'authentik Admins').checked).toBe(false);
     await click(api, groupBox(view, 'users'));
@@ -213,7 +213,7 @@ describe('Admin > Users: editing', () => {
       return { ...stored, ...fields, group_names: groups ?? stored.group_names };
     },
   });
-  const edit = (api, rowOf, name) => click(api, within(rowOf(name)).getByRole('button', { name: 'Edit' }));
+  const edit = (api, rowOf, name) => click(api, within(rowOf(name)).getByRole('button', { name: /^Edit user/ }));
 
   it('a deactivated user stays deactivated when something else is changed', async () => {
     const ana = user(7, 'ana', { is_active: false });
@@ -281,7 +281,7 @@ describe('Admin > Users: editing', () => {
       await group();
       await save();
       if (reopen) {
-        await click(api, within(rowOf('ana')).getByRole('button', { name: 'Cancel' }));
+        await click(api, within(rowOf('ana')).getByRole('button', { name: /^Cancel editing/ }));
         await edit(api, rowOf, 'ana');
       } else {
         await type(view.getByLabelText('Email'), 'ana@example.org');
@@ -333,7 +333,7 @@ describe('Admin > Users: editing', () => {
     const { api, view, rowOf, container } = await open('users', usersAre(user(7, 'ana')));
     await edit(api, rowOf, 'ana');
     await type(view.getByLabelText('Email'), 'typo@example.org');
-    await click(api, within(rowOf('ana')).getByRole('button', { name: 'Cancel' }));
+    await click(api, within(rowOf('ana')).getByRole('button', { name: /^Cancel editing/ }));
     expect(container.querySelector('.edit-user-form')).toBeNull();
     expect(api.callsTo('/api/admin/users/7', 'PATCH')).toHaveLength(0);
     await edit(api, rowOf, 'ana');
@@ -436,7 +436,7 @@ describe('Admin: what was typed outlasts a tab change', () => {
 
   it('an open edit form is as it was left', async () => {
     const { api, view, rowOf, show } = await open('users', usersAre(user(7, 'ana')));
-    await click(api, within(rowOf('ana')).getByRole('button', { name: 'Edit' }));
+    await click(api, within(rowOf('ana')).getByRole('button', { name: /^Edit user/ }));
     await type(view.getByLabelText('Email'), 'half@example.org');
     await show('Overview');
     await show(/^Users/);
