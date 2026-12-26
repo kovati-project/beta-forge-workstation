@@ -76,6 +76,7 @@ function LoadoutHandoff({ profile }) {
   const running = status?.running_services || [];
   const skipped = status?.skipped_services || [];
   const canStart = profile && profile !== 'idle' && profile !== active;
+  const switching = Boolean(status?.switching);
 
   return (
     <div className="handoff-section">
@@ -95,11 +96,17 @@ function LoadoutHandoff({ profile }) {
       )}
       {!statusError && skipped.map((s) => <p className="detail" key={s.service}>{s.reason}</p>)}
       {canStart && (
-        <BusyButton className="btn-secondary" onClick={startProfile} busy={starting || Boolean(status?.switching)}>
+        <BusyButton className="btn-secondary" onClick={startProfile} busy={starting || switching}
+          aria-describedby={switching ? 'handoff-start-reason' : undefined}>
           {starting ? 'Starting…' : `Start ${profile}`}
         </BusyButton>
       )}
-      <LiveStatus className="step-busy">{startError?.busy}</LiveStatus>
+      <div id="handoff-start-reason">
+        <LiveStatus className="step-busy">
+          {startError?.busy
+            || (canStart && switching && 'A loadout switch is running. Start is available again when it has finished.')}
+        </LiveStatus>
+      </div>
       {startError && !startError.busy && (
         <div className="step-error" role="alert">Could not start {profile}: {startError.message}</div>
       )}
