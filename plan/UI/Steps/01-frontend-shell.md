@@ -26,7 +26,7 @@ Nothing in the shell is page-specific. All page content is rendered as a child i
 |---------|--------|-------|
 | Framework | React 18 | Functional components, hooks throughout |
 | Build tool | Vite 5 | Dev server proxies `/api` to `:8800` |
-| Routing | React Router v6 | Hash routing (`/#/dashboard`) — no server config required |
+| Routing | React Router v7 | Hash routing (`/#/dashboard`) — no server config required |
 | Styling | Plain CSS custom properties | No CSS-in-JS, no Tailwind. One global `tokens.css`, component `.css` files co-located |
 | Font | JetBrains Mono (Google Fonts) | Loaded in `index.html` `<link>`, not via JS |
 | Icons | Unicode / CSS — no icon library | Keeps the bundle lean; specific glyphs per component |
