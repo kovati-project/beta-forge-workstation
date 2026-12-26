@@ -24,6 +24,7 @@ except ImportError:
 from . import db_gate
 from . import errors
 from . import service_locks
+from . import yaml_load
 from . import optional_services  # DISABLED_SERVICES
 from . import progress
 from . import runtime
@@ -685,7 +686,7 @@ def _release_stack_lock(also=None) -> None:
 def _compose_project(compose_file: str) -> Optional[str]:
     """The compose project name a file declares (``name:``), None if it has none."""
     try:
-        data = yaml.safe_load((secrets_api.COMPOSE_DIR / compose_file).read_text()) or {}
+        data = yaml_load.load(secrets_api.COMPOSE_DIR / compose_file) or {}
     except (OSError, yaml.YAMLError):
         return None
     name = data.get("name") if isinstance(data, dict) else None

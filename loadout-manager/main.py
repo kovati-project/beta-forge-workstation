@@ -11,7 +11,6 @@ from fastapi.middleware.cors import CORSMiddleware
 import signal
 import subprocess
 import threading
-import yaml
 import asyncio
 import contextlib
 import copy
@@ -50,6 +49,7 @@ from api import service_probe
 from api import llm_proxy
 from api import optional_services
 from api import state_files
+from api import yaml_load
 from api.log_limit import warn_occasionally
 from api.activity import log_event
 
@@ -252,7 +252,7 @@ def _start_plan(profile_name: str, profile: Dict) -> List[tuple]:
     remaining = list(profile.get("services") or [])
     plan = []
     for cf in files:
-        doc = yaml.safe_load((secrets_api.COMPOSE_DIR / cf).read_text()) or {}
+        doc = yaml_load.load(secrets_api.COMPOSE_DIR / cf) or {}
         defined = set((doc.get("services") or {}).keys())
         mine = [s for s in remaining if s in defined]
         remaining = [s for s in remaining if s not in defined]
@@ -531,8 +531,7 @@ def reconcile_state() -> None:
 
 def load_builtin_profiles() -> Dict:
     """The built-in loadouts in profiles.yaml (read-only, shipped with the repo)."""
-    with open(CONFIG_PATH) as f:
-        profiles = yaml.safe_load(f)["profiles"]
+    profiles = yaml_load.load(CONFIG_PATH)["profiles"]
     # Normalise each profile's `environment:` (unquoted 4 -> "4").
     #
     # One bad profile must not take every other profile (and the startup
@@ -845,7 +844,7 @@ def _vllm_gpu_fractions(profile: Dict) -> Dict[int, float]:
         assigned = profile.get("gpu_assignment") or {}
         utilization: Dict[str, Optional[float]] = {}
         for cf in profile.get("compose_files") or []:
-            doc = yaml.safe_load((secrets_api.COMPOSE_DIR / cf.split("/")[-1]).read_text()) or {}
+            doc = yaml_load.load(secrets_api.COMPOSE_DIR / cf.split("/")[-1]) or {}
             for svc, spec in (doc.get("services") or {}).items():
                 if svc in assigned:
                     utilization[svc] = _command_utilization((spec or {}).get("command"))

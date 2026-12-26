@@ -37,6 +37,7 @@ from . import optional_services  # DISABLED_SERVICES
 from . import receiver_mask
 from . import runtime
 from . import service_locks
+from . import yaml_load
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
@@ -580,9 +581,7 @@ def _read_failure(e: Exception) -> str:
     which quotes the line it failed on."""
     if isinstance(e, OSError):
         return e.strerror or type(e).__name__
-    mark = getattr(e, "problem_mark", None)
-    where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
-    return type(e).__name__ + where
+    return type(e).__name__ + yaml_load.position(e)
 
 
 class AlertRoutingUpdate(BaseModel):
@@ -894,7 +893,9 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
         try:
             new_text = receiver_mask.dump_config(config)
         except yaml.YAMLError as e:
-            raise HTTPException(status_code=422, detail=f"Config cannot be serialized as YAML: {e}")
+            # the type only: a RepresenterError quotes the value
+            raise HTTPException(status_code=422,
+                                detail=f"Config cannot be serialized as YAML ({type(e).__name__})")
 
         try:
             _write_atomic(ALERTMANAGER_CONFIG, new_text)

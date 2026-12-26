@@ -9,7 +9,6 @@ from typing import Dict, Optional, Set
 from pathlib import Path
 import docker
 import docker.errors
-import yaml
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, HTTPException, Request
 
@@ -35,6 +34,7 @@ from . import service_locks  # noqa: E402
 from .errors import DOCKER_UNAVAILABLE, busy, unavailable  # noqa: E402
 from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
 from . import receiver_mask  # noqa: E402
+from . import yaml_load  # noqa: E402
 from . import operations as operations_api  # noqa: E402  (ALERTMANAGER_CONFIG)
 
 router = APIRouter()
@@ -176,7 +176,7 @@ def _compose_gpu_services() -> Set[str]:
     found: Set[str] = set()
     for path in sorted(_COMPOSE_DIR.glob("compose.*.yml")):
         try:
-            doc = yaml.safe_load(path.read_text()) or {}
+            doc = yaml_load.load(path) or {}
         except Exception as e:
             logger.warning("GPU gate: cannot read %s: %s", path, e)
             continue

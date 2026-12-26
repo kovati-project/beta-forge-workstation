@@ -34,6 +34,8 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
+from . import yaml_load
+
 logger = logging.getLogger(__name__)
 
 CUSTOM_PATH = Path(os.environ.get("LOADOUT_CUSTOM_PROFILES_PATH",
@@ -140,7 +142,7 @@ def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
         return cached
     catalog: Dict[str, Dict] = {}
     for f, path in zip(files, paths):
-        doc = yaml.safe_load(path.read_text()) or {}
+        doc = yaml_load.load(path) or {}
         for name, svc in (doc.get("services") or {}).items():
             svc = svc or {}
             catalog.setdefault(name, {
@@ -356,7 +358,7 @@ def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
     path = path or CUSTOM_PATH
     if not path.exists():
         return {}
-    doc = yaml.safe_load(path.read_text())
+    doc = yaml_load.load(path)
     if doc is None:
         return {}
     # Anything else must not read as "no loadouts": the next save would replace it.
