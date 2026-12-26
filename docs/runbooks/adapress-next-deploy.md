@@ -291,7 +291,10 @@ containers as `RECREATE`: `update.sh` leaves those alone, step 8 does them. Expe
 - any `jupyterlab`, `kohya` or `unsloth` container: GPU services, left alone.
 
 Its list of keys missing from `docker/.env` and its owner accounts section are for
-information. **STOP** on `MISMATCH`, `STALE` or `UNFINISHED WRITE`.
+information. **STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE` or `NOT-CHECKED` (a compose
+file does not render, or `docker ps` failed: the check prints the command that shows why, and
+its error can quote secrets, so do not paste it). The expected exit 1 hides these, so look for
+the words.
 For `UNFINISHED WRITE`, follow
 [A `docker/.env` Write Did Not Finish](../troubleshooting-runbook.md#a-dockerenv-write-did-not-finish).
 
@@ -952,6 +955,7 @@ bash scripts/predeploy-check.sh
 Expect `back on 5ab203c...`. The check then still shows `RECREATE` for `authentik` and
 `authentik-worker` (next point), `openhands` (override file) and the vLLM
 containers (with or without step 8), which makes it exit 1; and `alertmanager-init-permissions` as `NOT-IN-REPO`.
+No line should say `NOT-CHECKED`: the exit 1 would hide it.
 
 - **Authentik stays on the new container on purpose.** It is the same build under another
   image name. The old name now holds an image for another processor type, so going back could
