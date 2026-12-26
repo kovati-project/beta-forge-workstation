@@ -306,8 +306,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _read_body(self):
         """The request body (b"" without one), or None if this answered already."""
-        if self.headers.defects:
+        if self.headers.defects or self.headers.get_payload():
             # The parser drops every header after one it cannot read, a length too.
+            # A bare CR ends the headers without a defect: the rest is then its payload.
             self._refuse_unread(400, "malformed request headers")
             return None
         if "Transfer-Encoding" in self.headers:

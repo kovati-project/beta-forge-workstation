@@ -349,8 +349,11 @@ def test_the_body_is_read_and_the_connection_goes_on(raw_call, line, status):
     ([b"Transfer-Encoding : chunked"], 400),
     ([b"no header", b"Content-Length: 38"], 400),
     ([b"X-\xc3\xa9: 1", b"Content-Length: 38"], 400),
+    ([b"X: a\r", b"Content-Length: 38"], 400),
+    ([b"\r", b"Content-Length: 38"], 400),
 ], ids=["word", "negative", "plus", "underscore", "empty", "two", "large", "digits", "chunked", "both",
-        "te-empty", "te-two", "length-space", "te-space", "junk-line", "non-ascii-name"])
+        "te-empty", "te-two", "length-space", "te-space", "junk-line", "non-ascii-name",
+        "bare-cr", "bare-cr-line"])
 def test_an_unread_body_is_not_the_next_request(raw_call, path, headers, status):
     wy, send = raw_call
     answers = send(_request(path, headers, INNER))
