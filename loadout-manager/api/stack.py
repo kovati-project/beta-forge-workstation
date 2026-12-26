@@ -553,7 +553,8 @@ async def update_all_services():
        the client connection, because recreating Caddy drops this stream. Stopped services are left stopped.
        Authentik's worker (LOCKSTEP) is recreated right after the server so both run
        the same image. Database containers (REPORT_ONLY) are never recreated by
-       the update, only reported when their image or definition is behind. A
+       the update, only reported when their image or definition is behind, just
+       before Caddy so that the report still arrives. A
        service whose database or Redis is not running and healthy (after up to
        DB_WAIT_TIMEOUT seconds, with progress lines while it waits), or whose Redis
        still has another password than docker/.env, is left as it is and named as
@@ -610,7 +611,16 @@ async def update_all_services():
             todo = [(n, f) for n, f in UPDATE_FILES.items()
                     if f in pulled and not _is_gpu_service(n) and (f, _compose_service(n)) not in databases]
             todo.sort(key=lambda nf: (_apply_rank(nf[0]), nf[1], nf[0]))
-            for name, compose_file in todo:
+            # The database notes go out before Caddy cuts the stream, but not sooner:
+            # their commands stop a database that the other services are waiting for.
+            before_cut = sum(n not in SELF_CUTTING for n, _f in todo)
+            for name, compose_file in [*todo[:before_cut], (None, None), *todo[before_cut:]]:
+                if name is None:
+                    for container, (db_file, svc) in REPORT_ONLY.items():
+                        note = await _report_only_note(container, db_file, svc) if db_file in pulled else None
+                        if note:
+                            yield _sse(note)
+                    continue
                 changing = asyncio.Event()
                 if name in SELF_CUTTING:
                     # Recreating Caddy drops the very connection this stream
@@ -628,12 +638,6 @@ async def update_all_services():
                     yield _sse(m)
                 if result["err"]:
                     errors.append(result["err"])
-
-            for container, (compose_file, svc) in REPORT_ONLY.items():
-                if compose_file in pulled:
-                    note = await _report_only_note(container, compose_file, svc)
-                    if note:
-                        yield _sse(note)
         except EnvPendingError as e:
             # a host write failed while this ran: nothing further is pulled or applied
             logger.error("stack update stopped: %s", e)

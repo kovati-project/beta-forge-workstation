@@ -564,6 +564,38 @@ def test_update_never_recreates_authentik_postgres_and_says_when_it_is_behind(st
     assert "compose.auth.yml up -d --no-deps postgres" in note
 
 
+def test_database_notes_come_after_every_apply_but_before_caddy_cuts_the_stream(stack, monkeypatch):
+    applied = []
+
+    async def fake_apply(name, compose_file, report=None, changing=None):
+        applied.append(name)
+        return [f"applied {name}"], None
+
+    async def fake_note(container, compose_file, svc):
+        return f"Manual update needed: {container}"
+
+    monkeypatch.setattr(stack.stack, "_apply_service", fake_apply)
+    monkeypatch.setattr(stack.stack, "_report_only_note", fake_note)
+    lines = _post_update(stack)
+    notes = [f"Manual update needed: {c}" for c in stack.stack.REPORT_ONLY]
+    cut = next(i for i, l in enumerate(lines) if l.startswith("Applying caddy last"))
+    assert lines[cut - len(notes):cut] == notes and len(notes) > 1
+    assert applied[-1] == "caddy" and len(applied) > 2
+    assert lines[cut:][1:] == ["applied caddy", "Update complete"]
+    assert not [l for l in lines[:cut - len(notes)] if l.startswith("Manual")]
+
+
+def test_database_notes_are_sent_when_caddy_is_not_updated(stack):
+    stack.exec.on(lambda a: "pull" in a and any(x.endswith("compose.caddy.yml") for x in a), rc=1)
+    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and a[-1] == "authentik-postgres",
+                  lines=[f"{OLD} postgres:15-alpine"])
+    stack.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == "postgres:15-alpine",
+                  lines=[NEW])
+    lines = _post_update(stack)
+    assert not [l for l in lines if l.startswith("Applying caddy")]
+    assert len([l for l in lines if l.startswith("Manual update needed: authentik-postgres")]) == 1
+
+
 def test_authentik_postgres_that_is_current_is_not_reported(stack):
     stack.exec.on(lambda a: "--hash" in a and a[-1] == "postgres", lines=["postgres h1"])
     stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "config-hash" in a[-2], lines=["h1"])
