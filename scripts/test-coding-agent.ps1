@@ -5,7 +5,8 @@
 # Must parse on Windows PowerShell 5.1.
 #
 #   .\scripts\test-coding-agent.ps1
-#   .\scripts\test-coding-agent.ps1 -Model qwen3.8-27b -MinContext 262144   # a 4-GPU loadout
+#   .\scripts\test-coding-agent.ps1 -Model qwen3.8-27b -MinContext 262144   # inference-4gpu, inference-4gpu-large
+#   .\scripts\test-coding-agent.ps1 -NoEmbeddings   # the loadout has no embedding server
 #   .\scripts\test-coding-agent.ps1 -LongContext    # also fill ~120k tokens and find a needle
 #
 # The models are reached the way every LAN client reaches them since #213: the vLLM
@@ -20,7 +21,8 @@
 # OpenHands' port is loopback only on the workstation too, and https://openhands.ai.local
 # asks for a browser sign-in. To include its check, open a tunnel first, in another window:
 #   ssh -N -L 3003:127.0.0.1:3003 <user>@<workstation>
-# Without one the check is skipped, and the last line says so.
+# Without one the check is skipped, and the last line says so. With -OpenHandsUrl given,
+# or with a tunnel that OpenHands does not answer through, it fails.
 #
 # Copilot agent mode streams its requests, OpenHands does not; both paths are
 # checked because a tool parser can return structured calls on one and leak
@@ -32,6 +34,7 @@ param(
     [string]$Model = "kovati-chat",
     [int]$MinContext = 131072,
     [string]$EmbedModel = "nomic-embed-text",
+    [switch]$NoEmbeddings,
     [int]$StreamTrials = 3,
     [string]$OpenHandsUrl = "http://localhost:3003",
     [switch]$LongContext,
@@ -47,10 +50,19 @@ else { Write-Host "  WARN  no -ApiKey / KOVATI_LLM_API_KEY: https://ai.local/v1 
 $openhands = $OpenHandsUrl.TrimEnd("/")
 $failures = 0
 $skipped = @()
+$openhandsGiven = $PSBoundParameters.ContainsKey("OpenHandsUrl")
 
 function Pass($msg) { Write-Host "  PASS  $msg" -ForegroundColor Green }
 function Fail($msg) { Write-Host "  FAIL  $msg" -ForegroundColor Red; $script:failures++ }
 function Skip($what, $why) { Write-Host "  SKIP  ${what}: $why" -ForegroundColor Yellow; $script:skipped += $what }
+
+# Nothing listens there (as opposed to a hang, a dropped connection or a wrong name).
+function Test-Refused($exception) {
+    for ($e = $exception; $e; $e = $e.InnerException) {
+        if ($e -is [Net.Sockets.SocketException]) { return $e.SocketErrorCode -eq "ConnectionRefused" }
+    }
+    return $false
+}
 
 # POST JSON as UTF-8 (PowerShell 5.1 would send the string as Latin-1).
 function Post($url, $obj, $timeout = 300) {
@@ -78,7 +90,10 @@ try {
     }
 } catch {
     Fail "no model list from ${api}: $($_.Exception.Message)"
-    Write-Host "401: wrong or missing key. 503: no chat loadout active, or its model is still loading. Skipping the remaining checks."
+    $status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+    if ($status -eq 401) { Write-Host "    The key is wrong or missing." }
+    if ($status -eq 503) { Write-Host "    No chat loadout is active, or its model is still loading." }
+    Write-Host "Skipping the remaining checks."
     exit 1
 }
 
@@ -165,10 +180,10 @@ try {
     Fail "FIM request failed: $($_.Exception.Message)"
 }
 
-# 5. Embeddings (Continue codebase search, Open WebUI RAG). Not every loadout has them.
-if (-not ($models.data | Where-Object { $_.id -eq $EmbedModel })) {
-    Skip "embeddings" "the active loadout does not serve $EmbedModel"
-} else { try {
+# 5. Embeddings (Continue codebase search, Open WebUI RAG). The endpoint does not list a
+# server that is down, so only the caller can say that the loadout has none.
+if ($NoEmbeddings) { Skip "embeddings" "-NoEmbeddings" }
+else { try {
     $e = Post "$embedApi/embeddings" @{ model = $EmbedModel; input = @("search_query: reverse a string") } 60
     $dim = $e.data[0].embedding.Count
     if ($dim -eq 768) { Pass "embeddings from $EmbedModel ($dim dims)" } else { Fail "embeddings from $EmbedModel have $dim dims, expected 768" }
@@ -195,9 +210,9 @@ try {
 $tunnel = $true
 try { Invoke-RestMethod "$openhands/health" -TimeoutSec 10 | Out-Null }
 catch {
-    # An answer with an error status is a failure; no answer means there is no tunnel.
-    if ($_.Exception.Response) { Fail "OpenHands at $openhands/health: $($_.Exception.Message)" }
-    else { Skip "OpenHands" "nothing answers at $openhands (needs an SSH tunnel, see the top of this script)" }
+    if (-not $openhandsGiven -and (Test-Refused $_.Exception)) {
+        Skip "OpenHands" "nothing listens at $openhands (needs an SSH tunnel, see the top of this script)"
+    } else { Fail "OpenHands at $openhands/health: $($_.Exception.Message)" }
     $tunnel = $false
 }
 if ($tunnel) { try {
