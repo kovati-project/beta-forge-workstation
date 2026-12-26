@@ -168,7 +168,7 @@ export function NVLinkTopology() {
           textAnchor="middle"
           className={`bridge-label nvl-tone--${bridgeTone(bridgeA)}`}
         >
-          Bridge A · 56.25 GB/s
+          Bridge A
         </text>
 
         {renderGpuBox(bridgeA[1], 270, 10)}
@@ -194,7 +194,7 @@ export function NVLinkTopology() {
           textAnchor="middle"
           className={`bridge-label nvl-tone--${bridgeTone(bridgeB)}`}
         >
-          Bridge B · 56.25 GB/s
+          Bridge B
         </text>
 
         {renderGpuBox(bridgeB[1], 270, 80)}
