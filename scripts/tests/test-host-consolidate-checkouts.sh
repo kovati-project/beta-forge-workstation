@@ -85,7 +85,7 @@ LINK_TARGET="$WORK/elsewhere/kept"
 # fresh <branch>: a new origin with main + feature, the canonical clone on
 # <branch>, and the stale copies (one holding a docker/.env).
 fresh() {
-    rm -rf "$WORK/srv" "$WORK/home" "$WORK/origin.git" "$WORK/seed" "$WORK/elsewhere"
+    rm -rf "${WORK:?}/srv" "${WORK:?}/home" "${WORK:?}/origin.git" "${WORK:?}/seed" "${WORK:?}/elsewhere"
     mkdir -p "$WORK/home" "$WORK/srv" "$WORK/elsewhere"
     g init "$WORK/seed"
     echo one > "$WORK/seed/README"
