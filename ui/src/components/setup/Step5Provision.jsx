@@ -12,6 +12,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { readSSE } from './sseLines';
+import { useStepFocus } from '../../hooks/useStepFocus';
 
 export default function Step5Provision({ onComplete, onData, provisioned }) {
   const [progress, setProgress] = useState(provisioned ? 100 : 0);
@@ -55,9 +56,17 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
     return () => controller.current?.abort();
   }, [provision]);
 
+  // "Pull again" and "Retry pull" go while the pull runs: the heading takes the focus.
+  const [reruns, setReruns] = useState(0);
+  const stepRef = useStepFocus(reruns);
+  const pullAgain = () => {
+    setReruns((n) => n + 1);
+    provision();
+  };
+
   return (
-    <div className="setup-step">
-      <h2>Step 5: Container Provisioning</h2>
+    <div className="setup-step" ref={stepRef}>
+      <h2 tabIndex={-1}>Step 5: Container Provisioning</h2>
       <p className="step-description">
         Pulling container images (~15–40 GB depending on configuration)...
       </p>
@@ -79,7 +88,7 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
 
       {status === 'ok' && (
         <div className="step-actions">
-          <button className="btn-secondary" onClick={provision}>Pull again</button>
+          <button className="btn-secondary" onClick={pullAgain}>Pull again</button>
           <button className="btn-primary" onClick={() => onComplete()}>
             Next: Validate →
           </button>
@@ -87,7 +96,7 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
       )}
       {status === 'failed' && (
         <div className="step-actions">
-          <button className="btn-primary" onClick={provision}>Retry pull</button>
+          <button className="btn-primary" onClick={pullAgain}>Retry pull</button>
         </div>
       )}
     </div>

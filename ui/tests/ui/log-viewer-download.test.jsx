@@ -1,7 +1,7 @@
 // The log viewer's Download button, which the Monitor help page points at.
 import { act, fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderPage, settle } from './helpers.jsx';
+import { buttonState, renderPage, settle } from './helpers.jsx';
 import { error } from '../../tools/mock-api/index.js';
 
 const RAW = '2026-11-29T11:00:00.000000000Z error X\rprogress 10%\n';
@@ -98,26 +98,27 @@ describe('Log viewer download state', () => {
     });
   };
 
-  it('is disabled and says Downloading… until the request ends', async () => {
+  it('is busy and says Downloading… until the request ends', async () => {
     const { answer } = await slowDownload();
     expect(button().textContent).toBe('Downloading…');
-    expect(button().disabled).toBe(true);
+    expect(buttonState(button())).toBe('busy');
     await answer(raw);
     expect(button().textContent).toBe('Download');
-    expect(button().disabled).toBe(false);
+    expect(buttonState(button())).toBe('ready');
   });
 
   it('is busy only for the service being saved, and names the file after it', async () => {
     const { names, answer } = await slowDownload();
     await selectWhileBusy('whisper-stt');
     expect(button().textContent).toBe('Download');
-    expect(button().disabled).toBe(false);
+    expect(buttonState(button())).toBe('ready');
     await selectWhileBusy('loadout-manager');
-    expect(button().disabled).toBe(true);
+    expect(buttonState(button())).toBe('busy');
     await selectWhileBusy('whisper-stt');
+    // The other service can be saved while the first download is unanswered.
+    await act(async () => { fireEvent.click(button()); });
     await answer(raw);
-    expect(names).toHaveLength(1);
-    expect(names[0]).toMatch(/^loadout-manager-\d{4}-.*\.log$/);
+    expect(names.map((n) => n.replace(/-\d{4}-.*\.log$/, '')).sort()).toEqual(['loadout-manager', 'whisper-stt']);
   });
 
   it('shows a failure that happened while another service was selected', async () => {
@@ -125,7 +126,7 @@ describe('Log viewer download state', () => {
     await selectWhileBusy('whisper-stt');
     await answer(error(500, 'Could not read the logs'));
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(button().disabled).toBe(false);
+    expect(buttonState(button())).toBe('ready');
     await selectWhileBusy('loadout-manager');
     expect(screen.getByRole('alert').textContent).toBe('Download failed: Could not read the logs');
   });

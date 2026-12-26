@@ -6,6 +6,7 @@ import { Btn } from './Btn';
 import { BusyButton } from './BusyButton';
 import { Unavailable } from './Unavailable';
 import { RefreshButton } from './RefreshButton';
+import { LiveStatus } from './LiveStatus';
 import { useDialogs } from '../hooks/useDialogs';
 import { useSharedServices } from '../hooks/useSharedServices';
 import { useInFlight } from '../hooks/useInFlight';
@@ -236,11 +237,10 @@ export function MCPServersSection() {
                   <div className="card-role">{statusLabel(svc.status)}: {statusDetail(svc)}</div>
                 )}
 
-                {testResult && (
-                  <div className={`test-result ${testResult.success ? 'success' : 'error'}`}>
-                    {testResult.success ? '✓' : '✗'} {testResult.message}
-                  </div>
-                )}
+                {/* Always there, so a screen reader is told the result. */}
+                <LiveStatus className={`test-result ${testResult?.success ? 'success' : 'error'}`}>
+                  {testResult && `${testResult.success ? '✓' : '✗'} ${testResult.message}`}
+                </LiveStatus>
 
                 <div className="card-actions">
                   <button

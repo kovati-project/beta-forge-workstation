@@ -10,7 +10,7 @@ import { fetchWithProgress } from './progress.js';
 export const operationsAPI = {
   async getHealth() {
     const res = await fetch('/api/operations/health');
-    if (!res.ok) throw new Error(`Health: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Health: ${res.status}`));
     return res.json();
   },
 
@@ -41,7 +41,7 @@ export const operationsAPI = {
 
   async runDiagnostics() {
     const res = await fetch('/api/operations/diagnostics');
-    if (!res.ok) throw new Error(`Diagnostics: ${res.status}`);
+    if (!res.ok) throw new Error(await errorDetail(res, `Diagnostics: ${res.status}`));
     return res.json();
   },
 

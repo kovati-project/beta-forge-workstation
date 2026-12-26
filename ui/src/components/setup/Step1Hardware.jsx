@@ -4,6 +4,7 @@
 
 import { useState, useEffect } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
+import { useStepFocus } from '../../hooks/useStepFocus';
 import './Step1Hardware.css';
 
 export default function Step1Hardware({ onComplete, onData, hardware: stored }) {
@@ -13,6 +14,9 @@ export default function Step1Hardware({ onComplete, onData, hardware: stored }) 
   const [error, setError] = useState(null);
   // Retry probes again in place; it used to reload the whole page.
   const [attempt, setAttempt] = useState(stored ? -1 : 0);
+
+  // Retry goes with the error it was under: the heading takes the focus.
+  const stepRef = useStepFocus(attempt);
 
   useEffect(() => {
     if (attempt < 0) return undefined;
@@ -40,8 +44,8 @@ export default function Step1Hardware({ onComplete, onData, hardware: stored }) 
 
   if (loading) {
     return (
-      <div className="setup-step">
-        <h2>Step 1: Hardware Detection</h2>
+      <div className="setup-step" ref={stepRef}>
+        <h2 tabIndex={-1}>Step 1: Hardware Detection</h2>
         <div className="loading-indicator">
           <div className="spinner"></div>
           <p>Detecting GPU configuration...</p>
@@ -52,8 +56,8 @@ export default function Step1Hardware({ onComplete, onData, hardware: stored }) 
 
   if (error) {
     return (
-      <div className="setup-step">
-        <h2>Step 1: Hardware Detection</h2>
+      <div className="setup-step" ref={stepRef}>
+        <h2 tabIndex={-1}>Step 1: Hardware Detection</h2>
         <div className="error-box">
           <p role="alert">⚠ GPU detection failed: {error}</p>
           <button onClick={() => setAttempt((n) => Math.max(n, 0) + 1)}>Retry</button>
@@ -63,8 +67,8 @@ export default function Step1Hardware({ onComplete, onData, hardware: stored }) 
   }
 
   return (
-    <div className="setup-step">
-      <h2>Step 1: Hardware Detection</h2>
+    <div className="setup-step" ref={stepRef}>
+      <h2 tabIndex={-1}>Step 1: Hardware Detection</h2>
       <div className="hardware-summary">
         <div className="hw-section">
           <h3>CPU</h3>
