@@ -1,5 +1,7 @@
 // Expose > MCP servers: a test result stays until its own timer, not an older
 // test's; no timer of the panel outlives it; busy buttons keep the focus.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buttonState, fakePollTimers, renderPage, settle } from './helpers.jsx';
@@ -151,5 +153,25 @@ describe('Expose > MCP servers: busy buttons keep the focus', () => {
     await act(async () => { held.resolve({ status: 'stopping' }); });
     await settle(t.api);
     expect(buttonState(toggle)).toBe('ready');
+  });
+});
+
+// A busy switch is aria-disabled, not :disabled (it keeps the focus), so the
+// styles that mark it as not clickable must match aria-disabled too.
+describe('MCP switch styles', () => {
+  const css = readFileSync(join(process.cwd(), 'src/components/MCPServersSection.css'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map((m) => ({ selectors: m[1].split(',').map((x) => x.trim()), body: m[2] }));
+
+  it('a busy switch looks unavailable and does not light up on hover', () => {
+    const off = rules.find((r) => r.selectors.includes('.toggle-btn[aria-disabled="true"]'));
+    expect(off?.body).toMatch(/opacity\s*:/);
+    expect(off?.body).toMatch(/cursor\s*:\s*not-allowed/);
+    const hover = rules.filter((r) => r.selectors.some((x) => x.startsWith('.toggle-btn:hover')));
+    expect(hover.length).toBeGreaterThan(0);
+    for (const r of hover) {
+      for (const x of r.selectors) expect(x).toContain(':not([aria-disabled="true"])');
+    }
   });
 });
