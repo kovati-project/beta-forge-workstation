@@ -579,9 +579,9 @@ export const adminApps = () => ({
 });
 export const adminPolicies = () => ({
   available: true,
-  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, LOADOUT_TRUSTED_PROXIES)',
+  source: 'loadout-manager configuration (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, LOADOUT_TRUSTED_PROXIES)',
   policies: {
-    require_auth: true, trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
+    require_auth: true, require_auth_source: 'env', trusted_proxies: ['172.20.0.0/16'], identity_header: 'X-Authentik-Username',
     open_without_credentials: ['/health', '/api/version'], writes_protected: ['DELETE', 'PATCH', 'POST', 'PUT'], admin_only_prefixes: ['/api/admin', '/api/keys'],
   },
   not_reported: 'Password rules, MFA and session lifetime are configured in Authentik.',

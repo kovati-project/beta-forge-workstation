@@ -934,6 +934,50 @@ def test_security_policies_report_the_live_configuration(ak, monkeypatch):
     assert body["policies"]["trusted_proxies"] == ["10.1.0.0/16", "192.168.5.4/32"]
 
 
+# require_auth is the effective state: the switch or appliance mode (#723).
+AUTH_CASES = [
+    # (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, require_auth, require_auth_source)
+    (None, None, False, None),
+    ("false", "workstation", False, None),
+    ("true", None, True, "env"),
+    (None, "appliance", True, "appliance"),
+    ("true", "appliance", True, "both"),
+]
+
+
+def _auth_settings(ak, monkeypatch, switch, mode):
+    monkeypatch.setattr("api.access.ENV_FILE", ak.tmp / "none.env")
+    for name, value in (("LOADOUT_REQUIRE_AUTH", switch), ("KOVATI_OS_MODE", mode)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize("switch,mode,required,source", AUTH_CASES)
+def test_security_policies_report_the_effective_require_auth(ak, monkeypatch, switch, mode, required, source):
+    import asyncio
+    _auth_settings(ak, monkeypatch, switch, mode)
+    body = asyncio.run(ak.admin.get_security_policies())
+    assert body["policies"]["require_auth"] is required
+    assert body["policies"]["require_auth_source"] == source
+    assert "KOVATI_OS_MODE" in body["source"] and "LOADOUT_REQUIRE_AUTH" in body["source"]
+
+
+@pytest.mark.parametrize("switch,mode,required,source", AUTH_CASES)
+def test_security_policies_agree_with_the_middleware(ak, monkeypatch, switch, mode, required, source):
+    """The report and the auth middleware read the same helpers, and the HTTP
+    route itself is refused without credentials exactly when the report says so."""
+    import asyncio
+    from api import access
+    _auth_settings(ak, monkeypatch, switch, mode)
+    assert access.auth_enforced() is required
+    assert (access.auth_enforcement_source() is not None) is access.auth_enforced()
+    reported = asyncio.run(ak.admin.get_security_policies())["policies"]["require_auth"]
+    status = ak.client.get("/api/admin/security-policies").status_code
+    assert status == (401 if reported else 200)
+
+
 def test_security_policies_have_none_of_the_old_constants(ak):
     text = json.dumps(ak.client.get("/api/admin/security-policies").json())
     for invented in ("password_min_length", "session_timeout_minutes", "login_attempts_limit",
