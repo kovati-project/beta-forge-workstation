@@ -46,7 +46,12 @@ function PartitionCard({ partition }) {
   );
 }
 
-function CollectionTable({ type, columns, rows, onSelect }) {
+// The summary names a source it could not read in `errors` ({source: message})
+// and leaves its list empty: that is "could not ask", not "none found".
+function CollectionTable({ type, columns, rows, onSelect, error }) {
+  if (error) {
+    return <Unavailable what={`${TYPE_LABELS[type]} collections`} reason={error} />;
+  }
   if (!rows || rows.length === 0) {
     return (
       <div className="collection-empty">No {TYPE_LABELS[type]} collections found</div>
@@ -73,8 +78,13 @@ function CollectionTable({ type, columns, rows, onSelect }) {
               className={open ? 'collection-row' : 'collection-row collection-row--static'}
               onClick={open ? () => onSelect(type, row.name) : undefined}
             >
-              {columns.map((c) => (
-                <td key={c.key}>{c.render ? c.render(row) : (row[c.key] ?? '—')}</td>
+              {columns.map((c, i) => (
+                <td key={c.key}>
+                  {c.render ? c.render(row) : (row[c.key] ?? '—')}
+                  {/* One item the API could not read: its row says so (the
+                      numbers next to it are incomplete). */}
+                  {i === 0 && row.error && <div className="row-error">{row.error}</div>}
+                </td>
               ))}
               <td className="col-arrow">
                 {/* The row is clickable with a mouse; this is the keyboard and
@@ -236,6 +246,7 @@ export function StorageTab() {
 
   const collections = data?.collections ?? {};
   const partitions = data?.partitions ?? [];
+  const sourceErrors = data?.errors ?? {};
 
   const minioColumns = [
     { key: 'name', label: 'Bucket' },
@@ -271,7 +282,11 @@ export function StorageTab() {
       {!summaryError && (<>
       <section className="storage-section">
         <h3>Hardware / Partitions</h3>
+        {sourceErrors.partitions && (
+          <Unavailable what={partitions.length ? 'some partitions' : 'partitions'} reason={sourceErrors.partitions} />
+        )}
         {partitions.length === 0 ? (
+          !sourceErrors.partitions &&
           <div className="collection-empty">No partition data available</div>
         ) : (
           <div className="partitions-list">
@@ -290,6 +305,7 @@ export function StorageTab() {
           type="minio"
           columns={minioColumns}
           rows={collections.minio}
+          error={sourceErrors.minio}
           onSelect={handleSelect}
         />
       </section>
@@ -302,6 +318,7 @@ export function StorageTab() {
           type="qdrant"
           columns={qdrantColumns}
           rows={collections.qdrant}
+          error={sourceErrors.qdrant}
           onSelect={handleSelect}
         />
       </section>
@@ -314,6 +331,7 @@ export function StorageTab() {
           type="postgres"
           columns={postgresColumns}
           rows={collections.postgres}
+          error={sourceErrors.postgres}
           onSelect={handleSelect}
         />
       </section>
@@ -326,6 +344,7 @@ export function StorageTab() {
           type="filesystem"
           columns={filesystemColumns}
           rows={collections.filesystem}
+          error={sourceErrors.filesystem}
           onSelect={handleSelect}
         />
       </section>

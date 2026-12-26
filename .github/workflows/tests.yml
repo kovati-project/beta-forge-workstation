@@ -99,7 +99,7 @@ jobs:
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
-      # scripts/check-nvlink.sh (deploy-phase02.sh runs it); nvidia-smi is a stub.
+      # scripts/check-nvlink.sh (deploy-phase02.sh and verify-drivers.sh run it); nvidia-smi is a stub.
       - run: bash scripts/tests/test-check-nvlink.sh
       - run: bash scripts/tests/test-enable-gpu-persistence.sh
       - run: bash scripts/tests/test-update-system-model-remove.sh
