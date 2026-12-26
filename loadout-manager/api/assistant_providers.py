@@ -53,6 +53,25 @@ class AssistantUnavailable(RuntimeError):
     """The model server could not be reached or returned an unusable reply."""
 
 
+# ── Upstream text that can be sent on ────────────────────────────────────────
+# JSON may escape half a surrogate pair ("\ud800"). It parses, but neither an
+# answer to the client nor a request to the model server can be encoded with it.
+
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def well_formed(value: Any) -> Any:
+    """``value``, parsed JSON, with every unpaired surrogate in its strings and
+    keys replaced by U+FFFD. Recurses: check too_deep() first."""
+    if isinstance(value, str):
+        return _SURROGATE_RE.sub("\ufffd", value)
+    if isinstance(value, dict):
+        return {well_formed(k): well_formed(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [well_formed(v) for v in value]
+    return value
+
+
 # ── Upstream text in error messages ──────────────────────────────────────────
 # An upstream can echo what it was sent: the request path with its query (a
 # 404's "Cannot POST /v1?..."), or a header holding the key.
@@ -99,7 +118,7 @@ def scrub(text: str, cfg: Dict, *also: Optional[str]) -> str:
         if len(in_turn(string[:2 * _SCAN_CHARS], ordered)) < _SCAN_CHARS + longest:
             return "***"
     shown = blank_forms(text, ordered, rules, longest=_SCAN_CHARS, more=env_forms)
-    return shown[:ERROR_CHARS]                  # a "***" put in can make it longer
+    return well_formed(shown[:ERROR_CHARS])     # a "***" put in can make it longer
 
 
 # A tool call cut off by the token limit has arguments that are not what the
@@ -341,7 +360,7 @@ async def anthropic_list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
     if r.status_code != 200:
         raise AssistantUnavailable(_error_text(r, host, cfg, headers))
     try:
-        return [m["id"] for m in r.json().get("data", [])
+        return [well_formed(m["id"]) for m in r.json().get("data", [])
                 if isinstance(m.get("id"), str) and m["id"]]
     except Exception:
         raise AssistantUnavailable(f"{host} returned an unexpected body")
