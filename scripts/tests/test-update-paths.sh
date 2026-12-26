@@ -230,11 +230,14 @@ check "retry: and restarted"                     did '^docker restart piper-open
 check "retry: recorded as applied"               recorded
 
 echo "configs/nccl/nccl.conf"
-run nccl "configs/nccl/nccl.conf" STUB_CONTAINERS="vllm-huihui" STUB_RUNNING="vllm-huihui"
+printf '{"active_profile": "inference-4gpu"}\n' > "$WORK/state-active"
+run nccl "configs/nccl/nccl.conf" LOADOUT_STATE_FILE="$WORK/state-active" STUB_CONTAINERS="vllm-huihui" STUB_RUNNING="vllm-huihui"
 check "exit 0"                                   [ "$RC" -eq 0 ]
 check "no GPU container is touched"              did_not '^docker (restart|stop|start|kill|rm)| (up|pull) '
 check "the operator is told"                     said "Running GPU services were NOT restarted"
-check "no rerun is advised: it would do nothing" bash -c '! grep -q "or rerun with" "$1"' _ "$OUT"
+check "how to apply it to the active loadout"    said "/activate/inference-4gpu"
+check "a rerun would not: it says so"            said "Another run of update.sh does not do it"
+check "no rerun is advised" bash -c '! grep -q "or rerun with" "$1"' _ "$OUT"
 
 # ── copies of repo files: reported, never written ────────────────────────────
 CADDY=configs/caddy/Caddyfile.security
