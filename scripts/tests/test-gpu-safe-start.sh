@@ -1871,6 +1871,18 @@ check "agentic up fails: the run still completed"          out_has 'Startup Comp
 run start-all.sh STUB_STATUS_JSON="$NONE"
 check "agentic up works: exits 0"                          rc_is 0
 
+echo "start-all.sh voice failure"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.voice.yml"
+check "voice up fails: final exit is non-zero"             rc_nonzero
+check "voice up fails: reported on stderr"                 err_has 'Voice services .* failed to start'
+check "voice up fails: named in the summary"               err_has 'voice services .* are NOT fully running'
+check "voice up fails: no other stack is blamed"           bash -c '! grep -q "is NOT .*running" "$0"' "$WORK/err"
+check "voice up fails: the run still completed"            out_has 'Startup Complete'
+dify_env true
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.voice.yml"
+check "voice up fails: Dify was still started"             up_names '^compose.agentic.yml\|.*dify-api'
+seed_env
+
 echo "deploy-phase05.sh MCP_AUTH_TOKEN (#188)"
 mcp_env 'FOO=1\n'
 run deploy-phase05.sh STUB_STATUS_JSON="$NONE"

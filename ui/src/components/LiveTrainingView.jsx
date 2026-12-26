@@ -5,6 +5,7 @@ import { VBar } from './VBar';
 import { useApp } from '../context/useApp';
 import { useLogStream } from '../hooks/useTraining';
 import { stopTraining, exportCheckpoint } from '../utils/trainingAPI';
+import { errorNotice } from '../utils/apiErrors';
 import { currentEpoch, parseTrainingMetrics } from '../utils/trainingMetrics';
 import './LiveTrainingView.css';
 
@@ -14,7 +15,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
   const [stopping, setStopping] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(null);
-  const { confirm, notify } = useDialogs();
+  const { confirm, notify, notifyIfGone } = useDialogs();
 
   // Latest value of each metric across the shown lines, not just the last line;
   // null until the log reports it (#288).
@@ -43,6 +44,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
       }
       console.error('Failed to stop training:', error);
       setExportError(`Stop failed: ${error.message}`);
+      notifyIfGone(errorNotice('stopping training', error), { kind: 'error' });
     } finally {
       setStopping(false);
     }
@@ -56,6 +58,7 @@ export function LiveTrainingView({ mode, config, onStop }) {
       notify(`Checkpoint exported to: ${result.path || '/data/checkpoints/'}`);
     } catch (error) {
       setExportError(`Export failed: ${error.message}`);
+      notifyIfGone(errorNotice('exporting the checkpoint', error), { kind: 'error' });
     } finally {
       setExporting(false);
     }

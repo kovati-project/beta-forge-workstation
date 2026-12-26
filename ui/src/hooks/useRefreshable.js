@@ -15,8 +15,8 @@ import { POLL_TIMEOUT_MS, SKIPPED, startDeadline, startPoll } from '../utils/pol
 // poll, for both). Without `pollMs` there is no deadline and `signal` is undefined.
 //
 // Returns { reload, refreshing }: `reload()` loads now and resolves when that
-// load has ended; `refreshing` is true while a reload() is running (use it to
-// disable a Refresh button; the first load is the panel's own `loading`).
+// load has ended; `refreshing` is true while a reload() is running (give it to
+// RefreshButton, which then does nothing on a click; the first load is the panel's own `loading`).
 export function useRefreshable(load, { pollMs = null, timeoutMs = POLL_TIMEOUT_MS } = {}) {
   const loadRef = useRef(load);
   const waiting = useRef(new Set()); // the reload()s under a deadline

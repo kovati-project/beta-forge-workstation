@@ -48,7 +48,7 @@ grep -q "$DATA/models/vllm" "$REPO/scripts/validate-phase03.sh" || { echo "FAIL:
 #   STUB_DOCKER_DOWN=1  every docker call fails (daemon not running)
 #   STUB_OLLAMA=1    an ollama container exists (running or not)
 #   STUB_OLLAMA_OTHER=1  "ollama" names an image/volume only: a bare inspect finds it
-#   STUB_PAIR_GPUS   CUDA_VISIBLE_DEVICES in vllm-pair-a (default 0,3)
+#   STUB_PAIR_GPUS   host GPUs reserved for vllm-pair-a (default 0,3; "none" = no reservation)
 #   STUB_MODEL_8002 / STUB_MODEL_8003   model id each port serves
 #   STUB_CURL_DOWN   space-separated ports that refuse connections
 BIN="$WORK/bin"
@@ -63,7 +63,10 @@ case "\$*" in
   "ps -aq") [ "\${STUB_OLLAMA:-0}" = 1 ] && echo 0123456789ab; exit 0 ;;
   "inspect --type container ollama") [ "\${STUB_OLLAMA:-0}" = 1 ] && { echo '[{}]'; exit 0; }; echo '[]'; exit 1 ;;
   "inspect ollama") { [ "\${STUB_OLLAMA:-0}" = 1 ] || [ "\${STUB_OLLAMA_OTHER:-0}" = 1 ]; } && { echo '[{}]'; exit 0; }; exit 1 ;;
-  "exec vllm-pair-a env") echo PATH=/usr/bin; echo "CUDA_VISIBLE_DEVICES=\${STUB_PAIR_GPUS:-0,3}" ;;
+  # As the real container: compose sets no CUDA_VISIBLE_DEVICES for pair A.
+  "exec vllm-pair-a env") echo PATH=/usr/bin; echo NCCL_P2P_LEVEL=NVL ;;
+  "inspect --type container -f {{range .HostConfig.DeviceRequests}}{{join .DeviceIDs \",\"}}{{end}} vllm-pair-a")
+    g=\${STUB_PAIR_GPUS:-0,3}; [ "\$g" = none ] && g=; echo "\$g" ;;
   *) echo "stub docker: unhandled: \$*" >&2; exit 99 ;;
 esac
 EOF
@@ -171,6 +174,18 @@ check "both model directories missing: exit 2" rc_is 2
 mkdir -p "$DATA/models/vllm" "$DATA/models/hf-cache"
 
 echo "validate-phase03.sh: vLLM pair A"
+# The loadout inference-pair-a: pair A and embeddings, no vllm-4gpu.
+PAIR_RUNNING="vllm-pair-a vllm-embed loadout-manager"
+run STUB_RUNNING="$PAIR_RUNNING" STUB_CURL_DOWN=8002
+check "pair A loadout healthy: exits 0"        rc_is 0
+check "  says READY"                           says "Phase 03 READY"
+check "  vllm-4gpu skipped, with the reason"   says "vllm-4gpu not checked: vLLM pair A is using its GPUs"
+check "  5 default checks and 3 for pair A"    says "Result: 8 passed, 0 failed, 4 manual checks"
+run STUB_RUNNING="$PAIR_RUNNING" STUB_CURL_DOWN="8000 8002"
+check "pair A loadout, API down: exit 1"       rc_is 1
+check "compose reserves the GPUs the script expects" grep -qF "device_ids: ['0', '3']" \
+    <(sed -n '/^  vllm-pair-a:/,/^  vllm-pair-b:/p' "$ROOT/docker/compose.inference.yml")
+
 run STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a"
 check "pair A healthy: exits 0"                rc_is 0
 check "  API checked on :8000"                 says "✓ vLLM pair A API responding"
@@ -182,6 +197,10 @@ check "  nvidia-smi is only suggested, not run" log_lacks '^nvidia-smi'
 run STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a" STUB_PAIR_GPUS=1,2
 check "pair A on the wrong GPUs fails"         says "✗ vLLM pair A using GPU 0+3"
 check "  exit 1"                               rc_is 1
+for g in 0 0,3,1 10,3 none; do
+    run STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a" STUB_PAIR_GPUS=$g
+    check "pair A with GPUs '$g' fails"        says "✗ vLLM pair A using GPU 0+3"
+done
 
 run STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a" STUB_CURL_DOWN=8000
 check "pair A API down fails"                  says "✗ vLLM pair A API responding"
