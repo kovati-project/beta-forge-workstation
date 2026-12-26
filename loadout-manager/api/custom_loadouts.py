@@ -62,6 +62,11 @@ MAX_DESCRIPTION = 200
 # Custom loadouts the last merge() left out, name -> why (for the UI / assistant).
 _skipped: Dict[str, str] = {}
 
+# Reasons merge() gives when the cause is not the stored spec; the detail is logged.
+UNREADABLE_FILE = "the custom loadouts file cannot be read; see the loadout-manager log"
+UNREADABLE_COMPOSE = "the managed compose files cannot be read; see the loadout-manager log"
+INVALID_ENTRY = "the stored entry cannot be checked; see the loadout-manager log"
+
 
 def skipped() -> Dict[str, str]:
     return dict(_skipped)
@@ -436,28 +441,35 @@ def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
 
 def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
            path: Optional[Path], skipped: Dict[str, str]) -> Dict:
+    # The reasons in `skipped` are served (GET /loadouts/catalog, the switch
+    # refusal). OS and YAML errors name paths and parser internals: they go to
+    # the log, and the reason is a fixed text. Only LoadoutError, which describes
+    # the stored spec itself, is passed on.
     merged = dict(builtins)
     try:
         specs = load_specs(path)
-    except Exception as e:
-        logger.error(f"Ignoring unreadable custom loadouts ({path or CUSTOM_PATH}): {e}")
-        skipped["(custom loadouts file)"] = f"unreadable: {e}"
+    except Exception:
+        logger.exception(f"Ignoring unreadable custom loadouts ({path or CUSTOM_PATH})")
+        skipped["(custom loadouts file)"] = UNREADABLE_FILE
         return merged
     if not specs:
         return merged
     try:
         catalog = compose_catalog(compose_dir, files)
-    except Exception as e:
-        logger.error(f"Custom loadouts not loaded: cannot read compose files: {e}")
-        skipped["(custom loadouts)"] = f"cannot read the compose files: {e}"
+    except Exception:
+        logger.exception("Custom loadouts not loaded: cannot read compose files")
+        skipped["(custom loadouts)"] = UNREADABLE_COMPOSE
         return merged
     others = _others(specs, catalog, builtins)
     for name, spec in specs.items():
         try:
             merged[name], _ = normalize(name, spec, builtins, catalog, others)
-        except Exception as e:  # whatever a hand edit does, it costs only its own entry
+        except LoadoutError as e:
             logger.warning(f"Skipping custom loadout '{_label(name)}': {_label(e)}")
             skipped[_label(name)] = _label(e)
+        except Exception:  # whatever a hand edit does, it costs only its own entry
+            logger.exception(f"Skipping custom loadout '{_label(name)}'")
+            skipped[_label(name)] = INVALID_ENTRY
     return merged
 
 

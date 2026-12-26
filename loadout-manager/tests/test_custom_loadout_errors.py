@@ -113,7 +113,105 @@ def test_unreadable_compose_files_keep_builtins_and_say_why(lm, monkeypatch, tmp
     monkeypatch.setattr(lm.main.secrets_api, "COMPOSE_DIR", tmp_path / "no-compose")
     r = lm.client.get("/loadouts")
     assert r.status_code == 200 and "idle" in r.json() and "mine" not in r.json()
-    assert "compose files" in lm.main.custom_loadouts.skipped()["(custom loadouts)"]
+    assert (lm.main.custom_loadouts.skipped()["(custom loadouts)"]
+            == lm.main.custom_loadouts.UNREADABLE_COMPOSE)
+
+
+# ── Why a stored loadout was skipped is served: no exception text in it ──────
+
+MARKER = "SECRET-PATH-7731"
+
+
+def _skipped_served(lm):
+    """What GET /loadouts/catalog serves as `skipped`, as raw text too."""
+    r = lm.client.get("/loadouts/catalog")
+    assert r.status_code == 200, r.text
+    return r.json()["skipped"], r.text
+
+
+def test_unreadable_custom_file_reason_is_fixed_and_logged(lm, monkeypatch, caplog):
+    custom = lm.main.custom_loadouts
+
+    def unreadable(path=None):
+        raise ValueError(f"/{MARKER}/custom-profiles.yaml: mapping values are not allowed here")
+
+    monkeypatch.setattr(custom, "load_specs", unreadable)
+    _stored(lm, "loadouts: {}\n")      # load_profiles() caches until the file changes
+    with caplog.at_level(logging.ERROR, logger=custom.__name__):
+        skipped, raw = _skipped_served(lm)
+    assert skipped["(custom loadouts file)"] == custom.UNREADABLE_FILE
+    assert MARKER not in raw
+    assert MARKER in caplog.text
+
+
+def test_unparsable_custom_file_reason_has_no_parser_text(lm, caplog):
+    custom = lm.main.custom_loadouts
+    _stored(lm, f"loadouts: [{MARKER}\n")
+    with caplog.at_level(logging.ERROR, logger=custom.__name__):
+        skipped, raw = _skipped_served(lm)
+    assert skipped == {"(custom loadouts file)": custom.UNREADABLE_FILE}
+    assert MARKER not in raw and str(custom.CUSTOM_PATH) not in raw
+    assert str(custom.CUSTOM_PATH) in caplog.text
+
+
+def test_unreadable_compose_reason_is_fixed_and_logged(lm, monkeypatch, caplog):
+    custom = lm.main.custom_loadouts
+    assert _post(lm).status_code == 201
+
+    def broken(*a, **k):
+        raise OSError(f"cannot open /{MARKER}/compose.yml")
+
+    # GET /loadouts/catalog would answer its own fixed 503 first; ask merge() directly.
+    monkeypatch.setattr(custom, "compose_catalog", broken)
+    with caplog.at_level(logging.ERROR, logger=custom.__name__):
+        lm.main.load_profiles()
+    skipped = custom.skipped()
+    assert skipped == {"(custom loadouts)": custom.UNREADABLE_COMPOSE}
+    assert MARKER not in json.dumps(skipped)
+    assert MARKER in caplog.text
+
+
+def test_entry_that_fails_unexpectedly_has_a_fixed_reason(lm, monkeypatch, caplog):
+    custom = lm.main.custom_loadouts
+    _stored(lm, "loadouts:\n  broken: {description: d, services: [comfyui]}\n")
+
+    def failing(*a, **k):
+        raise RuntimeError(f"internal state at /{MARKER}")
+
+    monkeypatch.setattr(custom, "normalize", failing)
+    with caplog.at_level(logging.WARNING, logger=custom.__name__):
+        skipped, raw = _skipped_served(lm)
+    assert skipped == {"broken": custom.INVALID_ENTRY}
+    assert MARKER not in raw
+    assert MARKER in caplog.text
+
+
+def test_entry_the_spec_makes_invalid_still_says_what_to_fix(lm):
+    """A LoadoutError describes the stored spec, not the server: it is kept."""
+    _stored(lm, "loadouts:\n  broken: {description: d, services: [no-such-service]}\n")
+    skipped, _ = _skipped_served(lm)
+    assert "no-such-service" in skipped["broken"]
+    assert "not defined in the managed compose files" in skipped["broken"]
+
+
+def test_switch_refusal_past_a_skipped_active_loadout_has_no_exception_text(
+        lm, monkeypatch, caplog):
+    custom = lm.main.custom_loadouts
+    assert _post(lm).status_code == 201
+    lm.main.state["active_profile"] = "mine"
+
+    def failing(*a, **k):
+        raise RuntimeError(f"internal state at /{MARKER}")
+
+    monkeypatch.setattr(custom, "normalize", failing)
+    _stored(lm, custom.CUSTOM_PATH.read_text() + "\n")     # a new mtime: merge again
+    with caplog.at_level(logging.WARNING, logger=custom.__name__):
+        lm.main.load_profiles()
+    message = lm.main.activation_gates._check_incompatibility(
+        "comfyui-only", {"comfyui-only": {"services": ["comfyui"]}}, lm.main.state)
+    assert message is not None and custom.INVALID_ENTRY in message
+    assert MARKER not in message
+    assert MARKER in caplog.text
 
 
 SURROGATE = "\ud800"
