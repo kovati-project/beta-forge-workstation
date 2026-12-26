@@ -57,6 +57,19 @@ describe('a model vLLM cannot load', () => {
     expect(described(loadButton('b'))).toBe('Note 2: second');
   });
 
+  it('can be loaded after its folder was moved and Rescan pressed, without a reload', async () => {
+    let models = [row('mine', NOT_MOUNTED)];
+    const { api } = await renderPage(ROUTE, {
+      overrides: { 'GET /api/models/vllm/local': () => ({ ...vllmLocal(), models }) },
+    });
+    expect(loadButton('mine').disabled).toBe(true);
+    models = [row('mine')];
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Rescan' })); });
+    await settle(api);
+    expect(loadButton('mine').disabled).toBe(false);
+    expect(sections()[0].textContent).not.toContain(SHORT);
+  });
+
   it('has the text once after Register, in Register\'s answer', async () => {
     const { api } = await renderPage(ROUTE);
     const [, local] = sections();
