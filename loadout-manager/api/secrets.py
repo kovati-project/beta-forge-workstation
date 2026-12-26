@@ -17,7 +17,7 @@ import re
 import secrets
 import signal
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
 import anyio
@@ -563,6 +563,38 @@ def log_tail(output: Optional[str]) -> str:
     if 0 <= cut < LOG_CHARS // 2:
         tail = tail[cut + 1:]                   # start on a whole line
     return "[...] " + tail
+
+
+LINE_BYTES = 64 * 1024              # asyncio's own limit for a line
+CUT_MARK = "[line too long, cut] "   # in front, so that a later cut keeps it
+CUT_MARGIN = 16 * 1024              # longer than any secret
+
+
+async def output_lines(stream) -> AsyncIterator[bytes]:
+    """The lines of a child process's output, without their newline. For
+    ``async for line in stream``, which raises for a line over 64 KiB: such a
+    line is cut to its start, marked and redacted, and the rest of it is read
+    and dropped."""
+    line = bytearray()
+    while chunk := await stream.read(LINE_BYTES):
+        *ended, rest = chunk.split(b"\n")
+        for end in ended:
+            line += end
+            yield _cut_line(bytes(line))
+            line.clear()
+        line += rest
+        del line[LINE_BYTES + 1:]           # one more than fits says it was cut
+    if line:
+        yield _cut_line(bytes(line))
+
+
+def _cut_line(line: bytes) -> bytes:
+    if len(line) <= LINE_BYTES:
+        return line
+    # Redacted before the cut, so that no half a secret is shown (#480). The read
+    # itself can have cut one in two at the end: that end is dropped as well.
+    text = redact_log(line[:LINE_BYTES].decode(errors="replace"))
+    return (CUT_MARK + text[:-CUT_MARGIN][:LOG_CHARS]).encode()
 
 
 _PASSWORD_LITERAL = re.compile(r"(PASSWORD\s+)'.*", re.IGNORECASE)

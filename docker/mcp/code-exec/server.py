@@ -71,6 +71,7 @@ def _env_int(name: str, default: int, maximum: int) -> int:
 HOST = os.getenv("MCP_HOST", "0.0.0.0")
 PORT = _env_int("MCP_PORT", 3102, 65535)
 MAX_TIMEOUT = _env_int("CODE_EXEC_MAX_TIMEOUT", 30, 3600)
+DEFAULT_TIMEOUT = min(10, MAX_TIMEOUT)     # of a call that names none
 MAX_OUTPUT = _env_int("CODE_EXEC_MAX_OUTPUT_BYTES", 64 * 1024, 16 * 1024 * 1024)
 MAX_CODE = 64 * 1024           # the run request is one SOCK_SEQPACKET message
 MAX_MSG = 200_000              # under the default socket send buffer (~208 KiB)
@@ -225,24 +226,33 @@ class Launcher:
 launcher: Launcher = None
 
 
-@mcp.tool()
-async def run_python(code: str, timeout_seconds: int = 10) -> dict:
-    """Run a Python 3 snippet in a sandbox and return its exit code, stdout and stderr.
+# What tools/list tells the model. Not a docstring: it names this server's limit.
+RUN_PYTHON_DESCRIPTION = f"""\
+Run a Python 3 snippet in a sandbox and return its exit code, stdout and stderr.
 
-    The sandbox has the standard library only, no network access, no persistent
-    files (each run starts in an empty directory that is wiped afterwards), and
-    limits on CPU time, memory and output size. Runs are queued one at a time.
-    Print what you want to see; the value of the last expression is not returned.
+The sandbox has the standard library only, no network access, no persistent
+files (each run starts in an empty directory that is wiped afterwards), and
+limits on CPU time, memory and output size. Runs are queued one at a time.
+Print what you want to see; the value of the last expression is not returned.
 
-    Args:
-        code: Python source to execute (at most 64 KiB).
-        timeout_seconds: wall-clock limit, 1-30 seconds (default 10).
-    """
+Args:
+    code: Python source to execute (at most 64 KiB).
+    timeout_seconds: wall-clock limit, 1-{MAX_TIMEOUT} seconds (default {DEFAULT_TIMEOUT}). A longer
+        one is cut to {MAX_TIMEOUT}, and the result then has timeout_limit_seconds.
+"""
+
+
+@mcp.tool(description=RUN_PYTHON_DESCRIPTION)
+async def run_python(code: str, timeout_seconds: int = DEFAULT_TIMEOUT) -> dict:
     if len(code.encode("utf-8", "surrogatepass")) > MAX_CODE:
         return {"exit_code": None, "timed_out": False, "stdout": "",
                 "stderr": f"code is larger than {MAX_CODE} bytes", "truncated": False}
     timeout = max(1, min(int(timeout_seconds), MAX_TIMEOUT))
-    return await launcher.run(code, timeout)
+    result = await launcher.run(code, timeout)
+    if timeout_seconds > MAX_TIMEOUT:
+        # a field of its own: stderr stays what the snippet wrote
+        result["timeout_limit_seconds"] = timeout
+    return result
 
 
 def main() -> None:

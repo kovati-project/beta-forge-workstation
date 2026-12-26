@@ -121,8 +121,10 @@ def test_the_requested_timeout_is_clamped(monkeypatch, asked, given):
             return {}
 
     monkeypatch.setattr(server, "launcher", Recorder())
-    asyncio.run(server.run_python("pass", asked))
+    result = asyncio.run(server.run_python("pass", asked))
     assert seen == [given]
+    # only a call that asked for more than the limit is told about it
+    assert result == ({"timeout_limit_seconds": given} if asked > server.MAX_TIMEOUT else {})
 
 
 @pytest.mark.parametrize("stdout, stderr", [(b"o" * 500, b"e"), (b"o", b"e" * 500)], ids=["stdout", "stderr"])

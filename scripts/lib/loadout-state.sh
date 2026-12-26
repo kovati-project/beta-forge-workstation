@@ -21,8 +21,8 @@
 #
 # Usage: source "$REPO_ROOT/scripts/lib/loadout-state.sh"
 #
-# The JSON is parsed with sed on purpose: no jq or python3 dependency. Both
-# /status (FastAPI) and state.json (json.dump) are flat enough for it.
+# The JSON is parsed with sed and awk on purpose: no jq or python3 dependency.
+# Both /status (FastAPI) and state.json (json.dump) are flat enough for it.
 
 # shellcheck source=env-file.sh
 source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"   # env_file_value
@@ -38,9 +38,35 @@ LOADOUT_SOURCE=""            # "api", "state-file" or "" (neither readable)
 LOADOUT_LAST_SWITCHED=""     # time of the last successful activation, "" if none
 LOADOUT_LAST_STOPPED=""      # time of the last operator Stop, "" if none
 
-# _json_string <key>  (JSON on stdin) -> the string value, or nothing for null.
+# _json_string <key>  (JSON on stdin) -> the string value as one line of terminal
+# output, or nothing for null. Escapes are decoded; a newline, tab or any other
+# control character, escaped or not, comes out as a space. A \u escape beyond
+# ASCII stays as written: the manager sends such text as itself.
 _json_string() {
-    tr -d '\n' | sed -n 's/.*"'"$1"'": *"\([^"]*\)".*/\1/p'
+    tr -d '\n' | sed -nE 's/.*"'"$1"'": *"([^"\\]*(\\.[^"\\]*)*)".*/\1/p' \
+        | LC_ALL=C awk '{
+            rest = $0; out = ""
+            while ((i = index(rest, "\\")) > 0) {
+                out = out substr(rest, 1, i - 1)
+                c = substr(rest, i + 1, 1)
+                used = 2
+                if (c == "u") {
+                    code = 0
+                    for (k = i + 2; k < i + 6; k++)
+                        code = code * 16 + index("0123456789abcdef", tolower(substr(rest, k, 1))) - 1
+                    used = 6
+                    if (code < 32 || (code >= 127 && code < 160)) out = out " "
+                    else if (code < 127) out = out sprintf("%c", code)
+                    else out = out substr(rest, i, used)
+                }
+                else if (index("bfnrt", c)) out = out " "
+                else out = out c            # \" \\ \/
+                rest = substr(rest, i + used)
+            }
+            out = out rest
+            gsub(/[\001-\037\177]|\302[\200-\237]/, " ", out)     # raw ones, C1 too
+            printf "%s", out
+        }'
 }
 
 # _json_number <key>  (JSON on stdin) -> the number as written, or nothing for null.
@@ -79,6 +105,38 @@ loadout_read_state() {
     if printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
         LOADOUT_SWITCHING="true"
     fi
+    return 0
+}
+
+# loadout_idle_wait: set LOADOUT_IDLE_WAIT, the limit for loadout_wait_idle, from
+# DEPLOY_UI_SWITCH_WAIT (seconds, default 600, also used when the value is not a whole
+# number). Call it before a build: in (( )) "10m" is an error that counts as "not yet",
+# so the limit would never apply, and "0600" would be read as octal.
+loadout_idle_wait() {
+    LOADOUT_IDLE_WAIT="${DEPLOY_UI_SWITCH_WAIT:-600}"
+    if [[ ! "$LOADOUT_IDLE_WAIT" =~ ^[0123456789]{1,6}$ ]]; then
+        echo "  WARNING: DEPLOY_UI_SWITCH_WAIT is not a number of seconds; using 600" >&2
+        LOADOUT_IDLE_WAIT=600
+    fi
+    LOADOUT_IDLE_WAIT=$((10#$LOADOUT_IDLE_WAIT))
+}
+
+# loadout_wait_idle: before the manager is restarted, wait for a running loadout switch
+# to end (#405). A restart kills its background `down`/`up`, leaves the GPU stacks half
+# switched and the manager reporting the old profile. GET /status needs no API key. A
+# manager that cannot be reached is not switching anything. Returns
+#   0  no switch is running
+#   1  still switching after LOADOUT_IDLE_WAIT seconds: do not restart it
+loadout_wait_idle() {
+    local waited=0
+    while loadout_read_state && [[ "$LOADOUT_SWITCHING" == "true" ]]; do
+        (( waited < LOADOUT_IDLE_WAIT )) || return 1
+        if (( waited % 30 == 0 )); then
+            echo "  A loadout switch is in progress; waiting for it to finish before restarting loadout-manager (${waited}/${LOADOUT_IDLE_WAIT}s)..."
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
     return 0
 }
 
