@@ -86,6 +86,8 @@ An issue with two section labels is listed once.
 ### No section label
 - #290 Compose healthchecks, image pins and monitoring rules: the Authentik upgrade (draft #370) and a host check after the next deploy
 - #452 Open WebUI single sign-on: the owner chose OIDC, off by default (draft #539, not merged); then a sign-in on the host
+- #682 Test coverage: the shared code, script and UI tests are partly done; the target is 90%
+- #723 Security Policies shows `require_auth: No` in appliance mode, where auth is enforced: fix in review (#726)
 
 ## Gaps without an issue
 
@@ -102,8 +104,9 @@ before working on one.
 - **Some file sizes are labelled KB to TB but counted in 1024 steps:** backup
   sizes (`_human` in `loadout-manager/api/backup.py`), the storage lists (`_fmt` in
   `loadout-manager/api/storage.py`) and download progress (`formatBytes` in
-  `ui/src/components/models/DownloadStatus.jsx`). GPU memory, RAM and the storage
-  tiles now say GiB and TiB.
+  `ui/src/components/models/DownloadStatus.jsx`). The upload limit message in
+  `loadout-manager/api/voice.py` says MB for the same reason. On the dashboard and
+  monitor pages, GPU memory, RAM and the storage tiles now say GiB and TiB.
 
 ### Needs a host check
 - **`ai-auth` network warning** when the auth stack starts. See item 4 in
