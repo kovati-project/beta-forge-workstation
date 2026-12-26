@@ -131,6 +131,8 @@ def _image_list() -> List[Dict]:
             entry = runtime.find_service(container.name)
             if entry and _rollback_offered(entry):
                 rec = previous.get(_key(entry["compose_file"], entry["name"]))
+                if rec and "@" in (rec.get("image_ref") or ""):
+                    rec = None      # pinned by digest: cannot be re-tagged
         except Exception as e:      # the list is still worth showing without it
             catalog_error = e
         images.append({
@@ -153,8 +155,8 @@ async def list_stack_images() -> Dict:
 
     One entry per container, also where several share an image. previous_digest
     is null when there is nothing to roll the container back to on its own: no
-    record, or a database, a GPU/loadout service, a service the update does not
-    apply, or a LOCKSTEP companion (rolled back with its owner).
+    record, one pinned by digest, or a database, a GPU/loadout service, a service
+    the update does not apply, or a LOCKSTEP companion (rolled back with its owner).
 
     503 when there is no Docker client, as GET /api/services (until now this
     answered 200 with no images, which read as "nothing is deployed")."""
@@ -985,10 +987,17 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
         if not is_running or created is None:
             # the tag stays (see the docstring of rollback_service)
             command = _newer_image_command(compose_file, svc, [c for c, _ in follow])
-            problem = (f"{container} is running after the recreate, but its image could not be read "
-                       f"back, so the rollback is NOT verified." if is_running else
-                       f"{container} was recreated from the previous image but is not running; "
-                       f"see its logs (GET /api/operations/logs?service={container}).")
+            if is_running:
+                problem = (f"{container} is running after the recreate, but its image could not be read "
+                           f"back, so the rollback is NOT verified.")
+            elif rc != 0 or created is None:
+                problem = (f"{container} was recreated, but docker did not confirm that it runs, or on "
+                           f"which image, so the rollback is NOT verified; see the loadout-manager log.")
+                logger.error("rollback of %s not verified: compose ps exit %s, image %s", container, rc,
+                             "unreadable" if created is None else "read")
+            else:
+                problem = (f"{container} was recreated from the previous image but is not running; "
+                           f"see its logs (GET /api/operations/logs?service={container}).")
             raise HTTPException(
                 status_code=502,
                 detail=f"{problem} {image_ref} now points at the previous image; to get the newer one "

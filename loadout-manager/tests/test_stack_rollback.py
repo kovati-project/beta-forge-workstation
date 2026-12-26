@@ -232,6 +232,23 @@ def test_service_not_running_afterwards_is_502_and_says_where_the_tag_is(stack):
     assert _key() in _stored(stack)
 
 
+@pytest.mark.parametrize("ps_rc,readable", [(0, False), (1, False), (1, True)])
+def test_what_docker_did_not_confirm_is_not_claimed(stack, ps_rc, readable):
+    """The container is gone, or docker stopped answering after the recreate."""
+    _record(stack)
+    _labels(stack)
+    _tag_was_newer(stack)
+    stack.exec.on(_is("ps"), rc=ps_rc)
+    if readable:
+        _runs(stack)
+    else:
+        stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a), rc=1)
+    message = _assert_left_on_previous(stack, _rollback(stack), _newer_command("grafana"))
+    assert "NOT verified" in message
+    assert "from the previous image" not in message and "not running" not in message
+    assert _key() in _stored(stack)
+
+
 def test_a_stopped_container_on_a_different_image_puts_the_tag_back(stack):
     """A pin edited since the update, and the other image does not start."""
     _record(stack)
@@ -505,6 +522,13 @@ def test_images_list_offers_no_rollback_that_is_always_refused(stack, monkeypatc
     assert _list_images(stack, monkeypatch, container) == {container: None}
     assert _rollback(stack, container).status_code in (404, 409)
     assert stack.exec.calls == []
+
+
+def test_images_list_offers_no_rollback_to_a_reference_pinned_by_digest(stack, monkeypatch):
+    """It cannot be re-tagged, so the rollback always answers 409."""
+    _record(stack, ref="grafana/grafana@sha256:" + "a" * 64)
+    assert _list_images(stack, monkeypatch, "grafana") == {"grafana": None}
+    assert _rollback(stack).status_code == 409
 
 
 def test_every_update_managed_service_is_a_compose_service_of_its_file(stack):
