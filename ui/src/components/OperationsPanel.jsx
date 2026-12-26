@@ -169,8 +169,9 @@ export function OperationsPanel() {
   };
 
   // A restart is kept outside the page (utils/serviceActions.js), so it is still
-  // busy, and its outcome still shown, after leaving and coming back.
-  const restarts = usePageActions('restart', async (outcome, late) => {
+  // busy, and its outcome still shown, after leaving and coming back. While the
+  // page only says it is loading it takes none: leaving then would drop them.
+  const restarts = usePageActions(loading ? null : 'restart', async (outcome, late) => {
     const { id, name, value: r, error: failure } = outcome;
     let tone = 'ok';
     let text;
