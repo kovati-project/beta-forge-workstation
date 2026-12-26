@@ -1,6 +1,7 @@
 import { useState, useRef } from 'react';
 import { testMCP, toggleMCPService } from '../utils/exposeAPI';
 import { DotStatus } from './DotStatus';
+import { isSwitchedOn, statusDetail, statusLabel } from '../utils/statusColor';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
 import { RefreshButton } from './RefreshButton';
@@ -183,7 +184,7 @@ export function MCPServersSection() {
         <div className="mcp-cards">
           {MCP_SERVERS.map((server) => {
             const svc = services[server.name];
-            const isRunning = svc?.status === 'running';
+            const isOn = isSwitchedOn(svc?.status);
             // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
             const optedOut = svc?.disabled_reason;
             const reasonId = optedOut ? `${server.name}-opted-out` : undefined;
@@ -193,7 +194,7 @@ export function MCPServersSection() {
             return (
               <div key={server.name} className="mcp-card">
                 <div className="card-header">
-                  <DotStatus status={state.pendingServices[server.name] || (isRunning ? 'running' : 'stopped')} />
+                  <DotStatus status={state.pendingServices[server.name] || (isOn ? svc.status : 'stopped')} />
                   <span className="card-name">{server.name}</span>
                   <span className="card-port">:{server.port}</span>
                 </div>
@@ -204,6 +205,10 @@ export function MCPServersSection() {
 
                 <div className="card-role">Role: {server.role}</div>
                 {optedOut && <div className="card-role" id={reasonId}>Opted out: {optedOut}</div>}
+                {/* The card has no status text: a red dot alone would not say it. */}
+                {svc?.status === 'crash_loop' && (
+                  <div className="card-role">{statusLabel(svc.status)}: {statusDetail(svc)}</div>
+                )}
 
                 {testResult && (
                   <div className={`test-result ${testResult.success ? 'success' : 'error'}`}>
@@ -226,16 +231,16 @@ export function MCPServersSection() {
                     size="sm"
                   />
                   <button
-                    className={`toggle-btn ${isRunning ? 'active' : ''}`}
-                    onClick={() => handleToggle(server.name, isRunning ? 'running' : 'stopped')}
-                    disabled={toggles.isBusy(server.name) || Boolean(state.pendingServices[server.name]) || Boolean(optedOut && !isRunning)}
+                    className={`toggle-btn ${isOn ? 'active' : ''}`}
+                    onClick={() => handleToggle(server.name, isOn ? 'running' : 'stopped')}
+                    disabled={toggles.isBusy(server.name) || Boolean(state.pendingServices[server.name]) || Boolean(optedOut && !isOn)}
                     aria-busy={Boolean(state.pendingServices[server.name]) || undefined}
-                    title={isRunning ? 'Stop' : optedOut || 'Start'}
+                    title={isOn ? 'Stop' : optedOut || 'Start'}
                     aria-label={`${server.name} running`}
-                    aria-pressed={isRunning}
+                    aria-pressed={isOn}
                     aria-describedby={reasonId}
                   >
-                    {isRunning ? '●' : '○'}
+                    {isOn ? '●' : '○'}
                   </button>
                 </div>
               </div>

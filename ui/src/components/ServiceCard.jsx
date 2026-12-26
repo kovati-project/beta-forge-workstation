@@ -4,7 +4,7 @@ import { Btn } from './Btn';
 import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { useServiceProgress } from '../hooks/useServiceProgress';
-import { statusColor, statusDetail, statusLabel } from '../utils/statusColor';
+import { isSwitchedOn, statusColor, statusDetail, statusLabel } from '../utils/statusColor';
 import { Toggle } from './Toggle';
 import { LiveStatus } from './LiveStatus';
 import { DotStatus } from './DotStatus';
@@ -24,14 +24,17 @@ import './ServiceCard.css';
 const MAX_LOG_LINES = 500;
 
 // Statuses of a service whose container runs: "degraded" is a running container
-// whose probe failed, the case a restart is most often for.
-const RESTARTABLE = new Set(['running', 'degraded']);
+// whose probe failed, the case a restart is most often for. In a "crash_loop" a
+// recreate is how a corrected docker/.env value reaches the container.
+const RESTARTABLE = new Set(['running', 'degraded', 'crash_loop']);
 // Statuses of a container whose log stream is worth following. A stopped
 // container (or a finished batch job) answers the stream with its tail and
 // ends it at once, which would reopen it every 2 seconds. "stopping" is followed
 // too: the switch sets it at once, and the container's last lines are written
-// while it shuts down. "restarting" (a crash loop) is not: its stream ends at
-// once each time, so the card would reopen it every 2 seconds.
+// while it shuts down. "restarting" is not: the stream of a restarting container
+// ends at once, so the card would reopen it every 2 seconds. A "crash_loop" is
+// followed only while its container runs (it has an uptime then), as a slow
+// model load can for minutes before it dies.
 const FOLLOWABLE = new Set(['running', 'starting', 'degraded', 'stopping']);
 // It serves this page and cannot recreate itself (409 from restart-service).
 const SELF = 'loadout-manager';
@@ -64,7 +67,8 @@ function ServiceCardExpanded({ service, serviceName }) {
   const hasContainer = Boolean(service.image);
   // Follow the stream only while the container is up; the effect runs again
   // (a fresh backfill, then the stream) when it comes back.
-  const follow = hasContainer && FOLLOWABLE.has(service.status);
+  const follow = hasContainer && (FOLLOWABLE.has(service.status)
+    || (service.status === 'crash_loop' && service.uptime_seconds > 0));
 
   useEffect(() => {
     let cancelled = false;
@@ -265,7 +269,8 @@ function ServiceCardInner({
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
   const isBatch = BATCH_SERVICES.has(serviceName);
   // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
-  const startRefused = Boolean(service.disabled_reason) && service.status !== 'running';
+  const switchedOn = isSwitchedOn(service.status);
+  const startRefused = Boolean(service.disabled_reason) && !switchedOn;
   // Off on purpose (container not in use): shown gray, without an Open button.
   const optedOut = isOptedOut(service);
   // Shown as text on the card: a disabled toggle takes no focus and a title is mouse only.
@@ -429,7 +434,7 @@ function ServiceCardInner({
               </Btn>
             )}
             <Toggle
-              checked={service.status === 'running'}
+              checked={switchedOn}
               disabled={toggling || restarting || startRefused}
               keepFocus={toggling || holdFocus}
               busy={toggling}
