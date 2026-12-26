@@ -3,6 +3,7 @@
 import logging
 import asyncio
 import copy
+import errno
 import os
 import re
 import shutil
@@ -399,40 +400,75 @@ def _is_partial(d: Path) -> bool:
         return False
 
 
+def _leaves_model_dir(link: Path) -> bool:
+    """Whether a slot link leads out of VLLM_MODEL_DIR on its way to the model.
+
+    The vLLM containers see that directory only, as /models (compose.inference.yml;
+    #84 is to mount the others), so an absolute target, as a registered model has,
+    resolves in this container and not in theirs."""
+    for _ in range(40):                 # a loop: os.stat has already refused it
+        if not link.is_symlink():
+            return False
+        target = os.readlink(link)
+        if os.path.isabs(target):
+            return True
+        link = Path(os.path.normpath(link.parent / target))
+        if VLLM_MODEL_DIR not in link.parents:
+            return True
+    return False
+
+
+def _slot_problem(link: Path) -> Optional[str]:
+    """Why vLLM would find no model behind a slot link; None when it would.
+    Raises OSError when that cannot be told."""
+    try:
+        if not stat.S_ISDIR(os.stat(link).st_mode):
+            return "is not a directory"
+    except FileNotFoundError:
+        return ("points to a directory that does not exist" if link.is_symlink()
+                else "does not exist")
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.ENOTDIR):
+            return "does not lead to a directory"
+        raise
+    if _leaves_model_dir(link):
+        return (f"leads outside {VLLM_MODEL_DIR.as_posix()}, which the vLLM container does "
+                f"not see; copy the model there")
+    names = os.listdir(link)
+    if DOWNLOADING_MARKER in names:
+        return "points to an incomplete download"
+    # params.json: Mistral's own format, which vLLM reads too.
+    if "config.json" not in names and "params.json" not in names:
+        return "points to a directory without a model (no config.json)"
+    return None
+
+
 def slot_warnings(services: List[str]) -> List[str]:
     """Why vLLM services among `services` would find no model to load: one line per
-    service whose slot link does not lead to a finished model directory. A loadout
-    is started anyway (the switch reports success once the container runs, and
-    vLLM then exits and restarts), so this is said beforehand.
+    service whose slot link does not lead to a model. A loadout is started anyway
+    (the switch reports success once the container runs, and vLLM then exits and
+    restarts), so this is said beforehand.
 
     What cannot be read is unknown, not missing: no warning. Never raises."""
+    warnings = []
     try:
         if not VLLM_MODEL_DIR.is_dir():
             return []
     except OSError:
         return []
-    warnings = []
     for slot, service in SLOT_TO_SERVICE.items():
         if service not in services:
             continue
-        link = VLLM_MODEL_DIR / VLLM_SLOTS[slot]
         try:
-            if not stat.S_ISDIR(os.stat(link).st_mode):
-                why = "is not a directory"
-            elif _is_partial(link):
-                why = "points to an incomplete download"
-            else:
-                continue
-        except FileNotFoundError:
-            why = ("points to a directory that does not exist" if link.is_symlink()
-                   else "does not exist")
+            why = _slot_problem(VLLM_MODEL_DIR / VLLM_SLOTS[slot])
         except OSError as e:
             warn_occasionally(logger, "Cannot check the vLLM %s slot (%s)", slot,
                               type(e).__name__)
             continue
-        warnings.append(f"{service} has no model to load: the slot link "
-                        f"'{VLLM_SLOTS[slot]}' {why}. Set slot {slot} under "
-                        f"Resources > Models")
+        if why:
+            warnings.append(f"{service} has no model to load: the slot link "
+                            f"'{VLLM_SLOTS[slot]}' {why}. Set slot {slot} under "
+                            f"Resources > Models")
     return warnings
 
 

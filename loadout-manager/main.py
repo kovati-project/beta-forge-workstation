@@ -982,9 +982,11 @@ async def do_switch(profile_name: str):
         profile = optional_services.without(profile, skipped)
         for entry in skipped:
             logger.info(f"Not starting {entry['service']}: {entry['reason']}")
-        # Here too, for a scheduled switch: nobody reads an answer to that one.
+        # Here too (log and Activity feed), for a scheduled switch: nobody reads an
+        # answer to that one.
         for warning in models_api.slot_warnings(profile.get("services") or []):
             logger.warning(f"Loadout '{profile_name}': {warning}")
+            log_event("loadout", f"loadout '{profile_name}': {warning}")
 
         step = "compose files"
         try:
