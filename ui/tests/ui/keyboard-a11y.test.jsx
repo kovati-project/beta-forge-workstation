@@ -9,6 +9,8 @@ import { Modal } from '../../src/components/Modal';
 import { TabList, TabPanel } from '../../src/components/TabList';
 import { pageText, renderPage, settle } from './helpers.jsx';
 import { vectorCollections } from '../../tools/mock-api/data.js';
+import { reply } from '../../tools/mock-api/index.js';
+import { OPENER_WATCH_MS } from '../../src/utils/focus';
 
 const click = async (api, el) => {
   await act(async () => { fireEvent.click(el); });
@@ -66,6 +68,33 @@ describe('TabList', () => {
     press('Home');
     expect(document.activeElement).toBe(tab('A'));
     expectTablist(list, 'A');
+  });
+
+  it('takes the keys it uses from the page, and leaves browser shortcuts alone', () => {
+    const { getByRole } = render(<Harness />);
+    const a = within(getByRole('tablist', { name: 'Letters' })).getByRole('tab', { name: 'A' });
+    a.focus();
+    // Alt+Left is Back; Ctrl+Home, Meta+arrows belong to the browser too (review of #662).
+    for (const init of [{ key: 'ArrowLeft', altKey: true }, { key: 'ArrowRight', altKey: true },
+      { key: 'ArrowRight', metaKey: true }, { key: 'End', ctrlKey: true }, { key: 'Home', ctrlKey: true }]) {
+      const ev = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      act(() => { a.dispatchEvent(ev); });
+      expect(ev.defaultPrevented, JSON.stringify(init)).toBe(false);
+      expect(document.activeElement).toBe(a);
+      expectTablist(getByRole('tablist'), 'A');
+    }
+    // A plain arrow is the tablist's, so the page does not scroll.
+    const plain = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+    act(() => { a.dispatchEvent(plain); });
+    expect(plain.defaultPrevented).toBe(true);
+    expectTablist(getByRole('tablist'), 'B');
+  });
+
+  it('only the selected tab names a panel, and the panel is a Tab stop', () => {
+    const { getByRole } = render(<Harness />);
+    const tabs = within(getByRole('tablist')).getAllByRole('tab');
+    expect(tabs.map((t) => t.hasAttribute('aria-controls'))).toEqual([true, false, false]);
+    expect(getByRole('tabpanel').tabIndex).toBe(0);
   });
 });
 
@@ -228,5 +257,78 @@ describe('Help', () => {
     expect(space.defaultPrevented, 'Space must not scroll the page').toBe(true);
     expect(window.location.hash).not.toMatch(/#\/help\/?$/);
     expect(pageText(container.querySelector('.help-content') || container)).not.toBe(before);
+  });
+});
+
+describe('focus after an Admin revoke (review of #662)', () => {
+  // The Revoke button is disabled (useInFlight) while the confirmed request runs,
+  // so it cannot take focus back when the dialog closes.
+  async function revoke(overrides) {
+    const view = await renderPage('/admin/keys', { overrides });
+    const opener = within(view.container).getByRole('button', { name: 'Revoke API key ci-readonly' });
+    opener.focus();
+    await click(view.api, opener);
+    const dialog = within(document.body).getByRole('dialog', { name: 'Revoke API key "ci-readonly"?' });
+    await click(view.api, within(dialog).getByRole('button', { name: 'Revoke' }));
+    return { ...view, opener };
+  }
+
+  it('a revoked key\'s row is gone: focus goes to the main region, not <body>', async () => {
+    const { container, api, opener } = await revoke();
+    expect(api.callsTo('/api/keys/ci-readonly', 'DELETE')).toHaveLength(1);
+    expect(opener.isConnected).toBe(false);
+    expect(document.activeElement.id).toBe('main-content');
+    expect(document.activeElement).toBe(container.querySelector('#main-content'));
+  });
+
+  it('a failed revoke gives focus back to the Revoke button once it is enabled again', async () => {
+    const { container, opener } = await revoke({ 'DELETE /api/keys/ci-readonly': () => reply(500, { detail: 'boom' }) });
+    expect(pageText(container)).toMatch(/Revoke key failed/);
+    expect(opener.isConnected).toBe(true);
+    expect(opener.disabled).toBe(false);
+    expect(document.activeElement).toBe(opener);
+  });
+});
+
+describe('the focus watch ends when the user moves on', () => {
+  function Page() {
+    const [open, setOpen] = useState(false);
+    return (
+      <main id="main-content" tabIndex={-1}>
+        <p>plain text</p>
+        <button type="button" onClick={() => setOpen(true)}>Delete row</button>
+        {open && <Modal title="Delete?" onClose={() => setOpen(false)}><button type="button">OK</button></Modal>}
+      </main>
+    );
+  }
+  const openAndClose = (getByRole) => {
+    const opener = getByRole('button', { name: 'Delete row' });
+    opener.focus();
+    fireEvent.click(opener);
+    act(() => { fireEvent.keyDown(getByRole('dialog'), { key: 'Escape' }); });
+    expect(document.activeElement).toBe(opener);
+    return opener;
+  };
+
+  it('a click on text that takes no focus ends it', async () => {
+    const { getByRole, getByText } = render(<Page />);
+    const opener = openAndClose(getByRole);
+    fireEvent.pointerDown(getByText('plain text'));
+    act(() => { opener.blur(); });
+    await act(async () => { opener.remove(); await Promise.resolve(); });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('ends after OPENER_WATCH_MS', async () => {
+    vi.useFakeTimers();
+    try {
+      const { getByRole } = render(<Page />);
+      const opener = openAndClose(getByRole);
+      act(() => { vi.advanceTimersByTime(OPENER_WATCH_MS + 1); });
+      await act(async () => { opener.remove(); await Promise.resolve(); });
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

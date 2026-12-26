@@ -193,7 +193,7 @@ describe('Operations', () => {
   });
 
   const showTab = (page, name) => act(async () => {
-    fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('button', { name }));
+    fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('tab', { name }));
   });
 
   it('a pick answered while a Refresh is still running is said then, not lost on leaving', async () => {

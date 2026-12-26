@@ -41,8 +41,12 @@ function focusMain() {
 // That control can be gone already, or go soon after: a confirmed delete removes
 // the row whose Delete button opened the dialog once the request is done. Focus
 // on a removed element falls to <body>, and a keyboard user starts again from
-// the top of the page. So until focus moves on by itself, a removal of the
-// opener sends focus to the main region instead.
+// the top of the page. The opener can also be disabled while the confirmed
+// request runs (useInFlight), so it cannot take focus yet.
+//
+// So until the user moves on (focus goes elsewhere, or a pointer press), or for
+// OPENER_WATCH_MS: an opener that is removed sends focus to the main region, and
+// one that could not take focus gets it once it is enabled again (a failed delete).
 export function returnFocus(opener) {
   if (!opener || typeof opener.focus !== 'function') return;
   if (!opener.isConnected) {
@@ -50,24 +54,35 @@ export function returnFocus(opener) {
     return;
   }
   opener.focus();
-  if (document.activeElement !== opener) return; // hidden or disabled: nothing to follow
   let observer = null;
   let timer = null;
+  const lost = () => {
+    const active = document.activeElement;
+    return !active || active === document.body;
+  };
   const stop = () => {
     observer?.disconnect();
     clearTimeout(timer);
     document.removeEventListener('focusin', onFocusIn, true);
+    document.removeEventListener('pointerdown', stop, true);
+    document.removeEventListener('mousedown', stop, true);
   };
   function onFocusIn(e) {
     if (e.target !== opener) stop();
   }
   observer = new MutationObserver(() => {
-    if (opener.isConnected) return;
-    stop();
-    const active = document.activeElement;
-    if (!active || active === document.body) focusMain();
+    if (!opener.isConnected) {
+      stop();
+      if (lost()) focusMain();
+    } else if (lost() && !opener.disabled) {
+      opener.focus();
+      if (document.activeElement === opener) stop();
+    }
   });
-  observer.observe(document.body, { childList: true, subtree: true });
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
   document.addEventListener('focusin', onFocusIn, true);
+  // A click elsewhere is the user moving on, even on text that takes no focus.
+  document.addEventListener('pointerdown', stop, true);
+  document.addEventListener('mousedown', stop, true);
   timer = setTimeout(stop, OPENER_WATCH_MS);
 }

@@ -26,6 +26,8 @@ export function TabList({ idBase, label, tabs, active, onChange, className = '',
   const refs = useRef({});
 
   const onKeyDown = (e) => {
+    // Alt+Left is Back, Ctrl+Home and the Meta arrows belong to the browser.
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     const move = MOVES[e.key];
     if (!move) return;
     e.preventDefault();
@@ -64,7 +66,9 @@ export function TabList({ idBase, label, tabs, active, onChange, className = '',
 // tab has aria-controls: the others would name an element that is not there.
 export function TabPanel({ idBase, id, className, children }) {
   return (
-    <div role="tabpanel" id={panelId(idBase, id)} aria-labelledby={tabId(idBase, id)} className={className}>
+    // tabIndex 0: Tab from the selected tab goes to the panel even when nothing in it
+    // takes focus (Operations > Health has only text).
+    <div role="tabpanel" id={panelId(idBase, id)} aria-labelledby={tabId(idBase, id)} className={className} tabIndex={0}>
       {children}
     </div>
   );

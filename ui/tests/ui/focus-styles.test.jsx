@@ -42,6 +42,12 @@ describe('focus styles', () => {
     expect(global?.body).toMatch(/outline\s*:\s*2px solid/);
   });
 
+  it('a tab draws its ring inside: tab strips scroll sideways and clip what is outside', () => {
+    const tab = rules(readFileSync(join(SRC, 'tokens.css'), 'utf8'))
+      .find((r) => r.selectors.includes('[role="tab"]:focus-visible'));
+    expect(tab?.body).toMatch(/outline-offset\s*:\s*-\d/);
+  });
+
   it('no rule removes the outline without drawing focus some other way', () => {
     const bare = [];
     for (const file of files) {
