@@ -1,6 +1,7 @@
 import { Fragment, useState } from 'react';
 import { MANUAL_PREFIX, getStackImages, updateAllServices, rollbackService, IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
+import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { readSSE } from '../utils/sse';
@@ -182,13 +183,13 @@ export function StackManagementSection({ isAppliance }) {
       </div>
       <ManualUpdates lines={manualLines} />
 
-      <button
+      <BusyButton
         className="update-all-btn"
         onClick={handleUpdateAll}
-        disabled={updating}
+        busy={updating}
       >
         {updating ? '⟳ Updating images...' : 'Update Images'}
-      </button>
+      </BusyButton>
       {' '}
       <RefreshButton onClick={reloadAndTell} refreshing={refreshing} disabled={updating} what="image list" />
 
@@ -228,15 +229,15 @@ export function StackManagementSection({ isAppliance }) {
                   </td>
                   <td className="actions">
                     {image.previous_digest && (
-                      <button
+                      <BusyButton
                         className="rollback-btn"
                         onClick={() => handleRollback(image.service)}
-                        disabled={rollingBack(image.service)}
+                        busy={rollingBack(image.service)}
                         title="Roll back to the previous image"
                         aria-label={`Roll back ${image.service}`}
                       >
                         {rollingBack(image.service) ? 'Rolling back…' : 'Roll back'}
-                      </button>
+                      </BusyButton>
                     )}
                   </td>
                 </tr>

@@ -2,7 +2,7 @@
 // not deleted or saved, and the message goes once a later try works.
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { renderPage, settle } from './helpers.jsx';
+import { buttonState, renderPage, settle } from './helpers.jsx';
 import { answer, notices, openDialog } from './dialogHelpers.jsx';
 import { error } from '../../tools/mock-api/index.js';
 
@@ -106,7 +106,7 @@ describe('Expose > API keys: a refused revoke', () => {
     await click(api, byName(container, 'Revoke API key legacy'));
     await answer(api, 'Revoke');
     expect(notices()).toEqual(['Failed to revoke key: Admin role required']);
-    expect(byName(container, 'Revoke API key legacy').disabled).toBe(false);
+    expect(buttonState(byName(container, 'Revoke API key legacy'))).toBe('ready');
   });
 });
 

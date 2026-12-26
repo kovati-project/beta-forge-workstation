@@ -79,7 +79,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
     <div className="vllm-section">
       <div className="local-header">
         <div className="vllm-section-header">Local Models</div>
-        <Btn size="sm" onClick={rescan} disabled={scanning}>
+        <Btn size="sm" onClick={rescan} busy={scanning}>
           {scanning ? 'Scanning…' : 'Rescan'}
         </Btn>
       </div>
@@ -138,6 +138,7 @@ export function LocalModelsSection({ refreshKey, onRegistered }) {
                       />
                       <Btn
                         size="sm"
+                        busy={busy === m.path}
                         disabled={busy !== null || !(names[m.path] ?? m.name).trim()}
                         onClick={() => handleRegister(m)}
                       >

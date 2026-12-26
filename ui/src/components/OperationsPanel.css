@@ -270,12 +270,13 @@
   font-family: 'JetBrains Mono', monospace;
 }
 
-.btn-restart:hover:not(:disabled) {
+.btn-restart:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--cyan-a20);
   transform: translateY(-1px);
 }
 
-.btn-restart:disabled {
+.btn-restart:disabled,
+.btn-restart[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }

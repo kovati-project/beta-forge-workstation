@@ -32,6 +32,7 @@ export function HfBrowseSection({ dl }) {
   const [searching, setSearching] = useState(false);
   const [error, setError]         = useState(null);
   const [note, setNote]           = useState(null);
+  const [pressed, setPressed]     = useState(null);   // repo whose Download was pressed
   const failed = useDeliveredFailure(); // a failed Search is an alert, again on a repeat
 
   const canSearch = Boolean(query.trim() || task) && !searching;
@@ -54,6 +55,7 @@ export function HfBrowseSection({ dl }) {
   };
 
   const handleDownload = async (r) => {
+    setPressed(r.id);
     setNote(null);
     if (await dl.start(r.id, r.suggested_name || deriveLocalName(r.id).toLowerCase())) {
       setNote(`Downloading ${r.id} for vLLM. It appears under Installed → Ready for vLLM when done.`);
@@ -81,7 +83,7 @@ export function HfBrowseSection({ dl }) {
         >
           {HF_TASKS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
-        <Btn size="sm" disabled={!canSearch} onClick={handleSearch}>
+        <Btn size="sm" busy={searching} disabled={!canSearch} onClick={handleSearch}>
           {searching ? 'Searching…' : 'Search'}
         </Btn>
       </div>
@@ -136,6 +138,7 @@ export function HfBrowseSection({ dl }) {
                 ) : (
                   <Btn
                     size="sm"
+                    busy={dl.busy && pressed === r.id}
                     disabled={dl.busy}
                     onClick={() => handleDownload(r)}
                     title={`Download into /data/models/vllm/${r.suggested_name}`}

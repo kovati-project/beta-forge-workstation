@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { act, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Modal } from '../../src/components/Modal';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, pageText, renderPage, settle } from './helpers.jsx';
 import { notices } from './dialogHelpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 
@@ -225,7 +225,7 @@ describe('Admin deletes', () => {
 });
 
 describe('Settings > Backups delete', () => {
-  it('names the backup, and the button is disabled while the DELETE runs', async () => {
+  it('names the backup, and the button is busy while the DELETE runs', async () => {
     const native = vi.spyOn(window, 'confirm');
     const held = gate({ status: 'deleted' });
     const id = '20261128-060000';
@@ -233,7 +233,7 @@ describe('Settings > Backups delete', () => {
     const del = button(container, 'Delete backup from 2026-11-28 06:00');
     await press(del);
     await press(button(dialogNamed('Delete the backup from 2026-11-28 06:00?'), 'Delete'));
-    expect(del.disabled).toBe(true);
+    expect(buttonState(del)).toBe('busy');
     expect(del.textContent).toBe('Deleting…');
     held.release();
     await settle(api);
@@ -250,7 +250,7 @@ describe('Settings > Stack rollback', () => {
     const rb = button(container, 'Roll back prometheus');
     await press(rb);
     await press(button(dialogNamed('Roll back prometheus?'), 'Roll back'));
-    expect(rb.disabled).toBe(true);
+    expect(buttonState(rb)).toBe('busy');
     held.release();
     await settle(api);
     expect(api.callsTo('/api/stack/rollback/prometheus', 'POST')).toHaveLength(1);

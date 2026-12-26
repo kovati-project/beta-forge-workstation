@@ -176,6 +176,8 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
             onEdit={setEditing}
             onDelete={handleDelete}
             switching={state.switching || !!activating}
+            busy={activating === profile.name
+              || (state.switching && state.switchTarget?.name === profile.name)}
           />
         );
       })}

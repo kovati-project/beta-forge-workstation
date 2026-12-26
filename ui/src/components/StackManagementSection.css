@@ -49,11 +49,12 @@
   letter-spacing: 0.2px;
 }
 
-.update-all-btn:hover:not(:disabled) {
+.update-all-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--green-a20);
 }
 
-.update-all-btn:disabled {
+.update-all-btn:disabled,
+.update-all-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }

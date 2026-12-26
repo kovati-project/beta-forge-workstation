@@ -15,6 +15,7 @@ import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
 import { IMAGE_UPDATE_CONFIRM, MANUAL_PREFIX } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { ManualUpdates } from './ManualUpdates';
+import { BusyButton } from './BusyButton';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { PageHeader } from './PageHeader';
@@ -331,16 +332,16 @@ export function OperationsPanel() {
                 <span className={`service-status ${svc.status}`}>{statusLabel(svc)}</span>
               </div>
               <p className="service-port">{svc.port ? `:${svc.port}` : 'no published port'}</p>
-              <button
+              <BusyButton
                 className="btn-restart"
                 onClick={() => handleRestartService(svc.container)}
-                disabled={svc.status !== 'running' || svc.gpu || svc.container === 'loadout-manager'
-                  || restarting}
+                busy={restarting}
+                disabled={svc.status !== 'running' || svc.gpu || svc.container === 'loadout-manager'}
                 title={svc.gpu ? 'GPU services are run by loadouts: activate one that includes it. If the active one does, stop it and activate it again'
                   : svc.container === 'loadout-manager' ? 'loadout-manager cannot restart itself' : undefined}
               >
                 {restarting ? 'Restarting...' : 'Restart'}
-              </button>
+              </BusyButton>
               <LiveStatus className="restart-progress">{waitingFor}</LiveStatus>
             </div>
             );
@@ -407,13 +408,13 @@ export function OperationsPanel() {
         <div className="maintenance-card">
           <h3>System Backup</h3>
           <p>Back up volumes, service data, databases and configs (not model weights) to /data/backups.</p>
-          <button
+          <BusyButton
             className="btn-action"
             onClick={backup.start}
-            disabled={backup.running}
+            busy={backup.running}
           >
             {backup.running ? 'Backing up...' : 'Start Backup'}
-          </button>
+          </BusyButton>
           <BackupRunOutput running={backup.running} lines={backup.lines} notice={backup.notice} />
         </div>
 
@@ -422,25 +423,25 @@ export function OperationsPanel() {
           <p>Pull the latest container images and recreate the running services that changed.
             GPU services are not touched; for those, stop the loadout and activate it again. OS
             and driver updates run on the host: <code>bash scripts/update-system.sh</code>.</p>
-          <button
+          <BusyButton
             className="btn-action btn-update"
             onClick={handleImageUpdate}
-            disabled={working.isBusy('update')}
+            busy={working.isBusy('update')}
           >
             {working.isBusy('update') ? 'Updating...' : 'Update Images'}
-          </button>
+          </BusyButton>
         </div>
 
         <div className="maintenance-card">
           <h3>Diagnostics</h3>
           <p>Run full system diagnostics and health checks.</p>
-          <button
+          <BusyButton
             className="btn-action"
             onClick={handleRunDiagnostics}
-            disabled={working.isBusy('diagnostics')}
+            busy={working.isBusy('diagnostics')}
           >
             {working.isBusy('diagnostics') ? 'Running...' : 'Run Diagnostics'}
-          </button>
+          </BusyButton>
         </div>
 
         <div className="maintenance-card">

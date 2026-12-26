@@ -92,7 +92,7 @@ export function AlertChannelsSection() {
       </ul>
 
       <div className="alert-channels-actions">
-        <Btn variant="cyan" size="sm" onClick={handleTest} disabled={testing || !testable}
+        <Btn variant="cyan" size="sm" onClick={handleTest} busy={testing} disabled={!testable}
              title={testable ? undefined : 'No channel is configured'}>
           {testing ? 'Sending...' : 'Send test'}
         </Btn>

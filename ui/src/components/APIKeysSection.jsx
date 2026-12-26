@@ -3,6 +3,7 @@ import { getAPIKeys, createAPIKey, revokeAPIKey } from '../utils/exposeAPI';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { RefreshButton } from './RefreshButton';
 import { Btn } from './Btn';
+import { BusyButton } from './BusyButton';
 import { Modal } from './Modal';
 import { useDialogs } from '../hooks/useDialogs';
 import { copyText } from '../utils/clipboard';
@@ -153,15 +154,16 @@ export function APIKeysSection() {
                   <td>{localTime(key.created)}</td>
                   <td>{localTime(key.last_used)}</td>
                   <td>
-                    <button
+                    <BusyButton
                       className="revoke-btn"
                       onClick={() => handleRevokeKey(key.name)}
+                      busy={revoking === key.name}
                       disabled={revoking !== null}
                       title="Revoke key"
                       aria-label={`Revoke API key ${key.name}`}
                     >
                       Revoke
-                    </button>
+                    </BusyButton>
                   </td>
                 </tr>
               ))
@@ -213,7 +215,8 @@ export function APIKeysSection() {
             <Btn
               label={creating ? 'Generating…' : 'Generate Key'}
               onClick={handleCreateKey}
-              disabled={creating || !newKeyName.trim()}
+              busy={creating}
+              disabled={!newKeyName.trim()}
             />
           </div>
         </Modal>
