@@ -155,12 +155,12 @@ describe('Setup wizard: buttons that go away', () => {
     ['Hardware: Retry', 0, /^Retry$/, /^Step 1/, { 'POST /api/setup/probe': boom }],
     ['Secrets: Retry', 2, /^Retry$/, /^Step 3/, { 'POST /api/setup/generate-secrets': boom }],
     ['Network: Continue', 3, /^Continue/, /^Step 4/, {}],
-    ['Provision: Retry pull', 4, /^Retry pull$/, /^Step 5/, {}],
-    ['Provision: Pull again', 4, /^Pull again$/, /^Step 5/,
-      { 'POST /api/setup/provision': () => sse(['\u2713 All images provisioned']) }],
-    ['Validate: Re-run after a failure', 5, /^Re-run checks$/, /^Step 6/, {}],
-    ['Validate: Re-run after a pass', 5, /^Re-run checks$/, /^Step 6/,
-      { 'POST /api/setup/validate': () => sse(['\u2713 Validation complete']) }],
+    ['Provision: Retry pull', 4, /^Retry pull$/, /^Step 5/,
+      { 'POST /api/setup/provision': () => sse(['\u2717 1 of 12 stacks failed to pull: compose.inference.yml']) }],
+    ['Provision: Pull again', 4, /^Pull again$/, /^Step 5/, {}],
+    ['Validate: Re-run after a failure', 5, /^Re-run checks$/, /^Step 6/,
+      { 'POST /api/setup/validate': () => sse(['\u2717 Validation failed: 1 of 5 checks failed']) }],
+    ['Validate: Re-run after a pass', 5, /^Re-run checks$/, /^Step 6/, {}],
   ])('%s keeps the focus in the step', async (_, step, button, heading, overrides) => {
     const { api, q } = await open(step, overrides);
     expect(document.activeElement).toBe(document.body);
