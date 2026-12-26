@@ -442,7 +442,8 @@ Copy out what you want to keep, running or not, for example:
 
 ```bash
 docker cp comfyui:/opt/ComfyUI/user ~/comfyui-user
-docker cp jupyterlab:/home/jovyan/<file or directory> ~/
+# EDIT ME: put the path you want to keep in place of FILE_OR_DIRECTORY
+docker cp jupyterlab:/home/jovyan/FILE_OR_DIRECTORY ~/
 ```
 
 **STOP** here until the list is empty, or you have copied what you need and accept that the
@@ -709,9 +710,11 @@ the file back and skip this step, rather than restart Docker with an unchecked f
 Define `api()` as in [part C](#c-the-window). Note which loadout is active, then stop it:
 
 ```bash
-curl -s http://localhost:8800/status | grep -oE '"active_profile":(null|"[^"]*")' |
-  cut -d'"' -f4 > ~/step13b-loadout
-echo "active loadout: $(cat ~/step13b-loadout)"        # empty: none is active
+active=$(curl -s http://localhost:8800/status | grep -oE '"active_profile":(null|"[^"]*")' |
+  cut -d'"' -f4)
+# a second run, with nothing active any more, keeps the name from the first
+[ -z "$active" ] && [ -e ~/step13b-loadout ] || echo "$active" > ~/step13b-loadout
+echo "recorded loadout: $(cat ~/step13b-loadout)"      # empty: none was active
 api -X POST http://localhost:8800/stop; echo            # "status":"stopping"
 ```
 
@@ -739,7 +742,8 @@ If Docker does not come back, put the old file back, then
 `sudo systemctl reset-failed docker; sudo systemctl restart docker`, and run the
 `docker start` line.
 
-Start the loadout you noted again (skip this if there was none):
+Start the recorded loadout again (skip this only if the recorded name, in
+`~/step13b-loadout`, is empty):
 
 ```bash
 active=$(cat ~/step13b-loadout)
