@@ -37,6 +37,7 @@ from . import state_files
 from .activity import log_event
 from .env_number import env_number
 from .errors import unavailable
+from .limits import AlertText
 from .log_limit import warn_occasionally
 
 logger = logging.getLogger(__name__)
@@ -68,26 +69,29 @@ _loaded = False     # the file has been read, or there is none: only then is it 
 
 # ── Alertmanager webhook payload (version 4) ─────────────────────────────────
 
+# AlertText cuts a long string (api/limits.py): it goes into the history file, the
+# activity feed and the notifications.
+
 class WebhookAlert(BaseModel):
-    status: str
-    labels: Dict[str, str] = {}
-    annotations: Dict[str, str] = {}
-    startsAt: str = ""
-    endsAt: str = ""
-    generatorURL: str = ""
-    fingerprint: str = ""
+    status: AlertText
+    labels: Dict[str, AlertText] = {}
+    annotations: Dict[str, AlertText] = {}
+    startsAt: AlertText = ""
+    endsAt: AlertText = ""
+    generatorURL: AlertText = ""
+    fingerprint: AlertText = ""
 
 
 class WebhookPayload(BaseModel):
-    version: str = "4"
-    groupKey: str = ""
+    version: AlertText = "4"
+    groupKey: AlertText = ""
     truncatedAlerts: int = 0
-    status: str = ""
-    receiver: str = ""
-    groupLabels: Dict[str, str] = {}
-    commonLabels: Dict[str, str] = {}
-    commonAnnotations: Dict[str, str] = {}
-    externalURL: str = ""
+    status: AlertText = ""
+    receiver: AlertText = ""
+    groupLabels: Dict[str, AlertText] = {}
+    commonLabels: Dict[str, AlertText] = {}
+    commonAnnotations: Dict[str, AlertText] = {}
+    externalURL: AlertText = ""
     alerts: List[WebhookAlert] = []
 
 

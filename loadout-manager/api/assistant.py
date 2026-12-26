@@ -75,6 +75,7 @@ except ImportError:
     from ..config import VLLM_URLS
 
 from . import assistant_providers as providers
+from . import limits
 from .assistant_providers import AssistantUnavailable  # noqa: F401  (re-exported)
 from .errors import unavailable
 from .log_limit import warn_occasionally
@@ -565,6 +566,8 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
         # one keeps the saved one, and with it the key.
         kept = provider == base.get("provider") and _is_shown_mask(url, base.get("base_url"))
         if not kept:
+            if isinstance(url, str) and len(url) > limits.MAX_URL:
+                raise ValueError(f"base_url is longer than {limits.MAX_URL} characters")
             normalize = normalize_anthropic_url if provider == "anthropic" else normalize_base_url
             cfg["base_url"] = normalize(url)
         # A kept URL that cannot be requested has nothing to check: nothing is sent to it.
