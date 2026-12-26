@@ -21,7 +21,7 @@ describe('Hotspots power', () => {
   it('is drawn against the limit the card reports', () => {
     const c = hotspots(...[0, 1, 2, 3].map(() => card({ power_limit_w: 300 })));
     expect(power(c)).toEqual(Array(4).fill(['150 W', '50%']));
-    expect(pageText(c)).toMatch(/power against the 300 W limit/);
+    expect(pageText(c)).toMatch(/red above \d+\), power against the 300 W limit, util/);
     expect(pageText(c)).not.toMatch(/230/);
   });
 
@@ -37,10 +37,16 @@ describe('Hotspots power', () => {
     expect(power(c)).toEqual([['150 / 300 W', '50%'], ['150 W', null], ['— / 300 W', null]]);
   });
 
+  it('ignores a card without a reading when comparing limits', () => {
+    const c = hotspots(card({ power_limit_w: 300 }), card({ temp: null, power_limit_w: null }));
+    expect(power(c)).toEqual([['150 W', '50%']]);
+    expect(pageText(c)).toMatch(/power against the 300 W limit/);
+  });
+
   it('names no limit when none is reported', () => {
     const c = hotspots(card({ power_limit_w: null }), card({ power_limit_w: undefined }));
     expect(power(c)).toEqual([['150 W', null], ['150 W', null]]);
-    expect(pageText(c)).toMatch(/no power bar \(the driver reports no power limit\)/);
+    expect(pageText(c)).toMatch(/no power bar \(no power limit reported\)/);
     expect(pageText(c)).not.toMatch(/230|W limit/);
   });
 });

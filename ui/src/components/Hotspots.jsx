@@ -57,7 +57,7 @@ function GpuRows({ gpu }) {
     .filter((g) => g && g.temp !== null && g.temp !== undefined)
     .map(powerLimit);
   const commonLimit = limits.every((l) => l === limits[0]) ? limits[0] ?? null : null;
-  let powerNote = 'no power bar (the driver reports no power limit)';
+  let powerNote = 'no power bar (no power limit reported)';
   if (commonLimit !== null) powerNote = `power against the ${commonLimit} W limit`;
   else if (limits.some((l) => l !== null)) powerNote = "power against each GPU's own limit";
   return (
@@ -90,7 +90,7 @@ function GpuRows({ gpu }) {
         );
       })}
       <div className="hs-note">
-        Bars: temperature in °C (amber above {GPU_LIMITS.tempWarn}, red above {GPU_LIMITS.tempCrit}),
+        Bars: temperature in °C (amber above {GPU_LIMITS.tempWarn}, red above {GPU_LIMITS.tempCrit}),{' '}
         {powerNote}, util and VRAM in percent (VRAM red under 1 GiB free).
       </div>
     </div>
