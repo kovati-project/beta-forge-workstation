@@ -272,6 +272,12 @@ configured_image() {
         in_svc && /^    image: / { sub(/^    image: /, ""); gsub(/["\047]/, ""); print }'
 }
 
+# recovery_hint <container>: what to say with a printed stop-then-recreate command: the
+# stop may work and the recreate not. api/stack.py: recovery_hint.
+recovery_hint() {
+    printf '%s\n' "If the recreate fails after the stop, the database stays down: \`docker start $1\` brings the old container back. If compose had already created the new container, this starts that one: check \`docker logs $1\`. If it was the old one, the update is still not applied: fix the error and run the command again. If there is no such container, it was removed (its data is kept outside it), or \`docker ps -a\` shows it under a name like \`<hash>_$1\`: fix the error, then run the \`docker compose\` part of the command again, in the repository directory."
+}
+
 # report_database <compose file path> <service>: say whether the database container
 # is behind (other image, or changed definition) and how to apply it.
 report_database() {
@@ -311,8 +317,10 @@ report_database() {
         fi
         MANUAL+=("$container: $reason.$changed Back up first: bash scripts/backup.sh volumes ; then: $cmd")
         warn "Manual update needed: ${MANUAL[-1]}"
+        warn "  $(recovery_hint "$container")"
     elif [[ -z "$running" || -z "$latest" || -z "$want" || -z "$have" ]]; then
         warn "$file: $container was not recreated (database), and whether it is current could not be checked. To apply after a backup: $cmd"
+        warn "  $(recovery_hint "$container")"
     fi
 }
 
@@ -330,6 +338,9 @@ print_database_notes() {
     [[ ${#MANUAL[@]} -gt 0 ]] || return 0
     warn "Databases are never recreated by this script. Manual update needed:"
     local m
-    for m in "${MANUAL[@]}"; do warn "  $m"; done
+    for m in "${MANUAL[@]}"; do
+        warn "  $m"
+        warn "    $(recovery_hint "${m%%:*}")"   # an entry starts with its container
+    done
     echo ""
 }
