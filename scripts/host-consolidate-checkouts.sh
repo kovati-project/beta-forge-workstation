@@ -16,13 +16,17 @@
 #
 # Run as kasemo (the owner of the checkout and of the stale copies), NOT with sudo.
 # --apply writes ~/stale-checkouts/<name>-<time>.tar.gz (mode 600: the copies hold a
-# docker/.env) before it deletes a copy. A copy that a container uses, running or
-# stopped, is kept, and the exit status is then 1. --switch-main refuses if tracked
-# files are modified; untracked files are listed and left alone.
+# docker/.env) before it deletes a copy. A copy that a container (running or stopped) or
+# a Docker volume uses is kept, and the exit status is then 1. If that can't be checked,
+# nothing is removed. --switch-main refuses if tracked files are modified; untracked
+# files are listed and left alone.
 set -euo pipefail
 
 CANONICAL="${WORKSTATION_REPO_DIR:-/srv/src/src/beta-workstation}"
 read -r -a STALE <<<"${STALE_CHECKOUTS:-/home/kasemo/ai-workstation-project /home/kasemo/ai-workstation}"
+# One spelling per entry: with a slash at the end, a link would pass for a folder, and
+# `rm -rf` would empty its target.
+for i in "${!STALE[@]}"; do STALE[i]=$(realpath -ms -- "${STALE[i]}"); done
 ARCHIVE_DIR="$HOME/stale-checkouts"
 APPLY=false
 SWITCH_MAIN=false
@@ -33,7 +37,7 @@ for arg in "$@"; do
     case "$arg" in
         --apply)       APPLY=true ;;
         --switch-main) SWITCH_MAIN=true; APPLY=true ;;
-        -h|--help)     sed -n '2,21p' "$0"; exit 0 ;;
+        -h|--help)     sed -n '2,22p' "$0"; exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
@@ -74,33 +78,87 @@ for d in "${STALE[@]}"; do
     fi
 done
 
-# "name state directory" for every directory a container was started from or mounts,
-# stopped containers too: they need it when they start again.
-CONTAINER_DIRS=""
+# What containers use, one "name (state)<TAB>path" per line: the compose folder, compose
+# and env files, mounts, and the folders that volumes point at. Stopped containers too:
+# they need these when they start again. Each path is listed with every folder above it,
+# as given and with links followed, so that a way in through a link is found.
+USED_PATHS=""
 CONTAINERS_READ=false
-# shellcheck disable=SC2016  # a Go template
-DIRS_FORMAT='{{$c := .}}{{with index .Config.Labels "com.docker.compose.project.working_dir"}}{{$c.Name}} {{$c.State.Status}} {{.}}{{println}}{{end}}{{range .Mounts}}{{$c.Name}} {{$c.State.Status}} {{.Source}}{{println}}{{end}}'
-read_container_dirs() {
-    local ids
+declare -A SEEN=()
+
+# 0 if a folder above PATH can't be searched by this user, so a link there is not seen.
+hidden_path() {
+    local p=$1
+    while p=${p%/*}; [[ -n "$p" ]]; do
+        if [[ -d "$p" && ! -x "$p" ]]; then return 0; fi
+    done
+    return 1
+}
+
+add_used() { # add_used <who> <path>; 1 when the path can't be followed
+    local who=$1 p q near
+    [[ "$2" == /* ]] || return 0
+    p=$(realpath -ms -- "$2") || return 1
+    while [[ "$p" != / && -z "${SEEN["$who|$p"]:-}" ]]; do
+        SEEN["$who|$p"]=1
+        q=$(realpath -m -- "$p") && near=$(realpath -m -- "$(dirname -- "$p")") || return 1
+        near="${near%/}/${p##*/}"
+        if hidden_path "$p" || hidden_path "$q" || hidden_path "$near"; then
+            echo "   $who: cannot look into a folder above $p" >&2
+            return 1
+        fi
+        USED_PATHS+="$who"$'\t'"$p"$'\n'"$who"$'\t'"$q"$'\n'"$who"$'\t'"$near"$'\n'
+        p=${p%/*}
+        p=${p:-/}
+    done
+}
+
+read_used_paths() {
+    # shellcheck disable=SC2016  # Go templates
+    local ids volumes out name state path part parts who \
+        label='{{with index .Config.Labels "com.docker.compose.project.%s"}}{{$c.Name}} {{$c.State.Status}} {{.}}{{println}}{{end}}' \
+        mounts='{{range .Mounts}}{{if ne .Type "volume"}}{{$c.Name}} {{$c.State.Status}} {{.Source}}{{println}}{{end}}{{end}}' \
+        format='{{$c := .}}' key
+    for key in working_dir config_files environment_file; do format+=${label/\%s/$key}; done
+    format+=$mounts
     ids=$(docker ps -aq) || return 1
-    # shellcheck disable=SC2086  # one argument per ID
-    [[ -z "$ids" ]] || CONTAINER_DIRS=$(docker inspect --type container --format "$DIRS_FORMAT" $ids) || return 1
+    if [[ -n "$ids" ]]; then
+        # shellcheck disable=SC2086  # one argument per ID
+        out=$(docker inspect --type container --format "$format" $ids) || return 1
+        while read -r name state path; do
+            [[ -n "$path" ]] || continue
+            who="${name#/} ($state)"
+            add_used "$who" "$path" || return 1
+            [[ "$path" == *,* ]] || continue
+            IFS=, read -r -a parts <<<"$path"      # several compose files
+            for part in "${parts[@]}"; do add_used "$who" "$part" || return 1; done
+        done <<<"$out"
+    fi
+    volumes=$(docker volume ls -q) || return 1
+    if [[ -n "$volumes" ]]; then
+        # shellcheck disable=SC2086,SC2016
+        out=$(docker volume inspect --format '{{.Name}} {{with index .Options "device"}}{{.}}{{end}}' $volumes) || return 1
+        while read -r name path; do
+            [[ -n "$path" ]] || continue
+            add_used "volume $name" "$path" || return 1
+        done <<<"$out"
+    fi
     CONTAINERS_READ=true
 }
 
-# users_of <directory>: the containers that use it or something below it. For a link,
-# only those that name the link: removing it leaves the target alone.
+# users_of <copy>: what uses it or something in it. For a link, only what names the link:
+# removing it leaves the target alone.
 users_of() {
-    local name state dir used given="${1%/}" real
-    real=$given
-    [[ -L "$given" ]] || real=$(readlink -f -- "$given")
-    while read -r name state dir; do
-        [[ -n "$dir" ]] || continue
-        used=$(readlink -f -- "$dir" || true)
-        if [[ "$dir/" == "$given"/* || "$dir/" == "$real"/* ]] || { [[ ! -L "$given" ]] && [[ "$used/" == "$real"/* ]]; }; then
-            echo "${name#/} ($state)"
-        fi
-    done <<<"$CONTAINER_DIRS" | sort -u
+    local who path real near
+    real=$(realpath -m -- "$1")
+    near=$(realpath -m -- "$(dirname -- "$1")")
+    near="${near%/}/${1##*/}"
+    while IFS=$'\t' read -r who path; do
+        [[ -n "$path" ]] || continue
+        if [[ "$path/" == "$1"/* || "$path/" == "$near"/* ]]; then echo "$who"
+        elif [[ -L "$1" ]]; then continue
+        elif [[ "$path/" == "$real"/* || "$path" -ef "$1" ]]; then echo "$who"; fi
+    done <<<"$USED_PATHS" | sort -u
 }
 
 echo
@@ -113,21 +171,37 @@ else
     others=$(awk -v c="$CANONICAL" -v s="/home/kasemo/share/src/beta-workstation" \
         '$2 != "" && index($2, c) != 1 && index($2, s) != 1' <<<"$ps_out")
     if [[ -n "$others" ]]; then indent <<<"$others"; else echo "   none"; fi
-    read_container_dirs || echo "   the containers' folders could not be read (see above)"
+    if (( ${#found[@]} )); then
+        read_used_paths || echo "   the folders that containers use could not be read (see above)"
+    fi
 fi
 
+# Decided for all copies before anything is removed. A copy inside one that is kept is
+# kept with it.
+kept=()
 if $CONTAINERS_READ; then
     echo
     echo "== Stale copies that a container uses (--apply keeps them)"
-    none=true
-    for d in ${found[@]+"${found[@]}"}; do
+    canonical_real=$(realpath -m -- "$CANONICAL")
+    for d in "${found[@]}"; do
+        # skipped below, whoever uses it
+        if [[ ! -L "$d" && "$canonical_real/" == "$(realpath -m -- "$d")"/* ]]; then continue; fi
         users=$(users_of "$d")
         [[ -n "$users" ]] || continue
-        none=false
+        kept+=("$d")
         echo "   $d:"; indent <<<"$users"
     done
-    if $none; then echo "   none"; fi
+    if (( ${#kept[@]} == 0 )); then echo "   none"; fi
 fi
+is_kept() {
+    local k real
+    real=$(realpath -m -- "$(dirname -- "$1")")
+    real="${real%/}/${1##*/}"
+    for k in ${kept[@]+"${kept[@]}"}; do
+        if [[ "$1/" == "$k"/* || "$real/" == "$(realpath -m -- "$k")"/* ]]; then return 0; fi
+    done
+    return 1
+}
 
 if ! $APPLY; then
     echo
@@ -145,20 +219,17 @@ if $SWITCH_MAIN && [[ "$branch" != "main" && -n "$tracked" ]]; then
 fi
 
 # Without the list, a copy that a container still mounts would be deleted.
-if ! $CONTAINERS_READ; then
+if (( ${#found[@]} )) && ! $CONTAINERS_READ; then
     echo
-    echo "Cannot tell which copies containers use, because docker gave no answer (see above)." >&2
-    echo "Nothing was archived or removed." >&2
+    echo "Cannot tell which copies containers use (see above)." >&2
+    echo "Nothing was archived or removed, and no branch was switched." >&2
     exit 1
 fi
 
 echo
-kept=()
 for d in ${found[@]+"${found[@]}"}; do
-    users=$(users_of "$d")
-    if [[ -n "$users" ]] && [[ -L "$d" || "$(readlink -f "$d")" != "$(readlink -f "$CANONICAL")" ]]; then
-        echo "   keeping $d: used by ${users//$'\n'/, }" >&2
-        kept+=("$d")
+    if is_kept "$d"; then
+        echo "   keeping $d: a container uses it (see above)" >&2
         continue
     fi
     if [[ -L "$d" ]]; then
