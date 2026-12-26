@@ -34,10 +34,10 @@ Limits (#290): request bodies over MAX_BODY_BYTES get a 413 without being read,
 and a client that stops sending is dropped after CLIENT_TIMEOUT seconds
 (Handler.timeout), so a slow or oversized request cannot hold a thread forever.
 
-Connections are reused (HTTP/1.1), so every body is read before the answer, also
-for an unknown path. When that is not possible (no usable length, or too large)
-the answer says `Connection: close` and the connection is closed: otherwise the
-rest of the body would be read as the next request.
+Connections are reused (HTTP/1.1), so the body of a GET or POST is read before the
+answer, also for an unknown path. When that is not possible (malformed headers, no
+usable length, too large) the answer says `Connection: close` and the connection
+is closed: otherwise the rest of the body would be read as the next request.
 """
 
 import io
@@ -97,6 +97,8 @@ OPENAI_VOICES = {
 }
 # No event of a working Piper comes near this; a larger length is a broken answer.
 MAX_EVENT_BYTES = 64 * 1024 * 1024
+# All audio of one answer: about 100 minutes of 22 kHz 16-bit mono.
+MAX_AUDIO_BYTES = 256 * 1024 * 1024
 VOICE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 
 
@@ -141,7 +143,7 @@ def _read_part(stream, header, key):
 
 def _read_event(stream):
     """Read one Wyoming event. Returns (type, data, payload) or None at EOF."""
-    line = stream.readline()
+    line = stream.readline(MAX_EVENT_BYTES)
     if not line:
         return None
     header = _json_object(line, "event header")
@@ -178,6 +180,8 @@ def synthesize(text, voice=None):
             elif etype == "audio-chunk":
                 fmt = fmt or edata
                 pcm += payload
+                if len(pcm) > MAX_AUDIO_BYTES:
+                    raise WyomingError("piper sent more audio than the adapter takes")
             elif etype == "audio-stop":
                 break
             elif etype == "error":
@@ -203,6 +207,8 @@ def describe():
             etype, edata, _ = event
             if etype == "info":
                 break
+            if etype == "error":
+                raise WyomingError(edata.get("text") or "piper returned an error")
     voices = []
     try:
         for program in edata.get("tts") or []:
@@ -300,7 +306,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _read_body(self):
         """The request body (b"" without one), or None if this answered already."""
-        if self.headers.get("Transfer-Encoding"):
+        if self.headers.defects:
+            # The parser drops every header after one it cannot read, a length too.
+            self._refuse_unread(400, "malformed request headers")
+            return None
+        if "Transfer-Encoding" in self.headers:
             self._refuse_unread(411, "send the body with a Content-Length, not chunked")
             return None
         lengths = {v.strip() for v in self.headers.get_all("Content-Length") or ["0"]}
@@ -338,9 +348,10 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 voices = [{k: v[k] for k in ("name", "languages", "description")}
                           for v in describe() if usable(v)]
-                self._send(200, {"default": PIPER_VOICE, "voices": voices})
             except (OSError, WyomingError) as e:
                 self._error(502, f"piper describe failed: {e}", "upstream_error")
+                return
+            self._send(200, {"default": PIPER_VOICE, "voices": voices})
         else:
             self._error(404, f"no route for GET {path}")
 

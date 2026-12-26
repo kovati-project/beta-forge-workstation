@@ -343,7 +343,14 @@ def test_the_body_is_read_and_the_connection_goes_on(raw_call, line, status):
     ([b"Content-Length: " + b"9" * 5000], 413),
     ([b"Transfer-Encoding: chunked"], 411),
     ([b"Content-Length: 0", b"Transfer-Encoding: chunked"], 411),
-], ids=["word", "negative", "plus", "underscore", "empty", "two", "large", "digits", "chunked", "both"])
+    ([b"Transfer-Encoding:"], 411),
+    ([b"Transfer-Encoding:", b"Transfer-Encoding: chunked"], 411),
+    ([b"Content-Length : 38"], 400),
+    ([b"Transfer-Encoding : chunked"], 400),
+    ([b"no header", b"Content-Length: 38"], 400),
+    ([b"X-\xc3\xa9: 1", b"Content-Length: 38"], 400),
+], ids=["word", "negative", "plus", "underscore", "empty", "two", "large", "digits", "chunked", "both",
+        "te-empty", "te-two", "length-space", "te-space", "junk-line", "non-ascii-name"])
 def test_an_unread_body_is_not_the_next_request(raw_call, path, headers, status):
     wy, send = raw_call
     answers = send(_request(path, headers, INNER))
@@ -405,6 +412,22 @@ def test_a_broken_event_is_a_502(adapter, raw, method, path, body):
     status, _, resp = call(method, path, body)
     assert status == 502
     assert json.loads(resp)["error"]["type"] == "upstream_error"
+
+
+def test_audio_without_an_end_is_cut_off(adapter, monkeypatch):
+    mod, wy, call = adapter
+    monkeypatch.setattr(mod, "MAX_AUDIO_BYTES", 100)
+    status, _, resp = call("POST", "/v1/audio/speech", {"input": "Hi"})
+    assert status == 502
+    assert "more audio" in json.loads(resp)["error"]["message"]
+
+
+def test_a_describe_error_is_passed_on(adapter):
+    _, wy, call = adapter
+    wy.raw = b'{"type": "error", "data": {"text": "no catalog"}}\n'
+    status, _, resp = call("GET", "/v1/audio/voices")
+    assert status == 502
+    assert "no catalog" in json.loads(resp)["error"]["message"]
 
 
 @pytest.mark.parametrize("response_format", ["wav", "pcm"])
