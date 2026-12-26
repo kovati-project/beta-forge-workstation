@@ -5,7 +5,7 @@
 # Whisper uses GPU memory, so it is part of the loadouts (compose.inference.yml)
 # and starts with a loadout that includes it, never from here (#250).
 
-set -e
+set -eu
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
@@ -14,6 +14,14 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
 PIPER_TIMEOUT="${PHASE12_TIMEOUT:-300}"
+# set -u takes a word in an arithmetic context for a variable name and ends the script
+# ([0-9] would match more than ASCII digits in some locales)
+if [[ "$PIPER_TIMEOUT" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
+    PIPER_TIMEOUT=$((10#${BASH_REMATCH[1]}))
+else
+    echo "WARNING: PHASE12_TIMEOUT is not a whole number of seconds; using 300"
+    PIPER_TIMEOUT=300
+fi
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 

@@ -5,7 +5,7 @@
 # Run once as root to enable auto-start on boot
 # Usage: sudo bash scripts/setup-systemd-service.sh
 
-set -e
+set -eu
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
