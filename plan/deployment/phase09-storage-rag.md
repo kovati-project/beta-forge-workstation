@@ -33,8 +33,10 @@ The script (it exits without the Loadout Manager):
 1. Renders `configs/postgres/init.sql` if missing and creates `/data/minio/` and `/data/documents/`
 2. Builds the MinIO image from source
 3. Starts the storage stack; an existing PostgreSQL or Qdrant container is started, never recreated
-4. Creates the 5 buckets (`scripts/setup-minio-buckets.sh`)
+4. Creates the 5 buckets (`scripts/setup-minio-buckets.sh`); objects in `outputs` expire after 90 days
 5. Creates the Qdrant collections (`scripts/setup-qdrant.py`)
+
+To keep outputs for another number of days, run `OUTPUTS_EXPIRY_DAYS=30 bash scripts/setup-minio-buckets.sh`. It changes the rule the script added; later runs without the variable keep that period. A rule you added by hand with `mc` for the whole bucket with only a number of days looks the same as the script's: it is changed too, or removed as an extra copy. Rules with a prefix, tags, size limits, an expiry date, other actions or a name of their own are left alone. A rule by date also stays in force beside the period you set, and without the variable no 90-day rule is added next to it. With `--check` the script only reports, with the period or date it found.
 
 ---
 
@@ -104,6 +106,8 @@ ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && ~/.local/share/beta-fo
 ```
 
 The script chunks and embeds the files in those three directories into the collection of the same name via `nomic-embed-text` (vLLM `vllm-embed`, :8003): `.pdf`, `.md`, `.txt`, `.html` in `research`, source files and `.md` in `code`, `.md` and `.txt` in `security`. PDF text is extracted with `pypdf`; scanned PDFs without a text layer are skipped. A file that is read but has no text any more (emptied, or a PDF replaced by a scan) has its earlier chunks removed; a file that cannot be read keeps them. Re-running is safe: point IDs come from the file path and chunk number, so a file's chunks are replaced, not duplicated. Chunks of a file that was since deleted or renamed stay in the collection.
+
+The script exits 1 if a file or folder could not be ingested (it goes on with the others), or if none of the three directories exists. Empty directories, and files without text, are not errors.
 
 To ingest single files, into the `documents` collection unless `--collection` says otherwise:
 ```bash
@@ -204,6 +208,6 @@ python3 scripts/setup-qdrant.py
 | Qdrant ingestion fails or hangs | Embedding server not up: `curl -s localhost:8003/v1/models` (`vllm-embed`, `docker/compose.inference.yml`) |
 | Postgres `init.sql` not run | It runs only when the `ai-storage_postgres-data` volume is first created; follow what `deploy-phase09.sh` prints |
 | Langfuse login fails | Postgres not yet initialised — `docker logs postgres` to confirm init.sql ran |
-| Open WebUI RAG returns no results | Collections empty — run `ingest-documents.py` (venv from Step 7) and confirm `points_count > 0` |
+| Open WebUI RAG returns no results | Open WebUI does not read the collections `ingest-documents.py` fills. Upload the files to a knowledge base (Workspace → Knowledge) and reference it with `#` in the chat; `vllm-embed` must be running to embed them |
 | Qdrant dimension mismatch error | Embedding model changed — delete and recreate collections (see note above) |
 | MinIO console inaccessible | Container still starting — `docker logs minio`; first start can take 10–15s |

@@ -1,21 +1,29 @@
 import { useState } from 'react';
 import { Btn } from './Btn';
 import { ProgressIndicator } from './ProgressIndicator';
+import { FieldProblem } from './FieldProblem';
+import { TrainingHandover } from './TrainingHandover';
 import { startTraining, TRAINING_JOBS_SUPPORTED, TRAINING_UNSUPPORTED_NOTICE } from '../utils/trainingAPI';
+import {
+  BASE_MODELS_IMAGE, IMAGE_LORA_INITIAL, IMAGE_LORA_LIMITS, IMAGE_RESOLUTIONS, TRAINING_PROFILES, fieldProblems,
+} from '../utils/trainingConfig';
+import { KOHYA_COMMAND, imageRequest, kohyaSettings } from '../utils/trainingHandover';
 import './ImageLoRAWorkflow.css';
 
 const STEPS = ['Dataset', 'Annotation', 'Config', 'GPU Assign', 'Launch'];
 
+const NUMBER_FIELDS = [
+  { key: 'network_dim', label: 'LoRA Rank:' },
+  { key: 'max_train_steps', label: 'Training Steps:' },
+];
+
 export function ImageLoRAWorkflow({ onSuccess, onBack }) {
   const [step, setStep] = useState(1);
-  const [config, setConfig] = useState({
-    dataset: null,
-    model: 'sdxl-1.0',
-    rank: 32,
-    steps: 1000,
-    lr: '1e-4',
-    resolution: 1024,
-  });
+  const [values, setValues] = useState(IMAGE_LORA_INITIAL);
+  const change = (patch) => setValues((prev) => ({ ...prev, ...patch }));
+  const problems = fieldProblems(values, IMAGE_LORA_LIMITS);
+  const usable = Object.keys(problems).length === 0;
+  const model = BASE_MODELS_IMAGE.find((m) => m.id === values.base_model);
 
   const handleNext = () => {
     setStep((prev) => Math.min(STEPS.length, prev + 1));
@@ -36,7 +44,7 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
     setLaunching(true);
     setError(null);
     try {
-      const trainingConfig = { engine: 'kohya', ...config };
+      const trainingConfig = imageRequest(values);
       const job = await startTraining(trainingConfig);
       onSuccess?.({ ...trainingConfig, job });
     } catch (err) {
@@ -55,7 +63,9 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
           <div className="workflow-step">
             <div className="step-header">DATASET</div>
             <p style={{ color: 'var(--text3)', fontSize: 'var(--fs-sm)' }}>
-              Upload images or browse MinIO /data/training/images/
+              Put the images and their .txt captions in a folder such as
+              /data/datasets/images/tagged/10_myconcept/ on this host (10: repeats per epoch).
+              This page cannot upload, list or check them.
             </p>
             <div style={{ marginTop: '12px' }}>
               <Btn variant="cyan" size="sm" onClick={handleNext}>
@@ -87,31 +97,44 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
             <div className="step-header">TRAINING CONFIG</div>
             <div className="config-fields">
               <div className="config-item">
-                <label>Base Model:</label>
-                <select value={config.model} onChange={(e) => setConfig({...config, model: e.target.value})}>
-                  <option value="sdxl-1.0">SDXL 1.0 (recommended)</option>
-                  <option value="sdxl-turbo">SDXL Turbo</option>
-                  <option value="sd-3.5-medium">SD 3.5 Medium</option>
+                <label htmlFor="image-lora-model">Base Model:</label>
+                <select id="image-lora-model" value={values.base_model} onChange={(e) => change({ base_model: e.target.value })}>
+                  {BASE_MODELS_IMAGE.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
                 </select>
               </div>
+              {NUMBER_FIELDS.map(({ key, label }) => (
+                <div className="config-item" key={key}>
+                  <label htmlFor={`image-lora-${key}`}>{label}</label>
+                  <input
+                    id={`image-lora-${key}`}
+                    type="number"
+                    min={IMAGE_LORA_LIMITS[key][0]}
+                    max={IMAGE_LORA_LIMITS[key][1]}
+                    value={values[key]}
+                    onChange={(e) => change({ [key]: e.target.value })}
+                    aria-invalid={problems[key] ? true : undefined}
+                    aria-describedby={problems[key] ? `image-lora-${key}-problem` : undefined}
+                  />
+                  <FieldProblem id={`image-lora-${key}-problem`} problem={problems[key]} />
+                </div>
+              ))}
               <div className="config-item">
-                <label>LoRA Rank:</label>
-                <input type="number" min="8" max="128" value={config.rank} onChange={(e) => setConfig({...config, rank: parseInt(e.target.value)})} />
+                <label htmlFor="image-lora-learning_rate">Learning Rate:</label>
+                <input
+                  id="image-lora-learning_rate"
+                  type="text"
+                  value={values.learning_rate}
+                  onChange={(e) => change({ learning_rate: e.target.value })}
+                  placeholder="1e-4"
+                  aria-invalid={problems.learning_rate ? true : undefined}
+                  aria-describedby={problems.learning_rate ? 'image-lora-learning_rate-problem' : undefined}
+                />
+                <FieldProblem id="image-lora-learning_rate-problem" problem={problems.learning_rate} />
               </div>
               <div className="config-item">
-                <label>Training Steps:</label>
-                <input type="number" min="100" max="5000" value={config.steps} onChange={(e) => setConfig({...config, steps: parseInt(e.target.value)})} />
-              </div>
-              <div className="config-item">
-                <label>Learning Rate:</label>
-                <input type="text" value={config.lr} onChange={(e) => setConfig({...config, lr: e.target.value})} placeholder="1e-4" />
-              </div>
-              <div className="config-item">
-                <label>Resolution:</label>
-                <select value={config.resolution} onChange={(e) => setConfig({...config, resolution: parseInt(e.target.value)})}>
-                  <option value="1024">1024</option>
-                  <option value="768">768</option>
-                  <option value="512">512</option>
+                <label htmlFor="image-lora-resolution">Resolution:</label>
+                <select id="image-lora-resolution" value={values.resolution} onChange={(e) => change({ resolution: Number(e.target.value) })}>
+                  {IMAGE_RESOLUTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
                 </select>
               </div>
             </div>
@@ -119,7 +142,7 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
               <Btn variant="gray" size="sm" onClick={handleStepBack}>
                 ← Back
               </Btn>
-              <Btn variant="cyan" size="sm" onClick={handleNext}>
+              <Btn variant="cyan" size="sm" onClick={handleNext} disabled={!usable}>
                 Continue →
               </Btn>
             </div>
@@ -130,7 +153,8 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
           <div className="workflow-step">
             <div className="step-header">GPU ASSIGNMENT</div>
             <p style={{ color: 'var(--text3)', fontSize: 'var(--fs-sm)' }}>
-              Using training-lora-image (GPU 1+2) · GPU 0+3 remain available for inference
+              Uses {TRAINING_PROFILES.image.name} (GPU {TRAINING_PROFILES.image.gpus.join('+')}). Only one
+              loadout is active at a time, so no inference loadout runs beside it.
             </p>
             <div style={{ marginTop: '12px', display: 'flex', gap: '8px' }}>
               <Btn variant="gray" size="sm" onClick={handleStepBack}>
@@ -147,11 +171,28 @@ export function ImageLoRAWorkflow({ onSuccess, onBack }) {
           <div className="workflow-step">
             <div className="step-header">LAUNCH</div>
             <div className="summary-box">
-              <div>Model: {config.model}</div>
-              <div>Rank: {config.rank}</div>
-              <div>Steps: {config.steps}</div>
-              <div>LR: {config.lr}</div>
+              <div>Model: {model.label}</div>
+              <div>Rank: {Number(values.network_dim)}</div>
+              <div>Steps: {Number(values.max_train_steps)}</div>
+              <div>LR: {values.learning_rate.trim()}</div>
+              <div>Resolution: {values.resolution}</div>
             </div>
+            {kohyaSettings(values) ? (
+              <>
+                <TrainingHandover title="Settings for configs/kohya/sdxl_lora.toml" code={kohyaSettings(values)}>
+                  Set these in that file before you run it. The wizard writes no file and keeps your
+                  choices only while this page is open.
+                </TrainingHandover>
+                <TrainingHandover title="Command to run on this host" code={KOHYA_COMMAND}>
+                  With {TRAINING_PROFILES.image.name} active.
+                </TrainingHandover>
+              </>
+            ) : (
+              <TrainingHandover title="No config for this model">
+                configs/kohya/sdxl_lora.toml and its command are for SDXL. Set {model.label} up in
+                the Kohya web UI yourself, with the values above.
+              </TrainingHandover>
+            )}
             <div style={{ marginTop: '12px', display: 'flex', gap: '8px' }}>
               <Btn variant="gray" size="sm" onClick={handleStepBack}>
                 ← Back

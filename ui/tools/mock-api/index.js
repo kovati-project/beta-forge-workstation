@@ -145,7 +145,10 @@ const ROUTES = [
 
   // backups (api/backup.py) and the Operations alias
   ['GET', '/api/backup/config', () => d.backupConfig(), () => d.backupConfigNoTimer()],
-  ['GET', '/api/backup/history', () => d.backupHistory(), () => ({ backups: [] })],
+  ['GET', '/api/backup/history', (r) => {
+    const all = d.backupHistory().backups;
+    return { backups: all.slice(0, Number(r.query.get('n') || 10)) };
+  }, () => ({ backups: [] })],
   ['PATCH', '/api/backup/config', () => error(501, 'The backup schedule is the systemd timer on the host.')],
   ['POST', '/api/backup/run', () => sse(['Running scripts/backup.sh in a helper container...', '✓ Backup complete'])],
   ['GET', '/api/backup/job', () => ({ job: null })],
