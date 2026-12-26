@@ -44,11 +44,6 @@
     overflow-wrap: anywhere;
   }
 
-  /* As in the table (AlertHistorySection.css): its line breaks are kept. */
-  table.stacked-alerts tbody td.description {
-    white-space: pre-wrap;
-  }
-
   table.stacked-alerts tbody td.stacked-title {
     flex: 1 1 0;
   }

@@ -128,6 +128,8 @@ test('an alert is stacked, not a table row, on phones and narrow windows', () =>
     assert.equal(cell['white-space'], 'normal', `a time or an instance wraps at ${size}`);
     assert.equal(cell['overflow-wrap'], 'anywhere', `a long name or path wraps at ${size}`);
     assert.ok(['0', '0px'].includes(cell['min-width']), size);
+    const text = style('components/AlertHistorySection.css', 'table.alerts-table td.description', size);
+    assert.equal(text['white-space'], 'pre-wrap', `a description keeps its line breaks at ${size}`);
     // Hidden from sight only: a screen reader still needs the column headers.
     const head = style(file, `${table} thead`, size);
     assert.equal(head['clip-path'], 'inset(50%)', size);
