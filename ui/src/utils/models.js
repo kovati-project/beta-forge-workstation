@@ -19,8 +19,8 @@ export const SLOT_TO_SERVICE = {
 const DEFAULT_SLOT = '4gpu';
 
 // The slot "Load to Slot" starts on: one the active loadout serves from (the
-// first listed, if it has two), else the default loadout's: none is active, its
-// servers use no slot, or /status has not answered yet.
+// first listed, if it has two), else the default loadout's: none is active, or
+// its servers use no slot.
 export const preselectedSlot = (runningServices) => Object.keys(SLOT_LABELS)
   .find((slot) => runningServices.includes(SLOT_TO_SERVICE[slot])) || DEFAULT_SLOT;
 

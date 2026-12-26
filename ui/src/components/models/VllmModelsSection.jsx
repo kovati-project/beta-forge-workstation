@@ -18,7 +18,7 @@ export function VllmModelsSection({ refreshKey, dl }) {
   const [vllmData, setVllmData]       = useState(null);           // null until the first answer
   const [vllmError, setVllmError]     = useState(null);
   const [loadError, setLoadError]     = useState(null);
-  const [chosen, setChosen]           = useState({});     // { modelName: slotKey } of dropdowns the user has used
+  const [chosen, setChosen]           = useState({});     // { modelName: slotKey } of dropdowns the user has changed
   const [asked, setAsked]             = useState(null);   // { name, slot } from a press of Load until it has ended
   const [activating, setActivating]   = useState(null);   // slotKey being set
   const [loadingModel, setLoadingModel] = useState(null); // model being loaded (#288)
@@ -26,11 +26,13 @@ export function VllmModelsSection({ refreshKey, dl }) {
   const loads = useRef({});                               // { slotKey: how many succeeded }
   const { confirm, notifyIfGone } = useDialogs();
 
-  // The dropdowns follow the active loadout until the user uses one. A Load that
-  // was pressed keeps the slot it was pressed with, whatever becomes active.
+  // The dropdowns follow the active loadout until the user changes one. A Load
+  // that was pressed keeps the slot it was pressed with, whatever becomes active.
   // Both what a dropdown shows and what Load sends come from slotFor().
   const { state } = useApp();
-  const preselected = preselectedSlot(state.runningServices);
+  // '' while the slot in use is not known (no /status answer outside a switch):
+  // the default loadout's must not be shown as if it were.
+  const preselected = state.settledServices ? preselectedSlot(state.settledServices) : '';
   const slotFor = (name) => chosen[name] || (asked?.name === name ? asked.slot : preselected);
   const choose = (name, slot) => setChosen((prev) => ({ ...prev, [name]: slot }));
 
@@ -150,6 +152,11 @@ export function VllmModelsSection({ refreshKey, dl }) {
         )}
       </LiveStatus>
       <WarningNotes warnings={warnings} idBase={noteId} />
+      {!preselected && vllmData.models?.length > 0 && (
+        <div id={`${noteId}-slot`} className="local-note">
+          The slot in use is not known yet. Choose a slot before you press Load.
+        </div>
+      )}
       <table className="models-table">
         <thead>
           <tr>
@@ -184,15 +191,15 @@ export function VllmModelsSection({ refreshKey, dl }) {
                       aria-label={`Slot to load ${m.name} into`}
                       value={slotFor(m.name)}
                       onChange={e => choose(m.name, e.target.value)}
-                      // Picking the slot already shown fires no change.
-                      onFocus={e => choose(m.name, e.target.value)}
                     >
+                      {!slotFor(m.name) && <option value="" disabled>Choose a slot</option>}
                       {Object.entries(SLOT_LABELS).map(([k, v]) => (
                         <option key={k} value={k}>{v}</option>
                       ))}
                     </select>
-                    <Btn size="sm" busy={loadingModel === m.name} disabled={activating !== null || Boolean(m.warning)} onClick={() => handleLoad(m.name)} aria-label={`Load ${m.name}`}
-                      aria-describedby={m.warning ? `${noteId}-${warnings.indexOf(m.warning)}` : undefined}>
+                    <Btn size="sm" busy={loadingModel === m.name} disabled={activating !== null || Boolean(m.warning) || !slotFor(m.name)} onClick={() => handleLoad(m.name)} aria-label={`Load ${m.name}`}
+                      aria-describedby={m.warning ? `${noteId}-${warnings.indexOf(m.warning)}`
+                        : slotFor(m.name) ? undefined : `${noteId}-slot`}>
                       {loadingModel === m.name ? 'Loading…' : 'Load'}
                     </Btn>
                   </div>

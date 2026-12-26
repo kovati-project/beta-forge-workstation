@@ -10,6 +10,7 @@ export const initialState = {
   phase: null,               // string | null — /status phase: step of the switch/stop in progress
   lastSwitched: null,        // epoch float
   runningServices: [],       // string[]
+  settledServices: null,     // runningServices as /status last had them with no switch under way; null until then
   skippedServices: [],       // [{service, reason}] the active loadout was started without
   lastError: null,           // string | null — /status last_error (failed switch/stop)
   gpus: [],                  // GPU status array from /status
@@ -99,6 +100,8 @@ export function appReducer(state, action) {
           : state.gpuBridges,
         gpuTelemetry: gpuTelemetry !== undefined ? gpuTelemetry : state.gpuTelemetry,
         runningServices: Array.isArray(runningServices) ? runningServices : state.runningServices,
+        // A switch empties the list and then fills it again: not news until it has ended.
+        settledServices: !switching && Array.isArray(runningServices) ? runningServices : state.settledServices,
         skippedServices: Array.isArray(skippedServices) ? skippedServices : state.skippedServices,
       });
     }
