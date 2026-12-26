@@ -1,3 +1,5 @@
+// What a change of page does to the keyboard focus and the scroll position.
+//
 // A link inside a page goes away with its page, and the keyboard focus falls to
 // <body>: a keyboard or screen reader user starts again at the top. So after
 // navigation inside the app, a focus that is lost goes to the new page's heading
@@ -7,8 +9,8 @@
 // own route, the drawer's menu button. Nor is it taken from a dialog, or from a
 // page that places it itself. A change of query only is the same page, which
 // looks after its own focus (StorageTab).
-import { useEffect, useRef } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useLocation, useNavigationType } from 'react-router-dom';
 
 // Not display: none, as the page before is while the next one loads (Suspense).
 function isShown(el) {
@@ -34,10 +36,12 @@ function focusNewPage() {
     if (active !== placed && !isLost(active)) return;
     const next = firstShown('[data-route-target]') || firstShown('h1[tabindex="-1"]')
       || document.getElementById('main-content');
-    if (!next || next === active) return;
+    if (!next) return;
+    // Ours also when it is there already: a browser window that comes back fires
+    // focusin on it, which is not the user moving on.
     placed = next;
     // Not scrolled there: the page stays as it is (top, or a card scrolled to).
-    next.focus({ preventScroll: true });
+    if (next !== active) next.focus({ preventScroll: true });
   };
   const observer = new MutationObserver(place);
   // Until the user moves on: Tab, a click, or focus going anywhere else.
@@ -64,6 +68,45 @@ function focusNewPage() {
   return stop;
 }
 
+// The main region is what scrolls, at every width, and it stays while the pages
+// in it change: a new page starts at its top, not where the one before was
+// scrolled to. Back and Forward return to where the page was if it is long enough
+// for that at once. Otherwise the top, not part of the way: content that arrives
+// later is not waited for, as a late jump would fight the user's own scrolling.
+// A change of query alone moves nothing.
+// A layout effect, so that it is done before a page's own effects: a card a link
+// points at still scrolls into view (ServiceCard). /setup has no main region:
+// the window scrolls there, and is at its top on the way in and out.
+function useRouteScroll() {
+  const { key, pathname } = useLocation();
+  const type = useNavigationType();
+  // One history entry. Its key alone is "default" for the first one.
+  const entry = `${key} ${pathname}`;
+  const at = useRef({ entry, pathname });
+  const positions = useRef(new Map());
+
+  useEffect(() => {
+    const onScroll = (e) => {
+      if (e.target.id === 'main-content') positions.current.set(at.current.entry, e.target.scrollTop);
+    };
+    document.addEventListener('scroll', onScroll, true);
+    return () => document.removeEventListener('scroll', onScroll, true);
+  }, []);
+
+  useLayoutEffect(() => {
+    const moved = at.current.pathname !== pathname;
+    at.current = { entry, pathname };
+    const main = document.getElementById('main-content');
+    if (!main) return;
+    if (moved) {
+      const saved = (type === 'POP' && positions.current.get(entry)) || 0;
+      // 1px: a zoomed page scrolls to fractions, its heights are whole numbers.
+      main.scrollTop = saved <= main.scrollHeight - main.clientHeight + 1 ? saved : 0;
+    }
+    positions.current.set(entry, main.scrollTop);
+  }, [entry, pathname, type]);
+}
+
 const USE = ['keydown', 'pointerdown', 'mousedown', 'click', 'focusin'];
 
 // Put inside the router, after the routes: a page's own effects run first.
@@ -73,6 +116,7 @@ export function RouteFocus() {
   // Whether the user has done anything yet. Until then a change of route is the
   // app's own redirect on first load ("/", the setup wizard), not a navigation.
   const used = useRef(false);
+  useRouteScroll();
 
   useEffect(() => {
     const mark = () => { used.current = true; };

@@ -268,17 +268,22 @@ describe('a heading that is not there yet', () => {
 });
 
 describe('a user who has moved on while the heading was on its way keeps their place', () => {
-  // A page whose heading comes when the test says so.
+  // A page whose heading comes when the test says so, and two controls outside
+  // it that stay until the test takes them away.
   let arrive;
+  let takeAway;
   function Slow() {
     const [there, setThere] = useState(false);
     arrive = () => setThere(true);
     return there ? <PageHeader title="Slow" /> : <p>Loading</p>;
   }
-  async function open() {
-    render(
-      <MemoryRouter>
-        <button type="button">elsewhere</button>
+  function Around() {
+    const [gone, setGone] = useState(false);
+    takeAway = () => setGone(true);
+    return (
+      <>
+        {!gone && <Link to="/slow">side</Link>}
+        {!gone && <button type="button">elsewhere</button>}
         <main id="main-content" tabIndex={-1}>
           <Routes>
             <Route path="/" element={<Link to="/slow">go</Link>} />
@@ -286,10 +291,18 @@ describe('a user who has moved on while the heading was on its way keeps their p
           </Routes>
         </main>
         <RouteFocus />
-      </MemoryRouter>,
+      </>
     );
-    const link = screen.getByRole('link', { name: 'go' });
-    await act(async () => { link.focus(); fireEvent.click(link); });
+  }
+  const show = () => render(<MemoryRouter><Around /></MemoryRouter>);
+  const follow = (name, from = () => screen.getByRole('link', { name })) => act(async () => {
+    const link = screen.getByRole('link', { name });
+    from().focus();
+    fireEvent.click(link);
+  });
+  async function open() {
+    show();
+    await follow('go');
     expect(document.activeElement).toBe(main());
   }
 
@@ -306,5 +319,32 @@ describe('a user who has moved on while the heading was on its way keeps their p
     await act(async () => { arrive(); });
     expect(screen.getByRole('heading', { name: 'Slow' })).toBeTruthy();
     expect(document.activeElement).toBe(where());
+  });
+
+  it('what they went to is taken away later: nothing is pulled to the heading', async () => {
+    await open();
+    await act(async () => { screen.getByRole('button').focus(); });
+    await act(async () => { takeAway(); });
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => { arrive(); });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('a control that outlived the page change is not watched when it goes', async () => {
+    show();
+    await follow('side');
+    expect(document.activeElement).toBe(screen.getByRole('link', { name: 'side' }));
+    await act(async () => { arrive(); });
+    await act(async () => { takeAway(); });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('but not a window that comes back while the main region had the focus already', async () => {
+    show();
+    await follow('go', main);
+    // What a browser fires on the focused element when its window is back.
+    await act(async () => { fireEvent.focusIn(main()); });
+    await act(async () => { arrive(); });
+    expect(document.activeElement).toBe(screen.getByRole('heading'));
   });
 });
