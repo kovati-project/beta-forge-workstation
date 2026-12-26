@@ -36,7 +36,7 @@ jobs:
   attacks:
     name: build + attack tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       COMPOSE: docker compose -f docker/compose.agentic.yml --profile code-exec
       # Throwaway runner, not a secret: the token the containers and tests share.
