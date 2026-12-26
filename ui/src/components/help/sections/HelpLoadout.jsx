@@ -1,15 +1,20 @@
 import { Panel } from '../../Panel';
 
 export function HelpLoadout() {
+  // The built-in loadouts of loadout-manager/profiles.yaml.
   const profiles = [
-    { name: 'inference-small', gpus: 'GPU 0', vram: '24 GiB', useCase: '7B–13B models (single-GPU inference)' },
-    { name: 'inference-pair-a', gpus: 'GPU 0 + 3', vram: '48 GiB NVLink', useCase: '34B–40B models (tensor parallelism)' },
-    { name: 'inference-pair-b', gpus: 'GPU 1 + 2', vram: '48 GiB NVLink', useCase: 'Second parallel inference stack (run two models simultaneously with pair-a)' },
-    { name: 'inference-4gpu', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: '70B+ models at full precision' },
-    { name: 'image-studio', gpus: 'GPU 0', vram: '24 GiB', useCase: 'ComfyUI / InvokeAI image generation; frees GPUs 1, 2, 3 for other work' },
-    { name: 'training-lora-image', gpus: 'GPU 1 + 2', vram: '48 GiB', useCase: 'Kohya image LoRA training; GPU 0 available for inference' },
+    { name: 'inference-4gpu', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: 'Default: Qwen3.8-27B for chat and coding, with embeddings and Whisper' },
+    { name: 'inference-4gpu-large', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: 'The same server with its own parallelism settings, for 130B+ models; no embeddings' },
+    { name: 'inference-pair-a', gpus: 'GPU 0 + 3', vram: '48 GiB NVLink', useCase: '32B–40B models (tensor parallelism), with embeddings on GPU 1' },
+    { name: 'inference-pair-b', gpus: 'GPU 1 + 2', vram: '48 GiB NVLink', useCase: 'A 32B–40B model on the other NVLink pair' },
+    { name: 'inference-huihui-4gpu', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: 'Huihui Qwen3.8-27B abliterated (bf16), with embeddings and Whisper' },
+    { name: 'inference-huihui-coder-4gpu', gpus: 'All 4 GPUs', vram: '96 GiB NVLink', useCase: 'Huihui Qwen3.8-27B Coder abliterated (bf16), with embeddings and Whisper' },
+    { name: 'inference-huihui-fp8-dual', gpus: '0+3 / 1+2', vram: '48+48 GiB', useCase: 'Both Huihui models (FP8) at once, one per NVLink pair, with embeddings and Whisper' },
+    { name: 'image-studio', gpus: 'GPU 0, GPU 1 + 2', vram: '24 + 48 GiB', useCase: 'ComfyUI and rembg on GPU 0, a text model (vllm-pair-b) on GPU 1+2' },
+    { name: 'training-lora-image', gpus: 'GPU 1 + 2', vram: '48 GiB', useCase: 'Kohya image LoRA training' },
     { name: 'training-lora-text', gpus: 'All 4 GPUs', vram: '96 GiB', useCase: 'Axolotl FSDP fine-tuning at maximum capacity' },
-    { name: 'inference-huihui-fp8-dual', gpus: '0+3 / 1+2', vram: '48+48 GiB', useCase: 'Run two inference models simultaneously, one per NVLink pair' },
+    { name: 'training-unsloth', gpus: 'GPU 0 + 3', vram: '48 GiB', useCase: 'Unsloth Studio fine-tuning' },
+    { name: 'idle', gpus: 'None', vram: '—', useCase: 'No GPU work: CPU-only services and maintenance. It can be activated from any loadout.' },
   ];
 
   return (
@@ -24,7 +29,7 @@ export function HelpLoadout() {
       <Panel title="What is a Loadout?">
         <div className="help-body">
           <p>Each loadout defines which GPUs are assigned to which stack (vLLM, Kohya, ComfyUI, etc.) and which Docker Compose services are started. Only one loadout is active at a time.</p>
-          <p>Switching a loadout stops the services in the current loadout and starts the services defined in the new one. This takes 30–120 seconds depending on which containers need to start.</p>
+          <p>Switching a loadout stops the services in the current loadout and starts the services defined in the new one. This takes 30–120 seconds depending on which containers need to start. A loadout that is incompatible with the active one is locked (🔒): stop the active loadout first, with <strong>Stop All</strong> on the Dashboard or by activating <span className="help-code">idle</span>.</p>
           <div className="help-warn">
             <strong>Warning:</strong> Switching a loadout while a model is actively serving requests or a training job is running will interrupt those jobs. Finish or stop any active work before switching.
           </div>
@@ -66,15 +71,15 @@ export function HelpLoadout() {
           <li className="help-step">
             <span className="help-step-number">2</span>
             <div className="help-step-body">
-              <strong className="help-step-title">Click the loadout card</strong>
-              Each card shows GPU assignment, VRAM budget, and active services. Click the card for the loadout you want.
+              <strong className="help-step-title">Click Activate</strong>
+              Each card shows GPU assignment, VRAM budget, and services. Click <strong>Activate</strong> on the card for the loadout you want. If a loadout is active, you are asked first, because its services are stopped: click <strong>Switch</strong>.
             </div>
           </li>
           <li className="help-step">
             <span className="help-step-number">3</span>
             <div className="help-step-body">
               <strong className="help-step-title">Wait for the switching banner</strong>
-              A yellow banner appears at the top of the dashboard while the switch is in progress. The banner clears when the new loadout is fully active.
+              A <strong>SWITCHING TO</strong> banner appears on the Loadout page, and on the Dashboard&apos;s loadout banner, while the switch is in progress. It clears when the new loadout is fully active.
             </div>
           </li>
           <li className="help-step">
@@ -85,6 +90,13 @@ export function HelpLoadout() {
             </div>
           </li>
         </ol>
+      </Panel>
+
+      <Panel title="Custom Loadouts and the Assistant">
+        <div className="help-body">
+          <p><strong>+ New loadout</strong> creates a loadout of your own from the services of the GPU stacks (inference, training, studio), for example one that runs JupyterLab or InvokeAI, which no built-in loadout includes. A custom card has <strong>Edit</strong> and <strong>Delete</strong>, both disabled while it is active.</p>
+          <p>The <strong>Loadout assistant</strong> above the cards answers questions about loadouts and can edit custom ones. A switch it proposes runs only when you click <strong>Confirm</strong>.</p>
+        </div>
       </Panel>
 
       <Panel title="NVLink Topology">
