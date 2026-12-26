@@ -195,11 +195,16 @@ is "an exported variable wins"     "other" "$(host 'WORKSTATION_HOST=h.lan\n' WO
 
 echo "MINIO_ROOT_PASSWORD (setup-minio-buckets.sh)"
 # docker: records what `exec -e MINIO_ROOT_PASSWORD` would hand to the container
+# and answers the listing of the lifecycle rules
 cat > "$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
   inspect) echo true ;;
-  exec) printf '%s' "$MINIO_ROOT_PASSWORD" > "$STUB_OUT" ;;
+  exec)
+    case "$*" in
+      *" sh -c "*) printf '%s' "$MINIO_ROOT_PASSWORD" > "$STUB_OUT" ;;
+      *" ilm rule ls "*) echo '{"status":"success","config":{"Rules":[{"Expiration":{"Days":90},"ID":"x","Status":"Enabled"}]}}' ;;
+    esac ;;
 esac
 STUB
 chmod +x "$BIN/docker"

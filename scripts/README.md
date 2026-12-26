@@ -85,6 +85,8 @@ bash scripts/deploy-all.sh --validate         # run validate-phaseNN.sh after ea
 bash scripts/deploy-all.sh --dry-run          # list phases that would run, no exec
 ```
 
+It exits 1 if a phase failed, failed `--validate`, or was skipped because its script is missing from the checkout.
+
 ### Per-phase deploy + validate
 
 Each phase has a pair of scripts. Run them directly to deploy or re-deploy a single phase.
@@ -162,9 +164,9 @@ sudo bash scripts/setup-systemd-service.sh
 
 | Script | Purpose |
 | ------ | ------- |
-| `setup-minio-buckets.sh` | Create the 5 MinIO buckets and the 90-day expiry on `outputs` (idempotent; `--check` to verify only). Run by `deploy-phase09.sh` |
+| `setup-minio-buckets.sh` | Create the 5 MinIO buckets and the 90-day expiry on `outputs` (idempotent; `--check` to verify only). `OUTPUTS_EXPIRY_DAYS=N` changes the period; without it an existing period is kept. Rules with a prefix, tags or a name of their own are never touched. Run by `deploy-phase09.sh` |
 | `setup-qdrant.py` | Create the 4 Qdrant collections (768-dim, `nomic-embed-text`); idempotent, standard library only, `--check` to verify. Run by `deploy-phase09.sh` |
-| `ingest-documents.py` | Chunk and embed documents into Qdrant: the `/data/documents/{research,code,security}` directories, or named files (`FILE... [--collection documents]`). A re-run replaces a file's chunks |
+| `ingest-documents.py` | Chunk and embed documents into Qdrant: the `/data/documents/{research,code,security}` directories, or named files (`FILE... [--collection documents]`). A re-run replaces a file's chunks. Exits 1 if a file was not ingested, or if none of the three directories exists |
 | `whisper-realtime.py` | Stream microphone audio to Whisper over WebSocket |
 | `convert_labelstudio_to_alpaca.py` | Convert Label Studio JSON exports to Alpaca fine-tuning format. `--default-instruction TEXT` for exports without an instruction field (captioning); of several annotations on a task, the first non-cancelled one with textarea text is used; exits 1 if no record is produced. Needs write access to the output's directory (it writes a temporary file there and renames it); a read-only output file is refused |
 

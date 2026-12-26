@@ -22,6 +22,9 @@
 #   install-nvidia.sh     under set -e; a refusal changes nothing
 #   remove_orphan         refuses a running container, removes a stopped one (#169)
 #   runbook step 6        renders init.sql and searxng before the first `up`
+#   setup-minio-buckets.sh  password kept out of argv (#407); outputs expiry: its own
+#                         rule is changed, not doubled, the operator's rules are
+#                         left alone, --check changes nothing
 #
 # (start-all.sh, update.sh, deploy-phase03.sh and deploy-phase07.sh are covered
 # in test-gpu-safe-start.sh, which has the stubs for them.)
@@ -1358,7 +1361,7 @@ done
 
 # ══ MinIO password stays out of argv (#407) ═══════════════════════════════════
 echo "setup-minio-buckets.sh / sync-checkpoints.sh"
-# A docker that runs the in-container script for real, and an mc that records its
+# A docker that runs the in-container commands for real, and an mc that records its
 # arguments and, for `alias set`, what it got on stdin.
 MSTUB="$WORK/minio-bin"
 mkdir -p "$MSTUB"
@@ -1368,22 +1371,72 @@ echo "docker $*" >> "$STUB_DOCKER_LOG"
 case "$1" in
   inspect) echo true ;;
   exec)
-    while [ "$1" != sh ]; do shift; done
+    shift
+    while [ "$1" = -e ]; do shift 2; done
+    shift   # the container
     exec "$@" ;;
 esac
 EOF
 cat > "$MSTUB/mc" <<'EOF'
-#!/usr/bin/env bash
-echo "mc $*" >> "$STUB_DOCKER_LOG"
-case "$1 $2" in
-  "alias set") cat > "$WORK/mc.stdin" ;;
-  "alias ls") exit 1 ;;
-  "ilm rule") echo '{"Expiration":{"Days":90}}' ;;
-esac
-exit 0
+#!/usr/bin/env python3
+# mc as far as these scripts use it. The lifecycle rules of local/outputs are
+# $WORK/rules.json; answers and errors are shaped like the pinned mc release's.
+# STUB_MC_FAIL="ls add edit rm": those rule commands are refused.
+import json, os, sys
+
+args = sys.argv[1:]
+work = os.environ["WORK"]
+with open(os.environ["STUB_DOCKER_LOG"], "a") as log:
+    log.write("mc " + " ".join(args) + "\n")
+
+
+def error(code, message):
+    cause = {"message": message, "error": {"Code": code}}
+    print(json.dumps({"status": "error", "error": {"message": "Unable to do that", "cause": cause}},
+                     separators=(",", ":")))
+    sys.exit(1)
+
+
+if args[:2] == ["alias", "set"]:
+    with open(work + "/mc.stdin", "w") as f:
+        f.write(sys.stdin.read())
+elif args[:2] == ["alias", "ls"]:
+    sys.exit(1)
+elif args[:2] == ["ilm", "rule"]:
+    verb, target = args[2], args[-1]
+    opts = dict(zip(args[3:-1:2], args[4:-1:2]))
+    path = work + "/rules.json"
+    rules = []
+    if os.path.exists(path):
+        with open(path) as f:
+            rules = json.load(f)
+    if verb in os.environ.get("STUB_MC_FAIL", "").split():
+        error("AccessDenied", "Access Denied.")
+    if target != "local/outputs":
+        error("NoSuchBucket", "unexpected target " + target)
+    if verb == "ls":
+        if not rules:
+            error("NoSuchLifecycleConfiguration", "The lifecycle configuration does not exist")
+        print(json.dumps({"status": "success", "target": target, "config": {"Rules": rules}},
+                         separators=(",", ":")))
+        sys.exit(0)
+    if verb == "add":
+        rules.append({"Expiration": {"Days": int(opts["--expire-days"])},
+                      "ID": "nnnnnnnnnnnnnnnnnn%02d" % len(rules), "Status": "Enabled"})
+    else:
+        found = [r for r in rules if r["ID"] == opts["--id"]]
+        if not found:
+            error("", "Unable to find rule id")
+        if verb == "edit":
+            found[0]["Expiration"]["Days"] = int(opts["--expire-days"])
+        else:
+            rules.remove(found[0])
+    with open(path, "w") as f:
+        json.dump(rules, f)
 EOF
 chmod +x "$MSTUB"/*
 cp "$REAL_ROOT"/scripts/{setup-minio-buckets,sync-checkpoints}.sh "$REPO/scripts/"
+rm -f "$WORK/rules.json"
 PW='p@ss:w0rd/ "q" $x `y` \n %20'
 for s in setup-minio-buckets.sh sync-checkpoints.sh; do
     : > "$WORK/mc.stdin"
@@ -1399,6 +1452,141 @@ for s in setup-minio-buckets.sh sync-checkpoints.sh; do
     check "$s: the password is on no command line"           bash -c '! grep -qF -- "$1" "$STUB_DOCKER_LOG"' _ "$PW"
     check "$s: mc gets user and password on stdin, as is"    bash -c '[ "$(cat "$WORK/mc.stdin")" = "admin"$'\''\n'\''"$1" ]' _ "$PW"
 done
+: > "$REPO/docker/.env"
+
+# ══ outputs expiry: one rule of the script's own, the operator's left alone ════
+echo "setup-minio-buckets.sh: outputs expiry"
+unset OUTPUTS_EXPIRY_DAYS
+echo "MINIO_ROOT_PASSWORD=stub-pw" > "$REPO/docker/.env"
+# own <days> <n> [status]: a rule as this script adds it
+own() { printf '{"Expiration":{"Days":%d},"ID":"cu0000000000000000%02d","Status":"%s"}' "$1" "$2" "${3:-Enabled}"; }
+NEW90='{"Expiration":{"Days":90},"ID":"nnnnnnnnnnnnnnnnnn00","Status":"Enabled"}'
+TMP90='{"Expiration":{"Days":90},"ID":"cu000000000000000050","Filter":{"Prefix":"tmp/"},"Status":"Enabled"}'
+TAGS7='{"Expiration":{"Days":7},"ID":"cu000000000000000051","Filter":{"And":{"Tags":[{"Key":"k","Value":"v"},{"Key":"a","Value":"b"}]}},"Status":"Enabled"}'
+BIG12='{"Expiration":{"Days":12},"ID":"cu000000000000000052","Filter":{"ObjectSizeGreaterThan":1048576},"Status":"Enabled"}'
+OLDP='{"Expiration":{"Days":5},"ID":"cu000000000000000053","Prefix":"old/","Status":"Enabled"}'
+MORE400='{"Expiration":{"Days":400},"ID":"cu000000000000000054","NoncurrentVersionExpiration":{"NoncurrentDays":5},"Status":"Enabled"}'
+NAMED365='{"Expiration":{"Days":365},"ID":"keep-a-year","Status":"Enabled"}'
+NAMED20='{"Expiration":{"Days":20},"ID":"short-by-hand","Status":"Enabled"}'
+seed() { local IFS=,; echo "[$*]" > "$WORK/rules.json"; }
+rules_are() {
+    local IFS=,
+    python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.loads(sys.argv[2]))' \
+        "$WORK/rules.json" "[$*]"
+}
+no_rule_change() { ! grep -Eq '^mc ilm rule (add|edit|rm) ' "$STUB_DOCKER_LOG"; }
+expiry() { run_in "$REPO" '' setup-minio-buckets.sh "PATH=$MSTUB:$PATH" "$@"; }
+
+rm -f "$WORK/rules.json"
+expiry --check
+check "no rule, --check: exit 1"                              rc_is 1
+check "...says it is missing"                                out_has 'MISSING +outputs expiry 90 days'
+check "...changes nothing"                                   no_rule_change
+expiry
+check "no rule: one is added"                                rc_is 0
+check "...of 90 days"                                        rules_are "$NEW90"
+expiry
+check "again: exit 0, nothing changed"                       rc_is 0
+check "...no rule command but the listing"                   no_rule_change
+
+seed "$(own 90 1)"
+expiry OUTPUTS_EXPIRY_DAYS=30 --check
+check "another period, --check: exit 1"                      rc_is 1
+check "...reports the period found"                          out_has 'DIFFERS +outputs expiry: wanted 30 days, found 90$'
+check "...changes nothing"                                   no_rule_change
+expiry OUTPUTS_EXPIRY_DAYS=30
+check "another period: exit 0"                               rc_is 0
+check "...the rule is changed, not doubled"                  rules_are "$(own 30 1)"
+check "...by editing it in place"                            bash -c '! grep -Eq "^mc ilm rule (add|rm) " "$0"' "$STUB_DOCKER_LOG"
+expiry OUTPUTS_EXPIRY_DAYS=30 --check
+check "...and --check is satisfied"                          rc_is 0
+
+seed "$(own 90 1)" "$(own 30 2)"
+expiry OUTPUTS_EXPIRY_DAYS=30 --check
+check "two rules of its own, --check: exit 1, both periods"  out_has 'found 90 30$'
+check "...exit 1"                                            rc_is 1
+expiry OUTPUTS_EXPIRY_DAYS=30
+check "two rules of its own: the other one is removed"       rules_are "$(own 30 2)"
+check "...exit 0"                                            rc_is 0
+seed "$(own 30 1)" "$(own 90 2)"
+expiry OUTPUTS_EXPIRY_DAYS=45
+check "neither has the period: one is edited, one removed"   rules_are "$(own 45 1)"
+
+# A period chosen earlier survives a deploy, which sets no OUTPUTS_EXPIRY_DAYS.
+for days in 30 365; do
+    seed "$(own "$days" 1)"
+    expiry
+    check "unset, $days days there: exit 0"                  rc_is 0
+    check "...kept, and said so"                             out_has "kept +outputs expiry $days days, not the default 90"
+    check "...nothing changed"                               no_rule_change
+    expiry --check
+    check "...--check: exit 0, reports $days"                bash -c '[ "$RC" = 0 ] && grep -q "expiry '"$days"' days" "$WORK/out"'
+done
+seed "$(own 90 1)" "$(own 30 2)"
+expiry
+check "unset, two rules: says the shortest wins"             out_has '2 expiry rules \(days: 90 30\); the shortest wins'
+check "...nothing changed"                                   no_rule_change
+seed "$NAMED365"
+expiry
+check "unset, a rule with a name of its own: none added beside it" no_rule_change
+seed "$NAMED20" "$(own 90 1)"
+expiry
+check "unset, a shorter rule of the operator's: says whose it is" out_has 'expiry 20 days, from a rule this script did not add'
+check "...nothing changed"                                   no_rule_change
+seed "$(own 90 1 Disabled)"
+expiry
+check "unset, disabled rule: stays off"                      no_rule_change
+check "...and says so"                                       out_has 'outputs expiry is off'
+
+# The operator's rules stay as they are, whatever is asked for.
+OTHERS=("$TMP90" "$TAGS7" "$BIG12" "$OLDP" "$MORE400" "$NAMED365" "$(own 15 9 Disabled)")
+seed "${OTHERS[@]}" "$(own 90 1)"
+expiry OUTPUTS_EXPIRY_DAYS=30
+check "operator's rules beside its own: exit 0"              rc_is 0
+check "...only its own is changed"                           rules_are "${OTHERS[@]}" "$(own 30 1)"
+check "...every rule command is for outputs"                 bash -c '! grep "^mc ilm" "$0" | grep -qv " local/outputs$"' "$STUB_DOCKER_LOG"
+seed "$TMP90" "$TAGS7" "$OLDP"
+expiry
+check "rules for a prefix or tags are not the expiry of outputs" rules_are "$TMP90" "$TAGS7" "$OLDP" \
+    '{"Expiration":{"Days":90},"ID":"nnnnnnnnnnnnnnnnnn03","Status":"Enabled"}'
+seed "$NAMED20"
+expiry OUTPUTS_EXPIRY_DAYS=90
+check "a shorter rule of the operator's: its own is added"   rules_are "$NAMED20" \
+    '{"Expiration":{"Days":90},"ID":"nnnnnnnnnnnnnnnnnn01","Status":"Enabled"}'
+check "...and the shorter one is pointed out"                out_has 'another rule, not added by this script, expires outputs after 20 days'
+seed "$NAMED365"
+expiry OUTPUTS_EXPIRY_DAYS=365
+check "the operator already has the period asked: nothing added" no_rule_change
+check "...exit 0"                                            rc_is 0
+
+# A failure part way never leaves outputs without its rules.
+seed "$(own 90 1)" "$(own 60 2)"
+expiry OUTPUTS_EXPIRY_DAYS=30 STUB_MC_FAIL=edit
+check "edit refused: exit 1"                                 rc_is 1
+check "...says so"                                           err_has 'FAILED +changing outputs expiry from 90 to 30 days'
+check "...both rules are still there"                        rules_are "$(own 90 1)" "$(own 60 2)"
+expiry OUTPUTS_EXPIRY_DAYS=30 STUB_MC_FAIL=rm
+check "removal refused: exit 1"                              rc_is 1
+check "...says which rule is left"                           err_has 'FAILED +removing the old 60-day rule'
+check "...the new period is in place"                        rules_are "$(own 30 1)" "$(own 60 2)"
+rm -f "$WORK/rules.json"
+expiry STUB_MC_FAIL=add
+check "add refused: exit 1"                                  rc_is 1
+check "...says so"                                           err_has 'FAILED +outputs expiry rule'
+seed "$(own 30 1)"
+for asked in "" 90; do
+    expiry OUTPUTS_EXPIRY_DAYS=$asked STUB_MC_FAIL=ls
+    check "rules unreadable (asked '$asked'): exit 1"        rc_is 1
+    check "...with mc's reason"                              err_has 'cannot read the lifecycle rules of outputs: Access Denied'
+    check "...nothing changed"                               no_rule_change
+done
+
+for bad in 0 -1 030 1.5 30d ' ' 100000; do
+    expiry "OUTPUTS_EXPIRY_DAYS=$bad"
+    check "OUTPUTS_EXPIRY_DAYS='$bad': exit 2"               rc_is 2
+    check "...before docker is asked anything"               test ! -s "$STUB_DOCKER_LOG"
+done
+rm -f "$WORK/rules.json"
 : > "$REPO/docker/.env"
 
 # ══ storage setup: owner and modes (#407) ═════════════════════════════════════
