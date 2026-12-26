@@ -13,7 +13,9 @@ import http.client
 import json
 import re
 import socket
+import subprocess
 import threading
+import time
 
 import pytest
 
@@ -22,8 +24,9 @@ from caddy_harness import CADDYFILE, CaddySite, Upstream, caddy_binary
 needs_caddy = pytest.mark.skipif(caddy_binary() is None, reason="no caddy binary (set CADDY_BIN)")
 
 TEXT = CADDYFILE.read_text(encoding="utf-8")
+# A top-level line that opens a site block (a comment may follow the brace).
 # :80 only redirects to HTTPS and :2021 is the metrics port inside the Docker networks
-HTTPS_SITES = [s for s in re.findall(r"^([^\s#({}][^\n]*?) \{$", TEXT, re.M)
+HTTPS_SITES = [s for s in re.findall(r"^([^\s#({}][^\n]*?)[ \t]+\{[ \t]*(?:#[^\n]*)?$", TEXT, re.M)
                if s not in (":80", "http://:2021")]
 CONTAINERS = sorted(set(re.findall(r"^\s*reverse_proxy ([a-z][\w-]*):\d+", TEXT, re.M)) - {"authentik"})
 
@@ -43,6 +46,17 @@ def test_the_sites_and_upstreams_were_parsed():
     assert {"ai.local, localhost", "webui.ai.local", "dify.ai.local", "auth.ai.local",
             "https://"} <= set(HTTPS_SITES)
     assert {"grafana", "dify-web", "loadout-manager-caddy"} <= set(CONTAINERS)
+
+
+@needs_caddy
+def test_no_site_was_missed_by_the_parser():
+    """Caddy's own reading of the file, so that no way of writing a site slips past."""
+    out = subprocess.run([caddy_binary(), "adapt", "--config", str(CADDYFILE), "--adapter", "caddyfile"],
+                         capture_output=True, check=True, timeout=30).stdout
+    hosts = {host for server in json.loads(out)["apps"]["http"]["servers"].values()
+             for route in server["routes"] for match in route.get("match", [])
+             for host in match.get("host", [])}
+    assert hosts == {a.strip() for s in HTTPS_SITES for a in s.split(",")} - {"https://"}
 
 
 # ── stand-ins ───────────────────────────────────────────────────────────────
@@ -78,8 +92,8 @@ def _app(handler):
         handler.send_header("Upgrade", "websocket")
         handler.send_header("Connection", "Upgrade")
         handler.end_headers()
-        while data := handler.rfile.read1(4096):
-            handler.wfile.write(b"echo:" + data)
+        while data := handler.rfile.read1(4096):     # a read may hold any part of a message
+            handler.wfile.write(data.upper())        # so change it byte for byte, add nothing
         handler.close_connection = True
         return True
     if handler.headers.get("Accept") == "text/event-stream":
@@ -322,8 +336,11 @@ def test_websockets_still_upgrade_and_carry_data_both_ways(site, host, path):
         while reader.readline() not in (b"\r\n", b""):
             pass
         for message in (b"ping", b"again"):
-            sock.sendall(message)
-            assert reader.read(5 + len(message)) == b"echo:" + message
+            # in two pieces, as a busy network may deliver it
+            sock.sendall(message[:2])
+            time.sleep(0.02)
+            sock.sendall(message[2:])
+            assert reader.read(len(message)) == message.upper()
 
 
 @needs_caddy
