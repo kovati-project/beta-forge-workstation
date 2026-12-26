@@ -130,7 +130,8 @@ function TopList({ heading, rows, valueOf, format, empty }) {
   );
 }
 
-const formatMemory = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+// memory_mb is MiB (bytes / 1024**2, api/metrics.py).
+const formatMemory = (mib) => (mib >= 1024 ? `${(mib / 1024).toFixed(1)} GiB` : `${Math.round(mib)} MiB`);
 
 function TopContainers({ containers }) {
   const down = containers?.available === false;

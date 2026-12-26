@@ -2,6 +2,8 @@
 
 Needs PowerShell (`pwsh`, on GitHub's Linux runners; else Windows' own).
 """
+import contextlib
+import errno
 import json
 import re
 import shutil
@@ -83,8 +85,47 @@ def fake():
     server.server_close()
 
 
-def _run(url, *args, key="k"):
-    r = subprocess.run([SHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(SCRIPT),
+@contextlib.contextmanager
+def _held_port():
+    """A socket bound to a free port and not listening.
+
+    While it is held, the port refuses connections on 127.0.0.1 and ::1 (`localhost` is either)
+    and no other process can take it. The caller may make the yielded IPv4 socket listen.
+    """
+    in_use = (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE))
+    for _ in range(100):
+        with socket.socket() as v4, contextlib.ExitStack() as stack:
+            v4.bind(("127.0.0.1", 0))
+            try:
+                v6 = stack.enter_context(socket.socket(socket.AF_INET6))
+                v6.bind(("::1", v4.getsockname()[1]))
+            except OSError as e:
+                if e.errno in in_use:
+                    continue        # taken on ::1: try another port
+                # no IPv6 here, so `localhost` cannot lead there
+            yield v4
+            return
+    pytest.fail("no port is free on both 127.0.0.1 and ::1")
+
+
+@pytest.fixture
+def default_openhands(tmp_path):
+    """A copy of the script whose default OpenHands port is one this test holds, not 3003.
+
+    So neither another test run nor a real tunnel on this machine is in the way.
+    Yields the copy and the held socket. test_the_defaults_fit_every_chat_loadout checks the real default.
+    """
+    default = b'$OpenHandsUrl = "http://localhost:3003"'
+    text = SCRIPT.read_bytes()
+    assert text.count(default) == 1
+    with _held_port() as held:
+        script = tmp_path / SCRIPT.name
+        script.write_bytes(text.replace(default, default.replace(b"3003", str(held.getsockname()[1]).encode())))
+        yield script, held
+
+
+def _run(url, *args, key="k", script=SCRIPT):
+    r = subprocess.run([SHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
                         "-BaseUrl", f"{url}/v1", "-ApiKey", key, *args],
                        capture_output=True, text=True, timeout=120)
     return r.returncode, r.stdout + r.stderr
@@ -123,41 +164,41 @@ def test_an_openhands_that_does_not_answer_properly_fails(fake, how):
 
 
 @needs_powershell
-def test_openhands_is_skipped_only_when_nothing_listens_at_the_default_address(fake):
+def test_openhands_is_skipped_only_when_nothing_listens_at_the_default_address(fake, default_openhands):
     _, url = fake
-    for host in ("127.0.0.1", "::1"):
-        with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as s:
-            if s.connect_ex((host, 3003)) == 0:
-                pytest.skip("something listens on port 3003 here")
-    rc, out = _run(url, "-NoEmbeddings")
+    script, held = default_openhands
+    address = held.getsockname()
+    rc, out = _run(url, "-NoEmbeddings", script=script)
     assert rc == 0, out
     assert "All checks passed. Not checked: embeddings, OpenHands." in out
     # A tunnel is open there, but OpenHands behind it is down.
-    dropping = ThreadingHTTPServer(("127.0.0.1", 3003), type("Drop", (_Fake,), {"openhands": "drop"}))
+    dropping = ThreadingHTTPServer(address, type("Drop", (_Fake,), {"openhands": "drop"}), bind_and_activate=False)
+    dropping.socket.close()
+    dropping.socket = held          # listen on the held port itself: it is never free in between
+    dropping.server_activate()
     threading.Thread(target=dropping.serve_forever, daemon=True).start()
     try:
-        rc, out = _run(url)
+        rc, out = _run(url, script=script)
     finally:
         dropping.shutdown()
         dropping.server_close()
-    assert rc == 1 and "FAIL  OpenHands at http://localhost:3003" in out, out
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        closed = s.getsockname()[1]
-    rc, out = _run(url, "-OpenHandsUrl", f"http://127.0.0.1:{closed}")
+    assert rc == 1 and f"FAIL  OpenHands at http://localhost:{address[1]}" in out, out
+    with _held_port() as closed:
+        rc, out = _run(url, "-OpenHandsUrl", f"http://127.0.0.1:{closed.getsockname()[1]}", script=script)
     assert rc == 1 and "FAIL  OpenHands at" in out, out
 
 
 @needs_powershell
-def test_a_wrong_key_a_failing_endpoint_and_a_small_window_fail(fake):
+def test_a_wrong_key_a_failing_endpoint_and_a_small_window_fail(fake, default_openhands):
     handler, url = fake
-    rc, out = _run(url, key="wrong")
+    script, _ = default_openhands
+    rc, out = _run(url, key="wrong", script=script)
     assert rc == 1 and "no model list from" in out and "key is wrong or missing" in out
     for handler.models_status, hint in ((503, True), (500, False)):
-        rc, out = _run(url)
+        rc, out = _run(url, script=script)
         assert rc == 1 and ("still loading" in out) is hint and "key is wrong" not in out
     handler.models_status = 200
-    rc, out = _run(url, "-OpenHandsUrl", url, "-MinContext", "262144")
+    rc, out = _run(url, "-OpenHandsUrl", url, "-MinContext", "262144", script=script)
     assert rc == 1 and "max_model_len 131072, expected at least 262144" in out
 
 
