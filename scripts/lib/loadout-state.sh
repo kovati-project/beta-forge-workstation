@@ -21,8 +21,8 @@
 #
 # Usage: source "$REPO_ROOT/scripts/lib/loadout-state.sh"
 #
-# The JSON is parsed with sed on purpose: no jq or python3 dependency. Both
-# /status (FastAPI) and state.json (json.dump) are flat enough for it.
+# The JSON is parsed with sed and awk on purpose: no jq or python3 dependency.
+# Both /status (FastAPI) and state.json (json.dump) are flat enough for it.
 
 # shellcheck source=env-file.sh
 source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"   # env_file_value
@@ -38,9 +38,35 @@ LOADOUT_SOURCE=""            # "api", "state-file" or "" (neither readable)
 LOADOUT_LAST_SWITCHED=""     # time of the last successful activation, "" if none
 LOADOUT_LAST_STOPPED=""      # time of the last operator Stop, "" if none
 
-# _json_string <key>  (JSON on stdin) -> the string value, or nothing for null.
+# _json_string <key>  (JSON on stdin) -> the string value as one line of terminal
+# output, or nothing for null. Escapes are decoded; a newline, tab or any other
+# control character, escaped or not, comes out as a space. A \u escape beyond
+# ASCII stays as written: the manager sends such text as itself.
 _json_string() {
-    tr -d '\n' | sed -n 's/.*"'"$1"'": *"\([^"]*\)".*/\1/p'
+    tr -d '\n' | sed -nE 's/.*"'"$1"'": *"([^"\\]*(\\.[^"\\]*)*)".*/\1/p' \
+        | LC_ALL=C awk '{
+            rest = $0; out = ""
+            while ((i = index(rest, "\\")) > 0) {
+                out = out substr(rest, 1, i - 1)
+                c = substr(rest, i + 1, 1)
+                used = 2
+                if (c == "u") {
+                    code = 0
+                    for (k = i + 2; k < i + 6; k++)
+                        code = code * 16 + index("0123456789abcdef", tolower(substr(rest, k, 1))) - 1
+                    used = 6
+                    if (code < 32 || (code >= 127 && code < 160)) out = out " "
+                    else if (code < 127) out = out sprintf("%c", code)
+                    else out = out substr(rest, i, used)
+                }
+                else if (index("bfnrt", c)) out = out " "
+                else out = out c            # \" \\ \/
+                rest = substr(rest, i + used)
+            }
+            out = out rest
+            gsub(/[\001-\037\177]|\302[\200-\237]/, " ", out)     # raw ones, C1 too
+            printf "%s", out
+        }'
 }
 
 # _json_number <key>  (JSON on stdin) -> the number as written, or nothing for null.
