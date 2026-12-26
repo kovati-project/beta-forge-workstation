@@ -14,7 +14,7 @@ This brief was turned into the step specs in `plan/UI/Steps/` (00 to 12), which 
 | 5.1 Navigation | 0 | 1 | 0 | 0 | `plan/UI/Steps/01-frontend-shell.md` |
 | 5.2 Dashboard | 3 | 1 | 0 | 0 | `plan/UI/Steps/02-dashboard.md` |
 | 5.3 Loadout switcher | 3 | 0 | 2 | 0 | `plan/UI/Steps/03-loadout-manager.md` |
-| 5.4 Tools | 2 | 1 | 1 | 0 | `plan/UI/Steps/04-tools-panel.md` |
+| 5.4 Tools | 2 | 2 | 0 | 0 | `plan/UI/Steps/04-tools-panel.md` |
 | 5.5 Training | 2 | 1 | 3 | 0 | `plan/UI/Steps/05-training-workflows.md` |
 | 5.6 Resources | 1 | 2 | 3 | 0 | `plan/UI/Steps/06-resources-panel.md` |
 | 5.7 Expose | 3 | 0 | 1 | 0 | `plan/UI/Steps/07-expose-panel.md` |
@@ -24,13 +24,12 @@ This brief was turned into the step specs in `plan/UI/Steps/` (00 to 12), which 
 | 7. Distro target | 1 | 3 | 2 | 0 | `plan/UI/Steps/11-firstboot-wizard.md`, `plan/UI/Steps/12-distro-productization.md` |
 | 8. Design constraints | 3 | 2 | 0 | 0 | `plan/UI/Steps/01-frontend-shell.md` |
 | 10. Open questions | 4 | 1 | 0 | 0 | |
-| **Total** | 44 | 23 | 15 | 0 | |
+| **Total** | 44 | 24 | 14 | 0 | |
 
 Not built, with no issue unless named:
 
 - Training jobs from the UI: start, stop and export answer 501 (#267 disabled Launch).
 - Dataset and checkpoint listing; dataset upload (the Datasets tab posts to `POST /api/storage/upload`, which does not exist); Re-embed (posts to `POST /api/vectors/re-embed`, which does not exist); both are known gaps in `loadout-manager/tests/test_ui_api_contract.py` (`MISSING`); LoRA adapters and loading them.
-- The "Managed by loadout" lock on Tools cards: the UI reads `managed_by_loadout`, which `GET /api/services` never sends (#705).
 - The VRAM tooltip on Activate and the GPU pulse during a switch; turning Caddy routes on and off; disk I/O and network throughput on Monitor; a forward-auth toggle per service.
 - Tiers, license, ISO, air-gap mode and signed update snapshots (see 12).
 
@@ -370,7 +369,7 @@ Browse and control all services grouped by category.
 - Expand chevron → shows: container image, uptime, CPU %, memory usage, last log lines (3 lines)
 
 **Loadout Dependency Warning:**
-- If a service is part of the active loadout profile, disable the toggle and show: "Managed by loadout — switch profile to change" **[Not built]** the UI reads `managed_by_loadout`, which the API never sends (#705); the API refuses to start a GPU service outside the active loadout instead.
+- If a service is part of the active loadout profile, disable the toggle and show: "Managed by loadout — switch profile to change" **[Changed]** the card says "Part of loadout <name>" (`managed_by_loadout` from `GET /api/services`) and the toggle is not disabled; the API refuses to start a GPU service outside the active loadout instead (#705, PR #716).
 
 ---
 

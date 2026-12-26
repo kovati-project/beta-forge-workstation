@@ -231,6 +231,31 @@ def _profiles_for_list() -> Dict:
         return {}
 
 
+def _active_loadout_members(profiles: Dict):
+    """(name, compose services) of the active loadout, for ``managed_by_loadout``
+    in GET /api/services; None when there is none to name.
+
+    None while a switch runs: the outgoing loadout is being taken down and the
+    incoming one is not up yet, so neither is said to own anything until
+    /status reports the switch done (the GPU annotation in main does the same).
+    None with no active loadout, with the active one missing from the profiles,
+    or without the loadout state; the list answers either way (#705)."""
+    lm = _loadout_main()
+    if lm is None:
+        return None
+    try:
+        st = lm.state
+        if st.get("switching"):
+            return None
+        active = st.get("active_profile")
+        if not active or active not in profiles:
+            return None
+        return active, set(((profiles.get(active) or {}).get("services")) or [])
+    except Exception as e:
+        logger.warning("Service list: cannot read the active loadout: %s", e)
+        return None
+
+
 def _gpu_gate(name: str, action: str):
     """Refuse (409) a GPU service outside the active profile, or while a switch
     is running. Returns (main module, label) when the operation was registered
@@ -452,7 +477,9 @@ async def list_services() -> Dict:
 
     by_name = {_container_name(c): c for c in containers}
     opted_out = _opted_out()
-    gpu = _gpu_services(_profiles_for_list())
+    profiles = _profiles_for_list()
+    gpu = _gpu_services(profiles)
+    owner = _active_loadout_members(profiles)
 
     for svc_name, docker_name in SERVICE_MAP.items():
         container = by_name.get(docker_name)
@@ -480,6 +507,11 @@ async def list_services() -> Dict:
             # A database is restarted as it is (docker restart), never recreated,
             # so a new image or docker/.env value is not applied (db_gate).
             "database": db_gate.is_database(COMPOSE_FILES.get(svc_name), _compose_service(svc_name)),
+            # The active loadout's name when its profile includes this service,
+            # else None (no loadout, a switch running, loadouts unreadable).
+            # Shown on the Tools card; it locks nothing (#705).
+            "managed_by_loadout": (owner[0] if owner and (
+                svc_name in owner[1] or _compose_service(svc_name) in owner[1]) else None),
         }
     
     return result

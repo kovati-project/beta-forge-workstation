@@ -453,6 +453,12 @@ def recreate_command(compose_file: str, svc: str) -> str:
     return f"docker compose --env-file docker/.env -f docker/{compose_file} {up_args}"
 
 
+def stop_then_recreate(container: str, compose_file: str, svc: str) -> str:
+    """recreate_command for a database, as printed to the operator: stopped first with
+    60 s (stop_grace_period of each, #643), which a container made before it lacks."""
+    return f"docker stop -t 60 {container} && {recreate_command(compose_file, svc)}"
+
+
 async def _container_absent(container: str) -> bool:
     """True only when docker lists its containers and this one is not among them."""
     rc, out = await secrets_api._run(["docker", "ps", "-a", "--format", "{{.Names}}"])
@@ -481,7 +487,7 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     """A line for the stream when a report-only container is behind: it does not run
     the image the compose file resolves to now, or its definition changed, or docker
     cannot tell. None when it is current or not present."""
-    command = recreate_command(compose_file, svc)
+    command = stop_then_recreate(container, compose_file, svc)
     running = await _running_image(container)
     if running is None:
         if await _container_absent(container):
@@ -763,9 +769,8 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                    f"upgrades are one-way). By hand, on the host: back up (bash scripts/backup.sh "
                    f"volumes), read the release notes, set the older version in "
                    f"docker/{compose_file} or docker/.env, restore data written by that version if "
-                   f"the newer one upgraded it, then: docker compose --env-file docker/.env "
-                   f"-f docker/{compose_file} "
-                   + " ".join(["up", "-d", *secrets_api.deps_flag(compose_file, svc), svc]))
+                   f"the newer one upgraded it, then: "
+                   f"{stop_then_recreate(container, compose_file, svc)}")
     owner = _lockstep_owner(compose_file, svc)
     if owner is not None:
         raise HTTPException(

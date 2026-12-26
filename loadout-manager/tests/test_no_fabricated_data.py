@@ -167,11 +167,37 @@ def test_logs_are_docker_logs_newest_first(dk):
     assert c.log_calls == [{"tail": 3, "timestamps": True, "stdout": True, "stderr": True}]
 
 
-def test_logs_for_a_named_service_and_a_clamped_limit(dk):
+def test_logs_for_a_named_service_at_the_maximum_limit(dk):
     c = dk.host.add("grafana", logs=b"")
-    body = dk.client.get("/api/operations/logs", params={"service": "grafana", "limit": 99999}).json()
+    body = dk.client.get("/api/operations/logs", params={"service": "grafana", "limit": 500}).json()
     assert body["available"] is True and body["logs"] == []
     assert c.log_calls[0]["tail"] == 500
+
+
+def test_logs_default_limit_is_50(dk):
+    c = dk.host.add("loadout-manager", logs=b"")
+    assert dk.client.get("/api/operations/logs").status_code == 200
+    assert c.log_calls[0]["tail"] == 50
+
+
+@pytest.mark.parametrize("limit, kind", [(501, "less_than_equal"), (99999, "less_than_equal"),
+                                         (0, "greater_than_equal"), (-5, "greater_than_equal")])
+def test_logs_limit_out_of_range_is_422_before_docker_is_asked(dk, limit, kind):
+    """It was clamped to 1..500; now refused, and `docker logs --tail` never runs."""
+    c = dk.host.add("grafana", logs=b"")
+    r = dk.client.get("/api/operations/logs", params={"service": "grafana", "limit": limit})
+    _out_of_range(r, "limit", kind)
+    assert c.log_calls == []
+
+
+def _out_of_range(r, param, kind):
+    """422 in the API's error shape, naming the query parameter and the bound."""
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith(f"{param}: ")
+    [err] = detail["errors"]
+    assert err["loc"] == ["query", param] and err["type"] == kind
+    assert set(err) == {"loc", "msg", "type"}           # not the submitted value
 
 
 def test_logs_by_container_name_for_the_service_name_clash(dk):
@@ -972,6 +998,22 @@ def test_auth_logs_limit_trims_the_merged_list_but_total_is_authentiks(ak):
     body = ak.client.get("/api/admin/auth-logs", params={"limit": 2}).json()
     assert len(body["logs"]) == 2 and body["total"] == 5
     assert body["logs"][0]["timestamp"] == "2026-11-28T09:04:00Z"
+
+
+def test_auth_logs_default_and_maximum_limit(ak):
+    ak.fake.events = [_event("login", f"2026-11-{1 + i // 24:02d}T{i % 24:02d}:00:00Z") for i in range(250)]
+    assert len(ak.client.get("/api/admin/auth-logs").json()["logs"]) == 50
+    body = ak.client.get("/api/admin/auth-logs", params={"limit": 200}).json()
+    assert len(body["logs"]) == 200 and body["total"] == 250
+
+
+@pytest.mark.parametrize("limit, kind", [(201, "less_than_equal"), (0, "greater_than_equal"),
+                                         (-1, "greater_than_equal")])
+def test_auth_logs_limit_out_of_range_is_422_and_authentik_is_not_asked(ak, limit, kind):
+    """It was clamped to 1..200; now refused."""
+    r = ak.client.get("/api/admin/auth-logs", params={"limit": limit})
+    _out_of_range(r, "limit", kind)
+    assert ak.fake.calls == []
 
 
 def test_auth_logs_unavailable_without_a_token(ak, monkeypatch):
