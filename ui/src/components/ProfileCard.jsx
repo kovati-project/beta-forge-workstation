@@ -2,11 +2,20 @@ import { useState } from 'react';
 import { Btn } from './Btn';
 import { Tag } from './Tag';
 import { useApp } from '../context/useApp';
+import { mergeGpuIndices } from '../utils/gpus';
 import './ProfileCard.css';
 
-function MiniGpuDiagram({ profile }) {
+// The GPUs the loadout names that the host does not have. None while the host's
+// GPUs are not known: then nothing can be said to be missing.
+const absentGpus = (profile, hostGpus) => (hostGpus.length
+  ? (profile.gpus || []).filter((gpu) => !hostGpus.includes(gpu))
+  : []);
+
+// One box per GPU of the host, and per GPU the loadout names beyond those.
+function MiniGpuDiagram({ profile, hostGpus }) {
   const claimedGpus = profile.gpus || [];
-  const gpuList = [0, 1, 2, 3];
+  const absent = absentGpus(profile, hostGpus);
+  const gpuList = mergeGpuIndices(hostGpus, claimedGpus);
 
   // NVLink bridges the profile spans (from /loadouts): A joins GPU0+GPU3, B joins GPU1+GPU2.
   const bridges = (profile.nvlink_pairs || []).map((pair) =>
@@ -18,7 +27,8 @@ function MiniGpuDiagram({ profile }) {
         {gpuList.map((gpu) => (
           <div
             key={gpu}
-            className={`mini-gpu-box ${claimedGpus.includes(gpu) ? 'claimed' : ''}`}
+            className={`mini-gpu-box ${claimedGpus.includes(gpu) ? 'claimed' : ''} ${absent.includes(gpu) ? 'absent' : ''}`}
+            title={absent.includes(gpu) ? `GPU ${gpu} was not found on this host` : undefined}
           >
             {gpu}
           </div>
@@ -35,7 +45,7 @@ function MiniGpuDiagram({ profile }) {
 }
 
 // `gpuMap` holds the current reading of each GPU; a GPU without one is missing.
-function VramCheck({ profile, gpuMap }) {
+function VramCheck({ profile, gpuMap, hostGpus }) {
   if (!profile.gpus || profile.gpus.length === 0) {
     return (
       <div className="vram-check">
@@ -45,6 +55,18 @@ function VramCheck({ profile, gpuMap }) {
   }
 
   const required = profile.vram_required_gb || 0;
+
+  const absent = absentGpus(profile, hostGpus);
+  if (absent.length) {
+    return (
+      <div className="vram-check unavailable">
+        <span className="vram-label">
+          ~{required} GiB · {absent.length === 1 ? 'GPU' : 'GPUs'} {absent.join(', ')} not found
+        </span>
+        <span className="vram-check-icon">✗</span>
+      </div>
+    );
+  }
 
   // Not read yet, or not readable now: not "0 GiB avail".
   if (profile.gpus.some((gpuIdx) => !gpuMap[gpuIdx])) {
@@ -121,7 +143,7 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, can
         <div className="profile-description">{profile.description}</div>
       </div>
 
-      <MiniGpuDiagram profile={profile} />
+      <MiniGpuDiagram profile={profile} hostGpus={state.knownGpus} />
 
       <div className="profile-services">
         {profile.services && profile.services.map((service) => (
@@ -131,7 +153,7 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, can
         ))}
       </div>
 
-      <VramCheck profile={profile} gpuMap={gpuMap} />
+      <VramCheck profile={profile} gpuMap={gpuMap} hostGpus={state.knownGpus} />
 
       <Btn
         variant={profile.accent || 'cyan'}

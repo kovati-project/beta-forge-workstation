@@ -201,13 +201,92 @@ def test_failed_recreate_is_502_keeps_the_record_and_puts_the_tag_back(stack):
     assert "pointed back" in r.json()["detail"]["message"]
 
 
-def test_service_not_running_afterwards_is_502(stack):
+def _tag_was_newer(api, ref=REF):
+    """Before the rollback moved it, the reference pointed at NEW."""
+    api.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == ref, lines=[NEW])
+
+
+def _newer_command(service, verb="pull", compose_file="compose.monitoring.yml", up=None):
+    compose = f"docker compose --env-file docker/.env -f docker/{compose_file}"
+    return f"{compose} {verb} {service} && {compose} up -d {up or '--no-deps ' + service}"
+
+
+def _assert_left_on_previous(api, response, command, ref=REF):
+    """The reference stays on the previous image, and the message says so and ends
+    with what brings the newer one back."""
+    assert response.status_code == 502
+    message = response.json()["detail"]["message"]
+    assert f"{ref} now points at the previous image" in message
+    assert message.endswith(f"in the repository directory: {command}")
+    assert api.exec.find("tag") == [["docker", "tag", OLD, ref]]
+    return message
+
+
+def test_service_not_running_afterwards_is_502_and_says_where_the_tag_is(stack):
     _record(stack)
     _labels(stack)      # `ps` answers with no container
+    _tag_was_newer(stack)
+    _runs(stack)        # the stopped container was created from the previous image
+    message = _assert_left_on_previous(stack, _rollback(stack), _newer_command("grafana"))
+    assert "not running" in message
+    assert _key() in _stored(stack)
+
+
+@pytest.mark.parametrize("ps_rc,readable", [(0, False), (1, False), (1, True)])
+def test_what_docker_did_not_confirm_is_not_claimed(stack, ps_rc, readable):
+    """The container is gone, or docker stopped answering after the recreate."""
+    _record(stack)
+    _labels(stack)
+    _tag_was_newer(stack)
+    stack.exec.on(_is("ps"), rc=ps_rc)
+    if readable:
+        _runs(stack)
+    else:
+        stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a), rc=1)
+    message = _assert_left_on_previous(stack, _rollback(stack), _newer_command("grafana"))
+    assert "NOT verified" in message
+    assert "from the previous image" not in message and "not running" not in message
+    assert _key() in _stored(stack)
+
+
+def test_a_stopped_container_on_a_different_image_puts_the_tag_back(stack):
+    """A pin edited since the update, and the other image does not start."""
+    _record(stack)
+    _labels(stack)      # `ps` answers with no container
+    _tag_was_newer(stack)
+    _runs(stack, image_id=NEW, ref="grafana/grafana:12.0")
     r = _rollback(stack)
     assert r.status_code == 502
-    assert "not running" in r.json()["detail"]["message"]
+    message = r.json()["detail"]["message"]
+    assert "Rollback failed" in message and "is not running" in message and "pin" in message
+    assert "from the previous image" not in message and "pointed back" in message
+    assert stack.exec.find("tag")[-1] == ["docker", "tag", NEW, REF]
     assert _key() in _stored(stack)
+
+
+def test_a_different_image_is_not_called_stopped_when_the_status_is_unknown(stack):
+    _record(stack)
+    _labels(stack)
+    _tag_was_newer(stack)
+    stack.exec.on(_is("ps"), rc=1)
+    _runs(stack, image_id=NEW, ref="grafana/grafana:12.0")
+    message = _rollback(stack).json()["detail"]["message"]
+    assert "Rollback failed" in message and "pointed back" in message
+    assert "not running" not in message
+
+
+@pytest.mark.parametrize("service,project,compose_file,ref,verb,up", [
+    # built on this host: an update pulls nothing for it
+    ("minio", "ai-storage", "compose.storage.yml", "kovati/minio:1", "build", "minio"),
+    ("caddy", "ai-caddy", "compose.caddy.yml", "caddy:2.11.9-alpine", "pull", "caddy"),
+])
+def test_the_command_for_the_newer_image_follows_the_compose_file(
+        stack, service, project, compose_file, ref, verb, up):
+    _record(stack, key=_key(service), ref=ref)
+    _labels(stack, container=service, project=project, service=service)
+    _tag_was_newer(stack, ref)
+    _assert_left_on_previous(stack, _rollback(stack, service),
+                             _newer_command(service, verb, compose_file, up), ref)
 
 
 def test_failed_status_check_is_502(stack):
@@ -235,11 +314,12 @@ def test_container_on_a_different_image_is_a_failed_rollback_not_success(stack):
 def test_unreadable_running_image_is_not_reported_as_rolled_back(stack):
     _record(stack)
     _labels(stack)
+    _tag_was_newer(stack)
     stack.exec.on(_is("ps"), lines=["c0ffee"])
     stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a),
                   rc=1, lines=["no such container"])
-    r = _rollback(stack)
-    assert r.status_code == 502 and "NOT verified" in r.json()["detail"]["message"]
+    message = _assert_left_on_previous(stack, _rollback(stack), _newer_command("grafana"))
+    assert "NOT verified" in message
     assert _key() in _stored(stack)
 
 
@@ -418,6 +498,48 @@ def test_images_list_reports_the_previous_digest(stack, monkeypatch):
                         SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: [c])))
     (img,) = stack.client.get("/api/stack/images").json()["images"]
     assert img["previous_digest"] == OLD
+
+
+def _list_images(api, monkeypatch, *names, ref=REF):
+    """GET /stack/images with these containers, all of one image, listed in this order."""
+    from types import SimpleNamespace
+    containers = [SimpleNamespace(name=n, attrs={"Config": {"Image": ref}, "Image": NEW})
+                  for n in names]
+    monkeypatch.setattr(api.stack, "docker_client",
+                        SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: containers)))
+    r = api.client.get("/api/stack/images")
+    assert r.status_code == 200, r.text
+    return {i["service"]: i["previous_digest"] for i in r.json()["images"]}
+
+
+@pytest.mark.parametrize("order", [("authentik", "authentik-worker"),
+                                   ("authentik-worker", "authentik")])
+def test_images_list_has_the_server_and_the_worker_and_offers_rollback_on_the_server(
+        stack, monkeypatch, order):
+    """Both run one image and both have a record; only the server can be rolled back."""
+    _ak_records(stack)
+    assert _list_images(stack, monkeypatch, *order, ref=AK_REF) == \
+        {"authentik": OLD, "authentik-worker": None}
+
+
+@pytest.mark.parametrize("container,key", [
+    ("searxng", "compose.webui.yml:searxng"),          # not applied by the update
+    ("vllm-embed", "compose.inference.yml:vllm-embed"),  # loadout-owned
+    ("authentik-worker", "compose.auth.yml:authentik-worker"),
+    ("postgres", "compose.storage.yml:postgres"),
+])
+def test_images_list_offers_no_rollback_that_is_always_refused(stack, monkeypatch, container, key):
+    _record(stack, key=key)
+    assert _list_images(stack, monkeypatch, container) == {container: None}
+    assert _rollback(stack, container).status_code in (404, 409)
+    assert stack.exec.calls == []
+
+
+def test_images_list_offers_no_rollback_to_a_reference_pinned_by_digest(stack, monkeypatch):
+    """It cannot be re-tagged, so the rollback always answers 409."""
+    _record(stack, ref="grafana/grafana@sha256:" + "a" * 64)
+    assert _list_images(stack, monkeypatch, "grafana") == {"grafana": None}
+    assert _rollback(stack).status_code == 409
 
 
 def test_every_update_managed_service_is_a_compose_service_of_its_file(stack):
@@ -804,6 +926,17 @@ def test_rollback_of_authentik_recreates_the_worker_in_the_same_command(stack):
     assert not stack.exec.find("pull")
     assert ["docker", "tag", OLD, AK_REF] in stack.exec.calls
     assert _stored(stack) == {}     # both records are used up
+
+
+def test_the_command_for_authentik_covers_the_worker_that_was_recreated_with_it(stack):
+    _ak_records(stack)
+    _ak_labels(stack)
+    _tag_was_newer(stack, AK_REF)
+    stack.exec.on(lambda a: "ps" in a and a[-1] == "authentik-worker", lines=["c0ffee"])
+    _assert_left_on_previous(
+        stack, _rollback(stack, "authentik"),
+        _newer_command("authentik", compose_file="compose.auth.yml",
+                       up="--no-deps authentik authentik-worker"), AK_REF)
 
 
 def test_rollback_of_authentik_leaves_a_stopped_worker_stopped(stack):
