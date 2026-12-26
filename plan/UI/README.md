@@ -13,7 +13,7 @@ specs describe item by item, so the total counts some items more than once.
 
 | File | Built | Changed | Not built | Unclear |
 |---|---|---|---|---|
-| `plan/UI/ui-design-brief.md` | 44 | 23 | 15 | 0 |
+| `plan/UI/ui-design-brief.md` | 44 | 24 | 14 | 0 |
 | `plan/UI/Steps/00-master-spec.md` | 66 | 25 | 3 | 0 |
 | `plan/UI/Steps/01-frontend-shell.md` | 37 | 11 | 1 | 0 |
 | `plan/UI/Steps/02-dashboard.md` | 38 | 11 | 0 | 0 |
@@ -27,7 +27,7 @@ specs describe item by item, so the total counts some items more than once.
 | `plan/UI/Steps/10-backend-api.md` | 12 | 17 | 6 | 0 |
 | `plan/UI/Steps/11-firstboot-wizard.md` | 21 | 15 | 2 | 0 |
 | `plan/UI/Steps/12-distro-productization.md` | 6 | 13 | 24 | 0 |
-| **Total** | 379 | 202 | 111 | 0 |
+| **Total** | 379 | 203 | 110 | 0 |
 
 In short:
 
@@ -42,9 +42,10 @@ In short:
   the distro phase (tiers, license, ISO, air-gap, signed update snapshots, branding).
 - **UI calls with no route behind them:** dataset upload (`POST /api/storage/upload`)
   and Re-embed (`POST /api/vectors/re-embed`) on the Resources page, known gaps in
-  `MISSING` in `loadout-manager/tests/test_ui_api_contract.py`; and the Tools
-  "Managed by loadout" lock, which reads a `managed_by_loadout` field that
-  `GET /api/services` does not send (#705).
+  `MISSING` in `loadout-manager/tests/test_ui_api_contract.py`. The Tools
+  "Managed by loadout" lock read a `managed_by_loadout` field that
+  `GET /api/services` did not send; the API now sends it, and the card shows
+  "Part of loadout <name>" without locking the switch (#705, PR #716).
 - **The activity feed** gets few of the events the Dashboard plan lists: training and
   backups log nothing, and a loadout switch is logged only when services were skipped
   or the assistant proposed it.

@@ -3,9 +3,9 @@ Admin API - Authentication & User Management
 Endpoints for Authentik integration and admin operations
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
-from typing import Dict, List, Optional
+from typing import Annotated, Dict, List, Optional
 import logging
 import asyncio
 import httpx
@@ -778,14 +778,19 @@ def _auth_event(event: Dict) -> Dict:
     }
 
 
+# Most auth events one GET /api/admin/auth-logs returns; also the page_size asked
+# of Authentik for each event type.
+MAX_AUTH_LOGS = 200
+
+
 @router.get("/admin/auth-logs")
-async def get_auth_logs(limit: int = 50):
+async def get_auth_logs(limit: Annotated[int, Query(ge=1, le=MAX_AUTH_LOGS)] = 50):
     """Recent authentication events (login, failed login, logout, application
     authorisation) from Authentik's event log, newest first. ``total`` is how
-    many such events Authentik holds, not how many are returned."""
+    many such events Authentik holds, not how many are returned. ``limit`` is
+    1..MAX_AUTH_LOGS, else 422 (it was clamped)."""
     if not _token():
         raise unavailable(_NO_TOKEN)
-    limit = max(1, min(limit, 200))
 
     async def fetch(client, action):
         resp = await client.get(f"{AUTHENTIK_URL}/api/v3/events/events/", headers=_auth_headers(),

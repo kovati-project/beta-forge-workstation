@@ -15,6 +15,7 @@ try:
     from config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
 except ImportError:
     from ..config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
+from .env_number import env_number
 from .envfile import read_env
 from . import services as services_api
 
@@ -329,6 +330,10 @@ async def _get_qdrant_collections(partitions: List[Dict]) -> List[Dict]:
         raise _SourceDown("Qdrant request failed")
 
 
+def _postgres_port() -> int:
+    return env_number("POSTGRES_PORT", 5432, minimum=1, maximum=65535, integer=True)
+
+
 def _get_postgres_collections(partitions: List[Dict]) -> List[Dict]:
     if not _have_psycopg2:
         logger.warning("psycopg2 not installed: no Postgres databases to list")
@@ -336,7 +341,7 @@ def _get_postgres_collections(partitions: List[Dict]) -> List[Dict]:
     try:
         conn = psycopg2.connect(
             host=POSTGRES_HOST,
-            port=int(os.getenv("POSTGRES_PORT", "5432")),
+            port=_postgres_port(),
             user=os.getenv("POSTGRES_USER", "admin"),
             password=_credential("POSTGRES_PASSWORD", "POSTGRES_ADMIN_PASSWORD"),
             database="postgres",
@@ -543,7 +548,7 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
         try:
             conn = psycopg2.connect(
                 host=POSTGRES_HOST,
-                port=int(os.getenv("POSTGRES_PORT", "5432")),
+                port=_postgres_port(),
                 user=os.getenv("POSTGRES_USER", "admin"),
                 password=_credential("POSTGRES_PASSWORD", "POSTGRES_ADMIN_PASSWORD"),
                 database=name,
