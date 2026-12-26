@@ -1,9 +1,46 @@
 # TASK-060 — Validate Prometheus is scraping all targets successfully
 
+**Re-checked 2026-12-25 against main at `eb62b903`, from code only.** No host, docker or GPU
+was touched. "Fixed" means fixed in code (and covered by tests where named), not validated on
+the workstation. The current status is in the next section; everything from "Original
+findings" on is kept as history.
+
 **Issue:** #28
+
+## Current status (2026-12-25)
+
+Line numbers are `configs/prometheus/prometheus.yml` at `eb62b903` unless another file is
+named. The "Resolution" and "Alert rules" sections below were merged on 2026-10-11 without
+a PR (branch `fix/prometheus-scrape-targets`, commit `c86e8816`, and branch
+`fix/alert-rules-real-metrics`); the "Follow-up" section came to main in #106.
+
+| Item | Status | Fixed by | Code on main |
+|------|--------|----------|--------------|
+| 7 targets DOWN: scraped at `10.10.10.2` | Fixed in code; **needs a host check** | `c86e8816`, #106 | every job uses a container name and container port (comment 16-37, jobs 41-192); no `10.10.10.2` in `configs/` |
+| loadout-manager had no Prometheus endpoint; `host.docker.internal` failed | Fixed | #106 (commits `ffa7aaf3`, `aaa78c06`) | `loadout-manager/main.py` 2140 `GET /metrics`; scraped at `loadout-manager:8800` on `ai-workstation` (70-82), not through the host. Test: `test_prometheus_metrics.py` |
+| ollama, comfyui, open-webui serve no `/metrics` | Fixed (jobs removed) | #106 (commit `aaa78c06`) | 178-184; cadvisor covers their liveness. There is no Ollama service in `docker/compose.*.yml` any more |
+| `ServiceDown` firing for profile-gated vLLM jobs | Fixed | #106 (commit `aaa78c06`) | `configs/prometheus/alerts.yml` 256-257 `up{profile_gated!="true"}`; `ProfileServiceDown` 281-288. Test: `configs/prometheus/tests/alerts_test.yml` 229 on, CI job `promtool` |
+| `NVLinkErrors` needs a custom counters CSV | Fixed in code; **needs a host check** | #345 (#290) | `configs/dcgm/counters.csv` 54, mounted in `docker/compose.monitoring.yml` 127-132; rule `alerts.yml` 154-155 |
+| `GPUECCDoublebitError` needs a counters CSV | Fixed in code; **needs a host check** (ECC must be on on the card) | #345 (#290) | `counters.csv` 44; rule `alerts.yml` 106-113 |
+| `NetworkInterfaceDown` device regex unverified | **Still open**: still the guess `eth0\|eno1`, needs `ip -br link` on the host (#290, open) | - | `alerts.yml` 231-238 |
+| UFW note: allow the docker bridge to host port 8800 | Fixed; no longer applies | #106 | loadout-manager is scraped on the compose network, not on a host port |
+| Live result: always-on targets UP, only the active profile's gated jobs UP | **Needs a host check** | - | `node-metrics` now goes through the host gateway (`host.docker.internal:9100`, 57; #345), so `host-gateway` resolution is still a host question |
+
+Notes:
+
+- Profile-gated jobs now also include `vllm-embed`, the huihui bf16 and FP8 services
+  (117-176), all with `profile_gated` and `service` labels.
+
+---
+
+## Original findings (history)
+
+*Written before the fixes above; job lists, addresses and line numbers describe the code at
+that time.*
+
 **Result: FAIL** — 7 of 11 targets are DOWN. Every failure is the same root cause.
 
-## Evidence
+### Evidence
 
 `GET http://localhost:9091/api/v1/targets` — 11 active targets, **4 up / 7 down**:
 
@@ -17,7 +54,7 @@
 | vllm-pair-a | `http://10.10.10.2:8000/metrics` | context deadline exceeded |
 | vllm-pair-b | `http://10.10.10.2:8001/metrics` | context deadline exceeded |
 
-## Root cause
+### Root cause
 
 All seven point at `10.10.10.2`, which is not an address this host holds.
 `hostname -I` reports:
@@ -39,12 +76,12 @@ address — vllm-pair-a answers on `localhost:8000` (`/v1/models` returns
 `current-model`), Ollama on 11434, loadout-manager on 8800. This is purely an
 addressing fault, not a service outage.
 
-## Verdict
+### Verdict
 
 Fails. Blocked on #51 / #32 — replacing the hardcoded `10.10.10.2` with a
 resolvable name fixes all seven at once.
 
-## Resolution
+### Resolution
 
 Branch `fix/prometheus-scrape-targets` (not yet deployed to the workstation).
 
@@ -86,7 +123,7 @@ upstream behaviour, not probed on the live containers). Verify with
 docker/compose.monitoring.yml up -d prometheus` and a Prometheus config reload.
 If UFW is later enabled (TASK-071), allow docker bridge to host port 8800 or the
 loadout-manager scrape will time out.
-## Alert rules
+### Alert rules
 
 Follow-up audit of `configs/prometheus/alerts.yml` against what is actually
 scraped. Several rules referenced metrics nothing in this estate emits, so they
@@ -114,7 +151,7 @@ expected to be down. `NetworkInterfaceDown`'s device regex is unverified (needs
 `ip -br link` on the host, and node-exporter is not on the host network
 namespace). Unit tests: `configs/prometheus/tests/alerts_test.yml`.
 
-## Follow-up: no permanently-down targets (#28)
+### Follow-up: no permanently-down targets (#28)
 
 Branch `fix/prometheus-targets-noise`. Live check after the address fix showed
 six `ServiceDown` alerts firing permanently: loadout-manager (DNS for

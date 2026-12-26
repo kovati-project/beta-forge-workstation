@@ -31,28 +31,28 @@ echo "Automated checks:"
 echo ""
 
 # 1. MinIO API responding
-if curl -sf http://localhost:9000/minio/health/live > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9000/minio/health/live > /dev/null 2>&1; then
     check_pass "MinIO API responding on :9000"
 else
     check_fail "MinIO API not responding on :9000"
 fi
 
 # 2. MinIO console responding
-if curl -sf http://localhost:9001 > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9001 > /dev/null 2>&1; then
     check_pass "MinIO Console responding on :9001"
 else
     check_warn "MinIO Console not responding (takes time to initialize)"
 fi
 
 # 3. Qdrant REST API responding
-if curl -sf http://localhost:6333/collections > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:6333/collections > /dev/null 2>&1; then
     check_pass "Qdrant REST API responding on :6333"
 else
     check_fail "Qdrant REST API not responding on :6333"
 fi
 
 # 4. Qdrant health check
-if curl -sf http://localhost:6333/health > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:6333/health > /dev/null 2>&1; then
     check_pass "Qdrant health check passing"
 else
     check_warn "Qdrant health check not available"
@@ -66,7 +66,7 @@ else
 fi
 
 # 6. Langfuse responding
-if curl -sf http://localhost:3002 > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:3002 > /dev/null 2>&1; then
     check_pass "Langfuse responding on :3002"
 else
     check_warn "Langfuse not responding (might still be initializing)"

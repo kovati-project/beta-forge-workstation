@@ -1,5 +1,44 @@
 # TASK-121 / TASK-122 / TASK-123 — backup script, NVLink validation, backup→restore
 
+**Re-checked 2026-12-25 against main at `eb62b903`, from code only.** No host, docker or GPU
+was touched. "Fixed" means fixed in code (and covered by tests where named), not validated on
+the workstation. The current status is in the next section; everything from "Original findings"
+on is kept as history.
+
+## Current status (2026-12-25)
+
+`backup.sh` hardening was commit `4739f34b` (merged to main without a PR as `e98b0144`, 2026-10-11), then #89.
+
+| Item | Status | Fixed by | Code on main |
+|------|--------|----------|--------------|
+| TASK-121 defects 1-2: volume names, three "volumes" that are bind mounts or another volume | Fixed in code; **needs a host check** | `4739f34b`, #146, #418 | `resolve_volume`; bind dirs from 543; `test-backup.sh` (CI). On the host every nightly run up to 2026-12-25 failed on stale `label-studio` volumes, fixed by #418 but not yet deployed (#45) |
+| Defect 3: no `pg_dump` | Fixed | `4739f34b`, #146 | `backup_postgres` (`pg_dumpall`); Dify dump `scripts/backup.sh` 575 |
+| Defects 4-10: abort on first failure, cwd-relative configs, retention, exit codes, manifest order, stderr, free space and archive check | Fixed | `4739f34b`, #89 | `scripts/backup.sh` 144-147 (free space), 256 (`gzip -t`); `scripts/tests/test-backup.sh` (CI) |
+| Defect 11: umask, `configs/authentik/.env` in the configs archive | Fixed | `4739f34b` | `scripts/backup.sh` 133 (`umask 077`), 608 (`--exclude=.env`). `docker/.env` is now backed up on purpose as `docker-env`, mode 600 (614-615), and not mirrored to MinIO (698) |
+| Defect 12: cron hint with `$HOME/ai-workstation` | Fixed | `4739f34b` | `scripts/backup.sh` 795-797 (systemd timer, cron line from the script's path) |
+| Defect 13a: `find \| tar -T -` without `--null` | Fixed | - | `scripts/backup.sh` 638 (`-print0`, `--null`) |
+| Defect 13b: `/data/configs` is created nowhere | **Still open** (no issue) | - | `scripts/backup.sh` 628 still reads it; skipped on every host run (#45, 2026-12-25) |
+| Not backed up: `dify-*`, `invokeai-db`, `comfyui-custom-nodes`, `alertmanager-data`, `docker/.env` | Fixed | #146, #418 | `scripts/backup.sh` 541, 569-575, 590, 593, 614 |
+| Not backed up: `caddy-config` volume, `/data/notebooks`, `/data/datasets` | **Still open** (no issue) | - | none of them in `scripts/backup.sh` (Caddy's `/data/caddy` is, 550) |
+| `plan/steps/14-operations-runbook.md` shows the old script and `~/ai-workstation` | Fixed (marked historical) | #601 | the note at the top links the current scripts; the old text is kept |
+| A real backup run on the host | **Needs a host check** | - | #45 (open, `blocked:deploy`) |
+| TASK-122 defects 1-4: threshold, sync, GiB, GPU and peer checks | Fixed | `4739f34b` | `scripts/deploy-phase02.sh` 299 (`NVLINK_MIN_GBPS`, default 35), 308 (per-device sync), 319, 327. Measured on the host 2026-11-14: 52.7-52.8 GB/s per direction (#46, closed) |
+| `verify-drivers.sh` checks [5] and [6], silent `topo -m` exit | Fixed | #89 | `configs/drivers/verify-drivers.sh` 101, 119, 147; `scripts/tests/test-verify-drivers.sh` (19 passed for this re-check). `nvlink -s` format confirmed on the host (#46) |
+| The NVLink script exists only as a heredoc | **Still open** (no issue) | - | `scripts/deploy-phase02.sh` 282 copies `configs/drivers/validate-nvlink.py` if present, which is not in the repo; else the heredoc (284). Suggested on #46 |
+| `plan/steps/02-host-baseline.md` still says `>100 GB/s` | Fixed | #601 | says 35 GB/s, and 56.25 GB/s per direction for one bridge (182, 211) |
+| TASK-123 findings 1, 2, 4, 5: routes, fabricated history, broken stop, unsafe restore | Fixed (restore removed) | #73 (`fb3175ec`) | `POST /api/backup/restore/{id}` answers 501 and points to the MANIFEST steps (`loadout-manager/api/backup.py` 392-397 at `03746f0f`); history is read from the run directories (`_runs` 142) |
+| Finding 3: backup ran inside the container | Fixed | #73 | runs `scripts/backup.sh` in a helper container with host paths (`backup.py` 226-230) |
+| Finding 6: two incompatible backup formats | Fixed | #73, #167 | one format (`backup.sh`); the MANIFEST restore steps round-trip a volume in `scripts/tests/test-backup-restore-cycle.sh` (CI job `backup-restore-cycle`) |
+| Finding 7: destructive endpoints unauthenticated on the LAN | **Still open** (by decision) for backup run and delete | #108 (opt-in auth), #73 (no restore) | CSRF and explicit CORS origins are always on (`loadout-manager/main.py` 79); `LOADOUT_REQUIRE_AUTH` still defaults to off (`docs/security-api-access.md` 19) and 8800 is published (`docker/compose.loadout.yml` 16) |
+| The manual restore cycle on the host | **Needs a host check** | - | #59 (open, `blocked:deploy`) |
+
+---
+
+## Original findings (history)
+
+Written before the re-check above. Line numbers, ports, images and "defect" wording describe
+the code and the host at that time.
+
 **Issues:** #45 (TASK-121), #46 (TASK-122), #59 (TASK-123)
 **Result: NOT RUN ON THE HOST — repo-side review plus sandboxed dry runs only.**
 Review found the backup script would have exited 0 and printed "Backup Complete" on the
@@ -13,7 +52,7 @@ fixes are unverified against the real host and are not deployed.
 > `nvidia-smi` / `torch` and **synthetic** fixtures. Shims encode my understanding of those
 > tools; they are not the tools. Real-host validation is still owed (see "Not covered").
 
-## Scripts under review
+### Scripts under review
 
 | Task | Script | Note |
 | --- | --- | --- |
@@ -25,9 +64,9 @@ fixes are unverified against the real host and are not deployed.
 There is no `scripts/restore.sh`. Restore is documented only as text inside the generated
 `MANIFEST.txt`, plus the API endpoint.
 
-## TASK-121 — `scripts/backup.sh`
+### TASK-121 — `scripts/backup.sh`
 
-### Defects found
+#### Defects found
 
 | # | Defect (original `backup.sh`) | Severity |
 | --- | --- | --- |
@@ -50,7 +89,7 @@ obtainable; if the host was ever started under the old `docker` project (see
 `migrate-network.sh`) the real names may be `docker_<name>`. The fix resolves by suffix
 rather than hardcoding a prefix for that reason.
 
-### What changed
+#### What changed
 
 - `DATA_ROOT` (default `/data`) and `REPO_ROOT` (from `BASH_SOURCE`, same idiom as
   `deploy-*.sh`) replace hardcoded `/data` and `./configs`. `BACKUP_ROOT` default is unchanged in effect.
@@ -74,7 +113,7 @@ rather than hardcoding a prefix for that reason.
 
 Exit codes: 0 ok, 1 backup/verification failure, 2 usage or prerequisite.
 
-### Sandbox evidence
+#### Sandbox evidence
 
 `bash -n` clean. `shellcheck 0.11` (via the `shellcheck-py` wheel): two SC2012 *info* notes
 (`ls | awk`/`ls | wc`, both pre-existing style); nothing else. Scripts were run from an
@@ -98,15 +137,15 @@ unrelated cwd against fixture volumes named as the compose files would name them
 | Retention (old `2020…` run dir, old non-run dir, recent run dir) | removes any old dir | removes only the old run dir |
 | `configs` mode, cwd ≠ repo | `./configs` skipped | resolved from script path |
 
-## TASK-122 — NVLink validation
+### TASK-122 — NVLink validation
 
-### Topology the script must match
+#### Topology the script must match
 
 From `docs/validation/TASK-014-nvlink-topology-display.md` (captured on the host): `NV4`
 between GPU0↔GPU3 (Bridge A) and GPU1↔GPU2 (Bridge B), PHB/NODE elsewhere. The script's
 `NVLINK_PAIRS` (0,3)(3,0)(1,2)(2,1) and `PCIE_PAIRS` (0,1)(1,0)(2,3)(3,2) match that.
 
-### Defects in the embedded `validate-nvlink.py`
+#### Defects in the embedded `validate-nvlink.py`
 
 1. **Threshold is physically unreachable.** The repo's own spec (`plan/PROJECT_PLAN.md:51-52`,
    `plan/UI/Steps/00-master-spec.md:88-89`) gives each bridge 4 × 14.062 = **56.25 GB/s per
@@ -123,7 +162,7 @@ between GPU0↔GPU3 (Bridge A) and GPU1↔GPU2 (Bridge B), PHB/NODE elsewhere. T
    CUDA OOM when a loadout still holds the GPUs; every failure exited 1, indistinguishable from
    "bridge slow".
 
-### What changed (in `scripts/deploy-phase02.sh`, heredoc and the final echo line only)
+#### What changed (in `scripts/deploy-phase02.sh`, heredoc and the final echo line only)
 
 Per-device sync on both `a` and `b`; decimal GB; threshold `NVLINK_MIN_GBPS` default **35**
 (above PCIe 4.0 x16 peer copies at ~25-31 GB/s, below healthy NVLink ~45-55); GPU-count and
@@ -132,7 +171,7 @@ The `35` is derived from the spec, **not measured** — the first real run shoul
 the number tuned. The closing echo line was updated so it no longer promises `> 100 GB/s`.
 `plan/steps/02-host-baseline.md:291` and issue #46 still say `>100`; I did not touch plan docs.
 
-### Sandbox evidence (synthetic `torch` model)
+#### Sandbox evidence (synthetic `torch` model)
 
 A small fake `torch` models async cross-device `copy_` on the source stream and per-device
 `synchronize`. It is my model of PyTorch semantics, not PyTorch.
@@ -146,7 +185,7 @@ A small fake `torch` models async cross-device `copy_` on the source stream and 
 | 2 GPUs visible | not run | message, exit 2 |
 | OOM on allocation | not run | message, exit 2 |
 
-### `verify-drivers.sh` (reviewed, not edited)
+#### `verify-drivers.sh` (reviewed, not edited)
 
 Run against a shim `nvidia-smi` whose `topo -m` body is the matrix captured in TASK-014 and
 whose `nvlink --status` output follows my recollection of driver 5xx (`Link N: 14.062 GB/s` /
@@ -171,8 +210,11 @@ I left this file alone because it is outside `scripts/`; it needs a follow-up ed
 > `backup.sh` gaps (no usage text, swallowed `docker info`/`gzip -t` errors, no manifest on an
 > unexpected abort, MinIO failure missing from the manifest, `models` mode archiving every
 > model twice) are fixed there too, covered by `scripts/tests/test-backup.sh`.
+>
+> **Later:** the `deploy-phase02.sh` Step 3 count moved to `scripts/check-nvlink.sh` (same
+> parse), covered by `scripts/tests/test-check-nvlink.sh`.
 
-## TASK-123 — backup→restore via API (read-only review of `loadout-manager/api/backup.py`)
+### TASK-123 — backup→restore via API (read-only review of `loadout-manager/api/backup.py`)
 
 Cycle not executed. Code-reading findings:
 
@@ -210,7 +252,7 @@ Cycle not executed. Code-reading findings:
 
 I did not modify the API (read-only per instructions); these should become separate issues.
 
-## Not covered
+### Not covered
 
 - Any execution against the real host: real volume names, real Docker/Compose behaviour,
   `pg_dumpall` against the real Postgres roles, `alpine` image availability, bind-mount
@@ -233,7 +275,7 @@ I did not modify the API (read-only per instructions); these should become separ
 - `plan/steps/14-operations-runbook.md` still shows the old naive script and `~/ai-workstation`
   paths; not edited.
 
-## Verdict
+### Verdict
 
 - **TASK-121:** not validated on the host. The script as committed would have silently backed up
   nothing from Docker volumes while exiting 0. Fixed in-repo and exercised in a sandbox; re-run

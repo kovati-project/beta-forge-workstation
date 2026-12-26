@@ -54,10 +54,10 @@ export const deleteAssistantConfig = (name) => call(configUrl(name), { method: '
 
 export const activateAssistantConfig = (name) => call(`${configUrl(name)}/activate`, { method: 'POST' });
 
-// Try a saved config with the form's unsaved fields laid over it (name null = the
-// active one, or a config that does not exist yet). Saves nothing.
+// Try the form's unsaved fields as Save would store them in config `name`, or, with
+// name null, as Create would store a new one (no saved key). Saves nothing.
 export const testAssistantConfig = (name, cfg) =>
-  call(name ? `${configUrl(name)}/test` : '/api/assistant/test',
+  call(name ? `${configUrl(name)}/test` : '/api/assistant/configs/test',
     { method: 'POST', body: JSON.stringify(cfg || {}) });
 
 export const discoverAssistantServers = () => call('/api/assistant/discover');

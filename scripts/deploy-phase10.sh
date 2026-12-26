@@ -22,8 +22,8 @@ echo ""
 
 # Verify Phase 06 (Loadout Manager) is running
 echo "Checking Phase 06 (Loadout Manager)..."
-if ! curl -sf http://localhost:8800/health > /dev/null 2>&1; then
-    echo "WARNING: Loadout Manager not running on :8800"
+if ! curl -sf --max-time 10 http://localhost:8800/health > /dev/null 2>&1; then
+    echo "WARNING: Loadout Manager not answering on :8800"
     echo "Monitoring will work but GPU orchestrator metrics unavailable"
 fi
 echo ""
@@ -81,34 +81,34 @@ echo ""
 echo "Verifying services..."
 FAILED=0
 
-if curl -sf http://localhost:9091/-/healthy > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9091/-/healthy > /dev/null 2>&1; then
     echo "✓ Prometheus running on :9091"
 else
     echo "✗ Prometheus not responding"
     FAILED=1
 fi
 
-if curl -sf http://localhost:3001/api/health > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:3001/api/health > /dev/null 2>&1; then
     echo "✓ Grafana running on :3001"
 else
     echo "⊘ Grafana initializing (might take a moment)"
 fi
 
-if curl -sf http://localhost:9400/metrics > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9400/metrics > /dev/null 2>&1; then
     echo "✓ DCGM Exporter running on :9400"
 else
     echo "⊘ DCGM Exporter not responding (check: docker logs dcgm-exporter)"
     echo "  Common fix: nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker"
 fi
 
-if curl -sf http://localhost:9100/metrics > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9100/metrics > /dev/null 2>&1; then
     echo "✓ Node Exporter running on :9100"
 else
     echo "✗ Node Exporter not responding"
     FAILED=1
 fi
 
-if curl -sf http://localhost:8989/api/v1.3/machine > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:8989/api/v1.3/machine > /dev/null 2>&1; then
     echo "✓ cAdvisor running on :8989"
 else
     echo "⊘ cAdvisor initializing"

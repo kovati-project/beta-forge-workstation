@@ -4,8 +4,11 @@ import { ServiceGroup } from '../components/ServiceGroup';
 import { ServicesNotice } from '../components/ServicesNotice';
 import { LiveStatus } from '../components/LiveStatus';
 import { displayGroups } from '../utils/serviceRegistry';
-import { apiError, busyText } from '../utils/apiErrors';
-import { withService } from '../utils/serviceActions';
+import { apiError, busyText, isBusyRefusal } from '../utils/apiErrors';
+import { TOOLS_RESTART, runPageAction, withService } from '../utils/serviceActions';
+import { operationsAPI } from '../utils/operationsAPI';
+import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
+import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { PageHeader } from '../components/PageHeader';
 import './Tools.css';
 
@@ -15,6 +18,46 @@ export function Tools() {
   // never throws: a failed poll keeps the list and records why.
   const { state, refreshServices, serviceActionStarted, serviceActionEnded } = useApp();
   const [error, setError] = useState(null);  // { text, busy }
+  // Restart outcomes, oldest first: { id, name, tone: 'ok' | 'warn' | 'fail', text,
+  // alert }. One per service (its latest), so a restart of one service never hides
+  // how another went, also when several finished while the page was not shown.
+  const [restarts, setRestarts] = useState([]);
+  // The status region for the outcomes is there before them (useLiveRegionReady).
+  const announce = useLiveRegionReady();
+
+  // Restarts run outside the page (utils/serviceActions.js): one still running
+  // when the page is left is shown here when it comes back.
+  usePageActions(TOOLS_RESTART, async (outcome, late) => {
+    const { id, name, value: r, error: failure } = outcome;
+    let tone = 'ok';
+    let text;
+    if (!failure) {
+      // note: a database container is restarted, not recreated
+      text = [`${name} restarted (${r.current_status}).`, r.note].filter(Boolean).join(' ');
+    } else if (isBusyRefusal(failure)) {
+      tone = 'warn';
+      text = busyText(failure, name);
+    } else {
+      tone = 'fail';
+      text = `Error restarting ${name}: ${failure.message}`;
+    }
+    // A failure the user's click delivered is an alert (as useDeliveredFailure
+    // decides it); one that finished while the page was not shown is page content.
+    const entry = { id, name, tone, text: text + lateNote(outcome, late), alert: tone === 'fail' && !late };
+    setRestarts((prev) => [...prev.filter((e) => e.name !== name), entry]);
+    // Show what the server says now, whether or not the restart worked.
+    await refreshServices();
+  });
+
+  // `container` is what restart-service resolves unambiguously (GET /api/services).
+  // Only this service's earlier outcome is dropped; the others stay.
+  const handleRestartService = useCallback(async (serviceName, container) => {
+    setRestarts((prev) => prev.filter((e) => e.name !== serviceName));
+    await runPageAction(TOOLS_RESTART, serviceName,
+      (onProgress, signal) => operationsAPI.restartService(container, onProgress, signal));
+  }, []);
+
+  const dismissRestart = (id) => setRestarts((prev) => prev.filter((e) => e.id !== id));
 
   const handleToggleService = useCallback(
     (serviceName, shouldStart) => withService(serviceName, async (send) => {
@@ -56,9 +99,12 @@ export function Tools() {
       <PageHeader title="Tools" hidden />
       <div className="tools-header">
         <span className="tools-title">Service Catalog</span>
-        <span className="tools-subtitle">
-          {groups.length} groups · {totalServices} services
-        </span>
+        {/* No count of a list that has not been read. */}
+        {state.servicesLoaded && (
+          <span className="tools-subtitle">
+            {groups.length} groups · {totalServices} services
+          </span>
+        )}
       </div>
 
       <ServicesNotice className="tools-notice" />
@@ -70,6 +116,25 @@ export function Tools() {
           <button onClick={() => setError(null)} aria-label="Dismiss error">×</button>
         </div>
       )}
+      {/* Restart failures first, each an alert when the user's click brought it. */}
+      {restarts.filter((r) => r.tone === 'fail').map(({ id, name, text, alert }) => (
+        <div key={id} className="tools-error" role={alert ? 'alert' : undefined}>
+          <span className="error-icon" aria-hidden="true">⚠</span>
+          <span className="error-message">{text}</span>
+          <button onClick={() => dismissRestart(id)} aria-label={`Dismiss the ${name} restart error`}>×</button>
+        </div>
+      ))}
+      {/* The others in one status region that is not atomic: only the one just
+          added is read. */}
+      <div role="status" aria-atomic="false" className="tools-restart-outcomes">
+        {announce && restarts.filter((r) => r.tone !== 'fail').map(({ id, name, tone, text }) => (
+          <div key={id} className={tone === 'warn' ? 'tools-busy' : 'tools-ok'}>
+            {tone === 'warn' && <span className="error-icon" aria-hidden="true">⚠</span>}
+            <span className="restart-message">{text}</span>
+            <button onClick={() => dismissRestart(id)} aria-label={`Dismiss the ${name} restart notice`}>×</button>
+          </div>
+        ))}
+      </div>
       <LiveStatus className="tools-busy">
         {error?.busy && (
           <>
@@ -86,6 +151,7 @@ export function Tools() {
             key={group.name}
             group={group}
             onToggleService={handleToggleService}
+            onRestartService={handleRestartService}
           />
         ))}
       </div>

@@ -23,7 +23,7 @@ KOHYA_KEYS = {
     "pretrained_model_name_or_path", "v_parameterization", "train_data_dir", "resolution",
     "train_batch_size", "enable_bucket", "output_dir", "output_name", "save_every_n_epochs",
     "max_train_epochs", "learning_rate", "lr_scheduler", "optimizer_type", "mixed_precision",
-    "gradient_checkpointing", "network_module", "network_dim", "network_alpha", "log_with",
+    "gradient_checkpointing", "sdpa", "network_module", "network_dim", "network_alpha", "log_with",
     "logging_dir",
 }
 # axolotl d356740f (2024-11-10): utils/config/models/input/v0_4_1 (model_type is an alias there)
@@ -31,7 +31,7 @@ AXOLOTL_KEYS = {
     "base_model", "model_type", "tokenizer_type", "adapter", "load_in_4bit", "bf16", "tf32",
     "fsdp", "fsdp_config", "gradient_checkpointing", "gradient_checkpointing_kwargs",
     "datasets", "dataset_prepared_path", "val_set_size", "output_dir", "sequence_len",
-    "sample_packing", "micro_batch_size", "gradient_accumulation_steps", "num_epochs",
+    "sample_packing", "flash_attention", "micro_batch_size", "gradient_accumulation_steps", "num_epochs",
     "max_steps", "learning_rate", "lr_scheduler", "warmup_ratio", "optimizer", "lora_r",
     "lora_alpha", "lora_dropout", "lora_target_modules", "saves_per_epoch", "logging_steps",
 }
@@ -62,6 +62,7 @@ def test_kohya_settings_are_known_and_a_network_is_chosen():
     config = _kohya()
     assert set(config) <= KOHYA_KEYS
     assert config["network_module"] == "networks.lora"      # no default: training fails without it
+    assert config["sdpa"] is True                           # default: no memory-saving attention
 
 
 def test_kohya_paths_and_the_config_itself_are_mounted():
@@ -82,6 +83,14 @@ def test_axolotl_settings_are_known_and_checkpointing_is_on(path):
     config = _axolotl(path)
     assert set(config) <= AXOLOTL_KEYS
     assert config["gradient_checkpointing"] is True
+
+
+@pytest.mark.parametrize("path", AXOLOTL, ids=lambda p: p.name)
+def test_packed_samples_do_not_attend_to_each_other(path):
+    # axolotl d356740f keeps packed samples apart only with flash_attention (utils/models.py,
+    # patch_for_multipack); otherwise it logs a warning and trains anyway.
+    config = _axolotl(path)
+    assert not config.get("sample_packing") or config.get("flash_attention") is True
 
 
 @pytest.mark.parametrize("path", AXOLOTL, ids=lambda p: p.name)

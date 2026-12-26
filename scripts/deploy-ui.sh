@@ -17,6 +17,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # output_has, loadout_read_state
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"       # wait_for_url (#291)
 export REPO_ROOT
 UI_DIR="$REPO_ROOT/ui"
 LM_DIR="$REPO_ROOT/loadout-manager"
@@ -174,21 +176,16 @@ if $BUILD_DOCKER; then
 
   # ── Step 6: Health check ─────────────────────────────────────────────────
   step "Waiting for health check"
-  ATTEMPTS=0
-  MAX=20
-  until curl -sf "http://localhost:$PORT/health" >/dev/null 2>&1; do
-    ATTEMPTS=$((ATTEMPTS + 1))
-    if [[ $ATTEMPTS -ge $MAX ]]; then
-      echo ""
-      echo "  ✗ Health check failed after ${MAX} attempts"
-      echo "  Logs:"
-      docker compose -f "$COMPOSE_FILE" logs --tail=30 "$SERVICE_NAME"
-      exit 1
-    fi
-    printf "."
-    sleep 2
-  done
-  echo ""
+  # wait_for_url counts the time the probes take, so a hung port does not stretch the limit
+  HEALTH_WAIT=40
+  echo "  Waiting for /health (up to ${HEALTH_WAIT}s)..."
+  if ! wait_for_url "http://localhost:$PORT/health" "$HEALTH_WAIT" 2; then
+    echo ""
+    echo "  ✗ Health check failed after ${HEALTH_WAIT}s"
+    echo "  Logs:"
+    docker compose -f "$COMPOSE_FILE" logs --tail=30 "$SERVICE_NAME"
+    exit 1
+  fi
   ok "Service is healthy"
 fi
 

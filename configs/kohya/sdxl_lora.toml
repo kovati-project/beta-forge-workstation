@@ -26,6 +26,8 @@ lr_scheduler = "cosine_with_restarts"
 optimizer_type = "AdamW8bit"
 mixed_precision = "bf16"
 gradient_checkpointing = true
+# PyTorch's memory-saving attention. sd-scripts uses none unless one is chosen.
+sdpa = true
 network_module = "networks.lora"
 network_dim = 32
 network_alpha = 16

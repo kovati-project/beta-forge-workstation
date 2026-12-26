@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useApp } from '../context/useApp';
 import { errorDetail } from '../utils/apiErrors';
+import { SLOW_POLL_TIMEOUT_MS } from '../utils/poll';
 import { usePoll } from './usePoll';
 
 export const SERVICES_POLL_MS = 10000;
@@ -12,9 +13,9 @@ export const SERVICES_POLL_MS = 10000;
 export function useServices() {
   const { setServices, setServicesError, registerServicesRefresh } = useApp();
 
-  const refresh = usePoll(async ({ active }) => {
+  const refresh = usePoll(async ({ active, signal }) => {
     try {
-      const response = await fetch('/api/services');
+      const response = await fetch('/api/services', { signal });
       if (!active()) return;
       if (response.ok) {
         const data = await response.json();
@@ -28,7 +29,7 @@ export function useServices() {
       console.error('Failed to fetch services:', error);
       setServicesError(error.message || 'GET /api/services failed');
     }
-  }, SERVICES_POLL_MS);
+  }, SERVICES_POLL_MS, { timeoutMs: SLOW_POLL_TIMEOUT_MS }); // one Docker inspect per service
 
   useEffect(() => registerServicesRefresh(refresh), [registerServicesRefresh, refresh]);
 }

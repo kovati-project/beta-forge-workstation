@@ -10,6 +10,8 @@ export REPO_ROOT
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-network.sh
 source "$REPO_ROOT/scripts/lib/loadout-network.sh"
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
 LM_DIR="$REPO_ROOT/loadout-manager"
 
 echo "=== Phase 06: Loadout Manager Deploy ==="
@@ -68,10 +70,8 @@ ensure_workstation_network
 docker compose -f "$REPO_ROOT/docker/compose.loadout.yml" up -d
 echo "  Waiting for /health (up to 60s)..."
 healthy=false
-for _ in $(seq 1 30); do
-    if curl -sf http://localhost:8800/health &>/dev/null; then healthy=true; break; fi
-    sleep 2
-done
+# wait_for_url counts the time the probes take, so a hung port does not stretch the 60s
+wait_for_url http://localhost:8800/health 60 2 && healthy=true
 
 if $healthy; then
     echo "  ✓ Loadout Manager running at http://${WORKSTATION_HOST}:8800"
@@ -79,7 +79,7 @@ else
     echo "  ✗ Not responding after 60s — check: docker logs loadout-manager"
     exit 1
 fi
-if grep -q '<div id="root">' <<< "$(curl -sf http://localhost:8800/ 2>/dev/null || true)"; then
+if grep -q '<div id="root">' <<< "$(curl -sf --max-time 10 http://localhost:8800/ 2>/dev/null || true)"; then
     echo "  ✓ UI served at http://${WORKSTATION_HOST}:8800/"
 else
     echo "  ⚠ /health answers but / does not serve the UI — check: docker logs loadout-manager"
@@ -89,7 +89,9 @@ echo ""
 echo "=== Deploy complete ==="
 echo ""
 echo "Available profiles:"
-curl -s http://localhost:8800/loadouts | jq -r '.[] | .description' | sed 's/^/  - /'
+# only a listing: the deploy has succeeded, so a failure here must not fail it
+curl -s --max-time 10 http://localhost:8800/loadouts | jq -r '.[] | .description' | sed 's/^/  - /' \
+    || echo "  (could not list them: GET /loadouts on :8800 failed)"
 echo ""
 echo "Test activation (example):"
 echo "  curl -X POST http://localhost:8800/activate/inference-4gpu"
