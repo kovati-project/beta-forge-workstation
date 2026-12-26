@@ -30,24 +30,16 @@ function formatTimestamp(ts) {
   return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
-function getTagVariant(eventType) {
-  switch (eventType) {
-    case 'SWITCH':
-      return 'cyan';
-    case 'BACKUP':
-      return 'green';
-    case 'TRAIN':
-      return 'amber';
-    case 'UPDATE':
-      return 'green';
-    case 'RESTART':
-      return 'gray';
-    case 'ERROR':
-      return 'red';
-    default:
-      return 'gray';
-  }
-}
+// Tag colour of each event type the Loadout Manager logs (log_event in
+// loadout-manager/); test_ui_activity_types.py checks that none is missing. A
+// type not listed (an old one in a saved log) is gray.
+const TYPE_VARIANTS = {
+  alert: 'amber',
+  alert_notify: 'amber',
+  loadout: 'cyan',
+  model: 'purple',
+  service: 'amber',
+};
 
 export function ActivityFeed() {
   const { activity, error } = useActivity();
@@ -69,7 +61,7 @@ export function ActivityFeed() {
               <div className="activity-timestamp">
                 {formatTimestamp(event.ts)}
               </div>
-              <Tag variant={getTagVariant(event.type)}>
+              <Tag variant={TYPE_VARIANTS[event.type]}>
                 {event.type}
               </Tag>
               <div className="activity-detail">

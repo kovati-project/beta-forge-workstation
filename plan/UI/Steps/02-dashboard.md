@@ -77,12 +77,12 @@ Four equal-width cards, one per GPU. Source: `GET /status` every 3s.
 └──────────────────────────────┘
 ```
 
-**[Built]** `ui/src/components/GpuCard.jsx` (the GPU name is the fixed string "RTX A5500"; VRAM is labelled GiB)
+**[Built]** `ui/src/components/GpuCard.jsx` (VRAM is labelled GiB)
 
 **Fields:**
 - **NVLink badge** (top-right): `BRIDGE A` or `BRIDGE B` — from `nvlink_bridge` field in `/status` response. 8px, letter-spacing .5px, border `--border2` **[Built]**
 - **GPU label**: `GPU {index} · bus {bus_id}` — 10px, `--text3` **[Built]**
-- **GPU name**: `RTX A5500` — 11px, font-weight 500, `--text` **[Built]** fixed text, not read from the GPU
+- **GPU name**: `RTX A5500` — 11px, font-weight 500, `--text` **[Built]** the `name` of the GPU in `/status` (from NVML) without its `NVIDIA ` prefix, or "Unknown GPU model" when it could not be read
 - **VRAM bar**: `VBar` component, pct = `vram_used_gb / vram_total_gb * 100`. Label: `{used} / {total} GB` right-aligned **[Built]**
 - **Utilization bar**: `VBar` component, pct = `utilization_pct` **[Built]**
 - **Temperature**: No bar. Color: green <60°C, amber 60–75°C, red >75°C **[Changed]** green under 60 °C, plain text from 60 to 75 °C, amber above 75 °C, red above 85 °C (`ui/src/components/GpuCard.jsx`)

@@ -11,6 +11,7 @@
     "value"
    ],
    "require_auth": "value",
+   "require_auth_source": "value",
    "trusted_proxies": [
     "value"
    ],
@@ -283,6 +284,7 @@
     "bus_id": "value",
     "claimed_by_profile": "value",
     "index": "value",
+    "name": "value",
     "nvlink_bridge": "value",
     "power_w": "value",
     "service_type": "value",

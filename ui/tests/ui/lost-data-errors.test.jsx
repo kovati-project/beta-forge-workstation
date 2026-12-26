@@ -102,7 +102,7 @@ describe('a poll that fails and then works', () => {
 
     failing = false;
     await nextPoll(api, 30000);
-    expect(feed()).toMatch(/Activated 'inference-4gpu'/);
+    expect(feed()).toMatch(/switch to 'inference-4gpu'/);
     expect(feed()).not.toMatch(/API unreachable/);
   });
 
