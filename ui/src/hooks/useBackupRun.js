@@ -20,14 +20,17 @@ export function useRunOnScreen(shown) {
   }, [shown]);
 }
 
-// Remembers across a reload of this tab that its user started the running backup:
-// the page that follows it afterwards then speaks for it. Storage can throw
-// (blocked, full), and a backup must run all the same.
+// Remembers across a reload of this tab which run its user started, by the job's
+// start time: the page that follows that run afterwards then speaks for it. Storage
+// can throw (blocked, full), and a backup must run all the same.
 const STARTED_KEY = 'backup_started';
-const startedHere = {
-  get: () => { try { return sessionStorage.getItem(STARTED_KEY) !== null; } catch { return false; } },
-  set: () => { try { sessionStorage.setItem(STARTED_KEY, '1'); } catch { /* no notice after a reload */ } },
-  clear: () => { try { sessionStorage.removeItem(STARTED_KEY); } catch { /* it was never set */ } },
+const rememberRun = async () => {
+  const job = await getBackupJob();
+  if (job?.status !== 'running' || !job.started) return;
+  try { sessionStorage.setItem(STARTED_KEY, job.started); } catch { /* no notice after a reload */ }
+};
+const isRemembered = (job) => {
+  try { return Boolean(job.started) && sessionStorage.getItem(STARTED_KEY) === job.started; } catch { return false; }
 };
 let spokenFor = false; // one page at a time says how the user's run ended
 
@@ -45,26 +48,22 @@ export function useBackupRun({ onFinished } = {}) {
   const alive = useRef(true);
   const { confirm, notifyIfGone } = useDialogs();
 
+  // `attach`: the job on the server to follow, instead of starting one.
   const go = useCallback(async (attach) => {
     if (busy.current) return;
     busy.current = true;
-    const speaks = !attach || (startedHere.get() && !spokenFor);
+    const speaks = !attach || (isRemembered(attach) && !spokenFor);
     if (speaks) spokenFor = true;
     setRunning(true);
     setLines([]);
     setNotice(null);
     const result = await runBackup({
-      attach,
-      onLine: (line) => {
-        if (!attach) startedHere.set(); // a refused start sends no line
-        if (alive.current) setLines((prev) => [...prev, line]);
-      },
+      attach: Boolean(attach),
+      onStarted: rememberRun,
+      onLine: (line) => { if (alive.current) setLines((prev) => [...prev, line]); },
     });
     busy.current = false;
-    if (speaks) {
-      spokenFor = false;
-      if (!result.notice?.unknown) startedHere.clear();
-    }
+    if (speaks) spokenFor = false;
     if (!alive.current) {
       // null: the server's result line says neither way (backupRun.js).
       const { tone, text, items = [] } = result.notice || {};
@@ -82,14 +81,13 @@ export function useBackupRun({ onFinished } = {}) {
   const start = useCallback(async () => {
     if (busy.current) return;
     if (!(await confirm({ title: BACKUP_CONFIRM_TITLE, message: BACKUP_CONFIRM, confirmLabel: 'Run backup' }))) return;
-    go(false);
+    go(null);
   }, [go, confirm]);
 
   useEffect(() => {
     alive.current = true;
     getBackupJob().then((job) => {
-      if (job && job.status !== 'running' && !spokenFor) startedHere.clear();
-      if (alive.current && job?.status === 'running') go(true);
+      if (alive.current && job?.status === 'running') go(job);
     });
     return () => { alive.current = false; };
   }, [go]);

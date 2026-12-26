@@ -622,7 +622,7 @@ describe('a backup followed from a second page', () => {
     const { api, run, follow } = await leftOnce('/operations', error(500, 'boom'), '✗ disk full');
     await click(api, screen.getByRole('tab', { name: 'Maintenance' }), { held: 2 });
     await follow.release(api, { held: 1 });
-    expect(screen.getByRole('alert').textContent).toContain('Backup not started: boom');
+    expect(screen.getByRole('alert').textContent).toContain('Could not follow the running backup: boom');
     await run.release(api);
 
     expect(notices()).toEqual(['Backup: disk full']);
@@ -639,44 +639,50 @@ describe('a backup followed from a second page', () => {
 
   // A reload keeps only the tab's storage, so each test starts from that.
   describe('after a reload', () => {
-    const reloaded = async (job, follow, open = 1) => (await renderPage('/settings', { held: open,
-      overrides: { 'GET /api/backup/job': () => ({ job }), 'GET /api/backup/job/stream': follow.reply } })).api;
+    const MINE = '2026-12-26T01:00:00+00:00';
+    const reloaded = async (started, reply = sse(['✗ Backup failed: disk full'])) => {
+      sessionStorage.setItem('backup_started', MINE);
+      const follow = held(reply);
+      const { api } = await renderPage('/settings', { held: 1, overrides: {
+        'GET /api/backup/job': () => ({ job: { status: 'running', started } }), 'GET /api/backup/job/stream': follow.reply } });
+      return { api, follow };
+    };
 
     it('is reported when the user who started it leaves, once', async () => {
-      sessionStorage.setItem('backup_started', '1');
-      const follow = held(sse(['✗ Backup failed: disk full']));
-      const api = await reloaded({ status: 'running' }, follow);
+      const { api, follow } = await reloaded(MINE);
       await go(api, '/operations', { held: 2 });
       await go(api, '/help', { held: 2 });
       await follow.release(api);
       expect(notices()).toEqual(['Backup failed: disk full']);
-      expect(sessionStorage.getItem('backup_started')).toBeNull();
     });
 
-    it('a run that ended meanwhile is forgotten: the next one may be someone else\'s', async () => {
-      sessionStorage.setItem('backup_started', '1');
-      await reloaded({ status: 'success' }, held(sse([])), 0);
-      expect(sessionStorage.getItem('backup_started')).toBeNull();
+    it('is not reported when it is a later run, which someone else started', async () => {
+      const { api, follow } = await reloaded('2026-12-26T02:00:00+00:00');
+      await go(api, '/help', { held: 1 });
+      await follow.release(api);
+      expect(notices()).toEqual([]);
+    });
+
+    it('that cannot be followed is not called "not started"', async () => {
+      const { api, follow } = await reloaded(MINE, error(502, 'bad gateway'));
+      await go(api, '/help', { held: 1 });
+      await follow.release(api);
+      expect(notices()).toEqual(['Backup: Could not follow the running backup: bad gateway']);
     });
   });
 
-  it('is remembered for a reload while it runs, and not when the start was refused', async () => {
-    const answers = [sse(['Running scripts/backup.sh', '✗ Backup failed: disk full']), error(409, 'A backup is already running')];
-    const set = vi.spyOn(Storage.prototype, 'setItem');
-    const { api } = await renderPage('/settings', { overrides: { 'POST /api/backup/run': () => answers.shift() } });
-    const marks = () => set.mock.calls.filter(([key]) => key === 'backup_started').length;
-    try {
-      await click(api, button('Run Backup Now'));
-      await answer(api, 'Run backup');
-      const first = marks();
-      expect(first).toBeGreaterThan(0);
-      expect(sessionStorage.getItem('backup_started')).toBeNull(); // it has ended
-      await click(api, button('Run Backup Now'));
-      await answer(api, 'Run backup');
-      expect(marks()).toBe(first);
-    } finally {
-      set.mockRestore();
-    }
+  it.each([
+    ['is remembered for a reload while it runs', sse(['✓ Backup complete']), 'then'],
+    ['is not remembered when the start was refused', error(409, 'A backup is already running'), null],
+  ])('%s', async (_, reply, stored) => {
+    let job = null;
+    const { api } = await renderPage('/settings', { overrides: {
+      'GET /api/backup/job': () => ({ job }),
+      'POST /api/backup/run': () => { job = { status: 'running', started: 'then' }; return reply; },
+    } });
+    await click(api, button('Run Backup Now'));
+    await answer(api, 'Run backup');
+    expect(sessionStorage.getItem('backup_started')).toBe(stored);
   });
 
   it('is reported once when that page is left as well', async () => {
