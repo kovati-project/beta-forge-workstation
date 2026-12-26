@@ -173,7 +173,7 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
             logger.error("config %s: %s", key, e)
             raise HTTPException(status_code=400 if isinstance(e, EnvValueError) else 409,
                                 detail=str(e))
-        except OSError as e:
+        except OSError:
             logger.exception("Failed to update .env for %s", key)
             raise HTTPException(status_code=500, detail="Failed to update docker/.env; see the loadout-manager log")
         services = await _recreate_services(affects) if affects else []

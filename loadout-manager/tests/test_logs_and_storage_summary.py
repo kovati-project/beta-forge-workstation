@@ -295,7 +295,6 @@ def test_stream_slot_is_given_back_when_the_blocked_read_returns(api, monkeypatc
     """Idle container, client disconnects: close() releases the reader thread and
     only then does the slot come back."""
     import asyncio
-    import time
     from api import services
 
     # A client that connects to an idle container receives no body chunk, so
