@@ -1,9 +1,11 @@
 """README.md facts that can be read back from the repository.
 
 The top-level README lists the host ports published on all interfaces, the compose
-stacks and the built-in loadouts with their VRAM. Each of those is compared here with
-docker/compose.*.yml and loadout-manager/profiles.yaml, so a new public port, a new
-stack or a changed loadout fails until the README says so too.
+stacks and the built-in loadouts with their GPUs and VRAM. Each of those is compared
+here with docker/compose.*.yml and loadout-manager/profiles.yaml, so a new public port,
+a new stack, or a loadout added, removed or moved to other GPUs or another VRAM figure
+fails until the README says so too. Not covered: the port numbers in the "What's
+running" table and services without `ports:` (such as `network_mode: host`).
 """
 
 import re
@@ -25,6 +27,7 @@ def _published_ports():
             for entry in svc.get("ports") or []:
                 assert isinstance(entry, str), f"{path.name}: {name}: long-form port {entry!r} not handled here"
                 parts = entry.split("/")[0].split(":")
+                assert "[" not in entry, f"{path.name}: {name}: IPv6 bind {entry!r} not handled here"
                 if len(parts) == 3:
                     ip, host = parts[0], parts[1]
                 elif len(parts) == 2:
@@ -73,7 +76,9 @@ def test_readme_stack_table_names_every_compose_file():
 def test_readme_loadout_table_matches_profiles_yaml():
     profiles = yaml.safe_load((REPO / "loadout-manager" / "profiles.yaml").read_text(encoding="utf-8"))["profiles"]
     rows = _table_after(["Profile", "GPUs", "VRAM (GiB)"])
-    listed = {row[0].strip("`"): row[2] for row in rows}
+    listed = {row[0].strip("`"): row for row in rows}
     assert set(listed) == set(profiles)
-    for name, vram in listed.items():
-        assert float(vram) == profiles[name]["vram_required_gb"], name
+    for name, row in listed.items():
+        assert float(row[2]) == profiles[name]["vram_required_gb"], name
+        gpus = {"0", "1", "2", "3"} if row[1] == "all" else set(re.findall(r"\d", row[1]))
+        assert gpus == set(profiles[name]["exclusive_gpus"]), name

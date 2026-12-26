@@ -12,11 +12,11 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 
 | Layer | Services |
 |---|---|
-| Inference | vLLM Qwen3.8-27B (8002, default, all 4 GPUs) + embeddings (8003); optional vLLM pair A/B (8000/8001), Huihui finetunes (FP8 8004/8005, bf16 8014/8015); ComfyUI (8188) |
+| Inference | vLLM Qwen3.8-27B (8002, default, all 4 GPUs) + embeddings (8003); optional vLLM pair A/B (8000/8001), Huihui finetunes (FP8 8004/8005, bf16 8014/8015); ComfyUI (8188), InvokeAI (9090), rembg (8190) |
 | UI | Open WebUI (3000), SearXNG (8080) |
 | Orchestration | Loadout Manager (8800) — VRAM-aware GPU profile switching |
 | Agentic | n8n (`ai.local/n8n/`), Dify (`dify.ai.local`), MCP servers |
-| Training | Kohya_ss (7860), Axolotl, Unsloth, JupyterLab (`ai.local/jupyter/`; 8888), Label Studio (`ai.local/label-studio/`; 8081 answers only `/health`) |
+| Training | Kohya_ss (7860), Axolotl, Unsloth, JupyterLab (`ai.local/jupyter/`; 8888), Label Studio (`ai.local/label-studio/`; 8081 is not usable for the UI, its pages link to `ai.local`) |
 | Storage | MinIO (9000/9001), Qdrant (6333), PostgreSQL, Langfuse (`langfuse.ai.local`) |
 | Monitoring | Prometheus (9091), Grafana (3001), DCGM GPU metrics |
 | Auth | Authentik (9080), Caddy reverse proxy |
@@ -112,7 +112,7 @@ curl -X POST http://localhost:8800/activate/<active-profile>
 bash scripts/start-all.sh
 ```
 
-Services start in dependency order: storage → monitoring → auth (Authentik) → loadout manager → Caddy (unless `CADDY_ENABLED=false` or its Caddyfile is not deployed yet) → the GPU loadout that was active before (re-activated through the loadout manager; no inference stack is started directly, and none if there was no active loadout) → Label Studio → Open WebUI and SearXNG → agentic (n8n, MCP servers) → code generation (OpenHands) → voice (Piper; Whisper comes with its loadout). Services listed in `DISABLED_SERVICES` are skipped. The script does not start Dify; once deployed, its containers come back with Docker (`restart: unless-stopped`).
+Services start in dependency order: storage → monitoring → auth (Authentik) → loadout manager → Caddy (unless `CADDY_ENABLED=false` or its Caddyfile is not deployed yet) → the GPU loadout that was active before (re-activated through the loadout manager; no inference stack is started directly, and none if there was no active loadout) → Label Studio → Open WebUI and SearXNG → agentic (n8n, MCP servers) → code generation (OpenHands) → voice (Piper; Whisper comes with its loadout). Services listed in `DISABLED_SERVICES` are skipped. The script does not start Dify, and the systemd unit's stop step stops it, so after a reboot or a restart of `ai-workstation.service` start it again with the command `deploy-phase08.sh` prints (`docker compose -f docker/compose.agentic.yml up -d dify-api dify-worker …`).
 
 ### Restart a single stack
 
@@ -181,14 +181,16 @@ serves whichever one its slot symlink (`current`, `current-b`, `large`) points a
 The loadout manager's Models page does the same as:
 
 ```bash
-bash scripts/update-system.sh model-add Qwen/Qwen2.5-14B-Instruct qwen2.5-14b
-ln -sfn qwen2.5-14b /data/models/vllm/current     # pair A slot
+bash scripts/update-system.sh model-add <org>/<repo> <name>
+ln -sfn <name> /data/models/vllm/current     # pair A slot
 bash scripts/update-system.sh model-remove <old-name>
 ```
 
-The pair slots (`current`, `current-b`) fit a pre-quantized model or a bf16 one of
-about 14B or less, and the served name is set in `compose.inference.yml`; see the
-comments on `vllm-pair-a` there.
+A slot's vLLM flags in `compose.inference.yml` are written for the model it holds now
+(see the comments on `vllm-pair-a` there): a pair slot fits a pre-quantized model or a
+bf16 one of about 14B or less, `--max-model-len` (131072 for the pair slots) must not be
+more than the new model's own context length or vLLM does not start, and
+`--served-model-name` is the name clients ask for. Change them with the symlink.
 
 The default slot `large` holds Qwen3.8-27B-FP8, which VS Code Copilot Chat,
 Continue.dev, OpenHands, Open WebUI, n8n and Dify all use while `inference-4gpu` is active (`configs/continue/`,
@@ -254,7 +256,9 @@ manager lists every route at `http://<WORKSTATION_HOST>:8800/docs` (OpenAPI JSON
 
 VRAM is the profile's `vram_required_gb` in
 [loadout-manager/profiles.yaml](loadout-manager/profiles.yaml): GiB in total over the
-loadout's own GPUs, despite the field's name.
+loadout's own GPUs, despite the field's name. Whisper's 2 GiB is added on top in the loadouts that
+include it, which is how `inference-4gpu-large` reaches 98 on 96 GiB of cards; the activation gate
+checks the free memory per GPU, not this total.
 
 ---
 
@@ -325,7 +329,7 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `https://ai.local/n8n/` | Complete owner setup at once (needs the hosts entry below) |
 | Langfuse | `https://langfuse.ai.local` | Create the first account: sign-up is off by default, [open it first](docs/runbooks/caddy-subpaths.md#langfuse-accounts) (needs the hosts entry below) |
-| Grafana | `http://<WORKSTATION_HOST>:3001` | Import dashboards 12239, 1860, 893 |
+| Grafana | `https://ai.local/grafana/` (port 3001 redirects there; needs the hosts entry below) | The GPU (12239) and Node Exporter Full (1860) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
 | Authentik | `https://auth.ai.local/if/admin/` | Set the embedded outpost's `authentik_host` to `https://auth.ai.local/` so the SSO login stays on HTTPS ([runbook](docs/runbooks/authentik-https.md)) |
 
 Clients reach the proxied services through Caddy by name. Add the names to the
