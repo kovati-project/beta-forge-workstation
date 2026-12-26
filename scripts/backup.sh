@@ -27,7 +27,8 @@
 #                 The MinIO copy of a run is judged like a core volume: once the
 #                 minio container exists (any state), a copy that cannot be made is
 #                 a failure (minio-sync); without one it is SKIPPED. A lost mc
-#                 alias (recreating the container drops it) is saved again.
+#                 alias (recreating the container drops it) is saved again. A
+#                 minio-sync failure does not stop the pruning of old local runs.
 #             1 = at least one backup/verification step failed, or nothing was
 #                 backed up at all
 #             2 = bad usage / missing prerequisite (docker, free disk space)
@@ -1087,7 +1088,9 @@ exec 3> "$d/in"
 # already given up); /dev/fd/4 is the pipe to wc
 n=$(tee /dev/fd/4 4>&1 >&3 3>&- | wc -c)
 if ! [ "$n" -eq "$2" ]; then
-    # before the message: writing it can end this shell, and that would close the fifo
+    # The docker CLI is usually gone by now: a write to it must not end this shell,
+    # which would skip the EXIT trap and leave the temporary directory behind
+    trap '' PIPE
     kill -9 "$pid" 2>/dev/null
     wait "$pid"
     echo "upload stopped after $n of $2 bytes; no object was stored" >&2
@@ -1157,7 +1160,14 @@ write_manifest
 
 if [ "$MINIO_STEP" = "files" ]; then
     minio_failed=()
-    if minio_alias_ready; then
+    minio_problem=""   # why nothing can be copied at all
+    if ! minio_alias_ready; then
+        minio_problem="MinIO alias 'local' could not be saved in '$MINIO_CONTAINER': this run has NO MinIO copy (local backup is intact; 'bash scripts/setup-minio-buckets.sh --check' shows why)"
+    elif ! docker exec "$MINIO_CONTAINER" mc ls local/backups &>/dev/null; then
+        # Every upload would fail, one "upload failed" line each, without saying why
+        minio_problem="MinIO bucket 'backups' is missing or cannot be listed in '$MINIO_CONTAINER': this run has NO MinIO copy (local backup is intact). Create it with: bash scripts/setup-minio-buckets.sh"
+    fi
+    if [ -z "$minio_problem" ]; then
         log_step "Syncing backup to MinIO..."
         MINIO_AVAILABLE=1
         for f in "$BACKUP_DIR"/*; do
@@ -1173,7 +1183,7 @@ if [ "$MINIO_STEP" = "files" ]; then
         if [ "${#minio_failed[@]}" -gt 0 ]; then FAILED+=("minio-sync"); fi
         MINIO_STEP=report
     else
-        log_error "MinIO alias 'local' could not be saved in '$MINIO_CONTAINER': this run has NO MinIO copy (local backup is intact; 'bash scripts/setup-minio-buckets.sh --check' shows why)"
+        log_error "$minio_problem"
         FAILED+=("minio-sync")
         MINIO_STEP=""
     fi
@@ -1201,14 +1211,20 @@ echo ""
 
 # Cleanup old local backups (keep last 30 days). Only timestamped run
 # directories directly under BACKUP_ROOT are eligible, and nothing is pruned
-# when this run failed (don't trade good old backups for a bad new one). The
-# optional datasets of mode 'all' are not part of that: keeping every old run
-# because of them would leave a full disk full.
+# when this run failed to back something up (don't trade good old backups for a
+# bad new one). The optional datasets of mode 'all' are not part of that, and
+# neither is the MinIO copy (minio-sync), which leaves the local run complete:
+# keeping every old run because of them would fill the disk. The MinIO copies are
+# pruned only after a complete sync, below.
 echo -e "${BLUE}Cleanup:${NC}"
 RUN_DIR_GLOB='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
+local_failures=0
+for name in "${FAILED[@]}"; do
+    [ "$name" = "minio-sync" ] || local_failures=$((local_failures + 1))
+done
 if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
     log_warn "BACKUP_ONLY_VOLUMES is set (skipping pruning)"
-elif [ "$((${#FAILED[@]} - DATASETS_INVALID))" -eq 0 ]; then
+elif [ "$((local_failures - DATASETS_INVALID))" -eq 0 ]; then
     log_step "Removing backups older than 30 days..."
     # -mindepth 1: never BACKUP_ROOT itself; -name: only <YYYYmmdd-HHMMSS> run
     # directories; never this run's directory.
@@ -1255,6 +1271,8 @@ elif [ "$((${#FAILED[@]} - DATASETS_INVALID))" -eq 0 ]; then
         else
             log_warn "Could not list local/backups in MinIO (skipping MinIO cleanup)"
         fi
+    elif [[ " ${FAILED[*]} " == *" minio-sync "* ]]; then
+        log_warn "Old MinIO backups are kept: this run has no complete copy there"
     fi
 else
     log_warn "Skipping cleanup because this run had failures"
