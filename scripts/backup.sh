@@ -18,6 +18,12 @@
 #                 label-studio-data (none mounted) and of invokeai-db are not
 #                 guessed between: each is archived as <name>.<volume>.tar.gz
 #                 and listed under "## Volume copies" in the manifest.
+#                 An optional service the host opted out of (DISABLED_SERVICES
+#                 in docker/.env, scripts/lib/optional-services.sh; label-studio
+#                 here) never fails the run: whatever volume is left of it is
+#                 still archived (each copy separately when there are several),
+#                 and a missing volume or an archive that cannot be made is
+#                 listed as skipped, with the reason.
 #             1 = at least one backup/verification step failed, or nothing was
 #                 backed up at all
 #             2 = bad usage / missing prerequisite (docker, free disk space)
@@ -54,7 +60,9 @@ BACKUP_MIN_FREE_GB="${BACKUP_MIN_FREE_GB:-20}"
 BACKUP_MODE="${1:-all}"
 DATE=$(date +%Y%m%d-%H%M%S)
 BACKUP_DIR="$BACKUP_ROOT/$DATE"
-source "$SCRIPT_DIR/lib/env-file.sh"   # env_file_pending
+# shellcheck source=lib/optional-services.sh
+source "$SCRIPT_DIR/lib/optional-services.sh"   # service_disabled (DISABLED_SERVICES, #24)
+                                                # and env_file_pending, from env-file.sh
 
 # Results, reported in the summary and reflected in the exit code
 FAILED=()
@@ -373,6 +381,47 @@ backup_volume_copies() {
     done
 }
 
+# Is <service> an optional service (OPTIONAL_SERVICES) that the host opted out of?
+# Only those: DISABLED_SERVICES does not turn off a service that cannot be left out.
+optional_service_disabled() {
+    [[ " $OPTIONAL_SERVICES " == *" $1 "* ]] && service_disabled "$1"
+}
+
+# The volume of a service the host opted out of (DISABLED_SERVICES, #24). It may
+# still hold data (Label Studio's two leftover volumes, #45), so whatever exists is
+# archived: one volume as <name>.tar.gz, several as <name>.<volume>.tar.gz each
+# (listed under "## Volume copies"), without guessing which one was live. Nothing
+# here fails the run: the service is off on purpose, so no volume at all is a skip,
+# and so is an archive that cannot be made (it is named under "## Skipped", and the
+# log says why). Nothing is deleted.
+backup_disabled_volume() {
+    local vol=$1
+    local name=$2
+    local owner=$3
+    local count failed_before entry
+
+    count=$(matching_volumes "$vol" | wc -l)
+    if [ "$count" -eq 0 ]; then
+        log_warn "$owner is in DISABLED_SERVICES and no volume matches $vol (skipping)"
+        SKIPPED+=("SKIPPED $name: $owner is disabled (DISABLED_SERVICES) and has no volume")
+        return 0
+    fi
+    log_step "$owner is in DISABLED_SERVICES: archiving the data left in its volume; this cannot fail the run"
+    failed_before=${#FAILED[@]}
+    if [ "$count" -gt 1 ]; then
+        backup_volume_copies "$vol" "$name"
+    else
+        tar_in_container "$(matching_volumes "$vol")" "$name"
+    fi
+    if [ "${#FAILED[@]}" -gt "$failed_before" ]; then
+        for entry in "${FAILED[@]:$failed_before}"; do
+            log_warn "Could not archive $entry; $owner is disabled, so this is not counted as a failure"
+            SKIPPED+=("SKIPPED $entry: could not be archived (see the log); $owner is disabled (DISABLED_SERVICES), so this is not a failure")
+        done
+        FAILED=("${FAILED[@]:0:$failed_before}")
+    fi
+}
+
 # Function to backup Docker volume. The optional third argument "optional"
 # marks data that may legitimately not exist or can be regenerated (metrics,
 # dashboards, Dify, which is not always deployed). Such a source is SKIPPED when
@@ -396,6 +445,10 @@ backup_volume() {
     local owner=${4:-}
     local resolved rc=0 deployed=0
 
+    if [ -n "$owner" ] && optional_service_disabled "$owner"; then
+        backup_disabled_volume "$vol" "$name" "$owner"
+        return 0
+    fi
     if [ "$kind" = "keep-all" ] && [ "$(matching_volumes "$vol" | wc -l)" -gt 1 ]; then
         backup_volume_copies "$vol" "$name"
         return 0
@@ -567,6 +620,8 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
     else
         # Application data. Volumes without the "optional" marker are core: absent = FAILED.
         backup_volume "open-webui-data" "open-webui" core open-webui
+        # Optional (DISABLED_SERVICES): when opted out, its leftovers are archived but
+        # cannot fail the run (backup_disabled_volume).
         backup_volume "label-studio-data" "label-studio" keep-stale label-studio
         # InvokeAI boards and image database; cannot be regenerated (#382). An
         # older install has it under another project prefix (docker_invokeai-db).

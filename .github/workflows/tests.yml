@@ -92,6 +92,8 @@ jobs:
       - run: bash scripts/tests/test-backup.sh
       - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
+      # scripts/check-nvlink.sh (deploy-phase02.sh runs it); nvidia-smi is a stub.
+      - run: bash scripts/tests/test-check-nvlink.sh
       - run: bash scripts/tests/test-enable-gpu-persistence.sh
       - run: bash scripts/tests/test-update-system-model-remove.sh
       # #123: update.sh / start-all.sh / deploy-phase03.sh never start a GPU
@@ -120,6 +122,8 @@ jobs:
       - run: bash scripts/tests/test-lib-gpu0-network.sh
       # Phase 07/08/13: DISABLED_SERVICES, the SSH rule check, JupyterLab, wait limits (#455).
       - run: bash scripts/tests/test-phase-leftovers.sh
+      # Phase 02 never chowns existing service data under /data; sudo is a stub.
+      - run: bash scripts/tests/test-phase02-storage.sh
       # #280: phase 06 builds the UI before the loadout-manager image.
       - run: bash scripts/tests/test-deploy-phase06-ui.sh
       # Phase 13 gives Authentik's empty media/template dirs to uid 1000; docker and sudo are stubs.
@@ -173,6 +177,7 @@ jobs:
       - run: pip install pyyaml && bash scripts/tests/test-phase13-networks.sh
       # Each phase script creates the external ai-workstation network when missing; docker is a stub.
       - run: bash scripts/tests/test-phase-network.sh
+      - run: bash scripts/tests/test-curl-timeouts.sh
 
   fp8-convert:
     name: FP8 block conversion (torch CPU)

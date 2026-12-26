@@ -20,12 +20,12 @@ on is kept as history.
 | Defect 13b: `/data/configs` is created nowhere | **Still open** (no issue) | - | `scripts/backup.sh` 628 still reads it; skipped on every host run (#45, 2026-12-25) |
 | Not backed up: `dify-*`, `invokeai-db`, `comfyui-custom-nodes`, `alertmanager-data`, `docker/.env` | Fixed | #146, #418 | `scripts/backup.sh` 541, 569-575, 590, 593, 614 |
 | Not backed up: `caddy-config` volume, `/data/notebooks`, `/data/datasets` | **Still open** (no issue) | - | none of them in `scripts/backup.sh` (Caddy's `/data/caddy` is, 550) |
-| `plan/steps/14-operations-runbook.md` shows the old script and `~/ai-workstation` | **Still open** (no issue) | - | still there (167) |
+| `plan/steps/14-operations-runbook.md` shows the old script and `~/ai-workstation` | Fixed (marked historical) | #601 | the note at the top links the current scripts; the old text is kept |
 | A real backup run on the host | **Needs a host check** | - | #45 (open, `blocked:deploy`) |
 | TASK-122 defects 1-4: threshold, sync, GiB, GPU and peer checks | Fixed | `4739f34b` | `scripts/deploy-phase02.sh` 299 (`NVLINK_MIN_GBPS`, default 35), 308 (per-device sync), 319, 327. Measured on the host 2026-11-14: 52.7-52.8 GB/s per direction (#46, closed) |
 | `verify-drivers.sh` checks [5] and [6], silent `topo -m` exit | Fixed | #89 | `configs/drivers/verify-drivers.sh` 101, 119, 147; `scripts/tests/test-verify-drivers.sh` (19 passed for this re-check). `nvlink -s` format confirmed on the host (#46) |
 | The NVLink script exists only as a heredoc | **Still open** (no issue) | - | `scripts/deploy-phase02.sh` 282 copies `configs/drivers/validate-nvlink.py` if present, which is not in the repo; else the heredoc (284). Suggested on #46 |
-| `plan/steps/02-host-baseline.md` still says `>100 GB/s` | **Still open** (no issue) | - | line 270 (the 100 GB/s is the bidirectional figure) |
+| `plan/steps/02-host-baseline.md` still says `>100 GB/s` | Fixed | #601 | says 35 GB/s, and 56.25 GB/s per direction for one bridge (182, 211) |
 | TASK-123 findings 1, 2, 4, 5: routes, fabricated history, broken stop, unsafe restore | Fixed (restore removed) | #73 (`fb3175ec`) | `POST /api/backup/restore/{id}` answers 501 and points to the MANIFEST steps (`loadout-manager/api/backup.py` 392-397 at `03746f0f`); history is read from the run directories (`_runs` 142) |
 | Finding 3: backup ran inside the container | Fixed | #73 | runs `scripts/backup.sh` in a helper container with host paths (`backup.py` 226-230) |
 | Finding 6: two incompatible backup formats | Fixed | #73, #167 | one format (`backup.sh`); the MANIFEST restore steps round-trip a volume in `scripts/tests/test-backup-restore-cycle.sh` (CI job `backup-restore-cycle`) |
@@ -210,6 +210,9 @@ I left this file alone because it is outside `scripts/`; it needs a follow-up ed
 > `backup.sh` gaps (no usage text, swallowed `docker info`/`gzip -t` errors, no manifest on an
 > unexpected abort, MinIO failure missing from the manifest, `models` mode archiving every
 > model twice) are fixed there too, covered by `scripts/tests/test-backup.sh`.
+>
+> **Later:** the `deploy-phase02.sh` Step 3 count moved to `scripts/check-nvlink.sh` (same
+> parse), covered by `scripts/tests/test-check-nvlink.sh`.
 
 ### TASK-123 — backup→restore via API (read-only review of `loadout-manager/api/backup.py`)
 

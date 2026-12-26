@@ -114,13 +114,13 @@ export async function cancelVllmDownload() {
 // treat null as "unknown" and keep what they last knew: {} is a real answer
 // ("no download"), so returning it on a failed poll made a blip look like the
 // download had vanished.
-export async function getVllmDownloadStatus() {
+export async function getVllmDownloadStatus({ signal } = {}) {
   try {
-    const response = await fetch('/api/models/vllm/download/status');
+    const response = await fetch('/api/models/vllm/download/status', { signal });
     if (response.ok) return await response.json();
     return null;
   } catch (error) {
-    console.error('Failed to fetch download status:', error);
+    if (error?.name !== 'AbortError') console.error('Failed to fetch download status:', error);
     return null;
   }
 }

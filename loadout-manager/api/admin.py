@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 from . import access
 from .envfile import read_env
 from .errors import error_body, unavailable
+from .log_limit import warn_env_unreadable
 
 router = APIRouter(tags=["admin"])
 
@@ -54,7 +55,8 @@ def _token() -> str:
     env_file = Path(os.getenv("ENV_FILE", "/compose/.env"))
     try:
         file_env = read_env(env_file)
-    except OSError:
+    except OSError as e:
+        warn_env_unreadable(e)
         file_env = {}
     if "AUTHENTIK_TOKEN" in file_env:
         return file_env["AUTHENTIK_TOKEN"].strip()   # read_env unquotes (#408, #429)

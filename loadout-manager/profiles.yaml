@@ -5,6 +5,10 @@
 # read from the compose file (main.py: _vllm_gpu_fractions), so editing the
 # utilization in compose.inference.yml moves the gate with it.
 #
+# Units: vram_required_gb is in GiB (2**30 bytes), the unit api/gpu.py reads
+# from NVML and the gate compares it with, despite the `_gb` name. The cards'
+# "24 GB" is 24 GiB.
+#
 # whisper (speech-to-text, ~2 GB on GPU 2, config.WHISPER_GPU) is a member of
 # the loadouts that leave GPU 2 room for it, and only of those (#250): every
 # service that uses GPU memory belongs to a loadout. Its 2 GB is added to
@@ -31,7 +35,7 @@ profiles:
     # small and outside the exclusive pair.
     vram_required_gb: 44
     incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-4gpu, inference-4gpu-large,
-                        training-lora-text, training-lora-image, training-unsloth]
+                        training-lora-text, training-lora-image, training-unsloth, image-studio]
 
   inference-pair-b:
     description: "NVLink pair B [GPU1,GPU2] — 32B-40B second model"
@@ -151,8 +155,8 @@ profiles:
       vllm-pair-b: ["1", "2"]
     exclusive_gpus: ["0", "1", "2"]
     vram_required_gb: 72
-    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-b, inference-4gpu, inference-4gpu-large,
-                        training-lora-text, training-lora-image]
+    incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-pair-b, inference-4gpu, inference-4gpu-large,
+                        training-lora-text, training-lora-image, training-unsloth]
 
   # ── TRAINING PROFILES ────────────────────────────────────────────────────
 
@@ -195,7 +199,7 @@ profiles:
     exclusive_gpus: ["0", "3"]
     vram_required_gb: 48
     incompatible_with: [inference-huihui-fp8-dual, inference-huihui-4gpu, inference-huihui-coder-4gpu, inference-pair-a, inference-4gpu,
-                        inference-4gpu-large, training-lora-text, training-lora-image]
+                        inference-4gpu-large, training-lora-text, training-lora-image, image-studio]
 
   # `environment` is handed to `docker compose pull/up` for this profile only
   # (see PROFILE_ENV_ALLOWLIST in main.py: the keys below, single digit 1-8) and

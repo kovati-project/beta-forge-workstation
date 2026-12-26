@@ -324,7 +324,8 @@ ls -la /data/models/vllm/current
 # Run full validation
 python3 /opt/scripts/validate-nvlink.py
 
-# If a pair fails: check nvlink status
+# If a pair fails: check nvlink status (check-nvlink.sh counts the active links of every GPU)
+bash scripts/check-nvlink.sh
 nvidia-smi nvlink --status -i 0
 nvidia-smi nvlink --status -i 1
 nvidia-smi nvlink --status -i 2
