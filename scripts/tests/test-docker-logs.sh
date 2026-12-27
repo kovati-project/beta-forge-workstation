@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests of the container log limits: scripts/lib/docker-logs.sh, and step 6 of
 # deploy-phase02.sh, which adds them to an existing /etc/docker/daemon.json without
-# losing what else is in it. Also when steps 5 and 6 restart Docker: only when a
-# change to daemon.json is not loaded yet, Docker is not running or it has no
+# losing what else is in it. Also when steps 5 and 6 restart Docker: only when
+# daemon.json was written since Docker started, Docker is not running or it has no
 # nvidia runtime. The --post-reboot path runs from a copy with
 # /etc/docker replaced by a temp directory; sudo, docker, systemctl and the rest are
 # stubs. No root, network or Docker needed.
@@ -32,7 +32,7 @@ STUB="$WORK/bin"
 ETC="$WORK/etc-docker"
 CONF="$ETC/daemon.json"
 COPY="$WORK/repo"
-STATE="$WORK/state"        # the stub daemon: what it has loaded, and "stopped"
+STATE="$WORK/state"        # the stub daemon: when it started, what it loaded, "stopped"
 mkdir -p "$STUB" "$ETC" "$STATE" "$COPY/scripts/lib" "$COPY/configs/drivers" "$WORK/home" "$WORK/data"
 cp "$REPO"/scripts/lib/{nvidia-driver,docker-logs}.sh "$COPY/scripts/lib/"
 printf 'exit 0\n' > "$COPY/scripts/enable-gpu-persistence.sh"
@@ -43,8 +43,9 @@ sed -e 's#\[\[ \$EUID -ne 0 \]\]#true#' -e "s#/etc/docker#$ETC#g" \
 
 # sudo runs a command only when it works on the temp /etc/docker (and the stub
 # docker); nvidia-ctk does what the real one does: it adds its runtime and formats
-# the file its own way. A restart makes the stub daemon load daemon.json.
-# STUB_INTERRUPT: the run is killed where it would restart Docker.
+# the file its own way. A restart makes the stub daemon load daemon.json and takes
+# the time of it. STUB_INTERRUPT: the run is killed where it would restart Docker.
+# STUB_START_FAILS: Docker does not start. STUB_NO_START_TIME: systemd gives none.
 cat > "$STUB/sudo" <<'EOS'
 #!/usr/bin/env bash
 case "$1" in
@@ -62,6 +63,12 @@ PY
   docker) exec "$@" ;;
   systemctl)
     [ "$*" != "systemctl is-active --quiet docker" ] || { [ ! -e "$STUB_STATE/stopped" ]; exit; }
+    if [ "$2" = show ]; then
+      # only the one property, as epoch seconds: anything else gives no time
+      [ "$*" = "systemctl show docker --property=ExecMainStartTimestamp --value --timestamp=unix" ] \
+        && [ -z "${STUB_NO_START_TIME:-}" ] && echo "@$(cat "$STUB_STATE/started")"
+      exit 0
+    fi
     echo "$*" >> "$STUB_LOG"
     [ "$*" = "systemctl restart docker" ] || exit 0
     if [ -n "${STUB_INTERRUPT:-}" ]; then
@@ -71,14 +78,16 @@ PY
     fi
     echo "(stub: docker restarts)"
     # Docker refuses to start while the new settings are in the file.
-    if [ -n "${STUB_BAD_CONF:-}" ] && grep -q max-size "$STUB_ETC/daemon.json" 2>/dev/null; then
+    if [ -n "${STUB_START_FAILS:-}" ] \
+        || { [ -n "${STUB_BAD_CONF:-}" ] && grep -q max-size "$STUB_ETC/daemon.json" 2>/dev/null; }; then
       : > "$STUB_STATE/stopped"
       exit 1
     fi
     rm -f "$STUB_STATE/stopped" "$STUB_STATE/loaded"
     [ ! -e "$STUB_ETC/daemon.json" ] || command cp "$STUB_ETC/daemon.json" "$STUB_STATE/loaded"
+    date +%s > "$STUB_STATE/started"
     exit 0 ;;
-  test|cat|tee|cp|rm|mkdir)
+  test|cat|tee|cp|rm|mkdir|stat|touch)
     for a in "${@:2}"; do
       case "$a" in "$STUB_ETC"|"$STUB_ETC"/*) exec "$@" ;; esac
     done
@@ -94,6 +103,10 @@ case "$1" in
       [ -z "${STUB_CONTAINERS:-}" ] || echo "id1 id2" | tr ' ' '\n' ;;
   inspect) printf '%s\n' "$STUB_CONTAINERS" ;;
   info) [ ! -e "$STUB_STATE/stopped" ] || exit 1
+    # STUB_INFO_FAILS=n: the first n calls get no answer. STUB_INFO_NULL: exit 0, none.
+    echo x >> "$STUB_STATE/info-calls"
+    [ "$(wc -l < "$STUB_STATE/info-calls")" -gt "${STUB_INFO_FAILS:-0}" ] || exit 1
+    [ -z "${STUB_INFO_NULL:-}" ] || { echo null; exit 0; }
     exec python3 - "$STUB_STATE/loaded" <<'PY'
 import json, sys
 try: conf = json.load(open(sys.argv[1]))
@@ -107,6 +120,13 @@ EOS
 printf '#!/usr/bin/env bash\ncase "$*" in *name*) printf "GPU\\nGPU\\nGPU\\nGPU\\n" ;; *driver_version*) echo 595.0 ;; esac\n' > "$STUB/nvidia-smi"
 printf '#!/usr/bin/env bash\necho "tester docker"\n' > "$STUB/groups"
 for c in dpkg nvcc curl; do printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/$c"; done
+# The waits between tries of docker info are only recorded; the 1 s before a restart
+# is real, as the stub daemon takes its start time from the clock.
+cat > "$STUB/sleep" <<'EOS'
+#!/usr/bin/env bash
+[ "$1" != 2 ] || { echo "$1" >> "$STUB_STATE/waits"; exit 0; }
+exec /bin/sleep "$@"
+EOS
 chmod +x "$STUB"/*
 for c in sudo docker nvidia-smi; do
     [ "$(PATH="$STUB:$PATH" command -v "$c")" = "$STUB/$c" ] || { echo "ABORT: $c is not stubbed" >&2; exit 1; }
@@ -114,6 +134,7 @@ done
 
 run_phase02() {
     : > "$WORK/log"
+    rm -f "$STATE/info-calls" "$STATE/waits"
     OUT=$(env PATH="$STUB:$PATH" HOME="$WORK/home" USER=tester STUB_LOG="$WORK/log" STUB_ETC="$ETC" \
         STUB_STATE="$STATE" \
         "$@" bash "$COPY/scripts/deploy-phase02.sh" --post-reboot 2>&1)
@@ -121,15 +142,25 @@ run_phase02() {
 }
 restarts() { grep -c '^systemctl restart docker$' "$WORK/log"; }
 backups() { find "$ETC" -name 'daemon.json.bak-*' | wc -l; }
-fresh() { rm -f "${ETC:?}"/* "${STATE:?}"/*; }
+# No daemon.json, and a Docker that has been running for a while.
+fresh() { rm -f "${ETC:?}"/* "${STATE:?}"/*; echo $(($(date +%s) - 500)) > "$STATE/started"; }
+# When daemon.json was last written, and when Docker started.
+written() { stat -c %Y "$CONF"; }
+started() { cat "$STATE/started"; }
+info_calls() { wc -l < "$STATE/info-calls"; }
+# Do two files hold the same settings?
+same_json() { python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' "$1" "$2"; }
 # Does the daemon have what is in daemon.json?
 loaded() {
     python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' \
         "$CONF" "$STATE/loaded"
 }
-# A host where phase 02 has run: daemon.json as given, and Docker has loaded it.
-deployed() { fresh; printf '%s' "$1" > "$CONF"; cp "$CONF" "$STATE/loaded"; }
-PENDING="$CONF.restart-pending"
+# A host where phase 02 has run: daemon.json as given, written before Docker started,
+# which has loaded it.
+deployed() {
+    fresh; printf '%s' "$1" > "$CONF"; cp "$CONF" "$STATE/loaded"
+    touch -d "@$(($(date +%s) - 1000))" "$CONF"
+}
 # Is the restart announced, and before it happens?
 announced() {
     local say restart
@@ -146,18 +177,17 @@ check "exits 0"                                    test "$RC" = 0
 check "the limits are set"                         json "$CONF" "$LIMITS"
 check "nvidia is the default runtime"              json "$CONF" 'd["default-runtime"] == "nvidia" and "nvidia" in d["runtimes"]'
 check "docker has loaded the file"                 loaded
-check "the restart is announced first"             announced "daemon.json changed"
-check "no pending file is left"                    test ! -e "$PENDING"
+check "the restart is announced first"             announced "daemon.json was written since it started"
 
 echo "deploy-phase02.sh: a second run"
-BACKUPS=$(backups); run_phase02
+BACKUPS=$(backups); WRITTEN=$(written); sleep 1; run_phase02
 check "exits 0"                                    test "$RC" = 0
 check "says there is nothing to do"                has "daemon.json already configured"
 check "no new backup"                              test "$(backups)" = "$BACKUPS"
 check "docker is not restarted"                    test "$(restarts)" = 0
 check "says why not"                               has "not restarted"
 check "nothing announces a restart"                lacks "Restarting Docker"
-check "no pending file is left"                    test ! -e "$PENDING"
+check "the file keeps its time"                    test "$(written)" = "$WRITTEN"
 
 CTK='{"default-runtime": "nvidia", "log-driver": "json-file", "log-opts": {"max-size": "10m"}, "runtimes": {"nvidia": {"args": [], "path": "nvidia-container-runtime"}}}'
 echo "deploy-phase02.sh: Docker is not running"
@@ -199,7 +229,54 @@ run_phase02
 check "the next run exits 0"                       test "$RC" = 0
 check "and restarts docker"                        test "$(restarts)" = 1
 check "docker has loaded the limits"               loaded
-check "no pending file is left"                    test ! -e "$PENDING"
+run_phase02
+check "the run after that does not"                test "$(restarts)" = 0
+
+echo "deploy-phase02.sh: stopped before the restart, then the host was rebooted"
+deployed "$NO_LIMIT_CONF"; run_phase02 STUB_INTERRUPT=1
+sleep 1; cp "$CONF" "$STATE/loaded"; date +%s > "$STATE/started"
+run_phase02
+check "exits 0"                                    test "$RC" = 0
+check "no second restart"                          test "$(restarts)" = 0
+
+echo "deploy-phase02.sh: an edit by hand that Docker never loaded"
+deployed "$NO_LIMIT_CONF"; printf '%s' "$CTK" > "$CONF"; run_phase02
+check "exits 0"                                    test "$RC" = 0
+check "docker is restarted"                        test "$(restarts)" = 1
+check "and it says why"                            announced "daemon.json was written since it started"
+check "docker has loaded the edit"                 loaded
+
+echo "deploy-phase02.sh: written in the second Docker started, or the one before"
+deployed "$CTK"; touch -d "@$(started)" "$CONF"; run_phase02
+check "the same second: restarted"                 test "$(restarts)" = 1
+deployed "$CTK"; touch -d "@$(($(started) - 1))" "$CONF"; run_phase02
+check "a second earlier: not restarted"            test "$(restarts)" = 0
+
+echo "deploy-phase02.sh: systemd gives no start time"
+deployed "$CTK"; run_phase02 STUB_NO_START_TIME=1
+check "exits 0"                                    test "$RC" = 0
+check "docker is restarted"                        test "$(restarts)" = 1
+check "and it says why"                            announced "cannot tell whether it has loaded"
+
+echo "deploy-phase02.sh: docker info fails and then answers"
+deployed "$CTK"; run_phase02 STUB_INFO_FAILS=2
+check "exits 0"                                    test "$RC" = 0
+check "no restart"                                 test "$(restarts)" = 0
+check "it was asked again"                         test "$(info_calls)" = 3
+check "after a wait each time"                     test "$(cat "$STATE/waits")" = $'2\n2'
+deployed "$CTK"; echo '{}' > "$STATE/loaded"; run_phase02 STUB_INFO_FAILS=1
+check "without the nvidia runtime: restarted"      test "$(restarts)" = 1
+check "and it says why"                            announced "no nvidia runtime"
+
+echo "deploy-phase02.sh: docker info never answers"
+for how in STUB_INFO_FAILS=99 STUB_INFO_NULL=1; do
+    deployed "$CTK"; run_phase02 "$how"
+    check "$how: stops"                            test "$RC" = 1
+    check "$how: says what did not answer"         has "'sudo docker info' gives no answer, so it was not restarted"
+    check "$how: no restart"                       test "$(restarts)" = 0
+    check "$how: five tries"                       test "$(info_calls)" = 5
+    check "$how: the runtime is not blamed"        lacks "no nvidia runtime"
+done
 
 echo "deploy-phase02.sh: a deployed host"
 deployed "$CTK"; run_phase02
@@ -242,7 +319,28 @@ check "says the old file is back"                  has "the old one was put back
 check "it is"                                      json "$CONF" 'd["bip"] == "10.9.0.1/24" and "log-opts" not in d'
 check "docker is started again with it"            test "$(tail -1 "$WORK/log")" = "systemctl restart docker"
 check "docker has loaded it"                       loaded
-check "no pending file is left"                    test ! -e "$PENDING"
+
+echo "deploy-phase02.sh: the same on a deployed host, where only step 6 restarts"
+deployed "$NO_LIMIT_CONF"; cp "$CONF" "$WORK/before"; WRITTEN=$(written); run_phase02 STUB_BAD_CONF=1
+check "stops"                                      test "$RC" = 1
+check "the old settings are back"                   same_json "$CONF" "$WORK/before"
+check "with its old time"                          test "$(written)" = "$WRITTEN"
+check "docker runs"                                test ! -e "$STATE/stopped"
+check "with the old file"                          loaded
+run_phase02
+check "the next run exits 0"                       test "$RC" = 0
+check "and restarts for step 6 only"               test "$(restarts)" = 1
+check "docker has loaded the limits"               loaded
+
+echo "deploy-phase02.sh: docker does not start with the old file either"
+deployed "$NO_LIMIT_CONF"; cp "$CONF" "$WORK/before"; run_phase02 STUB_START_FAILS=1
+check "stops"                                      test "$RC" = 1
+check "the old settings are back all the same"      same_json "$CONF" "$WORK/before"
+check "docker was tried twice"                     test "$(restarts)" = 2
+run_phase02
+check "the next run starts docker"                 announced "it is not running"
+check "exits 0"                                    test "$RC" = 0
+check "docker has loaded the limits"               loaded
 
 echo "deploy-phase02.sh: containers from before"
 fresh; run_phase02 STUB_CONTAINERS=$'/old json-file \n/new json-file 100m'

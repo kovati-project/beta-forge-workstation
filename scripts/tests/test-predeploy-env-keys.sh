@@ -284,14 +284,23 @@ for c in "shop-postgres-1|shop|postgres" "shop-redis-1|shop|redis" "cache|shop|r
     check "not ours ($c): not MISMATCH"  '! grep -qE "MISMATCH|remove this container" <<<"$out"'
     check "not ours ($c): listed"        'grep -qE "^NOT-IN-REPO +${c%%|*} .*not ours: no compose file creates a container of this name" <<<"$out"'
 done
-# Leftovers of ours are still found, each by the file that creates that name.
+# Leftovers of ours are still found, each by the file that creates that name. So is
+# another app's container under one of our container_names, which `up` would clash
+# with: the name does not say whose it is, so the advice is to look first.
 for c in "authentik-redis|docker|redis|compose.auth.yml" "authentik-postgres|docker|postgres|compose.auth.yml" \
          "postgres|docker|postgres|compose.storage.yml" "piper|docker|piper|compose.voice.yml" \
-         "ai-storage-redis-1|ai-storage|redis|compose.auth.yml"; do
+         "postgres|shop|postgres|compose.storage.yml"; do
     ps_run "${c%|*}"
-    check "leftover ($c): exit 1"   '[ "$rc" = 1 ]'
-    check "leftover ($c): MISMATCH" 'grep -qE "^MISMATCH +${c%%|*} .* ${c##*|} declares project .*remove this container" <<<"$out"'
+    f=${c##*|} s=${c%|*}; s=${s##*|}
+    check "our name ($c): exit 1"   '[ "$rc" = 1 ]'
+    check "our name ($c): MISMATCH" 'grep -qE "^MISMATCH +${c%%|*} .* takes the name our .$s. needs \($f, project .ai-[a-z-]+.\)" <<<"$out"'
+    check "our name ($c): look first, rename another app'\''s" 'grep -q "look before .up.: if it is our leftover remove it, if it is another app.s rename it" <<<"$out"'
+    check "our name ($c): no bare removal advice" '! grep -q "remove this container" <<<"$out"'
 done
+# A default name in our own project is ours for certain.
+ps_run "ai-storage-redis-1|ai-storage|redis"
+check "our default name: exit 1"   '[ "$rc" = 1 ]'
+check "our default name: MISMATCH" 'grep -qE "^MISMATCH +ai-storage-redis-1 .*compose.auth.yml declares project .ai-auth-stack.; remove this container" <<<"$out"'
 ps_run "shop-mail-1|shop|mail"
 check "a service of no file: as before" 'grep -qE "^NOT-IN-REPO +shop-mail-1 .*no compose file defines .mail." <<<"$out"'
 mv "$TMP/docker.keep" "$TMP/bin/docker"

@@ -168,7 +168,12 @@ while IFS='|' read -r name project service wd hash cstate; do
     fi
     declared="${PROJECT_OF[$file]:-}"
     if [[ -n "$declared" && "$declared" != "$project" ]]; then
-        printf '%-12s %-22s %-16s %s\n' MISMATCH "$name" "$project" "$file declares project '$declared'; remove this container before 'up'"
+        note="$file declares project '$declared'; remove this container before 'up'"
+        # A container_name alone does not say whose it is: another app may use the same.
+        if [[ -n "${FILE_OF_NAMED[$service/$name]:-}" ]]; then
+            note="takes the name our '$service' needs ($file, project '$declared'); look before 'up': if it is our leftover remove it, if it is another app's rename it"
+        fi
+        printf '%-12s %-22s %-16s %s\n' MISMATCH "$name" "$project" "$note"
         bad=1
         continue
     fi
