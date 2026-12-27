@@ -355,6 +355,26 @@ describe('Resources > Models: an unfinished model', () => {
     expect(openDialog('Delete qwen3-8b?').textContent).toContain('finished files included');
   });
 
+  it('is no longer called kept once it has been deleted', async () => {
+    fakePollTimers();   // no poll runs on its own: the delete has to ask
+    const server = backend({ ...running, status: 'cancelled', current_file: null, unfinished: true });
+    let listed = true;
+    server.overrides['GET /api/models/vllm/local'] = () => (listed ? local()
+      : { ...local(), incomplete: [], incomplete_downloads: [] });
+    server.overrides['DELETE /api/models/vllm/incomplete/qwen3-8b'] = () => {
+      listed = false;
+      server.state.status = {};
+      return { status: 'deleted' };
+    };
+    const { container, api } = await renderPage('/resources', { overrides: server.overrides });
+    expect(pageText(container)).toMatch(/is kept as an unfinished model/);
+    await act(async () => {
+      fireEvent.click(within(container).getByRole('button', { name: 'Delete qwen3-8b' }));
+    });
+    await answer(api, 'Delete');
+    expect(pageText(container)).not.toMatch(/is kept|Incomplete downloads/);
+  });
+
   it('that has finished says what the backend noted about the folder', async () => {
     const note = 'Removed what an earlier try had downloaded and Qwen/Qwen3-8B no longer has: old.bin.';
     const { overrides } = backend({ ...running, status: 'done', current_file: null, notes: [note] });

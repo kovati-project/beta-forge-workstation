@@ -759,8 +759,18 @@ async def delete_incomplete_download(name: str) -> Dict:
                                 detail="Cannot delete the download; see the loadout-manager log")
     finally:
         _deleting.discard(name)
+    _forget_ended_download(name)
     log_event("model", f"deleted incomplete download {name}")
     return {"status": "deleted", "name": name}
+
+
+def _forget_ended_download(name: str) -> None:
+    """Drop the status of a cancelled or failed download into ``name``: what it
+    says is kept has been deleted."""
+    with _download_lock:
+        if (_download_state.get("local_name") == name
+                and _download_state.get("status") in ("cancelled", "error")):
+            _download_state.clear()
 
 
 def _leave_cancelled(dest: Path, repo_id: str, created: bool) -> Dict:
@@ -850,7 +860,10 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
 
     A resume takes the repo as it is now: a finished file is kept when its hash
     still matches and fetched again when not, and one that an earlier try wrote
-    and the repo no longer has is removed once the download completes.
+    and the repo no longer has is removed once the download completes. It ends
+    in an error, with everything left as it was, when weights in the folder are
+    gone from the repo and the repo has no weight files, or a weight index that
+    names shards it does not list.
 
     Before the start the repo is listed and the size still to fetch (files
     already there and partial files count as fetched) is compared with the free
@@ -930,7 +943,11 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
                     raise hf_download.DownloadError(refusal["message"])
             if cancel.is_set():
                 raise hf_download.Cancelled()
-            if not _is_partial(dest):
+            if _is_partial(dest):
+                # Before anything is fetched, so that nothing is overwritten.
+                with hf_download.client(token) as http:
+                    hf_download.check_resume(http, repo_id, files, dest)
+            else:
                 # A record without a marker is not from an unfinished download.
                 hf_download.forget_record(dest)
             (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
@@ -1102,7 +1119,8 @@ async def vllm_download_status() -> Dict:
     download (``unfinished``) and how many bytes it holds (``kept_bytes``, null
     when nothing is left or it cannot be read). A finished one may carry
     ``notes`` about files in the folder that the repo does not list.
-    ``bytes_total``/``percent`` are null until the file list is known. The state
+    ``bytes_total``/``percent`` are null until the file list is known. Deleting
+    the incomplete download of a cancelled or failed one empties the state. It
     is in memory only; after a restart a cut-off download shows up in GET
     /models/vllm/local `incomplete` (its directory keeps the .downloading
     marker)."""

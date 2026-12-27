@@ -55,6 +55,8 @@ WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pt2", ".pth", ".ckpt", ".sft
                    ".pdparams", ".mlmodel")
 # Trainer settings, not weights, despite the suffix.
 NOT_WEIGHTS = ("training_args.bin",)
+# A weight index, by the suffix of the shards it names.
+INDEX_SUFFIXES = {".safetensors": ".safetensors.index.json", ".bin": ".bin.index.json"}
 
 
 class Cancelled(Exception):
@@ -158,8 +160,12 @@ def part_path(target: Path) -> Path:
 
 
 def _record(dest: Path, path: str) -> None:
-    with open(dest / RECORD_NAME, "a", encoding="ascii") as f:
-        f.write(json.dumps(path) + "\n")
+    with open(dest / RECORD_NAME, "a+b") as f:       # opens at the end
+        if f.tell():
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":          # a crash cut the last line short
+                f.write(b"\n")
+        f.write(json.dumps(path).encode("ascii") + b"\n")
 
 
 def forget_record(dest: Path) -> None:
@@ -182,6 +188,78 @@ def _recorded(dest: Path) -> Set[str]:
     return paths
 
 
+def _place(dest: Path, path: str) -> Path:
+    """Where ``path`` of the repo really is in ``dest``: links in the folders on
+    the way followed, a link under the file name itself not."""
+    target = dest.joinpath(*PurePosixPath(path).parts)
+    return target.parent.resolve() / target.name
+
+
+def _holds_unlisted_weights(dest: Path, listed: Set[str]) -> bool:
+    """Whether ``dest`` holds weights, whole or partly downloaded, that
+    ``listed`` does not name."""
+    kept = {_place(dest, path) for path in listed}
+    for root, dirs, names in os.walk(dest):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in names:
+            found = Path(root, name)
+            if name.endswith(PART_SUFFIX):
+                name = name[:-len(PART_SUFFIX)]
+                if not found.stat().st_size:
+                    continue
+            if is_weights(name) and found.parent.resolve() / name not in kept:
+                return True
+    return False
+
+
+def _fetch_bytes(http: httpx.Client, repo_id: str, path: str) -> bytes:
+    try:
+        with request_logged_as(mask_url):
+            r = http.get(file_url(repo_id, path))
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        raise DownloadError(describe_error(e)) from None
+    if r.status_code != 200:
+        raise DownloadError(_status_text(r.status_code))
+    return r.content
+
+
+def _index_is_whole(raw: bytes, path: str, listed: Set[str]) -> bool:
+    """Whether every shard the weight index at ``path`` names is in ``listed``.
+    False for one that cannot be read, too."""
+    try:
+        shards = set(json.loads(raw)["weight_map"].values())
+        folder = PurePosixPath(path).parent
+        return all((folder / shard).as_posix() in listed for shard in shards)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def check_resume(http: httpx.Client, repo_id: str, files: Iterable[RemoteFile],
+                 dest: Path) -> None:
+    """Before an unfinished download is carried on: raise :class:`DownloadError`
+    when ``dest`` holds weights the repo no longer lists and the repo has
+    nothing whole to put in their place (none at all, or an index that names
+    shards it does not list, as during an upload). Carrying on would delete or
+    mix what is there for no usable model."""
+    listed = {rf.path for rf in files}
+    if not _holds_unlisted_weights(dest, listed):
+        return
+    kept = ("so the download was not carried on. What was downloaded is kept. {}Delete the "
+            "unfinished model under Incomplete downloads to free the space.")
+    weights = [p for p in listed if is_weights(p)]
+    if not weights:
+        raise DownloadError(f"{repo_id} has no weight files any more, " + kept.format(""))
+    # The index of the format that is loaded: a repo that dropped its .bin files
+    # often leaves their index behind.
+    suffix = ".safetensors" if any(p.endswith(".safetensors") for p in weights) else ".bin"
+    for path in sorted(listed):
+        if (path.endswith(INDEX_SUFFIXES[suffix])
+                and not _index_is_whole(_fetch_bytes(http, repo_id, path), path, listed)):
+            raise DownloadError(
+                f"{path} in {repo_id} names weight files the repo does not have, or cannot be "
+                "read (an upload may be under way), " + kept.format("Try Resume again later, or "))
+
+
 def tidy(dest: Path, files: Iterable[RemoteFile]) -> Tuple[List[str], List[str]]:
     """Once all of ``files`` are in ``dest``: remove what earlier runs of this
     download wrote and the repo no longer lists, so that two revisions are not
@@ -190,12 +268,14 @@ def tidy(dest: Path, files: Iterable[RemoteFile]) -> Tuple[List[str], List[str]]
     on record wrote (copied in by hand, or there before): they are kept.
     Raises OSError when a file that has to go cannot be removed."""
     listed = {rf.path for rf in files}
+    kept = {_place(dest, path) for path in listed}
     inside = dest.resolve()
     removed = []
     for path in sorted(_recorded(dest) - listed):
-        target = dest.joinpath(*PurePosixPath(path).parts)
-        # A folder on the way may have become a link since: nothing outside goes.
-        if not target.parent.resolve().is_relative_to(inside):
+        target = _place(dest, path)
+        # A folder on the way may have become a link since: nothing outside goes,
+        # and no listed file under its other name.
+        if not target.parent.is_relative_to(inside) or target in kept:
             continue
         if target.is_dir() and not target.is_symlink():
             continue
@@ -210,7 +290,7 @@ def tidy(dest: Path, files: Iterable[RemoteFile]) -> Tuple[List[str], List[str]]
         dirs[:] = [d for d in dirs if not d.startswith(".")]      # tool caches
         for name in names:
             path = Path(root, name).relative_to(dest).as_posix()
-            if path in listed:
+            if Path(root).resolve() / name in kept:
                 continue
             if name.endswith(PART_SUFFIX):
                 try:

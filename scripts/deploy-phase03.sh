@@ -183,8 +183,9 @@ else
         phase_warning "  WARNING: $SLOT points to $slot_target, which does not exist; using the default model." >&2
     fi
     if [[ -e "$MODEL_DIR/.downloading" ]]; then
-        echo "ERROR: the download of $DEFAULT_MODEL in the loadout manager UI has not finished." >&2
-        echo "  Let it finish, or resume it there (Models), then run this script again." >&2
+        echo "ERROR: the download of $DEFAULT_MODEL in the loadout manager UI is not finished." >&2
+        echo "  If it is still running, let it finish. If it was cancelled or failed, resume it on" >&2
+        echo "  the Models page, or delete the unfinished model there. Then run this script again." >&2
         exit 1
     fi
     problem=$(default_model_problem)

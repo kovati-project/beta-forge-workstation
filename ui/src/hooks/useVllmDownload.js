@@ -143,7 +143,7 @@ export function useVllmDownload(onDone) {
   const running = ACTIVE_DL.has(dlStatus?.status);
   // `busy`: no other download can be started.
   return {
-    dlStatus, dlError, stale, ended, start, cancel, cancelSent, running, starting,
+    dlStatus, dlError, stale, ended, start, cancel, cancelSent, running, starting, refresh,
     busy: running || starting,
   };
 }

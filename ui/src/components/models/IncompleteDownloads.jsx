@@ -21,6 +21,8 @@ export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
     setDeleteError(null);
     try {
       await deleteIncompleteDownload(d.name);
+      // The backend drops the ended download's "is kept" status with the folder.
+      dl.refresh();
     } catch (e) {
       setDeleteError(`${d.name}: ${e.message}`);
       notifyIfGone(`Delete failed: ${d.name}: ${e.message}`, { kind: 'error' });
