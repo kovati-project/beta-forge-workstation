@@ -190,9 +190,9 @@ describe('Settings > Stack, a service rolled back with another', () => {
   it('names both when the rollback is not confirmed yet', async () => {
     const { shown } = await rollBack({
       ...RESULT, status: 'not confirmed', verified: false,
-      message: 'authentik is still starting, so the rollback is not confirmed yet.',
+      message: 'authentik is still starting. To get the newer one back: docker compose up -d authentik authentik-worker',
     });
-    expect(shown).toContain('authentik-worker was recreated with authentik.');
+    expect(shown).toContain('authentik-worker was recreated with authentik. authentik is still starting.');
   });
 });
 

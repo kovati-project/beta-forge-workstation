@@ -94,7 +94,8 @@ export function StackManagementSection({ isAppliance }) {
     if (!failure && result.status === 'not confirmed') {
       tone = 'warning';
       text = namingService(result.service, result.message);
-      if (result.also_rolled_back) text += ` ${result.also_rolled_back.join(' and ')} was recreated with ${result.service}.`;
+      // First: the message ends with a command to copy.
+      if (result.also_rolled_back) text = `${result.also_rolled_back.join(' and ')} was recreated with ${result.service}. ${text}`;
     } else if (!failure) {
       const names = [result.service, ...(result.also_rolled_back ?? [])].join(' and ');
       text = `${names} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`;
