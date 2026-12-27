@@ -35,7 +35,10 @@ function stream(started) {
     await settle(api);
   };
   return {
-    response: new Response(body, { headers: { 'Content-Type': 'text/event-stream', 'X-Job-Started': started } }),
+    // no `started`: a stream that started no run
+    response: new Response(body, {
+      headers: { 'Content-Type': 'text/event-stream', ...(started && { 'X-Job-Started': started }) },
+    }),
     send: (api, ...lines) => push(api, lines),
     end: async (api, ...lines) => {
       await push(api, lines);
@@ -62,6 +65,7 @@ async function render(server = {}) {
     server.asked.push(`${init?.method ?? 'GET'} ${path.split('?')[0]}`);
     if (server.down) throw new TypeError('Failed to fetch');
     if (path.startsWith('/api/stack/update/job?')) {
+      await server.held;
       return new Response(JSON.stringify({ job: server.job }), { headers: { 'Content-Type': 'application/json' } });
     }
     if (init?.method === 'POST' && server.post) return server.post();
@@ -517,4 +521,46 @@ it('a refused update leaves the list', async () => {
   await startOn(api, 'Settings');
   expect(main()).toContain(BUSY);
   expect(listed()).toHaveLength(1);
+});
+
+it.each([
+  'ERROR: a profile switch is in progress; try again when it finishes',
+  'ERROR: A secret rotation is in progress; try again when it finishes',
+])('a refusal that comes as a stream leaves the list: %s', async (line) => {
+  const run = stream(null);
+  const { api } = await render({ job: seen(DONE), streams: [run] });
+  await startOn(api, 'Settings');
+  // the line, and only later the end of the stream
+  await run.send(api, line);
+  expect(listed()).toHaveLength(1);
+  await run.end(api);
+  expect(main()).toContain('Busy: ');
+  expect(listed()).toHaveLength(1);
+});
+
+it('an answer about the job that comes after the run has ended here leaves its alert', async () => {
+  const started = nextRun();
+  const run = stream(started);
+  let answerNow;
+  const server = { streams: [run], held: new Promise((resolve) => { answerNow = resolve; }) };
+  const { api } = await render(server);
+  await startOn(api, 'Settings');
+  await run.end(api, ...DONE);
+  server.job = job(started, 'success', DONE);
+  await act(async () => { answerNow(); });
+  await settle(api);
+  expect(alerts()).toEqual([expect.stringContaining(PG)]);
+});
+
+it.each(Object.keys(PAGES))('%s, given a result late that notices named, lists it without an alert', async (page) => {
+  const run = stream(nextRun());
+  const { api } = await render({ streams: [run] });
+  await startOn(api, page);
+  await go(api, '/help');
+  await run.end(api, ...DONE);
+  expect(notices()).toEqual([MANUAL]);
+  // the mock server has no job: the list is that of the result the page was given
+  await show(api, page);
+  expect(listed()).toHaveLength(1);
+  expect(alerts()).toEqual([]);
 });

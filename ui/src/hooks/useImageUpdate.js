@@ -181,8 +181,8 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
     setKept(outcome.value);
     onEnd(outcome.value, outcome, late);
   });
-  // The run whose databases to do by hand are listed. One from before this page
-  // load is `quiet`: listed, but no alert, and its result is not said again.
+  // The run whose databases to do by hand are listed. A `quiet` one, from before
+  // this page load or already named in notices, is listed without an alert.
   const [from, setFrom] = useState(null);
   const running = isPageActionRunning(actions, SCOPE, NAME);
   // The run as the store has it: its lines so far, or its result until a page takes it.
@@ -192,8 +192,10 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
   // during render, so that no commit is without it
   if (stored && stored !== kept) {
     setKept(stored);
-    // one that has said nothing yet, or was refused, leaves the list as it is
-    if (stored.lines.length > 0 && !stored.busy) setFrom(stored);
+    // one that has said nothing yet, or was refused (a status, or a stream of that
+    // one line), leaves the list as it is
+    const said = stored.lines[stored.lines.length - 1];
+    if (said !== undefined && !busyText(new Error(said))) setFrom(stored);
   }
   const last = stored || kept;
 
@@ -208,7 +210,8 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
     if (result.failed !== undefined) markShown(result.run); // said
     const manual = result.lines.filter((line) => line.startsWith(MANUAL_PREFIX));
     manual.forEach((line) => notify(line, { kind: 'warning' }));
-    return { ...result, noticed: Boolean(result.busy || result.failed !== undefined), manualNoticed: manual.length > 0 };
+    // notices have named what is left to do: listed, but not as an alert too
+    return { ...result, noticed: Boolean(result.busy || result.failed !== undefined), quiet: manual.length > 0 };
   });
 
   // What the server has when the page first shows the update: a run to follow, one
@@ -227,8 +230,8 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
         setFrom({ ...result, run: job.started });
         onEnd(result, { finishedAt: new Date(job.finished) }, true);
       } else {
-        // not over the result this page has just been given
-        setFrom((has) => (has && !has.manualNoticed ? has : { run: job.started, lines: job.log, quiet: true }));
+        // not over a result this page got while the job was being asked for
+        setFrom((has) => has || { run: job.started, lines: job.log, quiet: true });
       }
     };
   });
@@ -245,10 +248,10 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
     running,
     // null: there is no log (no run, or it was refused)
     log: last && !last.refused ? last.lines : null,
-    // the databases to do by hand, unless notices have named them or they were
-    // dismissed. `dismiss` is there once the run is over.
+    // the databases to do by hand, unless they were dismissed. `dismiss` is there
+    // once the run is over.
     manual: {
-      lines: from && !from.manualNoticed && !isDismissed(from.run)
+      lines: from && !isDismissed(from.run)
         ? from.lines.filter((line) => line.startsWith(MANUAL_PREFIX)) : [],
       quiet: Boolean(from?.quiet),
       dismiss: running ? null : () => { markDismissed(from?.run); setFrom(null); },

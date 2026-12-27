@@ -740,6 +740,7 @@ def test_a_severity_floor_that_is_no_severity_does_not_silence_alerts(notify, mo
     ("page", "warning", True), ("page", "critical", True), ("error", "info", True),
     ("CRITICAL", "critical", True), (" Warning \t", "warning", True),
     (" INFO ", "warning", False), ("warning", "critical", False),
+    ("warn", "warning", True), (" WARN ", "critical", False), ("Crit", "critical", True),
     # no label, or an empty one, is a warning
     (None, "warning", True), ("", "warning", True), ("  ", "warning", True), (None, "critical", False),
 ])
@@ -757,6 +758,8 @@ def test_which_severities_leave_the_box(notify, monkeypatch, severity, floor, se
     (("warning", "page"), "5", ["warning", "page"]),
     ((" Critical ",), "5", ["critical"]),
     ((None,), "3", ["warning"]),
+    (("warn",), "3", ["warning"]),
+    (("warn", "crit"), "5", ["warning", "critical"]),
 ])
 def test_an_unknown_severity_is_not_sent_at_low_priority(notify, monkeypatch, severities, priority, heads):
     monkeypatch.setenv("ALERT_WEBHOOK_URL", NTFY_URL)
