@@ -389,6 +389,22 @@ run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
 check "answering n stops nothing"                            bash -c '! grep -q "compose" "$0"' "$STUB_DOCKER_LOG"
 check "answering n keeps docker/.env"                        bash -c '[ -f "$0/docker/.env" ]' "$REPO"
 
+# A y is waiting on stdin: an argument that got past the check would reset.
+seed_secret_files
+cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+tree() { (cd "$REPO" && find docker configs -printf '%p %y %m %s %T@\n' | sort); }
+for arg in --help -h --yes -y y ""; do
+    before=$(tree)
+    run_in "$WORK/elsewhere" 'y\ny\n' reset-secrets.sh "$arg"
+    want=2
+    [[ "$arg" != --help && "$arg" != -h ]] || want=0
+    check "'$arg': exits $want"                              rc_is "$want"
+    check "'$arg': docker is not called"                     test ! -s "$STUB_DOCKER_LOG"
+    check "'$arg': no file is changed, added or removed"     test "$before" = "$(tree)"
+    check "'$arg': nothing is asked"                         bash -c '! grep -q "This will stop" "$0" "$1"' "$WORK/out" "$WORK/err"
+done
+rm "$REPO/docker/.env.bak-write-abc123"
+
 # ══ init-secrets.sh ═══════════════════════════════════════════════════════════
 echo "init-secrets.sh"
 OLD_ENV='# old

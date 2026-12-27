@@ -410,7 +410,8 @@ check "healthy: target health is listed"                  says 'node: up'
 check "healthy: alert rules are counted"                  says 'Alert rules loaded: 3 rules'
 check "it only reads compose"                             log_lacks 'compose .* (up|down|pull|restart)'
 ARGS="--no-such-option" run 10
-check "arguments are ignored"                             rc_is 0
+check "an unknown argument: exits 2"                      rc_is 2
+check "...before any check"                               test ! -s "$LOG"
 for p in 9091:'Prometheus not responding' 3001:'Grafana not responding' \
          9400:'DCGM Exporter not responding' 9100:'Node Exporter not responding'; do
     run 10 STUB_DOWN="${p%%:*}"

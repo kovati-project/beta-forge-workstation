@@ -20,6 +20,27 @@
 
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/reset-secrets.sh [-h|--help]
+
+Undoes init-secrets.sh so that it can run again. DESTRUCTIVE. Asks "Continue?"
+and goes on only on y; then:
+  - stops every compose stack, the GPU loadout and Caddy included
+  - deletes docker/.env, after copying it to docker/.env.bak-<timestamp>
+  - renames copies left by an unfinished write of docker/.env to
+    docker/.env.bak-<timestamp>-write-*
+  - deletes configs/authentik/.env (no copy), configs/postgres/init.sql and
+    configs/searxng/settings.yml
+/data/ and the docker volumes are kept; it prints the commands that remove them.
+Exit status: 0 when done or not confirmed, also when a stack did not stop (it is
+named); 1 when a rendered file could not be deleted or another step failed.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'

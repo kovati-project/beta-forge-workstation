@@ -24,10 +24,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # No --help yet: never run. Take a script off when it gets one.
 NOT_DONE="
-deploy-phase08.sh deploy-phase11.sh deploy-phase13.sh
-validate-phase03.sh validate-phase08.sh validate-phase10.sh validate-phase11.sh
-validate-phase13.sh
-healthcheck.sh start-all.sh reset-secrets.sh security-hardening-audit.sh
+deploy-phase11.sh deploy-phase13.sh
+validate-phase11.sh validate-phase13.sh
+healthcheck.sh start-all.sh security-hardening-audit.sh
 "
 # Scripts with an argument parser of their own, read and found to act on -h/--help
 # before changing anything. Their messages and exit codes for a bad argument differ.
