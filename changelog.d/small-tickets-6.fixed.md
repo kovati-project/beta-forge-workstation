@@ -6,3 +6,7 @@
 - `deploy-all.sh` no longer lists the OpenHands address at the end when
   `openhands` is in `DISABLED_SERVICES`, nor the address of anything whose phase
   it skipped because the deploy script is missing.
+- The **manual update needed** list of an image update (**Settings** > **Stack
+  Management** and **Operations**) is no longer gone after a reload of the page.
+  It stays until you dismiss it in that tab or a later update replaces it, as long
+  as loadout-manager has not been restarted.

@@ -67,6 +67,7 @@ export function HelpOperations() {
             <li><strong>Diagnostics</strong> — <strong>Run Diagnostics</strong> runs the checks again and opens the Diagnostics tab.</li>
             <li><strong>Documentation</strong> — <strong>Open Runbook</strong> opens the Runbook tab.</li>
           </ul>
+          <p>The <strong>manual update needed</strong> list of an image update stays, also after you reload the page, until you dismiss it in that tab or a later update replaces it. loadout-manager keeps it only until it restarts.</p>
           <div className="help-warn">
             <strong>Warning:</strong> Image Update may restart services. Schedule it during low-activity periods. It takes no backup first: run System Backup before you update.
           </div>

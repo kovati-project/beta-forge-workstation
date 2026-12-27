@@ -43,6 +43,19 @@ const markShown = (id) => {
   try { sessionStorage.setItem(SHOWN_KEY, id); } catch { /* shown again after a reload */ }
 };
 
+// The run whose "manual update needed" list was dismissed: kept as `had` is.
+const dismissed = new Set();
+const DISMISSED_KEY = 'stack_update_manual_dismissed';
+const isDismissed = (id) => {
+  if (dismissed.has(id)) return true;
+  try { return Boolean(id) && sessionStorage.getItem(DISMISSED_KEY) === id; } catch { return false; }
+};
+const markDismissed = (id) => {
+  if (!id) return;
+  dismissed.add(id);
+  try { sessionStorage.setItem(DISMISSED_KEY, id); } catch { /* listed again after a reload */ }
+};
+
 // Whether a run can end with this line (loadout-manager/api/stack.py, api/jobs.py).
 const isResult = (line = '') => line === 'Update complete' || line.startsWith('Update finished with')
   || line.startsWith('✗') || busyText(new Error(line)) !== null;
@@ -168,13 +181,20 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
     setKept(outcome.value);
     onEnd(outcome.value, outcome, late);
   });
+  // The run whose databases to do by hand are listed. One from before this page
+  // load is `quiet`: listed, but no alert, and its result is not said again.
+  const [from, setFrom] = useState(null);
   const running = isPageActionRunning(actions, SCOPE, NAME);
   // The run as the store has it: its lines so far, or its result until a page takes it.
   const stored = running
     ? pageActionProgress(actions, SCOPE, NAME) || NOTHING
     : actions.finished.find((o) => o.scope === SCOPE)?.value;
   // during render, so that no commit is without it
-  if (stored && stored !== kept) setKept(stored);
+  if (stored && stored !== kept) {
+    setKept(stored);
+    // one that has said nothing yet, or was refused, leaves the list as it is
+    if (stored.lines.length > 0 && !stored.busy) setFrom(stored);
+  }
   const last = stored || kept;
 
   // `failureNotice(result)` words the notice of a failure.
@@ -191,8 +211,9 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
     return { ...result, noticed: Boolean(result.busy || result.failed !== undefined), manualNoticed: manual.length > 0 };
   });
 
-  // What the server has when the page first shows the update: a run to follow, or
-  // one that ended without this tab having had its result.
+  // What the server has when the page first shows the update: a run to follow, one
+  // that ended without this tab having had its result, or one that did, of which
+  // only what is left to do by hand is listed.
   const server = useRef();
   useEffect(() => {
     server.current = (job) => {
@@ -203,7 +224,11 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
         markShown(job.started);
         const result = resultOf(job.log);
         setKept(result);
+        setFrom({ ...result, run: job.started });
         onEnd(result, { finishedAt: new Date(job.finished) }, true);
+      } else {
+        // not over the result this page has just been given
+        setFrom((has) => (has && !has.manualNoticed ? has : { run: job.started, lines: job.log, quiet: true }));
       }
     };
   });
@@ -220,8 +245,14 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
     running,
     // null: there is no log (no run, or it was refused)
     log: last && !last.refused ? last.lines : null,
-    // the databases to do by hand that no notice has named
-    manual: last && !last.manualNoticed ? last.lines.filter((line) => line.startsWith(MANUAL_PREFIX)) : [],
+    // the databases to do by hand, unless notices have named them or they were
+    // dismissed. `dismiss` is there once the run is over.
+    manual: {
+      lines: from && !from.manualNoticed && !isDismissed(from.run)
+        ? from.lines.filter((line) => line.startsWith(MANUAL_PREFIX)) : [],
+      quiet: Boolean(from?.quiet),
+      dismiss: running ? null : () => { markDismissed(from?.run); setFrom(null); },
+    },
     start: (failureNotice) => run(failureNotice),
   };
 }
