@@ -681,7 +681,8 @@ started because of an error is listed by `GET /schedule` with `last_status`
 The scheduler starts an entry only in its own minute. When loadout-manager was
 down then (restart, reboot, deploy) or the scheduler did not get to it (the
 machine slept), the run does not happen, and the next one is at its next
-scheduled time. It is reported once, in the log and the Activity feed, and
+scheduled time. It is reported once (twice if the manager dies while saving the
+report), in the log and the Activity feed, and
 `GET /schedule` adds two fields to the entry:
 
 | Field | Holds |

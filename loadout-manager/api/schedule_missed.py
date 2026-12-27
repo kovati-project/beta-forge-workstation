@@ -79,23 +79,13 @@ def _check(entries, now, schedule_path, save_entries) -> None:
                 if times:
                     missed.append((entry, times))
 
-    # The file first: a restart right after must not report the same runs again.
+    # In memory first: whatever fails below, this process reports a run once.
     _memory["seen"] = (mark, armed)
-    saved = _memory["saved"]
-    if missed or saved is None or saved[1] != armed or abs(mark - saved[0]) >= SAVE_EVERY:
-        if _write(path, _memory["seen"]):
-            _memory["saved"] = _memory["seen"]
-    if not missed:
-        return
-
+    # Then the report, the entry and last the file: a crash in between reports
+    # the run again after the restart, where the other order would lose it.
     for entry, times in missed:
         entry["last_missed"] = times[-1]
         entry["missed_count"] = len(times)
-    try:
-        save_entries(entries)
-    except Exception as e:
-        logger.warning(f"Could not persist schedule: {e}")
-    for entry, times in missed:
         latest = datetime.fromtimestamp(times[-1], tz).strftime("%Y-%m-%d %H:%M")
         if len(times) == 1:
             text = (f"scheduled switch to loadout '{entry['profile']}' missed at {latest}; "
@@ -105,6 +95,17 @@ def _check(entries, now, schedule_path, save_entries) -> None:
                     f"the latest at {latest}; none is run late")
         logger.warning(f"Schedule {entry['id']}: {text}")
         log_event("loadout", text)
+    if missed:
+        try:
+            save_entries(entries)
+        except Exception as e:
+            logger.warning(f"Could not persist schedule: {e}")
+    # `missed`: without it a restart soon after repeats a report whose entry
+    # could not be saved.
+    saved = _memory["saved"]
+    if missed or saved is None or saved[1] != armed or abs(mark - saved[0]) >= SAVE_EVERY:
+        if _write(path, _memory["seen"]):
+            _memory["saved"] = _memory["seen"]
 
 
 def _missed_times(entry: Dict, start: int, end: int, tz) -> List[float]:
@@ -114,9 +115,11 @@ def _missed_times(entry: Dict, start: int, end: int, tz) -> List[float]:
         clock = datetime.strptime(at, "%H:%M")
     except ValueError:
         return []                       # the scheduler never matches it either
-    # A run, or an earlier report, covers every time up to its own.
+    # A run, or an earlier report, covers every time up to its own. A value
+    # later than the current minute (`end` starts it) is from a clock that was
+    # ahead, and would hide real misses until that date.
     done = max((t for t in (entry.get("last_run"), entry.get("last_missed"))
-                if isinstance(t, (int, float))), default=0)
+                if isinstance(t, (int, float)) and t < end + 60), default=0)
     day = datetime.fromtimestamp(start, tz).date()
     last_day = datetime.fromtimestamp(end, tz).date()
     times = []

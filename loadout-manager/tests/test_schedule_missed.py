@@ -320,6 +320,98 @@ async def test_a_saved_time_older_than_a_year_is_not_believed(clock):
     assert clock.missed() == []
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("field", ["last_run", "last_missed"])
+async def test_a_time_from_a_clock_that_was_ahead_hides_nothing(clock, field):
+    clock.load(_entry(**{field: _at("03-01 03:00")}))
+    await clock.run("01-05 02:59")
+
+    await clock.restart("01-05 03:04")
+
+    assert clock.missed() == [ONE]
+    assert clock.listed()["last_missed"] == _at("01-05 03:00")
+
+
+@pytest.mark.anyio
+async def test_a_switch_that_ended_in_this_minute_counts_as_run(clock):
+    """last_run is then later than the gap looked at, which ends at 03:01:00."""
+    clock.load(_entry())
+    await clock.run("01-05 03:00:05")
+    clock.main.schedule[0]["last_run"] = _at("01-05 03:01:05")
+
+    await clock.run("01-05 03:01:15")
+
+    assert clock.missed() == []
+
+
+# ── what is saved, and when ──────────────────────────────────────────────────
+
+@pytest.mark.anyio
+async def test_an_added_entry_is_saved_at_once(clock):
+    """Not only with the next 5 minute save: the manager may stop before it."""
+    clock.load()
+    await clock.run("01-05 02:00")
+    r = clock.client.post("/schedule", json={"profile": "image-studio", "time": "03:00"})
+    assert r.status_code == 200, r.text
+    await clock.run("01-05 02:01")
+
+    await clock.restart("01-05 03:04")
+
+    assert clock.missed() == [ONE]
+
+
+@pytest.mark.anyio
+async def test_the_report_is_made_before_the_entry_and_the_file_are_saved(clock, monkeypatch):
+    """A crash in between then reports the run twice, not never."""
+    from api import schedule_missed
+    clock.load(_entry())
+    await clock.run("01-05 02:59")
+    order = []
+    for owner, name, step in ((schedule_missed, "log_event", "feed"),
+                              (clock.main, "save_schedule", "entry"),
+                              (schedule_missed, "_write", "file")):
+        real = getattr(owner, name)
+        monkeypatch.setattr(owner, name,
+                            lambda *a, real=real, step=step: order.append(step) or real(*a))
+
+    await clock.restart("01-05 03:04")
+
+    assert order == ["feed", "entry", "file"]
+
+
+@pytest.mark.anyio
+async def test_a_report_is_not_repeated_when_the_entry_cannot_be_saved(clock, monkeypatch):
+    clock.load(_entry())
+    await clock.run("01-05 02:59")
+
+    def full(entries):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(clock.main, "save_schedule", full)
+
+    await clock.restart("01-05 03:01")
+    for at in ("01-05 03:01:30", "01-05 03:02", "01-05 03:02:30"):
+        await clock.run(at)
+    assert clock.missed() == [ONE]
+
+    await clock.restart("01-05 03:03")          # sooner than the next 5 minute save
+    assert clock.missed() == [ONE]
+
+
+@pytest.mark.anyio
+async def test_due_entries_run_when_the_check_fails(clock, monkeypatch, caplog):
+    clock.load(_entry())
+    await clock.run("01-05 02:58")
+
+    def broken(*args):
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr("api.schedule_missed._missed_times", broken)
+    with caplog.at_level(logging.WARNING):
+        await clock.run("01-05 03:00")
+
+    assert clock.starts()
+    assert "Could not check for missed scheduled switches (RuntimeError)" in caplog.text
+
+
 # ── daylight saving ──────────────────────────────────────────────────────────
 
 @pytest.mark.anyio
