@@ -69,6 +69,49 @@ describe('Modal', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(getByRole('dialog')).toBeTruthy();
   });
+
+  // A press in jsdom moves no focus, so this looks at what keeps it: the default is prevented.
+  it('keeps the focus on a backdrop press, and leaves presses inside alone', () => {
+    const { getByRole } = render(<Harness />);
+    fireEvent.click(getByRole('button', { name: 'Open' }));
+    const dialog = getByRole('dialog');
+    expect(fireEvent.mouseDown(dialog.parentElement)).toBe(false);
+    expect(fireEvent.mouseDown(dialog)).toBe(true);
+    expect(fireEvent.mouseDown(within(dialog).getByLabelText('Name'))).toBe(true);
+  });
+
+  it('still takes Tab and Escape once the focus fell to the page', () => {
+    const onClose = vi.fn();
+    const { getByRole, queryByRole } = render(<Harness onClose={onClose} />);
+    fireEvent.click(getByRole('button', { name: 'Open' }));
+    const name = within(getByRole('dialog')).getByLabelText('Name');
+    name.blur();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    expect(document.activeElement).toBe(name);
+    name.blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(queryByRole('dialog')).toBeNull();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives such an Escape to the top dialog only, and handles a key once', () => {
+    const [outer, inner] = [vi.fn(), vi.fn()];
+    const { getByRole } = render(
+      <>
+        <Modal title="Outer" onClose={outer}><button>A</button></Modal>
+        <Modal title="Inner" onClose={inner}><button>B</button></Modal>
+      </>,
+    );
+    document.activeElement.blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(inner).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(getByRole('button', { name: 'B' }), { key: 'Escape' });
+    expect(inner).toHaveBeenCalledTimes(2);
+    expect(outer).not.toHaveBeenCalled();
+  });
 });
 
 describe('confirm dialog in place of window.confirm', () => {
