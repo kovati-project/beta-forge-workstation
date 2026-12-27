@@ -101,6 +101,81 @@ describe('downloading under the name of an existing model', () => {
   });
 });
 
+describe('the name suggested for a repo id', () => {
+  const REPO = 'Qwen/Qwen2.5-32B-Instruct';
+  const onDisk = (names, incomplete = []) => () => ({
+    ...withIncomplete(...incomplete),
+    models: names.map((name) => ({ name, size_gb: 1, registered_from: null })),
+  });
+  const enterRepo = async (t, repo = REPO) => {
+    await act(async () => {
+      fireEvent.change(t.q.getByLabelText('Repo ID'), { target: { value: repo } });
+    });
+  };
+  const saveAs = (t) => t.q.getByLabelText('Save as').value;
+
+  // The training wizard names the folder so.
+  it('is in lower case', async () => {
+    const t = await open();
+    await enterRepo(t);
+    expect(saveAs(t)).toBe('qwen2.5-32b-instruct');
+    await t.click(t.button('Download'));
+    expect(t.posts()[0].body.local_name).toBe('qwen2.5-32b-instruct');
+  });
+
+  it('is that of a folder already there with capitals, so the download asks first', async () => {
+    const t = await open({ 'GET /api/models/vllm/local': onDisk(['Qwen2.5-32B-Instruct']) });
+    await enterRepo(t);
+    expect(saveAs(t)).toBe('Qwen2.5-32B-Instruct');
+    await t.click(t.button('Download'));
+    expect(screen.getByRole('dialog', { name: 'Replace Qwen2.5-32B-Instruct?' })).toBeTruthy();
+    expect(t.posts()).toHaveLength(0);
+  });
+
+  it('is that of an unfinished download with capitals, which is then resumed', async () => {
+    const part = { name: 'Qwen2.5-32B-Instruct', repo_id: REPO, size_gb: 1 };
+    const t = await open({ 'GET /api/models/vllm/local': onDisk([], [part]) });
+    await enterRepo(t);
+    expect(saveAs(t)).toBe('Qwen2.5-32B-Instruct');
+  });
+
+  it('prefers the lower-case folder when there is one of each', async () => {
+    const t = await open({
+      'GET /api/models/vllm/local': onDisk(['Qwen2.5-32B-Instruct', 'qwen2.5-32b-instruct']),
+    });
+    await enterRepo(t);
+    expect(saveAs(t)).toBe('qwen2.5-32b-instruct');
+  });
+
+  it('follows the model list when that arrives after the repo id', async () => {
+    let release;
+    const view = await renderPage('/resources', {
+      overrides: { 'GET /api/models/vllm/local': () => new Promise((r) => { release = r; }) },
+      wait: false,
+    });
+    await settle(view.api, { held: 1 });
+    const t = { q: within(view.container) };
+    await enterRepo(t);
+    expect(saveAs(t)).toBe('qwen2.5-32b-instruct');
+    await act(async () => { release(onDisk(['Qwen2.5-32B-Instruct'])()); });
+    await settle(view.api);
+    expect(saveAs(t)).toBe('Qwen2.5-32B-Instruct');
+  });
+
+  it('leaves a typed name alone, and follows again once that is emptied', async () => {
+    const t = await open({ 'GET /api/models/vllm/local': onDisk(['Qwen2.5-32B-Instruct']) });
+    await t.fill(REPO, 'qwen2.5-32b-instruct');
+    await enterRepo(t, 'org/Other-7B');
+    expect(saveAs(t)).toBe('qwen2.5-32b-instruct');
+    await act(async () => {
+      fireEvent.change(t.q.getByLabelText('Save as'), { target: { value: '' } });
+    });
+    expect(saveAs(t)).toBe('');
+    await enterRepo(t, 'org/Third-7B');
+    expect(saveAs(t)).toBe('third-7b');
+  });
+});
+
 describe('double submit', () => {
   it('sends one POST and disables every Download button while it starts', async () => {
     let release;

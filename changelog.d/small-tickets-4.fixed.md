@@ -7,3 +7,7 @@
 - Operations → Services offers Restart for a service that has stopped or keeps
   restarting. Where Restart is off, the card says why, also for opted-out
   services, which used to be refused only after the click.
+- "Download by repo id" suggests a folder name in lower case
+  (`qwen2.5-32b-instruct`), the name the training wizard uses. For a model already
+  in `/data/models/vllm` with capitals it suggests that folder, so the download
+  asks first and does not make a second copy.
