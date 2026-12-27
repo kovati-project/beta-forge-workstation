@@ -101,7 +101,7 @@ echo "deploy-all.sh exit status"
 REPO="$WORK/repo"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$WORK/data/models/vllm" "$WORK/run-bin"
 sed "s#/data/models/vllm#$WORK/data/models/vllm#g" "$ROOT/scripts/deploy-all.sh" > "$REPO/scripts/deploy-all.sh"
-cp "$ROOT"/scripts/lib/{workstation-host,env-file,phase-warnings}.sh "$REPO/scripts/lib/"
+cp "$ROOT"/scripts/lib/{workstation-host,env-file,phase-warnings,optional-services}.sh "$REPO/scripts/lib/"
 : > "$REPO/docker/.env"
 # docker: the daemon answers, the network is there, nothing is on docker_default
 printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/run-bin/docker"
@@ -179,6 +179,33 @@ deploy --validate --from 5 --to 6
 expect_run "...and a failed validation next to it is reported too" 1 "5 6" 'Validation failed: phase 6'
 deploy --validate --dry-run --from 13
 expect_run "--validate --dry-run: names the script, or that there is none" 0 "" 'No validation script for this phase'
+
+# the addresses in the summary: only of what is meant to run
+listed() { sed -n 's/^  \([A-Za-z0-9 ]*\):  *http.*/\1/p' <<<"$OUT" | tr '\n' ',' | sed 's/,$//'; }
+expect_urls() { # expect_urls <name> <names listed>
+    if [[ "$(listed)" == "$2" ]]; then pass "$1"; else fail "$1: expected '$2', listed '$(listed)'"; fi
+}
+ALL_URLS="Open WebUI,Grafana,n8n,Authentik,Loadout Status,OpenHands"
+NO_OPENHANDS="Open WebUI,Grafana,n8n,Authentik,Loadout Status"
+fresh
+deploy
+expect_urls "nothing disabled or skipped: every address" "$ALL_URLS"
+printf 'DISABLED_SERVICES="langfuse, openhands"\n' > "$REPO/docker/.env"
+deploy
+expect_urls "openhands in DISABLED_SERVICES (docker/.env): its address is left out" "$NO_OPENHANDS"
+DISABLED_SERVICES='' deploy
+expect_urls "...an exported value wins over the file" "$ALL_URLS"
+: > "$REPO/docker/.env"
+DISABLED_SERVICES=openhands deploy --phase 3
+expect_urls "...also when it is only exported" "$NO_OPENHANDS"
+for n in 5 6 8 10 11 13; do rm "$(phase_script "$n")"; done
+deploy
+expect_urls "skipped phases: none of their addresses" ""
+fresh
+rm "$(phase_script 11)"
+deploy
+expect_urls "phase 11 skipped: no OpenHands address" "$NO_OPENHANDS"
+fresh
 
 # a phase that carried on after a failed step says so through lib/phase-warnings.sh
 fresh
