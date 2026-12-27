@@ -607,7 +607,8 @@ docker run --rm -v <volume-name>:/data:ro alpine ls -la /data | head -20
 sudo dmesg | grep -iE "i/o error|ext4-fs error|xfs.*corrupt|nvme"
 ```
 
-**Fix (if corrupted):** restore it from a backup. This block only looks and copies:
+**Fix (if corrupted):** restore it from a backup (onto a new machine:
+[Restore onto a new machine](runbooks/restore-new-machine.md)). This block only looks and copies:
 
 ```bash
 # The volume, with the full name that docker volume ls shows
@@ -1211,6 +1212,9 @@ curl 'http://localhost:9091/api/v1/query?query=node_cpu_seconds_total' | jq '.st
 ## Quick Recovery Playbook
 
 **When everything breaks:**
+
+If the machine or its disk is lost, use
+[Restore onto a new machine](runbooks/restore-new-machine.md) instead.
 
 ```bash
 # 1. Don't panic, backup current state

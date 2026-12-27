@@ -11,6 +11,7 @@ Current pages first; [historical](#historical) ones, whose commands you should n
 ## Day-to-day operations
 
 - [Troubleshooting](troubleshooting-runbook.md): diagnose and fix service, GPU and backup problems.
+- [Restore onto a new machine](runbooks/restore-new-machine.md): the old machine is lost; rebuild it from a backup run and this repo.
 - [What to do when an alert fires](runbooks/alerts.md): one section per alert.
 - [Alert notifications](runbooks/alert-notifications.md): send alerts by webhook or email, or read them from the API.
 - [What Prometheus collects](runbooks/metrics.md): scrape jobs, and what is not collected.
