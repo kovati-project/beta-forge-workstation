@@ -10,10 +10,10 @@
 
 # A test run in custom_nodes, in the container: true when the folder is not a
 # whole clone. git writes .git/index after the checkout, so a clone without it was
-# interrupted. A .git that is a file (a copied worktree or submodule) has no index
-# here either.
+# interrupted. A .git that is a file (a worktree or submodule) keeps its index
+# elsewhere, so it says nothing here.
 # shellcheck disable=SC2016  # $d is expanded in the container
-MANAGER_UNFINISHED='d=ComfyUI-Manager; [ ! -f $d/__init__.py ] || [ ! -f $d/requirements.txt ] || { [ -e $d/.git ] && [ ! -f $d/.git/index ]; }'
+MANAGER_UNFINISHED='d=ComfyUI-Manager; [ ! -f $d/__init__.py ] || [ ! -f $d/requirements.txt ] || { [ -d $d/.git ] && [ ! -f $d/.git/index ]; }'
 
 # manager_complete: 0 when the files are there and requirements.txt is met.
 # Changes nothing and needs no network: --no-index leaves pip nothing to install

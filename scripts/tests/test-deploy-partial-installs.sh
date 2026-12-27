@@ -411,15 +411,14 @@ check "says it is installed"                        out_has "✓ ComfyUI Manager
 check "a fresh clone is in place"                   test -e "$MANAGER/__init__.py"
 
 # Each of these alone makes a folder unfinished, the requirements being met.
-for broken in "no __init__.py" "no requirements.txt" "a .git that is a file"; do
+for broken in "no __init__.py" "no requirements.txt"; do
     echo "deploy-phase04.sh: $broken"
     interrupted
     : > "$MANAGER/.git/index"
     : > "$PKGS"
     case $broken in
-        "no __init__.py")        rm "$MANAGER/__init__.py" ;;
-        "no requirements.txt")   rm "$MANAGER/requirements.txt" ;;
-        "a .git that is a file") rm -r "$MANAGER/.git"; echo "gitdir: ../gone" > "$MANAGER/.git" ;;
+        "no __init__.py")      rm "$MANAGER/__init__.py" ;;
+        "no requirements.txt") rm "$MANAGER/requirements.txt" ;;
     esac
     run_phase04
     [ "$RC" = 0 ] || echo "$OUT"
@@ -428,6 +427,14 @@ for broken in "no __init__.py" "no requirements.txt" "a .git that is a file"; do
     check "a whole clone is in place"               test -f "$MANAGER/__init__.py" -a -f "$MANAGER/requirements.txt" -a -f "$MANAGER/.git/index"
     check "what the old folder held is kept"        test "$(cat "$(aside)/snapshots/one.json")" = mine
 done
+
+echo "deploy-phase04.sh: a worktree or submodule, its .git a file"
+interrupted
+rm -r "$MANAGER/.git"; echo "gitdir: ../elsewhere" > "$MANAGER/.git"
+: > "$PKGS"
+run_phase04
+check "says it is already installed"                out_has "✓ ComfyUI Manager already installed"
+check "the folder is left alone"                    test -f "$MANAGER/.git"
 
 echo "deploy-phase04.sh: ComfyUI does not come back"
 rm -rf "$MANAGER" "$PKGS"
