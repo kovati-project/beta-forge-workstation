@@ -10,6 +10,9 @@ Usage: bash scripts/validate-phase05.sh [-h|--help]
 
 Checks Phase 05: Open WebUI, SearXNG, the model backends, ComfyUI (only while
 it runs) and the settings.
+vllm-4gpu and vllm-embed are checked when the active loadout has them, and also
+when the Loadout Manager does not say what should run. During a loadout switch
+the check fails: run it again.
 Changes nothing. Exit status: the number of failed checks.
 
 Environment:
@@ -53,8 +56,27 @@ check "SearXNG API responding"        "curl -sf --max-time 30 'http://localhost:
 
 # Backends reachable from Open WebUI's perspective
 echo ""
-check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
-check "vllm-embed has nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
+LOADOUT_RC=0
+loadout_read_scope || LOADOUT_RC=$?
+# Is <service> to be checked? Also when no loadout says what should run.
+wanted() { (( LOADOUT_RC == 1 )) || loadout_expects "$1"; }
+VLLM4=0
+if (( LOADOUT_RC == 2 )); then
+    check "vLLM backends not checked: a loadout switch is in progress, run this again" false
+else
+    (( LOADOUT_RC == 0 )) || echo -e "${YELLOW}—${NC} $LOADOUT_WHY: checking the default backends"
+    if wanted vllm-4gpu; then
+        VLLM4=1
+        check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
+    else
+        warn "SKIP vllm-4gpu check: not in the active loadout '$LOADOUT_PROFILE'"
+    fi
+    if wanted vllm-embed; then
+        check "vllm-embed has nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
+    else
+        warn "SKIP vllm-embed check: not in the active loadout '$LOADOUT_PROFILE'"
+    fi
+fi
 # ComfyUI is a loadout member (image-studio), not part of the phase deploy
 # (#406): it is checked only while it runs.
 COMFYUI=0
@@ -78,8 +100,10 @@ check "SearXNG secret_key not placeholder" '[[ -f "$SEARXNG_CFG" && -s "$SEARXNG
 # Manual checks
 echo ""
 warn "Admin account created and signup disabled — verify in browser"
-warn "qwen3.8-27b visible in model selector — check http://${WORKSTATION_HOST}:3000"
-warn "Chat response from qwen3.8-27b works end-to-end"
+if (( VLLM4 )); then
+    warn "qwen3.8-27b visible in model selector — check http://${WORKSTATION_HOST}:3000"
+    warn "Chat response from qwen3.8-27b works end-to-end"
+fi
 if (( COMFYUI )); then
     warn "/image command produces output via ComfyUI (requires checkpoint downloaded)"
 fi

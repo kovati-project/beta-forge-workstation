@@ -319,6 +319,47 @@ check "no docker: the four docker checks fail"            rc_is 4
 run_without "$NO_CURL" 05 STUB_PS="$UP05"
 check "no curl: the five HTTP checks fail"                rc_is 5
 
+metrics() { # metrics <loadout or ""> [service...]: /metrics, as the manager writes it
+    local p=$1 s
+    shift
+    echo 'loadout_switching 0'
+    [[ -z "$p" ]] || echo "loadout_active_profile_info{profile=\"$p\"} 1"
+    for s in "$@"; do echo "loadout_service_expected{profile=\"$p\",service=\"$s\"} 1"; done
+}
+healthy; metrics inference-4gpu vllm-4gpu vllm-embed > "$WWW/metrics"
+run 05 STUB_PS="$UP05"
+check "default loadout: 10 checks, 6 manual"              says 'Result: 10 passed, 0 failed, 6 manual checks'
+run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+check "default loadout, backends down: two failures"      rc_is 2
+metrics inference-pair-a vllm-pair-a vllm-embed > "$WWW/metrics"
+run 05 STUB_PS="$UP05" STUB_DOWN=8002
+check "a loadout without vllm-4gpu: exits 0"              rc_is 0
+check "...says so"                                        says "SKIP vllm-4gpu check: not in the active loadout 'inference-pair-a'"
+check "...its API is not asked"                           log_lacks 'curl .*:8002'
+check "...no qwen manual checks"                          lacks 'qwen3.8-27b'
+metrics my-custom vllm-4gpu > "$WWW/metrics"
+run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+check "a custom loadout with vllm-4gpu down: fails"       says '✗ vllm-4gpu reachable'
+check "...vllm-embed is not in it"                        says "SKIP vllm-embed check: not in the active loadout 'my-custom'"
+check "...only that"                                      rc_is 1
+metrics idle > "$WWW/metrics"
+run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+check "idle: backends skipped, exits 0"                   rc_is 0
+for name in "" gone-loadout; do
+    metrics "$name" > "$WWW/metrics"
+    run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+    check "loadout '$name', backends down: two failures"  rc_is 2
+    check "...says the default is checked"                says 'checking the default backends'
+done
+run 05 STUB_PS="$UP05" STUB_DOWN="8800 8002"
+check "manager not answering: vllm-4gpu still checked"    says '✗ vllm-4gpu reachable'
+check "...and says why"                                   says 'the Loadout Manager did not answer: checking the default backends'
+echo 'loadout_switching 1' > "$WWW/metrics"
+run 05 STUB_PS="$UP05"
+check "switch in progress: fails"                         says '✗ vLLM backends not checked: a loadout switch is in progress, run this again'
+check "...only that"                                      rc_is 1
+check "...no backend asked"                               log_lacks 'curl .*:800[23]'
+
 # ── phase 06 ──────────────────────────────────────────────────────────────────
 echo "validate-phase06.sh"
 UP06="loadout-manager"

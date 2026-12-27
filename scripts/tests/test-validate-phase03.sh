@@ -51,6 +51,7 @@ grep -q "$DATA/models/vllm" "$REPO/scripts/validate-phase03.sh" || { echo "FAIL:
 #   STUB_PAIR_GPUS   host GPUs reserved for vllm-pair-a (default 0,3; "none" = no reservation)
 #   STUB_MODEL_8002 / STUB_MODEL_8003   model id each port serves
 #   STUB_CURL_DOWN   space-separated ports that refuse connections
+#   STUB_METRICS     loadout-manager's /metrics; unset: it answers 401
 BIN="$WORK/bin"
 LOG="$WORK/calls.log"
 mkdir -p "$BIN"
@@ -80,6 +81,7 @@ case "\$port" in
   8002) echo "{\"object\":\"list\",\"data\":[{\"id\":\"\${STUB_MODEL_8002:-qwen3.8-27b}\",\"object\":\"model\"}]}" ;;
   8003) echo "{\"object\":\"list\",\"data\":[{\"id\":\"\${STUB_MODEL_8003:-nomic-embed-text}\",\"object\":\"model\"}]}" ;;
   8000) echo '{"object":"list","data":[{"id":"current-model","object":"model"}]}' ;;
+  8800) [ "\${url##*/}" = metrics ] && [ -n "\${STUB_METRICS:-}" ] || exit 22; echo "\$STUB_METRICS" ;;
   *) exit 7 ;;
 esac
 EOF
@@ -204,6 +206,66 @@ done
 
 run STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a" STUB_CURL_DOWN=8000
 check "pair A API down fails"                  says "✗ vLLM pair A API responding"
+
+echo "validate-phase03.sh: the active loadout"
+metrics() { # metrics <loadout or ""> [service...]: /metrics, as the manager writes it
+    local p=$1 s
+    shift
+    echo 'loadout_switching 0'
+    [[ -z "$p" ]] || echo "loadout_active_profile_info{profile=\"$p\"} 1"
+    for s in "$@"; do echo "loadout_service_expected{profile=\"$p\",service=\"$s\"} 1"; done
+}
+NONE_UP=(STUB_RUNNING=loadout-manager STUB_CURL_DOWN="8000 8002 8003")
+
+run STUB_METRICS="$(metrics inference-4gpu vllm-4gpu vllm-embed whisper)"
+check "default loadout healthy: 7 checks"      says "Result: 7 passed, 0 failed, 0 manual checks"
+check "  needs no API key: only /metrics"      log_lacks ':8800/status'
+run "${NONE_UP[@]}" STUB_METRICS="$(metrics inference-4gpu vllm-4gpu vllm-embed)"
+check "default loadout, both down: exit 4"     rc_is 4
+
+run STUB_RUNNING="vllm-huihui vllm-embed" STUB_CURL_DOWN=8002 STUB_METRICS="$(metrics inference-huihui-4gpu vllm-huihui vllm-embed)"
+check "a loadout without vllm-4gpu: exits 0"   rc_is 0
+check "  says it is not checked"               says "vllm-4gpu not checked: not in the active loadout 'inference-huihui-4gpu'"
+check "  vllm-embed still checked"             says "✓ vllm-embed serving nomic-embed-text"
+
+run "${NONE_UP[@]}" STUB_METRICS="$(metrics my-custom vllm-4gpu)"
+check "a custom loadout with vllm-4gpu down"   says "✗ vllm-4gpu container running"
+check "  vllm-embed is not in it"              says "vllm-embed not checked: not in the active loadout 'my-custom'"
+check "  exit 2"                               rc_is 2
+
+run "${NONE_UP[@]}" STUB_METRICS="$(metrics idle)"
+check "idle, nothing up: exits 0"              rc_is 0
+check "  both skipped"                         says "vllm-embed not checked: not in the active loadout 'idle'"
+
+run STUB_METRICS="$(metrics "")"
+check "no loadout active: default checked"     says "no loadout is active: checking the default stack"
+check "  7 checks"                             says "Result: 7 passed, 0 failed"
+run "${NONE_UP[@]}" STUB_METRICS="$(metrics "")"
+check "no loadout active, nothing up: exit 4"  rc_is 4
+
+run "${NONE_UP[@]}" STUB_METRICS="$(metrics gone-loadout)"
+check "unknown loadout: default checked"       says "lists no service for loadout 'gone-loadout': checking the default stack"
+check "  nothing up: exit 4"                   rc_is 4
+
+run "${NONE_UP[@]}"
+check "manager refuses /metrics, nothing up: exit 4" rc_is 4
+check "  says why the default is checked"      says "the Loadout Manager did not answer: checking the default stack"
+run "${NONE_UP[@]}" STUB_METRICS="404 page not found"
+check "not the manager's metrics: exit 4"      rc_is 4
+
+run STUB_METRICS="loadout_switching 1"
+check "switch in progress: fails"              says "✗ vLLM not checked: a loadout switch is in progress, run this again"
+check "  only that"                            rc_is 1
+check "  no vllm-4gpu verdict"                 lacks "vllm-4gpu"
+check "  pair A not judged either"             lacks "pair A"
+
+PAIR_METRICS="$(metrics inference-pair-a vllm-pair-a vllm-embed)"
+run STUB_RUNNING="vllm-pair-a vllm-embed" STUB_CURL_DOWN=8002 STUB_METRICS="$PAIR_METRICS"
+check "pair A loadout healthy: exits 0"        rc_is 0
+run STUB_RUNNING=vllm-embed STUB_CURL_DOWN="8000 8002" STUB_PAIR_GPUS=none STUB_METRICS="$PAIR_METRICS"
+check "pair A loadout, pair A down: reported"  says "✗ vLLM pair A container running"
+check "  API too"                              says "✗ vLLM pair A API responding"
+check "  and the GPUs: exit 3"                 rc_is 3
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

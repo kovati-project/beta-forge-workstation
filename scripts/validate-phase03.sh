@@ -7,9 +7,12 @@ usage() {
     cat <<'USAGE'
 Usage: bash scripts/validate-phase03.sh [-h|--help]
 
-Checks Phase 03, text inference: vllm-4gpu (not while vLLM pair A runs),
-vllm-embed, that no ollama container is left, pair A when it runs, and the
+Checks Phase 03, text inference: vllm-4gpu, vllm-embed, that no ollama
+container is left, pair A when it runs or the active loadout has it, and the
 model directories. Changes nothing.
+vllm-4gpu and vllm-embed are checked when the active loadout has them; also when
+the Loadout Manager does not say what should run (vllm-4gpu then not while pair A
+runs). During a loadout switch the check fails: run it again.
 Exit status: the number of failed checks.
 USAGE
 }
@@ -48,32 +51,49 @@ reserved_gpus() {
 echo "=== Phase 03 Validation ==="
 echo ""
 
+LOADOUT_RC=0
+loadout_read_scope || LOADOUT_RC=$?
+# Is <service> to be checked? Also when no loadout says what should run.
+wanted() { (( LOADOUT_RC == 1 )) || loadout_expects "$1"; }
+skip() { echo -e "${YELLOW}—${NC} $1"; }
+
 # Default stack: vllm-4gpu (Qwen3.8-27B) + vllm-embed. vllm-4gpu needs all four GPUs,
 # so it cannot run beside pair A.
-if container_running vllm-pair-a && ! container_running vllm-4gpu; then
-    echo -e "${YELLOW}—${NC} vllm-4gpu not checked: vLLM pair A is using its GPUs"
+if (( LOADOUT_RC == 2 )); then
+    check "vLLM not checked: a loadout switch is in progress, run this again" false
 else
-    check "vllm-4gpu container running"      "container_running vllm-4gpu"
-    check "vllm-4gpu serving qwen3.8-27b"    "curl -sf --max-time 10 http://localhost:8002/v1/models | grep -q '\"qwen3.8-27b\"'"
+    (( LOADOUT_RC == 0 )) || skip "$LOADOUT_WHY: checking the default stack"
+    if ! wanted vllm-4gpu; then
+        skip "vllm-4gpu not checked: not in the active loadout '$LOADOUT_PROFILE'"
+    elif (( LOADOUT_RC == 1 )) && container_running vllm-pair-a && ! container_running vllm-4gpu; then
+        skip "vllm-4gpu not checked: vLLM pair A is using its GPUs"
+    else
+        check "vllm-4gpu container running"      "container_running vllm-4gpu"
+        check "vllm-4gpu serving qwen3.8-27b"    "curl -sf --max-time 10 http://localhost:8002/v1/models | grep -q '\"qwen3.8-27b\"'"
+    fi
+    if wanted vllm-embed; then
+        check "vllm-embed container running"     "container_running vllm-embed"
+        check "vllm-embed serving nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
+    else
+        skip "vllm-embed not checked: not in the active loadout '$LOADOUT_PROFILE'"
+    fi
 fi
-check "vllm-embed container running"     "container_running vllm-embed"
-check "vllm-embed serving nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
 # docker must answer first: a missing docker or a stopped daemon is not "removed".
 # container_exists: a leftover ollama image or volume is not a container.
 check "Ollama container removed"         "docker ps -aq >/dev/null && ! container_exists ollama"
 
 # vLLM pair A (opt-in loadout profile; shares GPUs with the default stack)
 echo ""
-if container_running vllm-pair-a; then
-    check "vLLM pair A container running"  "true"
+if (( LOADOUT_RC != 2 )) && { container_running vllm-pair-a || { (( LOADOUT_RC == 0 )) && loadout_expects vllm-pair-a; }; }; then
+    check "vLLM pair A container running"  "container_running vllm-pair-a"
     check "vLLM pair A API responding"     "curl -sf --max-time 10 http://localhost:8000/v1/models"
     check "vLLM pair A using GPU 0+3"      "output_has '^0,3\$' reserved_gpus vllm-pair-a"
     warn "First-token latency <2s for 32B — test: curl -s http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{\"model\":\"current-model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":5}'"
     warn "GPU0+GPU3 VRAM consumed — check: nvidia-smi"
     warn "No NCCL errors — check: docker logs vllm-pair-a 2>&1 | grep -i nccl"
     warn "GPU utilization >80% during inference — check: nvidia-smi dmon -s u -d 2"
-else
-    echo -e "${YELLOW}—${NC} vLLM pair A not running (opt-in profile: inference-pair-a)"
+elif (( LOADOUT_RC != 2 )); then
+    skip "vLLM pair A not running (opt-in profile: inference-pair-a)"
 fi
 
 # Storage
