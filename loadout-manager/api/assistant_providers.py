@@ -195,6 +195,10 @@ def _split_system(messages: List[Dict]) -> Tuple[str, List[Dict]]:
     return system, [m for m in messages if m.get("role") != "system"]
 
 
+# What Anthropic and Bedrock call a reply that a token limit ended.
+_CUT_OFF = ("max_tokens", "model_context_window_exceeded")
+
+
 def _canonical(texts: List[Any], calls: List[Dict], cut_off: bool = False) -> Dict:
     """``texts`` are the reply's text parts as they came. One that is not a string
     is left out of a turn that also calls tools; on its own it was part of the
@@ -332,7 +336,7 @@ def from_anthropic(body: Dict) -> Dict:
             text.append(b["text"])
         elif b.get("type") == "tool_use":
             calls.append(_call(b.get("id"), b.get("name"), b.get("input")))
-    return _canonical(text, calls, body.get("stop_reason") == "max_tokens")
+    return _canonical(text, calls, body.get("stop_reason") in _CUT_OFF)
 
 
 async def anthropic_complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
@@ -423,7 +427,7 @@ def from_converse(body: Dict) -> Dict:
         elif isinstance(b.get("toolUse"), dict):
             tu = b["toolUse"]
             calls.append(_call(tu.get("toolUseId"), tu.get("name"), tu.get("input")))
-    return _canonical(text, calls, body.get("stopReason") == "max_tokens")
+    return _canonical(text, calls, body.get("stopReason") in _CUT_OFF)
 
 
 def _sigv4_headers(url: str, region: str, payload: bytes) -> Dict[str, str]:

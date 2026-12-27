@@ -1038,7 +1038,8 @@ def test_a_truncated_bedrock_tool_call_is_not_run(lm, http):
 CUT_NOTE = "\n\n(The reply was cut off here: it reached the token limit.)"
 
 
-@pytest.mark.parametrize("stop,note", [("max_tokens", CUT_NOTE), ("end_turn", "")])
+@pytest.mark.parametrize("stop,note", [
+    ("max_tokens", CUT_NOTE), ("model_context_window_exceeded", CUT_NOTE), ("end_turn", ""), (["odd"], "")])
 def test_a_text_reply_cut_by_max_tokens_is_returned_and_says_so(lm, http, stop, note):
     _create(lm, "claude", activate=True, **CLAUDE)
     _create(lm, "bedrock", provider="bedrock", region="us-east-1", auth="api_key",

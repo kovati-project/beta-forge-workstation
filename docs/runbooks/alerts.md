@@ -595,8 +595,9 @@ troubleshooting runbook has more.
 If `minio-sync` is the only name under `## FAILED`, the local backup is complete and
 only its copy in MinIO is missing or incomplete. The run's log says why:
 - MinIO is not running: `docker compose -f docker/compose.storage.yml up -d minio`.
-- The alias or the `backups` bucket is missing: `bash scripts/setup-minio-buckets.sh --check`
-  shows what, and the same command without `--check` repairs it.
+- The login to MinIO failed: `bash scripts/setup-minio-buckets.sh --check` shows why.
+- The `backups` bucket is missing: `bash scripts/setup-minio-buckets.sh` creates it (and
+  the 90-day expiry on `outputs`, if that bucket has no expiry rule).
 - Uploads failed: look for a full disk ([FilesystemCritical](#filesystemcritical)) and at
   `docker logs --since 24h minio`.
 
