@@ -14,13 +14,15 @@ export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
   const handleDelete = (d) => deletion.run(d.name, async () => {
     if (!(await confirm({
       title: `Delete ${d.name}?`,
-      message: `The incomplete download${d.repo_id ? ` of ${d.repo_id}` : ''} (${d.size_gb} GB) is removed from the vLLM model directory. This cannot be undone.`,
+      message: `The incomplete download${d.repo_id ? ` of ${d.repo_id}` : ''} (${d.size_gb} GB) is removed from the vLLM model directory, finished files included. This cannot be undone.`,
       confirmLabel: 'Delete',
       danger: true,
     }))) return;
     setDeleteError(null);
     try {
       await deleteIncompleteDownload(d.name);
+      // The backend drops the ended download's "is kept" status with the folder.
+      dl.refresh();
     } catch (e) {
       setDeleteError(`${d.name}: ${e.message}`);
       notifyIfGone(`Delete failed: ${d.name}: ${e.message}`, { kind: 'error' });
@@ -38,6 +40,11 @@ export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
       {incomplete.length > 0 && (
         <>
           <div className="vllm-subsection-label">Incomplete downloads</div>
+          <div className="local-note">
+            These models are unfinished and cannot be loaded into a slot. Resume, or a new download of the
+            same repo under the same name, carries on from the files already there. Until then they take
+            disk space; Delete frees it.
+          </div>
           <table className="models-table">
             <thead>
               <tr>

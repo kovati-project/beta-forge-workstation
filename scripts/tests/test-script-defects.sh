@@ -2249,6 +2249,7 @@ touch "$D/.downloading"
 p3
 check "phase03 model: the UI is downloading it: stops"        rc_nonzero
 check "phase03 model: the UI is downloading it: no second download" downloads 0
+check "phase03 model: unfinished download: says resume or delete" eval 'err_has "cancelled or failed, resume it on" && err_has "the Models page, or delete the unfinished model there. Then run this script again"'
 rm -rf "$D"
 
 model my-model layers-0.safetensors layers-1.safetensors

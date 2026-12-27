@@ -404,7 +404,8 @@ async def list_vllm_models(endpoint: Optional[str] = None) -> Dict:
 
 # Written into a download's directory before the first file is fetched and
 # removed when it finishes. A directory that still has it is a partial download
-# (failed, or cut off by a restart): not listed as a model, not activatable (#289).
+# (cancelled, failed, or cut off by a restart): not listed as a model, not
+# activatable (#289).
 DOWNLOADING_MARKER = ".downloading"
 
 
@@ -523,10 +524,29 @@ def _marker_repo_id(d: Path) -> Optional[str]:
     return repo_id if _valid_repo_id(repo_id) else None
 
 
+# A download's own files in its directory, which are no part of the model.
+_BOOKKEEPING = (DOWNLOADING_MARKER, hf_download.RECORD_NAME)
+
+
 def _holds_nothing(d: Path) -> bool:
-    """Empty, or nothing but the marker: a download into it can mix nothing up
-    or overwrite anything, whatever the repo."""
-    return all(f.name == DOWNLOADING_MARKER for f in d.iterdir())
+    """Empty, or nothing but the download's own files: a download into it can
+    mix nothing up or overwrite anything, whatever the repo."""
+    return all(f.name in _BOOKKEEPING for f in d.iterdir())
+
+
+def _downloaded_bytes(d: Path) -> int:
+    """Bytes of files under ``d``, partial ones included. Raises OSError when
+    ``d`` cannot be read all through, so that it is not taken for empty."""
+    def fail(error: OSError):
+        raise error
+    total = 0
+    for root, _dirs, names in os.walk(d, onerror=fail):
+        for name in names:
+            if name not in _BOOKKEEPING:
+                found = os.lstat(os.path.join(root, name))
+                if stat.S_ISREG(found.st_mode):
+                    total += found.st_size
+    return total
 
 
 def _lacks_weights(d: Path) -> bool:
@@ -739,31 +759,58 @@ async def delete_incomplete_download(name: str) -> Dict:
                                 detail="Cannot delete the download; see the loadout-manager log")
     finally:
         _deleting.discard(name)
+    _forget_ended_download(name)
     log_event("model", f"deleted incomplete download {name}")
     return {"status": "deleted", "name": name}
 
 
-def _remove_cancelled(dest: Path, repo_id: str) -> Optional[str]:
-    """Remove the folder a cancelled download made; None when it is gone. What
-    cannot be removed is marked incomplete again, as the marker may be gone by
-    then: "incomplete", or "unmarked" when that fails too."""
-    errors: List[BaseException] = []
-    # onerror goes on to the next file, as ignore_errors did.
-    shutil.rmtree(dest, onerror=lambda _func, _path, exc_info: errors.append(exc_info[1]))
+def _forget_ended_download(name: str) -> None:
+    """Drop the status of a cancelled or failed download into ``name``: what it
+    says is kept has been deleted."""
+    with _download_lock:
+        if (_download_state.get("local_name") == name
+                and _download_state.get("status") in ("cancelled", "error")):
+            _download_state.clear()
+
+
+def _leave_cancelled(dest: Path, repo_id: str, created: bool) -> Dict:
+    """What a cancelled download leaves: what an interrupted one does (marker,
+    finished files, the partial one), so that the same download carries on from
+    there. Only a folder this run made with nothing downloaded into it goes.
+    Returns the status fields ``unfinished`` and ``kept_bytes``. Never raises
+    for a file system error: the download must still end."""
     try:
-        os.lstat(dest)
-    except FileNotFoundError:
-        return None
-    except OSError:
-        pass                    # cannot tell: not reported as deleted
-    logger.warning("Download of %s cancelled, but %s could not be removed completely: %s",
-                   repo_id, dest, errors[0] if errors else "no error was reported")
-    if not _is_partial(dest):
+        kept: Optional[int] = _downloaded_bytes(dest)
+    except OSError as e:
+        logger.warning("Cannot size what the cancelled download of %s left in %s (%s)",
+                       repo_id, dest, type(e).__name__)
+        kept = None
+    if created and kept == 0 and not dest.is_symlink():
         try:
-            (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
-        except OSError:
-            logger.exception("Cannot mark what is left in %s as incomplete", dest)
-    return "incomplete" if _is_partial(dest) else "unmarked"
+            _delete_partial(dest)
+        except OSError as e:
+            # It keeps its marker, so it is listed and can be deleted there.
+            logger.warning("Download of %s cancelled, but the empty folder %s could not be "
+                           "removed: %s", repo_id, dest, e)
+    unfinished = _is_partial(dest)
+    return {"unfinished": unfinished, "kept_bytes": kept if unfinished else None}
+
+
+def _folder_notes(repo_id: str, removed: List[str], unlisted: List[str]) -> List[str]:
+    """What a finished download says about files the repo does not list."""
+    def named(paths: List[str]) -> str:
+        more = f" and {len(paths) - 5} more" if len(paths) > 5 else ""
+        return ", ".join(paths[:5]) + more
+
+    notes = []
+    if removed:
+        notes.append(f"Removed what an earlier try had downloaded and {repo_id} no longer "
+                     f"has: {named(removed)}.")
+    if unlisted:
+        notes.append(f"The folder also holds weight or index files that {repo_id} does not "
+                     f"list, left as they are: {named(unlisted)}. Check them before you load "
+                     "the model.")
+    return notes
 
 
 class DownloadRequest(BaseModel):
@@ -811,6 +858,13 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     is a 409 unless ``overwrite`` is set; an incomplete download is resumed by
     the repo it came from only (#398).
 
+    A resume takes the repo as it is now: a finished file is kept when its hash
+    still matches and fetched again when not, and one that an earlier try wrote
+    and the repo no longer has is removed once the download completes. It ends
+    in an error, with everything left as it was, when weights in the folder are
+    gone from the repo and the repo has no weight files, or a weight index that
+    names shards it does not list.
+
     Before the start the repo is listed and the size still to fetch (files
     already there and partial files count as fetched) is compared with the free
     space on the model disk: 507 when it lacks the size plus a margin. When the
@@ -845,8 +899,9 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     finally:
         _starting = None
 
-    # Cancel removes the whole folder only when this download made it; the
-    # status says which, so that the UI can ask truthfully.
+    # A cancel keeps what is downloaded. A folder that was there before may
+    # hold a model this download replaces files of; the status says which, so
+    # that the UI can ask truthfully.
     created = not dest.exists()
     cancel = Event()
     with _download_lock:
@@ -888,6 +943,13 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
                     raise hf_download.DownloadError(refusal["message"])
             if cancel.is_set():
                 raise hf_download.Cancelled()
+            if _is_partial(dest):
+                # Before anything is fetched, so that nothing is overwritten.
+                with hf_download.client(token) as http:
+                    hf_download.check_resume(http, repo_id, files, dest, cancel)
+            else:
+                # A record without a marker is not from an unfinished download.
+                hf_download.forget_record(dest)
             (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
             listed = True
             _set_file_list(files)
@@ -900,23 +962,21 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
                     hf_download.fetch_file(http, repo_id, rf, dest, cancel,
                                            lambda n, i=i: _file_progress(i, n))
                     _file_done(i)
+            # Before the marker goes: if this fails, the folder stays incomplete.
+            notes = _folder_notes(repo_id, *hf_download.tidy(dest, files))
             (dest / DOWNLOADING_MARKER).unlink(missing_ok=True)
+            with _download_lock:
+                _download_state["notes"] = notes
             _finish("done")
-            log_event("model", f"downloaded {repo_id} as {local_name}")
+            log_event("model", " ".join([f"downloaded {repo_id} as {local_name}", *notes]))
         except hf_download.Cancelled:
-            # Nothing that looks finished is left behind: the partial files go,
-            # and a directory this run created goes with them. A directory that
-            # was there before keeps the marker, so it stays listed as incomplete.
-            hf_download.remove_partials(dest)
-            left = None
-            if created and not dest.is_symlink():
-                left = _remove_cancelled(dest, repo_id)
-            if left:
-                with _download_lock:
-                    _download_state["leftover"] = left
+            left = _leave_cancelled(dest, repo_id, created)
+            with _download_lock:
+                _download_state.update(left)
             _finish("cancelled")
             log_event("model", f"download of {repo_id} cancelled"
-                      + ("; its folder could not be removed completely" if left else ""))
+                      + (f"; the unfinished model is kept as {local_name}"
+                         if left["unfinished"] else ""))
         except Exception as e:
             logger.exception("Download of %s failed", repo_id)
             if created and not listed and not dest.is_symlink():
@@ -1032,9 +1092,15 @@ def _finish(status: str, error: Optional[str] = None) -> None:
 
 @router.post("/models/vllm/download/cancel")
 async def cancel_vllm_download() -> Dict:
-    """Stop the running download. The worker stops at its next chunk, removes
-    the partial files (and the model directory, if this download created it)
-    and sets the status to ``cancelled``; poll the status to see it finish."""
+    """Stop the running download. The worker stops at its next chunk and sets
+    the status to ``cancelled``; poll the status to see it finish.
+
+    What is downloaded stays, as after a failed download: the finished files,
+    the partial one and the .downloading marker. The folder is listed in GET
+    /models/vllm/local ``incomplete``, cannot be activated, is carried on by
+    the same download (repo and name) and is removed with DELETE
+    /models/vllm/incomplete/{name}. A folder this download made with nothing
+    downloaded into it yet is removed."""
     with _download_lock:
         if _download_state.get("status") not in ("running", "cancelling"):
             raise HTTPException(status_code=409, detail="No download is in progress")
@@ -1049,10 +1115,14 @@ async def vllm_download_status() -> Dict:
     """Return the current download state: ``status`` (running, cancelling,
     done, cancelled, error), byte and file totals with ``percent``, and per
     file ``bytes_done``. ``new_folder`` is true when this download made the
-    model's folder, which a cancel then removes; ``leftover`` is there when it
-    could not all be removed. ``bytes_total``/``percent`` are null until the file
-    list is known. The state is in memory only; after a restart a cut-off
-    download shows up in GET /models/vllm/local `incomplete` (its directory
-    keeps the .downloading marker)."""
+    model's folder. A cancelled one says whether the folder is now an incomplete
+    download (``unfinished``) and how many bytes it holds (``kept_bytes``, null
+    when nothing is left or it cannot be read). A finished one may carry
+    ``notes`` about files in the folder that the repo does not list.
+    ``bytes_total``/``percent`` are null until the file list is known. Deleting
+    the incomplete download of a cancelled or failed one empties the state. It
+    is in memory only; after a restart a cut-off download shows up in GET
+    /models/vllm/local `incomplete` (its directory keeps the .downloading
+    marker)."""
     with _download_lock:
         return copy.deepcopy(_download_state)

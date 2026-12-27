@@ -39,29 +39,32 @@ export function formatBytes(n) {
   return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
 }
 
-// What stays in a folder that was there before. True for an update of a model
-// (old and new files mixed) and for a resumed first download, which the status
-// does not tell apart.
+// For a folder that was there before. True for an update of a model (old and new
+// files mixed) and for a resumed first download, which the status does not tell
+// apart.
 export const KEPT_FILES = 'Files already finished stay, and have replaced any old files of the same name, '
   + 'so a model that was there before may not load until the download is completed.';
 
-// The question before a running download is cancelled, from its status.
-// `new_folder` says what the backend removes: the whole folder when this
-// download made it, else only the files that are not complete.
+// Where an unfinished download is carried on or deleted.
+export const GO_ON = 'Incomplete downloads, on the Installed view: Resume there carries on from what is downloaded, '
+  + 'Delete removes the folder and frees the space.';
+
+// The question before a running download is cancelled, from its status. A cancel
+// keeps what is downloaded; `new_folder` says whether there may be older files
+// in the folder.
 export function cancelQuestion({ repo_id: repo, local_name: name, new_folder: newFolder, bytes_done: done }) {
-  const whole = `the folder ${name} is deleted with everything downloaded into it, finished files included.`;
-  const partOnly = 'Only partly downloaded files are removed, also ones left by an earlier try.';
+  const soFar = done > 0 ? ` Downloaded so far: ${formatBytes(done)}.` : '';
   let message;
   if (newFolder === true) {
-    const soFar = done > 0 ? ` Downloaded so far: ${formatBytes(done)}.` : '';
-    message = `This download made the folder, so ${whole}${soFar} It cannot be resumed afterwards.`;
+    message = `What is downloaded into the folder ${name} is kept, finished files included.${soFar} `
+      + `The unfinished model is listed under ${GO_ON} A cancel before anything is downloaded keeps no folder.`;
   } else if (newFolder === false) {
-    message = `The folder ${name} was there before this download, so it is kept. ${partOnly} ${KEPT_FILES} `
-      + 'Once files are being downloaded into the folder, it is listed under Incomplete downloads: '
-      + 'press Resume there to complete it.';
+    message = `The folder ${name} was there before this download. It is kept, with what this download has `
+      + `written into it.${soFar} ${KEPT_FILES} Once files are being downloaded into the folder, it is listed `
+      + `under ${GO_ON}`;
   } else {
-    message = `If this download made the folder, ${whole} A folder that was there before is kept. `
-      + `${partOnly} ${KEPT_FILES} Resume under Incomplete downloads completes it.`;
+    message = `What is downloaded into the folder ${name} is kept.${soFar} ${KEPT_FILES} `
+      + `The unfinished model is listed under ${GO_ON}`;
   }
   return {
     title: `Cancel the download of ${repo}?`,

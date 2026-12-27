@@ -1,13 +1,4 @@
-- Models: **Cancel** on a download now asks first. Cancelling the first download of a model
-  deletes its whole folder, the files that had finished downloading included, and it used to
-  do so without a word. When the folder was there before (an update of a model, or a resumed
-  download) it is kept and only partly downloaded files are removed. Files that had already
-  finished stay, and have replaced old files of the same name, so after cancelling an update
-  the model may not load until the download is completed (**Resume** under **Incomplete
-  downloads**). The question, and the message afterwards, say which of the two applies. What
-  is deleted has not changed.
-- Models: when a cancelled download's folder cannot be deleted completely, the page now says so
-  and what is left is listed under **Incomplete downloads**. It was reported as removed.
+- Models: **Cancel** on a download now asks first, and says what happens to the folder.
 - Models: downloading a Hugging Face repo that has its model only as GGUF files is now refused,
   with the reason. The GGUF files were skipped, the page reported "Download complete" and listed
   the folder as ready for vLLM, with no model in it. A folder without any model weights is now
