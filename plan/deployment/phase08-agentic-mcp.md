@@ -109,7 +109,7 @@ This lets a chat in Open WebUI use the MCP tools. Open WebUI connects to the ser
 4. Check the connection, save, and repeat for each server you want
 5. In a chat, select **+** below the message box, then **Tools**, and switch the connection on
 
-The URLs and token names of all four servers, who may use a connection, and why not to combine `filesystem` with `fetch` or `browser` in one chat: [mcp-client-access.md, "Open WebUI"](../../docs/runbooks/mcp-client-access.md#open-webui). Read it before you grant a connection to other users. If you once pasted the old MCP pipe into Open WebUI, [delete it](../../docs/runbooks/mcp-client-access.md#remove-the-old-mcp-pipe).
+The URLs and token names of all four servers, who may use a connection, and why not to combine `filesystem` with `fetch`, `browser` or Web Search in one chat: [mcp-client-access.md, "Open WebUI"](../../docs/runbooks/mcp-client-access.md#open-webui). Read it before you grant a connection to other users. If you once pasted the old MCP pipe into Open WebUI, [delete it](../../docs/runbooks/mcp-client-access.md#remove-the-old-mcp-pipe).
 
 ---
 

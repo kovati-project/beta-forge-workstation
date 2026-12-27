@@ -198,7 +198,9 @@ def test_open_webui_is_given_no_mcp_token():
     """Its tool server connections hold the token typed into its admin settings; code an
     admin installs in it must not find the tokens in its environment."""
     doc = yaml.safe_load((REPO / "docker" / "compose.webui.yml").read_text(encoding="utf-8"))
-    assert "MCP_" not in str(doc["services"]["open-webui"])
+    service = doc["services"]["open-webui"]
+    assert "MCP_" not in str(service)
+    assert "env_file" not in service          # docker/.env would hand it every token
 
 
 def test_every_mcp_server_takes_its_own_token_with_the_shared_one_as_fallback():

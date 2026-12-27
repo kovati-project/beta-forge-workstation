@@ -61,11 +61,16 @@ Before you use it:
   granted acts with the same token: through `filesystem` they read all of
   `/data/documents`, `/data/datasets`, `/data/outputs` and `/data/notebooks`, not
   only their own files, and through `code-exec` they run code.
-- **Web pages can steer the model.** What a tool returns goes to the model, and a
-  page can contain instructions. With `fetch` or `browser` switched on together with
-  `filesystem`, such a page can get the model to read your files and send them out
-  in a URL: the two web servers refuse private addresses, not public ones. Do not
-  switch on both kinds in one chat unless you accept that.
+- **Web pages and documents can steer the model.** What a tool returns goes to the
+  model, and a page or a file can contain instructions. With `filesystem` switched
+  on together with anything that reaches the web, such a page can get the model to
+  read your files and send them out in a URL. That means `fetch` and `browser`,
+  which refuse private addresses but not public ones, and also Open WebUI's own
+  **Web Search**, which this stack offers in every chat. Do not combine them unless
+  you accept that.
+- **`filesystem` alone is not free of this risk.** A file with such instructions can
+  make the model put an image address with your data in it into its answer, and the
+  chat page loads images from other sites. Use it with files you trust.
 - **The token is stored in Open WebUI's database**, so it is in the backups of that
   volume too. After rotating a token, edit its connection. The `open-webui`
   container is not given the MCP tokens of `docker/.env`.
