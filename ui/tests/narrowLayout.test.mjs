@@ -74,8 +74,14 @@ test('the setup wizard does not push the step off the screen', () => {
 });
 
 test('the progress marks of the wizard and of the training steps fit a phone', () => {
-  assert.ok(['0', '0px'].includes(style('components/setup/ProgressBar.css', '.wizard-progress-step', '390')['min-width']),
-    'the seven steps may be narrower than their labels would like');
+  // A step is never narrower than its name (no `min-width: 0`), so with large text
+  // the seven take a second row rather than overlap or widen the page.
+  for (const size of ['320', '390', '768x1024', '1280x800']) {
+    assert.ok(WRAPS.includes(style('components/setup/ProgressBar.css', '.wizard-progress-bar', size)['flex-wrap']),
+      `the wizard steps wrap at ${size}`);
+    assert.equal(style('components/setup/ProgressBar.css', '.wizard-progress-step', size)['min-width'], undefined,
+      `a wizard step keeps its name's width at ${size}`);
+  }
   assert.ok(WRAPS.includes(style('components/ProgressIndicator.css', '.progress-indicator', '390')['flex-wrap']),
     'the training steps wrap');
 });

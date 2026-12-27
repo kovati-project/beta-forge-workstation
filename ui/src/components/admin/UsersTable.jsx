@@ -1,10 +1,6 @@
 import { Btn } from '../Btn';
 import { EditUserForm } from './EditUserForm';
-
-// Authentik account types (#607). Delete is offered only for a person's account:
-// the API refuses service accounts and accounts whose type it does not know.
-const PERSON_TYPES = ['internal', 'external'];
-const SERVICE_TYPES = ['service_account', 'internal_service_account'];
+import { PERSON_TYPES, SERVICE_TYPES } from '../../utils/accountTypes';
 
 /** Label beside the username of an account that is not known to be a person's. */
 function AccountBadge({ type }) {

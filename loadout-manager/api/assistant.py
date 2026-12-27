@@ -958,13 +958,17 @@ _OPEN_THINK_RE = re.compile(r"^[ \t]*<think>.*", re.M | re.S)
 # error: what the tools already did, and any proposal, is returned with it.
 NO_ANSWER = ("The model's reply was cut off before it reached an answer. Ask again, "
              "or ask for a smaller change.")
+CUT_NOTE = "(The reply was cut off here: it reached the token limit.)"
 
 
 def _reply_text(content: Optional[str], cut_off: Any) -> str:
     """What the user is shown of a reply without tool calls."""
     text = _THINK_RE.sub("", content or "")
     text, unfinished = _OPEN_THINK_RE.subn("", text)
-    return text.strip() or (NO_ANSWER if unfinished or cut_off else "(no reply)")
+    text = text.strip()
+    if not text:
+        return NO_ANSWER if unfinished or cut_off else "(no reply)"
+    return f"{text}\n\n{CUT_NOTE}" if cut_off else text
 
 
 # ── Tools ────────────────────────────────────────────────────────────────────

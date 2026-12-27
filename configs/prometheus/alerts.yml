@@ -310,7 +310,7 @@ groups:
       # service=<container name>, so the two join on `service`. A gated target
       # that is configured always has an `up` series (0 on any scrape failure,
       # DNS errors included), so "absent" cannot happen for it; expected
-      # services with no scrape job at all (ollama, comfyui, kohya, ...) are
+      # services with no scrape job at all (comfyui, kohya, whisper, ...) are
       # deliberately not matched, since there is nothing to scrape.
       # `for: 10m` covers vLLM loading weights after a switch: its /metrics is
       # not served until the engine is up, which takes minutes for large models.

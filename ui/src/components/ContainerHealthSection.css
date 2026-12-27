@@ -65,3 +65,13 @@
   font-weight: 600;
 }
 
+/* Where the table stacks (StackedAlerts.css): a name on its own line, its four
+   short values beside each other under it. */
+:where(.container-health-section) table.containers-table.stacked-alerts tbody td {
+  flex: 0 0 auto;
+}
+
+:where(.container-health-section) table.containers-table.stacked-alerts tbody td.stacked-title,
+:where(.container-health-section) table.containers-table.stacked-alerts tbody td.empty {
+  flex: 0 0 100%;
+}

@@ -296,6 +296,14 @@ export function LLMTracesSection() {
                         </div>
                       </div>
                     )}
+
+                    {/* The row shows the time of day; the date was only in its tooltip. */}
+                    {date && (
+                      <div className="detail-row">
+                        <span className="detail-label">Time:</span>
+                        <span className="detail-value">{date.toLocaleString()}</span>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

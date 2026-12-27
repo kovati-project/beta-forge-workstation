@@ -20,6 +20,7 @@ export function useAdminData() {
   const [policiesReason, setPoliciesReason] = useState(null);
   const [logs, setLogs] = useState([]);
   const [logsReason, setLogsReason] = useState(null);
+  const [logsTotal, setLogsTotal] = useState(null);
   const [apiKeys, setApiKeys] = useState([]);
   const [keysReason, setKeysReason] = useState(null);
   const [keysStale, setKeysStale] = useState(null);
@@ -53,6 +54,7 @@ export function useAdminData() {
     setPoliciesReason(reasonOf(po));
     setLogs(lo.value?.logs || []);
     setLogsReason(reasonOf(lo));
+    setLogsTotal(lo.value?.total ?? null);
     // Not the keys when reloadKeys() started meanwhile: what it reads is newer.
     if (keyReads.current === keyReadsBefore) {
       keyReads.current += 1; // and one still under way is older than these
@@ -93,7 +95,7 @@ export function useAdminData() {
     groups, groupsReason,
     apps, appsReason,
     policies, policiesReason,
-    logs, logsReason,
+    logs, logsTotal, logsReason,
     apiKeys, setApiKeys, keysReason, keysStale, reloadKeys,
     loading, reload, refreshing,
   };
