@@ -94,7 +94,10 @@ while read -r name id; do
         false) ;;
         *) UNREAD_CONTAINERS=$(( UNREAD_CONTAINERS + 1 )); continue ;;
     esac
-    [ -n "$user" ] || ROOT_CONTAINERS=$(( ROOT_CONTAINERS + 1 ))
+    # No user at all is root too, and so is root or uid 0 with or without a group.
+    case $user in
+        ""|root|0|root:*|0:*|:*) ROOT_CONTAINERS=$(( ROOT_CONTAINERS + 1 )) ;;
+    esac
 done <<<"$RUNNING_CONTAINERS"
 
 # 1. Check for containers running as root
@@ -107,7 +110,7 @@ else
     if [ "$UNREAD_CONTAINERS" -gt 0 ]; then
         check_warn "Container users not checked for $UNREAD_CONTAINERS container(s): docker inspect failed"
     elif [ "$ROOT_CONTAINERS" -eq 0 ]; then
-        check_pass "No containers running as root (or explicitly set non-root)"
+        check_pass "No containers running as root"
     fi
 fi
 
@@ -244,13 +247,197 @@ else
 fi
 
 # 5. Check for volume mounts with excessive permissions
-RW_ROOT=$(grep -r "rw\|/data:rw\|/:/data" docker/ 2>/dev/null | grep -v "ro" | wc -l)
+
+# The host mounts of each service, from the `volumes:` lists of the compose files
+# given, short and long form (awk: the host has no yaml library to count on). One
+# line per mount, "<service><TAB><source><TAB>ro|rw"; a relative source is written
+# from the repo root (./ or ../). "?<TAB><file>:<line>" for what it cannot read.
+# A ${NAME:-default} source is read as its default; docker/.env is not applied.
+compose_host_mounts() {
+    awk -v sq="'" '
+    function indent(s) { match(s, /^ */); return RLENGTH }
+    # A YAML scalar without its quotes or trailing comment.
+    function scalar(s,    q, end) {
+        sub(/^[ \t]+/, "", s)
+        q = substr(s, 1, 1)
+        if (q == "\"" || q == sq) {
+            s = substr(s, 2)
+            end = index(s, q)
+            return end ? substr(s, 1, end - 1) : s
+        }
+        sub(/(^|[ \t]+)#.*$/, "", s)
+        sub(/[ \t]+$/, "", s)
+        return s
+    }
+    function defaults(s,    d) {
+        gsub(/\$\{HOME\}|\$HOME/, "~", s)
+        while (match(s, /\$\{[A-Za-z0-9_]+:?-[^${}]*\}/)) {
+            d = substr(s, RSTART + 2, RLENGTH - 3)
+            sub(/^[A-Za-z0-9_]+:?-/, "", d)
+            s = substr(s, 1, RSTART - 1) d substr(s, RSTART + RLENGTH)
+        }
+        return s
+    }
+    # The path with "." and ".." resolved; a relative one is below docker/.
+    function normal(p,    absolute, n, part, kept, top, above, i, out) {
+        if (p ~ /^~/) { sub(/\/+$/, "", p); return p }
+        absolute = (p ~ /^\//)
+        n = split(absolute ? p : "docker/" p, part, "/")
+        for (i = 1; i <= n; i++) {
+            if (part[i] == "" || part[i] == ".") continue
+            if (part[i] != "..") kept[++top] = part[i]
+            else if (top > 0) top--
+            else if (!absolute) above = 1
+        }
+        for (i = 1; i <= top; i++) out = out (i > 1 ? "/" : "") kept[i]
+        return (absolute ? "/" : above ? "../" : "./") out
+    }
+    function unreadable(where) { print "?\t" where }
+    function long_key(s,    key) {
+        key = s; sub(/:.*/, "", key)
+        sub(/^[^:]*:/, "", s)
+        if (key == "type") type = scalar(s)
+        else if (key == "source") source = scalar(s)
+        else if (key == "read_only") readonly = (tolower(scalar(s)) == "true")
+    }
+    # Print the volume entry just read.
+    function entry_done(    src, n, f, o, m, i, ro) {
+        if (!open) return
+        open = 0
+        if (long) {
+            if (type != "" && type != "bind") return
+            src = defaults(source)
+            if (type == "" && src !~ /^[\/.~$]/) return        # a named volume
+            ro = readonly
+        } else {
+            n = split(defaults(text), f, ":")
+            if (n < 2) return                                  # no host side
+            src = f[1]
+            if (src !~ /^[\/.~$]/) return                      # a named volume
+            m = split(f[3], o, ",")
+            for (i = 1; i <= m; i++) if (o[i] == "ro") ro = 1
+        }
+        if (src == "" || index(src, "$")) unreadable(at)
+        else print service "\t" normal(src) "\t" (ro ? "ro" : "rw")
+    }
+    FNR == 1 { entry_done(); section = ""; volumes = 0 }
+    { sub(/\r$/, "") }
+    /^[ \t]*(#|$)/ { next }
+    { ind = indent($0); body = substr($0, ind + 1) }
+    ind == 0 && body !~ /^-/ {
+        entry_done()
+        section = body; sub(/:.*/, "", section)
+        volumes = 0; service_indent = -1
+        if (section == "include") unreadable(FILENAME ":" FNR)
+        next
+    }
+    # a named volume can be a bind mount in disguise
+    section == "volumes" && body ~ /driver_opts/ { unreadable(FILENAME ":" FNR); next }
+    section != "services" { next }
+    service_indent < 0 { service_indent = ind }
+    ind == service_indent {
+        entry_done()
+        volumes = 0; key_indent = -1
+        service = body; sub(/:.*/, "", service); service = scalar(service)
+        rest = body; sub(/^[^:]*:/, "", rest); rest = scalar(rest)
+        if (rest != "" && rest !~ /^&/) unreadable(FILENAME ":" FNR)
+        next
+    }
+    key_indent < 0 { key_indent = ind }
+    volumes && body ~ /^-([ \t]|$)/ && ind >= key_indent && (item_indent < 0 || ind == item_indent) {
+        entry_done()
+        open = 1; item_indent = ind; at = FILENAME ":" FNR
+        long = 0; type = ""; source = ""; readonly = 0
+        text = substr(body, 2)
+        item_key_indent = ind + 1 + indent(text)
+        sub(/^[ \t]+/, "", text)
+        if (text == "") { long = 1; item_key_indent = -1 }
+        else if (text ~ /^[A-Za-z_]+:([ \t]|$)/) { long = 1; long_key(text) }
+        else if (text ~ /^[{[*<&]/) { open = 0; unreadable(at) }
+        else text = scalar(text)
+        next
+    }
+    volumes && ind > key_indent {
+        if (!open || !long) unreadable(FILENAME ":" FNR)
+        else {
+            if (item_key_indent < 0) item_key_indent = ind
+            if (ind == item_key_indent) long_key(body)         # deeper: bind options
+        }
+        next
+    }
+    ind == key_indent {
+        entry_done()
+        volumes = 0; item_indent = -1
+        key = body; sub(/:.*/, "", key)
+        rest = body; sub(/^[^:]*:/, "", rest); rest = scalar(rest)
+        if (key == "volumes") {
+            if (rest == "" || rest ~ /^&[^ ]+$/) volumes = 1
+            else if (rest != "[]") unreadable(FILENAME ":" FNR)
+        }
+        if (key == "<<" || key == "extends" || key == "volumes_from") unreadable(FILENAME ":" FNR)
+    }
+    END { entry_done() }
+    ' "$@"
+}
+
+# Whether a mount gives its container much of the host.
+broad_mount() { # broad_mount <source> <ro|rw>
+    case $1 in
+        # the Docker socket and what holds it: `:ro` does not stop a connection
+        /|/run|/var/run|/run/docker.sock|/var/run/docker.sock) return 0 ;;
+    esac
+    [ "$2" = rw ] || return 1
+    case $1 in
+        /dev/null|/dev/shm|/dev/shm/*) return 1 ;;
+        /etc|/etc/*|/root|/root/*|/boot|/boot/*|/usr|/usr/*|/home|/home/*|/proc|/proc/*|/sys|/sys/*) return 0 ;;
+        /dev|/dev/*|/var|/var/lib|/var/lib/docker|/var/lib/docker/*|/data) return 0 ;;
+        \~|\~/.ssh*) return 0 ;;    # a literal ~, as the compose file has it
+        # the checkout with docker/.env, the scripts the host runs, and above it
+        ./|./docker|./scripts|./scripts/*|../*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# The broad mounts docker/compose.*.yml makes on purpose, and why. Fails for any
+# other service, path or mode.
+mount_on_purpose() { # mount_on_purpose <service> <source> <ro|rw>
+    case "$1:$2:$3" in
+        openhands:/var/run/docker.sock:*) echo "Docker socket, to start its sandbox containers (accepted exception #43)" ;;
+        loadout-manager:/var/run/docker.sock:*) echo "Docker socket, to start and stop the GPU services; :ro does not limit it (accepted exception #43)" ;;
+        cadvisor:/:ro|cadvisor:/var/run:ro) echo "host and container metrics (accepted exception #43)" ;;
+        node-exporter:/:ro) echo "host filesystem metrics (docker/compose.monitoring.yml)" ;;
+        *) return 1 ;;
+    esac
+}
+
 if [ "$COMPOSE_READABLE" -eq 0 ]; then
     check_warn "Volume permissions not checked: cannot read the compose files in docker/"
-elif [ "$RW_ROOT" -lt 3 ]; then
-    check_pass "Volume permissions reasonable (only $RW_ROOT excessive RW mounts)"
+elif ! MOUNTS=$(compose_host_mounts docker/compose*.yml); then
+    check_warn "Volume permissions not checked: reading the compose files in docker/ failed"
 else
-    check_warn "$RW_ROOT services have broad RW volume access"
+    UNREAD_MOUNTS=() OTHER_MOUNTS=() EXPECTED_MOUNTS=()
+    while IFS=$'\t' read -r service src mode; do
+        if [ "$service" = "?" ]; then
+            UNREAD_MOUNTS+=("$src")
+        elif [ -n "$service" ] && broad_mount "$src" "$mode"; then
+            if why=$(mount_on_purpose "$service" "$src" "$mode"); then
+                EXPECTED_MOUNTS+=("$service mounts $src ($mode): $why")
+            else
+                OTHER_MOUNTS+=("$service: $src ($mode)")
+            fi
+        fi
+    done <<<"$MOUNTS"
+    if [ "${#OTHER_MOUNTS[@]}" -gt 0 ]; then
+        check_warn "Volume permissions: ${#OTHER_MOUNTS[@]} mount(s) give a container much of the host without a documented reason"
+        for line in "${OTHER_MOUNTS[@]}"; do echo "    $line"; done
+    fi
+    if [ "${#UNREAD_MOUNTS[@]}" -gt 0 ]; then
+        check_warn "Volume permissions not checked for ${#UNREAD_MOUNTS[@]} part(s) of the compose files that cannot be read here:"
+        for line in "${UNREAD_MOUNTS[@]}"; do echo "    $line"; done
+    elif [ "${#OTHER_MOUNTS[@]}" -eq 0 ]; then
+        check_pass "Volume permissions: no compose file mounts the Docker socket or much of the host without a documented reason"
+    fi
+    for line in "${EXPECTED_MOUNTS[@]}"; do echo "    $line"; done
 fi
 
 # 6. Check capability drops
@@ -562,6 +749,13 @@ echo ""
 echo "================================"
 echo "Automated checks: $PASSED passed, $FAILED failed"
 echo ""
+
+# This script never asks for a password (sudo -n), so say how to give one.
+if command -v sudo >/dev/null 2>&1 && ! sudo -n true 2>/dev/null; then
+    echo "sudo needs a password, and this audit does not ask for one: what only root"
+    echo "can read was not checked. Run 'sudo -v' first, then run the audit again."
+    echo ""
+fi
 
 if [ $FAILED -eq 0 ]; then
     echo "✓ Phase 13 Security Audit PASSED"

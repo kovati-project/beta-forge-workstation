@@ -65,6 +65,7 @@ chmod 600 "$REPO/docker/.env"
 # STUB_CADDY_STATE: its state (default running).
 # STUB_RECREATE=1: `up` of compose.caddy.yml replaces the caddy container.
 # STUB_PRIV: privileged containers; STUB_USERLESS: started without a user;
+# STUB_USER: the user the authentik container was started with (default 1000);
 # STUB_GONE: listed, but inspect fails. STUB_DOCKER_DOWN=1: the daemon does not
 # answer (compose still renders files). STUB_NO_COMPOSE=1: no compose plugin.
 cat > "$STUB/docker" <<'STUBEOF'
@@ -102,6 +103,7 @@ case "$1" in
                 t=${!#} priv=false user=1000
                 [[ " ${STUB_GONE:-} " != *" $t "* ]] || exit 1
                 [[ " ${STUB_PRIV:-} " != *" $t "* ]] || priv=true
+                [[ $t != authentik || -z "${STUB_USER:-}" ]] || user=$STUB_USER
                 [[ " ${STUB_USERLESS:-} " != *" $t "* ]] || user=""
                 echo "$priv $user" ;;
             *) exit 1 ;;     # no container of another project
@@ -444,6 +446,16 @@ check "none privileged: a pass"                says '✓ No running container is
 check "...and every container has a user"      says '✓ No containers running as root'
 run security-hardening-audit.sh STUB_PS="$AUTH" STUB_USERLESS=authentik
 check "one without a user is counted"          says '⊘ 1 container(s) may be running as root'
+for u in root 0 root:root 0:0 root:1000 0:1000 :1000; do
+    run security-hardening-audit.sh STUB_PS="$AUTH" STUB_USER="$u"
+    check "user '$u' is root"                  says '⊘ 1 container(s) may be running as root'
+    check "...no pass"                         lacks '✓ No containers running as root'
+done
+for u in 1000:0 10001:10001 node rootless 0abc; do
+    run security-hardening-audit.sh STUB_PS="$AUTH" STUB_USER="$u"
+    check "user '$u' is not"                   says '✓ No containers running as root'
+done
+check "...and nothing is 'explicitly set'"     lacks 'explicitly set non-root'
 run security-hardening-audit.sh STUB_PS="$AUTH" STUB_GONE=authentik
 check "inspect fails: users not checked"       says '⊘ Container users not checked for 1 container(s)'
 check "...privileged mode neither"             says '⊘ Privileged mode not checked for 1 container(s)'
@@ -490,6 +502,179 @@ for s in $CHECKS; do
     run "$s" STUB_UFW_STATUS=active
     check "active: a pass"                     says '✓ UFW firewall enabled'
 done
+
+# ── sudo needs a password ─────────────────────────────────────────────────────
+echo "security-hardening-audit.sh: says how to give sudo its password"
+run security-hardening-audit.sh STUB_PS="$AUTH" STUB_NO_SUDO=1
+check "told to run sudo -v first"              says "Run 'sudo -v' first, then run the audit again."
+check "...with the reason"                     says 'sudo needs a password'
+run security-hardening-audit.sh STUB_PS="$AUTH"
+check "sudo answers: nothing about it"         lacks 'sudo needs a password'
+
+# ── volume mounts ─────────────────────────────────────────────────────────────
+echo "security-hardening-audit.sh: volume mounts"
+VOLUMES_OK='✓ Volume permissions: no compose file mounts'
+# the services listed as a finding, "<service>: <source> (<mode>)" each
+flagged() { grep -E '^    [A-Za-z0-9_-]+: [^ ]+ \((ro|rw)\)$' <<<"$OUT" | sed 's/^ *//' | LC_ALL=C sort; }
+run security-hardening-audit.sh STUB_PS="$AUTH"
+BASE_RC=$RC
+check "the compose files here: a pass"         says "$VOLUMES_OK"
+check "...nothing flagged"                     lacks 'give a container much of the host'
+check "...nothing unread"                      lacks 'Volume permissions not checked'
+for line in 'openhands mounts /var/run/docker.sock (rw): ' 'loadout-manager mounts /var/run/docker.sock (ro): ' \
+    'cadvisor mounts / (ro): ' 'cadvisor mounts /var/run (ro): ' 'node-exporter mounts / (ro): '; do
+    check "...on purpose, named: ${line%: }"   says "    $line"
+done
+
+FAKE="$REPO/docker/compose.zz-test.yml"
+cat > "$FAKE" <<'YAMLEOF'
+# - /etc:/in-a-comment
+services:
+  short-rw:
+    image: x
+    volumes:
+      - /etc:/host-etc
+  short-ro:
+    volumes:
+      - /etc:/host-etc:ro
+  ro-option:
+    volumes:
+      - "/root:/r:z,ro"
+  ro-in-name:
+    volumes:
+      - /home:/data/project-root
+  ro-in-comment:
+    volumes:
+      - /usr:/u  # ro
+  quoted:
+    volumes:
+      - '/boot:/b:rw'
+  same-indent:
+    volumes:
+    - /proc:/p
+    restart: "no"
+  defaulted:
+    volumes:
+      - ${STUB_DIR:-/sys}:/s
+  whole-data:
+    volumes:
+      - /data/:/d
+  part-of-data:
+    volumes:
+      - /data/models:/m
+      - named:/var/lib/x
+      - /anonymous
+      - /dev/null:/n
+      - ../configs/x:/c
+      - ./.env:/e
+  repo-root:
+    volumes:
+      - ..:/repo
+  compose-dir:
+    volumes:
+      - ./:/compose
+  scripts-dir:
+    volumes:
+      - ../scripts:/s
+  above-repo:
+    volumes:
+      - ../../other:/o
+  dotted:
+    volumes:
+      - /data/models/../../etc:/e
+  home-keys:
+    volumes:
+      - ${HOME}/.ssh:/k
+  socket-ro:
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+  run-ro:
+    volumes:
+      - /run:/x:ro
+  long-rw:
+    volumes:
+      - type: bind
+        source: /etc
+        target: /x
+        bind:
+          read_only: true
+  long-ro:
+    volumes:
+      - type: bind
+        source: /etc
+        target: /x
+        read_only: true   # no write
+  long-ro-false:
+    volumes:
+      - target: /x
+        source: /etc
+        read_only: false
+        type: bind
+  long-on-next-line:
+    volumes:
+      -
+        type: bind
+        source: "/usr"
+        target: /x
+  long-volume:
+    volumes:
+      - type: volume
+        source: named
+        target: /etc
+    tmpfs:
+      - /etc:size=1m
+volumes:
+  named:
+YAMLEOF
+run security-hardening-audit.sh STUB_PS="$AUTH"
+want='above-repo: ../other (rw)
+compose-dir: ./docker (rw)
+defaulted: /sys (rw)
+dotted: /etc (rw)
+home-keys: ~/.ssh (rw)
+long-on-next-line: /usr (rw)
+long-ro-false: /etc (rw)
+long-rw: /etc (rw)
+quoted: /boot (rw)
+repo-root: ./ (rw)
+ro-in-comment: /usr (rw)
+ro-in-name: /home (rw)
+run-ro: /run (ro)
+same-indent: /proc (rw)
+scripts-dir: ./scripts (rw)
+short-rw: /etc (rw)
+socket-ro: /var/run/docker.sock (ro)
+whole-data: /data (rw)'
+check "exactly the broad mounts are flagged"   test "$(flagged)" = "$want"
+check "...counted, as a warning"               says '⊘ Volume permissions: 18 mount(s) give a container much of the host'
+check "...no pass"                             lacks "$VOLUMES_OK"
+check "...nothing unread"                      lacks 'Volume permissions not checked'
+check "...and no new failure"                  rc_is "$BASE_RC"
+
+# the excuse is for one service, path and mode
+printf 'services:\n  cadvisor:\n    volumes:\n      - /:/rootfs\n' > "$FAKE"
+run security-hardening-audit.sh STUB_PS="$AUTH"
+check "cadvisor's / writable is not excused"   eval '[[ $(flagged) == "cadvisor: / (rw)" ]]'
+
+# what the check cannot read is said, never passed
+unread() { # unread <description> <line number> <compose text>
+    printf '%b' "$3" > "$FAKE"
+    run security-hardening-audit.sh STUB_PS="$AUTH"
+    check "$1: not checked"                    says '⊘ Volume permissions not checked for 1 part(s)'
+    check "...the line named, no pass"         eval "says '    docker/compose.zz-test.yml:$2' && lacks '$VOLUMES_OK'"
+}
+unread "a flow list"         3 'services:\n  a:\n    volumes: ["/etc:/x"]\n'
+unread "an alias"            3 'services:\n  a:\n    volumes: *v\n'
+unread "a flow entry"        4 'services:\n  a:\n    volumes:\n      - {type: bind, source: /etc, target: /x}\n'
+unread "an alias entry"      4 'services:\n  a:\n    volumes:\n      - *v\n'
+unread "a merged service"    3 'services:\n  a:\n    <<: *base\n'
+unread "extends"             3 'services:\n  a:\n    extends: {service: b}\n'
+unread "volumes_from"        3 'services:\n  a:\n    volumes_from:\n      - b\n'
+unread "include"             1 'include:\n  - other.yml\n'
+unread "a variable source"   4 'services:\n  a:\n    volumes:\n      - ${STUB_DIR}:/x\n'
+unread "a required variable" 4 'services:\n  a:\n    volumes:\n      - ${STUB_DIR:?set it}:/x\n'
+unread "driver_opts"         3 'volumes:\n  v:\n    driver_opts: {o: bind, device: /}\n'
+rm -f "$FAKE"
 
 # ── files that cannot be read, and a Caddyfile without routes ─────────────────
 CADDYFILE="$REPO/configs/caddy/Caddyfile.security"

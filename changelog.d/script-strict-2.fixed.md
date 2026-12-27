@@ -11,3 +11,7 @@
   checked. The audit now counts really privileged containers (cAdvisor is named as
   intended) and no longer asks for a `sudo` password (run `sudo -v` first), and
   `validate-phase11.sh` works from any directory.
+- The security audit counts a container started as `root` or uid 0 as running as
+  root, not only one started without a user. Its volume check now reads the
+  mounts in the compose files (it used to count lines of text) and names each
+  Docker socket or broad host mount.
