@@ -30,6 +30,7 @@ export const initialState = {
   alertCount: 0,             // int — drives Monitor badge
   alerts: null,              // { active: [...], available } — firing alerts from /api/alerts; null until the first poll
   systemMode: 'workstation', // 'workstation' | 'appliance'
+  activity: null,            // the last good GET /api/activity answer; null until the first
 };
 
 // How long an activation this UI just started counts as "switching" before
@@ -178,6 +179,12 @@ export function appReducer(state, action) {
       return keepUnchanged(state, {
         ...state,
         alerts: action.payload,
+      });
+    }
+    case 'SET_ACTIVITY': {
+      return keepUnchanged(state, {
+        ...state,
+        activity: action.payload,
       });
     }
     case 'SET_SYSTEM_MODE': {

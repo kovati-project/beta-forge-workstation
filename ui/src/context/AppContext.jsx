@@ -38,6 +38,10 @@ export function AppProvider({ children }) {
     dispatch({ type: 'SET_SYSTEM_MODE', payload: mode });
   }, []);
 
+  const setActivity = useCallback((activity) => {
+    dispatch({ type: 'SET_ACTIVITY', payload: activity });
+  }, []);
+
   const startSwitch = useCallback((profileName) => {
     dispatch({ type: 'SWITCH_STARTED', payload: profileName });
   }, []);
@@ -78,6 +82,7 @@ export function AppProvider({ children }) {
     setAlertCount,
     setAlerts,
     setSystemMode,
+    setActivity,
     startSwitch,
     serviceActionStarted,
     serviceActionEnded,
@@ -85,7 +90,7 @@ export function AppProvider({ children }) {
     refreshServices,
   }), [
     state, setGpuStatus, setServices, setServicesError, setStatusError, setAlertCount,
-    setAlerts, setSystemMode, startSwitch, serviceActionStarted, serviceActionEnded,
+    setAlerts, setSystemMode, setActivity, startSwitch, serviceActionStarted, serviceActionEnded,
     registerServicesRefresh, refreshServices,
   ]);
 
