@@ -239,9 +239,11 @@ groups:
       # (and the prometheus-data volume) was never checked. This is also the
       # alert for Prometheus's own storage: it keeps 90 days with no size limit,
       # so there is no limit to measure its use against.
+      # avail, not free, as on the Monitor storage chart: the blocks reserved for
+      # root count as used.
       - alert: FilesystemCritical
         expr: |
-          ((node_filesystem_size_bytes{fstype=~"ext4|xfs"} - node_filesystem_free_bytes)
+          ((node_filesystem_size_bytes{fstype=~"ext4|xfs"} - node_filesystem_avail_bytes)
            / node_filesystem_size_bytes) > 0.9
         for: 2m
         labels:

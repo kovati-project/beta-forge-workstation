@@ -153,6 +153,9 @@ async def get_system_metrics() -> Dict:
             warn_occasionally(logger, "Cannot read the usage of /data (%s); the storage figures "
                               "are those of the root filesystem", type(e).__name__)
         disk = psutil.disk_usage("/")
+    # Not disk.percent (df's figure): root's reserved blocks count as used here, as
+    # in the history chart and the FilesystemCritical alert
+    disk_pct = (disk.total - disk.free) / disk.total * 100 if disk.total else 0.0
 
     vram_used_gb = await asyncio.to_thread(_nvml_gpu_vram_used_gb)
 
@@ -168,7 +171,7 @@ async def get_system_metrics() -> Dict:
         "ram_total_gb":    round(vm.total / 1024 ** 3, 1),   # GiB
         "vram_used_gb":    vram_used_gb,  # GiB; None when NVML telemetry unavailable
         "storage_used_tb": round(disk.used  / 1024 ** 4, 2),  # TiB
-        "storage_used_pct": round(disk.percent, 1),
+        "storage_used_pct": round(disk_pct, 1),
     }
 
 

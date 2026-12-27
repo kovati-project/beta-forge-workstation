@@ -39,3 +39,14 @@ def test_storage_is_tib(system):
     body = system()
     assert body["storage_used_tb"] == 1.0       # 1 TiB in -> 1.0 out (1.1 if / 1e12)
     assert body["storage_used_pct"] == 12.5
+
+
+def test_storage_percent_counts_reserved_blocks_as_used(system, monkeypatch):
+    from api import metrics
+    # as ext4 reports it: 85 used, 5 of the other 15 reserved for root
+    monkeypatch.setattr(metrics.psutil, "disk_usage",
+                        lambda path: SimpleNamespace(total=100 * TIB, used=85 * TIB,
+                                                     free=10 * TIB, percent=89.5))
+    body = system()
+    assert body["storage_used_pct"] == 90.0
+    assert body["storage_used_tb"] == 85.0

@@ -162,7 +162,7 @@ tests:
     input_series:
       - series: 'node_filesystem_size_bytes{device="/dev/nvme0n1p2", fstype="ext4", mountpoint="/"}'
         values: '1000+0x10'
-      - series: 'node_filesystem_free_bytes{device="/dev/nvme0n1p2", fstype="ext4", mountpoint="/"}'
+      - series: 'node_filesystem_avail_bytes{device="/dev/nvme0n1p2", fstype="ext4", mountpoint="/"}'
         values: '50+0x10'
     alert_rule_test:
       - eval_time: 5m
@@ -1260,20 +1260,46 @@ tests:
     input_series:
       - series: 'node_filesystem_size_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
         values: '100+0x10'
-      - series: 'node_filesystem_free_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+      - series: 'node_filesystem_avail_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
         values: '9+0x10'
       - series: 'node_filesystem_size_bytes{device="/dev/sdb1", fstype="xfs", mountpoint="/data"}'
         values: '100+0x10'
-      - series: 'node_filesystem_free_bytes{device="/dev/sdb1", fstype="xfs", mountpoint="/data"}'
+      - series: 'node_filesystem_avail_bytes{device="/dev/sdb1", fstype="xfs", mountpoint="/data"}'
         values: '11+0x10'
       - series: 'node_filesystem_size_bytes{device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
         values: '100+0x10'
-      - series: 'node_filesystem_free_bytes{device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
+      - series: 'node_filesystem_avail_bytes{device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
         values: '1+0x10'
     alert_rule_test:
       - eval_time: 1m
         alertname: FilesystemCritical
         exp_alerts: []
+      - eval_time: 2m
+        alertname: FilesystemCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              component: "system"
+              device: "/dev/sda1"
+              fstype: "ext4"
+              mountpoint: "/"
+            exp_annotations:
+              summary: "Filesystem /dev/sda1 nearly full"
+              description: "Filesystem / is 91% full"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#filesystemcritical"
+
+  # 91% full counting the blocks reserved for root (86% without them), as the
+  # Monitor storage chart shows it.
+  - name: filesystem_critical_counts_reserved_blocks
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_size_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '100+0x10'
+      - series: 'node_filesystem_free_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '14+0x10'
+      - series: 'node_filesystem_avail_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '9+0x10'
+    alert_rule_test:
       - eval_time: 2m
         alertname: FilesystemCritical
         exp_alerts:

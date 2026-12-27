@@ -289,7 +289,9 @@ Docker itself, or memory grows again after every restart.
 ## FilesystemCritical
 
 **Means:** an ext4/xfs filesystem has been more than 90 % full for 2 minutes. At 100 %
-databases, Prometheus and Docker stop writing, and backups fail.
+databases, Prometheus and Docker stop writing, and backups fail. Full is what is not
+available: the blocks reserved for root count as used, so the `Use%` of `df` reads a
+little lower (about 89.5 % at the threshold with ext4's default 5 % reserve).
 
 **Check:**
 ```bash

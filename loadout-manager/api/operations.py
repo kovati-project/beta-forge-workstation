@@ -107,7 +107,9 @@ def _read_disk() -> Optional[Dict]:
     if not usage.total:
         _disk_unreadable(data_dir, "its size is 0")
         return None
-    return {"path": data_dir, "total": usage.total, "used": usage.used}
+    # used is all that is not available, root's reserved blocks included, as the
+    # FilesystemCritical alert counts it
+    return {"path": data_dir, "total": usage.total, "used": usage.total - usage.free}
 
 
 def _utc_now() -> str:
@@ -430,9 +432,10 @@ async def run_diagnostics():
         if error:
             raise error
         usage = shutil.disk_usage(data_dir)
-        pct = usage.used / usage.total * 100 if usage.total else 0
+        used = usage.total - usage.free   # as in _read_disk
+        pct = used / usage.total * 100 if usage.total else 0
         checks.append(_check("Storage Capacity", "pass" if pct < 90 else "fail",
-                             f"{usage.used / 1e12:.2f} TB used / {usage.total / 1e12:.2f} TB total "
+                             f"{used / 1e12:.2f} TB used / {usage.total / 1e12:.2f} TB total "
                              f"({pct:.0f}%) on {data_dir}"))
     except OSError as e:
         warn_occasionally(logger, "Diagnostics: cannot read %s: %s", data_dir, e)

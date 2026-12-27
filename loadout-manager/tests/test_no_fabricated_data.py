@@ -280,6 +280,21 @@ def test_health_is_healthy_only_when_measurements_say_so(dk, monkeypatch):
     assert isinstance(body["uptime_seconds"], int)
 
 
+def test_disk_fullness_counts_reserved_blocks_as_used(dk, monkeypatch):
+    import shutil
+    from types import SimpleNamespace
+    # as ext4 reports it: 85 used, 5 of the other 15 reserved for root
+    monkeypatch.setattr(shutil, "disk_usage",
+                        lambda path: SimpleNamespace(total=100 * 10**12, used=85 * 10**12,
+                                                     free=10 * 10**12))
+    body = _health(dk)
+    assert body["disk_percent"] == 90.0 and body["disk_used_gb"] == 90000.0
+    assert body["status"] == "degraded" and body["reasons"] == ["data disk 90.0% full"]
+    _, checks = _checks(dk)
+    assert checks["Storage Capacity"]["status"] == "fail"
+    assert "90.00 TB used / 100.00 TB total (90%)" in checks["Storage Capacity"]["detail"]
+
+
 def test_health_is_degraded_when_docker_is_down(dk, monkeypatch):
     _fake_disk(monkeypatch, used=100 * 10**9, total=1000 * 10**9)
     dk.host.error = dk.host.DockerException("no socket")
