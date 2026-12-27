@@ -94,7 +94,7 @@ First generation may be slow as the model loads into VRAM.
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase05.sh"
 ```
 
-`validate-phase05.sh` checks `vllm-4gpu` and `vllm-embed` when the active loadout has them, and also when the Loadout Manager does not say what should run (it is not deployed yet, or no loadout is active). During a loadout switch it fails; run it again.
+`validate-phase05.sh` checks `vllm-4gpu` and `vllm-embed` when the active loadout has them, and also when the Loadout Manager does not say what should run (it is not deployed yet, or no loadout is active). Every other `vllm-*` service of the active loadout must have a healthy container: one that is still loading its model fails too. During a loadout switch it fails; run it again.
 
 `validate-phase05.sh` checks ComfyUI on `:8188`, and lists the `/image` manual check, only while ComfyUI is running. Otherwise it prints a `SKIP` line: activate the `image-studio` loadout (Step 6) and run it again.
 

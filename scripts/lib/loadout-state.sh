@@ -59,6 +59,27 @@ loadout_expects() {
     grep -Eq "^loadout_service_expected\{.*service=\"$1\"" <<< "$LOADOUT_METRICS"
 }
 
+# loadout_check_other_vllm <service the caller checks itself>...: one `check` of the
+# caller for every other vllm-* service the active loadout should be running, passed
+# only while its container runs and is healthy (they all have a compose healthcheck).
+# Needs lib/wait-helpers.sh.
+loadout_check_other_vllm() {
+    local services service state
+    services=$(sed -n 's/^loadout_service_expected{.*service="\(vllm-[^"]*\)".*/\1/p' <<< "$LOADOUT_METRICS")
+    [[ -n "$services" ]] || echo -e "${YELLOW:-}—${NC:-} the active loadout '$LOADOUT_PROFILE' has no vllm service"
+    for service in $services; do
+        [[ " $* " != *" $service "* ]] || continue
+        if container_running "$service"; then
+            state=$(wait_for_healthy 0 "$service") || true    # 0: one look, no waiting
+        elif container_exists "$service"; then
+            state="stopped"
+        else
+            state="missing"
+        fi
+        check "$service container healthy (state: $state)" "[[ '$state' == healthy ]]"
+    done
+}
+
 # loadout_read_scope: loadout_read_metrics for a validator with services of its
 # own to fall back on: 1 also when no loadout says what should run, with the
 # reason in LOADOUT_WHY. With 0, LOADOUT_PROFILE names the loadout.

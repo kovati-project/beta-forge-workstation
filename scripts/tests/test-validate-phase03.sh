@@ -52,6 +52,8 @@ grep -q "$DATA/models/vllm" "$REPO/scripts/validate-phase03.sh" || { echo "FAIL:
 #   STUB_MODEL_8002 / STUB_MODEL_8003   model id each port serves
 #   STUB_CURL_DOWN   space-separated ports that refuse connections
 #   STUB_METRICS     loadout-manager's /metrics; unset: it answers 401
+#   STUB_HEALTH      healthcheck of a running vllm-* container (default healthy)
+#   STUB_STOPPED     space-separated containers that exist and do not run
 BIN="$WORK/bin"
 LOG="$WORK/calls.log"
 mkdir -p "$BIN"
@@ -68,6 +70,8 @@ case "\$*" in
   "exec vllm-pair-a env") echo PATH=/usr/bin; echo NCCL_P2P_LEVEL=NVL ;;
   "inspect --type container -f {{range .HostConfig.DeviceRequests}}{{join .DeviceIDs \",\"}}{{end}} vllm-pair-a")
     g=\${STUB_PAIR_GPUS:-0,3}; [ "\$g" = none ] && g=; echo "\$g" ;;
+  "inspect -f {{if .State.Health}}"*" vllm-"*) echo "\${STUB_HEALTH:-healthy}" ;;
+  "inspect --type container vllm-"*) [[ " \${STUB_STOPPED:-} " == *" \${!#} "* ]] ;;
   *) echo "stub docker: unhandled: \$*" >&2; exit 99 ;;
 esac
 EOF
@@ -259,9 +263,37 @@ check "  only that"                            rc_is 1
 check "  no vllm-4gpu verdict"                 lacks "vllm-4gpu"
 check "  pair A not judged either"             lacks "pair A"
 
+HUIHUI=(STUB_METRICS="$(metrics inference-huihui-4gpu vllm-huihui vllm-embed)")
+UP=(STUB_RUNNING="vllm-huihui vllm-embed" STUB_CURL_DOWN=8002)
+run "${UP[@]}" "${HUIHUI[@]}"
+check "huihui healthy: reported"               says "✓ vllm-huihui container healthy (state: healthy)"
+check "  6 checks, vllm-embed not twice"       says "Result: 6 passed, 0 failed"
+for state in starting unhealthy; do
+    run "${UP[@]}" "${HUIHUI[@]}" STUB_HEALTH=$state
+    check "huihui $state: fails"               says "✗ vllm-huihui container healthy (state: $state)"
+    check "  only that"                        rc_is 1
+done
+run STUB_RUNNING=vllm-embed "${HUIHUI[@]}" STUB_STOPPED=vllm-huihui
+check "huihui stopped: fails"                  says "✗ vllm-huihui container healthy (state: stopped)"
+check "  only that"                            rc_is 1
+run STUB_RUNNING=vllm-embed "${HUIHUI[@]}"
+check "huihui missing: fails"                  says "✗ vllm-huihui container healthy (state: missing)"
+check "  only that"                            rc_is 1
+run STUB_RUNNING="vllm-embed vllm-a" STUB_HEALTH=unhealthy STUB_METRICS="$(metrics my-custom vllm-a vllm-b vllm-embed)"
+check "custom loadout: each vllm service"      says "✗ vllm-a container healthy (state: unhealthy)"
+check "  the second too"                       says "✗ vllm-b container healthy (state: missing)"
+check "  two failures"                         rc_is 2
+
+run STUB_METRICS="$(metrics idle)"
+check "no vllm service in the loadout: said"   says "the active loadout 'idle' has no vllm service"
+run STUB_METRICS="$(metrics inference-4gpu vllm-4gpu vllm-embed)"
+check "  not said when it has one"             lacks "has no vllm service"
+check "  vllm-4gpu not checked twice"          says "Result: 7 passed, 0 failed"
+
 PAIR_METRICS="$(metrics inference-pair-a vllm-pair-a vllm-embed)"
 run STUB_RUNNING="vllm-pair-a vllm-embed" STUB_CURL_DOWN=8002 STUB_METRICS="$PAIR_METRICS"
 check "pair A loadout healthy: exits 0"        rc_is 0
+check "  pair A not reported twice"            lacks "vllm-pair-a container healthy"
 run STUB_RUNNING=vllm-embed STUB_CURL_DOWN="8000 8002" STUB_PAIR_GPUS=none STUB_METRICS="$PAIR_METRICS"
 check "pair A loadout, pair A down: reported"  says "✗ vLLM pair A container running"
 check "  API too"                              says "✗ vLLM pair A API responding"

@@ -11,8 +11,9 @@ Usage: bash scripts/validate-phase05.sh [-h|--help]
 Checks Phase 05: Open WebUI, SearXNG, the model backends, ComfyUI (only while
 it runs) and the settings.
 vllm-4gpu and vllm-embed are checked when the active loadout has them, and also
-when the Loadout Manager does not say what should run. During a loadout switch
-the check fails: run it again.
+when the Loadout Manager does not say what should run. The loadout's other vllm-*
+services must have a healthy container. During a loadout switch the check fails:
+run it again.
 Changes nothing. Exit status: the number of failed checks.
 
 Environment:
@@ -24,6 +25,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
+# shellcheck source=lib/wait-helpers.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"  # wait_for_healthy
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -76,6 +79,7 @@ else
     else
         warn "SKIP vllm-embed check: not in the active loadout '$LOADOUT_PROFILE'"
     fi
+    (( LOADOUT_RC != 0 )) || loadout_check_other_vllm vllm-4gpu vllm-embed
 fi
 # ComfyUI is a loadout member (image-studio), not part of the phase deploy
 # (#406): it is checked only while it runs.

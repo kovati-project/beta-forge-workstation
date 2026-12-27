@@ -332,11 +332,29 @@ check "default loadout: 10 checks, 6 manual"              says 'Result: 10 passe
 run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
 check "default loadout, backends down: two failures"      rc_is 2
 metrics inference-pair-a vllm-pair-a vllm-embed > "$WWW/metrics"
-run 05 STUB_PS="$UP05" STUB_DOWN=8002
+echo healthy > "$WWW/inspect.vllm-pair-a"
+run 05 STUB_PS="$UP05 vllm-pair-a" STUB_DOWN=8002
 check "a loadout without vllm-4gpu: exits 0"              rc_is 0
 check "...says so"                                        says "SKIP vllm-4gpu check: not in the active loadout 'inference-pair-a'"
 check "...its API is not asked"                           log_lacks 'curl .*:8002'
 check "...no qwen manual checks"                          lacks 'qwen3.8-27b'
+check "...its own vllm service is healthy"                says '✓ vllm-pair-a container healthy (state: healthy)'
+check "...vllm-embed is not reported twice"               lacks 'vllm-embed container healthy'
+for state in starting unhealthy; do
+    echo "$state" > "$WWW/inspect.vllm-pair-a"
+    run 05 STUB_PS="$UP05 vllm-pair-a"
+    check "pair A $state: fails"                          says "✗ vllm-pair-a container healthy (state: $state)"
+    check "...only that"                                  rc_is 1
+done
+run 05 STUB_PS="$UP05"
+check "pair A stopped: fails"                             says '✗ vllm-pair-a container healthy (state: stopped)'
+rm "$WWW/inspect.vllm-pair-a"
+run 05 STUB_PS="$UP05"
+check "pair A missing: fails"                             says '✗ vllm-pair-a container healthy (state: missing)'
+metrics my-custom vllm-custom vllm-embed > "$WWW/metrics"
+run 05 STUB_PS="$UP05"
+check "a custom loadout's vllm service down: fails"       says '✗ vllm-custom container healthy (state: missing)'
+check "...only that"                                      rc_is 1
 metrics my-custom vllm-4gpu > "$WWW/metrics"
 run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
 check "a custom loadout with vllm-4gpu down: fails"       says '✗ vllm-4gpu reachable'
@@ -345,6 +363,7 @@ check "...only that"                                      rc_is 1
 metrics idle > "$WWW/metrics"
 run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
 check "idle: backends skipped, exits 0"                   rc_is 0
+check "...and said to have no vllm service"               says "the active loadout 'idle' has no vllm service"
 for name in "" gone-loadout; do
     metrics "$name" > "$WWW/metrics"
     run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"

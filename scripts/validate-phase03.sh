@@ -12,7 +12,8 @@ container is left, pair A when it runs or the active loadout has it, and the
 model directories. Changes nothing.
 vllm-4gpu and vllm-embed are checked when the active loadout has them; also when
 the Loadout Manager does not say what should run (vllm-4gpu then not while pair A
-runs). During a loadout switch the check fails: run it again.
+runs). The loadout's other vllm-* services must have a healthy container. During
+a loadout switch the check fails: run it again.
 Exit status: the number of failed checks.
 USAGE
 }
@@ -21,6 +22,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, container_exists, output_has (no `docker ... | grep -q` under pipefail)
+# shellcheck source=lib/wait-helpers.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"  # wait_for_healthy
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0; WARN=0
@@ -77,6 +80,7 @@ else
     else
         skip "vllm-embed not checked: not in the active loadout '$LOADOUT_PROFILE'"
     fi
+    (( LOADOUT_RC != 0 )) || loadout_check_other_vllm vllm-4gpu vllm-embed vllm-pair-a
 fi
 # docker must answer first: a missing docker or a stopped daemon is not "removed".
 # container_exists: a leftover ollama image or volume is not a container.
