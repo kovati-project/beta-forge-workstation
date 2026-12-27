@@ -7,11 +7,13 @@ export function DownloadByRepoForm({ dl }) {
   const nameId = useId();
   const [dlRepo, setDlRepo]           = useState('');
   const [dlName, setDlName]           = useState('');
+  const [typed, setTyped]             = useState(false);  // the name was entered by hand
 
   const handleRepoChange = (val) => {
     setDlRepo(val);
     if (!dlName || dlName === deriveLocalName(dlRepo)) {
       setDlName(deriveLocalName(val));
+      setTyped(false);
     }
   };
 
@@ -38,7 +40,7 @@ export function DownloadByRepoForm({ dl }) {
             type="text"
             placeholder="e.g. qwen2.5-32b"
             value={dlName}
-            onChange={e => setDlName(e.target.value)}
+            onChange={e => { setDlName(e.target.value); setTyped(true); }}
             readOnly={dl.busy}
           />
         </div>
@@ -46,7 +48,7 @@ export function DownloadByRepoForm({ dl }) {
           size="sm"
           busy={dl.busy}
           disabled={!dlRepo.trim() || !dlName.trim()}
-          onClick={() => dl.start(dlRepo.trim(), dlName.trim())}
+          onClick={() => dl.start(dlRepo.trim(), dlName.trim(), { suggested: !typed })}
         >
           {dl.running ? 'Downloading…' : dl.starting ? 'Starting…' : 'Download'}
         </Btn>

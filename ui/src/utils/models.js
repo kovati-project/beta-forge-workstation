@@ -74,6 +74,21 @@ export function cancelQuestion({ repo_id: repo, local_name: name, new_folder: ne
 
 export const deriveLocalName = (repoId) => (repoId.includes('/') ? repoId.split('/').pop() : repoId);
 
+// The folder already there that differs from `name` only in upper and lower case:
+// the lower-case one, else the one spelled as the repo, else any; `name` itself when
+// there is none. So that a suggested name does not put a second copy of a model
+// beside it. `local` is the GET /api/models/vllm/local answer. A registered (linked)
+// model is not a folder to download into.
+export const matchFolderCase = (name, repoId, local) => {
+  const lower = name.toLowerCase();
+  const folders = [...(local?.models ?? []).filter((m) => !m.registered_from), ...(local?.not_ready ?? [])]
+    .map((m) => m.name)
+    .concat(local?.incomplete ?? [])
+    .filter((n) => n.toLowerCase() === lower);
+  const own = repoId.trim().split('/').pop();
+  return [lower, own].find((n) => folders.includes(n)) ?? folders[0] ?? name;
+};
+
 // While these hold, the backend is still working on the download (polling
 // continues and no second download can start).
 export const ACTIVE_DL = new Set(['running', 'cancelling']);

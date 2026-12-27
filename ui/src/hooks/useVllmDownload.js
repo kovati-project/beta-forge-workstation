@@ -4,7 +4,7 @@ import {
 } from '../utils/resourcesAPI';
 import { useDialogs } from './useDialogs';
 import { usePoll } from './usePoll';
-import { ACTIVE_DL, cancelQuestion, slotsServing } from '../utils/models';
+import { ACTIVE_DL, cancelQuestion, matchFolderCase, slotsServing } from '../utils/models';
 
 export const DOWNLOAD_POLL_MS = 2000;
 // With nothing running: another tab, or another person, may start one.
@@ -73,7 +73,9 @@ export function useVllmDownload(onDone) {
     return () => window.removeEventListener('focus', refresh);
   }, [refresh]);
 
-  const start = async (repoId, localName) => {
+  // `suggested`: localName is the page's suggestion, not typed by hand, so a folder
+  // that has it in another case is the one meant.
+  const start = async (repoId, localName, { suggested = false } = {}) => {
     if (startingRef.current) return false;
     startingRef.current = true;
     setStarting(true);
@@ -82,22 +84,23 @@ export function useVllmDownload(onDone) {
       // Ask before downloading into a finished model (#398). Without the list,
       // or for a registered (linked) model, the backend refuses with its reason.
       const local = await getVllmLocalModels().catch(() => null);
+      const name = suggested ? matchFolderCase(localName, repoId, local) : localName;
       const existing = [...(local?.models ?? []), ...(local?.not_ready ?? [])]
-        .find(m => m.name === localName);
+        .find(m => m.name === name);
       const overwrite = Boolean(existing && !existing.registered_from);
       if (overwrite) {
-        const slots = slotsServing(local, localName);
+        const slots = slotsServing(local, name);
         const served = slots.length ? `, and ${slots.join(' and ')} serves it` : '';
         if (!(await confirm({
-          title: `Replace ${localName}?`,
-          message: `${localName} is already in the vLLM model directory${served}. Downloading ${repoId} into it overwrites files of the same name. Until the download finishes, also after a cancel or failure partway, it cannot be loaded into a slot.`,
+          title: `Replace ${name}?`,
+          message: `${name} is already in the vLLM model directory${served}. Downloading ${repoId} into it overwrites files of the same name. Until the download finishes, also after a cancel or failure partway, it cannot be loaded into a slot.`,
           confirmLabel: 'Replace',
           danger: true,
         }))) return false;
       }
-      const started = await downloadVllmModel(repoId, localName, { overwrite });
+      const started = await downloadVllmModel(repoId, name, { overwrite });
       writesRef.current += 1;
-      show({ status: 'running', repo_id: repoId, local_name: localName, new_folder: started?.new_folder });
+      show({ status: 'running', repo_id: repoId, local_name: name, new_folder: started?.new_folder });
       refresh();                      // the next poll is up to 10 s away
       return true;
     } catch (e) {
