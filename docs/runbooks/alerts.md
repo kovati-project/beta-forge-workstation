@@ -701,9 +701,10 @@ add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
 
 **Not seen by this alert:** a failure in the seconds between a start of
 loadout-manager and its first scrape, or just before it stops; and a switch whose
-minute passed while loadout-manager was down, which is not run and not counted at
-all. `GET /schedule` (`last_run`) shows the first kind; for the second, compare the
-entry's time with when loadout-manager was down (`docker ps -a`, the log).
+minute passed while loadout-manager was down, which is not run and not counted.
+`GET /schedule` shows both: `last_run` for the first kind, `last_missed` for the
+second, which the Activity feed also reports
+([missed runs](../security-api-access.md#a-missed-scheduled-switch-is-reported-not-run-late)).
 
 **Escalate:** if the same entry fails on consecutive runs for a reason you cannot fix.
 
