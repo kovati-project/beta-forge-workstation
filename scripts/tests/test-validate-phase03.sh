@@ -253,7 +253,7 @@ check "  says why the default is checked"      says "the Loadout Manager did not
 run "${NONE_UP[@]}" STUB_METRICS="404 page not found"
 check "not the manager's metrics: exit 4"      rc_is 4
 
-run STUB_METRICS="loadout_switching 1"
+run STUB_METRICS="loadout_switching 1" STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a" STUB_CURL_DOWN=8000
 check "switch in progress: fails"              says "✗ vLLM not checked: a loadout switch is in progress, run this again"
 check "  only that"                            rc_is 1
 check "  no vllm-4gpu verdict"                 lacks "vllm-4gpu"
