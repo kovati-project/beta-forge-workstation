@@ -328,8 +328,18 @@ for v in 27.5.1 ""; do
     STUB_VERSION=$v ps_run
     check "both opted out, Docker \"$v\": exit 0" '[ "$rc" = 0 ] && ! grep -qE "DOCKER TOO OLD|NOT-CHECKED" <<<"$out"'
 done
-STUB_VERSION=27.5.1 ps_run "mcp-browser|ai-agentic|mcp-browser"
-check "opted out but running, Docker 27: exit 1" '[ "$rc" = 1 ] && grep -q "^DOCKER TOO OLD: mcp-browser:" <<<"$out"'
+for st in running restarting paused exited; do
+    # ps_run lists its containers as running
+    sed "s/|h|running/|h|$st/" "$TMP/bin/docker" > "$TMP/docker.st"; cp "$TMP/bin/docker" "$TMP/docker.run"
+    cat "$TMP/docker.st" > "$TMP/bin/docker"
+    STUB_VERSION=27.5.1 ps_run "mcp-browser|ai-agentic|mcp-browser"
+    cat "$TMP/docker.run" > "$TMP/bin/docker"
+    if [ "$st" = exited ]; then
+        check "opted out and $st, Docker 27: nothing said" '! grep -q "DOCKER TOO OLD" <<<"$out"'
+    else
+        check "opted out but $st, Docker 27: exit 1" '[ "$rc" = 1 ] && grep -q "^DOCKER TOO OLD: mcp-browser:" <<<"$out"'
+    fi
+done
 mv "$TMP/docker.keep" "$TMP/bin/docker"
 
 # An option that takes a value, given without one, is a usage error.
