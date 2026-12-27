@@ -154,7 +154,7 @@ function TopList({ heading, rows, valueOf, format, empty }) {
         <div className="hs-containers">
           {top.map((c) => (
             <div key={c.name} className="hs-container">
-              <span className="hs-container-name" title={c.name}>{c.name}</span>
+              <span className="hs-container-name">{c.name}</span>
               <VBar pct={max > 0 ? (valueOf(c) / max) * 100 : 0} variant="purple" />
               <span className="hs-container-mem">{format(valueOf(c))}</span>
             </div>

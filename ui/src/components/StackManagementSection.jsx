@@ -14,6 +14,7 @@ import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils
 import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
 import { ManualUpdates } from './ManualUpdates';
 import './StackManagementSection.css';
+import './StackedAlerts.css';
 
 export function StackManagementSection({ isAppliance }) {
   const [images, setImages] = useState([]);
@@ -173,32 +174,32 @@ export function StackManagementSection({ isAppliance }) {
       {imagesError && <Unavailable key={failed.key('images')} role={failed.role('images')} what="image list" reason={imagesError} />}
 
       {!imagesError && (
-      <table className="stack-table">
-        <thead>
-          <tr>
-            <th>Service</th>
-            <th>Image</th>
-            <th>Digest</th>
-            <th>Actions</th>
+      <table className="stack-table stacked-alerts" role="table">
+        <thead role="rowgroup">
+          <tr role="row">
+            <th role="columnheader">Service</th>
+            <th role="columnheader">Image</th>
+            <th role="columnheader">Digest</th>
+            <th role="columnheader">Actions</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {images.length === 0 ? (
-            <tr>
-              <td colSpan="4" className="empty">
+            <tr role="row">
+              <td role="cell" colSpan="4" className="empty">
                 No images
               </td>
             </tr>
           ) : (
             images.map((image) => (
               <Fragment key={image.service}>
-                <tr>
-                  <td className="service-name">{image.service}</td>
-                  <td className="image-name">{image.image}</td>
-                  <td className="digest" title={image.digest}>
+                <tr role="row">
+                  <td role="cell" className="service-name stacked-title">{image.service}</td>
+                  <td role="cell" className="image-name" data-label="Image">{image.image}</td>
+                  <td role="cell" className="digest" data-label="Digest" title={image.digest}>
                     {truncateDigest(image.digest)}
                   </td>
-                  <td className="actions">
+                  <td role="cell" className="actions">
                     {image.previous_digest && (
                       <BusyButton
                         className="rollback-btn"
@@ -213,8 +214,8 @@ export function StackManagementSection({ isAppliance }) {
                   </td>
                 </tr>
                 {pageActionProgress(rollbacks, 'rollback', image.service) && (
-                  <tr className="rollback-progress">
-                    <td colSpan="4">
+                  <tr role="row" className="rollback-progress">
+                    <td role="cell" colSpan="4">
                       {pageActionProgress(rollbacks, 'rollback', image.service)}
                     </td>
                   </tr>
