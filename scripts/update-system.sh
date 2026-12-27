@@ -378,6 +378,8 @@ cmd_driver() {
 # Default: pull the non-GPU services of each file (no profile) plus the services
 # the active loadout is running (from the loadout-manager, by name; naming a
 # profiled service enables its profile). --all-profiles pulls everything.
+# --ignore-buildable: images built here (minio, the MCP servers) are in no registry,
+# and pulling them would fail; update.sh builds those.
 cmd_images() {
     local all_profiles=0 target="" arg
     for arg in "$@"; do
@@ -433,7 +435,7 @@ cmd_images() {
         fi
         if [ "$all_profiles" = 1 ]; then
             log_step "  Updating all services from $file..."
-            docker compose -f "$path" --profile '*' pull || failed+=("$file")
+            docker compose -f "$path" --profile '*' pull --ignore-buildable || failed+=("$file")
             continue
         fi
         if ! defaults=$(docker compose -f "$path" config --services); then
@@ -454,7 +456,7 @@ cmd_images() {
             continue
         fi
         log_step "  Updating from $file: ${svcs[*]}"
-        docker compose -f "$path" pull "${svcs[@]}" || failed+=("$file")
+        docker compose -f "$path" pull --ignore-buildable "${svcs[@]}" || failed+=("$file")
     done
     if [ ${#failed[@]} -gt 0 ]; then
         log_error "Pull failed for: ${failed[*]}"
