@@ -5,6 +5,7 @@ Nothing here reaches the network: the Hub's file list is replaced and file
 bytes come from an ``httpx.MockTransport``.
 """
 
+import asyncio
 import hashlib
 import sys
 import threading
@@ -1233,3 +1234,119 @@ def test_a_folder_that_cannot_be_read_through_is_not_called_weightless(dl, monke
         return iter(())
     monkeypatch.setattr(dl.models.os, "walk", denied)
     assert dl.models._lacks_weights(d) is False
+
+
+# ── what a download accepts, reports and holds on to ─────────────────────────
+
+def test_a_pasted_repo_id_and_name_are_trimmed(dl):
+    r = _post(dl, local_name=" qwen3 ", repo_id=f" {REPO}\n")
+    assert r.status_code == 200, r.text
+    assert (r.json()["repo_id"], r.json()["local_name"]) == (REPO, "qwen3")
+
+
+def test_a_download_makes_the_model_directory_on_a_host_without_one(dl, monkeypatch, tmp_path):
+    vllm = tmp_path / "new-host" / "models" / "vllm"
+    monkeypatch.setattr(dl.models, "VLLM_MODEL_DIR", vllm)
+    _start(dl)()
+    assert _status(dl)["status"] == "done", _status(dl)
+    assert (vllm / "qwen3" / "config.json").read_bytes() == CONFIG
+
+
+def test_a_second_cancel_is_accepted_and_the_model_stays_held_meanwhile(dl, idle_docker):
+    _model(dl)
+    assert _post(dl, overwrite=True).status_code == 200
+    cancel = "/api/models/vllm/download/cancel"
+    assert dl.client.post(cancel).status_code == 200
+    assert dl.client.post(cancel).status_code == 200
+    r = dl.client.post("/api/models/vllm/activate", json={"slot": "pair-a", "model": "qwen3"})
+    assert r.status_code == 409, r.text
+
+
+def test_only_the_model_being_downloaded_is_held_and_only_until_it_is_done(dl):
+    _model(dl, "other")
+    run = _start(dl)
+
+    def activate(model):
+        return dl.client.post("/api/models/vllm/activate",
+                              json={"slot": "pair-a", "model": model}).status_code
+
+    assert activate("other") == 200
+    run()
+    assert activate("qwen3") == 200
+
+
+def test_delete_refuses_a_model_a_server_serves_a_file_of(dl, monkeypatch):
+    d = _model(dl, marker=REPO)
+    _docker(monkeypatch, dl, [_Container("llm", ["--model=/models/qwen3/model.safetensors"])])
+    assert _delete(dl).status_code == 409
+    assert d.exists()
+
+
+def test_delete_goes_ahead_when_the_slots_point_elsewhere(dl, idle_docker):
+    _model(dl, "other")
+    (dl.vllm / "current").symlink_to("other")
+    _model(dl, marker=REPO)
+    assert _delete(dl).status_code == 200
+
+
+def test_delete_removes_a_link_in_the_download_but_not_what_it_points_at(dl, tmp_path,
+                                                                       idle_docker):
+    kept = tmp_path / "elsewhere"
+    kept.mkdir()
+    (kept / "file").write_text("x")
+    d = _model(dl, marker=REPO)
+    (d / "linked").symlink_to(kept, target_is_directory=True)
+    assert _delete(dl).status_code == 200
+    assert not d.exists() and (kept / "file").exists()
+
+
+def test_the_marker_is_the_last_thing_a_delete_removes(dl, monkeypatch, idle_docker):
+    d = _model(dl, marker=REPO)
+    (d / "sub").mkdir()
+    listing = dl.models.Path.iterdir
+
+    def marker_first(path):     # the order a file system lists in is its own
+        return iter(sorted(listing(path), key=lambda p: p.name != dl.models.DOWNLOADING_MARKER))
+
+    def fail(path, *a, **kw):
+        if dl.models.Path(path).samefile(d):    # all of it at once, stopping halfway
+            (d / dl.models.DOWNLOADING_MARKER).unlink()
+        raise OSError("busy")
+    monkeypatch.setattr(dl.models.Path, "iterdir", marker_first)
+    monkeypatch.setattr(dl.models.shutil, "rmtree", fail)
+    assert _delete(dl).status_code == 500
+    assert (d / dl.models.DOWNLOADING_MARKER).exists()
+
+
+def test_the_name_is_held_while_it_is_being_deleted_and_free_after(dl, monkeypatch):
+    models = dl.models
+    _model(dl, marker=REPO)
+    asked, answer = threading.Event(), threading.Event()
+
+    def listing():
+        asked.set()
+        answer.wait(5)
+        return []
+    monkeypatch.setattr(models.services_api, "docker_client",
+                        types.SimpleNamespace(containers=types.SimpleNamespace(list=listing)))
+
+    async def refused(call):
+        with pytest.raises(models.HTTPException) as e:
+            await asyncio.wait_for(call, 5)
+        return e.value.status_code
+
+    async def drive():
+        first = asyncio.ensure_future(models.delete_incomplete_download("qwen3"))
+        assert await asyncio.to_thread(asked.wait, 5)
+        again = asyncio.ensure_future(models.delete_incomplete_download("qwen3"))
+        download = models.download_vllm_model(
+            models.DownloadRequest(repo_id=REPO, local_name="qwen3"))
+        statuses = [await refused(download)]
+        answer.set()                    # a second delete that got through would end, too
+        statuses.append(await refused(again))
+        await first
+        return statuses
+
+    assert asyncio.run(drive()) == [409, 409]
+    assert not (dl.vllm / "qwen3").exists()
+    assert _post(dl).status_code == 200

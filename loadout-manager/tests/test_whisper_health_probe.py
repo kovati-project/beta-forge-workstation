@@ -505,3 +505,59 @@ def test_giving_up_a_probe_does_not_break_who_waits_for_it(probe):
 
     first, age = asyncio.run(go())
     assert first is None and age is not None
+
+
+# -- what is forgotten, and what is not --------------------------------------
+
+def _ask(probe):
+    return asyncio.run(probe.voice.probe_whisper())
+
+
+@pytest.mark.parametrize("kind", ["memory", "load"])
+def test_a_known_fault_with_nothing_listed_is_not_idle(probe, kind):
+    probe.idle()
+    probe.voice.set_fault(kind, "a made-up fault")
+    assert _ask(probe) == (False, "a made-up fault")
+    assert probe.posts() == []
+
+
+def test_what_the_old_server_did_does_not_count_against_a_new_one(probe):
+    voice = probe.voice
+    voice.record_transcription(False, "CUDA failed with error out of memory")
+    assert _ask(probe)[0] is False
+
+    voice.new_server(probe.clock["t"])
+
+    assert not voice.model_fault()
+    assert _ask(probe)[0] is True
+
+
+def test_a_probe_sent_to_the_old_server_is_given_up(probe):
+    voice = probe.voice
+    probe.server.loaded, probe.server.load = False, "hang"
+
+    async def go():
+        assert await voice.transcription_probe(0.01) is None
+        task = voice._probe["task"]
+        voice.new_server(probe.clock["t"])
+        await asyncio.wait([task], timeout=5)
+        return task.cancelled()
+
+    assert asyncio.run(go())
+    assert voice.probe_age() is None
+
+
+@pytest.mark.parametrize("between", [
+    lambda voice: voice.record_transcription(True),
+    lambda voice: voice.forget_probe(),
+], ids=["a success", "forgotten"])
+def test_two_lost_connections_count_only_when_nothing_came_between(probe, between):
+    """One network error says nothing about the model (#456)."""
+    voice = probe.voice
+    probe.routes["/v1/audio/transcriptions"] = httpx.ReadError("connection lost")
+    assert asyncio.run(voice.transcription_probe(5))[0] is None
+    between(voice)
+    _advance(probe, voice.PROBE_TTL_SECONDS + 1)
+
+    assert asyncio.run(voice.transcription_probe(5))[0] is None
+    assert not voice.model_fault()
