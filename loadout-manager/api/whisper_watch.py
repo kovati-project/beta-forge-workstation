@@ -454,8 +454,7 @@ async def _restart_to_free_memory() -> None:
             return  # something asked for a model, or whisper stopped answering
         # The last look, with nothing awaited between it and the restart. A pass
         # can outlast a whole switch, the operator may have stopped or recreated
-        # whisper, and our claim does not keep a rotation or other maintenance
-        # from starting.
+        # whisper, and our claim keeps a rotation out but not other maintenance.
         container = await asyncio.to_thread(services_api._sdk_find, voice.WHISPER_SERVICE)
         busy = _busy(lm, label)
         if busy:
