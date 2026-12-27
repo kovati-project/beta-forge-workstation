@@ -74,7 +74,7 @@ _MAX_PAGES = 50
 #     Authentik refuses the input (400)      400, its field errors in detail.errors
 #     the user does not exist                404
 #     any other Authentik error              502 with the HTTP status
-#     sent, but no answer (a timeout)        502 "not known whether the change was made"
+#     sent, but no answer, or a 5xx          502 "not known whether the change was made"
 # A bug of ours stays a 500 with fixed text. Every body is {"detail": {"message", "errors"?}}.
 
 
@@ -364,10 +364,11 @@ async def _discard_new_user(client: httpx.AsyncClient, pk: int, failure: HTTPExc
     try:
         resp = await client.delete(f"{AUTHENTIK_URL}/api/v3/core/users/{pk}/", headers=_auth_headers())
         removed = resp.status_code in (204, 404)
+        unsure = resp.status_code >= 500
     except Exception as e:
         logger.error("Removing half-created Authentik user %s failed: %s", pk, e or type(e).__name__, exc_info=e)
         removed = False
-        # Sent but not answered: the delete may have been made.
+        # Sent but not answered: the delete may have been made, as after a 5xx.
         unsure = isinstance(e, _HTTPError) and not isinstance(e, _NOT_SENT)
     if removed:
         outcome = "the user was not created"
@@ -465,8 +466,9 @@ async def update_user(user_id: int, payload: UserUpdate):
     Authentik then fails answers 502 with ``detail.saved`` (the fields that
     were saved), ``detail.group_changes_made``, ``detail.last_change_unknown``
     (the failed call may have been made: no answer, or a 5xx) and a message
-    that says so. A save of the fields that gets no answer says it is not known
-    whether it was made (``detail.outcome_unknown``).
+    that says so. A save of the fields that gets no answer, or a 5xx, says it is
+    not known whether it was made. ``detail.outcome_unknown`` is true whenever a
+    change may have been made that was not confirmed.
     """
     update_body = {k: v for k, v in payload.model_dump(exclude={"groups"}).items() if v is not None}
     if not update_body and payload.groups is None:
@@ -497,7 +499,8 @@ async def update_user(user_id: int, payload: UserUpdate):
                 if resp.status_code == 404:
                     raise HTTPException(status_code=404, detail=f"User {user_id} not found")
                 if resp.status_code != 200:
-                    raise HTTPException(status_code=502, detail=_upstream_problem(resp, "updating the user"))
+                    raise _write_failed(_refused_write(resp, "updating the user"),
+                                        tail="" if payload.groups is None else "; the groups were not changed")
                 user = resp.json()
             else:
                 user = await _get_user(client, user_id)
@@ -549,13 +552,14 @@ def _failure_text(e: Exception) -> str:
 
 
 def _may_have_been_applied(e: Exception) -> bool:
-    """Whether the group call that raised ``e`` may have been made all the same.
-    Only a refusal (4xx) or a request that never left (``_NOT_SENT``) shows it
-    was not; a timeout, a dropped connection or a 5xx does not."""
+    """Whether the write that raised ``e`` may have been made all the same. Only a
+    refusal (4xx) or a request that never left (``_NOT_SENT``, or an HTTPException
+    of our own without an ``upstream_status``) shows it was not; a timeout, a
+    dropped connection or a 5xx does not."""
     if isinstance(e, _NOT_SENT):
         return False
     if isinstance(e, HTTPException):
-        return getattr(e, "upstream_status", 500) >= 500
+        return getattr(e, "upstream_status", 0) >= 500
     return True
 
 
@@ -569,7 +573,7 @@ def _groups_failed(saved: List[str], done: List[str], e: Exception) -> HTTPExcep
     ``detail.saved`` lists those fields, ``detail.group_changes_made`` how many
     add/remove calls Authentik accepted before the failure, and
     ``detail.last_change_unknown`` whether the failed call may have been made
-    anyway (no answer, or a 5xx)."""
+    anyway (no answer, or a 5xx), which ``detail.outcome_unknown`` repeats."""
     reason = _failure_text(e)
     unknown = _may_have_been_applied(e)
     prefix = f"Saved the {_saved_text(saved)}, but changing" if saved else "Changing"
@@ -587,7 +591,8 @@ def _groups_failed(saved: List[str], done: List[str], e: Exception) -> HTTPExcep
         made += "; reload the users to see the saved values"
     return HTTPException(status_code=502, detail=error_body(
         f"{prefix} the groups failed: {reason}; {made}",
-        saved=saved, group_changes_made=len(done), last_change_unknown=unknown))
+        saved=saved, group_changes_made=len(done), last_change_unknown=unknown,
+        outcome_unknown=unknown))
 
 
 def _saved_but_unread(saved: List[str], e: Exception) -> HTTPException:
@@ -653,7 +658,7 @@ async def delete_user(user_id: int):
                 return {"status": "deleted", "user_id": user_id}
             if resp.status_code == 404:
                 raise HTTPException(status_code=404, detail=f"User {user_id} not found")
-            raise HTTPException(status_code=502, detail=_upstream_problem(resp, "deleting the user"))
+            raise _write_failed(_refused_write(resp, "deleting the user"))
     except HTTPException:
         raise
     except AuthentikError as e:
@@ -718,18 +723,25 @@ def _unreachable(e: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail="Authentik is unreachable; see the loadout-manager log")
 
 
+def _refused_write(resp: httpx.Response, action: str) -> HTTPException:
+    """The failure of a write Authentik answered with an error status."""
+    failure = HTTPException(status_code=502, detail=_upstream_problem(resp, action))
+    failure.upstream_status = resp.status_code    # for _may_have_been_applied
+    return failure
+
+
 def _write_failed(e: Exception, done: Optional[List[str]] = None, tail: str = "") -> HTTPException:
-    """502 for a write that failed without an answer. A request that never left
-    (``_NOT_SENT``) changed nothing; otherwise Authentik may have acted on it.
-    ``done``: the group changes it accepted before this one. When anything may
+    """The answer for a write that failed. ``done``: the group changes Authentik
+    accepted before this one. A refusal (4xx) or a request that never left
+    changed nothing more; otherwise it may have been applied. When anything may
     have changed, ``detail.outcome_unknown`` tells the UI to read the users back."""
     text = _failure_text(e)    # logs the real error
-    if isinstance(e, _NOT_SENT) and not done:
-        return HTTPException(status_code=502, detail=text)
-    if not isinstance(e, _NOT_SENT):
-        text += ". It is not known whether the change was made"
+    if not done and not _may_have_been_applied(e):
+        return e if isinstance(e, HTTPException) else HTTPException(status_code=502, detail=text)
     if done:
-        text += f"; {len(done)} group change(s) were made before that"
+        text += f"; {len(done)} group change(s) were made before it, so the change may be partial"
+    else:
+        text += ". It is not known whether the change was made"
     return HTTPException(status_code=502, detail=error_body(
         f"{text}{tail}; reload the users to see how they are now", outcome_unknown=True))
 
@@ -740,14 +752,14 @@ async def _change_role_groups(client: httpx.AsyncClient, user_id: int, current: 
     done: List[str] = []
     try:
         await _set_user_groups(client, user_id, current, wanted, done)
-    except _HTTPError as e:
+    except (HTTPException, _HTTPError) as e:
         raise _write_failed(e, done)
     try:
         return await _get_user(client, user_id)
     except (HTTPException, AuthentikError, _HTTPError, ValueError) as e:
         raise HTTPException(status_code=502, detail=error_body(
             "The groups were changed, but the user could not be read back to check the role: "
-            f"{_failure_text(e)}; reload the users", saved=["groups"])) from e
+            f"{_failure_text(e)}; reload the users", saved=["groups"], outcome_unknown=True)) from e
 
 
 @router.post("/admin/users/{user_id}/promote")

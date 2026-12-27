@@ -210,11 +210,11 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
         const said = errorNotice(`${doing} ${user.username}`, err);
         if (err.unanswered) {
           notify(said, { kind: 'warning' });
+          await reloadAndTell();
         } else {
           setError(`Could not ${action} ${user.username}: ${err.message}`);
           notifyIfGone(said, { kind: 'error' });
         }
-        if (err.unanswered || err.partlySaved) await reloadAndTell();
       }
     });
   };

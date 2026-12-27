@@ -1061,8 +1061,8 @@ def test_demote_that_loses_the_connection_part_way_counts_the_changes_made(ak):
     r = ak.client.post(f"/api/admin/users/{pk}/demote")
     assert r.status_code == 502, r.text
     assert r.json()["detail"]["message"] == (
-        "Authentik is unreachable; see the loadout-manager log; 1 group change(s) were made before that; "
-        "reload the users to see how they are now")
+        "Authentik is unreachable; see the loadout-manager log; 1 group change(s) were made before it, "
+        "so the change may be partial; reload the users to see how they are now")
 
 
 @pytest.mark.parametrize("action, start", [("promote", []), ("demote", [ADMIN_PK])])
@@ -1083,7 +1083,7 @@ def test_role_change_whose_read_back_fails_says_the_groups_were_changed(ak, acti
     assert r.status_code == 502, r.text
     detail = r.json()["detail"]
     assert detail["message"].startswith("The groups were changed, but the user could not be read back")
-    assert detail["saved"] == ["groups"]
+    assert detail["saved"] == ["groups"] and detail["outcome_unknown"] is True
 
 
 @pytest.mark.parametrize("suffix, body", [("/set_password/", {}), ("/add_user/", {"groups": ["User"]})])
@@ -1105,6 +1105,94 @@ def test_create_says_it_is_not_known_whether_an_unanswered_cleanup_removed_the_u
         if request.url.path.endswith("/set_password/"):
             return httpx.Response(500)
         return lose(request, handler)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.post("/api/admin/users", json={
+        "username": "half", "email": "half@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 502, r.text
+    assert "it is not known whether the half-created user 7 was removed" in r.json()["detail"]["message"]
+    assert ak.fake.users == {}
+
+
+@pytest.mark.parametrize("method, call", [
+    ("PATCH", lambda ak, pk: ak.client.patch(f"/api/admin/users/{pk}", json={"name": "A"})),
+    ("DELETE", lambda ak, pk: ak.client.delete(f"/api/admin/users/{pk}")),
+])
+@pytest.mark.parametrize("status, unknown", [(500, True), (504, True), (403, False)])
+def test_a_5xx_on_a_write_may_have_been_applied_a_4xx_was_not(ak, method, call, status, unknown):
+    pk = ak.fake.add_user("alice")
+
+    def wrapper(request, handler):
+        if request.method == method:
+            if status >= 500:
+                handler(request)            # applied, then a proxy answers
+            return httpx.Response(status)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = call(ak, pk)
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert f"HTTP {status}" in detail["message"]
+    assert (_UNKNOWN in detail["message"]) is unknown
+    assert detail.get("outcome_unknown", False) is unknown
+
+
+@pytest.mark.parametrize("action, start", [("promote", []), ("demote", [ADMIN_PK])])
+@pytest.mark.parametrize("status, unknown", [(502, True), (403, False)])
+def test_a_5xx_on_a_role_change_may_have_been_applied_a_4xx_was_not(ak, action, start, status, unknown):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    ak.fake.add_user("other", [ADMIN_PK])
+    pk = ak.fake.add_user("alice", start)
+    ak.fake.fail[("POST", r"/api/v3/core/groups/.+_user/")] = status
+    r = ak.client.post(f"/api/admin/users/{pk}/{action}")
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert f": {status}" in detail["message"]
+    assert (_UNKNOWN in detail["message"]) is unknown
+    assert detail.get("outcome_unknown", False) is unknown
+
+
+@pytest.mark.parametrize("status", [403, 500])
+def test_a_demote_that_fails_after_one_removal_says_it_may_be_partial(ak, status):
+    for group in (ADMIN_PK, DEV_PK):
+        ak.fake.groups[group]["is_superuser"] = True
+    ak.fake.add_user("other", [ADMIN_PK])
+    pk = ak.fake.add_user("alice", [ADMIN_PK, DEV_PK])
+    removals = []
+
+    def wrapper(request, handler):
+        if request.url.path.endswith("/remove_user/"):
+            removals.append(request.url.path)
+            if len(removals) == 2:
+                return httpx.Response(status)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.post(f"/api/admin/users/{pk}/demote")
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].endswith("; 1 group change(s) were made before it, so the change may be "
+                                      "partial; reload the users to see how they are now")
+    assert detail["outcome_unknown"] is True
+
+
+@pytest.mark.parametrize("answer, unknown", [("timeout", True), (504, True), (403, False)])
+def test_a_group_change_of_a_save_is_marked_when_it_may_have_been_made(ak, answer, unknown):
+    if answer == 403:
+        ak.fake.fail[("POST", r"/api/v3/core/groups/.+/add_user/")] = 403
+    else:
+        _wrap_handler(ak, _applied_then(answer))
+    pk = ak.fake.add_user("alice")
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"groups": ["User"]})
+    assert r.json()["detail"]["outcome_unknown"] is unknown
+
+
+def test_create_says_it_is_not_known_whether_a_cleanup_answered_5xx_removed_the_user(ak):
+    def wrapper(request, handler):
+        if request.url.path.endswith("/set_password/"):
+            return httpx.Response(500)
+        if request.method == "DELETE":
+            handler(request)
+            return httpx.Response(504)
+        return handler(request)
     _wrap_handler(ak, wrapper)
     r = ak.client.post("/api/admin/users", json={
         "username": "half", "email": "half@x.test", "password": "pw-long-enough"})

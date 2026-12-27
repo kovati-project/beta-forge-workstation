@@ -7,8 +7,9 @@ import { errorDetail, formatDetail } from './apiErrors';
 import { withSaveLimit } from './saveLimit';
 
 // The error of a refused or failed user change. `unanswered` (as in saveLimit.js):
-// Authentik did not answer, so the change may have been made. `partlySaved`: some
-// of it was stored. Either way the list no longer shows what Authentik has.
+// the change, or part of it, may have been made and was not confirmed (no answer
+// from Authentik, a 5xx, no read-back). `partlySaved`: some of it was stored.
+// Either way the list no longer shows what Authentik has.
 async function userChangeError(res, fallback) {
   const detail = (await res.json().catch(() => null))?.detail;
   const err = new Error(formatDetail(detail) || fallback);

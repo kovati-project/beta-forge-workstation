@@ -390,12 +390,12 @@ describe('Admin > Users: a save that was stored in part', () => {
     return { ...page, reads };
   }
 
-  const PARTLY = 'Saved the email, but changing the groups failed: Authentik add_user failed for group g: 500; '
-    + 'the group change that failed may have been made anyway; reload the users to see their groups now';
+  const PARTLY = 'Saved the email, but changing the groups failed: Authentik add_user failed for group g: 403; '
+    + 'the groups were not changed; reload the users to see the saved values';
 
   it('shows the message and reads the users back', async () => {
-    const { editForm, listed, reads } = await saveAnswered(
-      error(502, PARTLY, { saved: ['email'], group_changes_made: 0, last_change_unknown: true }));
+    const { editForm, listed, reads } = await saveAnswered(error(502, PARTLY,
+      { saved: ['email'], group_changes_made: 0, last_change_unknown: false, outcome_unknown: false }));
     expect(within(editForm()).getByRole('alert').textContent).toBe(PARTLY);
     expect(reads).toEqual(['alice@example.org', 'new@example.org']);
     expect(listed()).toEqual(['new@example.org', 'bo@example.org']);
@@ -452,13 +452,15 @@ describe('Admin > Users: a change Authentik did not answer', () => {
     expect(page.listed()).toEqual(['bo@example.org']);
   });
 
-  it('a role change that could not be read back reads the users itself', async () => {
+  it('a role change that could not be read back is not called a failure', async () => {
     const said = 'The groups were changed, but the user could not be read back';
     const page = await answered('POST /api/admin/users/7/promote',
-      () => error(502, said, { saved: ['groups'] }), [{ ...USER, is_superuser: true }, BO]);
+      () => error(502, said, { saved: ['groups'], outcome_unknown: true }),
+      [{ ...USER, is_superuser: true }, BO]);
     await page.press(/^Promote/, 0, page.row('alice'));
     await answer(page.api, 'Promote');
-    expect(bannerText(page)).toBe(`Could not promote alice: ${said}`);
+    expect(notices()).toEqual([`Not confirmed, promoting alice: ${said}`]);
+    expect(bannerText(page)).toBeNull();
     expect(page.reads).toHaveLength(2);
   });
 });
