@@ -61,12 +61,11 @@ test('creating and editing a user refuse as the API does', async () => {
 test('rotating all secrets rotates the rotatable ones and skips the rest', async () => {
   const { body } = await send(createMockApi(), 'POST', '/api/secrets/rotate-all');
   assert.equal(body.status, 'rotated');
-  assert.deepEqual(body.rotated, ['POSTGRES_PASSWORD', 'MCP_AUTH_TOKEN']);
+  assert.deepEqual(body.rotated, ['LANGFUSE_DB_PASSWORD', 'MCP_AUTH_TOKEN']);
   assert.equal(body.total, 2);
-  assert.deepEqual(body.skipped, [{ key: 'MINIO_ROOT_PASSWORD', reason: 'rotate it in the MinIO console first' }]);
+  assert.deepEqual(body.skipped, [{ key: 'GF_ADMIN_PASSWORD', reason: 'Grafana applies this only on first start; change the password in Grafana (grafana cli admin reset-admin-password) instead.' }]);
   assert.deepEqual(body.services.map((s) => s.service), body.affects);
-  // POSTGRES_PASSWORD affects the database, which is not recreated
-  assert.deepEqual(body.affects, ['langfuse', 'mcp-filesystem', 'mcp-fetch']);
+  assert.deepEqual(body.affects, ['langfuse', 'mcp-fetch', 'mcp-code-exec', 'mcp-filesystem', 'mcp-browser', 'open-webui']);
 });
 
 test('a rollback answers for a service with a previous image, else the API\'s refusal', async () => {

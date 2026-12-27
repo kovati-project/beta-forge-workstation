@@ -75,18 +75,18 @@ describe('confirm dialog in place of window.confirm', () => {
   it('asks in the page, naming the secret, and does nothing on Cancel', async () => {
     const native = vi.spyOn(window, 'confirm');
     const { container, api } = await renderPage('/settings');
-    const row = [...container.querySelectorAll('tr')].find((tr) => tr.textContent.includes('POSTGRES_PASSWORD'));
+    const row = [...container.querySelectorAll('tr')].find((tr) => tr.textContent.includes('LANGFUSE_DB_PASSWORD'));
     await click(api, within(row).getByRole('button', { name: 'Rotate' }));
-    const dialog = within(document.body).getByRole('dialog', { name: 'Rotate POSTGRES_PASSWORD?' });
+    const dialog = within(document.body).getByRole('dialog', { name: 'Rotate LANGFUSE_DB_PASSWORD?' });
     expect(dialog.textContent).toMatch(/recreated/);
     await click(api, button(dialog, 'Cancel'));
     expect(within(document.body).queryByRole('dialog')).toBeNull();
-    expect(api.callsTo('/api/secrets/POSTGRES_PASSWORD/rotate', 'POST')).toHaveLength(0);
+    expect(api.callsTo('/api/secrets/LANGFUSE_DB_PASSWORD/rotate', 'POST')).toHaveLength(0);
     expect(native).not.toHaveBeenCalled();
 
     await click(api, within(row).getByRole('button', { name: 'Rotate' }));
     await click(api, button(within(document.body).getByRole('dialog'), 'Rotate'));
-    expect(api.callsTo('/api/secrets/POSTGRES_PASSWORD/rotate', 'POST')).toHaveLength(1);
+    expect(api.callsTo('/api/secrets/LANGFUSE_DB_PASSWORD/rotate', 'POST')).toHaveLength(1);
   });
 });
 

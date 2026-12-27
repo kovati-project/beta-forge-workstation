@@ -1883,7 +1883,7 @@ check "deploy-phase09: no recursive chmod of documents"      bash -c '! grep -q 
 echo "update-system.sh images"
 NOSTATE="LOADOUT_STATE_FILE=$WORK/no-such-state.json"
 STATUS_4GPU='{"active_profile": "4gpu", "switching": false, "running_services": ["vllm-4gpu", "vllm-embed"]}'
-pulled() { log_has "compose -f $REPO/docker/$1 pull $2( |\$)"; }
+pulled() { log_has "compose -f $REPO/docker/$1 pull --ignore-buildable $2( |\$)"; }
 run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS="$STATUS_4GPU"
 check "images: exits 0 from another cwd"                     rc_is 0
 check "images: names the active loadout"                     out_has 'Active loadout: 4gpu \(from api\)'
@@ -1897,7 +1897,7 @@ check "images: pulls openhands from the codegen file"        pulled compose.code
 for f in $COMPOSE_FILES; do
     check "images: the default run pulls from $f"            log_has "compose -f $REPO/docker/$f pull"
 done
-check "images: no bare pull (every pull names services)"     bash -c '! grep -Eq "pull( --dry-run)?$" "$0"' "$STUB_DOCKER_LOG"
+check "images: no bare pull (every pull names services)"     bash -c '! grep -Eq "pull( --[a-z-]+)*$" "$0"' "$STUB_DOCKER_LOG"
 check "images: paths are absolute (no ./docker)"             bash -c '! grep -q -- "-f \./docker" "$0"' "$STUB_DOCKER_LOG"
 
 run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS='{"active_profile": "kohya", "switching": false, "running_services": ["kohya"]}'
@@ -1917,7 +1917,7 @@ check "images: loadout unreadable still pulls non-GPU ones"  pulled compose.stud
 run_in "$WORK/elsewhere" '' update-system.sh images --all-profiles $NOSTATE STUB_CURL_FAIL=1
 check "--all-profiles: exits 0"                              rc_is 0
 for f in $COMPOSE_FILES; do
-    check "--all-profiles: pulls $f with --profile '*'"      log_has "compose -f $REPO/docker/$f --profile \\* pull"
+    check "--all-profiles: pulls $f with --profile '*'"      log_has "compose -f $REPO/docker/$f --profile \\* pull --ignore-buildable\$"
 done
 
 run_in "$WORK/elsewhere" '' update-system.sh images compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"

@@ -516,7 +516,8 @@ Expect:
   recorded directory no longer exists). Nothing restarts them until step 16;
 - `RECREATE` on most other containers;
 - **no** `MISMATCH` line;
-- `NOT-IN-REPO` only for an `openhands-overseer` container, if you have one;
+- `NOT-IN-REPO` only for an `openhands-overseer` container, if you have one. Rows that say
+  `not ours` are other apps' containers that only share a service name with ours: leave them;
 - missing keys only for optional settings.
 
 **Stop** on any `MISMATCH`, `NOT-CHECKED` (an older script prints

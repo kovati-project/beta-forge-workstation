@@ -119,7 +119,7 @@ describe('Step 3: secrets are asked for once', () => {
     await settle(api);
     expect(api.callsTo(SECRETS, 'POST')).toHaveLength(1);
     expect(pageText(container)).toMatch(/1 new secrets were generated/);
-    expect(pageText(container)).toMatch(/POSTGRES_PASSWORD/);
+    expect(pageText(container)).toMatch(/LANGFUSE_DB_PASSWORD/);
   });
 
   it('going back to the step does not ask again, and offers no empty backup file', async () => {
@@ -284,7 +284,7 @@ describe('Step 3: secrets are asked for once', () => {
         reader.onload = () => resolve(reader.result);
         reader.readAsText(blobs[0]);
       });
-      expect(text).toBe('POSTGRES_PASSWORD=mock-generated-secret');
+      expect(text).toBe('LANGFUSE_DB_PASSWORD=mock-generated-secret');
     } finally {
       Object.assign(URL, { createObjectURL, revokeObjectURL });
       vi.restoreAllMocks();
