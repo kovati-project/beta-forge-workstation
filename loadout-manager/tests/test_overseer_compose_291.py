@@ -50,8 +50,7 @@ def test_overseer_is_opt_in_and_waits_for_a_healthy_openhands():
 
 
 def test_overseer_image_is_never_asked_of_a_registry():
-    """`update-system.sh images --all-profiles` pulls every profile; the image is
-    built here and published nowhere, so asking for it would fail the pull."""
+    """The image is built here and published nowhere: a registry is not asked for it."""
     svc = _overseer()
     assert svc["build"] == "../overseer"
     assert svc["pull_policy"] == "never"
