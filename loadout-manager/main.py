@@ -44,6 +44,7 @@ from api import errors as api_errors
 from api import hostpath
 from api import whisper_watch
 from api import service_probe
+from api import container_watch
 from api import llm_proxy
 from api import models as models_api
 from api import optional_services
@@ -1735,6 +1736,8 @@ def health():
 #
 # loadout_service_degraded (LoadoutServiceDegraded) is api/whisper_watch.py's verdict
 # for whisper and api/service_probe.py's for the vLLM services and piper (#467).
+# loadout_container_* (ContainerRestartLoop, ContainerOOMKilled) come from
+# api/container_watch.py: every container on the host, whatever the loadout.
 # loadout_service_expected is what the ProfileServiceDown alert joins against:
 # one series per service (= container name) the active profile runs, so a
 # profile-gated scrape target alerts only while its profile is active. It is
@@ -1798,6 +1801,27 @@ def render_metrics() -> str:
            "0 while it can.",
            [({"service": svc}, value)
             for svc, value in {**service_probe.degraded(), **whisper_watch.degraded()}.items()])
+
+    # Docker's restart counts and OOM events (api/container_watch.py).
+    restarts = container_watch.restarts()
+    metric("loadout_container_state_available",
+           "1 if the containers' restart counts were read from Docker recently, 0 if "
+           "not (no restart series then).",
+           [({}, 0 if restarts is None else 1)])
+    metric("loadout_container_restarts_total",
+           "Docker's RestartCount: restarts by the restart policy since the container "
+           "was created or last started by hand.",
+           [({"name": name}, count) for name, count in (restarts or {}).items()
+            if count is not None], "counter")
+    metric("loadout_container_oom_events_available",
+           "1 while Docker's oom events are being followed.",
+           [({}, int(container_watch.following_oom_events()))])
+    # 0 for every other container, so that a first event shows as an increase.
+    metric("loadout_container_oom_events_total",
+           "oom events Docker reported for the container since loadout-manager started.",
+           [({"name": name}, count) for name, count in
+            {**dict.fromkeys(restarts or {}, 0), **container_watch.oom_events()}.items()],
+           "counter")
 
     # Scheduled switches (alert ScheduledSwitchFailed). Both series exist from the
     # start, so the first failure after a restart is an increase Prometheus sees.
@@ -2281,6 +2305,17 @@ async def _start_service_probe():
 @app.on_event("shutdown")
 async def _stop_service_probe():
     await service_probe.stop()
+
+
+@app.on_event("startup")
+async def _start_container_watch():
+    """Restart counts and OOM events for /metrics; detection only."""
+    container_watch.start()
+
+
+@app.on_event("shutdown")
+async def _stop_container_watch():
+    await container_watch.stop()
 
 
 _llm_proxy_server = None
