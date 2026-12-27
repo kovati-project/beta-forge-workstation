@@ -34,7 +34,8 @@ with an object <timestamp>.complete. Only marked copies count towards N, and
 the folders older than the newest N of a source are deleted. Nothing is deleted
 after a failed upload, or before N marked copies exist. A source that fails (its
 upload, or a file rewritten while it ran, as by a training still writing there)
-does not stop the others; the run names it at the end and exits 1.
+does not stop the others; the run names it at the end and exits 1. As long as one
+source fails, no run deletes anything of any source; --prune-only still does.
 A copy gets no mark, and nothing of its source is deleted, when
   - the source holds links to directories (what is behind them is not checked)
   - it has less than half the files, or half the bytes, of an older marked copy.
@@ -220,6 +221,21 @@ print(len(files), sum(size for size, _ in files.values()), len(links),
       repr(sorted(links)[0]) if links else "")
 PY
 
+# absent.py DIR: fails, with the reason, unless DIR is really not there. [ -d ] is false
+# too for a folder below one this user may not enter, and for a link to nowhere.
+read -r -d '' ABSENT_PY <<'PY' || true
+import os, sys
+
+try:
+    os.stat(sys.argv[1])
+    sys.exit("%s is not a folder" % sys.argv[1])
+except FileNotFoundError:
+    if os.path.islink(sys.argv[1]):
+        sys.exit("%s is a link to a folder that is not there" % sys.argv[1])
+except OSError as e:
+    sys.exit("%s: %s" % (sys.argv[1], e.strerror))
+PY
+
 # verify.py MANIFEST DIR < `mc ls --recursive --json` of the new folder: fails if a
 # file of the manifest was rewritten meanwhile, or is not there with the same size
 read -r -d '' VERIFY_PY <<'PY' || true
@@ -352,6 +368,8 @@ sync_source() {
     local dest="$base/$TIMESTAMP"
     if [ -d "$dir" ]; then
         inside=$(ls -A "$dir") || { source_failed "$prefix" "cannot read $dir"; return 0; }
+    else
+        py "$ABSENT_PY" "$dir" || { source_failed "$prefix" "cannot read $dir"; return 0; }
     fi
     if [ -z "$inside" ]; then
         echo "  ⊘ No $what found (skip)"
@@ -374,7 +392,7 @@ sync_source() {
             listing=$(mc ls --recursive --json "$dest/") \
                 || { source_failed "$prefix" "cannot list $dest/ to check the upload"; return 0; }
             py "$VERIFY_PY" "$MANIFEST" "$dir" <<<"$listing" \
-                || { source_failed "$prefix" "the copy in $dest/ is incomplete"; return 0; }
+                || { source_failed "$prefix" "the copy in $dest/ failed the check"; return 0; }
         fi
     fi
     if [ "$links" -gt 0 ]; then

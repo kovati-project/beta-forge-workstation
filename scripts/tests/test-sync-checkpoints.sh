@@ -601,7 +601,25 @@ if [ "$(id -u)" -ne 0 ]; then
     check "a whole source: removes nothing" no_rm
     check "a whole source: the one after it is uploaded" [ -f "$BUCKET/kohya-outputs/$NOW.complete" ]
     chmod 755 "$DATA/checkpoints/unsloth"
+    for mode in 000 600; do
+        three_old
+        chmod "$mode" "$DATA/checkpoints"
+        run -- --keep 1
+        check "the folder above ($mode): exits 1" [ "$RC" -eq 1 ]
+        check "the folder above ($mode): names all three" says "ERROR: not synced: axolotl unsloth kohya-outputs"
+        check "the folder above ($mode): removes nothing" no_rm
+        chmod 755 "$DATA/checkpoints"
+    done
 fi
+
+echo "a source that is a link to a missing folder"
+three_old
+rm -rf "$DATA/checkpoints/unsloth"
+ln -s "$WORK/not-mounted" "$DATA/checkpoints/unsloth"
+run -- --keep 1
+check "exits 1" [ "$RC" -eq 1 ]
+check "says so" says "is a link to a folder that is not there"
+check "removes nothing" no_rm
 
 echo "sources with nothing to upload"
 three_old
