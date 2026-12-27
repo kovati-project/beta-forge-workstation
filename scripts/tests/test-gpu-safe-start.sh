@@ -289,6 +289,12 @@ case "$url" in
       read -ra seq <<< "$STUB_STATUS_SEQ"
       n=$(grep -c '^status-read' "$STUB_COMPOSE_LOG")
       word=${seq[n]:-${seq[-1]}}
+      # STUB_STATUS_NEEDS_KEY=1: as in appliance mode
+      if [ -n "${STUB_STATUS_NEEDS_KEY:-}" ] \
+          && ! grep -Fxq "Authorization: Bearer $(envval LOADOUT_API_KEY)" <<< "$hdrs"; then
+        [ -z "$want_code" ] || { printf 401; exit 0; }
+        exit 22
+      fi
       echo "status-read|$word" >> "$STUB_COMPOSE_LOG"
       case "$word" in
         switching) echo '{"active_profile":"inference-4gpu","switching":true,"running_services":[]}'; exit 0 ;;
@@ -2410,10 +2416,19 @@ for seq in "switching switching idle" "switching slow switching idle" "switching
     check "'$seq': says it is waiting"                              waiting_said
 done
 
+# appliance mode answers /status only with the key, here from docker/.env
+echo "LOADOUT_API_KEY=nk_start_all" >> "$REPO/docker/.env"
+run start-all.sh STUB_STATUS_NEEDS_KEY=1 STUB_STATUS_SEQ="switching switching idle" STUB_STATUS_JSON="$ACTIVE_4GPU" \
+    STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+check "appliance mode: the manager is recreated only after the switch" manager_after_switch
+check "appliance mode: exit 0, the key never printed"              eval 'rc_is 0 && ! out_has nk_start_all'
+seed_env
+
 # a switch that outlasts the limit: the manager is left alone, the rest still starts
 run start-all.sh STUB_STATUS_SEQ="switching" STUB_CONTAINERS="" STUB_RUNNING="" DEPLOY_UI_SWITCH_WAIT=10
 check "switch that does not end: the manager is not recreated"     manager_up_args '-d --no-recreate'
 check "switch that does not end: says so, and what to run"         eval 'err_has "has not finished after 10s" && err_has "bash scripts/start-all.sh"'
+check "switch that does not end: what to do for a failed boot"     err_has 'sudo systemctl start ai-workstation'
 check "switch that does not end: nothing started on the GPUs"      eval 'no_post && ! gpu_up_issued'
 check "switch that does not end: the other stacks still start"     up_names '^compose.webui.yml'
 check "switch that does not end: exits 1, in the summary too"      eval 'rc_is 1 && err_has "Loadout Manager was not recreated"'

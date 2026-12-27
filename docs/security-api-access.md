@@ -295,6 +295,11 @@ taken from the environment or, when it is not exported, from `docker/.env`. The
 key is passed to curl on stdin, never on its command line, so `ps` does not show
 it. Without a key they get 401 once enforcement is on (#394).
 
+In appliance mode `GET /status` needs a key too. `start-all.sh`, `deploy-ui.sh`
+and `deploy-phase06.sh` send the same one to see a running loadout switch before
+they restart loadout-manager. Without a key the manager accepts, they warn that
+they cannot see one and restart it.
+
 Direct `http://<host>:8800` in a browser: reads on the allowlist and the UI
 files load, but every other page gets 401, because browsers cannot send a key.
 Use `https://ai.local/loadout/`.

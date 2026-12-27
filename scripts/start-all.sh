@@ -248,6 +248,7 @@ if ! loadout_wait_idle; then
     manager_up=(up -d --no-recreate)   # starts a stopped or missing one, replaces none
     log_error "A loadout switch has not finished after ${LOADOUT_IDLE_WAIT}s: not recreating the Loadout Manager, which would break the switch off"
     log_error "  Once $LOADOUT_API/status shows no switch: bash scripts/start-all.sh  (safe to run again)"
+    log_error "  If this was the boot unit, which is failed now: sudo systemctl start ai-workstation"
 fi
 log_step "Starting Loadout Manager (GPU orchestrator)..."
 $COMPOSE -f "$BASE/compose.loadout.yml" "${manager_up[@]}" || {

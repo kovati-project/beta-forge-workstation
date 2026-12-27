@@ -5,3 +5,6 @@
   it again once the switch is done. A manager that is not running does not hold it up.
 - `start-all.sh`, `deploy-ui.sh` and `deploy-phase06.sh` no longer take one slow or failed answer of the
   manager during a switch to mean that the switch is over.
+- In appliance mode the manager answers `GET /status` only with an API key. These scripts now send
+  `LOADOUT_API_KEY` (environment or `docker/.env`) for it, so they see a running switch there too.
+  Without a key the manager accepts, they warn that a switch cannot be seen, and restart it as before.
