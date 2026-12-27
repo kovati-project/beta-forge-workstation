@@ -1035,11 +1035,28 @@ def test_a_truncated_bedrock_tool_call_is_not_run(lm, http):
     assert len(http.requests) == 1
 
 
-def test_a_text_reply_cut_by_max_tokens_is_still_returned(lm, http):
+CUT_NOTE = "\n\n(The reply was cut off here: it reached the token limit.)"
+
+
+@pytest.mark.parametrize("stop,note", [
+    ("max_tokens", CUT_NOTE), ("model_context_window_exceeded", CUT_NOTE), ("end_turn", ""), (["odd"], "")])
+def test_a_text_reply_cut_by_max_tokens_is_returned_and_says_so(lm, http, stop, note):
     _create(lm, "claude", activate=True, **CLAUDE)
+    _create(lm, "bedrock", provider="bedrock", region="us-east-1", auth="api_key",
+            api_key="k" * 20, model="m.v1:0")
     http.script.append(httpx.Response(200, json={"content": [_text("Part of an answ")],
-                                                 "stop_reason": "max_tokens"}))
-    assert _chat(lm).json()["reply"] == "Part of an answ"
+                                                 "stop_reason": stop}))
+    assert _chat(lm).json()["reply"] == "Part of an answ" + note
+    assert lm.client.post("/api/assistant/configs/bedrock/activate").status_code == 200
+    http.script.append(httpx.Response(200, json={
+        "output": {"message": {"content": [{"text": "Part of an answ"}]}}, "stopReason": stop}))
+    assert _chat(lm).json()["reply"] == "Part of an answ" + note
+
+
+def test_an_empty_reply_cut_by_max_tokens_says_so(lm, http):
+    _create(lm, "claude", activate=True, **CLAUDE)
+    http.script.append(httpx.Response(200, json={"content": [], "stop_reason": "max_tokens"}))
+    assert CUT_OFF in _chat(lm).json()["reply"]
 
 
 # ── unpaired surrogates in what a model server sends ─────────────────────────
@@ -1268,9 +1285,9 @@ CUT_OFF = "cut off before it reached an answer"
     ("<think>the user wants", CUT_OFF),
     ("  \n<think>the user wants", CUT_OFF),
     ("<think>a</think>\n<think>and then", CUT_OFF),
-    ("Done.\n<think>should I also", "Done."),
-    ("<think>a</think>Done.", "Done."),
-    ("The <think> tag holds the reasoning.", "The <think> tag holds the reasoning."),
+    ("Done.\n<think>should I also", "Done." + CUT_NOTE),
+    ("<think>a</think>Done.", "Done." + CUT_NOTE),
+    ("The <think> tag holds the reasoning.", "The <think> tag holds the reasoning." + CUT_NOTE),
 ])
 def test_a_think_block_without_an_end_is_not_shown(lm, http, content, reply):
     _put(lm, model="qwen")
@@ -1290,9 +1307,10 @@ def test_a_reply_cut_off_in_separate_reasoning_says_so(lm, http):
 @pytest.mark.parametrize("finish_reason,content,reply", [
     ("stop", None, "(no reply)"),
     ("stop", "<think></think>", "(no reply)"),
-    ("length", "Part of an answ", "Part of an answ"),
+    ("stop", "All of an answer", "All of an answer"),
+    ("length", "Part of an answ", "Part of an answ" + CUT_NOTE),
 ])
-def test_other_replies_are_as_before(lm, http, finish_reason, content, reply):
+def test_other_replies(lm, http, finish_reason, content, reply):
     _put(lm, model="qwen")
     http.script.append(_completion(finish_reason, content))
     assert _chat(lm).json()["reply"] == reply

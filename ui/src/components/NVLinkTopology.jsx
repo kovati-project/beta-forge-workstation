@@ -1,16 +1,13 @@
 import { Fragment } from 'react';
 import { useApp } from '../context/useApp';
+import { nvlinkBridges } from '../utils/gpus';
 import { Unavailable } from './Unavailable';
 import './NVLinkTopology.css';
 
-// The drawing as rows of GPU indices: first one per bridge (two known GPUs with
-// the same label, in label order), then the other GPUs two per row without one.
-// The labels come from the profiles file, so one of them may name a bridge whose
-// other GPU the host does not have: that draws nothing.
+// The drawing as rows of GPU indices: first one per bridge (nvlinkBridges),
+// then the other GPUs two per row without one.
 function toRows(known, labels) {
-  const rows = [...new Set(known.map((i) => labels[i]).filter(Boolean))].sort()
-    .map((bridge) => ({ bridge, gpus: known.filter((i) => labels[i] === bridge) }))
-    .filter((row) => row.gpus.length === 2);
+  const rows = nvlinkBridges(known, labels);
   const bridged = rows.flatMap((row) => row.gpus);
   const rest = known.filter((i) => !bridged.includes(i));
   for (let i = 0; i < rest.length; i += 2) rows.push({ bridge: null, gpus: rest.slice(i, i + 2) });

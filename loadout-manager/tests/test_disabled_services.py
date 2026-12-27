@@ -293,6 +293,20 @@ def test_list_says_why_a_service_cannot_be_started(lm, svc, secrets_set):
         == body["openhands"]["disabled_reason"]
 
 
+@pytest.mark.parametrize("listed,left_out", [
+    ("mcp-fetch,mcp-browser", {"mcp-fetch", "mcp-browser", "mcp-relay", "mcp-egress"}),
+    ("mcp-fetch", {"mcp-fetch"}),       # mcp-browser still needs them
+    ("mcp-browser", {"mcp-browser"}),
+])
+def test_the_mcp_gateway_goes_with_the_last_server_behind_it(lm, svc, secrets_set, listed, left_out):
+    secrets_set(f"DISABLED_SERVICES={listed}")
+    svc.install(FakeContainer("mcp-relay", "exited"), FakeContainer("mcp-egress", "exited"))
+    body = svc.api.client.get("/api/services").json()
+    assert {n for n, s in body.items() if s["disabled_reason"]} == left_out
+    reason = body["mcp-relay"]["disabled_reason"]
+    assert reason is None or "only serves mcp-browser and mcp-fetch" in reason
+
+
 # ── the other ways to start a container ──────────────────────────────────────
 
 @pytest.mark.parametrize("state", ["running", "exited"])

@@ -211,6 +211,13 @@ def test_label_studio_has_no_default_password():
     assert ls["command"][2].rstrip().endswith("exec label-studio")
 
 
+def test_label_studios_refusal_does_not_send_to_the_full_secrets_run():
+    """It replaces every secret of an existing docker/.env."""
+    command = _services("compose.training.yml")["label-studio"]["command"][2]
+    assert "run: bash scripts/init-secrets.sh" not in command
+    assert "Set it there" in command and "replace every secret" in command
+
+
 def test_grafana_refuses_a_first_start_without_an_admin_password(tmp_path):
     """#404: Grafana ignores an empty GF_SECURITY_ADMIN_PASSWORD and creates admin/admin
     on its LAN port. No `${VAR:?}` (it would break `compose config` without a .env).

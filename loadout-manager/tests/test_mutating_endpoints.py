@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import stat
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -669,3 +670,24 @@ def test_down_is_reported_ahead_of_a_missing_token(adm, monkeypatch):
     monkeypatch.setattr(adm.admin, "AUTHENTIK_TOKEN", "")
     adm.fake.error = httpx.ConnectError("connection refused")
     assert adm.client.get("/api/admin/status").json()["detail"]["authentik"] == "unreachable"
+
+
+def test_get_alert_routing_gives_up_on_a_file_that_does_not_answer(am, monkeypatch):
+    from api import log_limit
+    release, real, threads = threading.Event(), am.operations.receiver_mask.load_config, []
+
+    def hang(f):
+        threads.append(threading.current_thread().name)
+        release.wait(5)     # only a broken build waits this out
+        return real(f)
+    monkeypatch.setattr(am.operations.receiver_mask, "load_config", hang)
+    monkeypatch.setattr(am.operations, "ROUTING_READ_TIMEOUT_S", 0.05, raising=False)
+    monkeypatch.setattr(log_limit, "_warned", {})
+    try:
+        r = am.client.get("/api/operations/alert-routing")
+    finally:
+        release.set()
+    assert r.status_code == 503
+    assert r.json()["detail"]["message"] == (
+        "Reading the Alertmanager config timed out; see the loadout-manager log")
+    assert threads[0].startswith("alert-routing")   # not asyncio's pool

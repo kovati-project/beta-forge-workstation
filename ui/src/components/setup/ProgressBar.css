@@ -12,12 +12,16 @@
   --step-gap: 1rem;
   --line-clear: 4px; /* between a circle and the line */
   display: flex;
+  /* A step is at least as wide as its name: where the seven do not fit (large
+     text), they take a second row instead of running into each other or off
+     the screen. */
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   max-width: 900px;
   margin: 0 auto;
   padding: 0 2rem;
-  gap: var(--step-gap);
+  gap: 0.75rem var(--step-gap);
 }
 
 .wizard-progress-step {
@@ -111,10 +115,6 @@
     --step-gap: 2px;
     --line-clear: 2px;
     padding: 0 4px;
-  }
-
-  .wizard-progress-step {
-    min-width: 0;
   }
 
   .step-circle {

@@ -10,10 +10,13 @@ server, ntfy, or a real Alertmanager (host check, see docs/runbooks/alert-notifi
 import base64
 import json
 import smtplib
+import threading
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+
+from api import log_limit
 
 # A generic endpoint: auto-detection sends it Alertmanager's JSON.
 SECRET_URL = "https://hooks.example.org/kovati-s3cr3t-topic"
@@ -658,6 +661,29 @@ def test_channels_endpoint_reports_state_without_secrets(notify, monkeypatch):
     assert body["email"]["enabled"] and body["email"]["recipients"] == 2 and body["email"]["auth"] is True
     for secret in (TOKEN, SMTP_PASSWORD, "kovati-s3cr3t-topic", "me@example.org"):
         assert secret not in r.text
+
+
+def test_channels_endpoint_gives_up_on_a_secret_file_that_does_not_answer(
+        notify, monkeypatch, caplog):
+    release, threads = threading.Event(), []
+
+    def hang(name):
+        threads.append(threading.current_thread().name)
+        release.wait(5)     # only a broken build waits this out
+        return ""
+    monkeypatch.setattr(notify.mod, "_secret", hang)
+    monkeypatch.setattr(notify.mod, "CONFIG_READ_TIMEOUT_S", 0.05, raising=False)
+    monkeypatch.setattr(log_limit, "_warned", {})
+    try:
+        answers = [notify.client.get("/api/alerts/channels") for _ in range(3)]
+    finally:
+        release.set()
+    assert [r.status_code for r in answers] == [503] * 3
+    assert answers[0].json()["detail"]["message"] == (
+        "The alert channel settings could not be read in time; see the loadout-manager log")
+    # not asyncio's pool, which the other requests need
+    assert threads and all(name.startswith("alert-channels") for name in threads)
+    assert len([r for r in caplog.records if "were not read within" in r.getMessage()]) == 1
 
 
 def test_test_endpoint_sends_once_to_each_enabled_channel(notify, monkeypatch):
