@@ -53,7 +53,7 @@ class Unavailable(SystemExit):
 
 
 def base_url() -> str:
-    return (os.environ.get("OVERSEER_URL") or DEFAULT_URL).rstrip("/")
+    return (os.environ.get("OVERSEER_URL", "").strip() or DEFAULT_URL).rstrip("/")
 
 
 def ssl_context() -> ssl.SSLContext:

@@ -172,6 +172,18 @@ async def test_external_supervisor_flags_the_run_and_applies_decisions(harness):
     assert await ov.digest("nope") is None
 
 
+async def test_a_run_that_ends_while_a_reviewer_waits_is_shown_as_ended(harness):
+    ov, _, _, _ = harness(None, scripts=[[WORK]])
+    tid = ov.submit("Create hello.py that prints hello, with a test.")
+    while ov.store.task(tid)["status"] != "running":
+        await asyncio.sleep(0)
+    waiting = asyncio.ensure_future(ov.digest(tid, wait=5))
+    await asyncio.sleep(0)
+    assert not waiting.done() and await ov.stop_task(tid)
+    d = await waiting
+    assert d["status"] == "stopped" and d["outcome"] == "stopped by operator"
+
+
 async def test_external_supervisor_never_ends_a_run_on_its_own_before_the_runtime_limit(harness):
     ov, oh, _, _ = harness(None, cfg=make_config(max_runtime_minutes=5), scripts=[[WORK, ASK]])
     tid, t = await run_task(ov)

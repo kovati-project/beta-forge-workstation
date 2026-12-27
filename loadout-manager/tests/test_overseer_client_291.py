@@ -63,6 +63,7 @@ def test_the_default_is_the_caddy_site_not_a_lan_port(ov):
 @pytest.mark.parametrize("value,want", [
     ("http://localhost:3004", "http://localhost:3004"),
     ("https://overseer.ai.local/", "https://overseer.ai.local"),
+    (" http://localhost:3004\r", "http://localhost:3004"),  # from a file with CRLF line ends
     ("", "https://overseer.ai.local"),            # set but empty: the default
 ])
 def test_overseer_url_overrides_the_default(ov, monkeypatch, value, want):
