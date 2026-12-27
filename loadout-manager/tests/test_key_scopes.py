@@ -49,6 +49,16 @@ def test_read_only_key_cannot_write(lm, enforce, scope, method, path):
     assert "read-only" in r.json()["detail"]["message"] or "Admin only" in r.json()["detail"]["message"]
 
 
+def test_read_only_key_cannot_use_the_writes_open_to_every_user(lm, enforce):
+    """These need no admin role, so only the read-only check stands in the way."""
+    h = _scoped_key(enforce, "ro", "read-only")
+    c = _client(lm, LAN_IP)
+    for path in ("/api/vectors/search", "/api/voice/synthesize", "/api/voice/transcribe"):
+        r = c.post(path, headers=h, json={})
+        assert r.status_code == 403, (path, r.status_code)
+        assert "read-only" in r.json()["detail"]["message"], path
+
+
 @pytest.mark.parametrize("method,path", ADMIN_ONLY)
 def test_read_only_key_is_refused_on_every_admin_route(lm, enforce, method, path):
     """Including admin GETs: /api/secrets and /api/keys must not be readable."""

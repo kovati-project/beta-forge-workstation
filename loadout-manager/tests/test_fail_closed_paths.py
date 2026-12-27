@@ -47,6 +47,7 @@ def test_identity_headers_are_not_believed(lm, access, monkeypatch, peer, truste
 def test_an_unresolvable_static_path_stays_protected(access, monkeypatch, tmp_path):
     monkeypatch.setattr(access, "STATIC_DIR", tmp_path)
     assert access.is_protected("GET", "/a\x00b") is True
+    assert access.is_protected("GET", "/" + "a" * 300) is True     # longer than a file name may be
 
 
 def test_auth_stays_on_when_the_env_file_cannot_be_read(access, monkeypatch):

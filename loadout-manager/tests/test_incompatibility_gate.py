@@ -91,6 +91,17 @@ def test_reverse_direction_of_an_asymmetric_pair_is_also_refused(lm):
     assert lm.docker.starts == []
 
 
+def test_it_is_enough_that_the_active_profile_declares_the_pair(lm, monkeypatch):
+    profiles = dict(lm.profiles)
+    profiles["inference-pair-a"] = {**profiles["inference-pair-a"],
+                                    "incompatible_with": ["inference-pair-b"]}
+    monkeypatch.setattr(lm.main, "load_profiles", lambda: profiles)
+    lm.make_active("inference-pair-a")
+    r = lm.activate("inference-pair-b")
+    assert r.status_code == 409, r.text
+    assert lm.docker.writes == []
+
+
 # ── Compatible combinations and same-profile activation ─────────────────────
 
 @pytest.mark.parametrize("active,target", [

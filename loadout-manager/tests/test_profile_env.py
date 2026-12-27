@@ -258,12 +258,13 @@ def test_active_profile_env_is_none_not_an_error_for_a_bad_profile(lm, monkeypat
     assert lm.main.active_profile_compose_env() is None
 
 
-def test_secret_rotation_recreate_keeps_the_profile_env(api, lm):
+@pytest.mark.parametrize("state", ["running", "exited"])     # exited: recreated, not started
+def test_secret_rotation_recreate_keeps_the_profile_env(api, lm, state):
     from conftest import ENV_SAMPLE
     api.env_file.write_text(ENV_SAMPLE)
     lm.make_active(LARGE)
     api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
-    api.exec.on(lambda a: "ps" in a and "-q" in a, lines=["abc123"])    # consumer is running
+    api.exec.on(lambda a: "ps" in a and state in a, lines=["abc123"])    # the consumer
     r = api.client.post("/api/secrets/MINIO_ROOT_PASSWORD/rotate")
     assert r.status_code == 200, r.text
     ups = [(argv, kw) for argv, kw in zip(api.exec.calls, api.exec.kwargs) if "up" in argv]
