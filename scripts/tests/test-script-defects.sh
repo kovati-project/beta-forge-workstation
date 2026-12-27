@@ -2173,9 +2173,17 @@ check "phase10: all answer: exits 0"                         rc_is 0
 check "phase10: all answer: complete"                        out_has 'Setup Complete'
 check "phase10: all answer: no list of failed services"      bash -c '! grep -q "Failed services" "$0"' "$WORK/out"
 check "phase10: all answer: no logs shown"                   log_lacks 'logs --tail'
-ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9100 3001" STUB_PS=
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN=9093 STUB_PS="prometheus alertmanager grafana node-exporter"
+check "phase10: Alertmanager does not answer: fails"         rc_nonzero
+check "phase10: ...says so"                                  out_has 'Alertmanager not healthy after 1s'
+check "phase10: ...names it under Failed services"           out_has 'alertmanager \(running, but its check failed\) logs'
+check "phase10: ...with its log"                             log_has 'logs --tail 20 alertmanager'
+check "phase10: ...and is not reported as complete"          no_complete
+ph deploy-phase10.sh PHASE10_TIMEOUT=12 STUB_SLOW=2
+check "phase10: Alertmanager slow to start: waited for"      out_has 'Alertmanager running on :9093'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9093 9100 3001" STUB_PS=
 check "phase10: no container at all: fails"                  rc_nonzero
-for svc in prometheus node-exporter grafana; do
+for svc in prometheus alertmanager node-exporter grafana; do
     check "phase10: no container at all: names $svc"         out_has "$svc \\(not running\\) logs"
 done
 

@@ -392,7 +392,7 @@ run ':(9000|9001|6333|3002)' deploy-phase09.sh PHASE09_TIMEOUT=1
 expect "phase 09: stores hung" fail '✗ MinIO not responding' '✗ Qdrant not responding' 'Some services failed to start'
 run . deploy-phase10.sh PHASE10_TIMEOUT=1
 expect "phase 10" fail 'WARNING: Loadout Manager not answering' '✗ Prometheus not responding' \
-    '✗ Node Exporter not responding' '✗ Grafana not healthy'
+    '✗ Alertmanager not healthy' '✗ Node Exporter not responding' '✗ Grafana not healthy'
 run . deploy-phase11.sh
 expect "phase 11: everything hung" 0 'WARNING: Loadout Manager not running' 'WARNING: vllm-4gpu is not serving' \
     'WARNING: OpenHands still initializing' "could not read OpenHands' saved settings" 'Setup Complete'
