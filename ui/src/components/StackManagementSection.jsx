@@ -94,8 +94,11 @@ export function StackManagementSection({ isAppliance }) {
     if (!failure && result.status === 'not confirmed') {
       tone = 'warning';
       text = namingService(result.service, result.message);
+      // First: the message ends with a command to copy.
+      if (result.also_rolled_back) text = `${result.also_rolled_back.join(' and ')} was recreated with ${result.service}. ${text}`;
     } else if (!failure) {
-      text = `${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`;
+      const names = [result.service, ...(result.also_rolled_back ?? [])].join(' and ');
+      text = `${names} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`;
     } else if (isBusyRefusal(failure)) {
       tone = 'warning';
       text = busyText(failure, name);
@@ -108,11 +111,12 @@ export function StackManagementSection({ isAppliance }) {
   });
   const rollingBack = (serviceName) => isPageActionRunning(rollbacks, 'rollback', serviceName);
 
-  const handleRollback = async (serviceName) => {
+  const handleRollback = async ({ service: serviceName, rolls_back_with: others }) => {
     if (rollingBack(serviceName)) return;
     if (!(await confirm({
       title: `Roll back ${serviceName}?`,
-      message: 'It is recreated from its previous image.',
+      message: 'It is recreated from its previous image.'
+        + (others ? ` ${others.join(' and ')} uses the same image and is rolled back too, if it is running.` : ''),
       confirmLabel: 'Roll back',
       danger: true,
     }))) return;
@@ -207,7 +211,7 @@ export function StackManagementSection({ isAppliance }) {
                     {image.previous_digest && (
                       <BusyButton
                         className="rollback-btn"
-                        onClick={() => handleRollback(image.service)}
+                        onClick={() => handleRollback(image)}
                         busy={rollingBack(image.service)}
                         title="Roll back to the previous image"
                         aria-label={`Roll back ${image.service}`}

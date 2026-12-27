@@ -223,3 +223,9 @@
 .detail-refresh {
   margin-left: auto;
 }
+
+.detail-limit {
+  font-size: var(--fs-xs);
+  color: var(--text3);
+  margin: 0 0 8px;
+}

@@ -152,6 +152,50 @@ describe('Settings > Stack', () => {
   });
 });
 
+describe('Settings > Stack, a service rolled back with another', () => {
+  const SERVER = {
+    service: 'authentik', image: 'goauthentik/server:2025.2', digest: 'sha256:aaaaaaaaaaaa1111',
+    previous_digest: 'sha256:cccccccccccc3333', rolls_back_with: ['authentik-worker'],
+  };
+  const RESULT = {
+    status: 'rolled back', service: 'authentik', image: SERVER.image, image_id: SERVER.previous_digest,
+    verified: true, also_rolled_back: ['authentik-worker'],
+  };
+  const rollBack = async (result) => {
+    const view = await renderPage('/settings', {
+      overrides: {
+        'GET /api/stack/images': () => ({ images: [SERVER] }),
+        'POST /api/stack/rollback/authentik': () => result,
+      },
+    });
+    await click(view.api, view.container.querySelector('button[aria-label="Roll back authentik"]'));
+    const question = openDialog('Roll back authentik?').textContent;
+    await confirmIfAsked(view.api);
+    return { ...view, question, shown: view.container.querySelector('.stack-results').textContent };
+  };
+
+  it('names both in the question and in the result', async () => {
+    const { question, shown } = await rollBack(RESULT);
+    expect(question).toContain('authentik-worker uses the same image and is rolled back too, if it is running.');
+    expect(shown).toContain('authentik and authentik-worker rolled back to goauthentik/server:2025.2');
+  });
+
+  it('names only the one rolled back when the other was not running', async () => {
+    const alone = { ...RESULT, also_rolled_back: undefined };
+    const { shown } = await rollBack(alone);
+    expect(shown).toContain('authentik rolled back to');
+    expect(shown).not.toContain('authentik-worker');
+  });
+
+  it('names both when the rollback is not confirmed yet', async () => {
+    const { shown } = await rollBack({
+      ...RESULT, status: 'not confirmed', verified: false,
+      message: 'authentik is still starting. To get the newer one back: docker compose up -d authentik authentik-worker',
+    });
+    expect(shown).toContain('authentik-worker was recreated with authentik. authentik is still starting.');
+  });
+});
+
 describe('Resources > Models', () => {
   it('asks before replacing the model a slot is serving, and loads nothing when declined', async () => {
     const { container, api } = await renderPage('/resources');

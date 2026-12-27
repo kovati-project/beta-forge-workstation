@@ -527,6 +527,18 @@ def test_images_list_has_the_server_and_the_worker_and_offers_rollback_on_the_se
         {"authentik": OLD, "authentik-worker": None}
 
 
+def test_images_list_names_what_is_rolled_back_with_the_server(stack, monkeypatch):
+    from types import SimpleNamespace
+    _ak_records(stack)
+    containers = [SimpleNamespace(name=n, attrs={"Config": {"Image": AK_REF}, "Image": NEW})
+                  for n in ("authentik", "authentik-worker")]
+    monkeypatch.setattr(stack.stack, "docker_client",
+                        SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: containers)))
+    images = stack.client.get("/api/stack/images").json()["images"]
+    assert {i["service"]: i.get("rolls_back_with") for i in images} == \
+        {"authentik": ["authentik-worker"], "authentik-worker": None}
+
+
 @pytest.mark.parametrize("container,key", [
     ("searxng", "compose.webui.yml:searxng"),          # not applied by the update
     ("vllm-embed", "compose.inference.yml:vllm-embed"),  # loadout-owned

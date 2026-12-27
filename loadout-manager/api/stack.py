@@ -146,20 +146,29 @@ def _image_list() -> List[Dict]:
         image_id = container.attrs.get("Image")
 
         rec = None
+        companions = []
         try:
             entry = runtime.find_service(container.name)
             if entry and _rollback_offered(entry):
                 rec = previous.get(_key(entry["compose_file"], entry["name"]))
                 if rec and "@" in (rec.get("image_ref") or ""):
                     rec = None      # pinned by digest: cannot be re-tagged
+                if rec:
+                    owner = _update_name(entry["compose_file"], entry["name"])
+                    for comp in LOCKSTEP.get(owner, []):
+                        comp_entry = runtime.find_service(comp)
+                        companions.append(comp_entry["container"] if comp_entry else comp)
         except Exception as e:      # the list is still worth showing without it
             catalog_error = e
-        images.append({
+        row = {
             "service": container.name,
             "image": ref,
             "digest": image_id,
             "previous_digest": (rec or {}).get("image_id"),
-        })
+        }
+        if companions:
+            row["rolls_back_with"] = companions
+        images.append(row)
     # docker lists the newest container first, so a recreate would move its row
     images.sort(key=lambda image: image["service"])
     if catalog_error is not None:
@@ -176,6 +185,8 @@ async def list_stack_images() -> Dict:
     is null when there is nothing to roll the container back to on its own: no
     record, one pinned by digest, or a database, a GPU/loadout service, a service
     the update does not apply, or a LOCKSTEP companion (rolled back with its owner).
+    rolls_back_with, only where there is one, names the containers a rollback of
+    this one also recreates, those of them that are running then.
 
     503 when there is no Docker client, as GET /api/services (until now this
     answered 200 with no images, which read as "nothing is deployed")."""

@@ -1,6 +1,7 @@
 """Storage and data management API endpoints."""
 
 import asyncio
+import heapq
 import io
 import logging
 import os
@@ -162,6 +163,9 @@ _BUCKET_ERROR = "Cannot list the bucket's objects"
 _BUCKET_TIMED_OUT = "MinIO did not answer in time; the bucket's objects are not all listed"
 _BUCKET_NOT_ASKED = "Not listed: MinIO had stopped answering"
 _QDRANT_INFO_ERROR = "Cannot read the collection's info"
+
+# What GET /storage/detail sends of a bucket: a whole large one freezes the tab.
+MINIO_DETAIL_MAX_ITEMS = 500
 
 
 def _dir_size(path: Path) -> Tuple[int, Optional[str]]:
@@ -569,21 +573,31 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
         if not minio_client:
             raise HTTPException(status_code=503, detail="MinIO unavailable")
         try:
-            items = []
-            for obj in minio_client.list_objects(name, recursive=True):
-                items.append({
-                    "name": obj.object_name,
-                    "size_human": _fmt(obj.size or 0),
-                    "size_bytes": obj.size or 0,
-                    "last_modified": obj.last_modified.isoformat() if obj.last_modified else None,
-                })
-            items.sort(key=lambda x: x["size_bytes"], reverse=True)
+            count = total = 0
+
+            def counted():
+                nonlocal count, total
+                for obj in minio_client.list_objects(name, recursive=True):
+                    count += 1
+                    total += obj.size or 0
+                    yield obj
+
+            # nlargest holds no more than the ones it returns, largest first
+            largest = heapq.nlargest(MINIO_DETAIL_MAX_ITEMS, counted(), key=lambda o: o.size or 0)
+            items = [{
+                "name": obj.object_name,
+                "size_human": _fmt(obj.size or 0),
+                "size_bytes": obj.size or 0,
+                "last_modified": obj.last_modified.isoformat() if obj.last_modified else None,
+            } for obj in largest]
             return {
                 "type": "minio",
                 "name": name,
                 "hardware": hardware,
                 "items": items,
-                "meta": {"object_count": len(items)},
+                # the whole bucket, also what "items" leaves out
+                "meta": {"object_count": count, "total_size_bytes": total,
+                         "total_size_human": _fmt(total)},
             }
         except _MINIO_DOWN:
             logger.exception("MinIO unreachable listing bucket %s", name)
@@ -685,7 +699,10 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
 async def get_storage_detail(
         type: Annotated[str, Query(max_length=limits.MAX_ID)],
         name: Annotated[str, Query(max_length=limits.MAX_PATH)]) -> Dict:
-    """Get verbose detail for a specific collection."""
+    """Get verbose detail for a specific collection.
+
+    For a MinIO bucket, ``items`` is its largest MINIO_DETAIL_MAX_ITEMS objects;
+    ``meta.object_count`` and ``meta.total_size_bytes`` count all of them."""
     partitions = await asyncio.to_thread(_get_partitions)
 
     def _hardware_card(mp: str) -> Dict:

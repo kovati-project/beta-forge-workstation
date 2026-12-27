@@ -69,6 +69,7 @@ function MetaCard({ type, meta }) {
 
   if (type === 'minio') {
     rows.push(['Objects', meta.object_count ?? '—']);
+    rows.push(['Total size', meta.total_size_human ?? '—']);
   }
 
   if (type === 'qdrant') {
@@ -223,6 +224,13 @@ export function StorageDetail({ type, name, onBack }) {
             <div className="detail-section__header">
               {type === 'qdrant' ? 'Vector Collection Details' : 'Contents'}
             </div>
+            {/* The API sends only the largest objects of a large bucket. */}
+            {type === 'minio' && detail.meta?.object_count > detail.items?.length && (
+              <p className="detail-limit">
+                Showing the largest {detail.items.length.toLocaleString()} of{' '}
+                {detail.meta.object_count.toLocaleString()} objects.
+              </p>
+            )}
             <ItemsTable type={type} items={detail.items} />
           </div>
         </div>
