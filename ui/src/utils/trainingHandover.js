@@ -32,20 +32,18 @@ export function textRequest(values) {
 
 // The keys of configs/axolotl/qlora_4gpu.yml the wizard's choices stand for.
 export function axolotlSettings(values) {
+  // The file itself: axolotl does not look for a data_files entry in the folder
+  // path names.
   const path = inContainer(values.dataset_path);
-  const slash = path.lastIndexOf('/');
-  const file = path.slice(slash + 1);
   const model = BASE_MODELS_TEXT.find((m) => m.id === values.base_model);
   return [
     `# base model: ${model.repo} (Hugging Face)`,
     // The folder name the Models tab suggests for a download.
     `base_model: /workspace/models/${model.repo.split('/').pop().toLowerCase()}`,
     'datasets:',
-    `  - path: ${path.slice(0, slash)}`,
-    '    type: alpaca',
-    '    data_files:',
     // A JSON string is a quoted YAML scalar.
-    `      - ${/^[\w-][\w.-]*\.jsonl?$/.test(file) ? file : JSON.stringify(file)}`,
+    `  - path: ${/^[\w./-]+$/.test(path) ? path : JSON.stringify(path)}`,
+    '    type: alpaca',
     `lora_r: ${values.lora_r}`,
     `lora_alpha: ${values.lora_alpha}`,
     `learning_rate: ${numberText(values.learning_rate)}`,

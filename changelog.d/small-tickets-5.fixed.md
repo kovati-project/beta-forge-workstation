@@ -17,3 +17,20 @@
   needs no recreate, but `openhands` and `openhands-overseer` do (and OpenHands
   needs the new key in its Settings). Without Langfuse keys, `/api/traces`
   answers 503, not `available: false`.
+- Text training (Axolotl): `qlora_4gpu.yml`, `smoke_test.yml` and the lines the
+  Training wizard shows named `train.jsonl` without its folder, so axolotl looked
+  for it in its own working directory and stopped with `Unable to find`. They
+  now name the file itself. This was tried with the data library axolotl uses,
+  not in a training run. Your own copies of `qlora_4gpu.yml` need the same
+  change. Replace these lines
+  ```yaml
+    - path: /workspace/datasets/formatted
+      type: alpaca
+      data_files:
+        - train.jsonl
+  ```
+  with these (with your file's name, if it is another one)
+  ```yaml
+    - path: /workspace/datasets/formatted/train.jsonl
+      type: alpaca
+  ```

@@ -43,10 +43,10 @@ datasets:
   # /data/datasets/text is mounted at /workspace/datasets, so the host path
   # is /data/datasets/text/formatted/train.jsonl
   # (scripts/convert_labelstudio_to_alpaca.py writes it).
-  - path: /workspace/datasets/formatted
+  # path names the file itself: axolotl does not look for a data_files entry in the
+  # folder path names, but in its own working directory.
+  - path: /workspace/datasets/formatted/train.jsonl
     type: alpaca
-    data_files:
-      - train.jsonl
 
 # No evaluation: with sample_packing a 2% split of a small dataset is too small, and
 # axolotl then stops with an error.
