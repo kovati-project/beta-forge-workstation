@@ -46,7 +46,8 @@ its events carry no alert text (name and severity only; the rest is in
 `/api/alerts/history`) and no assistant backend URL (#409). A line for a
 deleted storage item, vector collection or backup uses fixed wording without the
 item's name ("deleted a file under datasets", "deleted a collection", "deleted a
-backup"); a service restart names the service. These delete and restart lines
+backup"); a service restart names the service, and a missed scheduled switch
+names the loadout and its time. These delete and restart lines
 carry no error text, command output or host path; those are in the
 loadout-manager log.
 
@@ -704,7 +705,8 @@ counted in `loadout_scheduled_switches_total` and raises no alert.
 
 Nothing is reported for an entry added, changed or enabled since the scheduler
 last looked, for a disabled or deleted one, on the first start, for a time that
-daylight saving skips, or for a gap of more than a year. The last look is kept
+daylight saving skips, for a gap of more than a year, or, after a clock that ran
+ahead was set back, until it reaches the time it had shown. The last look is kept
 in `schedule-checked.json` next to the schedule file; without a usable one,
 nothing before the start is reported. Restoring an older copy of both files from
 a backup can report runs as missed that did happen.
