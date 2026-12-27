@@ -15,7 +15,7 @@ describe('the unsaved loadout banner', () => {
     'is on %s', async (route) => {
       await renderPage(route, { overrides: withReason });
       expect(banner().getAttribute('role')).toBe('status');
-      expect(banner().querySelector('strong').textContent).toBe('Which loadout is running could not be saved.');
+      expect(banner().querySelector('strong').textContent).toBe('The active loadout could not be saved.');
       expect([...banner().querySelectorAll('p')].map((p) => p.textContent)).toEqual([
         'After a restart, the loadout saved before comes back, not the current one.',
         `${REASON}. Saving is tried again about every 30 seconds, and this notice goes away once it works.`,

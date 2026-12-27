@@ -2136,7 +2136,7 @@ def _save_schedule_change(entries: List[Dict], not_done: str) -> None:
         save_schedule(entries)
     except Exception as e:
         logger.error(f"Could not persist schedule: {e}")
-        why = f". {api_errors.DISK_FULL_MESSAGE}" if api_errors.disk_full(e) else f"; {_SEE_LOG}"
+        why = f". {api_errors.DISK_FULL_ADVICE}" if api_errors.disk_full(e) else f"; {_SEE_LOG}"
         raise HTTPException(500, f"Could not save the switch schedule, so {not_done}{why}")
 
 

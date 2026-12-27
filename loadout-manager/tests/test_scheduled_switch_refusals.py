@@ -220,8 +220,8 @@ CHANGES = [
 
 
 def _not_saved(not_done, disk_full):
-    from api.errors import DISK_FULL_MESSAGE
-    why = f". {DISK_FULL_MESSAGE}" if disk_full else "; see the loadout-manager log"
+    from api.errors import DISK_FULL_ADVICE
+    why = f". {DISK_FULL_ADVICE}" if disk_full else "; see the loadout-manager log"
     return {"detail": {"message": f"Could not save the switch schedule, so {not_done}{why}"}}
 
 

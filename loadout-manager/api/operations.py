@@ -44,7 +44,7 @@ from . import yaml_load
 from .activity import log_event
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
-from .errors import DISK_FULL_MESSAGE, DOCKER_UNAVAILABLE, disk_full, unavailable
+from .errors import DISK_FULL_ADVICE, DOCKER_UNAVAILABLE, disk_full, unavailable
 from .gpu import read_gpu_telemetry
 from .log_limit import warn_env_unreadable, warn_occasionally
 # _mask_url is not used here; the tests call it as operations._mask_url
@@ -1003,7 +1003,7 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
             _write_atomic(ALERTMANAGER_CONFIG, new_text)
         except OSError as e:
             logger.exception("Failed to write the Alertmanager config")
-            why = f". {DISK_FULL_MESSAGE}" if disk_full(e) else "; see the loadout-manager log"
+            why = f". {DISK_FULL_ADVICE}" if disk_full(e) else "; see the loadout-manager log"
             raise HTTPException(status_code=500, detail=f"Failed to write the Alertmanager config{why}")
 
         failure = None

@@ -11,7 +11,7 @@ export function StateNotSavedBanner() {
     <LiveStatus className="warning-banner state-not-saved-banner">
       {reason && (
         <>
-          <strong>Which loadout is running could not be saved.</strong>
+          <strong>The active loadout could not be saved.</strong>
           <p>After a restart, the loadout saved before comes back, not the current one.</p>
           <p>{reason}. Saving is tried again about every 30 seconds, and this notice goes away once it works.</p>
         </>

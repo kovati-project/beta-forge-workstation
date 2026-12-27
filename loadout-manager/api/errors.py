@@ -43,6 +43,8 @@ from .envfile import PENDING_COMMAND, EnvPendingError
 logger = logging.getLogger(__name__)
 
 INTERNAL_ERROR_MESSAGE = "Internal server error; see the loadout-manager log"
+# For a message that already says what was not done.
+DISK_FULL_ADVICE = "The disk is full; free some space and try again"
 # "may not": what a request did before the write that failed is not known here.
 DISK_FULL_MESSAGE = ("The disk is full, so the request failed and its changes may not have "
                      "been saved; free some space and try again")

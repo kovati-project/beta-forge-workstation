@@ -551,14 +551,14 @@ def test_failed_restore_is_reported_too(am, monkeypatch):
 @pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT, errno.EIO],
                          ids=["full", "over quota", "another error"])
 def test_a_write_that_fails_says_whether_the_disk_is_full(am, monkeypatch, code):
-    from api.errors import DISK_FULL_MESSAGE
+    from api.errors import DISK_FULL_ADVICE
 
     def fsync(fd):
         raise OSError(code, os.strerror(code), str(am.path))
 
     monkeypatch.setattr(os, "fsync", fsync)
     r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
-    why = "; see the loadout-manager log" if code == errno.EIO else f". {DISK_FULL_MESSAGE}"
+    why = "; see the loadout-manager log" if code == errno.EIO else f". {DISK_FULL_ADVICE}"
     assert (r.status_code, r.json()) == (500, {"detail": {
         "message": f"Failed to write the Alertmanager config{why}"}})
     assert am.path.read_text() == am.original
