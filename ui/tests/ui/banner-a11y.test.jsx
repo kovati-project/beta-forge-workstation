@@ -90,7 +90,7 @@ describe('an assistant proposal', () => {
 describe('Settings status regions', () => {
   it('a refused secret rotation arrives in the region that was already there', async () => {
     const { container, api } = await renderPage('/settings', {
-      overrides: { 'POST /api/secrets/POSTGRES_PASSWORD/rotate': refuse(SWITCHING) },
+      overrides: { 'POST /api/secrets/LANGFUSE_DB_PASSWORD/rotate': refuse(SWITCHING) },
     });
     const section = container.querySelector('.secrets-section');
     const [region] = emptyStatuses(section);
