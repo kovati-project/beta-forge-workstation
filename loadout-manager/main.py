@@ -1950,11 +1950,16 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
 
     status: "running" while the switch it started is in progress, then
     "fired" (the profile came up) or "failed" (refused, or the switch itself
-    failed; last_error says why). See _record_switch_outcome."""
+    failed; last_error says why). See _record_switch_outcome.
+
+    last_due, saved in the same write, is the minute that run was for: it is
+    there before a switch is started, so a restart does not start it again."""
     _count_scheduled_result(status)
     entry["last_status"] = status
     entry["last_error"] = reason
     entry["last_run"] = time.time()
+    if entry["id"] in _last_fired:
+        entry["last_due"] = _last_fired[entry["id"]]
     try:
         save_schedule(schedule)
     except Exception as e:
@@ -2064,6 +2069,13 @@ def load_schedule() -> None:
             entry["last_status"] = "failed"
             entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
             interrupted += 1
+            due = entry.get("last_due")
+            text = (f"scheduled switch to loadout '{entry['profile']}'"
+                    f"{f' due {due}' if due else ''} did not finish before loadout-manager "
+                    "restarted, or its result could not be saved; it is not run again, so "
+                    "check what is running")
+            logger.warning(f"Schedule {entry['id']}: {text}")
+            log_event("loadout", text)
     if interrupted:
         # Saved, so the next start does not count these runs again.
         try:
@@ -2129,9 +2141,16 @@ def _entry_due(entry: Dict, now) -> bool:
     days = entry.get("days")
     if days and now.weekday() not in days:
         return False
-    # Guard against firing twice inside the same minute if the loop runs fast.
+    # Once per minute: _last_fired covers this process, the saved last_due a
+    # restart within the minute. Both are the wall clock, so a time that
+    # daylight saving repeats runs once.
     stamp = now.strftime("%Y-%m-%d %H:%M")
-    if _last_fired.get(entry["id"]) == stamp:
+    if stamp in (_last_fired.get(entry["id"]), entry.get("last_due")):
+        return False
+    # An entry saved before last_due existed has only last_run to show for it.
+    ran = entry.get("last_run")
+    if ("last_due" not in entry and isinstance(ran, (int, float))
+            and ran // 60 == now.timestamp() // 60):
         return False
     _last_fired[entry["id"]] = stamp
     return True

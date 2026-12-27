@@ -697,7 +697,9 @@ add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
   Find out why in `docker ps -a` and the log, then start the loadout by hand if it
   should be running. A clean stop and a hard kill are counted the same way: by the
   new loadout-manager, about 30 seconds after it is back, once Prometheus has
-  scraped it, so the alert comes after the restart, not before it.
+  scraped it, so the alert comes after the restart, not before it. The Activity
+  feed names the entry's loadout and time, and the run is
+  [not started again](../security-api-access.md#a-scheduled-switch-is-not-started-twice).
 
 **Not seen by this alert:** a failure in the seconds between a start of
 loadout-manager and its first scrape, or just before it stops; and a switch whose

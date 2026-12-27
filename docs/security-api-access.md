@@ -711,6 +711,31 @@ in `schedule-checked.json` next to the schedule file; without a usable one,
 nothing before the start is reported. Restoring an older copy of both files from
 a backup can report runs as missed that did happen.
 
+### A scheduled switch is not started twice
+
+When a scheduled time comes due, the entry keeps it as `last_due` (for example
+`2026-01-05 03:00`, in the schedule's time zone, shown by `GET /schedule`). It is
+saved with the run's first result, so before a switch is started. A restart of
+loadout-manager within that minute therefore does not run the entry again, whether
+the switch succeeded, was refused or did not finish, and a loadout activated by
+hand in between stays. The same holds for the hour that daylight saving repeats.
+The entry runs at its next scheduled time.
+
+A run that a restart stopped, before the switch began or during it, is not run
+again either. It gets `last_status` `failed` with `last_error` `interrupted: …`,
+is reported in the log and the Activity feed, and counts as a failed scheduled
+switch ([ScheduledSwitchFailed](runbooks/alerts.md#scheduledswitchfailed)). It is
+not reported as missed.
+
+- If the schedule file cannot be written (a full disk, for example), scheduled
+  switches still run, but a restart within the same minute can start one again.
+- A stop before `last_due` was saved means nothing was started: the entry runs if
+  loadout-manager is back within the minute, and is otherwise reported as missed.
+- Each entry keeps only its latest time. One edited by hand in the file keeps
+  it; one deleted and added again starts without it. After the clock is set back
+  by a day or more, the earlier days run again.
+- For an entry saved before `last_due` existed, `last_run` is used instead.
+
 ### Alert routing: one shape, secrets masked
 
 `GET /api/operations/alert-routing` returns `{route, receivers, inhibit_rules,
