@@ -28,11 +28,13 @@ import argparse
 import http.client
 import json
 import os
+import socket
 import ssl
 import sys
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 
@@ -42,6 +44,7 @@ CA_HINT = ("the certificate is from Caddy's internal CA: trust its root.crt "
            "or set OVERSEER_CA_FILE to a copy of it")
 POLL = 10       # seconds between the polls of --follow
 GIVE_UP = 300   # seconds --follow goes on without an answer
+MAYBE_APPLIED = "; the request may have been applied, check before repeating it"
 
 
 class Unavailable(SystemExit):
@@ -63,11 +66,32 @@ def ssl_context() -> ssl.SSLContext:
     return ctx
 
 
+def check_url(url: str) -> None:
+    """A URL that nothing can be sent to ends the client here, not as a lost connection."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        ok = (u.scheme in ("http", "https") and u.hostname and "@" not in u.netloc
+              and u.port != 0  # reading .port raises ValueError for a bad one
+              and all(c.isprintable() and not c.isspace() for c in url))
+    except ValueError:
+        ok = False
+    if not ok:
+        shown = "" if "@" in url else f", not {url!r}"  # no password on the screen
+        sys.exit(one_line(f"OVERSEER_URL must be http:// or https:// with a host (and a valid port){shown}"))
+
+
+def task_path(tid: str, rest: str = "") -> str:
+    return f"/tasks/{urllib.parse.quote(tid, safe='')}{rest}"
+
+
 def call(method: str, path: str, body: dict | None = None, timeout: float = 30):
-    token = os.environ.get("OVERSEER_TOKEN")
+    token = (os.environ.get("OVERSEER_TOKEN") or "").strip()  # a .env with CRLF ends leaves a \r
     if not token:
         sys.exit("Set OVERSEER_TOKEN to the OVERSEER_API_TOKEN value in docker/.env")
+    if not (token.isascii() and token.isprintable()):
+        sys.exit("OVERSEER_TOKEN has characters that cannot be sent; copy it again from docker/.env")
     url = base_url()
+    check_url(url)
     req = urllib.request.Request(
         url + path, method=method,
         data=json.dumps(body).encode() if body is not None else None,
@@ -86,17 +110,36 @@ def call(method: str, path: str, body: dict | None = None, timeout: float = 30):
             detail = ""
         msg = one_line(f"{method} {path}: HTTP {e.code} {detail}")
         # 5xx: the overseer or Caddy in front of it has a bad moment. 401, 404 and the rest stay.
+        if method == "POST" and e.code >= 500:  # Caddy: 502/504 when the connection behind it drops
+            msg += MAYBE_APPLIED
         raise (Unavailable if e.code >= 500 or e.code in (408, 429) else SystemExit)(msg)
     except urllib.error.URLError as e:
         if isinstance(e.reason, ssl.SSLCertVerificationError):
             sys.exit(f"cannot reach {url}: {e.reason}; {CA_HINT}")
-        raise Unavailable(one_line(f"cannot reach {url}: {e.reason}"))
-    except (OSError, http.client.HTTPException, ValueError) as e:  # cut off, timed out, not JSON
-        what = f"the answer is not JSON ({e})" if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"
-        msg = f"{method} {path}: no usable answer from {url}: {what}"
-        if method == "POST":  # never sent again from here: it may have arrived
-            msg += "; the request may have been applied, check before repeating it"
-        raise Unavailable(one_line(msg))
+        msg = one_line(f"cannot reach {url}: {e.reason}")
+        # Refused or an unknown name: nothing left here. A timeout or a reset may have.
+        cut_off = (TimeoutError, socket.timeout, ConnectionResetError, ConnectionAbortedError,
+                   BrokenPipeError, ssl.SSLEOFError)
+        if method == "POST" and isinstance(e.reason, cut_off):
+            msg += MAYBE_APPLIED
+        raise Unavailable(msg)
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        lost_answer(method, path, url, f"the answer is not JSON ({e})")
+    except (http.client.InvalidURL, ValueError) as e:  # refused before it was sent
+        sys.exit(one_line(f"{method} {path}: cannot send the request to {url} ({type(e).__name__})"))
+    except (OSError, http.client.HTTPException) as e:  # cut off, timed out
+        lost_answer(method, path, url, f"{type(e).__name__}: {e}")
+    except KeyboardInterrupt:
+        if method != "POST":
+            raise
+        print(f"Interrupted: {method} {path}{MAYBE_APPLIED}", file=sys.stderr)
+        sys.exit(130)
+
+
+def lost_answer(method: str, path: str, url: str, what: str):
+    msg = one_line(f"{method} {path}: no usable answer from {url}: {what}")
+    # Never sent again from here: it may have arrived.
+    raise Unavailable(msg + (MAYBE_APPLIED if method == "POST" else ""))
 
 
 def clean(text) -> str:
@@ -139,7 +182,7 @@ def show(tid: str, follow: bool) -> None:
     lost = None  # when the first of the polls that are failing now failed
     while True:
         try:
-            t = call("GET", f"/tasks/{tid}")
+            t = call("GET", task_path(tid))
         except Unavailable as e:
             if not follow:
                 raise
@@ -172,7 +215,7 @@ def show(tid: str, follow: bool) -> None:
 
 
 def next_review(tid: str, wait: int, as_json: bool) -> None:
-    d = call("GET", f"/tasks/{tid}/digest?wait={wait}", timeout=wait + 30)
+    d = call("GET", task_path(tid, f"/digest?wait={wait}"), timeout=wait + 30)
     if as_json:
         print(json.dumps(d, indent=2))
         return
@@ -224,27 +267,40 @@ def main() -> None:
     if a.cmd == "decide" and a.action != "stop" and not a.cursor:
         p.error("decide needs the --cursor that `next` printed (except for stop)")
 
+    try:
+        run(a)
+    except UnicodeError:  # this console cannot print it: not the server's fault
+        raise
+    except (LookupError, TypeError, AttributeError, ValueError, OverflowError) as e:
+        sys.exit(one_line(f"Unexpected answer from {base_url()}, this does not look like the overseer "
+                          f"({type(e).__name__}: {e})"))
+
+
+def run(a: argparse.Namespace) -> None:
     if a.cmd == "submit":
         tid = call("POST", "/tasks", {"task": a.task, "repository": a.repo, "branch": a.branch})["id"]
         print(f"Submitted task {tid}")
         if a.follow:
             show(tid, True)
     elif a.cmd == "list":
-        for t in call("GET", "/tasks"):
+        tasks = call("GET", "/tasks")
+        if not isinstance(tasks, list):
+            raise TypeError("no list of tasks")
+        for t in tasks:
             esc = " (escalated)" if t["escalated"] else ""
             emit(f"{t['id']}  {t['status']:<8}{esc}  reviews={t['reviews']} steers={t['steers']}  "
                  f"{day(t['created'])}  {t['task'][:70]}")
     elif a.cmd == "show":
         show(a.id, a.follow)
     elif a.cmd == "say":
-        call("POST", f"/tasks/{a.id}/message", {"text": a.text})
-        print("Sent.")
+        if call("POST", task_path(a.id, "/message"), {"text": a.text})["sent"]:
+            print("Sent.")
     elif a.cmd == "stop":
-        print("Stopping." if call("POST", f"/tasks/{a.id}/stop")["stopping"] else "Not running.")
+        print("Stopping." if call("POST", task_path(a.id, "/stop"))["stopping"] else "Not running.")
     elif a.cmd == "next":
         next_review(a.id, min(max(a.wait, 0), 300), a.json)
     elif a.cmd == "decide":
-        r = call("POST", f"/tasks/{a.id}/decision",
+        r = call("POST", task_path(a.id, "/decision"),
                  {"action": a.action, "reason": a.reason, "message": a.message, "notes": a.notes,
                   "cursor": a.cursor})
         print(f"Applied {r['applied']}." + (" The run has ended." if r["ended"] else ""))

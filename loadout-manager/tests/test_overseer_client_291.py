@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import runpy
+import socket
 import ssl
 import urllib.error
 from datetime import datetime
@@ -313,3 +314,118 @@ def test_list_shows_the_creation_date_in_local_time(ov, server, monkeypatch, cap
     monkeypatch.setattr(ov.sys, "argv", ["overseer.py", "list"])
     ov.main()
     assert "2026-03-04 05:06  the task text" in capsys.readouterr().out
+
+
+def _main(ov, monkeypatch, *argv):
+    monkeypatch.setattr(ov.sys, "argv", ["overseer.py", *argv])
+    with pytest.raises(SystemExit) as e:
+        ov.main()
+    return e.value.code
+
+
+@pytest.mark.parametrize("token", ["t0ken\r", "  t0ken\n", "t0ken\r\n"])
+def test_whitespace_around_the_token_is_dropped(ov, sent, monkeypatch, token):
+    monkeypatch.setenv("OVERSEER_TOKEN", token)
+    ov.call("GET", "/tasks")
+    assert sent[0]["auth"] == "Bearer t0ken"
+
+
+@pytest.mark.parametrize("token", ["se\rcret", "se\ncret", "se\u20accret"])
+def test_a_token_that_cannot_be_sent_is_not_shown_or_retried(ov, server, monkeypatch, token):
+    server.script = [_task("done")]
+    monkeypatch.setenv("OVERSEER_TOKEN", token)
+    msg = _main(ov, monkeypatch, "show", "t1", "--follow")
+    assert "OVERSEER_TOKEN" in msg and "cret" not in msg
+    assert server.methods == [] and server.now == 0
+
+
+@pytest.mark.parametrize("error", [http.client.InvalidURL("Bearer s3cret"), ValueError("Bearer s3cret"),
+                                   UnicodeError("Bearer s3cret")], ids=lambda e: type(e).__name__)
+def test_an_error_before_sending_is_permanent(ov, server, monkeypatch, error):
+    server.script = [error]
+    msg = _main(ov, monkeypatch, "submit", "add a flag to cli.py")
+    assert "cannot send" in msg and "s3cret" not in msg
+    assert "applied" not in msg and "JSON" not in msg
+    server.script = [error]
+    with pytest.raises(SystemExit) as e:
+        ov.show("t1", True)
+    assert not isinstance(e.value, ov.Unavailable) and server.now == 0
+
+
+@pytest.mark.parametrize("url", ["localhost:3004", "overseer.ai.local", "ftp://overseer.ai.local", "https://",
+                                 "http://localhost:abc", "http://localhost:99999", "http://localhost:0",
+                                 "http://[::1", "http://over seer", "http://u:s3cret@localhost"])
+def test_a_bad_url_is_one_permanent_error(ov, server, monkeypatch, url):
+    server.script = [_task("done")]
+    monkeypatch.setenv("OVERSEER_URL", url)
+    msg = _main(ov, monkeypatch, "show", "t1", "--follow")
+    assert "OVERSEER_URL" in msg and "\n" not in msg and "s3cret" not in msg
+    assert server.methods == [] and server.now == 0
+
+
+@pytest.mark.parametrize("failure,hint", [
+    (_http(500), True), (_http(502), True), (_http(504), True), (_http(409), False), (_http(429), False),
+    (urllib.error.URLError(TimeoutError("timed out")), True),
+    (urllib.error.URLError(ConnectionResetError(104, "reset")), True),
+    (urllib.error.URLError(BrokenPipeError(32, "broken pipe")), True),
+    (urllib.error.URLError(ConnectionRefusedError(111, "refused")), False),
+    (urllib.error.URLError(socket.gaierror(-2, "Name or service not known")), False),
+], ids=str)
+def test_which_failed_posts_may_have_been_applied(ov, server, monkeypatch, failure, hint):
+    if isinstance(failure, urllib.error.HTTPError):
+        failure = _http(failure.code)
+    server.script = [failure]
+    msg = _main(ov, monkeypatch, "stop", "t1")
+    assert ("may have been applied" in msg) is hint
+    assert server.methods == ["POST"]
+
+
+@pytest.mark.parametrize("failure", [_http(502, b"x" * 2000), http.client.BadStatusLine("x" * 2000)],
+                         ids=lambda f: type(f).__name__)
+def test_a_long_detail_does_not_cut_off_the_hint(ov, server, monkeypatch, failure):
+    server.script = [failure]
+    msg = _main(ov, monkeypatch, "stop", "t1")
+    assert msg.endswith(ov.MAYBE_APPLIED) and len(msg) < 700
+
+
+@pytest.mark.parametrize("argv,rest", [
+    (["show"], ""), (["next"], "/digest?wait=300"), (["stop"], "/stop"), (["say", "hi"], "/message"),
+    (["decide", "stop", "--reason", "r"], "/decision"),
+], ids=lambda v: v[0] if isinstance(v, list) else "")
+def test_a_task_id_is_quoted(ov, monkeypatch, argv, rest):
+    paths = []
+
+    def fake(method, path, body=None, timeout=30):
+        paths.append(path)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(ov, "call", fake)
+    _main(ov, monkeypatch, argv[0], "a b/c?d", *argv[1:])
+    assert paths == ["/tasks/a%20b%2Fc%3Fd" + rest]
+
+
+@pytest.mark.parametrize("argv,answer", [
+    (["show", "t1"], {"hello": 1}), (["show", "t1", "--follow"], []), (["show", "t1"], None),
+    (["show", "t1"], {**_task(), "decisions": [{"ts": "x", "source": "s", "action": "a"}]}),
+    (["list"], {}), (["list"], ["a"]), (["next", "t1"], {"ok": True}), (["stop", "t1"], {}),
+    (["say", "t1", "hi"], {}), (["submit", "add a flag to cli.py"], "x"),
+    (["decide", "t1", "stop", "--reason", "r"], {}),
+])
+def test_an_answer_of_the_wrong_shape_is_one_line(ov, server, monkeypatch, argv, answer):
+    server.script = [answer]
+    msg = _main(ov, monkeypatch, *argv)
+    assert "does not look like the overseer" in msg and "\n" not in msg
+    assert len(server.methods) == 1
+
+
+def test_ctrl_c_during_a_post_says_it_may_have_been_applied(ov, server, monkeypatch, capsys):
+    server.script = [KeyboardInterrupt()]
+    monkeypatch.setattr(ov.sys, "argv", ["overseer.py", "stop", "t1"])
+    try:
+        ov.main()
+    except SystemExit as e:
+        assert e.code == 130
+    except KeyboardInterrupt:  # would abort the whole pytest run
+        pytest.fail("no hint for an interrupted POST")
+    got = capsys.readouterr()
+    assert got.out == "" and got.err.count("\n") == 1 and "may have been applied" in got.err
