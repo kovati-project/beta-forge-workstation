@@ -10,6 +10,8 @@
   Qdrant's URL path, like api/vectors.py does.
 """
 
+import socket
+import threading
 from pathlib import Path
 
 import pytest
@@ -26,7 +28,7 @@ def test_psycopg2_is_a_runtime_requirement():
 class FakeMinio:
     made = []
 
-    def __init__(self, endpoint, access_key, secret_key, secure):
+    def __init__(self, endpoint, access_key, secret_key, secure, http_client):
         self.secret_key = secret_key
         FakeMinio.made.append(self)
 
@@ -63,3 +65,37 @@ def test_qdrant_detail_refuses_names_that_are_not_collection_names(api, name):
     r = api.client.get("/api/storage/detail", params={"type": "qdrant", "name": name})
     assert r.status_code == 400
     assert "collection name" in r.json()["detail"]["message"]
+
+
+def test_a_hanging_minio_is_given_up_after_one_short_try(api, monkeypatch):
+    """The real client against a server that accepts and never answers: one
+    connection, the module's timeout, and the usual "MinIO unavailable"."""
+    from api import storage
+    if storage.Minio is None:
+        pytest.skip("minio is not installed")
+    server = socket.create_server(("127.0.0.1", 0))
+    monkeypatch.setattr(storage, "MINIO_ENDPOINT", "127.0.0.1:%d" % server.getsockname()[1])
+    monkeypatch.setenv("MINIO_SECRET_KEY", "not-a-real-one")
+    monkeypatch.setattr(storage, "_MINIO_TIMEOUT", 0.2, raising=False)
+    storage._minio_cache.clear()
+    outcome = []
+
+    def ask():
+        try:
+            storage._list_buckets(storage._minio())
+        except Exception as e:
+            outcome.append(e)
+
+    worker = threading.Thread(target=ask, daemon=True)
+    try:
+        worker.start()
+        worker.join(10)         # without a timeout of ours: five minutes a try
+        assert not worker.is_alive(), "still waiting for MinIO"
+        assert [str(e) for e in outcome] == ["MinIO unavailable"]
+        server.settimeout(0.5)
+        server.accept()[0].close()      # the one try
+        with pytest.raises(TimeoutError):
+            server.accept()             # and no retry
+    finally:
+        server.close()
+        storage._minio_cache.clear()

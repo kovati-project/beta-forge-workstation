@@ -60,6 +60,16 @@ except ImportError:
 
 _minio_cache: Dict = {}
 
+# Seconds, as for Qdrant. The library's own default is five minutes and five
+# retries, which holds a request for half an hour on a MinIO that hangs.
+_MINIO_TIMEOUT = 3.0
+
+
+def _minio_http():
+    return urllib3.PoolManager(
+        timeout=urllib3.Timeout(connect=_MINIO_TIMEOUT, read=_MINIO_TIMEOUT),
+        retries=False, maxsize=10)
+
 
 def _minio():
     """A MinIO client with the credentials docker/compose.storage.yml gives the
@@ -74,7 +84,8 @@ def _minio():
     client = _minio_cache.get(key)
     if client is None:
         try:
-            client = Minio(MINIO_ENDPOINT, access_key=access, secret_key=secret, secure=False)
+            client = Minio(MINIO_ENDPOINT, access_key=access, secret_key=secret, secure=False,
+                           http_client=_minio_http())
         except (ValueError, TypeError):
             # A malformed MINIO_ENDPOINT. Callers report "MinIO unavailable".
             logger.exception("MinIO client could not be created")
@@ -150,21 +161,31 @@ def _dir_size(path: Path) -> Tuple[int, Optional[str]]:
     """Total size of the files under ``path`` and, when part of it could not be
     read, the per-item ``error`` text. A file that disappears during the walk is
     not an error; an unreadable directory or file is (logged, then counted as
-    missing, so the size is a lower bound)."""
+    missing, so the size is a lower bound).
+
+    Each file counts once. Links are not followed: a target under ``path`` is
+    counted where it is (a Hugging Face snapshot links to its blobs), one
+    outside is not part of it."""
     failures: List[OSError] = []
     total = 0
+    linked = set()      # files with more than one hard link, already counted
     for dirpath, _dirs, files in os.walk(path, onerror=failures.append):
         for f in files:
             fp = os.path.join(dirpath, f)
             try:
-                st = os.stat(fp)     # a link to a file counts as the file, as before
+                st = os.stat(fp, follow_symlinks=False)
             except FileNotFoundError:
-                continue             # removed during the walk, or a dangling link
+                continue             # removed during the walk
             except OSError as e:
                 failures.append(e)
                 continue
-            if S_ISREG(st.st_mode):
-                total += st.st_size
+            if not S_ISREG(st.st_mode):
+                continue
+            if st.st_nlink > 1:
+                if (st.st_dev, st.st_ino) in linked:
+                    continue
+                linked.add((st.st_dev, st.st_ino))
+            total += st.st_size
     if failures:
         logger.warning("Size of %s is incomplete: %d unreadable entries, first: %s",
                        path, len(failures), failures[0])
