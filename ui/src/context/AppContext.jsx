@@ -42,6 +42,10 @@ export function AppProvider({ children }) {
     dispatch({ type: 'SET_ACTIVITY', payload: activity });
   }, []);
 
+  const activityFailed = useCallback(() => {
+    dispatch({ type: 'ACTIVITY_FAILED' });
+  }, []);
+
   const startSwitch = useCallback((profileName) => {
     dispatch({ type: 'SWITCH_STARTED', payload: profileName });
   }, []);
@@ -83,6 +87,7 @@ export function AppProvider({ children }) {
     setAlerts,
     setSystemMode,
     setActivity,
+    activityFailed,
     startSwitch,
     serviceActionStarted,
     serviceActionEnded,
@@ -90,7 +95,7 @@ export function AppProvider({ children }) {
     refreshServices,
   }), [
     state, setGpuStatus, setServices, setServicesError, setStatusError, setAlertCount,
-    setAlerts, setSystemMode, setActivity, startSwitch, serviceActionStarted, serviceActionEnded,
+    setAlerts, setSystemMode, setActivity, activityFailed, startSwitch, serviceActionStarted, serviceActionEnded,
     registerServicesRefresh, refreshServices,
   ]);
 

@@ -3,6 +3,7 @@
 import { act } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { renderPage, settle } from './helpers.jsx';
+import { error } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 import { GPU_COUNT_STORAGE_KEY, loadGpuCount, saveGpuCount } from '../../src/utils/gpus';
 
@@ -26,6 +27,25 @@ describe('Dashboard > activity, after visiting another page', () => {
     await goTo(api, '/dashboard', { held: 1 });
     expect(items()).toEqual(before);
     expect(container.querySelector('.activity-feed').textContent).not.toMatch(/Loading activity/);
+  });
+
+  it('says again that the last read failed, until one succeeds', async () => {
+    let answer = () => d.activity();
+    const { container, api } = await renderPage('/dashboard', { overrides: { 'GET /api/activity': () => answer() } });
+    const warned = () => container.querySelector('.activity-error') !== null;
+    await goTo(api, '/help');
+    answer = () => error(500, 'no');
+    await goTo(api, '/dashboard');
+    expect(warned()).toBe(true);
+    await goTo(api, '/help');
+    answer = never;
+    await goTo(api, '/dashboard', { held: 1 });
+    expect(container.querySelectorAll('.activity-item').length).toBeGreaterThan(0);
+    expect(warned()).toBe(true);
+    await goTo(api, '/help', { held: 1 });
+    answer = () => d.activity();
+    await goTo(api, '/dashboard', { held: 1 });
+    expect(warned()).toBe(false);
   });
 });
 

@@ -18,7 +18,7 @@ export function HelpAdmin() {
             <li><strong>Authentication Service</strong> — <strong>Ready</strong> (green) when Authentik answers; otherwise red, with the reason: <strong>Token not configured</strong> (no <span className="help-code">AUTHENTIK_TOKEN</span>), <strong>Unreachable</strong> or <strong>Not ready</strong>. If Authentik is down, nobody can sign in to the services behind it.</li>
             <li><strong>Active Users</strong> — the number of accounts in Authentik that are not deactivated. Service accounts are not counted</li>
             <li><strong>OAuth2 Applications</strong> — the number of OAuth2 providers configured in Authentik</li>
-            <li><strong>Auth Events</strong> — how many sign-in events Authentik’s event log holds (the Auth Logs tab lists the latest of them)</li>
+            <li><strong>Auth Events</strong> — how many sign-ins, failed sign-ins, sign-outs and app authorizations Authentik’s event log holds (the Auth Logs tab lists the latest of them)</li>
           </ul>
           <p>A tile that could not be read shows a dash and the reason; the others are not affected. The <strong>Open Authentik Admin Panel</strong> link opens the Authentik web console at <span className="help-code">https://auth.ai.local</span>, for what this page does not offer (flows, policies, MFA, new applications).</p>
         </div>

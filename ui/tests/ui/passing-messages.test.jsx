@@ -8,7 +8,7 @@ import { AppProvider } from '../../src/context/AppContext';
 import * as clipboard from '../../src/utils/clipboard';
 import { createMockApi } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
-import { busy } from '../../tools/mock-api/refusals.js';
+import { busy, error } from '../../tools/mock-api/refusals.js';
 import { captureConsole, fakePollTimers, renderPage, settle } from './helpers.jsx';
 
 afterEach(() => { vi.useRealTimers(); });
@@ -56,12 +56,12 @@ describe('Expose > new API key: Copied', () => {
 
 describe('Setup step 7: a Busy refusal', () => {
   // `live`: what /status says; change it between polls.
-  async function refused(live, reason) {
+  async function refused(live, reason, refusal = busy) {
     fakePollTimers();
     const api = createMockApi({
       overrides: {
         'GET /status': () => ({ ...d.status(), active_profile: null, ...live }),
-        'POST /activate/my-coder-pair': () => { live.afterRefusal?.(); return busy(reason); },
+        'POST /activate/my-coder-pair': () => { live.afterRefusal?.(); return refusal(reason); },
       },
     });
     window.fetch = api.fetch;
@@ -92,6 +92,15 @@ describe('Setup step 7: a Busy refusal', () => {
     await advance(5000);
     expect(said()).toBe('');
     expect(screen.getByRole('button', { name: 'Start my-coder-pair' }).getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('leaves an error that is no refusal, when a switch ends', async () => {
+    const live = { switching: false };
+    live.afterRefusal = () => { live.switching = true; };
+    await refused(live, 'compose failed', (text) => error(500, text));
+    live.switching = false;
+    await advance(5000);
+    expect(document.body.textContent).toContain('compose failed');
   });
 
   it('stays while no switch has been seen: something else is running', async () => {
