@@ -128,7 +128,7 @@ Role: Read/write /data/ directory tree
 **Connection string display:**
 - `font-family: --mono`, 10px, `--text3`, truncated with ellipsis if too long
 - Full string visible on hover (tooltip)
-- Copy button copies the full JSON object: `{"type":"streamable_http","url":"http://{host}:{port}/mcp"}` **[Changed]** the MCP servers are not published on the host (#138, #164): the URL uses the container name (`http://mcp-filesystem:3100/mcp`) and the entry has an `Authorization: Bearer` header naming the server's token variable in `docker/.env`, never the token
+- Copy button copies the full JSON object: `{"type":"streamable_http","url":"http://{host}:{port}/mcp"}` **[Changed]** the MCP servers are not published on the host (#138, #164): the URL uses the container name (`http://mcp-filesystem:3100/mcp`) and the entry has an `Authorization: Bearer` header naming the server's token variable in `docker/.env`, never the token; its type is `http`, as Claude Code's `.mcp.json` names it
 
 **Test Connection button:**
 - `POST /api/mcp/{name}/test`
@@ -160,7 +160,7 @@ Generates and downloads a `claude_desktop_config.json` file with all enabled MCP
 }
 ```
 
-Only includes enabled (running) MCP servers. Filename: `kovati-mcp-config-{date}.json`. **[Built]** entries carry the container-name URL and token placeholder described above
+Only includes enabled (running) MCP servers. Filename: `kovati-mcp-config-{date}.json`. **[Built]** entries carry the container-name URL and token placeholder described above. **[Changed]** they are for Claude Code's `.mcp.json` (type `http`, button **"Export config for Claude Code (.mcp.json)"**): Claude Desktop cannot use them, its config file only starts programs on the same computer
 
 ---
 

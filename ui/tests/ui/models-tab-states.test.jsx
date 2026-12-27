@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 import { buttonState, fakePollTimers, renderPage, settle } from './helpers.jsx';
-import { confirmIfAsked } from './dialogHelpers.jsx';
+import { answer, confirmIfAsked } from './dialogHelpers.jsx';
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -59,6 +59,7 @@ describe('while the model list cannot be read', () => {
     const box = within(container).getByTestId('download-progress');
     expect(box.textContent).toContain('org/big');
     await click(api, within(box).getByRole('button', { name: 'Cancel' }));
+    await answer(api, 'Cancel download');
     expect(api.callsTo('/api/models/vllm/download/cancel', 'POST')).toHaveLength(1);
   });
 });
@@ -171,9 +172,11 @@ describe('cancelling a download', () => {
       'POST /api/models/vllm/download/cancel': () => (refuse ? fail('could not stop it') : { status: 'cancelling' }),
     });
     await click(api, button(container, 'Cancel'));
+    await answer(api, 'Cancel download');
     expect(alertTexts(container)).toEqual(['could not stop it']);
     refuse = false;
     await click(api, button(container, 'Cancel'));
+    await answer(api, 'Cancel download');
     expect(alertTexts(container)).toEqual([]);
   });
 });

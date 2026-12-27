@@ -36,8 +36,8 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
 # shellcheck source=lib/phase-warnings.sh
 source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
-WEBUI_TIMEOUT="${PHASE05_WEBUI_TIMEOUT:-180}"
-SEARXNG_TIMEOUT="${PHASE05_SEARXNG_TIMEOUT:-60}"
+WEBUI_TIMEOUT=$(wait_seconds "${PHASE05_WEBUI_TIMEOUT:-180}" 180 PHASE05_WEBUI_TIMEOUT)
+SEARXNG_TIMEOUT=$(wait_seconds "${PHASE05_SEARXNG_TIMEOUT:-60}" 60 PHASE05_SEARXNG_TIMEOUT)
 
 echo "=== Phase 05: Open WebUI Deploy ==="
 echo ""

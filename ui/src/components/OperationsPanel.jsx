@@ -6,6 +6,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
+import { useApp } from '../context/useApp';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
 import { useImageUpdate } from '../hooks/useImageUpdate';
@@ -27,7 +28,27 @@ import './OperationsPanel.css';
 
 const LOG_ROWS = 50; // log lines the Logs tab asks for and lists (operationsAPI.getLogs limit)
 
+// The one-shot containers, as scripts/lib/boot-services.sh knows them by name.
+const ONE_SHOT = /-init(-permissions)?$/;
+
+// Why Restart is off for a service of GET /api/operations/services, or null. The
+// refusals of POST /api/operations/restart-service, in its order. `known` is the
+// service's row in GET /api/services, which says what the other list does not.
+function restartOffReason(svc, known) {
+  if (svc.container === 'loadout-manager') return 'loadout-manager cannot restart itself.';
+  if (known?.disabled_reason) return `Opted out: ${known.disabled_reason}.`;
+  // Whatever its state: a restart would start it outside the loadout's checks.
+  if (svc.gpu) return 'GPU services are run by loadouts: activate one that includes it. If the active one does, stop it and activate it again.';
+  if (svc.status === 'not_deployed') return 'Not deployed: there is no container to restart.';
+  if (svc.status === 'running' || svc.status === 'restarting') return null;
+  if (known?.log_only_reason) return `It is not started from here: ${known.log_only_reason}.`;
+  // Accepted by the API, which then reports a failure: it does not stay running.
+  if (ONE_SHOT.test(svc.name)) return 'A one-time setup step: it runs when its stack is started, then stops.';
+  return null;
+}
+
 export function OperationsPanel() {
+  const { state } = useApp(); // the app's /api/services poll
   const [tab, setTab] = useState('health');
   const [health, setHealth] = useState(null);
   const [healthReason, setHealthReason] = useState(null);
@@ -304,6 +325,9 @@ export function OperationsPanel() {
     return `● ${svc.status}`;
   };
 
+  // by container name, which both lists have
+  const knownServices = new Map(Object.values(state.services).map((s) => [s.container, s]));
+
   const renderServices = () => (
     <div className="ops-section">
       <h2>Services Status</h2>
@@ -315,6 +339,9 @@ export function OperationsPanel() {
           {services.map((svc) => {
             const waitingFor = pageActionProgress(restarts, 'restart', svc.container);
             const restarting = isPageActionRunning(restarts, 'restart', svc.container);
+            // none while a restart runs: the states it passes through are its own
+            const offReason = restarting ? null : restartOffReason(svc, knownServices.get(svc.container));
+            const reasonId = offReason ? `ops-off-${svc.container}` : undefined;
             return (
             <div key={svc.container} className="service-card">
               <div className="service-header">
@@ -326,12 +353,12 @@ export function OperationsPanel() {
                 className="btn-restart"
                 onClick={() => handleRestartService(svc.container)}
                 busy={restarting}
-                disabled={svc.status !== 'running' || svc.gpu || svc.container === 'loadout-manager'}
-                title={svc.gpu ? 'GPU services are run by loadouts: activate one that includes it. If the active one does, stop it and activate it again'
-                  : svc.container === 'loadout-manager' ? 'loadout-manager cannot restart itself' : undefined}
+                disabled={Boolean(offReason)}
+                aria-describedby={reasonId}
               >
                 {restarting ? 'Restarting...' : 'Restart'}
               </BusyButton>
+              {offReason && <p id={reasonId} className="restart-off">{offReason}</p>}
               <LiveStatus className="restart-progress">{waitingFor}</LiveStatus>
             </div>
             );

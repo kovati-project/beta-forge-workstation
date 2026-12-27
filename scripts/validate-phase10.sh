@@ -252,7 +252,7 @@ if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<
                 interval=$(awk '$1 == "scrape_interval:" { sub(/s$/, "", $2); print $2; exit }' \
                     "$(dirname "${BASH_SOURCE[0]}")/../configs/prometheus/prometheus.yml" 2>/dev/null) || interval=""
                 [[ "$interval" =~ ^[0-9]+$ ]] || interval=15
-                sleep "${PHASE10_SCRAPE_WAIT:-$interval}"
+                sleep "$(wait_seconds "${PHASE10_SCRAPE_WAIT:-$interval}" "$interval" PHASE10_SCRAPE_WAIT)"
                 read_targets
                 for job in $HEALTHY_DOWN; do
                     if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e --arg job "$job" '.data.activeTargets[]? | select(.labels.job == $job and .health == "up")' \

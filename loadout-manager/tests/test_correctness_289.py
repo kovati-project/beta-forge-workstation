@@ -435,6 +435,7 @@ def test_cut_off_download_is_not_listed_or_activatable(dl):
 def test_finished_download_drops_the_marker(dl):
     def complete(http, repo_id, rf, dest, cancel, on_progress):
         (Path(dest) / "config.json").write_text("{}")
+        (Path(dest) / "model.safetensors").write_text("w")
         on_progress(2)
 
     _start_download(dl, complete)

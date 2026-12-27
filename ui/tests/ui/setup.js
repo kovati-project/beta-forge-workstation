@@ -2,6 +2,7 @@
 // before every test file (vite.config.js: test.setupFiles).
 import { afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
+import { forgetRotations } from '../../src/utils/secretRotations';
 
 // Lets settle() (helpers.jsx) see the live regions that are still empty.
 vi.mock('../../src/hooks/useLiveRegionReady', async (importOriginal) => {
@@ -13,6 +14,7 @@ vi.mock('../../src/hooks/useLiveRegionReady', async (importOriginal) => {
 // Unmount between tests so a page's polling timers stop with it.
 afterEach(() => {
   cleanup();
+  forgetRotations(); // kept outside the page, as in a tab that stays open
   window.location.hash = '';
   window.localStorage.clear();
   window.sessionStorage.clear();

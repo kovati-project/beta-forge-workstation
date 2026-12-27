@@ -375,7 +375,7 @@ describe('Resources > storage detail', () => {
 describe('Expose', () => {
   const endpoints = (c) => c.querySelector('.openai-section');
   const mcp = (c) => c.querySelector('.mcp-section');
-  const exportButton = (c) => within(mcp(c)).getByRole('button', { name: /Export claude_desktop_config/ });
+  const exportButton = (c) => within(mcp(c)).getByRole('button', { name: /Export config for Claude Code/ });
 
   it('shows endpoints the backend does not report as unknown, not stopped', async () => {
     const { container } = await open('/expose', { 'GET /api/services': () => ({}) });

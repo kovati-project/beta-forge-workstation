@@ -116,6 +116,8 @@ mkdir -p "$STUB"
 #                           what it waits on goes to $WORK/hang.pid
 #   STUB_FULL_ON_UP=path    an `up` turns that path into /dev/full (disk full from
 #                           then on for whatever is written there)
+#   STUB_DOCKER_VERSION=v   what `docker version` answers (default 29.1.3)
+#   STUB_DOCKER_VERSION_FAILS=n  `docker version` fails the first n times
 #   STUB_LOGIN_FAIL=1       `docker login` fails (expired PAT, ghcr down; #405)
 #   STUB_LOGIN_KILL=1       `docker login` kills the script that ran it (SIGKILL:
 #                           a run cut short, as by a power loss or Ctrl-C; #405)
@@ -128,6 +130,11 @@ echo "docker $*" >> "$STUB_DOCKER_LOG"
 [ -z "${STUB_LOCK_PROBE:-}" ] || ! ls -l /proc/$$/fd 2>/dev/null | grep -q '\.running\.lock' || echo "$0 $1" >> "$STUB_LOCK_PROBE"
 case "$1" in
   info) exit 0 ;;
+  # STUB_DOCKER_VERSION: the server's version (set but empty: it cannot be read)
+  version)
+    # STUB_DOCKER_VERSION_FAILS=n: the first n asks of this run are not answered
+    [ "$(grep -c '^docker version' "$STUB_DOCKER_LOG")" -gt "${STUB_DOCKER_VERSION_FAILS:-0}" ] || exit 1
+    echo "${STUB_DOCKER_VERSION-29.1.3}" ;;
   login)
     [ -n "${STUB_LOGIN_KILL:-}" ] && kill -9 "$PPID"
     [ -n "${STUB_LOGIN_FAIL:-}" ] && { echo "stub: login failed: unauthorized" >&2; exit 1; }
@@ -1545,7 +1552,7 @@ done
 # the number of sleeps is the number of seconds waited, give or take the real one.
 waits() { # <value> <seconds it must wait>
     local n
-    n=$(LOADOUT_SWITCH_WAIT="$1" bash -c '
+    n=$(LOADOUT_SWITCH_WAIT="$1" timeout 60 bash -c '
         source "$0"
         curl() { echo "{\"switching\":true}"; }
         n=0; sleep() { SECONDS=$((SECONDS + 1)); n=$((n + 1)); }
@@ -1554,7 +1561,7 @@ waits() { # <value> <seconds it must wait>
     [ "${n% *}" = 2 ] && [ "${n#* }" -ge $(($2 - 1)) ] && [ "${n#* }" -le "$2" ] \
         || { echo "LOADOUT_SWITCH_WAIT=$1: rc and seconds waited: $n"; return 1; }
 }
-for pair in 2m:120 "5 min:120" 09x:120 :120 09:9 010:10 7:7; do
+for pair in 2m:120 "5 min:120" 09x:120 :120 09:9 010:10 7:7 1234567:120; do
     check "switch wait '${pair%:*}' waits ${pair#*:} s and says not finished" waits "${pair%:*}" "${pair#*:}"
 done
 rm -f "$RESUME"
@@ -1924,6 +1931,15 @@ check "disabled dify-web: boot_starts matches start-all.sh" boot_parity
 seed_env
 
 # ── deploy-phase03.sh ─────────────────────────────────────────────────────────
+# A limit that is not a whole number: `[` failed, so the wait ended before its first look.
+run start-all.sh STUB_STATUS_JSON="$NONE" AUTHENTIK_WAIT_TIMEOUT=60s
+check "AUTHENTIK_WAIT_TIMEOUT=60s: a healthy Authentik passes" rc_is 0
+check "...and the value is named"                          err_has "AUTHENTIK_WAIT_TIMEOUT '60s' is not a whole number of seconds; using 180"
+run start-all.sh STUB_STATUS_JSON="$NONE" AUTHENTIK_WAIT_TIMEOUT=1.5 STUB_UNHEALTHY=authentik
+check "AUTHENTIK_WAIT_TIMEOUT=1.5: waits the default"      err_has 'did not become healthy within 180s \(last status: unhealthy\)'
+run start-all.sh STUB_STATUS_JSON="$NONE" AUTHENTIK_WAIT_TIMEOUT=' 010 ' STUB_UNHEALTHY=authentik
+check "AUTHENTIK_WAIT_TIMEOUT=' 010 ': ten seconds"        err_has 'did not become healthy within 10s'
+
 echo "start-all.sh agentic failure (#188)"
 seed_env
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.agentic.yml"
@@ -1936,6 +1952,84 @@ check "agentic up fails: voice was still started"          up_names '^compose.vo
 check "agentic up fails: the run still completed"          out_has 'Startup Complete'
 run start-all.sh STUB_STATUS_JSON="$NONE"
 check "agentic up works: exits 0"                          rc_is 0
+
+# Docker below 28 refuses mcp-isolated (or ignores its setting), and compose creates the
+# networks of every named service first: naming mcp-fetch or mcp-browser loses n8n too.
+echo "start-all.sh with a Docker older than 28"
+agentic_up() { grep -qxF "compose|compose.agentic.yml|up|-d $1" "$STUB_COMPOSE_LOG"; }
+seed_env
+for version in 27.5.1 26.1.4; do
+    run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION="$version"
+    check "Docker $version: only what needs no isolated network" agentic_up 'n8n mcp-filesystem'
+    check "Docker $version: names what is left out and why"    err_has 'Not starting mcp-fetch and mcp-browser: Docker 28 or newer is needed'
+    check "Docker $version: names the relay and proxy too"     err_has 'The same for mcp-egress and mcp-relay.*DISABLED_SERVICES'
+    check "Docker $version: named again in the summary"        err_has 'mcp-fetch and mcp-browser: not started, because of the Docker version'
+    check "Docker $version: exits non-zero"                    rc_nonzero
+    check "Docker $version: does not say the stack is down"    bash -c '! grep -q "agentic stack .* is NOT running" "$0"' "$WORK/err"
+    check "Docker $version: the rest is still started"         bash -c 'up_names "^compose.voice.yml\|.*piper" && up_names "^compose.webui.yml\|"'
+done
+asked() { [ "$(grep -c '^docker version' "$STUB_DOCKER_LOG")" = "$1" ]; }
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION=27.5.1
+check "Docker 27: asked once, the answer is final"         asked 1
+check "Docker 27, nothing running: says not starting"      bash -c '! grep -q "untouched" "$0"' "$WORK/err"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION=27.5.1 \
+    STUB_CONTAINERS="mcp-fetch mcp-browser" STUB_RUNNING="mcp-browser"
+check "Docker 27, one running: says it is left untouched"  err_has 'Leaving mcp-fetch and mcp-browser untouched, not started or recreated \(running now: mcp-browser\): Docker 28'
+check "...not that it is not starting"                     bash -c '! grep -q "Not starting mcp" "$0"' "$WORK/err"
+check "...in the summary too"                              err_has 'mcp-fetch and mcp-browser: left untouched, because of the Docker version'
+check "...and it is not named on an up"                    agentic_up 'n8n mcp-filesystem'
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION_FAILS=2
+check "version unreadable twice: asked a third time"       asked 3
+check "...then all of them are started"                    agentic_up 'n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay'
+check "...and the start exits 0"                           rc_is 0
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION=
+check "version unreadable: given up after five asks"       asked 5
+check "version unreadable: they are left out"              agentic_up 'n8n mcp-filesystem'
+check "version unreadable: says so"                        err_has 'could not be read'
+check "version unreadable: exits non-zero"                 rc_nonzero
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION=28.0.0
+check "Docker 28: all of them, as before"                  agentic_up 'n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay'
+check "Docker 28: exits 0"                                 rc_is 0
+echo "DISABLED_SERVICES=mcp-browser" >> "$REPO/docker/.env"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION=27.5.1
+check "Docker 27, browser off: only mcp-fetch is named"    err_has 'Not starting mcp-fetch: Docker 28'
+check "Docker 27, browser off: its relay is not started"   agentic_up 'n8n mcp-filesystem'
+seed_env
+echo "DISABLED_SERVICES=mcp-fetch,mcp-browser" >> "$REPO/docker/.env"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION=27.5.1
+check "Docker 27, both off: exits 0"                       rc_is 0
+check "Docker 27, both off: the version is not asked for"  bash -c '! grep -q "^docker version" "$STUB_DOCKER_LOG"'
+check "Docker 27, both off: nothing is said about it"      bash -c '! grep -q "Docker 28" "$0"' "$WORK/err"
+seed_env
+
+# A retry starts what the record lists, container or not: the Docker check must count it.
+echo "update.sh retry with a Docker older than 28"
+seed_env
+KEEP_STATE=1
+listed() { rm -f "$UPDATE_STATE_FILE"; printf 'compose.agentic.yml %s\n' "$1" > "$RECORD"; }
+retry() { run update.sh STUB_CONTAINERS="" STUB_RUNNING="" STUB_STATUS_JSON="$NONE" "$@"; }
+no_up() { ! grep -q '|up|' "$STUB_COMPOSE_LOG"; }
+listed mcp-fetch
+retry STUB_DOCKER_VERSION=27.5.1
+check "Docker 27, mcp-fetch listed, no container: stops"   rc_nonzero
+check "...nothing is brought up"                           no_up
+check "...says why"                                        err_has 'mcp-fetch and mcp-browser: Docker 28 or newer is needed'
+check "...and where the list is"                           err_has "An unfinished run lists what to start again in $RECORD"
+check "...the list is kept"                                grep -qx 'compose.agentic.yml mcp-fetch' "$RECORD"
+retry STUB_DOCKER_VERSION=29.1.3
+check "Docker 29: the retry does create it"                up_names '^compose.agentic.yml\|.*mcp-fetch'
+echo "DISABLED_SERVICES=mcp-fetch,mcp-browser" >> "$REPO/docker/.env"
+listed 'mcp-fetch off'
+retry STUB_DOCKER_VERSION=27.5.1
+check "listed as running although off: stops"              rc_nonzero
+check "...and names only that one"                         bash -c 'grep -q "mcp-fetch: Docker 28" "$0" && ! grep -q mcp-browser "$0"' "$WORK/err"
+listed mcp-fetch
+retry STUB_DOCKER_VERSION=27.5.1
+check "listed, opted out since: the update goes on"        rc_is 0
+check "...without a word about Docker"                     bash -c '! grep -q "Docker 28" "$0" "$1"' "$WORK/out" "$WORK/err"
+KEEP_STATE=
+rm -f "$RECORD" "$UPDATE_STATE_FILE"
+seed_env
 
 echo "start-all.sh voice failure"
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.voice.yml"
@@ -1976,6 +2070,17 @@ check "phase05, Open WebUI down: fails, names it"          bash -c '[ "$RC" != 0
 check "phase05, Open WebUI down: SearXNG is still checked" out_has 'SearXNG running'
 p5_down ":3000/|:8080/"
 check "phase05, both down: names both"                     err_has 'not responding: open-webui searxng'
+# a setting that is not a number: named once, and the message gives the script's own
+# default (not the helpers' 300, not the raw value)
+# warned <setting> <value> <default>: its warning, and no other one
+warned() {
+    [ "$(grep -c 'is not a whole number' "$WORK/err")" = 1 ] \
+        && grep -qF "WARNING: $1 '$2' is not a whole number of seconds; using $3" "$WORK/err"
+}
+run deploy-phase05.sh STUB_STATUS_JSON="$NONE" PHASE05_WEBUI_TIMEOUT=60s PHASE05_SEARXNG_TIMEOUT=0 \
+    STUB_URL_FAIL=":3000/"
+check "phase05, timeout '60s': one warning, naming it"     warned PHASE05_WEBUI_TIMEOUT 60s 180
+check "phase05, timeout '60s': waits and says the default" bash -c 'grep -qF "(up to 180s)" "$WORK/out" && grep -qF "Open WebUI not responding after 180s" "$WORK/out" "$WORK/err"'
 rm -f "$REPO/docker/.env"
 run deploy-phase05.sh STUB_STATUS_JSON="$NONE"
 check "no docker/.env: exits non-zero"                     rc_nonzero
@@ -2036,6 +2141,12 @@ run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="
 check "both never load: exits non-zero and names both"     bash -c '[ "$RC" != 0 ] && grep -q "vllm-4gpu is not serving" "$WORK/err" && grep -q "vllm-embed is not serving" "$WORK/err"'
 run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" $P3A $P3B
 check "both serve: exits 0 and prints Deploy complete"     bash -c '[ "$RC" = 0 ] && grep -q "Deploy complete" "$WORK/out"'
+# "60s" and "08" never compared as reached, so a model that does not load hung the deploy
+run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_MODELS_FAIL="8002 8003" \
+    PHASE03_MODEL_TIMEOUT=60s PHASE03_EMBED_TIMEOUT=08 timeout 60
+check "timeouts '60s' and '08': the deploy ends and fails" rc_is 1
+check "...'60s' is named, with the default used"           err_has "PHASE03_MODEL_TIMEOUT '60s' is not a whole number of seconds; using 900"
+check "...'08' is eight seconds"                           err_has 'vllm-embed is not serving after 8s'
 
 # ── deploy-phase04.sh (#406): ComfyUI takes GPU0, so only a loadout starts it ──
 echo "deploy-phase04.sh"
@@ -2115,6 +2226,10 @@ run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STU
 check "start-all: cannot ensure: label-studio still starts" up_names '^compose.training.yml\|.*label-studio'
 check "start-all: cannot ensure: says why"                 err_has 'JUPYTER_TOKEN is missing from .*docker/.env and could not be added'
 check "start-all: cannot ensure: the rest still starts"    up_names '^compose.storage.yml\|'
+seed_env
+run deploy-phase07.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" PHASE07_TIMEOUT=1.5
+check "phase07, two waits, timeout '1.5': one warning"     warned PHASE07_TIMEOUT 1.5 300
+check "phase07, timeout '1.5': says the default"           out_has 'up to 300s each'
 seed_env
 run deploy-phase07.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "phase07: no token: one is generated"                jt_generated

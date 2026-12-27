@@ -36,7 +36,7 @@ source "$REPO_ROOT/scripts/lib/jupyter-gpu.sh"         # jupyter_gpu0_free
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"        # wait_for_url (#291)
-TRAINING_TIMEOUT="${PHASE07_TIMEOUT:-300}"             # per service
+TRAINING_TIMEOUT=$(wait_seconds "${PHASE07_TIMEOUT:-300}" 300 PHASE07_TIMEOUT)   # per service
 
 echo "=== Phase 07: Training Pipeline Deploy ==="
 echo ""

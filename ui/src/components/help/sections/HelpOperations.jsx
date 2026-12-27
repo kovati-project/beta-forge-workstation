@@ -24,7 +24,7 @@ export function HelpOperations() {
 
       <Panel title="Services Tab">
         <div className="help-body">
-          <p>Lists every service the compose files define, with its status and a restart control. GPU services (run by loadouts) and the Loadout Manager itself cannot be restarted here. Use this tab to restart a specific service without cycling it through the Tools page.</p>
+          <p>Lists every service the compose files define, with its status and a restart control. A stopped service, or one that keeps restarting, can be restarted too. GPU services (run by loadouts), the Loadout Manager itself, an opted-out service and a service that was never deployed cannot, and neither can a stopped log-only service or a finished one-time setup step; the card says why. Use this tab to restart a specific service without cycling it through the Tools page.</p>
           <div className="help-tip">
             <strong>When to restart:</strong> If a service's log shows repeated errors, a crash loop, or if the service is responding slowly and you want to clear its state, a restart is the first remedy to try.
           </div>
