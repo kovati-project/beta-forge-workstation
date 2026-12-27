@@ -760,6 +760,11 @@ _LABELS_FORMAT = ('{{index .Config.Labels "com.docker.compose.project"}}|'
                   '{{index .Config.Labels "com.docker.compose.service"}}')
 
 
+async def _container_id(container: str) -> Optional[str]:
+    rc, out = await secrets_api._run(["docker", "inspect", "--format", "{{.Id}}", container])
+    return out.strip() or None if rc == 0 else None
+
+
 @router.post("/stack/rollback/{service}")
 async def rollback_service(service: str, request: Request = None) -> Dict:
     """Put a service back on the image it ran before the last update that changed it.
@@ -784,8 +789,8 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
     read back, the response is an error too but the reference stays on the
     previous image, which the container was created from: putting it back would
     move the service to the newer image at its next `up`. The message then gives
-    the command for that. A failed recreate is judged the same way: the tag is put
-    back only when no container was made from the previous image.
+    the command for that. After a failed recreate the tag is put
+    back unless that attempt made the service's container from the previous image.
 
     404 unknown service, or not updated by /api/stack/update, or no previous
     image recorded; 500 when looking the service up in the compose files raises
@@ -968,26 +973,41 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             command = _newer_image_command(compose_file, svc, [c for c, _ in follow])
             return f"to get the newer one back, on the host, in the repository directory: {command}"
 
+        before = {name: await _container_id(name)
+                  for name in [container] + [c for _s, c in follow]}
+
+        async def recreated(name: str) -> str:
+            """What this attempt's `up` did to ``name``: made it from the "previous"
+            image or an "other" one, "kept" the container, left it "gone", or
+            "unknown" when docker cannot say."""
+            now = await _container_id(name)
+            if now is None:
+                return "gone" if await _container_absent(name) else "unknown"
+            if now == before[name]:
+                return "kept"
+            made_from = await _running_image(name)
+            if made_from is None:
+                return "unknown"
+            return "previous" if made_from[0] == image_id else "other"
+
         async def after_failed_up() -> str:
             """`up` can fail after it has replaced a container (which then does not
-            start, say), so the tag goes by what the containers are made from now."""
-            previous, unknown, gone = [], [], []
-            for name in [container] + [c for _s, c in follow]:
-                made_from = await _running_image(name)
-                if made_from is None:
-                    (gone if await _container_absent(name) else unknown).append(name)
-                elif made_from[0] == image_id:
-                    previous.append(name)
-            if previous:
-                state = (f"{' and '.join(previous)} {'is' if len(previous) == 1 else 'are'} "
-                         f"already on the previous image")
-            elif unknown:
-                state = f"Docker did not say which image {' and '.join(unknown)} has now"
-            else:
-                missing = "".join(f" There is no {name} container now." for name in gone)
-                return missing + await restore_tag()
-            return (f" {state}, so {image_ref} stays on it. Run the rollback again once the cause "
-                    f"is fixed. Instead, {newer_image()}")
+            start, say). The tag stays on the previous image only if this attempt
+            made the service's container from it: one that was there before must
+            not be moved by a tag left behind."""
+            server = await recreated(container)
+            if server in ("previous", "unknown"):
+                state = (f"{container} was already recreated from the previous image"
+                         if server == "previous"
+                         else f"Docker did not say which image {container} has now")
+                return (f" {state}, so {image_ref} stays on it. Run the rollback again once the "
+                        f"cause is fixed. Instead, {newer_image()}")
+            notes = f" There is no {container} container now." if server == "gone" else ""
+            for _s, name in follow:
+                if await recreated(name) == "previous":
+                    notes += (f" {name} was recreated from the previous image and {container} was "
+                              f"not: run the rollback again once the cause is fixed.")
+            return notes + await restore_tag()
 
         try:
             rc, out = await secrets_api._run(

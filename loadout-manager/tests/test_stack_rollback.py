@@ -1112,61 +1112,75 @@ def test_a_worker_that_does_not_stay_up_fails_the_rollback_of_its_server(stack):
     assert len(_stored(stack)) == 2
 
 
-# ── after a failed recreate the tag follows the containers ───────────────────
+# ── after a failed recreate the tag follows what was recreated ───────────────
 
 def _failed_up(api):
     api.exec.on(_is("up"), rc=1, lines=["Error: port is already allocated"])
 
 
-def test_a_recreated_container_that_did_not_start_keeps_the_tag_on_the_previous_image(stack):
-    """`up` creates the new container before it starts it: a failed start leaves one
-    made from the previous image, so the tag stays with it."""
+def _ids(api, container, before, after):
+    """The container's id before the `up` and after it; None: there is none to read."""
+    left = [before, after]
+
+    def rule(argv):
+        if argv[:2] == ["docker", "inspect"] and argv[-2] == "{{.Id}}" and argv[-1] == container:
+            found = left.pop(0) if len(left) > 1 else left[0]
+            return (0, [found]) if found else (1, ["Error: No such object"])
+    api.exec.rules.append(rule)
+
+
+def _failed_rollback_of_grafana(stack, before="c1", after="c2"):
     _record(stack)
     _labels(stack)
     _tag_was_newer(stack)
     _failed_up(stack)
+    _ids(stack, "grafana", before, after)
+
+
+def _image_unreadable(api):
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a), rc=1)
+
+
+def test_a_recreated_container_that_did_not_start_keeps_the_tag_on_the_previous_image(stack):
+    """`up` creates the new container before it starts it: a failed start leaves one
+    made from the previous image, so the tag stays with it."""
+    _failed_rollback_of_grafana(stack)
     _runs(stack)
     r = _rollback(stack)
     assert r.status_code == 502
     message = r.json()["detail"]["message"]
-    assert "grafana is already on the previous image" in message and "pointed back" not in message
-    assert f"{REF} stays on it" in message
+    assert "grafana was already recreated from the previous image" in message
+    assert f"{REF} stays on it" in message and "pointed back" not in message
     assert message.endswith(_newer_command("grafana"))
     assert "allocated" not in message
     assert stack.exec.find("tag") == [["docker", "tag", OLD, REF]]
     assert _key() in _stored(stack)
 
 
-def test_a_container_that_was_not_recreated_gets_the_tag_put_back(stack):
-    _record(stack)
-    _labels(stack)
-    _tag_was_newer(stack)
-    _failed_up(stack)
-    _runs(stack, image_id=NEW)
+@pytest.mark.parametrize("after,image", [("c1", NEW), ("c1", OLD), ("c2", NEW)],
+                         ids=["not recreated", "was on the previous image before",
+                              "recreated from another image"])
+def test_the_tag_is_put_back_unless_this_attempt_used_the_previous_image(stack, after, image):
+    _failed_rollback_of_grafana(stack, after=after)
+    _runs(stack, image_id=image)
     message = _rollback(stack).json()["detail"]["message"]
-    assert "pointed back" in message and "previous image already" not in message
+    assert "pointed back" in message and "recreated from the previous image" not in message
     assert "There is no grafana container" not in message
     assert stack.exec.find("tag")[-1] == ["docker", "tag", NEW, REF]
 
 
 def test_a_container_that_is_gone_after_a_failed_recreate_is_said_to_be_gone(stack):
-    _record(stack)
-    _labels(stack)
-    _tag_was_newer(stack)
-    _failed_up(stack)
-    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a), rc=1)
+    _failed_rollback_of_grafana(stack, after=None)
     stack.exec.on(lambda a: a[:3] == ["docker", "ps", "-a"], lines=["prometheus"])
     message = _rollback(stack).json()["detail"]["message"]
     assert "There is no grafana container now" in message and "pointed back" in message
     assert stack.exec.find("tag")[-1] == ["docker", "tag", NEW, REF]
 
 
-def test_a_tag_is_not_moved_when_docker_cannot_say_what_the_container_was_made_from(stack):
-    _record(stack)
-    _labels(stack)
-    _tag_was_newer(stack)
-    _failed_up(stack)
-    stack.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a), rc=1)
+@pytest.mark.parametrize("after", [None, "c2"], ids=["no id", "no image"])
+def test_a_tag_is_not_moved_when_docker_cannot_say_what_the_container_was_made_from(stack, after):
+    _failed_rollback_of_grafana(stack, after=after)
+    _image_unreadable(stack)
     stack.exec.on(lambda a: a[:3] == ["docker", "ps", "-a"], lines=["grafana"])
     message = _rollback(stack).json()["detail"]["message"]
     assert "Docker did not say which image grafana has now" in message
@@ -1174,17 +1188,38 @@ def test_a_tag_is_not_moved_when_docker_cannot_say_what_the_container_was_made_f
     assert stack.exec.find("tag") == [["docker", "tag", OLD, REF]]
 
 
-def test_a_recreated_worker_keeps_the_tag_even_when_the_server_was_not_replaced(stack):
+def _failed_rollback_of_authentik(stack, server, worker):
+    """``server`` and ``worker``: (id before the `up`, id after it, image)."""
     _ak_records(stack)
     _ak_labels(stack)
     _tag_was_newer(stack, AK_REF)
     _failed_up(stack)
     stack.exec.on(lambda a: "ps" in a and a[-1] == "authentik-worker", lines=["c0ffee"])
-    for container, image in (("authentik", NEW), ("authentik-worker", OLD)):
+    for container, (before, after, image) in (("authentik", server), ("authentik-worker", worker)):
+        _ids(stack, container, before, after)
         stack.exec.on(lambda a, c=container: a[:2] == ["docker", "inspect"]
                       and "{{.Image}}" in " ".join(a) and a[-1] == c, lines=[f"{image} {AK_REF}"])
-    message = _rollback(stack, "authentik").json()["detail"]["message"]
-    assert "authentik-worker is already on the previous image" in message
+    return _rollback(stack, "authentik").json()["detail"]["message"]
+
+
+def test_a_worker_already_on_the_previous_image_does_not_hold_the_tag_there(stack):
+    """The server runs the newer image: a tag left on the old one would downgrade
+    it at the next `up`."""
+    message = _failed_rollback_of_authentik(stack, ("s1", "s1", NEW), ("w1", "w1", OLD))
+    assert "pointed back" in message and "authentik-worker was recreated" not in message
+    assert stack.exec.find("tag")[-1] == ["docker", "tag", NEW, AK_REF]
+
+
+def test_the_tag_goes_by_the_server_and_a_worker_recreated_alone_is_named(stack):
+    message = _failed_rollback_of_authentik(stack, ("s1", "s1", NEW), ("w1", "w2", OLD))
+    assert "authentik-worker was recreated from the previous image and authentik was not" in message
+    assert "pointed back" in message
+    assert stack.exec.find("tag")[-1] == ["docker", "tag", NEW, AK_REF]
+
+
+def test_a_recreated_server_keeps_the_tag_and_the_command_covers_the_worker(stack):
+    message = _failed_rollback_of_authentik(stack, ("s1", "s2", OLD), ("w1", "w1", NEW))
+    assert "authentik was already recreated from the previous image" in message
     assert message.endswith("up -d --no-deps authentik authentik-worker")
     assert stack.exec.find("tag") == [["docker", "tag", OLD, AK_REF]]
 

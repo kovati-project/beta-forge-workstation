@@ -4,9 +4,9 @@
   `DB_WAIT_TIMEOUT` seconds, and at least 180, so a rollback can take longer than before and a
   service that is very slow to start can be reported as failed although it comes up later.
   A crash-looping `authentik-worker` is now rolled back with `authentik`; it was left on the newer image.
-- When the recreate step of a rollback fails after a container was already made from the previous
-  image, the image reference now stays on that image instead of being moved back to the newer one.
-  The error says which image the reference points at and how to get the newer one back.
+- When the recreate step of a rollback fails after the service's container was already made from the
+  previous image, the image reference now stays on that image instead of being moved back to the newer
+  one. The error says which image the reference points at and how to get the newer one back.
 - The health check now logs why it could not read the data disk. When a data disk mount fails, it and
   the diagnostics report the disk as unknown; before, the container's own file system could be
   measured in its place and read as healthy.
