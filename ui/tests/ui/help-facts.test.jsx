@@ -4,7 +4,9 @@ import { cleanup, render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it } from 'vitest';
 import { pageText } from './helpers.jsx';
+import { HelpDashboard } from '../../src/components/help/sections/HelpDashboard';
 import { HelpExpose } from '../../src/components/help/sections/HelpExpose';
+import { HelpTools } from '../../src/components/help/sections/HelpTools';
 
 const modules = import.meta.glob('../../src/components/help/sections/*.jsx', { eager: true });
 const sections = Object.entries(modules).map(([file, module]) => {
@@ -22,6 +24,19 @@ describe('Help pages', () => {
   // JSX decodes an entity in its own text, not in a JavaScript string.
   it.each(sections)('%s shows no raw HTML entity', (_, Section) => {
     expect(textOf(Section)).not.toMatch(/&(#\d+|#x[\da-f]+|[a-z]+);/i);
+  });
+
+  it('Dashboard names the deletes and restarts in the activity feed, and degraded in the top bar', () => {
+    const text = textOf(HelpDashboard);
+    expect(text).toContain('deletions of dataset and output files, Qdrant collections and backups (also ones that failed)');
+    expect(text).toContain('service restarts from the Tools or Operations pages');
+    expect(text).toContain('(running, error, degraded and idle counts)');
+  });
+
+  it('Tools promises no CPU or memory on a service card', () => {
+    const text = textOf(HelpTools);
+    expect(text).toContain('shows the image and the uptime (a dash where not known) and the recent log');
+    expect(text).not.toMatch(/CPU and memory/);
   });
 
   it('Expose says that Whisper and Piper are not at the LAN address', () => {

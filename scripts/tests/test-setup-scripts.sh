@@ -333,6 +333,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         -o) out=$2; shift ;;
         -w) code=1; shift ;;
+        -d) echo "curl-data $2" >> "$STUB_LOG"; shift ;;
         http*) url=$1 ;;
     esac
     shift
@@ -573,6 +574,8 @@ mkdir -p "$D/models/whisper/hub/models--Systran--faster-whisper-large-v3/snapsho
 urun validate-phase12 STUB_PS="whisper piper piper-openai"
 check "12 with everything passing, no docker/.env" ran 0 "Phase 12 READY"
 check "...the round trip too" has "Round trip transcribed: The quick brown fox"
+check "12: the TTS tests name no voice, so Piper uses the configured one" eval \
+    'grep -q "curl-data .*\"input\":\"Test\"" "$WORK/log" && ! grep -q "curl-data .*\"voice\"" "$WORK/log"'
 # Folders stand in for another user's files of an earlier run: neither can be written.
 rm -rf "$WORK/tmp"; mkdir -p "$WORK"/tmp/test_{tone,tts,roundtrip}.wav
 urun validate-phase12 STUB_PS="whisper piper piper-openai"

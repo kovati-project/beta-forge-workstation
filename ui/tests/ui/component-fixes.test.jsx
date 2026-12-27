@@ -235,6 +235,16 @@ describe('Top bar', () => {
     expect(tags).toEqual(expect.arrayContaining(['1 running', '1 error', '2 idle']));
     expect(document.title).toBe('Settings · Kovati OS');
   });
+
+  it('says how many services are degraded, apart from idle ones', async () => {
+    const services = {
+      a: { status: 'running' }, b: { status: 'degraded' }, c: { status: 'degraded' }, e: { status: 'stopped' },
+    };
+    const { container } = await renderPage('/settings', { overrides: { 'GET /api/services': () => services } });
+    const tags = [...container.querySelectorAll('.topbar .tag')];
+    expect(tags.map((t) => t.textContent)).toEqual(expect.arrayContaining(['1 running', '2 degraded', '1 idle']));
+    expect(tags.find((t) => t.textContent === '2 degraded').className).toContain('tag-amber');
+  });
 });
 
 describe('Tools > service card', () => {

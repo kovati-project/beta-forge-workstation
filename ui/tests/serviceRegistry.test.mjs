@@ -42,16 +42,15 @@ test('no app served by Caddy keeps a {host}:port link', () => {
 });
 
 test('Caddy URLs do not depend on the page host', () => {
-  globalThis.window = { location: { hostname: '192.168.1.102' } };
-  try {
-    assert.equal(getServiceUrl('dify-web'), 'https://dify.ai.local/');
-    assert.equal(getServiceUrl('n8n'), 'https://ai.local/n8n/');
-    // services Caddy does not serve still use the host the dashboard was opened on
-    assert.equal(getServiceUrl('axolotl'), 'http://192.168.1.102:6006');
-    assert.equal(getServiceUrl('no-such-service'), null);
-  } finally {
-    delete globalThis.window;
-  }
+  // No window here: a link that read the page's host would throw.
+  assert.equal(getServiceUrl('dify-web'), 'https://dify.ai.local/');
+  assert.equal(getServiceUrl('n8n'), 'https://ai.local/n8n/');
+  assert.equal(getServiceUrl('no-such-service'), null);
+});
+
+// A batch job: its compose service publishes no port and Caddy has no route to it.
+test('axolotl has no Open link', () => {
+  assert.equal(getServiceUrl('axolotl'), null);
 });
 
 test('every service in a group that has a link, has a well-formed one', () => {
@@ -59,7 +58,7 @@ test('every service in a group that has a link, has a well-formed one', () => {
     for (const name of group.services) {
       const url = SERVICE_URLS[name];
       if (url === undefined) continue;   // no web page (exporters, MCP servers)
-      assert.match(url, /^https?:\/\/(\{host\}(:\d+)?|[a-z.]+\.local)(\/|$)/, name);
+      assert.match(url, /^https:\/\/[a-z.]+\.local\//, name);
     }
   }
 });

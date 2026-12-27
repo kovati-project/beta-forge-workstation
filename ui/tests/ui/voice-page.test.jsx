@@ -232,6 +232,81 @@ describe('Voice: Speak', () => {
   });
 });
 
+describe('Voice: which voice Speak uses', () => {
+  const listed = (...names) => Object.fromEntries(names.map((n) => [n, { languages: [], description: n }]));
+  const select = (container) => within(container).getByRole('combobox', { name: 'Voice' });
+  const sentVoice = (api) => api.callsTo('/api/voice/synthesize').at(-1).body.voice;
+
+  it('sends the first voice the API lists until the user picks one', async () => {
+    const { api, container } = await renderVoice({
+      'GET /api/voice/voices': () => listed('de_DE-thorsten-medium', 'en_US-ryan-high'),
+    });
+    await record(api, container);
+    await click(api, speakButtons(container)[0]);
+    expect(sentVoice(api)).toBe('de_DE-thorsten-medium');
+    // The same button is busy until its audio ends.
+    await act(async () => { played[0].end(); });
+    await settle(api);
+
+    await act(async () => { fireEvent.change(select(container), { target: { value: 'en_US-ryan-high' } }); });
+    await click(api, speakButtons(container)[0]);
+    expect(sentVoice(api)).toBe('en_US-ryan-high');
+  });
+
+  it('lists the voices again after Piper was away, and drops a pick that is gone', async () => {
+    fakePollTimers();
+    let piper = 'ready';
+    let voices = listed('en_US-amy-medium', 'en_US-ryan-high');
+    const { api, container } = await renderVoice({
+      'GET /api/voice/status': () => ({ whisper: 'ready', piper }),
+      'GET /api/voice/voices': () => voices,
+    });
+    await record(api, container);
+    await act(async () => { fireEvent.change(select(container), { target: { value: 'en_US-ryan-high' } }); });
+
+    const poll = async () => {
+      await act(async () => { vi.advanceTimersByTime(VOICE_STATUS_POLL_MS); });
+      await settle(api);
+    };
+    piper = 'error: unreachable';
+    voices = listed('en_GB-alan-medium', 'en_US-amy-medium');
+    await poll();
+    piper = 'ready';
+    await poll();
+
+    expect(select(container).value).toBe('en_GB-alan-medium');
+    await click(api, speakButtons(container)[0]);
+    expect(sentVoice(api)).toBe('en_GB-alan-medium');
+  });
+
+  it.each([
+    ['the list is empty', () => ({})],
+    ['the list failed to load', () => reply(502, { detail: { message: 'Piper returned HTTP 500' } })],
+  ])('names no voice while %s', async (_, answer) => {
+    const { api, container } = await renderVoice({ 'GET /api/voice/voices': answer });
+    await record(api, container);
+    expect(select(container).selectedOptions[0].textContent).toBe('Default');
+    await click(api, speakButtons(container)[0]);
+    expect(api.callsTo('/api/voice/synthesize')[0].body).toEqual({ text: 'hello from the microphone' });
+  });
+
+  it('names no voice while the list is still loading', async () => {
+    let answer;
+    const { api, container } = await renderVoice({
+      'GET /api/voice/voices': () => new Promise((resolve) => { answer = resolve; }),
+    });
+    const press = async (el) => {
+      await act(async () => { fireEvent.click(el); });
+      await settle(api, { held: 1 });
+    };
+    await press(recordButton(container));
+    await press(recordButton(container));
+    await press(speakButtons(container)[0]);
+    expect(api.callsTo('/api/voice/synthesize')[0].body).toEqual({ text: 'hello from the microphone' });
+    await act(async () => { answer({}); });
+  });
+});
+
 describe('Voice: status', () => {
   it('reads the status again on the poll, and stops when the page is left', async () => {
     fakePollTimers();

@@ -141,9 +141,10 @@ fi
 # 10. Test Piper TTS with a request
 echo ""
 echo "Testing Piper TTS..."
+# No voice named: Piper then uses the one it was started with (PIPER_VOICE).
 if curl -sf -m 120 -X POST http://localhost:5000/v1/audio/speech \
     -H "Content-Type: application/json" \
-    -d '{"model":"piper","input":"Test","voice":"en_US-lessac-high"}' \
+    -d '{"model":"piper","input":"Test"}' \
     -o "$AUDIO/tts.wav" 2>/dev/null && [ -s "$AUDIO/tts.wav" ]; then
     check_pass "Piper TTS API working"
 else

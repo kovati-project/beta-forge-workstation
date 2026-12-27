@@ -128,7 +128,7 @@ export function HelpTools() {
             <li><strong>BATCH</strong> — Axolotl and Unsloth: no switch; their training loadout starts them. Axolotl&apos;s run starts at once; with Unsloth you train in Unsloth Studio.</li>
           </ul>
           <p>Starting a GPU service outside a loadout that includes it is refused, and the message names the loadouts that do, if any.</p>
-          <p>The details button (▸) shows the image, the uptime, CPU and memory where they are known (a dash otherwise), and the recent log, live while the service runs. <strong>Export</strong> saves the last lines of the log as a file; choose how many beside it.</p>
+          <p>The details button (▸) shows the image and the uptime (a dash where not known) and the recent log, live while the service runs. <strong>Export</strong> saves the last lines of the log as a file; choose how many beside it.</p>
           <div className="help-tip">
             <strong>Tip:</strong> If a service fails to start, go to Monitor → Logs, select the failing service, and look for error messages near the bottom of the log.
           </div>
