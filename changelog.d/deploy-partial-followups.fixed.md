@@ -3,9 +3,9 @@
   are missing (a re-created ComfyUI container loses them). An unfinished folder is kept, renamed to
   `ComfyUI-Manager.incomplete-<time>.disabled`. A complete install needs no network, and ComfyUI is
   not restarted. `validate-phase04.sh` judges the Manager the same way.
-- `deploy-all.sh` no longer says "All phases completed successfully" after a phase carried on from
-  a failed step or left something for you to do: the final summary repeats those warnings, from
-  phases 03-06 and 09-13. It does not repeat every warning (not, for example, why phase 07 left
-  JupyterLab stopped), so read the phases' output too.
+- The final summary of `deploy-all.sh` now repeats many of the warnings that phases 03-06 and 09-13
+  print when they carry on from a failed step or leave something for you to do, and then no longer
+  says "All phases completed successfully". It does not repeat every warning (not, for example, why
+  phase 07 left JupyterLab stopped), so read the phases' output too.
 - `deploy-phase02.sh` no longer leaves the NVIDIA Container Toolkit package list empty or cut off
   when it is interrupted or the download fails.
