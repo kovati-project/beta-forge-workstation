@@ -4,3 +4,6 @@
   `DB_WAIT_TIMEOUT` seconds, and at least 180, so a rollback can take longer than before and a
   service that is very slow to start can be reported as failed although it comes up later.
   A crash-looping `authentik-worker` is now rolled back with `authentik`; it was left on the newer image.
+- When the recreate step of a rollback fails after a container was already made from the previous
+  image, the image reference now stays on that image instead of being moved back to the newer one.
+  The error says which image the reference points at and how to get the newer one back.

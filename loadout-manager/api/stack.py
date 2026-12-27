@@ -777,14 +777,15 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
     nothing is pulled) and then VERIFIES that the container is running that image
     id and stays up: healthy or, without a healthcheck, one start time for
     DB_STABLE_INTERVAL seconds (db_gate.wait_healthy, waiting DB_WAIT_TIMEOUT
-    seconds and at least 180). If the recreate fails, or the new container is on a different image (the
+    seconds and at least 180). If the new container is on a different image (the
     image reference changed since the update, for example a pin edited in
     docker/.env), the response is an error and the tag is put back as it was.
     If the new container is not running, does not stay up, or its image cannot be
     read back, the response is an error too but the reference stays on the
     previous image, which the container was created from: putting it back would
     move the service to the newer image at its next `up`. The message then gives
-    the command for that.
+    the command for that. A failed recreate is judged the same way: the tag is put
+    back only when no container was made from the previous image.
 
     404 unknown service, or not updated by /api/stack/update, or no previous
     image recorded; 500 when looking the service up in the compose files raises
@@ -934,8 +935,11 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
         tag_was = out.strip() if rc == 0 and out.strip().startswith("sha256:") else None
 
         async def restore_tag() -> str:
-            if tag_was is None or tag_was == image_id:
-                return ""
+            if tag_was == image_id:
+                return f" {image_ref} still points at the previous image, as it did before."
+            if tag_was is None:
+                return (f" {image_ref} stays on the previous image: what it pointed at before could "
+                        f"not be read.")
             rc_, out_ = await secrets_api._run(["docker", "tag", tag_was, image_ref])
             if rc_ != 0:
                 logger.error("docker tag %s (restore) failed (exit %s): %s", image_ref, rc_,
@@ -964,6 +968,27 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             command = _newer_image_command(compose_file, svc, [c for c, _ in follow])
             return f"to get the newer one back, on the host, in the repository directory: {command}"
 
+        async def after_failed_up() -> str:
+            """`up` can fail after it has replaced a container (which then does not
+            start, say), so the tag goes by what the containers are made from now."""
+            previous, unknown, gone = [], [], []
+            for name in [container] + [c for _s, c in follow]:
+                made_from = await _running_image(name)
+                if made_from is None:
+                    (gone if await _container_absent(name) else unknown).append(name)
+                elif made_from[0] == image_id:
+                    previous.append(name)
+            if previous:
+                state = (f"{' and '.join(previous)} {'is' if len(previous) == 1 else 'are'} "
+                         f"already on the previous image")
+            elif unknown:
+                state = f"Docker did not say which image {' and '.join(unknown)} has now"
+            else:
+                missing = "".join(f" There is no {name} container now." for name in gone)
+                return missing + await restore_tag()
+            return (f" {state}, so {image_ref} stays on it. Run the rollback again once the cause "
+                    f"is fixed. Instead, {newer_image()}")
+
         try:
             rc, out = await secrets_api._run(
                 secrets_api._compose(compose_file)
@@ -979,7 +1004,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             raise HTTPException(
                 status_code=502,
                 detail=f"{image_ref} was re-tagged but recreating {container} failed (exit {rc}); "
-                       f"see the loadout-manager log." + await restore_tag())
+                       f"see the loadout-manager log." + await after_failed_up())
         rc, out = await secrets_api._run(
             secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
         is_running = rc == 0 and bool(out)
