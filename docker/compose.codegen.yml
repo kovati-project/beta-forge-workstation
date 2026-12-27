@@ -81,6 +81,10 @@ services:
   openhands-overseer:
     build: ../overseer
     image: kovati/openhands-overseer:local
+    # Built here, published nowhere: without this a `--profile '*' pull`
+    # (update-system.sh images --all-profiles) asks a registry for it and fails
+    # on a host that never set the overseer up. `up` still builds it if missing.
+    pull_policy: never
     container_name: openhands-overseer
     restart: unless-stopped
     # Opt-in: a bare `up -d` of this file would crash-loop it without a token.
