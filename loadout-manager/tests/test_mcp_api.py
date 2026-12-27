@@ -8,7 +8,6 @@ later requests that do not carry that session id.
 """
 
 import json
-from pathlib import Path
 
 import httpx
 import pytest
@@ -380,33 +379,6 @@ def test_401_names_the_variable_that_was_sent(lm, mcp, env_file):
     env_file.write_text(f"MCP_AUTH_TOKEN={TOKEN}\nMCP_FETCH_TOKEN={OWN[3103]}\n")
     detail = lm.client.post("/api/mcp/fetch/test").json()["detail"]["message"]
     assert "MCP_FETCH_TOKEN" in detail and OWN[3103] not in detail
-
-
-def _pipe():
-    """configs/open-webui/mcp-pipe.py (its file name is not importable)."""
-    import importlib.util
-    pytest.importorskip("requests")
-    path = Path(__file__).resolve().parents[2] / "configs" / "open-webui" / "mcp-pipe.py"
-    spec = importlib.util.spec_from_file_location("mcp_pipe", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_open_webui_pipe_sends_each_server_its_own_token(monkeypatch):
-    mod = _pipe()
-    pipe = mod.Pipe()
-    pipe.valves.mcp_servers = dict.fromkeys(mod.MCP_ENDPOINTS, True)
-    variables = {"filesystem": "MCP_FILESYSTEM_TOKEN", "browser": "MCP_BROWSER_TOKEN",
-                 "code_exec": "MCP_CODE_EXEC_TOKEN", "fetch": "MCP_FETCH_TOKEN"}
-    monkeypatch.setenv("MCP_AUTH_TOKEN", TOKEN)
-    for var in variables.values():
-        monkeypatch.delenv(var, raising=False)
-    assert {pipe._client(s).token for s in variables} == {TOKEN}          # fallback
-    for server, var in variables.items():
-        monkeypatch.setenv(var, f"own-{server}-token-0123456789")
-    for server in variables:
-        assert pipe._client(server).token == f"own-{server}-token-0123456789"
 
 
 def test_mcp_host_template_addresses_servers_by_container_name(lm, mcp, monkeypatch):

@@ -349,7 +349,9 @@ Expect `exit=0`, `Update complete`, and `$TARGET` recorded. These warnings are e
 - services `not created, so not started here`, or `left stopped`, for ones you do not run;
 - under `Changed, but not applied by this script`, files whose copies you update by hand.
   Do not run those commands here: step 5 covers the systemd units and step 6 the
-  Caddyfile; for the Open WebUI pipe see [mcp-client-access.md](mcp-client-access.md).
+  Caddyfile. A line about the Open WebUI pipe (`mcp-pipe.py`) comes from an older
+  `update.sh`: the pipe is gone and there is nothing to paste
+  ([mcp-client-access.md](mcp-client-access.md#remove-the-old-mcp-pipe)).
 
 - **It finished with errors:** fix what it names and run the same command again. It
   repeats the whole range: the Loadout Manager, n8n, Langfuse and Grafana restart each

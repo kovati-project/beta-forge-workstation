@@ -397,7 +397,7 @@ MANAGED_SECRETS = {
         # reads the MCP tokens from the mounted docker/.env on every probe, so it is not a
         # consumer here (recreating the container that runs this API would
         # also kill the rotation request). Clients configured by hand, such as
-        # an Open WebUI External Tools connection, must be updated by hand.
+        # a tool server connection in Open WebUI, must be updated by hand.
         "db_roles": [],
         "recreate": [("compose.agentic.yml", "mcp-fetch"),
                      ("compose.agentic.yml", "mcp-code-exec"),

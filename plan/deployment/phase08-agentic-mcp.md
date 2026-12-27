@@ -99,16 +99,17 @@ Test with **Execute Workflow** (manual trigger) before activating on schedule.
 
 ---
 
-## Step 8 — Register MCP Pipe in Open WebUI (Optional)
+## Step 8 — Connect the MCP Servers to Open WebUI (Optional)
 
-This allows agents in Open WebUI chat to invoke MCP tools directly.
+This lets a chat in Open WebUI use the MCP tools. Open WebUI connects to the servers itself; nothing is installed. These steps come from the source of the pinned `v0.13.5` and have not been clicked through on a running workstation.
 
-1. Open `http://10.10.10.2:3000`
-2. **Admin Panel → Functions → Add Function**
-3. Paste the contents of `configs/open-webui/mcp-pipe.py`
-4. Save and enable
+1. Sign in to Open WebUI (Phase 05) as an admin and open **Admin Settings > Integrations**
+2. Next to **External Tool Servers** select **+**, and set the type to `MCP Streamable HTTP`
+3. Enter the server's URL (for example `http://mcp-filesystem:3100/mcp`), choose **Auth** `Bearer` and paste that server's token from `docker/.env` (`MCP_FILESYSTEM_TOKEN`)
+4. Check the connection, save, and repeat for each server you want
+5. In a chat, select **+** below the message box, then **Tools**, and switch the connection on
 
-Once registered, select the MCP pipe as a model in chat to give the agent tool access.
+The URLs and token names of all four servers, who may use a connection, and why not to combine `filesystem` with `fetch` or `browser` in one chat: [mcp-client-access.md, "Open WebUI"](../../docs/runbooks/mcp-client-access.md#open-webui). Read it before you grant a connection to other users. If you once pasted the old MCP pipe into Open WebUI, [delete it](../../docs/runbooks/mcp-client-access.md#remove-the-old-mcp-pipe).
 
 ---
 
@@ -182,6 +183,7 @@ ssh kasemo@10.10.10.2 "docker compose -f ~/share/src/beta-workstation/docker/com
 |---------|-------|
 | n8n won't start | Check `docker logs n8n`. Its data and key are in `/data/n8n`; do not delete it |
 | n8n can't reach the model | Check that a loadout is active (the endpoint answers 503 `no_active_model` otherwise) |
+| Open WebUI cannot connect to an MCP server | The URL must use the container name and port (the server refuses another Host), and the key must be that server's token. See `docker logs` of the server |
 | MCP server not responding | `docker logs mcp-filesystem` (or whichever). The images are built locally from `docker/mcp/` (`kovati/mcp-*` tags in `compose.agentic.yml`) and install nothing at start; a server refuses to start without its token (`MCP_<SERVER>_TOKEN`, else `MCP_AUTH_TOKEN`) |
 | Webhook URL wrong in n8n UI | Verify `WEBHOOK_URL=https://ai.local/n8n/` in compose file |
 | MCP filesystem permission denied | It serves only `/data/documents`, `/data/datasets`, `/data/outputs` and `/data/notebooks`, each mounted read-only, in a read-only container; nothing else under host `/data` is visible to it. Write access needs a changed volume mount |

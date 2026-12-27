@@ -274,7 +274,7 @@ seed_rendered() {
     echo "x" > "$CLONE/configs/searxng/settings.yml"
 }
 TEMPLATES="configs/systemd/ai-workstation.service.in configs/searxng/settings.yml.template
-    configs/postgres/init.sql.template configs/open-webui/mcp-pipe.py"
+    configs/postgres/init.sql.template"
 echo "templates and other copies"
 : > "$WORK/unit"
 SEED=seed_rendered
@@ -284,11 +284,10 @@ check "exit 0"                                   [ "$RC" -eq 0 ]
 check "systemd unit: told how"                   times "Apply: sudo bash scripts/setup-systemd-service.sh" 2
 check "searxng: told how"                        times "bash scripts/init-secrets.sh --render-searxng && docker restart searxng" 2
 check "init.sql: told how"                       times "bash scripts/init-secrets.sh --render-postgres-init --force" 2
-check "Open WebUI pipe: told how"                times "paste the file over the installed pipe" 2
 check "nothing is applied or restarted"          did_not '^docker (restart|compose .* (up|build))'
 check "recorded as applied"                      recorded
 run bare "$TEMPLATES"
-check "not deployed: only the pipe is mentioned" bash -c '! grep -Eq "setup-systemd-service|--render-" "$0"' "$OUT"
+check "not deployed: nothing is mentioned"       bash -c '! grep -q "not applied by this script" "$0"' "$OUT"
 
 echo ""
 echo "passed: $PASSES, failed: $FAILS"
