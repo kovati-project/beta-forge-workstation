@@ -179,7 +179,7 @@ def test_the_task_list_and_a_task_are_redacted(client):
     tid = client.post("/tasks", json={"task": task, "repository": f"https://me:{fake}@host/r"},
                       headers=AUTH).json()["id"]
     client.ov.store.update(tid, notes=f"password: {fake}", outcome=f"token={fake}",
-                           report=f"+API_KEY={fake}")
+                           report="+API_KEY=[redacted]}\n+secret=as-stored")  # redacted when written, not again
     client.ov.store.add_decision(tid, "c1", "operator", "steer", f"secret={fake}", f"use --token {fake}",
                                  f"pwd: curl -u me:{fake}", [f"DB_PASSWORD={fake}"])
     listed = client.get("/tasks", headers=AUTH)
@@ -187,6 +187,23 @@ def test_the_task_list_and_a_task_are_redacted(client):
     assert "Zx9" not in listed.text and "Zx9" not in shown.text
     assert listed.json()[0]["task"].startswith("x" * 80) and len(listed.json()[0]["task"]) <= 120
     t = shown.json()
-    assert t["id"] == tid and t["report"] == "+API_KEY=[redacted]" and t["started"] is None
+    assert t["id"] == tid and t["report"] == client.ov.store.task(tid)["report"] and t["started"] is None
     assert t["decisions"][0]["message"] == "use --token [redacted]"
     assert client.ov.store.task(tid)["task"] == task  # stored as submitted: the agent gets it so
+
+
+def test_the_task_list_reads_only_the_start_of_each_task(client):
+    tid = client.post("/tasks", json={"task": "y" * 20_000}, headers=AUTH).json()["id"]
+    assert len(client.ov.store.tasks()[0]["task"]) == 4000 and client.ov.store.task(tid)["task"] == "y" * 20_000
+    assert client.get("/tasks", headers=AUTH).json()[0]["task"] == "y" * 120
+
+
+def test_an_openhands_error_is_redacted(client):
+    import httpx
+
+    async def fail(tid, text):
+        raise httpx.ConnectError(f"no route to http://me:{'Zx9' * 8}@openhands:3000")
+
+    client.ov.message = fail
+    r = client.post("/tasks/x/message", json={"text": "hi"}, headers=AUTH)
+    assert r.status_code == 502 and "Zx9" not in r.text and "[redacted]" in r.text

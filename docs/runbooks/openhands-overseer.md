@@ -199,8 +199,10 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
 - Digests, reports and what `GET /tasks` and `GET /tasks/{id}` answer have values
   that look like credentials replaced by `[redacted]`, diffs included, so a
   harmless line such as `token = get_token()` can lose its value there too. The
-  files in `/workspace` are not changed, and the database keeps task texts, notes
-  and decisions as they were written. This is best effort: it knows common
+  files in `/workspace` are not changed. A replacement never reaches into the next
+  line. Of a private key, what looks like key material behind the `BEGIN` line is
+  replaced and other text there is shown. The database keeps task texts, notes and
+  decisions as they were written. This is best effort: it knows common
   shapes, not every secret, so keep real ones out of `/workspace` and out of task
   texts. With Claude Code as the reviewer, what it reads (files it opens in the
   workspace are not redacted) goes to Anthropic.

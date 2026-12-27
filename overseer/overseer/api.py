@@ -74,7 +74,7 @@ def create_app(build_overseer) -> FastAPI:
 
     @app.exception_handler(httpx.HTTPError)
     async def openhands_error(request: Request, exc: httpx.HTTPError):
-        return JSONResponse({"detail": f"OpenHands request failed: {exc!r}"}, status_code=502)
+        return JSONResponse({"detail": f"OpenHands request failed: {redact(repr(exc))}"}, status_code=502)
 
     @app.exception_handler(StaleDecision)
     async def stale_decision(request: Request, exc: StaleDecision):
@@ -117,7 +117,8 @@ def create_app(build_overseer) -> FastAPI:
         if not t:
             raise HTTPException(404, "no such task")
         t["decisions"] = ov.store.decisions(tid)
-        return _redacted(t)
+        report = t.pop("report")  # redacted when it was written; a second pass could only change its diffs
+        return {**_redacted(t), "report": report}
 
     @app.post("/tasks/{tid}/stop")
     async def stop(tid: str, ov: Overseer = Depends(overseer)):

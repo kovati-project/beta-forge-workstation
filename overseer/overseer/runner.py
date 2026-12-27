@@ -167,7 +167,8 @@ class Overseer:
                     await self.recover_swap()
                 return
             except Exception as e:  # noqa: BLE001
-                log.error("OpenHands still has the cloud model saved; next attempt in %ss: %r", delay, e)
+                log.error("OpenHands still has the cloud model saved; next attempt in %ss: %s",
+                          delay, redact(repr(e)))
             await self.sleep(delay)
             delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
 
@@ -223,8 +224,8 @@ class Overseer:
                     await self.stop_leftovers()
                 return
             except Exception as e:  # noqa: BLE001
-                log.error("conversation of an ended task still running (%s); next attempt in %ss: %r",
-                          ", ".join(self.store.get_meta(UNSTOPPED_KEY) or []), delay, e)
+                log.error("conversation of an ended task still running (%s); next attempt in %ss: %s",
+                          ", ".join(self.store.get_meta(UNSTOPPED_KEY) or []), delay, redact(repr(e)))
             await self.sleep(delay)
             delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
 
@@ -370,11 +371,11 @@ class TaskRun:
                     raise RuntimeError(
                         f"OpenHands unavailable: could not start a conversation after {attempt} "
                         f"attempts over {self.ov.clock() - (deadline - CREATE_DEADLINE):.0f}s "
-                        f"(last error: {e!r})") from e
-                log.warning("task %s: OpenHands unavailable (attempt %d/%d), retrying in %ss: %r",
-                            self.tid, attempt, CREATE_ATTEMPTS, delay, e)
+                        f"(last error: {redact(repr(e))})") from e
+                log.warning("task %s: OpenHands unavailable (attempt %d/%d), retrying in %ss: %s",
+                            self.tid, attempt, CREATE_ATTEMPTS, delay, redact(repr(e)))
                 self.store.add_decision(self.tid, None, "error", "start_retry",
-                                        reason=f"attempt {attempt}: {e!r}"[:500])
+                                        reason=redact(f"attempt {attempt}: {e!r}")[:500])
                 await self._sleep_unless_stopped(delay)
                 delay = min(delay * 2, CREATE_BACKOFF_MAX)
         raise AssertionError("unreachable")
@@ -460,8 +461,8 @@ class TaskRun:
                 if self.oh_errors >= MAX_OPENHANDS_ERRORS:
                     raise
                 delay = min(cfg.poll_seconds * 2 ** self.oh_errors, OPENHANDS_BACKOFF_MAX)
-                log.warning("task %s: OpenHands error %d/%d, next poll in %ss: %r",
-                            self.tid, self.oh_errors, MAX_OPENHANDS_ERRORS, delay, e)
+                log.warning("task %s: OpenHands error %d/%d, next poll in %ss: %s",
+                            self.tid, self.oh_errors, MAX_OPENHANDS_ERRORS, delay, redact(repr(e)))
                 continue
             self.oh_errors, delay = 0, cfg.poll_seconds
 
@@ -634,7 +635,7 @@ class TaskRun:
             ended = await self._apply(d, idle, source)
         except httpx.HTTPError as e:
             self.store.add_decision(self.tid, t["conversation"], "error", "apply_failed",
-                                    reason=f"{d.action}: {e!r}"[:500])
+                                    reason=redact(f"{d.action}: {e!r}")[:500])
             self.store.update(self.tid, reviews=t["reviews"] + 1)  # it still cost a review
             raise
         if d.action == "escalate" and not ended:  # a new conversation, nothing seen yet
@@ -813,10 +814,12 @@ class TaskRun:
         parts = [f"# Task {self.tid}: {d.action}", "", redact(d.reason), "", "## Supervisor notes",
                  redact(d.progress_summary), "", "## Changed files"]
         changes = await self.oh.git_changes(cid)
-        parts += [redact(f"- {c.get('status', '?')} {c.get('path', '')}") for c in changes] or ["(none)"]
+        parts += [redact(one_line(f"- {c.get('status', '?')} {c.get('path', '')}"))
+                  for c in changes] or ["(none)"]
         used = sum(len(p) for p in parts)
         for c in changes:
-            path = c.get("path", "")
+            path = c.get("path", "")  # as OpenHands knows it: for git_diff only
+            shown = redact(one_line(path))
             try:
                 diff = await self.oh.git_diff(cid, path)
             except Exception:  # noqa: BLE001
@@ -824,10 +827,10 @@ class TaskRun:
             original, modified = mask_private_keys(diff.get("original") or "", diff.get("modified") or "")
             text = redact("".join(difflib.unified_diff(
                 original.splitlines(keepends=True), modified.splitlines(keepends=True),
-                fromfile=f"a/{path}", tofile=f"b/{path}")))
+                fromfile=f"a/{shown}", tofile=f"b/{shown}")))
             if used + len(text) > max_chars:
                 parts.append(f"\n(diffs truncated at {max_chars} characters)")
                 break
-            parts += ["", f"## {redact(path)}", "```diff", text, "```"]
+            parts += ["", f"## {shown}", "```diff", text, "```"]
             used += len(text)
         return "\n".join(parts)

@@ -102,7 +102,7 @@ class Store:
     def tasks(self, limit: int = 50) -> list[dict]:
         with self._lock:
             rows = self._db.execute(
-                "SELECT id, created, updated, started, status, task, conversation, "
+                "SELECT id, created, updated, started, status, substr(task, 1, 4000) AS task, conversation, "
                 "escalated, reviews, steers, outcome FROM tasks ORDER BY created DESC LIMIT ?",
                 (limit,)).fetchall()
         return [dict(r) for r in rows]

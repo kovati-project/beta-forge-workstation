@@ -137,25 +137,115 @@ def risk_labels(cmd: str) -> list[str]:
 # Values that look like credentials, replaced before a log leaves this service. Best
 # effort: it knows common shapes, not every secret. These also run on whole outputs, so
 # each has to stay linear: lengths are bounded, or a match starts only once per stretch.
+# A reviewer decides on what is left, so only the value goes: no pattern reaches into the
+# next line, where it could take a diff sign, a heading or the next command with it.
+
+# Private keys. Behind a BEGIN line only what has the form of key material is replaced,
+# piece by piece; anything else there stays.
+_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----")
+_KEY_END_MARK = re.compile(r"-----END [A-Z ]{0,40}PRIVATE KEY-----")
+# What may stand around key material: blanks, a diff, comment or quote sign, a line number,
+# the quotes and commas of a string, and \n written out inside one.
+_KEY_AROUND = re.compile(r"(?:[ \t]++|\\{1,4}+[rnt]|\\|(?!-----(?:BEGIN|END) )(?:[+\->|#*;]|//)"
+                         r"|\d{1,7}+(?:[:|]|[ \t]++)|[rbfu]{1,2}+(?=[\"'])|[\"'`,()\[\]{}])*+")
+_KEY_TOKEN = re.compile(r"[A-Za-z0-9+/]++={0,2}+(?![^\s\"'`,;)\]}\\<|&])")
+# Lines that belong between the two markers, or between two parts of a diff, and are no secret
+_KEY_HEADER = re.compile(r"(?:Proc-Type|DEK-Info|Comment|Version|Charset|Hash|MessageID)[ \t]*+:|@@ ")
+
+
+def _like_a_key_line(token: str) -> bool:
+    """Long and mixed enough to be a full line of a key rather than a word of code."""
+    upper = any(c.isupper() for c in token)
+    lower = any(c.islower() for c in token)
+    digit = any(c.isdigit() for c in token)
+    return ((len(token) >= 16 and upper and lower and (digit or "+" in token))
+            or (len(token) >= 40 and upper + lower + digit >= 2)
+            or len(token) in (64, 70, 76))  # the widths keys are wrapped at
+
+
+def _mask_keys(text: str, mark) -> str:
+    """`text` with its key material replaced by mark(piece). Lines stay lines."""
+    if "PRIVATE KEY-----" not in text:
+        return text
+    lines = text.splitlines(keepends=True)
+    found: list[list[tuple[int, int]]] = [[] for _ in lines]
+    inside = after_full = False
+    short = None  # (line, span): perhaps the last, short line of a key; an END line tells
+    for n, whole in enumerate(lines):
+        line = whole.rstrip("\r\n")
+        pos, first = 0, True  # first: nothing on this line has been read yet
+        while True:
+            if not inside:
+                begin = _KEY_BEGIN.search(line, pos)
+                if not begin:
+                    break
+                inside, after_full, short, pos, first = True, False, None, begin.end(), False
+            pos = _KEY_AROUND.match(line, pos).end()
+            if pos == len(line):
+                break
+            if end := _KEY_END_MARK.match(line, pos):
+                if short:
+                    found[short[0]].append(short[1])
+                inside, after_full, short, pos, first = False, False, None, end.end(), False
+                continue
+            if begin := _KEY_BEGIN.match(line, pos):
+                pos, first = begin.end(), False
+                continue
+            if first and _KEY_HEADER.match(line, pos):
+                break
+            token = _KEY_TOKEN.match(line, pos)
+            if token and _like_a_key_line(token[0]):
+                found[n].append(token.span())
+                after_full, short, pos, first = True, None, token.end(), False
+                continue
+            if token and after_full:  # a short line, directly behind a full one
+                rest = _KEY_AROUND.match(line, token.end()).end()
+                if rest == len(line) or _KEY_END_MARK.match(line, rest):
+                    if token[0].endswith("=") or any(c.isdigit() for c in token[0]):
+                        found[n].append(token.span())
+                    else:
+                        short = (n, token.span())
+                    after_full, pos, first = False, token.end(), False
+                    continue
+            short = None
+            if not first:
+                break
+            inside = False  # a line of something else: the key, if it was one, ends here
+    for n, spans in enumerate(found):
+        if spans:
+            line, parts, last = lines[n], [], 0
+            for start, end in sorted(spans):
+                parts += [line[last:start], mark(line[start:end])]
+                last = end
+            lines[n] = "".join([*parts, line[last:]])
+    return "".join(lines)
+
+
 _SECRET_NAME = r"[\w.-]{0,64}?(?:secret|passwd|password|passphrase|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|encryption[_-]?key|_key|_pass|_pwd|_salt)[\w.-]{0,64}"
 # What follows a name: its closing quote, perhaps escaped (JSON inside a string), then : or =
-_KEY_END = r"(?:\\{0,3}[\"'])?\s{0,3}[:=]\s{0,3}"
-# A value: quoted, in escaped quotes, or bare. A comma belongs to a bare value unless a
-# space or a quote follows it.
-_VALUE = (r"(?:\"[^\"\n]+\"|'[^'\n]+'|\\{1,3}\"[^\"\n]+|\\{1,3}'[^'\n]+"
-          r"|(?:[^\s\"',;&]++|,(?=[^\s\"']))++)")
+_KEY_END = r"(?:\\{0,3}[\"'])?[ \t]{0,3}[:=][ \t]{0,3}"
+# A quoted value. Not one that both starts and ends like code between two strings (a blank,
+# a comma, a +): there the first quote closes one string and the second opens the next.
+_QUOTED = (r"\"(?![ \t,;)+.][^\"\n]*+(?<=[ \t,(+=])\")[^\"\n]++\""
+           r"|'(?![ \t,;)+.][^'\n]*+(?<=[ \t,(+=])')[^'\n]++'")
+# In escaped quotes: up to the closing ones, and without those only one word
+_ESCAPED = (r"\\{1,3}+\"(?:[^\"\n]*?(?=\\{1,3}+\")|[^\"'\\\s]++)"
+            r"|\\{1,3}+'(?:[^'\n]*?(?=\\{1,3}+')|[^\"'\\\s]++)")
+# A bare value. A comma belongs to it, unless what follows reads as the next argument or
+# entry: a quote, a bracket, name= or name:, a plain number, True, False or None.
+_BARE = (r"[^\s\"',;&]++(?:,{1,3}+"
+         r"(?![ \t\"'()\[\]{}*,]|[\w.-]{1,64}+[ \t]{0,3}+[=:]"
+         r"|(?:[\d.]{1,64}+|true|false|none|null)(?![^\s,;&\"'()\[\]{}]))"
+         r"[^\s\"',;&()\[\]{}]++)*+")
+_VALUE = rf"(?:{_QUOTED}|{_ESCAPED}|{_BARE})"
 # A password given to an option of a command
-_ARGUMENT = r"(?:\"[^\"\n]++\"|'[^'\n]++'|\\{1,3}+[\"'][^\"'\n]++|[^\s\"']++)"
-# Group 1 is the END line; a block that is cut off has none and runs to the end of the text.
-_PRIVATE_KEY = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:(-----END [A-Z ]*PRIVATE KEY-----)|\Z)", re.S)
+_ARGUMENT = rf"(?:{_QUOTED}|{_ESCAPED}|[^\s\"']++)"
 _REDACT = [
-    (_PRIVATE_KEY, "[redacted private key]"),
     # The password in a URL, up to the last @ before the host. A part after an @ is taken
     # for more of it only if it cannot be the start of a query.
     (re.compile(r"(\b[a-z][a-z0-9+.-]{0,30}://[^\s:/@]{0,200}:)[^\s@/]{1,500}+"
                 r"(?:@[^\s@/?#\"'<>`]{0,200}+(?=@)){0,8}(?=@)", re.I), r"\1[redacted]"),
-    (re.compile(r"\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1[redacted]"),
+    (re.compile(r"\b((?:bearer|basic)[ \t]++)[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1[redacted]"),
     # A JSON web token. Tried only at the start of a stretch of [\w-] that has a long
     # enough second part behind it, then at the eyJ within; what precedes eyJ is kept.
     (re.compile(r"(?<![\w-])(?=[\w-]*+\.[\w-]{8,}+\.)([\w-]*?)\beyJ[\w-]{8,}+\.[\w-]{8,}+\.[\w-]*+"),
@@ -164,41 +254,58 @@ _REDACT = [
                 r"|sk-[\w-]{16,}|hf_[A-Za-z0-9]{20,}|xox[a-z]-[\w-]{10,}|AIza[\w-]{30,})"), "[redacted]"),
     # NAME=value, NAME: value, "name": "value", --name value
     (re.compile(rf"(?<![\w.-])({_SECRET_NAME}{_KEY_END}){_VALUE}", re.I), r"\1[redacted]"),
-    # "pass" alone is also a word of test output ("12 pass: 3 fail"), so only PASS=value and
-    # "pass": value, not a counter or a flag, and on one line: an empty PASS= is common in
-    # scripts. The - is a removed line of a diff.
+    # "pass" alone is also a word of test output ("12 pass: 3 fail") and of code, so only
+    # PASS=value and "pass": value, and not a counter, a flag, $? or a call. The - is a
+    # removed line of a diff.
     (re.compile(r"(?<![\w.-])(-?+pass(?:[ \t]{0,3}=[ \t]{0,3}|\\{0,3}[\"'][ \t]{0,3}[:=][ \t]{0,3}))"
-                r"(?!(?:\d{1,4}+|true|false|none|null)(?![^\s\"',;&)}\]])|\$\(\()" + _VALUE, re.I),
+                r"(?!(?:\d{1,4}+|true|false|none|null)(?![^\s\"',;&)}\]])"
+                r"|[\"']?+\$(?:\(\(|\?)|[\w.]{1,64}+\()" + _VALUE, re.I),
      r"\1[redacted]"),
     # sshpass -p: only sshpass's own -p, not the port of the ssh it runs
-    (re.compile(r"(\bsshpass\s{1,3}+(?:(?:-[vh]|-P\s{0,3}+(?:\"[^\"\n]{0,100}+\"|'[^'\n]{0,100}+'"
-                r"|[^\s\"']{1,100}+))\s{1,3}+){0,3}-p\s{0,3}+)" + _ARGUMENT), r"\1[redacted]"),
-    (re.compile(rf"(\s--?{_SECRET_NAME}\s+)([^\s-]\S*)", re.I), r"\1[redacted]"),
+    (re.compile(r"(\bsshpass[ \t]{1,3}+(?:(?:-[vh]|-P[ \t]{0,3}+(?:\"[^\"\n]{0,100}+\"|'[^'\n]{0,100}+'"
+                r"|[^\s\"']{1,100}+))[ \t]{1,3}+){0,3}-p[ \t]{0,3}+)" + _ARGUMENT), r"\1[redacted]"),
+    # --name value, --name "two words"
+    (re.compile(rf"(\s--?{_SECRET_NAME}[ \t]++)(?:{_QUOTED}|{_ESCAPED}"
+                r"|(?![\"'\\](?:\s|$))[^\s-]\S*+)", re.I), r"\1[redacted]"),
 ]
 
 # curl -u and mysql -p. Other programs have these options too (docker -u, ssh -p), so they
-# count only after the program's name, within one piece of the text: up to the end of a line
-# (one continued with \ goes on), or a |, || or && between spaces.
-_PIECE_END = re.compile(r"((?<!\\)(?<!\\\r)\n| (?:\|\|?+|&&) )")
+# count only behind the program's name, within one piece of the text: up to the end of a
+# line, or a |, || or && between spaces. Not inside a quoted argument (a quote behind a
+# blank or =), and not at the end of a line continued with \.
+_PIECE_END = re.compile(r"(?<![^\s=])(?:'[^']{0,4000}+'|\"(?:[^\"\\]++|\\[\s\S]){0,4000}+\")"
+                        r"|\\\r?\n|\\[^\n]|(?P<end>\n| (?:\|\|?+|&&) )")
 _OPTIONS = [
     # -u user:password, also -sSu and --proxy-user; two numbers are docker's uid:gid
     (re.compile(r"\bcurl\b"),
-     re.compile(r"(\s(?:-[sSfkLvIin#]{0,8}+u(?:=|\s{0,3}+)|--(?:proxy-)?+user(?:=|\s{1,3}+))"
+     re.compile(r"(\s(?:-[sSfkLvIin#]{0,8}+u(?:=|[ \t]{0,3}+)|--(?:proxy-)?+user(?:=|[ \t]{1,3}+))"
                 r"(?![\"']?+\d{1,10}+:\d{1,10}+(?![^\s\"']))"
                 r"(?:\\{0,3}+(?P<quote>[\"'])[^:\"'/\n]{1,200}+:|[^\s:\"'/]{1,200}+:))"
-                r"(?(quote)(?:(?!(?P=quote))[^\n])++|" + _ARGUMENT + ")")),
-    # -ppassword, without a space; not a port mapping of a container named mysql, nor
-    # find's -print and its like
-    (re.compile(r"(?<![\w.])(?:mysql(?:dump|admin|import|show|check|slap|binlog|pump|_upgrade)?+"
-                r"|mariadb(?:-(?:dump|admin|import|show|check|slap|binlog|backup))?+|mariabackup)(?![\w.-])"),
+                r"(?(quote)(?:(?:(?!(?P=quote))[^\n])++(?=(?P=quote))|[^\s\"']++)|" + _ARGUMENT + ")")),
+    # -ppassword, without a space. mysql as a command, not as the end of a path (tar -C
+    # /var/lib/mysql -pxzf); nor a port mapping of a container of that name, nor find's
+    # -print and its like
+    (re.compile(r"(?:(?<![^\s\"'`(\[;|&=+\-])|(?<=bin/))"
+                r"(?:mysql(?:dump|admin|import|show|check|slap|binlog|pump|_upgrade)?+"
+                r"|mariadb(?:-(?:dump|admin|import|show|check|slap|binlog|backup))?+|mariabackup)(?![\w./-])"),
      re.compile(r"(\s-p)(?!\d{1,5}+:\d|\d{1,3}+\.\d|(?:rint[0f]?+|rune|erm|ath)(?![^\s\"']))" + _ARGUMENT)),
 ]
+
+
+def _pieces(text: str) -> list[str]:
+    """The pieces of `text` and, at the odd places, what ends each."""
+    pieces, last = [], 0
+    for m in _PIECE_END.finditer(text):
+        if m["end"]:
+            pieces += [text[last:m.start()], m["end"]]
+            last = m.end()
+    return [*pieces, text[last:]]
 
 
 def _redact_options(text: str) -> str:
     if not any(program.search(text) for program, _ in _OPTIONS):
         return text
-    pieces = _PIECE_END.split(text)  # what ends a piece is at the odd places
+    pieces = _pieces(text)
     for i in range(0, len(pieces), 2):
         for program, option in _OPTIONS:
             if found := program.search(pieces[i]):
@@ -208,24 +315,25 @@ def _redact_options(text: str) -> str:
 
 def redact(text) -> str:
     text = "" if text is None else str(text)
+    text = _mask_keys(text, lambda _: "[redacted private key]")
     for rx, to in _REDACT:
         text = rx.sub(to, text)
     return _redact_options(text)
 
 
 def mask_private_keys(original: str, modified: str) -> tuple[str, str]:
-    """Both sides of a diff with their private keys masked, line for line. Before diffing,
-    because a hunk can show lines of a key without the BEGIN line redact() knows it by. A
-    key that differs still shows as a change. One that is cut off is left to redact()."""
-    known = {m[0] for m in _PRIVATE_KEY.finditer(original)}
+    """Both sides of a diff with their key material masked, line for line. Before diffing,
+    because a hunk can show lines of a key without the BEGIN line they are known by. A
+    piece that differs still shows as a change."""
+    known = set()
 
-    def mask(m: re.Match) -> str:
-        if not m[1]:
-            return m[0]
-        mark = "[redacted private key]" if m[0] in known else "[redacted private key, changed]"
-        return "".join(mark + line[len(line.rstrip("\r\n")):] for line in m[0].splitlines(keepends=True))
+    def old(piece: str) -> str:
+        known.add(piece)
+        return "[redacted private key]"
 
-    return _PRIVATE_KEY.sub(mask, original), _PRIVATE_KEY.sub(mask, modified)
+    masked = _mask_keys(original, old)
+    return masked, _mask_keys(
+        modified, lambda piece: "[redacted private key]" if piece in known else "[redacted private key, changed]")
 
 
 # What starts every further line of a clipped text, so that nothing the agent or a tool
