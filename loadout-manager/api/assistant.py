@@ -988,7 +988,9 @@ _SPEC_PROPS = {
                                          "and an update without it keeps the stored entries. "
                                          "Do not copy back the names list_loadouts shows, "
                                          "which include the GPU overlaps. A list sent here "
-                                         "replaces the stored entries; [] removes them."},
+                                         "replaces the stored entries; [] removes them. No tool "
+                                         "shows the stored entries, so before you send a "
+                                         "list, tell the user it replaces any they had."},
     "accent": {"type": "string", "enum": ["cyan", "amber", "purple"]},
 }
 
