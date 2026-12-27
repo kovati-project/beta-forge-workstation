@@ -12,6 +12,7 @@ import base64
 import json
 import smtplib
 import ssl
+import sys
 import threading
 
 import httpx
@@ -733,6 +734,52 @@ def test_a_severity_floor_that_is_no_severity_does_not_silence_alerts(notify, mo
     monkeypatch.setenv("ALERT_NOTIFY_MIN_SEVERITY", "criticl")
     assert notify.mod.min_severity() == "warning"
     assert notify.mod.select_alerts(_payload(_alert()))
+
+
+@pytest.mark.parametrize("severity, floor, sent", [
+    ("page", "warning", True), ("page", "critical", True), ("error", "info", True),
+    ("CRITICAL", "critical", True), (" Warning \t", "warning", True),
+    (" INFO ", "warning", False), ("warning", "critical", False),
+    # no label, or an empty one, is a warning
+    (None, "warning", True), ("", "warning", True), ("  ", "warning", True), (None, "critical", False),
+])
+def test_which_severities_leave_the_box(notify, monkeypatch, severity, floor, sent):
+    monkeypatch.setenv("ALERT_NOTIFY_MIN_SEVERITY", floor)
+    alert = _alert()
+    if severity is None:
+        del alert["labels"]["severity"]
+    else:
+        alert["labels"]["severity"] = severity
+    assert bool(notify.mod.select_alerts(_payload(alert))) is sent
+
+
+@pytest.mark.parametrize("severities, priority, heads", [
+    (("warning", "page"), "5", ["warning", "page"]),
+    ((" Critical ",), "5", ["critical"]),
+    ((None,), "3", ["warning"]),
+])
+def test_an_unknown_severity_is_not_sent_at_low_priority(notify, monkeypatch, severities, priority, heads):
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", NTFY_URL)
+    alerts = [_alert(f"A{n}", severity) for n, severity in enumerate(severities)]
+    for alert in alerts:
+        if alert["labels"]["severity"] is None:
+            del alert["labels"]["severity"]
+    asyncio.run(notify.mod.deliver(_payload(*alerts)))
+    [request] = notify.net.requests
+    assert request.headers["priority"] == priority
+    text = request.content.decode()
+    assert [line.split()[1].rstrip(":") for line in text.splitlines() if line.startswith("FIRING")] == heads
+
+
+def test_history_and_the_live_list_read_the_severity_the_same_way(notify, stub_alertmanager, monkeypatch):
+    bare, loud = _alert("Bare"), _alert("Loud", " Page ")
+    del bare["labels"]["severity"]
+    notify.client.post("/api/alerts/webhook", json=_payload(bare, loud))
+    recorded = notify.client.get("/api/alerts/history").json()["alerts"]
+    assert {r["name"]: r["severity"] for r in recorded} == {"Bare": "warning", "Loud": "page"}
+    monkeypatch.setattr(sys.modules[__name__], "AM_ALERTS",
+                        [{"labels": alert["labels"]} for alert in (bare, loud)])
+    assert [a["severity"] for a in notify.client.get("/api/alerts").json()] == ["warning", "page"]
 
 
 def test_the_ways_to_say_yes_keep_resolved_alerts_on(notify, monkeypatch):

@@ -49,7 +49,10 @@ exception class and the HTTP/SMTP status code.
 
 What is sent: warning and critical alerts (`ALERT_NOTIFY_MIN_SEVERITY`, default
 `warning`; `info` such as GPUPressure stays in-app) and resolved notifications
-(`ALERT_NOTIFY_RESOLVED`, default `true`). Repeats follow the route settings in
+(`ALERT_NOTIFY_RESOLVED`, default `true`). The `severity` label is read without
+regard to case or surrounding spaces. A value other than `info`, `warning` or
+`critical` (for example `page`) counts as `critical`, so it is sent under any
+floor. An alert without the label counts as `warning`. Repeats follow the route settings in
 `alertmanager.yml` (`repeat_interval` 1 h critical GPU, 2 h other critical, 30 min
 other training alerts, 4 h default).
 

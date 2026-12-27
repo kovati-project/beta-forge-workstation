@@ -61,8 +61,8 @@ describe('alert history', () => {
   });
 
   it('colours severities the same in both tables, an unknown one gray', async () => {
-    const severities = ['critical', 'crit', 'warning', 'warn', 'info', 'page'];
-    const variants = ['red', 'red', 'amber', 'amber', 'cyan', 'gray'];
+    const severities = ['critical', 'crit', 'warning', 'warn', 'info', 'page', ' Critical '];
+    const variants = ['red', 'red', 'amber', 'amber', 'cyan', 'gray', 'red'];
     const { container } = await renderPage('/monitor/alerts', {
       overrides: {
         [ROUTE]: () => ({ alerts: severities.map((severity) => record({ id: severity, severity })) }),
