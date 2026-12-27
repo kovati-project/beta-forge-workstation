@@ -8,7 +8,8 @@
 #   RECREATE    `up` replaces it (expected for services this deploy changes)
 #   MISMATCH    it belongs to another compose project than the file declares;
 #               `up` would fail on container_name or start a duplicate
-#   NOT-IN-REPO no compose file defines the service any more
+#   NOT-IN-REPO no compose file defines the service any more, or it is another
+#               app's container that only shares a service name with ours
 #   disabled    an optional service the host opted out of (DISABLED_SERVICES)
 #               whose container is not in use (not running, restarting or
 #               paused): update.sh leaves it alone, so there is nothing to
@@ -53,9 +54,11 @@ SHOW_ALL=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --env-file) ENV_FILE="$2"; shift 2 ;;
+        --env-file)
+            [[ -n "${2:-}" ]] || { echo "--env-file needs a file: --env-file FILE" >&2; exit 2; }
+            ENV_FILE="$2"; shift 2 ;;
         --all)      SHOW_ALL=1; shift ;;
-        -h|--help)  sed -n '2,45p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '2,46p' "$0"; exit 0 ;;
         *)          echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -84,18 +87,24 @@ DISABLED_SERVICES_ENV_FILE="$ENV_FILE"
 # shellcheck source=lib/optional-services.sh
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # service_disabled, OPTIONAL_SERVICES
 
-# (project, service) -> compose file, service -> compose file (fallback), and
-# compose file -> declared project. Service keys repeat across files (both
-# compose.auth.yml and compose.storage.yml have a "postgres"), so a container
-# is matched by its project first.
-declare -A FILE_OF FILE_OF_PS PROJECT_OF
+# (project, service) -> compose file, compose file -> declared project, and for a
+# container of another project: (service, container_name) -> compose file, service
+# -> compose file (for <project>-<service>-N of our own projects). Service keys
+# repeat across files (both compose.auth.yml and compose.storage.yml have a
+# "postgres"), and other apps use them too, so a container is matched by its
+# project first and by its service only together with its name.
+declare -A FILE_OF FILE_OF_PS FILE_OF_NAMED PROJECT_OF OUR_PROJECT
 not_rendered=""
 for f in "$COMPOSE_DIR"/compose.*.yml; do
     b="$(basename "$f")"
     # compose's own error is dropped: it can quote values from the env file.
     if ! services="$(dc -f "$f" --profile '*' config --services 2>/dev/null)" ||
-       ! declared="$(dc -f "$f" config --format json 2>/dev/null \
-           | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))' 2>/dev/null)"; then
+       ! rendered="$(dc -f "$f" --profile '*' config --format json 2>/dev/null \
+           | python3 -c 'import json, sys
+conf = json.load(sys.stdin)
+print(conf.get("name", ""))
+for service, spec in conf.get("services", {}).items():
+    print(service, spec.get("container_name") or "")' 2>/dev/null)"; then
         printf 'NOT-CHECKED: docker/%s does not render, so its containers cannot be compared.\n' "$b"
         printf "  see why: docker compose --env-file %q -f %q --profile '*' config --quiet\n" "$ENV_FILE" "$f"
         printf '  (that error can quote values from the env file: do not paste it anywhere)\n\n'
@@ -103,7 +112,12 @@ for f in "$COMPOSE_DIR"/compose.*.yml; do
         bad=1
         continue
     fi
+    declared="${rendered%%$'\n'*}"
     PROJECT_OF[$b]="$declared"
+    [[ -z "$declared" ]] || OUR_PROJECT[$declared]=1
+    while read -r s cname; do   # the project's own line has no second field
+        [[ -z "$cname" ]] || FILE_OF_NAMED["$s/$cname"]="$b"
+    done <<<"$rendered"
     while read -r s; do
         [[ -z "$s" ]] && continue
         FILE_OF[$s]="$b"
@@ -129,9 +143,16 @@ while IFS='|' read -r name project service wd hash cstate; do
         printf '%-12s %-22s %-16s %s\n' NOT-CHECKED "$name" "$project" "($cstate) may belong to a file that does not render: $not_rendered"
         continue
     fi
-    [[ -n "$file" ]] || file="${FILE_OF[$service]:-}"
+    # A leftover of ours has a name one of our files creates. Matching the service
+    # alone would say to remove another app's `postgres` or `redis`.
+    [[ -n "$file" ]] || file="${FILE_OF_NAMED[$service/$name]:-}"
+    if [[ -z "$file" && -n "${OUR_PROJECT[$project]:-}" && "$name" =~ ^"$project-$service"-[0-9]+$ ]]; then
+        file="${FILE_OF[$service]:-}"
+    fi
     if [[ -z "$file" ]]; then
-        printf '%-12s %-22s %-16s %s\n' NOT-IN-REPO "$name" "$project" "($cstate) no compose file defines '$service'"
+        note="no compose file defines '$service'"
+        [[ -z "${FILE_OF[$service]:-}" ]] || note="not ours: no compose file creates a container of this name"
+        printf '%-12s %-22s %-16s %s\n' NOT-IN-REPO "$name" "$project" "($cstate) $note"
         continue
     fi
     # update.sh skips an opted-out service only when it is not in use: `docker ps`
@@ -147,7 +168,12 @@ while IFS='|' read -r name project service wd hash cstate; do
     fi
     declared="${PROJECT_OF[$file]:-}"
     if [[ -n "$declared" && "$declared" != "$project" ]]; then
-        printf '%-12s %-22s %-16s %s\n' MISMATCH "$name" "$project" "$file declares project '$declared'; remove this container before 'up'"
+        note="$file declares project '$declared'; remove this container before 'up'"
+        # A container_name alone does not say whose it is: another app may use the same.
+        if [[ -n "${FILE_OF_NAMED[$service/$name]:-}" ]]; then
+            note="takes the name our '$service' needs ($file, project '$declared'); look before 'up': if it is our leftover remove it, if it is another app's rename it"
+        fi
+        printf '%-12s %-22s %-16s %s\n' MISMATCH "$name" "$project" "$note"
         bad=1
         continue
     fi
