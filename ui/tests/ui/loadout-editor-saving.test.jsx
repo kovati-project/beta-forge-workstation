@@ -2,6 +2,7 @@
 // that fails after the user left the page is said in a notice.
 import { act, fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { loadouts } from '../../tools/mock-api/data.js';
 import { error } from '../../tools/mock-api/index.js';
 import { buttonState, renderPage, settle } from './helpers.jsx';
 import { notices } from './dialogHelpers.jsx';
@@ -128,5 +129,23 @@ describe('LoadoutEditor save still running when the page is left', () => {
     await finish();
     expect(notices()).toEqual([]);
     expect(con.unexpected()).toEqual([]);
+  });
+});
+
+// The server keeps the stored incompatible_with when it is not sent. Sent back from
+// a stale page it could restore an entry just removed from custom-profiles.yaml.
+describe('LoadoutEditor and incompatible_with', () => {
+  it('does not send it', async () => {
+    const listed = loadouts();
+    listed['my-coder-pair'].incompatible_with = ['idle', 'inference-4gpu'];
+    const { api } = await renderPage('/loadout', { overrides: { 'GET /loadouts': () => listed } });
+    await click(button('Edit'));
+    await settle(api);
+    await type('VRAM required (GiB)', '40');
+    await click(button('Save'));
+    await settle(api);
+    const [put] = api.callsTo('/loadouts/my-coder-pair', 'PUT');
+    expect(put.body.vram_required_gb).toBe(40);
+    expect(put.body).not.toHaveProperty('incompatible_with');
   });
 });

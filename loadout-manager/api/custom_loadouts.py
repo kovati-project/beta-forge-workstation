@@ -545,6 +545,12 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
         if too_deep(spec):      # before anything recurses into it
             raise LoadoutError([f"spec is {TOO_DEEP}"])
         clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}
+        # The editor does not send this field, so that entries written by hand
+        # survive: left out (or null) keeps the stored list, [] empties it.
+        stored = specs.get(name)
+        if op == "update" and "incompatible_with" not in clean and isinstance(stored, dict) \
+                and stored.get("incompatible_with") is not None:
+            clean["incompatible_with"] = stored["incompatible_with"]
         others = _others(specs, catalog, {name})
         profile, warnings = normalize(name, clean, builtins, catalog, others)
         specs[name] = clean

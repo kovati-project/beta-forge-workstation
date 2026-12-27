@@ -197,10 +197,13 @@ Update:
 - `output_dir: /workspace/outputs/my-run-001`
 - `num_epochs: 3`
 - `base_model`, only if you use a model other than `qwen2.5-14b`
+- `path` under `datasets`, only if your file is not `train.jsonl`. It names the file itself, as the container sees it: `/data/datasets/text/` is `/workspace/datasets/`. Do not put a bare file name under `data_files`; axolotl looks for it in its own working directory. If the log says `data_files must be either a string or list of strings`, there is no file at `path`.
 
 ### Activate the Loadout (Starts Training)
 
 Activating `training-lora-text` starts the `axolotl` container, which trains at once with the file in `configs/axolotl/` named by `AXOLOTL_CONFIG` (default `qlora_4gpu.yml`). Set `AXOLOTL_CONFIG=my_run.yml` in `docker/.env` (or in the UI settings) first.
+
+Every start reads the dataset files and prepares them anew, so a replaced `train.jsonl` is used; a `dataset_prepared_path` in a config is ignored. A resumed run reads the files as they are then.
 
 Stop first, then activate:
 
