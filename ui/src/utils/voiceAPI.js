@@ -42,7 +42,7 @@ export const voiceAPI = {
     return res.json();
   },
 
-  async synthesizeSpeech(text, voice = 'en_US-lessac-high') {
+  async synthesizeSpeech(text, voice) {
     const res = await fetch('/api/voice/synthesize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

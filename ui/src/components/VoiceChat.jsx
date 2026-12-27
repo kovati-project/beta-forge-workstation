@@ -20,7 +20,7 @@ export function VoiceChat() {
   const [isRecording, setIsRecording] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [voices, setVoices] = useState([]);
-  const [selectedVoice, setSelectedVoice] = useState('en_US-lessac-high');
+  const [pickedVoice, setPickedVoice] = useState(null);
   const [history, setHistory] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);     // of the last action
@@ -39,6 +39,11 @@ export function VoiceChat() {
   const mountedRef = useRef(true);
   const hadStatus = useRef(false);
   const voicesListed = useRef(false);
+
+  // The user's pick while the list has it, else the first listed: the API puts the
+  // configured voice (PIPER_VOICE) first. With no list none is sent, and the API
+  // uses the configured one.
+  const voice = voices.includes(pickedVoice) ? pickedVoice : voices[0];
 
   // Ends the Speak in progress: its audio stops and is released, its speakText()
   // returns at once (a paused audio never ends by itself), and a synthesis still
@@ -61,7 +66,8 @@ export function VoiceChat() {
   }, []);
 
   // The voice services' status, now and then every VOICE_STATUS_POLL_MS (the
-  // shared poll loop stops when the page is left). Piper lists the voices, once.
+  // shared poll loop stops when the page is left). Piper lists the voices once, and
+  // again after it was not ready: it may have come back with others.
   usePoll(async ({ active, signal }) => {
     let voiceStatus;
     try {
@@ -78,6 +84,7 @@ export function VoiceChat() {
     hadStatus.current = true;
     setStatus(voiceStatus);
     setStatusProblem(voiceProblems(voiceStatus) || null);
+    if (voiceStatus.piper !== 'ready') voicesListed.current = false;
     if (voiceStatus.piper !== 'ready' || voicesListed.current) return;
 
     try {
@@ -170,7 +177,7 @@ export function VoiceChat() {
 
     const run = async () => {
       try {
-        const audioBlob = await voiceAPI.synthesizeSpeech(text, selectedVoice);
+        const audioBlob = await voiceAPI.synthesizeSpeech(text, voice);
         if (!current()) return; // stopped meanwhile: this answer is not played
         speaking.playback = voiceAPI.playAudio(audioBlob);
         await speaking.playback.done;
@@ -254,15 +261,15 @@ export function VoiceChat() {
 
         <select
           aria-label="Voice"
-          value={selectedVoice}
-          onChange={(e) => setSelectedVoice(e.target.value)}
+          value={voice ?? ''}
+          onChange={(e) => setPickedVoice(e.target.value)}
           className="voice-select"
           disabled={status?.piper !== 'ready'}
         >
           {voices.length > 0 ? (
             voices.map(v => <option key={v} value={v}>{v.replace('en_US-', '')}</option>)
           ) : (
-            <option value="en_US-lessac-high">Default</option>
+            <option value="">Default</option>
           )}
         </select>
 
