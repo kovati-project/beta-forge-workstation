@@ -466,6 +466,58 @@ def test_new_folder_says_whether_cancel_removes_the_whole_folder(dl, before):
         assert (model / "README.md").read_text() == "mine"
 
 
+def _cancel_with_a_file_that_stays(dl, monkeypatch, on_cancel=lambda: None):
+    """A first download, cancelled, where ``config.json`` cannot be removed."""
+    real_unlink = hf_download.os.unlink
+
+    def unlink(path, *a, **kw):
+        if str(path).endswith("config.json"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_unlink(path, *a, **kw)
+
+    def cancel_midway(path, i):
+        if path == "model.safetensors" and i == 256:
+            monkeypatch.setattr(hf_download.os, "unlink", unlink)
+            on_cancel()
+            dl.client.post("/api/models/vllm/download/cancel")
+    dl.server.hook = cancel_midway
+    _start(dl)()
+    return dl.vllm / "qwen3"
+
+
+def test_a_folder_that_cannot_be_removed_is_left_marked_incomplete(dl, monkeypatch, caplog):
+    model = _cancel_with_a_file_that_stays(dl, monkeypatch)
+    s = _status(dl)
+    assert s["status"] == "cancelled" and s["leftover"] == "incomplete", s
+    # Only what could not be removed is left, and the marker is back.
+    assert sorted(p.name for p in model.iterdir()) == [dl.models.DOWNLOADING_MARKER, "config.json"]
+    local = _local(dl)
+    assert local["incomplete"] == ["qwen3"] and local["models"] == [] and local["not_ready"] == []
+    assert local["incomplete_downloads"][0]["repo_id"] == REPO          # Resume works
+    assert "could not be removed completely" in caplog.text and "Permission denied" in caplog.text
+    assert "could not be removed completely" in dl.activity.activity_log[0]["detail"]
+
+
+def test_a_leftover_that_cannot_be_marked_is_reported_as_unmarked(dl, monkeypatch):
+    def no_more_writes():
+        def denied(self, *a, **kw):
+            raise PermissionError(13, "Permission denied", str(self))
+        monkeypatch.setattr(dl.models.Path, "write_text", denied)
+    _cancel_with_a_file_that_stays(dl, monkeypatch, no_more_writes)
+    s = _status(dl)
+    assert s["status"] == "cancelled" and s["leftover"] == "unmarked", s
+
+
+def test_a_removed_folder_leaves_no_leftover_in_the_status(dl):
+    run = _start(dl)
+    dl.server.hook = lambda path, i: (
+        path == "model.safetensors" and i == 256
+        and dl.client.post("/api/models/vllm/download/cancel"))
+    run()
+    assert _status(dl)["status"] == "cancelled" and "leftover" not in _status(dl)
+    assert not (dl.vllm / "qwen3").exists()
+
+
 def test_cancel_without_a_download_is_refused(dl):
     r = dl.client.post("/api/models/vllm/download/cancel")
     assert r.status_code == 409, r.text
@@ -953,7 +1005,8 @@ def _entries(*paths):
     ("README.md", "m.imatrix", "imatrix.dat", "BF16/m-00001-of-00002.gguf"),
     ("config.json", "tokenizer.json", "tokenizer.model", "training_args.bin", "m.gguf"),
     ("adapter_config.json", "lora.gguf"),
-], ids=["bare", "with-config", "split-and-imatrix", "with-tokenizer", "gguf-adapter"])
+    ("README.md", "M-Q4.GGUF", "m-q8.Gguf"),
+], ids=["bare", "with-config", "split-and-imatrix", "with-tokenizer", "gguf-adapter", "capitals"])
 def test_list_files_refuses_a_repo_with_only_gguf_weights(monkeypatch, paths):
     _fake_hub(monkeypatch, _entries(*paths))
     with pytest.raises(hf_download.OnlyGguf, match="GGUF"):
@@ -962,6 +1015,7 @@ def test_list_files_refuses_a_repo_with_only_gguf_weights(monkeypatch, paths):
 
 @pytest.mark.parametrize("paths", [
     ("config.json", "model.safetensors", "m.gguf"),
+    ("config.json", "model.safetensors", "M-Q4.GGUF"),
     ("config.json", "pytorch_model.bin", "m.gguf"),
     ("adapter_config.json", "adapter_model.safetensors"),
     ("adapter_config.json", "adapter_model.safetensors", "adapter.gguf"),
@@ -971,12 +1025,12 @@ def test_list_files_refuses_a_repo_with_only_gguf_weights(monkeypatch, paths):
     ("params.json", "consolidated.safetensors", "tekken.json"),
     ("en_US-voice.onnx", "en_US-voice.onnx.json"),
     ("README.md",),
-], ids=["safetensors", "bin", "lora", "lora-and-gguf", "tokenizer", "diffusion", "single-file",
+], ids=["safetensors", "gguf-in-capitals", "bin", "lora", "lora-and-gguf", "tokenizer", "diffusion", "single-file",
         "mistral", "piper", "readme-only"])
 def test_list_files_takes_every_other_repo(monkeypatch, paths):
     _fake_hub(monkeypatch, _entries(*paths))
     assert [f.path for f in hf_download.list_files("o/m", None)] == [
-        p for p in paths if not p.endswith(".gguf")]
+        p for p in paths if not p.lower().endswith(".gguf")]
 
 
 def _gguf_repo(dl, monkeypatch):
@@ -1047,6 +1101,8 @@ def test_a_folder_without_weights_is_not_listed_as_ready(dl):
     assert [m["name"] for m in local["models"]] == ["diffusers", "ready"]
     assert [m["name"] for m in local["not_ready"]] == ["empty", "hand-copied", "left-behind"]
     assert all(m["reason"] == dl.models.NO_WEIGHTS for m in local["not_ready"])
+    # A copy by hand may still be running: said before the advice to remove it.
+    assert 0 < dl.models.NO_WEIGHTS.find("copy") < dl.models.NO_WEIGHTS.find("remove")
     assert local["incomplete"] == []
 
 

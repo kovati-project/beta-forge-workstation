@@ -1,6 +1,6 @@
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
-import { ACTIVE_DL, formatBytes } from '../../utils/models';
+import { ACTIVE_DL, KEPT_FILES, formatBytes } from '../../utils/models';
 
 function DownloadProgress({ s }) {
   const known = s.bytes_total != null;
@@ -47,14 +47,24 @@ function DownloadProgress({ s }) {
 // What the cancel removed (see cancelQuestion in utils/models.js).
 function cancelledText(s) {
   const cancelled = `Download of ${s.repo_id} cancelled`;
+  if (s.leftover) {
+    const rest = s.leftover === 'incomplete'
+      ? 'What is left is listed under Incomplete downloads, where you can delete it or resume the download.'
+      : 'What is left could not be marked as incomplete: check it on the workstation before you load it.';
+    return `${cancelled}, but the folder ${s.local_name} could not be deleted completely. ${rest} `
+      + 'The loadout-manager log says why.';
+  }
   if (s.new_folder === true) {
     return `${cancelled}; the folder ${s.local_name} was deleted with everything downloaded into it.`;
   }
   if (s.new_folder !== false) return `${cancelled}.`;
-  // Before the file list was in, nothing had been written into it (phase 'listing').
-  const resume = s.phase === 'downloading' ? ' You can resume it under Incomplete downloads.' : '';
+  // Before the file list is in (phase 'listing') this run has written nothing,
+  // but it may have been resuming a download.
+  const rest = s.phase === 'downloading'
+    ? `${KEPT_FILES} To complete it, press Resume under Incomplete downloads.`
+    : 'If it is listed under Incomplete downloads, press Resume there to complete it.';
   return `${cancelled}. The folder ${s.local_name} was there before, so it was kept; `
-    + `only partly downloaded files were removed.${resume}`;
+    + `only partly downloaded files were removed. ${rest}`;
 }
 
 // How a download ended, as shown and as announced; null for any other status.
@@ -75,6 +85,7 @@ export function DownloadAnnouncement({ dl }) {
 export function DownloadStatus({ dl }) {
   const { dlStatus, dlError, stale } = dl;
   const status = dlStatus?.status;
+  const cancelling = status === 'cancelling' || dl.cancelSent;
   return (
     <>
       {dlError && <div className="error-message" role="alert">{dlError}</div>}
@@ -85,8 +96,8 @@ export function DownloadStatus({ dl }) {
               {status === 'cancelling' ? 'Cancelling' : 'Downloading'}{' '}
               <strong>{dlStatus.repo_id}</strong> → {dlStatus.local_name}…
             </span>
-            <Btn size="sm" onClick={dl.cancel} busy={status === 'cancelling'}>
-              {status === 'cancelling' ? 'Cancelling…' : 'Cancel'}
+            <Btn size="sm" onClick={dl.cancel} busy={cancelling}>
+              {cancelling ? 'Cancelling…' : 'Cancel'}
             </Btn>
           </div>
           <DownloadProgress s={dlStatus} />

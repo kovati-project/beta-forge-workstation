@@ -23,6 +23,7 @@ export function useVllmDownload(onDone) {
   const [dlError, setDlError]   = useState(null);
   const [stale, setStale]       = useState(false);  // the last status poll failed
   const [starting, setStarting] = useState(false);
+  const [cancelSent, setCancelSent] = useState(false);  // confirmed, not yet answered
   const [ended, setEnded]       = useState(null);   // the status of a download seen to end here
   const startingRef = useRef(false);  // two clicks in one tick both see the old state
   const statusRef = useRef(null);     // the last status; null until the backend has answered
@@ -117,11 +118,12 @@ export function useVllmDownload(onDone) {
     const yes = await confirm(cancelQuestion(asked));
     askedRef.current = null;
     if (!yes) return;
-    // It may have ended since the last poll, and another one started.
-    await refresh();
-    if (!stillRunning(asked, statusRef.current)) return;
+    setCancelSent(true);              // busy at once, also while the status is read
     setDlError(null);
     try {
+      // It may have ended since the last poll, and another one started.
+      await refresh();
+      if (!stillRunning(asked, statusRef.current)) return;
       await cancelVllmDownload();
       // Not when the poll has already seen the end of it (#398).
       if (statusRef.current?.status === 'running') {
@@ -130,10 +132,15 @@ export function useVllmDownload(onDone) {
       }
     } catch (e) {
       setDlError(e.message);
+    } finally {
+      setCancelSent(false);
     }
   };
 
   const running = ACTIVE_DL.has(dlStatus?.status);
   // `busy`: no other download can be started.
-  return { dlStatus, dlError, stale, ended, start, cancel, running, starting, busy: running || starting };
+  return {
+    dlStatus, dlError, stale, ended, start, cancel, cancelSent, running, starting,
+    busy: running || starting,
+  };
 }

@@ -88,7 +88,8 @@ def _safe_repo_path(path: str) -> bool:
 
 
 def _ignored(path: str, patterns: Iterable[str]) -> bool:
-    return any(fnmatch.fnmatch(path, p) for p in patterns)
+    # In any case: model-Q4.GGUF is a GGUF file too.
+    return any(fnmatch.fnmatchcase(path.lower(), p.lower()) for p in patterns)
 
 
 def is_weights(path: str) -> bool:
@@ -112,7 +113,7 @@ def list_files(repo_id: str, token: Optional[str],
             continue
         path = entry.path
         if _ignored(path, ignore_patterns):
-            skipped_gguf = skipped_gguf or path.endswith(".gguf")
+            skipped_gguf = skipped_gguf or path.lower().endswith(".gguf")
             continue
         if not _safe_repo_path(path):
             raise DownloadError(f"The repo lists a file name that is not safe to write: {path!r}")

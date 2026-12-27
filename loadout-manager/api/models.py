@@ -543,8 +543,9 @@ def _lacks_weights(d: Path) -> bool:
 
 
 NO_WEIGHTS = ("No model weights that vLLM can load are in this folder (GGUF files are not "
-              "served here). Download the safetensors repo of the model under this name, or "
-              "remove the folder on the workstation")
+              "served here). If you are still copying the model in, wait until the copy has "
+              "finished and press Rescan. If not, download the safetensors repo of the model "
+              "under this name, or remove the folder on the workstation")
 
 
 def _scan_vllm_local() -> Dict:
@@ -742,6 +743,29 @@ async def delete_incomplete_download(name: str) -> Dict:
     return {"status": "deleted", "name": name}
 
 
+def _remove_cancelled(dest: Path, repo_id: str) -> Optional[str]:
+    """Remove the folder a cancelled download made; None when it is gone. What
+    cannot be removed is marked incomplete again, as the marker may be gone by
+    then: "incomplete", or "unmarked" when that fails too."""
+    errors: List[BaseException] = []
+    # onerror goes on to the next file, as ignore_errors did.
+    shutil.rmtree(dest, onerror=lambda _func, _path, exc_info: errors.append(exc_info[1]))
+    try:
+        os.lstat(dest)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        pass                    # cannot tell: not reported as deleted
+    logger.warning("Download of %s cancelled, but %s could not be removed completely: %s",
+                   repo_id, dest, errors[0] if errors else "no error was reported")
+    if not _is_partial(dest):
+        try:
+            (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
+        except OSError:
+            logger.exception("Cannot mark what is left in %s as incomplete", dest)
+    return "incomplete" if _is_partial(dest) else "unmarked"
+
+
 class DownloadRequest(BaseModel):
     repo_id: str = Field(max_length=limits.MAX_REPO_ID)
     local_name: str = Field(max_length=limits.MAX_FILE_NAME_BYTES)
@@ -884,10 +908,15 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             # and a directory this run created goes with them. A directory that
             # was there before keeps the marker, so it stays listed as incomplete.
             hf_download.remove_partials(dest)
+            left = None
             if created and not dest.is_symlink():
-                shutil.rmtree(dest, ignore_errors=True)
+                left = _remove_cancelled(dest, repo_id)
+            if left:
+                with _download_lock:
+                    _download_state["leftover"] = left
             _finish("cancelled")
-            log_event("model", f"download of {repo_id} cancelled")
+            log_event("model", f"download of {repo_id} cancelled"
+                      + ("; its folder could not be removed completely" if left else ""))
         except Exception as e:
             logger.exception("Download of %s failed", repo_id)
             if created and not listed and not dest.is_symlink():
@@ -1020,7 +1049,8 @@ async def vllm_download_status() -> Dict:
     """Return the current download state: ``status`` (running, cancelling,
     done, cancelled, error), byte and file totals with ``percent``, and per
     file ``bytes_done``. ``new_folder`` is true when this download made the
-    model's folder, which a cancel then removes. ``bytes_total``/``percent`` are null until the file
+    model's folder, which a cancel then removes; ``leftover`` is there when it
+    could not all be removed. ``bytes_total``/``percent`` are null until the file
     list is known. The state is in memory only; after a restart a cut-off
     download shows up in GET /models/vllm/local `incomplete` (its directory
     keeps the .downloading marker)."""

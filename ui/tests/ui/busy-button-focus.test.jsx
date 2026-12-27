@@ -259,6 +259,7 @@ describe('the button that started an action', () => {
     await settle(t.api, { held: 1 });
     expect(openDialog()).toBeNull();
     expect(t.sent()).toBe(1);
+    expectBusy(button);                 // before the backend has answered
 
     await t.release();
     expect(button.textContent).toBe('Cancelling…');

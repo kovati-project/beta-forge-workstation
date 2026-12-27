@@ -39,6 +39,12 @@ export function formatBytes(n) {
   return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
 }
 
+// What stays in a folder that was there before. True for an update of a model
+// (old and new files mixed) and for a resumed first download, which the status
+// does not tell apart.
+export const KEPT_FILES = 'Files already finished stay, and have replaced any old files of the same name, '
+  + 'so a model that was there before may not load until the download is completed.';
+
 // The question before a running download is cancelled, from its status.
 // `new_folder` says what the backend removes: the whole folder when this
 // download made it, else only the files that are not complete.
@@ -50,11 +56,12 @@ export function cancelQuestion({ repo_id: repo, local_name: name, new_folder: ne
     const soFar = done > 0 ? ` Downloaded so far: ${formatBytes(done)}.` : '';
     message = `This download made the folder, so ${whole}${soFar} It cannot be resumed afterwards.`;
   } else if (newFolder === false) {
-    message = `The folder ${name} was there before this download, so it is kept, with the files it had `
-      + `and the files already finished. ${partOnly} Once files are being downloaded into it, it is `
-      + 'listed under Incomplete downloads until a download of it finishes.';
+    message = `The folder ${name} was there before this download, so it is kept. ${partOnly} ${KEPT_FILES} `
+      + 'Once files are being downloaded into the folder, it is listed under Incomplete downloads: '
+      + 'press Resume there to complete it.';
   } else {
-    message = `If this download made the folder, ${whole} A folder that was there before is kept. ${partOnly}`;
+    message = `If this download made the folder, ${whole} A folder that was there before is kept. `
+      + `${partOnly} ${KEPT_FILES} Resume under Incomplete downloads completes it.`;
   }
   return {
     title: `Cancel the download of ${repo}?`,

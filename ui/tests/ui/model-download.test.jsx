@@ -1,10 +1,12 @@
 // #361: a Hugging Face download shows its progress (bytes, percent, files, the
 // file in flight) and can be cancelled from where it was started.
-import { act, fireEvent, within } from '@testing-library/react';
+import { act, fireEvent, renderHook, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { answer, openDialog } from './dialogHelpers.jsx';
 import { buttonState, fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
-import { reply } from '../../tools/mock-api/index.js';
+import { createMockApi, reply } from '../../tools/mock-api/index.js';
+import { DialogProvider } from '../../src/components/Dialogs';
+import { useVllmDownload } from '../../src/hooks/useVllmDownload';
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -94,6 +96,7 @@ describe('Resources > Models download progress and cancel (#361)', () => {
     });
     await answer(api, 'Cancel download');
     expect(within(container).getByRole('alert').textContent).toBe('No download is in progress');
+    expect(buttonState(within(container).getByRole('button', { name: 'Cancel' }))).toBe('ready');
   });
 });
 
@@ -142,7 +145,10 @@ describe('Resources > Models: Cancel asks before it deletes', () => {
     await t.ask();
     expect(message()).toMatch(/^The folder qwen3-8b was there before this download, so it is kept/);
     expect(message()).toMatch(/Only partly downloaded files are removed/);
-    expect(message()).toMatch(/listed under Incomplete downloads until a download of it finishes/);
+    // An update cancelled midway leaves old and new files together.
+    expect(message()).toContain('Files already finished stay, and have replaced any old files of the same name, '
+      + 'so a model that was there before may not load until the download is completed.');
+    expect(message()).toMatch(/press Resume there to complete it/);
     expect(message()).not.toMatch(/is deleted|so far/);
   });
 
@@ -151,6 +157,7 @@ describe('Resources > Models: Cancel asks before it deletes', () => {
     await t.ask();
     expect(message()).toMatch(/^If this download made the folder, the folder qwen3-8b is deleted/);
     expect(message()).toMatch(/A folder that was there before is kept/);
+    expect(message()).toMatch(/may not load until the download is completed\. Resume/);
   });
 
   it('Escape keeps downloading', async () => {
@@ -171,6 +178,36 @@ describe('Resources > Models: Cancel asks before it deletes', () => {
     await answer(t.api, 'Cancel download');
     expect(openDialog()).toBeNull();
     expect(t.sent()).toHaveLength(1);
+  });
+
+  it('shows Cancel as busy at once, also while the status is read again', async () => {
+    fakePollTimers();
+    let release;
+    let hold = false;
+    const server = backend(running);
+    server.overrides['GET /api/models/vllm/download/status'] = () => (
+      hold ? new Promise((r) => { release = r; }) : server.state.status);
+    const { container, api } = await renderPage('/resources', { overrides: server.overrides });
+    const button = within(container).getByRole('button', { name: 'Cancel' });
+    button.focus();
+    await act(async () => { fireEvent.click(button); });
+    await settle(api);
+    hold = true;
+    await act(async () => {
+      fireEvent.click(within(openDialog()).getByRole('button', { name: 'Cancel download' }));
+    });
+    await settle(api, { held: 1 });
+    expect(api.callsTo(CANCEL, 'POST')).toHaveLength(0);
+    expect(button.textContent).toBe('Cancelling…');
+    expect(buttonState(button)).toBe('busy');
+    expect(document.activeElement).toBe(button);
+    await act(async () => { fireEvent.click(button); });
+    expect(openDialog()).toBeNull();
+
+    hold = false;
+    await act(async () => { release(running); });
+    await settle(api);
+    expect(api.callsTo(CANCEL, 'POST')).toHaveLength(1);
   });
 
   it('can be asked again after Keep downloading', async () => {
@@ -223,9 +260,13 @@ describe('Resources > Models: Cancel asks before it deletes', () => {
 
   it('knows about the folder before the first status poll of its own download', async () => {
     fakePollTimers();
+    let release;
+    let hold = false;
     const server = backend({});
+    server.overrides['GET /api/models/vllm/download/status'] = () => (
+      hold ? new Promise((r) => { release = r; }) : server.state.status);
     server.overrides['POST /api/models/vllm/download'] = () => {
-      server.state.status = running;
+      hold = true;
       return { status: 'started', new_folder: true };
     };
     const { container, api } = await renderPage('/resources', { overrides: server.overrides });
@@ -235,13 +276,36 @@ describe('Resources > Models: Cancel asks before it deletes', () => {
       fireEvent.change(q.getByLabelText('Save as'), { target: { value: running.local_name } });
     });
     await act(async () => { fireEvent.click(q.getByRole('button', { name: 'Download' })); });
+    await settle(api, { held: 1 });
     await act(async () => { fireEvent.click(q.getByRole('button', { name: 'Cancel' })); });
-    await settle(api);
+    await settle(api, { held: 1 });
     expect(message()).toMatch(/^This download made the folder/);
-    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+    hold = false;
+    await act(async () => { release(running); });
     await settle(api);
     // The poll's answer is the same download: the question stays.
     expect(openDialog(TITLE)).toBeTruthy();
+  });
+});
+
+// The button ignores a second press while cancel() runs (BusyButton); the hook does
+// too, or the first question's "no" would forget the second one.
+describe('useVllmDownload: cancel() called again while its question is open', () => {
+  it('asks once, and still closes the question when the download ends', async () => {
+    fakePollTimers();
+    const server = backend(running);
+    const api = createMockApi({ overrides: server.overrides });
+    window.fetch = api.fetch;
+    globalThis.fetch = api.fetch;
+    const { result } = renderHook(() => useVllmDownload(), { wrapper: DialogProvider });
+    await settle(api);
+    await act(async () => { result.current.cancel(); result.current.cancel(); });
+    await settle(api);
+    expect(openDialog()).toBeTruthy();
+    server.state.status = { ...running, status: 'done', current_file: null };
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+    await settle(api);
+    expect(openDialog()).toBeNull();
   });
 });
 
@@ -252,10 +316,21 @@ describe('Resources > Models: what a cancelled download says it removed', () => 
     ['a new folder', {}, 'Download of Qwen/Qwen3-8B cancelled; the folder qwen3-8b was deleted with everything downloaded into it.'],
     ['a folder that was there', { new_folder: false },
       'Download of Qwen/Qwen3-8B cancelled. The folder qwen3-8b was there before, so it was kept; '
-      + 'only partly downloaded files were removed. You can resume it under Incomplete downloads.'],
+      + 'only partly downloaded files were removed. Files already finished stay, and have replaced any old files '
+      + 'of the same name, so a model that was there before may not load until the download is completed. '
+      + 'To complete it, press Resume under Incomplete downloads.'],
     ['a folder nothing was written to yet', { new_folder: false, phase: 'listing' },
       'Download of Qwen/Qwen3-8B cancelled. The folder qwen3-8b was there before, so it was kept; '
-      + 'only partly downloaded files were removed.'],
+      + 'only partly downloaded files were removed. If it is listed under Incomplete downloads, '
+      + 'press Resume there to complete it.'],
+    ['a new folder that could not be removed', { leftover: 'incomplete' },
+      'Download of Qwen/Qwen3-8B cancelled, but the folder qwen3-8b could not be deleted completely. '
+      + 'What is left is listed under Incomplete downloads, where you can delete it or resume the download. '
+      + 'The loadout-manager log says why.'],
+    ['a leftover that could not be marked', { leftover: 'unmarked' },
+      'Download of Qwen/Qwen3-8B cancelled, but the folder qwen3-8b could not be deleted completely. '
+      + 'What is left could not be marked as incomplete: check it on the workstation before you load it. '
+      + 'The loadout-manager log says why.'],
   ])('for %s', async (_, patch, text) => {
     const { overrides } = backend({ ...cancelled, ...patch });
     const { container } = await renderPage('/resources', { overrides });
