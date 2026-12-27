@@ -14,8 +14,10 @@
 #   LOADOUT_API         default http://localhost:8800
 #   LOADOUT_STATE_FILE  default /data/loadout-manager/state.json
 #   LOADOUT_API_KEY     optional; sent as a Bearer token on POSTs (needed when
-#                       LOADOUT_REQUIRE_AUTH is on). loadout_load_api_key reads
-#                       it from docker/.env when it is not in the environment.
+#                       LOADOUT_REQUIRE_AUTH or appliance mode is on) and on
+#                       GET /status (needed in appliance mode, KOVATI_OS_MODE).
+#                       loadout_load_api_key reads it from docker/.env when it is
+#                       not in the environment.
 #                       It is handed to curl on stdin, never on its command
 #                       line, where `ps` would show it to every local user.
 #
@@ -37,6 +39,7 @@ LOADOUT_SWITCHING="false"    # "true" while the manager is mid-switch
 LOADOUT_SOURCE=""            # "api", "state-file" or "" (neither readable)
 LOADOUT_LAST_SWITCHED=""     # time of the last successful activation, "" if none
 LOADOUT_LAST_STOPPED=""      # time of the last operator Stop, "" if none
+LOADOUT_API_EXIT=0           # curl's exit status of the last GET /status
 
 # _json_string <key>  (JSON on stdin) -> the string value as one line of terminal
 # output, or nothing for null. Escapes are decoded; a newline, tab or any other
@@ -89,8 +92,10 @@ loadout_read_state() {
     LOADOUT_SOURCE=""
     LOADOUT_LAST_SWITCHED=""
     LOADOUT_LAST_STOPPED=""
-    local body
-    if body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) && [[ -n "$body" ]]; then
+    local body rc=0
+    body=$(_loadout_curl 5 -sf "$LOADOUT_API/status" 2>/dev/null) || rc=$?
+    LOADOUT_API_EXIT=$rc
+    if (( rc == 0 )) && [[ -n "$body" ]]; then
         LOADOUT_SOURCE="api"
     elif [[ -r "$LOADOUT_STATE_FILE" ]]; then
         body=$(cat "$LOADOUT_STATE_FILE")
@@ -123,21 +128,41 @@ loadout_idle_wait() {
 
 # loadout_wait_idle: before the manager is restarted, wait for a running loadout switch
 # to end (#405). A restart kills its background `down`/`up`, leaves the GPU stacks half
-# switched and the manager reporting the old profile. GET /status needs no API key. A
-# manager that cannot be reached is not switching anything. Returns
+# switched and the manager reporting the old profile. GET /status needs no API key,
+# except in appliance mode: the key is loaded for that, and without a usable one a
+# switch cannot be seen, which is warned about and does not hold the restart up.
+# Once a switch has been seen, only the manager saying it is not switching ends the
+# wait: a slow or failed read says nothing, and state.json never records a switch.
+# With none seen, a manager that cannot be reached is not switching anything; one that
+# takes the call and does not answer in time (curl 28) is asked three times. The limit
+# is LOADOUT_IDLE_WAIT seconds, slept or elapsed, whichever comes first. Returns
 #   0  no switch is running
-#   1  still switching after LOADOUT_IDLE_WAIT seconds: do not restart it
+#   1  a switch is not known to have ended: do not restart it
 loadout_wait_idle() {
-    local waited=0
-    while loadout_read_state && [[ "$LOADOUT_SWITCHING" == "true" ]]; do
-        (( waited < LOADOUT_IDLE_WAIT )) || return 1
+    local waited=0 began=$SECONDS seen=0 slow=0
+    loadout_load_api_key
+    while :; do
+        loadout_read_state || true
+        if [[ "$LOADOUT_SWITCHING" == "true" ]]; then
+            seen=1
+        elif [[ "$LOADOUT_SOURCE" == "api" ]]; then
+            return 0
+        elif (( ! seen )); then
+            (( LOADOUT_API_EXIT != 22 )) || _loadout_warn_if_refused
+            (( LOADOUT_API_EXIT == 28 && ++slow < 3 )) || return 0
+            continue
+        fi
+        if (( waited >= LOADOUT_IDLE_WAIT || SECONDS - began >= LOADOUT_IDLE_WAIT )); then
+            [[ "$LOADOUT_SOURCE" == "api" ]] \
+                || echo "  The Loadout Manager stopped answering during a loadout switch, which is therefore not known to have ended." >&2
+            return 1
+        fi
         if (( waited % 30 == 0 )); then
             echo "  A loadout switch is in progress; waiting for it to finish before restarting loadout-manager (${waited}/${LOADOUT_IDLE_WAIT}s)..."
         fi
         sleep 5
         waited=$((waited + 5))
     done
-    return 0
 }
 
 # container_running <name>: is a container with exactly this name running?
@@ -180,21 +205,39 @@ compose_config_drifted() {
     [[ -n "$running" && -n "$want" && "$running" != "$want" ]]
 }
 
-# _loadout_post <max-time> <body-file> <url>: POST to the manager, answer body
-# to <body-file>, HTTP code on stdout; curl's exit status. LOADOUT_API_KEY, when
-# set, goes as "Authorization: Bearer" in a curl config read from stdin (-K -):
+# _loadout_curl <max-time> <curl argument>...: curl's exit status. LOADOUT_API_KEY,
+# when set, goes as "Authorization: Bearer" in a curl config read from stdin (-K -):
 # printf is a builtin, so the key is never in any process's argv (`ps`). Inside
 # the quoted config value, backslash and double quote are escaped.
-_loadout_post() {
-    local max_time="$1" body_file="$2" url="$3" key
+_loadout_curl() {
+    local max_time="$1" key
+    shift
     if [[ -z "${LOADOUT_API_KEY:-}" ]]; then
-        curl -sS --max-time "$max_time" -o "$body_file" -w '%{http_code}' -X POST "$url"
+        curl --max-time "$max_time" "$@"
         return
     fi
     key=${LOADOUT_API_KEY//\\/\\\\}
     key=${key//\"/\\\"}
     printf 'header = "Authorization: Bearer %s"\n' "$key" \
-        | curl -sS --max-time "$max_time" -o "$body_file" -w '%{http_code}' -X POST -K - "$url"
+        | curl --max-time "$max_time" -K - "$@"
+}
+
+# _loadout_warn_if_refused: after a GET /status that curl -f failed (exit 22), say
+# so when it was for want of a key the manager takes (401, 403).
+_loadout_warn_if_refused() {
+    local code why="no LOADOUT_API_KEY in the environment or docker/.env"
+    code=$(_loadout_curl 5 -s -o /dev/null -w '%{http_code}' "$LOADOUT_API/status" 2>/dev/null) || return 0
+    [[ "$code" == 401 || "$code" == 403 ]] || return 0
+    [[ -z "${LOADOUT_API_KEY:-}" ]] || why="it does not accept LOADOUT_API_KEY"
+    echo "  WARNING: the Loadout Manager refuses GET /status (HTTP $code; $why): a running loadout switch cannot be seen, so it is not waited for." >&2
+}
+
+# _loadout_post <max-time> <body-file> <url>: POST to the manager, answer body
+# to <body-file>, HTTP code on stdout; curl's exit status. The key goes along as
+# in _loadout_curl.
+_loadout_post() {
+    local max_time="$1" body_file="$2" url="$3"
+    _loadout_curl "$max_time" -sS -o "$body_file" -w '%{http_code}' -X POST "$url"
 }
 
 # loadout_activate <profile>: POST /activate/<profile>. The manager answers 409
@@ -258,7 +301,7 @@ _loadout_wait_stopped() {
     fi
     wait=$((10#$wait))
     while :; do
-        body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) || body=""
+        body=$(_loadout_curl 5 -sf "$LOADOUT_API/status" 2>/dev/null) || body=""
         if [[ -n "$body" ]] && ! printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
             err=$(printf '%s' "$body" | _json_string last_error)
             if [[ -n "$err" ]]; then
@@ -292,7 +335,7 @@ loadout_wait_switched() {
     fi
     deadline=$((SECONDS + 10#$wait))
     while :; do
-        body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) || body=""
+        body=$(_loadout_curl 5 -sf "$LOADOUT_API/status" 2>/dev/null) || body=""
         if [[ -n "$body" ]] && ! printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
             err=$(printf '%s' "$body" | _json_string last_error)
             [[ -z "$err" && "$(printf '%s' "$body" | _json_string active_profile)" == "$profile" ]] && return 0
