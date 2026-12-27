@@ -140,7 +140,7 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first; keeps the open / proprietary kernel module flavour unless `--open` / `--proprietary`, `--dry-run` prints the package), `model-add` / `model-remove` |
 | `setup-systemd-service.sh` | Install systemd units for auto-start, daily backup, and 6-hourly health check *(sudo)* |
 | `security-hardening-audit.sh` | Audit container privileges, SSH config, UFW, and secret exposure |
-| `deploy-ui.sh` | Build the React UI, then rebuild and restart the loadout-manager container (`--build-only`, `--docker-only`). Does not restart it while a loadout switch is running |
+| `deploy-ui.sh` | Build the React UI, then rebuild and restart the loadout-manager container (`--build-only`, `--docker-only`). Does not restart it while a loadout switch or other work a restart would cut off is running (an image update, a secret rotation, ...) |
 | `test-coding-agent.ps1` | From a Windows client: smoke test of the coding stack (model and context window, tool calls, autocomplete, embeddings, speed, OpenHands settings) |
 | `overseer.py` | Client of the OpenHands overseer API, from any machine (opt-in service, off by default; see `docs/runbooks/openhands-overseer.md`) |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |

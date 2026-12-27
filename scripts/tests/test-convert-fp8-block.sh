@@ -7,6 +7,9 @@
 # `docker run` line: no GPUs, no network, the models mount read-only for
 # --check, the directory names, the image and CPU limits. df and nproc are
 # stubs too (free space and core count); MODELS_DIR is a scratch directory.
+# The script runs from a copy of the repository's parts it needs, so that the
+# docker/.env it reads is the test's. test-fp8-convert.sh picks the image the
+# same way and is run here too, with python3 stubbed to have no torch.
 #
 # Usage: bash scripts/tests/test-convert-fp8-block.sh   (exit 0 = all passed)
 
@@ -14,10 +17,16 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-SCRIPT="$ROOT/scripts/convert-fp8-block.sh"
 WORK="$(mktemp -d)" || exit 1
 [[ -n "$WORK" && -d "$WORK" ]] || { echo "mktemp -d gave no directory" >&2; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
+COPY="$WORK/repo"
+mkdir -p "$COPY/scripts/tests" "$COPY/docker"
+cp -R "$ROOT/scripts/lib" "$COPY/scripts/"
+cp "$ROOT/scripts/convert-fp8-block.sh" "$COPY/scripts/"
+cp "$ROOT/scripts/tests/test-fp8-convert.sh" "$COPY/scripts/tests/"
+SCRIPT="$COPY/scripts/convert-fp8-block.sh"
+ENV_FILE="$COPY/docker/.env"
 
 PASSES=0
 FAILS=0
@@ -79,6 +88,11 @@ run() { # run [VAR=value ...] -- <args>: sets OUT and RC
     RC=$?
 }
 
+# the one default of ${VLLM_TAG:-...} in compose.inference.yml
+COMPOSE_TAG=$(sed -n 's|^ *image: vllm/vllm-openai:\${VLLM_TAG:-\([^}]*\)}$|\1|p' \
+    "$ROOT/docker/compose.inference.yml" | sort -u)
+check "compose.inference.yml has one default vLLM tag" eval '[[ -n $COMPOSE_TAG && $COMPOSE_TAG != *[[:space:]]* ]]'
+
 echo "convert-fp8-block.sh: usage"
 run -- --help
 check "--help exits 0"                       rc_is 0
@@ -102,8 +116,8 @@ check "with no network"                      arg_after --network none
 check "with no GPUs"                         bash -c '! grep -q -- "--gpus\|NVIDIA_VISIBLE_DEVICES\|--runtime" "$1"' _ "$ARGS"
 check "named after the source"               arg_after --name fp8-convert-qwen-bf16
 check "models mounted read-write"            has_arg "$MODELS:/models:rw"
-check "the converter mounted read-only"      has_arg "$ROOT/scripts/convert-fp8-block.py:/convert.py:ro"
-check "default image vllm/vllm-openai:v0.23.0" has_arg "vllm/vllm-openai:v0.23.0"
+check "the converter mounted read-only"      has_arg "$COPY/scripts/convert-fp8-block.py:/convert.py:ro"
+check "default image is compose's default"   has_arg "vllm/vllm-openai:$COMPOSE_TAG"
 check "runs under nice -n 10"                arg_after --entrypoint nice
 check "--src"                                arg_after --src /models/qwen-bf16
 check "--dst defaults to <src>-fp8"          arg_after --dst /models/qwen-bf16-fp8
@@ -137,6 +151,66 @@ check "VLLM_IMAGE wins"                      has_arg "registry.invalid/vllm:x"
 
 run -- Model+v2
 check "an odd source name is safe in the container name" arg_after --name fp8-convert-Model-v2
+
+echo "convert-fp8-block.sh: the image tag, as compose resolves VLLM_TAG"
+image_is() { has_arg "vllm/vllm-openai:$1"; }
+dotenv() { printf "$1" > "$ENV_FILE"; } # printf format
+run -- qwen-bf16
+check "no docker/.env: exit 0, no noise"     eval '[[ $RC -eq 0 ]] && lacks WARNING && lacks .env'
+dotenv 'VLLM_TAG=v1.0.0\nOTHER=x\nVLLM_TAG=v2.0.0\n'
+run -- qwen-bf16
+check "VLLM_TAG of docker/.env, last wins"   image_is v2.0.0
+run VLLM_TAG=v9.9.9 -- qwen-bf16
+check "the environment wins over docker/.env" image_is v9.9.9
+run VLLM_TAG= -- qwen-bf16
+check "an empty VLLM_TAG exported: the default, not docker/.env" image_is "$COMPOSE_TAG"
+run VLLM_IMAGE=registry.invalid/vllm:x VLLM_TAG=v9.9.9 -- qwen-bf16
+check "VLLM_IMAGE wins over both"            has_arg "registry.invalid/vllm:x"
+dotenv '\texport VLLM_TAG = "v3.0.0" # pinned\r\n'
+run -- qwen-bf16
+check "export, quotes, comment, CRLF"        image_is v3.0.0
+dotenv 'VLLM_TAG=v3.1.0   # pinned\n'
+run -- qwen-bf16
+check "unquoted with a trailing comment"     image_is v3.1.0
+dotenv 'BASE=v4.0.0\nVLLM_TAG=${BASE}\n'
+run -- qwen-bf16
+check "a reference is expanded"              image_is v4.0.0
+for empty in 'VLLM_TAG=\n' 'VLLM_TAG=""\n' 'VLLM_TAG=v1\nVLLM_TAG=\n' '# VLLM_TAG=v1\n'; do
+    dotenv "$empty"
+    run -- qwen-bf16
+    check "docker/.env '$empty': the default" image_is "$COMPOSE_TAG"
+done
+if [[ $EUID -ne 0 ]]; then
+    dotenv 'VLLM_TAG=v5.0.0\n'
+    chmod 000 "$ENV_FILE"
+    run -- qwen-bf16
+    check "unreadable docker/.env: still runs" rc_is 0
+    check "  with the default"               image_is "$COMPOSE_TAG"
+    check "  and says so"                    says "cannot read $ENV_FILE"
+    run VLLM_TAG=v9.9.9 -- qwen-bf16
+    check "  not when VLLM_TAG is exported"  lacks "cannot read"
+    chmod 600 "$ENV_FILE"
+fi
+
+echo "test-fp8-convert.sh: the image of its container"
+mkdir -p "$WORK/notorch"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/notorch/python3"
+chmod +x "$WORK/notorch/python3"
+SCRIPT="$COPY/scripts/tests/test-fp8-convert.sh"
+dotenv 'VLLM_TAG=v6.0.0\n'
+run PATH="$WORK/notorch:$BIN:$PATH" --
+check "VLLM_TAG of docker/.env"              image_is v6.0.0
+run PATH="$WORK/notorch:$BIN:$PATH" VLLM_TAG=v9.9.9 --
+check "the environment wins"                 image_is v9.9.9
+rm "$ENV_FILE"
+run PATH="$WORK/notorch:$BIN:$PATH" --
+check "no docker/.env: compose's default"    image_is "$COMPOSE_TAG"
+SCRIPT="$COPY/scripts/convert-fp8-block.sh"
+
+echo "fp8-block-conversion.md: the load test"
+RUNBOOK="$ROOT/docs/runbooks/fp8-block-conversion.md"
+check "starts the stack's image"             grep -qF '"$(vllm_image "$PWD")"' "$RUNBOOK"
+check "  and no fixed tag"                   eval '! grep -q "vllm/vllm-openai:v[0-9]" "$RUNBOOK"'
 
 echo "convert-fp8-block.sh: refusals"
 for bad in "a/b" "../qwen-bf16" ".hidden" "/abs"; do
@@ -178,7 +252,7 @@ check "docker failing: its status is the exit status" rc_is 125
 NODOCKER="$WORK/nodocker"
 mkdir -p "$NODOCKER"
 cp "$BIN/df" "$BIN/nproc" "$NODOCKER/"
-for t in bash awk du cut dirname env; do
+for t in bash awk du cut dirname env printenv; do
     p=$(command -v "$t") && printf '#!%s\nexec %q "$@"\n' "$(command -v sh)" "$p" > "$NODOCKER/$t"
 done
 chmod +x "$NODOCKER"/*

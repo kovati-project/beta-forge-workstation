@@ -200,3 +200,8 @@
     overflow-wrap: anywhere;
   }
 }
+
+/* A long file name without spaces wraps instead of overflowing. */
+.text-lora-dataset .error-message {
+  overflow-wrap: anywhere;
+}

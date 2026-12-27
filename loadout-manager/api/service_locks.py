@@ -52,7 +52,7 @@ database claims only its own container, which is never the one waiting.
 import asyncio
 import contextlib
 import logging
-from typing import Awaitable, Callable, Dict, Optional, Tuple
+from typing import Awaitable, Callable, Dict, List, Optional, Tuple
 
 
 from . import errors
@@ -71,6 +71,12 @@ def current(container: str) -> Optional[str]:
     """The action running on a container, or None."""
     held_by = _claims.get(container)
     return held_by[1] if held_by else None
+
+
+def actions() -> List[str]:
+    """The actions running now, one per claimed container. Safe from a worker
+    thread: list() takes the claims in one step."""
+    return [action for _, action in list(_claims.values())]
 
 
 def same_claim(one: str, other: str) -> bool:

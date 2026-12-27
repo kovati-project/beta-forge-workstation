@@ -283,3 +283,59 @@ def test_an_unreadable_transcription_does_not_count_as_a_working_model(api, upst
     api.client.post("/api/voice/transcribe", files={"file": ("clip.wav", WAV, "audio/wav")})
 
     assert not upstream.voice.worked()
+
+
+# ── what a real transcription and a loadout switch change ───────────────────
+
+def _upload(api, content=WAV):
+    return api.client.post("/api/voice/transcribe",
+                           files={"file": ("clip.wav", content, "audio/wav")})
+
+
+def _healthy(upstream):
+    upstream.routes[("GET", "http://whisper.test/health")] = httpx.Response(200)
+    upstream.routes[("GET", "http://piper.test/health")] = httpx.Response(200)
+    upstream.routes[("POST", "http://whisper.test/v1/audio/transcriptions")] = \
+        httpx.Response(200, json={"text": "hi"})
+
+
+def test_a_transcription_that_works_ends_a_remembered_fault(api, upstream):
+    _healthy(upstream)
+    upstream.voice.set_fault("load", "the model failed to load")
+    upstream.voice.set_fault("memory", "leaked memory")
+    assert api.client.get("/api/voice/status").status_code == 503
+
+    assert _upload(api).status_code == 200
+
+    assert api.client.get("/api/voice/status").json() == {"whisper": "ready", "piper": "ready"}
+
+
+def test_status_reports_leaked_memory_only_where_whisper_is_expected(api, upstream, lm):
+    _healthy(upstream)
+    upstream.voice.set_fault("memory", "leaked memory")
+    r = api.client.get("/api/voice/status")
+    assert r.status_code == 503
+    assert "leaked memory" in r.json()["detail"]["whisper"]
+
+    lm.state["active_profile"] = "inference-pair-b"
+    r = api.client.get("/api/voice/status")
+    assert r.status_code == 200 and r.json()["whisper"] == "unavailable", r.text
+
+
+def test_a_loadout_switch_in_progress_is_not_a_refusal(api, upstream, lm):
+    """The active loadout is about to change: whisper is tried, not ruled out."""
+    _healthy(upstream)
+    lm.state["active_profile"] = "inference-pair-b"
+    lm.state["switching"] = True
+    assert _upload(api).status_code == 200
+
+
+@pytest.mark.parametrize("path, url, send", [
+    ("/api/voice/transcribe", "http://whisper.test/v1/audio/transcriptions",
+     {"files": {"file": ("clip.wav", WAV, "audio/wav")}}),
+    ("/api/voice/synthesize", "http://piper.test/v1/audio/speech", {"json": {"text": "hi"}}),
+], ids=["transcribe", "synthesize"])
+def test_long_audio_is_given_more_time_than_a_health_check(api, upstream, path, url, send):
+    upstream.routes[("POST", url)] = httpx.Response(200, json={"text": "hi"})
+    assert api.client.post(path, **send).status_code == 200
+    assert upstream.seen[0].extensions["timeout"]["read"] >= 60

@@ -13,7 +13,8 @@
 # Env:
 #   MODELS_DIR       host model root            (default /data/models/vllm)
 #   REFERENCE        working FP8 model dir name (default qwen3.8-27b-fp8)
-#   VLLM_IMAGE       image providing torch      (default vllm/vllm-openai:${VLLM_TAG:-v0.23.0})
+#   VLLM_IMAGE       image providing torch      (default vllm/vllm-openai:VLLM_TAG)
+#   VLLM_TAG         tag for the default image  (else VLLM_TAG in docker/.env, else v0.23.0)
 #   CONVERT_THREADS  torch CPU threads          (default: half the cores)
 #   CONVERT_CPUS     docker --cpus limit        (default: same as threads)
 set -euo pipefail
@@ -25,7 +26,9 @@ usage() { awk 'NR>1 && !/^#/ {exit} NR>1 {sub(/^# ?/, ""); print}' "$0"; exit "$
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODELS_DIR="${MODELS_DIR:-/data/models/vllm}"
 REFERENCE="${REFERENCE:-qwen3.8-27b-fp8}"
-VLLM_IMAGE="${VLLM_IMAGE:-vllm/vllm-openai:${VLLM_TAG:-v0.23.0}}"
+# shellcheck source=lib/vllm-image.sh
+source "$REPO/scripts/lib/vllm-image.sh"   # vllm_image
+VLLM_IMAGE="${VLLM_IMAGE:-$(vllm_image "$REPO")}"
 THREADS="${CONVERT_THREADS:-$(( $(nproc) / 2 ))}"
 CPUS="${CONVERT_CPUS:-$THREADS}"
 

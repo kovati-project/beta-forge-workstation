@@ -39,7 +39,7 @@ TOOLS="$WORK/tools"
 TMP="$WORK/tmp"
 COPY="$WORK/repo"
 mkdir -p "$STUB" "$TOOLS" "$TMP" "$WORK/home" "$COPY/scripts"
-for t in bash sh env cat cp chmod rm ln ls mkdir mktemp dirname basename realpath sed grep head stat; do
+for t in bash sh env printenv cat cp chmod rm ln ls mkdir mktemp dirname basename realpath sed grep head stat; do
     ln -s "$(command -v "$t")" "$TOOLS/$t"
 done
 
@@ -152,7 +152,11 @@ check "the folder and what was written are readable by all" \
 check "the container has no network" logged "docker run --network none"
 check "...the models' parent is mounted" logged "mount $WORK/data/models:/d"
 check "...and the extras read-only" grep -q "^mount $TMP/.*:/extra:ro$" "$WORK/log"
-check "...the default image" logged "image vllm/vllm-openai:v0.23.0"
+# the one default of ${VLLM_TAG:-...} in compose.inference.yml
+COMPOSE_TAG=$(sed -n 's|^ *image: vllm/vllm-openai:\${VLLM_TAG:-\([^}]*\)}$|\1|p' \
+    "$REPO/docker/compose.inference.yml" | sort -u)
+check "...the default image is compose's default" grep -qx "image vllm/vllm-openai:$COMPOSE_TAG" "$WORK/log"
+check "...and nothing is said about a missing docker/.env" eval 'lacks WARNING && lacks docker/.env'
 check "the temporary folder is removed" tmp_is_empty
 check "says where it staged" says "Staged: $S/coder"
 check "...and how to upload" says "Upload: hf upload kovati-ai/coder $S/coder . --repo-type model"
@@ -170,6 +174,28 @@ run VLLM_TAG=v9
 check "VLLM_TAG picks the image tag" logged "image vllm/vllm-openai:v9"
 run IMAGE=local/img:1 VLLM_TAG=v9
 check "IMAGE wins" logged "image local/img:1"
+ENV_FILE="$COPY/docker/.env"
+mkdir -p "$COPY/docker"
+printf 'VLLM_TAG="v7" # pinned\n' > "$ENV_FILE"
+run
+check "VLLM_TAG of docker/.env picks the image tag" logged "image vllm/vllm-openai:v7"
+run VLLM_TAG=v9
+check "...the environment wins over it" logged "image vllm/vllm-openai:v9"
+run VLLM_TAG=
+check "...an empty one in the environment too: the default" logged "image vllm/vllm-openai:$COMPOSE_TAG"
+run IMAGE=local/img:1
+check "...IMAGE wins over it" logged "image local/img:1"
+printf 'VLLM_TAG=\n' > "$ENV_FILE"
+run
+check "an empty VLLM_TAG in docker/.env: the default" logged "image vllm/vllm-openai:$COMPOSE_TAG"
+if [ "$EUID" -ne 0 ]; then
+    printf 'VLLM_TAG=v7\n' > "$ENV_FILE"
+    chmod 000 "$ENV_FILE"
+    run
+    check "unreadable docker/.env: exit 0, the default" eval '[ "$RC" -eq 0 ] && logged "image vllm/vllm-openai:$COMPOSE_TAG"'
+    check "...and says so" says "cannot read $ENV_FILE"
+fi
+rm -f "$ENV_FILE"
 run STAGE_DIR="$WORK/data/models/out dir"
 check "STAGE_DIR with a space: exit 0" [ "$RC" -eq 0 ]
 check "...staged there" [ -f "$WORK/data/models/out dir/coder/README.md" ]

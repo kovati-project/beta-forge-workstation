@@ -268,7 +268,7 @@ def _record(alert: WebhookAlert, receiver: str, now: datetime) -> None:
         }
     rec.update(
         status="resolved" if alert.status == "resolved" else "firing",
-        severity=alert.labels.get("severity", "info"),
+        severity=notify.severity_of(alert.labels),
         component=alert.labels.get("component", ""),
         instance=alert.labels.get("instance", ""),
         summary=alert.annotations.get("summary", ""),
@@ -321,7 +321,7 @@ async def _fetch_alertmanager() -> Optional[List[Dict]]:
                 return [
                     {
                         "name": a.get("labels", {}).get("alertname", "unknown"),
-                        "severity": a.get("labels", {}).get("severity", "info"),
+                        "severity": notify.severity_of(a.get("labels", {})),
                         "summary": a.get("annotations", {}).get("summary", ""),
                         "description": _describe(a.get("labels", {}), a.get("annotations", {})),
                         "instance": a.get("labels", {}).get("instance", ""),

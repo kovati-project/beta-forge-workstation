@@ -10,6 +10,7 @@ Not proven here: that a real Alertmanager container reaches loadout-manager over
 the ai-workstation network (host check; see the PR).
 """
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -308,3 +309,97 @@ def test_alertmanager_sends_the_token_from_the_file_compose_writes():
     assert script.index(f"> {path}") < script.index("exec /bin/alertmanager")
     assert "--config.file=/etc/alertmanager/alertmanager.yml" in script
     assert "ALERTMANAGER_WEBHOOK_TOKEN=${ALERTMANAGER_WEBHOOK_TOKEN:-}" in svc["environment"]
+
+
+# ── age, order and what a record may lack ────────────────────────────────────
+
+def _ago(**delta):
+    return (datetime.now(timezone.utc) - timedelta(**delta)).isoformat().replace("+00:00", "Z")
+
+
+def _stored(name, status="firing", **over):
+    """A record as the history file holds it."""
+    rec = {"id": f"{name}:x", "name": name, "status": status, "severity": "warning",
+           "summary": "s", "description": "d", "instance": "i", "fired_at": _ago(days=1),
+           "last_seen": _ago(minutes=1), "resolved_at": None}
+    return {**rec, **over}
+
+
+def _write_history(alerts, *records):
+    alerts.mod.ALERT_HISTORY_PATH.write_text(json.dumps({"alerts": list(records)}))
+
+
+def _names(records):
+    return [r["name"] for r in records]
+
+
+def test_the_history_keeps_seven_days_counted_from_when_an_alert_ended(alerts):
+    _write_history(
+        alerts,
+        _stored("ended-inside", "resolved", resolved_at=_ago(days=6, hours=12)),
+        _stored("ended-before", "resolved", resolved_at=_ago(days=7, hours=12)),  # seen since
+        _stored("silent-inside", last_seen=_ago(days=6, hours=12)),
+        _stored("silent-before", last_seen=_ago(days=7, hours=12)),
+    )
+    assert sorted(_names(_history(alerts))) == ["ended-inside", "silent-inside"]
+
+
+def test_a_full_history_drops_what_was_seen_longest_ago(alerts, monkeypatch):
+    monkeypatch.setattr(alerts.mod, "HISTORY_MAX", 2)
+    _write_history(alerts, _stored("mid", last_seen=_ago(hours=2)),
+                   _stored("new", last_seen=_ago(hours=1)),
+                   _stored("old", last_seen=_ago(hours=3)))
+    assert sorted(_names(_history(alerts))) == ["mid", "new"]
+
+
+def test_a_stored_time_that_cannot_be_read_hides_no_alert(alerts):
+    _write_history(alerts, _stored("odd", last_seen="yesterday"))
+    assert _names(_history(alerts)) == ["odd"]
+    r = alerts.client.get("/api/alerts")
+    assert r.status_code == 200 and _names(r.json()) == ["odd"], r.text
+
+
+@pytest.mark.parametrize("field", ["id", "name", "status", "severity", "summary", "description",
+                                   "instance", "fired_at", "last_seen"])
+def test_a_stored_record_that_lacks_a_field_is_set_aside_not_served(alerts, field):
+    broken = _stored("broken")
+    del broken[field]
+    _write_history(alerts, _stored("whole"), broken)
+
+    assert _names(_history(alerts)) == ["whole"]
+    assert _names(alerts.client.get("/api/alerts").json()) == ["whole"]
+    assert any("damaged" in e["detail"] for e in alerts.activity.activity_log)
+
+
+def test_alerts_without_a_fingerprint_are_told_apart_by_their_labels(alerts):
+    def alert(labels):
+        return {**_alert("firing"), "fingerprint": "", "labels": labels}
+
+    alerts.client.post("/api/alerts/webhook", json=_payload("firing", [
+        alert({"alertname": "Disk", "disk": "a"}), alert({"alertname": "Disk", "disk": "b"})]))
+    alerts.client.post("/api/alerts/webhook", json=_payload("firing", [
+        alert({"disk": "a", "alertname": "Disk"})]))            # the same, another order
+
+    assert len(_history(alerts)) == 2
+
+
+def test_a_notification_with_unusable_times_is_still_recorded(alerts):
+    odd = {**_alert("resolved", ends="0001-01-01T00:00:00Z"), "startsAt": "not a time"}
+    r = alerts.client.post("/api/alerts/webhook", json=_payload("resolved", [odd]))
+    assert r.status_code == 200, r.text
+    [rec] = _history(alerts)
+    assert rec["status"] == "resolved" and rec["resolved_at"] and rec["duration"] == 0
+
+
+def test_the_history_is_saved_where_its_directory_does_not_exist_yet(alerts, monkeypatch, tmp_path):
+    path = tmp_path / "data" / "loadout-manager" / "alert-history.json"
+    monkeypatch.setattr(alerts.mod, "ALERT_HISTORY_PATH", path)
+    alerts.client.post("/api/alerts/webhook", json=_payload("firing", [_alert("firing")]))
+    assert _names(json.loads(path.read_text())["alerts"]) == ["GPUHighTemp"]
+
+
+def test_a_history_that_cannot_be_written_does_not_fail_the_webhook(alerts):
+    alerts.mod.ALERT_HISTORY_PATH.with_suffix(".tmp").mkdir()      # in the way of the write
+    r = alerts.client.post("/api/alerts/webhook", json=_payload("firing", [_alert("firing")]))
+    assert r.status_code == 200, r.text
+    assert _names(_history(alerts)) == ["GPUHighTemp"]
