@@ -376,6 +376,10 @@ The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
 manual: follow the steps in the run's `MANIFEST.txt`, stopping the affected services first.
 
+A run kept only on this machine is lost with it: the MinIO copy is on the same machine. Copy runs
+off the host yourself. If the machine is gone, follow
+[Restore onto a new machine](docs/runbooks/restore-new-machine.md).
+
 Delete (Settings → Backups) removes the local run, not its MinIO copy. It is refused, with the
 reason, while the run may still be in use, also when the nightly timer started it: as long as
 `backup.sh` is working on it (it holds a lock on the run directory until it ends, MinIO sync
