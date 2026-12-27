@@ -88,7 +88,7 @@ export const errorNotice = (doing, error) => {
 // An older server sends no `code`, so the text of the first two is matched too.
 // An update that lost the race for a lock says so as a line of its stream.
 export const isBusyRefusal = (error) => error.code === 'busy'
-  || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running|^ERROR: a profile switch is in progress;/.test(error.message);
+  || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running|^ERROR: a profile switch is in progress;|^ERROR: A secret rotation is in progress;/.test(error.message);
 
 // `text` with a period if it has no closing punctuation, so that another sentence
 // can follow it. Server messages often come without one. Closing quotes and
