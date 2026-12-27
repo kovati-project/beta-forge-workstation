@@ -18,6 +18,8 @@
 # Exit: 0 every phase in the range ran (and passed --validate), 1 bad arguments or
 #       pre-flight, a phase failed or failed validation, or a phase was skipped or
 #       not validated because its script is missing. Phase 14 has no validation script.
+#       What a phase noted as a failed step or as left for you to do is repeated in the
+#       summary (still 0). Not every warning is: read the phases' output too.
 
 set -euo pipefail
 
@@ -40,6 +42,7 @@ FAILED_PHASES=()
 SKIPPED_PHASES=()
 VALIDATION_FAILED=()
 NOT_VALIDATED=()
+PHASE_WARNINGS=()
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 # phase_number <option> <value>: the value as a decimal phase number. "08" is 8:
@@ -70,7 +73,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run)    DRY_RUN=true;    shift ;;
         --keep-going) KEEP_GOING=true; shift ;;
         --help|-h)
-            sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -174,6 +177,17 @@ if [[ "$DRY_RUN" == false ]]; then
     fi
 fi
 
+# Phase scripts note here what they carried on from (lib/phase-warnings.sh).
+if [[ "$DRY_RUN" == false ]]; then
+    if DEPLOY_WARNINGS_FILE=$(mktemp); then
+        trap 'rm -f "$DEPLOY_WARNINGS_FILE"' EXIT
+    else
+        warn "mktemp failed: the summary will not repeat the phases' warnings"
+        DEPLOY_WARNINGS_FILE=/dev/null
+    fi
+    export DEPLOY_WARNINGS_FILE
+fi
+
 # ── Main loop ─────────────────────────────────────────────────────────────────
 for entry in "${PHASES[@]}"; do
     IFS='|' read -r num name script notes <<< "$entry"
@@ -220,9 +234,11 @@ for entry in "${PHASES[@]}"; do
 
     # Execute deploy script
     START=$(date +%s)
+    : > "$DEPLOY_WARNINGS_FILE"
     if $SUDO_PREFIX bash "$REPO_ROOT/$script"; then
         ELAPSED=$(( $(date +%s) - START ))
         log "Phase $num complete (${ELAPSED}s)"
+        while read -r line; do PHASE_WARNINGS+=("Phase $num: $line"); done < "$DEPLOY_WARNINGS_FILE"
 
         # Run validation if requested and validate script exists
         if [[ "$VALIDATE" == true && -n "${VALIDATE_SCRIPTS[$num]:-}" ]]; then
@@ -268,7 +284,13 @@ echo -e "${BLUE}━━━ Deployment Summary ━━━${NC}"
 echo ""
 
 if [[ ${#FAILED_PHASES[@]} -eq 0 && ${#SKIPPED_PHASES[@]} -eq 0 && ${#VALIDATION_FAILED[@]} -eq 0 && ${#NOT_VALIDATED[@]} -eq 0 ]]; then
-    echo -e "${GREEN}✓ All phases completed successfully${NC}"
+    if [[ "${DEPLOY_WARNINGS_FILE:-}" == /dev/null ]]; then
+        echo -e "${YELLOW}⚠ All phases completed; their warnings were not collected, read the output above${NC}"
+    elif [[ ${#PHASE_WARNINGS[@]} -eq 0 ]]; then
+        echo -e "${GREEN}✓ All phases completed successfully${NC}"
+    else
+        echo -e "${YELLOW}⚠ All phases completed, some with warnings${NC}"
+    fi
 elif [[ ${#FAILED_PHASES[@]} -eq 0 ]]; then
     echo -e "${YELLOW}⚠ Completed, but some phases were skipped, failed validation or were not validated${NC}"
     [[ ${#SKIPPED_PHASES[@]} -gt 0 ]] && echo "  Skipped: ${SKIPPED_PHASES[*]}"
@@ -280,6 +302,10 @@ else
     done
     [[ ${#SKIPPED_PHASES[@]} -gt 0 ]] && echo "  Skipped: ${SKIPPED_PHASES[*]}"
     [[ ${#VALIDATION_FAILED[@]} -gt 0 ]] && echo "  Validation failed: phase ${VALIDATION_FAILED[*]}"
+fi
+if [[ ${#PHASE_WARNINGS[@]} -gt 0 ]]; then
+    warn "Warnings (see the phase's output above):"
+    printf '  %s\n' "${PHASE_WARNINGS[@]}"
 fi
 if [[ ${#SKIPPED_PHASES[@]} -gt 0 ]]; then
     err "Not deployed, deploy script missing: phase ${SKIPPED_PHASES[*]}. Restore the file (see git status) and run it with --phase."

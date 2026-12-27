@@ -179,6 +179,6 @@ ssh kasemo@10.10.10.2 "nvidia-smi dmon -s u -d 2"
 | Symptom | Check |
 |---------|-------|
 | Checkpoint not in model list | Confirm `.safetensors` exists in `/data/models/comfyui/checkpoints/`; restart container |
-| ComfyUI Manager missing after update | Re-run `deploy-phase04.sh` — it re-installs if not found |
+| ComfyUI Manager missing after update | Re-run `deploy-phase04.sh` while ComfyUI is running — it installs the Manager, or its Python packages, when they are missing |
 | FLUX.1 OOM | Confirm no other service holds GPU0 VRAM: `nvidia-smi` |
 | Rembg not at `:8190` | `docker logs rembg` — CPU-only service, should start quickly |

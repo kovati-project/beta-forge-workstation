@@ -243,9 +243,18 @@ if ! dpkg -l nvidia-container-toolkit &>/dev/null; then
   sudo chmod 0644 "$PARTIAL"   # mktemp makes it 0600, and apt reads it as _apt
   sudo mv -f "$PARTIAL" "$TOOLKIT_KEYRING"
   PARTIAL=""
-  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-    | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
-    | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list > /dev/null
+  # The same for the package list, which must name a repository: an answer without
+  # a "deb" line is no list. apt reads only *.list, so not the temporary file.
+  TOOLKIT_LIST=/etc/apt/sources.list.d/nvidia-container-toolkit.list
+  LIST=$(curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list) \
+    && [[ $'\n'$LIST == *$'\ndeb https://'* ]] \
+    || fail "Could not download the NVIDIA Container Toolkit package list. Run this again"
+  PARTIAL=$(sudo mktemp "$TOOLKIT_LIST.XXXXXX")
+  sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' <<< "$LIST" \
+    | sudo tee "$PARTIAL" > /dev/null
+  sudo chmod 0644 "$PARTIAL"
+  sudo mv -f "$PARTIAL" "$TOOLKIT_LIST"
+  PARTIAL=""
   sudo apt-get update -q
   sudo apt-get install -y -q nvidia-container-toolkit
   ok "nvidia-container-toolkit installed"

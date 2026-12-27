@@ -81,6 +81,8 @@ mkdir "$DATA/media/public"
 run
 check "keeps its owner"                          chowned "$TEMPLATES"
 check "and is warned about, owned by root"       warns media
+run DEPLOY_WARNINGS_FILE="$WORK/warnings"
+check "and noted for deploy-all.sh"              grep -qF "$DATA/media has files and is not owned by uid 1000" "$WORK/warnings"
 check "with the runbook entry named"             grep -qF 'Authentik cannot save uploads or read custom templates' <<<"$OUT"
 check "which the runbook has"                    grep -qF '**Authentik cannot save uploads or read custom templates:**' "$ROOT/docs/troubleshooting-runbook.md"
 : > "$DATA/custom-templates/.hidden"
