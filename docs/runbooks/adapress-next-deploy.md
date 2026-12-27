@@ -140,8 +140,7 @@ shows one:
 - #864 (four UIs only through Caddy): ports 3001, 8081, 8888 and 9001 also stop answering
   the LAN; add them to the client decision above and to the check in step 9, and try the
   sign-ins its upgrade note asks for before you start.
-- #824, then #861 (backup): a run without a MinIO copy exits 1 and the script restores the
-  `mc` alias itself (steps 3, 4, 13, 14); with #861, changing checkpoint files only warn.
+- #861 (backup): checkpoint files that change during the backup only warn (steps 3, 13, 14).
 - #760 (Caddy response headers): after step 6, try the apps listed in the PR in a browser.
 - #370 (Authentik upgrade): this deploy stays on 2025.2.4; run its upgrade script later, in
   a window of its own.
@@ -373,9 +372,9 @@ first command answers `Access settings are unavailable` (a 503:
 [`docker/.env` cannot be read](../security-api-access.md#when-dockerenv-cannot-be-read-503)).
 
 The MinIO line is needed: this step recreates MinIO, which drops the `mc` alias `local`
-that `backup.sh` copies runs into MinIO with. Without it a backup still exits 0 and only
-warns `MinIO alias 'local' is not configured`. `--check` restores the alias and creates
-nothing else; if it cannot log in yet, run it again after a minute. If it says `MISSING`,
+that `backup.sh` copies runs into MinIO with. The backup saves the alias again itself; if it
+cannot, or MinIO is stopped, or the `backups` bucket is missing, it exits 1 and its manifest
+lists `minio-sync` as FAILED. `--check` restores the alias and creates nothing else; if it cannot log in yet, run it again after a minute. If it says `MISSING`,
 running it without `--check` creates what is missing; `[DATA]` `[IRREVERSIBLE]` that
 includes a rule that deletes objects in the `outputs` bucket 90 days after they were
 written.
