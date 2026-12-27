@@ -246,6 +246,20 @@ check "docker is restarted"                        test "$(restarts)" = 1
 check "and it says why"                            announced "daemon.json was written since it started"
 check "docker has loaded the edit"                 loaded
 
+echo "deploy-phase02.sh: daemon.json is a link"
+# The time that counts is that of the file it points to.
+linked() {   # linked <settings>: as deployed, through a link older than Docker's start
+    deployed "$1"; mv "$CONF" "$ETC/real.json"; ln -s real.json "$CONF"
+    touch -h -d "@$(($(date +%s) - 2000))" "$CONF"
+}
+linked "$CTK"; WRITTEN=$(stat -L -c %Y "$CONF"); run_phase02
+check "nothing changed: not restarted"             test "$(restarts)" = 0
+check "the file keeps its own time"                test "$(stat -L -c %Y "$CONF")" = "$WRITTEN"
+check "it is still a link"                         test -L "$CONF"
+linked "$NO_LIMIT_CONF"; printf '%s' "$CTK" > "$ETC/real.json"; run_phase02
+check "edited by hand: restarted"                  test "$(restarts)" = 1
+check "docker has loaded the edit"                 loaded
+
 echo "deploy-phase02.sh: written in the second Docker started, or the one before"
 deployed "$CTK"; touch -d "@$(started)" "$CONF"; run_phase02
 check "the same second: restarted"                 test "$(restarts)" = 1

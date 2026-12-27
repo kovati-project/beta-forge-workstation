@@ -276,7 +276,7 @@ daemon_json_pending() {
   local started written
   started=$(sudo systemctl show docker --property=ExecMainStartTimestamp --value --timestamp=unix) || started=""
   started=${started#@}
-  written=$(sudo stat -c %Y "$DAEMON_JSON") || written=""
+  written=$(sudo stat -L -c %Y "$DAEMON_JSON") || written=""
   if [[ ! $started =~ ^[0-9]+$ || ! $written =~ ^[0-9]+$ ]]; then
     echo "cannot tell whether it has loaded $DAEMON_JSON"
   elif (( written >= started )); then
@@ -319,7 +319,7 @@ restart_docker() {   # restart_docker <why>
 # nothing. Then the file gets its old time back.
 CTK_OLD="" CTK_WRITTEN=""
 if sudo test -f "$DAEMON_JSON"; then
-  CTK_WRITTEN=$(sudo stat -c %Y "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
+  CTK_WRITTEN=$(sudo stat -L -c %Y "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
   CTK_OLD=$(sudo cat "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
 fi
 sudo nvidia-ctk runtime configure --runtime=docker
