@@ -123,7 +123,7 @@ describe('Text LoRA dataset check: large and unreadable files', () => {
     const read = vi.spyOn(Blob.prototype, 'text');
     const { container } = await check(
       fileOf('big.jsonl', `${row('one')}\n${row('two')}\n${row('x'.repeat(2 * MIB))}\n`));
-    expect(read.mock.contexts.map((blob) => blob.size)).toEqual([MIB]);
+    expect(read.mock.contexts.map((blob) => blob.size)).toEqual([MIB + 2]);
     read.mockRestore();
     expect(alert(container)).toMatch(/big.jsonl looks valid in its first 2 rows/);
     expect(rows(container)).toBe(2);
@@ -144,10 +144,40 @@ describe('Text LoRA dataset check: large and unreadable files', () => {
     expect(alert(container)).toMatch(/looks valid in its first row/);
   });
 
+  // One row of exactly `size` bytes.
+  const sized = (size) => row('x'.repeat(size - row('').length));
+
+  it('takes a file of exactly 1 MiB', async () => {
+    const file = fileOf('exact.jsonl', sized(MIB));
+    expect(file.size).toBe(MIB);
+    const { container } = await check(file);
+    expect(alert(container)).toMatch(/looks valid in its first row/);
+  });
+
+  it.each([['LF', '\n'], ['CRLF', '\r\n']])('counts a line that ends at the limit as complete (%s)', async (_, end) => {
+    const { container } = await check(fileOf('edge.jsonl', `${sized(MIB)}${end}${row('two')}${end}`));
+    expect(alert(container)).toMatch(/looks valid in its first row/);
+  });
+
+  it('does not call a blank start a long line', async () => {
+    const { container } = await check(fileOf('blank.jsonl', `${'\n'.repeat(MIB + 10)}${row('one')}\n`));
+    expect(alert(container)).toBe('The first 1 MiB of blank.jsonl is blank, so it cannot be checked.');
+  });
+
+  it('takes the message away when a new choice starts, so it is announced again', async () => {
+    const { api, container } = await check(BAD);
+    expect(alert(container)).toMatch(/missing required fields/);
+    const { file, resolve } = held('again.jsonl');
+    await choose(api, container, file);
+    expect(within(container).queryByRole('alert')).toBeNull();
+    await act(async () => { resolve(row('late')); });
+    expect(alert(container)).toMatch(/again.jsonl looks valid/);
+  });
+
   it('says that a first line longer than the part read cannot be checked', async () => {
     const { container } = await check(fileOf('wide.jsonl', row('x'.repeat(2 * MIB))));
     expect(alert(container))
-      .toBe('The first line of wide.jsonl is longer than 1 MiB, the most that is read here, so it cannot be checked.');
+      .toBe('The first row of wide.jsonl does not end within the first 1 MiB, the most that is read here, so it cannot be checked.');
     expect(rows(container)).toBe(0);
   });
 
@@ -216,6 +246,10 @@ describe('Text LoRA dataset check styles', () => {
     expect(field).toMatch(/clip-path\s*:\s*inset\(50%\)/);
     // The absolute field stays inside its label.
     expect(bodyOf('.upload-input')).toMatch(/position\s*:\s*relative/);
+  });
+
+  it('wraps a long file name in the message', () => {
+    expect(bodyOf('.text-lora-dataset .error-message')).toMatch(/overflow-wrap\s*:\s*anywhere/);
   });
 
   it('shows a focus ring on the label while the field has the focus', () => {

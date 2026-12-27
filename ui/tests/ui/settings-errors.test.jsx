@@ -155,13 +155,14 @@ describe('Settings > Configuration', () => {
     expect(buttonState(within(row()).getByRole('button', { name: 'Save' }))).toBe('ready');
   });
 
-  const failedSave = async (status, message) => {
-    const view = await edit(
-      { 'PATCH /api/config/WORKSTATION_HOST': () => error(status, message) },
-      'WORKSTATION_HOST', 'box.local');
+  const failedSave = async (status, message, {
+    shown = `Failed to save WORKSTATION_HOST: ${message}`,
+    handler = () => error(status, message),
+  } = {}) => {
+    const view = await edit({ 'PATCH /api/config/WORKSTATION_HOST': handler }, 'WORKSTATION_HOST', 'box.local');
     await click(view.api, within(view.row()).getByRole('button', { name: 'Save' }));
     const alert = () => within(section(view.container)).queryByRole('alert');
-    expect(alert().textContent).toBe(`Failed to save WORKSTATION_HOST: ${message}`);
+    expect(alert().textContent).toBe(shown);
     return { ...view, alert };
   };
   const leave = {
@@ -176,14 +177,36 @@ describe('Settings > Configuration', () => {
     expect(view.alert()).toBeNull();
   });
 
-  it.each([502, 504])('after a %i the message outlives Cancel and a new edit', async (status) => {
-    const view = await failedSave(status, 'WORKSTATION_HOST was saved to docker/.env but not applied');
+  const SAID = 'WORKSTATION_HOST was saved to docker/.env but not applied: x: error';
+  const unsure = (why) => `WORKSTATION_HOST may not have been saved: ${why}`;
+  it.each([
+    ['a 502 that says it saved', 502, SAID, { shown: SAID }],
+    ['another 502', 502, 'Bad gateway', { shown: unsure('Bad gateway') }],
+    ['a 500', 500, 'Internal Server Error', { shown: unsure('Internal Server Error') }],
+    ['a 504', 504, 'Gateway timeout', { shown: unsure('Gateway timeout') }],
+    ['no answer', undefined, 'Failed to fetch', {
+      shown: unsure('Failed to fetch'),
+      handler: () => Promise.reject(new TypeError('Failed to fetch')),
+    }],
+  ])('after %s the message outlives Cancel and a new edit', async (_, status, message, options) => {
+    const view = await failedSave(status, message, options);
     await act(async () => { leave.Cancel(view); });
     expect(view.alert()).not.toBeNull();
     await click(view.api, within(view.row()).getByRole('button', { name: 'Edit' }));
     expect(view.alert()).not.toBeNull();
     await act(async () => { leave.Escape(view); });
-    expect(view.alert().textContent).toMatch(/saved to docker/);
+    expect(view.alert().textContent).toBe(options.shown);
+  });
+
+  it.each(Object.keys(leave))('%s takes the busy refusal with the edit', async (how) => {
+    const view = await edit(
+      { 'PATCH /api/config/WORKSTATION_HOST': () => error(409, 'a profile switch is in progress', { code: 'busy' }) },
+      'WORKSTATION_HOST', 'box.local');
+    await click(view.api, within(view.row()).getByRole('button', { name: 'Save' }));
+    const banner = () => section(view.container).querySelector('.warning-banner')?.textContent ?? '';
+    expect(banner()).toMatch(/profile switch/);
+    await act(async () => { leave[how](view); });
+    expect(banner()).toBe('');
   });
 
   it('the "Saved" of one row is not cut short by the timer of the row before', async () => {

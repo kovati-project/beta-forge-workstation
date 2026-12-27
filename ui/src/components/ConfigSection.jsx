@@ -49,7 +49,10 @@ export function ConfigSection({ isAppliance }) {
 
   // A refused save's message goes with its edit. One about a save that may have
   // taken effect stays until the next save.
-  const dropRefusal = () => setError((e) => (e?.mayBeSaved ? e : null));
+  const dropRefusal = () => {
+    setError((e) => (e?.mayBeSaved ? e : null));
+    setBusy(null);
+  };
 
   function startEdit(entry) {
     setEditing(entry.key);
@@ -109,11 +112,15 @@ export function ConfigSection({ isAppliance }) {
         setBusy(refused);
         notifyIfGone(`${key} was not saved. ${refused}`, { kind: 'warning' });
       } else {
-        // 502: saved to docker/.env but not applied. That, a 504 or no answer
-        // at all leaves the value possibly written.
-        const mayBeSaved = !err.status || err.status === 502 || err.status === 504;
-        setError({ text: `Failed to save ${key}: ${err.message}`, mayBeSaved });
-        notifyIfGone(`Failed to save ${key}: ${err.message}`, { kind: 'error' });
+        // A 500, 502 or 504, or no answer at all, can come after docker/.env
+        // was written. The API's 502 for "saved but not applied" says so itself.
+        const mayBeSaved = !err.status || [500, 502, 504].includes(err.status);
+        const saidSaved = err.status === 502 && err.message.startsWith(`${key} was saved`);
+        const text = saidSaved ? err.message
+          : mayBeSaved ? `${key} may not have been saved: ${err.message}`
+            : `Failed to save ${key}: ${err.message}`;
+        setError({ text, mayBeSaved });
+        notifyIfGone(text, { kind: 'error' });
       }
     } finally {
       setSaving(null);

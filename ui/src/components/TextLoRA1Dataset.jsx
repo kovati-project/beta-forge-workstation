@@ -111,11 +111,15 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
 
     latestPreview.current += 1;
     const request = latestPreview.current;
+    // So that the same result for this choice is announced again.
+    setError(null);
     // Validate JSONL
     let text;
     let readFailure;
     try {
-      text = await file.slice(0, CHECK_BYTES).text();
+      // Two bytes more, for the line end (LF or CRLF) of a line that ends at
+      // the limit.
+      text = await file.slice(0, CHECK_BYTES + 2).text();
     } catch (err) {
       readFailure = `Could not read ${file.name}: ${err.message}`;
     }
@@ -129,7 +133,7 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
     }
     const parts = text.split('\n');
     // The last piece of a partly read file is cut off (maybe inside a character).
-    const cut = file.size > CHECK_BYTES;
+    const cut = file.size > CHECK_BYTES + 2;
     if (cut) parts.pop();
     const lines = parts.filter((l) => l.trim());
     
@@ -157,9 +161,9 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
       return;
     }
     if (lines.length === 0) {
-      setError(cut
-        ? `The first line of ${file.name} is longer than 1 MiB, the most that is read here, so it cannot be checked.`
-        : `${file.name} has no rows.`);
+      if (!cut) setError(`${file.name} has no rows.`);
+      else if (!text.trim()) setError(`The first 1 MiB of ${file.name} is blank, so it cannot be checked.`);
+      else setError(`The first row of ${file.name} does not end within the first 1 MiB, the most that is read here, so it cannot be checked.`);
       return;
     }
 
