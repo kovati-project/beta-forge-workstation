@@ -65,7 +65,7 @@ test('rotating all secrets rotates the rotatable ones and skips the rest', async
   assert.equal(body.total, 2);
   assert.deepEqual(body.skipped, [{ key: 'GF_ADMIN_PASSWORD', reason: 'Grafana applies this only on first start; change the password in Grafana (grafana cli admin reset-admin-password) instead.' }]);
   assert.deepEqual(body.services.map((s) => s.service), body.affects);
-  assert.deepEqual(body.affects, ['langfuse', 'mcp-fetch', 'mcp-code-exec', 'mcp-filesystem', 'mcp-browser', 'open-webui']);
+  assert.deepEqual(body.affects, ['langfuse', 'mcp-fetch', 'mcp-code-exec', 'mcp-filesystem', 'mcp-browser']);
 });
 
 test('a rollback answers for a service with a previous image, else the API\'s refusal', async () => {

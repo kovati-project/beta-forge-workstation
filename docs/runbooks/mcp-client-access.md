@@ -67,7 +67,8 @@ Before you use it:
   in a URL: the two web servers refuse private addresses, not public ones. Do not
   switch on both kinds in one chat unless you accept that.
 - **The token is stored in Open WebUI's database**, so it is in the backups of that
-  volume too. After rotating a token, edit its connection.
+  volume too. After rotating a token, edit its connection. The `open-webui`
+  container is not given the MCP tokens of `docker/.env`.
 
 ### Remove the old MCP pipe
 
@@ -114,14 +115,6 @@ separated once that is switched off. `init-secrets.sh` writes
    docker compose -f docker/compose.agentic.yml --profile code-exec up -d mcp-code-exec
    ```
 
-   Open WebUI holds the tokens it was created with. If this host runs it, recreate
-   it too, so that it has the own token of each server (nothing happens if its
-   settings are already current):
-
-   ```bash
-   docker compose -f docker/compose.webui.yml up -d --no-deps open-webui
-   ```
-
 Setting it back to `1` (or removing the line) and recreating restores the old
 behaviour. `true`, `yes`, `on` and an empty value count as `1`; any other value
 counts as `0`.
@@ -133,10 +126,10 @@ Loadout Manager reports HTTP 401 for it.
 ## Rotating
 
 Rotate one server's token from the secrets page (or
-`POST /api/secrets/MCP_FETCH_TOKEN/rotate`): that server and Open WebUI are
-recreated. Rotating `MCP_AUTH_TOKEN` recreates all four and Open WebUI. Loadout
-Manager reads the tokens from `docker/.env` on each probe. External clients must
-be updated by hand.
+`POST /api/secrets/MCP_FETCH_TOKEN/rotate`): that server is recreated. Rotating
+`MCP_AUTH_TOKEN` recreates all four. Loadout Manager reads the tokens from
+`docker/.env` on each probe. Every other client must be updated by hand, a
+connection in Open WebUI included.
 
 ## Clients to re-point
 

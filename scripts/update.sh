@@ -54,6 +54,7 @@
 # Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
 # (init-secrets.sh --ensure-mcp-token; the MCP servers restart-loop without it,
 # #174). If that fails, compose.agentic.yml and compose.webui.yml are skipped
+# (a docker/.env it cannot be added to may be missing or unreadable for both)
 # and the run exits non-zero.
 #
 # While a write of docker/.env is unfinished (a docker/.env.bak-write-* that differs from
@@ -520,11 +521,12 @@ ensure_advice() {
 }
 
 # ── 4b. Pre-flight: MCP_AUTH_TOKEN (#174) ────────────────────────────────────
-# The MCP servers (compose.agentic.yml) refuse to start without it and open-webui
-# (compose.webui.yml) sends it, so a docker/.env that predates it gets one added
-# (idempotent; nothing else changes and an existing token is never rotated).
-# If that is not possible, those two stacks are NOT recreated below (they would
-# restart-loop); everything else still updates and the run exits non-zero.
+# The MCP servers (compose.agentic.yml) refuse to start without it, so a
+# docker/.env that predates it gets one added (idempotent; nothing else changes and
+# an existing token is never rotated). If that is not possible, compose.agentic.yml
+# is NOT recreated below (the servers would restart-loop), and neither is
+# compose.webui.yml (docker/.env may be missing or unreadable, and Open WebUI takes
+# its secret key from it); everything else still updates and the run exits non-zero.
 MCP_TOKEN_OK=true
 mcp_rc=0
 ensure_mcp_token || mcp_rc=$?

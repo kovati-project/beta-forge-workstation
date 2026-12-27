@@ -552,7 +552,7 @@ ensure_mcp_token() {
         env_append "MCP_AUTH_TOKEN=${token}" || return 1
     fi
     log "MCP_AUTH_TOKEN generated and written to $ENV_FILE"
-    warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml), open-webui (compose.webui.yml)"
+    warn "Recreate the consumers so they pick it up: mcp-filesystem, mcp-browser, mcp-fetch, mcp-code-exec (compose.agentic.yml)"
 }
 
 # Add each NAME that is missing or empty as a new 64-hex value (HEX_KEY_BYTES=n for
@@ -1065,7 +1065,8 @@ DIFY_REDIS_PASSWORD=$(gen64)
 # Asked by Dify before its first-admin setup (#329); Dify accepts at most 30 characters
 DIFY_INIT_PASSWORD=$(gen30)
 # Bearer tokens for the MCP servers (#138, #164), one per server (#215), sent by
-# loadout-manager and Open WebUI; MCP_AUTH_TOKEN is the fallback for an unset one.
+# loadout-manager (in Open WebUI, type a server's token into its connection);
+# MCP_AUTH_TOKEN is the fallback for an unset one.
 # `--ensure-mcp-token` adds them to an existing docker/.env.
 MCP_AUTH_TOKEN=$(gen64)
 MCP_FILESYSTEM_TOKEN=$(gen64)
