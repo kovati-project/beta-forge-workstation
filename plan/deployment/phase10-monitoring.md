@@ -1,6 +1,6 @@
 # Phase 10 — Monitoring & Observability
 
-**Services:** Prometheus (`:9091`), Alertmanager (`:9093`), Grafana (`:3001`), DCGM Exporter (`:9400`), Node Exporter (`:9100`), cAdvisor (`:8989`); all but Grafana are loopback only. Node Exporter runs in the host network and listens on `127.0.0.1:9100` and on the Docker bridge gateway (`NODE_EXPORTER_DOCKER_GATEWAY`), where Prometheus reaches it as `host.docker.internal:9100`  
+**Services:** Prometheus (`:9091`), Alertmanager (`:9093`), Grafana (`:3001`), DCGM Exporter (`:9400`), Node Exporter (`:9100`), cAdvisor (`:8989`); all are loopback only except Node Exporter, which runs in the host network and listens on `127.0.0.1:9100` and on the Docker bridge gateway (`NODE_EXPORTER_DOCKER_GATEWAY`), where Prometheus reaches it as `host.docker.internal:9100`  
 **Compose file:** `docker/compose.monitoring.yml`  
 **Scripts:** `deploy-phase10.sh`, `validate-phase10.sh`
 
@@ -61,7 +61,7 @@ ssh kasemo@10.10.10.2 "curl -sf http://localhost:8989/api/v1.3/machine | python3
 
 ## Step 4 — Log Into Grafana
 
-Open `https://ai.local/grafana/` in a browser (port 3001 redirects there).
+Open `https://ai.local/grafana/` in a browser (on the workstation itself, port 3001 redirects there).
 
 Login: `admin` / `GF_ADMIN_PASSWORD`
 

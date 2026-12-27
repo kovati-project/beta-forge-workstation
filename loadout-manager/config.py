@@ -36,6 +36,9 @@ SERVICE_MAP = {
     "mcp-browser": "mcp-browser",
     "mcp-code-exec": "mcp-code-exec",
     "mcp-fetch": "mcp-fetch",
+    # In front of and behind mcp-browser and mcp-fetch (#68).
+    "mcp-relay": "mcp-relay",
+    "mcp-egress": "mcp-egress",
     "qdrant": "qdrant",
     "minio": "minio",
     "postgres": "postgres",
@@ -75,6 +78,7 @@ SERVICE_MAP = {
 }
 
 _DIFY = "one container of Dify; starting or stopping it alone leaves Dify half up"
+_MCP_GATEWAY = "mcp-browser and mcp-fetch cannot be reached or load pages without it"
 _MONITORING = "monitoring and alerting depend on it"
 _SIGN_IN = "part of the sign-in every app is behind"
 
@@ -84,6 +88,8 @@ _SIGN_IN = "part of the sign-in every app is behind"
 # skip its database and init containers.
 LOG_ONLY_SERVICES: Dict[str, str] = {
     **{name: _DIFY for name in SERVICE_MAP if name.startswith("dify-")},
+    "mcp-relay": _MCP_GATEWAY,
+    "mcp-egress": _MCP_GATEWAY,
     "alertmanager": _MONITORING,
     "dcgm-exporter": _MONITORING,
     "node-exporter": _MONITORING,
@@ -134,6 +140,8 @@ PORT_MAP = {
     "mcp-browser": 3101,
     "mcp-code-exec": 3102,
     "mcp-fetch": 3103,
+    "mcp-relay": None,     # answers as mcp-browser:3101 and mcp-fetch:3103
+    "mcp-egress": None,
     "qdrant": 6333,
     "minio": 9000,
     "postgres": 5432,
@@ -190,6 +198,8 @@ COMPOSE_FILES = {
     "mcp-browser":    "compose.agentic.yml",
     "mcp-code-exec":  "compose.agentic.yml",
     "mcp-fetch":      "compose.agentic.yml",
+    "mcp-relay":      "compose.agentic.yml",
+    "mcp-egress":     "compose.agentic.yml",
     "qdrant":      "compose.storage.yml",
     "minio":       "compose.storage.yml",
     "postgres":    "compose.storage.yml",

@@ -131,7 +131,7 @@ STUBEOF
 chmod +x "$STUB/curl" "$STUB/docker" "$STUB/nvidia-smi" "$STUB/systemctl"
 
 # Containers the always-on checks look at.
-ALWAYS_ON="authentik-postgres authentik-redis dcgm-exporter mcp-filesystem mcp-fetch"
+ALWAYS_ON="authentik-postgres authentik-redis dcgm-exporter mcp-filesystem mcp-fetch mcp-relay mcp-egress"
 HUIHUI_RUN="$ALWAYS_ON vllm-huihui-fp8 vllm-huihui-coder-fp8 vllm-embed"
 HUIHUI_JSON='{"active_profile":"inference-huihui-fp8-dual","switching":false,"running_services":["vllm-huihui-fp8","vllm-huihui-coder-fp8","vllm-embed"],"last_error":null}'
 
@@ -316,6 +316,13 @@ check "only mcp-fetch disabled: mcp-filesystem is still required" test "$rc" -ne
 run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-filesystem mcp-fetch"
 rc=$?
 check "disabled but running: still shown as checked" bash -c '[ "$1" -eq 0 ] && ! grep -q "(disabled)" "$2"' _ "$rc" "$WORK/out"
+# mcp-fetch and mcp-browser are of no use without the two around them (#68)
+run_hc STUB_RUNNING="${HUIHUI_RUN/ mcp-relay/}" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "mcp-fetch without mcp-relay: exit non-zero" test "$rc" -ne 0
+run_hc STUB_RUNNING="$NO_MCP mcp-filesystem" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-fetch"
+rc=$?
+check "neither fetch nor browser runs: the two are not required" test "$rc" -eq 0
 
 # A service of the loadout that was opted out after it started is only required
 # while it runs.

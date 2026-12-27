@@ -101,14 +101,11 @@ def test_node_exporter_listens_on_loopback_and_the_docker_gateway_only():
     assert "`127.0.0.1:9100`" in PHASE10 and "NODE_EXPORTER_DOCKER_GATEWAY" in PHASE10
 
 
-def test_only_grafana_is_published_beyond_loopback():
+def test_no_monitoring_port_is_published_beyond_loopback():
     for name, svc in _services("compose.monitoring.yml").items():
         for entry in svc.get("ports") or []:
-            if name == "grafana":
-                assert entry == "3001:3000"
-            else:
-                assert entry.startswith("127.0.0.1:"), (name, entry)
-    assert "all but Grafana are loopback only" in PHASE10
+            assert entry.startswith("127.0.0.1:"), (name, entry)
+    assert "all are loopback only except Node Exporter" in PHASE10
 
 
 def test_deploy_phase10_starts_the_six_services_the_page_names():

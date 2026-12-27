@@ -150,6 +150,8 @@ const SERVICE_ROWS = {
   'whisper-stt': ['running', 9099, 'fedirz/faster-whisper-server:0.5.0-cuda', 3600, 'compose.inference.yml', ['2']],
   'piper-tts': ['running', 5000, 'kovati/piper-openai:1.0', 3600, 'compose.voice.yml', []],
   'mcp-filesystem': ['running', 3100, 'kovati/mcp-filesystem:1.0', 3600, 'compose.agentic.yml', []],
+  'mcp-relay': ['running', null, 'kovati/mcp-relay:1', 3600, 'compose.agentic.yml', []],
+  'mcp-egress': ['running', null, 'kovati/mcp-egress:1', 3600, 'compose.agentic.yml', []],
   qdrant: ['running', 6333, 'qdrant/qdrant:v1.13.4', 86400, 'compose.storage.yml', []],
   minio: ['running', 9000, 'minio/minio:RELEASE.2025-01-20', 86400, 'compose.storage.yml', []],
   postgres: ['running', 5432, 'postgres:16', 86400, 'compose.storage.yml', []],
@@ -182,12 +184,14 @@ const SERVICE_ROWS = {
 
 // config.LOG_ONLY_SERVICES: status and logs, no start/stop (log_only_reason).
 const DIFY = 'one container of Dify; starting or stopping it alone leaves Dify half up';
+const MCP_GATEWAY = 'mcp-browser and mcp-fetch cannot be reached or load pages without it';
 const MONITORING = 'monitoring and alerting depend on it';
 const SIGN_IN = 'part of the sign-in every app is behind';
 const LOG_ONLY = {
   'dify-web': DIFY, 'dify-api': DIFY, 'dify-worker': DIFY, 'dify-beat': DIFY,
   'dify-plugin-daemon': DIFY, 'dify-sandbox': DIFY, 'dify-ssrf-proxy': DIFY,
   'dify-db': DIFY, 'dify-redis': DIFY,
+  'mcp-relay': MCP_GATEWAY, 'mcp-egress': MCP_GATEWAY,
   alertmanager: MONITORING, 'dcgm-exporter': MONITORING, 'node-exporter': MONITORING, cadvisor: MONITORING,
   'authentik-worker': SIGN_IN, 'authentik-postgres': SIGN_IN,
   'loadout-manager': 'it is the Loadout Manager, which serves this page',
@@ -583,9 +587,9 @@ export const backupConfigNoTimer = () => ({
 
 export const secrets = () => ({
   secrets: [
-    { key: 'POSTGRES_PASSWORD', last_rotated: '2026-07-14T09:30:00Z', rotation_record: 'recorded', all_services_recreated: true, affects: ['postgres', 'langfuse'], rotatable: true, note: null },
-    { key: 'MCP_AUTH_TOKEN', last_rotated: '2026-07-10T16:05:00Z', rotation_record: 'recorded', all_services_recreated: false, affects: ['mcp-filesystem', 'mcp-fetch'], rotatable: true, note: null },
-    { key: 'MINIO_ROOT_PASSWORD', last_rotated: null, rotation_record: 'not_recorded', all_services_recreated: null, affects: ['minio'], rotatable: false, note: 'rotate it in the MinIO console first' },
+    { key: 'LANGFUSE_DB_PASSWORD', last_rotated: '2026-07-14T09:30:00Z', rotation_record: 'recorded', all_services_recreated: true, affects: ['langfuse'], rotatable: true, note: null },
+    { key: 'MCP_AUTH_TOKEN', last_rotated: '2026-07-10T16:05:00Z', rotation_record: 'recorded', all_services_recreated: false, affects: ['mcp-fetch', 'mcp-code-exec', 'mcp-filesystem', 'mcp-browser', 'open-webui'], rotatable: true, note: null },
+    { key: 'GF_ADMIN_PASSWORD', last_rotated: null, rotation_record: 'not_recorded', all_services_recreated: null, affects: [], rotatable: false, note: 'Grafana applies this only on first start; change the password in Grafana (grafana cli admin reset-admin-password) instead.' },
   ],
 });
 
@@ -734,7 +738,7 @@ export const setupProbe = () => ({
 });
 export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM', missing_gpus: {}, short_memory: {} });
 export const setupSecrets = () => ({
-  keys: ['POSTGRES_PASSWORD'], secrets: { POSTGRES_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
+  keys: ['LANGFUSE_DB_PASSWORD'], secrets: { LANGFUSE_DB_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
 });
 
 export const version = () => ({ version: '0.2.0', build: 'mock', commit: 'abc1234' });

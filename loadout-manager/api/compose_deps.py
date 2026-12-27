@@ -9,6 +9,9 @@ nor waits for it, so the service starts on files it cannot write. For those,
 plain ``up`` is right: it runs the init and waits for it to complete
 (``condition: service_completed_successfully``), and there is nothing else it
 could start.
+
+``mcp-relay`` and ``mcp-egress`` count the same: they are the only way in and out of
+``mcp-browser`` and ``mcp-fetch`` and hold no state, so `up` may create or update them.
 """
 
 from pathlib import Path
@@ -17,6 +20,7 @@ from typing import Dict, List
 import yaml
 
 NO_DEPS = ["--no-deps"]
+MCP_GATEWAY = frozenset({"mcp-relay", "mcp-egress"})
 
 
 def _depends_on(compose_dir: Path, compose_file: str, service: str) -> Dict:
@@ -42,9 +46,9 @@ def init_dependencies(compose_dir: Path, compose_file: str, service: str) -> Lis
 
 def deps_flag(compose_dir: Path, compose_file: str, service: str) -> List[str]:
     """``[]`` when every dependency of ``service`` is a one-shot init container (so
-    `up` runs those first and waits for them), else ``["--no-deps"]``. A file that
+    `up` runs those first and waits for them) or one of ``MCP_GATEWAY``, else ``["--no-deps"]``. A file that
     cannot be read keeps ``--no-deps``, the old behaviour."""
     deps = _depends_on(compose_dir, compose_file, service)
-    if deps and set(init_dependencies(compose_dir, compose_file, service)) == set(deps):
+    if deps and set(deps) <= MCP_GATEWAY | set(init_dependencies(compose_dir, compose_file, service)):
         return []
     return list(NO_DEPS)

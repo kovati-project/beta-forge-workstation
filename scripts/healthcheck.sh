@@ -562,6 +562,11 @@ else
 fi
 check_wanted "MCP Filesystem Server" mcp-filesystem
 check_wanted "MCP Fetch Server" mcp-fetch
+# The only way in and out of mcp-fetch and mcp-browser (#68).
+if container_running mcp-fetch || container_running mcp-browser; then
+    check_command "MCP relay (in front of fetch and browser)" "container_running mcp-relay"
+    check_command "MCP egress proxy" "container_running mcp-egress"
+fi
 
 # 9. Voice services
 echo ""
@@ -673,7 +678,7 @@ if [ "$ENV_WRITE_PENDING" -eq 1 ]; then
 fi
 
 echo ""
-echo -e "Check Grafana dashboards at ${BLUE}http://${WORKSTATION_HOST}:3001${NC}"
+echo -e "Check Grafana dashboards at ${BLUE}https://ai.local/grafana/${NC}"
 echo -e "View Authentik admin at ${BLUE}http://${WORKSTATION_HOST}:9080/if/admin/${NC}"
 
 # Exit with appropriate code

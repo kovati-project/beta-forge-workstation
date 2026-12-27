@@ -112,7 +112,7 @@ describe('a switch, stop, rotation or save refused as busy', () => {
 
   it('is amber for a secret rotation', async () => {
     const { container, api } = await renderPage('/settings', {
-      overrides: { 'POST /api/secrets/POSTGRES_PASSWORD/rotate': refuse(ROTATING) },
+      overrides: { 'POST /api/secrets/LANGFUSE_DB_PASSWORD/rotate': refuse(ROTATING) },
     });
     const rotate = within(container).getAllByRole('button', { name: 'Rotate' }).find((b) => !b.disabled);
     await click(api, rotate);

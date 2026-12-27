@@ -7,6 +7,8 @@ set -e
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/optional-services.sh
@@ -35,13 +37,13 @@ echo "Checking vLLM coding model (vllm-4gpu :8002) and embeddings (vllm-embed :8
 if curl -sf --max-time 10 http://localhost:8002/v1/models 2>/dev/null | grep -q '"qwen3.8-27b"'; then
     echo "✓ vllm-4gpu serving qwen3.8-27b"
 else
-    echo "WARNING: vllm-4gpu is not serving qwen3.8-27b — OpenHands will deploy but needs it at runtime:"
+    phase_warning "WARNING: vllm-4gpu is not serving qwen3.8-27b — OpenHands will deploy but needs it at runtime:"
     echo "  docker compose -f docker/compose.inference.yml up -d vllm-4gpu vllm-embed"
 fi
 if curl -sf --max-time 10 http://localhost:8003/v1/models 2>/dev/null | grep -q '"nomic-embed-text"'; then
     echo "✓ vllm-embed serving nomic-embed-text"
 else
-    echo "WARNING: vllm-embed is not serving nomic-embed-text (Continue codebase search, Open WebUI RAG)"
+    phase_warning "WARNING: vllm-embed is not serving nomic-embed-text (Continue codebase search, Open WebUI RAG)"
 fi
 echo ""
 
@@ -92,7 +94,7 @@ else
     if curl -sf --max-time 10 http://localhost:3003 > /dev/null 2>&1; then
         echo "✓ OpenHands responding on :3003"
     else
-        echo "⊘ OpenHands initializing (might need more time)"
+        phase_warning "⊘ OpenHands initializing (might need more time)"
     fi
 
     # OpenHands keeps its own saved settings in /data/openhands/state, and those
@@ -106,7 +108,7 @@ else
     settings_rc=0
     ANSWER=$(curl -sf --max-time 10 -w '\n%{http_code}' http://localhost:3003/api/settings) || settings_rc=$?
     if [ -z "$WANT_MODEL" ] || [ -z "$WANT_URL" ]; then
-        echo "WARNING: could not read LLM_MODEL / LLM_BASE_URL from the openhands container; its saved settings were not synced"
+        phase_warning "WARNING: could not read LLM_MODEL / LLM_BASE_URL from the openhands container; its saved settings were not synced"
     elif [ "$settings_rc" = 0 ]; then
         SETTINGS=${ANSWER%$'\n'*}
         BODY=$(WANT_MODEL="$WANT_MODEL" WANT_URL="$WANT_URL" python3 -c '
@@ -122,16 +124,16 @@ print(json.dumps({k: v for k, v in s.items() if v is not None and k not in drop}
         if [ -n "$BODY" ]; then
             curl -sf --max-time 30 -X POST http://localhost:3003/api/settings -H 'Content-Type: application/json' -d "$BODY" > /dev/null \
                 && echo "✓ OpenHands saved settings now use $WANT_MODEL via $WANT_URL" \
-                || echo "WARNING: could not update OpenHands settings to $WANT_MODEL via $WANT_URL"
+                || phase_warning "WARNING: could not update OpenHands settings to $WANT_MODEL via $WANT_URL"
         else
             echo "✓ OpenHands saved settings already use $WANT_MODEL via $WANT_URL"
         fi
     elif [ "${ANSWER##*$'\n'}" = 404 ]; then
         # It starts no conversation without them, and its form offers a cloud model.
-        echo "-  OpenHands has no saved settings yet. Open it and save them once with model $WANT_MODEL"
+        phase_warning "-  OpenHands has no saved settings yet. Open it and save them once with model $WANT_MODEL"
         echo "   and base URL $WANT_URL (under Advanced), or save anything and run this again to sync both"
     else
-        echo "WARNING: could not read OpenHands' saved settings; they were not synced. Run this again once it answers"
+        phase_warning "WARNING: could not read OpenHands' saved settings; they were not synced. Run this again once it answers"
     fi
 fi
 

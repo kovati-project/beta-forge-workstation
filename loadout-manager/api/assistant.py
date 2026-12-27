@@ -915,7 +915,8 @@ async def discover_local(timeout: float = 2.0) -> List[Dict]:
 
 
 async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
-    """One model turn: the canonical messages in, one canonical assistant message out."""
+    """One model turn: the canonical messages in, one canonical assistant message out.
+    "cut_off" on it: the token limit ended a reply that calls no tool."""
     provider = cfg.get("provider", "openai")
     if provider == "anthropic":
         return await providers.anthropic_complete(cfg, messages, tools)
@@ -936,19 +937,34 @@ async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
         raise AssistantUnavailable(f"chat/completions returned HTTP {r.status_code}: "
                                    f"{providers.scrub(r.text, cfg)}")
     try:
-        msg = r.json()["choices"][0]["message"]
+        choice = r.json()["choices"][0]
+        msg = choice["message"]
     except Exception:
         msg = None
     if not isinstance(msg, dict):
         raise AssistantUnavailable("chat/completions returned an unexpected body")
+    if choice.get("finish_reason") == "length":
+        if msg.get("tool_calls"):
+            raise providers.truncated()
+        msg = {**msg, "cut_off": True}
     return msg
 
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
+# A block with no end: the reply was cut inside it. Only one that opens a line,
+# as reasoning does; inside a sentence it is the tag being written about.
+_OPEN_THINK_RE = re.compile(r"^[ \t]*<think>.*", re.M | re.S)
+# Shown when a reply was cut before anything but reasoning. A reply and not an
+# error: what the tools already did, and any proposal, is returned with it.
+NO_ANSWER = ("The model's reply was cut off before it reached an answer. Ask again, "
+             "or ask for a smaller change.")
 
 
-def _clean(text: Optional[str]) -> str:
-    return _THINK_RE.sub("", text or "").strip()
+def _reply_text(content: Optional[str], cut_off: Any) -> str:
+    """What the user is shown of a reply without tool calls."""
+    text = _THINK_RE.sub("", content or "")
+    text, unfinished = _OPEN_THINK_RE.subn("", text)
+    return text.strip() or (NO_ANSWER if unfinished or cut_off else "(no reply)")
 
 
 # ── Tools ────────────────────────────────────────────────────────────────────
@@ -1123,23 +1139,90 @@ def _read_call(call: Any, step: int, index: int) -> Tuple[Dict, Dict, Optional[s
     return _replayable(call, args, error), args, error
 
 
+def _joined(parts: List[str]) -> str:
+    """The messages of one turn as one text. The last one, which for the newest
+    turn is the new message, up to MAX_MESSAGE_CHARS; of what came before it at
+    most as much again, the latest, so that failed sends cannot pile up."""
+    *earlier, last = [p[:MAX_MESSAGE_CHARS] for p in parts]
+    before = "\n\n".join(earlier)[-MAX_MESSAGE_CHARS:]
+    return f"{before}\n\n{last}" if before else last
+
+
 def _sanitize_history(messages: Any) -> List[Dict]:
-    """Only user/assistant text turns from the client; tool results come from us."""
+    """Only user/assistant text turns from the client; tool results come from us.
+    Messages of one role in a row (the UI keeps one whose send failed) are one
+    turn. Of the turns the last MAX_HISTORY, from the first of the user's:
+    Bedrock refuses a conversation that starts otherwise, and may require that
+    the roles alternate."""
     if not isinstance(messages, list):
         raise ValueError("messages must be a list")
-    out = []
-    for m in messages[-MAX_HISTORY:]:
+    turns: List[Tuple[str, List[str]]] = []
+    for m in messages:
         if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
             continue
         content = m.get("content")
         if isinstance(content, str) and content.strip():
-            # An unpaired surrogate cannot be sent on. Replaced, not refused: the
-            # UI sends the whole history again, so one would fail every later turn.
-            out.append({"role": m["role"],
-                        "content": providers.well_formed(content[:MAX_MESSAGE_CHARS])})
-    if not out or out[-1]["role"] != "user":
+            if not turns or turns[-1][0] != m["role"]:
+                turns.append((m["role"], []))
+            turns[-1][1].append(content)
+    turns = turns[-MAX_HISTORY:]
+    while turns and turns[0][0] == "assistant":
+        del turns[0]
+    if not turns or turns[-1][0] != "user":
         raise ValueError("the last message must be from the user")
-    return out
+    # The new message is refused, so its sender knows; older ones are cut, as the
+    # UI sends them again each time and one would fail every later turn.
+    length = len(turns[-1][1][-1])
+    if length > MAX_MESSAGE_CHARS:
+        raise ValueError(f"The message is {length} characters long; the limit is "
+                         f"{MAX_MESSAGE_CHARS}. Shorten it and send it again.")
+    # An unpaired surrogate cannot be sent on. Replaced, not refused, likewise.
+    return [{"role": role, "content": providers.well_formed(_joined(parts))}
+            for role, parts in turns]
+
+
+async def _model_turn(cfg: Dict, convo: List[Dict], step: int):
+    """The model's next message, fit to be sent on: (its text or None, its tool
+    calls, _read_call of each, whether the token limit cut it)."""
+    msg = await _complete(cfg, convo, TOOLS)
+    sent_calls = msg.get("tool_calls") or []
+    if not isinstance(sent_calls, list):
+        raise AssistantUnavailable("the model's reply has tool_calls that are not a list")
+    read = [_read_call(c, step, i) for i, c in enumerate(sent_calls)]
+    calls = [call for call, _, _ in read]
+    content = msg.get("content")
+    # Both go back to the model server as JSON. Arguments are strings by
+    # now; what was wrong with a call is told to the model by chat().
+    if too_deep([content, calls]):
+        raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
+    if not isinstance(content, str):
+        # Beside tool calls it can be left out; on its own it was the answer.
+        if content and not calls:
+            raise AssistantUnavailable("the model's reply has content that is not text")
+        content = None
+    try:        # fields beside the arguments are sent back too, as strict JSON
+        json.dumps(calls, allow_nan=False)
+    except ValueError:
+        raise AssistantUnavailable(
+            "the model's reply has a tool call holding NaN or an infinite number")
+    # The text, tool names and ids are echoed to the client and the model
+    # server. Arguments were judged above, as the model sent them.
+    content, calls = providers.well_formed([content, calls])
+    return content, calls, read, msg.get("cut_off")
+
+
+_WRITES = {"create_loadout": "created", "update_loadout": "updated"}
+
+
+def _with_done(error: Exception, actions: List[Dict]) -> str:
+    """``error``'s text, followed by the loadouts already written in this turn: a
+    failed request returns no `actions`. Switches and stops are only proposals.
+    The names are ones the write accepted, never the server's text."""
+    done = dict.fromkeys(f'{_WRITES[a["tool"]]} loadout "{a["args"].get("name")}"'
+                         for a in actions if a["ok"] and a["tool"] in _WRITES)
+    if not done:
+        return str(error)
+    return f"{str(error).rstrip(' .')}. Already done before that: {', '.join(done)}."
 
 
 async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
@@ -1163,32 +1246,12 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
     actions: List[Dict] = []
     proposals: List[Dict] = []
     for step in range(MAX_STEPS):
-        msg = await _complete(cfg, convo, TOOLS)
-        sent_calls = msg.get("tool_calls") or []
-        if not isinstance(sent_calls, list):
-            raise AssistantUnavailable("the model's reply has tool_calls that are not a list")
-        read = [_read_call(c, step, i) for i, c in enumerate(sent_calls)]
-        calls = [call for call, _, _ in read]
-        content = msg.get("content")
-        # Both go back to the model server as JSON. Arguments are strings by
-        # now; what was wrong with a call is told to the model below.
-        if too_deep([content, calls]):
-            raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
-        if not isinstance(content, str):
-            # Beside tool calls it can be left out; on its own it was the answer.
-            if content and not calls:
-                raise AssistantUnavailable("the model's reply has content that is not text")
-            content = None
-        try:        # fields beside the arguments are sent back too, as strict JSON
-            json.dumps(calls, allow_nan=False)
-        except ValueError:
-            raise AssistantUnavailable(
-                "the model's reply has a tool call holding NaN or an infinite number")
-        # The text, tool names and ids are echoed to the client and the model
-        # server. Arguments were judged above, as the model sent them.
-        content, calls = providers.well_formed([content, calls])
+        try:
+            content, calls, read, cut_off = await _model_turn(cfg, convo, step)
+        except AssistantUnavailable as e:
+            raise AssistantUnavailable(_with_done(e, actions)) from e
         if not calls:
-            return {"reply": _clean(content) or "(no reply)",
+            return {"reply": _reply_text(content, cut_off),
                     "actions": actions, "proposals": proposals,
                     "model": cfg["model"], "provider": cfg.get("provider", "openai"),
                     "self": self_info}

@@ -676,6 +676,8 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         # Services in the file that were never created, for the notice below.
         new_services=()
         for svc in $all_defined; do
+            # what brings mcp-fetch and mcp-browser up brings these up too, see below
+            [[ "$svc" != mcp-relay && "$svc" != mcp-egress ]] || continue
             # an init one-shot runs with its service (#68), it is not a service to start
             if [[ "$svc" == *-init-permissions && " $all_defined " == *" ${svc%-init-permissions} "* ]]; then
                 continue
@@ -694,10 +696,13 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         # runs as a non-root user on files that init hands it, so it is brought up
         # without --no-deps (compose then runs the init and waits for it; it is the
         # only dependency they have) and the init itself is not applied on its own.
+        # mcp-fetch and mcp-browser too: their dependencies are mcp-relay and
+        # mcp-egress, without which they cannot be reached or reach anything (#68), and
+        # which a host that had the two servers before does not have yet.
         with_init=()
         kept=()
         for svc in "${targets[@]}"; do
-            if [[ " $all_defined " == *" $svc-init-permissions "* ]]; then
+            if [[ " $all_defined " == *" $svc-init-permissions "* || "$svc" == mcp-fetch || "$svc" == mcp-browser ]]; then
                 with_init+=("$svc")
             elif [[ "$svc" != *-init-permissions || " $all_defined " != *" ${svc%-init-permissions} "* ]]; then
                 kept+=("$svc")

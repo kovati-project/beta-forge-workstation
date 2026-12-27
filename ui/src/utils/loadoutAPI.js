@@ -69,6 +69,9 @@ export const discoverAssistantServers = () => call('/api/assistant/discover');
 export const testAssistantBackend = (cfg) =>
   call('/api/assistant/test', { method: 'POST', body: JSON.stringify(cfg || {}) });
 
+// api/assistant.py MAX_MESSAGE_CHARS: a longer new message is refused.
+export const MAX_MESSAGE_CHARS = 8000;
+
 export const assistantChat = (messages) =>
   call('/api/assistant/chat', { method: 'POST', body: JSON.stringify({ messages }) });
 

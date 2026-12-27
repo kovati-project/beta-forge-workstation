@@ -404,6 +404,10 @@ for svc in mcp-filesystem mcp-fetch mcp-browser; do
         agentic_services="$agentic_services $svc"
     fi
 done
+# The way in and out of those two (#68).
+if ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
+    agentic_services="$agentic_services mcp-egress mcp-relay"
+fi
 # shellcheck disable=SC2086  # one word per service
 if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d $agentic_services; then
     log_error "Agentic services (n8n, MCP servers) failed to start; continuing with the other stacks"
@@ -519,7 +523,7 @@ log_step "=== Startup Complete ==="
 echo ""
 echo "Service URLs:"
 echo "  Open WebUI:     http://${WORKSTATION_HOST}:3000"
-echo "  Grafana:        http://${WORKSTATION_HOST}:3001"
+echo "  Grafana:        https://ai.local/grafana/ (port 3001 is loopback only)"
 echo "  n8n:            https://ai.local/n8n/ (port 5678 is loopback only)"
 echo "  Loadout Status: http://${WORKSTATION_HOST}:8800/status"
 echo ""

@@ -25,7 +25,7 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 | Voice | Whisper STT (9099, only in loadouts that include it), Piper TTS (5000) |
 | Code | OpenHands (`https://openhands.ai.local`; port 3003 is loopback only), Continue.dev |
 
-Host ports on all interfaces: 80, 443, 3000, 3001, 8081, 8800, 8888, 9000, 9001, 9080, 9443.
+Host ports on all interfaces: 80, 443, 3000, 8800, 9000, 9080, 9443.
 (80/443 are Caddy, 9443 is Authentik's HTTPS port.) Every other port above is published on `127.0.0.1` only (#213); from another machine use the
 Caddy names (`ai.local/...`, `*.ai.local`) or an SSH tunnel. A host can leave out the optional
 services `langfuse`, `label-studio`, `mcp-filesystem`, `mcp-fetch`, `mcp-browser` and `openhands`
@@ -332,6 +332,15 @@ Its certificates and local CA are in `/data/caddy`, archived as `caddy`. Jupyter
 `bash scripts/backup.sh datasets` archives it alone whatever the setting. `volumes`, `configs` and
 `models` never include it.
 
+Every run is also copied to the MinIO bucket `local/backups`. If the `mc` alias in the container is
+gone (recreating MinIO drops it), the backup saves it again from the container's own keys. Where the
+`minio` container exists, running or not, a copy that cannot be made marks the run FAILED
+(`minio-sync`); a host that never created it lists the copy as `SKIPPED`. While files are being
+copied the run reads as incomplete, so one that is killed outright then is never a success.
+A failed MinIO copy does not stop the pruning of old local runs, as the local run is complete;
+the MinIO copies are pruned only after a complete copy. If it says the bucket `backups` is
+missing, run `bash scripts/setup-minio-buckets.sh`.
+
 In an `all` run the datasets come last, after the other archives, `MANIFEST.txt`, the MinIO sync and
 the pruning of old runs, so an archive that takes hours or fills the disk costs none of those.
 Until the archive is made and verified, `MANIFEST.txt` lists the datasets as not finished and the
@@ -340,7 +349,7 @@ power loss or `SIGKILL`); then it is written again and copied to MinIO with `dat
 
 A datasets step that fails (including the timer's 6 h timeout, or a setting that is neither `true`
 nor `false`) marks the run FAILED and leaves no partial `datasets.tar.gz`, but old runs are still
-pruned: only a failure in the rest of the backup stops that. So if the datasets keep failing, after
+pruned: only a failure to back up one of the other sources stops that. So if the datasets keep failing, after
 30 days no copy of them is left. A run that is killed outright can leave `datasets.tar.gz.partial`
 in its directory, which is not a usable archive. In mode `datasets`, where they are the whole run,
 a failure prunes nothing.
@@ -360,7 +369,8 @@ inside mode 600 (whatever the umask or the mode of `/data/backups`); `docker-env
 uploaded to MinIO, the other archives are. Keep `/data/backups` on a disk only the owner can
 read, encrypt any copy that leaves the host, and do not put a run in a shared location, a
 ticket or a chat. Restore `docker-env` to `docker/.env` with mode 600. MinIO copies under
-`local/backups/` are pruned with the same 30-day retention as local runs.
+`local/backups/` are pruned with the same 30-day retention as local runs, by a run whose own copy
+is complete.
 
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
@@ -383,7 +393,7 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `https://ai.local/n8n/` | Complete owner setup at once (needs the hosts entry below) |
 | Langfuse | `https://langfuse.ai.local` | Create the first account: sign-up is off by default, [open it first](docs/runbooks/caddy-subpaths.md#langfuse-accounts) (needs the hosts entry below) |
-| Grafana | `https://ai.local/grafana/` (port 3001 redirects there; needs the hosts entry below) | The GPU (12239), Node Exporter Full (1860) and [vLLM](docs/runbooks/metrics.md#vllm-dashboard) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
+| Grafana | `https://ai.local/grafana/` (port 3001 is loopback only; needs the hosts entry below) | The GPU (12239), Node Exporter Full (1860) and [vLLM](docs/runbooks/metrics.md#vllm-dashboard) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
 | Authentik | `https://auth.ai.local/if/admin/` | Set the embedded outpost's `authentik_host` to `https://auth.ai.local/` so the SSO login stays on HTTPS ([runbook](docs/runbooks/authentik-https.md)) |
 
 Clients reach the proxied services through Caddy by name. Add the names to the

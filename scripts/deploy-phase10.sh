@@ -15,7 +15,6 @@ ALERTMANAGER_WEBHOOK_TOKEN to docker/.env when it is missing.
 
 Environment:
   PHASE10_TIMEOUT        seconds to wait for Prometheus and Grafana (default 120)
-  WORKSTATION_HOST       address printed for Grafana (default: docker/.env)
   REMOVE_ORPHAN_FORCE=1  remove a running container of these names that belongs
                          to another compose project
 USAGE
@@ -25,13 +24,14 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 MONITORING_TIMEOUT="${PHASE10_TIMEOUT:-120}"
@@ -50,7 +50,7 @@ echo ""
 # Verify Phase 06 (Loadout Manager) is running
 echo "Checking Phase 06 (Loadout Manager)..."
 if ! curl -sf --max-time 10 http://localhost:8800/health > /dev/null 2>&1; then
-    echo "WARNING: Loadout Manager not answering on :8800"
+    phase_warning "WARNING: Loadout Manager not answering on :8800"
     echo "Monitoring will work but GPU orchestrator metrics unavailable"
 fi
 echo ""
@@ -84,7 +84,7 @@ echo ""
 # Alertmanager authenticates to loadout-manager's webhook with this secret (#161).
 # Adds it to docker/.env on a host that predates it; a no-op otherwise.
 bash "$REPO_ROOT/scripts/init-secrets.sh" --ensure-webhook-token \
-    || echo "WARNING: ALERTMANAGER_WEBHOOK_TOKEN not set; the alert webhook stays unauthenticated"
+    || phase_warning "WARNING: ALERTMANAGER_WEBHOOK_TOKEN not set; the alert webhook stays unauthenticated"
 # a write of docker/.env that did not finish: apply nothing from a cut-short file
 env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
@@ -124,7 +124,7 @@ fi
 if curl -sf --max-time 10 http://localhost:9400/metrics > /dev/null 2>&1; then
     echo "✓ DCGM Exporter running on :9400"
 else
-    echo "⊘ DCGM Exporter not responding (check: docker logs dcgm-exporter)"
+    phase_warning "⊘ DCGM Exporter not responding (check: docker logs dcgm-exporter)"
     echo "  Common fix: nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker"
 fi
 
@@ -167,7 +167,7 @@ echo ""
 echo "Monitoring stack deployed:"
 echo ""
 echo "  Prometheus (metrics DB):   http://localhost:9091 (loopback only; https://ai.local/prometheus/ from a client)"
-echo "  Grafana (dashboards):      http://${WORKSTATION_HOST}:3001 (admin / GF_ADMIN_PASSWORD in docker/.env)"
+echo "  Grafana (dashboards):      https://ai.local/grafana/ (port 3001 is loopback only; admin / GF_ADMIN_PASSWORD in docker/.env)"
 echo "  DCGM Exporter (GPU):       http://localhost:9400/metrics (loopback only)"
 echo "  Node Exporter (system):    http://localhost:9100/metrics (host network; UFW: Docker subnets only)"
 echo "  cAdvisor (containers):     http://localhost:8989 (loopback only)"
@@ -175,7 +175,7 @@ echo ""
 echo "Next steps:"
 echo ""
 echo "1. Access Grafana:"
-echo "   http://${WORKSTATION_HOST}:3001"
+echo "   https://ai.local/grafana/"
 echo "   Login: admin / the GF_ADMIN_PASSWORD value in docker/.env"
 echo ""
 echo "2. Open the dashboards (installed automatically):"

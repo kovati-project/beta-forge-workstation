@@ -32,6 +32,8 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 PIPER_TIMEOUT="${PHASE12_TIMEOUT:-300}"
 # set -u takes a word in an arithmetic context for a variable name and ends the script
 # ([0-9] would match more than ASCII digits in some locales)
@@ -54,13 +56,13 @@ env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 echo "Checking dependencies..."
 
 if ! curl -sf --max-time 10 http://localhost:8002/v1/models > /dev/null 2>&1; then
-    echo "WARNING: vllm-4gpu not answering on :8002 (optional, but recommended for voice agent)"
+    phase_warning "WARNING: vllm-4gpu not answering on :8002 (optional, but recommended for voice agent)"
 else
     echo "✓ vllm-4gpu running"
 fi
 
 if ! curl -sf --max-time 10 http://localhost:3000 > /dev/null 2>&1; then
-    echo "WARNING: Open WebUI not answering on :3000 (needed for voice integration)"
+    phase_warning "WARNING: Open WebUI not answering on :3000 (needed for voice integration)"
 else
     echo "✓ Open WebUI running"
 fi
@@ -83,7 +85,7 @@ echo ""
 
 # Check if models are available
 if [ -z "$(ls -d /data/models/whisper/hub/models--* 2>/dev/null)" ]; then
-    echo "WARNING: Whisper model not found"
+    phase_warning "WARNING: Whisper model not found"
     echo "Pull models first: bash scripts/pull-voice-models.sh"
 fi
 
