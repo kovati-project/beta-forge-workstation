@@ -238,7 +238,7 @@ Limits:
 To act on a finding:
 
 1. Note the package, the advisory ID and the fixed version from the summary.
-2. Python: the lock scripts (`loadout-manager/lock.sh`, `docker/mcp/lock.sh`, `.github/requirements/lock.sh`) ignore releases newer than their `EXCLUDE_NEWER` date, so move that date past the fixed release, raise the version in the `.in` file if it is pinned there, run the script and commit the result. Never edit a lock by hand. `loadout-manager/requirements-uv.txt` is regenerated as its header describes.
+2. Python: the lock scripts (`loadout-manager/lock.sh`, `overseer/lock.sh`, `docker/mcp/lock.sh`, `.github/requirements/lock.sh`) ignore releases newer than their `EXCLUDE_NEWER` date, so move that date past the fixed release, raise the version in the `.in` file if it is pinned there, run the script and commit the result. Never edit a lock by hand. `loadout-manager/requirements-uv.txt` is regenerated as its header describes.
 3. npm: in `ui/`, run `npm update <package>` (or `npm audit fix`) and commit `package-lock.json`.
 4. No fixed version, or the flaw cannot be reached from this code: record that in an issue. The weekly run stays red until it is fixed.
 
@@ -401,10 +401,11 @@ client's hosts file (`/etc/hosts`, or `C:\Windows\System32\drivers\etc\hosts`).
 `webui.ai.local` (Open WebUI), `dify.ai.local` (Dify), `openhands.ai.local` (OpenHands)
 `langfuse.ai.local` (Langfuse), and `comfyui.ai.local`, `invokeai.ai.local`, `kohya.ai.local`
 and `unsloth.ai.local` (their host ports are loopback only, #213) cannot live under a path prefix and need the Authentik
-step in [docs/runbooks/caddy-subpaths.md](docs/runbooks/caddy-subpaths.md):
+step in [docs/runbooks/caddy-subpaths.md](docs/runbooks/caddy-subpaths.md). `overseer.ai.local` is the OpenHands
+overseer API (loopback-only port 3004, #291; [runbook](docs/runbooks/openhands-overseer.md)):
 
 ```text
-<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local
+<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local overseer.ai.local
 ```
 
 ---

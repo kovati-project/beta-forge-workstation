@@ -1,0 +1,9 @@
+# Direct dependencies of the OpenHands overseer. requirements.txt is the hashed lock
+# generated from this file by ./lock.sh; edit here, then run ./lock.sh (#374).
+anthropic[bedrock]==2.8.0
+aws-bedrock-token-generator==1.1.0
+boto3==1.44.3
+fastapi==0.162.5
+httpx==0.28.1
+pydantic==2.14.3
+uvicorn==0.54.0

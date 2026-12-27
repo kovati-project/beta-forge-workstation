@@ -175,6 +175,17 @@ If you move the file, change both.
 `LOADOUT_API_KEY` and `LOADOUT_SWITCH_WAIT` are described in
 [`docker/.env.example`](../docker/.env.example).
 
+`scripts/overseer.py`, the client of the OpenHands overseer, runs on any machine
+and also takes its settings from the environment:
+
+| Name | What it does | Default | Valid values |
+|---|---|---|---|
+| `OVERSEER_TOKEN` | Bearer token of the overseer API: the value of `OVERSEER_API_TOKEN` on the workstation | none; required | the token |
+| `OVERSEER_URL` | Address of the overseer API | `https://overseer.ai.local` | base URL |
+| `OVERSEER_CA_FILE` | Certificate to verify it with, when Caddy's internal root is not in the system trust store | the system trust store | a path to a PEM file |
+
+See [the overseer runbook](runbooks/openhands-overseer.md).
+
 ### Waiting times of the scripts
 
 How long a script waits, in seconds, for a service before it warns or fails.
@@ -197,6 +208,7 @@ every script checks the value.
 | `PHASE09_PG_TIMEOUT` | `deploy-phase09.sh` | PostgreSQL on its first start, while `init.sql` is applied; also this script's default for `DB_WAIT_TIMEOUT`. From 0 to 3600: more is cut to 3600, anything else gives a warning and `180` | `180` |
 | `PHASE10_TIMEOUT` | `deploy-phase10.sh`, `validate-phase10.sh` | Prometheus and Grafana (deploy), cAdvisor (validate), this long for each. `deploy-phase10.sh` warns and uses `120` for anything but a whole number | `120` |
 | `PHASE10_SCRAPE_WAIT` | `validate-phase10.sh` | the next Prometheus scrape, before it looks again at a target that reads as down although its service is healthy | the scrape interval in `configs/prometheus/prometheus.yml` (`15` when that cannot be read) |
+| `PHASE11_OVERSEER_TIMEOUT` | `deploy-phase11.sh` | the OpenHands overseer to be healthy, when it is switched on. Give a plain number such as `180` | `180` |
 | `PHASE12_TIMEOUT` | `deploy-phase12.sh` | Piper on :5000 (the first start downloads the voice). Anything but a whole number gives a warning and `300` | `300` |
 | `PHASE13_AUTHENTIK_TIMEOUT` | `deploy-phase13.sh` | Authentik on :9080 (the first start runs its database migrations) | `300` |
 | `AUTHENTIK_WAIT_TIMEOUT` | `start-all.sh` | the Authentik server to be healthy | `180` |

@@ -123,6 +123,7 @@ export const OTHER_SERVICES = {
   invokeai: ['invokeai', true],
   rembg: ['rembg', false],
   n8n: ['n8n', false],
+  'openhands-overseer': ['openhands-overseer', false],
   'mcp-browser': ['mcp-browser', false],
   'mcp-code-exec': ['mcp-code-exec', false],
   'mcp-fetch': ['mcp-fetch', false],
