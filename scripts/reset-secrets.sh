@@ -26,15 +26,17 @@ Usage: bash scripts/reset-secrets.sh [-h|--help]
 
 Undoes init-secrets.sh so that it can run again. DESTRUCTIVE. Asks "Continue?"
 and goes on only on y; then:
-  - stops every compose stack, the GPU loadout and Caddy included
+  - stops and removes the containers of every compose stack, the GPU loadout and
+    Caddy included; their logs go with them
   - deletes docker/.env, after copying it to docker/.env.bak-<timestamp>
   - renames copies left by an unfinished write of docker/.env to
     docker/.env.bak-<timestamp>-write-*
   - deletes configs/authentik/.env (no copy), configs/postgres/init.sql and
-    configs/searxng/settings.yml
+    configs/searxng/settings.yml, with unfinished copies of those two
 /data/ and the docker volumes are kept; it prints the commands that remove them.
-Exit status: 0 when done or not confirmed, also when a stack did not stop (it is
-named); 1 when a rendered file could not be deleted or another step failed.
+Exit status: 0 when done or answered no, also when a stack did not stop (it is
+named); 1 when there is no input to read the answer from, a rendered file could
+not be deleted or another step failed.
 USAGE
 }
 # shellcheck source=lib/args.sh

@@ -11,7 +11,8 @@ Deploys Phase 08, agentic workflows: creates /data/n8n-files, documents,
 datasets, outputs and notebooks with sudo, adds missing MCP tokens and Dify
 keys to docker/.env, then builds and starts n8n and the MCP servers. Phase 06
 must be running. mcp-fetch and mcp-browser need Docker 28 or newer. Dify is not
-started.
+started. A stopped container of the same name from another compose project is
+removed.
 Exit status: 1 if it did not finish or a service is not up.
 
 Environment:
@@ -19,8 +20,7 @@ Environment:
   ENABLE_MCP_CODE_EXEC=1   also start mcp-code-exec
   DISABLED_SERVICES        mcp-filesystem, mcp-fetch or mcp-browser in it: not
                            started (default: docker/.env)
-  REMOVE_ORPHAN_FORCE=1    remove a running container of these names that
-                           belongs to another compose project
+  REMOVE_ORPHAN_FORCE=1    remove such a container even while it runs
 USAGE
 }
 # shellcheck source=lib/args.sh

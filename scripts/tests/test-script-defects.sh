@@ -257,6 +257,8 @@ run_in() {
     for a in "$@"; do
         if [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then envs+=("$a"); else args+=("$a"); fi
     done
+    # without the stub, reset-secrets.sh would take down the real stacks
+    [ -x "$STUB/docker" ] || { echo "no docker stub in $STUB"; exit 1; }
     : > "$STUB_DOCKER_LOG"
     RC=0
     (cd "$cwd" && printf '%b' "$input" \
