@@ -36,10 +36,15 @@ LOADOUT_STATE_FILE="${LOADOUT_STATE_FILE:-/data/loadout-manager/state.json}"
 LOADOUT_ACTIVE_PROFILE=""    # "" when none is set
 LOADOUT_RUNNING_SERVICES=""  # space-separated, from the same source
 LOADOUT_SWITCHING="false"    # "true" while the manager is mid-switch
+LOADOUT_BUSY=""              # other work of the manager that a restart would cut off
+LOADOUT_RESTART_STOPS=""     # what a restart stops but is not waited for
 LOADOUT_SOURCE=""            # "api", "state-file" or "" (neither readable)
 LOADOUT_LAST_SWITCHED=""     # time of the last successful activation, "" if none
 LOADOUT_LAST_STOPPED=""      # time of the last operator Stop, "" if none
 LOADOUT_API_EXIT=0           # curl's exit status of the last GET /status
+
+# Set by loadout_wait_idle: what it last saw running and waited for.
+LOADOUT_IDLE_WHAT=""
 
 # _json_string <key>  (JSON on stdin) -> the string value as one line of terminal
 # output, or nothing for null. Escapes are decoded; a newline, tab or any other
@@ -89,6 +94,8 @@ loadout_read_state() {
     LOADOUT_ACTIVE_PROFILE=""
     LOADOUT_RUNNING_SERVICES=""
     LOADOUT_SWITCHING="false"
+    LOADOUT_BUSY=""
+    LOADOUT_RESTART_STOPS=""
     LOADOUT_SOURCE=""
     LOADOUT_LAST_SWITCHED=""
     LOADOUT_LAST_STOPPED=""
@@ -107,6 +114,8 @@ loadout_read_state() {
     LOADOUT_RUNNING_SERVICES=$(printf '%s' "$body" | _json_list running_services)
     LOADOUT_LAST_SWITCHED=$(printf '%s' "$body" | _json_number last_switched)
     LOADOUT_LAST_STOPPED=$(printf '%s' "$body" | _json_number last_stopped)
+    LOADOUT_BUSY=$(printf '%s' "$body" | _json_string busy)
+    LOADOUT_RESTART_STOPS=$(printf '%s' "$body" | _json_string restart_stops)
     if printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
         LOADOUT_SWITCHING="true"
     fi
@@ -127,26 +136,39 @@ loadout_idle_wait() {
 }
 
 # loadout_wait_idle: before the manager is restarted, wait for a running loadout switch
-# to end (#405). A restart kills its background `down`/`up`, leaves the GPU stacks half
-# switched and the manager reporting the old profile. GET /status needs no API key,
-# except in appliance mode: the key is loaded for that, and without a usable one a
-# switch cannot be seen, which is warned about and does not hold the restart up.
-# Once a switch has been seen, only the manager saying it is not switching ends the
-# wait: a slow or failed read says nothing, and state.json never records a switch.
-# With none seen, a manager that cannot be reached is not switching anything; one that
-# takes the call and does not answer in time (curl 28) is asked three times. The limit
-# is LOADOUT_IDLE_WAIT seconds, slept or elapsed, whichever comes first. Returns
-#   0  no switch is running
-#   1  a switch is not known to have ended: do not restart it
+# to end (#405), and for its other work that a restart cuts off: `busy` of GET /status
+# (an image update, a secret rotation, ...; a manager that does not report it is only
+# asked about switches). A restart during a switch kills its background `down`/`up`,
+# leaves the GPU stacks half switched and the manager reporting the old profile.
+# GET /status needs no API key, except in appliance mode: the key is loaded for that,
+# and without a usable one nothing can be seen, which is warned about and does not hold
+# the restart up. Once a switch or other work has been seen, only the manager saying it
+# is neither switching nor busy ends the wait: a slow or failed read says nothing, and
+# state.json records neither. With none seen, a manager that cannot be reached is not
+# doing anything; one that takes the call and does not answer in time (curl 28) is
+# asked three times. The limit is LOADOUT_IDLE_WAIT seconds for everything together,
+# slept or elapsed, whichever comes first. LOADOUT_IDLE_WHAT names what was waited
+# for. What a restart stops without being waited for (`restart_stops`) is said when
+# the wait ends. Returns
+#   0  nothing to wait for is running
+#   1  a switch or other work is not known to have ended: do not restart it
 loadout_wait_idle() {
-    local waited=0 began=$SECONDS seen=0 slow=0
+    local waited=0 began=$SECONDS seen=0 slow=0 said=""
+    LOADOUT_IDLE_WHAT=""
     loadout_load_api_key
     while :; do
         loadout_read_state || true
         if [[ "$LOADOUT_SWITCHING" == "true" ]]; then
             seen=1
+            LOADOUT_IDLE_WHAT="a loadout switch"
         elif [[ "$LOADOUT_SOURCE" == "api" ]]; then
-            return 0
+            if [[ -z "$LOADOUT_BUSY" ]]; then
+                [[ -z "$LOADOUT_RESTART_STOPS" ]] \
+                    || echo "  NOTE: $LOADOUT_RESTART_STOPS is running, and a restart of loadout-manager stops it: start it again afterwards (what was downloaded is kept)."
+                return 0
+            fi
+            seen=1
+            LOADOUT_IDLE_WHAT=$LOADOUT_BUSY
         elif (( ! seen )); then
             (( LOADOUT_API_EXIT != 22 )) || _loadout_warn_if_refused
             (( LOADOUT_API_EXIT == 28 && ++slow < 3 )) || return 0
@@ -154,11 +176,12 @@ loadout_wait_idle() {
         fi
         if (( waited >= LOADOUT_IDLE_WAIT || SECONDS - began >= LOADOUT_IDLE_WAIT )); then
             [[ "$LOADOUT_SOURCE" == "api" ]] \
-                || echo "  The Loadout Manager stopped answering during a loadout switch, which is therefore not known to have ended." >&2
+                || echo "  The Loadout Manager stopped answering during $LOADOUT_IDLE_WHAT, which is therefore not known to have ended." >&2
             return 1
         fi
-        if (( waited % 30 == 0 )); then
-            echo "  A loadout switch is in progress; waiting for it to finish before restarting loadout-manager (${waited}/${LOADOUT_IDLE_WAIT}s)..."
+        if (( waited % 30 == 0 )) || [[ "$LOADOUT_IDLE_WHAT" != "$said" ]]; then
+            said=$LOADOUT_IDLE_WHAT
+            echo "  ${said^} is in progress; waiting for it to finish before restarting loadout-manager (${waited}/${LOADOUT_IDLE_WAIT}s)..."
         fi
         sleep 5
         waited=$((waited + 5))
@@ -229,7 +252,7 @@ _loadout_warn_if_refused() {
     code=$(_loadout_curl 5 -s -o /dev/null -w '%{http_code}' "$LOADOUT_API/status" 2>/dev/null) || return 0
     [[ "$code" == 401 || "$code" == 403 ]] || return 0
     [[ -z "${LOADOUT_API_KEY:-}" ]] || why="it does not accept LOADOUT_API_KEY"
-    echo "  WARNING: the Loadout Manager refuses GET /status (HTTP $code; $why): a running loadout switch cannot be seen, so it is not waited for." >&2
+    echo "  WARNING: the Loadout Manager refuses GET /status (HTTP $code; $why): a running loadout switch or other work of the manager cannot be seen, so it is not waited for." >&2
 }
 
 # _loadout_post <max-time> <body-file> <url>: POST to the manager, answer body

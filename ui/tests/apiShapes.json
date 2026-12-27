@@ -278,6 +278,7 @@
  },
  "GET /status": {
   "active_profile": "value",
+  "busy": "value",
   "env_write_pending": {
    "command": "value",
    "copies": [
@@ -319,6 +320,7 @@
   "last_stopped": "value",
   "last_switched": "value",
   "phase": "value",
+  "restart_stops": "value",
   "running_services": [
    "value"
   ],

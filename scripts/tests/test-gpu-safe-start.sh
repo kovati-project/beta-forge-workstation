@@ -284,7 +284,8 @@ if [ -n "${STUB_URL_FAIL:-}" ] && grep -Eq "$STUB_URL_FAIL" <<< "$url"; then exi
 case "$url" in
   */status)
     # STUB_STATUS_SEQ="switching slow idle ...": before any activation, one word per
-    # read and the last one repeats. slow: no answer in time (curl 28); down: refused.
+    # read and the last one repeats. slow: no answer in time (curl 28); down: refused;
+    # busy: not switching, but a secret rotation in progress.
     if [ -n "${STUB_STATUS_SEQ:-}" ] && ! grep -q /activate/ "$STUB_CURL_LOG"; then
       read -ra seq <<< "$STUB_STATUS_SEQ"
       n=$(grep -c '^status-read' "$STUB_COMPOSE_LOG")
@@ -298,6 +299,7 @@ case "$url" in
       echo "status-read|$word" >> "$STUB_COMPOSE_LOG"
       case "$word" in
         switching) echo '{"active_profile":"inference-4gpu","switching":true,"running_services":[]}'; exit 0 ;;
+        busy) echo '{"active_profile":"inference-4gpu","switching":false,"busy":"a secret rotation","running_services":["vllm-4gpu","vllm-embed"]}'; exit 0 ;;
         slow) exit 28 ;;
         down) exit 7 ;;
       esac   # idle: STUB_STATUS_JSON, below
@@ -2459,6 +2461,41 @@ for pair in "down 1" "slow 3"; do
     check "manager ${pair% *}: an ordinary up, exit 0"             eval 'manager_up_args -d && rc_is 0'
     check "manager ${pair% *}: no word of a switch"                eval '! out_has "loadout switch"'
 done
+
+# The manager's other work (`busy`) is waited for as a switch is. The runs above answer
+# as an older manager does, without the field.
+echo "start-all.sh during other work of the manager"
+seed_env
+rotation_said() { out_has 'A secret rotation is in progress; waiting'; }
+for seq in "busy busy idle" "busy slow busy idle" "busy down idle" "slow busy idle" "switching busy idle"; do
+    run start-all.sh STUB_STATUS_SEQ="$seq" STUB_STATUS_JSON="$ACTIVE_4GPU" \
+        STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+    check "'$seq': the manager is recreated only after the work"    manager_after_switch
+    check "'$seq': an ordinary up, exit 0"                          eval 'manager_up_args -d && rc_is 0'
+    check "'$seq': names what it waits for"                         rotation_said
+done
+
+# past the limit: the manager is left alone, and so are the GPUs of a partly running loadout
+run start-all.sh STUB_STATUS_SEQ="busy" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu" DEPLOY_UI_SWITCH_WAIT=10
+check "work that does not end: the manager is not recreated"       manager_up_args '-d --no-recreate'
+check "work that does not end: names it, and what to run"          eval 'err_has "A secret rotation has not finished after 10s" && err_has "bash scripts/start-all.sh"'
+check "work that does not end: no activation, no docker start"     eval 'no_post && ! grep -q "^docker start" "$STUB_DOCKER_LOG"'
+check "work that does not end: says the GPUs are left alone"       out_has 'a secret rotation is already in progress; leaving the GPUs alone'
+check "work that does not end: the other stacks still start"       up_names '^compose.webui.yml'
+check "work that does not end: exits 1, named in the summary"      eval 'rc_is 1 && err_has "not recreated: a secret rotation had not finished"'
+# over by the time the GPUs are looked at: they are restored as usual, as after a switch
+run start-all.sh STUB_STATUS_SEQ="busy busy busy idle" STUB_STATUS_JSON="$ACTIVE_4GPU" \
+    STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu" DEPLOY_UI_SWITCH_WAIT=10
+check "work over after the limit: the stopped service is started"  grep -q '^docker start vllm-embed' "$STUB_DOCKER_LOG"
+# the boot unit's limit caps this wait too
+run start-all.sh STUB_STATUS_SEQ="busy" STUB_CONTAINERS="" STUB_RUNNING="" SECONDS=500
+check "500s into the start: does not wait for the work"            err_has 'A secret rotation has not finished after 0s'
+# the manager stops answering: state.json never says what it was doing
+run start-all.sh STUB_STATUS_SEQ="busy down" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="" \
+    DEPLOY_UI_SWITCH_WAIT=15 LOADOUT_STATE_FILE="$WORK/state.json"
+check "gone mid-work: the manager is not recreated"                manager_up_args '-d --no-recreate'
+check "gone mid-work: says it stopped answering"                   err_has 'stopped answering during a secret rotation'
+check "gone mid-work: no activation, no docker start"              eval 'no_post && ! grep -q "^docker start" "$STUB_DOCKER_LOG"'
 
 # ── container_running under pipefail ──────────────────────────────────────────
 # `docker ps | grep -q` died of SIGPIPE under pipefail when the output was larger
