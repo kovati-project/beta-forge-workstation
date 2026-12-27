@@ -1,5 +1,6 @@
 import { Unavailable } from './Unavailable';
 import './ContainerHealthSection.css';
+import './StackedAlerts.css';
 
 // A value the API could not read is null: show a dash, not a made-up 0 / "no".
 const dash = (v, suffix = '') => (v === null || v === undefined ? '—' : `${v}${suffix}`);
@@ -17,20 +18,20 @@ export function ContainerHealthSection({ containers }) {
 
   return (
     <div className="container-health-section">
-      <table className="containers-table">
-        <thead>
-          <tr>
-            <th>Service</th>
-            <th>Restarts</th>
-            <th>Memory</th>
-            <th>CPU</th>
-            <th>OOM</th>
+      <table className="containers-table stacked-alerts" role="table">
+        <thead role="rowgroup">
+          <tr role="row">
+            <th role="columnheader">Service</th>
+            <th role="columnheader">Restarts</th>
+            <th role="columnheader">Memory</th>
+            <th role="columnheader">CPU</th>
+            <th role="columnheader">OOM</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {rows.length === 0 ? (
-            <tr>
-              <td colSpan="5" className="empty">
+            <tr role="row">
+              <td role="cell" colSpan="5" className="empty">
                 No containers
               </td>
             </tr>
@@ -41,12 +42,12 @@ export function ContainerHealthSection({ containers }) {
               const oomClass = container.oom_killed ? 'oom-alert' : '';
 
               return (
-                <tr key={container.name} className={rowClass}>
-                  <td className="service-name">{container.name}</td>
-                  <td>{dash(container.restarts)}</td>
-                  <td>{container.memory_mb} MiB</td>
-                  <td>{dash(container.cpu_percent, '%')}</td>
-                  <td className={oomClass}>
+                <tr role="row" key={container.name} className={rowClass}>
+                  <td role="cell" className="service-name stacked-title">{container.name}</td>
+                  <td role="cell" data-label="Restarts">{dash(container.restarts)}</td>
+                  <td role="cell" data-label="Memory">{container.memory_mb} MiB</td>
+                  <td role="cell" data-label="CPU">{dash(container.cpu_percent, '%')}</td>
+                  <td role="cell" className={oomClass} data-label="OOM">
                     {container.oom_killed === null || container.oom_killed === undefined
                       ? '—'
                       : container.oom_killed

@@ -1,4 +1,6 @@
+import { useEffect } from 'react';
 import { useApp } from '../context/useApp';
+import { bridgedGpus, loadGpuCount, saveGpuCount } from '../utils/gpus';
 import { GpuCard } from './GpuCard';
 import { Unavailable } from './Unavailable';
 import './GpuStatusRow.css';
@@ -8,8 +10,11 @@ export function GpuStatusRow() {
   const hasGpus = Boolean(state.gpus && state.gpus.length > 0);
   // `gpu_telemetry` from /status, kept by the shared reducer (null before the first poll).
   const telemetry = state.gpuTelemetry;
+  const known = state.knownGpus.length;
+  useEffect(() => { saveGpuCount(window.localStorage, known); }, [known]);
 
   if (hasGpus) {
+    const bridged = bridgedGpus(state.knownGpus, state.gpuBridges);
     const byIndex = new Map(state.gpus.map((gpu) => [gpu.index, gpu]));
     return (
       <div className="gpu-status-row">
@@ -17,7 +22,7 @@ export function GpuStatusRow() {
           <Unavailable what="GPU status refresh" reason={`${state.statusError}. The cards show the last reading received.`} />
         )}
         {state.knownGpus.map((i) => (byIndex.has(i) ? (
-          <GpuCard key={i} gpu={byIndex.get(i)} activeProfile={state.activeProfile} />
+          <GpuCard key={i} gpu={byIndex.get(i)} bridged={bridged.includes(i)} activeProfile={state.activeProfile} />
         ) : (
           <GpuCard
             key={i}
@@ -56,10 +61,11 @@ export function GpuStatusRow() {
     );
   }
 
-  // Not heard from the backend yet: show 4 skeleton cards
+  // Not heard from the backend yet: skeleton cards, as many as the GPUs last
+  // seen. 4 when this browser has not seen any.
   return (
     <div className="gpu-status-row">
-      {Array.from({ length: 4 }).map((_, i) => (
+      {Array.from({ length: known || loadGpuCount(window.localStorage) || 4 }).map((_, i) => (
         <GpuCard key={`skeleton-${i}`} gpu={null} activeProfile={null} />
       ))}
     </div>

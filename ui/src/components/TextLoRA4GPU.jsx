@@ -2,6 +2,7 @@ import { Btn } from './Btn';
 import { useApp } from '../context/useApp';
 import { useLoadouts } from '../hooks/useLoadouts';
 import { TRAINING_PROFILES } from '../utils/trainingConfig';
+import { bridgedGpus } from '../utils/gpus';
 import './TextLoRA4GPU.css';
 
 // What is running now and what that means for training, from /status.
@@ -39,7 +40,8 @@ export function TextLoRA4GPU({ values, onChange, onNext, onBack }) {
   const { name } = TRAINING_PROFILES.text;
   const loadout = profiles?.find((p) => p.name === name);
   const gpus = loadout?.gpus?.length ? loadout.gpus : TRAINING_PROFILES.text.gpus;
-  const bridges = [...new Set(state.gpus.filter((g) => gpus.includes(g.index))
+  const bridged = bridgedGpus(state.knownGpus, state.gpuBridges);
+  const bridges = [...new Set(state.gpus.filter((g) => gpus.includes(g.index) && bridged.includes(g.index))
     .map((g) => g.nvlink_bridge).filter(Boolean))].sort();
   const now = activeNow(state);
 

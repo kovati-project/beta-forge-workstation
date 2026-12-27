@@ -587,9 +587,9 @@ export const backupConfigNoTimer = () => ({
 
 export const secrets = () => ({
   secrets: [
-    { key: 'POSTGRES_PASSWORD', last_rotated: '2026-07-14T09:30:00Z', rotation_record: 'recorded', all_services_recreated: true, affects: ['postgres', 'langfuse'], rotatable: true, note: null },
-    { key: 'MCP_AUTH_TOKEN', last_rotated: '2026-07-10T16:05:00Z', rotation_record: 'recorded', all_services_recreated: false, affects: ['mcp-filesystem', 'mcp-fetch'], rotatable: true, note: null },
-    { key: 'MINIO_ROOT_PASSWORD', last_rotated: null, rotation_record: 'not_recorded', all_services_recreated: null, affects: ['minio'], rotatable: false, note: 'rotate it in the MinIO console first' },
+    { key: 'LANGFUSE_DB_PASSWORD', last_rotated: '2026-07-14T09:30:00Z', rotation_record: 'recorded', all_services_recreated: true, affects: ['langfuse'], rotatable: true, note: null },
+    { key: 'MCP_AUTH_TOKEN', last_rotated: '2026-07-10T16:05:00Z', rotation_record: 'recorded', all_services_recreated: false, affects: ['mcp-fetch', 'mcp-code-exec', 'mcp-filesystem', 'mcp-browser', 'open-webui'], rotatable: true, note: null },
+    { key: 'GF_ADMIN_PASSWORD', last_rotated: null, rotation_record: 'not_recorded', all_services_recreated: null, affects: [], rotatable: false, note: 'Grafana applies this only on first start; change the password in Grafana (grafana cli admin reset-admin-password) instead.' },
   ],
 });
 
@@ -738,7 +738,7 @@ export const setupProbe = () => ({
 });
 export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM', missing_gpus: {}, short_memory: {} });
 export const setupSecrets = () => ({
-  keys: ['POSTGRES_PASSWORD'], secrets: { POSTGRES_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
+  keys: ['LANGFUSE_DB_PASSWORD'], secrets: { LANGFUSE_DB_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
 });
 
 export const version = () => ({ version: '0.2.0', build: 'mock', commit: 'abc1234' });

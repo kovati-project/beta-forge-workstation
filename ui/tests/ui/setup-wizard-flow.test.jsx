@@ -73,7 +73,7 @@ describe('Step 3: secrets', () => {
   });
 
   it('a tab that stored them before is cleaned on load', async () => {
-    atStep(3, { profile: 'inference-huihui-fp8-dual', secrets: { POSTGRES_PASSWORD: 'plaintext-secret' } });
+    atStep(3, { profile: 'inference-huihui-fp8-dual', secrets: { LANGFUSE_DB_PASSWORD: 'plaintext-secret' } });
     await renderPage('/setup', { overrides: incomplete });
     expect(sessionStorage.getItem('setup_data')).not.toMatch(/plaintext-secret/);
     expect(JSON.parse(sessionStorage.getItem('setup_data')).profile).toBe('inference-huihui-fp8-dual');
