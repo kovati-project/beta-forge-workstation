@@ -8,6 +8,7 @@ bytes come from an ``httpx.MockTransport``.
 import asyncio
 import hashlib
 import json
+import shutil
 import sys
 import threading
 import types
@@ -1492,11 +1493,12 @@ def test_a_partial_file_of_a_dropped_file_is_removed_on_completion(dl, monkeypat
     cache = model / ".cache" / "huggingface"
     cache.mkdir(parents=True)
     (cache / "x.incomplete").write_text("a tool's own")
-    _publish(dl, monkeypatch, {"config.json": CONFIG, "model-1.safetensors": SHARD_1})
+    _publish(dl, monkeypatch, {"config.json": CONFIG, "model-1.safetensors": SHARD_1,
+                               "model-2.safetensors": SHARD_2})
     _start(dl)()
     assert _status(dl)["status"] == "done", _status(dl)
     assert _files(model) == [".cache/huggingface/x.incomplete", "config.json",
-                             "model-1.safetensors"]
+                             "model-1.safetensors", "model-2.safetensors"]
 
 
 def test_files_the_repo_does_not_list_are_kept_and_named(dl):
@@ -1626,6 +1628,44 @@ def test_an_upload_under_way_removes_nothing(dl, monkeypatch, files):
     assert "Try Resume again later" in error
 
 
+@pytest.mark.parametrize("files", [
+    {"extra/args.pt": b"x"}, {"new-1.safetensors": SHARD_1[:100]}], ids=["a small file", "a first shard, no index"])
+def test_far_smaller_weights_do_not_replace_what_is_there(dl, monkeypatch, files):
+    error = _refused(dl, monkeypatch, {"config.json": NEW_CONFIG, **files})
+    assert "less than half the size" in error and "Try Resume again later, or delete" in error
+
+
+def test_an_index_is_read_up_to_a_limit(dl, monkeypatch):
+    monkeypatch.setattr(hf_download, "INDEX_MAX", 1000)
+    index = _index("new-1.safetensors")
+    assert _resume_with_index(dl, monkeypatch, index.ljust(1000)) is None
+    error = _resume_with_index(dl, monkeypatch, index.ljust(1001))
+    assert "model.safetensors.index.json is too large" in error
+
+
+def _resume_with_index(dl, monkeypatch, index):
+    shutil.rmtree(dl.vllm / "qwen3", ignore_errors=True)
+    _cancelled_v1(dl, monkeypatch)
+    _publish(dl, monkeypatch, {"config.json": CONFIG, "new-1.safetensors": WEIGHTS,
+                               "model.safetensors.index.json": index})
+    _start(dl)()
+    return _status(dl).get("error")
+
+
+def test_reading_an_index_stops_when_cancelled():
+    cancel, sent = threading.Event(), []
+
+    def body():
+        for _ in range(50):
+            sent.append(1)
+            cancel.set()
+            yield b" " * hf_download.CHUNK_SIZE
+    with _http(lambda request: httpx.Response(200, content=body())) as http, \
+            pytest.raises(hf_download.Cancelled):
+        hf_download._fetch_bytes(http, "o/m", "x.safetensors.index.json", cancel)
+    assert len(sent) < 5
+
+
 def test_a_resume_goes_on_once_the_upload_is_whole(dl, monkeypatch):
     index = _index("new-1.safetensors", "new-2.safetensors")
     part = {"config.json": CONFIG, "model.safetensors.index.json": index,
@@ -1657,7 +1697,7 @@ def test_an_index_request_that_fails_does_not_quote_its_address():
     def broken(request):
         raise httpx.ConnectError("https://cdn.example/x?sig=placeholder")
     with _http(broken) as http, pytest.raises(hf_download.DownloadError) as caught:
-        hf_download._fetch_bytes(http, "o/m", "model.safetensors.index.json")
+        hf_download._fetch_bytes(http, "o/m", "model.safetensors.index.json", threading.Event())
     assert "cdn.example" not in str(caught.value)
 
 

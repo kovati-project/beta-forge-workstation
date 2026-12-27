@@ -946,7 +946,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             if _is_partial(dest):
                 # Before anything is fetched, so that nothing is overwritten.
                 with hf_download.client(token) as http:
-                    hf_download.check_resume(http, repo_id, files, dest)
+                    hf_download.check_resume(http, repo_id, files, dest, cancel)
             else:
                 # A record without a marker is not from an unfinished download.
                 hf_download.forget_record(dest)
