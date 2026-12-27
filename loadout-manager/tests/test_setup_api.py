@@ -9,6 +9,7 @@ SET-4..SET-8 were strict xfails documenting defects; they are plain tests now.
 """
 
 import base64
+import errno
 import itertools
 import json
 import re
@@ -799,6 +800,24 @@ def test_network_prefers_the_persisted_key_over_the_old_one(api, genkeys):
     assert r.json()["wireguard_pubkey"] == api.setup._public_key(NEW_KEY)
     assert api.setup._wg_key_file().read_text().strip() == NEW_KEY
     assert not genkeys
+
+
+def test_a_key_that_cannot_be_read_now_is_not_replaced_by_the_legacy_one(api, monkeypatch):
+    key, legacy = api.setup._wg_key_file(), api.setup._legacy_wg_key_file()
+    for f, text in ((key, NEW_KEY), (legacy, OLD_KEY)):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text + "\n")
+    read = Path.read_bytes
+
+    def read_bytes(self):
+        if self == key:
+            raise OSError(errno.EIO, "Input/output error")
+        return read(self)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_bytes", read_bytes)
+        assert api.setup.migrate_wireguard_key() is False
+    assert key.read_text().strip() == NEW_KEY
 
 
 def test_network_generates_the_key_under_the_persisted_directory(api, genkeys):
