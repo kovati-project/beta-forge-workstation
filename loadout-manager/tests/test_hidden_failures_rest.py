@@ -109,7 +109,9 @@ def test_missing_or_empty_key_file_is_a_fresh_install(lm, keys, caplog, content)
         assert lm.client.delete("/api/keys/a").status_code == 404
         assert keys.verify_api_key("nk_x") is None
         assert lm.client.post("/api/keys/generate?name=a").status_code == 200
-    assert _warnings(caplog, "api.keys") == []
+    # an empty file is worth a line: a lost write leaves one
+    assert len(_warnings(caplog, "api.keys")) == (content == "")
+    assert len(_warnings(caplog, "api.keys", "is empty")) == (content == "")
 
 
 # ── docker/.env that cannot be read ──────────────────────────────────────────

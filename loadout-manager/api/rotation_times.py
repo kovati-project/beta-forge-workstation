@@ -13,14 +13,14 @@ Nothing here raises: by the time a time is written the secret has been changed,
 and a lost record must not report that rotation as failed.
 """
 
-import contextlib
 import json
 import logging
 import os
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Optional
+
+from api import state_files
 
 logger = logging.getLogger(__name__)
 
@@ -55,17 +55,8 @@ def load() -> Dict[str, Dict]:
 def _write(records: Dict[str, Dict]) -> None:
     """Atomically: a crash leaves the old file or the new one."""
     PATH.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=PATH.parent, prefix=".secret-rotations-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(records, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())    # or a power cut can leave the renamed file empty
-        os.replace(tmp, PATH)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    state_files.replace_durably(PATH, json.dumps(records, indent=2),
+                                prefix=".secret-rotations-", suffix=".tmp")
 
 
 def _update(change: Callable[[Dict[str, Dict]], None]) -> bool:

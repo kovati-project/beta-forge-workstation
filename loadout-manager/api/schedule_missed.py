@@ -14,15 +14,14 @@ have to be exact: it is written when the entries change, when a run is reported,
 and otherwise every SAVE_EVERY seconds, not on every 30 s pass.
 """
 
-import contextlib
 import json
 import logging
 import math
-import os
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from api import state_files
 from api.activity import log_event
 from api.log_limit import warn_occasionally
 
@@ -155,16 +154,12 @@ def _read(path: Path) -> Optional[Look]:
 
 
 def _write(path: Path, look: Look) -> bool:
-    tmp = path.with_suffix(".json.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(tmp, "w") as f:
-            json.dump({"checked": look[0], "entries": look[1]}, f)
-        os.replace(tmp, path)
+        state_files.replace_durably(path, json.dumps({"checked": look[0], "entries": look[1]}),
+                                    path.with_suffix(".json.tmp"))
         return True
     except OSError as e:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
         warn_occasionally(logger, "Could not save %s (%s): missed scheduled switches may be "
                           "wrong after a restart", path.name, type(e).__name__)
         return False

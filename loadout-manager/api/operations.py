@@ -14,7 +14,6 @@ import re
 import shutil
 import os
 import stat
-import tempfile
 import json
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
@@ -40,6 +39,7 @@ from . import optional_services  # DISABLED_SERVICES
 from . import receiver_mask
 from . import runtime
 from . import service_locks
+from . import state_files
 from . import yaml_load
 from .activity import log_event
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
@@ -919,29 +919,19 @@ def _validate_alertmanager_config(config: Any) -> List[str]:
 
 def _write_atomic(path: str, text: str) -> None:
     """Replace ``path`` with ``text`` so a reader sees the old file or the new
-    one, never a partial write: temp file in the same directory, fsync, rename.
+    one, never a partial write.
     Mode and owner of the existing file are kept (the temp file is 0600 root,
     which Alertmanager could not read)."""
-    directory = os.path.dirname(path) or "."
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".alertmanager-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
+    def keep_mode_and_owner(tmp: str) -> None:
         st = os.stat(path)
         os.chmod(tmp, st.st_mode & 0o7777)
         try:
             os.chown(tmp, st.st_uid, st.st_gid)
         except PermissionError:
             pass  # not root; keep the mode, the owner stays whoever we are
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+
+    state_files.replace_durably(path, text, prefix=".alertmanager-", suffix=".tmp",
+                                before_replace=keep_mode_and_owner)
 
 
 _alert_routing_lock = asyncio.Lock()
