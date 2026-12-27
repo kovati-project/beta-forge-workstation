@@ -139,7 +139,8 @@ for file in docker/compose*.yml; do
 done
 
 # 3. Check for read-only root filesystems in compose files
-RO_COUNT=$(grep -r "read_only: true" docker/ 2>/dev/null | wc -l)
+# a service's own setting is indented by four; deeper ones are options of a volume
+RO_COUNT=$(cat docker/compose*.yml 2>/dev/null | grep -cE '^    read_only: *true' || true)
 if [ "$COMPOSE_READABLE" -eq 0 ]; then
     check_warn "Read-only root filesystems not checked: cannot read the compose files in docker/"
 elif [ "$RO_COUNT" -gt 5 ]; then
@@ -368,7 +369,7 @@ compose_host_mounts() {
     ind == key_indent {
         entry_done()
         volumes = 0; item_indent = -1
-        key = body; sub(/:.*/, "", key)
+        key = body; sub(/:.*/, "", key); key = scalar(key)
         rest = body; sub(/^[^:]*:/, "", rest); rest = scalar(rest)
         if (key == "volumes") {
             if (rest == "" || rest ~ /^&[^ ]+$/) volumes = 1
@@ -385,6 +386,7 @@ broad_mount() { # broad_mount <source> <ro|rw>
     case $1 in
         # the Docker socket and what holds it: `:ro` does not stop a connection
         /|/run|/var/run|/run/docker.sock|/var/run/docker.sock) return 0 ;;
+        ./docker/.env) return 0 ;;    # every secret: reading it is enough
     esac
     [ "$2" = rw ] || return 1
     case $1 in
@@ -404,6 +406,7 @@ mount_on_purpose() { # mount_on_purpose <service> <source> <ro|rw>
     case "$1:$2:$3" in
         openhands:/var/run/docker.sock:*) echo "Docker socket, to start its sandbox containers (accepted exception #43)" ;;
         loadout-manager:/var/run/docker.sock:*) echo "Docker socket, to start and stop the GPU services; :ro does not limit it (accepted exception #43)" ;;
+        loadout-manager:./docker/.env:rw) echo "docker/.env, which the Settings page edits (docker/compose.loadout.yml)" ;;
         cadvisor:/:ro|cadvisor:/var/run:ro) echo "host and container metrics (accepted exception #43)" ;;
         node-exporter:/:ro) echo "host filesystem metrics (docker/compose.monitoring.yml)" ;;
         *) return 1 ;;
@@ -441,11 +444,16 @@ else
 fi
 
 # 6. Check capability drops
-CAP_DROP=$(grep -r "cap_drop:" docker/ 2>/dev/null | grep -c "ALL" || true)
+# `cap_drop: [ALL]`, or ALL as an entry of the list below it
+CAP_DROP=$(cat docker/compose*.yml 2>/dev/null | awk '
+    /^    cap_drop:/ { list = 1; if (/ALL/) { n++; list = 0 }; next }
+    list && /^ *- *["\047]?ALL/ { n++; list = 0; next }
+    list && !/^ *(-|#|$)/ { list = 0 }
+    END { print n + 0 }')
 if [ "$COMPOSE_READABLE" -eq 0 ]; then
     check_warn "Capability drops not checked: cannot read the compose files in docker/"
 elif [ "$CAP_DROP" -gt 5 ]; then
-    check_pass "Most services drop all capabilities"
+    check_pass "$CAP_DROP services drop all capabilities"
 else
     check_warn "Only $CAP_DROP services drop ALL capabilities"
 fi

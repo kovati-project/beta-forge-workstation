@@ -15,3 +15,5 @@
   root, not only one started without a user. Its volume check now reads the
   mounts in the compose files (it used to count lines of text) and names each
   Docker socket or broad host mount.
+- The audit now counts capability drops in both ways of writing them, and read-only root
+  filesystems without the options of volumes.

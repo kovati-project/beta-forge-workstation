@@ -522,6 +522,7 @@ check "the compose files here: a pass"         says "$VOLUMES_OK"
 check "...nothing flagged"                     lacks 'give a container much of the host'
 check "...nothing unread"                      lacks 'Volume permissions not checked'
 for line in 'openhands mounts /var/run/docker.sock (rw): ' 'loadout-manager mounts /var/run/docker.sock (ro): ' \
+    'loadout-manager mounts ./docker/.env (rw): ' \
     'cadvisor mounts / (ro): ' 'cadvisor mounts /var/run (ro): ' 'node-exporter mounts / (ro): '; do
     check "...on purpose, named: ${line%: }"   says "    $line"
 done
@@ -635,6 +636,7 @@ home-keys: ~/.ssh (rw)
 long-on-next-line: /usr (rw)
 long-ro-false: /etc (rw)
 long-rw: /etc (rw)
+part-of-data: ./docker/.env (rw)
 quoted: /boot (rw)
 repo-root: ./ (rw)
 ro-in-comment: /usr (rw)
@@ -646,7 +648,7 @@ short-rw: /etc (rw)
 socket-ro: /var/run/docker.sock (ro)
 whole-data: /data (rw)'
 check "exactly the broad mounts are flagged"   test "$(flagged)" = "$want"
-check "...counted, as a warning"               says '⊘ Volume permissions: 18 mount(s) give a container much of the host'
+check "...counted, as a warning"               says '⊘ Volume permissions: 19 mount(s) give a container much of the host'
 check "...no pass"                             lacks "$VOLUMES_OK"
 check "...nothing unread"                      lacks 'Volume permissions not checked'
 check "...and no new failure"                  rc_is "$BASE_RC"
@@ -655,6 +657,44 @@ check "...and no new failure"                  rc_is "$BASE_RC"
 printf 'services:\n  cadvisor:\n    volumes:\n      - /:/rootfs\n' > "$FAKE"
 run security-hardening-audit.sh STUB_PS="$AUTH"
 check "cadvisor's / writable is not excused"   eval '[[ $(flagged) == "cadvisor: / (rw)" ]]'
+
+printf 'services:\n  a:\n    "volumes":\n      - ./.env:/x:ro\n' > "$FAKE"
+run security-hardening-audit.sh STUB_PS="$AUTH"
+check "a quoted key, and docker/.env read-only"  eval '[[ $(flagged) == "a: ./docker/.env (ro)" ]]'
+
+# the counts are of services, whatever form the setting has
+counted() { sed -nE "s/^✓ $1.*/\\1/p" <<<"$OUT"; }
+caps() { counted '([0-9]+) services drop all capabilities'; }
+ro_roots() { counted 'Read-only root filesystems configured \(([0-9]+) services\)'; }
+rm -f "$FAKE"
+run security-hardening-audit.sh STUB_PS="$AUTH"
+CAPS=$(caps) ROOTS=$(ro_roots)
+cat > "$FAKE" <<'YAMLEOF'
+services:
+  # read_only: true, cap_drop: [ALL]
+  inline:
+    cap_drop: [ALL]
+    read_only: true
+  listed:
+    cap_drop:
+      - NET_RAW   # first
+      # then the rest
+      - "ALL"
+  not-all:
+    cap_drop:
+      - NET_RAW
+    command:
+      - ALL
+  volume-option:
+    volumes:
+      - type: bind
+        source: /srv/x
+        target: /x
+        read_only: true
+YAMLEOF
+run security-hardening-audit.sh STUB_PS="$AUTH"
+check "capability drops: both forms, once per service"  test "$(caps)" = "$((CAPS + 2))"
+check "read-only roots: not a volume's option"          test "$(ro_roots)" = "$((ROOTS + 1))"
 
 # what the check cannot read is said, never passed
 unread() { # unread <description> <line number> <compose text>
@@ -714,7 +754,7 @@ if [[ $EUID -ne 0 ]]; then
     for what in 'Read-only root filesystems' 'Volume permissions' 'Capability drops' 'no-new-privileges'; do
         check "$what: not checked"             says "⊘ $what not checked: cannot read the compose files"
     done
-    check "...and none of them passes"         eval "lacks '✓ Read-only root' && lacks '✓ Volume permissions' && lacks '✓ Most services drop' && lacks '✓ no-new-privileges'"
+    check "...and none of them passes"         eval "lacks '✓ Read-only root' && lacks '✓ Volume permissions' && lacks 'services drop all' && lacks '✓ no-new-privileges'"
     chmod 644 "$REPO/docker/compose.webui.yml"
 fi
 
