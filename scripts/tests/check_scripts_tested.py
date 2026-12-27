@@ -38,6 +38,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "configs/drivers/verify-drivers.sh": T + "test-verify-drivers.sh",
     "docker/mcp/lock.sh": T + "test-lock-scripts.sh",
     "loadout-manager/lock.sh": T + "test-lock-scripts.sh",
+    "overseer/lock.sh": T + "test-lock-scripts.sh",
     "scripts/backup.sh": T + "test-backup.sh",
     "scripts/check-nvlink.sh": T + "test-check-nvlink.sh",
     "scripts/convert-fp8-block.sh": T + "test-convert-fp8-block.sh",
@@ -121,7 +122,6 @@ TESTED: dict[str, str | tuple[str, str]] = {
 
 # Script -> why it has no test. This list only gets shorter.
 UNTESTED: dict[str, str] = {
-    "overseer/lock.sh": "CI runs it to check the locks, but no test does",
     "scripts/archive/deploy-integration-2026-11.sh": "archived one-off deploy; a test only reads its text",
 }
 

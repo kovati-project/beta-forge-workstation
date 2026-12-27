@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stub tests for the scripts that regenerate the hashed dependency locks:
-# .github/requirements/lock.sh, docker/mcp/lock.sh and loadout-manager/lock.sh.
+# .github/requirements/lock.sh, docker/mcp/lock.sh, loadout-manager/lock.sh and
+# overseer/lock.sh.
 # Copies of them run in a temp tree with only stubs and a few tools on PATH. uv
 # is a stub that records where it ran and with what, and writes the -o file
 # only when it "resolves"; docker, pip and curl fail the run if called. No
@@ -65,9 +66,9 @@ for t in docker pip pip3 curl; do
 done
 chmod +x "$STUB"/*
 
-# The tree: the three scripts, their .in files, the uv pin and old locks.
+# The tree: the four scripts, their .in files, the uv pin and old locks.
 for d in .github/requirements docker/mcp docker/mcp/code-exec docker/mcp/filesystem \
-         docker/mcp/fetch loadout-manager; do
+         docker/mcp/fetch loadout-manager overseer; do
     mkdir -p "$PRISTINE/$d"
     for f in "$REPO/$d"/*.in "$REPO/$d"/lock.sh; do
         [ ! -f "$f" ] || cp -p "$f" "$PRISTINE/$d/"
@@ -77,6 +78,8 @@ for d in .github/requirements docker/mcp docker/mcp/code-exec docker/mcp/filesys
     done
 done
 cp "$REPO/loadout-manager/requirements-uv.txt" "$PRISTINE/loadout-manager/"
+mkdir -p "$PRISTINE/scripts/lib"
+cp "$REPO/scripts/lib/args.sh" "$PRISTINE/scripts/lib/"
 UV_PIN=$(sed -n 's/^uv==\([^ ]*\).*/\1/p' "$PRISTINE/loadout-manager/requirements-uv.txt")
 [ -n "$UV_PIN" ] || { echo "FAIL no uv pin in loadout-manager/requirements-uv.txt" >&2; exit 1; }
 
@@ -101,7 +104,8 @@ no_calls() { [ ! -s "$WORK/log" ]; }
 GH=.github/requirements
 MCP=docker/mcp
 LM=loadout-manager
-SCRIPTS=("$GH" "$MCP" "$LM")
+OV=overseer
+SCRIPTS=("$GH" "$MCP" "$LM" "$OV")
 
 # Each script's date, so that moving it forward needs no change here.
 declare -A DATE
@@ -137,6 +141,12 @@ LM_CALLS=(
     "$LM: pip compile requirements-dev.in -c requirements.txt $lm -o requirements-dev.txt"
 )
 LM_LOCKS=("$LM/requirements.txt" "$LM/requirements-dev.txt")
+ov="--universal --python-version 3.12 --generate-hashes --upgrade --exclude-newer ${DATE[$OV]} --custom-compile-command ./lock.sh --quiet"
+OV_CALLS=(
+    "$OV: pip compile requirements.in $ov -o requirements.txt"
+    "$OV: pip compile requirements-dev.in -c requirements.txt $ov -o requirements-dev.txt"
+)
+OV_LOCKS=("$OV/requirements.txt" "$OV/requirements-dev.txt")
 
 # suite <script dir> <calls array> <locks array>
 suite() {
@@ -210,6 +220,7 @@ suite() {
 suite $GH GH_CALLS GH_LOCKS
 suite $MCP MCP_CALLS MCP_LOCKS
 suite $LM LM_CALLS LM_LOCKS
+suite $OV OV_CALLS OV_LOCKS
 
 echo "$GH/lock.sh: choosing locks"
 for pick in "caddy 0" "ci-scripts 1" "fp8-convert 2"; do
@@ -234,14 +245,31 @@ run "$TREE/$GH" ./lock.sh caddy bogus ci-scripts
 check "unknown name after a known one: stops at it" \
     eval 'rc_is 2 && compiled "$CADDY" && only_changed $GH/caddy.txt'
 
-# These two take no arguments; one given is not passed on to uv.
-echo "arguments to the other two"
-fresh
-run "$TREE/$MCP" ./lock.sh --help bogus
-check "$MCP/lock.sh ignores them" eval 'rc_is 0 && compiled "${MCP_CALLS[@]}"'
-fresh
-run "$TREE/$LM" ./lock.sh --help bogus
-check "$LM/lock.sh ignores them" eval 'rc_is 0 && compiled "${LM_CALLS[@]}"'
+# The others take no arguments: refused before uv is run or a file is written.
+for d in "$MCP" "$LM" "$OV"; do
+    echo "$d/lock.sh: arguments"
+    usage="Usage: ./lock.sh [-h|--help]"
+    for arg in -h --help; do
+        fresh
+        run "$TREE/$d" ./lock.sh "$arg"
+        check "$arg: exit 0 with a one-line usage" \
+            eval 'rc_is 0 && says "$usage" && [ "$(wc -l <<<"$OUT")" -eq 1 ]'
+        check "$arg: nothing compiled or changed" eval 'no_calls && nothing_changed'
+    done
+    for arg in bogus --upgrade requirements.txt ""; do
+        fresh
+        run "$TREE/$d" ./lock.sh "$arg"
+        check "'$arg': exit 2 naming it, with the usage" \
+            eval 'rc_is 2 && says "ERROR: unknown argument: $arg" && says "$usage"'
+        check "'$arg': nothing compiled or changed" eval 'no_calls && nothing_changed'
+    done
+    fresh
+    run "$TREE/$d" bash -c './lock.sh bogus 2>/dev/null'
+    check "a refusal prints nothing on stdout" eval 'rc_is 2 && [ -z "$OUT" ]'
+    fresh
+    run "$WORK/elsewhere" "$TREE/$d/lock.sh" --help
+    check "--help from another directory" eval 'rc_is 0 && says "$usage" && no_calls'
+done
 
 echo "what the header comments say about the rest of the repository"
 WF="$REPO/.github/workflows"
@@ -254,6 +282,7 @@ check "the fp8-convert job runs Python 3.11" \
 # The base images that decide each --python-version of docker/mcp/lock.sh.
 check "mcp-code-exec is Debian bookworm (Python 3.11)" grep -qE '^FROM debian:bookworm-' "$REPO/$MCP/code-exec/Dockerfile"
 check "mcp-filesystem is Alpine 3.25 (Python 3.14)" grep -qE '^FROM node:[0-9.]+-alpine3\.25$' "$REPO/$MCP/filesystem/Dockerfile"
+check "overseer is python 3.12" grep -qE '^FROM python:3\.12\.' "$REPO/$OV/Dockerfile"
 check "mcp-fetch is python 3.12" grep -qE '^FROM python:3\.12\.' "$REPO/$MCP/fetch/Dockerfile"
 
 echo
