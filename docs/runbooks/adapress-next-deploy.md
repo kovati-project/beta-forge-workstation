@@ -103,10 +103,10 @@ sudo du -sh /data/datasets                                       # only for the 
 - modified tracked files, another commit, or a loadout switch in progress;
 - Node older than 20: the update builds the UI on the host, and `react-router` 7 declares
   Node 20 or newer (`deploy-ui.sh` itself only refuses below 18). Update Node first;
-- a Docker older than 28, or no answer, while `mcp-fetch` or `mcp-browser` is wanted or has a
-  container (#68): step 4's `update.sh` would stop in the middle of the window. Upgrade Docker
-  first (that restarts every container), or put both in `DISABLED_SERVICES` and `docker stop`
-  them;
+- a Docker older than 28, or no answer, unless `mcp-fetch` and `mcp-browser` are both in
+  `DISABLED_SERVICES` and stopped (#68): they cannot start on it, and once they have a container
+  step 4's `update.sh` stops in the middle of the window. Upgrade Docker first (that restarts
+  every container), or put both in `DISABLED_SERVICES` and `docker stop` them;
 - a `STOP:` line. Set `GF_ADMIN_PASSWORD` by hand; never re-run `init-secrets.sh` in full,
   it replaces every secret;
 - `not here: <image>` for vLLM or whisper: `docker pull` it now, or step 8 fails;

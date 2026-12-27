@@ -331,7 +331,7 @@ if (( mcp_docker )); then
     if [[ -n "$mcp_there" ]]; then
         err "$mcp_why"
         err "  Upgrade Docker, or put both in DISABLED_SERVICES (docker/.env) and stop them."
-        [[ -z "$mcp_listed" ]] || err "  An unfinished run lists what to start again in $RUN_FILE: delete the line to leave one stopped."
+        [[ -z "$mcp_listed" ]] || err "  An unfinished run lists what to start again in $RUN_FILE: to leave one stopped, delete its line there too."
         pin=""
         [[ -z "$TARGET" ]] || pin=" --to $(git rev-parse --short "$TARGET")"
         err "Update stopped: nothing was pulled or changed. Then run scripts/update.sh$pin again."
