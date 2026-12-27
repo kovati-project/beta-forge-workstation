@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Tests of the container log limits: scripts/lib/docker-logs.sh, and step 6 of
 # deploy-phase02.sh, which adds them to an existing /etc/docker/daemon.json without
-# losing what else is in it. The --post-reboot path runs from a copy with
+# losing what else is in it. Also when steps 5 and 6 restart Docker: only when a
+# change to daemon.json is not loaded yet, Docker is not running or it has no
+# nvidia runtime. The --post-reboot path runs from a copy with
 # /etc/docker replaced by a temp directory; sudo, docker, systemctl and the rest are
 # stubs. No root, network or Docker needed.
 #
@@ -30,7 +32,8 @@ STUB="$WORK/bin"
 ETC="$WORK/etc-docker"
 CONF="$ETC/daemon.json"
 COPY="$WORK/repo"
-mkdir -p "$STUB" "$ETC" "$COPY/scripts/lib" "$COPY/configs/drivers" "$WORK/home" "$WORK/data"
+STATE="$WORK/state"        # the stub daemon: what it has loaded, and "stopped"
+mkdir -p "$STUB" "$ETC" "$STATE" "$COPY/scripts/lib" "$COPY/configs/drivers" "$WORK/home" "$WORK/data"
 cp "$REPO"/scripts/lib/{nvidia-driver,docker-logs}.sh "$COPY/scripts/lib/"
 printf 'exit 0\n' > "$COPY/scripts/enable-gpu-persistence.sh"
 # shellcheck disable=SC2016  # the pattern is the script's literal text
@@ -38,8 +41,10 @@ sed -e 's#\[\[ \$EUID -ne 0 \]\]#true#' -e "s#/etc/docker#$ETC#g" \
     -e "s#/data\([/ \"';]\|\$\)#$WORK/data\1#g" \
     "$REPO/scripts/deploy-phase02.sh" > "$COPY/scripts/deploy-phase02.sh"
 
-# sudo runs a command only when it works on the temp /etc/docker; nvidia-ctk does
-# what the real one does: it adds its runtime and formats the file its own way.
+# sudo runs a command only when it works on the temp /etc/docker (and the stub
+# docker); nvidia-ctk does what the real one does: it adds its runtime and formats
+# the file its own way. A restart makes the stub daemon load daemon.json.
+# STUB_INTERRUPT: the run is killed where it would restart Docker.
 cat > "$STUB/sudo" <<'EOS'
 #!/usr/bin/env bash
 case "$1" in
@@ -54,12 +59,24 @@ d.setdefault("runtimes", {})["nvidia"] = {"args": [], "path": "nvidia-container-
 open(p, "w").write(json.dumps(d, indent=4, sort_keys=True))
 PY
     ;;
+  docker) exec "$@" ;;
   systemctl)
+    [ "$*" != "systemctl is-active --quiet docker" ] || { [ ! -e "$STUB_STATE/stopped" ]; exit; }
     echo "$*" >> "$STUB_LOG"
-    # Docker refuses to start while the new settings are in the file.
-    if [ "$*" = "systemctl restart docker" ] && [ -n "${STUB_BAD_CONF:-}" ]; then
-      ! grep -q max-size "$STUB_ETC/daemon.json" 2>/dev/null; exit
+    [ "$*" = "systemctl restart docker" ] || exit 0
+    if [ -n "${STUB_INTERRUPT:-}" ]; then
+      # only ever the script under test
+      tr '\0' ' ' < "/proc/$PPID/cmdline" | grep -q "deploy-phase02.sh" && kill -KILL "$PPID"
+      exit 1
     fi
+    echo "(stub: docker restarts)"
+    # Docker refuses to start while the new settings are in the file.
+    if [ -n "${STUB_BAD_CONF:-}" ] && grep -q max-size "$STUB_ETC/daemon.json" 2>/dev/null; then
+      : > "$STUB_STATE/stopped"
+      exit 1
+    fi
+    rm -f "$STUB_STATE/stopped" "$STUB_STATE/loaded"
+    [ ! -e "$STUB_ETC/daemon.json" ] || command cp "$STUB_ETC/daemon.json" "$STUB_STATE/loaded"
     exit 0 ;;
   test|cat|tee|cp|rm|mkdir)
     for a in "${@:2}"; do
@@ -76,6 +93,14 @@ case "$1" in
   ps) [ -z "${STUB_DOCKER_DOWN:-}" ] || exit 1
       [ -z "${STUB_CONTAINERS:-}" ] || echo "id1 id2" | tr ' ' '\n' ;;
   inspect) printf '%s\n' "$STUB_CONTAINERS" ;;
+  info) [ ! -e "$STUB_STATE/stopped" ] || exit 1
+    exec python3 - "$STUB_STATE/loaded" <<'PY'
+import json, sys
+try: conf = json.load(open(sys.argv[1]))
+except (OSError, ValueError): conf = {}
+print(json.dumps({"runc": {"path": "runc"}, **conf.get("runtimes", {})}, separators=(",", ":")))
+PY
+    ;;
 esac
 exit 0
 EOS
@@ -83,16 +108,35 @@ printf '#!/usr/bin/env bash\ncase "$*" in *name*) printf "GPU\\nGPU\\nGPU\\nGPU\
 printf '#!/usr/bin/env bash\necho "tester docker"\n' > "$STUB/groups"
 for c in dpkg nvcc curl; do printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/$c"; done
 chmod +x "$STUB"/*
+for c in sudo docker nvidia-smi; do
+    [ "$(PATH="$STUB:$PATH" command -v "$c")" = "$STUB/$c" ] || { echo "ABORT: $c is not stubbed" >&2; exit 1; }
+done
 
 run_phase02() {
     : > "$WORK/log"
     OUT=$(env PATH="$STUB:$PATH" HOME="$WORK/home" USER=tester STUB_LOG="$WORK/log" STUB_ETC="$ETC" \
+        STUB_STATE="$STATE" \
         "$@" bash "$COPY/scripts/deploy-phase02.sh" --post-reboot 2>&1)
     RC=$?
 }
 restarts() { grep -c '^systemctl restart docker$' "$WORK/log"; }
 backups() { find "$ETC" -name 'daemon.json.bak-*' | wc -l; }
-fresh() { rm -f "${ETC:?}"/*; }
+fresh() { rm -f "${ETC:?}"/* "${STATE:?}"/*; }
+# Does the daemon have what is in daemon.json?
+loaded() {
+    python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' \
+        "$CONF" "$STATE/loaded"
+}
+# A host where phase 02 has run: daemon.json as given, and Docker has loaded it.
+deployed() { fresh; printf '%s' "$1" > "$CONF"; cp "$CONF" "$STATE/loaded"; }
+PENDING="$CONF.restart-pending"
+# Is the restart announced, and before it happens?
+announced() {
+    local say restart
+    say=$(grep -n "Restarting Docker: .*$1" <<< "$OUT" | head -1 | cut -d: -f1)
+    restart=$(grep -n '(stub: docker restarts)' <<< "$OUT" | head -1 | cut -d: -f1)
+    [ -n "$say" ] && [ -n "$restart" ] && [ "$say" -lt "$restart" ]
+}
 LIMITS='d["log-driver"] == "json-file" and d["log-opts"] == {"max-size": "100m", "max-file": "3"}'
 
 echo "deploy-phase02.sh: no daemon.json"
@@ -101,13 +145,65 @@ fresh; run_phase02
 check "exits 0"                                    test "$RC" = 0
 check "the limits are set"                         json "$CONF" "$LIMITS"
 check "nvidia is the default runtime"              json "$CONF" 'd["default-runtime"] == "nvidia" and "nvidia" in d["runtimes"]'
+check "docker has loaded the file"                 loaded
+check "the restart is announced first"             announced "daemon.json changed"
+check "no pending file is left"                    test ! -e "$PENDING"
 
 echo "deploy-phase02.sh: a second run"
 BACKUPS=$(backups); run_phase02
 check "exits 0"                                    test "$RC" = 0
 check "says there is nothing to do"                has "daemon.json already configured"
 check "no new backup"                              test "$(backups)" = "$BACKUPS"
-check "docker restarts for the toolkit only"       test "$(restarts)" = 1
+check "docker is not restarted"                    test "$(restarts)" = 0
+check "says why not"                               has "not restarted"
+check "nothing announces a restart"                lacks "Restarting Docker"
+check "no pending file is left"                    test ! -e "$PENDING"
+
+CTK='{"default-runtime": "nvidia", "log-driver": "json-file", "log-opts": {"max-size": "10m"}, "runtimes": {"nvidia": {"args": [], "path": "nvidia-container-runtime"}}}'
+echo "deploy-phase02.sh: Docker is not running"
+deployed "$CTK"; : > "$STATE/stopped"; run_phase02
+check "exits 0"                                    test "$RC" = 0
+check "it is started"                              test "$(restarts)" = 1
+check "and it says why"                            announced "not running"
+
+echo "deploy-phase02.sh: Docker runs without the nvidia runtime"
+deployed "$CTK"; echo '{}' > "$STATE/loaded"; run_phase02
+check "exits 0"                                    test "$RC" = 0
+check "it is restarted"                            test "$(restarts)" = 1
+check "and it says why"                            announced "no nvidia runtime"
+check "docker has loaded the file"                 loaded
+
+echo "deploy-phase02.sh: nvidia-ctk changes its entry"
+OLD_ENTRY=${CTK/'"path": "nvidia-container-runtime"'/'"path": "/old/nvidia-container-runtime"'}
+deployed "$OLD_ENTRY"; run_phase02
+check "docker is restarted once"                   test "$(restarts)" = 1
+check "docker has loaded the file"                 loaded
+
+echo "deploy-phase02.sh: stopped between nvidia-ctk's change and the restart"
+deployed "$OLD_ENTRY"; run_phase02 STUB_INTERRUPT=1
+check "the run is stopped"                         test "$RC" != 0
+check "the file is changed, docker has the old one" bash -c '! cmp -s "$1" "$2"' _ "$CONF" "$STATE/loaded"
+run_phase02
+check "the next run exits 0"                       test "$RC" = 0
+check "and restarts docker"                        test "$(restarts)" = 1
+check "docker has loaded the file"                 loaded
+run_phase02
+check "the run after that does not"                test "$(restarts)" = 0
+
+echo "deploy-phase02.sh: stopped between step 6's change and the restart"
+NO_LIMIT_CONF=${CTK/', "log-opts": {"max-size": "10m"}'/}
+deployed "$NO_LIMIT_CONF"; run_phase02 STUB_INTERRUPT=1
+check "the run is stopped"                         test "$RC" != 0
+check "the limits are in the file"                 json "$CONF" "$LIMITS"
+run_phase02
+check "the next run exits 0"                       test "$RC" = 0
+check "and restarts docker"                        test "$(restarts)" = 1
+check "docker has loaded the limits"               loaded
+check "no pending file is left"                    test ! -e "$PENDING"
+
+echo "deploy-phase02.sh: a deployed host"
+deployed "$CTK"; run_phase02
+check "no restart"                                 test "$(restarts)" = 0
 
 echo "deploy-phase02.sh: the owner's settings"
 fresh
@@ -145,6 +241,8 @@ check "stops"                                      test "$RC" = 1
 check "says the old file is back"                  has "the old one was put back"
 check "it is"                                      json "$CONF" 'd["bip"] == "10.9.0.1/24" and "log-opts" not in d'
 check "docker is started again with it"            test "$(tail -1 "$WORK/log")" = "systemctl restart docker"
+check "docker has loaded it"                       loaded
+check "no pending file is left"                    test ! -e "$PENDING"
 
 echo "deploy-phase02.sh: containers from before"
 fresh; run_phase02 STUB_CONTAINERS=$'/old json-file \n/new json-file 100m'

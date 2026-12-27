@@ -12,6 +12,9 @@
 # and newer). DRIVER_FLAVOUR=open|proprietary overrides, DRIVER_VERSION=<n> picks
 # the branch; without it, an installed branch newer than 595 is kept.
 #
+# Docker is restarted (which stops running containers) only when a change to
+# daemon.json is not loaded yet, Docker is not running, or it has no nvidia runtime.
+#
 # Steps:
 #   1. Base OS hardening + packages (including nodejs, npm)
 #   2. Blacklist nouveau + NVIDIA driver install  → REBOOT
@@ -262,9 +265,65 @@ else
   ok "nvidia-container-toolkit already installed"
 fi
 
+# Docker loads daemon.json only when it starts, and a restart stops every running
+# container. So before this script changes the file, a copy of what Docker has
+# loaded is kept beside it until Docker has started again: a run stopped in between
+# is finished by the next one.
+DAEMON_JSON=/etc/docker/daemon.json
+DAEMON_LOADED=$DAEMON_JSON.restart-pending
+
+keep_loaded_daemon_json() {   # before a change
+  ! sudo test -f "$DAEMON_LOADED" || return 0   # an earlier change is still waiting
+  sudo mkdir -p /etc/docker
+  if sudo test -f "$DAEMON_JSON"; then sudo cp -p "$DAEMON_JSON" "$DAEMON_LOADED"
+  else sudo tee "$DAEMON_LOADED" > /dev/null <<< '{}'; fi
+}
+# Compared as settings, not as text: nvidia-ctk writes the file again in its own
+# format even when it changes nothing.
+daemon_json_changed() {
+  local old="" new=""
+  old=$(sudo cat "$DAEMON_LOADED") || fail "Could not read $DAEMON_LOADED"
+  if sudo test -f "$DAEMON_JSON"; then
+    new=$(sudo cat "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
+  fi
+  ! python3 - "$old" "$new" <<'PYEOF'
+import json, sys
+
+def settings(text):
+    try:
+        return json.loads(text) if text.strip() else {}
+    except ValueError:
+        return text
+
+sys.exit(settings(sys.argv[1]) != settings(sys.argv[2]))
+PYEOF
+}
+nvidia_runtime_loaded() {
+  local runtimes
+  runtimes=$(sudo docker info --format '{{json .Runtimes}}' 2>/dev/null) && [[ $runtimes == *'"nvidia":'* ]]
+}
+restart_docker() {   # restart_docker <why>
+  warn "Restarting Docker: $1. Running containers are stopped (loaded models, training jobs)"
+  sudo systemctl restart docker
+}
+
+keep_loaded_daemon_json
 sudo nvidia-ctk runtime configure --runtime=docker
-sudo systemctl restart docker
-ok "Docker NVIDIA runtime configured"
+RESTART_WHY=""
+if ! sudo systemctl is-active --quiet docker; then
+  RESTART_WHY="it is not running"
+elif daemon_json_changed; then
+  RESTART_WHY="$DAEMON_JSON changed"
+elif ! nvidia_runtime_loaded; then
+  RESTART_WHY="it has no nvidia runtime loaded"
+fi
+if [[ -n "$RESTART_WHY" ]]; then
+  restart_docker "$RESTART_WHY"
+  ok "Docker NVIDIA runtime configured"
+else
+  ok "Docker NVIDIA runtime already configured and loaded (Docker not restarted)"
+fi
+sudo rm -f "$DAEMON_LOADED"
 
 # Smoke test
 docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi \
@@ -285,7 +344,6 @@ ok "NCCL config written to /etc/nccl/nccl.conf"
 # Docker daemon.json: add the nvidia default runtime and the log size limit. The
 # toolkit setup above has already created the file, and the owner may have settings
 # of their own in it, so missing keys are added and nothing else is changed.
-DAEMON_JSON=/etc/docker/daemon.json
 DAEMON_OLD=""
 if sudo test -f "$DAEMON_JSON"; then
   DAEMON_OLD=$(sudo cat "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
@@ -303,15 +361,17 @@ else
     DAEMON_BACKUP="$DAEMON_JSON.bak-$(date +%Y%m%d-%H%M%S)"
     sudo cp -p "$DAEMON_JSON" "$DAEMON_BACKUP"
   fi
+  keep_loaded_daemon_json
   sudo tee "$DAEMON_JSON" > /dev/null <<< "$DAEMON_NEW"
-  if ! sudo systemctl restart docker; then
+  if ! restart_docker "$DAEMON_JSON changed"; then
     if [[ -n "$DAEMON_BACKUP" ]]; then sudo cp -p "$DAEMON_BACKUP" "$DAEMON_JSON"
     else sudo rm -f "$DAEMON_JSON"; fi
     # systemd refuses more starts after several quick failures.
     sudo systemctl reset-failed docker || true
-    sudo systemctl restart docker || true
+    if sudo systemctl restart docker; then sudo rm -f "$DAEMON_LOADED"; fi
     fail "Docker did not start with the new $DAEMON_JSON, so the old one was put back. See: journalctl -u docker"
   fi
+  sudo rm -f "$DAEMON_LOADED"
   ok "Docker daemon.json written${DAEMON_BACKUP:+ (previous version: $DAEMON_BACKUP)}"
 fi
 if NO_LIMIT=$(containers_without_log_limit) && [[ -n "$NO_LIMIT" ]]; then

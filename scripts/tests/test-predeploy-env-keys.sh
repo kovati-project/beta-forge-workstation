@@ -141,7 +141,10 @@ cat > "$TMP/bin/docker" <<STUB
 #!/bin/sh
 case "\$*" in
   *"config --services"*) case "\$*" in *compose.training.yml*) echo label-studio ;; esac ;;
-  *"config --format json"*) case "\$*" in *compose.training.yml*) echo '{"name":"ai-training"}' ;; *) echo '{}' ;; esac ;;
+  *"config --format json"*) case "\$*" in
+      *compose.training.yml*) echo '{"name":"ai-training","services":{"label-studio":{"container_name":"label-studio"}}}' ;;
+      *) echo '{}' ;;
+    esac ;;
   *"config --hash"*) echo "label-studio new-hash" ;;
   "ps -a --format"*) echo "label-studio|\${STUB_PROJECT:-ai-training}|label-studio|$TMP/repo/docker|old-hash|\${STUB_STATE:-exited}" ;;
 esac
@@ -191,8 +194,8 @@ case "\$*" in
   *"config --format json"*)
     [ "\$file" != "\${STUB_BAD_JSON:-}" ] || boom
     case "\$file" in
-      compose.auth.yml) echo '{"name":"ai-auth"}' ;;
-      compose.storage.yml) echo '{"name":"ai-storage"}' ;;
+      compose.auth.yml) echo '{"name":"ai-auth","services":{"postgres":{"container_name":"authentik-postgres"}}}' ;;
+      compose.storage.yml) echo '{"name":"ai-storage","services":{"postgres":{"container_name":"postgres"}}}' ;;
       *) echo '{}' ;;
     esac ;;
   *"config --hash"*)
@@ -239,6 +242,71 @@ check "docker ps fails: says so"       'grep -q "^NOT-CHECKED: cannot list conta
 check "docker ps fails: report goes on" 'grep -q "^Owner accounts" <<<"$out"'
 check "no tool missing from the stub dir" '! grep -q "command not found" <<<"$out"'
 mv "$TMP/docker.keep" "$TMP/bin/docker"
+
+# A container of no compose file's project is matched by its service name only when
+# its name is one our files create: a container_name, or <project>-<service>-N of one
+# of our projects. Another app's `postgres` or `redis` service is not ours to remove.
+# Like compose, the stub leaves a service with a profile out without --profile.
+cp "$TMP/bin/docker" "$TMP/docker.keep"
+cat > "$TMP/bin/docker" <<STUB
+#!/bin/sh
+file=none
+for a; do case "\$a" in */compose.*.yml) file=\${a##*/} ;; esac; done
+case "\$*" in
+  *"config --services"*)
+    case "\$file" in compose.auth.yml) printf 'postgres\nredis\n' ;; compose.storage.yml) echo postgres ;;
+      compose.voice.yml) echo piper ;; esac ;;
+  *"config --format json"*)
+    case "\$file" in
+      compose.auth.yml) echo '{"name":"ai-auth-stack","services":{"postgres":{"container_name":"authentik-postgres"},"redis":{"container_name":"authentik-redis"}}}' ;;
+      compose.storage.yml) echo '{"name":"ai-storage","services":{"postgres":{"container_name":"postgres"}}}' ;;
+      compose.voice.yml) case "\$*" in
+          *"--profile *"*) echo '{"name":"ai-voice","services":{"piper":{"container_name":"piper"}}}' ;;
+          *) echo '{"name":"ai-voice","services":{}}' ;;
+        esac ;;
+      *) echo '{}' ;;
+    esac ;;
+  "ps -a --format"*)
+    for c in \$STUB_PS; do echo "\${c}|$TMP/repo/docker|h|running"; done ;;
+esac
+exit 0
+STUB
+printf 'ZED=1\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
+# name|project|service of each
+ps_run() { STUB_PS="$*" ls_run; }
+# Other apps: compose's default names, their own container_name, and a project that
+# is called like our folder (our files have never had a service without container_name).
+for c in "shop-postgres-1|shop|postgres" "shop-redis-1|shop|redis" "cache|shop|redis" \
+         "docker-postgres-1|docker|postgres" "shop-postgres-1|ai-storage-old|postgres" \
+         "ai-storage-redis-cache|ai-storage|redis" "shop-redis-1|ai-storage|redis"; do
+    ps_run "$c"
+    check "not ours ($c): exit 0"        '[ "$rc" = 0 ]'
+    check "not ours ($c): not MISMATCH"  '! grep -qE "MISMATCH|remove this container" <<<"$out"'
+    check "not ours ($c): listed"        'grep -qE "^NOT-IN-REPO +${c%%|*} .*not ours: no compose file creates a container of this name" <<<"$out"'
+done
+# Leftovers of ours are still found, each by the file that creates that name.
+for c in "authentik-redis|docker|redis|compose.auth.yml" "authentik-postgres|docker|postgres|compose.auth.yml" \
+         "postgres|docker|postgres|compose.storage.yml" "piper|docker|piper|compose.voice.yml" \
+         "ai-storage-redis-1|ai-storage|redis|compose.auth.yml"; do
+    ps_run "${c%|*}"
+    check "leftover ($c): exit 1"   '[ "$rc" = 1 ]'
+    check "leftover ($c): MISMATCH" 'grep -qE "^MISMATCH +${c%%|*} .* ${c##*|} declares project .*remove this container" <<<"$out"'
+done
+ps_run "shop-mail-1|shop|mail"
+check "a service of no file: as before" 'grep -qE "^NOT-IN-REPO +shop-mail-1 .*no compose file defines .mail." <<<"$out"'
+mv "$TMP/docker.keep" "$TMP/bin/docker"
+
+# An option that takes a value, given without one, is a usage error.
+for args in "--env-file" "--all --env-file" "--env-file="; do
+    # shellcheck disable=SC2086  # one argument per word
+    ls_run $args
+    check "$args: exit 2"      '[ "$rc" = 2 ]'
+    check "$args: no bash error" '! grep -q "unbound variable" <<<"$out"'
+done
+ls_run --env-file
+check "--env-file: says what it needs" 'grep -q "^--env-file needs a file" <<<"$out"'
+ls_run --env-file ""
+check "--env-file \"\": exit 2, the same message" '[ "$rc" = 2 ] && grep -q "^--env-file needs a file" <<<"$out"'
 
 out="$(PATH="$TMP/bin" bash "$TMP/repo/scripts/predeploy-check.sh" --help 2>&1)"
 check "--help: the whole header" 'grep -q "also list unchanged containers" <<<"$out" && ! grep -q "set -euo" <<<"$out"'
