@@ -6,10 +6,10 @@ is (compose prints its progress lines first), and secret values are blanked.
 import logging
 import subprocess
 import time
-from types import SimpleNamespace
 
 import pytest
 
+from test_backup_api import _make_run
 from test_no_fabricated_data import dk  # noqa: F401
 from test_service_gates_and_storage_delete import svc  # noqa: F401
 
@@ -94,7 +94,7 @@ async def test_secret_recreate_logs_the_end(env, caplog, failing):
 
 
 def test_failed_backup_delete_logs_the_end(env, caplog):
-    (env.backups / "20261001-020000").mkdir()
+    _make_run(env, "20261001-020000")
     env.exec.on(lambda a: "rm" in a, rc=1, lines=OUTPUT)
     with caplog.at_level(logging.ERROR):
         assert env.client.delete("/api/backup/20261001-020000").status_code == 500

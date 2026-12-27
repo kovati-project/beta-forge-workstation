@@ -3,7 +3,7 @@
 // context object, reducer and useApp in their own modules.
 import { render } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { renderPage } from './helpers.jsx';
+import { renderPage, settle } from './helpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 import * as AppContextModule from '../../src/context/AppContext';
 import { AppContext } from '../../src/context/appContextObject';
@@ -43,8 +43,13 @@ describe('setup wizard heading', () => {
   });
 
   it('has its <h1> while it loads', async () => {
-    const { container } = await renderPage('/setup', { overrides: incomplete, wait: false });
+    // The status request never answers, so the page stays in its loading state.
+    const overrides = { 'GET /api/setup/status': () => new Promise(() => {}) };
+    const { container, api } = await renderPage('/setup', { overrides, wait: false });
+    // The page module itself is lazy: not loaded yet when this test runs first.
+    await settle(api, { held: 1 });
     expectOneSetupH1(container);
+    expect(container.querySelector('h2')).toBeNull();
   });
 });
 

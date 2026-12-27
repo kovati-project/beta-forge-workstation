@@ -1,6 +1,8 @@
 # Phase 10 — Monitoring & Observability
 [← Storage & RAG](09-storage-rag.md) | [Next: Code Generation →](11-code-generation.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. The compose file, scrape targets (Ollama) and passwords below no longer match the repository. Use [`docker/compose.monitoring.yml`](../../docker/compose.monitoring.yml), [`configs/prometheus/prometheus.yml`](../../configs/prometheus/prometheus.yml), [`configs/prometheus/alerts.yml`](../../configs/prometheus/alerts.yml) and [plan/deployment/phase10-monitoring.md](../deployment/phase10-monitoring.md).
+
 ---
 
 ## Objective

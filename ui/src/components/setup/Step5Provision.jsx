@@ -12,11 +12,14 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { readSSE } from './sseLines';
+import { useStepFocus } from '../../hooks/useStepFocus';
 
 export default function Step5Provision({ onComplete, onData, provisioned }) {
   const [progress, setProgress] = useState(provisioned ? 100 : 0);
   const [logs, setLogs] = useState(provisioned ? ['✓ All images provisioned (earlier in this setup)'] : []);
   const [status, setStatus] = useState(provisioned ? 'ok' : 'running'); // running | ok | failed
+  // the API would not start the pull: what it said, as an alert
+  const [refusal, setRefusal] = useState(null);
   const controller = useRef(null);
 
   const provision = useCallback(async () => {
@@ -26,6 +29,7 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
     setStatus('running');
     setProgress(0);
     setLogs([]);
+    setRefusal(null);
     let ok = false;
     try {
       await readSSE(await setupAPI.provisionStack(ctl.signal), (msg) => {
@@ -37,7 +41,8 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
       });
     } catch (err) {
       if (ctl.signal.aborted) return;
-      setLogs(prev => [...prev, `✗ Error: ${err.message}`]);
+      if (err.code === 'env_write_pending') setRefusal(err.message);
+      else setLogs(prev => [...prev, `✗ Error: ${err.message}`]);
     }
     if (ctl.signal.aborted) return;
     onData?.({ provisioned: ok });
@@ -51,9 +56,17 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
     return () => controller.current?.abort();
   }, [provision]);
 
+  // "Pull again" and "Retry pull" go while the pull runs: the heading takes the focus.
+  const [reruns, setReruns] = useState(0);
+  const stepRef = useStepFocus(reruns);
+  const pullAgain = () => {
+    setReruns((n) => n + 1);
+    provision();
+  };
+
   return (
-    <div className="setup-step">
-      <h2>Step 5: Container Provisioning</h2>
+    <div className="setup-step" ref={stepRef}>
+      <h2 tabIndex={-1}>Step 5: Container Provisioning</h2>
       <p className="step-description">
         Pulling container images (~15–40 GB depending on configuration)...
       </p>
@@ -71,9 +84,11 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
         ))}
       </div>
 
+      {refusal && <div className="step-error" role="alert">Images were not pulled: {refusal}</div>}
+
       {status === 'ok' && (
         <div className="step-actions">
-          <button className="btn-secondary" onClick={provision}>Pull again</button>
+          <button className="btn-secondary" onClick={pullAgain}>Pull again</button>
           <button className="btn-primary" onClick={() => onComplete()}>
             Next: Validate →
           </button>
@@ -81,7 +96,7 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
       )}
       {status === 'failed' && (
         <div className="step-actions">
-          <button className="btn-primary" onClick={provision}>Retry pull</button>
+          <button className="btn-primary" onClick={pullAgain}>Retry pull</button>
         </div>
       )}
     </div>

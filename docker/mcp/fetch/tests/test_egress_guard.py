@@ -118,6 +118,54 @@ def test_a_host_name_is_checked_on_every_address_it_resolves_to(guard, monkeypat
         s.close()
 
 
+def test_a_name_is_connected_to_on_the_address_that_was_checked(guard, server, monkeypatch):
+    # The name is resolved once, by the guard, and the connection goes to that
+    # answer. Passing the name on would resolve it a second time, which may give
+    # another address (and here, gives none: .invalid never resolves).
+    srv, _ = server
+    port = srv.server_address[1]
+    lookups = []
+
+    def getaddrinfo(host, *args, **kwargs):
+        lookups.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    with monkeypatch.context() as m:
+        m.setattr(egress_guard, "is_blocked", lambda host: host != "127.0.0.1")
+        m.setattr(socket, "getaddrinfo", getaddrinfo)
+        with socket.socket() as s:
+            s.connect(("public.invalid", port))
+            assert s.getpeername() == ("127.0.0.1", port)
+        with socket.socket() as s:
+            assert s.connect_ex(("public.invalid", port)) == 0
+    assert lookups == ["public.invalid"] * 2
+
+
+@pytest.mark.parametrize("answer, error", [
+    (socket.gaierror(socket.EAI_AGAIN, "temporary failure in name resolution"), socket.gaierror),
+    ([], PermissionError),
+], ids=["lookup-fails", "no-addresses"])
+def test_a_name_that_cannot_be_checked_is_never_connected_to(guard, monkeypatch, answer, error):
+    def getaddrinfo(*args, **kwargs):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    connected = []
+    with monkeypatch.context() as m:
+        m.setattr(socket, "getaddrinfo", getaddrinfo)
+        m.setattr(egress_guard, "_connect", lambda *a: connected.append(a))
+        m.setattr(egress_guard, "_connect_ex", lambda *a: connected.append(a))
+        with socket.socket() as s:
+            with pytest.raises(error):
+                s.connect(("unknown.example", 80))
+            try:
+                assert s.connect_ex(("unknown.example", 80)) == errno.EACCES
+            except socket.gaierror:
+                assert error is socket.gaierror      # as socket.connect_ex itself does
+    assert connected == []
+
+
 def test_without_the_guard_the_same_server_is_reachable(server):
     # The control for the test above: the refusal comes from the guard.
     srv, _ = server
@@ -171,4 +219,38 @@ def test_the_async_client_is_guarded_too(guard, server):
     srv, handler = server
     with pytest.raises(httpx.ConnectError):
         asyncio.run(_async_get(httpx, f"http://127.0.0.1:{srv.server_address[1]}/ok"))
+    assert handler.hits == []
+
+
+# ── the one private address that is allowed: --proxy-url (#68) ─────────────
+
+def _argv(monkeypatch, *args):
+    monkeypatch.setattr(sys, "argv", ["/opt/fetch/bin/mcp-server-fetch", *args])
+
+
+@pytest.mark.parametrize("form", [["--proxy-url", "{}"], ["--proxy-url={}"]])
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_the_configured_proxy_is_reached_on_its_port_only(guard, server, monkeypatch, form, host):
+    srv, _ = server
+    port = srv.server_address[1]
+    _argv(monkeypatch, *[a.format(f"http://localhost:{port}") for a in form])
+    socket.create_connection((host, port), timeout=2).close()
+    with socket.socket() as s:
+        assert s.connect_ex(("127.0.0.1", port)) == 0
+    with pytest.raises(PermissionError):                    # same host, another port
+        socket.create_connection((host, port + 1 if port < 65535 else port - 1), timeout=2)
+    with pytest.raises(PermissionError):                    # same port, another host
+        socket.create_connection(("127.0.0.2", port), timeout=2)
+
+
+@pytest.mark.parametrize("args", [
+    [], ["--proxy-url"], ["--proxy-url="], ["--proxy-url", "nonsense"], ["--proxy-url=http://127.0.0.1"],
+    ["--proxy-url=http://127.0.0.1:99999"], ["--proxy-url=http://proxy.invalid:{port}"], ["--user-agent={url}"],
+])
+def test_nothing_private_is_allowed_without_a_usable_proxy(guard, server, monkeypatch, args):
+    srv, handler = server
+    port = srv.server_address[1]
+    _argv(monkeypatch, *[a.format(port=port, url=f"http://127.0.0.1:{port}") for a in args])
+    with pytest.raises(PermissionError):
+        socket.create_connection(("127.0.0.1", port), timeout=2)
     assert handler.hits == []

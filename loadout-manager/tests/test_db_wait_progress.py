@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_db_gate import (DOCKER, HEALTHY, STARTING, STOPPED, _fake_sleep, _says, _ups,
+from test_db_gate import (HEALTHY, STARTING, STOPPED, _fake_sleep, _says, _ups,
                           never_created, stack)  # noqa: F401  (fixtures)
 from test_operations_api import dk  # noqa: F401  (fixture)
 from test_stack_rollback import OLD, _key, _labels, _record, _runs

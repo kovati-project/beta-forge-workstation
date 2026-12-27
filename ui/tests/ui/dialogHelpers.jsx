@@ -37,3 +37,10 @@ export async function confirmIfAsked(api, { yes = true } = {}) {
   await settle(api);
   return title;
 }
+
+// Type into the open dialog's "type ... to confirm" field.
+export async function typeInDialog(text) {
+  const field = within(openDialog()).getByRole('textbox');
+  await act(async () => { fireEvent.change(field, { target: { value: text } }); });
+  return field;
+}

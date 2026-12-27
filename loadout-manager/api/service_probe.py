@@ -48,6 +48,7 @@ from . import access as api_access
 from . import secrets as secrets_api
 from . import services as services_api
 from . import voice
+from .log_limit import warn_occasionally
 
 try:
     from config import VLLM_URLS
@@ -141,8 +142,9 @@ def _expected_names(profile: Dict) -> Dict[str, List[str]]:
     for f in files:
         try:
             doc = yaml.safe_load(f.read_text()) or {}
-        except Exception as e:
-            logger.debug("service probe: cannot read %s: %s", f, e)
+        except Exception as e:     # the type only: a YAML error quotes the file
+            warn_occasionally(logger, "service probe: cannot read %s (%s); the model names its "
+                              "servers should serve are not checked", f.name, type(e).__name__)
             continue
         for svc, spec in (doc.get("services") or {}).items():
             if svc in VLLM_URLS:

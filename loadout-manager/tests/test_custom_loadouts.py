@@ -116,6 +116,16 @@ def test_stale_custom_loadout_is_skipped(lm):
     assert "gone" not in lm.main.load_profiles()
 
 
+def test_a_retired_builtin_in_incompatible_with_does_not_hide_the_loadout(lm):
+    # Written while the built-in `dual-stack` still existed (#18).
+    assert "dual-stack" not in lm.profiles
+    lm.main.custom_loadouts.CUSTOM_PATH.write_text(
+        "loadouts:\n  mine:\n    description: x\n    services: [vllm-pair-b]\n"
+        "    vram_required_gb: 44\n    incompatible_with: [dual-stack, idle]\n")
+    declared = lm.main.load_profiles()["mine"]["incompatible_with"]
+    assert "idle" in declared and "dual-stack" not in declared
+
+
 def test_custom_loadout_activates_through_the_normal_switch(lm):
     assert _create(lm).status_code == 201
     r = lm.activate("pair-b-comfy")

@@ -29,9 +29,10 @@ separated once that is switched off. `init-secrets.sh` writes
 `MCP_ACCEPT_LEGACY_TOKEN=0` on a fresh install; on an upgraded host, migrate:
 
 1. Give each client the token of the server it uses, one per server:
-   `grep '^MCP_FETCH_TOKEN=' docker/.env`. Open WebUI needs two things: paste
-   the current `configs/open-webui/mcp-pipe.py` over the installed pipe, and in
-   Admin Settings -> External Tools put each server's token in its connection.
+   `grep '^MCP_FETCH_TOKEN=' docker/.env` (this prints the secret). Open WebUI
+   needs two things: paste the current `configs/open-webui/mcp-pipe.py` over the
+   installed pipe, and in Admin Settings -> External Tools put each server's token
+   in its connection.
 2. Check who still uses the shared token. Each server logs a line per client
    address the first time it sees it (since the server last started):
 
@@ -41,19 +42,37 @@ separated once that is switched off. `init-secrets.sh` writes
    done
    ```
 
-3. Set `MCP_ACCEPT_LEGACY_TOKEN=0` in `docker/.env` and recreate the servers:
+   `mcp-browser` and `mcp-fetch` see every client under the address of `mcp-relay`
+   (#68). `docker logs mcp-relay 2>&1 | grep client` lists the real addresses, but
+   not which token they sent: check each of those clients.
+
+3. Set `MCP_ACCEPT_LEGACY_TOKEN=0` in `docker/.env` and recreate the servers. Name
+   only the ones this host runs (`up -d` also starts a stopped one):
 
    ```bash
    docker compose -f docker/compose.agentic.yml up -d mcp-filesystem mcp-browser mcp-fetch
-   # only if you run code execution:
+   ```
+
+   Only if you run code execution:
+
+   ```bash
    docker compose -f docker/compose.agentic.yml --profile code-exec up -d mcp-code-exec
    ```
 
+   Open WebUI holds the tokens it was created with. If this host runs it, recreate
+   it too, so that it has the own token of each server (nothing happens if its
+   settings are already current):
+
+   ```bash
+   docker compose -f docker/compose.webui.yml up -d --no-deps open-webui
+   ```
+
 Setting it back to `1` (or removing the line) and recreating restores the old
-behaviour. Any other value counts as `0`.
+behaviour. `true`, `yes`, `on` and an empty value count as `1`; any other value
+counts as `0`.
 
 `start-all.sh` does not recreate `mcp-code-exec`. If you upgrade without
-`update.sh`, recreate it once with the second command above; until then
+`update.sh`, recreate it once with the code execution command above; until then
 Loadout Manager reports HTTP 401 for it.
 
 ## Rotating
@@ -89,9 +108,36 @@ clients (loadout-manager `/api/mcp/servers`, Open WebUI's MCP pipe,
       ports: ["127.0.0.1:3100:3100"]
   ```
 
+  `mcp-browser` and `mcp-fetch` cannot publish a port, because their network is
+  internal (#68). Publish theirs on `mcp-relay` instead, and name `mcp-relay` in the
+  command below:
+
+  ```yaml
+  services:
+    mcp-relay:
+      ports: ["127.0.0.1:3101:3101", "127.0.0.1:3103:3103"]
+  ```
+
+  Compose does not pick this file up by itself; pass both files:
+
+  ```bash
+  docker compose -f docker/compose.agentic.yml -f docker/compose.agentic.override.yml up -d --no-deps mcp-filesystem
+  ```
+
+  The host scripts and the Loadout Manager use `compose.agentic.yml` alone, so
+  whenever they recreate the server (`start-all.sh`, `update.sh`, a token
+  rotation) the port is gone: run the command again. git does not ignore the
+  file, so take care not to add it. On the laptop, open the tunnel and point the
+  client at `http://127.0.0.1:3100/mcp`:
+
+  ```bash
+  ssh -N -L 3100:127.0.0.1:3100 <user>@<workstation>
+  ```
+
   Never publish on `0.0.0.0` or on a docker0 address. The Host header check
-  still applies: only `mcp-browser` also accepts `localhost`/`127.0.0.1`; for
-  the others the client must send `Host: mcp-<name>:<port>`.
+  still applies, and all four accept `localhost` and `127.0.0.1`, so the client
+  needs no extra header. `mcp-browser` accepts them with port 3101 only: keep
+  that port number on both ends of its tunnel.
 - Treat a client config that holds a token like `docker/.env`.
 
 ## What `mcp-fetch` and `mcp-browser` can reach (#272)
@@ -116,7 +162,9 @@ covers every container name (`openhands`, `loadout-manager`, `qdrant`,
   fetch/XHR, redirects, https and WebSockets all go through it. A refused
   `http://` page shows "Blocked by the mcp-browser egress policy (#272)"; a
   refused `https://` page fails with `ERR_TUNNEL_CONNECTION_FAILED`. The
-  container logs each refusal (`mcp-browser egress: refused ...`).
+  container logs each refusal (`mcp-browser egress: refused ...`). A name it cannot
+  look up is judged by `mcp-egress` (below), whose refusals say "mcp-egress" and are
+  in that container's log.
   `browser_run_code_unsafe` is not offered: it runs code in Playwright's own
   Node process, which does not go through the proxy
   (`docker/mcp/browser/disable-tools.cjs` removes it when the image is built).
@@ -130,5 +178,35 @@ covers every container name (`openhands`, `loadout-manager`, `qdrant`,
 
 Consequence: neither server can open pages served on the LAN or by other
 containers (a local wiki, Gitea, Grafana). There is no allow-list; use the
-service's own client for those. These are filters inside the two containers,
-which still sit on `ai-workstation`; network-level isolation is tracked in #68.
+service's own client for those.
+
+### The network behind the filters (#68)
+
+The filters run inside the containers they guard, so they do not hold against code
+that breaks out of Chromium or the fetch server. The network does:
+
+```
+clients --(ai-workstation)--> mcp-relay --(mcp-isolated)--> mcp-browser, mcp-fetch
+                                                                  |
+internet <--(mcp-outbound)-- mcp-egress <--(mcp-isolated)---------+
+```
+
+- `mcp-browser` and `mcp-fetch` are only on `mcp-isolated`, which has no route out:
+  not to other containers, the LAN, the internet or the host itself. Outside names
+  do not resolve there either.
+- `mcp-relay` is on `ai-workstation` under the names `mcp-browser` and `mcp-fetch`,
+  so URLs and tokens stay the same. It copies bytes and holds no token. If one of
+  the servers is not running, it drops that server's connections. It listens on its
+  `ai-workstation` address only, so the servers cannot connect to it.
+- `mcp-egress` is the only way out: a proxy that looks up each name itself and
+  connects to public addresses only (the code of the browser's filter). It is not on
+  `ai-workstation`.
+
+Both are started and updated together with the two servers. If they are missing:
+`docker compose -f docker/compose.agentic.yml up -d mcp-browser mcp-fetch`, without
+`--no-deps`. `mcp-isolated` uses Docker's isolated gateway mode, which needs
+**Docker 28 or newer**. An older one either refuses to create the network or ignores
+the setting, and the host then stays reachable from it: `deploy-phase08.sh` stops
+there, and `validate-phase13.sh` and `security-hardening-audit.sh` report it. The
+host also needs reverse path filtering, which Ubuntu has on
+(`sysctl net.ipv4.conf.all.rp_filter` prints 1 or 2).

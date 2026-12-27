@@ -37,7 +37,8 @@ function GpuCardContent({ gpu, telemetryError, index, announce }) {
     );
   }
 
-  // Determine border color based on temp
+  // Determine border color based on temp. 75 and 85 °C are this card view's own
+  // early colouring, not hardware limits or the alert rules (83 and 90).
   let borderClass = 'gpu-card-default';
   if (gpu.temp_c > 85) {
     borderClass = 'gpu-card-critical';
@@ -83,14 +84,17 @@ function GpuCardContent({ gpu, telemetryError, index, announce }) {
       
       <div className="gpu-card-header">
         <div className="gpu-card-label">{`GPU ${gpu.index} · bus ${gpu.bus_id}`}</div>
-        <div className="gpu-card-name">RTX A5500</div>
+        {/* Every card here is NVIDIA's: without the prefix the name fits one line. */}
+        <div className="gpu-card-name" title={gpu.name || undefined}>
+          {gpu.name?.replace(/^NVIDIA /, '') || 'Unknown GPU model'}
+        </div>
       </div>
 
       <div className="gpu-card-metric">
         <div className="gpu-card-metric-label">VRAM</div>
         <VBar pct={vramPct} variant={vramVariant} />
         <div className="gpu-card-metric-value">
-          {gpu.vram_used_gb.toFixed(1)} / {gpu.vram_total_gb} GB
+          {gpu.vram_used_gb.toFixed(1)} / {gpu.vram_total_gb} GiB
         </div>
       </div>
 

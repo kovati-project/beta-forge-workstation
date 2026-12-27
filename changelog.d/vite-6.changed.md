@@ -1,0 +1,1 @@
+- The UI build tool `vite` goes from 5.4 to 6.4 (with `esbuild` 0.25), which clears its security advisories. The built files get new names; the main script grows by under 1 kB compressed.

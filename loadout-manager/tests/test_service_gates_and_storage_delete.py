@@ -15,6 +15,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+import docker_fakes
+
 
 # ── fakes ────────────────────────────────────────────────────────────────────
 
@@ -60,12 +62,16 @@ class FakeDockerClient:
         self.list_error = None
         self.get_calls = []
 
-    def list(self, all=False, filters=None):
+    def list(self, all=False, filters=None, sparse=False):
         if self.list_error:
             raise self.list_error
-        return [c for c in self._c if all or c.status == "running"]
+        return docker_fakes.listed(self._c, all=all, sparse=sparse)
 
-    def get(self, name):                     # must never be used for name lookup
+    def get(self, name):
+        # The full ID of a listed container (api/runtime.py list_inspected) is
+        # exact; anything else must never be used for name lookup.
+        if any(docker_fakes.container_id(c) == name for c in self._c):
+            return docker_fakes.by_id(self._c, name)
         self.get_calls.append(name)
         raise AssertionError("containers.get matches ID prefixes; use list + exact name")
 

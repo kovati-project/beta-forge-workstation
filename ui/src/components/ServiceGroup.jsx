@@ -3,7 +3,7 @@ import { useApp } from '../context/useApp';
 import { ServiceCard } from './ServiceCard';
 import './ServiceGroup.css';
 
-export function ServiceGroup({ group, onToggleService }) {
+export function ServiceGroup({ group, onToggleService, onRestartService }) {
   const [expanded, setExpanded] = useState(true);
   const { state } = useApp();
 
@@ -24,12 +24,15 @@ export function ServiceGroup({ group, onToggleService }) {
   return (
     <div className="service-group">
       <button
+        type="button"
         className="service-group-header"
         onClick={() => setExpanded(!expanded)}
+        aria-expanded={expanded}
       >
-        <span className="group-arrow">{expanded ? '▾' : '▸'}</span>
+        {/* aria-expanded says it; read out, the triangle would only repeat it. */}
+        <span className="group-arrow" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
         <span className="group-name">{group.name}</span>
-        <span className="group-count">({groupServices.length} services)</span>
+        {state.servicesLoaded && <span className="group-count">({groupServices.length} services)</span>}
       </button>
 
       {expanded && (
@@ -47,8 +50,9 @@ export function ServiceGroup({ group, onToggleService }) {
                 serviceName={service.name}
                 service={service}
                 onToggleService={onToggleService}
+                onRestartService={onRestartService}
+                switching={state.switching}
                 pending={state.pendingServices[service.name]}
-                isManaged={!!service.managed_by_loadout}
               />
             ))
           )}

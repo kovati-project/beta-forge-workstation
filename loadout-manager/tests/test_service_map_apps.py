@@ -29,6 +29,7 @@ ONE_SHOT = {
 LOG_ONLY = [
     "dify-web", "dify-api", "dify-worker", "dify-beat", "dify-plugin-daemon",
     "dify-sandbox", "dify-ssrf-proxy", "dify-db", "dify-redis",
+    "mcp-relay", "mcp-egress",
     "dcgm-exporter", "node-exporter", "cadvisor", "alertmanager",
     "authentik-worker", "authentik-postgres", "loadout-manager", "openhands-overseer",
 ]
@@ -81,7 +82,8 @@ def test_list_reports_which_services_are_log_only(lm, svc):
     assert body["openhands"] == {
         "status": "stopped", "status_detail": None, "port": 3003, "image": "img/openhands:1",
         "uptime_seconds": 0, "compose_file": "compose.codegen.yml", "gpus": [],
-        "log_only_reason": None, "disabled_reason": None}
+        "log_only_reason": None, "disabled_reason": None, "container": "openhands", "gpu": False,
+        "database": False, "managed_by_loadout": None}
     assert body["jupyterlab"]["gpus"] == [0] and body["unsloth"]["gpus"] == [0, 3]
     one = svc.api.client.get("/api/services/dify-db").json()
     assert one["log_only_reason"] == body["dify-db"]["log_only_reason"]

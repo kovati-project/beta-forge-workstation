@@ -31,7 +31,8 @@ describe('outcomes of an action', () => {
   it('Alert channels: the test results', async () => {
     const { container, api } = await renderPage('/monitor/alerts');
     const section = container.querySelector('.alert-channels-section');
-    const [region] = emptyStatuses(section);
+    // the last one: the one above the list is for a list that could not be read again
+    const region = emptyStatuses(section).at(-1);
     expect(region?.textContent).toBe('');
     await click(api, button(section, 'Send test'));
     expect(region.isConnected).toBe(true);
@@ -75,8 +76,8 @@ describe('outcomes of an action', () => {
       overrides: { 'POST /api/services/vllm-pair-a/stop': answerStop },
     });
     const section = view.container.querySelector('.vllm-section');
-    // the last one: the first is above the slots, for a failed list refresh
-    const region = emptyStatuses(section).at(-1);
+    // the second: the first is for a failed list refresh, the third for a Load
+    const region = emptyStatuses(section)[1];
     expect(region?.textContent).toBe('');
     await click(view.api, view.container.querySelector('.restart-btn'));
     await confirmIfAsked(view.api);

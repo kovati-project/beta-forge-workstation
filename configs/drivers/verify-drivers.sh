@@ -5,7 +5,7 @@
 # Run after reboot to confirm:
 #   - Driver 580+ loaded
 #   - All 4x RTX A5500 visible
-#   - NVLink shows 4 active links per GPU
+#   - NVLink shows 4 active links per GPU (runs scripts/check-nvlink.sh)
 #   - Topology matrix shows NVLink connections
 #   - Persistence mode enabled
 #
@@ -93,22 +93,27 @@ done < <(nvidia-smi --query-gpu=name --format=csv,noheader)
 echo ""
 echo "--- [5] NVLink link status (4 links expected per GPU) ---"
 EXPECTED_LINKS=4
-# `nvidia-smi nvlink --status` prints one line per link: "Link N: 14.062 GB/s"
-# when up, "Link N: <inactive>" when down. The word "Active" does not appear,
-# so counting it reported 0/4 on a healthy host. Count links that report a
-# speed (lines that say "Active" still count, for other driver formats).
-count_active_links() {
-    grep -Ec '^[[:space:]]*Link [0-9]+:.*([0-9.]+ ?GB/s|(^|[^[:alpha:]])Active)' || true
-}
-for gpu_idx in 0 1 2 3; do
-    ACTIVE=$(nvidia-smi nvlink --status -i "$gpu_idx" 2>/dev/null | count_active_links)
-    info "GPU${gpu_idx}: ${ACTIVE} active NVLink link(s)"
-    if [[ "$ACTIVE" -ge "$EXPECTED_LINKS" ]]; then
-        ok "GPU${gpu_idx} NVLink OK (${ACTIVE}/${EXPECTED_LINKS} links active)"
-    else
-        fail "GPU${gpu_idx} NVLink DEGRADED (${ACTIVE}/${EXPECTED_LINKS} links active)"
-    fi
-done
+# scripts/check-nvlink.sh does the count (one parse for this script and
+# deploy-phase02.sh). Found relative to this file (the real one, if it was started
+# through a symlink), not the working directory; install-nvidia.sh says to run this
+# as `bash verify-drivers.sh` from here.
+NVLINK_CHECK="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../scripts/check-nvlink.sh"
+if [[ ! -f "$NVLINK_CHECK" ]]; then
+    fail "NVLink not checked: $NVLINK_CHECK not found. This script runs scripts/check-nvlink.sh from the same checkout; run it from a checkout of the repository, not a lone copy."
+else
+    # Exit codes: 0 all links up, 1 a link down or a GPU's status unreadable,
+    # 2 nothing checked (nvidia-smi failed or listed no GPU). Every non-zero
+    # code fails the check, as a down link did before.
+    nv_rc=0
+    NVLINK_OUT=$(bash "$NVLINK_CHECK" --links "$EXPECTED_LINKS" 2>&1) || nv_rc=$?
+    printf '%s\n' "$NVLINK_OUT" | sed 's/^/        /'
+    case "$nv_rc" in
+        0) ok "NVLink OK (${EXPECTED_LINKS}/${EXPECTED_LINKS} links active on every GPU)" ;;
+        1) fail "NVLink DEGRADED (fewer than ${EXPECTED_LINKS} links active, or status unreadable, on a GPU; see above). Check the bridges" ;;
+        2) fail "NVLink could not be checked (see above)" ;;
+        *) fail "NVLink check ended with unexpected exit code $nv_rc (see above)" ;;
+    esac
+fi
 
 # ---------------------------------------------------------------------------
 # 6. Topology — check for NVLink connections (NV4) on expected pairs

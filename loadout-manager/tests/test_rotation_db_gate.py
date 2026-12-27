@@ -29,7 +29,8 @@ def host(api, monkeypatch):
     """Every database container exists and runs; no wait unless a test sets one."""
     monkeypatch.setenv("DB_WAIT_TIMEOUT", "0")
     monkeypatch.setattr(api.secrets, "COMPOSE_DIR", DOCKER)
-    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
+    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"] and "Running" in a[-2],
+                lines=["true"])
     api.env_file.write_text(ENV)
     return api
 
@@ -87,7 +88,7 @@ def test_authentik_is_held_back_while_its_redis_is_unhealthy(host, monkeypatch):
         assert services[name]["status"] == "held back"
         detail = services[name]["detail"]
         assert "authentik-redis" in detail and "old value" in detail
-        assert f"compose.auth.yml up -d --no-deps {name})" in detail
+        assert detail.endswith(f"compose.auth.yml up -d --no-deps {name}`")
     assert "ak-redis-old" not in host.env_file.read_text()
     assert slept == [2, 2]      # waited for once, not once per service
 

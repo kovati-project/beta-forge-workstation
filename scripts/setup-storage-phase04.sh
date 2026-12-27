@@ -4,6 +4,19 @@
 # Safe to re-run.
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/setup-storage-phase04.sh [-h|--help]
+
+Creates the image inference directories under /data/models and /data/outputs
+with sudo, and gives /data/models/comfyui, /data/models/invokeai and
+/data/outputs to the user running it, also under sudo. Safe to re-run.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 sudo mkdir -p /data/models/comfyui/checkpoints
 sudo mkdir -p /data/models/comfyui/loras
 sudo mkdir -p /data/models/comfyui/vae

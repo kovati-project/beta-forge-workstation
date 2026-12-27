@@ -1,0 +1,11 @@
+# hadolint settings for every Dockerfile in the repo (CI: .github/workflows/tests.yml).
+# A finding about one instruction is ignored above that instruction, with its reason.
+#
+# DL3008, DL3018: unpinned apt and apk packages. The Debian and Alpine mirrors drop
+#         old versions, so a pin breaks a later build; the base image tags are pinned.
+# DL3066: USER by name. These accounts exist inside the images, which only this repo's
+#         compose files run.
+ignored:
+  - DL3008
+  - DL3018
+  - DL3066

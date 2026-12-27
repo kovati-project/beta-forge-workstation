@@ -91,3 +91,25 @@
     align-items: flex-start;
   }
 }
+
+/* A restart that worked: same box as the notices above, in green. */
+.tools-ok {
+  background-color: var(--green-a10);
+  border: 1px solid var(--green);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.tools-ok button {
+  background: none;
+  border: none;
+  color: var(--text3);
+  cursor: pointer;
+  font-size: var(--fs-lg);
+  padding: 0;
+  margin-left: auto;
+}

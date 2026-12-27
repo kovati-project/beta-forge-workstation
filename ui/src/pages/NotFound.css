@@ -1,0 +1,24 @@
+/* Page for an unknown address */
+
+.not-found-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.not-found-page p {
+  margin-bottom: 8px;
+  font-size: var(--fs-md);
+  color: var(--text2);
+}
+
+/* An address has no spaces to wrap at. */
+.not-found-page .not-found-address {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.not-found-link {
+  font-size: var(--fs-md);
+  color: var(--cyan);
+}

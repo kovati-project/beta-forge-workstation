@@ -5,6 +5,7 @@
 import { useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { withoutSecrets, markGateDone } from '../../utils/setupAPI';
+import { useStepFocus } from '../../hooks/useStepFocus';
 import ProgressBar from './ProgressBar';
 import Step1Hardware from './Step1Hardware';
 import Step2Profile from './Step2Profile';
@@ -34,7 +35,9 @@ function readJSON(key, fallback) {
   }
 }
 
-export default function SetupWizard() {
+// `opening`: the user brought the wizard up (Retry on the status error), so the
+// heading of the step it opens on takes the focus.
+export default function SetupWizard({ opening = false }) {
   const navigate = useNavigate();
   // Restore state from sessionStorage in the initial state, not in an effect: the effect
   // rendered step 1 first, which probed the hardware (and stored the result) even when the
@@ -57,6 +60,10 @@ export default function SetupWizard() {
     }
     return clean;
   });
+
+  // Next and Back take the pressed button off the page: the new step's heading
+  // takes the keyboard focus. Not on the step the page loads on.
+  const stepRef = useStepFocus(currentStep, { opening });
 
   const goTo = (step) => {
     setCurrentStep(step);
@@ -98,7 +105,7 @@ export default function SetupWizard() {
     <div className="setup-wizard-container">
       <ProgressBar currentStep={currentStep} completed={completed} />
 
-      <div className="setup-wizard-main">
+      <div className="setup-wizard-main" ref={stepRef}>
         <CurrentStepComponent
           key={currentStep}
           onComplete={handleStepComplete}

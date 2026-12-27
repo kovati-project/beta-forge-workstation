@@ -12,6 +12,8 @@ source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url, wait_for_containers (#291)
 # shellcheck source=lib/optional-services.sh
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
+# shellcheck source=lib/phase13-networks.sh
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"    # docker_isolates_gateway (#68)
 AGENTIC_TIMEOUT="${PHASE08_TIMEOUT:-120}"
 
 echo "=== Phase 08: Agentic Workflows & MCP Deploy ==="
@@ -19,11 +21,22 @@ echo ""
 
 # ── 1. Verify Phase 06 (Loadout Manager) ──────────────────────────────────────
 echo "[1/4] Checking Loadout Manager..."
-if ! curl -sf http://localhost:8800/health &>/dev/null; then
-    echo "  ✗ Loadout Manager not running — Phase 06 required"
+if ! curl -sf --max-time 10 http://localhost:8800/health &>/dev/null; then
+    echo "  ✗ Loadout Manager not answering on :8800 — Phase 06 required"
     exit 1
 fi
 echo "  ✓ Loadout Manager available"
+
+if ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
+    _rc=0
+    docker_isolates_gateway || _rc=$?
+    if [ "$_rc" -ne 0 ]; then
+        echo "  ✗ mcp-fetch and mcp-browser need Docker 28 or newer: older ones cannot isolate their network (#68)" >&2
+        [ "$_rc" -ne 2 ] || echo "    The version could not be read: docker version --format '{{.Server.Version}}'" >&2
+        echo "    Upgrade Docker, or put both in DISABLED_SERVICES (docker/.env)" >&2
+        exit 1
+    fi
+fi
 
 # ── 2. Create n8n files directory ─────────────────────────────────────────────
 echo "[2/4] Setting up directories..."
@@ -50,6 +63,10 @@ for _c in mcp-filesystem mcp-fetch mcp-browser; do
         SERVICES+=("$_c")
     fi
 done
+# The way in and out of those two (#68).
+if ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
+    SERVICES+=(mcp-egress mcp-relay)
+fi
 if [ "${ENABLE_MCP_CODE_EXEC:-0}" = 1 ]; then
     SERVICES+=(mcp-code-exec)
     PROFILE_ARGS=(--profile code-exec)
@@ -59,6 +76,7 @@ fi
 for _c in "${SERVICES[@]}"; do
     remove_orphan "$_c" ai-agentic
 done
+ensure_workstation_network
 # --build: the MCP images are built locally from docker/mcp/* (pinned versions)
 docker compose -f "$REPO_ROOT/docker/compose.agentic.yml" "${PROFILE_ARGS[@]}" up -d --build \
   "${SERVICES[@]}"

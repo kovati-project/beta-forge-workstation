@@ -13,3 +13,11 @@
     padding: 1rem;
   }
 }
+
+/* Short screens, such as a phone turned sideways: there is no room for a history
+   that scrolls on its own, so the page scrolls. */
+@media (max-height: 500px) {
+  .voice-page {
+    height: auto;
+  }
+}

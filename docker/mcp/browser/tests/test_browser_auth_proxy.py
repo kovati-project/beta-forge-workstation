@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -323,3 +324,81 @@ def test_the_shared_token_is_accepted_until_switched_off(env_extra, expected):
         assert ("used the shared MCP_AUTH_TOKEN" in out) is (expected == 200)
     finally:
         _stop(proc)
+
+
+def test_a_weak_shared_token_is_never_accepted():
+    """As test_middleware_never_accepts_an_unusable_legacy_token: both the
+    reading of the variable and the check itself refuse an empty or short one."""
+    script = f"""
+      import {{ makeAuthorizer, legacyTokenFromEnv }} from {json.dumps(PROXY.as_uri())};
+      const out = ['', 'short', 'x'.repeat(15)].map((legacy) => [
+        legacyTokenFromEnv({{ MCP_LEGACY_TOKEN: legacy }}),
+        makeAuthorizer({json.dumps(TOKEN)}, legacy)('Bearer ' + legacy),
+      ]);
+      console.log(JSON.stringify(out));
+    """
+    r = subprocess.run([NODE, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == [["", False]] * 3
+
+
+@pytest.fixture
+def own_upstream():
+    """(the proxy, its port, a listening socket where Playwright MCP would be)."""
+    proc, listen, up = _start(TOKEN, upstream=[sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        with socket.create_server(("127.0.0.1", up)) as upstream:
+            upstream.settimeout(10)
+            _wait_listening(proc, listen)
+            yield proc, listen, upstream
+    finally:
+        _stop(proc)
+
+
+def _accept(upstream):
+    conn, _ = upstream.accept()
+    conn.settimeout(10)
+    conn.recv(65536)
+    return conn
+
+
+@pytest.mark.parametrize("answer, error", [
+    # accepted by Node's parser, refused by writeHead
+    (b"HTTP/1.1 099 Weird\r\nContent-Length: 2\r\n\r\nok", http.client.RemoteDisconnected),
+    # the connection ends in the middle of the body
+    (b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\npartial", http.client.IncompleteRead),
+], ids=["invalid-status", "cut-off"])
+def test_a_broken_upstream_response_is_dropped_and_the_proxy_keeps_serving(own_upstream, answer, error):
+    proc, listen, upstream = own_upstream
+
+    def serve():
+        conn = _accept(upstream)
+        conn.sendall(answer)
+        time.sleep(0.2)
+        conn.close()
+
+    server = threading.Thread(target=serve, daemon=True)
+    server.start()
+    with pytest.raises(error):                       # a time-out here would mean it hangs
+        _request(listen, "POST", "/mcp", "Bearer " + TOKEN)
+    server.join(10)
+    time.sleep(0.2)
+    assert proc.poll() is None
+    assert _request(listen, "POST", "/mcp", "Bearer nope")[0] == 401
+
+
+def test_a_client_that_goes_away_closes_its_upstream_request(own_upstream):
+    proc, listen, upstream = own_upstream
+    client = http.client.HTTPConnection("127.0.0.1", listen, timeout=10)
+    client.request("GET", "/sse", headers={"Authorization": "Bearer " + TOKEN})
+    conn = _accept(upstream)
+    try:
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: first\n\n")
+        response = client.getresponse()
+        assert response.readline() == b"data: first\n"
+        response.close()
+        client.close()
+        assert conn.recv(4096) == b""                # not left open for the life of the server
+    finally:
+        conn.close()
+    assert proc.poll() is None

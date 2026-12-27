@@ -6,6 +6,7 @@ import { CheckpointsTab } from '../components/CheckpointsTab';
 import { VectorsTab } from '../components/VectorsTab';
 import { StorageTab } from '../components/StorageTab';
 import { PageHeader } from '../components/PageHeader';
+import { TabPanel } from '../components/TabList';
 import './Resources.css';
 
 const RESOURCE_TABS = ['models', 'datasets', 'checkpoints', 'vectors', 'storage'];
@@ -41,9 +42,9 @@ export function Resources() {
     <div className="resources-page">
       <PageHeader title="Resources" />
       <ResourcesTabs activeTab={activeTab} onChange={setActiveTab} />
-      <div className="tab-content">
+      <TabPanel idBase="resources" id={activeTab} className="tab-content">
         {renderTabContent()}
-      </div>
+      </TabPanel>
     </div>
   );
 }

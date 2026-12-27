@@ -23,15 +23,15 @@ const emptyStatuses = (root) => [...root.querySelectorAll('.live-empty[role="sta
 describe('the setup wizard, when a switch is already running', () => {
   const start = async (answerActivate) => {
     sessionStorage.setItem('setup_step', '6');
-    sessionStorage.setItem('setup_data', JSON.stringify({ profile: 'dual-stack' }));
+    sessionStorage.setItem('setup_data', JSON.stringify({ profile: 'inference-huihui-fp8-dual' }));
     const view = await renderPage('/setup', {
       overrides: {
         'GET /api/setup/status': () => ({ complete: false, source: 'none', flag_path: '/data/.setup-complete' }),
-        'POST /activate/dual-stack': answerActivate,
+        'POST /activate/inference-huihui-fp8-dual': answerActivate,
       },
     });
     const q = within(view.container);
-    const button = () => q.getByRole('button', { name: 'Start dual-stack' });
+    const button = () => q.getByRole('button', { name: 'Start inference-huihui-fp8-dual' });
     const section = view.container.querySelector('.handoff-section');
     const [region] = emptyStatuses(section);
     expect(region?.textContent).toBe('');
@@ -52,7 +52,7 @@ describe('the setup wizard, when a switch is already running', () => {
   it('keeps a failure an alert, outside the status region', async () => {
     const { section, region } = await start(fail('broken'));
     expect(region.textContent).toBe('');
-    expect(section.querySelector('.step-error[role="alert"]').textContent).toBe('Could not start dual-stack: broken');
+    expect(section.querySelector('.step-error[role="alert"]').textContent).toBe('Could not start inference-huihui-fp8-dual: broken');
   });
 });
 
@@ -144,7 +144,7 @@ describe('Stack management status regions', () => {
 describe('Operations status regions', () => {
   const open = async (overrides) => {
     const view = await renderPage('/operations', { overrides });
-    await click(view.api, within(view.container).getByRole('button', { name: 'Maintenance' }));
+    await click(view.api, within(view.container).getByRole('tab', { name: 'Maintenance' }));
     return view;
   };
   const updateImages = async (view) => {
@@ -215,7 +215,7 @@ describe('Operations outcomes delivered on return', () => {
       return mockFetch(input, init);
     };
     const { container } = await renderPage('/operations', { api });
-    await click(api, within(container).getByRole('button', { name: /^Services \(/ }));
+    await click(api, within(container).getByRole('tab', { name: /^Services \(/ }));
     await click(api, [...container.querySelectorAll('.btn-restart')].find((b) => !b.disabled));
     await confirmIfAsked(api);
     await go(api, '#/settings');
@@ -231,9 +231,9 @@ describe('Operations outcomes delivered on return', () => {
 
   it('a backup that ended on another tab arrives in the region after it', async () => {
     const { container, api } = await renderPage('/operations');
-    const tab = (name) => within(container).getByRole('button', { name });
+    const tab = (name) => within(container).getByRole('tab', { name });
     await click(api, tab('Maintenance'));
-    await click(api, tab('Start Backup'));
+    await click(api, within(container).getByRole('button', { name: 'Start Backup' }));
     await confirmIfAsked(api);
     await vi.waitFor(() => expect(container.querySelector('.backup-run-result')).not.toBeNull());
     const result = container.querySelector('.backup-run-result').textContent;
@@ -249,7 +249,10 @@ describe('Operations outcomes delivered on return', () => {
 
 describe('the Models tab restart notice', () => {
   const restart = async (message) => {
-    const mock = createMockApi({ overrides: { 'POST /api/services/vllm-pair-a/start': refuse(message) } });
+    // pair-a is only stopped and started while its loadout is the active one
+    const mock = createMockApi({
+      activeProfile: 'inference-pair-a', overrides: { 'POST /api/services/vllm-pair-a/start': refuse(message) },
+    });
     const { container, api } = await renderPage('/resources?tab=models', { api: mock });
     await click(api, container.querySelector('.restart-btn'));
     await confirmIfAsked(api);

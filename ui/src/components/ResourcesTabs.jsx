@@ -1,24 +1,21 @@
+import { TabList } from './TabList';
 import './ResourcesTabs.css';
 
-const TABS = ['models', 'datasets', 'checkpoints', 'vectors', 'storage'];
+const TABS = ['models', 'datasets', 'checkpoints', 'vectors', 'storage']
+  .map((id) => ({ id, label: id.charAt(0).toUpperCase() + id.slice(1) }));
 
-// The page owns the URL (?tab=); this only reports the click.
+// The page owns the URL (?tab=); this only reports the choice. The page renders
+// the panel with <TabPanel idBase="resources">.
 export function ResourcesTabs({ activeTab, onChange }) {
-  const handleTabClick = (tab) => {
-    onChange?.(tab);
-  };
-
   return (
-    <div className="resources-tabs">
-      {TABS.map((tab) => (
-        <button
-          key={tab}
-          className={`resources-tab ${activeTab === tab ? 'active' : ''}`}
-          onClick={() => handleTabClick(tab)}
-        >
-          {tab.charAt(0).toUpperCase() + tab.slice(1)}
-        </button>
-      ))}
-    </div>
+    <TabList
+      idBase="resources"
+      label="Resource types"
+      tabs={TABS}
+      active={activeTab}
+      onChange={(tab) => onChange?.(tab)}
+      className="resources-tabs"
+      tabClassName="resources-tab"
+    />
   );
 }

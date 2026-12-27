@@ -77,7 +77,14 @@ case "$url" in
 esac
 exit 0
 EOF
-printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
+# sleep stub: returns at once. After 1000 calls it ends the script under test, so a
+# wait without a limit is a failed check here and not a run that hangs.
+cat > "$STUB/sleep" <<'EOF'
+#!/usr/bin/env bash
+echo "sleep $*" >> "$STUB_LOG"
+[ "$(grep -c '^sleep ' "$STUB_LOG")" -le 1000 ] || { echo "endless wait" >> "$STUB_LOG"; kill "$PPID"; }
+exit 0
+EOF
 chmod +x "$STUB"/*
 
 export LOADOUT_STATE_FILE="$WORK/no-such-state.json"
@@ -113,6 +120,26 @@ run STUB_SWITCH_FOR=always DEPLOY_UI_SWITCH_WAIT=20
 check "switch that never ends: exits non-zero"                  rc_nonzero
 check "switch that never ends: the manager is not stopped or restarted" not_restarted
 check "switch that never ends: says why"                        out_has 'loadout switch is still in progress after 20s'
+
+echo "a DEPLOY_UI_SWITCH_WAIT that is not a number of seconds"
+ended() { ! grep -q '^endless wait$' "$STUB_LOG"; }
+warned() { grep -q 'WARNING: DEPLOY_UI_SWITCH_WAIT is not a number of seconds; using 600' "$WORK/err"; }
+not_warned() { ! warned; }
+for bad in 10m -5 1.5 ' 20' 'a[0]' 1234567; do
+    run STUB_SWITCH_FOR=always DEPLOY_UI_SWITCH_WAIT="$bad"
+    check "'$bad': the wait ends"                               ended
+    check "'$bad': warns and uses the default of 600s"          warned
+    check "'$bad': refuses after 600s"                          out_has 'loadout switch is still in progress after 600s'
+    check "'$bad': the manager is not stopped or restarted"     not_restarted
+done
+for good in '=600' '020=20' '0600=600' '08=8' '0=0'; do
+    run STUB_SWITCH_FOR=always DEPLOY_UI_SWITCH_WAIT="${good%%=*}"
+    check "'${good%%=*}': refuses after ${good#*=}s"            out_has "loadout switch is still in progress after ${good#*=}s"
+    check "'${good%%=*}': no warning"                           not_warned
+done
+run DEPLOY_UI_SWITCH_WAIT=10m
+check "'10m', no switch: exits 0"                               rc_is 0
+check "'10m', no switch: the manager is restarted"              restarted
 
 run
 check "no switch: exits 0"                                      rc_is 0

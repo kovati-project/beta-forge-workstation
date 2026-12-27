@@ -167,11 +167,37 @@ def test_logs_are_docker_logs_newest_first(dk):
     assert c.log_calls == [{"tail": 3, "timestamps": True, "stdout": True, "stderr": True}]
 
 
-def test_logs_for_a_named_service_and_a_clamped_limit(dk):
+def test_logs_for_a_named_service_at_the_maximum_limit(dk):
     c = dk.host.add("grafana", logs=b"")
-    body = dk.client.get("/api/operations/logs", params={"service": "grafana", "limit": 99999}).json()
+    body = dk.client.get("/api/operations/logs", params={"service": "grafana", "limit": 500}).json()
     assert body["available"] is True and body["logs"] == []
     assert c.log_calls[0]["tail"] == 500
+
+
+def test_logs_default_limit_is_50(dk):
+    c = dk.host.add("loadout-manager", logs=b"")
+    assert dk.client.get("/api/operations/logs").status_code == 200
+    assert c.log_calls[0]["tail"] == 50
+
+
+@pytest.mark.parametrize("limit, kind", [(501, "less_than_equal"), (99999, "less_than_equal"),
+                                         (0, "greater_than_equal"), (-5, "greater_than_equal")])
+def test_logs_limit_out_of_range_is_422_before_docker_is_asked(dk, limit, kind):
+    """It was clamped to 1..500; now refused, and `docker logs --tail` never runs."""
+    c = dk.host.add("grafana", logs=b"")
+    r = dk.client.get("/api/operations/logs", params={"service": "grafana", "limit": limit})
+    _out_of_range(r, "limit", kind)
+    assert c.log_calls == []
+
+
+def _out_of_range(r, param, kind):
+    """422 in the API's error shape, naming the query parameter and the bound."""
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith(f"{param}: ")
+    [err] = detail["errors"]
+    assert err["loc"] == ["query", param] and err["type"] == kind
+    assert set(err) == {"loc", "msg", "type"}           # not the submitted value
 
 
 def test_logs_by_container_name_for_the_service_name_clash(dk):
@@ -208,7 +234,7 @@ def test_diagnostics_report_what_was_measured(dk, lm):
     lm.set_free([10, 24, 24, 24])
     body, checks = _checks(dk)
     assert checks["GPU Memory"]["status"] == "pass"
-    assert "4 GPU(s)" in checks["GPU Memory"]["detail"] and "96.0 GB" in checks["GPU Memory"]["detail"]
+    assert "4 GPU(s)" in checks["GPU Memory"]["detail"] and "96.0 GiB" in checks["GPU Memory"]["detail"]
     assert checks["Docker Daemon"]["detail"] == "Version 27.3.1"
     text = json.dumps(body)
     for invented in ("A5500", "550.xx", "NVLink", "10GbE", "3.2TB"):
@@ -218,7 +244,8 @@ def test_diagnostics_report_what_was_measured(dk, lm):
 def test_diagnostics_fail_when_docker_is_down(dk, lm):
     dk.host.error = dk.host.DockerException("no socket")
     body, checks = _checks(dk)
-    assert checks["Docker Daemon"]["status"] == "fail" and "no socket" in checks["Docker Daemon"]["detail"]
+    assert checks["Docker Daemon"]["status"] == "fail"
+    assert checks["Docker Daemon"]["detail"].startswith("cannot connect to Docker: ")
     assert body["overall"] == "fail"
 
 
@@ -258,7 +285,8 @@ def test_health_is_degraded_when_docker_is_down(dk, monkeypatch):
     dk.host.error = dk.host.DockerException("no socket")
     body = _health(dk)
     assert body["status"] == "degraded"
-    assert any("Docker" in r and "no socket" in r for r in body["reasons"])
+    assert any(r.startswith("Docker daemon unavailable: cannot connect to Docker: ")
+               for r in body["reasons"])
 
 
 def test_health_is_degraded_when_the_disk_is_nearly_full(dk, monkeypatch):
@@ -312,6 +340,8 @@ def test_runbook_is_generated_from_profiles_and_compose(dk, lm):
     for port in (":8002", ":8003", ":3002", ":8800", ":9091"):
         assert port in text                                         # ports from compose
     assert "vllm-huihui" in text and "compose.inference.yml" in text
+    # vram_required_gb is GiB, the unit the gate compares it in.
+    assert "needs 44 GiB free VRAM" in text and not re.search(r"\bGB free VRAM", text)
 
 
 def test_runbook_has_no_stale_host_details(dk):
@@ -373,7 +403,8 @@ def test_interfaces_unavailable_when_psutil_fails(dk, monkeypatch):
         raise PermissionError("denied")
     monkeypatch.setitem(sys.modules, "psutil", SimpleNamespace(net_if_addrs=boom, net_if_stats=boom))
     ifs = _net(dk)["interfaces"]
-    assert ifs["available"] is False and "denied" in ifs["reason"] and ifs["items"] == []
+    assert ifs["available"] is False and ifs["items"] == []
+    assert ifs["reason"] == "cannot read interfaces: PermissionError; see the loadout-manager log"
 
 
 def test_network_has_none_of_the_old_hard_coded_values(dk):
@@ -399,7 +430,8 @@ def test_caddy_is_unknown_when_docker_is_unreachable(dk):
     dk.host.error = dk.host.DockerException("no socket")
     body = _net(dk)
     assert body["caddy_running"] is None and body["caddy_status"] == "unknown"
-    assert "no socket" in body["caddy_reason"]
+    assert body["caddy_reason"] == ("cannot connect to Docker: DockerException; "
+                                    "see the loadout-manager log")
 
 
 def test_wireguard_is_unknown_when_wg_cannot_run(dk):
@@ -527,7 +559,7 @@ class FakeAuthentik:
         self.next_pk += 1
         self.users[pk] = {"pk": pk, "username": username, "name": username.title(),
                           "email": f"{username}@lab.test", "is_active": active, "groups": list(groups),
-                          "last_login": "2026-11-27T09:00:00Z", **extra}
+                          "last_login": "2026-11-27T09:00:00Z", "type": "internal", **extra}
         return pk
 
     def _out(self, u):
@@ -662,15 +694,16 @@ def test_users_unavailable_without_a_token(ak, monkeypatch):
 
 
 def test_users_report_an_authentik_error(ak):
+    # 503, not 502: a read that Authentik cannot answer is "unavailable" (#414, #60).
     ak.fake.fail[("GET", "/api/v3/core/users/")] = 500
     r = ak.client.get("/api/admin/users")
-    assert r.status_code == 502 and "500" in r.json()["detail"]["message"]
+    assert r.status_code == 503 and "500" in r.json()["detail"]["message"]
 
 
 def test_users_report_authentik_unreachable(ak, monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: _Refusing())
     r = ak.client.get("/api/admin/users")
-    assert r.status_code == 500 and "User listing failed" in r.json()["detail"]["message"]
+    assert r.status_code == 503 and r.json()["detail"]["message"] == "Authentik is unreachable"
 
 
 class _Refusing:
@@ -931,6 +964,59 @@ def test_security_policies_report_the_live_configuration(ak, monkeypatch):
     assert body["policies"]["trusted_proxies"] == ["10.1.0.0/16", "192.168.5.4/32"]
 
 
+# require_auth is the effective state: the switch or appliance mode (#723).
+AUTH_CASES = [
+    # (LOADOUT_REQUIRE_AUTH, KOVATI_OS_MODE, require_auth, require_auth_source)
+    (None, None, False, None),
+    ("false", "workstation", False, None),
+    ("true", None, True, "env"),
+    (None, "appliance", True, "appliance"),
+    ("true", "appliance", True, "both"),
+]
+
+
+def _auth_settings(ak, monkeypatch, switch, mode):
+    monkeypatch.setattr("api.access.ENV_FILE", ak.tmp / "none.env")
+    for name, value in (("LOADOUT_REQUIRE_AUTH", switch), ("KOVATI_OS_MODE", mode)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize("switch,mode,required,source", AUTH_CASES)
+def test_security_policies_report_the_effective_require_auth(ak, monkeypatch, switch, mode, required, source):
+    import asyncio
+    _auth_settings(ak, monkeypatch, switch, mode)
+    body = asyncio.run(ak.admin.get_security_policies())
+    assert body["policies"]["require_auth"] is required
+    assert body["policies"]["require_auth_source"] == source
+    assert "KOVATI_OS_MODE" in body["source"] and "LOADOUT_REQUIRE_AUTH" in body["source"]
+
+
+@pytest.mark.parametrize("switch,mode,required,source", AUTH_CASES)
+def test_security_policies_agree_with_the_middleware(ak, monkeypatch, switch, mode, required, source):
+    """The report and the auth middleware read the same helpers, and the HTTP
+    route itself is refused without credentials exactly when the report says so."""
+    import asyncio
+    from api import access
+    _auth_settings(ak, monkeypatch, switch, mode)
+    assert access.auth_enforced() is required
+    assert (access.auth_enforcement_source() is not None) is access.auth_enforced()
+    reported = asyncio.run(ak.admin.get_security_policies())["policies"]["require_auth"]
+    status = ak.client.get("/api/admin/security-policies").status_code
+    assert status == (401 if reported else 200)
+
+
+def test_security_policies_never_pair_off_with_a_reason(ak, monkeypatch):
+    """A settings change between the two reads must not report "off" with a source."""
+    import asyncio
+    monkeypatch.setattr(ak.admin.access, "auth_enforced", lambda: False)
+    monkeypatch.setattr(ak.admin.access, "auth_enforcement_source", lambda: "env")
+    policies = asyncio.run(ak.admin.get_security_policies())["policies"]
+    assert policies["require_auth"] is False and policies["require_auth_source"] is None
+
+
 def test_security_policies_have_none_of_the_old_constants(ak):
     text = json.dumps(ak.client.get("/api/admin/security-policies").json())
     for invented in ("password_min_length", "session_timeout_minutes", "login_attempts_limit",
@@ -969,6 +1055,22 @@ def test_auth_logs_limit_trims_the_merged_list_but_total_is_authentiks(ak):
     body = ak.client.get("/api/admin/auth-logs", params={"limit": 2}).json()
     assert len(body["logs"]) == 2 and body["total"] == 5
     assert body["logs"][0]["timestamp"] == "2026-11-28T09:04:00Z"
+
+
+def test_auth_logs_default_and_maximum_limit(ak):
+    ak.fake.events = [_event("login", f"2026-11-{1 + i // 24:02d}T{i % 24:02d}:00:00Z") for i in range(250)]
+    assert len(ak.client.get("/api/admin/auth-logs").json()["logs"]) == 50
+    body = ak.client.get("/api/admin/auth-logs", params={"limit": 200}).json()
+    assert len(body["logs"]) == 200 and body["total"] == 250
+
+
+@pytest.mark.parametrize("limit, kind", [(201, "less_than_equal"), (0, "greater_than_equal"),
+                                         (-1, "greater_than_equal")])
+def test_auth_logs_limit_out_of_range_is_422_and_authentik_is_not_asked(ak, limit, kind):
+    """It was clamped to 1..200; now refused."""
+    r = ak.client.get("/api/admin/auth-logs", params={"limit": limit})
+    _out_of_range(r, "limit", kind)
+    assert ak.fake.calls == []
 
 
 def test_auth_logs_unavailable_without_a_token(ak, monkeypatch):

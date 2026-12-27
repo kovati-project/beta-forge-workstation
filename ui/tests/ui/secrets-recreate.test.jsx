@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { SecretsSection } from '../../src/components/SecretsSection';
 
 const COMMAND = 'docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres';
+const RECOVERY = 'If the recreate fails after the stop, `docker start postgres` brings the old container back.';
 const KEYS = ['POSTGRES_ADMIN_PASSWORD', 'WEBUI_SECRET_KEY'];
 
 const json = (body) => ({ ok: true, status: 200, json: async () => body });
@@ -16,7 +17,7 @@ function backend() {
       return json({
         status: 'rotated', key, services: [], not_deployed: [],
         recreate_by_hand: key === 'POSTGRES_ADMIN_PASSWORD'
-          ? [{ container: 'postgres', command: COMMAND }] : [],
+          ? [{ container: 'postgres', command: COMMAND, recovery: RECOVERY }] : [],
       });
     }
     return json({ secrets: KEYS.map((k) => ({ key: k, affects: [], rotatable: true })) });
@@ -45,6 +46,9 @@ describe('secret rotation that leaves a database to recreate', () => {
     fireEvent.click((await screen.findAllByRole('button', { name: 'Rotate' }))[1]);
     await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/secrets'));
     expect(byHand().textContent).toContain(COMMAND);
+    expect(byHand().textContent).toContain(RECOVERY);
+    // the command stays on its own, so that selecting it copies nothing else
+    expect(byHand().querySelector(':scope > code').textContent).toBe(COMMAND);
   });
 
   it('puts the command into a status region that was there before the rotation', async () => {
@@ -57,6 +61,26 @@ describe('secret rotation that leaves a database to recreate', () => {
     await rotate(0);
     await vi.waitFor(() => expect(byHand()?.textContent).toContain(COMMAND));
     expect(regions).toContain(byHand());
+  });
+
+  it('says how to recover once for several databases', async () => {
+    const entry = (container) => ({
+      container, command: `recreate ${container}`,
+      recovery: `Run \`docker start ${container}\`, then check \`docker logs ${container}\` and \`<hash>_${container}\`.`,
+    });
+    globalThis.fetch = window.fetch = vi.fn(async (url) => {
+      if (url === '/api/secrets/WEBUI_SECRET_KEY/rotate') {
+        return json({ status: 'rotated', recreate_by_hand: [entry('postgres'), entry('dify-db')] });
+      }
+      return json({ secrets: [{ key: 'WEBUI_SECRET_KEY', affects: [], rotatable: true }] });
+    });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<SecretsSection />);
+    await rotate(0);
+    await vi.waitFor(() => expect(byHand()?.textContent).toContain('recreate dify-db'));
+    expect(byHand().textContent.split('docker start')).toHaveLength(2);
+    expect(byHand().textContent).toContain(
+      'Run `docker start <container>`, then check `docker logs <container>` and `<hash>_<container>`.');
   });
 
   it('shows nothing for a secret no database holds', async () => {
@@ -136,11 +160,11 @@ describe('secret rotation of stopped services', () => {
   });
 
   it('says why in a rotate-all too', async () => {
-    const asked = answer({ status: 'partial', failed: [], services: [failed] });
-    vi.spyOn(window, 'prompt').mockReturnValue('rotate all');
+    answer({ status: 'partial', failed: [], services: [failed] });
+    const prompted = vi.spyOn(window, 'prompt').mockReturnValue('rotate all');
     fireEvent.click(await screen.findByRole('button', { name: /rotate all/i }));
     const alert = (await screen.findByRole('alert')).textContent;
-    expect(asked.mock.calls[0].join(' ')).toMatch(/stopped ones stay stopped\. Their old container logs are lost/);
+    expect(prompted.mock.calls[0][0]).toMatch(/stopped ones stay stopped\. Their old container logs are lost/);
     expect(alert).toContain('recreate failed: authentik');
     expect(alert).toContain(`authentik: ${failed.detail}`);
   });

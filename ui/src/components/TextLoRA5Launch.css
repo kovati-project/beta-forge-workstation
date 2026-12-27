@@ -47,6 +47,10 @@
   font-family: var(--mono);
   text-align: right;
   flex: 0 1 auto;
+  /* a long dataset path breaks instead of running out of the box */
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding-left: 12px;
 }
 
 :where(.text-lora-launch) .button-row {

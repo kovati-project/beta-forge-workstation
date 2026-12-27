@@ -1,5 +1,11 @@
 # Phase 06 — Loadout Manager
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `df94175`. The profile table and test commands name loadouts that no longer exist or no longer hold what is listed (`inference-small`, Ollama, "8 profiles", `inference-4gpu` as a 70B slot). The deploy script now also builds the UI before the image (`scripts/deploy-phase06.sh`, step 3) and checks the `ai-loadout` network.
+>
+> Use instead: [`scripts/deploy-phase06.sh`](../../scripts/deploy-phase06.sh) for the deploy, [`loadout-manager/profiles.yaml`](../../loadout-manager/profiles.yaml) for the loadouts, [`docs/security-api-access.md`](../../docs/security-api-access.md) for API keys.
+>
+> The text below is kept as it was written.
+
 **Service:** Loadout Manager API + Web UI (`:8800`)  
 **Compose file:** `docker/compose.loadout.yml`  
 **Scripts:** `deploy-phase06.sh`, `validate-phase06.sh`
@@ -18,7 +24,7 @@ Phase 06 is independent of Phases 03–05 being *running* — it only needs thei
 
 ## Step 1 — Copy Files to Workstation
 
-The `loadout-manager/` directory must be copied in addition to the standard `docker/scripts/configs/` directories:
+The `loadout-manager/` directory must be copied in addition to the standard `docker/`, `scripts/` and `configs/` directories:
 
 ```bash
 scp -r docker scripts configs loadout-manager kasemo@10.10.10.2:~/ai-workstation/

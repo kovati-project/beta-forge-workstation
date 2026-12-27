@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { sttState } from '../src/utils/voiceStatus.js';
+import { sttState, voiceProblems } from '../src/utils/voiceStatus.js';
 
 test('ready', () => {
   assert.deepEqual(sttState({ whisper: 'ready', piper: 'ready' }), { state: 'ready', label: 'Ready', reason: '' });
@@ -24,4 +24,11 @@ test('errors, missing status and a failed status call are offline, not unavailab
   assert.equal(sttState({ whisper: 'error: HTTP 500' }).state, 'offline');
   assert.equal(sttState(null).state, 'offline');
   assert.equal(sttState(undefined).state, 'offline');
+});
+
+test('only a service that should answer and does not is a problem', () => {
+  assert.equal(voiceProblems({ whisper: 'ready', piper: 'ready' }), '');
+  assert.equal(voiceProblems({ whisper: 'unavailable', piper: 'ready' }), '');
+  assert.equal(voiceProblems({ whisper: 'error: unreachable', piper: 'ready' }), 'Speech-to-text is not ready (unreachable)');
+  assert.equal(voiceProblems({ whisper: 'ready' }), 'Text-to-speech is not ready (no answer)');
 });

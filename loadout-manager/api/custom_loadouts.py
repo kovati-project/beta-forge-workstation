@@ -18,13 +18,15 @@ gpu_assignment itself; the containers get the GPUs their compose entry
 reserves. Deriving the field from compose keeps the VRAM gate and the GPU
 claims honest no matter what a caller (or a model) writes.
 
-Services must come from the managed compose files (main.MANAGED_COMPOSE_FILES)
-because those are the only stacks a switch or /stop tears down. A loadout that
-started anything else would leave it holding VRAM behind the manager's back.
+Services must come from the managed compose files
+(switch_steps.MANAGED_COMPOSE_FILES) because those are the only stacks a switch
+or /stop tears down. A loadout that started anything else would leave it holding
+VRAM behind the manager's back.
 """
 
 import copy
 import logging
+import math
 import os
 import re
 import threading
@@ -33,32 +35,37 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
+from . import limits, yaml_load
+from .env_number import env_number
+from .json_depth import TOO_DEEP, too_deep
+
 logger = logging.getLogger(__name__)
 
 CUSTOM_PATH = Path(os.environ.get("LOADOUT_CUSTOM_PROFILES_PATH",
                                   "/data/loadout-manager/custom-profiles.yaml"))
 
 
-def _env_number(name: str, default: float) -> float:
-    try:
-        return float(os.environ.get(name, default))
-    except ValueError:
-        logger.warning(f"Ignoring invalid {name}; using {default}")
-        return default
-
-
-GPU_COUNT = int(_env_number("LOADOUT_GPU_COUNT", 4))
-CARD_VRAM_GB = _env_number("LOADOUT_GPU_VRAM_GB", 24)
+GPU_COUNT = int(env_number("LOADOUT_GPU_COUNT", 4, minimum=1, maximum=64))
+# GiB per card, the unit of vram_required_gb and of the GPU telemetry (api/gpu.py).
+CARD_VRAM_GB = env_number("LOADOUT_GPU_VRAM_GB", 24, minimum=0.001, maximum=1_000_000)
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$")
 SPEC_KEYS = {"description", "services", "vram_required_gb", "exclusive_gpus",
              "incompatible_with", "accent"}
 ACCENTS = {"cyan", "amber", "purple"}
+# Built-in loadouts that no longer exist. A stored custom loadout may still list one in
+# incompatible_with; that must not make it invalid, or it would vanish from the list.
+RETIRED = {"dual-stack"}
 MAX_SERVICES = 8
 MAX_DESCRIPTION = 200
 
 # Custom loadouts the last merge() left out, name -> why (for the UI / assistant).
 _skipped: Dict[str, str] = {}
+
+# Reasons merge() gives when the cause is not the stored spec; the detail is logged.
+UNREADABLE_FILE = "the custom loadouts file cannot be read; see the loadout-manager log"
+UNREADABLE_COMPOSE = "the managed compose files cannot be read; see the loadout-manager log"
+INVALID_ENTRY = "the stored entry cannot be checked; see the loadout-manager log"
 
 
 def skipped() -> Dict[str, str]:
@@ -135,7 +142,7 @@ def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
         return cached
     catalog: Dict[str, Dict] = {}
     for f, path in zip(files, paths):
-        doc = yaml.safe_load(path.read_text()) or {}
+        doc = yaml_load.load(path) or {}
         for name, svc in (doc.get("services") or {}).items():
             svc = svc or {}
             catalog.setdefault(name, {
@@ -151,6 +158,54 @@ def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
 
 def _gpu_union(services: Sequence[str], catalog: Dict[str, Dict]) -> Set[str]:
     return {g for s in services for g in (catalog.get(s) or {}).get("gpus", [])}
+
+
+def _listed(spec, key: str) -> List[str]:
+    """The strings under ``key`` of a stored spec; [] for a hand-edited entry
+    that is not a mapping or whose value is not a list."""
+    value = spec.get(key) if isinstance(spec, dict) else None
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _others(specs: Dict, catalog: Dict[str, Dict], skip) -> Dict[str, Set[str]]:
+    """GPU sets of the stored loadouts other than the names in ``skip``. An entry
+    whose name is not text is left out: nothing could sort or serve its name."""
+    return {n: _gpu_union(_listed(sp, "services"), catalog)
+            for n, sp in specs.items()
+            if isinstance(n, str) and _encodable(n) and n not in skip}
+
+
+def _encodable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:       # a lone surrogate, which JSON and YAML allow
+        return False
+    return True
+
+
+def _all_encodable(*values) -> bool:
+    """Whether every string in ``values``, however nested, can be sent as UTF-8."""
+    stack, seen = list(values), set()
+    while stack:
+        value = stack.pop()
+        if isinstance(value, str):
+            if not _encodable(value):
+                return False
+        elif isinstance(value, (dict, list, tuple, set)) and id(value) not in seen:
+            seen.add(id(value))      # YAML anchors can make a value contain itself
+            stack.extend(value)
+            if isinstance(value, dict):
+                stack.extend(value.values())
+    return True
+
+
+def _label(value) -> str:
+    """``value`` as text that a response can always carry."""
+    try:
+        text = str(value)
+    except ValueError:      # an integer past Python's digit limit (hex in YAML)
+        text = hex(value)[:40] + "..."
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _profile_gpus(p: Dict) -> Set[str]:
@@ -173,14 +228,17 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
     warnings: List[str] = []
     others = others or {}
 
-    if not isinstance(name, str) or not NAME_RE.match(name):
+    # First: the messages below quote the input, and the response must encode.
+    if not _all_encodable(name, spec):
+        raise LoadoutError(["text must be valid UTF-8 (it has a lone surrogate)"])
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
         errors.append("name must be 3-48 characters of a-z, 0-9 and '-', "
                       "starting and ending with a letter or digit")
     elif name in builtins:
         errors.append(f"'{name}' is a built-in loadout (profiles.yaml) and is read-only")
     if not isinstance(spec, dict):
         raise LoadoutError(errors + ["spec must be an object"])
-    unknown = sorted(set(spec) - SPEC_KEYS)
+    unknown = sorted(set(spec) - SPEC_KEYS, key=str)
     if unknown:
         errors.append(f"unknown field(s) {unknown}; allowed: {sorted(SPEC_KEYS)} "
                       f"(compose_files and gpu_assignment are derived from compose)")
@@ -215,6 +273,9 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
     elif not isinstance(exclusive, list):
         errors.append("exclusive_gpus must be a list of GPU indices")
         exclusive_set = set(union)
+    elif len(exclusive) > limits.MAX_LIST_ITEMS:    # repeats would be saved as sent
+        errors.append(f"exclusive_gpus has more than {limits.MAX_LIST_ITEMS} entries")
+        exclusive_set = set(union)
     else:
         exclusive_set = {str(g) for g in exclusive}
         bad = sorted(exclusive_set - union, key=lambda g: (len(g), g))
@@ -231,13 +292,18 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
 
     vram = spec.get("vram_required_gb")
     if union:
-        if isinstance(vram, bool) or not isinstance(vram, (int, float)) or vram <= 0:
+        # NaN compares False with everything, so it would pass the checks below.
+        if isinstance(vram, bool) or not isinstance(vram, (int, float)) or vram <= 0 \
+                or (isinstance(vram, float) and not math.isfinite(vram)):
             errors.append("vram_required_gb must be a positive number for a loadout "
                           "that uses GPUs")
         elif exclusive_set and vram > CARD_VRAM_GB * len(exclusive_set):
-            errors.append(f"vram_required_gb {vram:g} exceeds the "
-                          f"{CARD_VRAM_GB * len(exclusive_set):g} GB of GPUs "
-                          f"{sorted(exclusive_set, key=int)}")
+            # An integer can be too large for :g, and a refused GPU index need
+            # not be a number.
+            shown = f"{vram:g}" if vram < 1e15 else "(too large)"
+            errors.append(f"vram_required_gb {shown} exceeds the "
+                          f"{CARD_VRAM_GB * len(exclusive_set):g} GiB of GPUs "
+                          f"{sorted(exclusive_set, key=lambda g: (len(g), g))}")
     else:
         if vram not in (None, 0):
             errors.append("vram_required_gb must be 0 or absent for a loadout "
@@ -248,13 +314,17 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
     if not isinstance(declared, list) or not all(isinstance(n, str) for n in declared):
         errors.append("incompatible_with must be a list of loadout names")
         declared = []
+    elif len(declared) > limits.MAX_LIST_ITEMS:     # repeats would be saved as sent
+        errors.append(f"incompatible_with has more than {limits.MAX_LIST_ITEMS} entries")
+        declared = []
+    declared = [n for n in declared if n not in RETIRED or n in builtins or n in others]
     all_names = set(builtins) | set(others)
     unknown_refs = [n for n in declared if n not in all_names or n == name]
     if unknown_refs:
         errors.append(f"incompatible_with names unknown loadout(s) {unknown_refs}")
 
     accent = spec.get("accent")
-    if accent is not None and accent not in ACCENTS:
+    if accent is not None and (not isinstance(accent, str) or accent not in ACCENTS):
         errors.append(f"accent must be one of {sorted(ACCENTS)}")
 
     if errors:
@@ -294,12 +364,17 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
 # ── Storage ──────────────────────────────────────────────────────────────────
 
 def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
-    """Stored specs by name. Absent file -> {}. A corrupt file raises."""
+    """Stored specs by name. Absent or empty file -> {}. A corrupt file raises."""
     path = path or CUSTOM_PATH
     if not path.exists():
         return {}
-    doc = yaml.safe_load(path.read_text()) or {}
-    specs = doc.get("loadouts") if isinstance(doc, dict) else None
+    doc = yaml_load.load(path)
+    if doc is None:
+        return {}
+    # Anything else must not read as "no loadouts": the next save would replace it.
+    if not isinstance(doc, dict) or (doc and "loadouts" not in doc):
+        raise ValueError(f"{path}: not a mapping with 'loadouts'")
+    specs = doc.get("loadouts")
     if specs is None:
         return {}
     if not isinstance(specs, dict):
@@ -307,11 +382,35 @@ def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
     return specs
 
 
+class _Dumper(yaml.SafeDumper):
+    pass
+
+
+def _represent_int(dumper: yaml.SafeDumper, value: int) -> yaml.Node:
+    try:
+        return dumper.represent_int(value)
+    except ValueError:
+        # Past Python's digit limit: only a hand edit in hex (or octal, binary)
+        # gets here, and that entry must not stop every later save.
+        return dumper.represent_scalar("tag:yaml.org,2002:int", hex(value))
+
+
+_Dumper.add_representer(int, _represent_int)
+
+
 def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
+    try:
+        dumped = yaml.dump({"loadouts": specs}, Dumper=_Dumper, sort_keys=True)
+    except RecursionError:
+        # A hand-edited entry can load and still be too deep to write back.
+        # Refuse, rather than drop it; deleting that entry still works.
+        deep = sorted(_label(n) for n, sp in specs.items() if too_deep(sp))
+        raise LoadoutError([f"stored loadout(s) {deep} are {TOO_DEEP} and cannot be saved; "
+                            f"delete them or fix the custom loadouts file"])
     path.parent.mkdir(parents=True, exist_ok=True)
     body = ("# Custom loadouts written by Loadout Manager (GUI / assistant).\n"
             "# Built-in loadouts are in loadout-manager/profiles.yaml.\n"
-            + yaml.safe_dump({"loadouts": specs}, sort_keys=True))
+            + dumped)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(body)
     if path.exists():
@@ -340,32 +439,45 @@ def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
     return merged
 
 
+def _safe(e: BaseException) -> bool:
+    """Whether str(e) can be served: a YamlParseError is written to be (#688)."""
+    return isinstance(e, yaml_load.YamlParseError)
+
+
 def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
            path: Optional[Path], skipped: Dict[str, str]) -> Dict:
+    # The reasons in `skipped` are served (GET /loadouts/catalog, the switch
+    # refusal). OS errors and the rest name paths and internals: they go to the
+    # log, and the reason is a fixed text. Passed on are only LoadoutError, which
+    # describes the stored spec itself, and YamlParseError, which names just the
+    # error kind, the file name and the position (#688).
     merged = dict(builtins)
     try:
         specs = load_specs(path)
     except Exception as e:
-        logger.error(f"Ignoring unreadable custom loadouts ({path or CUSTOM_PATH}): {e}")
-        skipped["(custom loadouts file)"] = f"unreadable: {e}"
+        logger.exception(f"Ignoring unreadable custom loadouts ({path or CUSTOM_PATH})")
+        skipped["(custom loadouts file)"] = (f"unreadable: {e}" if _safe(e)
+                                             else UNREADABLE_FILE)
         return merged
     if not specs:
         return merged
     try:
         catalog = compose_catalog(compose_dir, files)
     except Exception as e:
-        logger.error(f"Custom loadouts not loaded: cannot read compose files: {e}")
-        skipped["(custom loadouts)"] = f"cannot read the compose files: {e}"
+        logger.exception("Custom loadouts not loaded: cannot read compose files")
+        skipped["(custom loadouts)"] = (f"cannot read the compose files: {e}" if _safe(e)
+                                        else UNREADABLE_COMPOSE)
         return merged
-    others = {n: _gpu_union([s for s in (sp or {}).get("services") or []
-                             if isinstance(s, str)], catalog)
-              for n, sp in specs.items() if n not in builtins}
+    others = _others(specs, catalog, builtins)
     for name, spec in specs.items():
         try:
             merged[name], _ = normalize(name, spec, builtins, catalog, others)
         except LoadoutError as e:
-            logger.warning(f"Skipping custom loadout '{name}': {e}")
-            skipped[name] = str(e)
+            logger.warning(f"Skipping custom loadout '{_label(name)}': {_label(e)}")
+            skipped[_label(name)] = _label(e)
+        except Exception:  # whatever a hand edit does, it costs only its own entry
+            logger.exception(f"Skipping custom loadout '{_label(name)}'")
+            skipped[_label(name)] = INVALID_ENTRY
     return merged
 
 
@@ -376,8 +488,8 @@ def referenced_by(name: str, path: Optional[Path] = None) -> List[str]:
         specs = load_specs(path)
     except Exception:
         return []
-    return sorted(n for n, sp in specs.items()
-                  if n != name and name in ((sp or {}).get("incompatible_with") or []))
+    return sorted(_label(n) for n, sp in specs.items()
+                  if n != name and name in _listed(sp, "incompatible_with"))
 
 
 def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
@@ -401,10 +513,10 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
         if op == "update" and name not in specs:
             raise KeyError(name)
         catalog = compose_catalog(compose_dir, files)
+        if too_deep(spec):      # before anything recurses into it
+            raise LoadoutError([f"spec is {TOO_DEEP}"])
         clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}
-        others = {n: _gpu_union([s for s in (sp or {}).get("services") or []
-                                 if isinstance(s, str)], catalog)
-                  for n, sp in specs.items() if n != name}
+        others = _others(specs, catalog, {name})
         profile, warnings = normalize(name, clean, builtins, catalog, others)
         specs[name] = clean
         _save_specs(specs, path)

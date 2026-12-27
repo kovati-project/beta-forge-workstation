@@ -14,6 +14,7 @@ import signal
 from pathlib import Path
 
 import pytest
+from test_backup_api import _make_run
 
 pytestmark = pytest.mark.anyio
 
@@ -128,12 +129,35 @@ def _through_services(api):
     return services._compose("compose.agentic.yml", "up", "-d", "n8n")
 
 
+def _through_setup_check(api):
+    return api.setup._compose_output("compose.core.yml", ["config", "--services"])
+
+
+def _through_backup(api):
+    from api.jobs import Job
+    return api.backup._execute(Job(), "/srv/beta-workstation")
+
+
+def _through_backup_delete(api):
+    _make_run(api, "20261001-020000")
+    return api.backup.delete_backup("20261001-020000")
+
+
+def _docker(argv):
+    return argv[0] == "docker"
+
+
+OWN_AWAIT = [_through_run, _through_services, _through_setup_check, _through_backup,
+             _through_backup_delete]
+OWN_AWAIT_IDS = ["secrets", "services", "setup-check", "backup", "backup-delete"]
+
+
 @linux
-@pytest.mark.parametrize("call", [_through_run, _through_services], ids=["secrets", "services"])
+@pytest.mark.parametrize("call", OWN_AWAIT, ids=OWN_AWAIT_IDS)
 async def test_a_cancelled_command_and_its_plugin_are_gone_when_the_cancel_arrives(
         api, child, monkeypatch, call):
     c = child()
-    runs(monkeypatch, api, c, lambda a: "up" in a)
+    runs(monkeypatch, api, c, _docker)
     task = asyncio.ensure_future(call(api))
     await until(c.started, "the command")
     task.cancel()
@@ -188,16 +212,15 @@ def _through_setup(api):
 
 @linux
 @pytest.mark.parametrize("pipe_connected", [False, True], ids=["before-the-pipe", "after-the-pipe"])
-@pytest.mark.parametrize("call", [_through_run, _through_services, _through_stack_update,
-                                  _through_setup],
-                         ids=["secrets", "services", "stack", "setup"])
+@pytest.mark.parametrize("call", [*OWN_AWAIT, _through_stack_update, _through_setup],
+                         ids=[*OWN_AWAIT_IDS, "stack", "setup"])
 async def test_a_cancel_while_the_command_is_starting_takes_its_plugin_with_it(
         stack, child, monkeypatch, call, pipe_connected):
     """The shell can have started its plugin before create_subprocess_exec has
     returned, and asyncio, cancelled there, kills the shell alone."""
     monkeypatch.setattr(stack.setup, "_stack_files", lambda: ["compose.core.yml"])
     c = child()
-    runs(monkeypatch, stack, c, lambda a: "up" in a or "pull" in a)
+    runs(monkeypatch, stack, c, _docker)
     loop = asyncio.get_running_loop()
     connect = loop.connect_read_pipe
 
@@ -225,6 +248,49 @@ async def test_a_timed_out_command_takes_its_plugin_with_it(api, child, monkeypa
     rc, out = await _through_run(api)
     assert rc == 124 and "may still complete" in out
     assert c.started() and not c.alive()
+
+
+@linux
+async def test_a_timed_out_setup_check_takes_its_plugin_with_it(api, child, monkeypatch):
+    monkeypatch.setattr(api.setup, "COMPOSE_CHECK_TIMEOUT_S", 0.5)
+    c = child()
+    runs(monkeypatch, api, c, _docker, started_first=True)
+    assert await _through_setup_check(api) == (124, "", "timed out after 0.5s")
+    assert c.started() and not c.alive()
+
+
+@linux
+async def test_a_command_flooding_its_own_stderr_pipe_can_still_be_stopped(
+        main_module, monkeypatch, caplog):
+    """_compose_output reads stderr apart from stdout: left unread while the
+    command is stopped, the pipe fills, is paused, and never reports its end.
+    stdout is closed first, so that nothing but stderr is left to wait for."""
+    from api import secrets
+    monkeypatch.setattr(secrets, "STOP_GRACE", 1)
+    proc = await secrets.start_process(
+        "/bin/sh", "-c", "trap '' TERM; echo ready; exec >&-; while :; do echo xxxxxxxxxxxxxxxx >&2; done",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    assert await proc.stdout.readline() == b"ready\n"        # SIGTERM is ignored by now
+    await asyncio.wait_for(secrets.stop_process(proc), 30)
+    assert proc.returncode == -signal.SIGKILL
+    assert "did not exit" not in caplog.text
+
+
+@linux
+async def test_an_interrupted_backup_job_stops_its_command_before_releasing_the_lock(
+        api, child, monkeypatch):
+    c = child()
+    runs(monkeypatch, api, c, _docker)
+    await api.backup.run_backup_now()
+    await until(c.started, "the backup")
+    gone_at_return = []
+    api.backup._job_task.add_done_callback(lambda _: gone_at_return.append(not c.alive()))
+    api.backup._job_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await api.backup._job_task
+    assert gone_at_return == [True] and not c.done.exists()
+    assert not api.backup._run_lock.locked()
+    assert api.backup._job.describe()["result"] == "✗ Interrupted: the API stopped while it ran"
 
 
 @linux
@@ -258,6 +324,49 @@ async def test_a_cancelled_setup_pull_stops_its_plugin_and_stays_cancelled(
         await asyncio.wait_for(task, 30)
     assert not c.alive() and not c.done.exists()
     assert len([a for a in api.exec.calls if "pull" in a]) == 1
+
+
+@linux
+async def test_a_setup_pull_whose_output_cannot_be_read_takes_its_plugin_with_it(
+        api, child, monkeypatch):
+    """Neither a timeout nor a cancel, and the job goes on to the next stack."""
+    from api import setup
+    from api.jobs import Job
+    monkeypatch.setattr(setup, "_stack_files",
+                        lambda: ["compose.core.yml", "compose.agentic.yml"])
+    c = child()
+    runs(monkeypatch, api, c,
+         lambda a: "pull" in a and any(str(x).endswith("compose.core.yml") for x in a))
+
+    lines = api.secrets.output_lines
+
+    async def broken(stream):
+        if isinstance(stream, asyncio.StreamReader):    # the real command's
+            await until(c.started, "the plugin")
+            raise OSError("read failed")
+        async for line in lines(stream):
+            yield line
+    monkeypatch.setattr(api.secrets, "output_lines", broken)
+    job = Job()
+    await asyncio.wait_for(setup._provision(job), 30)
+    assert job.status == "fail" and c.started()
+    assert not c.alive() and not c.done.exists()
+    assert "✓ compose.agentic.yml" in job.describe()["log"]
+
+
+@linux
+async def test_a_setup_check_whose_output_cannot_be_read_takes_its_plugin_with_it(
+        api, child, monkeypatch):
+    c = child()
+    runs(monkeypatch, api, c, _docker)
+
+    async def broken(proc, input=None):
+        await until(c.started, "the plugin")
+        raise OSError("read failed")
+    monkeypatch.setattr(asyncio.subprocess.Process, "communicate", broken)
+    with pytest.raises(OSError):
+        await asyncio.wait_for(_through_setup_check(api), 30)
+    assert not c.alive() and not c.done.exists()
 
 
 # ── stack update, client gone ────────────────────────────────────────────────

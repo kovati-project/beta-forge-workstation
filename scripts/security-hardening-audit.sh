@@ -7,7 +7,10 @@ set -e
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
+source "$REPO_ROOT/scripts/lib/docker-logs.sh"       # log size limits
 source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value: docker/.env values
+# shellcheck source=lib/phase13-networks.sh
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"  # the networks compose defines
 # The checks below read docker/, configs/ and docker/.env relative to the repo.
 cd "$REPO_ROOT"
 
@@ -59,12 +62,102 @@ else
     check_warn "Only $RO_COUNT services have read-only root filesystem"
 fi
 
-# 4. Check for hardcoded passwords/secrets in compose files
-SECRET_PATTERNS=$(grep -r "password.*changeme\|secret.*changeme\|PASSWORD=\|API_KEY=" docker/ 2>/dev/null | wc -l)
-if [ "$SECRET_PATTERNS" -eq 0 ]; then
-    check_pass "No obvious hardcoded secrets in compose files"
+# 4. Check for hardcoded passwords/secrets in compose and config files.
+# docker/.env, its copies and the rendered configs hold the generated secrets by design
+# (all gitignored, see .gitignore), so they are left out; source code, docs and tests
+# too. A finding names the file, line and key, never the value.
+# The check goes by NAME only (NAME=value, NAME: value, ${NAME:-value}). It does not find
+# a secret under another name, in a URL (user:pass@host, ?token=), after a space
+# (--requirepass x, --password x), in SQL (PASSWORD '...') or in source code.
+scan_hardcoded_secrets() {
+    local dirs=() dir
+    for dir in docker configs; do
+        if [ -d "$dir" ]; then dirs+=("$dir"); fi
+    done
+    [ "${#dirs[@]}" -gt 0 ] || return 0
+    find "${dirs[@]}" \
+        \( -type d \( -name node_modules -o -name tests -o -name __pycache__ \) -prune \) -o \
+        -type f \
+        \( -name .env.example -o ! \( -name .env -o -name '.env.*' \) \) \
+        ! -name '*.bak' ! -name '*.bak[-.]*' ! -name '*.swp' ! -name '*.swo' \
+        ! -path configs/postgres/init.sql ! -path 'configs/postgres/.init.sql.*' \
+        ! -path configs/searxng/settings.yml ! -path 'configs/searxng/settings.yml.tmp.*' \
+        ! -name '*.py' ! -name '*.js' ! -name '*.mjs' ! -name '*.cjs' \
+        ! -name '*.md' ! -name '*.txt' ! -name 'requirements*.in' \
+        -print0 | LC_ALL=C sort -z | LC_ALL=C xargs -0 -r awk -v sq="'" '
+        # A value that is no secret: nothing, a placeholder or a switch.
+        function harmless(v) {
+            v = tolower(v)
+            return v == "" || v ~ /^</ || v ~ /^@[a-z0-9_]+@$/ || v ~ /^empty(;empty)*;?$/ \
+                || v ~ /^(replace|change[-_]this|your[-_])/ \
+                || v ~ /^(0|1|true|false|null|none|local-llm|\.\.\.|\*\*\*)$/ \
+                || v ~ /^enable_community_sharing=unset-[a-z_]+$/ # compose.webui.yml, SSO not set
+        }
+        # Whether a key of this name holds a secret.
+        function secret_name(n) {
+            n = tolower(n)
+            if (n ~ /(password|passwd|secret|token|credentials|rediscli_auth)$/) return 1
+            if (n ~ /(daemon|server|encryption|secret[_-]?access)[_-]?key$/) return 1
+            if (n ~ /(^|[_.-])(salt|pass|pwd)$/) return 1
+            # Anywhere in the name (INNER_API_KEY_FOR_PLUGIN), unless it only says where to look.
+            return n ~ /(api|secret)[_-]?key/ && n !~ /[_.-](file|path|header|name|url|env)$/
+        }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            comment = line ~ /^[ \t]*(#|\/\/)/
+            rest = line
+            done = 0
+            # Every NAME followed by = or :
+            while (match(rest, "[A-Za-z0-9_.-]+[\"" sq "]?[ \t]*[=:][ \t]*")) {
+                before = substr(line, 1, done + RSTART - 1)
+                pair = substr(rest, RSTART, RLENGTH)
+                done += RSTART + RLENGTH - 1
+                rest = substr(rest, RSTART + RLENGTH)
+                v = rest
+
+                name = pair
+                sub("[\"" sq "]?[ \t]*[=:][ \t]*$", "", name)
+                sep = substr(pair, length(name) + 1)
+                sub(/^[-.]+/, "", name)
+                if (name !~ /^[A-Za-z_][A-Za-z0-9_.-]*$/ || !secret_name(name)) continue
+                # Only where a key can stand, so that part of a value (a URL, say) is never
+                # taken for a name and printed. "$TOKEN" = x compares a variable.
+                if (before != "" && before !~ ("[ \t\"" sq "{,;#(\\[]$") && before !~ /\$\{$/ \
+                    && before !~ /(^|[ \t])(Environment|--env|-e)=$/) continue
+                if (before ~ /\$\{$/) {
+                    # ${NAME:-default}: only the default is written here.
+                    if (sep !~ /:$/ || v !~ /^-/) continue
+                    v = substr(v, 2)
+                }
+                sub(/^\[[ \t]*/, "", v)
+                sub("^[\"" sq "]", "", v)
+                while (v ~ /^\$\{[A-Za-z0-9_]+:?-/) sub(/^\$\{[A-Za-z0-9_]+:?-/, "", v)
+                if (v ~ /^\$/ || v ~ /^\{(\{|\})/) continue # a reference, {} or {{ template }}
+                tail = v
+                sub("[ \t\"" sq ",}\\]].*", "", v)
+                if (harmless(v)) continue
+                # In a comment, "# NAME: value" alone is a commented-out key; a colon with
+                # more words around it is prose.
+                if (comment && sep !~ /=/) {
+                    tail = substr(tail, length(v) + 1)
+                    if (before !~ ("^[ \t]*(#|//)[ \t]*(-[ \t]+)?[\"" sq "]?$") \
+                        || tail !~ ("^[\"" sq "]?,?[ \t]*(#.*)?$")) continue
+                }
+                print FILENAME ":" FNR " " name
+                break
+            }
+        }'
+    # An unreadable directory (find) or file (awk) must not pass as clean.
+    [[ "${PIPESTATUS[*]}" != *[1-9]* ]]
+}
+if ! SECRET_HITS=$(scan_hardcoded_secrets); then
+    check_fail "Hardcoded secrets not checked: cannot read every file under docker/ and configs/"
+elif [ -z "$SECRET_HITS" ]; then
+    check_pass "No obvious hardcoded secrets in compose and config files"
 else
-    check_fail "$SECRET_PATTERNS potential hardcoded secrets found (should use Docker secrets or env)"
+    check_fail "$(wc -l <<<"$SECRET_HITS") potential hardcoded secrets found (should use Docker secrets or env)"
+    while IFS= read -r hit; do echo "    $hit"; done <<<"$SECRET_HITS"
 fi
 
 # 5. Check for volume mounts with excessive permissions
@@ -165,14 +258,55 @@ echo ""
 echo "Network Segmentation:"
 echo ""
 
-# Check if networks exist
-for net in ai-inference ai-training ai-storage ai-monitoring ai-agents ai-auth; do
-    if docker network ls | grep -q "$net"; then
-        check_pass "Network '$net' exists"
-    else
-        check_warn "Network '$net' not found"
+if ! NET_NAMES=$(docker network ls --format '{{.Name}}' 2>/dev/null); then
+    check_warn "Docker networks not checked: cannot query docker"
+else
+    for net in "${PHASE13_NETWORKS[@]}"; do
+        if network_listed "$net" "$NET_NAMES"; then
+            check_pass "Network '$net' exists"
+        else
+            check_warn "Network '$net' not found"
+        fi
+    done
+
+    # Isolation: these networks must have no route outside.
+    ISOLATED=()
+    for net in "${PHASE13_INTERNAL_NETWORKS[@]}"; do
+        # A missing one is already reported above.
+        if network_listed "$net" "$NET_NAMES"; then ISOLATED+=("$net"); fi
+    done
+    find_dify_networks
+    for key in "${DIFY_UNKNOWN[@]}"; do
+        check_warn "Network '$key' not checked: cannot query docker"
+    done
+    for key in "${DIFY_MISSING[@]}"; do
+        if [ "${#DIFY_FOUND[@]}" -eq 0 ]; then
+            echo "Network '$key' not present (Dify not deployed): not checked"
+        else
+            check_warn "Network '$key' missing: Dify is partly deployed (${DIFY_FOUND[*]} exists)"
+        fi
+    done
+    ISOLATED+=("${DIFY_FOUND[@]}")
+    find_mcp_network || check_warn "Network '$PHASE13_MCP_NETWORK' not checked: cannot query docker"
+    ISOLATED+=("${MCP_FOUND[@]}")
+    if [ "${#MCP_FOUND[@]}" -gt 0 ]; then
+        _rc=0
+        docker_isolates_gateway || _rc=$?
+        case $_rc in
+            0) check_pass "Docker can keep the host off '$PHASE13_MCP_NETWORK' (28 or newer)" ;;
+            1) check_fail "Docker is older than 28: the host is reachable from '$PHASE13_MCP_NETWORK'" ;;
+            *) check_warn "Docker did not give its version: not known whether '$PHASE13_MCP_NETWORK' keeps the host off" ;;
+        esac
     fi
-done
+    for net in "${ISOLATED[@]}"; do
+        case $(network_internal "$net") in
+            true)  check_pass "Network '$net' is internal" ;;
+            false) check_fail "Network '$net' is not internal: its containers have a route outside" ;;
+            *)     check_warn "Network '$net' could not be inspected" ;;
+        esac
+    done
+fi
+check_warn "No per-tier segmentation: the service stacks share ai-workstation (#68)"
 
 echo ""
 
@@ -252,7 +386,7 @@ else
 fi
 
 # Check Authentik API responding
-if curl -sf http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
     check_pass "Authentik API responding on :9080"
 else
     check_warn "Authentik API not responding on :9080 (might be initializing)"
@@ -299,10 +433,17 @@ else
 fi
 
 # Check Docker daemon logging config
-if grep -q "log-driver" /etc/docker/daemon.json 2>/dev/null; then
-    check_pass "Docker daemon logging configured"
+case "$(docker_log_limit_state /etc/docker/daemon.json)" in
+    limited) check_pass "New containers get a log size limit" ;;
+    unlimited) check_warn "Container logs have no size limit: no max-size in /etc/docker/daemon.json (deploy-phase02.sh sets it)" ;;
+    *) check_warn "Log size limit not checked: /etc/docker/daemon.json could not be read" ;;
+esac
+if ! NO_LOG_LIMIT=$(containers_without_log_limit); then
+    check_warn "Log size limit of the containers not checked: docker did not answer"
+elif [ -n "$NO_LOG_LIMIT" ]; then
+    check_warn "$(wc -l <<< "$NO_LOG_LIMIT") container(s) have no log size limit: $(paste -sd' ' <<< "$NO_LOG_LIMIT")"
 else
-    check_warn "Docker daemon logging not configured"
+    check_pass "Every container has a log size limit"
 fi
 
 echo ""
@@ -334,7 +475,7 @@ else
     echo ""
     echo "Top priorities:"
     echo "  1. Remove hardcoded secrets, use Docker secrets or .env"
-    echo "  2. Create and enable network segmentation"
+    echo "  2. Recreate any network reported as not internal (stop its stack, docker network rm, up -d)"
     echo "  3. Enable the firewall with scripts/setup-ufw.sh (docs/runbooks/ufw-setup.md)"
     echo "  4. Audit and drop unnecessary Linux capabilities"
 fi
@@ -349,12 +490,11 @@ echo "    1. Visit http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
 echo "    2. Create admin account"
 echo "    3. Log in with admin credentials"
 echo ""
-echo "[ ] Configure Authentik Applications:"
-echo "    1. Open WebUI (OAuth2/OIDC)"
-echo "    2. Grafana"
-echo "    3. n8n"
-echo "    4. JupyterLab"
-echo "    5. Loadout Manager"
+echo "[ ] Set up forward auth in Authentik (one provider for every app, none per app):"
+echo "    1. Proxy provider, 'Forward auth (domain level)': https://ai.local, cookie domain ai.local"
+echo "    2. An application with that provider"
+echo "    3. The application selected in the authentik Embedded Outpost"
+echo "    4. The login address moved to HTTPS: docs/runbooks/authentik-https.md"
 echo ""
 echo "[ ] Set up MFA in Authentik:"
 echo "    1. Admin → Groups → Administrator → edit"
@@ -373,7 +513,11 @@ echo "    3. sudo bash scripts/setup-ufw.sh --check --allow-from <your managemen
 echo "    4. From outside that network, the published ports must not answer"
 echo ""
 echo "[ ] BMC Hardening:"
-echo "    1. Change BMC password: ipmitool -I lanplus -H <bmc-ip> -U admin -P admin user set password 1 <new-pass>"
+echo "    1. Change BMC password. The factory user is ADMIN; newer boards have a unique"
+echo "       password on the board or chassis label. Look up the admin user id (often 2, not 1),"
+echo "       then set the password (both commands prompt; 16 characters or fewer):"
+echo "       ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a user list 1"
+echo "       ipmitool -I lanplus -H <bmc-ip> -U ADMIN -a user set password <user-id>"
 echo "    2. Verify HTTPS-only in BMC web UI"
 echo "    3. Restrict BMC access to management VLAN"
 echo ""

@@ -2,7 +2,7 @@
 TASK-027 / issue #17 — a switch tears down the previous profile's services.
 TASK-013 / issue #8  — backend side of the `switching` flag and transitions.
 
-Mechanics under test (main.py): POST /activate/{name} -> background do_switch():
+Mechanics under test (main.py, api/switch_steps.py): POST /activate/{name} -> background do_switch():
   switching=True -> pull (one per compose file, best effort)
   -> stop_all_services() (docker compose --profile '*' down --remove-orphans x3)
   -> sleep(3) -> docker compose up -d <services> (one per compose file)
@@ -33,13 +33,23 @@ def is_4xx(resp):
 
 # Pairs must not be declared incompatible: the incompatibility gate (#16)
 # refuses those before any teardown (see test_incompatibility_gate.py).
+def _undeclared(lm, monkeypatch, name):
+    """``name`` without any incompatibility, for a case no two built-ins offer."""
+    profiles = lm.main.load_profiles()
+    for other, p in profiles.items():
+        p["incompatible_with"] = [] if other == name else [n for n in p.get("incompatible_with", []) if n != name]
+    monkeypatch.setattr(lm.main, "load_profiles", lambda: profiles)
+
+
 @pytest.mark.parametrize("a,b", [
     ("inference-pair-b", "training-unsloth"),    # inference -> training
     ("training-unsloth", "inference-pair-b"),    # training  -> inference
     ("image-studio", "training-unsloth"),        # 2-compose-file outgoing profile
     ("inference-pair-a", "inference-pair-b"),    # multi-service outgoing profile
 ])
-def test_switch_stops_previous_stacks_before_starting_the_new_profile(lm, a, b):
+def test_switch_stops_previous_stacks_before_starting_the_new_profile(lm, monkeypatch, a, b):
+    if a == "image-studio":        # the only built-in with two files; it clashes with every other one
+        _undeclared(lm, monkeypatch, a)
     lm.make_active(a)
     r = lm.activate(b)
     assert r.status_code == 200, r.text
@@ -183,7 +193,7 @@ def test_failed_switch_can_be_retried(lm):
 @pytest.mark.parametrize("mode", ["up_nonzero_rc", "up_timeout"])
 def test_failed_start_triggers_cleanup_of_partially_started_services(lm, mode):
     FAILURES[mode](lm.docker)
-    lm.activate("dual-stack")
+    lm.activate("inference-huihui-fp8-dual")
     (up,) = lm.docker.starts
     cleanup = [c for c in lm.docker.downs if c.seq > up.seq]
     assert cleanup, "state was reset to 'nothing running' but no `down` followed the failed `up`"
@@ -219,11 +229,11 @@ def test_failed_start_with_failed_cleanup_keeps_the_new_profile_recorded(lm):
             return subprocess.CompletedProcess(c.cmd, 1, "", "cannot stop container")
     lm.docker.rules.append(cleanup_down_fails)
 
-    assert lm.activate("dual-stack").status_code == 200
+    assert lm.activate("inference-huihui-fp8-dual").status_code == 200
     (up,) = lm.docker.starts
     assert [c for c in lm.docker.downs if c.seq > up.seq], "cleanup must be attempted"
-    assert lm.state["active_profile"] == "dual-stack"
-    assert lm.state["running_services"] == lm.profiles["dual-stack"]["services"]
+    assert lm.state["active_profile"] == "inference-huihui-fp8-dual"
+    assert lm.state["running_services"] == lm.profiles["inference-huihui-fp8-dual"]["services"]
     assert lm.state["last_error"]
     assert lm.state["switching"] is False
     # ...so the incompatibility gate still sees it as running.
@@ -348,6 +358,7 @@ def test_no_docker_call_runs_on_the_event_loop(lm):
 def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
     """Every NVML read a request or the switch makes happens in a worker thread:
     the activation gate, the post-teardown VRAM check, /status and /health."""
+    from api import gpu as gpu_api
     real = lm.main.read_gpu_telemetry
     reads = []
 
@@ -361,7 +372,7 @@ def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
 
     monkeypatch.setattr(lm.main, "read_gpu_telemetry", spy)
     # /status and /health read through api/gpu.py's cached_gpu_telemetry (#274).
-    monkeypatch.setattr(lm.main.gpu_api, "read_gpu_telemetry", spy)
+    monkeypatch.setattr(gpu_api, "read_gpu_telemetry", spy)
     lm.make_active("inference-pair-b")
     assert lm.activate("training-unsloth").status_code == 200   # gate + post-teardown check
     assert lm.client.get("/status").status_code == 200
@@ -385,7 +396,7 @@ async def test_stop_and_activate_cannot_both_be_accepted(lm, async_client):
 def test_stop_releases_the_switch_slot_even_if_stopping_fails(lm, monkeypatch):
     async def boom():
         raise RuntimeError("docker socket gone")
-    monkeypatch.setattr(lm.main, "stop_all_services", boom)
+    monkeypatch.setattr(lm.main.switch_steps, "stop_all_services", boom)
     lm.client.post("/stop")
     assert lm.state["switching"] is False
     assert lm.state["phase"] is None
@@ -475,8 +486,8 @@ class _Labelled:
 def test_teardown_removes_only_the_legacy_whisper(lm, monkeypatch, project, removed):
     import asyncio
     c = _Labelled(project)
-    monkeypatch.setattr(lm.main.services_api, "_sdk_find", lambda name: c if name == "whisper" else None)
-    assert asyncio.run(lm.main.stop_all_services()) == []
+    monkeypatch.setattr(lm.main.switch_steps.services_api, "_sdk_find", lambda name: c if name == "whisper" else None)
+    assert asyncio.run(lm.main.switch_steps.stop_all_services()) == []
     assert c.removed is removed
 
 
@@ -487,8 +498,8 @@ def test_a_legacy_whisper_that_cannot_be_removed_fails_the_teardown(lm, monkeypa
     def boom(force=False):
         raise RuntimeError("busy")
     c.remove = boom
-    monkeypatch.setattr(lm.main.services_api, "_sdk_find", lambda name: c)
-    failures = asyncio.run(lm.main.stop_all_services())
+    monkeypatch.setattr(lm.main.switch_steps.services_api, "_sdk_find", lambda name: c)
+    failures = asyncio.run(lm.main.switch_steps.stop_all_services())
     assert len(failures) == 1 and "legacy whisper" in failures[0]
 
 
@@ -504,7 +515,7 @@ def test_every_activation_removes_the_legacy_whisper_before_the_up(lm, monkeypat
         order.append(("remove", len(lm.docker.starts)))
         c.removed = True
     c.remove = remove
-    monkeypatch.setattr(lm.main.services_api, "_sdk_find",
+    monkeypatch.setattr(lm.main.switch_steps.services_api, "_sdk_find",
                         lambda name: c if name == "whisper" and not c.removed else None)
     lm.make_active(target)
     assert lm.activate(target).status_code == 200      # the same loadout again

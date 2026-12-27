@@ -31,6 +31,7 @@ COPY code-exec/launcher.py code-exec/server.py code-exec/sandbox.py common/beare
 # Starts as root on purpose: the launcher needs CAP_SETUID/CAP_SETGID to start
 # the server and the snippets under their own uids. Compose drops every other
 # capability, and no process keeps any after its setuid().
+# hadolint ignore=DL3002
 USER root
 WORKDIR /
 EXPOSE 3102

@@ -26,6 +26,10 @@ def ui_client(main_module, tmp_path, monkeypatch):
     static.mkdir()
     (static / "index.html").write_text("<html><body>dummy-ui</body></html>")
     monkeypatch.setenv("LOADOUT_STATIC_DIR", str(static))
+    # Loading a second main.py rebinds what the first one set in api/*.
+    from api import access, llm_proxy, secrets
+    for mod, name in ((access, "STATIC_DIR"), (llm_proxy, "_host"), (secrets, "_host")):
+        monkeypatch.setattr(mod, name, getattr(mod, name))
     spec = importlib.util.spec_from_file_location("main_with_ui", main_module.__file__)
     mod = importlib.util.module_from_spec(spec)
     sys.modules["main_with_ui"] = mod
@@ -57,7 +61,50 @@ def test_ui_is_still_served_at_root(ui_client):
     client, _ = ui_client
     r = client.get("/")
     assert r.status_code == 200 and "dummy-ui" in r.text
+    assert r.headers["cache-control"] == "no-cache"  # api/ui_files.py
     assert client.get("/health").status_code == 200
+
+
+# -- POST /schedule checks the type of every field -----------------------------
+
+_GOOD = {"profile": "idle", "time": "03:00"}
+
+
+@pytest.mark.parametrize("change, field", [
+    ({"profile": None}, "profile"), ({"profile": ""}, "profile"),
+    ({"profile": 7}, "profile"), ({"profile": True}, "profile"),
+    ({"profile": ["idle"]}, "profile"), ({"profile": {"name": "idle"}}, "profile"),
+    ({"profile": "no-such-loadout"}, "Unknown profile"),
+    ({"time": None}, "time"), ({"time": 700}, "time"), ({"time": ["03:00"]}, "time"),
+    ({"enabled": "false"}, "enabled"), ({"enabled": "true"}, "enabled"),
+    ({"enabled": 0}, "enabled"), ({"enabled": 1}, "enabled"),
+    ({"enabled": None}, "enabled"), ({"enabled": []}, "enabled"),
+])
+def test_wrong_field_is_refused_with_422(lm, monkeypatch, tmp_path, change, field):
+    path = tmp_path / "schedule.json"
+    monkeypatch.setattr(lm.main, "SCHEDULE_PATH", path)
+    r = lm.client.post("/schedule", json={**_GOOD, **change})
+    assert r.status_code == 422, r.text
+    assert field in r.json()["detail"]["message"]
+    assert lm.main.schedule == [] and not path.exists()
+
+
+@pytest.mark.parametrize("missing", ["profile", "time"])
+def test_missing_required_field_is_refused_with_422(lm, missing):
+    body = {k: v for k, v in _GOOD.items() if k != missing}
+    r = lm.client.post("/schedule", json=body)
+    assert r.status_code == 422, r.text
+    assert missing in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("extra, stored", [
+    ({}, True), ({"enabled": True}, True), ({"enabled": False}, False)])
+def test_boolean_enabled_is_stored_as_sent(lm, monkeypatch, tmp_path, extra, stored):
+    monkeypatch.setattr(lm.main, "SCHEDULE_PATH", tmp_path / "schedule.json")
+    r = lm.client.post("/schedule", json={**_GOOD, **extra})
+    assert r.status_code == 200, r.text
+    assert r.json()["enabled"] is stored
+    assert lm.main.schedule[0]["enabled"] is stored
 
 
 # -- Refused scheduled runs are recorded, not silently "fired" ----------------

@@ -155,8 +155,8 @@ class Pipe:
         body: dict,
         __user__: dict,
         __model__: str = "",
-        __messages__: list = [],
-        __files__: list = [],
+        __messages__: list | None = None,
+        __files__: list | None = None,
     ) -> dict | Generator:
         """
         Main pipe handler for Open WebUI.

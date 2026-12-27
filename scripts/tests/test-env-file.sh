@@ -120,6 +120,20 @@ is "a long run of mixed whitespace at the end is trimmed" "v" "$(env_file_value 
 printf 'KEY=a%20000s\n' "" > "$TMP/env"
 is "20000 spaces at the end are trimmed in under 5 s" "a" \
     "$(timeout 5 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
+# Long values: the reader copied the whole value once per step, so these took far longer.
+{ printf 'KEY=first\nKEY='; head -c 100000 /dev/zero | tr '\0' a; printf '\nB=x\n'; } > "$TMP/env"
+is "a 100000 character value is read in under 2 s" "100000" \
+    "$(timeout 2 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env" | wc -c)"
+{ printf 'KEY=v'; head -c 60000 /dev/zero | sed 's/\x00/\xe3\x80\x80/g'; echo; } > "$TMP/env"
+is "60000 wide spaces at the end are trimmed in under 5 s" "v" \
+    "$(timeout 5 bash -c 'source "$1/env-file.sh"; env_file_value "$2" KEY' _ "$LIB" "$TMP/env")"
+printf 'KEY=1\nKEY=\n' > "$TMP/env"
+is "an empty last assignment wins" "" "$(env_file_value "$TMP/env" KEY)"
+# compose reads `export<VT>KEY` as the name; after another space the VT is only space
+printf 'KEY=1\nexport\vKEY=2\n' > "$TMP/env"
+is "a vertical tab right after export is part of the name" "1" "$(env_file_value "$TMP/env" KEY)"
+printf 'KEY=1\nexport \vKEY=2\n' > "$TMP/env"
+is "...but not after a space" "2" "$(env_file_value "$TMP/env" KEY)"
 # A UTF-8 locale must not let a stray lead byte join a line with the next one.
 printf 'KEY=real\nA=y\xc3\nB="x\nKEY=inner\n"\n' > "$TMP/env"
 is "utf8: a lead byte at a line end does not hide a block" "real" \
@@ -181,11 +195,16 @@ is "an exported variable wins"     "other" "$(host 'WORKSTATION_HOST=h.lan\n' WO
 
 echo "MINIO_ROOT_PASSWORD (setup-minio-buckets.sh)"
 # docker: records what `exec -e MINIO_ROOT_PASSWORD` would hand to the container
+# and answers the listing of the lifecycle rules
 cat > "$BIN/docker" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
   inspect) echo true ;;
-  exec) printf '%s' "$MINIO_ROOT_PASSWORD" > "$STUB_OUT" ;;
+  exec)
+    case "$*" in
+      *" sh -c "*) printf '%s' "$MINIO_ROOT_PASSWORD" > "$STUB_OUT" ;;
+      *" ilm rule ls "*) echo '{"status":"success","config":{"Rules":[{"Expiration":{"Days":90},"ID":"x","Status":"Enabled"}]}}' ;;
+    esac ;;
 esac
 STUB
 chmod +x "$BIN/docker"
@@ -884,7 +903,8 @@ rm -f "$E".bak-*
 echo "an unfinished write"
 rm -f "$E".bak-*
 sed 's#/dev/tty#/nonexistent/tty#g' "$R/scripts/init-secrets.sh" > "$R/scripts/init-secrets-notty.sh"
-full_run() { printf 'y\n\n\n' | WORKSTATION_HOST=fake.lan bash "$R/scripts/init-secrets-notty.sh"; }
+# "y" only when there is a docker/.env to confirm; then a blank GitHub username and PAT
+full_run() { { [[ ! -e "$E" ]] || echo y; printf '\n\n'; } | WORKSTATION_HOST=fake.lan bash "$R/scripts/init-secrets-notty.sh"; }
 stale=$E.bak-write-abc123
 complete="${dbpw}MCP_AUTH_TOKEN=fake-mcp\nHUGGINGFACE_TOKEN=fake-hf\nZ=fake-z\n"
 cut_short() { # docker/.env cut inside its second line, the complete content beside it
@@ -1055,6 +1075,18 @@ is "no docker/.env, two copies: restored mode 600" "1 600 0" \
     "$rc $(stat -c %a "$E" 2>/dev/null) $(compgen -G "$E.bak-write-*" | wc -l)"
 rm -f "$E".bak-* "$E"
 
+# a checkout path with a space: the listed path has to work after `chosen=` too
+spaced="$TMP/check out/docker"; mkdir -p "$spaced"
+printf 'A=fake-a\nB=fake-b\n' > "$spaced/.env.bak-write-zzz111"; touch -d '2 hours ago' "$spaced/.env.bak-write-zzz111"
+printf 'A=fake-a\nC=fake-c\n' > "$spaced/.env.bak-write-aaa222"
+printf 'A=fake' > "$spaced/.env"
+rc=0; bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$spaced/.env" > "$TMP/out" 2>&1 || rc=$?
+pasted=$(sed -nE 's/^      (.*)  [0-9]+ bytes, written .*/\1/p' "$TMP/out" | head -n 1)
+pick=$(grep -E '^      test -s "\$chosen" ' "$TMP/out")
+( unset chosen; eval "chosen=$pasted"; eval "$pick" ) > /dev/null 2>&1
+is "space in the path: the listed path, pasted after chosen=, restores that copy" "1 yes 0 2" \
+    "$rc $(cmp -s "$spaced/.env.bak-kept-zzz111" "$spaced/.env" && echo yes) $(compgen -G "$spaced/.env.bak-write-*" | wc -l) $(compgen -G "$spaced/.env.bak-kept-*" | wc -l)"
+
 # one copy, and docker/.env is not what a failed write leaves of it
 printf 'A=fake-a\nB=fake-b\n' > "$E.bak-write-abc123"; printf 'A=fake-a\nC=fake-c\n' > "$E"
 rc=0; bash -c 'source "$1/env-file.sh"; env_file_complete "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1 || rc=$?
@@ -1065,11 +1097,74 @@ for cut in 'A=fake' ''; do
     is "one copy, docker/.env only cut short ($(wc -c < "$E") bytes): no caution" "0" "$(grep -c CAUTION "$TMP/out")"
 done
 
+# loadout-manager cannot write beside docker/.env: its copies are in docker/env-pending/
+mine=$TMP/lm/docker; api=$mine/env-pending; mkdir -p "$api"
+lib() { rc=0; bash -c 'source "$1/env-file.sh"; "$2" "$3"' _ "$LIB" "$1" "$mine/.env" > "$TMP/out" 2>&1 || rc=$?; }
+printf 'A=fake-a\nB=fake-b\n' > "$api/.env.bak-write-api111"; printf 'A=fake' > "$mine/.env"
+lib env_file_complete
+is "a loadout-manager copy: refused, with the command for it" "1 1" \
+    "$rc $(grep -Fc "test -s $api/.env.bak-write-api111 && cat $api/.env.bak-write-api111 > $mine/.env && rm $api/.env.bak-write-api111" "$TMP/out")"
+eval "$(grep -E '^      test -s ' "$TMP/out")"
+is "...which restores it" "A=fake-a B=fake-b 0" "$(tr '\n' ' ' < "$mine/.env")$(compgen -G "$api/.env.bak-write-*" | wc -l)"
+# two copies, one in each place, or both in loadout-manager's: the command renames all
+for first in "$mine/.env.bak-write-host11" "$api/.env.bak-write-api000"; do
+    rm -f "$mine"/.env.bak-* "$api"/.env.bak-*
+    printf 'A=fake-a\nB=fake-b\n' > "$first"; touch -d '2 hours ago' "$first"
+    printf 'A=fake-a\nC=fake-c\n' > "$api/.env.bak-write-api222"
+    printf 'A=fake' > "$mine/.env"
+    lib env_file_complete
+    pick=$(grep -E '^      test -s "\$chosen" ' "$TMP/out")
+    ( chosen=$first; eval "$pick" ) > "$TMP/picked" 2>&1
+    is "copies ${first#"$mine/"} and env-pending/: both listed, restored, renamed" "1 0 yes 0 2" \
+        "$rc $(size_of "$TMP/picked") $(cmp -s "${first/.bak-write-/.bak-kept-}" "$mine/.env" && echo yes) $(compgen -G "$mine/.env.bak-write-*"  "$api/.env.bak-write-*" | wc -l) $({ compgen -G "$mine/.env.bak-kept-*"; compgen -G "$api/.env.bak-kept-*"; } | wc -l)"
+done
+rm -f "$mine"/.env.bak-* "$api"/.env.bak-*
+# left over once finished: removed, with the temporary files a killed write left
+printf 'A=fake-a\n' > "$mine/.env"; cp "$mine/.env" "$api/.env.bak-write-api333"
+printf 'x' > "$api/.env.bak-new-old222"; touch -d '1 hour ago' "$api/.env.bak-new-old222"
+lib env_file_complete
+is "an equal loadout-manager copy and an old temporary file are removed" "0 0" \
+    "$rc $(find "$api" -type f | wc -l)"
+
 # the read-only predicate changes nothing
 printf 'A=fake-a\n' > "$E"; cp "$E" "$E.bak-write-abc123"
 printf 'x' > "$E.bak-new-old111"; touch -d '1 hour ago' "$E.bak-new-old111"
 rc=0; bash -c 'source "$1/env-file.sh"; env_file_pending "$2"' _ "$LIB" "$E" > "$TMP/out" 2>&1 || rc=$?
 is "env_file_pending: an equal copy is not pending, nothing removed, silent" "1 2 0" "$rc $(leftovers) $(size_of "$TMP/out")"
+
+# a last line that is only `export`, with no line break: compose takes the file as it is,
+# but rejects it once a line follows ("key cannot be empty")
+rm -f "$E".bak-*
+want=$'A=1\nLANGFUSE_SALT=<new>\nx'
+for row in 'A=1\nexport' 'A=1\n  export' 'A=1\n\xc2\xa0\xe3\x80\x80export'; do
+    # shellcheck disable=SC2059
+    printf "$row" > "$E"
+    init --ensure-langfuse-salt > "$TMP/out" 2>&1
+    is "a bare export at the end ($row) is dropped when a line is added" "$want" \
+        "$(sed -E 's/[0-9a-f]{64}/<new>/' "$E"; printf x)"
+done
+want=$'LANGFUSE_SALT=<new>\nx'
+for row in 'export' '\xEF\xBB\xBFexport'; do
+    # shellcheck disable=SC2059
+    printf "$row" > "$E"
+    init --ensure-langfuse-salt > "$TMP/out" 2>&1
+    is "...also when it is all there is ($row)" "$want" "$(sed -E 's/[0-9a-f]{64}/<new>/' "$E"; printf x)"
+done
+for row in 'A=my export' 'A=1\n# export' 'A=1\nexport B' 'A=1\nreexport'; do
+    # shellcheck disable=SC2059
+    printf "$row" > "$E"
+    want=$(cat "$E")$'\nLANGFUSE_SALT=<new>\nx'
+    init --ensure-langfuse-salt > "$TMP/out" 2>&1
+    is "a last line that is more than export ($row) is kept" "$want" "$(sed -E 's/[0-9a-f]{64}/<new>/' "$E"; printf x)"
+done
+
+# an empty key after a non-breaking or other Unicode space is filled, not added again
+for space in "$nbsp" "$wide" "export $nbsp"; do
+    printf 'A=1\n%sLANGFUSE_SALT=\n' "$space" > "$E"
+    want=$(printf 'A=1\n%sLANGFUSE_SALT=<new>\n' "$space")
+    init --ensure-langfuse-salt > "$TMP/out" 2>&1
+    is "an empty key after a Unicode space is filled in place" "$want" "$(sed -E 's/[0-9a-f]{64}/<new>/' "$E")"
+done
 
 # a killed run leaves temporary files with secrets; no run can restore from them
 rm -f "$E".bak-*

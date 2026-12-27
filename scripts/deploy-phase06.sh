@@ -3,6 +3,30 @@
 # Deploy Phase 06: Loadout Manager
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase06.sh [-h|--help]
+
+Deploys Phase 06, the loadout manager: builds the UI (needs node and npm) and the
+loadout-manager image, then starts it (docker/compose.loadout.yml). Creates
+/data/loadout-manager with sudo.
+
+A manager that is switching loadouts is not restarted: the script waits for the
+switch to end, and stops with an error if it takes too long.
+
+Environment:
+  DEPLOY_UI_SWITCH_WAIT  how many seconds to wait for a loadout switch (default 600)
+  WORKSTATION_HOST       address printed for the UI (default: docker/.env)
+  LOADOUT_NET_SUBNET     subnet the ai-loadout network must have
+                         (default: docker/.env, else the compose default)
+  REMOVE_ORPHAN_FORCE=1  remove a running loadout-manager container that belongs
+                         to another compose project
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 export REPO_ROOT
@@ -10,6 +34,10 @@ export REPO_ROOT
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-network.sh
 source "$REPO_ROOT/scripts/lib/loadout-network.sh"
+# shellcheck source=lib/loadout-state.sh
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"    # loadout_wait_idle (#405)
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
 LM_DIR="$REPO_ROOT/loadout-manager"
 
 echo "=== Phase 06: Loadout Manager Deploy ==="
@@ -17,6 +45,7 @@ echo ""
 
 # Nothing is applied from a docker/.env that a failed write may have cut short.
 env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+loadout_idle_wait   # reads DEPLOY_UI_SWITCH_WAIT; before the build, so that a warning is seen early
 
 # ── 1. Verify files ───────────────────────────────────────────────────────────
 echo "[1/5] Verifying loadout manager files..."
@@ -58,20 +87,24 @@ docker build -f "$LM_DIR/Dockerfile" -t loadout-manager:latest "$LM_DIR"
 echo "  ✓ Image built"
 
 echo "[5/5] Starting loadout manager..."
+# Before anything is removed or recreated: never in the middle of a loadout switch (#405).
+if ! loadout_wait_idle; then
+    echo "  ✗ A loadout switch is still in progress after ${LOADOUT_IDLE_WAIT}s; not restarting loadout-manager."
+    echo "    The image is built: run this script again once the switch is done."
+    exit 1
+fi
 remove_orphan loadout-manager ai-loadout-mgr
 # ai-loadout has a pinned subnet now (#161): stop here, before anything is stopped,
 # if the network on this host still has the old one.
 check_loadout_network || exit 1
 # compose.loadout.yml joins the external ai-workstation network (Alertmanager
 # reaches the alert webhook over it); create it if this runs before deploy-all.
-docker network inspect ai-workstation &>/dev/null || docker network create ai-workstation
+ensure_workstation_network
 docker compose -f "$REPO_ROOT/docker/compose.loadout.yml" up -d
 echo "  Waiting for /health (up to 60s)..."
 healthy=false
-for _ in $(seq 1 30); do
-    if curl -sf http://localhost:8800/health &>/dev/null; then healthy=true; break; fi
-    sleep 2
-done
+# wait_for_url counts the time the probes take, so a hung port does not stretch the 60s
+wait_for_url http://localhost:8800/health 60 2 && healthy=true
 
 if $healthy; then
     echo "  ✓ Loadout Manager running at http://${WORKSTATION_HOST}:8800"
@@ -79,7 +112,7 @@ else
     echo "  ✗ Not responding after 60s — check: docker logs loadout-manager"
     exit 1
 fi
-if grep -q '<div id="root">' <<< "$(curl -sf http://localhost:8800/ 2>/dev/null || true)"; then
+if grep -q '<div id="root">' <<< "$(curl -sf --max-time 10 http://localhost:8800/ 2>/dev/null || true)"; then
     echo "  ✓ UI served at http://${WORKSTATION_HOST}:8800/"
 else
     echo "  ⚠ /health answers but / does not serve the UI — check: docker logs loadout-manager"
@@ -89,7 +122,9 @@ echo ""
 echo "=== Deploy complete ==="
 echo ""
 echo "Available profiles:"
-curl -s http://localhost:8800/loadouts | jq -r '.[] | .description' | sed 's/^/  - /'
+# only a listing: the deploy has succeeded, so a failure here must not fail it
+curl -s --max-time 10 http://localhost:8800/loadouts | jq -r '.[] | .description' | sed 's/^/  - /' \
+    || echo "  (could not list them: GET /loadouts on :8800 failed)"
 echo ""
 echo "Test activation (example):"
 echo "  curl -X POST http://localhost:8800/activate/inference-4gpu"

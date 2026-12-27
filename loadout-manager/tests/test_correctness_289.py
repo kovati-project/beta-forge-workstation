@@ -33,16 +33,18 @@ def test_schedule_time_is_stored_normalized(lm, monkeypatch, tmp_path):
     assert r.json()["time"] == "07:00"   # "7:00" never matched strftime("%H:%M")
 
 
-@pytest.mark.parametrize("bad", ["7", "24:00", "07:60", "07:00:00", " :00", "x7:00", 700])
+@pytest.mark.parametrize("bad", ["7", "24:00", "07:60", "07:00:00", " :00", "x7:00"])
 def test_schedule_time_rejects_non_hhmm(lm, bad):
     r = lm.client.post("/schedule", json={"profile": "idle", "time": bad})
     assert r.status_code == 400
 
 
-@pytest.mark.parametrize("days", [[True], [False, 1], [1, "2"], [7], "0"])
-def test_schedule_days_rejects_booleans_and_non_ints(lm, days):
+@pytest.mark.parametrize("days, status", [
+    ([True], 422), ([False, 1], 422), ([1, "2"], 422), ([1.0], 422), ("0", 422), ({}, 422),
+    ([7], 400), ([-1], 400)])
+def test_schedule_days_rejects_booleans_and_non_ints(lm, days, status):
     r = lm.client.post("/schedule", json={"profile": "idle", "time": "07:00", "days": days})
-    assert r.status_code == 400, r.text
+    assert r.status_code == status, r.text
 
 
 def test_schedule_days_are_deduplicated_and_sorted(lm, monkeypatch, tmp_path):
@@ -366,7 +368,7 @@ def test_skipped_is_published_whole(main_module, monkeypatch, tmp_path):
     monkeypatch.setattr(cl, "load_specs", observing)
     cl.merge({}, tmp_path, [])
     assert seen == [before]
-    assert "corrupt again" in cl.skipped()["(custom loadouts file)"]
+    assert cl.skipped()["(custom loadouts file)"] == cl.UNREADABLE_FILE
 
 
 # ── Partial model downloads ──────────────────────────────────────────────────
@@ -465,10 +467,10 @@ def test_harness_does_not_touch_host_data_paths(main_module):
     config, the setup flags, the WireGuard key and the storage browser's root
     all sit in the session's scratch dir, not at /data or /configs on the host
     (the paths without an env override are redirected after import)."""
-    from api import backup, models, operations, setup, stack, storage
+    from api import backup, models, operations, rotation_times, setup, stack, storage
     scratch = Path(tempfile.gettempdir()).resolve()
     paths = (backup.BACKUP_ROOT, models.MODELS_ROOT, models.CHECKPOINTS_ROOT,
-             models.VLLM_MODEL_DIR, stack.PREVIOUS_IMAGES_PATH,
+             models.VLLM_MODEL_DIR, stack.PREVIOUS_IMAGES_PATH, rotation_times.PATH,
              operations.ALERTMANAGER_CONFIG, storage.DATA_DIR, setup.DATA_DIR,
              setup.SETUP_COMPLETE_FLAG, setup.LEGACY_SETUP_COMPLETE_FLAG,
              setup.SETUP_RESET_FLAG, setup.WIREGUARD_DIR, setup.LEGACY_WIREGUARD_DIR)
@@ -496,7 +498,7 @@ def test_gpu_metrics_keep_placeholder_slots_when_nvml_is_down(lm):
 
 @pytest.mark.anyio
 async def test_teardown_failure_counts_the_managed_stacks(lm, monkeypatch):
-    monkeypatch.setattr(lm.main, "MANAGED_COMPOSE_FILES",
+    monkeypatch.setattr(lm.main.switch_steps, "MANAGED_COMPOSE_FILES",
                         ["compose.inference.yml", "compose.training.yml"])
     lm.make_active("inference-4gpu")
     lm.docker.rules.append(

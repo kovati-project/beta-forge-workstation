@@ -1,0 +1,1 @@
+- The UI test runner `vitest` goes from 3.2 to 4.1, which clears its security advisories and the `tinypool` ones. The built UI does not change.

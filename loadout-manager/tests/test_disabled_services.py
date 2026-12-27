@@ -324,3 +324,34 @@ def test_rollback_of_a_running_opted_out_service_goes_on(stack):
     stack.env_file.write_text("DISABLED_SERVICES=grafana\n")
     _healthy_rollback(stack)
     assert _rollback(stack).status_code == 200
+
+
+# ── monitoring (#24) ─────────────────────────────────────────────────────────
+# An opted-out service has no container. Nothing that watches the host may then
+# read it as down: Label Studio is off on Adapress for good.
+
+def _prometheus(name):
+    import yaml
+    return yaml.safe_load((REPO / "configs" / "prometheus" / name).read_text(encoding="utf-8"))
+
+
+def test_no_always_on_scrape_target_is_an_optional_service():
+    """ServiceDown fires on up == 0 of every target not labelled profile_gated: one
+    aimed at an optional service would fire for as long as the host opts out of it."""
+    for job in _prometheus("prometheus.yml")["scrape_configs"]:
+        for group in job.get("static_configs") or []:
+            if (group.get("labels") or {}).get("profile_gated") == "true":
+                continue
+            for target in group.get("targets") or []:
+                host = target.rsplit(":", 1)[0]
+                assert host not in OPTIONAL, f"job {job['job_name']} scrapes {target}"
+
+
+def test_no_alert_rule_names_an_optional_service():
+    """Its absence must not be a condition of any alert; LoadoutServiceDegraded and
+    ProfileServiceDown take their services from loadout-manager, which leaves the
+    opted-out ones out (expected_services, left_out_now)."""
+    for group in _prometheus("alerts.yml")["groups"]:
+        for rule in group["rules"]:
+            for name in OPTIONAL:
+                assert not re.search(rf"\b{re.escape(name)}\b", rule["expr"]), (rule.get("alert"), name)

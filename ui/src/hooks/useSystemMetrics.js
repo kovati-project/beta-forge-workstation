@@ -6,8 +6,8 @@ export const SYSTEM_METRICS_POLL_MS = 10000;
 // /api/metrics/system is shown by the sidebar (uptime), the dashboard and the
 // Monitor overview. They share one poll (every 10 s while any of them is
 // mounted, paused while the tab is hidden) instead of three (#287).
-export const systemMetricsPoll = createSharedPoll(async () => {
-  const response = await fetch('/api/metrics/system');
+export const systemMetricsPoll = createSharedPoll(async ({ signal }) => {
+  const response = await fetch('/api/metrics/system', { signal });
   if (!response.ok) throw new Error('API unreachable');
   return response.json();
 }, SYSTEM_METRICS_POLL_MS);

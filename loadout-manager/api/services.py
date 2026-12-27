@@ -9,7 +9,6 @@ from typing import Dict, Optional, Set
 from pathlib import Path
 import docker
 import docker.errors
-import yaml
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, HTTPException, Request
 
@@ -26,7 +25,7 @@ except ImportError:
                           BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES,
                           SYSTEM_SERVICES)
 
-from .envfile import read_env  # noqa: E402
+from .envfile import EnvPendingError, read_env  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
 from . import db_gate  # noqa: E402
@@ -35,7 +34,9 @@ from . import service_locks  # noqa: E402
 from .errors import DOCKER_UNAVAILABLE, busy, unavailable  # noqa: E402
 from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
 from . import receiver_mask  # noqa: E402
+from . import yaml_load  # noqa: E402
 from . import operations as operations_api  # noqa: E402  (ALERTMANAGER_CONFIG)
+from . import runtime  # noqa: E402  (list_inspected)
 
 router = APIRouter()
 
@@ -67,8 +68,53 @@ def _timeout_seconds(name: str, default: int) -> int:
 # container that was never created runs `compose up -d`, which may pull a
 # multi-GB image; without a bound a hung compose kept the request, and the
 # slot that keeps switches out, forever. Same variable and default as the
-# switch's `up` (main.UP_TIMEOUT_S).
+# switch's `up` (api/switch_steps.py UP_TIMEOUT_S).
 COMPOSE_TIMEOUT_S = _timeout_seconds("LOADOUT_UP_TIMEOUT", 300)
+
+
+# The scripts/init-secrets.sh modes that add one of these keys and change nothing else.
+_ENSURE_FLAGS = {
+    "JUPYTER_TOKEN": "--ensure-jupyter-token",
+    "LANGFUSE_SALT": "--ensure-langfuse-salt",
+}
+# Keys whose value the service's own data holds from its setup: a different one
+# written into docker/.env does not change what is stored there.
+_SET_UP_WITH = frozenset({
+    "AUTHENTIK_PG_PASSWORD", "AUTHENTIK_SECRET_KEY", "LANGFUSE_DB_PASSWORD",
+    "POSTGRES_ADMIN_PASSWORD",
+})
+# Keys read only when the service creates its admin account: any value lets an
+# existing one start, and its login stays as it is.
+_FIRST_LOGIN = frozenset({"GF_ADMIN_PASSWORD", "LABEL_STUDIO_PASSWORD"})
+
+
+def _secrets_hint(missing: list) -> str:
+    """How to set the ``missing`` keys of docker/.env. The full init-secrets.sh
+    only where there is no docker/.env: over one it offers to replace every
+    secret."""
+    if not _ENV_FILE.exists():
+        return "Run: bash scripts/init-secrets.sh"
+    hints = []
+    by_hand = [k for k in missing if k not in _ENSURE_FLAGS]
+    if by_hand:
+        hints.append(f"Add {', '.join(by_hand)} to docker/.env by hand (see docker/.env.example)")
+    kept = [k for k in by_hand if k in _SET_UP_WITH]
+    if kept:
+        hints.append(f"If the service was set up before, do not make up a new value for "
+                     f"{', '.join(kept)}: its data still holds the old one (an older "
+                     f"docker/.env.bak-* or a backup's docker-env may have it)")
+    login = [k for k in by_hand if k in _FIRST_LOGIN]
+    if login:
+        hints.append(f"If the service was set up before, a new value for {', '.join(login)} "
+                     f"lets it start but does not change its login")
+    # the one of these whose stored copy a script can set to a new value
+    if "LANGFUSE_DB_PASSWORD" in kept:
+        hints.append("If the old LANGFUSE_DB_PASSWORD is lost, add a new one of 16 or more "
+                     "letters and digits, then use bash scripts/init-secrets.sh "
+                     "--sync-db-role-passwords to give it to the Postgres role")
+    hints += [f"For {k} run: bash scripts/init-secrets.sh {_ENSURE_FLAGS[k]}"
+              for k in missing if k in _ENSURE_FLAGS]
+    return ". ".join(hints)
 
 
 def _missing_secrets(service_name: str) -> list:
@@ -78,15 +124,19 @@ def _missing_secrets(service_name: str) -> list:
         return []
     try:
         env_vars = read_env(_ENV_FILE)      # {} when there is no file
-    except Exception:
-        return required
+    except (OSError, ValueError) as e:      # ValueError: not UTF-8
+        # Not "missing": that sends the user to init-secrets.sh for secrets that
+        # may well be there.
+        logger.error("Cannot read docker/.env to check the secrets of %s: %s", service_name, e)
+        raise unavailable("docker/.env cannot be read, so the required secrets cannot be "
+                          "checked; see the loadout-manager log")
     return [k for k in required if not env_vars.get(k)]
 
 try:
     docker_client = docker.from_env()
 except Exception as e:
     docker_client = None
-    print(f"Warning: Docker client not available: {e}")
+    logger.warning("Docker client not available: %s", e)
 
 
 def _active_profile_env():
@@ -172,7 +222,7 @@ def _compose_gpu_services() -> Set[str]:
     found: Set[str] = set()
     for path in sorted(_COMPOSE_DIR.glob("compose.*.yml")):
         try:
-            doc = yaml.safe_load(path.read_text()) or {}
+            doc = yaml_load.load(path) or {}
         except Exception as e:
             logger.warning("GPU gate: cannot read %s: %s", path, e)
             continue
@@ -212,6 +262,42 @@ def _loadout_main():
         import main
         return main
     except ImportError:
+        return None
+
+
+def _profiles_for_list() -> Dict:
+    """The loadouts, for marking GPU services in GET /api/services. Without them
+    the list still answers: compose and config.GPU_ASSIGNMENT still mark most."""
+    lm = _loadout_main()
+    try:
+        return lm.load_profiles() if lm is not None else {}
+    except Exception as e:
+        logger.warning("Service list: cannot read the loadouts: %s", e)
+        return {}
+
+
+def _active_loadout_members(profiles: Dict):
+    """(name, compose services) of the active loadout, for ``managed_by_loadout``
+    in GET /api/services; None when there is none to name.
+
+    None while a switch runs: the outgoing loadout is being taken down and the
+    incoming one is not up yet, so neither is said to own anything until
+    /status reports the switch done (the GPU annotation in main does the same).
+    None with no active loadout, with the active one missing from the profiles,
+    or without the loadout state; the list answers either way (#705)."""
+    lm = _loadout_main()
+    if lm is None:
+        return None
+    try:
+        st = lm.state
+        if st.get("switching"):
+            return None
+        active = st.get("active_profile")
+        if not active or active not in profiles:
+            return None
+        return active, set(((profiles.get(active) or {}).get("services")) or [])
+    except Exception as e:
+        logger.warning("Service list: cannot read the active loadout: %s", e)
         return None
 
 
@@ -280,6 +366,63 @@ def _list_named(docker_name: str):
     return docker_client.containers.list(all=True, filters={"name": docker_name})
 
 
+# Config.Image of each managed container seen, by container ID. A container's
+# config never changes (a recreate makes a new ID), so a stopped one is not
+# inspected again on every GET /api/services. Kept to the IDs of the last list.
+_image_by_id: Dict[str, Optional[str]] = {}
+_image_lock = threading.Lock()
+
+
+# Listed statuses whose list entry is not enough: list_services needs their
+# inspect data (State.StartedAt, RestartCount) on every poll.
+_LIVE = ("running", "restarting")
+
+
+class _Stopped:
+    """A managed container that is not running or restarting, from the sparse
+    list entry and the image remembered for its ID: what list_services reads of
+    it."""
+
+    def __init__(self, name: str, status: str, image: Optional[str]):
+        self.name = name
+        self.status = status
+        self.attrs = {"Config": {"Image": image}}
+
+
+def _managed_containers() -> list:
+    """The SERVICE_MAP containers on the host, for list_services: one list call,
+    and an inspect only for a container that is running or restarting (_LIVE) or
+    whose image is not known yet. A plain list(all=True)
+    inspects every container on the host, one Docker API call each, every
+    10 s. Blocking."""
+    wanted = set(SERVICE_MAP.values())
+    seen: Dict[str, tuple] = {}         # id -> (name, listed status), of the wanted ones
+    with _image_lock:
+        known = dict(_image_by_id)
+
+    def inspect(name, entry) -> bool:
+        if name not in wanted:
+            return False
+        seen[entry.id] = (name, entry.status)
+        return entry.status in _LIVE or entry.id not in known
+
+    inspected = runtime.list_inspected(docker_client, inspect)
+    out = list(inspected)
+    id_of = {name: cid for cid, (name, _status) in seen.items()}
+    images = {id_of[_container_name(c)]: (c.attrs.get("Config") or {}).get("Image")
+              for c in inspected if _container_name(c) in id_of}
+    got = set(images)
+    for cid, (name, status) in seen.items():
+        if cid not in got and status not in _LIVE and cid in known:
+            out.append(_Stopped(name, status, known[cid]))
+    with _image_lock:
+        for cid in list(_image_by_id):
+            if cid not in seen:
+                del _image_by_id[cid]
+        _image_by_id.update(images)
+    return out
+
+
 def _get_container(name: str):
     """Get Docker container by service name. Blocking (docker SDK): async
     callers use asyncio.to_thread."""
@@ -309,6 +452,52 @@ def _get_uptime(container) -> int:
         return int((datetime.now(started.tzinfo) - started).total_seconds())
     except (KeyError, TypeError, ValueError, AttributeError):
         return 0
+
+
+# What /api/services calls Docker's container states; the others pass through.
+_STATUS_MAP = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
+
+# A container that keeps dying under a restart policy is never "exited": it is
+# "restarting" between tries and "running" during each one, so its state alone
+# reads as a start in progress or as a healthy service. RestartCount (Docker
+# zeroes it on a manual start) tells them apart. From this many restarts it is a
+# crash loop while it is restarting; while it runs, for as long as its
+# healthcheck is "starting" or "unhealthy" (a model load can take minutes to
+# crash), and without a healthcheck until it has been up for the settle time.
+_CRASH_LOOP_RESTARTS = 3
+_CRASH_LOOP_SETTLE_SECONDS = 60
+
+
+def _restart_count(container) -> int:
+    count = (getattr(container, "attrs", None) or {}).get("RestartCount")
+    return count if isinstance(count, int) else 0
+
+
+def _last_exit(container) -> str:
+    """Why a restarting container last exited. Docker zeroes both fields once it
+    runs again, so this says nothing of a running one."""
+    state = (getattr(container, "attrs", None) or {}).get("State") or {}
+    if state.get("OOMKilled") is True:
+        return "out of memory"
+    code = state.get("ExitCode")
+    return f"last exit code {code}" if isinstance(code, int) else ""
+
+
+def _container_status(container, uptime: int):
+    """(status, detail) of a container as /api/services says it. The detail is
+    set for "crash_loop" only."""
+    count = _restart_count(container)
+    if count >= _CRASH_LOOP_RESTARTS:
+        why = f"restarted {count} times"
+        if container.status == "restarting":
+            last = _last_exit(container)
+            return "crash_loop", f"{why}, {last}" if last else why
+        health = ((container.attrs.get("State") or {}).get("Health") or {}).get("Status")
+        if container.status == "running" and (
+                health in ("starting", "unhealthy")
+                or (health != "healthy" and uptime < _CRASH_LOOP_SETTLE_SECONDS)):
+            return "crash_loop", why
+    return _STATUS_MAP.get(container.status, container.status), None
 
 
 # A running container is not proof the service works: whisper-stt's own
@@ -367,6 +556,10 @@ def _opted_out() -> frozenset:
 async def list_services() -> Dict:
     """List all managed services with their status.
 
+    ``status`` is Docker's container state (_STATUS_MAP), "stopped" with no
+    container, "degraded" (a functional probe fails) or "crash_loop"
+    (_container_status); ``status_detail`` says why for the last two.
+
     503 ``{"detail": {"message": ...}}`` when there is no Docker client (until
     #289 this answered 200 ``{}``, which read as "no services")."""
     result = {}
@@ -374,25 +567,25 @@ async def list_services() -> Dict:
     if not docker_client:
         raise unavailable(DOCKER_UNAVAILABLE)
 
-    # One inspect per container: off the event loop (#274).
+    # Docker API calls: off the event loop (#274).
     try:
-        containers = await asyncio.to_thread(docker_client.containers.list, all=True)
+        containers = await asyncio.to_thread(_managed_containers)
     except (docker.errors.DockerException, OSError) as e:   # requests errors are OSErrors
         logger.warning("Service list: Docker unavailable: %s", e)
         raise unavailable(DOCKER_UNAVAILABLE)
-    
-    _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
 
     by_name = {_container_name(c): c for c in containers}
     opted_out = _opted_out()
+    profiles = _profiles_for_list()
+    gpu = _gpu_services(profiles)
+    owner = _active_loadout_members(profiles)
 
     for svc_name, docker_name in SERVICE_MAP.items():
         container = by_name.get(docker_name)
-        raw_status = container.status if container else "exited"
-
-        status = _status_map.get(raw_status, raw_status)
         uptime = _get_uptime(container) if container else 0
-        status, detail = await _functional_status(svc_name, status, uptime)
+        status, detail = _container_status(container, uptime) if container else ("stopped", None)
+        if detail is None:
+            status, detail = await _functional_status(svc_name, status, uptime)
 
         result[svc_name] = {
             "status": status,
@@ -404,6 +597,19 @@ async def list_services() -> Dict:
             "gpus": GPU_ASSIGNMENT.get(svc_name, []),
             "log_only_reason": LOG_ONLY_SERVICES.get(svc_name),
             "disabled_reason": optional_services.opt_out_reason(_compose_service(svc_name), opted_out),
+            # What POST /api/operations/restart-service needs: the container name is
+            # unambiguous (whisper-stt is the container whisper), and a GPU service
+            # is refused there, so the Tools page offers no Restart for one.
+            "container": docker_name,
+            "gpu": svc_name in gpu or _compose_service(svc_name) in gpu,
+            # A database is restarted as it is (docker restart), never recreated,
+            # so a new image or docker/.env value is not applied (db_gate).
+            "database": db_gate.is_database(COMPOSE_FILES.get(svc_name), _compose_service(svc_name)),
+            # The active loadout's name when its profile includes this service,
+            # else None (no loadout, a switch running, loadouts unreadable).
+            # Shown on the Tools card; it locks nothing (#705).
+            "managed_by_loadout": (owner[0] if owner and (
+                svc_name in owner[1] or _compose_service(svc_name) in owner[1]) else None),
         }
     
     return result
@@ -417,10 +623,10 @@ async def get_service(name: str) -> Dict:
     
     container = await asyncio.to_thread(_get_container, name)
     
-    _status_map = {"exited": "stopped", "created": "stopped", "dead": "error", "removing": "stopping"}
     uptime = _get_uptime(container)
-    status, detail = await _functional_status(
-        name, _status_map.get(container.status, container.status), uptime)
+    status, detail = _container_status(container, uptime)
+    if detail is None:
+        status, detail = await _functional_status(name, status, uptime)
     return {
         "name": name,
         "status": status,
@@ -446,6 +652,13 @@ def _sdk_find(docker_name: str):
     return _find_exact(_list_named(docker_name), docker_name)
 
 
+def stop_grace(container) -> Optional[int]:
+    """The container's own stop grace period in seconds (compose
+    ``stop_grace_period``), None when it sets none. Passed to the SDK's stop and
+    restart, which also lengthens their HTTP timeout by it."""
+    return ((getattr(container, "attrs", None) or {}).get("Config") or {}).get("StopTimeout")
+
+
 def _refuse_log_only(name: str) -> None:
     """409 for a service that is listed for its status and logs only."""
     reason = LOG_ONLY_SERVICES.get(name)
@@ -463,6 +676,9 @@ async def start_service(name: str, request: Request = None) -> Dict:
     of (DISABLED_SERVICES) always. One that is not running is also refused (409)
     while a database or Redis it depends on is not running and healthy, and any
     start while another action on the service runs (api/service_locks.py).
+    503 when docker/.env cannot be read to check the secrets it requires.
+    500 with the end of its log when it has exited or crashed 2 s after the
+    start (not checked for batch jobs).
 
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py)."""
@@ -475,12 +691,40 @@ async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
     if name not in SERVICE_MAP:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     _refuse_log_only(name)
+    secrets_api.refuse_if_env_pending()     # before the opt-out list is read from it
     optional_services.refuse_if_opted_out(_ENV_FILE, _compose_service(name))
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     gate = _gpu_gate(name, "starting")
     return await service_locks.run("a start", SERVICE_MAP[name], lambda: _start(name, report),
                                    name=name, done=lambda: _release_gate(gate))
+
+
+async def _check_started(name: str, container, restarts_before: int) -> None:
+    """500 with the end of the log when the container has exited, or crashed and
+    is being restarted, shortly after a start. ``restarts_before``: the
+    RestartCount the start left it with, 0 when it really started the container."""
+    await asyncio.sleep(2)
+    await asyncio.to_thread(container.reload)
+    # A restart policy hides a crash from "exited": it shows as "restarting", or
+    # as "running" again with a higher RestartCount.
+    crashed = container.status == "restarting" or (
+        container.status == "running" and _restart_count(container) > restarts_before)
+    if not crashed and container.status != "exited":
+        return
+    try:
+        logs = await asyncio.to_thread(lambda: _redact_logs_of(
+            name, container.logs(tail=30).decode("utf-8", errors="ignore")))
+    except Exception:      # the failed start is still the answer
+        logger.warning("Cannot read the log of %s", name, exc_info=True)
+        logs = ""
+    if not crashed:
+        raise HTTPException(status_code=500, detail=logs.strip() or "Container exited immediately")
+    last = _last_exit(container) if container.status == "restarting" else ""
+    why = f"{name} crashed right after starting and Docker is restarting it"
+    if last:
+        why += f" ({last})"
+    raise HTTPException(status_code=500, detail=f"{why}.\n{logs.strip()}".strip())
 
 
 async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
@@ -496,7 +740,7 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
                 "Generate at: github.com → Settings → Developer settings → PAT (classic)"
             )
         else:
-            hint = "Run: bash scripts/init-secrets.sh"
+            hint = _secrets_hint(missing)
         raise HTTPException(
             status_code=424,
             detail=(
@@ -527,26 +771,29 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
                     then=None if container else f"start {name}")
                 todo = f"Once that is fixed, {hint}"
             else:
-                todo = ("Start that first; bash scripts/start-all.sh starts "
-                        "the databases before their clients.")
+                # `why` has the commands. Not start-all.sh: it also starts what
+                # the user has stopped
+                todo = "Try again once that is fixed."
             raise HTTPException(status_code=409,
                                 detail=f"Cannot start {name}, {held.why}. {todo}")
 
     if container:
         try:
+            # what the start finds: looked at again, as the database wait above
+            # can take minutes
+            await asyncio.to_thread(container.reload)
+            # a Docker SDK start, so no command is refused for it; asked again
+            # here for the same reason
+            secrets_api.refuse_if_env_pending()
+            # A start does nothing to a running or restarting container, so it
+            # keeps its RestartCount; any other has it zeroed.
+            restarts_before = _restart_count(container) if container.status in _LIVE else 0
             await asyncio.to_thread(container.start)
             # Batch jobs exit immediately by design — skip liveness check
             if name not in BATCH_SERVICES:
-                await asyncio.sleep(2)
-                await asyncio.to_thread(container.reload)
-                if container.status == "exited":
-                    logs = await asyncio.to_thread(
-                        lambda: secrets_api.redact_log(
-                            container.logs(tail=30).decode("utf-8", errors="ignore"))
-                    )
-                    raise HTTPException(status_code=500, detail=logs.strip() or "Container exited immediately")
+                await _check_started(name, container, restarts_before)
             return {"status": "starting", "service": name}
-        except HTTPException:
+        except (HTTPException, EnvPendingError):    # refusals keep their own answer
             raise
         except docker.errors.APIError as e:
             logger.error("Starting %s failed: %s", name, secrets_api.log_tail(str(e.explanation or e)))
@@ -580,6 +827,16 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
         logger.error("docker compose up %s failed (exit %s): %s", svc, rc, secrets_api.log_tail(output))
         raise HTTPException(status_code=500, detail=f"docker compose up failed for {name} (exit {rc}); "
                                                     "see the loadout-manager log")
+    # compose answers 0 for a container that dies at once, too
+    if name not in BATCH_SERVICES:
+        try:
+            created = await asyncio.to_thread(_sdk_find, docker_name)
+            if created is not None:
+                await _check_started(name, created, restarts_before=0)
+        except HTTPException:
+            raise
+        except Exception:      # compose did start it: not a failed start
+            logger.warning("Cannot check %s after its start", name, exc_info=True)
     return {"status": "starting", "service": name}
 
 
@@ -612,7 +869,7 @@ async def _stop(name: str) -> Dict:
         raise HTTPException(status_code=404, detail=f"Container '{docker_name}' not found")
 
     try:
-        await asyncio.to_thread(container.stop, timeout=10)
+        await asyncio.to_thread(container.stop, timeout=stop_grace(container))
         return {"status": "stopping", "service": name}
     except docker.errors.APIError as e:
         logger.error("Stopping %s failed: %s", name, secrets_api.log_tail(str(e.explanation or e)))
@@ -629,11 +886,11 @@ async def _stop(name: str) -> Dict:
 MAX_LOG_LINES = 20000
 
 
-def _redact_logs_of(name: str, text: str) -> str:
-    """A service's container log as a response may hold it (secrets blanked).
-    Blocking."""
+def _redact_logs_of(name: str, *frames: str) -> str:
+    """A service's container log as a response may hold it (secrets blanked):
+    the text, or the frames of a stream. Blocking."""
     return receiver_mask.log_redactor(SERVICE_MAP.get(name),
-                                      operations_api.ALERTMANAGER_CONFIG)(text)
+                                      operations_api.ALERTMANAGER_CONFIG)(*frames)
 
 
 def _log_lines(text: str) -> list:
@@ -683,6 +940,11 @@ async def get_logs(name: str, n: int = 200, download: bool = False):
     return {"logs": _log_lines(logs)}
 
 
+# A stream holds an unfinished line back until its newline or carriage return
+# (progress bars), so that a secret cut in two by the chunking is still found. A
+# longer one is sent in pieces.
+MAX_HELD_LOG_BYTES = 64 * 1024
+
 # Each open log stream parks one worker thread in a blocking Docker read for as
 # long as it is open, even on an idle container. On the default executor (about
 # 32 threads, shared by every asyncio.to_thread in the app) a few browser tabs
@@ -730,6 +992,9 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
     unboundedly). On client disconnect or cancellation the docker stream is
     closed, which unblocks and ends the worker thread. At most MAX_LOG_STREAMS
     streams are open at once; more get 429.
+
+    Only whole lines are redacted and sent (see MAX_HELD_LOG_BYTES): Docker need
+    not end a chunk where a line ends. A carriage return ends one here too.
     """
     from fastapi.responses import StreamingResponse
 
@@ -755,15 +1020,52 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
         pending = None
         job = None            # the concurrent future of the thread call in flight
 
+        held: list = []       # the unfinished line, as the frames that hold it
+        size = 0              # their bytes
+        failed = []           # the read error to raise once ``held`` is sent
+        after_cr = False      # the last piece sent ended in "\r"
+
         def next_line(it):
-            """The next chunk's lines, redacted and split as for GET /logs (the UI
+            """The next whole lines, redacted and split as for GET /logs (the UI
             compares the two); blocking, so it runs in the pool."""
-            chunk = next(it, _end)
-            if chunk is _end:
-                return _end
-            # no strip(): "<timestamp> " (an empty line) must keep its space, or
-            # the timestamp is not recognised and can be redacted (#480)
-            return _log_lines(_redact_logs_of(name, chunk.decode('utf-8', errors='ignore')))
+            nonlocal after_cr, size
+            if failed:
+                raise failed[0]
+            while True:
+                try:
+                    chunk = next(it, _end)
+                except Exception as e:
+                    if not held:
+                        raise
+                    failed.append(e)        # first what is held, then the error
+                    chunk = _end
+                if chunk is _end:
+                    if not held:
+                        return _end
+                    ready, rest = held[:], b""      # the last line has no newline
+                    break
+                if after_cr and chunk:
+                    after_cr = False
+                    chunk = chunk.removeprefix(b"\n")   # of a "\r\n": that line is sent
+                end = max(chunk.rfind(b"\n"), chunk.rfind(b"\r"))
+                if end >= 0:
+                    ready, rest = held + [chunk[:end + 1]], chunk[end + 1:]
+                    break
+                if chunk:
+                    held.append(chunk)
+                    size += len(chunk)
+                if size > MAX_HELD_LOG_BYTES:
+                    ready, rest = held[:], b""
+                    break
+            held[:] = [rest] if rest else []
+            size = len(rest)
+            after_cr = ready[-1].endswith(b"\r") and not rest
+            # Each frame is decoded and handed over on its own: the redaction
+            # reads it as a line's end too. No strip(): "<timestamp> " (an empty
+            # line) must keep its space, or the timestamp is not recognised and
+            # can be redacted (#480)
+            frames = [frame.decode('utf-8', errors='ignore') for frame in ready]
+            return _log_lines(_redact_logs_of(name, *frames))
 
         try:
             job = _log_stream_pool.submit(
@@ -796,7 +1098,8 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
                 try:
                     close()
                 except Exception:
-                    logger.debug("closing log stream failed", exc_info=True)
+                    # the reader thread and its slot may now stay busy
+                    logger.warning("Closing the log stream of %s failed", name, exc_info=True)
             if pending is not None:
                 pending.cancel()     # nobody awaits it now; keeps the loop quiet
             if job is not None and not job.done():

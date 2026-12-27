@@ -10,11 +10,25 @@
 #   bash scripts/migrate-network.sh --check  # report only, no changes
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/migrate-network.sh [--check] [-h|--help]
+
+Moves the containers on the docker_default network to ai-workstation, creating
+that network when it is missing.
+
+  --check  report only, change nothing; exit 1 if something is left to do
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+help_arg "$@"
+CHECK_ONLY=false
+if [[ "${1-}" == --check ]]; then CHECK_ONLY=true; shift; fi
+[ $# -eq 0 ] || usage_error "unknown argument: $1"
+
 TARGET="ai-workstation"
 SOURCE="docker_default"
-CHECK_ONLY=false
-
-[[ "${1:-}" == "--check" ]] && CHECK_ONLY=true
 
 # Create target network if it doesn't exist
 if ! docker network inspect "$TARGET" &>/dev/null; then
@@ -52,16 +66,19 @@ echo "Migrating to $TARGET..."
 MIGRATED=0
 FAILED=0
 for c in $CONTAINERS; do
-    # Connect to ai-workstation first (safe even if already connected)
-    if docker network connect "$TARGET" "$c" 2>/dev/null; then
-        docker network disconnect "$SOURCE" "$c" 2>/dev/null || true
+    # Connect to ai-workstation first. Docker refuses that for a container that is on it
+    # already, which then only has to leave the old network.
+    if { docker inspect --format '{{range $n, $_ := .NetworkSettings.Networks}}{{println $n}}{{end}}' "$c" \
+             | grep -x "$TARGET" >/dev/null || docker network connect "$TARGET" "$c"; } \
+            && docker network disconnect "$SOURCE" "$c"; then
         echo "  ✓ $c"
         (( MIGRATED++ )) || true
     else
-        echo "  ⚠  $c — could not connect (may already be on $TARGET)"
+        echo "  ⚠  $c — not migrated, see the error above"
         (( FAILED++ )) || true
     fi
 done
 
 echo ""
-echo "Done: $MIGRATED migrated, $FAILED skipped"
+echo "Done: $MIGRATED migrated, $FAILED failed"
+[[ "$FAILED" -eq 0 ]]

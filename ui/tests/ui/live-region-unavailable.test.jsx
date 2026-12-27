@@ -31,7 +31,7 @@ describe('Operations', () => {
   const open = async (overrides) => {
     const view = await renderPage('/operations', { overrides });
     const page = view.container.querySelector('.ops-container');
-    const tab = (name) => click(view.api, within(page.querySelector('.ops-tabs')).getByRole('button', { name }));
+    const tab = (name) => click(view.api, within(page.querySelector('.ops-tabs')).getByRole('tab', { name }));
     return { ...view, page, tab };
   };
 
@@ -81,7 +81,8 @@ describe('Operations', () => {
     held = true;
     const answer = async (index) => {
       await act(async () => { gates[index]({ available: false, reason: `reason ${index}`, logs: [] }); });
-      await settle(api);
+      // answered in order: the requests after this one are still held
+      await settle(api, { held: gates.length - 1 - index });
     };
     // the mock waits for a promise an override returns
     await act(async () => { fireEvent.click(button(page, 'Refresh')); });
@@ -93,7 +94,8 @@ describe('Operations', () => {
     expect(alerts(page).map((el) => el.textContent)).toEqual([expect.stringContaining('reason 1')]);
   });
 
-  // Logs whose answers are held: `gates[n](reason)` answers the nth request held.
+  // Logs whose answers are held: `gates[n](said)` answers the nth request held,
+  // with a reason it cannot be read, or with a whole answer.
   const heldLogs = async () => {
     const gates = [];
     const state = { held: false };
@@ -101,7 +103,9 @@ describe('Operations', () => {
     const view = await open({
       // the first service is already unreadable when the tab opens
       'GET /api/operations/logs': () => (state.held
-        ? new Promise((resolve) => { gates.push((reason) => resolve(down(reason))); })
+        ? new Promise((resolve) => {
+          gates.push((said) => resolve(typeof said === 'string' ? down(said) : said));
+        })
         : down('old reason')),
     });
     await view.tab('Logs');
@@ -112,12 +116,11 @@ describe('Operations', () => {
     const refresh = () => act(async () => { fireEvent.click(button(view.page, 'Refresh')); });
     // Every alert element that appeared, and what it first said.
     const raised = new Map();
-    const answer = async (index, reason) => {
-      // not settle(): it would wait out its limit while another request is held
-      await act(async () => {
-        gates[index](reason);
-        await new Promise((r) => setTimeout(r, 50));
-      });
+    let answered = 0;
+    const answer = async (index, said) => {
+      await act(async () => { gates[index](said); });
+      answered += 1;
+      await settle(view.api, { held: gates.length - answered });
       alerts(view.page).forEach((el) => { if (!raised.has(el)) raised.set(el, el.textContent); });
     };
     return { ...view, a, b, pick, refresh, answer, raised };
@@ -132,6 +135,22 @@ describe('Operations', () => {
     expect(alerts(page)).toEqual([]);
     await answer(1, 'picked reason');
     expect(alerts(page).map((el) => el.textContent)).toEqual([expect.stringContaining('picked reason')]);
+  });
+
+  it('a Refresh answering while a pick is pending does not show under the new service', async () => {
+    const { page, b, pick, refresh, answer } = await heldLogs();
+    await refresh();
+    await pick(b);
+    await answer(0, 'refresh reason');
+    expect(page.textContent).not.toContain('refresh reason');
+  });
+
+  it('nor do the log lines such a Refresh brings', async () => {
+    const { page, b, pick, refresh, answer } = await heldLogs();
+    await refresh();
+    await pick(b);
+    await answer(0, { logs: [{ timestamp: null, level: 'INFO', message: 'old service line' }] });
+    expect(page.textContent).not.toContain('old service line');
   });
 
   // 0: the Refresh, 1: the pick of another service, 2: picking the first one again
@@ -151,17 +170,78 @@ describe('Operations', () => {
     expect(page.querySelector('.unavailable').textContent).toContain('back reason');
   });
 
+  // 0: the pick, 1: a Refresh clicked on the Logs tab while it is pending
   it.each([
     [[0, 1]], [[1, 0]],
-  ])('a Refresh while a pick is pending alerts once, answered in order %j', async (order) => {
+  ])('a Refresh while a pick is pending alerts once for one outage, answered in order %j', async (order) => {
     const { page, b, pick, refresh, answer, raised } = await heldLogs();
     await pick(b);
     await refresh();
-    const reasons = ['picked reason', 'refresh reason'];
-    for (const index of order) await answer(index, reasons[index]);
+    for (const index of order) await answer(index, 'docker reason');
+    expect([...raised.values()]).toEqual([expect.stringContaining('docker reason')]);
+    expect(alerts(page)).toEqual([...raised.keys()]); // the same element: not read again
+  });
+
+  it('a pick answering after the Refresh that overtook it says nothing of its own', async () => {
+    const { page, b, pick, refresh, answer, raised } = await heldLogs();
+    await pick(b);
+    await refresh();
+    await answer(1, 'refresh reason');
+    await answer(0, 'picked reason');
     expect([...raised.values()]).toEqual([expect.stringContaining('refresh reason')]);
-    expect(alerts(page)).toHaveLength(1);
     expect(page.querySelector('.unavailable').textContent).toContain('refresh reason');
+  });
+
+  const showTab = (page, name) => act(async () => {
+    fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('tab', { name }));
+  });
+
+  it('a pick answered while a Refresh is still running is said then, not lost on leaving', async () => {
+    const { page, b, pick, refresh, answer, raised } = await heldLogs();
+    await pick(b);
+    await refresh();
+    await answer(0, 'docker reason');
+    expect(alerts(page).map((el) => el.textContent)).toEqual([expect.stringContaining('docker reason')]);
+    await showTab(page, 'Health');
+    await answer(1, 'docker reason');
+    await showTab(page, 'Logs');
+    expect(alerts(page)).toEqual([]); // nothing left over
+    expect(raised.size).toBe(1);
+  });
+
+  it('a Refresh that then finds another reason says that too', async () => {
+    const { page, b, pick, refresh, answer } = await heldLogs();
+    await pick(b);
+    await refresh();
+    await answer(0, 'picked reason');
+    const [first] = alerts(page);
+    await answer(1, 'refresh reason');
+    const [second] = alerts(page);
+    expect(second).not.toBe(first);
+    expect(second.textContent).toContain('refresh reason');
+  });
+
+  it('a pick left before its answer was never said, so the Refresh says it on return', async () => {
+    const { page, b, pick, refresh, answer } = await heldLogs();
+    await pick(b);
+    await refresh();
+    await showTab(page, 'Health');
+    await answer(0, 'docker reason');
+    await showTab(page, 'Logs');
+    expect(alerts(page)).toEqual([]);
+    await answer(1, 'docker reason');
+    expect(alerts(page)).toHaveLength(1);
+  });
+
+  // 0: a pick, 1: another, 2: the first again, 3: a Refresh
+  it('an older pick of the same service is not said while a Refresh is running', async () => {
+    const { page, a, b, pick, refresh, answer } = await heldLogs();
+    await pick(b);
+    await pick(a);
+    await pick(b);
+    await refresh();
+    await answer(0, 'stale reason');
+    expect(alerts(page)).toEqual([]);
   });
 
   it('a pick drops the alert already raised while its answer is pending', async () => {
@@ -179,7 +259,7 @@ describe('Operations', () => {
   ])('a Refresh on another tab leaves the alert to the pending pick, answered in order %j', async (order, said) => {
     const { page, b, pick, refresh, answer, raised } = await heldLogs();
     const open = (name) => act(async () => {
-      fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('button', { name }));
+      fireEvent.click(within(page.querySelector('.ops-tabs')).getByRole('tab', { name }));
     });
     await pick(b);
     await open('Health');
@@ -312,7 +392,7 @@ describe('a section replaced by a Refresh', () => {
     });
     const history = container.querySelector('.rh');
     const ranges = history.querySelectorAll('.rh-range-btn');
-    const pick = ranges[index].getAttribute('aria-checked') === 'true' ? ranges[0] : ranges[index];
+    const pick = ranges[index].getAttribute('aria-pressed') === 'true' ? ranges[0] : ranges[index];
     state.down = true;
     await click(api, pick);
     const [first] = alerts(history);
@@ -337,7 +417,7 @@ describe('a section replaced by a Refresh', () => {
     });
     const history = container.querySelector('.rh');
     const ranges = [...history.querySelectorAll('.rh-range-btn')];
-    const [a, b] = ranges.filter((r) => r.getAttribute('aria-checked') !== 'true');
+    const [a, b] = ranges.filter((r) => r.getAttribute('aria-pressed') !== 'true');
     const roles = () => announced(history).map((el) => el.getAttribute('role'));
     return { api, history, gpuState, a, b, roles };
   };
@@ -383,6 +463,89 @@ describe('a section replaced by a Refresh', () => {
     expect(announced(history)[0].textContent).toContain('second reason');
   });
 
+  // Both histories are down (or the GPU one answers, with `gpu`), the GPU one
+  // only when told: `answer(n, gpu)` answers its nth request held.
+  const slowGpu = async () => {
+    fakePollTimers();
+    const gates = [];
+    const state = { down: false, held: false, reason: 'host reason' };
+    const gpuPath = '/api/metrics/gpu/history';
+    const hostPath = '/api/metrics/system/history';
+    const ok = until({ down: false }, gpuPath);
+    const down = (reason) => ({ available: false, reason });
+    const { container, api } = await renderPage('/monitor', {
+      overrides: {
+        [`GET ${gpuPath}`]: () => (state.held
+          ? new Promise((resolve) => {
+            gates.push(async (said) => resolve(said ? down(said) : await ok()));
+          })
+          : ok()),
+        [`GET ${hostPath}`]: until(state, hostPath, () => down(state.reason)),
+      },
+    });
+    const history = container.querySelector('.rh');
+    const ranges = [...history.querySelectorAll('.rh-range-btn')];
+    const first = ranges.find((r) => r.getAttribute('aria-pressed') === 'true');
+    const other = ranges.find((r) => r !== first);
+    // Every alert element that appeared, and what it first said.
+    const raised = new Map();
+    let answered = 0;
+    const quiet = async () => {
+      await settle(api, { held: gates.length - answered });
+      alerts(history).forEach((el) => { if (!raised.has(el)) raised.set(el, el.textContent); });
+    };
+    state.held = true;
+    state.down = true;
+    const pick = async (range) => {
+      await act(async () => { fireEvent.click(range); });
+      await quiet();
+    };
+    const wait = async (ms) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      await quiet();
+    };
+    const answer = async (index, said) => {
+      await act(async () => { await gates[index](said); });
+      answered += 1;
+      await quiet();
+    };
+    const said = () => announced(history).map((el) => [el.getAttribute('role'), el.textContent]);
+    return { state, history, first, other, pick, wait, answer, raised, said };
+  };
+
+  it('Resource history: a slow GPU answer leaves the pick\'s host alert owed', async () => {
+    const { state, history, other, pick, wait, answer, said } = await slowGpu();
+    await pick(other);
+    expect(said()).toEqual([]); // waiting for the GPU group
+    state.reason = 'another reason';
+    await wait(60000);
+    await answer(0);
+    expect(alerts(history).map((el) => el.textContent)).toEqual([expect.stringContaining('another reason')]);
+    expect(said()).toHaveLength(1);
+  });
+
+  it('Resource history: a refresh that answers for the GPU before the pick does alerts', async () => {
+    const { history, other, pick, wait, answer, raised, said } = await slowGpu();
+    await pick(other);
+    await wait(60000);
+    await answer(1, 'gpu reason');
+    expect(said()).toEqual([['alert', expect.stringContaining('gpu reason')]]);
+    // the older request, answering late, changes nothing
+    await answer(0, 'late reason');
+    expect(said()).toEqual([['alert', expect.stringContaining('gpu reason')]]);
+    expect(history.textContent).not.toContain('late reason');
+    expect(raised.size).toBe(1);
+  });
+
+  it('Resource history: going back before the GPU answers gives one alert for one outage', async () => {
+    const { first, other, pick, answer, raised } = await slowGpu();
+    await pick(other);
+    await pick(first);
+    expect(raised.size).toBe(0);
+    await answer(1, 'gpu reason');
+    expect([...raised.values()]).toEqual([expect.stringContaining('gpu history')]);
+  });
+
   it('Resource history: going back to a failed range waits for its new answer', async () => {
     const state = { down: false, held: false };
     const paths = ['/api/metrics/gpu/history', '/api/metrics/system/history'];
@@ -393,7 +556,7 @@ describe('a section replaced by a Refresh', () => {
     const { container, api } = await renderPage('/monitor', { overrides });
     const history = container.querySelector('.rh');
     const ranges = [...history.querySelectorAll('.rh-range-btn')];
-    const [a, b] = ranges.filter((r) => r.getAttribute('aria-checked') !== 'true');
+    const [a, b] = ranges.filter((r) => r.getAttribute('aria-pressed') !== 'true');
     state.down = true;
     await click(api, a);
     expect(alerts(history)).toHaveLength(1);
@@ -408,7 +571,7 @@ describe('a section replaced by a Refresh', () => {
 describe('after other actions', () => {
   it('Log viewer: the logs of a picked service', async () => {
     const { container, api } = await renderPage('/monitor/logs', {
-      overrides: { 'GET /api/services/axolotl/logs': () => fail('no container'),
+      overrides: { 'GET /api/services/loadout-manager/logs': () => fail('no container'),
         'GET /api/services/vllm-embed/logs': () => fail('no container') },
     });
     const section = container.querySelector('.log-viewer-section');
@@ -423,7 +586,7 @@ describe('after other actions', () => {
   it('Log viewer: the last service\'s failure never shows under the new name', async () => {
     const { container, api } = await renderPage('/monitor/logs', {
       overrides: {
-        'GET /api/services/axolotl/logs': () => fail('AXO reason'),
+        'GET /api/services/loadout-manager/logs': () => fail('MANAGER reason'),
         'GET /api/services/vllm-embed/logs': () => fail('EMBED reason'),
       },
     });
@@ -434,7 +597,7 @@ describe('after other actions', () => {
     await act(async () => { fireEvent.change(section.querySelector('select'), { target: { value: 'vllm-embed' } }); });
     await settle(api);
     observer.disconnect();
-    expect(seen.filter((text) => /vllm-embed logs.*AXO/.test(text))).toEqual([]);
+    expect(seen.filter((text) => /vllm-embed logs.*MANAGER/.test(text))).toEqual([]);
     expect(alerts(section).map((el) => el.textContent)).toEqual([expect.stringContaining('EMBED')]);
   });
 
@@ -456,7 +619,7 @@ describe('after other actions', () => {
     expect(alerts(container)).toEqual([]);
   });
 
-  it('Models: a later background refresh with another reason is not an alert', async () => {
+  it('Models: the list reload after Register is an alert, with a new reason too', async () => {
     const state = { down: false, reason: 'first reason' };
     const path = '/api/models/vllm/local';
     const { container, api } = await renderPage('/resources?tab=models', {
@@ -468,12 +631,13 @@ describe('after other actions', () => {
     await confirmIfAsked(api);
     const [alert] = alerts(section);
     state.reason = 'second reason';
-    // registering a local model reloads the list without the user asking for it
+    // registering a local model reloads the list: the user's action (#562 review)
     await click(api, within(container).getAllByRole('button', { name: 'Register' })[0]);
     await act(() => new Promise((r) => setTimeout(r, 150)));
-    expect(alert.textContent).not.toContain('second reason');
-    expect(announced(section).map((el) => el.getAttribute('role'))).toEqual(['status']);
-    expect(section.querySelector('[role="status"]').textContent).toContain('second reason');
+    const [next] = alerts(section);
+    expect(next).not.toBe(alert);
+    expect(next.textContent).toContain('second reason');
+    expect(announced(section)).toEqual([next]);
   });
 
   it('Models: a list refresh that fails after Load', async () => {
@@ -551,7 +715,7 @@ describe('the backend going away', () => {
 
   it('GPU cards: a failed /status adds no status regions of their own', async () => {
     const { container } = await renderPage('/', { overrides: { 'GET /status': () => fail('down') } });
-    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(4);
+    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(1);
     expect(container.querySelectorAll('.gpu-status-row [role="status"]')).toHaveLength(0);
   });
 
@@ -559,7 +723,7 @@ describe('the backend going away', () => {
     const { container } = await renderPage('/', {
       overrides: { 'GET /status': () => ({ gpus: [], gpu_telemetry: { available: false, error: 'no NVML' } }) },
     });
-    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(4);
+    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(1);
     expect(container.querySelectorAll('.gpu-status-row [role="status"]')).toHaveLength(1);
   });
 });

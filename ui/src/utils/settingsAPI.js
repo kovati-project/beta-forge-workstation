@@ -4,7 +4,7 @@ import { fetchWithProgress } from './progress.js';
 
 export async function getSecrets() {
   const response = await fetch('/api/secrets');
-  if (!response.ok) throw new Error(`Failed to fetch secrets: ${response.status}`);
+  if (!response.ok) throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   return response.json();
 }
 
@@ -36,13 +36,13 @@ export async function rotateAllSecrets() {
 
 // Resolves to the network config, or {unavailable: reason} when it cannot be
 // read: the caller shows the reason instead of blank or default values.
-export async function getNetwork() {
+export async function getNetwork({ signal } = {}) {
   try {
-    const response = await fetch('/api/network');
+    const response = await fetch('/api/network', { signal });
     if (response.ok) return await response.json();
     return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
   } catch (error) {
-    console.error('Failed to fetch network config:', error);
+    if (error?.name !== 'AbortError') console.error('Failed to fetch network config:', error);
     return { unavailable: error.message };
   }
 }
@@ -75,6 +75,10 @@ export async function getStackImages() {
 // both ask the same question (#288).
 export const IMAGE_UPDATE_CONFIRM = 'Pull the latest images and recreate running services whose image changed? '
   + 'GPU services are not touched.';
+
+// Start of an update stream line about a database to recreate by hand
+// (MANUAL_PREFIX in loadout-manager/api/stack.py).
+export const MANUAL_PREFIX = 'Manual update needed: ';
 
 export async function updateAllServices() {
   try {
@@ -116,25 +120,10 @@ export async function getBackupConfig() {
   }
 }
 
-export async function updateBackupSchedule(schedule) {
-  try {
-    const response = await fetch('/api/backup/config', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ schedule }),
-    });
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, 'Failed to update backup schedule'));
-  } catch (error) {
-    console.error('Failed to update backup schedule:', error);
-    throw error;
-  }
-}
-
 // Rejects when the history cannot be read: the page says so instead of "No backups yet".
-export async function getBackupHistory() {
+export async function getBackupHistory(n) {
   try {
-    const response = await fetch('/api/backup/history');
+    const response = await fetch(`/api/backup/history?n=${n}`);
     if (response.ok) return await response.json();
     throw new Error(await errorDetail(response, `HTTP ${response.status}`));
   } catch (error) {

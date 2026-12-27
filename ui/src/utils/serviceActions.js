@@ -99,6 +99,10 @@ function setPageActions(next) {
 
 const actionKey = (scope, name) => `${scope}:${name}`;
 
+// The Tools page's restarts, by the service's name on that page. A scope of its
+// own: the Operations page shows the outcomes of its own restarts ('restart').
+export const TOOLS_RESTART = 'tools-restart';
+
 export const pageActionsSnapshot = () => pageActions;
 export const isPageActionRunning = (snapshot, scope, name) => snapshot.running.has(actionKey(scope, name));
 export const pageActionProgress = (snapshot, scope, name) => snapshot.running.get(actionKey(scope, name)) || null;

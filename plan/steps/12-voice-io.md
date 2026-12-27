@@ -1,6 +1,8 @@
 # Phase 12 — Voice I/O
 [← Code Generation](11-code-generation.md) | [Next: Security Hardening →](13-security-hardening.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. The compose file below no longer matches the repository: Whisper is in [`docker/compose.inference.yml`](../../docker/compose.inference.yml) and starts with a loadout; [`docker/compose.voice.yml`](../../docker/compose.voice.yml) holds Piper and the `piper-openai` adapter. Use [`scripts/deploy-phase12.sh`](../../scripts/deploy-phase12.sh).
+
 ---
 
 ## Objective

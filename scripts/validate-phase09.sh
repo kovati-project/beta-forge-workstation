@@ -3,7 +3,20 @@
 # Phase 09 validation: Verify storage stack deployment
 # Checks: MinIO, Qdrant, PostgreSQL, Langfuse, buckets, collections
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase09.sh [-h|--help]
+
+Checks Phase 09: MinIO, Qdrant, PostgreSQL, Langfuse, the compose file and the
+directories. Changes nothing. Run it from the repository root.
+Exit status: 1 if a check failed.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
 
 echo "=== Phase 09 Validation ==="
 echo ""
@@ -31,42 +44,43 @@ echo "Automated checks:"
 echo ""
 
 # 1. MinIO API responding
-if curl -sf http://localhost:9000/minio/health/live > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9000/minio/health/live > /dev/null 2>&1; then
     check_pass "MinIO API responding on :9000"
 else
     check_fail "MinIO API not responding on :9000"
 fi
 
 # 2. MinIO console responding
-if curl -sf http://localhost:9001 > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9001 > /dev/null 2>&1; then
     check_pass "MinIO Console responding on :9001"
 else
     check_warn "MinIO Console not responding (takes time to initialize)"
 fi
 
 # 3. Qdrant REST API responding
-if curl -sf http://localhost:6333/collections > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:6333/collections > /dev/null 2>&1; then
     check_pass "Qdrant REST API responding on :6333"
 else
     check_fail "Qdrant REST API not responding on :6333"
 fi
 
 # 4. Qdrant health check
-if curl -sf http://localhost:6333/health > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:6333/healthz > /dev/null 2>&1; then
     check_pass "Qdrant health check passing"
 else
-    check_warn "Qdrant health check not available"
+    check_fail "Qdrant health check failing (:6333/healthz)"
 fi
 
-# 5. PostgreSQL responding
-if pg_isready -h localhost -p 5432 -U admin > /dev/null 2>&1; then
-    check_pass "PostgreSQL responding on :5432"
+# 5. PostgreSQL responding: asked inside the container, as the host need not have
+# the PostgreSQL client (as deploy-phase09.sh)
+if docker exec postgres pg_isready -h 127.0.0.1 -U admin > /dev/null 2>&1; then
+    check_pass "PostgreSQL accepting connections"
 else
-    check_fail "PostgreSQL not responding on :5432"
+    check_fail "PostgreSQL not accepting connections (check: docker logs postgres)"
 fi
 
 # 6. Langfuse responding
-if curl -sf http://localhost:3002 > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:3002 > /dev/null 2>&1; then
     check_pass "Langfuse responding on :3002"
 else
     check_warn "Langfuse not responding (might still be initializing)"
@@ -81,7 +95,7 @@ fi
 
 # 8. All services defined in compose
 for service in minio qdrant postgres langfuse; do
-    if docker compose -f docker/compose.storage.yml config | grep -q "^    $service:"; then
+    if docker compose -f docker/compose.storage.yml config --services 2>/dev/null | grep -qx "$service"; then
         check_pass "Service defined: $service"
     else
         check_fail "Service not defined: $service"
@@ -117,7 +131,7 @@ echo "[ ] MinIO buckets created:"
 echo "    - mc ls local/ (should show: models, loras, datasets, outputs, backups)"
 echo ""
 echo "[ ] PostgreSQL databases created:"
-echo "    - psql -U admin -h localhost -d postgres -c '\\l' | grep -E 'langfuse|n8n|dify'"
+echo "    - docker exec postgres psql -U admin -d postgres -c '\\l' | grep -E 'langfuse|n8n|dify'"
 echo ""
 echo "[ ] Qdrant collections created:"
 echo "    - curl http://localhost:6333/collections | jq"
@@ -132,16 +146,17 @@ echo "    - python3 scripts/setup-qdrant.py (initialize collections)"
 echo "    - python3 -m venv ~/.local/share/beta-forge/ingest-venv"
 echo "    - ~/.local/share/beta-forge/ingest-venv/bin/pip install requests qdrant-client pypdf"
 echo "    - ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py (ingest sample docs)"
-echo "    - curl http://localhost:6333/collections | jq '.collections[0].points_count'"
+echo "    - curl http://localhost:6333/collections/research | jq '.result.points_count' (or code, security)"
 echo ""
 echo "[ ] Checkpoint sync working:"
 echo "    - bash scripts/sync-checkpoints.sh (should complete without errors)"
 echo ""
 echo "[ ] Open WebUI RAG integration:"
-echo "    - Admin → Documents → Vector Database: Qdrant"
-echo "    - URL: http://localhost:6333 (loopback only; SSH tunnel from a client)"
-echo "    - Model: nomic-embed-text"
-echo "    - Upload a test PDF and query it"
+echo "    - Nothing to set: docker/compose.webui.yml gives it http://qdrant:6333 and the model"
+echo "      nomic-embed-text (localhost would be the Open WebUI container itself)"
+echo "    - docker exec open-webui printenv VECTOR_DB QDRANT_URI RAG_EMBEDDING_MODEL"
+echo "    - With a loadout active that runs vllm-embed: Workspace → Knowledge, upload a"
+echo "      test PDF, then ask about it with # in a chat"
 echo ""
 
 # ========== RESULT ==========

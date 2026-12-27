@@ -1,19 +1,43 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Btn } from './Btn';
+import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { useServiceProgress } from '../hooks/useServiceProgress';
-import { statusColor, statusDetail, statusLabel } from '../utils/statusColor';
+import { isSwitchedOn, statusColor, statusDetail, statusLabel } from '../utils/statusColor';
 import { Toggle } from './Toggle';
 import { LiveStatus } from './LiveStatus';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
-import { getServiceUrl, ALWAYS_ON_SERVICES, BATCH_SERVICES } from '../utils/serviceRegistry';
-import { appendLines, createReplayFilter } from '../utils/logTail';
+import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES, BATCH_HINTS } from '../utils/serviceRegistry';
+import { appendLines, followLogStream } from '../utils/logTail';
 import { downloadServiceLogs } from '../utils/logDownload';
+import { errorDetail } from '../utils/apiErrors';
+import { STREAMING, useConfirmedStreamNews, useStreamAnnouncement } from '../hooks/useStreamAnnouncement';
+import { useApp } from '../context/useApp';
+import {
+  TOOLS_RESTART, isPageActionRunning, pageActionProgress, pageActionsSnapshot, subscribeServiceProgress,
+} from '../utils/serviceActions';
+import { scrollBehavior } from '../utils/motion';
 import './ServiceCard.css';
 
 const MAX_LOG_LINES = 500;
+
+// Statuses of a service whose container runs: "degraded" is a running container
+// whose probe failed, the case a restart is most often for. In a "crash_loop" a
+// recreate is how a corrected docker/.env value reaches the container.
+const RESTARTABLE = new Set(['running', 'degraded', 'crash_loop']);
+// Statuses of a container whose log stream is worth following. A stopped
+// container (or a finished batch job) answers the stream with its tail and
+// ends it at once, which would reopen it every 2 seconds. "stopping" is followed
+// too: the switch sets it at once, and the container's last lines are written
+// while it shuts down. "restarting" is not: the stream of a restarting container
+// ends at once, so the card would reopen it every 2 seconds. A "crash_loop" is
+// followed only while its container runs (it has an uptime then), as a slow
+// model load can for minutes before it dies.
+const FOLLOWABLE = new Set(['running', 'starting', 'degraded', 'stopping']);
+// It serves this page and cannot recreate itself (409 from restart-service).
+const SELF = 'loadout-manager';
 // "Max" is the backend's cap on `n` (MAX_LOG_LINES in api/services.py);
 // larger values are rejected with 400, not clamped.
 const EXPORT_OPTIONS = [
@@ -24,16 +48,32 @@ const EXPORT_OPTIONS = [
 ];
 
 function ServiceCardExpanded({ service, serviceName }) {
+  const [announcement, watch] = useStreamAnnouncement();
+  const { refreshServices } = useApp();
+  // For the stream's callback: a new poll must not reopen the stream.
+  const statusRef = useRef(service.status);
+  useEffect(() => {
+    statusRef.current = service.status;
+  }, [service.status]);
   const [logs, setLogs] = useState(null);
   const [logsError, setLogsError] = useState(null);
-  const [streaming, setStreaming] = useState(false);
+  // null until the stream first opens (or when the card does not follow one),
+  // then 'live', or 'reconnecting' while a dropped stream waits for its next attempt.
+  const [streamStatus, setStreamStatus] = useState(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(null);
   const [exportLines, setExportLines] = useState(5000);
-  const sourceRef = useRef(null);
+  // /api/services gives no image while the service has no container.
+  const hasContainer = Boolean(service.image);
+  // Follow the stream only while the container is up; the effect runs again
+  // (a fresh backfill, then the stream) when it comes back.
+  const follow = hasContainer && (FOLLOWABLE.has(service.status)
+    || (service.status === 'crash_loop' && service.uptime_seconds > 0));
 
   useEffect(() => {
     let cancelled = false;
+    let stopStream = null;
+    const news = watch(() => STREAMING.has(statusRef.current));
 
     const backfillThenStream = async () => {
       // Backfill the last 100 lines so the panel is populated immediately,
@@ -43,51 +83,57 @@ function ServiceCardExpanded({ service, serviceName }) {
       // the ones the backfill already showed are dropped by timestamp.
       let backfilled = [];
       try {
-        const response = await fetch(`/api/services/${serviceName}/logs?n=100`);
+        const response = await fetch(`/api/services/${encodeURIComponent(serviceName)}/logs?n=100`);
         if (response.ok) {
           const data = await response.json();
           backfilled = data.logs || [];
-          if (!cancelled) setLogs(appendLines([], backfilled, MAX_LOG_LINES));
+          if (!cancelled) {
+            setLogsError(null);
+            setLogs(appendLines([], backfilled, MAX_LOG_LINES));
+          }
+        } else {
+          const reason = await errorDetail(response, `HTTP ${response.status}`);
+          // Never started is a normal state, not a failure.
+          if (!cancelled) {
+            setLogsError(response.status === 404 && !hasContainer
+              ? 'No logs yet: the service has no container.'
+              : `Failed to load logs: ${reason}`);
+          }
         }
-      } catch {
-        if (!cancelled) setLogsError('Failed to load logs');
+      } catch (error) {
+        if (!cancelled) setLogsError(`Failed to load logs: ${error.message}`);
       }
 
-      if (cancelled) return;
+      // Collapsed during the first load: open no stream that nothing would close.
+      if (cancelled || !follow) return;
 
-      const isReplay = createReplayFilter(backfilled);
-      const source = new EventSource(`/api/services/${serviceName}/logs/stream?tail=100`);
-      sourceRef.current = source;
-
-      source.onopen = () => {
-        if (!cancelled) setStreaming(true);
-      };
-
-      source.onmessage = (event) => {
-        if (cancelled || isReplay(event.data)) return;
+      // A dropped stream (a restart, say) is reopened after a back-off (2s,
+      // 4s ... 30s, as in the log viewer) and the replayed tail is filtered
+      // against what is on screen. The lines already shown stay up while it
+      // reconnects. Each stream replays only the last 100 lines, so lines
+      // older than that, written during a long outage, are lost.
+      stopStream = followLogStream(serviceName, {
+        tail: 100,
+        keep: MAX_LOG_LINES,
+        shown: backfilled,
         // { seq, text } lines: each keeps its key as the window slides (#287).
-        setLogs((prev) => appendLines(prev || [], [event.data], MAX_LOG_LINES));
-      };
-
-      // The stream dies with the container. Fall back to the backfilled
-      // lines rather than surfacing an error over content we already have.
-      source.onerror = () => {
-        if (!cancelled) setStreaming(false);
-        source.close();
-        sourceRef.current = null;
-      };
+        onLine: (line) => setLogs((prev) => appendLines(prev || [], [line], MAX_LOG_LINES)),
+        onStatus: (next) => {
+          setStreamStatus(next);
+          news.onStatus(next);
+        },
+      });
     };
 
     backfillThenStream();
 
     return () => {
       cancelled = true;
-      if (sourceRef.current) {
-        sourceRef.current.close();
-        sourceRef.current = null;
-      }
+      setStreamStatus(null);
+      news.stop();
+      if (stopStream) stopStream();
     };
-  }, [serviceName]);
+  }, [serviceName, hasContainer, follow, watch]);
 
   // Pull a deeper tail than the panel shows and hand it to the browser as a
   // file. The inline view is capped at 500 lines; an export is for the cases
@@ -112,6 +158,13 @@ function ServiceCardExpanded({ service, serviceName }) {
     return `${minutes}m`;
   };
 
+  // Silent about a stream that ends because its service is being stopped or has
+  // stopped (a finished job): the line in the header says it is not followed.
+  const { news } = useConfirmedStreamNews(announcement, {
+    expected: follow && service.status !== 'stopping',
+    refresh: refreshServices,
+  });
+
   return (
     <div className="service-card-expanded">
       <div className="expanded-row">
@@ -124,15 +177,6 @@ function ServiceCardExpanded({ service, serviceName }) {
         <span className="expanded-value">{formatUptime(service.uptime_seconds)}</span>
       </div>
 
-      <div className="expanded-row">
-        <span className="expanded-label">CPU:</span>
-        <span className="expanded-value">
-          {/* GET /api/services sends no CPU figure: say so rather than show 0.0% */}
-          {service.cpu_pct == null ? '—' : `${service.cpu_pct.toFixed(1)}%`}
-          {service.mem_gb && ` · Memory: ${service.mem_gb.toFixed(1)} GB`}
-        </span>
-      </div>
-
       {service.log_only_reason && (
         <div className="expanded-row">
           <span className="expanded-label">Start/stop:</span>
@@ -143,7 +187,15 @@ function ServiceCardExpanded({ service, serviceName }) {
       <div className="expanded-logs">
         <div className="expanded-logs-header">
           Recent logs:
-          {streaming && <span className="logs-live">● live</span>}
+          {streamStatus === 'live' && <span className="logs-live">● live</span>}
+          {streamStatus === 'reconnecting' && (
+            <span className="logs-reconnecting">disconnected, reconnecting…</span>
+          )}
+          {hasContainer && !follow && (
+            <span className="logs-paused">
+              not following: {statusLabel(service.status).toLowerCase()}
+            </span>
+          )}
           <span className="logs-export-group">
             <select
               className="logs-export-select"
@@ -156,20 +208,19 @@ function ServiceCardExpanded({ service, serviceName }) {
                 <option key={o.value} value={o.value}>{o.label}</option>
               ))}
             </select>
-            <button
+            <BusyButton
               className="logs-export"
               onClick={handleExport}
-              disabled={exporting}
+              busy={exporting}
               title="Download the last N log lines as a .log file"
             >
               {exporting ? 'Exporting…' : 'Export'}
-            </button>
+            </BusyButton>
           </span>
         </div>
         {exportError && <div className="logs-error" role="alert">{exportError}</div>}
-        {logsError ? (
-          <div className="logs-error">{logsError}</div>
-        ) : logs && logs.length > 0 ? (
+        {/* Lines the stream brought are shown even when the first request failed. */}
+        {logs && logs.length > 0 ? (
           <div className="logs-content">
             {logs.map((line) => (
               <div key={line.seq} className="log-line">
@@ -177,9 +228,15 @@ function ServiceCardExpanded({ service, serviceName }) {
               </div>
             ))}
           </div>
+        ) : logsError ? (
+          <div className="logs-error">{logsError}</div>
         ) : (
-          <div className="logs-empty">No logs available</div>
+          // `logs` is null until the first answer.
+          <div className="logs-empty">{logs ? 'No logs available' : 'Loading logs…'}</div>
         )}
+        {/* Not the header: the export controls are in it. */}
+        {/* Named: several cards can be open. */}
+        <LiveStatus className="visually-hidden">{news && `${serviceName}: ${news}`}</LiveStatus>
       </div>
     </div>
   );
@@ -189,8 +246,9 @@ function ServiceCardInner({
   serviceName,
   service,
   onToggleService,
-  isManaged,
+  onRestartService,
   pending,
+  switching,
 }) {
   // Opened from a Dashboard tile (#/tools?focus=<name>): this card starts
   // expanded and is scrolled into view. Under the HashRouter the query is part
@@ -211,13 +269,34 @@ function ServiceCardInner({
   const isAlwaysOn = ALWAYS_ON_SERVICES.has(serviceName);
   const isBatch = BATCH_SERVICES.has(serviceName);
   // Opted out on this host (DISABLED_SERVICES): no start, but stop while it runs.
-  const startRefused = Boolean(service.disabled_reason) && service.status !== 'running';
+  const switchedOn = isSwitchedOn(service.status);
+  const startRefused = Boolean(service.disabled_reason) && !switchedOn;
+  // Off on purpose (container not in use): shown gray, without an Open button.
+  const optedOut = isOptedOut(service);
   // Shown as text on the card: a disabled toggle takes no focus and a title is mouse only.
   const reasonId = service.disabled_reason ? `svc-${serviceName}-opted-out` : undefined;
-  const managedId = isManaged ? `svc-${serviceName}-managed` : undefined;
+  // The active loadout's profile includes this service (GET /api/services,
+  // #705). Said on the card only: start, stop and restart are gated as for any
+  // other service (a GPU service is refused outside its loadout by the server).
+  const loadout = service.managed_by_loadout || null;
+  const loadoutId = loadout ? `svc-${serviceName}-loadout` : undefined;
+  // A restart is kept outside the card (utils/serviceActions.js), so it is still
+  // busy, with its latest line, after the card or the page is remounted.
+  const actions = useSyncExternalStore(subscribeServiceProgress, pageActionsSnapshot);
+  const restarting = isPageActionRunning(actions, TOOLS_RESTART, serviceName);
+  const restartLine = pageActionProgress(actions, TOOLS_RESTART, serviceName);
+  // POST /api/operations/restart-service recreates the container. Offered where
+  // the switch is (not system, batch or log-only services), and only for one
+  // that runs and that the server would restart: never a GPU service (the
+  // loadout owns it), an opted-out one, or loadout-manager itself.
+  const container = service.container || serviceName;
+  const restartable = Boolean(onRestartService) && !isAlwaysOn && !isBatch && !service.log_only_reason
+    && !service.disabled_reason && !service.gpu && !(service.gpus?.length > 0)
+    && container !== SELF && serviceName !== SELF;
+  const showRestart = restartable && (restarting || RESTARTABLE.has(service.status));
 
   useEffect(() => {
-    if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    if (focused) cardRef.current?.scrollIntoView?.({ block: 'center', behavior: scrollBehavior() });
   }, [focused]);
 
   const handleToggle = async (checked) => {
@@ -247,6 +326,24 @@ function ServiceCardInner({
     if (document.activeElement !== e.target) setHoldFocus(false);
   };
 
+  const handleRestart = async () => {
+    // aria-disabled while it runs, so the button keeps focus: ignore the click.
+    if (restarting) return;
+    if (!(await confirm({
+      title: `Restart ${serviceName}?`,
+      // restart-service never recreates a database (db_gate): `docker restart` only.
+      message: service.database
+        ? 'It holds a database, so its container is restarted as it is, not recreated: a new image or '
+          + 'docker/.env value is not applied. Anything using it is cut off until it is back.'
+        : 'Its container is recreated, so a new image or docker/.env value is applied. Anything using '
+          + 'it is cut off until it is back.',
+      confirmLabel: 'Restart',
+    }))) {
+      return;
+    }
+    await onRestartService(serviceName, container);
+  };
+
   const handleOpen = () => {
     const url = getServiceUrl(serviceName);
     if (url) window.open(url, '_blank');
@@ -254,12 +351,12 @@ function ServiceCardInner({
 
   return (
     <div
-      className={`service-card ${expanded ? 'expanded' : ''} ${isManaged ? 'managed' : ''}`}
+      className={`service-card ${expanded ? 'expanded' : ''}`}
       id={`svc-${serviceName}`}
       ref={cardRef}
     >
       <div className="service-card-row">
-        <DotStatus status={service.status} />
+        <DotStatus status={optedOut ? 'gray' : service.status} />
 
         <span className="service-name">{serviceName}</span>
 
@@ -277,17 +374,19 @@ function ServiceCardInner({
           </div>
         )}
 
-        <Tag variant={statusColor(service.status)}>
+        {/* Off on purpose, not down (the OPTED OUT badge says why): gray, whatever the container's state. */}
+        <Tag variant={optedOut ? 'gray' : statusColor(service.status)}>
           {statusLabel(service.status)}
         </Tag>
 
-        {statusDetail(service) && (
+        {!optedOut && statusDetail(service) && (
           <span className="service-status-detail" title={statusDetail(service)}>
             {statusDetail(service)}
           </span>
         )}
 
-        {getServiceUrl(serviceName) && (
+        {/* Nothing serves an opted-out app: its Caddy route answers 502 after the login. */}
+        {getServiceUrl(serviceName) && !optedOut && (
           <Btn variant="gray" size="sm" onClick={handleOpen}>
             Open ↗
           </Btn>
@@ -303,7 +402,7 @@ function ServiceCardInner({
         ) : isBatch ? (
           <span
             className="service-badge-batch"
-            title="Batch training job — launch from the Training page, not via toggle"
+            title={BATCH_HINTS[serviceName]}
           >
             BATCH
           </span>
@@ -318,16 +417,32 @@ function ServiceCardInner({
                 OPTED OUT
               </span>
             )}
+            {showRestart && (
+              <Btn
+                variant="gray"
+                size="sm"
+                onClick={handleRestart}
+                // Not `disabled` while it runs: the dialog has just given focus back
+                // to this button, and a disabled one drops it to <body>.
+                disabled={Boolean(switching) && !restarting}
+                aria-disabled={restarting || undefined}
+                aria-busy={restarting || undefined}
+                aria-label={restarting ? `Restarting ${serviceName}` : `Restart ${serviceName}`}
+                title={switching ? 'A loadout switch is running: restart once it is done' : undefined}
+              >
+                {restarting ? 'Restarting…' : 'Restart'}
+              </Btn>
+            )}
             <Toggle
-              checked={service.status === 'running'}
-              disabled={isManaged || toggling || startRefused}
+              checked={switchedOn}
+              disabled={toggling || restarting || startRefused}
               keepFocus={toggling || holdFocus}
               busy={toggling}
               onChange={handleToggle}
               onFocus={handleToggleFocus}
               onBlur={handleToggleBlur}
               aria-label={`${serviceName} running`}
-              aria-describedby={[reasonId, managedId].filter(Boolean).join(' ') || undefined}
+              aria-describedby={[reasonId, loadoutId].filter(Boolean).join(' ') || undefined}
             />
           </>
         )}
@@ -337,12 +452,16 @@ function ServiceCardInner({
           onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
           aria-label={`${serviceName} details`}
+          // Where the focus goes after a link to this card (RouteFocus.jsx).
+          data-route-target={focused || undefined}
         >
           {expanded ? '▾' : '▸'}
         </button>
       </div>
 
-      <LiveStatus className="service-reason">{waitingFor}</LiveStatus>
+      <LiveStatus className="service-reason">
+        {waitingFor || restartLine || (restarting ? `Restarting ${serviceName}…` : null)}
+      </LiveStatus>
 
       {service.disabled_reason && (
         <div className="service-reason" id={reasonId}>
@@ -350,9 +469,9 @@ function ServiceCardInner({
         </div>
       )}
 
-      {isManaged && (
-        <div className="service-reason" id={managedId}>
-          Managed by loadout {service.managed_by_loadout}. Switch loadout to change.
+      {loadout && (
+        <div className="service-reason service-loadout" id={loadoutId}>
+          Part of loadout {loadout}
         </div>
       )}
 

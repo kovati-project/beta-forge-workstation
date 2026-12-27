@@ -1,0 +1,1 @@
+- Changelog entries are now one file per pull request in `changelog.d/`, so pull requests no longer conflict in `CHANGELOG.md`; `scripts/release.sh changelog` joins them at release time, and `release.sh tag` and the release workflow refuse while any are left.

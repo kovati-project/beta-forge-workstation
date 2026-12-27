@@ -128,14 +128,29 @@ def test_default_range_is_one_hour(prom):
 
 def test_metrics_are_reshaped_with_units_and_thresholds(prom):
     m = prom.client.get("/api/metrics/gpu/history?range=1h").json()["metrics"]
-    assert m["vram_used"]["unit"] == "GB"
-    assert m["vram_used"]["series"]["0"][0][1] == 2.0           # 2048 MiB -> 2 GB
+    assert m["vram_used"]["unit"] == "GiB"
+    assert m["vram_used"]["series"]["0"][0][1] == 2.0           # 2048 MiB -> 2 GiB
     assert m["utilization"]["series"]["3"][0][1] == 53.0       # string values become numbers
     assert m["temperature"]["series"]["1"][0][1] == 61.0
     assert m["power"]["unit"] == "W" and m["power"]["series"]["2"][0][1] == 122.0
     assert [t["value"] for t in m["temperature"]["thresholds"]] == [83, 90]
     assert [t["value"] for t in m["power"]["thresholds"]] == [230]
     assert m["utilization"]["thresholds"] == [] and m["vram_used"]["thresholds"] == []
+
+
+@pytest.mark.parametrize("limits,line", [
+    ([300, 300, 300, 300], [300]),          # another card
+    ([230, 300, 230, 300], []),             # mixed: no line is right for all
+    ([300, 300, None, 300], []),            # one card reports none
+    ([300, 300], []),                       # a charted GPU NVML does not list
+    ([], []),                               # NVML lists nothing
+])
+def test_power_line_is_the_limit_the_charted_gpus_report(prom, lm, limits, line):
+    lm.nvml.devices = [{"total_gb": 24.0, "free_gb": 24.0, "limit_w": w or 0} for w in limits]
+    power = prom.client.get("/api/metrics/gpu/history").json()["metrics"]["power"]
+    assert [t["value"] for t in power["thresholds"]] == line
+    assert [t["label"] for t in power["thresholds"]] == [f"Power limit {w} W" for w in line]
+    assert sorted(power["series"]) == ["0", "1", "2", "3"]      # the data stays
 
 
 def test_only_allow_listed_queries_reach_prometheus(prom):
@@ -185,6 +200,13 @@ def test_series_with_unexpected_labels_are_ignored_and_bounded(prom):
     assert temp["0"][0][1] == 60.0                                    # first one wins
     assert len(temp) <= 4                                             # one colour each
     assert list(temp)[:4] == ["0", "1", "2", "3"]                     # numeric order
+
+
+def test_gpu_label_with_a_trailing_newline_is_not_an_index():
+    # MAX_SERIES would hide an extra series in a response, so check the label filter.
+    from api import metrics_history as history_mod
+    assert history_mod._series_key({"gpu": "0"}, "gpu") == "0"
+    assert history_mod._series_key({"gpu": "0\n"}, "gpu") is None
 
 
 def test_queries_aggregate_away_labels_that_change_when_dcgm_is_recreated(prom):
@@ -375,9 +397,9 @@ def test_system_metrics_carry_per_core_load(lm, monkeypatch):
 
 
 def test_system_metrics_sample_cpu_without_blocking(lm, monkeypatch):
-    # interval=None is what keeps the async handler off a 200 ms sleep; the
-    # counters were primed at import, so the first request still gets a real
-    # value.
+    # interval=None is what keeps the async handler off a blocking sleep; the
+    # first request starts its own sample and awaits it, so it still gets a
+    # real value (test_cpu_load_shared.py).
     from api import metrics
     intervals = []
 
@@ -387,6 +409,6 @@ def test_system_metrics_sample_cpu_without_blocking(lm, monkeypatch):
 
     monkeypatch.setattr(metrics.psutil, "cpu_percent", fake_cpu_percent)
     body = lm.client.get("/api/metrics/system").json()
-    assert intervals == [None]                     # sampled once, never with a blocking interval
+    assert intervals == [None, None]               # start and end of one sample, neither blocking
     assert body["cpu_cores"] == [10.0, 30.0, 50.0, 90.0]
     assert body["cpu_load_pct"] == 45.0

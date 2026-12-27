@@ -12,7 +12,6 @@ import re
 import threading
 
 import pytest
-from fastapi.testclient import TestClient
 
 from test_api_access import CADDY_IP, LAN_IP, _client, _make_key, access, enforce  # noqa: F401
 
@@ -89,24 +88,21 @@ def test_allowlist_does_not_leak_to_siblings(access):
     assert p("DELETE", "/api/alerts/webhook/x")
 
 
-def test_static_files_open_only_when_they_exist(access, tmp_path):
+def test_static_files_open_only_when_they_exist(access, tmp_path, monkeypatch):
     static = tmp_path / "static"
     (static / "assets").mkdir(parents=True)
     (static / "index.html").write_text("<html>")
     (static / "assets" / "app.js").write_text("x")
     (tmp_path / "secret.txt").write_text("nope")
-    access.STATIC_DIR = static
-    try:
-        p = access.is_protected
-        assert not p("GET", "/") and not p("GET", "/index.html")
-        assert not p("GET", "/assets/app.js") and not p("HEAD", "/assets/app.js")
-        assert p("GET", "/assets/missing.js")          # not a file: default-deny
-        assert p("GET", "/assets/../../secret.txt")    # traversal
-        assert p("GET", "/assets")                     # directory
-        assert p("POST", "/assets/app.js")             # only reads
-        assert p("GET", "/api/anything")
-    finally:
-        access.STATIC_DIR = None
+    monkeypatch.setattr(access, "STATIC_DIR", static)
+    p = access.is_protected
+    assert not p("GET", "/") and not p("GET", "/index.html")
+    assert not p("GET", "/assets/app.js") and not p("HEAD", "/assets/app.js")
+    assert p("GET", "/assets/missing.js")          # not a file: default-deny
+    assert p("GET", "/assets/../../secret.txt")    # traversal
+    assert p("GET", "/assets")                     # directory
+    assert p("POST", "/assets/app.js")             # only reads
+    assert p("GET", "/api/anything")
 
 
 # ── /ws ──────────────────────────────────────────────────────────────────────
@@ -264,7 +260,7 @@ ADMIN_ONLY = [
     # saved configs (#249): which model the assistant uses, and its keys
     ("POST", "/api/assistant/configs"), ("PUT", "/api/assistant/configs/x"),
     ("DELETE", "/api/assistant/configs/x"), ("POST", "/api/assistant/configs/x/activate"),
-    ("POST", "/api/assistant/configs/x/test"),
+    ("POST", "/api/assistant/configs/x/test"), ("POST", "/api/assistant/configs/test"),
 ]
 
 

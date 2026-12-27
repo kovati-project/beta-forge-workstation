@@ -184,10 +184,11 @@ def test_converse_reply_is_translated_to_a_canonical_message(lm):
         p.from_converse({"output": {}})
 
 
-def test_a_tool_call_without_an_id_gets_one(lm):
+def test_a_tool_call_without_an_id_is_left_for_the_tool_loop_to_name(lm):
+    # test_assistant_input_shapes.py: the ids it gets there differ from step to step
     p = lm.main.assistant_api.providers
     msg = p.from_anthropic({"content": [{"type": "tool_use", "name": "get_status", "input": {}}]})
-    assert msg["tool_calls"][0]["id"] == "call_0"
+    assert msg["tool_calls"][0]["id"] is None
 
 
 # ── Bedrock endpoint: derived from a validated region, never a URL ───────────
@@ -597,6 +598,59 @@ def test_test_of_an_unsaved_form_does_not_save_it(lm, http):
     assert lm.client.get("/api/assistant/config").json()["provider"] == "openai"
 
 
+OPENAI_KEY = "sk-lan-test-0123456789"
+LAN = {"provider": "openai", "base_url": "http://10.0.0.5:8000/v1", "model": "m", "api_key": OPENAI_KEY}
+
+
+def _sent(requests):
+    return "".join(json.dumps(dict(r.headers)) for r in requests)
+
+
+@pytest.mark.parametrize("active", [LAN, CLAUDE, BEDROCK], ids=["openai", "anthropic", "bedrock"])
+def test_test_of_a_new_config_does_not_use_the_active_configs_key(lm, http, active):
+    _create(lm, "keyed", activate=True, **active)
+    form = {k: v for k, v in active.items() if k != "api_key"}        # same endpoint, key left empty
+    if active["provider"] != "bedrock":                  # bedrock sends nothing without a key
+        http.script.append(httpx.Response(401, json={"error": {"message": "no key"}}))
+    r = lm.client.post("/api/assistant/configs/test", json=form)
+    assert r.status_code == 200 and r.json()["ok"] is False, r.text
+    assert active["api_key"] not in _sent(http.requests)
+    assert len(http.requests) == (0 if active["provider"] == "bedrock" else 1)
+    _create(lm, "copy", **form)                          # and Create stores what was tested
+    assert _store(lm)["configs"]["copy"]["api_key"] == ""
+
+
+def test_test_of_a_new_config_uses_the_typed_key_and_saves_nothing(lm, http):
+    http.script.append(httpx.Response(200, json={"data": [{"id": "m"}]}))
+    r = lm.client.post("/api/assistant/configs/test",            # the body Create takes
+                       json={**LAN, "name": "lan", "activate": True})
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    assert http.requests[0].headers["authorization"] == f"Bearer {OPENAI_KEY}"
+    assert OPENAI_KEY not in r.text
+    assert not lm.main.assistant_api.CONFIG_PATH.exists()
+
+
+def test_test_of_a_new_config_validates_like_create(lm, http):
+    for body in ({"provider": "anthropic", "base_url": "http://169.254.169.254"},
+                 {"base_url": "http://***@10.0.0.5:8000/v1"},
+                 {"provider": "bedrock"},
+                 {"region": "us-east-1"}):
+        tried = lm.client.post("/api/assistant/configs/test", json=body)
+        made = lm.client.post("/api/assistant/configs", json={"name": "x", **body})
+        assert tried.status_code == made.status_code == 422, body
+        assert tried.json() == made.json()
+    assert http.requests == []
+
+
+def test_a_saved_config_named_test_is_still_reachable(lm, http):
+    _create(lm, "test", **CLAUDE)
+    assert lm.client.put("/api/assistant/configs/test", json={"model": "m2"}).status_code == 200
+    http.script.append(httpx.Response(200, json={"data": []}))
+    assert lm.client.post("/api/assistant/configs/test/test", json={}).json()["ok"] is True
+    assert http.requests[0].headers["x-api-key"] == ANTHROPIC_KEY          # its own key
+    assert lm.client.delete("/api/assistant/configs/test").status_code == 200
+
+
 def test_test_and_save_share_the_url_target_rules(lm, http):
     for url in ("http://169.254.169.254", "https://metadata.google.internal", "http://[fe80::1]"):
         r = lm.client.post("/api/assistant/test", json={"provider": "anthropic", "base_url": url})
@@ -773,7 +827,8 @@ def test_migration_ignores_unknown_legacy_fields_and_survives_a_corrupt_file(lm)
     path.write_text(json.dumps({"base_url": "http://localhost:8002/v1", "junk": 1}))
     assert "junk" not in _store_after_get(lm)["configs"]["default"]
     path.write_text("{not json")
-    assert lm.client.get("/api/assistant/config").json()["base_url"] == "http://vllm-4gpu:8000/v1"
+    assert lm.client.get("/api/assistant/config").status_code == 503
+    assert path.read_text() == "{not json"      # never saved over
 
 
 def _store_after_get(lm):
@@ -985,3 +1040,199 @@ def test_a_text_reply_cut_by_max_tokens_is_still_returned(lm, http):
     http.script.append(httpx.Response(200, json={"content": [_text("Part of an answ")],
                                                  "stop_reason": "max_tokens"}))
     assert _chat(lm).json()["reply"] == "Part of an answ"
+
+
+# ── unpaired surrogates in what a model server sends ─────────────────────────
+# JSON may escape half a surrogate pair ("\ud800"), which no UTF-8 answer or
+# request can carry.
+
+# Valid text that must arrive as it was sent: accents, CJK, and characters
+# outside the BMP (a surrogate pair on the wire).
+UNICODE = "\u00e9 \u6f22 \U0001F600 \ufffd \ud7ff\ue000"
+
+
+def _wire(body, status=200):
+    """A reply with every non-ASCII character escaped, as a server may send it.
+    (httpx.Response(json=...) cannot encode a lone surrogate.)"""
+    return httpx.Response(status, content=json.dumps(body).encode(),
+                          headers={"content-type": "application/json"})
+
+
+def _openai_wire(content, calls=None):
+    message = {"role": "assistant", "content": content}
+    if calls:
+        message["tool_calls"] = [{"id": i, "type": "function",
+                                  "function": {"name": n, "arguments": a}} for i, n, a in calls]
+    return _wire({"choices": [{"message": message}]})
+
+
+def _anthropic_wire(content, calls=None):
+    blocks = [_text(content)] if content else []
+    blocks += [_tool_use(n, json.loads(a), i) for i, n, a in calls or []]
+    return _wire({"content": blocks, "stop_reason": "end_turn"})
+
+
+def _converse_wire(content, calls=None):
+    blocks = [{"text": content}] if content else []
+    blocks += [{"toolUse": {"toolUseId": i, "name": n, "input": json.loads(a)}}
+               for i, n, a in calls or []]
+    return _wire({"output": {"message": {"role": "assistant", "content": blocks}},
+                  "stopReason": "end_turn"})
+
+
+def _use(lm, provider):
+    if provider == "openai":
+        _put(lm, model="local-model")
+    else:
+        _create(lm, provider, activate=True, **(CLAUDE if provider == "anthropic" else BEDROCK))
+    return {"openai": _openai_wire, "anthropic": _anthropic_wire,
+            "bedrock": _converse_wire}[provider]
+
+
+WIRE_PROVIDERS = ["openai", "anthropic", "bedrock"]
+
+
+@pytest.mark.parametrize("provider", WIRE_PROVIDERS)
+def test_a_lone_surrogate_in_the_reply_text_is_replaced(lm, http, provider):
+    wire = _use(lm, provider)
+    http.script.append(wire(f"a\ud800b\udfffc {UNICODE}"))
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == f"a\ufffdb\ufffdc {UNICODE}"
+
+
+@pytest.mark.parametrize("provider", WIRE_PROVIDERS)
+def test_a_lone_surrogate_in_a_tool_turn_does_not_fail_the_other_calls(lm, http, provider):
+    wire = _use(lm, provider)
+    spec = {**PAIR_B, "description": UNICODE}
+    http.script += [
+        wire("Working \ud800", [("good", "create_loadout", json.dumps(spec)),
+                                ("id\udc00", "get\ud800_status", "{}")]),
+        wire(f"Done. {UNICODE}")]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["reply"] == f"Done. {UNICODE}"
+    good, bad = body["actions"]
+    assert good["ok"] and good["args"] == spec
+    assert bad["tool"] == "get\ufffd_status" and not bad["ok"]
+    assert bad["result"] == {"error": "Unknown tool 'get\ufffd_status'"}
+    # what went back to the model server
+    sent = json.dumps(_body(http.requests[1]), ensure_ascii=False)
+    sent.encode()
+    assert "Working \ufffd" in sent and "id\ufffd" in sent and "get\ufffd_status" in sent
+
+
+def test_a_lone_surrogate_in_tool_args_still_fails_only_that_call(lm, http):
+    """Arguments are not patched up: the model is told instead (#806)."""
+    wire = _use(lm, "openai")
+    http.script += [wire("", [("c1", "create_loadout",
+                               json.dumps({**PAIR_B, "description": "\ud800"},
+                                          ensure_ascii=False))]),
+                    wire("Done.")]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    [action] = r.json()["actions"]
+    assert not action["ok"] and "unpaired surrogate" in action["result"]["error"]
+    assert "solo-pair-b" not in lm.main.load_profiles()
+
+
+@pytest.mark.parametrize("provider", WIRE_PROVIDERS)
+def test_a_lone_surrogate_in_an_upstream_error_is_replaced(lm, http, provider):
+    _use(lm, provider)
+    body = {"error": {"message": f"bad \ud800 request {UNICODE}"}}
+    http.script.append(_wire(body, status=400))
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    assert "HTTP 400" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("cfg", [{"provider": "openai"}, CLAUDE], ids=["openai", "anthropic"])
+def test_a_lone_surrogate_in_a_model_id_is_replaced(lm, http, cfg):
+    _create(lm, "other", activate=True, **{**cfg, "model": ""})
+    models = _wire({"data": [{"id": f"m\ud800 {UNICODE}"}]})
+    reply = _anthropic_wire("Hi") if cfg["provider"] == "anthropic" else _openai_wire("Hi")
+    http.script += [models, reply, models]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["model"] == f"m\ufffd {UNICODE}"
+    r = lm.client.post("/api/assistant/test")
+    assert r.status_code == 200, r.text
+    assert r.json()["models"] == [f"m\ufffd {UNICODE}"]
+
+
+def test_a_lone_surrogate_in_a_discovered_model_id_is_replaced(lm, http):
+    http.script += [_wire({"data": [{"id": "m\ud800"}]})] * (
+        sum(n != "vllm-embed" for n in lm.main.assistant_api.VLLM_URLS))
+    r = lm.client.get("/api/assistant/discover")
+    assert r.status_code == 200, r.text
+    assert {m for s in r.json()["servers"] for m in s["models"]} == {"m\ufffd"}
+
+
+# ── reply parts of the wrong shape ───────────────────────────────────────────
+
+NOT_TEXT = [7, 1.5, True, ["hello"], {"text": "hello"}]
+NOT_TEXT_IDS = ["int", "float", "bool", "list", "object"]
+
+
+def _block(provider, text):
+    return _text(text) if provider == "anthropic" else {"text": text}
+
+
+def _reply(provider, *blocks):
+    return (_anthropic_reply if provider == "anthropic" else _converse_reply)(*blocks)
+
+
+@pytest.mark.parametrize("text", NOT_TEXT, ids=NOT_TEXT_IDS)
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
+def test_an_answer_with_text_that_is_not_a_string_is_502(lm, http, provider, text):
+    _use(lm, provider)
+    # Beside good text too: the rest would pass for the whole answer.
+    http.script.append(_reply(provider, _block(provider, "Part."), _block(provider, text)))
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    assert "content that is not text" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("text", NOT_TEXT, ids=NOT_TEXT_IDS)
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
+def test_text_that_is_not_a_string_is_left_out_of_a_tool_turn(lm, http, provider, text):
+    _use(lm, provider)
+    tool = (_tool_use("get_status", {}) if provider == "anthropic" else
+            {"toolUse": {"toolUseId": "toolu_1", "name": "get_status", "input": {}}})
+    http.script += [_reply(provider, _block(provider, text), _block(provider, "Looking."), tool),
+                    _reply(provider, _block(provider, "Done."))]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == "Done."
+    turn = _body(http.requests[1])["messages"][1]["content"]
+    assert [b["text"] for b in turn if "text" in b] == ["Looking."]
+    assert len(turn) == 2       # the text and the call
+
+
+@pytest.mark.parametrize("text", [None, "", 0, False, [], {}],
+                         ids=["null", "empty", "zero", "false", "empty-list", "empty-object"])
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
+def test_an_empty_text_of_any_shape_is_no_reply(lm, http, provider, text):
+    _use(lm, provider)
+    http.script.append(_reply(provider, _block(provider, text)))
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == "(no reply)"
+
+
+@pytest.mark.parametrize("body", [
+    {"output": "hello"}, {"output": ["hello"]}, {"output": 7}, {"output": True},
+    {"output": {"message": "hello"}}, {"output": {"message": ["hello"]}},
+    {"output": {"message": 7}}],
+    ids=["output-string", "output-list", "output-number", "output-bool",
+         "message-string", "message-list", "message-number"])
+def test_a_converse_output_that_is_not_an_object_is_502(lm, http, body):
+    _use(lm, "bedrock")
+    http.script += [httpx.Response(200, json=body)] * 2
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    assert "converse returned an unexpected body" in r.json()["detail"]["message"]
+    r = lm.client.post("/api/assistant/test")
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is False and "unexpected body" in r.json()["error"]

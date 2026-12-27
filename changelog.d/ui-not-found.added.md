@@ -1,0 +1,1 @@
+- The UI now says that a page was not found, and links to the Dashboard, when an address matches no page.

@@ -29,7 +29,8 @@ loadout_service_degraded on /metrics. On /metrics an idle whisper counts as
 healthy only once this container start's load check has finished (or a
 transcription worked). Until then there is no series, unless it was degraded:
 that stands, also across a restart. A whisper that does not answer /api/ps is
-degraded for as long as it does not answer, and no longer:
+degraded for as long as it does not answer, and no longer; an answer that is not
+a list of models does not end it:
 
 * requests that fail: from STARTUP_GRACE_SECONDS after the container started,
   or after it last answered, whichever comes first. So a crash loop that never
@@ -74,6 +75,8 @@ from . import service_locks
 from . import services as services_api
 from . import voice
 from .activity import log_event
+from .envfile import EnvPendingError
+from .log_limit import warn_occasionally
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +120,8 @@ _PER_START: Dict = {"load_tried": None, "leak_since": None, "held_back": None,
 # degraded: the last verdict on the model, None while unknown (only a 1 is kept
 # for a new start). silent_since: since when /api/ps has not answered;
 # unreachable: that silence counts as degraded. hang_logged, slow_logged: the
-# silence / the slow load check was logged.
+# silence / the slow load check was logged. A malformed answer ends the silence
+# but leaves unreachable set.
 _CARRIED: Dict = {"degraded": None, "silent_since": None, "unreachable": False,
                   "hang_logged": False, "slow_logged": False}
 # started: State.StartedAt of the container _PER_START is about. server: the last
@@ -201,7 +205,9 @@ async def _models():
 def _leak_threshold() -> float:
     try:
         return float(api_access._setting("LOADOUT_WHISPER_LEAK_GB", str(DEFAULT_LEAK_GB)))
-    except ValueError:
+    except ValueError:      # the name only: the value may be anything
+        warn_occasionally(logger, "LOADOUT_WHISPER_LEAK_GB cannot be read as a number; using %s",
+                          DEFAULT_LEAK_GB)
         return DEFAULT_LEAK_GB
 
 
@@ -342,7 +348,9 @@ def _listen(ps, uptime: float) -> None:
     when it answered, else voice._models_loaded's verdict."""
     timed_out = ps == voice.PS_TIMED_OUT
     if not timed_out and (ps is None or ps[0] is None):  # it answered
-        _seen.update(silent_since=None, unreachable=False, hang_logged=False)
+        _seen.update(silent_since=None, hang_logged=False)
+        if ps != voice.PS_INVALID:  # a malformed answer is no recovery
+            _seen["unreachable"] = False
         return
     if _seen["silent_since"] is None:
         _seen["silent_since"] = _now()
@@ -453,6 +461,12 @@ async def _restart_to_free_memory() -> None:
         if busy:
             _held_back(busy)
             return
+        try:
+            # a Docker SDK restart, so no command is refused for it
+            secrets_api.refuse_if_env_pending()
+        except EnvPendingError:
+            _held_back("a write of docker/.env did not finish")
+            return
         if voice.probe_age() is not None or voice.proven():
             return
         if getattr(container, "status", None) != "running" or _started(container) != _seen["started"]:
@@ -466,7 +480,9 @@ async def _restart_to_free_memory() -> None:
         else:
             logger.warning("Restarting whisper to free GPU memory left by a failed model load")
             log_event("service", "whisper restarted to free GPU memory left by a failed model load")
-        await asyncio.to_thread(container.restart, timeout=10)
+        # restart(), unlike stop(), always sends a timeout: docker's 10 s if unset
+        grace = services_api.stop_grace(container)
+        await asyncio.to_thread(container.restart, timeout=10 if grace is None else grace)
     except Exception:
         logger.exception("whisper watch: restart failed")
     finally:

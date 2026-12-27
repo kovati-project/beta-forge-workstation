@@ -1,6 +1,8 @@
 # Phase 08 — Agentic Workflows & MCP
 [← Training Pipeline](07-training-pipeline.md) | [Next: Storage & RAG →](09-storage-rag.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. Ollama is gone, and the compose file, MCP images and passwords below no longer match the repository. Use [`docker/compose.agentic.yml`](../../docker/compose.agentic.yml), [`scripts/deploy-phase08.sh`](../../scripts/deploy-phase08.sh), [plan/deployment/phase08-agentic-mcp.md](../deployment/phase08-agentic-mcp.md) and [docs/runbooks/mcp-client-access.md](../../docs/runbooks/mcp-client-access.md).
+
 ---
 
 ## Objective

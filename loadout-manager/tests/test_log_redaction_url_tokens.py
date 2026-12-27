@@ -3,9 +3,9 @@ Credentials written into a URL without a `user:password` pair, or as a signature
 in its query, are blanked like URL passwords (#480 follow-up).
 """
 
-import time
 
 import pytest
+from linear_time import SHRINK, assert_linear, built
 
 TOKEN = "tok-Xr55-unlisted"
 
@@ -82,16 +82,14 @@ def test_ordinary_text_is_unchanged(secrets_api, text):
     assert secrets_api.redact(text) == text
 
 
-@pytest.mark.parametrize("text", [
-    "http://" + "a" * 80_000, "://" * 30_000, "http://" + "a@" * 40_000,
-    "?" * 80_000, "?x-amz-" * 10_000, "http://" + "a:" * 40_000 + "@",
+@pytest.mark.parametrize("parts", [
+    ("http://", ("a", 80_000)), (("://", 30_000),), ("http://", ("a@", 40_000)),
+    (("?", 80_000),), (("?x-amz-", 10_000),), ("http://", ("a:", 40_000), "@"),
     # 200k characters around an "@" in the user name
-    "http://" + "a@" * 100_000, "http://" + "a@" * 50_000 + ":" + "b@" * 50_000,
-    "http://a@b:" * 20_000, "http://" + "a@b:/" * 40_000,
-    "http://a@[" + ":" * 200_000, "http://a@b:" + "1" * 200_000 + "@",
-    "http://a@" + "b" * 200_000 + ":c/d@",
+    ("http://", ("a@", 100_000)), ("http://", ("a@", 50_000), ":", ("b@", 50_000)),
+    (("http://a@b:", 20_000),), ("http://", ("a@b:/", 40_000)),
+    ("http://a@[", (":", 200_000)), ("http://a@b:", ("1", 200_000), "@"),
+    ("http://a@", ("b", 200_000), ":c/d@"),
 ])
-def test_time_is_linear_in_the_text(secrets_api, text):
-    start = time.monotonic()
-    secrets_api.redact(text)
-    assert time.monotonic() - start < 2
+def test_time_is_linear_in_the_text(secrets_api, parts):
+    assert_linear(secrets_api.redact, built(parts), built(parts, SHRINK))

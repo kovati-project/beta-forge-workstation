@@ -1,10 +1,33 @@
 # TASK-090 — Validate Whisper STT API returns correct transcriptions
 
+**Re-checked 2026-12-25 against main at `eb62b903`, from code only.** No host, docker or GPU
+was touched. "Fixed" means fixed in code (and covered by tests where named), not validated on
+the workstation. The current status is in the next section; everything from "Original findings"
+on is kept as history.
+
+## Current status (2026-12-25)
+
+| Item | Status | Fixed by | Code on main |
+|------|--------|----------|--------------|
+| "Model mismatch": `/v1/models` lists `faster-whisper-small` | Fixed (was a misreading) | #106 (`c290abb3`) | `/v1/models` lists Hugging Face models, not the loaded one. `GET /api/voice/models` reads `/api/ps` (`loadout-manager/api/voice.py` 232-243) |
+| Settings ignored: `WHISPER_MODEL`, `WHISPER_INFERENCE_DEVICE`, `WHISPER_COMPUTE_TYPE` and unsupported variables | Fixed | #106 (`c290abb3`) | `docker/compose.inference.yml` 527 (`WHISPER__MODEL` from `WHISPER_MODEL` in `docker/.env`), 545 (`WHISPER__COMPUTE_TYPE`, default `int8_float16`) |
+| Healthcheck on `/v1/models` | Fixed | #106 (`c290abb3`) | `docker/compose.inference.yml` 556-561 probes `/health`; `test_whisper_health_probe.py`, `test_whisper_watch_403.py` |
+| Model never downloaded: `pull-voice-models.sh` wrote outside the HF cache layout | Fixed in code; **needs a host check** | #106 (`c290abb3`) | `scripts/pull-voice-models.sh` 27-32 downloads `WHISPER_MODEL` into `/data/models/whisper/hub` |
+| large-v3 does not fit on GPU 0 next to vLLM | Fixed in code; **needs a host check** | #261 (Refs #250) | Whisper is on GPU 2 (`docker/compose.inference.yml` 554) and a member only of the loadouts that leave room (`loadout-manager/profiles.yaml`, e.g. 59 and 63); the VRAM gate counts it (`test_vram_gate_vllm_and_whisper.py`, `test_whisper_loadout_membership.py`). #250 is still open |
+| Transcription accuracy with large-v3 (the task's question) | **Needs a host check** | - | only `tiny.en` was tried (2026-11-14). #36 is open (`blocked:deploy`); waits for the next deploy |
+
+---
+
+## Original findings (history)
+
+Written before the re-check above. Line numbers, ports, images and "defect" wording describe
+the code and the host at that time.
+
 **Issue:** #36
 **Result: PARTIAL / model mismatch** — the service is up and serving, but **not the
 model the spec calls for**.
 
-## Verified
+### Verified
 
 `GET http://localhost:9099/v1/models` returns HTTP 200:
 
@@ -16,7 +39,7 @@ model the spec calls for**.
 The container is up on host port 9099 and the OpenAI-compatible model endpoint
 answers.
 
-## The discrepancy
+### The discrepancy
 
 `docker/compose.voice.yml:6-29` specifies model **`large-v3`**. The running service
 reports **`Systran/faster-whisper-small`**.
@@ -27,18 +50,18 @@ accuracy assessment made against this deployment is measuring the wrong model, s
 task's core question — "are transcriptions correct?" — cannot be answered as specified
 until the intended model is loaded.
 
-## Not covered
+### Not covered
 
 Submitting a generated WAV to `/v1/audio/transcriptions` is a non-mutating inference
 call and within remit, but was not reached before SSH access to the host became
 intermittent. Deferred rather than assumed.
 
-## Verdict
+### Verdict
 
 Service health passes; model provenance fails. Resolve the `large-v3` vs `small`
 mismatch first, then re-run the transcription accuracy check.
 
-## Resolution
+### Resolution
 
 Static analysis only; the live host was not reachable. Re-verify on the host (see
 below).
@@ -73,7 +96,7 @@ The model cache mount `/data/models/whisper:/root/.cache/huggingface` is correct
 (HF cache is `$HF_HOME/hub`). Budget about 3 GB for large-v3. Models stay loaded for
 300 s after the last request (`WHISPER__TTL`), then unload from the GPU.
 
-### To confirm on the host after redeploy
+#### To confirm on the host after redeploy
 
 - `docker exec whisper env | grep -E 'WHISPER|DEFAULT_LANGUAGE'`
 - `curl -s http://localhost:9099/api/ps` after one transcription request lists the
@@ -81,7 +104,7 @@ The model cache mount `/data/models/whisper:/root/.cache/huggingface` is correct
 - `nvidia-smi` shows about 3-6 GB held on GPU 0 while loaded.
 - Then run the deferred `/v1/audio/transcriptions` accuracy check.
 
-## Host re-check (2026-11-14, read-only)
+### Host re-check (2026-11-14, read-only)
 
 - `docker exec whisper ... Config().whisper` on the running container:
   `model='Systran/faster-whisper-large-v3' ... compute_type=float16 ttl=300`. The

@@ -1,0 +1,1 @@
+- The UI's router, `react-router-dom`, goes from 6.30 to 7.18, which clears its security advisories, among them open redirects through crafted links. Pages and addresses stay the same.

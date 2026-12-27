@@ -22,7 +22,7 @@ import {
 import { PageHeader } from '../components/PageHeader';
 import './Monitor.css';
 
-function Overview({ alerts }) {
+function Overview({ alerts, knownGpus }) {
   const live = useMonitorLive();
   const [range, setRange] = useState(() => loadRange(window.localStorage));
 
@@ -31,20 +31,22 @@ function Overview({ alerts }) {
     saveRange(window.localStorage, next);
   };
 
+  const vramTotal = Math.max(0, ...Object.values(live.gpu || {}).map((g) => g?.vram_total_gb || 0));
+
   return (
     <div className="monitor-overview">
       <AlertSummary alerts={alerts} />
 
       <Panel title="Hotspots" subtitle="What is hot right now">
-        <Hotspots gpu={live.gpu} system={live.system} containers={live.containers} />
+        <Hotspots gpu={live.gpu} knownGpus={knownGpus} system={live.system} containers={live.containers} />
       </Panel>
 
       <Panel title="Resource history" subtitle="From Prometheus; one range for every graph">
-        <ResourceHistory range={range} onRangeChange={changeRange} />
+        <ResourceHistory range={range} onRangeChange={changeRange} vramTotal={vramTotal} />
       </Panel>
 
       <Panel title="Monitors" subtitle="Live status">
-        <MonitorTiles gpu={live.gpu} system={live.system} containers={live.containers} alerts={alerts} />
+        <MonitorTiles gpu={live.gpu} knownGpus={knownGpus} system={live.system} containers={live.containers} alerts={alerts} />
       </Panel>
     </div>
   );
@@ -85,7 +87,7 @@ export function Monitor() {
         ))}
       </nav>
 
-      {tab === 'overview' && <Overview alerts={alerts} />}
+      {tab === 'overview' && <Overview alerts={alerts} knownGpus={state.knownGpus} />}
 
       {tab === 'alerts' && (
         <div className="monitor-stack">

@@ -9,6 +9,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { readSSE } from './sseLines';
+import { useStepFocus } from '../../hooks/useStepFocus';
 
 export default function Step6Validate({ onComplete, onData, validated }) {
   const [checks, setChecks] = useState(validated ? ['✓ Validation passed (earlier in this setup)'] : []);
@@ -54,9 +55,17 @@ export default function Step6Validate({ onComplete, onData, validated }) {
     return () => controller.current?.abort();
   }, [validate]);
 
+  // "Re-run checks" goes while they run: the heading takes the focus.
+  const [reruns, setReruns] = useState(0);
+  const stepRef = useStepFocus(reruns);
+  const rerun = () => {
+    setReruns((n) => n + 1);
+    validate();
+  };
+
   return (
-    <div className="setup-step">
-      <h2>Step 6: Stack Validation</h2>
+    <div className="setup-step" ref={stepRef}>
+      <h2 tabIndex={-1}>Step 6: Stack Validation</h2>
       <p className="step-description">
         Checking secrets and the core services' health...
       </p>
@@ -71,7 +80,10 @@ export default function Step6Validate({ onComplete, onData, validated }) {
 
       {/* Resumed after a pass: no counts from this visit to show. */}
       {!(status === 'ok' && total === 0) && <div className="validation-summary">
-        <p>{status === 'running' ? 'Checking…' : `${passed} / ${total} checks passing`}</p>
+        {/* No total: the run stopped before it counted anything. */}
+        <p>{status === 'running' ? 'Checking…'
+          : total === 0 ? 'The checks did not finish.'
+            : `${passed} / ${total} checks passing`}</p>
         <div className="progress-dots">
           {Array.from({ length: total }).map((_, i) => (
             <span key={i} className={i < passed ? 'dot passed' : 'dot pending'}></span>
@@ -81,7 +93,7 @@ export default function Step6Validate({ onComplete, onData, validated }) {
 
       {status === 'ok' && (
         <div className="step-actions">
-          <button className="btn-secondary" onClick={validate}>Re-run checks</button>
+          <button className="btn-secondary" onClick={rerun}>Re-run checks</button>
           <button className="btn-primary" onClick={() => onComplete()}>
             Next: Complete →
           </button>
@@ -89,7 +101,7 @@ export default function Step6Validate({ onComplete, onData, validated }) {
       )}
       {status === 'failed' && (
         <div className="step-actions">
-          <button className="btn-primary" onClick={validate}>Re-run checks</button>
+          <button className="btn-primary" onClick={rerun}>Re-run checks</button>
         </div>
       )}
     </div>

@@ -2,10 +2,10 @@
 takes (follow-up to #552). What compose reads was checked with
 `docker compose config` (v5.8.1)."""
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
+from linear_time import SHRINK, assert_linear
 
 LIB = Path(__file__).resolve().parents[2] / "scripts" / "lib" / "env-file.sh"
 
@@ -52,6 +52,21 @@ def test_names_compose_takes(tmp_path, content, value):
         ["bash", "-c", 'source "$1"; env_file_value "$2" K', "_", str(LIB), str(path)],
         capture_output=True, text=True, check=True).stdout
     assert envfile.shell_value(path, "K") == plain
+
+
+# Checked with `docker compose config`, v5.8.1.
+@pytest.mark.parametrize("line, value", [
+    ("export\vK=2", "1"), ("export \vK=2", "2"), ("export\t\vK=2", "2"), ("export\fK=2", "2"),
+])
+def test_a_vertical_tab_right_after_export_is_part_of_the_name(tmp_path, line, value):
+    from api import envfile
+    path = _file(tmp_path, f"K=1\n{line}\n")
+    assert envfile.compose_value(path, "K") == envfile.read_env(path)["K"] == value
+    plain = subprocess.run(
+        ["bash", "-c", 'source "$1"; env_file_value "$2" K', "_", str(LIB), str(path)],
+        capture_output=True, text=True, check=True).stdout
+    assert plain == envfile.shell_value(path, "K") == value
+    assert _shell(path, "K").partition(":")[2] == value
 
 
 @pytest.mark.parametrize("content, value", [
@@ -111,6 +126,32 @@ def test_a_key_with_such_a_space_is_rewritten_in_place(tmp_path, line):
     assert _shell(path, "K") == "2:new"
 
 
+# compose reads a file that ends in `export` without a line break, and rejects it
+# ("key cannot be empty") once one follows
+@pytest.mark.parametrize("before, after", [
+    ("A=1\nexport", "A=1\nK=new\nL=2\n"),
+    ("A=1\r\n  export", "A=1\r\nK=new\r\nL=2\r\n"),
+    ("A=1\n\xa0\u3000export", "A=1\nK=new\nL=2\n"),
+    ("export", "K=new\nL=2\n"),
+    ("\ufeffexport", "\ufeffK=new\nL=2\n"),
+    ("A=my export", "A=my export\nK=new\nL=2\n"),
+    ("A=1\n# export", "A=1\n# export\nK=new\nL=2\n"),
+    ("A=1\nexport B", "A=1\nexport B\nK=new\nL=2\n"),
+])
+def test_a_bare_export_at_the_end_is_dropped_when_a_line_is_added(tmp_path, before, after):
+    from api import envfile
+    path = _file(tmp_path, before)
+    envfile.set_env_values(path, {"K": "new", "L": "2"})
+    assert path.read_bytes() == after.encode()
+
+
+def test_a_bare_export_at_the_end_stays_when_no_line_is_added(tmp_path):
+    from api import envfile
+    path = _file(tmp_path, "K=old\nexport")
+    envfile.set_env_values(path, {"K": "new"})
+    assert path.read_bytes() == b"K=new\nexport"
+
+
 @pytest.mark.parametrize("line, quoted", [
     ("DB_PASSWORD=\u2003fakesecret", ["fakesecret", "\u2003fakesecret"]),
     ("DB_PASSWORD=fakesecret\x1c", ["fakesecret", "fakesecret\x1c"]),
@@ -164,36 +205,45 @@ def test_both_forms_of_a_multiline_value_are_redacted(api, body, resolved):
 
 
 _N = 100_000
-# lines on which a pattern with two ways to take the same characters needs minutes
-_PATHOLOGICAL = {
-    **{f"export, {name}": f"export{space}" + space * _N + "!"
-       for name, space in [("spaces", " "), ("tabs", "\t")]},
-    "export, non-breaking spaces": "export " + "\xa0" * _N + "!",
-    "export, then a key": "export " + " " * _N + "K" + " " * _N + "!",
-    "export after a quote": "K='x' export " + " " * _N + "!",
-    **{f"a run of U+{ord(c):04X} {where}": before + c * _N + "!"
-       for c in (" ", "\t", "\xa0", "\x85", "\u3000")
-       for where, before in [("first", ""), ("in a name", "K"), ("in a value", "K=a"),
-                             ("after =", "K="), ("after a quote", "K='x'")]},
-    "a long name": "a" * _N + "!",
-    "a name with many tabs": "a\t" * (_N // 2) + "!",
-}
 
 
-@pytest.mark.parametrize("line", _PATHOLOGICAL.values(), ids=_PATHOLOGICAL.keys())
-def test_a_long_line_is_read_in_linear_time(tmp_path, line):
+def _pathological(n):
+    """Lines on which a pattern with two ways to take the same characters needs
+    minutes, each with ``n`` of them."""
+    return {
+        **{f"export, {name}": f"export{space}" + space * n + "!"
+           for name, space in [("spaces", " "), ("tabs", "\t")]},
+        "export, non-breaking spaces": "export " + "\xa0" * n + "!",
+        "export, then a key": "export " + " " * n + "K" + " " * n + "!",
+        "export after a quote": "K='x' export " + " " * n + "!",
+        **{f"a run of U+{ord(c):04X} {where}": before + c * n + "!"
+           for c in (" ", "\t", "\xa0", "\x85", "\u3000")
+           for where, before in [("first", ""), ("in a name", "K"), ("in a value", "K=a"),
+                                 ("after =", "K="), ("after a quote", "K='x'")]},
+        "a long name": "a" * n + "!",
+        "a name with many tabs": "a\t" * (n // 2) + "!",
+    }
+
+
+@pytest.mark.parametrize("name", _pathological(0))
+def test_a_long_line_is_read_in_linear_time(tmp_path, name):
     from api import envfile
-    path = _file(tmp_path, line + "\n")
     calls = [
-        lambda: envfile.read_env(path), lambda: envfile.shell_value(path, "K"),
-        lambda: envfile._updated(envfile.read_text(path), {"K": "new"}),
-        lambda: envfile.check_env_values(path, ["K"]), lambda: envfile.compose_value(path, "K"),
-        lambda: envfile.reference_line(path, "K"), lambda: envfile.escape_line(path, "K"),
-        lambda: envfile.every_assignment(path), lambda: envfile.multiline_values(path)]
+        envfile.read_env, lambda p: envfile.shell_value(p, "K"),
+        lambda p: envfile._updated(envfile.read_text(p), {"K": "new"}),
+        lambda p: envfile.check_env_values(p, ["K"]), lambda p: envfile.compose_value(p, "K"),
+        lambda p: envfile.reference_line(p, "K"), lambda p: envfile.escape_line(p, "K"),
+        envfile.every_assignment, envfile.multiline_values]
+
+    def file_of(n):
+        (tmp_path / str(n)).mkdir()
+        return _file(tmp_path / str(n), _pathological(n)[name] + "\n")
+
+    full, short = file_of(_N), file_of(_N // SHRINK)
     for number, call in enumerate(calls):
-        start = time.perf_counter()
-        try:
-            call()
-        except envfile.EnvFileError:
-            pass
-        assert time.perf_counter() - start < 1, f"call {number}"
+        def run(path, call=call):
+            try:
+                call(path)
+            except envfile.EnvFileError:
+                pass
+        assert_linear(run, full, short, f"call {number}:")

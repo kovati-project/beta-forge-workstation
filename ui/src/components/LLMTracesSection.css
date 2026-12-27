@@ -44,7 +44,7 @@
 
 .filter-input {
   background-color: var(--surface2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: 2px;
   padding: 4px 6px;
   font-size: var(--fs-2xs);
@@ -81,7 +81,7 @@
   border: none;
   padding: 8px;
   display: grid;
-  grid-template-columns: 24px 60px 100px 60px 60px 80px 1fr;
+  grid-template-columns: 24px 60px minmax(100px, 1fr) 80px 72px;
   gap: 8px;
   align-items: center;
   font-size: var(--fs-xs);
@@ -113,15 +113,15 @@
   font-size: var(--fs-2xs);
 }
 
-.model {
+/* The whole name, spaces kept, wrapped and selectable (the row is a button, whose
+   text is not by itself): the filter needs it exact. */
+.trace-name {
+  min-width: 0;
+  white-space: pre-wrap;
+  user-select: text;
+  overflow-wrap: anywhere;
   color: var(--cyan);
   font-weight: 500;
-}
-
-.tokens {
-  text-align: right;
-  color: var(--text2);
-  font-size: var(--fs-2xs);
 }
 
 .latency {
@@ -141,7 +141,7 @@
   color: var(--red);
 }
 
-.score {
+.trace-scores {
   text-align: right;
 }
 
@@ -180,6 +180,20 @@
   line-height: 1.4;
 }
 
+.detail-value.metadata {
+  max-height: 200px;
+}
+
+.metadata-nested pre {
+  margin: 2px 0 4px 12px;
+  font: inherit;
+  white-space: pre-wrap;
+}
+
+.metadata-key {
+  color: var(--text3);
+}
+
 .detail-value.redacted {
   color: var(--amber);
   letter-spacing: 2px;
@@ -203,9 +217,57 @@
 }
 
 .pagination {
-  text-align: right;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: var(--fs-2xs);
   color: var(--text3);
   padding: 8px 0;
 }
 
+.traces-failed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.traces-failed .empty {
+  flex: 1;
+}
+
+.page-btn {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  padding: 4px 10px;
+  font-size: var(--fs-2xs);
+  color: var(--text2);
+  cursor: pointer;
+}
+
+.page-btn:hover:not([aria-disabled='true']) {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+.page-btn[aria-disabled='true'] {
+  color: var(--text3);
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* Phones: the columns leave too little for the name, so a row's values wrap. */
+@media (max-width: 600px) {
+  .trace-row {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 12px;
+    row-gap: 4px;
+  }
+
+  .trace-row .trace-scores {
+    margin-left: auto;
+  }
+}

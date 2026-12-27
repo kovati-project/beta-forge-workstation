@@ -1,9 +1,12 @@
+import { apiError } from '../../utils/apiErrors.js';
+
 /**
  * Read an SSE response body and call onMessage for each "data: " line.
  * Buffers across chunks, so a line split between two reads is not lost.
  */
 export async function readSSE(response, onMessage) {
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  // a refusal before the stream starts carries the API's message and code
+  if (!response.ok) throw await apiError(response, `HTTP ${response.status}`);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';

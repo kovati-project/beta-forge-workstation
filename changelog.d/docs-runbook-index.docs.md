@@ -1,0 +1,1 @@
+- `docs/README.md` indexes the runbooks and other pages in `docs/`, and says which are historical; the top-level README links to it.

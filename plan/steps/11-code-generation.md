@@ -1,6 +1,8 @@
 # Phase 11 — Code Generation
 [← Monitoring](10-monitoring.md) | [Next: Voice I/O →](12-voice-io.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. Ollama and the model list below are gone. OpenHands is in [`docker/compose.codegen.yml`](../../docker/compose.codegen.yml) and the Continue config is [`configs/continue/config.yaml`](../../configs/continue/config.yaml); see [`scripts/deploy-phase11.sh`](../../scripts/deploy-phase11.sh) and [docs/runbooks/stable-llm-endpoint.md](../../docs/runbooks/stable-llm-endpoint.md).
+
 ---
 
 ## Objective

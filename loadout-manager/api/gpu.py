@@ -45,14 +45,42 @@ def _log_gpu_telemetry(error: Optional[str], exc: Optional[BaseException] = None
         _gpu_last_error_logged = now
 
 
+_optional_warned: Dict[str, float] = {}     # what -> when it was last warned about
+
+
+def _warn_occasionally(what: str, exc: BaseException) -> None:
+    """For a failure that does not make the telemetry unavailable. A sensor the
+    driver does not support fails on every poll, so it is re-logged only as often
+    as a persisting failure of the whole read."""
+    now = time.monotonic()
+    if what not in _optional_warned or now - _optional_warned[what] >= _GPU_ERROR_RELOG_SECS:
+        _optional_warned[what] = now
+        logger.warning("%s: %s: %s", what, type(exc).__name__, exc)
+
+
+# NVML error codes (NVML_ERROR_*) an operator acts on differently, in our words.
+# The class name, given with them, tells the others apart.
+_NVML_CAUSES = {
+    4: "no permission to access the GPUs",
+    9: "the NVIDIA driver is not loaded",
+    12: "the NVIDIA driver library was not found",
+    15: "a GPU is lost",
+    16: "a GPU needs a reset",
+    17: "the operating system blocks access to the GPUs",
+    18: "the NVIDIA driver and library versions do not match",
+}
+
+
 def _gpu_unavailable(stage: str, exc: Optional[BaseException] = None,
                      message: Optional[str] = None) -> Dict:
     if message is None:
-        # /status and /health return this without credentials (#434). NVML's own
-        # errors are its fixed strings ("Driver Not Loaded"); any other text can
-        # name paths, so it only goes to the log (the traceback below).
+        # /status and /health return this without credentials (#434): fixed words
+        # and the error's class, never its text, which is in the traceback logged below.
         if isinstance(exc, getattr(pynvml, "NVMLError", ())):
-            message = f"{type(exc).__name__}: {exc}"
+            code = getattr(exc, "value", None)
+            number = "" if code is None else f", NVML code {code}"
+            message = (f"{_NVML_CAUSES.get(code, 'NVIDIA driver error')} "
+                       f"({type(exc).__name__}{number}); see the loadout-manager log")
         else:
             message = f"{type(exc).__name__} (see the loadout-manager log)"
     error = f"{stage}: {message}"[:300]
@@ -68,6 +96,15 @@ def read_gpu_telemetry() -> Dict:
     is [] and `error` says why. Zero visible devices is also reported as
     unavailable: on this workstation it means the container cannot see the GPUs.
     `power_w` is None when the power sensor is unsupported (unknown, not 0 W).
+    `power_limit_w` is the card's power limit (nvidia-smi power.limit), None
+    when the driver reports none.
+    `name` is the model NVML reports ("NVIDIA RTX A5500"), None when it cannot be
+    read.
+
+    Units: `vram_used_gb`, `vram_total_gb` and `vram_free_gb` are GiB
+    (bytes / 1024**3, rounded to 0.1) despite the `_gb` in their names, which
+    are kept because the UI and API clients read them. Label them GiB when
+    showing them. `vram_*_bytes` are the unrounded byte counts.
     """
     try:
         pynvml.nvmlInit()
@@ -90,15 +127,31 @@ def read_gpu_telemetry() -> Dict:
             temp = pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU)
             try:
                 power_w = round(pynvml.nvmlDeviceGetPowerUsage(handle) / 1000, 1)
-            except Exception:
+            except Exception as e:
+                _warn_occasionally(f"Power of GPU {i} is unknown", e)
                 power_w = None
+            try:
+                limit_mw = pynvml.nvmlDeviceGetPowerManagementLimit(handle)
+                power_limit_w = round(limit_mw / 1000, 1) if limit_mw > 0 else None
+            except Exception as e:
+                _warn_occasionally(f"Power limit of GPU {i} is unknown", e)
+                power_limit_w = None
             try:
                 _pci = pynvml.nvmlDeviceGetPciInfo(handle)
                 bus_id = _pci.busId.decode() if isinstance(_pci.busId, bytes) else _pci.busId
-            except Exception:
+            except Exception as e:
+                _warn_occasionally(f"PCI bus id of GPU {i} is unknown", e)
                 bus_id = None
+            try:
+                name = pynvml.nvmlDeviceGetName(handle)
+                if isinstance(name, bytes):  # nvidia-ml-py < 12 returned bytes
+                    name = name.decode("utf-8", errors="ignore")
+            except Exception as e:
+                _warn_occasionally(f"Name of GPU {i} is unknown", e)
+                name = None
             gpus.append({
                 "index": i,
+                "name": name,
                 "vram_used_gb": round(mem.used / 1024**3, 1),
                 "vram_total_gb": round(mem.total / 1024**3, 1),
                 "vram_free_gb": round(mem.free / 1024**3, 1),
@@ -108,6 +161,7 @@ def read_gpu_telemetry() -> Dict:
                 "utilization_pct": util.gpu,
                 "temp_c": temp,
                 "power_w": power_w,
+                "power_limit_w": power_limit_w,
                 "bus_id": bus_id,
             })
     except Exception as e:
@@ -115,8 +169,8 @@ def read_gpu_telemetry() -> Dict:
     finally:
         try:
             pynvml.nvmlShutdown()
-        except Exception:
-            pass
+        except Exception as e:
+            _warn_occasionally("nvmlShutdown failed", e)
 
     _log_gpu_telemetry(None)
     return {"available": True, "gpus": gpus, "error": None}

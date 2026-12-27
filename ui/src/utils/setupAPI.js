@@ -61,11 +61,18 @@ export const setupAPI = {
     return json(res, 'Secret generation');
   },
 
+  // The saved network choice: {caddy_enabled}.
+  async getNetwork() {
+    const res = await fetch('/api/setup/network');
+    return json(res, 'Reading the network choice');
+  },
+
+  // `enableCaddy` null: not sent, and the saved choice stays.
   async setupNetwork(enableCaddy) {
     const res = await fetch('/api/setup/network', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enable_caddy: enableCaddy }),
+      body: JSON.stringify({ enable_caddy: enableCaddy ?? undefined }),
     });
     // An error answers {detail}: say what the server said.
     if (!res.ok) throw new Error(await errorDetail(res, `Network setup failed (HTTP ${res.status})`));
@@ -92,9 +99,20 @@ export const setupAPI = {
   },
 
   // What is really running, for the Complete screen (not an invented summary).
-  async getLoadoutStatus() {
-    const res = await fetch('/status');
+  // `signal` (optional): the Complete screen's poll gives one.
+  async getLoadoutStatus({ signal } = {}) {
+    const res = await fetch('/status', { signal });
     return json(res, 'Reading the stack status');
+  },
+
+  // Why the loadout's vLLM services would find no model; [] when it cannot be asked.
+  async getModelWarnings(name) {
+    try {
+      const res = await fetch('/loadouts');
+      return (res.ok && (await res.json())?.[name]?.model_warnings) || [];
+    } catch {
+      return [];
+    }
   },
 
   async activateProfile(name) {

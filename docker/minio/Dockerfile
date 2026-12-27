@@ -36,6 +36,10 @@ WORKDIR /src
 
 # minio server. ldflags come from upstream's own generator, invoked the same way
 # their release Makefile target does (Version = the release timestamp).
+# DL3003: the clone makes the directory in this same step. DL3062: `go run` takes a
+# file of that clone, not a package. DL4006: the only pipe starts with echo, which
+# does not fail.
+# hadolint ignore=DL3003,DL3062,DL4006
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     set -eux; \
@@ -49,7 +53,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     cp LICENSE /out/LICENSE; \
     cp CREDITS /out/CREDITS
 
-# mc client
+# mc client (ignored for the reasons above)
+# hadolint ignore=DL3003,DL3062,DL4006
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     set -eux; \

@@ -1,0 +1,10 @@
+# actionlint settings (CI: .github/workflows/tests.yml).
+#
+# SC2337 (grep -q in a pipeline under pipefail): actionlint hands shellcheck every bash
+# step with `set -eo pipefail`, but GitHub runs a step without `shell:` as `bash -e {0}`.
+# These steps have no pipefail, so the status of each pipeline is grep's. Listed per
+# workflow: before adding `shell: bash` or `set -o pipefail` to one of them, drop it here.
+paths:
+  .github/workflows/{caddy,mcp-code-exec,minio-image}.yml:
+    ignore:
+      - "SC2337:"

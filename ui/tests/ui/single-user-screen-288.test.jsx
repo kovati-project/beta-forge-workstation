@@ -33,7 +33,7 @@ describe('Settings > Auth', () => {
     const { container, api } = await renderPage('/settings');
     await click(api, within(container.querySelector('.auth-section')).getByRole('link', { name: 'Admin › Users' }));
     expect(within(container).getByRole('heading', { name: 'User Management' })).toBeTruthy();
-    expect(button(container, /^Users/).className).toMatch(/\bactive\b/);
+    expect(within(container).getByRole('tab', { name: /^Users/ }).getAttribute('aria-selected')).toBe('true');
     expect(pageText(container)).toMatch(/guest@example\.org/);
   });
 });

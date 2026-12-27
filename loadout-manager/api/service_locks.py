@@ -54,7 +54,6 @@ import contextlib
 import logging
 from typing import Awaitable, Callable, Dict, Optional, Tuple
 
-from fastapi import HTTPException
 
 from . import errors
 
@@ -72,6 +71,12 @@ def current(container: str) -> Optional[str]:
     """The action running on a container, or None."""
     held_by = _claims.get(container)
     return held_by[1] if held_by else None
+
+
+def same_claim(one: str, other: str) -> bool:
+    """Whether one claim() holds both containers."""
+    held_by = _claims.get(one)
+    return held_by is not None and _claims.get(other, (None, None))[0] is held_by[0]
 
 
 def claim(action: str, *containers: str, name: Optional[str] = None) -> Callable[[], None]:

@@ -4,6 +4,28 @@
 # Run on the workstation as kasemo.
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase05.sh [-h|--help]
+
+Deploys Phase 05, Open WebUI and SearXNG (docker/compose.webui.yml). Phase 03
+must be serving. Re-renders configs/searxng/settings.yml and adds MCP_AUTH_TOKEN
+and WEBUI_ADMIN_PASSWORD to docker/.env when they are missing. Fails when Open
+WebUI or SearXNG does not answer in time.
+
+Environment:
+  PHASE05_WEBUI_TIMEOUT  seconds to wait for Open WebUI (default 180)
+  PHASE05_SEARXNG_TIMEOUT
+                         seconds to wait for SearXNG after that (default 60)
+  WORKSTATION_HOST       address clients use for this host (default: docker/.env)
+  REMOVE_ORPHAN_FORCE=1  remove a running open-webui or searxng container that
+                         belongs to another compose project
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/mcp-token.sh"          # MCP_AUTH_TOKEN (#174, #188)
@@ -13,6 +35,7 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
 WEBUI_TIMEOUT="${PHASE05_WEBUI_TIMEOUT:-180}"
+SEARXNG_TIMEOUT="${PHASE05_SEARXNG_TIMEOUT:-60}"
 
 echo "=== Phase 05: Open WebUI Deploy ==="
 echo ""
@@ -27,13 +50,13 @@ fi
 echo "[1/3] Checking prerequisites..."
 # grep reads a here-string, not a pipe: with pipefail, grep -q exiting early
 # could fail the pipeline (SIGPIPE to curl) although the model is listed.
-if ! grep -q '"qwen3.8-27b"' <<< "$(curl -sf http://localhost:8002/v1/models || true)"; then
+if ! grep -q '"qwen3.8-27b"' <<< "$(curl -sf --max-time 10 http://localhost:8002/v1/models || true)"; then
     echo "  ✗ vllm-4gpu is not serving qwen3.8-27b — run Phase 03 first"
     exit 1
 fi
 echo "  ✓ vllm-4gpu serving qwen3.8-27b"
 
-if ! grep -q '"nomic-embed-text"' <<< "$(curl -sf http://localhost:8003/v1/models || true)"; then
+if ! grep -q '"nomic-embed-text"' <<< "$(curl -sf --max-time 10 http://localhost:8003/v1/models || true)"; then
     echo "  ✗ vllm-embed is not serving nomic-embed-text (required for RAG) — run Phase 03 first"
     exit 1
 fi
@@ -75,12 +98,27 @@ ensure_webui_admin || echo "  WARNING: WEBUI_ADMIN_PASSWORD is not set; the firs
 env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 remove_orphan open-webui ai-webui
 remove_orphan searxng ai-webui
+ensure_workstation_network
 docker compose -f "$REPO_ROOT/docker/compose.webui.yml" up -d
+down=()
 echo "  Waiting for Open WebUI (up to ${WEBUI_TIMEOUT}s)..."
 if wait_for_url http://localhost:3000/ "$WEBUI_TIMEOUT" 3; then
     echo "  ✓ Open WebUI running at http://${WORKSTATION_HOST}:3000"
 else
     echo "  ✗ Open WebUI not responding after ${WEBUI_TIMEOUT}s — check: docker logs open-webui"
+    down+=(open-webui)
+fi
+# Without it chat works, but every web search in Open WebUI fails.
+echo "  Waiting for SearXNG (up to ${SEARXNG_TIMEOUT}s)..."
+if wait_for_url http://localhost:8080/healthz "$SEARXNG_TIMEOUT" 3; then
+    echo "  ✓ SearXNG running (web search for Open WebUI)"
+else
+    echo "  ✗ SearXNG not responding after ${SEARXNG_TIMEOUT}s — check: docker logs searxng"
+    down+=(searxng)
+fi
+if (( ${#down[@]} )); then
+    echo "" >&2
+    echo "=== Phase 05 FAILED: not responding: ${down[*]} (the containers are left running) ===" >&2
     exit 1
 fi
 

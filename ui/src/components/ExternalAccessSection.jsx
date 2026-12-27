@@ -1,7 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { getNetworkRoutes } from '../utils/exposeAPI';
 import { DotStatus } from './DotStatus';
 import { Unavailable } from './Unavailable';
+import { RefreshButton } from './RefreshButton';
+import { useRefreshable } from '../hooks/useRefreshable';
+import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import './ExternalAccessSection.css';
 
 /**
@@ -15,16 +18,21 @@ export function ExternalAccessSection() {
   const [caddyStatus, setCaddyStatus] = useState('unknown');
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    const load = async () => {
-      const data = await getNetworkRoutes();
-      setRoutes(data.routes || []);
-      setRoutesReason(data.routes_available === false ? (data.routes_reason || 'unavailable') : null);
-      setCaddyStatus(data.caddy_status || 'unknown');  // never assume it is running
-      setLoading(false);
-    };
-    load();
-  }, []);
+  // On mount and on Refresh (or Retry). The routes shown stay on screen while
+  // it reloads; a late or superseded answer is dropped (#287).
+  const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const data = await getNetworkRoutes();
+    if (!isCurrent()) return;
+    setRoutes(data.routes || []);
+    setRoutesReason(data.routes_available === false ? (data.routes_reason || 'unavailable') : null);
+    setCaddyStatus(data.caddy_status || 'unknown');  // never assume it is running
+    setLoading(false);
+  });
+  const failed = useDeliveredFailure(); // what a Refresh found
+  const reloadAndTell = async () => {
+    await reload();
+    failed.deliver('routes');
+  };
 
   const target = (route) => (route.action === 'redirect'
     ? `redirect to ${route.target}`
@@ -32,6 +40,15 @@ export function ExternalAccessSection() {
 
   return (
     <div className="external-access-section">
+      {!loading && (
+        <RefreshButton
+          row
+          onClick={reloadAndTell}
+          refreshing={refreshing}
+          retry={Boolean(routesReason)}
+          what="Caddy routes"
+        />
+      )}
       <div className="caddy-status">
         <span>Caddy reverse proxy:</span>
         <div className="status-indicator">
@@ -43,7 +60,7 @@ export function ExternalAccessSection() {
       {loading ? (
         <div className="loading">Loading routes...</div>
       ) : routesReason ? (
-        <Unavailable what="Caddy routes" reason={routesReason} />
+        <Unavailable key={failed.key('routes')} role={failed.role('routes')} what="Caddy routes" reason={routesReason} />
       ) : (
         <table className="routes-table">
           <thead>

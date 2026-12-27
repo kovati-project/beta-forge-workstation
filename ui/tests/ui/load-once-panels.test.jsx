@@ -126,7 +126,7 @@ describe('Settings panels: Refresh and stale answers', () => {
     await advance(30000);
     expect(api.callsTo('/api/network')).toHaveLength(2);       // the poll, held at the gate
     await act(async () => { fireEvent.click(refreshButton(container, 'network status')); });
-    await settle(api);
+    await settle(api, { held: 1 });                            // the poll is still at the gate
     expect(pageText(container)).toMatch('newer-refresh-answer');
     await act(async () => { gate.resolve(); });
     await settle(api);

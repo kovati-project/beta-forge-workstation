@@ -23,9 +23,12 @@ from typing import Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, File, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import httpx
 import os
+
+from . import limits
+from .env_number import env_number
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +44,8 @@ DEFAULT_VOICE = os.getenv("PIPER_VOICE", "en_US-lessac-high")
 
 
 class SynthesizeRequest(BaseModel):
-    text: str
-    voice: Optional[str] = None
+    text: str = Field(max_length=limits.MAX_SPEECH_CHARS)
+    voice: Optional[str] = Field(None, max_length=limits.MAX_ID)
 
 
 WHISPER_SERVICE = "whisper"  # compose service name in profiles.yaml
@@ -84,6 +87,24 @@ def _upstream_detail(name: str, resp: httpx.Response) -> str:
     # The body can name internal hosts and paths: log it, do not return it (#317).
     logger.error("%s returned HTTP %s: %s", name, resp.status_code, resp.text[:200])
     return f"{name} returned HTTP {resp.status_code}"
+
+
+def _invalid(name: str, resp: httpx.Response) -> HTTPException:
+    # Not the body: it can be a transcript.
+    logger.error("%s answered 200 with an invalid response (%s, %d bytes)", name,
+                 resp.headers.get("content-type", "no content type"), len(resp.content))
+    return HTTPException(status_code=502, detail=f"{name} returned an invalid response")
+
+
+def _json_object(name: str, resp: httpx.Response) -> dict:
+    """The JSON object of a 200 answer; 502 when it is something else."""
+    try:
+        body = resp.json()
+    except (ValueError, RecursionError):
+        body = None
+    if not isinstance(body, dict):
+        raise _invalid(name, resp)
+    return body
 
 
 def _unreachable(name: str, e: Exception) -> HTTPException:
@@ -132,7 +153,8 @@ async def get_voice_status():
 
 # Largest audio upload /voice/transcribe accepts (#289): the upload is held in
 # memory to forward it to Whisper. 25 MB is OpenAI's own limit for this API.
-MAX_UPLOAD_BYTES = int(float(os.getenv("VOICE_MAX_UPLOAD_MB", "25")) * 1024 * 1024)
+MAX_UPLOAD_BYTES = int(env_number("VOICE_MAX_UPLOAD_MB", 25, minimum=0.001,
+                                  maximum=1_000_000) * 1024 * 1024)
 _READ_CHUNK = 1024 * 1024
 
 
@@ -155,7 +177,11 @@ async def transcribe_audio(file: UploadFile = File(...)):
     """Transcribe audio file using Whisper."""
     _require_whisper_loadout()
     audio_data = await _read_capped(file, MAX_UPLOAD_BYTES)
-    files = {"file": (file.filename or "audio.wav", audio_data,
+    # Cut to its end, so that the extension Whisper goes by is kept; "ignore"
+    # drops what is left of a character the cut went through.
+    name = (file.filename or "audio.wav").encode("utf-8", "replace")
+    filename = name[-limits.MAX_FILE_NAME_BYTES:].decode("utf-8", "ignore")
+    files = {"file": (filename, audio_data,
                       file.content_type or "application/octet-stream")}
     data = {"model": WHISPER_MODEL_ALIAS}
     try:
@@ -167,8 +193,9 @@ async def transcribe_audio(file: UploadFile = File(...)):
     if resp.status_code != 200:
         record_transcription(False, resp.text[:200])  # body is matched, never returned
         raise HTTPException(status_code=502, detail=_upstream_detail("Whisper", resp))
+    result = _json_object("Whisper", resp)
     record_transcription(True)
-    return resp.json()
+    return result
 
 
 @router.post("/voice/synthesize")
@@ -215,9 +242,13 @@ async def list_voices():
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=_upstream_detail("Piper", resp))
 
-    body = resp.json()
+    body = _json_object("Piper", resp)
     default = body.get("default") or DEFAULT_VOICE
-    voices = [v for v in body.get("voices", []) if v.get("name")]
+    listed = body.get("voices", [])
+    if not isinstance(listed, list) or not all(isinstance(v, dict) for v in listed):
+        raise _invalid("Piper", resp)
+    # The name is the key of the answer and is sorted on: one that is not text is skipped.
+    voices = [v for v in listed if isinstance(v.get("name"), str) and v["name"]]
 
     def rank(v):
         name = v["name"]
@@ -245,7 +276,10 @@ async def list_models():
         raise _unreachable("Whisper", e)
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=_upstream_detail("Whisper", resp))
-    return {"default": WHISPER_MODEL_ALIAS, "loaded": resp.json().get("models", [])}
+    loaded = _json_object("Whisper", resp).get("models", [])
+    if not isinstance(loaded, list):
+        raise _invalid("Whisper", resp)
+    return {"default": WHISPER_MODEL_ALIAS, "loaded": loaded}
 
 
 # -- functional probe ---------------------------------------------------------
@@ -253,7 +287,7 @@ async def list_models():
 # CUDA still reports healthy (#246). The probe must not make things worse:
 # faster-whisper-server loads the model on demand and unloads it after
 # WHISPER__TTL (300 s), so a probe that transcribes on every poll would keep
-# ~2 GB resident on a GPU shared with vLLM (#131) and defeat the VRAM gate.
+# ~2 GiB resident on a GPU shared with vLLM (#131) and defeat the VRAM gate.
 #
 # /api/ps does not say that a model is loaded (#463): v0.5.0 lists a model from
 # the moment it is asked for, so also while it loads or downloads, and after the
@@ -261,7 +295,9 @@ async def list_models():
 # transcription that worked shows a loaded model.
 #
 #   1. GET /api/ps every CHECK_TTL_SECONDS. Never loads a model. It fails ->
-#      degraded.
+#      degraded. A timeout, a server without /api/ps (404/405) and an answer
+#      that is not an object with a list of models say nothing: undecided, but a
+#      failure already known stands.
 #   2. A real transcription of 0.5 s of silence only when /api/ps lists a model.
 #      After a success it runs at most once per PROBE_TTL_SECONDS, longer than
 #      the model TTL, so a healthy probe alone cannot keep the model resident
@@ -292,6 +328,7 @@ BLOCK_BUDGET_SECONDS = 2.0
 PENDING = (None, "whisper probe pending")
 # Two verdicts the watch (api/whisper_watch.py) tells apart from the others.
 PS_TIMED_OUT = (None, "whisper /api/ps timed out")
+PS_INVALID = (None, "whisper /api/ps returned an invalid response")
 PROBE_DROPPED = "transcription probe failed"   # no HTTP answer at all
 
 _probe_cache: dict = {"at": 0.0, "result": None}          # last check() result, any outcome
@@ -488,9 +525,16 @@ async def _models_loaded(client: httpx.AsyncClient):
         logger.error("whisper /api/ps failed: HTTP %s: %s", resp.status_code, resp.text[:120])
         return 0, (False, f"whisper /api/ps failed: HTTP {resp.status_code}")
     try:
-        listed = len(resp.json().get("models") or [])
-    except ValueError:
-        return 0, (None, "whisper /api/ps returned invalid JSON")
+        body = resp.json()
+    except (ValueError, RecursionError):
+        body = None
+    # As /voice/models reads it: no "models" key is none loaded, any other
+    # shape is not an answer (a text would be counted by its length).
+    models = body.get("models", []) if isinstance(body, dict) else None
+    if not isinstance(models, list):
+        _invalid("Whisper", resp)  # for its log line
+        return 0, PS_INVALID
+    listed = len(models)
     if not listed:  # unloaded: what a success showed is over, the next load is new
         _probe["worked_at"] = None
         if _transcription["result"] and _transcription["result"][0]:
@@ -519,10 +563,20 @@ async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], 
     return False, f"transcription probe failed: HTTP {resp.status_code}"
 
 
+def _known_failure() -> Optional[Tuple[bool, str]]:
+    """What to report when a look at whisper says nothing while a failure is
+    known (model_fault), else None."""
+    if not model_fault():
+        return None
+    return False, fault("load") or fault("memory") or _transcription["result"][1]
+
+
 async def _check() -> Tuple[Optional[bool], str]:
     async with httpx.AsyncClient() as client:
         listed, verdict = await _models_loaded(client)
     if verdict is not None:
+        if verdict[0] is None:
+            return _known_failure() or verdict
         return verdict
     broken = fault("load") or fault("memory")
     if broken and not listed:  # seen after any outcome still cached
@@ -534,9 +588,9 @@ async def _check() -> Tuple[Optional[bool], str]:
     else:
         result = await transcription_probe(PROBE_TIMEOUT_SECONDS)
     if result is None or result[0] is None:
-        if fault("load"):  # no new answer: the failure already known stands
-            return False, fault("load")
-        return None, result[1] if result else "whisper transcription probe still under way"
+        # no new answer: a failure already known stands
+        return _known_failure() or (
+            None, result[1] if result else "whisper transcription probe still under way")
     if not result[0] and fault("load"):
         return False, fault("load")
     return result
@@ -545,7 +599,7 @@ async def _check() -> Tuple[Optional[bool], str]:
 async def _run_check() -> Tuple[Optional[bool], str]:
     try:
         result = await _check()
-    except Exception as e:  # never let a probe bug escape the shared task
+    except Exception:  # never let a probe bug escape the shared task
         logger.exception("whisper probe error")
         result = (None, "whisper probe error")
     # undecided results are cached too: a timeout must not trigger a new check
@@ -556,8 +610,9 @@ async def _run_check() -> Tuple[Optional[bool], str]:
 
 async def probe_whisper() -> Tuple[Optional[bool], str]:
     """(ok, detail). ok is None when undecided (timeout, probe pending). Never
-    waits longer than BLOCK_BUDGET_SECONDS; a stale or pending answer is the
-    last known result. At most one check runs at a time."""
+    waits longer than BLOCK_BUDGET_SECONDS; while the check is still under way
+    the answer is a known failure, else the last known result. At most one check
+    runs at a time."""
     now = _now()
     if _fresh(_probe_cache, CHECK_TTL_SECONDS, now):
         return _probe_cache["result"]
@@ -570,4 +625,4 @@ async def probe_whisper() -> Tuple[Optional[bool], str]:
     try:
         return await asyncio.wait_for(asyncio.shield(task), BLOCK_BUDGET_SECONDS)
     except asyncio.TimeoutError:
-        return _probe_cache["result"] or PENDING
+        return _known_failure() or _probe_cache["result"] or PENDING

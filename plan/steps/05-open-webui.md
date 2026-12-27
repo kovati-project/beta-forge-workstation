@@ -1,6 +1,8 @@
 # Phase 05 — Primary UI: Open WebUI
 [← Image Inference](04-inference-image.md) | [Next: Loadout Manager →](06-loadout-manager.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. Ollama is gone, and the compose file and passwords below no longer match the repository. Use [`docker/compose.webui.yml`](../../docker/compose.webui.yml), [`scripts/deploy-phase05.sh`](../../scripts/deploy-phase05.sh) and [plan/deployment/phase05-open-webui.md](../deployment/phase05-open-webui.md).
+
 ---
 
 ## Objective

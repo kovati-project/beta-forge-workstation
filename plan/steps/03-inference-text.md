@@ -1,6 +1,8 @@
 # Phase 03 — Text Inference Stack
 [← Host Baseline](02-host-baseline.md) | [Next: Image Inference →](04-inference-image.md)
 
+> **Historical - do not follow.** Checked 2026-12-25 against `main` at `79c861c`. Ollama is gone and the compose file below no longer matches the repository. Use [`docker/compose.inference.yml`](../../docker/compose.inference.yml), [`scripts/deploy-phase03.sh`](../../scripts/deploy-phase03.sh) and the loadouts in [`loadout-manager/profiles.yaml`](../../loadout-manager/profiles.yaml).
+
 ---
 
 ## Objective

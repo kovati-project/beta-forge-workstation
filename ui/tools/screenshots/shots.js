@@ -6,6 +6,24 @@ const incompleteSetup = {
   'GET /api/setup/status': () => ({ complete: false, source: 'none', flag_path: '/data/.setup-complete' }),
 };
 
+// The wizard's later steps.
+const next = { click: '.setup-wizard-main .btn-primary' };
+// What gets from each step to the one after it, from step 1 on.
+const toNextStep = [
+  [next],
+  [next],
+  [{ click: '.setup-wizard-main input[type="checkbox"]' }, next],
+  [next, next],
+  [next],
+  [next],
+];
+const laterSetupSteps = toNextStep.map((_, i) => ({
+  name: `setup-step${i + 2}`,
+  route: '/setup',
+  overrides: incompleteSetup,
+  steps: toNextStep.slice(0, i + 1).flat(),
+}));
+
 export const SHOTS = [
   { name: 'dashboard', route: '/dashboard' },
   { name: 'loadout', route: '/loadout' },
@@ -35,7 +53,9 @@ export const SHOTS = [
   { name: 'admin', route: '/admin' },
   { name: 'settings', route: '/settings' },
   { name: 'setup', route: '/setup', overrides: incompleteSetup },
+  ...laterSetupSteps,
   { name: 'help', route: '/help' },
+  { name: 'not-found', route: '/no-such-page' },
   // states
   { name: 'dashboard-unavailable', route: '/dashboard', mode: 'unavailable' },
   { name: 'dashboard-500', route: '/dashboard', mode: '500' },

@@ -49,6 +49,7 @@ def _int_env(name: str, default: int, minimum: int) -> int:
     try:
         return max(minimum, int(os.getenv(name, default)))
     except ValueError:
+        logger.warning("%s is not a whole number; using %s", name, default)
         return default
 
 

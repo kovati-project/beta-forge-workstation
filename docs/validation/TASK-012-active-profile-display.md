@@ -1,10 +1,31 @@
 # TASK-012 — Validate active profile display
 
-**Issue:** #7
+**Re-checked 2026-12-25 against main at `eb62b903`, from code only.** No host, docker or GPU
+was touched. "Fixed" means fixed in code (and covered by tests where named), not validated on
+the workstation. The current status is in the next section; everything from "Original
+findings" on is kept as history.
+
+**Issue:** #7. Still open.
+
+## Current status (2026-12-25)
+
+| Item | Status | Fixed by | Code on main |
+|------|--------|----------|--------------|
+| Defect 1: reducer reads camelCase from a snake_case `/status` | Fixed | `83f05e5c` (branch `fix/ui-active-profile-state`); reducer moved to its own file in `14191845` (#288) | `SET_GPU_STATUS` in `ui/src/context/appReducer.js:49-62`. The UI tests feed snake_case `/status` (for example `polling-freshness.test.jsx`, "a /status or /api/services answer with nothing new keeps the same state object"); none asserts the banner text yet |
+| Defect 2: active profile lost on restart | Fixed in code; **needs a host check** | `40903276` (#48, closed) | `load_state` `loadout-manager/main.py:324`, called at import (:352). Tests: `test_switch_teardown.py::test_persisted_switching_true_is_not_restored_after_restart`, `test_correctness_289.py::test_switch_cut_off_by_a_restart_is_not_left_running` |
+| The FAIL verdict: banner shows the active profile on the workstation | **Needs a host check** | - | tracked by #7 (open) |
+
+---
+
+## Original findings (history)
+
+Written before the fixes above. File names, line numbers, profile names and counts describe
+the code at that time.
+
 **Result: FAIL** — two independent defects, either of which alone would break the
 display. The banner cannot show an active profile under any circumstances.
 
-## Defect 1 — frontend reads field names the API does not send
+### Defect 1 — frontend reads field names the API does not send
 
 `useGpuStatus` passes the raw `/status` JSON straight through
 (`ui/src/hooks/useGpuStatus.js:14`, `setGpuStatus(data)`), and `setGpuStatus`
@@ -28,7 +49,7 @@ loadout to begin") and never reaches the render at line 84.
 
 `runningServices` is broken by the same mismatch and never populates.
 
-## Defect 2 — backend reports no active profile while hardware says otherwise
+### Defect 2 — backend reports no active profile while hardware says otherwise
 
 `GET /status` returns:
 
@@ -44,13 +65,13 @@ serving, yet the manager reports no active profile and no running services.
 This is the in-memory `state` dict (`loadout-manager/main.py:72`) having lost its
 contents across a process restart — the condition #48 exists to fix.
 
-## Verdict
+### Verdict
 
 Fails on both counts. Defect 1 is a one-line-per-field fix in the reducer and is
 independently actionable now; the banner will stay blank even after #48 lands
 unless it is fixed. Defect 2 is #48's scope.
 
-## Resolution
+### Resolution
 
 **Defect 1 fixed** (branch `fix/ui-active-profile-state`). The `SET_GPU_STATUS`
 reducer in `ui/src/context/AppContext.jsx` now maps the snake_case `/status`

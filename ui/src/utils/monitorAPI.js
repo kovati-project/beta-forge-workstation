@@ -1,13 +1,15 @@
 // Monitor API utilities
 import { errorDetail, unavailableFrom } from './apiErrors.js';
 
-export async function getGPUMetrics() {
+// `signal` in the polled helpers below is the poll's (utils/poll.js). An AbortError
+// is the poller going away, not a failure to log; a timeout is one.
+export async function getGPUMetrics({ signal } = {}) {
   try {
-    const response = await fetch('/api/metrics/gpu');
+    const response = await fetch('/api/metrics/gpu', { signal });
     if (response.ok) return await response.json();
     return {};
   } catch (error) {
-    console.error('Failed to fetch GPU metrics:', error);
+    if (error?.name !== 'AbortError') console.error('Failed to fetch GPU metrics:', error);
     return {};
   }
 }
@@ -26,16 +28,17 @@ export async function getSystemMetrics() {
 // {available: true, containers: [...]}, or {available: false, reason} when the
 // request failed or the API could not query Prometheus (503, #289). A container's cpu_percent,
 // restarts and oom_killed are null when their source did not answer.
-export async function getContainerMetrics() {
+export async function getContainerMetrics({ signal } = {}) {
   try {
-    const response = await fetch('/api/metrics/containers');
+    const response = await fetch('/api/metrics/containers', { signal });
     if (response.ok) return await response.json();
     const down = await unavailableFrom(response);
     if (down) return down;
-    return { available: false, reason: `Container metrics request failed (HTTP ${response.status})` };
+    return { available: false, reason: await errorDetail(response, `Container metrics request failed (HTTP ${response.status})`) };
   } catch (error) {
-    console.error('Failed to fetch container metrics:', error);
-    return { available: false, reason: 'Could not reach /api/metrics/containers' };
+    if (error?.name !== 'AbortError') console.error('Failed to fetch container metrics:', error);
+    const reason = error?.name === 'TimeoutError' ? error.message : 'Could not reach /api/metrics/containers';
+    return { available: false, reason };
   }
 }
 
@@ -52,7 +55,7 @@ async function getHistory(path, range) {
     if (response.status === 401) {
       return { available: false, reason: 'Sign in required to read history (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
     }
-    return { available: false, reason: `History request failed (HTTP ${response.status})` };
+    return { available: false, reason: await errorDetail(response, `History request failed (HTTP ${response.status})`) };
   } catch (error) {
     console.error('Failed to fetch history:', error);
     return { available: false, reason: 'Could not reach the Loadout Manager API' };
@@ -75,7 +78,10 @@ export async function getTraces(params = {}, { signal } = {}) {
     if (response.status === 401) {
       return { traces: [], available: false, reason: 'Sign in required to read traces (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
     }
-    return { traces: [], available: false, reason: `Traces request failed (HTTP ${response.status})` };
+    // The status stays in front: the API's text may name another one (Langfuse's).
+    const failed = `Traces request failed (HTTP ${response.status})`;
+    const message = await errorDetail(response, '');
+    return { traces: [], available: false, reason: message ? `${failed}: ${message}` : failed };
   } catch (error) {
     if (error?.name === 'AbortError') throw error;
     console.error('Failed to fetch traces:', error);
@@ -116,13 +122,13 @@ export async function getAlerts() {
 
 // {alerts: [...]}, or {alerts: [], error} when the history could not be read (an
 // empty list would read as "no alerts").
-export async function getAlertHistory() {
+export async function getAlertHistory({ signal } = {}) {
   try {
-    const response = await fetch('/api/alerts/history');
+    const response = await fetch('/api/alerts/history', { signal });
     if (response.ok) return await response.json();
     return { alerts: [], error: await errorDetail(response, `Alert history request failed (HTTP ${response.status})`) };
   } catch (error) {
-    console.error('Failed to fetch alert history:', error);
+    if (error?.name !== 'AbortError') console.error('Failed to fetch alert history:', error);
     return { alerts: [], error: 'Could not reach the Loadout Manager API' };
   }
 }

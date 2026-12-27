@@ -1,0 +1,3 @@
+# tests.yml's scripts job (test-searxng-settings.sh, test-phase13-networks.sh): PyYAML.
+# Edit this file, never ci-scripts.txt, then run .github/requirements/lock.sh (#376).
+pyyaml

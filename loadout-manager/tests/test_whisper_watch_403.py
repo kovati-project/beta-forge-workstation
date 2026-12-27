@@ -35,6 +35,7 @@ class Whisper:
 
     def restart(self, timeout=None):
         self.restarts += 1
+        self.restart_timeout = timeout
         if self.during_restart:
             self.during_restart()
         if self.server:
@@ -270,6 +271,103 @@ def test_memory_left_by_a_failed_load_restarts_after_a_while(watch):
     assert any("restarted" in e["detail"]
                for e in watch.lm.client.get("/api/activity").json()["events"])
     assert not watch.lm.main._maintenance      # claim released
+
+
+def test_a_malformed_ps_answer_neither_clears_a_failure_nor_restarts(watch):
+    _broken(watch)
+    watch.run(90)
+    assert watch.metric() == DEGRADED
+    _ps(watch, httpx.Response(200, json={"models": "abc"}))
+    watch.run(3600)
+    assert watch.metric() == DEGRADED and watch.container.restarts == 0
+    assert len(watch.probe.posts()) == 1       # no transcription on such an answer
+
+
+def test_malformed_ps_answers_never_read_healthy(watch):
+    _ps(watch, httpx.Response(200, json=["abc"]))
+    watch.run(1800)
+    assert watch.metric() == [] and watch.probe.posts() == [] and watch.queries() == []
+
+
+MALFORMED = httpx.Response(200, json={"models": "abc"})
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.ReadTimeout("hung")],
+                         ids=["unreachable", "hung"])
+def test_a_malformed_ps_answer_is_no_recovery_from_an_outage(watch, error):
+    watch.run()
+    assert watch.metric() == HEALTHY
+    _ps(watch, error)
+    watch.run(watch.module.HANG_SECONDS + 30)
+    assert watch.metric() == DEGRADED
+    _ps(watch, MALFORMED)
+    watch.run(600)
+    assert watch.metric() == DEGRADED
+    _ps(watch, error)                                   # and gone again: no gap
+    watch.later(30)
+    assert watch.metric() == DEGRADED
+    _ps(watch)
+    watch.later(30)
+    assert watch.metric() == HEALTHY
+
+
+def test_a_malformed_ps_answer_ends_the_silence(watch, caplog):
+    """It is no recovery, but whisper did answer: the next hang is counted and
+    logged anew."""
+    hang = watch.module.HANG_SECONDS
+    watch.run()
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            _ps(watch, httpx.ReadTimeout("hung"))
+            watch.later(30)
+            watch.run(hang - 60)                        # short of HANG_SECONDS
+            _ps(watch, MALFORMED)
+            watch.later(30)
+        assert watch.metric() == HEALTHY
+        assert _lines(caplog, "has not answered /api/ps") == []
+        for _ in range(2):
+            _ps(watch, httpx.ReadTimeout("hung"))
+            watch.later(30)
+            watch.run(hang)
+            _ps(watch, MALFORMED)
+            watch.later(30)
+    assert len(_lines(caplog, "has not answered /api/ps")) == 2
+
+
+@pytest.mark.parametrize("status", [404, 405])
+def test_a_whisper_without_ps_that_answers_again_clears_the_outage(watch, status):
+    watch.run()
+    _ps(watch, httpx.ConnectError("refused"))
+    watch.run(600)
+    assert watch.metric() == DEGRADED
+    _ps(watch, httpx.Response(status))
+    watch.later(30)
+    assert watch.metric() == HEALTHY
+
+
+@pytest.mark.parametrize("configured,sent", [(None, 10), (60, 60)])
+def test_the_restart_keeps_the_containers_stop_grace_period(watch, configured, sent):
+    if configured is not None:
+        watch.container.attrs["Config"] = {"StopTimeout": configured}
+    _broken(watch)
+    watch.run(150)
+    assert watch.container.restarts == 1 and watch.container.restart_timeout == sent
+
+
+def test_no_restart_while_a_docker_env_write_is_unfinished(watch, caplog):
+    """A restart is a start: refused like every other (test_env_pending.py)."""
+    from api import secrets
+    _broken(watch)
+    secrets.ENV_FILE.write_text("X=fake-cut")
+    copy = secrets.ENV_FILE.parent / ".env.bak-write-abc123"
+    copy.write_text("X=fake-whole\n")
+    watch.run(150)
+    assert watch.container.restarts == 0
+    assert "a write of docker/.env did not finish" in caplog.text
+    assert not watch.lm.main._maintenance      # claim released
+    copy.unlink()
+    watch.later(30)
+    assert watch.container.restarts == 1
 
 
 def test_restarts_are_rate_limited_and_capped_per_day(watch):

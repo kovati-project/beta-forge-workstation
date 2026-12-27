@@ -2,7 +2,7 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 14 — Operations Runbook: Backup Script
 # Backs up critical Docker volumes and configurations
-# Usage: bash scripts/backup.sh [all|volumes|configs|models]
+# Usage: bash scripts/backup.sh [all|volumes|configs|models|datasets]
 #
 # Exit codes: 0 = everything requested was backed up (or skipped because an
 #                 OPTIONAL source does not exist, or is regenerable data whose
@@ -18,6 +18,12 @@
 #                 label-studio-data (none mounted) and of invokeai-db are not
 #                 guessed between: each is archived as <name>.<volume>.tar.gz
 #                 and listed under "## Volume copies" in the manifest.
+#                 An optional service the host opted out of (DISABLED_SERVICES
+#                 in docker/.env, scripts/lib/optional-services.sh; label-studio
+#                 here) never fails the run: whatever volume is left of it is
+#                 still archived (each copy separately when there are several),
+#                 and a missing volume or an archive that cannot be made is
+#                 listed as skipped, with the reason.
 #             1 = at least one backup/verification step failed, or nothing was
 #                 backed up at all
 #             2 = bad usage / missing prerequisite (docker, free disk space)
@@ -33,9 +39,30 @@
 #                        MinIO sync or old-run pruning. Needs mode 'volumes'.
 #                        Used by scripts/tests/test-backup-restore-cycle.sh, which
 #                        must also set BACKUP_TEST_HOOK=brc-test (else exit 2).
+#                        Entries with a prefix take the other code paths
+#                        (scripts/tests/test-backup-restore-kinds.sh):
+#                        dir:<name> archives $DATA_ROOT/<name> as a service dir,
+#                        copies:<base> every volume matching <base> as
+#                        <base>.<volume>.tar.gz, postgres:<container>:<user> a
+#                        pg_dumpall of <container> as <container>-dump.sql.gz.
 #   BACKUP_PROMETHEUS    archive the Prometheus TSDB volume (default: unset =
 #                        skip it; it is the bulk of every nightly backup and a
 #                        tar of a live TSDB is not crash-consistent)
+#   BACKUP_INCLUDE_DATASETS
+#                        true = mode 'all' also archives $DATA_ROOT/datasets
+#                        (default false). Read from docker/.env; an exported
+#                        variable wins. Any other value than true/false/1/0 marks
+#                        the run FAILED. Mode 'datasets' archives it regardless.
+#
+# Order in mode 'all' with datasets included: the core archives, the manifest,
+# the MinIO sync and the pruning of old runs all finish before the datasets are
+# archived, so a slow or failed datasets archive (it can take hours; the timer
+# allows 6 h) costs none of them. Until the archive is made and verified, the
+# manifest reads as "incomplete" to the API and health checks, not as a success.
+# The manifest is then written again and the
+# datasets archive and the new manifest are copied to MinIO. A failed datasets
+# step (or an invalid setting) still ends in exit 1 but does not stop the
+# pruning; in mode 'datasets', where it is the whole run, it does.
 
 set -Eeuo pipefail
 
@@ -54,12 +81,25 @@ BACKUP_MIN_FREE_GB="${BACKUP_MIN_FREE_GB:-20}"
 BACKUP_MODE="${1:-all}"
 DATE=$(date +%Y%m%d-%H%M%S)
 BACKUP_DIR="$BACKUP_ROOT/$DATE"
+# shellcheck source=lib/optional-services.sh
+source "$SCRIPT_DIR/lib/optional-services.sh"   # service_disabled (DISABLED_SERVICES, #24)
+                                                # and env_file_pending, from env-file.sh
 
 # Results, reported in the summary and reflected in the exit code
 FAILED=()
 SKIPPED=()
 COPIES=()   # "<archive> <- volume <name>" where one source has several volumes
 CREATED=0
+# The datasets step of mode 'all', which runs after everything else (see below)
+DATASETS_PENDING=""   # the manifest's Skipped line while the archive is not made yet
+DATASETS_STEP=""      # "archive", "upload" or "report" while that step runs; read by on_exit
+DATASETS_INVALID=0    # 1: BACKUP_INCLUDE_DATASETS has an unusable value
+DATASETS_CONTAINER="ai-backup-datasets-$DATE-$$"
+# Why this run has no docker-env, for the manifest's Secrets note
+case "$BACKUP_MODE" in
+    all|configs) NO_ENV_COPY="the run stopped before copying it" ;;
+    *)           NO_ENV_COPY="mode '$BACKUP_MODE' does not copy it" ;;
+esac
 
 log_step() { echo -e "${GREEN}[$(date +%H:%M:%S)]${NC} $1"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $1" >&2; }
@@ -67,12 +107,17 @@ log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 
 usage() {
     cat <<'USAGE'
-Usage: bash scripts/backup.sh [all|volumes|configs|models]   (default: all)
+Usage: bash scripts/backup.sh [all|volumes|configs|models|datasets]   (default: all)
 
   all      Docker volumes, bind-mounted service data, Postgres dumps and configs
   volumes  Docker volumes, bind-mounted service data and Postgres dumps only
-  configs  project configs, training configs, LoRA adapters, recent checkpoints
+  configs  project configs, docker/.env, LoRA adapters, recent checkpoints
   models   vLLM model weights (large; never part of 'all')
+  datasets $DATA_ROOT/datasets only (large)
+
+BACKUP_INCLUDE_DATASETS=true (in docker/.env; default false) makes 'all' archive
+$DATA_ROOT/datasets too, last: after the manifest, the MinIO sync and the pruning
+of old runs, none of which a failed datasets archive undoes (it still exits 1).
 
 BACKUP_PROMETHEUS=1 also archives the Prometheus TSDB (skipped by default: it
 is the bulk of every nightly backup, and a tar of a live TSDB is not
@@ -88,7 +133,7 @@ case "$BACKUP_MODE" in
         usage
         exit 0
         ;;
-    all|volumes|configs|models) ;;
+    all|volumes|configs|models|datasets) ;;
     *)
         log_error "Unknown mode: '$BACKUP_MODE'"
         usage >&2
@@ -115,8 +160,8 @@ if ! [[ "$BACKUP_MIN_FREE_GB" =~ ^[0-9]+$ ]]; then
     exit 2
 fi
 
-# Prerequisites. Only the volume backups use docker; configs/models are plain tar.
-if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
+# Prerequisites. Volume and dataset backups use docker; configs/models are plain tar.
+if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ] || [ "$BACKUP_MODE" = "datasets" ]; then
     if ! command -v docker &>/dev/null; then
         log_error "docker is not installed (needed for mode '$BACKUP_MODE')"
         exit 2
@@ -141,6 +186,13 @@ mkdir -p "$BACKUP_DIR" || {
 # the mode of BACKUP_ROOT and the umask of the caller.
 chmod 700 "$BACKUP_DIR"
 
+# A lock on the run directory, held until this script exits. The loadout-manager
+# API (loadout-manager/api/backup.py) does not delete a run while it is held. File
+# times alone cannot tell: the MinIO sync below writes nothing here.
+if ! { exec 9< "$BACKUP_DIR" && flock -x -w 10 9; }; then
+    log_warn "Could not lock $BACKUP_DIR; the backup goes on. Do not delete this run before it has ended"
+fi
+
 if [ "$BACKUP_MIN_FREE_GB" -gt 0 ]; then
     free_kb=$(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}')
     if [ "$((free_kb / 1024 / 1024))" -lt "$BACKUP_MIN_FREE_GB" ]; then
@@ -155,7 +207,7 @@ fi
 # line) = "fail". It is written on every exit path past this point.
 manifest="$BACKUP_DIR/MANIFEST.txt"
 MANIFEST_WRITTEN=0
-write_manifest() {
+manifest_body() {
     {
         echo "# Backup Manifest"
         echo "Date: $(date)"
@@ -169,12 +221,14 @@ write_manifest() {
             echo "# Several Docker volumes matched one name, so each was archived separately. Restore into"
             echo "# the volume the service mounts now, after checking which copy holds the data you want:"
             echo "#   docker inspect <container> --format '{{range .Mounts}}{{.Name}} -> {{.Destination}}{{println}}{{end}}'"
+            echo "# Use the volume steps under Restore Instructions, with <file> = <name>.<volume>."
             printf '%s\n' "${COPIES[@]}"
         fi
-        if [ "${#SKIPPED[@]}" -gt 0 ]; then
+        if [ "${#SKIPPED[@]}" -gt 0 ] || [ -n "$DATASETS_PENDING" ]; then
             echo ""
             echo "## Skipped (not a failure)"
-            printf '%s\n' "${SKIPPED[@]}"
+            if [ "${#SKIPPED[@]}" -gt 0 ]; then printf '%s\n' "${SKIPPED[@]}"; fi
+            if [ -n "$DATASETS_PENDING" ]; then echo "$DATASETS_PENDING"; fi
         fi
         if [ "${#FAILED[@]}" -gt 0 ]; then
             echo ""
@@ -183,42 +237,142 @@ write_manifest() {
         fi
         echo ""
         echo "## Secrets"
-        echo "# docker-env is a copy of docker/.env (Authentik secret key, DB passwords). It is"
-        echo "# mode 600 inside this owner-only (700) run directory and is NOT uploaded to MinIO."
-        echo "# The other archives (n8n, authentik, databases) also hold credentials. Treat the whole"
+        if [ -f "$BACKUP_DIR/docker-env" ]; then
+            echo "# docker-env is a copy of docker/.env (Authentik secret key, DB passwords). It is"
+            echo "# mode 600 inside this owner-only (700) run directory and is NOT uploaded to MinIO."
+            echo "# Restore docker-env to <repo>/docker/.env: this REPLACES the content of the current"
+            echo "# .env with the backed-up one. A password rotated after this backup is only in the"
+            echo "# current .env, so the first command saves it (mode 600, skipped if there is no .env)."
+            echo "# The cp writes into the existing file (the loadout manager bind-mounts it), makes it"
+            echo "# mode 600 and gives it to the owner of <repo>/docker (run from a root shell):"
+            echo "[ ! -f <repo>/docker/.env ] || install -m 600 <repo>/docker/.env <repo>/docker/.env.bak-before-restore-\$(date +%Y%m%d-%H%M%S)"
+            echo "cp docker-env <repo>/docker/.env && chmod 600 <repo>/docker/.env && chown --reference=<repo>/docker <repo>/docker/.env"
+        else
+            echo "# This backup has no copy of docker/.env: $NO_ENV_COPY."
+        fi
+        echo "# The archives (n8n, authentik, databases) hold credentials. Treat the whole"
         echo "# run as secret: do not copy it to shared or unencrypted storage."
-        echo "# Restore docker-env to <repo>/docker/.env with mode 600."
         echo ""
-        echo "## Restore Instructions"
-        echo "# Run every restore command below from inside this backup directory (the one that"
-        echo "# holds MANIFEST.txt): they mount \$(pwd) as /source. <file> is the archive name"
-        echo "# without .tar.gz, as listed under Files."
+        # The API and health checks (loadout-manager/api/backup.py) count a run as a
+        # success only with this exact heading, else as incomplete. So while the
+        # datasets are owed it is worded differently: a run killed outright then
+        # (power loss, OOM, SIGKILL) never reads as a success.
+        if [ -n "$DATASETS_PENDING" ]; then
+            echo "## Restore steps (run NOT finished: the datasets are still owed)"
+        else
+            echo "## Restore Instructions"
+        fi
+        echo "# Work from a root shell (sudo -i): the run directory of a nightly backup is root-owned"
+        echo "# (mode 700), and tar -p restores the archived owners and modes. Run every restore"
+        echo "# command below from inside this backup directory (the one that holds MANIFEST.txt):"
+        echo "# they mount \$(pwd) as /source. <file> is the archive name without .tar.gz (without"
+        echo "# .sql.gz for a dump), as listed under Files."
+        echo "# First check that the archive reads to the end (no output and exit 0 = good):"
+        echo "#   tar tzf <file>.tar.gz >/dev/null"
+        echo "# Restore into an EMPTY volume or directory, with the containers that use it stopped:"
+        echo "# tar adds files and deletes none, so files newer than the backup would stay mixed in"
+        echo "# (for a database, a corrupt mix). Never delete the current data: MOVE it aside (rename"
+        echo "# it) and keep it until the restore is checked. recent-checkpoints is the exception:"
+        echo "# see its step at the end."
         echo "# To restore a volume (name is the real Docker volume, see 'docker volume ls'):"
         echo "docker volume create <volume-name>"
-        echo "docker run --rm -v <volume-name>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
+        echo "docker run --rm -v <volume-name>:/target -v \"\$(pwd)\":/source alpine tar xzf /source/<file>.tar.gz -C /target"
         echo ""
-        echo "# To restore a bind-mounted dir (n8n, authentik, minio, loadout-manager, openhands-state,"
-        echo "# n8n-files, caddy; stop the containers first; the minio archive excludes the backups and models buckets):"
-        echo "docker run --rm -v /data/<dir>:/target -v \$(pwd):/source alpine tar xzf /source/<file>.tar.gz -C /target"
-        echo "# caddy, minio and the qdrant-data volume belong to non-root users (#68); an archive from"
+        echo "# To restore a bind-mounted dir (n8n, authentik, minio, loadout-manager,"
+        echo "# n8n-files, caddy, notebooks; stop the containers first; the minio archive excludes the backups and models buckets):"
+        echo "#   mv \"$DATA_ROOT/<dir>\" \"$DATA_ROOT/<dir>.before-restore\""
+        echo "docker run --rm -v \"$DATA_ROOT/<dir>\":/target -v \"\$(pwd)\":/source alpine tar xzf /source/<file>.tar.gz -C /target"
+        echo "# For minio, then move the backups and models buckets back from <dir>.before-restore."
+        echo "# openhands-state is the exception: its <dir> is openhands/state."
+        echo "# caddy-config is the Docker volume ai-caddy_caddy-config (Caddy's autosave.json; optional)."
+        echo "# caddy, caddy-config, minio and the qdrant-data volume belong to non-root users (#68); an archive from"
         echo "# before that restores root-owned files. Start those three again WITHOUT --no-deps, so"
         echo "# their <service>-init-permissions container hands the files back first:"
         echo "#   docker compose --env-file docker/.env -f docker/compose.caddy.yml up -d caddy"
         echo "#   docker compose --env-file docker/.env -f docker/compose.storage.yml up -d minio qdrant"
         echo ""
-        echo "# To restore a PostgreSQL dump into a fresh, running container:"
+        if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
+            echo "# To restore the datasets (first stop the containers that mount them: label-studio,"
+            echo "# jupyterlab, kohya, axolotl, unsloth, mcp-filesystem, loadout-manager):"
+            echo "docker run --rm -v \"$DATA_ROOT/datasets\":/target -v \"\$(pwd)\":/source alpine tar xzf /source/datasets.tar.gz -C /target"
+            echo ""
+        fi
+        echo "# A database is restored EITHER from its dump (below) OR from its data directory (the"
+        echo "# bind-mounted dir or volume above), never both: the dump goes into a fresh, empty one."
+        echo "# To restore a PostgreSQL dump into a fresh, running container: the first command checks"
+        echo "# that the dump is complete (it prints the line; no output = cut off, do not restore it,"
+        echo "# psql would restore part of it without failing):"
+        echo "gunzip -c <file>.sql.gz | tail -n 20 | grep 'database cluster dump complete'"
         echo "gunzip -c <file>.sql.gz | docker exec -i <container> psql -U <user> -d postgres"
+        echo "# <file> <container> <user>: postgres-dump postgres admin, dify-db-dump dify-db dify,"
+        echo "# authentik-db-dump authentik-postgres authentik. Restore before the services that use"
+        echo "# the database start (they would create their tables first). Errors that a role or"
+        echo "# database \"already exists\" are expected (the container's init made them); others are not."
         echo ""
-        echo "# To restore a directory:"
-        echo "tar xzf <file>.tar.gz -C <target-directory>"
-    } > "$manifest"
+        echo "# To restore a host directory (project-configs, lora-adapters, vllm-models): the archive"
+        echo "# holds the directory itself (configs/, loras/, vllm/), so move the current one aside and"
+        echo "# extract the archive into the PARENT: project-configs -> <repo>,"
+        echo "# lora-adapters -> $DATA_ROOT/models/comfyui, vllm-models -> $DATA_ROOT/models"
+        echo "# Move <repo>/configs aside to a place OUTSIDE the repo (it holds secrets, and git does"
+        echo "# not ignore a moved copy inside the checkout), e.g. mv <repo>/configs /root/configs.before-restore"
+        echo "tar xpzf <file>.tar.gz -C <parent-directory>"
+        echo "# recent-checkpoints is NOT a full copy: it holds only the files under"
+        echo "# $DATA_ROOT/checkpoints changed in the 7 days before the backup. Leave the current"
+        echo "# checkpoints directory in place (do not move or remove it, or every older checkpoint"
+        echo "# is lost) and extract over it: files with the same path are overwritten by their"
+        echo "# backed-up version. Members are full paths without the leading / (${DATA_ROOT#/}/checkpoints/...):"
+        echo "tar xpzf recent-checkpoints.tar.gz -C /"
+    }
+}
+
+write_manifest() {
+    manifest_body > "$manifest"
     MANIFEST_WRITTEN=1
+}
+
+# Replace a manifest that is already in place, and only by a complete one. The
+# datasets step needs this: the disk it may have filled must not cost the core
+# backup its manifest, as writing over the file would.
+update_manifest() {
+    local tmp="$BACKUP_DIR/.MANIFEST.txt.new" body
+    body=$(manifest_body)
+    if printf '%s\n' "$body" > "$tmp" && mv -f "$tmp" "$manifest"; then
+        return 0
+    fi
+    rm -f "$tmp" || true
+    log_error "Could not update $manifest; it still describes the run before the datasets step ended"
+    return 1
+}
+
+# The script stopped (timeout, Ctrl-C, an unexpected error) while the datasets
+# were still owed: before their step or during it. The core backup and its
+# manifest stay; the datasets are marked FAILED.
+abort_datasets_step() {
+    local name=datasets
+    trap '' INT TERM    # a second signal must not stop the cleanup
+    if [ "$DATASETS_STEP" = "upload" ] || [ "$DATASETS_STEP" = "report" ]; then
+        name=datasets-minio-sync
+    else
+        # The container runs under dockerd and would go on filling the disk
+        docker kill "$DATASETS_CONTAINER" >/dev/null 2>&1 || true
+        rm -f "$BACKUP_DIR/datasets.tar.gz.partial"
+    fi
+    log_error "backup.sh stopped before the datasets step finished ($name marked FAILED)"
+    DATASETS_PENDING=""
+    [[ " ${FAILED[*]} " == *" $name "* ]] || FAILED+=("$name")
+    update_manifest || true
+    # A cut-off upload can leave a shorter object under the archive's name. Done
+    # last, so a MinIO that hangs cannot keep the failure out of the manifest.
+    if [ "$DATASETS_STEP" = "upload" ]; then
+        docker exec "$MINIO_CONTAINER" mc rm --force "local/backups/$DATE/datasets.tar.gz" >/dev/null 2>&1 || true
+    fi
 }
 
 # If anything aborts the script from here on (an unexpected error under set -e,
 # SIGTERM from systemd, Ctrl-C), remove the archive that was being written and
 # still leave a MANIFEST.txt marking the run FAILED, so a partial run never
-# looks like a good backup and retention never runs.
+# looks like a good backup and retention never runs. Once the manifest is written,
+# only the datasets of mode 'all' can still be left undone.
 IN_PROGRESS=""
 ERR_LINE=""
 on_exit() {
@@ -232,6 +386,9 @@ on_exit() {
         fi
         FAILED+=("aborted")
         write_manifest || log_error "Could not write $manifest"
+    elif [ -n "$DATASETS_PENDING$DATASETS_STEP" ]; then
+        [ "$rc" -eq 0 ] && rc=1
+        abort_datasets_step
     fi
     exit "$rc"
 }
@@ -247,9 +404,11 @@ echo ""
 
 # Verify a freshly written archive is a readable gzip stream; drop it if not,
 # so a truncated file (disk full, killed tar) never looks like a good backup.
+# The optional third argument is the name a good archive is then renamed to.
 finish_archive() {
     local file=$1
     local name=$2
+    local dest=${3:-}
     local size err
 
     if ! err=$(gzip -t "$file" 2>&1); then
@@ -259,6 +418,10 @@ finish_archive() {
         IN_PROGRESS=""
         FAILED+=("$name")
         return 0
+    fi
+    if [ -n "$dest" ]; then
+        mv -f "$file" "$dest"
+        file=$dest
     fi
     IN_PROGRESS=""
 
@@ -338,6 +501,35 @@ tar_in_container() {
     finish_archive "$file" "$name"
 }
 
+# The datasets archive of mode 'all'. It differs from tar_in_container because it
+# runs for hours after the manifest is written: it is written under a .partial
+# name, so not even SIGKILL leaves a half file that looks like the archive, and
+# docker runs in the background, because bash handles a signal at once only while
+# it waits (a foreground `docker run` would hold the TERM trap until it ended).
+backup_datasets_last() {
+    local file="$BACKUP_DIR/datasets.tar.gz"
+    local partial="$file.partial"
+    local rc=0
+
+    log_step "Backing up: datasets..."
+    IN_PROGRESS=$partial
+    docker run --rm --name "$DATASETS_CONTAINER" \
+        -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)" \
+        -v "$DATA_ROOT/datasets":/source:ro \
+        -v "$BACKUP_DIR":/backup \
+        alpine sh -c "$TAR_IN_CONTAINER_SH" sh "datasets.tar.gz.partial" &
+    wait "$!" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        log_error "Failed to backup: datasets"
+        rm -f "$partial"
+        IN_PROGRESS=""
+        FAILED+=("datasets")
+        return 0
+    fi
+
+    finish_archive "$partial" "datasets" "$file"
+}
+
 # Does a container with exactly this name exist, in any state? The list is
 # captured first (not `docker ps | grep -q`, which can die of SIGPIPE under
 # pipefail). Returns 0 yes, 1 no, 2 when docker cannot say.
@@ -371,6 +563,47 @@ backup_volume_copies() {
     done
 }
 
+# Is <service> an optional service (OPTIONAL_SERVICES) that the host opted out of?
+# Only those: DISABLED_SERVICES does not turn off a service that cannot be left out.
+optional_service_disabled() {
+    [[ " $OPTIONAL_SERVICES " == *" $1 "* ]] && service_disabled "$1"
+}
+
+# The volume of a service the host opted out of (DISABLED_SERVICES, #24). It may
+# still hold data (Label Studio's two leftover volumes, #45), so whatever exists is
+# archived: one volume as <name>.tar.gz, several as <name>.<volume>.tar.gz each
+# (listed under "## Volume copies"), without guessing which one was live. Nothing
+# here fails the run: the service is off on purpose, so no volume at all is a skip,
+# and so is an archive that cannot be made (it is named under "## Skipped", and the
+# log says why). Nothing is deleted.
+backup_disabled_volume() {
+    local vol=$1
+    local name=$2
+    local owner=$3
+    local count failed_before entry
+
+    count=$(matching_volumes "$vol" | wc -l)
+    if [ "$count" -eq 0 ]; then
+        log_warn "$owner is in DISABLED_SERVICES and no volume matches $vol (skipping)"
+        SKIPPED+=("SKIPPED $name: $owner is disabled (DISABLED_SERVICES) and has no volume")
+        return 0
+    fi
+    log_step "$owner is in DISABLED_SERVICES: archiving the data left in its volume; this cannot fail the run"
+    failed_before=${#FAILED[@]}
+    if [ "$count" -gt 1 ]; then
+        backup_volume_copies "$vol" "$name"
+    else
+        tar_in_container "$(matching_volumes "$vol")" "$name"
+    fi
+    if [ "${#FAILED[@]}" -gt "$failed_before" ]; then
+        for entry in "${FAILED[@]:$failed_before}"; do
+            log_warn "Could not archive $entry; $owner is disabled, so this is not counted as a failure"
+            SKIPPED+=("SKIPPED $entry: could not be archived (see the log); $owner is disabled (DISABLED_SERVICES), so this is not a failure")
+        done
+        FAILED=("${FAILED[@]:0:$failed_before}")
+    fi
+}
+
 # Function to backup Docker volume. The optional third argument "optional"
 # marks data that may legitimately not exist or can be regenerated (metrics,
 # dashboards, Dify, which is not always deployed). Such a source is SKIPPED when
@@ -394,6 +627,10 @@ backup_volume() {
     local owner=${4:-}
     local resolved rc=0 deployed=0
 
+    if [ -n "$owner" ] && optional_service_disabled "$owner"; then
+        backup_disabled_volume "$vol" "$name" "$owner"
+        return 0
+    fi
     if [ "$kind" = "keep-all" ] && [ "$(matching_volumes "$vol" | wc -l)" -gt 1 ]; then
         backup_volume_copies "$vol" "$name"
         return 0
@@ -518,12 +755,51 @@ backup_postgres() {
     finish_archive "$file" "$name"
 }
 
+# Copy docker/.env to <dst>. It is rewritten in place, never renamed over (it is a
+# single-file bind mount), by the host scripts (env_file_write) and by the loadout
+# manager (set_env_values), so one read can catch part of a write. The copy is read
+# into a temporary file and kept only if the source did not change meanwhile and no
+# write is unfinished (env_file_pending); else it is tried again, as a running write
+# takes moments. Returns 0 copied, 1 could not copy, 2 unfinished write, 3 the file
+# kept changing.
+copy_env_file() {
+    local src=$1 dst=$2 tmp=$2.tmp try before after rc=3
+
+    IN_PROGRESS=$tmp
+    for try in 1 2 3 4 5; do
+        if [ "$try" -gt 1 ]; then sleep 1; fi
+        if env_file_pending "$src"; then continue; fi
+        if ! { before=$(stat -c '%i %s %y %z' "$src") && cat "$src" > "$tmp" \
+               && after=$(stat -c '%i %s %y %z' "$src"); }; then
+            rc=1
+            break
+        fi
+        if [ "$before" = "$after" ] && cmp -s "$src" "$tmp" && ! env_file_pending "$src"; then
+            rc=0
+            chmod 600 "$tmp" && mv -f "$tmp" "$dst" || rc=1
+            break
+        fi
+    done
+    rm -f "$tmp"
+    IN_PROGRESS=""
+    if [ "$rc" -eq 3 ] && env_file_pending "$src"; then rc=2; fi
+    return "$rc"
+}
+
 # Backup critical Docker volumes
 if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
     echo -e "${BLUE}Docker Volumes:${NC}"
     if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
         # Exact names only: no "<project>_<name>" fallback matching
         for v in $BACKUP_ONLY_VOLUMES; do
+            case "$v" in
+                dir:?*) backup_service_dir "$DATA_ROOT/${v#dir:}" "${v#dir:}"; continue ;;
+                copies:?*) backup_volume_copies "${v#copies:}" "${v#copies:}"; continue ;;
+                postgres:?*:?*)
+                    pg=${v#postgres:}
+                    backup_postgres "${pg%%:*}" "${pg#*:}" "${pg%%:*}-dump"
+                    continue ;;
+            esac
             if docker volume inspect "$v" &>/dev/null; then
                 tar_in_container "$v" "$v"
             else
@@ -534,6 +810,8 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
     else
         # Application data. Volumes without the "optional" marker are core: absent = FAILED.
         backup_volume "open-webui-data" "open-webui" core open-webui
+        # Optional (DISABLED_SERVICES): when opted out, its leftovers are archived but
+        # cannot fail the run (backup_disabled_volume).
         backup_volume "label-studio-data" "label-studio" keep-stale label-studio
         # InvokeAI boards and image database; cannot be regenerated (#382). An
         # older install has it under another project prefix (docker_invokeai-db).
@@ -547,6 +825,21 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         backup_service_dir "$DATA_ROOT/openhands/state" "openhands-state"
         # Caddy local CA and certs (compose.caddy.yml)
         backup_service_dir "$DATA_ROOT/caddy" "caddy"
+        # Caddy's /config: the caddy-config volume of compose.caddy.yml (Docker
+        # names it ai-caddy_caddy-config). It holds only autosave.json, the config
+        # Caddy last loaded, which Caddy writes again from /data/caddy/Caddyfile at
+        # every start; its certificates and local CA are in /data/caddy/certs (the
+        # caddy archive above). Regenerable, so optional: no volume, or only stale
+        # copies, is a skip with the reason, never a failure.
+        backup_volume "caddy-config" "caddy-config" optional
+        # JupyterLab notebooks (compose.training.yml bind-mounts /data/notebooks).
+        # JupyterLab is started by a loadout, never by start-all.sh, so a host may
+        # never have used it: no directory is a skip, not a failure. It is not in
+        # OPTIONAL_SERVICES, so DISABLED_SERVICES cannot opt out of it (#24): a
+        # directory that exists holds user work, and an archive of it that cannot be
+        # made fails the run like any other service directory.
+        backup_service_dir "$DATA_ROOT/notebooks" "notebooks"
+        # /data/datasets is not part of 'volumes': see "Datasets" below.
         # MinIO object data. Two top-level buckets are skipped:
         #   backups - holds the MinIO copies of these very runs (mc pipe ->
         #             local/backups/<run>/), so including it would nest every run
@@ -609,22 +902,38 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "configs" ]; then
     # docker/.env is the one secrets file a restore cannot do without (Authentik
     # secret key, DB passwords). It is copied on purpose, mode 600, into the
     # owner-only run directory, and kept out of the MinIO upload below.
-    if [ -f "$REPO_ROOT/docker/.env" ]; then
+    # While a write of it is unfinished it may be cut short or gone: saving it would
+    # report success for a backup that lost secrets, so docker-env is FAILED then.
+    env_file="$REPO_ROOT/docker/.env"
+    if [ -f "$env_file" ] || env_file_pending "$env_file"; then
         log_step "Backing up: docker-env (secrets, mode 600)..."
-        if cp "$REPO_ROOT/docker/.env" "$BACKUP_DIR/docker-env" && chmod 600 "$BACKUP_DIR/docker-env"; then
-            CREATED=$((CREATED + 1))
-        else
-            log_error "Failed to back up docker/.env"
-            rm -f "$BACKUP_DIR/docker-env"
-            FAILED+=("docker-env")
-        fi
+        env_rc=0
+        copy_env_file "$env_file" "$BACKUP_DIR/docker-env" || env_rc=$?
+        case "$env_rc" in
+            0) CREATED=$((CREATED + 1)) ;;
+            2)
+                log_error "docker/.env NOT backed up: a write of it did not finish, so it may be cut short or empty. Leftover:"
+                printf '  %s\n' "${ENV_FILE_PENDING[@]}" >&2
+                log_error "$(env_file_pending_note "$env_file")"
+                FAILED+=("docker-env")
+                NO_ENV_COPY="docker-env FAILED, a write of docker/.env did not finish"
+                ;;
+            3)
+                log_error "docker/.env NOT backed up: it kept changing while it was read. Run the backup again."
+                FAILED+=("docker-env")
+                NO_ENV_COPY="docker-env FAILED, docker/.env kept changing while it was read"
+                ;;
+            *)
+                log_error "Failed to back up docker/.env"
+                FAILED+=("docker-env")
+                NO_ENV_COPY="docker-env FAILED, it could not be copied (see the log)"
+                ;;
+        esac
     else
-        log_warn "File not found: $REPO_ROOT/docker/.env (skipping)"
-        SKIPPED+=("SKIPPED docker-env: $REPO_ROOT/docker/.env not present")
+        log_warn "File not found: $env_file (skipping)"
+        SKIPPED+=("SKIPPED docker-env: $env_file not present")
+        NO_ENV_COPY="docker/.env was not present"
     fi
-
-    # Training configs in /data
-    backup_directory "$DATA_ROOT/configs" "training-configs"
 
     # LoRA adapters
     backup_directory "$DATA_ROOT/models/comfyui/loras" "lora-adapters"
@@ -664,10 +973,65 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "models" ]; then
     echo ""
 fi
 
+# Datasets (large, off by default). Read as root in a container, like the service
+# directories: Label Studio and JupyterLab write there under their own users.
+# In mode 'all' only the setting is judged here; the archive is made at the very
+# end of the script, so that neither the time it takes nor the disk it fills
+# costs the rest of the backup.
+DATASETS_STATUS=""   # reported in the summary; empty = the mode is not about them
+if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "datasets" ]; then
+    include=true
+    if [ "$BACKUP_MODE" = "all" ]; then
+        env_rc=0
+        if [ -n "${BACKUP_INCLUDE_DATASETS+set}" ]; then
+            include=$BACKUP_INCLUDE_DATASETS
+        else
+            include=$(env_file_value "$REPO_ROOT/docker/.env" BACKUP_INCLUDE_DATASETS) || env_rc=$?
+        fi
+        case "${include,,}" in
+            true|1) include=true ;;
+            false|0|"") include=false ;;
+            *) include=invalid ;;
+        esac
+        [ "$env_rc" -eq 0 ] || include=invalid
+        if [ "$include" = true ] && [ -d "$DATA_ROOT/datasets" ]; then
+            include=last
+            DATASETS_PENDING="SKIPPED datasets: archived after the rest of the backup and not finished when this was written; if this line is still here after the run ended, the datasets step never finished"
+        fi
+    fi
+
+    if [ "$include" != last ]; then echo -e "${BLUE}Datasets:${NC}"; fi
+    case "$include" in
+        last) ;;
+        true)
+            # mode 'datasets', or 'all' with no directory (recorded as skipped)
+            backup_service_dir "$DATA_ROOT/datasets" "datasets"
+            if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
+                DATASETS_STATUS="included (datasets.tar.gz)"
+            else
+                DATASETS_STATUS="NOT included (see the skipped or failed list)"
+            fi
+            ;;
+        false)
+            DATASETS_STATUS="NOT included (set BACKUP_INCLUDE_DATASETS=true in docker/.env to back up $DATA_ROOT/datasets)"
+            log_warn "Datasets are $DATASETS_STATUS"
+            SKIPPED+=("SKIPPED datasets: not included in this backup (set BACKUP_INCLUDE_DATASETS=true in docker/.env to back up $DATA_ROOT/datasets)")
+            ;;
+        *)
+            DATASETS_STATUS="NOT included (BACKUP_INCLUDE_DATASETS is invalid)"
+            log_error "BACKUP_INCLUDE_DATASETS must be true or false (docker/.env or the environment): datasets NOT backed up"
+            DATASETS_INVALID=1
+            ;;
+    esac
+    if [ "$include" != last ]; then echo ""; fi
+fi
+
+# Judged on the core backup alone: datasets still to come do not count
 if [ "$CREATED" -eq 0 ] && [ "${#FAILED[@]}" -eq 0 ]; then
     log_error "Nothing was backed up (mode: $BACKUP_MODE) — every source was missing"
     FAILED+=("nothing-backed-up")
 fi
+if [ "$DATASETS_INVALID" -eq 1 ]; then FAILED+=("datasets"); fi
 
 # Generate backup manifest (before the MinIO sync so it is mirrored too)
 write_manifest
@@ -679,7 +1043,14 @@ write_manifest
 # in the container's writable layer, doubling the disk a large run needs.
 # The MinIO password is never read or printed here; mc uses its saved alias.
 MINIO_CONTAINER="${MINIO_CONTAINER:-minio}"
+MINIO_AVAILABLE=0   # the sync can be tried (the datasets step uses it again)
 MINIO_SYNCED=0
+
+# Stream one file of this run into MinIO
+minio_upload() {
+    docker exec -i "$MINIO_CONTAINER" mc pipe "local/backups/$DATE/$(basename "$1")" < "$1"
+}
+
 echo -e "${BLUE}MinIO Sync:${NC}"
 if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
     log_warn "BACKUP_ONLY_VOLUMES is set (skipping MinIO sync)"
@@ -690,12 +1061,13 @@ elif ! docker exec "$MINIO_CONTAINER" mc ls local &>/dev/null; then
     log_warn "MinIO alias 'local' is not configured in '$MINIO_CONTAINER' (skipping sync; run scripts/setup-minio-buckets.sh)"
 else
     log_step "Syncing backup to MinIO..."
+    MINIO_AVAILABLE=1
     minio_failed=()
     for f in "$BACKUP_DIR"/*; do
         [ -f "$f" ] || continue
         # Secrets stay out of the object store (see the manifest's Secrets note)
         [ "$(basename "$f")" = "docker-env" ] && continue
-        if ! docker exec -i "$MINIO_CONTAINER" mc pipe "local/backups/$DATE/$(basename "$f")" < "$f"; then
+        if ! minio_upload "$f"; then
             log_error "  MinIO upload failed: $(basename "$f")"
             minio_failed+=("$(basename "$f")")
         fi
@@ -716,12 +1088,14 @@ echo ""
 
 # Cleanup old local backups (keep last 30 days). Only timestamped run
 # directories directly under BACKUP_ROOT are eligible, and nothing is pruned
-# when this run failed (don't trade good old backups for a bad new one).
+# when this run failed (don't trade good old backups for a bad new one). The
+# optional datasets of mode 'all' are not part of that: keeping every old run
+# because of them would leave a full disk full.
 echo -e "${BLUE}Cleanup:${NC}"
 RUN_DIR_GLOB='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
 if [ -n "${BACKUP_ONLY_VOLUMES:-}" ]; then
     log_warn "BACKUP_ONLY_VOLUMES is set (skipping pruning)"
-elif [ "${#FAILED[@]}" -eq 0 ]; then
+elif [ "$((${#FAILED[@]} - DATASETS_INVALID))" -eq 0 ]; then
     log_step "Removing backups older than 30 days..."
     # -mindepth 1: never BACKUP_ROOT itself; -name: only <YYYYmmdd-HHMMSS> run
     # directories; never this run's directory.
@@ -775,6 +1149,41 @@ fi
 
 echo ""
 
+# Datasets of mode 'all', the second step: everything above is complete and on
+# disk (and in MinIO), so whatever happens here costs only the datasets.
+if [ -n "$DATASETS_PENDING" ]; then
+    echo -e "${BLUE}Datasets:${NC}"
+    DATASETS_STEP=archive
+    backup_datasets_last
+    DATASETS_PENDING=""
+    if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
+        DATASETS_STATUS="included (datasets.tar.gz)"
+    else
+        DATASETS_STATUS="NOT included (see the skipped or failed list)"
+    fi
+    update_manifest || FAILED+=("manifest")
+
+    if [ "$MINIO_AVAILABLE" -eq 1 ]; then
+        if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
+            DATASETS_STEP=upload
+            if ! minio_upload "$BACKUP_DIR/datasets.tar.gz"; then
+                log_error "  MinIO upload failed: datasets.tar.gz (local backup is intact)"
+                FAILED+=("datasets-minio-sync")
+                update_manifest || true
+            fi
+        fi
+        # Last, so that the copy in MinIO says how the datasets step went
+        DATASETS_STEP=report
+        if ! minio_upload "$manifest"; then
+            log_error "  MinIO upload failed: MANIFEST.txt"
+            [[ " ${FAILED[*]} " == *" datasets-minio-sync "* ]] || FAILED+=("datasets-minio-sync")
+            update_manifest || true
+        fi
+    fi
+    DATASETS_STEP=""
+    echo ""
+fi
+
 # Summary
 total_size=$(du -sh "$BACKUP_DIR" | cut -f1)
 file_count=$(ls -1 "$BACKUP_DIR" | wc -l)
@@ -789,6 +1198,7 @@ echo "Location:   $BACKUP_DIR"
 echo "Size:       $total_size"
 echo "Files:      $file_count"
 echo "Skipped:    ${#SKIPPED[@]}"
+if [ -n "$DATASETS_STATUS" ]; then echo "Datasets:   $DATASETS_STATUS"; fi
 echo "Manifest:   $manifest"
 echo ""
 echo "Scheduled nightly at 03:30 by ai-workstation-backup.timer (scripts/install-backup-timer.sh)."

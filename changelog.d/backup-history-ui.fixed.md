@@ -1,0 +1,1 @@
+- Settings > Backups: the history is no longer limited to the last 10 runs. **Show more** lists older ones, 10 at a time, and the heading says how many are shown.

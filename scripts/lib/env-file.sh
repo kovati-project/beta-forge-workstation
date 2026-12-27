@@ -59,7 +59,8 @@ _ENV_SPACE=$_ENV_GAP$'|\xe1\x9a\x80|\xe2\x80[\x80\x81\x82\x83\x84\x85\x86\x87\x8
 # variable name, or, to list every assignment, a parenthesised regex for one: it is then
 # the fourth group. It holds `|`, so it cannot go inside a `s|...|`.
 env_file_key_pattern() {
-    printf '^(%s)*(export[[:space:]]+(%s)*)?%s(%s)*=' "$_ENV_SPACE" "$_ENV_GAP" "$1" "$_ENV_GAP"
+    # compose takes a \v right after `export` as part of the name
+    printf '^(%s)*(export[ \t\f\r]+(%s)*)?%s(%s)*=' "$_ENV_SPACE" "$_ENV_GAP" "$1" "$_ENV_GAP"
 }
 
 # _env_file_line LINE: follows the assignments of an env file over one line. Call it for
@@ -380,14 +381,25 @@ env_file_assigns() {
 # empty FILE, which the shell opens before cat finds nothing to read.
 _env_file_restore() { printf 'test -s %q && cat %q > %q && rm %q' "$1" "$1" "$2" "$1"; }
 
-# env_file_pending FILE: true while a write of FILE by env_file_write is unfinished: a
-# FILE.bak-write-* that differs from FILE. ENV_FILE_PENDING then gets every copy, oldest
-# first, one equal to FILE too (restored by hand while the others are still there); else it
-# is empty. Changes and prints nothing, so the read-only checks can use it.
+# _env_file_pending_dir FILE: prints the directory beside FILE where loadout-manager keeps
+# its copy of a write in progress (PENDING_DIR in loadout-manager/api/envfile.py): in its
+# container docker/ is read-only, so compose.loadout.yml mounts this one read-write.
+_env_file_pending_dir() {
+    local dir=.
+    [[ "$1" != */* ]] || dir=${1%/*}
+    printf '%s/env-pending' "$dir"
+}
+
+# env_file_pending FILE: true while a write of FILE is unfinished: a FILE.bak-write-*, here
+# (env_file_write) or in _env_file_pending_dir (loadout-manager), that differs from FILE.
+# ENV_FILE_PENDING then gets every copy, oldest first, one equal to FILE too (restored by
+# hand while the others are still there); else it is empty. Changes and prints nothing, so
+# the read-only checks can use it.
 env_file_pending() {
-    local file=$1 copy i differs=0
+    local file=$1 copy i differs=0 other
+    other=$(_env_file_pending_dir "$1")/${1##*/}
     ENV_FILE_PENDING=()
-    for copy in "$file".bak-write-*; do
+    for copy in "$file".bak-write-* "$other".bak-write-*; do
         [[ -f "$copy" ]] || continue
         cmp -s "$copy" "$file" || differs=1
         for (( i = ${#ENV_FILE_PENDING[@]}; i > 0; i-- )); do
@@ -409,17 +421,18 @@ env_file_pending() {
 # copy (or restored by hand): they are removed. So are the temporary files a killed run
 # left (below). Never prints a content.
 env_file_complete() {
-    local file=$1 copy restore
+    local file=$1 copy restore api_dir
     [[ "$file" == /* ]] || file=$PWD/$file
-    # FILE.bak-new-* (env_file_write) and .bak-n8n-* (n8n-key.sh) hold secrets and are never
-    # a recovery source. Another run may be writing one right now; that takes moments, so
-    # only one older than 10 minutes goes. Removing a live one would only make that run
-    # fail with FILE untouched.
-    find "${file%/*}" -maxdepth 1 -type f -mmin +10 \
+    api_dir=$(_env_file_pending_dir "$file")
+    # FILE.bak-new-* (env_file_write, loadout-manager) and .bak-n8n-* (n8n-key.sh) hold
+    # secrets and are never a recovery source. Another run may be writing one right now;
+    # that takes moments, so only one older than 10 minutes goes. Removing a live one would
+    # only make that run fail with FILE untouched.
+    find "${file%/*}" "$api_dir" -maxdepth 1 -type f -mmin +10 \
         \( -name "${file##*/}.bak-new-*" -o -name "${file##*/}.bak-n8n-*" \) \
         -exec rm -f {} + 2>/dev/null || true
     if ! env_file_pending "$file"; then
-        for copy in "$file".bak-write-*; do
+        for copy in "$file".bak-write-* "$api_dir/${file##*/}".bak-write-*; do
             [[ -f "$copy" ]] && cmp -s "$copy" "$file" && rm -f "$copy" 2>/dev/null || true
         done
         return 0
@@ -432,28 +445,40 @@ env_file_complete() {
     restore=$(_env_file_restore "$copy" "$file")
     # a file that is gone is created by the command: not readable by others
     [[ -e "$file" ]] || restore="(umask 077; $restore)"
-    printf '[!] %s: a write of it did not finish, so it may be cut short or empty.\n    The content that was being written is kept in %s (mode 600).\n    Nothing is added to it or started from it until this is resolved. Compare the two\n    (both hold secrets). To finish that write:\n      %s\n    If %s is already as you want it (repaired or edited since), remove the copy instead:\n      rm %q\n' \
+    printf '[!] %s: a write of it did not finish, so it may be cut short or empty.\n    The content that was being written is kept in %s (mode 600).\n    (After a write that loadout-manager reported as failed, it holds the content from before.)\n    Nothing is added to it or started from it until this is resolved. Compare the two\n    (both hold secrets). To finish that write:\n      %s\n    If %s is already as you want it (repaired or edited since), remove the copy instead:\n      rm %q\n' \
         "$file" "$copy" "$restore" "$file" "$copy" >&2
-    # a failed write leaves FILE as the start of its copy
+    # A failed env_file_write leaves FILE as the start of its copy. loadout-manager does not
+    # empty FILE first, so one of its writes, stopped part-way, can leave the old end there.
     [[ ! -e "$file" ]] || head -c "$(wc -c < "$file")" "$copy" | cmp -s - "$file" \
-        || printf '    CAUTION: %s is not the start of that copy, so it is not just cut short: it was\n    changed after the write failed, or the copy is not complete. Finishing the write may\n    lose content.\n' "$file" >&2
+        || printf '    CAUTION: %s is not the start of that copy, so it is not just cut short: loadout-manager\n    stopped part-way through writing it, or it was changed after the write failed, or the\n    copy is not complete. In the last two cases finishing the write may lose content.\n' "$file" >&2
     return 1
 }
 
 # _env_file_choose FILE COPY...: what env_file_complete says when there are several copies
-# (oldest first): names, sizes and times, no contents, and how to go on from them.
+# (oldest first): names, sizes and times, no contents, and how to go on from them. The
+# names are quoted (%q) as in the commands, so that one can be pasted after `chosen=`.
 _env_file_choose() {
-    local file=$1 copy same size when pick keep
+    local file=$1 copy same size when pick keep here="" there="" other
     shift
+    # only the patterns that match one of the copies: mv fails on one that matches nothing
+    other=$(_env_file_pending_dir "$file")/${file##*/}
+    for copy; do
+        if [[ "$copy" == "$file".bak-write-* ]]; then
+            printf -v here '%q.bak-write-*' "$file"
+        else
+            printf -v there '%q.bak-write-*' "$other"
+        fi
+    done
     printf '[!] %s: writes of it did not finish, so it may be cut short or empty.\n    Content that was being written is kept in these copies (mode 600), oldest first:\n' "$file"
     for copy; do
         same=""
         ! cmp -s "$copy" "$file" || same="  <- same content as $file now"
         size=$(wc -c < "$copy") || size="?"
         when=$(date -r "$copy" '+%Y-%m-%d %H:%M:%S') || when="?"
-        printf '      %s  %s bytes, written %s%s\n' "$copy" "$size" "$when" "$same"
+        printf '      %q  %s bytes, written %s%s\n' "$copy" "$size" "$when" "$same"
     done
-    printf -v keep 'for c in %q.bak-write-*; do mv "$c" "${c/.bak-write-/.bak-kept-}"; done' "$file"
+    printf -v keep 'for c in %s; do mv "$c" "${c/.bak-write-/.bak-kept-}"; done' \
+        "$here${here:+${there:+ }}$there"
     pick="test -s \"\$chosen\" && cat \"\$chosen\" > $(printf '%q' "$file") && $keep"
     [[ -e "$file" ]] || pick="(umask 077; $pick)"
     printf '    Nothing is added to it or started from it until this is resolved. No command is given\n    for one of them: usually the oldest is the complete one, and later ones were made from\n    the cut file, so they are shorter or lack keys. Check that in an editor (all hold\n    secrets). Then set chosen to the complete copy and run the second line, which also\n    renames every copy so that none is offered again:\n      chosen=<one of the paths above>\n      %s\n    If %s is already as you want it, only rename the copies:\n      %s\n    Delete the .bak-kept-* files once nothing needs them.\n' \
@@ -463,12 +488,14 @@ _env_file_choose() {
 # env_file_pending_note FILE: one line for the read-only checks, after env_file_pending
 # found FILE's write unfinished.
 env_file_pending_note() {
-    local lib=${BASH_SOURCE[0]} file=$1
+    local lib=${BASH_SOURCE[0]} file=$1 where=${1##*/}
     [[ "$lib" == /* ]] || lib=$PWD/$lib
     [[ "$file" == /* ]] || file=$PWD/$file
+    # where the oldest copy is: beside FILE, or in loadout-manager's directory
+    [[ "${ENV_FILE_PENDING[0]:-}" != */env-pending/* ]] || where=env-pending/$where
     printf '%s: a write of it did not finish (%d cop%s, %s.bak-write-*). start-all.sh (also at boot), the deploy scripts and update.sh start nothing until it is resolved. For the steps, run: bash -c '\''source "$1"; env_file_complete "$2"'\'' _ %q %q' \
         "$1" "${#ENV_FILE_PENDING[@]}" "$( (( ${#ENV_FILE_PENDING[@]} > 1 )) && echo ies || echo y)" \
-        "${1##*/}" "$lib" "$file"
+        "$where" "$lib" "$file"
 }
 
 # env_file_write FILE CONTENT: replaces what FILE holds with CONTENT (no newline added),
@@ -509,16 +536,19 @@ env_file_write() {
 # a caller about to write must not take it for one.
 env_file_value() {
     local LC_ALL=C   # bytes: a stray lead byte must not take the next character along
-    local skip value
+    local skip value="" line
     [[ -f "$1" && -r "$1" ]] || return 0
-    # Each match starts with a "=": else an empty last line would be lost with the
-    # trailing newlines of $(...), and the assignment before it would win.
+    # The last assignment. Each match starts with a "=": else an empty last line would be
+    # lost with the trailing newlines of $(...). Line by line, as ${value##*$'\n'} takes
+    # quadratic time on a long value.
     skip=$(env_file_sed_skip "$1" "$2") \
-        && value=$(LC_ALL=C sed -nE "${skip}s/$(env_file_key_pattern "$2")/=/p" "$1") || {
+        && value=$(LC_ALL=C sed -nE "${skip}s/$(env_file_key_pattern "$2")/=/p" "$1" \
+                       | { while IFS= read -r line || [[ -n "$line" ]]; do value=$line; done
+                           printf '%s' "$value"; }
+                   exit "${PIPESTATUS[0]}") || {
         printf '[!] %s: could not read %s from it (sed failed)\n' "$1" "$2" >&2
         return 2
     }
-    value=${value##*$'\n'}   # the last assignment
     value=${value#=}
     _env_file_parse "$value"
 }
@@ -526,7 +556,7 @@ env_file_value() {
 # _env_file_parse TEXT: prints the value of an assignment from what follows its `=`. The
 # caller sets LC_ALL=C.
 _env_file_parse() {
-    local value=$1 quote tail
+    local value=$1 quote tail end
     value=${value%$'\r'}
     [[ ! "$value" =~ ^($_ENV_GAP)+ ]] || value=${value:${#BASH_REMATCH[0]}}
     case "$value" in
@@ -537,10 +567,13 @@ _env_file_parse() {
         *)
             value=${value%% #*}
             # on the last bytes only: over a whole value the regex is tried from every
-            # position, which takes quadratic time on a long run of spaces
-            while tail=${value:${#value}>64?${#value}-64:0}; [[ "$tail" =~ ($_ENV_SPACE)+$ ]]; do
-                value=${value:0:${#value}-${#BASH_REMATCH[0]}}
-            done ;;
+            # position, which takes quadratic time on a long run of spaces. The value is
+            # cut once, at the end: a copy of it per step is quadratic too.
+            end=${#value}
+            while tail=${value:end>64?end-64:0:end>64?64:end}; [[ "$tail" =~ ($_ENV_SPACE)+$ ]]; do
+                end=$((end - ${#BASH_REMATCH[0]}))
+            done
+            value=${value:0:end} ;;
     esac
     printf '%s' "$value"
 }

@@ -36,6 +36,7 @@ nvidia-smi topo -m
 nvidia-smi nvlink --status -i 0
 nvidia-smi nvlink --status -i 3
 # Expected: 4 active links per GPU at 14.062 GB/s
+bash scripts/check-nvlink.sh    # every GPU at once; exit 0 when all 4 links of each are up
 
 # GPU persistence mode
 sudo systemctl status nvidia-persistenced.service
@@ -96,13 +97,19 @@ GPU3    NV4     NODE    PHB      X
 
 ## If Re-deploying from Scratch
 
-Phase 02 cannot be run via deploy scripts — it requires console access and a reboot. Follow [plan/steps/02-host-baseline.md](../steps/02-host-baseline.md) manually.
+[`scripts/deploy-phase02.sh`](../../scripts/deploy-phase02.sh) does this in two runs, with a reboot in between. It needs passwordless sudo and console or jumpbox access:
 
-Critical ordering:
-1. Blacklist nouveau before installing driver
-2. Reboot after driver install before anything else
-3. Install NVIDIA Container Toolkit after Docker
-4. Configure `/etc/docker/daemon.json` then restart Docker
+```bash
+bash scripts/deploy-phase02.sh                  # base packages, nouveau blacklist, NVIDIA driver
+sudo reboot
+bash scripts/deploy-phase02.sh --post-reboot    # persistence, CUDA, Docker + toolkit, NCCL, storage
+```
+
+The storage step makes you the owner of `/data` and of the directories it creates, not recursively. A directory that already exists below `/data` keeps its owner, so a re-run on a deployed host does not touch service data. Do not `chown -R /data` by hand: the databases there must stay owned by their container users.
+
+The default driver branch is 595 and the minimum 580 (`DRIVER_VERSION`). The script installs `cuda-toolkit-12-4` and smoke-tests with a CUDA 12.4 image, which is not the CUDA 13.3 recorded above for the reference workstation.
+
+[plan/steps/02-host-baseline.md](../steps/02-host-baseline.md) is the background brief.
 
 ---
 

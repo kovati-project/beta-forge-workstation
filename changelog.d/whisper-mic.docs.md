@@ -1,0 +1,1 @@
+- `plan/deployment/phase12-voice-io.md`: Open WebUI needs no audio addresses typed in, as the compose file sets them, and the live transcription test uses the SSH tunnel that port 9099 needs.

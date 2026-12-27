@@ -122,7 +122,7 @@ def parseable(url: str) -> bool:
     """Can urlsplit read ``url``, its port included? To be asked before reading a
     saved URL's parts: the errors of urlsplit quote pieces of it."""
     try:
-        urlsplit(url).port                  # raises unless a number up to 65535
+        urlsplit(url).port      # noqa: B018  (raises unless a number up to 65535)
     except ValueError:
         return False
     return True

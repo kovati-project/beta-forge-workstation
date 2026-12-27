@@ -14,9 +14,9 @@ export function useGpuStatus() {
   const { state, setGpuStatus, setStatusError, setSystemMode } = useApp();
   const switching = state.switching;
 
-  const refresh = usePoll(async ({ active }) => {
+  const refresh = usePoll(async ({ active, signal }) => {
     try {
-      const response = await fetch('/status');
+      const response = await fetch('/status', { signal });
       if (!active()) return;
       if (response.ok) {
         const data = await response.json();

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/useApp';
+import { errorDetail } from '../utils/apiErrors';
 import { usePoll } from './usePoll';
 
 // GET /loadouts returns a dict keyed by profile name (no `profiles` wrapper).
@@ -7,7 +8,7 @@ import { usePoll } from './usePoll';
 // GPU indices as numbers from `gpus` (the API sends `exclusive_gpus` as strings).
 export function normalizeLoadouts(data) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    return [];
+    throw new Error('the answer is not a list of loadouts');
   }
   return Object.entries(data).map(([name, p]) => ({
     ...p,
@@ -19,7 +20,8 @@ export function normalizeLoadouts(data) {
 // The profile list only changes when someone writes it (the editor and the
 // assistant call `refresh` after a save) or when the active profile changes
 // (each entry carries `active`), so it is fetched on those, plus a slow 60 s
-// poll for edits made elsewhere — not every 3 s (#287).
+// poll for edits made elsewhere — not every 3 s (#287). A failed fetch keeps the
+// last list and sets `error` to why; the next good one clears it.
 export const LOADOUTS_POLL_MS = 60000;
 
 export function useLoadouts() {
@@ -27,20 +29,22 @@ export function useLoadouts() {
   const [profiles, setProfiles] = useState(null);
   const [error, setError] = useState(null);
 
-  const refresh = usePoll(async ({ active }) => {
+  const refresh = usePoll(async ({ active, signal }) => {
     try {
-      const response = await fetch('/loadouts');
+      const response = await fetch('/loadouts', { signal });
       if (!active()) return;
       if (response.ok) {
-        const data = await response.json();
+        const data = await response.json().catch(() => null);
         if (!active()) return;
+        signal.throwIfAborted(); // no body in time: not "not a list of loadouts"
         setProfiles(normalizeLoadouts(data));
         setError(null);
       } else {
-        setError('Failed to load profiles');
+        const detail = await errorDetail(response, `HTTP ${response.status}`);
+        if (active()) setError(detail);
       }
-    } catch {
-      if (active()) setError('Failed to load profiles');
+    } catch (e) {
+      if (active()) setError(e.message || 'no answer');
     }
   }, LOADOUTS_POLL_MS);
 

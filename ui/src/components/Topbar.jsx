@@ -4,6 +4,7 @@ import { useApp } from '../context/useApp';
 import { Tag } from './Tag';
 import { pageNameFor } from '../utils/pageName';
 import { isErrorStatus } from '../utils/statusColor';
+import { isOptedOut } from '../utils/serviceRegistry';
 import { PRODUCT_NAME, documentTitle } from '../utils/productName';
 
 export function Topbar({ menuOpen = false, onMenuClick, menuButtonRef, menuControls }) {
@@ -26,10 +27,11 @@ export function Topbar({ menuOpen = false, onMenuClick, menuButtonRef, menuContr
     return () => clearInterval(interval);
   }, []);
 
-  // Running, failed and the rest. A service in error is not "idle" (#288).
+  // Running, failed and the rest. A service in error is not "idle" (#288); one the
+  // host opted out of (DISABLED_SERVICES) is idle, whatever its container's state.
   const services = Object.values(state.services || {});
   const runningCount = services.filter(s => s.status === 'running').length;
-  const errorCount = services.filter(s => isErrorStatus(s.status)).length;
+  const errorCount = services.filter(s => isErrorStatus(s.status) && !isOptedOut(s)).length;
   const idleCount = services.length - runningCount - errorCount;
 
   return (
@@ -67,6 +69,10 @@ export function Topbar({ menuOpen = false, onMenuClick, menuButtonRef, menuContr
         )}
         {idleCount > 0 && (
           <Tag variant="amber">{idleCount} idle</Tag>
+        )}
+        {/* The counts are from the last good /api/services answer. */}
+        {state.servicesError && services.length > 0 && (
+          <Tag variant="amber">service counts out of date</Tag>
         )}
         <div className="topbar-clock">{clock}</div>
       </div>

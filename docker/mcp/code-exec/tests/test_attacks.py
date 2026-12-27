@@ -274,6 +274,65 @@ def test_cannot_tamper_with_next_run():
     assert second == {"scratch": ["main.py"], "shm": [], "mine": True}, second
 
 
+def test_nothing_in_the_scratch_areas_outlives_a_run_whatever_its_permissions():
+    first = run("""
+        import os
+        for base in ('/scratch', '/dev/shm'):
+            os.makedirs(base + '/kept/inner')
+            open(base + '/kept/inner/file', 'w').write('x')
+            os.chmod(base + '/kept/inner', 0)
+            os.chmod(base + '/kept', 0o500)
+        os.chmod('/scratch', 0o500)
+        print('done')
+    """)
+    assert first["stdout"] == "done\n", first
+    second = run_json("""
+        import os, json
+        print(json.dumps([sorted(os.listdir('/scratch')), os.path.exists('/dev/shm/kept')]))
+    """)
+    assert second == [["main.py"], False], second
+
+
+def test_what_a_run_sets_on_scratch_itself_does_not_reach_the_next_run():
+    first = run_json("""
+        import errno, json, os, struct
+        acl = struct.pack('<I', 2) + b''.join(struct.pack('<HHI', t, 0, 0xFFFFFFFF) for t in (1, 4, 0x20))
+        r = {}
+        for name, value in (('system.posix_acl_default', acl), ('user.note', b'x')):
+            try:
+                os.setxattr('/scratch', name, value)
+                r[name] = 'set'
+            except OSError as e:
+                r[name] = errno.errorcode[e.errno]
+        os.chmod('/scratch', 0o1755)
+        print(json.dumps(r))
+    """)
+    assert first["system.posix_acl_default"] == "set", first
+    assert first["user.note"] in ("set", "ENOTSUP", "EOPNOTSUPP"), first      # tmpfs takes these since Linux 6.6
+    second = run_json("""
+        import json, os
+        print(json.dumps([os.listxattr('/scratch'), oct(os.stat('/scratch').st_mode & 0o7777)]))
+    """)
+    assert second == [[], "0o700"], second
+
+
+def test_system_v_ipc_is_denied_and_multiprocessing_works():
+    res = run_json("""
+        import ctypes, errno, json, multiprocessing
+        libc = ctypes.CDLL(None, use_errno=True)
+        r = {}
+        for name, args in (('shmget', (0, 4096, 0o1600)), ('semget', (0, 1, 0o1600)), ('msgget', (0, 0o1600))):
+            ctypes.set_errno(0)
+            r[name] = [getattr(libc, name)(*args), errno.errorcode.get(ctypes.get_errno())]
+        ctx = multiprocessing.get_context('fork')
+        lock, q = ctx.Lock(), ctx.SimpleQueue()
+        p = ctx.Process(target=lambda: (lock.acquire(), q.put('ok'), lock.release()))
+        p.start(); r['mp'] = q.get(); p.join()
+        print(json.dumps(r))
+    """)
+    assert res == {"shmget": [-1, "EPERM"], "semget": [-1, "EPERM"], "msgget": [-1, "EPERM"], "mp": "ok"}, res
+
+
 def test_runs_do_not_overlap():
     code = "import time; a = time.time(); time.sleep(1.5); print(a, time.time())"
 

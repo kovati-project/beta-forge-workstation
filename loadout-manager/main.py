@@ -8,9 +8,8 @@ Extends with Kovati OS backend API for all frontend operations.
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 import subprocess
-import yaml
+import threading
 import asyncio
 import contextlib
 import copy
@@ -31,12 +30,14 @@ logger = logging.getLogger(__name__)
 import config
 from api import create_router
 from api import access as api_access
+from api.ui_files import UIFiles
+from api import backup as backup_api
 from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
 from api.filecache import FileCache
 from api import secrets as secrets_api
-from api import services as services_api
-from api import gpu as gpu_api
 from api import custom_loadouts
+from api import activation_gates
+from api import switch_steps
 from api import assistant as assistant_api
 from api import version as version_api
 from api import errors as api_errors
@@ -44,7 +45,12 @@ from api import hostpath
 from api import whisper_watch
 from api import service_probe
 from api import llm_proxy
+from api import models as models_api
 from api import optional_services
+from api import state_files
+from api import yaml_load
+from api import runtime
+from api.log_limit import warn_occasionally
 from api.activity import log_event
 
 # api/secrets.py reaches back for the switch/rotation slot and the active profile's
@@ -126,35 +132,6 @@ app.include_router(api_router)
 
 # ── Configuration ────────────────────────────────────────────────────────────
 CONFIG_PATH = Path(__file__).parent / "profiles.yaml"
-# Compose files are reached the same way api/secrets.py reaches them: the
-# directory mounted at /compose (COMPOSE_DIR), with --project-directory set to
-# the host path (HOST_COMPOSE_DIR) so relative bind mounts resolve on the host,
-# and --env-file so ${VAR} substitution sees docker/.env. The old
-# Path(__file__).parent.parent / "docker" resolved to /docker inside the
-# container, so every teardown failed and every switch aborted.
-MANAGED_COMPOSE_FILES = ["compose.inference.yml", "compose.training.yml", "compose.studio.yml"]
-
-
-def _env_seconds(name: str, default: int) -> int:
-    raw = os.environ.get(name, str(default))
-    try:
-        return max(1, int(raw))
-    except ValueError:
-        logger.warning(f"Ignoring invalid {name}={raw!r}; using {default}")
-        return default
-
-
-# `up` no longer has to cover image downloads (do_switch pulls first), but a
-# cold vLLM container can still take a while to be created and started.
-UP_TIMEOUT_S = _env_seconds("LOADOUT_UP_TIMEOUT", 300)
-DOWN_TIMEOUT_S = _env_seconds("LOADOUT_DOWN_TIMEOUT", 120)
-PULL_TIMEOUT_S = _env_seconds("LOADOUT_PULL_TIMEOUT", 1800)
-
-
-def _compose(compose_file: str) -> List[str]:
-    """`docker compose ... -f <file>` for one managed stack (basename only)."""
-    return secrets_api._compose(compose_file.split("/")[-1])
-
 
 # Profile `environment:` keys that reach `docker compose`, each with the
 # pattern its whole value must match. They are interpolated into compose
@@ -233,29 +210,6 @@ def active_profile_compose_env() -> Optional[Dict[str, str]]:
         return None
 
 
-def _start_plan(profile_name: str, profile: Dict) -> List[tuple]:
-    """[(compose_file, [services])] for a profile: one `up` per compose file.
-
-    Each file declares its own project name (ai-inference, ai-studio, ...).
-    Merging two files into one `up` put every container under the first file's
-    project, so image-studio's vllm-pair-b ran as ai-studio and the per-file
-    teardown never saw it. Starting each file on its own keeps containers in
-    the project that stop_all_services() takes down.
-    """
-    files = [cf.split("/")[-1] for cf in profile.get("compose_files") or []]
-    remaining = list(profile.get("services") or [])
-    plan = []
-    for cf in files:
-        doc = yaml.safe_load((secrets_api.COMPOSE_DIR / cf).read_text()) or {}
-        defined = set((doc.get("services") or {}).keys())
-        mine = [s for s in remaining if s in defined]
-        remaining = [s for s in remaining if s not in defined]
-        if mine:
-            plan.append((cf, mine))
-    if remaining:
-        raise ValueError(f"Profile '{profile_name}' lists services {remaining} that "
-                         f"are not defined in {files}")
-    return plan
 REPO_ROOT = Path(__file__).parent
 
 # ── State ────────────────────────────────────────────────────────────────────
@@ -280,6 +234,9 @@ state = {
     # it describes this process's last attempt, not the stack's state. /status
     # returns it without credentials, so it holds fixed text only (#434, _SEE_LOG).
     "last_error": None,
+    # When last_error was set, None without one: tells a new failure from one
+    # already seen, also with the same text. Set with it, by _set_last_error().
+    "last_error_at": None,
     # Step of the switch or stop in progress (SWITCH_PHASES), None when idle.
     # Broadcast on every change so a client can tell a long pull from a hung
     # teardown. Not persisted.
@@ -304,10 +261,28 @@ _PERSISTED_KEYS = ("active_profile", "last_switched", "last_stopped", "running_s
                    "skipped_services")
 
 
+# The state file is there and has not been read: save_state keeps a copy of it
+# before replacing it, and scheduler_loop tries to read it again. Once a save has
+# been tried, working or not, memory is the newer record and it is not read again.
+_state_unread = False
+_state_save_tried = False
+
+
 def save_state() -> None:
     """Persist state to disk. Never fatal — a failed write must not break a switch."""
+    global _state_unread, _state_save_tried
+    _state_save_tried = True
     try:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if _state_unread:
+            try:
+                kept = state_files.set_aside(STATE_PATH)
+                logger.warning(f"The state file that was not read is kept as {kept.name}" if kept
+                               else "Replacing the state file that was not read: every name "
+                                    "for a copy of it is taken")
+            except FileNotFoundError:
+                pass        # removed since
+            _state_unread = False
         payload = {k: state[k] for k in _PERSISTED_KEYS}
         # Write via a temp file in the same directory so a crash mid-write
         # cannot leave a truncated state.json behind.
@@ -321,12 +296,11 @@ def save_state() -> None:
 
 def load_state() -> None:
     """Restore state from disk at startup. Absent or corrupt file is not an error."""
-    if not STATE_PATH.exists():
-        logger.info(f"No persisted state at {STATE_PATH}; starting cold")
-        return
+    global _state_unread
     try:
-        with open(STATE_PATH) as f:
-            saved = json.load(f)
+        with open(STATE_PATH, "rb") as f:
+            raw = f.read()
+        saved = json.loads(raw) if raw.strip() else {}
         if not isinstance(saved, dict):
             raise ValueError("state file is not an object")
         for k in _PERSISTED_KEYS:
@@ -342,9 +316,22 @@ def load_state() -> None:
         state["switching"] = False
         state["rotating"] = False
         state["phase"] = None
+        _state_unread = False
         logger.info(f"Restored state: active_profile={state['active_profile']}")
+    except FileNotFoundError:
+        _state_unread = False
+        logger.info(f"No persisted state at {STATE_PATH}; starting cold")
     except Exception as e:
-        logger.warning(f"Ignoring unreadable state file {STATE_PATH}: {e}")
+        _state_unread = True
+        warn_occasionally(logger, "Ignoring unreadable state file %s (%s)",
+                          STATE_PATH, type(e).__name__)
+
+
+def _retry_state_read() -> None:
+    """Read a state file again that could not be read, while no save has been
+    tried since and no switch is under way."""
+    if _state_unread and not (_state_save_tried or state["switching"] or state["rotating"]):
+        load_state()
 
 
 load_state()
@@ -365,12 +352,12 @@ def left_out_now(services: List[str]) -> set:
     return set(disabled) & set(services)
 
 
-def _running_containers(timeout: int = 15, *filters: str) -> Optional[set]:
-    """Names of the containers `docker ps` lists (restarting ones included, unless
-    `filters` says otherwise), or None when docker cannot say. Blocking."""
+def _running_containers() -> Optional[set]:
+    """Names of the containers `docker ps` lists (restarting ones included), or
+    None when docker cannot say. Blocking."""
     try:
-        out = subprocess.run(["docker", "ps", "--format", "{{.Names}}", *filters],
-                             capture_output=True, text=True, timeout=timeout)
+        out = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
+                             capture_output=True, text=True, timeout=15)
     except Exception as e:
         logger.warning(f"docker ps failed: {e}")
         return None
@@ -386,14 +373,19 @@ _skipped_ps_failed_at: Optional[float] = None
 def _running_for_skipped() -> Optional[set]:
     """What skipped_now() needs: docker is asked only if something was left out,
     as this is on the path of every /status. A crash-looping (restarting)
-    service is not running here: it has not been started. Blocking."""
+    service is not running here: it has not been started. Asked through the SDK:
+    a `docker ps` process on every /status cost far more. Blocking."""
     global _skipped_ps_failed_at
     if not state["skipped_services"]:
         return None
     if (_skipped_ps_failed_at is not None
             and time.monotonic() - _skipped_ps_failed_at < SKIPPED_PS_RETRY_S):
         return None
-    running = _running_containers(5, "--filter", "status=running")
+    try:
+        running = runtime.running_names(timeout=5)
+    except runtime.DockerUnavailable as e:
+        logger.warning(f"Could not ask Docker what is running: {e}")
+        running = None
     _skipped_ps_failed_at = time.monotonic() if running is None else None
     return running
 
@@ -441,6 +433,7 @@ def reconcile_state() -> None:
     recorded profile is never overridden. Read-only towards docker: nothing
     is started or stopped.
     """
+    _retry_state_read()     # a record that could not be read comes first
     if state["active_profile"] or state["switching"]:
         return
     running = _running_containers()
@@ -494,8 +487,7 @@ def reconcile_state() -> None:
 
 def load_builtin_profiles() -> Dict:
     """The built-in loadouts in profiles.yaml (read-only, shipped with the repo)."""
-    with open(CONFIG_PATH) as f:
-        profiles = yaml.safe_load(f)["profiles"]
+    profiles = yaml_load.load(CONFIG_PATH)["profiles"]
     # Normalise each profile's `environment:` (unquoted 4 -> "4").
     #
     # One bad profile must not take every other profile (and the startup
@@ -517,12 +509,13 @@ def _profile_sources() -> List[Path]:
     """Every file load_profiles() reads: profiles.yaml, the custom loadouts
     file and the managed compose files (read when custom loadouts exist)."""
     return ([CONFIG_PATH, Path(custom_loadouts.CUSTOM_PATH)]
-            + [Path(secrets_api.COMPOSE_DIR) / f for f in MANAGED_COMPOSE_FILES])
+            + [Path(secrets_api.COMPOSE_DIR) / f
+               for f in switch_steps.MANAGED_COMPOSE_FILES])
 
 
 def _load_profiles_uncached() -> Dict:
     return custom_loadouts.merge(load_builtin_profiles(), secrets_api.COMPOSE_DIR,
-                                 MANAGED_COMPOSE_FILES)
+                                 switch_steps.MANAGED_COMPOSE_FILES)
 
 
 def load_profiles() -> Dict:
@@ -754,240 +747,9 @@ def _busy_detail() -> str:
 # ── Activation gates ─────────────────────────────────────────────────────────
 # Every path that starts a profile (POST /activate, the scheduler, and do_switch
 # itself after teardown) goes through these checks. They fail closed: anything
-# they cannot verify is refused.
-
-def _vram_reserve_per_gpu() -> float:
-    """GiB per GPU that NVML never reports as free on an otherwise empty card
-    (driver and context reservation, typically 0.3-0.5 GiB on a 24 GB card)."""
-    raw = os.environ.get("LOADOUT_VRAM_RESERVE_GB_PER_GPU", "0.5")
-    try:
-        return max(0.0, float(raw))
-    except ValueError:
-        logger.warning(f"Ignoring invalid LOADOUT_VRAM_RESERVE_GB_PER_GPU={raw!r}; using 0.5")
-        return 0.5
-
-
-VRAM_RESERVE_GB_PER_GPU = _vram_reserve_per_gpu()
-
-# NVML figures reach the gate rounded to 0.1 GiB (api/gpu.py); this much slack
-# keeps a card that vLLM would accept from being refused by the rounding alone.
-VLLM_ROUNDING_SLACK_GB = 0.1
-
-_UTILIZATION_RE = re.compile(r"--gpu-memory-utilization[ =]+(\d*\.?\d+)(?=\s|$)")
-
-
-def _command_utilization(command) -> Optional[float]:
-    """--gpu-memory-utilization in a compose `command` (string or list), or
-    None when it is absent or not a literal number in (0, 1], e.g. a ${VAR}
-    that compose resolves at start."""
-    if isinstance(command, list):
-        command = " ".join(str(c) for c in command)
-    m = _UTILIZATION_RE.search(command) if isinstance(command, str) else None
-    if not m:
-        return None
-    value = float(m.group(1))
-    return value if 0 < value <= 1 else None
-
-
-def _vllm_gpu_fractions(profile: Dict) -> Dict[int, float]:
-    """GPU index -> fraction of the card the profile's vLLM services claim,
-    read from their --gpu-memory-utilization in the compose files. vLLM refuses
-    to start unless that fraction of the card is free (and no more), so this is
-    what the gate has to ask for, not the whole-card figure in
-    vram_required_gb. Services sharing a card add up (vllm-embed's 0.08 next to
-    vllm-huihui-coder's 0.84).
-
-    Services in config.FIXED_VRAM_GB (whisper: no utilization flag) are not
-    counted here; see _fixed_vram_gb.
-
-    Only GPUs where every other assigned service is a vLLM service with a
-    readable utilization are returned. Anything else (training, ComfyUI, an
-    unreadable compose file, a ${VAR} utilization) is left out and the caller
-    falls back to vram_required_gb. Never raises."""
-    try:
-        assigned = profile.get("gpu_assignment") or {}
-        utilization: Dict[str, Optional[float]] = {}
-        for cf in profile.get("compose_files") or []:
-            doc = yaml.safe_load((secrets_api.COMPOSE_DIR / cf.split("/")[-1]).read_text()) or {}
-            for svc, spec in (doc.get("services") or {}).items():
-                if svc in assigned:
-                    utilization[svc] = _command_utilization((spec or {}).get("command"))
-        per_gpu: Dict[int, List[Optional[float]]] = {}
-        for svc, idxs in assigned.items():
-            if svc in config.FIXED_VRAM_GB:
-                continue
-            for idx in idxs or []:
-                per_gpu.setdefault(int(idx), []).append(utilization.get(svc))
-        return {g: sum(us) for g, us in per_gpu.items() if all(u is not None for u in us)}
-    except Exception as e:
-        logger.warning(f"Cannot derive vLLM utilization, using vram_required_gb: {e}")
-        return {}
-
-
-def _fixed_vram_gb(profile: Dict) -> Dict[int, float]:
-    """GPU index -> GiB held by the profile's fixed-size services there (whisper,
-    config.FIXED_VRAM_GB). Added to the vLLM figure on that GPU, so the gate
-    asks for room for them too."""
-    out: Dict[int, float] = {}
-    for svc, idxs in (profile.get("gpu_assignment") or {}).items():
-        if svc in config.FIXED_VRAM_GB:
-            for idx in idxs or []:
-                out[int(idx)] = out.get(int(idx), 0.0) + config.FIXED_VRAM_GB[svc]
-    return out
-
-
-def _gpu_needs(profile: Dict, wanted: List[int], by_index: Dict[int, Dict],
-               required: float, shared: List[int] = ()) -> Dict[int, tuple]:
-    """Per GPU: (GiB the profile holds there, GiB that must be free).
-
-    vLLM GPUs: utilization x the card's total, plus any fixed-size service
-    sharing the card (whisper), less the rounding slack.
-    Others in `wanted` (exclusive_gpus): an even share of vram_required_gb,
-    less the driver reserve (those requirements are whole-card figures; see
-    _check_vram).
-    `shared`: GPUs the profile's gpu_assignment uses outside `wanted`
-    (vllm-embed on GPU1 in inference-pair-a). vram_required_gb does not cover
-    them, so only what can be read is asked for: the vLLM figure, or the
-    fixed-size services alone. A shared GPU with neither is left out."""
-    fractions = _vllm_gpu_fractions(profile)
-    fixed = _fixed_vram_gb(profile)
-    share = required / len(wanted)
-    needs = {}
-    for i in list(wanted) + [g for g in shared if g not in wanted]:
-        if i in fractions:
-            held = fractions[i] * by_index[i]["vram_total_gb"] + fixed.get(i, 0.0)
-            needs[i] = (held, max(0.0, held - VLLM_ROUNDING_SLACK_GB))
-        elif i in wanted:
-            needs[i] = (share, share - VRAM_RESERVE_GB_PER_GPU)
-        elif i in fixed:
-            needs[i] = (fixed[i], max(0.0, fixed[i] - VLLM_ROUNDING_SLACK_GB))
-    return needs
-
-
-def _assigned_gpus(profile: Dict) -> List[int]:
-    """GPU indices named in the profile's gpu_assignment. Raises ValueError
-    (or TypeError) when one is not an integer."""
-    return sorted({int(i) for idxs in (profile.get("gpu_assignment") or {}).values()
-                   for i in idxs or []})
-
-
-def _incompatible(a: str, b: str, profiles: Dict) -> bool:
-    """Symmetric: either side declaring the other is enough."""
-    return (b in (profiles.get(a) or {}).get("incompatible_with", [])
-            or a in (profiles.get(b) or {}).get("incompatible_with", []))
-
-
-def _check_incompatibility(profile_name: str, profiles: Dict) -> Optional[str]:
-    """Refuse a target the active profile is declared incompatible with. The
-    operator has to /stop the active profile first. Re-activating the active
-    profile (a restart) and switching to a profile with no services (idle, the
-    way out of anything) are always allowed."""
-    active = state["active_profile"]
-    if not active or active == profile_name:
-        return None
-    if not (profiles[profile_name].get("services") or []):
-        return None
-    if active not in profiles:
-        why = custom_loadouts.skipped().get(active)
-        return (f"Active profile '{active}' is not defined in profiles.yaml, so "
-                f"compatibility cannot be checked; stop it first"
-                + (f" (custom loadout no longer valid: {why})" if why else ""))
-    if _incompatible(active, profile_name, profiles):
-        return (f"Profile '{profile_name}' is incompatible with the active "
-                f"profile '{active}'; stop it first")
-    return None
-
-
-def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
-                outgoing_running: bool) -> Optional[str]:
-    """Free VRAM on the profile's own GPUs must cover vram_required_gb.
-
-    A requirement of 0 (idle) needs no telemetry. A missing requirement is
-    "unknown": telemetry must still be readable, but no amount is enforced.
-
-    `outgoing_running`: a managed profile is still up and the switch will tear
-    it (all three stacks) down before starting. Its VRAM is about to be freed,
-    so current free memory says nothing; only check that the requirement can
-    fit on these GPUs at all. do_switch re-checks free memory after teardown,
-    and starts the outgoing profile again if that check refuses (_roll_back).
-
-    The GPUs checked are exclusive_gpus (all visible GPUs when it is empty)
-    plus any other GPU gpu_assignment puts a service on (vllm-embed on GPU1 in
-    inference-pair-a); see _gpu_needs for what each is asked for.
-
-    Headroom: the requirements in profiles.yaml are whole-card figures (48 for
-    two 24 GB cards, 96 for four), but an empty card never reports all of its
-    memory as free. The free-memory check therefore credits
-    VRAM_RESERVE_GB_PER_GPU per GPU. Without that credit those profiles pass
-    the capacity check, get the running profile torn down, and then are always
-    refused after teardown. With it, the two checks agree: a switch that passes
-    the capacity check fails after teardown only if something unmanaged holds
-    more than the reserve.
-
-    vLLM GPUs are the exception to those whole-card figures. vLLM starts only
-    if utilization x card is free, so that is the requirement there (0.82 on a
-    24 GB card is 19.7 GB, not the 22 GB an even share of 88 would ask for),
-    and it needs no driver reserve: see _gpu_needs.
-    """
-    raw = profile.get("vram_required_gb")
-    try:
-        required = None if raw is None else float(raw)
-    except (TypeError, ValueError):
-        return f"Profile '{profile_name}' has an invalid vram_required_gb: {raw!r}"
-    if required is not None and required <= 0:
-        return None
-
-    if not telemetry["available"]:
-        # Fail closed, but say why: "0.0GB free" would be a false reading.
-        return (f"Cannot verify VRAM for '{profile_name}': GPU telemetry "
-                f"unavailable ({telemetry['error']})")
-    if required is None:
-        logger.warning(f"Profile {profile_name} declares no vram_required_gb; "
-                       f"only GPU telemetry availability was checked")
-        return None
-
-    by_index = {g["index"]: g for g in telemetry["gpus"]}
-    try:
-        wanted = sorted({int(i) for i in profile.get("exclusive_gpus") or []})
-    except (TypeError, ValueError):
-        return f"Profile '{profile_name}' has malformed exclusive_gpus"
-    try:
-        shared = [i for i in _assigned_gpus(profile) if i not in wanted]
-    except (TypeError, ValueError, AttributeError):
-        return f"Profile '{profile_name}' has malformed gpu_assignment"
-    if not wanted:
-        wanted = sorted(by_index)
-        shared = [i for i in shared if i not in wanted]
-    missing = [i for i in wanted + shared if i not in by_index]
-    if missing:
-        return f"GPU(s) {missing} required by '{profile_name}' are not visible"
-
-    # Per GPU, not summed: a tensor-parallel group needs its share on every
-    # card, so 24 GB free on GPU0 and 20 on GPU3 is not 44 for vllm-pair-a.
-    # On vLLM GPUs the share is what vLLM itself asks for (its utilization x the
-    # card); elsewhere the requirement is split evenly over exclusive_gpus
-    # (they are exclusive, so the profile owns each one whole).
-    needs = _gpu_needs(profile, wanted, by_index, required, shared)
-    gpus = [by_index[i] for i in sorted(needs)]
-    if outgoing_running:
-        small = [g["index"] for g in gpus if g["vram_total_gb"] < needs[g["index"]][0]]
-        if small:
-            share = max(needs[i][0] for i in small)
-            return (f"Insufficient VRAM: GPU(s) {small} hold less than the "
-                    f"{share:.1f}GB per GPU that '{profile_name}' needs "
-                    f"({required:g}GB over GPUs {wanted})")
-        # Free memory now says nothing (the outgoing profile is about to go).
-        return None
-    short = [(g["index"], g["vram_free_gb"]) for g in gpus
-             if g["vram_free_gb"] < needs[g["index"]][1]]
-    if short:
-        detail = ", ".join(f"GPU{i} {free:.1f}GB free (needs {needs[i][1]:.1f})"
-                           for i, free in short)
-        return (f"Insufficient VRAM: {detail} for '{profile_name}' "
-                f"(vLLM GPUs: utilization x card; others: {required:g}GB over "
-                f"GPUs {wanted} less {VRAM_RESERVE_GB_PER_GPU:g}GB driver reserve each)")
-    return None
-
+# they cannot verify is refused. The incompatibility and VRAM checks themselves
+# are in api/activation_gates.py; what is here reads the manager's own state,
+# docker/.env and GPU telemetry and hands it to them.
 
 def validate_activation(profile_name: str, profiles: Dict,
                         telemetry: Optional[Dict] = None) -> Optional[str]:
@@ -1000,11 +762,14 @@ def validate_activation(profile_name: str, profiles: Dict,
     event loop while the gate itself (which looks at ``state``) still runs with
     no await between it and the claim. Without ``telemetry`` it is read here,
     synchronously, which is only appropriate from a worker thread or a test."""
+    pending = switch_steps._env_pending_refusal(profiles[profile_name])
+    if pending:
+        return str(pending)
     try:
         validate_profile_env(profile_name, profiles[profile_name].get("environment"))
     except ValueError as e:
         return f"Profile '{profile_name}' has an invalid environment and cannot be activated: {e}"
-    reason = _check_incompatibility(profile_name, profiles)
+    reason = activation_gates._check_incompatibility(profile_name, profiles, state)
     if reason:
         return reason
     services = profiles[profile_name].get("services") or []
@@ -1016,8 +781,8 @@ def validate_activation(profile_name: str, profiles: Dict,
                                         optional_services.left_out(services, disabled))
     if telemetry is None:
         telemetry = _gate_telemetry(profile)
-    return _check_vram(profile_name, profile, telemetry,
-                       outgoing_running=bool(state["running_services"]))
+    return activation_gates._check_vram(profile_name, profile, telemetry,
+                                        outgoing_running=bool(state["running_services"]))
 
 
 def _gate_telemetry(profile: Optional[Dict] = None) -> Dict:
@@ -1034,100 +799,41 @@ async def _read_gpu_telemetry(profile: Optional[Dict] = None) -> Dict:
     return await asyncio.to_thread(_gate_telemetry, profile)
 
 
-async def _run_blocking(*args, **kwargs):
-    """subprocess.run in a worker thread. docker compose calls take up to
-    minutes; on the event loop they would stall /status, /health and /ws.
-    Only for `docker compose`: its env= is filled in by secrets_api.compose_env."""
-    kwargs["env"] = secrets_api.compose_env(kwargs.get("env"))
-    return await asyncio.to_thread(subprocess.run, *args, **kwargs)
-
-
-LEGACY_WHISPER_PROJECT = "ai-voice"
-
-
-def _remove_legacy_whisper() -> Optional[str]:
-    """Remove a `whisper` container left by compose.voice.yml (project ai-voice),
-    where whisper lived before #250: it sits outside every loadout, holds GPU
-    memory and would clash with the loadout's own `whisper` (same container
-    name). A whisper created from compose.inference.yml (project ai-inference)
-    is left to the stack teardown. Returns an error description, or None.
-    Blocking (docker SDK); call from a worker thread."""
-    try:
-        container = services_api._sdk_find(config.SERVICE_MAP["whisper-stt"])
-        if container is None:
-            return None
-        labels = (getattr(container, "labels", None)
-                  or (getattr(container, "attrs", None) or {}).get("Config", {}).get("Labels") or {})
-        if labels.get("com.docker.compose.project") != LEGACY_WHISPER_PROJECT:
-            return None
-        container.remove(force=True)
-        logger.info("Removed the legacy whisper container (project ai-voice); whisper now "
-                    "starts with the loadouts that include it")
-        return None
-    except Exception as e:
-        logger.error(f"Cannot remove the legacy whisper container: {e}")
-        return f"legacy whisper container (ai-voice): {_error_kind(e)}"
-
+# ── Switch and stop ──────────────────────────────────────────────────────────
+# The compose calls and their timeouts, the teardown and the docker/.env refusal
+# are in api/switch_steps.py; what reads or changes `state` is here.
 
 # last_error goes out on /status, which needs no credentials (#434): it says
-# which step failed and how (_error_kind, an exit code), never an exception's or
-# compose's own text, which can name host paths, containers and commands. That
-# goes to the log, which every last_error points to.
+# which step failed and how (switch_steps._error_kind, an exit code), never an
+# exception's or compose's own text, which can name host paths, containers and
+# commands. That goes to the log, which every last_error points to.
 _SEE_LOG = "see the loadout-manager log"
 
-
-def _error_kind(e: BaseException) -> str:
-    """What last_error may say about an exception."""
-    return "timed out" if isinstance(e, subprocess.TimeoutExpired) else type(e).__name__
+_ROLLBACK_PENDING = "as a write of docker/.env did not finish"
 
 
-async def stop_all_services() -> List[str]:
-    """Stop all managed Docker Compose stacks. Returns a description of each
-    stack that could not be confirmed stopped (empty list = all stopped)."""
-    failures = []
-    for cf in MANAGED_COMPOSE_FILES:
-        # --profile '*': services behind a compose profile (vllm-pair-b,
-        # vllm-4gpu, axolotl, unsloth, invokeai) are invisible to a plain
-        # `down` and kept running. --remove-orphans: containers left in this
-        # project by an older merged-file `up`.
-        try:
-            result = await _run_blocking(
-                _compose(cf) + ["--profile", "*", "down", "--remove-orphans"],
-                capture_output=True,
-                text=True,
-                timeout=DOWN_TIMEOUT_S
-            )
-        except subprocess.TimeoutExpired:
-            logger.warning(f"Timeout stopping {cf}")
-            failures.append(f"{cf}: timed out")
-            continue
-        except Exception as e:
-            logger.error(f"Error stopping {cf}: {e}")
-            failures.append(f"{cf}: {_error_kind(e)}")
-            continue
-        if result.returncode != 0:
-            logger.error(f"Stopping {cf} failed (exit {result.returncode}): "
-                         f"{secrets_api.log_tail(result.stderr)}")
-            failures.append(f"{cf}: exit {result.returncode}")
-        else:
-            logger.info(f"Stopped {cf}")
-    legacy = await asyncio.to_thread(_remove_legacy_whisper)
-    if legacy:
-        failures.append(legacy)
-    return failures
+def _set_last_error(error: Optional[str]) -> None:
+    """Set or clear last_error. One update, so that a /status that copies the
+    state meanwhile (in its thread) has both or neither."""
+    state.update(last_error=error, last_error_at=time.time() if error else None)
 
 
-class _SwitchAborted(Exception):
-    """The switch stopped; last_error gets the message as is."""
-
-
-class _StartFailed(Exception):
-    """Starting a profile failed. `running`: the cleanup failed too, so some of
-    it may still be up."""
-
-    def __init__(self, message: str, running: bool = False):
-        super().__init__(message)
-        self.running = running
+def _supersede_pending_error() -> None:
+    """Called before last_error is reported. It outlives the switch that set it,
+    so what it says about an unfinished write is reworded once that is over; what
+    happened to the loadouts stays."""
+    said = state["last_error"]
+    if not said:
+        return
+    now = said.replace(_ROLLBACK_PENDING, "as a write of docker/.env was unfinished (resolved since)")
+    for text in switch_steps._pending_said:
+        now = now.replace(text, "a write of docker/.env was unfinished (resolved since)")
+    if now == said or switch_steps._env_write_pending_state() is not None:
+        return
+    # /status runs this in a worker thread: a switch or stop may have set a new
+    # value while docker/.env was read, and that one stays.
+    if state["last_error"] is said:
+        state["last_error"] = now
 
 
 async def _set_phase(phase: Optional[str]) -> None:
@@ -1148,9 +854,9 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
     # outgoing profile was about to free, and the scheduler path may have
     # waited between checking and switching.
     telemetry = await _read_gpu_telemetry(profile)
-    reason = _check_vram(profile_name, profile, telemetry, outgoing_running=False)
+    reason = activation_gates._check_vram(profile_name, profile, telemetry, outgoing_running=False)
     if reason:
-        raise _StartFailed(reason)
+        raise switch_steps._StartFailed(reason)
 
     # A profile with no services (idle) has nothing to start: no `up` at all,
     # since a bare `docker compose up` would pick up whatever compose file
@@ -1164,9 +870,9 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
         for cf, svcs in plan:
             # No --remove-orphans: the profile's other files are separate
             # projects now, and teardown already emptied them.
-            result = await _run_blocking(
-                _compose(cf) + ["up", "-d"] + svcs,
-                capture_output=True, text=True, timeout=UP_TIMEOUT_S,
+            result = await switch_steps._run_blocking(
+                switch_steps._compose(cf) + ["up", "-d"] + svcs,
+                capture_output=True, text=True, timeout=switch_steps.UP_TIMEOUT_S,
                 env=compose_env)
             if result.returncode != 0:
                 exited = f"exit {result.returncode}"
@@ -1176,13 +882,14 @@ async def _start_profile(profile_name: str, profile: Dict, plan: List[tuple],
         # `up` may have started some containers before failing (or the CLI was
         # killed mid-start). Take them down again.
         logger.error(f"Starting {profile_name} failed, cleaning up: {e}")
-        why = f"docker compose up for {cf}: {exited or _error_kind(e)}"
+        why = f"docker compose up for {cf}: {exited or switch_steps._error_kind(e)}"
         await _set_phase("cleaning_up")
-        leftover = await stop_all_services()
+        leftover = await switch_steps.stop_all_services()
         if leftover:
-            raise _StartFailed(f"Starting '{profile_name}' failed ({why}) and cleanup also "
-                               f"failed: {'; '.join(leftover)}", running=True)
-        raise _StartFailed(f"Starting '{profile_name}' failed: {why}")
+            raise switch_steps._StartFailed(
+                f"Starting '{profile_name}' failed ({why}) and cleanup also "
+                f"failed: {'; '.join(leftover)}", running=True)
+        raise switch_steps._StartFailed(f"Starting '{profile_name}' failed: {why}")
 
 
 def _record_running(profile_name: str, profile: Dict, skipped: List[Dict]) -> None:
@@ -1213,6 +920,9 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
     if not isinstance(outgoing_profile, dict):
         return (f"'{outgoing}' was running before but is no longer defined, so it was "
                 f"not restarted; nothing is running now")
+    if switch_steps._env_pending_refusal(outgoing_profile):
+        return (f"'{outgoing}' was not restarted, {_ROLLBACK_PENDING}; "
+                f"nothing is running now")
     await _set_phase("rolling_back")
     logger.info(f"Rolling back to profile: {outgoing}")
     # It may have been opted out of since it started. With an unreadable
@@ -1220,11 +930,11 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
     skipped = optional_services.left_out(outgoing_profile.get("services") or [], disabled)
     outgoing_profile = optional_services.without(outgoing_profile, skipped)
     try:
-        plan = _start_plan(outgoing, outgoing_profile)
+        plan = switch_steps._start_plan(outgoing, outgoing_profile)
         compose_env = _profile_compose_env(outgoing, outgoing_profile)
         await asyncio.sleep(3)  # Allow GPU memory from the failed start to release
         await _start_profile(outgoing, outgoing_profile, plan, compose_env, rolling_back=True)
-    except _StartFailed as e:
+    except switch_steps._StartFailed as e:
         if e.running:
             _record_running(outgoing, outgoing_profile, skipped)
             return (f"Rolling back to '{outgoing}' failed too ({e}). '{outgoing}' is "
@@ -1232,7 +942,7 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
         return f"Rolling back to '{outgoing}' failed too ({e}); nothing is running now"
     except Exception as e:
         logger.error(f"Rolling back to {outgoing} failed: {e}")
-        return (f"Rolling back to '{outgoing}' failed too ({_error_kind(e)}); "
+        return (f"Rolling back to '{outgoing}' failed too ({switch_steps._error_kind(e)}); "
                 f"nothing is running now")
     _record_running(outgoing, outgoing_profile, skipped)
     _log_skipped(outgoing, skipped)
@@ -1251,7 +961,7 @@ async def do_switch(profile_name: str):
     (_roll_back) and last_error says both what failed and how the rollback
     went."""
     state["switching"] = True
-    state["last_error"] = None  # a new switch starts clean; failures re-set it
+    _set_last_error(None)  # a new switch starts clean; failures re-set it
     state["phase"] = None
     await broadcast_state()
     # The profile to go back to if the new one cannot start. A profile with
@@ -1264,9 +974,11 @@ async def do_switch(profile_name: str):
         except Exception as e:
             # Nothing has been stopped yet, so the state still describes reality.
             logger.exception(f"Cannot load profile '{profile_name}'")
-            raise _SwitchAborted(f"Cannot load profile '{profile_name}' ({_error_kind(e)})")
+            raise switch_steps._SwitchAborted(
+                f"Cannot load profile '{profile_name}' ({switch_steps._error_kind(e)})")
         outgoing_profile = profiles.get(outgoing) if outgoing else None
         logger.info(f"Switching to profile: {profile_name}")
+        switch_steps._abort_if_env_pending(profile_name, profile)
 
         # One reading for the whole switch: the plan, the gates, the rollback
         # and what gets recorded agree.
@@ -1274,22 +986,28 @@ async def do_switch(profile_name: str):
         services = profile.get("services") or []
         reason = optional_services.unverifiable_reason(profile_name, services, disabled)
         if reason:
-            raise _SwitchAborted(reason)
+            raise switch_steps._SwitchAborted(reason)
         skipped = optional_services.left_out(services, disabled)
         profile = optional_services.without(profile, skipped)
         for entry in skipped:
             logger.info(f"Not starting {entry['service']}: {entry['reason']}")
+        # Here too (log and Activity feed), for a scheduled switch: nobody reads an
+        # answer to that one.
+        for warning in models_api.slot_warnings(profile.get("services") or []):
+            logger.warning(f"Loadout '{profile_name}': {warning}")
+            log_event("loadout", f"loadout '{profile_name}': {warning}")
 
         step = "compose files"
         try:
-            plan = _start_plan(profile_name, profile)
+            plan = switch_steps._start_plan(profile_name, profile)
             # Validated again here: this is where the values reach compose,
             # and `profile` need not have come through load_profiles().
             step = "environment"
             compose_env = _profile_compose_env(profile_name, profile)
         except Exception as e:
             logger.exception(f"Cannot plan '{profile_name}'")
-            raise _SwitchAborted(f"Cannot plan '{profile_name}' ({step}: {_error_kind(e)})")
+            raise switch_steps._SwitchAborted(
+                f"Cannot plan '{profile_name}' ({step}: {switch_steps._error_kind(e)})")
 
         # Download images while the old profile is still serving, so `up`
         # does not have to fit a multi-GB pull inside its timeout and a failed
@@ -1300,10 +1018,10 @@ async def do_switch(profile_name: str):
             await _set_phase("pulling")
         for cf, svcs in plan:
             try:
-                pulled = await _run_blocking(
-                    _compose(cf) + ["pull", "--policy", "missing", "--ignore-buildable",
-                                    "--quiet"] + svcs,
-                    capture_output=True, text=True, timeout=PULL_TIMEOUT_S,
+                pulled = await switch_steps._run_blocking(
+                    switch_steps._compose(cf)
+                    + ["pull", "--policy", "missing", "--ignore-buildable", "--quiet"] + svcs,
+                    capture_output=True, text=True, timeout=switch_steps.PULL_TIMEOUT_S,
                     env=compose_env)
                 if pulled.returncode != 0:
                     logger.warning(f"Pre-pull for {cf} failed (exit {pulled.returncode}): "
@@ -1316,13 +1034,16 @@ async def do_switch(profile_name: str):
         # exist to prevent. The old profile stays recorded as active (some of
         # it may still be up, so the gates keep treating it as running) and
         # last_error says which stacks did not stop.
+        # Last look before the running loadout is taken down: a host write can
+        # have failed during the pull, and the new one could not be started.
+        switch_steps._abort_if_env_pending(profile_name, profile)
         await _set_phase("stopping")
-        failures = await stop_all_services()
+        failures = await switch_steps.stop_all_services()
         if failures:
-            raise _SwitchAborted(
+            raise switch_steps._SwitchAborted(
                 f"Teardown partly failed, not starting '{profile_name}'. "
-                f"{len(MANAGED_COMPOSE_FILES) - len(failures)} of "
-                f"{len(MANAGED_COMPOSE_FILES)} stacks stopped; possibly still running: "
+                f"{len(switch_steps.MANAGED_COMPOSE_FILES) - len(failures)} of "
+                f"{len(switch_steps.MANAGED_COMPOSE_FILES)} stacks stopped; possibly still running: "
                 f"{'; '.join(failures)}. '{state['active_profile']}' is still "
                 f"recorded as active until a /stop succeeds")
 
@@ -1335,36 +1056,42 @@ async def do_switch(profile_name: str):
 
         try:
             await _start_profile(profile_name, profile, plan, compose_env)
-        except _StartFailed as e:
+        except switch_steps._StartFailed as e:
             if e.running:
                 # Some of the new profile may be running and holding VRAM.
                 # Record it as active so the gates keep treating it as
                 # running, rather than claiming nothing is up; no rollback on
                 # top of it.
                 _record_running(profile_name, profile, skipped)
-                raise _SwitchAborted(f"{e}. '{profile_name}' is recorded as active "
-                                     f"because some of it may be running; /stop it")
+                raise switch_steps._SwitchAborted(
+                    f"{e}. '{profile_name}' is recorded as active "
+                    f"because some of it may be running; /stop it")
             logger.error(f"Switch to {profile_name} failed: {e}")
-            raise _SwitchAborted(f"Switch to '{profile_name}' failed: {e}. "
-                                 f"{await _roll_back(outgoing, outgoing_profile, disabled)}")
+            raise switch_steps._SwitchAborted(
+                f"Switch to '{profile_name}' failed: {e}. "
+                f"{await _roll_back(outgoing, outgoing_profile, disabled)}")
 
         _record_running(profile_name, profile, skipped)
         state["last_switched"] = time.time()
-        state["last_error"] = None
+        _set_last_error(None)
         save_state()
         _log_skipped(profile_name, skipped)
         logger.info(f"Successfully activated profile: {profile_name}")
 
-    except _SwitchAborted as e:
+    except switch_steps._SwitchAborted as e:
         logger.error(f"Profile switch aborted: {e}")
-        state["last_error"] = f"{e}; {_SEE_LOG}"
+        # e can quote the GPU telemetry error, twice with a rollback, and that
+        # text points to the log too: once, at the end, is enough.
+        said = str(e).replace(f"; {_SEE_LOG}", "").replace(f" ({_SEE_LOG})", "")
+        _set_last_error(f"{said}; {_SEE_LOG}")
     except Exception as e:
         logger.exception("Profile switch failed")
         state["active_profile"] = None
         state["running_services"] = []
         state["skipped_services"] = []
-        state["last_error"] = (f"Switch to '{profile_name}' failed during "
-                               f"{state['phase'] or 'preparation'} ({_error_kind(e)}); {_SEE_LOG}")
+        _set_last_error(f"Switch to '{profile_name}' failed during "
+                        f"{state['phase'] or 'preparation'} "
+                        f"({switch_steps._error_kind(e)}); {_SEE_LOG}")
         save_state()
     finally:
         state["switching"] = False
@@ -1381,6 +1108,7 @@ _ws_clients = set()
 
 
 def _state_event(running: Optional[set] = None) -> Dict:
+    _supersede_pending_error()
     return {
         "type": "state",
         "active_profile": state["active_profile"],
@@ -1390,6 +1118,7 @@ def _state_event(running: Optional[set] = None) -> Dict:
         "running_services": state["running_services"],
         "skipped_services": skipped_now(running),
         "last_error": state["last_error"],
+        "last_error_at": state["last_error_at"],
     }
 
 
@@ -1458,6 +1187,8 @@ def list_loadouts():
             "nvlink_pairs": _profile_nvlink_pairs(p, pairs),
             "active": name == state["active_profile"],
             "custom": bool(p.get("custom")),
+            # Why its vLLM services would find no model (slot links); [] if none.
+            "model_warnings": models_api.slot_warnings(p.get("services") or []),
         }
         for name, p in profiles.items()
     }
@@ -1468,12 +1199,15 @@ def get_status():
 
     `gpus` is always a list. `gpu_telemetry.available` is false (with `error`)
     when NVML could not be read; `gpus` is then [] because there is no data,
-    not because the hardware is idle.
+    not because the hardware is idle. Each GPU's `vram_used_gb`,
+    `vram_total_gb` and `vram_free_gb` are GiB (2**30 bytes) despite the
+    names, as is each profile's `vram_required_gb`.
     """
     # docker and NVML first, then one copy of the state: a switch that ends
     # while they answer must not leave the reply half before and half after it.
     running = _running_for_skipped()
     telemetry = get_gpu_telemetry(cached=True)
+    _supersede_pending_error()
     now = dict(state)
     return {
         "active_profile": now["active_profile"],
@@ -1487,8 +1221,12 @@ def get_status():
         # are still not running.
         "skipped_services": skipped_now(running, now["skipped_services"]),
         "last_error": now["last_error"],
+        "last_error_at": now["last_error_at"],
         "gpus": telemetry["gpus"],
         "gpu_telemetry": _telemetry_summary(telemetry),
+        # An unfinished docker/.env write ({message, copies, command}), else null:
+        # nothing is applied or started until it is resolved on the host.
+        "env_write_pending": switch_steps._env_write_pending_state(),
         # KOVATI_OS_MODE as the API applies it (environment, else docker/.env);
         # the UI switches between workstation and appliance views on it.
         "system_mode": api_access.system_mode(),
@@ -1506,6 +1244,10 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
         raise HTTPException(404, f"Profile '{profile_name}' not found")
     if state["switching"] or state["rotating"] or _maintenance:
         raise api_errors.busy(_busy_detail())
+
+    pending = switch_steps._env_pending_refusal(profiles[profile_name])
+    if pending:
+        raise api_errors.env_write_pending(pending)
 
     services = profiles[profile_name].get("services") or []
     disabled = _disabled_services()
@@ -1528,18 +1270,33 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
     return optional_services.left_out(services, disabled)
 
 
+def _model_warnings(profile_name: str) -> List[str]:
+    """models_api.slot_warnings() for a loadout; [] when it cannot be told. Never
+    raises: the switch slot is already claimed when this is asked."""
+    try:
+        return models_api.slot_warnings(load_profiles()[profile_name].get("services") or [])
+    except Exception:
+        logger.exception(f"Cannot check the model slots of '{profile_name}'")
+        return []
+
+
 def _switch_accepted(profile_name: str, skipped: List[Dict]) -> Dict:
     message = f"Switching to '{profile_name}'"
     if skipped:
         message += (f"; not starting {', '.join(e['service'] for e in skipped)} "
                     f"(DISABLED_SERVICES)")
-    return {"message": message, "status": "switching", "skipped_services": skipped}
+    warnings = _model_warnings(profile_name)
+    if warnings:
+        message += f". Warning: {'; '.join(warnings)}"
+    return {"message": message, "status": "switching", "skipped_services": skipped,
+            "model_warnings": warnings}
 
 
 @app.post("/activate/{profile_name}")
 async def activate_profile(profile_name: str, background_tasks: BackgroundTasks):
     """Activate a profile (background task). Services in DISABLED_SERVICES are
-    not started; `skipped_services` names them."""
+    not started; `skipped_services` names them. `model_warnings` says which vLLM
+    services have no model to load; the switch goes on."""
     skipped = await _claim_activation(profile_name)
     background_tasks.add_task(do_switch, profile_name)
     return _switch_accepted(profile_name, skipped)
@@ -1555,7 +1312,7 @@ def _claim_stop(keep_resume: bool = False) -> None:
     if not keep_resume:
         state["last_stopped"] = time.time()
         save_state()
-    state["last_error"] = None
+    _set_last_error(None)
     state["phase"] = "stopping"
 
 
@@ -1565,19 +1322,19 @@ async def do_stop() -> None:
     last_error (and /status, /ws), as a failed switch is."""
     await broadcast_state()
     try:
-        failures = await stop_all_services()
+        failures = await switch_steps.stop_all_services()
         if failures:
             # Something may still be running: do not claim otherwise.
-            state["last_error"] = f"Stop failed: {'; '.join(failures)}; {_SEE_LOG}"
+            _set_last_error(f"Stop failed: {'; '.join(failures)}; {_SEE_LOG}")
         else:
             state["active_profile"] = None
             state["running_services"] = []
             state["skipped_services"] = []
-            state["last_error"] = None
+            _set_last_error(None)
             save_state()
     except Exception as e:
         logger.exception("Stop failed")
-        state["last_error"] = f"Stop failed: {_error_kind(e)}; {_SEE_LOG}"
+        _set_last_error(f"Stop failed: {switch_steps._error_kind(e)}; {_SEE_LOG}")
     finally:
         state["switching"] = False
         state["phase"] = None
@@ -1600,7 +1357,8 @@ async def stop_all(background_tasks: BackgroundTasks, keep_resume: bool = False)
 
 def _loadout_catalog() -> Dict[str, Dict]:
     try:
-        return custom_loadouts.compose_catalog(secrets_api.COMPOSE_DIR, MANAGED_COMPOSE_FILES)
+        return custom_loadouts.compose_catalog(secrets_api.COMPOSE_DIR,
+                                               switch_steps.MANAGED_COMPOSE_FILES)
     except Exception:
         # OS/YAML errors name the compose paths (#364): log them, do not return them.
         logger.exception("Cannot read the managed compose files")
@@ -1616,16 +1374,18 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
     if op != "create" and (state["switching"] or name == state["active_profile"]):
         raise HTTPException(409, f"'{name}' is active or a switch is running; stop it "
                                  f"before changing it")
-    if op == "delete" and any(e.get("profile") == name for e in schedule):
-        raise HTTPException(409, f"'{name}' has schedule entries; remove them first")
     if op == "delete":
+        _require_schedule()         # whether it is scheduled must be known
+        if any(e.get("profile") == name for e in schedule):
+            raise HTTPException(409, f"'{name}' has schedule entries; remove them first")
         refs = custom_loadouts.referenced_by(name)
         if refs:
             raise HTTPException(409, f"'{name}' is listed in incompatible_with by {refs}; "
                                      f"update those first, or they would become invalid and disappear")
     try:
         profile, warnings = custom_loadouts.write(
-            op, name, spec, builtins, secrets_api.COMPOSE_DIR, MANAGED_COMPOSE_FILES)
+            op, name, spec, builtins, secrets_api.COMPOSE_DIR,
+            switch_steps.MANAGED_COMPOSE_FILES)
     except custom_loadouts.LoadoutError as e:
         raise HTTPException(422, {"message": "Invalid loadout", "errors": e.errors})
     except FileExistsError:
@@ -1660,6 +1420,8 @@ def loadout_catalog():
 @app.post("/loadouts", status_code=201)
 def create_loadout(body: Dict):
     name = body.get("name")
+    if not isinstance(name, str):
+        name = None     # a list or object is unhashable; refuse it as a bad name (422)
     spec = {k: v for k, v in body.items() if k != "name"}
     return _write_loadout("create", name, spec, actor="user")
 
@@ -1708,6 +1470,7 @@ class _AssistantOps:
     def status(self) -> Dict:
         running = _running_for_skipped()
         telemetry = get_gpu_telemetry(cached=True)
+        _supersede_pending_error()
         now = dict(state)                              # as in get_status()
         return {
             "active_loadout": now["active_profile"],
@@ -1855,9 +1618,9 @@ async def discover_assistant_backends():
     return {"servers": await assistant_api.discover_local()}
 
 
-async def _test_assistant(name: Optional[str], body: Optional[Dict]):
-    """Try a saved config, with any fields in `body` laid over it (an edited form
-    that is not saved yet). Nothing is saved.
+async def _test_assistant(build):
+    """Try the config ``build(services)`` returns: a form as saving or creating
+    it would store it. Nothing is saved.
 
     A stored key is only ever sent to the endpoint it was saved for: the same
     rule as saving, so a changed URL, region, provider or Bedrock auth is tried
@@ -1865,8 +1628,7 @@ async def _test_assistant(name: Optional[str], body: Optional[Dict]):
     to the stored key would hand it to whatever host was typed."""
     services = sorted(_loadout_catalog())
     try:
-        cfg = await asyncio.to_thread(
-            assistant_api.build_candidate, body or {}, services, name)
+        cfg = await asyncio.to_thread(build, services)
     except assistant_api.UnknownConfig as e:
         raise HTTPException(404, str(e))
     except ValueError as e:
@@ -1884,12 +1646,24 @@ async def _test_assistant(name: Optional[str], body: Optional[Dict]):
 @app.post("/api/assistant/test")
 async def test_assistant_backend(body: Optional[Dict] = None):
     """Test the active config, or the active config with body's fields applied."""
-    return await _test_assistant(None, body)
+    return await _test_assistant(
+        lambda services: assistant_api.build_candidate(body or {}, services))
+
+
+@app.post("/api/assistant/configs/test")
+async def test_new_assistant_config(body: Optional[Dict] = None):
+    """Test what POST /api/assistant/configs with this body would store, before
+    the config exists. No saved key is used; `name` and `activate` are ignored."""
+    fields = {k: v for k, v in (body or {}).items() if k not in ("name", "activate")}
+    return await _test_assistant(
+        lambda services: assistant_api.new_config(fields, services))
 
 
 @app.post("/api/assistant/configs/{name}/test")
 async def test_assistant_config(name: str, body: Optional[Dict] = None):
-    return await _test_assistant(name, body)
+    """Test what PUT /api/assistant/configs/{name} with this body would store."""
+    return await _test_assistant(
+        lambda services: assistant_api.build_candidate(body or {}, services, name))
 
 
 @app.post("/api/assistant/chat")
@@ -1999,10 +1773,11 @@ def expected_services() -> List[str]:
 
 def render_metrics() -> str:
     out: List[str] = []
+    _release_interrupted_runs()
 
-    def metric(name: str, help_: str, samples) -> None:
+    def metric(name: str, help_: str, samples, type_: str = "gauge") -> None:
         out.append(f"# HELP {name} {help_}")
-        out.append(f"# TYPE {name} gauge")
+        out.append(f"# TYPE {name} {type_}")
         for labels, value in samples:
             out.append(f"{name}{_labels(**labels)} {value}")
 
@@ -2023,6 +1798,36 @@ def render_metrics() -> str:
            "0 while it can.",
            [({"service": svc}, value)
             for svc, value in {**service_probe.degraded(), **whisper_watch.degraded()}.items()])
+
+    # Scheduled switches (alert ScheduledSwitchFailed). Both series exist from the
+    # start, so the first failure after a restart is an increase Prometheus sees.
+    metric("loadout_scheduled_switches_total",
+           "Scheduled loadout switches that ended since loadout-manager started, by "
+           "result: success (the profile came up) or failure (refused, not started, "
+           "the switch failed, or a restart interrupted it; GET /schedule says why).",
+           [({"result": r}, n) for r, n in dict(_scheduled_switch_results).items()], "counter")
+    metric("loadout_scheduled_switch_last_failure_timestamp_seconds",
+           "Unix time of the last failed scheduled switch since loadout-manager "
+           "started (no series when none has failed).",
+           [] if _scheduled_switch_last_failure is None
+           else [({}, _scheduled_switch_last_failure)])
+
+    # The nightly backup (#578), from the runs' manifests (api/backup.py).
+    backups = backup_api.health()
+    metric("loadout_backup_data_available",
+           "1 if a finished backup run could be read under BACKUP_ROOT, 0 if there is "
+           "none or they cannot be read.",
+           [({}, 1 if backups["data_available"] else 0)])
+    metric("loadout_backup_last_run_success",
+           "1 if the last finished backup run succeeded, 0 if it failed or died "
+           "(no series without backup data).",
+           [({}, 0 if backups["failed"] else 1)] if backups["data_available"] else [])
+    for name, key, help_ in (
+            ("loadout_backup_last_run_age_seconds", "last_run_age_seconds",
+             "Seconds since the last finished backup run ended."),
+            ("loadout_backup_last_success_age_seconds", "last_success_age_seconds",
+             "Seconds since the last successful backup run ended (no series when none has).")):
+        metric(name, help_, [] if backups[key] is None else [({}, backups[key])])
 
     telemetry = cached_gpu_telemetry()
     gpus = telemetry["gpus"]
@@ -2048,11 +1853,64 @@ SCHEDULE_PATH = Path(os.environ.get("LOADOUT_SCHEDULE_PATH",
                                     str(STATE_PATH.parent / "schedule.json")))
 
 schedule: List[Dict] = []
+# The schedule file is there and could not be read: `schedule` is then empty and
+# is not what the file holds. Nothing runs from it and nothing is saved over it.
+_schedule_unreadable = False
+_schedule_lock = threading.Lock()
 _scheduler_task = None
 _last_fired: Dict[str, str] = {}
 # Strong references to in-flight switch tasks: the event loop only keeps weak
 # ones, so an unreferenced task can be garbage-collected mid-switch.
 _switch_tasks: set = set()
+# Finished scheduled runs since this process started, by result, for /metrics
+# (loadout_scheduled_switches_total, alert ScheduledSwitchFailed). A run counts
+# once, when it ends: "success" when the profile came up, "failure" when it was
+# refused, could not be started, the switch failed, or a restart of this process
+# interrupted it (counted after the restart). Only these two labels:
+# the reason is in GET /schedule and the log, never in a label.
+_scheduled_switch_results: Dict[str, int] = {"success": 0, "failure": 0}
+_scheduled_switch_last_failure: Optional[float] = None
+_scheduled_switch_lock = threading.Lock()
+# Runs a restart interrupted (found "running" by load_schedule), not yet in the
+# counter. A counter that already starts at 1 is no increase() to Prometheus, so
+# they are added only once /metrics has served the value without them for
+# _INTERRUPTED_COUNT_DELAY seconds: three scrapes of the loadout-manager job
+# (scrape_interval 10s in configs/prometheus/prometheus.yml).
+_scheduled_switch_interrupted = 0
+_INTERRUPTED_COUNT_DELAY = 30.0
+_metrics_first_served: Optional[float] = None
+
+
+def _count_scheduled_result(status: str) -> None:
+    global _scheduled_switch_last_failure
+    with _scheduled_switch_lock:
+        if status == "fired":
+            _scheduled_switch_results["success"] += 1
+        elif status == "failed":
+            _scheduled_switch_results["failure"] += 1
+            _scheduled_switch_last_failure = time.time()
+
+
+def _count_interrupted_runs(n: int) -> None:
+    """n scheduled runs were interrupted by a restart: failures, counted later
+    (see _release_interrupted_runs)."""
+    global _scheduled_switch_interrupted, _scheduled_switch_last_failure
+    with _scheduled_switch_lock:
+        _scheduled_switch_interrupted += n
+        _scheduled_switch_last_failure = time.time()
+
+
+def _release_interrupted_runs() -> None:
+    """Called by each /metrics render: the first one only notes the time."""
+    global _scheduled_switch_interrupted, _metrics_first_served
+    now = time.monotonic()
+    with _scheduled_switch_lock:
+        if _metrics_first_served is None:
+            _metrics_first_served = now
+        elif (_scheduled_switch_interrupted
+              and now - _metrics_first_served >= _INTERRUPTED_COUNT_DELAY):
+            _scheduled_switch_results["failure"] += _scheduled_switch_interrupted
+            _scheduled_switch_interrupted = 0
 
 
 def _record_result(entry: Dict, status: str, reason: str = None) -> None:
@@ -2064,16 +1922,30 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
     status: "running" while the switch it started is in progress, then
     "fired" (the profile came up) or "failed" (refused, or the switch itself
     failed; last_error says why). See _record_switch_outcome."""
+    _count_scheduled_result(status)
     entry["last_status"] = status
     entry["last_error"] = reason
     entry["last_run"] = time.time()
-    save_schedule()
+    try:
+        save_schedule(schedule)
+    except Exception as e:
+        # A switch must not fail because its result cannot be saved.
+        logger.warning(f"Could not persist schedule: {e}")
 
 
-def _record_switch_outcome(entry: Dict, profile: str) -> None:
+def _record_switch_outcome(entry: Dict, profile: str, task=None) -> None:
     """Done-callback of a scheduled switch: record what the switch did, not
     just that it was started (#289). do_switch never raises; its outcome is
-    in state."""
+    in state.
+
+    A cancelled switch (the process is shutting down: docker restart, a deploy,
+    a reboot) records nothing: a failure saved and counted here would be lost
+    with the process. The entry stays "running" in the schedule file, and the
+    next start records and counts it as interrupted (load_schedule)."""
+    if task is not None and task.cancelled():
+        logger.warning(f"Schedule {entry['id']}: switch to {profile} cancelled; "
+                       "the next start records it as interrupted")
+        return
     if state["active_profile"] == profile and not state.get("last_error"):
         _record_result(entry, "fired")
     else:
@@ -2128,37 +2000,95 @@ def _normalize_time(at) -> Optional[str]:
         return None
 
 
+def _is_schedule_entry(entry) -> bool:
+    """Can the scheduler and the routes handle this entry?"""
+    return (isinstance(entry, dict)
+            and all(isinstance(entry.get(k), str) for k in ("id", "profile", "time"))
+            and isinstance(entry.get("days"), (list, type(None))))
+
+
 def load_schedule() -> None:
-    global schedule
-    if not SCHEDULE_PATH.exists():
+    """Read the schedule file, all of it or nothing: with one entry unusable,
+    running the others could leave the wrong loadout up."""
+    global schedule, _schedule_unreadable
+    try:
+        raw = SCHEDULE_PATH.read_bytes()
+        loaded = json.loads(raw) if raw.strip() else []
+        if not isinstance(loaded, list) or not all(map(_is_schedule_entry, loaded)):
+            raise ValueError("not a list of schedule entries")
+    except FileNotFoundError:
+        _schedule_unreadable = False
         return
-    try:
-        with open(SCHEDULE_PATH) as f:
-            loaded = json.load(f)
-        schedule = loaded if isinstance(loaded, list) else []
-        # Entries saved before times were normalized ("7:00") never matched.
-        for entry in schedule:
-            if isinstance(entry, dict) and _normalize_time(entry.get("time")):
-                entry["time"] = _normalize_time(entry.get("time"))
-            # A switch still "running" when the process stopped never finished.
-            if isinstance(entry, dict) and entry.get("last_status") == "running":
-                entry["last_status"] = "failed"
-                entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
-        logger.info(f"Loaded {len(schedule)} schedule entries")
-    except Exception as e:
-        logger.warning(f"Ignoring unreadable schedule {SCHEDULE_PATH}: {e}")
+    except (OSError, ValueError, RecursionError) as e:
         schedule = []
+        _schedule_unreadable = True
+        warn_occasionally(logger, "The schedule file %s cannot be read (%s): no scheduled "
+                          "switch runs, and it is not changed", SCHEDULE_PATH, type(e).__name__)
+        return
+    interrupted = 0
+    for entry in loaded:
+        # Entries saved before times were normalized ("7:00") never matched.
+        if _normalize_time(entry["time"]):
+            entry["time"] = _normalize_time(entry["time"])
+        # A switch still "running" when the process stopped never finished.
+        if entry.get("last_status") == "running":
+            entry["last_status"] = "failed"
+            entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
+            interrupted += 1
+    if interrupted:
+        # Saved, so the next start does not count these runs again.
+        try:
+            save_schedule(loaded)
+        except Exception as e:
+            logger.warning(f"Could not persist schedule: {e}")
+        _count_interrupted_runs(interrupted)
+    schedule = loaded
+    _schedule_unreadable = False
+    logger.info(f"Loaded {len(schedule)} schedule entries")
 
 
-def save_schedule() -> None:
+def _schedule_readable() -> bool:
+    """Is `schedule` what the file holds? A failed read is tried again here."""
+    if _schedule_unreadable:
+        with _schedule_lock:        # a second reader would replace the first one's list
+            if _schedule_unreadable:
+                load_schedule()
+    return not _schedule_unreadable
+
+
+def _require_schedule() -> None:
+    """503 while the schedule file cannot be read."""
+    if not _schedule_readable():
+        raise api_errors.unavailable(
+            "The switch schedule file cannot be read, so it is left as it is and no scheduled "
+            "switch runs; see the loadout-manager log")
+
+
+def save_schedule(entries: List[Dict]) -> None:
+    """Replace the schedule file with `entries`. Raises when it cannot, leaving
+    the file as it was."""
+    SCHEDULE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SCHEDULE_PATH.with_suffix(".json.tmp")
     try:
-        SCHEDULE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = SCHEDULE_PATH.with_suffix(".json.tmp")
         with open(tmp, "w") as f:
-            json.dump(schedule, f)
+            json.dump(entries, f)
         os.replace(tmp, SCHEDULE_PATH)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def _save_schedule_change(entries: List[Dict], not_done: str) -> None:
+    """Save a changed schedule before `schedule` takes it, so memory stays what
+    the file holds: 500 when it cannot be saved. The caller must not await
+    between building `entries` and taking them, or a change made in between is
+    lost."""
+    try:
+        save_schedule(entries)
     except Exception as e:
-        logger.warning(f"Could not persist schedule: {e}")
+        logger.error(f"Could not persist schedule: {e}")
+        raise HTTPException(500, f"Could not save the switch schedule, so {not_done}; {_SEE_LOG}")
 
 
 def _entry_due(entry: Dict, now) -> bool:
@@ -2178,39 +2108,59 @@ def _entry_due(entry: Dict, now) -> bool:
     return True
 
 
+async def _run_due_entry(entry: Dict) -> None:
+    """Start the switch of an entry that is due, or record why not."""
+    profile = entry.get("profile")
+    profiles = load_profiles()
+    if profile not in profiles:
+        logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
+        _record_result(entry, "failed", f"unknown profile '{profile}'")
+        return
+    # Same gates as POST /activate; no await between this and the claim.
+    telemetry = await _read_gpu_telemetry(profiles[profile])
+    reason = validate_activation(profile, profiles, telemetry)
+    if reason:
+        logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
+        _record_result(entry, "failed", f"refused: {reason}")
+        return
+    if not _claim_switch():
+        logger.warning(f"Schedule {entry['id']}: switch already in "
+                       f"progress, skipping {profile}")
+        _record_result(entry, "failed", "refused: switch already in progress")
+        return
+    try:
+        logger.info(f"Schedule {entry['id']} firing: activating {profile}")
+        _record_result(entry, "running")
+        task = asyncio.create_task(do_switch(profile))
+    except BaseException:
+        state["switching"] = False      # do_switch, which releases it, was not started
+        raise
+    _switch_tasks.add(task)
+    task.add_done_callback(_switch_tasks.discard)
+    task.add_done_callback(
+        lambda t, e=entry, p=profile: _record_switch_outcome(e, p, t))
+
+
 async def scheduler_loop() -> None:
     """Check every 30s for entries due to fire."""
     while True:
         try:
+            _retry_state_read()
+            _schedule_readable()        # `schedule` is empty until a read succeeds
             now = _schedule_now()
             for entry in list(schedule):
                 if not _entry_due(entry, now):
                     continue
-                profile = entry.get("profile")
-                profiles = load_profiles()
-                if profile not in profiles:
-                    logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
-                    _record_result(entry, "failed", f"unknown profile '{profile}'")
-                    continue
-                # Same gates as POST /activate; no await between this and the claim.
-                telemetry = await _read_gpu_telemetry(profiles[profile])
-                reason = validate_activation(profile, profiles, telemetry)
-                if reason:
-                    logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
-                    _record_result(entry, "failed", f"refused: {reason}")
-                    continue
-                if not _claim_switch():
-                    logger.warning(f"Schedule {entry['id']}: switch already in "
-                                   f"progress, skipping {profile}")
-                    _record_result(entry, "failed", "refused: switch already in progress")
-                    continue
-                logger.info(f"Schedule {entry['id']} firing: activating {profile}")
-                _record_result(entry, "running")
-                task = asyncio.create_task(do_switch(profile))
-                _switch_tasks.add(task)
-                task.add_done_callback(_switch_tasks.discard)
-                task.add_done_callback(
-                    lambda _t, e=entry, p=profile: _record_switch_outcome(e, p))
+                try:
+                    await _run_due_entry(entry)
+                except Exception as e:
+                    # The other due entries still run. This one is not tried
+                    # again: _entry_due() has marked its minute.
+                    logger.exception(f"Schedule {entry['id']}: could not start "
+                                     f"{entry.get('profile')}")
+                    # GET /schedule returns this: the kind of error, never its text.
+                    _record_result(entry, "failed",
+                                   f"not started ({switch_steps._error_kind(e)}); {_SEE_LOG}")
         except Exception as e:
             # A bad entry must never kill the loop.
             logger.error(f"Scheduler iteration failed: {e}")
@@ -2219,17 +2169,23 @@ async def scheduler_loop() -> None:
 
 @app.get("/schedule")
 async def list_schedule():
+    _require_schedule()         # an empty list would say there are none
     return {"schedule": schedule, "timezone": _schedule_tz_label()}
 
 
-@app.post("/schedule")
-async def add_schedule(entry: Dict):
+def _schedule_fields(entry: Dict) -> Dict:
+    """profile, time, days and enabled of a POST /schedule body. 422 for a
+    missing or wrongly typed field and for an unknown loadout, 400 for a time
+    or day list of the right type with an unusable value. Nothing is coerced:
+    bool("false") is True."""
     profile = entry.get("profile")
-    at = entry.get("time")
-    if not profile or not at:
-        raise HTTPException(400, "profile and time are required")
+    if not isinstance(profile, str) or not profile:
+        raise HTTPException(422, "profile is required and must be a string (a loadout name)")
     if profile not in load_profiles():
-        raise HTTPException(404, f"Unknown profile '{profile}'")
+        raise HTTPException(422, f"Unknown profile '{profile}'")
+    at = entry.get("time")
+    if not isinstance(at, str):
+        raise HTTPException(422, "time is required and must be a string, HH:MM (24h)")
     at = _normalize_time(at)
     if at is None:
         raise HTTPException(400, "time must be HH:MM (24h)")
@@ -2237,35 +2193,40 @@ async def add_schedule(entry: Dict):
     if days is not None:
         # bool is an int subclass: True/False would pass as 1/0.
         if not isinstance(days, list) or any(
-                isinstance(d, bool) or not isinstance(d, int) or d < 0 or d > 6
-                for d in days):
+                isinstance(d, bool) or not isinstance(d, int) for d in days):
+            raise HTTPException(422, "days must be a list of ints 0-6 (Mon=0)")
+        if any(d < 0 or d > 6 for d in days):
             raise HTTPException(400, "days must be a list of ints 0-6 (Mon=0)")
         # The scheduler reads an empty list as "no restriction": it fired daily.
         if not days:
             raise HTTPException(400, "days must name at least one day; omit it to run daily")
         days = sorted(set(days))
+    enabled = entry.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise HTTPException(422, "enabled must be true or false (a JSON boolean)")
+    return {"profile": profile, "time": at, "days": days, "enabled": enabled}
 
-    new = {
-        "id": f"sch-{int(time.time() * 1000)}",
-        "profile": profile,
-        "time": at,
-        "days": days,
-        "enabled": bool(entry.get("enabled", True)),
-    }
+
+@app.post("/schedule")
+async def add_schedule(entry: Dict):
+    fields = _schedule_fields(entry)
+    _require_schedule()
+    new = {"id": f"sch-{int(time.time() * 1000)}", **fields}
+    _save_schedule_change(schedule + [new], "the entry was not added")
     schedule.append(new)
-    save_schedule()
     return new
 
 
 @app.delete("/schedule/{entry_id}")
 async def delete_schedule(entry_id: str):
     global schedule
+    _require_schedule()
     remaining = [e for e in schedule if e["id"] != entry_id]
     if len(remaining) == len(schedule):
         raise HTTPException(404, f"No schedule entry '{entry_id}'")
+    _save_schedule_change(remaining, "the entry was not deleted")
     schedule = remaining
     _last_fired.pop(entry_id, None)
-    save_schedule()
     return {"message": f"Deleted {entry_id}"}
 
 
@@ -2364,7 +2325,7 @@ async def _stop_llm_proxy():
 STATIC_DIR = Path(os.getenv("LOADOUT_STATIC_DIR") or Path(__file__).parent / "static")
 if (STATIC_DIR / "index.html").exists():
     api_access.STATIC_DIR = STATIC_DIR   # these files stay readable without credentials
-    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
+    app.mount("/", UIFiles(directory=str(STATIC_DIR), html=True), name="static")
     logger.info(f"Serving React UI from {STATIC_DIR}")
 else:
     # React build not present — serve a minimal redirect page

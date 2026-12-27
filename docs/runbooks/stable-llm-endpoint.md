@@ -22,8 +22,8 @@ that loadout's running vLLM server:
 
 - `model: kovati-chat` goes to the loadout's **primary chat server**: the first vLLM
   service in the profile's `services` list other than `vllm-embed`. The model name is
-  rewritten to the server's real served name. For the two-model loadouts that is
-  `vllm-huihui-coder-fp8` (`inference-huihui-fp8-dual`) and `vllm-pair-a` (`dual-stack`).
+  rewritten to the server's real served name. For the two-model loadout
+  `inference-huihui-fp8-dual` that is `vllm-huihui-coder-fp8`.
 - Any model the active loadout serves can also be named directly (the real name,
   vLLM's own aliases such as `current-model`, or `nomic-embed-text` for embeddings) and
   goes to the server that serves it, unchanged.
@@ -41,6 +41,7 @@ running it answers 503. Errors are OpenAI-shaped
 | 503 | `no_active_model` | no loadout active, or the loadout has no running vLLM chat server (training, image studio) |
 | 503 | `model_not_ready` | the server does not answer yet; vLLM takes minutes to load a model after a switch |
 | 404 | `model_not_found` | a model name the active loadout does not serve; the message lists what it does serve |
+| 404 | `not_found` | not a plain /v1 path: every segment must be letters, digits, `-` or `_`, with single dots only between them; no percent-encoding. `GET /v1/models/<id>` takes any id |
 | 413 | `request_too_large` | body over `LLM_PROXY_MAX_BODY_BYTES` (default 16 MiB) |
 | 504 | `upstream_timeout` | no byte from vLLM for `LLM_PROXY_READ_TIMEOUT` seconds (default 600) |
 | 401 | `invalid_api_key` | `LLM_PROXY_API_KEY` is set and the request does not carry it; through Caddy: no valid `LLM_PROXY_LAN_API_KEY` / `LLM_PROXY_API_KEY`, or neither is set |
@@ -115,6 +116,10 @@ the custom endpoint is added (Manage Models).
 On the workstation itself the loopback ports still work (`curl localhost:8002/v1/models`).
 
 ## Configure the tools
+
+**VS Code Copilot Chat.** `configs/vscode/chatLanguageModels.json` is a template: nothing
+reads it from the repository. Add the custom endpoint under Manage Models, then copy the
+`Workstation vLLM` entry into your own `chatLanguageModels.json` in VS Code.
 
 **OpenHands.** `docker/compose.codegen.yml` defaults to `LLM_MODEL=openai/kovati-chat` and
 `LLM_BASE_URL=http://loadout-manager:8801/v1`. OpenHands keeps its own saved settings

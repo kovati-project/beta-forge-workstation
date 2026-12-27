@@ -35,6 +35,11 @@ for arg in "$@"; do
       echo "  Run without flags first. Reboot when prompted. Then re-run with --post-reboot."
       exit 0
       ;;
+    *)
+      echo "ERROR: unknown argument: $arg" >&2
+      echo "Usage: $0 [--post-reboot]" >&2
+      exit 2
+      ;;
   esac
 done
 
@@ -49,6 +54,17 @@ log_warn()  { warn "$*"; }
 log_error() { echo -e "  ${RED}✗${NC} $*" >&2; }
 # shellcheck source=lib/nvidia-driver.sh
 source "$REPO_ROOT/scripts/lib/nvidia-driver.sh"
+# shellcheck source=lib/docker-logs.sh
+source "$REPO_ROOT/scripts/lib/docker-logs.sh"
+
+# Temporary download files, removed however the script ends.
+PARTIAL=""
+KEYRING_DIR=""
+remove_downloads() {
+  [[ -z "$KEYRING_DIR" ]] || rm -rf "$KEYRING_DIR"
+  [[ -z "$PARTIAL" ]] || sudo rm -f "$PARTIAL"
+}
+trap remove_downloads EXIT
 
 echo "╔══════════════════════════════════════════════════╗"
 echo "║        Phase 02 — Host OS & Driver Baseline      ║"
@@ -127,12 +143,15 @@ sudo update-initramfs -u -q
 ok "Nouveau blacklisted"
 
 # NVIDIA CUDA repo keyring
+# Downloaded into a private temporary folder. Reading the whole archive fails on
+# a cut-off download.
 KEYRING_DEB="cuda-keyring_1.1-1_all.deb"
-if [[ ! -f "/tmp/$KEYRING_DEB" ]]; then
-  wget -q -O "/tmp/$KEYRING_DEB" \
-    "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/$KEYRING_DEB"
-fi
-sudo dpkg -i "/tmp/$KEYRING_DEB"
+KEYRING_DIR=$(mktemp -d)
+wget -q -O "$KEYRING_DIR/$KEYRING_DEB" \
+  "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/$KEYRING_DEB" \
+  && dpkg-deb --fsys-tarfile "$KEYRING_DIR/$KEYRING_DEB" >/dev/null \
+  || fail "Could not download $KEYRING_DEB (failed or incomplete). Run this again"
+sudo dpkg -i "$KEYRING_DIR/$KEYRING_DEB"
 sudo apt-get update -q
 ok "NVIDIA CUDA repo added"
 
@@ -168,13 +187,10 @@ DRIVER_VER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head 
 ok "nvidia-smi: $GPU_COUNT GPUs, driver $DRIVER_VER"
 [[ $GPU_COUNT -eq 4 ]] || warn "Expected 4 GPUs, found $GPU_COUNT"
 
-# NVLink check. Up links print "Link N: 14.062 GB/s", down ones "<inactive>";
-# the word "Active" does not appear (same parse as configs/drivers/verify-drivers.sh).
-for i in 0 1 2 3; do
-  LINKS=$(nvidia-smi nvlink --status -i $i 2>/dev/null \
-    | grep -Ec '^[[:space:]]*Link [0-9]+:.*([0-9.]+ ?GB/s|(^|[^[:alpha:]])Active)' || true)
-  ok "GPU$i NVLink: $LINKS active links"
-done
+# NVLink link count per GPU (scripts/check-nvlink.sh). Reported only: a link
+# that is down does not stop the deploy, as before; it is a warning.
+bash "$REPO_ROOT/scripts/check-nvlink.sh" \
+  || warn "NVLink: not every expected link is active (see above). Check the bridges, then: bash scripts/check-nvlink.sh"
 
 # Persistence mode via the distro nvidia-persistenced.service plus a drop-in
 # forcing --persistence-mode (see scripts/enable-gpu-persistence.sh). Replaces
@@ -201,7 +217,8 @@ nvcc --version | head -1 && ok "nvcc available" || warn "nvcc not in PATH yet �
 step "Step 5/8 — Docker + NVIDIA Container Toolkit"
 
 if ! command -v docker &>/dev/null; then
-  curl -fsSL https://get.docker.com | sudo sh
+  # Downloads here have no total limit: one under 1000 B/s for 60 s is given up on.
+  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://get.docker.com | sudo sh
   ok "Docker installed"
 else
   ok "Docker already installed ($(docker --version | awk '{print $3}' | tr -d ','))"
@@ -217,9 +234,16 @@ fi
 
 # NVIDIA Container Toolkit
 if ! dpkg -l nvidia-container-toolkit &>/dev/null; then
-  curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-    | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-  curl -sL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+  # The keyring is replaced only by a complete one (--yes: mktemp made the file).
+  TOOLKIT_KEYRING=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+  PARTIAL=$(sudo mktemp "$TOOLKIT_KEYRING.XXXXXX")
+  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/gpgkey \
+    | sudo gpg --yes --dearmor -o "$PARTIAL" \
+    || fail "Could not download the NVIDIA Container Toolkit key. Run this again"
+  sudo chmod 0644 "$PARTIAL"   # mktemp makes it 0600, and apt reads it as _apt
+  sudo mv -f "$PARTIAL" "$TOOLKIT_KEYRING"
+  PARTIAL=""
+  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
     | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
     | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list > /dev/null
   sudo apt-get update -q
@@ -249,30 +273,41 @@ NCCL_MIN_NCHANNELS=4
 EOF
 ok "NCCL config written to /etc/nccl/nccl.conf"
 
-# Write Docker daemon.json (merge-safe: only write if not already present)
+# Docker daemon.json: add the nvidia default runtime and the log size limit. The
+# toolkit setup above has already created the file, and the owner may have settings
+# of their own in it, so missing keys are added and nothing else is changed.
 DAEMON_JSON=/etc/docker/daemon.json
-if [[ ! -f "$DAEMON_JSON" ]] || ! grep -q '"default-runtime"' "$DAEMON_JSON"; then
-  sudo mkdir -p /etc/docker
-  sudo tee "$DAEMON_JSON" > /dev/null <<'EOF'
-{
-  "default-runtime": "nvidia",
-  "runtimes": {
-    "nvidia": {
-      "path": "nvidia-container-runtime",
-      "runtimeArgs": []
-    }
-  },
-  "log-driver": "json-file",
-  "log-opts": {
-    "max-size": "100m",
-    "max-file": "3"
-  }
-}
-EOF
-  sudo systemctl restart docker
-  ok "Docker daemon.json written"
-else
+DAEMON_OLD=""
+if sudo test -f "$DAEMON_JSON"; then
+  DAEMON_OLD=$(sudo cat "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
+fi
+MERGE_RC=0
+DAEMON_NEW=$(docker_daemon_merge "$DAEMON_OLD") || MERGE_RC=$?
+if [[ $MERGE_RC -eq 3 ]]; then
   ok "Docker daemon.json already configured"
+elif [[ $MERGE_RC -ne 0 ]]; then
+  fail "$DAEMON_JSON is not valid, so it was left as it is. Correct it and run this again"
+else
+  sudo mkdir -p /etc/docker
+  DAEMON_BACKUP=""
+  if [[ -n "$DAEMON_OLD" ]]; then
+    DAEMON_BACKUP="$DAEMON_JSON.bak-$(date +%Y%m%d-%H%M%S)"
+    sudo cp -p "$DAEMON_JSON" "$DAEMON_BACKUP"
+  fi
+  sudo tee "$DAEMON_JSON" > /dev/null <<< "$DAEMON_NEW"
+  if ! sudo systemctl restart docker; then
+    if [[ -n "$DAEMON_BACKUP" ]]; then sudo cp -p "$DAEMON_BACKUP" "$DAEMON_JSON"
+    else sudo rm -f "$DAEMON_JSON"; fi
+    # systemd refuses more starts after several quick failures.
+    sudo systemctl reset-failed docker || true
+    sudo systemctl restart docker || true
+    fail "Docker did not start with the new $DAEMON_JSON, so the old one was put back. See: journalctl -u docker"
+  fi
+  ok "Docker daemon.json written${DAEMON_BACKUP:+ (previous version: $DAEMON_BACKUP)}"
+fi
+if NO_LIMIT=$(containers_without_log_limit) && [[ -n "$NO_LIMIT" ]]; then
+  warn "$(wc -l <<< "$NO_LIMIT") container(s) have no log size limit. They get it when they are created again:"
+  warn "  $(paste -sd' ' <<< "$NO_LIMIT")"
 fi
 
 # ── Step 7: NVLink validation script ─────────────────────────────────────────
@@ -348,24 +383,35 @@ ok "NVLink validation script at /opt/scripts/validate-nvlink.py"
 # ── Step 8: Storage layout ─────────────────────────────────────────────────────
 step "Step 8/8 — Storage layout"
 
+# Never chown -R here: a re-run on a deployed host would take the service data
+# under /data (PostgreSQL, Authentik, MinIO, Qdrant, ...) away from its
+# container user. Only /data itself and the directories this run creates change
+# owner; an existing directory below /data is left as it is.
+sudo mkdir -p /data
+sudo chown "$USER:$USER" /data
+# Parents come before their children, so each new one gets its owner too.
 for dir in \
-\
+  /data/models \
   /data/models/vllm \
+  /data/models/comfyui \
   /data/models/comfyui/checkpoints \
   /data/models/comfyui/loras \
   /data/models/comfyui/vae \
   /data/models/comfyui/upscale_models \
   /data/checkpoints \
   /data/datasets \
+  /data/outputs \
   /data/outputs/comfyui \
   /data/outputs/upscaled \
   /data/backups \
   /data/config \
   /data/n8n-files \
   /data/openhands; do
-  sudo mkdir -p "$dir"
+  if ! sudo test -d "$dir"; then
+    sudo mkdir -p "$dir"
+    sudo chown "$USER:$USER" "$dir"
+  fi
 done
-sudo chown -R "$USER:$USER" /data
 ok "Storage layout created under /data"
 
 # ── Summary ───────────────────────────────────────────────────────────────────

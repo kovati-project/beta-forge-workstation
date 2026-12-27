@@ -14,8 +14,8 @@ const row = (status, extra = {}) => ({
 });
 
 // A backend whose start/stop answers only when release() is called.
-async function open(route, overrides) {
-  const mock = createMockApi({ overrides });
+async function open(route, overrides, options = {}) {
+  const mock = createMockApi({ overrides, ...options });
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   const posts = [];
@@ -117,11 +117,12 @@ describe('a pending start/stop', () => {
     await click(api, button());
     await go(api, '/help');
     await go(api, '/expose');
-    expect(button().disabled).toBe(true);
+    expectBusy(button());
     await click(api, button());
     expect(posts).toEqual(['/api/services/mcp-fetch/start']);
     await finish();
     expect(button().disabled).toBe(false);
+    expect(button().getAttribute('aria-disabled')).toBeNull();
   });
 
   it('holds a restart from the Models tab, also against the Tools page', async () => {
@@ -129,7 +130,7 @@ describe('a pending start/stop', () => {
       'GET /api/services': () => ({
         'vllm-pair-a': row('running'), 'vllm-pair-b': row('running'), 'vllm-4gpu': row('running'),
       }),
-    });
+    }, { activeProfile: 'inference-pair-a' });   // the API stops pair-a only in its loadout
     const restart = () => container.querySelector('.restart-btn');
     const svc = restart().getAttribute('title').replace('Restart ', '');
     await click(api, restart());
