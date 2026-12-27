@@ -16,10 +16,8 @@
   GPU. A service that reserves only a number of GPUs makes its loadout
   incompatible with every other GPU loadout, since the compose file does not say
   which ones it gets. This matters only if you edited a compose file by hand.
-- Custom loadouts: a saved one with such a service can now be invalid, and is
-  then missing from the Loadout page. The page does not say so:
-  `GET /loadouts/catalog` (under `skipped`) and the loadout-manager log name it
-  and why. In `/data/loadout-manager/custom-profiles.yaml` add
+- Custom loadouts: a saved one with such a service can now be invalid. It then has
+  no card on the Loadout page, which names it at the top with the reason. In `/data/loadout-manager/custom-profiles.yaml` add
   `vram_required_gb` to it, and if it has `exclusive_gpus`, list every GPU the
   reason names or remove that line. Or name the GPUs with `device_ids` in the
   compose file.
