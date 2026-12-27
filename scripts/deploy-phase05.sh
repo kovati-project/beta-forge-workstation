@@ -34,6 +34,8 @@ source "$REPO_ROOT/scripts/lib/webui-admin.sh"        # WEBUI_ADMIN_PASSWORD (#2
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 WEBUI_TIMEOUT="${PHASE05_WEBUI_TIMEOUT:-180}"
 SEARXNG_TIMEOUT="${PHASE05_SEARXNG_TIMEOUT:-60}"
 
@@ -70,7 +72,7 @@ if [[ -f "$SEARXNG_CFG.template" ]]; then
     # WORKSTATION_HOST, so a host change reaches SearXNG on redeploy (#51).
     if ! (cd "$REPO_ROOT" && bash scripts/init-secrets.sh --render-searxng); then
         if [[ -f "$SEARXNG_CFG" ]]; then
-            echo "  ⚠  could not re-render configs/searxng/settings.yml - keeping the existing file"
+            phase_warning "  ⚠  could not re-render configs/searxng/settings.yml - keeping the existing file"
         else
             echo "  ✗ could not render configs/searxng/settings.yml"; exit 1
         fi
@@ -80,7 +82,7 @@ elif [[ ! -f "$SEARXNG_CFG" ]]; then
     exit 1
 fi
 if grep -qE "change-this-to-a-random-32-char-string|@SEARXNG_SECRET_KEY@" "$SEARXNG_CFG"; then
-    echo "  ⚠  SearXNG secret_key is still a placeholder."
+    phase_warning "  ⚠  SearXNG secret_key is still a placeholder."
     echo "     Run: bash scripts/init-secrets.sh --render-searxng --force"
 fi
 
@@ -93,7 +95,7 @@ export REPO_ROOT
 ensure_mcp_token || exit 1
 # With WEBUI_ADMIN_PASSWORD, Open WebUI creates its admin at start while it has no users
 # (#245); without it the first visitor becomes admin. Compose does not need it: carry on.
-ensure_webui_admin || echo "  WARNING: WEBUI_ADMIN_PASSWORD is not set; the first visitor to Open WebUI becomes admin"
+ensure_webui_admin || phase_warning "  WARNING: WEBUI_ADMIN_PASSWORD is not set; the first visitor to Open WebUI becomes admin"
 # a write above that did not finish: apply nothing from a cut-short docker/.env
 env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 remove_orphan open-webui ai-webui

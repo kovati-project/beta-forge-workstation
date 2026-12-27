@@ -1,0 +1,5 @@
+- **#68 (network of `mcp-browser` and `mcp-fetch`).** Needs Docker 28 or newer: check with `docker version --format '{{.Server.Version}}'`; `deploy-phase08.sh` refuses an older one, the update does not check. MCP sessions with the two servers have to reconnect.
+  - **After the update that brings this in, run `docker compose -f docker/compose.agentic.yml up -d mcp-browser mcp-fetch` once** (no `--no-deps`; name only the ones this host runs). That update still runs the previous `update.sh`, which moves the servers to the new network but does not create `mcp-relay` and `mcp-egress`, so until then nothing reaches them. Later updates, and Update stack, handle all four.
+  - Check: `bash scripts/validate-phase08.sh` passes, and in Open WebUI a public page can be fetched and opened in the browser.
+  - An override file that publishes port 3101 or 3103 must do so on `mcp-relay` now.
+  - To go back, check out the earlier version, then run `docker rm -f mcp-relay mcp-egress` **before** recreating the two servers: `mcp-relay` answers to their names.

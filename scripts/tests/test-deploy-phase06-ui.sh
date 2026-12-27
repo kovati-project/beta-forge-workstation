@@ -78,7 +78,7 @@ case "$last" in
         fi ;;
     */health) echo '{"status":"ok"}' ;;
     */loadouts) echo '[]' ;;
-    */) echo '<div id="root"></div>' ;;
+    */) [ -n "${FAKE_NO_UI:-}" ] || echo '<div id="root"></div>' ;;
 esac
 EOF
 cat > "$WORK/bin/sleep" <<'EOF'
@@ -160,6 +160,15 @@ else
     fail "DEPLOY_UI_SWITCH_WAIT=10m: exit $RC"
 fi
 unset FAKE_SWITCH_FOR DEPLOY_UI_SWITCH_WAIT
+
+export FAKE_NO_UI=1 DEPLOY_WARNINGS_FILE="$WORK/warnings"
+run_phase ok
+if [[ "$RC" -eq 0 ]] && grep -q "does not serve the UI" "$WORK/warnings"; then
+    pass "/ does not serve the UI: exit 0, noted for deploy-all.sh"
+else
+    fail "/ does not serve the UI: exit $RC, noted: $(cat "$WORK/warnings" 2>/dev/null)"
+fi
+unset FAKE_NO_UI DEPLOY_WARNINGS_FILE
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

@@ -401,6 +401,25 @@ expect "phase 11: only its settings hang" 0 '✓ OpenHands responding' "could no
 run . deploy-phase12.sh PHASE12_TIMEOUT=1
 expect "phase 12" fail 'WARNING: vllm-4gpu not answering' '⊘ Whisper STT not answering' 'Phase 12 FAILED'
 
+# what a phase left for the user is noted for deploy-all.sh. init-secrets.sh fails
+# for everything but the MCP token; nothing hangs in the phase 05 run.
+noted() { # noted <file> <text>...
+    local file=$1 n
+    shift
+    for n in "$@"; do
+        if grep -qF -- "$n" "$file"; then pass "  noted: $n"; else fail "  not noted: $n"; fi
+    done
+}
+cp "$REPO/scripts/init-secrets.sh" "$WORK/init-secrets.kept"
+printf '#!/usr/bin/env bash\n[ "$1" = --ensure-mcp-token ]\n' > "$REPO/scripts/init-secrets.sh"
+echo 'secret_key: "change-this-to-a-random-32-char-string"' > "$REPO/configs/searxng/settings.yml"
+run nothing-hangs deploy-phase05.sh DEPLOY_WARNINGS_FILE="$WORK/warnings05"
+expect "phase 05: warnings, deploy succeeds" 0 'Deploy complete'
+noted "$WORK/warnings05" 'could not re-render' 'secret_key is still a placeholder' 'WEBUI_ADMIN_PASSWORD is not set'
+run . deploy-phase10.sh PHASE10_TIMEOUT=1 DEPLOY_WARNINGS_FILE="$WORK/warnings10"
+noted "$WORK/warnings10" 'Loadout Manager not answering' 'ALERTMANAGER_WEBHOOK_TOKEN not set' 'DCGM Exporter not responding'
+cp "$WORK/init-secrets.kept" "$REPO/scripts/init-secrets.sh"
+
 echo "start-all.sh and the security audit"
 run ':8800/' start-all.sh
 expect "start-all: manager hung" fail 'Authentik is ready' 'Loadout Manager failed to start'

@@ -18,6 +18,8 @@ no_args "$@"
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# shellcheck source=lib/comfyui-manager.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/comfyui-manager.sh"   # manager_complete, as deploy-phase04.sh
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0; WARN=0
@@ -67,7 +69,7 @@ check "At least one ComfyUI checkpoint exists"  "output_has '.' ls /data/models/
 
 # ComfyUI Manager and GPU assignment
 if (( COMFYUI )); then
-    check "ComfyUI Manager installed"  "docker exec comfyui test -d /opt/ComfyUI/custom_nodes/ComfyUI-Manager"
+    check "ComfyUI Manager installed"  "manager_complete"
     echo ""
     check "ComfyUI assigned to GPU0"   "comfyui_on_gpu0"
 fi
