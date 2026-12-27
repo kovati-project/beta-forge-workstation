@@ -9,7 +9,6 @@ import re
 import subprocess
 import secrets as pysecrets
 import psutil
-import shutil
 from pathlib import Path
 from typing import Annotated, Dict, List, NamedTuple, Optional, Set
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -24,7 +23,7 @@ try:
     from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
 except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
-from . import activation_gates, limits, optional_services, runtime
+from . import activation_gates, limits, operations, optional_services, runtime
 from .env_number import env_number
 from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env, refuse_pending,
                       set_env_values)
@@ -170,7 +169,7 @@ def _probe_blocking() -> Dict:
     cores = psutil.cpu_count(logical=False) or threads
     ram_gb = psutil.virtual_memory().total / GIB
 
-    storage_stat = shutil.disk_usage(DATA_DIR if DATA_DIR.exists() else "/")
+    disk = operations.read_disk()   # not DATA_DIR: see operations.DATA_PROBE_PATHS
 
     return {
         "cpu": {
@@ -184,8 +183,8 @@ def _probe_blocking() -> Dict:
         "total_vram_gb": round(total_vram, 1),
         "storage": {
             "data_path": str(DATA_DIR),
-            "total_gb": round(storage_stat.total / GIB, 1),
-            "free_gb": round(storage_stat.free / GIB, 1),
+            "total_gb": round(disk["total"] / GIB, 1) if disk else None,
+            "free_gb": round((disk["total"] - disk["used"]) / GIB, 1) if disk else None,
         }
     }
 
@@ -738,8 +737,17 @@ def _is_one_shot(service: str) -> bool:
     return service.endswith(("-init", "-init-permissions"))
 
 
+# What `docker ps` without -a lists, as update.sh and healthcheck.sh count "running".
+_IN_USE = ("running", "restarting", "paused")
+
+
 async def _check_stack(cf: str) -> List[tuple]:
-    """[(label, ok, detail)] for each default (non-profiled) service of cf."""
+    """[(label, ok, detail)] for each default (non-profiled) service of cf.
+
+    ok is None for a service the host opted out of (DISABLED_SERVICES) that is
+    not running: nothing to check. One that runs anyway is checked like any
+    other, as healthcheck.sh does, and its detail says it is opted out. Only an
+    optional service (and the MCP gateway behind two of them) can be opted out."""
     try:
         rc, out, err = await _compose_output(cf, ["config", "--services"])
         if rc != 0:
@@ -754,24 +762,40 @@ async def _check_stack(cf: str) -> List[tuple]:
     except Exception as e:
         logger.exception("Checking %s failed", cf)
         return [(cf, False, f"could not be checked ({type(e).__name__}); see the loadout-manager log")]
+    # Other names do not count, as for boot-services.sh: start-all.sh reports them as
+    # an error. Unreadable: nothing counts as opted out, so everything is checked.
+    listed = optional_services.disabled_services_or_none(secrets_api.ENV_FILE) or frozenset()
+    disabled = listed & optional_services.OPTIONAL_SERVICES
     results = []
     for svc in expected:
         row = running.get(svc)
-        if not row:
-            results.append((svc, False, "not created"))
+        opted_out = optional_services.opt_out_reason(svc, disabled) is not None
+        if opted_out and (row or {}).get("State") not in _IN_USE:
+            results.append((svc, None, "opted out in DISABLED_SERVICES, not checked"))
             continue
-        st, health = row.get("State", ""), row.get("Health", "")
-        if st == "exited" and _is_one_shot(svc):    # done, if it succeeded
-            code = row.get("ExitCode")
-            results.append((svc, True, "") if code == 0 else
-                           (svc, False, f"exited with code {'unknown' if code is None else code}"))
-        elif st != "running":
-            results.append((svc, False, st or "unknown state"))
-        elif health and health != "healthy":
-            results.append((svc, False, health))
-        else:
-            results.append((svc, True, ""))
+        ok, detail = _check_row(svc, row)
+        if opted_out:
+            detail = (f"{detail} (opted out in DISABLED_SERVICES but still running: stop it, "
+                      "or remove it from that list)" if detail else
+                      "opted out in DISABLED_SERVICES, but running")
+        results.append((svc, ok, detail))
     return results
+
+
+def _check_row(svc: str, row: Optional[Dict]) -> tuple:
+    """(ok, why not) of one service, from its `docker compose ps` row."""
+    if not row:
+        return False, "not created"
+    st, health = row.get("State", ""), row.get("Health", "")
+    if st == "exited" and _is_one_shot(svc):    # done, if it succeeded
+        code = row.get("ExitCode")
+        return (True, "") if code == 0 else (
+            False, f"exited with code {'unknown' if code is None else code}")
+    if st != "running":
+        return False, st or "unknown state"
+    if health and health != "healthy":
+        return False, health
+    return True, ""
 
 
 @router.post("/setup/validate")
@@ -781,8 +805,11 @@ async def validate_stack():
     Every generated secret must be set in docker/.env (OPTIONAL_SECRETS aside), and every default
     service of the core stacks must be running (and healthy, where it has a
     healthcheck); a one-shot init container must have exited with code 0.
-    Lines: "Checking ...", "✓ <name>" or "✗ <name>: <why>",
-    "Progress: passed/total", then "✓ Validation complete" or a "✗" summary.
+    A service the host opted out of (DISABLED_SERVICES) that is not running is
+    listed and left out of the count.
+    Lines: "Checking ...", "✓ <name>", "✗ <name>: <why>" or "◇ <name>: <why not
+    checked>", "Progress: passed/total", then "✓ Validation complete" or a "✗"
+    summary.
     """
     env = _read_env()       # before the stream starts: a 503, not a broken stream
 
@@ -799,10 +826,13 @@ async def validate_stack():
         for cf in CORE_STACKS:
             yield _sse(f"Checking {cf}...")
             for name, ok, detail in await _check_stack(cf):
+                if ok is None:
+                    yield _sse(f"◇ {name}: {detail}")
+                    continue
                 total += 1
                 if ok:
                     passed += 1
-                    yield _sse(f"✓ {name}")
+                    yield _sse(f"✓ {name}" + (f" ({detail})" if detail else ""))
                 else:
                     yield _sse(f"✗ {name}: {detail}")
         yield _sse(f"Progress: {passed}/{total}")

@@ -23,6 +23,9 @@ const FALLBACK = {
 // when the component goes away (the user left the page or tab that asked), and one
 // that is already gone when it comes to ask gets "no" without a dialog.
 //
+// `withdraw()` answers "no" to its open question and closes it: for one that no
+// longer applies, like a cancel of something that has ended meanwhile.
+//
 // `notifyIfGone(message, options)` is for the failure of an action that was
 // running when the user left: the component's own message has nowhere to show,
 // so it becomes an app-wide notice. It does nothing while the component is there.
@@ -50,6 +53,8 @@ export function useDialogs() {
     (message, options) => { if (gone.current) dialogs.notify(message, options); },
     [dialogs],
   );
+  const withdraw = useCallback(() => dialogs.withdraw?.(gone), [dialogs]);
 
-  return useMemo(() => ({ confirm, notify: dialogs.notify, notifyIfGone }), [confirm, dialogs, notifyIfGone]);
+  return useMemo(() => ({ confirm, notify: dialogs.notify, notifyIfGone, withdraw }),
+    [confirm, dialogs, notifyIfGone, withdraw]);
 }

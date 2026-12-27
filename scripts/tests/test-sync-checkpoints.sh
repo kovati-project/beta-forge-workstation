@@ -57,6 +57,9 @@ done
 #   STUB_MIRROR_SHORT    leaves one file out and still exits 0
 #   STUB_MIRROR_CUT      uploads one file one byte short and exits 0
 #   STUB_MIRROR_GROW     a new local file appears during the upload
+#   STUB_MIRROR_REWRITE  a local file is rewritten during the upload, same size
+#   STUB_MIRROR_INT      sends SIGINT to the script and exits 1, as mc on Ctrl-C
+#   STUB_RM_INT          the same, for rm of a path that ends in this text
 #   STUB_PIPE_FAIL       the completion mark cannot be written
 #   STUB_LS_FAIL         the ls of the new folder fails
 #   STUB_PLAN_LS         of the ls of a whole source: "fail", "error" (an error answer
@@ -113,6 +116,15 @@ if command == "mirror":
             os.truncate(target, os.path.getsize(target) - 1)
         if knob("STUB_MIRROR_FAIL") == prefix:
             sys.exit("mc: <ERROR> Failed to copy")
+    if knob("STUB_MIRROR_INT") == prefix:
+        os.kill(os.getppid(), signal.SIGINT)
+        sys.exit(1)
+    if knob("STUB_MIRROR_REWRITE") == prefix:
+        path = os.path.join(source, "run/checkpoint-1/model.safetensors")
+        size = os.path.getsize(path)
+        with open(path, "r+b") as handle:
+            handle.write(b"X" * size)
+        os.utime(path, (2000000000, 2000000000))
     if knob("STUB_MIRROR_GROW") == prefix:
         with open(os.path.join(source, "written-during-upload"), "w") as handle:
             handle.write("new")
@@ -146,6 +158,9 @@ elif command == "rm":
     url = words[1]
     if knob("STUB_RM_FAIL") and url.endswith(knob("STUB_RM_FAIL")):
         sys.exit("mc: <ERROR> Failed to remove")
+    if knob("STUB_RM_INT") and url.endswith(knob("STUB_RM_INT")):
+        os.kill(os.getppid(), signal.SIGINT)
+        sys.exit(1)
     if knob("STUB_RM_KILL") and url.endswith(knob("STUB_RM_KILL")):
         os.remove(sorted(files_under(path_of(url)))[0][1])
         os.kill(os.getppid(), signal.SIGTERM)
@@ -258,18 +273,34 @@ done
 run -- --help
 check "--help states the archive consequence" says "deleted locally is eventually deleted in MinIO"
 check "--help gives the way out of a full MinIO" says "--keep 1 --prune-only"
-for a in "--keep" "--keep abc" "--keep -1" "--keep=" "--keep 1234567" "--nope" "one two" \
+for a in "--keep" "--keep abc" "--keep -1" "--keep=-1" "--keep=" "--keep 1234567" \
+    "--keep 99999999999999999999" "--nope" "one two" \
     "--prune-only" "--prune-unmarked" "--prune-only --keep 0" "--prune-unmarked --keep 0"; do
     # shellcheck disable=SC2086
     run -- $a
     check "$a: exit 2, mc not called" eval '[ "$RC" -eq 2 ] && says "ERROR:" && [ ! -s "$LOG" ]'
 done
 
+run -- --keep ""
+check "--keep with an empty value: exit 2, mc not called" eval '[ "$RC" -eq 2 ] && says "ERROR:" && [ ! -s "$LOG" ]'
+
+echo "a stray word stops the run before anything is uploaded or deleted"
+for a in dry-run prune-only some-profile "--keep 1 dry-run" "--dry-run=yes"; do
+    three_old
+    setting 1
+    before=$(snapshot)
+    # shellcheck disable=SC2086
+    run -- $a
+    check "$a: exit 2, mc not called, the bucket unchanged" \
+        eval '[ "$RC" -eq 2 ] && says "unknown argument" && [ ! -s "$LOG" ] && [ "$(snapshot)" = "$before" ]'
+done
+run -- ""
+check "an empty argument: exit 2, mc not called" eval '[ "$RC" -eq 2 ] && [ ! -s "$LOG" ]'
+
 echo "a first run"
 new_case
-run -- some-profile
+run --
 check "exits 0" [ "$RC" -eq 0 ]
-check "says the profile is ignored" says "'some-profile' is ignored"
 check "one copy of every source, named by the UTC time" all_have "$NOW"
 check "each copy is marked" [ "$(marks axolotl) $(marks loras) $(marks unsloth) $(marks kohya-outputs)" = "$NOW $NOW $NOW $NOW" ]
 check "nothing is removed" no_rm
@@ -387,6 +418,32 @@ setting three
 run --
 check "a bad value: exit 2 before anything" eval '[ "$RC" -eq 2 ] && says "SYNC_CHECKPOINTS_KEEP" && [ ! -s "$LOG" ]'
 
+echo "--keep values: decimal, whatever the leading zeros"
+# nine older copies and this run: keeping 8, 9 or 10 each leaves another set
+nine_old() { new_case; local n; for n in 1 2 3 4 5 6 7 8 9; do seed loras "2026010$n-000000"; done; }
+from() { local n; for ((n = $1; n <= 9; n++)); do printf '2026010%s-000000 ' "$n"; done; printf '%s' "$NOW"; }
+for pair in 08:3 09:2 010:1; do
+    nine_old
+    run -- --keep "${pair%:*}"
+    # bash goes on after "value too great for base", so the message is checked too
+    check "--keep ${pair%:*}" eval '[ "$RC" -eq 0 ] && ! says "value too great" && has_copies loras $(from "${pair#*:}")'
+    nine_old
+    run "SYNC_CHECKPOINTS_KEEP=${pair%:*}" --
+    check "SYNC_CHECKPOINTS_KEEP=${pair%:*}" eval '[ "$RC" -eq 0 ] && ! says "value too great" && has_copies loras $(from "${pair#*:}")'
+done
+nine_old
+run -- --keep 999999
+check "a huge number keeps everything" eval 'ok_and_no_rm && has_copies loras $(from 1)'
+three_old
+setting 1
+run -- --keep 000
+check "000 is off, and wins over docker/.env" eval 'ok_and_no_rm && says "Retention is off"'
+for v in -1 1000000 99999999999999999999 " " 1.5; do
+    three_old
+    run "SYNC_CHECKPOINTS_KEEP=$v" --
+    check "SYNC_CHECKPOINTS_KEEP='$v': exit 2 before anything" eval '[ "$RC" -eq 2 ] && [ ! -s "$LOG" ]'
+done
+
 echo "no readable setting: keep everything"
 three_old
 rm "$REPO/docker/.env"
@@ -465,9 +522,50 @@ for knob in STUB_MIRROR_FAIL STUB_MIRROR_SHORT STUB_MIRROR_CUT STUB_PIPE_FAIL ST
     check "exits 1" [ "$RC" -eq 1 ]
     check "says nothing was deleted" says "Nothing was deleted"
     check "removes nothing, of the earlier sources either" no_rm
+    check "the source after it is uploaded all the same" [ "$(marks kohya-outputs)" = "20260101-000000 20260201-000000 20260301-000000 $NOW" ]
+    check "names the failed source at the end" says "ERROR: not synced: unsloth"
+    check "does not say it completed" eval '! says "Sync complete"'
     check "the bad copy is not marked" eval '[[ " $(marks unsloth) " != *" $NOW "* ]]'
     check "the old copies are there" has_copies loras 20260101-000000 20260201-000000 20260301-000000 "$NOW"
 done
+
+echo "two sources fail"
+three_old
+run STUB_MIRROR_FAIL=axolotl STUB_PIPE_FAIL=unsloth -- --keep 1
+check "exits 1 and names both" eval '[ "$RC" -eq 1 ] && says "ERROR: not synced: axolotl unsloth"'
+check "the other two are uploaded and marked" eval '[[ "$(marks loras)" == *"$NOW" && "$(marks kohya-outputs)" == *"$NOW" ]]'
+check "removes nothing" no_rm
+
+echo "a file rewritten during the upload, same size (a training run)"
+three_old
+run STUB_MIRROR_REWRITE=unsloth -- --keep 1
+check "exits 1 and names the source" eval '[ "$RC" -eq 1 ] && says "ERROR: not synced: unsloth"'
+check "says why" says "1 of 2 files changed during the upload"
+check "the mixed copy is not marked" [ "$(marks unsloth)" = "20260101-000000 20260201-000000 20260301-000000" ]
+check "removes nothing" no_rm
+check "the source after it is uploaded" [ -f "$BUCKET/kohya-outputs/$NOW.complete" ]
+
+echo "Ctrl-C"
+three_old
+run STUB_MIRROR_INT=axolotl -- --keep 1
+check "during an upload: exit 130, no further upload" eval '[ "$RC" -eq 130 ] && [ "$(grep -c "^mc mirror" "$LOG")" -eq 1 ] && no_rm'
+three_old
+run STUB_RM_INT=axolotl/20260101-000000.complete -- --keep 1
+check "during pruning: exit 130, no further removal" eval '[ "$RC" -eq 130 ] && [ "$(grep -c "^mc rm" "$LOG")" -eq 1 ]'
+check "...and every copy is there" all_have 20260101-000000 20260201-000000 20260301-000000 "$NOW"
+
+echo "a marked copy dated later than this run: the order is unknown"
+new_case
+for s in 20260101-000000 20260201-000000 20270101-000000; do seed_all "$s"; done
+run -- --keep 2
+check "exits 0, removes nothing" ok_and_no_rm
+check "says why, and the way on" says "local/models/loras/20270101-000000/ is dated later than this run (wrong clock?). If it is not the newest copy: mc rm local/models/loras/20270101-000000.complete"
+check "every copy is there" all_have 20260101-000000 20260201-000000 "$NOW" 20270101-000000
+run -- --keep 1 --prune-only
+check "--prune-only too" eval 'ok_and_no_rm && says "is dated later than this run"'
+rm "$BUCKET/loras/20270101-000000.complete"
+NOW=20260602-120000 run -- --keep 2
+check "its mark removed: pruning goes on, the folder stays" has_copies loras 20260601-120000 20260602-120000 20270101-000000
 
 echo "files that appear during the upload"
 three_old
@@ -492,8 +590,53 @@ if [ "$(id -u)" -ne 0 ]; then
     check "exits 1" [ "$RC" -eq 1 ]
     check "says so" says "cannot read everything"
     check "removes nothing" no_rm
+    check "the source after it is uploaded" [ -f "$BUCKET/kohya-outputs/$NOW.complete" ]
+    check "names it at the end" says "ERROR: not synced: unsloth"
     chmod 700 "$DATA/checkpoints/unsloth/locked"
+    three_old
+    chmod 000 "$DATA/checkpoints/unsloth"
+    run -- --keep 1
+    check "a whole source: exits 1, not taken for empty" [ "$RC" -eq 1 ]
+    check "a whole source: names it at the end" says "ERROR: not synced: unsloth"
+    check "a whole source: removes nothing" no_rm
+    check "a whole source: the one after it is uploaded" [ -f "$BUCKET/kohya-outputs/$NOW.complete" ]
+    chmod 755 "$DATA/checkpoints/unsloth"
+    for mode in 000 600; do
+        three_old
+        chmod "$mode" "$DATA/checkpoints"
+        run -- --keep 1
+        check "the folder above ($mode): exits 1" [ "$RC" -eq 1 ]
+        check "the folder above ($mode): names all three" says "ERROR: not synced: axolotl unsloth kohya-outputs"
+        check "the folder above ($mode): removes nothing" no_rm
+        chmod 755 "$DATA/checkpoints"
+    done
 fi
+
+echo "a link to a missing folder"
+for link in checkpoints/unsloth checkpoints; do
+    three_old
+    rm -rf "${DATA:?}/$link"
+    ln -s "$WORK/not-mounted" "$DATA/$link"
+    run -- --keep 1
+    check "$link: exits 1" [ "$RC" -eq 1 ]
+    check "$link: says so" says "$DATA/$link is a link to a folder that is not there"
+    check "$link: removes nothing" no_rm
+done
+three_old
+rm -rf "$DATA/checkpoints/unsloth"
+mv "$DATA/checkpoints" "$DATA/other-disk"
+ln -s other-disk "$DATA/checkpoints"
+run -- --keep 1
+check "a missing source below a good link: exits 0" [ "$RC" -eq 0 ]
+
+echo "a source that is a file"
+three_old
+rm -rf "$DATA/checkpoints/unsloth"
+echo x > "$DATA/checkpoints/unsloth"
+run -- --keep 1
+check "exits 1" [ "$RC" -eq 1 ]
+check "says so" says "unsloth is not a folder"
+check "removes nothing" no_rm
 
 echo "sources with nothing to upload"
 three_old
@@ -552,7 +695,8 @@ three_old
 seed_all 20251201-000000 unmarked
 run STUB_MIRROR_FAIL=axolotl -- --keep 1
 check "a full MinIO: a normal run fails and deletes nothing" eval '[ "$RC" -eq 1 ] && no_rm'
-rm -rf "$BUCKET/axolotl/$NOW" "$DATA/checkpoints" "$DATA/models"
+# drop what that run did upload: the other sources go on after a failed one
+rm -rf "${BUCKET:?}"/*/"$NOW" "${BUCKET:?}"/*/"$NOW.complete" "$DATA/checkpoints" "$DATA/models"
 mkdir -p "$DATA"
 before=$(snapshot)
 run -- --keep 1 --prune-only --dry-run
@@ -590,6 +734,10 @@ check "names what would be deleted (3 of each source)" [ "$(grep -c . <<<"$would
 run -- --keep 2 --prune-unmarked
 did=$(sed -n 's/^  deleted \(.*\) (.*)$/\1/p' <<<"$OUT" | sort)
 check "the real run deletes exactly that" [ "$did" = "$would" ]
+new_case
+seed_all 20250101-000000 unmarked
+run -- --dry-run --keep 1 --prune-unmarked
+check "no marked copy yet: the deletions are still named" eval '[ "$RC" -eq 0 ] && says "would delete local/models/loras/20250101-000000/"'
 three_old
 run STUB_ALIAS_RC=1 -- --dry-run
 check "no alias: exit 1, and it is not set up" eval '[ "$RC" -eq 1 ] && says "does not set it up" && ! called "alias set"'

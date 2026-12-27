@@ -51,6 +51,9 @@ services:
   # Batch service (restart: no). Set AXOLOTL_CONFIG to choose which config
   # file under /workspace/configs to train with. Defaults to qlora_4gpu.yml.
   # Launched via: docker compose --profile training up axolotl
+  # Every start prepares the data anew: the empty --dataset_prepared_path= overrides
+  # the config's. axolotl finds kept data by settings and the datasets' `path`, not by
+  # their files or content, and would train on an old train.jsonl without an error.
   # No healthcheck: a training run listens on nothing that could be probed; its
   # exit code and logs say how it went.
   axolotl:
@@ -64,6 +67,7 @@ services:
       torchrun --nproc_per_node 4
       -m axolotl.cli.train
       /workspace/configs/${AXOLOTL_CONFIG:-qlora_4gpu.yml}
+      --dataset_prepared_path=
     volumes:
       - /data/datasets/text:/workspace/datasets
       - /data/checkpoints/axolotl:/workspace/outputs
@@ -184,7 +188,7 @@ services:
       - -c
       - |
         if [ -z "$$LABEL_STUDIO_PASSWORD" ]; then
-          echo "label-studio: LABEL_STUDIO_PASSWORD is empty in docker/.env, refusing to start (run: bash scripts/init-secrets.sh)" >&2
+          echo "label-studio: LABEL_STUDIO_PASSWORD is empty in docker/.env, refusing to start. Set it there (for example: openssl rand -hex 16), then recreate the container; a full re-run of init-secrets.sh would replace every secret." >&2
           exit 1
         fi
         exec label-studio

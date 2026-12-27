@@ -248,7 +248,7 @@ ensure_workstation_network() { :; }
 EOF
 echo 'container_running() { return 0; }' > "$COPY/scripts/lib/loadout-state.sh"
 echo 'wait_for_url() { [[ "$1" != *8188* || "${STUB_COMFY_BACK:-1}" = 1 ]]; }' \
-    > "$COPY/scripts/lib/wait-helpers.sh"
+    >> "$COPY/scripts/lib/wait-helpers.sh"
 sed "s#/data/#$DATA/#g" "$REPO/scripts/deploy-phase04.sh" > "$COPY/scripts/deploy-phase04.sh"
 sed "s#/data/#$DATA/#g" "$REPO/scripts/validate-phase04.sh" > "$COPY/scripts/validate-phase04.sh"
 

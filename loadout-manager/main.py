@@ -1382,7 +1382,7 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
         refs = custom_loadouts.referenced_by(name)
         if refs:
             raise HTTPException(409, f"'{name}' is listed in incompatible_with by {refs}; "
-                                     f"update those first, or they would become invalid and disappear")
+                                     f"remove it there first (custom-profiles.yaml), or they become invalid and disappear")
     try:
         profile, warnings = custom_loadouts.write(
             op, name, spec, builtins, secrets_api.COMPOSE_DIR,

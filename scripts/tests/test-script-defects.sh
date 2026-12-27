@@ -257,6 +257,8 @@ run_in() {
     for a in "$@"; do
         if [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then envs+=("$a"); else args+=("$a"); fi
     done
+    # without the stub, reset-secrets.sh would take down the real stacks
+    [ -x "$STUB/docker" ] || { echo "no docker stub in $STUB"; exit 1; }
     : > "$STUB_DOCKER_LOG"
     RC=0
     (cd "$cwd" && printf '%b' "$input" \
@@ -388,6 +390,22 @@ seed_secret_files
 run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
 check "answering n stops nothing"                            bash -c '! grep -q "compose" "$0"' "$STUB_DOCKER_LOG"
 check "answering n keeps docker/.env"                        bash -c '[ -f "$0/docker/.env" ]' "$REPO"
+
+# A y is waiting on stdin: an argument that got past the check would reset.
+seed_secret_files
+cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+tree() { (cd "$REPO" && find docker configs -printf '%p %y %m %s %T@\n' | sort); }
+for arg in --help -h --yes -y y ""; do
+    before=$(tree)
+    run_in "$WORK/elsewhere" 'y\ny\n' reset-secrets.sh "$arg"
+    want=2
+    [[ "$arg" != --help && "$arg" != -h ]] || want=0
+    check "'$arg': exits $want"                              rc_is "$want"
+    check "'$arg': docker is not called"                     test ! -s "$STUB_DOCKER_LOG"
+    check "'$arg': no file is changed, added or removed"     test "$before" = "$(tree)"
+    check "'$arg': nothing is asked"                         bash -c '! grep -q "This will stop" "$0" "$1"' "$WORK/out" "$WORK/err"
+done
+rm "$REPO/docker/.env.bak-write-abc123"
 
 # ══ init-secrets.sh ═══════════════════════════════════════════════════════════
 echo "init-secrets.sh"
@@ -702,6 +720,45 @@ fresh_init_repo
 run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
 check "full run: generates LANGFUSE_SALT"                    grep -Eq '^LANGFUSE_SALT=[0-9a-f]{64}$' "$REPO/docker/.env"
 check "full run: LANGFUSE_SALT is written once"              bash -c '[ "$(grep -c "^LANGFUSE_SALT=" "$0")" = 1 ]' "$REPO/docker/.env"
+fresh_init_repo
+
+# --ensure-overseer-token (#291): adds OVERSEER_API_TOKEN when missing or empty,
+# never replaces one, never prints it, keeps docker/.env's inode and mode.
+fresh_init_repo
+printf 'FOO=1\nBAR=2' > "$REPO/docker/.env"          # no trailing newline, on purpose
+chmod 600 "$REPO/docker/.env"
+inode_before=$(ls -i "$REPO/docker/.env" | awk '{print $1}')
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: no token: exits 0"                   rc_is 0
+check "ensure-overseer: a 64-hex token is added, once"       bash -c '[ "$(grep -c "^OVERSEER_API_TOKEN=" "$0")" = 1 ] && grep -Eq "^OVERSEER_API_TOKEN=[0-9a-f]{64}$" "$0"' "$REPO/docker/.env"
+check "ensure-overseer: other lines are untouched"           bash -c 'grep -qx FOO=1 "$0" && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
+TOKEN=$(sed -n 's/^OVERSEER_API_TOKEN=//p' "$REPO/docker/.env")
+check "ensure-overseer: the token is not printed"            bash -c '! grep -q "$1" "$0/out" "$0/err" && ! grep -Eq "[0-9a-f]{64}" "$0/out" "$0/err"' "$WORK" "$TOKEN"
+check "ensure-overseer: says how to start the overseer"      out_has 'deploy-phase11.sh'
+check "ensure-overseer: same inode (bind-mounted file)"      bash -c '[ "$(ls -i "$0" | awk "{print \$1}")" = "$1" ]' "$REPO/docker/.env" "$inode_before"
+check "ensure-overseer: docker/.env stays mode 600"          bash -c '[ "$(stat -c %a "$0" 2>/dev/null || stat -f %Lp "$0")" = 600 ]' "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: present: exits 0, changes nothing"   bash -c '[ "$2" = 0 ] && cmp -s "$0" "$1"/docker/.env' "$WORK/env.before" "$REPO" "$RC"
+check "ensure-overseer: present: says it is already set"     out_has 'OVERSEER_API_TOKEN already set'
+check "ensure-overseer: present: the token is not printed"   bash -c '! grep -q "$1" "$0/out" "$0/err"' "$WORK" "$TOKEN"
+printf 'OVERSEER_API_TOKEN=my-own-token\nX=1\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: an existing token is never replaced" grep -qx 'OVERSEER_API_TOKEN=my-own-token' "$REPO/docker/.env"
+printf 'FOO=1\nOVERSEER_API_TOKEN=\nBAR=2\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: empty value: filled, one line"       bash -c '[ "$(grep -c "^OVERSEER_API_TOKEN=" "$0")" = 1 ] && grep -Eq "^OVERSEER_API_TOKEN=[0-9a-f]{64}$" "$0" && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
+rm -f "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: no docker/.env: fails, creates none" bash -c '[ "$1" != 0 ] && [ ! -e "$0/docker/.env" ]' "$REPO" "$RC"
+# The overseer is opt-in: a full run does not turn it on, and a regenerate keeps a token.
+fresh_init_repo
+run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
+check "full run: does not generate OVERSEER_API_TOKEN (opt-in)" bash -c '! grep -q "^OVERSEER_API_TOKEN=" "$0"' "$REPO/docker/.env"
+fresh_init_repo
+printf '%sOVERSEER_API_TOKEN=keep-this-overseer-token\n' "$OLD_ENV" > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh
+check "full run over an existing .env: keeps OVERSEER_API_TOKEN" bash -c '[ "$(grep -c "^OVERSEER_API_TOKEN=" "$0")" = 1 ] && grep -qx "OVERSEER_API_TOKEN=keep-this-overseer-token" "$0"' "$REPO/docker/.env"
 fresh_init_repo
 
 # --render-postgres-init appends a missing N8N_DB_PASSWORD. One compose already reads from a
@@ -2097,6 +2154,30 @@ ph deploy-phase12.sh STUB_DOWN=5000
 check "phase12: Piper down: fails"                           rc_nonzero
 check "phase12: Piper down: names it"                        err_has 'Phase 12 FAILED: Piper is not serving'
 check "phase12: Piper down: no 'Setup Complete'"             no_complete
+
+# phase 10: a container that runs but fails its check is named too
+cp "$REAL_ROOT"/scripts/deploy-phase10.sh "$REPO/scripts/"
+mkdir -p "$REPO/configs/prometheus"
+cp "$REAL_ROOT"/configs/prometheus/{prometheus,alerts}.yml "$REPO/configs/prometheus/"
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN=3001 STUB_PS="prometheus grafana node-exporter"
+check "phase10: Grafana runs, does not answer: fails"        rc_nonzero
+check "phase10: ...and is named under Failed services"       out_has 'grafana \(running, but its check failed\) logs'
+check "phase10: ...with its log"                             log_has 'logs --tail 20 grafana'
+check "phase10: ...and no log of those that answer"          log_lacks 'logs --tail 20 (prometheus|node-exporter)'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9100" STUB_PS="grafana node-exporter"
+check "phase10: a stopped one is named as not running"       out_has 'prometheus \(not running\) logs'
+check "phase10: ...beside a running one that fails"          out_has 'node-exporter \(running, but its check failed\) logs'
+check "phase10: ...and Grafana, which answers, is not"       log_lacks 'logs --tail 20 grafana'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_PS="prometheus grafana node-exporter"
+check "phase10: all answer: exits 0"                         rc_is 0
+check "phase10: all answer: complete"                        out_has 'Setup Complete'
+check "phase10: all answer: no list of failed services"      bash -c '! grep -q "Failed services" "$0"' "$WORK/out"
+check "phase10: all answer: no logs shown"                   log_lacks 'logs --tail'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9100 3001" STUB_PS=
+check "phase10: no container at all: fails"                  rc_nonzero
+for svc in prometheus node-exporter grafana; do
+    check "phase10: no container at all: names $svc"         out_has "$svc \\(not running\\) logs"
+done
 
 ph deploy-phase03.sh
 check "phase03: exits 0"                                     rc_is 0

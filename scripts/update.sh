@@ -46,6 +46,11 @@
 # script does not create it), the services that depend on it (compose depends_on,
 # followed through applied services and one-shots) are not applied and the run fails.
 #
+# Before the pull: with a Docker older than 28 (or one whose version cannot be read) it
+# stops while mcp-fetch or mcp-browser has a container (unless that one is in
+# DISABLED_SERVICES and not running), or an unfinished run is to start it again (#68).
+# It cannot know yet whether this update would apply them, which would fail there.
+#
 # Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
 # (init-secrets.sh --ensure-mcp-token; the MCP servers restart-loop without it,
 # #174). If that fails, compose.agentic.yml and compose.webui.yml are skipped
@@ -92,6 +97,7 @@ source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
 source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
 source "$REPO_ROOT/scripts/lib/boot-services.sh"       # boot_starts: what start-all.sh starts
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"     # docker_isolates_gateway (#68)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -286,6 +292,55 @@ require_complete_env() {
 }
 require_complete_env "nothing was pulled or changed."
 
+# recorded <compose file>: its services in $RUN_FILE to start again. One the host
+# has opted out of since it was recorded stays as it is.
+recorded() {
+    local file svc off
+    [[ -f "$RUN_FILE" && -r "$RUN_FILE" ]] || return 0
+    while read -r file svc off; do
+        [[ "$file" == "$1" && -n "$svc" ]] || continue
+        [[ "$off" == off ]] || ! opted_out "$file" "$svc" || continue
+        echo "$svc"
+    done < "$RUN_FILE"
+}
+
+# mcp-fetch and mcp-browser need Docker 28 (#68). update.sh creates neither, except on a
+# retry: one that an unfinished run recorded is started also without a container. With no
+# container and no record there is nothing that could fail: it only says so then.
+mcp_isolated="" mcp_there="" mcp_listed=""
+mcp_retry=$(recorded compose.agentic.yml)
+for c in mcp-fetch mcp-browser; do
+    if grep -qx -- "$c" <<< "$mcp_retry"; then
+        mcp_listed=1 mcp_there=1
+    # an opted-out one that runs is still updated, as in predeploy-check.sh
+    elif ! service_disabled "$c" || container_running "$c"; then
+        ! container_exists "$c" || mcp_there=1
+    else
+        continue
+    fi
+    mcp_isolated="${mcp_isolated:+$mcp_isolated and }$c"
+done
+mcp_docker=0
+[[ -z "$mcp_isolated" ]] || docker_isolates_gateway || mcp_docker=$?
+if (( mcp_docker )); then
+    if (( mcp_docker == 1 )); then
+        mcp_why="$mcp_isolated: Docker 28 or newer is needed, as older ones cannot isolate their network."
+    else
+        mcp_why="Docker's version, which must be 28 or newer for $mcp_isolated, could not be read: docker version --format '{{.Server.Version}}'"
+    fi
+    if [[ -n "$mcp_there" ]]; then
+        err "$mcp_why"
+        err "  Upgrade Docker, or put both in DISABLED_SERVICES (docker/.env) and stop them."
+        [[ -z "$mcp_listed" ]] || err "  An unfinished run lists what to start again in $RUN_FILE: to leave one stopped, delete its line there too."
+        pin=""
+        [[ -z "$TARGET" ]] || pin=" --to $(git rev-parse --short "$TARGET")"
+        err "Update stopped: nothing was pulled or changed. Then run scripts/update.sh$pin again."
+        exit 1
+    fi
+    warn "$mcp_why"
+    warn "  update.sh does not create them; continuing."
+fi
+
 BEFORE=$(git rev-parse HEAD)
 # No record yet: write where this run starts BEFORE pulling (#405). A run cut
 # short after the pull (power loss, Ctrl-C, set -e) then still leaves the
@@ -383,6 +438,14 @@ while IFS= read -r f; do
         docker/minio/*)
             # MinIO image is built locally (docker/minio/Dockerfile)
             add_compose compose.storage.yml
+            ;;
+        overseer/tests/*|overseer/pytest.ini|overseer/requirements-dev.*|overseer/requirements.in|overseer/lock.sh) ;;   # not in the image
+        overseer/*)
+            # built locally too (overseer/Dockerfile). Without the overseer (opt-in) its
+            # code is no reason to pull and re-apply OpenHands.
+            if overseer_configured || docker inspect --format '{{.Name}}' openhands-overseer > /dev/null 2>&1; then
+                add_compose compose.codegen.yml
+            fi
             ;;
         configs/prometheus/tests/*|configs/alertmanager/*.md) ;;   # nothing reads them
         configs/prometheus/*)   PROM_CONFIG_CHANGED=true;    add_compose compose.monitoring.yml ;;
@@ -563,17 +626,6 @@ in_use() {
     return 1
 }
 
-# recorded <compose file>: its services in $RUN_FILE to start again. One the host
-# has opted out of since it was recorded stays as it is.
-recorded() {
-    local file svc off
-    [[ -f "$RUN_FILE" && -r "$RUN_FILE" ]] || return 0
-    while read -r file svc off; do
-        [[ "$file" == "$1" && -n "$svc" ]] || continue
-        [[ "$off" == off ]] || ! opted_out "$file" "$svc" || continue
-        echo "$svc"
-    done < "$RUN_FILE"
-}
 # remember <compose file> [service...]: add the ones not listed yet, with "off"
 # for one already opted out of (it runs anyway, so a retry restores it). The
 # record is replaced only by a complete copy. Fails when it cannot be kept.
@@ -678,6 +730,8 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         for svc in $all_defined; do
             # what brings mcp-fetch and mcp-browser up brings these up too, see below
             [[ "$svc" != mcp-relay && "$svc" != mcp-egress ]] || continue
+            # the overseer is opt-in: where it is not set up, it is not missing (#276)
+            [[ "$svc" != openhands-overseer ]] || overseer_configured || continue
             # an init one-shot runs with its service (#68), it is not a service to start
             if [[ "$svc" == *-init-permissions && " $all_defined " == *" ${svc%-init-permissions} "* ]]; then
                 continue
@@ -785,6 +839,11 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         if [[ "$compose_file" == compose.storage.yml ]]; then
             log "Building MinIO image from source (cached after the first build)..."
             docker compose -f "$full" build minio || fail "$compose_file: MinIO image build failed"
+        fi
+        if [[ "$compose_file" == compose.codegen.yml && " ${targets[*]} " == *" openhands-overseer "* ]]; then
+            log "Building the OpenHands overseer image..."
+            docker compose -f "$full" build openhands-overseer \
+                || fail "$compose_file: OpenHands overseer image build failed; it keeps running the old one"
         fi
         # Databases and Redis first (scripts/lib/databases.sh): what depends on one
         # that is missing or does not get healthy is left as it is (#501 does the

@@ -67,8 +67,8 @@ WAIT_ONLY = {("compose.auth.yml", "redis"), ("compose.agentic.yml", "dify-redis"
 REDIS_PASSWORD_KEYS = {"authentik-redis": "AUTHENTIK_REDIS_PASSWORD",
                        "dify-redis": "DIFY_REDIS_PASSWORD"}
 
-_STATE_FORMAT = ("{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} "
-                 "{{.State.Running}} {{.State.Restarting}} {{.State.StartedAt}}")
+STATE_FORMAT = ("{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} "
+                "{{.State.Running}} {{.State.Restarting}} {{.State.StartedAt}}")
 
 # what `docker inspect` says of a container that does not exist
 _NO_CONTAINER = re.compile(r"no such (object|container)", re.IGNORECASE)
@@ -144,7 +144,8 @@ def _seconds(name: str, default: int, minimum: int, maximum: int) -> int:
 
 
 async def wait_healthy(containers: List[str],
-                       report: Optional[Callable[[str], None]] = None) -> List[bool]:
+                       report: Optional[Callable[[str], None]] = None,
+                       at_least: int = 0, steady: int = 0, misses: int = 0) -> List[bool]:
     """wait_db_healthy of databases.sh: whether each of ``containers`` got healthy.
     All are looked at in turn, every POLL_INTERVAL seconds, against one deadline of
     DB_WAIT_TIMEOUT seconds of pauses, none of which passes it. A container without
@@ -157,25 +158,36 @@ async def wait_healthy(containers: List[str],
     the first pause, then every PROGRESS_INTERVAL seconds or so, and when one of
     them is waited for no longer. Nothing when no pause is needed, so a healthy
     healthcheck is silent, while a container without one gets the first line, as it
-    takes two looks."""
+    takes two looks.
+
+    ``at_least``, ``steady`` and ``misses`` are for the look at what a rollback has
+    just recreated; the wait for a database passes none. The deadline is no
+    shorter than ``at_least`` ("check once", 0, would always fail a new container),
+    one without a healthcheck keeps its start time for ``steady`` seconds or
+    longer, and up to ``misses`` failed inspects in a row are looked past."""
     if not containers:
         return []
-    limit = _seconds("DB_WAIT_TIMEOUT", DEFAULT_WAIT_TIMEOUT, 0, MAX_WAIT_TIMEOUT)
-    need = min(limit, _seconds("DB_STABLE_INTERVAL", DEFAULT_STABLE_INTERVAL,
-                               1, MAX_STABLE_INTERVAL))
+    limit = max(at_least, _seconds("DB_WAIT_TIMEOUT", DEFAULT_WAIT_TIMEOUT, 0, MAX_WAIT_TIMEOUT))
+    need = min(limit, max(steady, _seconds("DB_STABLE_INTERVAL", DEFAULT_STABLE_INTERVAL,
+                                           1, MAX_STABLE_INTERVAL)))
     waited, next_line, reported = 0, 0, []
     pending, healthy = list(containers), set()
+    missed: Dict[str, int] = {}     # container -> failed inspects in a row
     # container -> (its start time, when that was first looked at)
     seen: Dict[str, Tuple[str, int]] = {}
     while True:
         looks = await asyncio.gather(*(
-            secrets_api._run(["docker", "inspect", "--format", _STATE_FORMAT, c])
+            secrets_api._run(["docker", "inspect", "--format", STATE_FORMAT, c])
             for c in pending))
         still = []
         for container, (rc, out) in zip(pending, looks):
             fields = out.split()
             if rc != 0 or len(fields) != 4:
+                missed[container] = missed.get(container, 0) + 1
+                if missed[container] <= misses:
+                    still.append(container)
                 continue
+            missed.pop(container, None)
             health, running, restarting, started = fields
             # a stopped container keeps the health it had, so this is checked first
             if running != "true":

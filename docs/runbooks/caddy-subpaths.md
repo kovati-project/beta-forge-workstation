@@ -27,7 +27,7 @@ checked (see "How it was verified").
 | JupyterLab | `/jupyter/` | `NOTEBOOK_ARGS=--ServerApp.base_url=/jupyter` | keeps the prefix | yes: Lab loads, `/jupyter/api/events/subscribe` WebSocket works |
 | MinIO console | `/minio/` | `MINIO_BROWSER_REDIRECT_URL=https://ai.local/minio/` | strips | yes (image built from `docker/minio`): login page and `/minio/api/v1/login` |
 | Open WebUI | **`webui.ai.local`** | cannot be fixed: the frontend is built with root-absolute URLs and has no base-path setting. Own hostname | own site | the site starts and answers (502 with no upstream in the rig); the Open WebUI image itself was **not** run (4 GB), so "no sub-path support" is upstream's documented limitation, not something re-measured here |
-| Dify | **`dify.ai.local`** | cannot be fixed: `NEXT_PUBLIC_BASE_PATH` is a *build-time* setting. Measured: with it set at run time `/dify/signin` 404s and assets stay at `/_next/...`. Own hostname; Caddy sends `/console/api`, `/api`, `/v1`, `/files` to `dify-api:5001` and the rest to `dify-web:3000` (as Dify's own nginx does); `dify-web` gets `CONSOLE_API_URL`/`APP_API_URL`, which its entrypoint turns into the browser API prefixes | own site | Caddy side and the image's entrypoint inspected; the Dify stack was **not** run, so the dify-api env (`CONSOLE_API_URL` ... `FILES_URL`) is unverified |
+| Dify | **`dify.ai.local`** | cannot be fixed: `NEXT_PUBLIC_BASE_PATH` is a *build-time* setting. Measured: with it set at run time `/dify/signin` 404s and assets stay at `/_next/...`. Own hostname; Caddy sends `/console/api`, `/api`, `/v1`, `/files`, `/triggers`, `/mcp` to `dify-api:5001`, `/e/` to `dify-plugin-daemon:5002` and the rest to `dify-web:3000` (as Dify's own nginx does); `dify-web` gets `CONSOLE_API_URL`/`APP_API_URL`, which its entrypoint turns into the browser API prefixes | own site | Caddy side and the image's entrypoint inspected; the Dify stack was **not** run, so the dify-api env (`CONSOLE_API_URL` ... `FILES_URL`) is unverified |
 | Label Studio (image `1.23.2`) | `/label-studio/` | `LABEL_STUDIO_HOST=https://ai.local/label-studio` (Django `FORCE_SCRIPT_NAME`) and `LABEL_STUDIO_CSRF_TRUSTED_ORIGINS=https://ai.local` (without it the login POST is rejected as cross-origin: Django sees plain http behind the proxy). Two things in Label Studio ignore the prefix and Caddy sends them back under it: the login redirect `/user/login/?next=...` and its fonts (`/static/fonts/*`) | strips (keeping the prefix 404s) | yes, real image: sign-in, deep link while logged out, projects, import, the labeling screen, account and organization pages; no failed request except `/heidi-tips` (tips widget, root-absolute in its JS, left alone). Re-run on the pinned tag with its phone-home settings off in the third round (see "How it was verified") |
 | OpenHands (0.59) | **`openhands.ai.local`** | cannot be fixed: the SPA is built with root-absolute assets (`/assets/...`) and a router basename of `/`, and the server has no root-path setting. Own hostname | own site | yes, real image: the app loads and `/settings` renders with its API calls on the new host. The only 4xx is `/api/settings`, which OpenHands answers 404 until settings are saved. A conversation (the `/socket.io` WebSocket) was not started: no sandbox runtime in the rig |
 | Langfuse (`langfuse:2`) | **`langfuse.ai.local`** | cannot be fixed: Next.js `basePath` is compile-time. Measured: with `NEXT_PUBLIC_BASE_PATH=/langfuse` at run time, `/langfuse/` only 308s to `/langfuse`, `/langfuse/api/public/health` and `/langfuse/auth/sign-in` 404, and assets stay at `/_next/...`. Own hostname, with `NEXTAUTH_URL` (`LANGFUSE_URL`) defaulting to `https://langfuse.ai.local` | own site | yes, real image with postgres: sign-up page, `POST /api/auth/signup`, NextAuth credentials sign-in and session over `https://langfuse.ai.local`; SDK-shaped calls to `/api/public/*` with keys and no session (see "Langfuse's `/api/public` API") |
@@ -67,10 +67,12 @@ the header is only a way past Authentik, not a credential Caddy checks. The one 
 documented as keyless is `GET /v1/`, public version metadata. This rests on a read of Dify's
 `controllers/service_api` on its main branch (app, dataset, file preview, human-input form,
 workflow events and knowledge routes all call `validate_app_token` or
-`validate_and_get_api_token`), not on an audit of the `:latest` image the stack runs: if a
+`validate_and_get_api_token`), not on an audit of the `1.20.0` image the stack runs: if a
 future Dify release adds a keyless `/v1` route, it becomes reachable by anyone who sends any
 `Bearer` header. The
-exempt route also deletes any client-supplied `X-Authentik-*` headers before proxying.
+exempt route also deletes client-supplied `X-Authentik-Username`, `-Groups` and `-Email`
+headers before proxying. `/e/`, `/triggers` and `/mcp` (plugin endpoints, webhook triggers,
+Dify's MCP server) skip forward auth too, without a Bearer header; see the site block.
 Everything else stays behind Authentik: `/v1` with no Bearer header (a browser), the
 console (`/console/api`), the web-app API (`/api`), `/files` (except `GET`/`HEAD` on the
 signed download URLs, `@dify_files` in the Caddyfile) and the Dify web UI. The
@@ -104,7 +106,8 @@ data (read from the v2 image's `src/features/public-api/server/apiAuth.ts`: a ha
 secret key is looked up and the public key must match; a made-up pair gets `401` from
 Langfuse; verified against a real Langfuse behind this Caddyfile on nine routes). The two
 routes that need no keys, `/api/public/health` and `/api/public/ready`, return a status and
-the version only. The exempt route deletes any client-supplied `X-Authentik-*` header.
+the version only. The exempt route deletes client-supplied `X-Authentik-Username`, `-Groups` and
+`-Email` headers.
 Everything else stays behind Authentik: the web UI, `/api/auth/*` (NextAuth), `/api/trpc/*`
 (the UI's own data calls, which use the session cookie, not keys), `/api/admin/*`, and
 `/api/public/*` with no `Basic` header.
@@ -142,8 +145,8 @@ Things that moved as a side effect:
 * **Jupyter's direct port** is `http://localhost:8888/jupyter/` (loopback only, #68); `/` is a 404 with a `base_url`.
   `healthcheck.sh`, `validate-phase07.sh`, `deploy-phase07.sh` and the UI's service link
   were updated.
-* **Prometheus's direct port**: the UI is at `http://<host>:9091/query` (its bare `/`
-  redirects to the prefixed URL). `/-/healthy`, `/metrics` and the API are unchanged.
+* **Prometheus's direct port** (loopback only): the UI is at `http://localhost:9091/query`
+  (its bare `/` redirects to the prefixed URL). `/-/healthy`, `/metrics` and the API are unchanged.
 * **Grafana's direct port** (loopback only, #68) redirects to `https://ai.local/grafana/`,
   except for `/grafana/` and `/api`, which it serves itself. On the workstation or through
   an SSH tunnel, use `http://localhost:3001/grafana/`.
@@ -155,15 +158,17 @@ Things that moved as a side effect:
 * **Label Studio's direct port** (`:8081`, loopback only, #68): `/health` and the `/` redirect still answer (the
   health check passes), but its pages link to `https://ai.local/label-studio/`, so use
   that URL.
-* **Dashboard links** (`ui/src/utils/serviceRegistry.js`): every app Caddy serves opens at its
-  Caddy address, not at a direct port: `https://ai.local/{grafana,prometheus,n8n,jupyter,minio,label-studio}/`
-  and `https://{webui,dify,openhands,langfuse,auth}.ai.local/`. The registry holds one URL per
-  service, so there is no direct-port fallback behind the buttons; the ports themselves
+* **Dashboard links** (`ui/src/utils/serviceRegistry.js`): every app with a page that Caddy
+  serves opens at its Caddy address, not at a direct port:
+  `https://ai.local/{grafana,prometheus,n8n,jupyter,minio,label-studio}/` and
+  `https://{webui,dify,openhands,langfuse,auth,comfyui,invokeai,kohya,unsloth}.ai.local/`.
+  `overseer.ai.local` is an API without a page and has no link. The registry holds one URL
+  per service, so there is no direct-port fallback behind the buttons; the ports themselves
   still answer where they did (Grafana's and Label Studio's pages redirect to the Caddy
-  URL). The links need the hosts entries in "One-time host steps". Services Caddy does not
-  serve (vLLM, ComfyUI, InvokeAI, Qdrant, ...) keep `http://<host>:<port>`.
-  `loadout-manager/tests/test_caddyfile_routes.py` checks every Caddy link against the
-  Caddyfile's sites and `/x/*` routes.
+  URL). The links need the hosts entries in "One-time host steps". Of the services Caddy
+  does not serve, Axolotl keeps `http://<host>:<port>` and others (vLLM, Qdrant, ...) have
+  no link. `loadout-manager/tests/test_caddyfile_routes.py` checks every Caddy link against
+  the Caddyfile's sites and `/x/*` routes.
 * **Langfuse's direct port** (`:3002`, loopback only since #474): sign-in there redirects to
   `https://langfuse.ai.local` (`NEXTAUTH_URL`). To use the port without Caddy, tunnel it
   (`ssh -L 3002:127.0.0.1:3002 <user>@<workstation>`) and set
@@ -221,7 +226,8 @@ docker exec postgres psql -U langfuse -d langfuse -c 'select email, created_at f
 ## Response headers
 
 Every HTTPS site in `Caddyfile.security` imports `(security_headers)` and gets these
-(`dify.ai.local` sets its frame header itself, see the exception below):
+(`dify.ai.local` imports `(security_headers_framable)` and sets its frame header itself, see
+the exception below):
 
 | Header | Value | Why |
 |---|---|---|
@@ -302,18 +308,22 @@ repo. If you commit one of these changes, change that test with it.
 
 ## One-time host steps
 
-Do these in this order. The Caddyfile can be deployed first; the two new hostnames
-simply do not work until steps 1 and 2.
+Do these in this order. The Caddyfile can be deployed first. The app hostnames need step 1,
+and a browser sign-in on them step 2 as well. `auth.ai.local` (Authentik itself) and the
+requests that carry their own key (Bearer on Dify's `/v1` and the overseer's `/tasks`, Basic on
+Langfuse's `/api/public`) do not need step 2.
 
 1. **DNS / hosts on every client:**
    ```text
-   <workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local
+   <workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local overseer.ai.local
    ```
    The certificates for the new names come from the same Caddy internal CA as `ai.local`.
    (`openhands.ai.local` and `langfuse.ai.local` are the additions of the second round; a
    client that already has the first four only needs those two. `comfyui`, `invokeai`,
    `kohya` and `unsloth` `.ai.local` are the third round, #213: their host ports are bound to
-   loopback, so these names are the only way in from the LAN.)
+   loopback, so these names are the only way in from the LAN. `overseer.ai.local` is the
+   fourth, #291: the OpenHands overseer API, port 3004 bound to loopback; scripts that send
+   its Bearer token skip Authentik, see [openhands-overseer.md](openhands-overseer.md).)
 
 2. **Authentik: one login for `ai.local` and its subdomains.** The forward-auth proxy
    provider is in *single application* mode with external host `https://ai.local`, so it
@@ -326,7 +336,7 @@ simply do not work until steps 1 and 2.
    `openhands.ai.local` and `langfuse.ai.local`: the same domain-level provider covers them. This lives in Authentik's database, not in this
    repo, and the field names may differ slightly between Authentik versions.
    Rollback: set it back to *Forward auth (single application)* with external host
-   `https://ai.local`; then only the four subdomains stop working.
+   `https://ai.local`; then only the app subdomains stop working.
 
 3. **Caddy:**
    ```bash
@@ -432,8 +442,10 @@ the parts that can regress silently (prefix strip/keep versus each app's setting
 
 ## Limits
 
-* Open WebUI, Dify, OpenHands and Langfuse need the Authentik step above; until then they are unreachable
-  through Caddy (they were broken before, so nothing that worked stopped working).
+* A browser sign-in on an app's own hostname needs the Authentik step above; `auth.ai.local`
+  and the requests that carry their own key (see "One-time host steps") do not. Open WebUI,
+  Dify, OpenHands and Langfuse were broken before, so for them nothing that worked stopped
+  working.
 * `/v1` needs the `Authorization: Bearer` header to skip forward auth (see above). A client
   that sends its key some other way (query string, custom header) is sent to the Authentik
   login. Dify does not take keys any other way.

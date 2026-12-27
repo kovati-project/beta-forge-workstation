@@ -280,6 +280,21 @@ def test_health_is_healthy_only_when_measurements_say_so(dk, monkeypatch):
     assert isinstance(body["uptime_seconds"], int)
 
 
+def test_disk_fullness_counts_reserved_blocks_as_used(dk, monkeypatch):
+    import shutil
+    from types import SimpleNamespace
+    # as ext4 reports it: 85 used, 5 of the other 15 reserved for root
+    monkeypatch.setattr(shutil, "disk_usage",
+                        lambda path: SimpleNamespace(total=100 * 10**12, used=85 * 10**12,
+                                                     free=10 * 10**12))
+    body = _health(dk)
+    assert body["disk_percent"] == 90.0 and body["disk_used_gb"] == 90000.0
+    assert body["status"] == "degraded" and body["reasons"] == ["data disk 90.0% full"]
+    _, checks = _checks(dk)
+    assert checks["Storage Capacity"]["status"] == "fail"
+    assert "90.00 TB used / 100.00 TB total (90%)" in checks["Storage Capacity"]["detail"]
+
+
 def test_health_is_degraded_when_docker_is_down(dk, monkeypatch):
     _fake_disk(monkeypatch, used=100 * 10**9, total=1000 * 10**9)
     dk.host.error = dk.host.DockerException("no socket")
@@ -313,6 +328,67 @@ def test_health_unreadable_figures_are_null_not_zero_and_not_healthy(dk, monkeyp
     assert body["status"] == "unknown"
     assert body["uptime_seconds"] is None
     assert body["disk_total_gb"] is None and body["disk_used_gb"] is None and body["disk_percent"] is None
+
+
+def _disk_lines(caplog):
+    return [r.getMessage() for r in caplog.records if "data disk" in r.getMessage()]
+
+
+@pytest.mark.parametrize("fails,why", [("usage", "Input/output error"), ("empty", "size is 0")])
+def test_health_logs_why_the_disk_could_not_be_read_and_not_on_every_call(
+        dk, monkeypatch, caplog, fails, why):
+    import shutil
+    from api import log_limit
+    monkeypatch.setattr(log_limit, "_warned", {})
+    if fails == "usage":
+        def boom(path):
+            raise OSError(5, "Input/output error")
+        monkeypatch.setattr(shutil, "disk_usage", boom)
+    else:
+        _fake_disk(monkeypatch, used=0, total=0)
+    for _ in range(3):
+        body = _health(dk)
+    assert body["status"] == "unknown" and body["reasons"] == ["data disk could not be read"]
+    (line,) = _disk_lines(caplog)
+    assert why in line
+
+
+def test_health_does_not_measure_the_next_path_when_the_data_disk_cannot_be_read(
+        dk, monkeypatch, caplog):
+    """A mount that fails on stat is no missing directory: /data after it is the
+    container's own filesystem, which would read as healthy."""
+    import os
+    from api import log_limit
+    monkeypatch.setattr(log_limit, "_warned", {})
+    _fake_disk(monkeypatch, used=1, total=10)
+    real_stat = os.stat
+
+    def stat(path, *a, **kw):
+        if str(path) == "/data/models":
+            raise OSError(107, "Transport endpoint is not connected")
+        return real_stat(path, *a, **kw)
+    monkeypatch.setattr(os, "stat", stat)
+    body = _health(dk)
+    assert body["status"] == "unknown"
+    assert body["disk_path"] is None and body["disk_percent"] is None
+    (line,) = _disk_lines(caplog)
+    assert "/data/models" in line and "Transport endpoint is not connected" in line
+
+
+def test_the_storage_check_does_not_measure_the_next_path_either(dk, monkeypatch, caplog):
+    import os
+    _fake_disk(monkeypatch, used=1, total=10)
+    real_stat = os.stat
+
+    def stat(path, *a, **kw):
+        if str(path) == "/data/models":
+            raise OSError(107, "Transport endpoint is not connected")
+        return real_stat(path, *a, **kw)
+    monkeypatch.setattr(os, "stat", stat)
+    _, checks = _checks(dk)
+    assert checks["Storage Capacity"]["status"] == "unknown"
+    assert checks["Storage Capacity"]["detail"] == (
+        "cannot read /data/models: OSError (see the loadout-manager log)")
 
 
 def test_health_does_not_shell_out_to_df(dk, monkeypatch):

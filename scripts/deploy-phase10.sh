@@ -106,13 +106,13 @@ wait_for_url http://localhost:9091/-/healthy "$MONITORING_TIMEOUT" 2 \
 # Verify services are responding
 echo ""
 echo "Verifying services..."
-FAILED=0
+DOWN=()     # containers whose check failed
 
 if curl -sf --max-time 10 http://localhost:9091/-/healthy > /dev/null 2>&1; then
     echo "✓ Prometheus running on :9091"
 else
     echo "✗ Prometheus not responding"
-    FAILED=1
+    DOWN+=(prometheus)
 fi
 
 if curl -sf --max-time 10 http://localhost:3001/api/health > /dev/null 2>&1; then
@@ -132,7 +132,7 @@ if curl -sf --max-time 10 http://localhost:9100/metrics > /dev/null 2>&1; then
     echo "✓ Node Exporter running on :9100"
 else
     echo "✗ Node Exporter not responding"
-    FAILED=1
+    DOWN+=(node-exporter)
 fi
 
 if curl -sf --max-time 10 http://localhost:8989/api/v1.3/machine > /dev/null 2>&1; then
@@ -146,17 +146,20 @@ if wait_for_url http://localhost:3001/api/health "$MONITORING_TIMEOUT" 3; then
     echo "✓ Grafana ready"
 else
     echo "✗ Grafana not healthy after ${MONITORING_TIMEOUT}s"
-    FAILED=1
+    DOWN+=(grafana)
 fi
 
-if [ $FAILED -eq 1 ]; then
+if (( ${#DOWN[@]} )); then
     echo ""
     echo "Failed services:"
-    for svc in prometheus node-exporter grafana; do
-        if ! container_running "$svc"; then
-            echo "  $svc logs:"
-            docker logs --tail 20 $svc 2>&1 | sed 's/^/    /'
+    for svc in "${DOWN[@]}"; do
+        if container_running "$svc"; then
+            state="running, but its check failed"
+        else
+            state="not running"
         fi
+        echo "  $svc ($state) logs:"
+        docker logs --tail 20 "$svc" 2>&1 | sed 's/^/    /'
     done
     exit 1
 fi

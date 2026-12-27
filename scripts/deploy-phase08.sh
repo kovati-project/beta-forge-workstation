@@ -3,6 +3,30 @@
 # Deploy Phase 08: Agentic Workflows & MCP
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase08.sh [-h|--help]
+
+Deploys Phase 08, agentic workflows: creates /data/n8n-files, documents,
+datasets, outputs and notebooks with sudo, adds missing MCP tokens and Dify
+keys to docker/.env, then builds and starts n8n and the MCP servers. Phase 06
+must be running. mcp-fetch and mcp-browser need Docker 28 or newer. Dify is not
+started. A stopped container of the same name from another compose project is
+removed.
+Exit status: 1 if it did not finish or a service is not up.
+
+Environment:
+  PHASE08_TIMEOUT          seconds to wait for the services (default 120)
+  ENABLE_MCP_CODE_EXEC=1   also start mcp-code-exec
+  DISABLED_SERVICES        mcp-filesystem, mcp-fetch or mcp-browser in it: not
+                           started (default: docker/.env)
+  REMOVE_ORPHAN_FORCE=1    remove such a container even while it runs
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
@@ -14,7 +38,7 @@ source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url, wait_for_cont
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 # shellcheck source=lib/phase13-networks.sh
 source "$REPO_ROOT/scripts/lib/phase13-networks.sh"    # docker_isolates_gateway (#68)
-AGENTIC_TIMEOUT="${PHASE08_TIMEOUT:-120}"
+AGENTIC_TIMEOUT=$(wait_seconds "${PHASE08_TIMEOUT:-120}" 120 PHASE08_TIMEOUT)
 
 echo "=== Phase 08: Agentic Workflows & MCP Deploy ==="
 echo ""

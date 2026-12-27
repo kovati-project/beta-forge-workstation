@@ -38,6 +38,8 @@ source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (
 source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
 source "$REPO_ROOT/scripts/lib/boot-services.sh"       # caddy_disabled; update.sh mirrors this script
 source "$REPO_ROOT/scripts/lib/optional-services.sh"    # DISABLED_SERVICES (#385)
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"         # wait_seconds
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"     # docker_isolates_gateway (#68)
 
 unknown_disabled=$(unknown_disabled_services)
 [ -z "$unknown_disabled" ] || log_error "DISABLED_SERVICES names no optional service: $unknown_disabled (optional: $OPTIONAL_SERVICES)"
@@ -192,7 +194,7 @@ fi
 # Uses the container healthcheck from compose.auth.yml when present, otherwise
 # falls back to an HTTP probe on the published port (9080 -> 9000).
 # Override the timeout with AUTHENTIK_WAIT_TIMEOUT (seconds, default 180).
-AUTHENTIK_WAIT_TIMEOUT="${AUTHENTIK_WAIT_TIMEOUT:-180}"
+AUTHENTIK_WAIT_TIMEOUT=$(wait_seconds "${AUTHENTIK_WAIT_TIMEOUT:-180}" 180 AUTHENTIK_WAIT_TIMEOUT)
 AUTHENTIK_WAIT_INTERVAL=5
 log_step "Waiting for Authentik to be healthy (timeout ${AUTHENTIK_WAIT_TIMEOUT}s)..."
 authentik_waited=0
@@ -397,16 +399,44 @@ log_step "Starting agentic services (n8n, MCP servers)..."
 # remaining stacks are still started: n8n and the MCP servers are not a
 # prerequisite of the web UI, codegen or voice.
 agentic_services="n8n"
+# mcp-fetch and mcp-browser need Docker 28 for their network (#68). compose creates the
+# networks of all the services on one `up` before any container, so naming them to an
+# older one could keep n8n down too. Version unreadable: left out, as deploy-phase08.sh.
+mcp_docker=0 mcp_left_out="" mcp_running=""
+if ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
+    # not reading the version may pass (a busy daemon at boot): ask for a few seconds
+    for attempt in 1 2 3 4 5; do
+        mcp_docker=0
+        docker_isolates_gateway || mcp_docker=$?
+        if [ "$mcp_docker" != 2 ] || [ "$attempt" = 5 ]; then break; fi
+        sleep 2
+    done
+fi
 for svc in mcp-filesystem mcp-fetch mcp-browser; do
     if service_disabled "$svc"; then
         log_step "  $svc is in DISABLED_SERVICES; not starting it."
+    elif [ "$mcp_docker" != 0 ] && [ "$svc" != mcp-filesystem ]; then
+        mcp_left_out="${mcp_left_out:+$mcp_left_out and }$svc"
+        ! container_running "$svc" || mcp_running="${mcp_running:+$mcp_running and }$svc"
     else
         agentic_services="$agentic_services $svc"
     fi
 done
-# The way in and out of those two (#68).
-if ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
-    agentic_services="$agentic_services mcp-egress mcp-relay"
+if [ -n "$mcp_left_out" ]; then
+    mcp_skip="Not starting $mcp_left_out" mcp_summary="not started"
+    if [ -n "$mcp_running" ]; then
+        mcp_skip="Leaving $mcp_left_out untouched, not started or recreated (running now: $mcp_running)"
+        mcp_summary="left untouched"
+    fi
+    if [ "$mcp_docker" = 1 ]; then
+        log_error "$mcp_skip: Docker 28 or newer is needed, as older ones cannot isolate their network."
+    else
+        log_error "$mcp_skip: Docker's version, which must be 28 or newer for them, could not be read: docker version --format '{{.Server.Version}}'"
+    fi
+    log_error "  The same for mcp-egress and mcp-relay, which only serve them. Upgrade Docker, or put both in DISABLED_SERVICES (docker/.env)."
+    START_FAILED=1
+elif ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
+    agentic_services="$agentic_services mcp-egress mcp-relay"   # the way in and out of those two
 fi
 # shellcheck disable=SC2086  # one word per service
 if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d $agentic_services; then
@@ -419,7 +449,18 @@ if service_disabled openhands; then
     log_step "OpenHands is in DISABLED_SERVICES; not starting it."
 else
     log_step "Starting code generation services (OpenHands)..."
-    $COMPOSE -f "$BASE/compose.codegen.yml" up -d || echo "Code generation services failed (optional)"
+    $COMPOSE -f "$BASE/compose.codegen.yml" up -d openhands || echo "Code generation services failed (optional)"
+    # The overseer is behind a compose profile, and a stop of the systemd unit removes
+    # its container, so it is named here. deploy-phase11.sh creates its data directory.
+    if overseer_configured; then
+        if [ -d "${OVERSEER_DATA_DIR:-/data/openhands/overseer}" ]; then
+            log_step "Starting the OpenHands overseer (it waits for OpenHands to be healthy)..."
+            $COMPOSE -f "$BASE/compose.codegen.yml" up -d openhands-overseer \
+                || log_error "OpenHands overseer failed to start (optional); see: docker logs openhands-overseer"
+        else
+            log_error "OVERSEER_API_TOKEN is set, but the overseer is not set up; run: bash scripts/deploy-phase11.sh"
+        fi
+    fi
     sleep 3
 fi
 
@@ -535,6 +576,7 @@ log_step "GPU loadout: ${GPU_NOTE}"
 if [ "${START_FAILED:-0}" = "1" ]; then
     [ -n "$STORAGE_DB_DOWN" ] && log_error "  Unhealthy database(s): $STORAGE_DB_DOWN. Storage services that depend on them were not started."
     [ "${AGENTIC_FAILED:-0}" = "1" ] && log_error "  The agentic stack (n8n, MCP servers) is NOT running."
+    [ -n "$mcp_left_out" ] && log_error "  $mcp_left_out: $mcp_summary, because of the Docker version."
     [ "${VOICE_FAILED:-0}" = "1" ] && log_error "  The voice services (Piper text-to-speech) are NOT fully running."
     [ "$DIFY_FAILED" = "1" ] && log_error "  Dify is NOT fully running."
     log_error "Startup finished with errors (see above)."

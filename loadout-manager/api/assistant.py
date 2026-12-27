@@ -958,13 +958,17 @@ _OPEN_THINK_RE = re.compile(r"^[ \t]*<think>.*", re.M | re.S)
 # error: what the tools already did, and any proposal, is returned with it.
 NO_ANSWER = ("The model's reply was cut off before it reached an answer. Ask again, "
              "or ask for a smaller change.")
+CUT_NOTE = "(The reply was cut off here: it reached the token limit.)"
 
 
 def _reply_text(content: Optional[str], cut_off: Any) -> str:
     """What the user is shown of a reply without tool calls."""
     text = _THINK_RE.sub("", content or "")
     text, unfinished = _OPEN_THINK_RE.subn("", text)
-    return text.strip() or (NO_ANSWER if unfinished or cut_off else "(no reply)")
+    text = text.strip()
+    if not text:
+        return NO_ANSWER if unfinished or cut_off else "(no reply)"
+    return f"{text}\n\n{CUT_NOTE}" if cut_off else text
 
 
 # ── Tools ────────────────────────────────────────────────────────────────────
@@ -979,8 +983,14 @@ _SPEC_PROPS = {
                        "description": "Optional. GPUs the loadout owns outright; default: "
                                       "every GPU its services reserve"},
     "incompatible_with": {"type": "array", "items": {"type": "string"},
-                          "description": "Optional extra loadouts it cannot run beside; GPU "
-                                         "overlaps are added automatically"},
+                          "description": "Optional. Leave it out unless the user asks to "
+                                         "change it: GPU overlaps are added automatically, "
+                                         "and an update without it keeps the stored entries. "
+                                         "Do not copy back the names list_loadouts shows, "
+                                         "which include the GPU overlaps. A list sent here "
+                                         "replaces the stored entries; [] removes them. No tool "
+                                         "shows the stored entries, so before you send a "
+                                         "list, tell the user it replaces any they had."},
     "accent": {"type": "string", "enum": ["cyan", "amber", "purple"]},
 }
 
@@ -1004,8 +1014,9 @@ TOOLS = [
                                       **_SPEC_PROPS}}}},
     {"type": "function", "function": {
         "name": "update_loadout",
-        "description": "Replace a custom loadout's definition (send every field you want "
-                       "to keep). Built-in loadouts cannot be changed; create a new one.",
+        "description": "Replace a custom loadout's definition: send every field you want "
+                       "to keep, except incompatible_with, which is kept when left out. "
+                       "Built-in loadouts cannot be changed; create a new one.",
         "parameters": {"type": "object", "required": ["name", "description", "services"],
                        "properties": {"name": {"type": "string"}, **_SPEC_PROPS}}}},
     {"type": "function", "function": {

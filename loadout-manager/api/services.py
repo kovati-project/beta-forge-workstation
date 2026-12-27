@@ -18,14 +18,14 @@ try:
     from config import (SERVICE_MAP, PORT_MAP, COMPOSE_FILES, SERVICE_PROFILES,
                         COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
                         BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES,
-                        SYSTEM_SERVICES)
+                        SYSTEM_SERVICES, OPT_IN_SERVICES)
 except ImportError:
     from ..config import (SERVICE_MAP, PORT_MAP, COMPOSE_FILES, SERVICE_PROFILES,
                           COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
                           BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES,
-                          SYSTEM_SERVICES)
+                          SYSTEM_SERVICES, OPT_IN_SERVICES)
 
-from .envfile import EnvPendingError, read_env  # noqa: E402
+from .envfile import EnvPendingError, read_env, shell_value  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
 from . import db_gate  # noqa: E402
@@ -552,13 +552,27 @@ def _opted_out() -> frozenset:
         return frozenset()
 
 
+def _not_set_up(name: str) -> bool:
+    """``name`` is an opt-in service (config.OPT_IN_SERVICES) whose docker/.env key has
+    no value, or cannot be read. Only asked of one without a container."""
+    key = OPT_IN_SERVICES.get(name)
+    if not key:
+        return False
+    try:
+        return not shell_value(_ENV_FILE, key)    # as the host scripts read it
+    except OSError as e:
+        logger.warning("Cannot read %s: %s", key, e)
+        return True
+
+
 @router.get("/services")
 async def list_services() -> Dict:
     """List all managed services with their status.
 
     ``status`` is Docker's container state (_STATUS_MAP), "stopped" with no
     container, "degraded" (a functional probe fails) or "crash_loop"
-    (_container_status); ``status_detail`` says why for the last two.
+    (_container_status); ``status_detail`` says why for the last two. An opt-in
+    service that was never set up is not listed (config.OPT_IN_SERVICES).
 
     503 ``{"detail": {"message": ...}}`` when there is no Docker client (until
     #289 this answered 200 ``{}``, which read as "no services")."""
@@ -582,6 +596,8 @@ async def list_services() -> Dict:
 
     for svc_name, docker_name in SERVICE_MAP.items():
         container = by_name.get(docker_name)
+        if container is None and _not_set_up(svc_name):
+            continue
         uptime = _get_uptime(container) if container else 0
         status, detail = _container_status(container, uptime) if container else ("stopped", None)
         if detail is None:

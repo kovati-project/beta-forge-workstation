@@ -32,6 +32,7 @@ Current pages first; [historical](#historical) ones, whose commands you should n
 - [Loadout assistant providers](runbooks/loadout-assistant-providers.md): OpenAI-compatible, Anthropic and Bedrock configs.
 - [MCP server client access](runbooks/mcp-client-access.md): tokens and client setup for the MCP servers.
 - [Convert a model to FP8](runbooks/fp8-block-conversion.md): make a BF16 model load on the A5500s.
+- [OpenHands overseer](runbooks/openhands-overseer.md): supervised OpenHands task runs; opt-in, off by default.
 
 ## Reference
 

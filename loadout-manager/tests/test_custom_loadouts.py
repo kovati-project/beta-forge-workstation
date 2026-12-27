@@ -132,6 +132,39 @@ def test_a_retired_builtin_in_incompatible_with_does_not_hide_the_loadout(lm):
     assert "idle" in declared and "dual-stack" not in declared
 
 
+def _hand_written(lm):
+    """A saved loadout with an incompatibility added by hand, one the GPUs do not give."""
+    lm.main.custom_loadouts.CUSTOM_PATH.write_text(
+        "loadouts:\n  mine:\n    description: x\n    services: [vllm-pair-b]\n"
+        "    vram_required_gb: 44\n    incompatible_with: [idle]\n")
+
+
+def _listed_and_stored(lm, name="mine"):
+    listed = lm.client.get("/loadouts").json()[name]
+    stored = lm.main.custom_loadouts.load_specs()[name]
+    return listed["incompatible_with"], stored.get("incompatible_with")
+
+
+@pytest.mark.parametrize("sent", [{}, {"incompatible_with": None}], ids=["left-out", "null"])
+def test_an_update_without_incompatible_with_keeps_the_stored_list(lm, sent):
+    _hand_written(lm)
+    r = lm.client.put("/loadouts/mine", json={**PAIR_B_COMFY, **sent})
+    assert r.status_code == 200, r.text
+    listed, stored = _listed_and_stored(lm)
+    assert stored == ["idle"]
+    assert {"idle", "inference-4gpu"} <= set(listed)
+
+
+@pytest.mark.parametrize("sent", [[], ["inference-pair-a"]], ids=["emptied", "replaced"])
+def test_an_update_with_incompatible_with_replaces_the_stored_list(lm, sent):
+    _hand_written(lm)
+    r = lm.client.put("/loadouts/mine", json={**PAIR_B_COMFY, "incompatible_with": sent})
+    assert r.status_code == 200, r.text
+    listed, stored = _listed_and_stored(lm)
+    assert stored == sent
+    assert "idle" not in listed and "inference-4gpu" in listed
+
+
 def test_custom_loadout_activates_through_the_normal_switch(lm):
     assert _create(lm).status_code == 201
     r = lm.activate("pair-b-comfy")

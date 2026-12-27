@@ -207,6 +207,7 @@ Both are started and updated together with the two servers. If they are missing:
 `--no-deps`. `mcp-isolated` uses Docker's isolated gateway mode, which needs
 **Docker 28 or newer**. An older one either refuses to create the network or ignores
 the setting, and the host then stays reachable from it: `deploy-phase08.sh` stops
-there, and `validate-phase13.sh` and `security-hardening-audit.sh` report it. The
+there, `start-all.sh` starts the other services without the two, their relay and their
+proxy, and `validate-phase13.sh` and `security-hardening-audit.sh` report it. The
 host also needs reverse path filtering, which Ubuntu has on
 (`sysctl net.ipv4.conf.all.rp_filter` prints 1 or 2).

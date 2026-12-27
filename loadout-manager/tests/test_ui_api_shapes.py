@@ -26,6 +26,7 @@ Langfuse version's source (LANGFUSE_VERSION), not recorded from a running one.
 import json
 import os
 import re
+import shutil
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -139,6 +140,7 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
     for module in (metrics, setup, storage):
         monkeypatch.setattr(module, "psutil", host, raising=False)
     monkeypatch.setattr(storage, "_have_psutil", True)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage)   # the data disk
 
     # storage sources
     bucket = SimpleNamespace(name="datasets", creation_date=datetime(2026, 1, 1))
@@ -151,9 +153,12 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
         connect=lambda **kw: SimpleNamespace(cursor=lambda: cursor, close=lambda: None)),
         raising=False)
 
-    # models on disk: one for vLLM, one outside it (registered by a link), a partial download
+    # models on disk: one for vLLM, one outside it (registered by a link), a partial download,
+    # a folder without weights
     vllm, checkpoints = tmp_path / "models" / "vllm", tmp_path / "checkpoints"
     _write(vllm / "model-a" / "config.json", "{}")
+    _write(vllm / "model-a" / "model.safetensors", "w")
+    _write(vllm / "no-weights" / "config.json", "{}")
     _write(vllm / "partial" / models.DOWNLOADING_MARKER, "org/repo")
     _write(checkpoints / "run" / "config.json", "{}")
     (vllm / "run").symlink_to(checkpoints / "run", target_is_directory=True)
