@@ -75,6 +75,8 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/lib/n8n-key.sh": T + "test-env-file.sh",
     "scripts/lib/nvidia-driver.sh": T + "test-script-defects.sh",
     "scripts/lib/optional-services.sh": T + "test-env-file.sh",
+    "scripts/lib/phase-warnings.sh": T + "test-deploy-all-args.sh",
+    "scripts/lib/comfyui-manager.sh": T + "test-deploy-partial-installs.sh",
     "scripts/lib/phase13-networks.sh": T + "test-phase13-networks.sh",
     "scripts/lib/ssh-access.sh": T + "test-phase-leftovers.sh",
     "scripts/lib/wait-helpers.sh": T + "test-phase-leftovers.sh",
