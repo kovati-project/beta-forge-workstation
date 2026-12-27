@@ -571,7 +571,7 @@ targets node:up vllm-4gpu:down:gated
 run 10
 check "an inactive loadout's target down: still passes"   rc_is 0
 check "...and is listed"                                  says 'vllm-4gpu: down'
-check "...and said to be outside the loadout"             says 'not expected by the active loadout (expected): vllm-4gpu'
+check "...and said to be outside the loadout"             says 'not in the active loadout (expected): vllm-4gpu'
 expected() { # expected <service>...: /metrics of a manager running these
     local s
     echo 'loadout_switching 0'
@@ -583,7 +583,7 @@ run 10
 check "a target the active loadout runs is down: fails"   says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
 check "...not READY"                                      lacks 'Phase 10 READY'
 check "...exits 1"                                        rc_is 1
-check "...the other one is only noted"                    says 'not expected by the active loadout (expected): vllm-pair-a'
+check "...the other one is only noted"                    says 'not in the active loadout (expected): vllm-pair-a'
 check "no such container: says to run it again"           says 'then run this again'
 # inspect.<container> is what `docker inspect` says: "<restarts> <status> <health>"
 echo '0 running starting' > "$WWW/inspect.vllm-4gpu"
