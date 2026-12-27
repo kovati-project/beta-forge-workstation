@@ -1,9 +1,14 @@
-- **Roll back** is now reported as done only when the recreated service stays up: healthy or, without
-  a healthcheck, running on one start time for `DB_STABLE_INTERVAL` seconds. A service that
-  crash-loops after the rollback is reported as a failed rollback. The check waits up to
-  `DB_WAIT_TIMEOUT` seconds, and at least 180, so a rollback can take longer than before and a
-  service that is very slow to start can be reported as failed although it comes up later.
-  A crash-looping `authentik-worker` is now rolled back with `authentik`; it was left on the newer image.
+- **Roll back** is now reported as done only when the recreated service is healthy or, without a
+  healthcheck, has run for half a minute without a restart (`DB_STABLE_INTERVAL` seconds if that is
+  longer). A service that keeps restarting sooner than that is reported as a failed rollback; a crash
+  later than that is not noticed. A crash-looping `authentik-worker` is now rolled back with
+  `authentik`; it was left on the newer image.
+- A rollback can therefore take much longer than before. It waits at least 180 seconds (or
+  `DB_WAIT_TIMEOUT` if that is longer), and up to 900 when the service's healthcheck allows that long,
+  and a service that does not come up may only be reported at the end of the wait. Switching loadouts,
+  Stop, Update Images, another rollback and actions on that service are refused meanwhile. If the
+  service is still starting at the end, or Docker does not answer, the rollback is reported as not
+  confirmed yet: look at the service before rolling back again, which starts it from zero.
 - When the recreate step of a rollback fails after the service's container was already made from the
   previous image, the image reference now stays on that image instead of being moved back to the newer
   one. The error says which image the reference points at and how to get the newer one back.

@@ -760,6 +760,46 @@ _LABELS_FORMAT = ('{{index .Config.Labels "com.docker.compose.project"}}|'
                   '{{index .Config.Labels "com.docker.compose.service"}}')
 
 
+# The look at what a rollback recreated (db_gate.wait_healthy). It holds the stack
+# lock and keeps switches out, so the healthcheck cannot extend it without end;
+# the longest one shipped here (dify-api) adds up to 650 s.
+ROLLBACK_MAX_WAIT = 900
+ROLLBACK_STEADY_SECONDS = 30    # for a container without a healthcheck
+ROLLBACK_MISSES = 3             # failed `docker inspect`s in a row
+
+
+async def _health_verdict_seconds(container: str) -> int:
+    """How long the container's own healthcheck can take to call it healthy or
+    unhealthy: start period + retries x (interval + timeout), with docker's
+    defaults for what it does not set. 0 without one, or when docker cannot say."""
+    rc, out = await secrets_api._run(
+        ["docker", "inspect", "--format", "{{json .Config.Healthcheck}}", container])
+    try:
+        check = json.loads(out) if rc == 0 else None
+    except ValueError:
+        check = None
+    if not isinstance(check, dict):
+        return 0
+    second = 10 ** 9    # docker says nanoseconds
+    each = (check.get("Interval") or 30 * second) + (check.get("Timeout") or 30 * second)
+    return ((check.get("StartPeriod") or 0) + (check.get("Retries") or 3) * each) // second
+
+
+async def _not_passed(container: str) -> str:
+    """How a container that did not pass that look stands now: "failed", "starting"
+    (nothing wrong seen, but not healthy yet), "up", or "unknown" when docker
+    cannot say."""
+    rc, out = await secrets_api._run(
+        ["docker", "inspect", "--format", "{{.RestartCount}} " + db_gate.STATE_FORMAT, container])
+    fields = out.split()
+    if rc != 0 or len(fields) != 5:
+        return "failed" if await _container_absent(container) else "unknown"
+    restarts, health, running, restarting, _started = fields
+    if running != "true" or restarting != "false" or restarts != "0" or health == "unhealthy":
+        return "failed"
+    return "up" if health == "healthy" else "starting"
+
+
 async def _container_id(container: str) -> Optional[str]:
     rc, out = await secrets_api._run(["docker", "inspect", "--format", "{{.Id}}", container])
     return out.strip() or None if rc == 0 else None
@@ -780,16 +820,19 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
     service ran before it changed. Rollback tags the recorded id back onto the
     reference, recreates the service from it (`up -d --no-deps --force-recreate`;
     nothing is pulled) and then VERIFIES that the container is running that image
-    id and stays up: healthy or, without a healthcheck, one start time for
-    DB_STABLE_INTERVAL seconds (db_gate.wait_healthy, waiting DB_WAIT_TIMEOUT
-    seconds and at least 180). If the new container is on a different image (the
-    image reference changed since the update, for example a pin edited in
-    docker/.env), the response is an error and the tag is put back as it was.
-    If the new container is not running, does not stay up, or its image cannot be
-    read back, the response is an error too but the reference stays on the
-    previous image, which the container was created from: putting it back would
-    move the service to the newer image at its next `up`. The message then gives
-    the command for that. After a failed recreate the tag is put
+    id and stays up: healthy or, without a healthcheck, one start time for 30
+    seconds (DB_STABLE_INTERVAL when that is longer). It waits DB_WAIT_TIMEOUT
+    seconds and at least 180, up to 900 when the container's healthcheck can take
+    that long. If the new container is on a different image (the image reference
+    changed since the update, for example a pin edited in docker/.env), the
+    response is an error and the tag is put back as it was. If the new container
+    is not running, does not stay up, or its image cannot be read back, the
+    response is an error too but the reference stays on the previous image, which
+    the container was created from: putting it back would move the service to the
+    newer image at its next `up`. The message then gives the command for that.
+    When nothing is wrong but it is not healthy at the end of the wait, or docker
+    stops answering, the answer is a 200 with status "not confirmed", verified
+    false and a message; the record stays. After a failed recreate the tag is put
     back unless that attempt made the service's container from the previous image.
 
     404 unknown service, or not updated by /api/stack/update, or no previous
@@ -1068,32 +1111,58 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                               else f"runs {c_running[0][:19]}, not {image_id[:19]}")
                            + ". The two now differ; run the rollback again.")
         # Running right after `up` proves little: a crash loop is "running" between
-        # its restarts. So each gets the look a database gets before an `up`.
+        # its restarts. So each gets the look a database gets before an `up`, for
+        # as long as its own healthcheck may need.
         watched = [container] + [c for _s, c in follow]
-        stayed = await db_gate.wait_healthy(watched, report, at_least=db_gate.DEFAULT_WAIT_TIMEOUT)
-        down = [name for name, ok in zip(watched, stayed) if not ok]
+        health_needs = max([await _health_verdict_seconds(c) for c in watched])
+        passed = await db_gate.wait_healthy(
+            watched, report,
+            at_least=max(db_gate.DEFAULT_WAIT_TIMEOUT, min(health_needs, ROLLBACK_MAX_WAIT)),
+            steady=ROLLBACK_STEADY_SECONDS, misses=ROLLBACK_MISSES)
+        stands = {name: await _not_passed(name)
+                  for name, ok in zip(watched, passed) if not ok}
+        # In every outcome but success the record stays, and the tag on the previous
+        # image, which the containers were made from.
+        down = [name for name, how in stands.items() if how == "failed"]
         if down:
             logger.error("rollback of %s failed: %s did not stay up", container, " and ".join(down))
-            # the tag and the record stay, as for a container that is not running
             raise HTTPException(
                 status_code=502,
                 detail=f"{' and '.join(down)} did not stay running and healthy after being recreated "
-                       f"from the previous image, so the rollback did not succeed (a service that is "
-                       f"only slow to start may still come up); see the logs "
+                       f"from the previous image, so the rollback did not succeed; see the logs "
                        f"(GET /api/operations/logs?service={down[0]}). {image_ref} now points at the "
                        f"previous image; {newer_image()}")
-        for c_svc, _c in companions:
+        starting = [name for name, how in stands.items() if how == "starting"]
+        unknown = [name for name, how in stands.items() if how == "unknown"]
+        if not starting + unknown:
+            for c_svc, _c in companions:
+                try:
+                    _clear_previous(_key(compose_file, c_svc))
+                except (OSError, ValueError) as e:
+                    logger.warning("rolled back %s but could not clear the record of %s: %s",
+                                   key, c_svc, e)
             try:
-                _clear_previous(_key(compose_file, c_svc))
+                _clear_previous(key)
             except (OSError, ValueError) as e:
-                logger.warning("rolled back %s but could not clear the record of %s: %s", key, c_svc, e)
-        try:
-            _clear_previous(key)
-        except (OSError, ValueError) as e:
-            logger.warning("rolled back %s but could not clear its record: %s", key, e)
+                logger.warning("rolled back %s but could not clear its record: %s", key, e)
 
     result = {"status": "rolled back", "service": container, "compose_file": compose_file,
               "compose_service": svc, "image": image_ref, "image_id": image_id, "verified": True}
     if follow:
         result["also_rolled_back"] = [c for _s, c in follow]
+    if starting + unknown:
+        why = []
+        if starting:
+            why.append(f"{' and '.join(starting)} {'is' if len(starting) == 1 else 'are'} still "
+                       f"starting on the previous image")
+        if unknown:
+            why.append(f"Docker did not answer about {' and '.join(unknown)}")
+        logger.warning("rollback of %s not confirmed: %s", container, "; ".join(why))
+        # not an error answer: nothing is known to have failed
+        result.update(
+            status="not confirmed", verified=False,
+            message=f"{'; '.join(why)}, so the rollback is not confirmed yet. Look at it before "
+                    f"rolling back again, which recreates it and starts the wait anew: GET "
+                    f"/api/operations/logs?service={(starting + unknown)[0]}. {image_ref} now "
+                    f"points at the previous image; {newer_image()}")
     return result

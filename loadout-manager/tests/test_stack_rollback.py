@@ -10,6 +10,7 @@ commands are built, in which order, and that every return code is checked; they
 cannot prove that a live docker accepts them (see the PR for the host check).
 """
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -1020,43 +1021,133 @@ def test_rollback_of_caddy_recreates_it_with_its_init(stack):
 
 # ── a rollback succeeded only if what it recreated stays up ──────────────────
 
-def _looks(api, container, look):
+def _looks(api, container, look, restarts=0):
     """What the n-th look at whether ``container`` stays up finds, as
-    "<health> <running> <restarting> <start time>"."""
+    "<health> <running> <restarting> <start time>"; None for an inspect that fails.
+    ``restarts`` is its RestartCount."""
     seen = []
 
     def rule(argv):
         if argv[:2] == ["docker", "inspect"] and "State.Health" in argv[-2] and argv[-1] == container:
             seen.append(argv)
-            return 0, [look(len(seen) - 1)]
+            found = look(len(seen) - 1)
+            if found is None:
+                return 1, ["Error: cannot connect"]
+            return 0, [(f"{restarts} " if "RestartCount" in argv[-2] else "") + found]
     api.exec.rules.append(rule)
     return seen
 
 
-# `ps` sees each of these running right after the `up`
+def _healthcheck(api, container, **config):
+    """The container's own healthcheck; times in seconds here, nanoseconds in docker."""
+    value = {"Test": ["CMD", "true"],
+             **{k: v if k == "Retries" else v * 10**9 for k, v in config.items()}}
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "Config.Healthcheck" in a[-2]
+                and a[-1] == container, lines=[json.dumps(value)])
+
+
+def _healthy_after(looks):
+    return lambda n: "healthy true false t1" if n >= looks else "starting true false t1"
+
+
+def _started_anew_every(looks):
+    return lambda n: f"none true false t{n // looks}"
+
+
+# (what the looks find, the RestartCount); `ps` sees each running right after the `up`
 NOT_STAYING_UP = {
-    "restarting between tries": lambda n: f"none true {'true' if n % 2 else 'false'} t{n // 2}",
-    "a new start at every look": lambda n: f"none true false t{n}",
-    "healthcheck never passes": lambda n: "starting true false t1",
-    "stopped for good": lambda n: "none false false t1",
+    "restarting between tries": (lambda n: f"none true {'true' if n % 2 else 'false'} t{n // 2}", 7),
+    "a new start at every look": (_started_anew_every(1), 7),
+    "restarting with a healthcheck": (lambda n: "starting true true t1", 0),
+    "starting again after restarts": (lambda n: "starting true false t1", 2),
+    "unhealthy": (lambda n: "unhealthy true false t1", 0),
+    "stopped for good": (lambda n: "none false false t1", 0),
 }
 
 
-@pytest.mark.parametrize("look", list(NOT_STAYING_UP.values()), ids=list(NOT_STAYING_UP))
-def test_a_container_that_does_not_stay_up_is_a_failed_rollback(stack, look):
+@pytest.mark.parametrize("look,restarts", list(NOT_STAYING_UP.values()), ids=list(NOT_STAYING_UP))
+def test_a_container_that_does_not_stay_up_is_a_failed_rollback(stack, look, restarts):
     _record(stack)
     _healthy_rollback(stack)
     _tag_was_newer(stack)
-    _looks(stack, "grafana", look)
+    _looks(stack, "grafana", look, restarts)
     message = _assert_left_on_previous(stack, _rollback(stack), _newer_command("grafana"))
     assert "grafana did not stay running and healthy" in message
     assert "the rollback did not succeed" in message
     assert _key() in _stored(stack)
 
 
+@pytest.mark.parametrize("found,said", [
+    ("starting true false t1", "grafana is still starting"),
+    (None, "Docker did not answer about grafana"),
+], ids=["still starting", "docker does not answer"])
+def test_a_container_that_is_not_confirmed_yet_is_not_a_failed_rollback(stack, found, said):
+    _record(stack)
+    stack.exec.on(lambda a: a[:3] == ["docker", "ps", "-a"], lines=["grafana"])     # before the rule for `ps`
+    _healthy_rollback(stack)
+    _tag_was_newer(stack)
+    _looks(stack, "grafana", lambda n: found)
+    r = _rollback(stack)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "not confirmed" and body["verified"] is False
+    assert body["service"] == "grafana" and said in body["message"]
+    assert "Look at it before rolling back again" in body["message"]
+    assert f"{REF} now points at the previous image" in body["message"]
+    assert body["message"].endswith(_newer_command("grafana"))
+    assert _key() in _stored(stack)
+    assert stack.exec.find("tag") == [["docker", "tag", OLD, REF]]
+
+
+def test_a_failed_worker_fails_the_rollback_although_the_server_is_only_starting(stack):
+    _ak_records(stack)
+    _ak_rollback_ready(stack)
+    _looks(stack, "authentik", lambda n: "starting true false t1")
+    _looks(stack, "authentik-worker", _started_anew_every(1), 7)
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 502
+    message = r.json()["detail"]["message"]
+    assert message.startswith("authentik-worker did not stay running and healthy")
+    assert message.endswith("up -d --no-deps authentik authentik-worker")
+    assert len(_stored(stack)) == 2
+
+
+def test_a_healthcheck_with_a_long_start_period_is_waited_for(stack):
+    """open-webui has one of 300 s: a wait of 180 s called its good rollback failed,
+    and rolling back again started the wait anew."""
+    _record(stack)
+    _healthy_rollback(stack)
+    _healthcheck(stack, "grafana", Interval=30, Timeout=10, StartPeriod=300, Retries=3)
+    _looks(stack, "grafana", _healthy_after(150))     # 300 s of 2 s pauses
+    r = _rollback(stack)
+    assert r.status_code == 200 and r.json()["status"] == "rolled back", r.text
+    assert _stored(stack) == {}
+
+
+@pytest.mark.parametrize("healthcheck,setting,waited", [
+    ({"Interval": 30, "Timeout": 10, "StartPeriod": 300, "Retries": 3}, None, 420),
+    ({"Retries": 10}, None, 600),                       # docker's 30 s interval and timeout
+    ({"StartPeriod": 5000}, None, 900),
+    ({"Interval": 5, "Timeout": 5}, None, 180),
+    ({"Retries": 10}, "1200", 1200),
+    (None, None, 180),
+], ids=["sum", "docker defaults", "upper bound", "floor", "longer setting", "none"])
+def test_how_long_a_rollback_waits(stack, monkeypatch, healthcheck, setting, waited):
+    if setting:
+        monkeypatch.setenv("DB_WAIT_TIMEOUT", setting)
+    _record(stack)
+    _healthy_rollback(stack)
+    if healthcheck:
+        _healthcheck(stack, "grafana", **healthcheck)
+    _looks(stack, "grafana", _healthy_after(1))
+    r = stack.client.post("/api/stack/rollback/grafana", headers={"Accept": "text/event-stream"})
+    assert f"data: Waiting for grafana to be healthy (up to {waited} s)…" in r.text
+    assert '"status": "rolled back"' in r.text.split("event: result")[1]
+
+
 @pytest.mark.parametrize("look", [
     lambda n: "none true false t1",
-    lambda n: "healthy true false t1" if n > 3 else "starting true false t1",
+    _healthy_after(4),
 ], ids=["keeps its start time", "gets healthy"])
 def test_a_rollback_is_reported_once_the_container_has_stayed_up(stack, look):
     _record(stack)
@@ -1068,6 +1159,25 @@ def test_a_rollback_is_reported_once_the_container_has_stayed_up(stack, look):
     assert _stored(stack) == {}
 
 
+def test_a_service_without_a_healthcheck_has_to_run_for_half_a_minute(stack):
+    _record(stack)
+    _healthy_rollback(stack)
+    seen = _looks(stack, "grafana", lambda n: "none true false t1")
+    assert _rollback(stack).status_code == 200
+    assert len(seen) == 16      # a look every 2 s, from 0 to 30
+
+
+@pytest.mark.parametrize("every,setting", [(10, None), (40, "100")],
+                         ids=["every 20 s", "DB_STABLE_INTERVAL longer"])
+def test_one_that_keeps_restarting_sooner_is_a_failed_rollback(stack, monkeypatch, every, setting):
+    if setting:
+        monkeypatch.setenv("DB_STABLE_INTERVAL", setting)
+    _record(stack)
+    _healthy_rollback(stack)
+    _looks(stack, "grafana", _started_anew_every(every), 3)
+    assert _rollback(stack).status_code == 502
+
+
 @pytest.mark.parametrize("setting", ["0", "10"])
 def test_a_short_database_wait_does_not_fail_a_rollback_that_is_still_starting(
         stack, monkeypatch, setting):
@@ -1076,17 +1186,45 @@ def test_a_short_database_wait_does_not_fail_a_rollback_that_is_still_starting(
     monkeypatch.setenv("DB_WAIT_TIMEOUT", setting)
     _record(stack)
     _healthy_rollback(stack)
-    _looks(stack, "grafana", lambda n: "healthy true false t1" if n > 20 else "starting true false t1")
-    assert _rollback(stack).status_code == 200
+    _looks(stack, "grafana", _healthy_after(20))
+    assert _rollback(stack).json()["status"] == "rolled back"
+
+
+@pytest.mark.parametrize("missed", [
+    lambda n: n in (1, 2, 3),
+    lambda n: n % 4 != 0,
+], ids=["three in a row", "three in a row, again and again"])
+def test_a_few_failed_inspects_do_not_end_the_check(stack, missed):
+    _record(stack)
+    _healthy_rollback(stack)
+    _looks(stack, "grafana", lambda n: None if missed(n) else _healthy_after(20)(n))
+    assert _rollback(stack).json()["status"] == "rolled back"
+
+
+def test_an_inspect_that_keeps_failing_ends_the_check(stack):
+    _record(stack)
+    stack.exec.on(lambda a: a[:3] == ["docker", "ps", "-a"], lines=["grafana"])     # before the rule for `ps`
+    _healthy_rollback(stack)
+    seen = _looks(stack, "grafana", lambda n: None)
+    assert _rollback(stack).json()["status"] == "not confirmed"
+    assert len(seen) == 5       # four looks, and the one that words the answer
+
+
+def test_a_database_is_still_given_up_at_the_first_failed_inspect(stack):
+    from api import db_gate
+    seen = _looks(stack, "postgres", lambda n: None if n == 0 else "healthy true false t1")
+    assert asyncio.run(db_gate.wait_healthy(["postgres"])) == [False]
+    assert len(seen) == 1
 
 
 def test_the_check_after_a_rollback_is_shown_to_a_client_that_streams(stack):
     _record(stack)
     _healthy_rollback(stack)
-    _looks(stack, "grafana", lambda n: "healthy true false t1" if n else "starting true false t1")
+    _looks(stack, "grafana", lambda n: "starting true false t1")
     r = stack.client.post("/api/stack/rollback/grafana", headers={"Accept": "text/event-stream"})
-    assert "data: Waiting for grafana to be healthy (up to 180 s)…" in r.text
-    assert '"status": "rolled back"' in r.text.split("event: result")[1]
+    assert "data: Still waiting for grafana to be healthy (16 s of up to 180 s)…" in r.text
+    result = json.loads(r.text.split("event: result\ndata: ")[1])
+    assert result["status"] == 200 and result["body"]["status"] == "not confirmed"
 
 
 def test_a_worker_that_is_crash_looping_is_rolled_back_with_its_server(stack):
@@ -1103,7 +1241,7 @@ def test_a_worker_that_is_crash_looping_is_rolled_back_with_its_server(stack):
 def test_a_worker_that_does_not_stay_up_fails_the_rollback_of_its_server(stack):
     _ak_records(stack)
     _ak_rollback_ready(stack)
-    _looks(stack, "authentik-worker", lambda n: f"none true false t{n}")
+    _looks(stack, "authentik-worker", _started_anew_every(1), 7)
     r = _rollback(stack, "authentik")
     assert r.status_code == 502
     message = r.json()["detail"]["message"]
