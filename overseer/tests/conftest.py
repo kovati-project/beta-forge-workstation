@@ -83,6 +83,13 @@ class FakeOpenHands:
         self.served[cid] = []
         return cid
 
+    async def conversations(self):
+        return [{"conversation_id": c["cid"], "status": "STOPPED" if c["cid"] in self.stopped
+                 else self.status.get(c["cid"], "RUNNING")} for c in reversed(self.created)]
+
+    async def first_message(self, cid):
+        return next(c["message"] for c in self.created if c["cid"] == cid)
+
     async def conversation(self, cid):
         return {"conversation_id": cid, "status": self.status.get(cid, "RUNNING")}
 

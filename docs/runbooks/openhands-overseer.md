@@ -214,6 +214,11 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   in the queue; each retry shows as a `start_retry` decision. A 4xx answer fails
   the task at once. A stop during the wait takes effect within 3 s. Once
   OpenHands is back, the next task gets its own attempts.
+- If a start request gets no answer (a timeout, a dropped connection, a 5xx),
+  OpenHands may have started the conversation all the same. The overseer then looks
+  for a new conversation that begins with the same message and stops it before it
+  starts another one. It waits up to 3 minutes for that. Other conversations, such as
+  one you opened yourself meanwhile, are left alone.
 - If a run ends but its conversation cannot be stopped, or OpenHands' local model
   settings cannot be restored after an escalation, the overseer keeps retrying. No new
   conversation starts meanwhile: a waiting task retries as above and then fails with
