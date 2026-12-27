@@ -2071,8 +2071,9 @@ def load_schedule() -> None:
             interrupted += 1
             due = entry.get("last_due")
             text = (f"scheduled switch to loadout '{entry['profile']}'"
-                    f"{f' due {due}' if due else ''} was interrupted by a restart of "
-                    "loadout-manager; it is not run again, so check what is running")
+                    f"{f' due {due}' if due else ''} did not finish before loadout-manager "
+                    "restarted, or its result could not be saved; it is not run again, so "
+                    "check what is running")
             logger.warning(f"Schedule {entry['id']}: {text}")
             log_event("loadout", text)
     if interrupted:

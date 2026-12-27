@@ -20,8 +20,9 @@ from test_keep_unreadable_files import schedule  # noqa: F401
 from test_schedule_missed import _at, _edit, _entry, clock  # noqa: F401
 
 DUE = "2026-01-05 03:00"
-INTERRUPTED = (f"scheduled switch to loadout 'image-studio' due {DUE} was interrupted by a restart "
-               "of loadout-manager; it is not run again, so check what is running")
+INTERRUPTED = (f"scheduled switch to loadout 'image-studio' due {DUE} did not finish before "
+               "loadout-manager restarted, or its result could not be saved; it is not run again, so "
+               "check what is running")
 
 
 def _writes(clock):
@@ -31,7 +32,7 @@ def _writes(clock):
 
 def _interrupted():
     from api.activity import activity_log
-    return [e["detail"] for e in reversed(activity_log) if "interrupted" in e["detail"]]
+    return [e["detail"] for e in reversed(activity_log) if "did not finish" in e["detail"]]
 
 
 def _saved(clock):
@@ -100,6 +101,14 @@ async def test_a_refused_run_is_not_tried_again_after_a_restart(clock):
 
     assert _writes(clock) == 0
     assert clock.listed()["last_error"].startswith("refused: ")
+
+
+@pytest.mark.anyio
+async def test_a_run_that_ended_in_this_minute_was_not_for_it(clock):
+    """Started at 02:58, ended at 03:00:02, then the time was edited to 03:00."""
+    clock.load(_entry(last_due="2026-01-05 02:58", last_run=_at("01-05 03:00:02"), last_status="fired"))
+    await clock.run("01-05 03:00:30")
+    assert clock.starts() and clock.listed()["last_due"] == DUE
 
 
 # ── stopped part way ─────────────────────────────────────────────────────────
