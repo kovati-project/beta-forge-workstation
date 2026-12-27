@@ -4,7 +4,7 @@ import './ManualUpdates.css';
 
 // Databases an image update pulled a new image for but never recreates (#233):
 // `lines` are its "Manual update needed" lines, each with what to run on the host.
-// `quiet`: from before the page was loaded, so not announced again.
+// `quiet`: from before the page was loaded or already named in notices, so not announced again.
 export function ManualUpdates({ lines, quiet, dismiss }) {
   if (lines.length === 0) return null;
   // The button leaves with the list: the focus goes to the section it was in, on

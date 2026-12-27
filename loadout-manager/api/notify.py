@@ -255,8 +255,9 @@ _SEVERITY_ALIASES = {"warn": "warning", "crit": "critical"}
 
 def severity_of(labels: Dict[str, Any]) -> str:
     """The severity label without its case and surrounding spaces, a short spelling
-    written out. No label (or an empty one) is a warning: every rule in configs/prometheus/alerts.yml has one, so
-    such an alert was added by hand, and it must not be lost under the default floor."""
+    written out. No label (or an empty one) is a warning: every rule in
+    configs/prometheus/alerts.yml has one, so such an alert was added by hand, and it
+    must not be lost under the default floor."""
     severity = str(labels.get("severity") or "").strip().lower() or "warning"
     return _SEVERITY_ALIASES.get(severity, severity)
 
