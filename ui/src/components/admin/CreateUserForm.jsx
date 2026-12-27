@@ -33,7 +33,7 @@ export function CreateUserForm({ groups, groupsReason, actions }) {
           onChange={sel => setNewUser(v => ({ ...v, groups: sel }))}
         />
       </fieldset>
-      <Btn type="submit" variant="cyan" disabled={userFormBusy}>
+      <Btn type="submit" variant="cyan" busy={userFormBusy}>
         {userFormBusy ? 'Creating…' : 'Create User'}
       </Btn>
     </form>

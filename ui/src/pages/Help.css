@@ -260,6 +260,12 @@
   line-height: 1.5;
 }
 
+/* A long file path wraps instead of running off a phone's screen. */
+.help-step-body,
+.help-warn {
+  overflow-wrap: anywhere;
+}
+
 .help-step-body strong {
   color: var(--text);
 }

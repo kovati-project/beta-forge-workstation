@@ -207,7 +207,7 @@ describe('Admin', () => {
 describe('LLM traces', () => {
   const typeFilter = async (api, section, value) => {
     await act(async () => {
-      fireEvent.change(within(section).getByLabelText('Filter by model'), { target: { value } });
+      fireEvent.change(within(section).getByLabelText('Filter by exact name'), { target: { value } });
     });
     await act(() => new Promise((r) => setTimeout(r, 400))); // past the debounce
     await settle(api);

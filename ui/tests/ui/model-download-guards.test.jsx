@@ -92,9 +92,9 @@ describe('downloading under the name of an existing model', () => {
   it('leaves a registered name to the backend, which refuses it', async () => {
     const t = await open({
       'POST /api/models/vllm/download': () =>
-        reply(409, { detail: 'huihui-qwen3-coder is already a link; pick another name' }),
+        reply(409, { detail: 'run-6-final is already a link; pick another name' }),
     });
-    await t.fill('other/repo', 'huihui-qwen3-coder');
+    await t.fill('other/repo', 'run-6-final');
     await t.click(t.button('Download'));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(t.q.getByRole('alert').textContent).toMatch(/already a link/);

@@ -12,6 +12,14 @@ const TYPE_LABELS = {
   filesystem: 'Filesystem',
 };
 
+// The heading of the info card, in the words of the lists on the Storage tab.
+const INFO_HEADINGS = {
+  minio: 'Bucket Info',
+  qdrant: 'Collection Info',
+  postgres: 'Database Info',
+  filesystem: 'Directory Info',
+};
+
 function HardwareCard({ hardware }) {
   if (!hardware) return null;
   const color = hardware.percent > 90 ? 'red' : hardware.percent > 70 ? 'amber' : 'cyan';
@@ -92,7 +100,7 @@ function MetaCard({ type, meta }) {
 
   return (
     <div className="detail-meta-card">
-      <div className="detail-meta-card__header">Collection Info</div>
+      <div className="detail-meta-card__header">{INFO_HEADINGS[type]}</div>
       <table className="detail-meta-table">
         <tbody>
           {rows.map(([label, value]) => (
@@ -190,7 +198,8 @@ export function StorageDetail({ type, name, onBack }) {
         </button>
         <div className="detail-title">
           <span className={`type-badge type-badge--${type}`}>{TYPE_LABELS[type] ?? type}</span>
-          <span className="detail-name">{name}</span>
+          {/* Takes the focus when the item is opened (StorageTab). */}
+          <h2 className="detail-name" tabIndex={-1}>{name}</h2>
         </div>
         {!loading && (
           <span className="detail-refresh">

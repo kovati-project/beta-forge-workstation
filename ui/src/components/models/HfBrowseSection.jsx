@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { searchHuggingFace } from '../../utils/resourcesAPI';
 import { Btn } from '../Btn';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
@@ -30,6 +30,7 @@ export function HfBrowseSection({ dl }) {
   const [task, setTask]           = useState('text-generation');
   const [results, setResults]     = useState(null);
   const [searching, setSearching] = useState(false);
+  const searchingRef = useRef(false); // two Enters in one tick both see searching=false
   const [error, setError]         = useState(null);
   const [note, setNote]           = useState(null);
   const [pressed, setPressed]     = useState(null);   // repo whose Download was pressed
@@ -38,7 +39,8 @@ export function HfBrowseSection({ dl }) {
   const canSearch = Boolean(query.trim() || task) && !searching;
 
   const handleSearch = async () => {
-    if (!canSearch) return;
+    if (!canSearch || searchingRef.current) return;
+    searchingRef.current = true;
     setSearching(true);
     setError(null);
     setNote(null);
@@ -50,6 +52,7 @@ export function HfBrowseSection({ dl }) {
       failed.deliver('search');
       setResults(null);
     } finally {
+      searchingRef.current = false;
       setSearching(false);
     }
   };
@@ -73,7 +76,7 @@ export function HfBrowseSection({ dl }) {
           value={query}
           onChange={e => setQuery(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') handleSearch(); }}
-          disabled={searching}
+          readOnly={searching}
         />
         <select
           className="slot-select"

@@ -81,6 +81,7 @@ export function status({ now = Date.now() } = {}) {
     running_services: ['vllm-4gpu', 'vllm-embed'],
     skipped_services: [],
     last_error: null,
+    last_error_at: null,
     env_write_pending: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: true, error: null },
@@ -111,8 +112,9 @@ export function statusNoTelemetry() {
     running_services: [],
     skipped_services: [],
     last_error: null,
+    last_error_at: null,
     system_mode: 'workstation',
-    gpu_telemetry: { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' },
+    gpu_telemetry: { available: false, error: 'nvmlInit: the NVIDIA driver and library versions do not match (NVMLError_LibRmVersionMismatch, NVML code 18); see the loadout-manager log' },
     gpus: [],
   };
 }
@@ -240,7 +242,7 @@ export function metricsGpu() {
 }
 
 export function metricsGpuNvmlDown() {
-  const out = { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' };
+  const out = { available: false, error: 'nvmlInit: the NVIDIA driver and library versions do not match (NVMLError_LibRmVersionMismatch, NVML code 18); see the loadout-manager log' };
   for (let i = 0; i < 4; i++) {
     out[`GPU${i}`] = { vram_used_gb: null, vram_total_gb: null, utilization: null, temp: null, power_w: null, power_limit_w: null, active: false };
   }
@@ -369,23 +371,56 @@ export const alertChannelsTest = () => ({
   results: { webhook: { ok: true, at: '2026-11-29T11:00:00Z', error: null } },
 });
 
-export const traces = () => ({
-  available: true,
-  traces: Array.from({ length: 4 }, (_, i) => ({
-    id: `tr-${1000 + i}`,
-    timestamp: `2026-11-29T10:${10 + i}:00Z`,
-    name: 'chat-completion',
-    latency: 1.2 + i * 0.7,
-    totalCost: 0,
-    input: 'Summarise the attached changelog in three bullet points.',
-    output: 'Here are the three main points: ...',
-    metadata: { user: 'kasem', session: `s-${i}` },
-  })),
-  count: 4,
-  total: 4,
-  page: 1,
-  filters: {},
-});
+// GET /api/traces pages its answer: `page` and `limit` (1-500, default 50; out of
+// range is a 422 from refusals.js), `total` the count of every page.
+// Each trace with the fields GET /api/public/traces of Langfuse 2.95.11 sends
+// (its API definition and query), which GET /api/traces passes on: no model or
+// status, `name` may be null, `scores` are score ids. Check them on a Langfuse
+// upgrade (loadout-manager/tests/test_ui_api_shapes.py fails until then).
+const TRACE_LIST = [
+  { name: 'chat-completion', scores: ['sc-1'] },
+  { name: 'chat-completion', scores: [] },
+  { name: null, scores: [] },
+  { name: 'rag-answer', scores: ['sc-2', 'sc-3', 'sc-4'] },
+].map(({ name, scores }, i) => ({
+  id: `tr-${1000 + i}`,
+  externalId: null,
+  timestamp: `2026-11-29T10:${10 + i}:00Z`,
+  name,
+  input: 'Summarise the attached changelog in three bullet points.',
+  output: 'Here are the three main points: ...',
+  metadata: { user: 'kasem', session: `s-${i}` },
+  sessionId: `s-${i}`,
+  userId: 'kasem',
+  release: null,
+  version: null,
+  tags: [],
+  public: false,
+  bookmarked: false,
+  projectId: 'workstation',
+  createdAt: `2026-11-29T10:${10 + i}:00Z`,
+  updatedAt: `2026-11-29T10:${10 + i}:00Z`,
+  htmlPath: `/project/workstation/traces/tr-${1000 + i}`,
+  latency: 1.2 + i * 0.7,
+  totalCost: 0,
+  observations: [`obs-${i}`],
+  scores,
+}));
+
+export const traces = (query = new URLSearchParams()) => {
+  const page = Number(query.get('page') || 1);
+  const limit = Number(query.get('limit') || 50);
+  const shown = TRACE_LIST.slice((page - 1) * limit, page * limit);
+  return {
+    available: true,
+    traces: shown,
+    count: shown.length,
+    total: TRACE_LIST.length,
+    total_is_lower_bound: false,
+    page,
+    filters: {},
+  };
+};
 
 export const logLines = () => ({
   logs: Array.from({ length: 20 }, (_, i) =>
@@ -451,10 +486,16 @@ export const networkNoCaddy = () => ({
 
 // ── resources (api/models.py, api/storage.py, api/vectors.py) ───────────────
 
+// api/models.py _not_mounted_message, for a model outside the vLLM model directory
+export const NOT_MOUNTED = 'vLLM cannot load this model: the vLLM containers mount only /data/models/vllm. '
+  + 'Remove the link to it first, if there is one (a registered model is a link), '
+  + 'then move the model folder under /data/models/vllm and load it';
+
 export const vllmLocal = () => ({
   models: [
-    { name: 'qwen3.8-27b', size_gb: 54.2, registered_from: null },
-    { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: '/data/checkpoints/huihui' },
+    { name: 'qwen3.8-27b', size_gb: 54.2, registered_from: null, warning: null },
+    { name: 'huihui-qwen3-coder', size_gb: 61.7, registered_from: null, warning: null },
+    { name: 'run-6-final', size_gb: 3.1, registered_from: '/data/checkpoints/run-6/final', warning: NOT_MOUNTED },
   ],
   slots: { 'pair-a': 'qwen3.8-27b', 'pair-b': null, '4gpu': 'qwen3.8-27b' },
   incomplete: [],
@@ -464,8 +505,9 @@ export const vllmLocal = () => ({
 export const localModels = () => ({
   roots: ['/data/models', '/data/checkpoints'],
   models: [
-    { name: 'vllm-qwen3.8-27b', path: '/data/models/vllm/qwen3.8-27b', root: '/data/models', format: 'hf', size_gb: 54.2, registerable: true, registered_as: 'qwen3.8-27b' },
-    { name: 'run-7-final', path: '/data/checkpoints/run-7/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: null },
+    { name: 'vllm-qwen3.8-27b', path: '/data/models/vllm/qwen3.8-27b', root: '/data/models', format: 'hf', size_gb: 54.2, registerable: true, registered_as: 'qwen3.8-27b', warning: null },
+    { name: 'run-6-final', path: '/data/checkpoints/run-6/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: 'run-6-final', warning: NOT_MOUNTED },
+    { name: 'run-7-final', path: '/data/checkpoints/run-7/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: null, warning: NOT_MOUNTED },
   ],
 });
 
@@ -611,7 +653,7 @@ export const opsHealth = () => ({
   disk_path: '/data', disk_total_gb: 7300, disk_used_gb: 5200, disk_percent: 71.2,
 });
 export const opsHealthDegraded = () => ({
-  status: 'degraded', reasons: ['Docker daemon unavailable: permission denied'], timestamp: '2026-11-29T11:00:00Z',
+  status: 'degraded', reasons: ['Docker daemon unavailable: cannot connect to Docker: permission denied (see the loadout-manager log)'], timestamp: '2026-11-29T11:00:00Z',
   uptime_seconds: null, disk_path: null, disk_total_gb: null, disk_used_gb: null, disk_percent: null,
 });
 export const opsServices = () => ({
@@ -629,7 +671,7 @@ export const opsDiagnostics = () => ({
   diagnostics: [
     { check: 'GPU Memory', status: 'pass', detail: '4 GPU(s) visible, 96.0 GB VRAM total, 61.2 GB in use' },
     { check: 'Docker Daemon', status: 'pass', detail: 'Version 27.3.1' },
-    { check: 'Storage Capacity', status: 'unknown', detail: 'cannot read /data: permission denied' },
+    { check: 'Storage Capacity', status: 'unknown', detail: 'cannot read /data: PermissionError (see the loadout-manager log)' },
   ],
 });
 export const opsRunbook = () => ({
@@ -690,7 +732,7 @@ export const setupProbe = () => ({
   total_vram_gb: 96,
   storage: { data_path: '/data', total_gb: 6800, free_gb: 1950 },
 });
-export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM' });
+export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM', missing_gpus: {}, short_memory: {} });
 export const setupSecrets = () => ({
   keys: ['POSTGRES_PASSWORD'], secrets: { POSTGRES_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
 });

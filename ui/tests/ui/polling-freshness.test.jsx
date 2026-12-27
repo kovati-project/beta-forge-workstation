@@ -310,14 +310,15 @@ describe('LLM traces filter', () => {
   it('asks once when the typing pauses, not on every keystroke', async () => {
     const { container, api } = await renderPage('/monitor/traces');
     expect(api.callsTo('/api/traces')).toHaveLength(1);
-    const input = within(container).getByPlaceholderText('Model filter...');
+    const input = within(container).getByPlaceholderText('Exact name...');
     for (const value of ['q', 'qw', 'qwe', 'qwen']) {
       await act(async () => { fireEvent.change(input, { target: { value } }); });
     }
     await pause(400);
     await settle(api);
     expect(api.callsTo('/api/traces')).toHaveLength(2);
-    expect(api.callsTo('/api/traces')[1].query).toMatch(/model=qwen/);
+    expect(api.callsTo('/api/traces')[1].query).toMatch(/name=qwen/);
+    expect(api.callsTo('/api/traces')[1].query).not.toMatch(/model=/);
     // the list stayed on screen while the new one loaded
     expect(pageText(container)).not.toMatch(/Loading traces/);
   });

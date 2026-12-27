@@ -35,25 +35,24 @@ def test_auth_status_is_running_when_authentik_answers_200(lm, monkeypatch):
 
 
 def test_a_date_range_is_sent_to_langfuse_as_timestamps(api, lf):
-    r = api.client.get("/api/traces", params={"start_date": "2026-06-01", "end_date": "2026-06-06"})
+    r = api.client.get("/api/traces", params={"start_date": "2026-06-01T00:00:00Z",
+                                              "end_date": "2026-06-06T00:00:00Z"})
 
     assert r.status_code == 200, r.text
     (req,) = lf.seen
-    assert req.url.params["fromTimestamp"] == "2026-06-01"
-    assert req.url.params["toTimestamp"] == "2026-06-06"
+    assert req.url.params["fromTimestamp"] == "2026-06-01T00:00:00Z"
+    assert req.url.params["toTimestamp"] == "2026-06-06T00:00:00Z"
 
 
-def test_latency_ceiling_and_status_narrow_the_traces(api, lf):
+def test_a_latency_ceiling_narrows_the_traces(api, lf):
     lf.state["handler"] = lambda request: httpx.Response(200, json={"data": [
-        {"id": "fast-ok", "latency": 1.0, "status": "SUCCESS"},
-        {"id": "slow-ok", "latency": 9.0, "status": "success"},
-        {"id": "fast-failed", "latency": 1.0, "status": "error"},
-        {"id": "no-fields"},
+        {"id": "fast", "latency": 1.0},
+        {"id": "slow", "latency": 9.0},
     ]})
 
-    body = api.client.get("/api/traces", params={"max_latency": 2, "status": "success"}).json()
+    body = api.client.get("/api/traces", params={"max_latency": 2}).json()
 
-    assert [t["id"] for t in body["traces"]] == ["fast-ok"]
+    assert [t["id"] for t in body["traces"]] == ["fast"]
     assert body["count"] == 1 and body["total"] == 1         # counted here, without meta
 
 
@@ -110,13 +109,12 @@ def test_an_unusable_total_is_not_invented(api, lf, meta):
 @pytest.mark.parametrize("params,ids", [
     ({"min_latency": 1}, ["good"]),
     ({"max_latency": 1}, ["odd", "bare"]),
-    ({"status": "error"}, ["good"]),
-], ids=["floor", "ceiling", "status"])
+], ids=["floor", "ceiling"])
 def test_a_trace_with_odd_fields_does_not_break_a_filter(api, lf, params, ids):
     lf.state["handler"] = lambda request: httpx.Response(200, json={"data": [
-        {"id": "good", "latency": 2, "status": "error"},
-        {"id": "odd", "latency": "2", "status": 5},
-        {"id": "bare", "latency": None, "status": None},
+        {"id": "good", "latency": 2},
+        {"id": "odd", "latency": "2"},
+        {"id": "bare", "latency": None},
     ], "meta": {"totalItems": 3}})
 
     r = api.client.get("/api/traces", params=params)

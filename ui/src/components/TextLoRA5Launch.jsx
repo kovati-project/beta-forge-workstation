@@ -32,7 +32,7 @@ export function TextLoRA5Launch({ values, onBack, onLaunchSuccess }) {
 
   return (
     <div className="text-lora-launch">
-      <div className="launch-header">READY TO LAUNCH</div>
+      <h2 className="launch-header" tabIndex={-1}>READY TO LAUNCH</h2>
 
       <div className="summary-box">
         <div className="summary-section">

@@ -9,8 +9,9 @@ usage() {
 Usage: bash scripts/validate-phase12.sh [-h|--help]
 
 Checks Phase 12: Piper, Whisper and their directories. Sends test requests to
-both (which loads their models) and writes /tmp/test_*.wav. Run it from the
-repository root. Exit status: 1 if a check failed.
+both (which loads their models); the test audio goes to a temporary folder that
+is removed at the end. Run it from the repository root. Exit status: 1 if a
+check failed.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -20,6 +21,11 @@ no_args "$@"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running (exact name)
 # shellcheck source=lib/env-file.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/env-file.sh"       # env_file_value
+
+# A folder of its own: a fixed name in /tmp may be another user's file, which can't be
+# written, and the test would then blame Piper.
+AUDIO=$(mktemp -d) || { echo "ERROR: cannot create a temporary folder for the test audio" >&2; exit 1; }
+trap 'rm -rf "$AUDIO"' EXIT
 
 echo "=== Phase 12 Validation ==="
 echo ""
@@ -112,17 +118,17 @@ fi
 echo ""
 echo "Testing Whisper transcription..."
 if python3 -c "
-import wave, struct, math, subprocess, json
+import sys, wave, struct, math
 # Generate 1 second of 440Hz sine wave
-with wave.open('/tmp/test_tone.wav', 'w') as f:
+with wave.open(sys.argv[1], 'w') as f:
     f.setnchannels(1)
     f.setsampwidth(2)
     f.setframerate(16000)
     for i in range(16000):
         f.writeframes(struct.pack('<h', int(32767 * 0.3 * math.sin(2*math.pi*440*i/16000))))
-" 2>/dev/null; then
+" "$AUDIO/tone.wav" 2>/dev/null; then
     # Try transcription
-    if curl -sf -m 600 -F "file=@/tmp/test_tone.wav" -F "model=whisper-1" \
+    if curl -sf -m 600 -F "file=@$AUDIO/tone.wav" -F "model=whisper-1" \
         http://localhost:9099/v1/audio/transcriptions > /dev/null 2>&1; then
         check_pass "Whisper transcription API working"
     else
@@ -138,7 +144,7 @@ echo "Testing Piper TTS..."
 if curl -sf -m 120 -X POST http://localhost:5000/v1/audio/speech \
     -H "Content-Type: application/json" \
     -d '{"model":"piper","input":"Test","voice":"en_US-lessac-high"}' \
-    -o /tmp/test_tts.wav 2>/dev/null && [ -s /tmp/test_tts.wav ]; then
+    -o "$AUDIO/tts.wav" 2>/dev/null && [ -s "$AUDIO/tts.wav" ]; then
     check_pass "Piper TTS API working"
 else
     check_warn "Piper TTS test inconclusive"
@@ -152,8 +158,8 @@ if ! container_running whisper; then
 elif curl -sf -m 120 -X POST http://localhost:5000/v1/audio/speech \
     -H "Content-Type: application/json" \
     -d '{"model":"piper","input":"The quick brown fox jumps over the lazy dog.","response_format":"wav"}' \
-    -o /tmp/test_roundtrip.wav 2>/dev/null; then
-    RT=$(curl -sf -m 600 -F "file=@/tmp/test_roundtrip.wav" -F "model=whisper-1" \
+    -o "$AUDIO/roundtrip.wav" 2>/dev/null; then
+    RT=$(curl -sf -m 600 -F "file=@$AUDIO/roundtrip.wav" -F "model=whisper-1" \
         http://localhost:9099/v1/audio/transcriptions 2>/dev/null) || RT=""   # set -e: reported below
     if echo "$RT" | grep -qi "quick brown fox"; then
         check_pass "Round trip transcribed: $RT"

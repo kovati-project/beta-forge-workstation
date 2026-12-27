@@ -10,14 +10,24 @@ export function GpuStatusRow() {
   const telemetry = state.gpuTelemetry;
 
   if (hasGpus) {
+    const byIndex = new Map(state.gpus.map((gpu) => [gpu.index, gpu]));
     return (
       <div className="gpu-status-row">
         {state.statusError && (
           <Unavailable what="GPU status refresh" reason={`${state.statusError}. The cards show the last reading received.`} />
         )}
-        {state.gpus.map((gpu) => (
-          <GpuCard key={gpu.index} gpu={gpu} activeProfile={state.activeProfile} />
-        ))}
+        {state.knownGpus.map((i) => (byIndex.has(i) ? (
+          <GpuCard key={i} gpu={byIndex.get(i)} activeProfile={state.activeProfile} />
+        ) : (
+          <GpuCard
+            key={i}
+            gpu={null}
+            index={i}
+            telemetryError="No reading: this GPU was reported earlier and is not reported now."
+            announce
+            activeProfile={null}
+          />
+        )))}
       </div>
     );
   }
@@ -27,15 +37,17 @@ export function GpuStatusRow() {
   const failure = !telemetry && state.statusError;
   if ((telemetry && telemetry.available === false) || failure) {
     const message = failure ? `GET /status failed: ${state.statusError}` : (telemetry.error || 'NVML could not be read');
+    // A card for each GPU seen earlier; with none seen, one card that names none.
+    const cards = state.knownGpus.length ? state.knownGpus : [undefined];
     return (
       <div className="gpu-status-row">
-        {Array.from({ length: 4 }).map((_, i) => (
+        {cards.map((index, i) => (
           <GpuCard
-            key={`unavailable-${i}`}
+            key={`unavailable-${index ?? 'all'}`}
             gpu={null}
-            index={i}
+            index={index}
             telemetryError={message}
-            // Four cards, one failure; a failed /status is said by the sidebar.
+            // One failure, said once; a failed /status is said by the sidebar.
             announce={i === 0 && !failure}
             activeProfile={null}
           />

@@ -178,8 +178,9 @@
   border-color: var(--cyan);
 }
 
-.dl-field input:disabled {
-  opacity: 0.5;
+/* 0.6, not the 0.5 of a disabled control: what is typed in a read-only field stays 4.5:1 */
+.dl-field input:read-only {
+  opacity: 0.6;
 }
 
 .dl-status {
@@ -344,6 +345,12 @@
 }
 
 .registered { color: var(--green); }
+
+.model-warning {
+  margin-top: 4px;
+  font-size: var(--fs-2xs);
+  color: var(--amber);
+}
 
 .register-name {
   width: 140px;

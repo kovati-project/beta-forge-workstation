@@ -478,7 +478,7 @@ OPTIONAL_SECRETS = frozenset({
 
 # Secrets that must be non-empty in docker/.env before a service can start.
 SECRETS_REQUIRED = {
-    "langfuse": ["LANGFUSE_DB_PASSWORD", "LANGFUSE_NEXTAUTH_SECRET"],
+    "langfuse": ["LANGFUSE_DB_PASSWORD", "LANGFUSE_NEXTAUTH_SECRET", "LANGFUSE_SALT"],
     "postgres": ["POSTGRES_ADMIN_PASSWORD"],
     # Both containers refuse to start without these (compose.training.yml, #290).
     "label-studio": ["LABEL_STUDIO_PASSWORD"],
@@ -487,13 +487,17 @@ SECRETS_REQUIRED = {
     "grafana":  ["GF_ADMIN_PASSWORD"],
     # ghcr.io/bmaltais/kohya-ss is a public package — no GHCR auth needed.
     "authentik": ["AUTHENTIK_SECRET_KEY", "AUTHENTIK_REDIS_PASSWORD", "AUTHENTIK_PG_PASSWORD"],
+    # Authentik's cache (compose.auth.yml passes it to --requirepass).
+    "redis":    ["AUTHENTIK_REDIS_PASSWORD"],
     # Authentik (SSO) secrets required by caddy forward-auth.
     "caddy":    ["AUTHENTIK_SECRET_KEY"],
 }
 
-# Batch (run-to-completion) services — restart: no in compose.
-# The post-start liveness check is skipped; they exit immediately by design.
-BATCH_SERVICES = {"axolotl", "unsloth"}
+# Batch (run-to-completion) services: the container exits when its job is done.
+# The post-start liveness check is skipped, and a stopped one is not recreated
+# after a setting changes, so that the log of its last run is kept.
+# Not unsloth: it is `restart: no` too, but it serves Studio until stopped.
+BATCH_SERVICES = {"axolotl"}
 
 # Host directories that must exist before the service can start.
 REQUIRED_HOST_DIRS = {

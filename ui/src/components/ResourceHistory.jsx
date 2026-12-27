@@ -147,13 +147,14 @@ export function ResourceHistory({ range, onRangeChange, vramTotal = 0 }) {
     <div className="rh">
       <div className="rh-toolbar">
         <span className="rh-toolbar-label">Time range</span>
-        <div className="rh-range" role="radiogroup" aria-label="Time range for all history graphs">
+        {/* Toggle buttons, as the log level filter: role="radio" promises arrow keys,
+            and selecting on each arrow press would load every range passed over. */}
+        <div className="rh-range" role="group" aria-label="Time range for all history graphs">
           {RANGES.map((r) => (
             <button
               key={r}
               type="button"
-              role="radio"
-              aria-checked={r === range}
+              aria-pressed={r === range}
               className={`rh-range-btn ${r === range ? 'active' : ''}`}
               onClick={() => onRangeChange(r)}
             >

@@ -187,6 +187,15 @@
   gap: 6px;
 }
 
+.la-bad-key {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  border-left: 2px solid var(--amber);
+  padding-left: 6px;
+}
+
 .la-hosted-note {
   border-left: 2px solid var(--amber);
   padding-left: 6px;

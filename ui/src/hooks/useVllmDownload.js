@@ -13,6 +13,7 @@ export function useVllmDownload(onDone) {
   const [dlError, setDlError]   = useState(null);
   const [stale, setStale]       = useState(false);  // the last status poll failed
   const [starting, setStarting] = useState(false);
+  const [ended, setEnded]       = useState(null);   // the status of a download seen to end here
   const startingRef = useRef(false);  // two clicks in one tick both see the old state
   const statusRef = useRef(null);     // the last status; null until the backend has answered
   const writesRef = useRef(0);        // our own changes: an answer asked for before one is stale
@@ -23,6 +24,8 @@ export function useVllmDownload(onDone) {
 
   const show = (status) => {
     setStale(false);
+    // One that had ended before the page was opened is not news.
+    setEnded(ACTIVE_DL.has(statusRef.current?.status) && !ACTIVE_DL.has(status.status) ? status : null);
     statusRef.current = status;
     setDlStatus(status);
   };
@@ -96,5 +99,5 @@ export function useVllmDownload(onDone) {
 
   const running = ACTIVE_DL.has(dlStatus?.status);
   // `busy`: no other download can be started.
-  return { dlStatus, dlError, stale, start, cancel, running, starting, busy: running || starting };
+  return { dlStatus, dlError, stale, ended, start, cancel, running, starting, busy: running || starting };
 }

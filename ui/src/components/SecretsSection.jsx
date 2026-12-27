@@ -21,6 +21,16 @@ function LastRotated({ secret }) {
   );
 }
 
+// The recovery text of the databases left to recreate, said once: each entry's
+// differs only in the container it names.
+function recoveryText(databases) {
+  const entry = databases.find((d) => d.recovery);
+  if (!entry) return '';
+  if (databases.length === 1) return entry.recovery;
+  return ['docker start ', 'docker logs ', '<hash>_'].reduce((text, before) =>
+    text.replaceAll(`${before}${entry.container}\``, `${before}<container>\``), entry.recovery);
+}
+
 export function SecretsSection({ isAppliance }) {
   const [secrets, setSecrets] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -76,7 +86,8 @@ export function SecretsSection({ isAppliance }) {
     const next = result.recreate_by_hand || [];
     if (next.length > 0) {
       notifyIfGone('A database password was rotated and already works. Not recreated, because they hold a database: '
-        + `${next.map((d) => d.container).join(', ')}. On the host, in the repository directory, back up first (bash scripts/backup.sh volumes), `
+        + `${next.map((d) => d.container).join(', ')}. ${recoveryText(next) && `${recoveryText(next)} `}`
+        + 'On the host, in the repository directory, back up first (bash scripts/backup.sh volumes), '
         + `then run: ${next.map((d) => d.command).join(' ; ')}`, { kind: 'warning' });
     }
     setByHand((prev) => [
@@ -135,9 +146,18 @@ export function SecretsSection({ isAppliance }) {
       const result = await rotateAllSecrets();
       addByHand(result);
       if (result.status !== 'rotated') {
-        const failedKeys = (result.failed || []).map((f) => f.key);
+        const notRotated = result.failed || [];
         const parts = [];
-        if (failedKeys.length) parts.push(`not rotated: ${failedKeys.join(', ')}`);
+        // Why: the outcome can be uncertain, with the password changed after all.
+        // Keys often fail for one reason, so each reason is said once.
+        if (notRotated.length) {
+          const byDetail = new Map();
+          for (const { key, detail } of notRotated) {
+            if (detail) byDetail.set(detail, [...(byDetail.get(detail) || []), key]);
+          }
+          parts.push(`not rotated: ${notRotated.map((f) => f.key).join(', ')}`,
+            ...[...byDetail].map(([detail, keys]) => `${keys.join(', ')}: ${detail}`));
+        }
         const failed = failedServices(result);
         if (failed.length) parts.push(`recreate failed: ${names(failed)}`, ...withDetail(failed));
         parts.push(...heldBack(result));
@@ -184,6 +204,7 @@ export function SecretsSection({ isAppliance }) {
             for a moment):
           </p>
           {byHand.map((d) => <code key={d.container}>{d.command}</code>)}
+          {recoveryText(byHand) && <p>{recoveryText(byHand)}</p>}
         </>)}
       </LiveStatus>
 

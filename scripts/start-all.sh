@@ -202,7 +202,7 @@ while [ "$authentik_waited" -lt "$AUTHENTIK_WAIT_TIMEOUT" ]; do
     if [ "$health" = "healthy" ]; then
         authentik_ready=true
         break
-    elif [ "$health" = "none" ] && curl -sf http://localhost:9080/-/health/ready/ &>/dev/null; then
+    elif [ "$health" = "none" ] && curl -sf --max-time 5 http://localhost:9080/-/health/ready/ &>/dev/null; then
         authentik_ready=true
         break
     fi
@@ -233,7 +233,7 @@ sleep 3
 # 5. Verify Loadout Manager is ready
 log_step "Waiting for Loadout Manager to be ready..."
 for i in {1..30}; do
-    if curl -sf http://localhost:8800/health &>/dev/null; then
+    if curl -sf --max-time 5 http://localhost:8800/health &>/dev/null; then
         log_step "Loadout Manager is ready"
         break
     fi

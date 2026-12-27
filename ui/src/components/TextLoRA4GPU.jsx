@@ -45,7 +45,7 @@ export function TextLoRA4GPU({ values, onChange, onNext, onBack }) {
 
   return (
     <div className="text-lora-gpu">
-      <div className="gpu-header">GPU ASSIGNMENT</div>
+      <h2 className="gpu-header" tabIndex={-1}>GPU ASSIGNMENT</h2>
 
       <div className="gpu-info">
         <div className="info-row">

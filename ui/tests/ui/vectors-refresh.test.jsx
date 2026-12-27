@@ -5,7 +5,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { reply } from '../../tools/mock-api/index.js';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, pageText, renderPage, settle } from './helpers.jsx';
 import { openDialog } from './dialogHelpers.jsx';
 
 const LIST = 'GET /api/vectors/collections';
@@ -72,7 +72,7 @@ describe('Resources > Vectors: Refresh and Retry', () => {
     await settle(api, { held: 1 });
     const refreshing = button(tab(container), 'Refresh vector collections');
     expect(refreshing.textContent).toBe('Refreshing…');
-    expect(refreshing.disabled).toBe(true);
+    expect(buttonState(refreshing)).toBe('busy');
     expect(refreshing.getAttribute('aria-busy')).toBe('true');
     expect(names(container)).toEqual(['docs']);
     expect(pageText(tab(container))).not.toMatch(/Loading collections/);
@@ -80,7 +80,7 @@ describe('Resources > Vectors: Refresh and Retry', () => {
     held.resolve(listOf('docs', 'notes'));
     await settle(api);
     expect(names(container)).toEqual(['docs', 'notes']);
-    expect(button(tab(container), 'Refresh vector collections').disabled).toBe(false);
+    expect(buttonState(button(tab(container), 'Refresh vector collections'))).toBe('ready');
   });
 
   it('shows no Refresh while the tab first loads', async () => {
@@ -120,7 +120,7 @@ describe('Resources > Vectors: Refresh and Retry', () => {
     await settle(api, { held: 1 });
     const retrying = button(tab(container), 'Retry vector collections');
     expect(retrying.textContent).toBe('Retrying…');
-    expect(retrying.disabled).toBe(true);
+    expect(buttonState(retrying)).toBe('busy');
     expect(retrying.getAttribute('aria-busy')).toBe('true');
     held.resolve(listOf('docs'));
     await settle(api);
@@ -184,7 +184,7 @@ describe('Resources > Vectors: a delete and a Refresh', () => {
     slow.resolve(listOf('docs', 'code'));
     await settle(api);
     expect(names(container)).toEqual(['code']);
-    expect(button(tab(container), 'Refresh vector collections').disabled).toBe(false);
+    expect(buttonState(button(tab(container), 'Refresh vector collections'))).toBe('ready');
   });
 
   it('a slow Refresh that fails after a delete has reloaded does not replace the list with its failure', async () => {

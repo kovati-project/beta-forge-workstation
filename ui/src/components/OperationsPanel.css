@@ -524,7 +524,9 @@
   background: var(--amber-a04);
 }
 
-:where(.ops-container) .table-row.error {
+:where(.ops-container) .table-row.error,
+:where(.ops-container) .table-row.critical,
+:where(.ops-container) .table-row.fatal {
   background: var(--red-a04);
 }
 
@@ -547,7 +549,9 @@
   color: var(--amber);
 }
 
-:where(.ops-container) .table-row.error .col-level {
+:where(.ops-container) .table-row.error .col-level,
+:where(.ops-container) .table-row.critical .col-level,
+:where(.ops-container) .table-row.fatal .col-level {
   color: var(--red);
 }
 

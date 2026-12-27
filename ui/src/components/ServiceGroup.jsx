@@ -24,10 +24,13 @@ export function ServiceGroup({ group, onToggleService, onRestartService }) {
   return (
     <div className="service-group">
       <button
+        type="button"
         className="service-group-header"
         onClick={() => setExpanded(!expanded)}
+        aria-expanded={expanded}
       >
-        <span className="group-arrow">{expanded ? '▾' : '▸'}</span>
+        {/* aria-expanded says it; read out, the triangle would only repeat it. */}
+        <span className="group-arrow" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
         <span className="group-name">{group.name}</span>
         {state.servicesLoaded && <span className="group-count">({groupServices.length} services)</span>}
       </button>

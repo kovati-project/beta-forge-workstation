@@ -642,7 +642,7 @@ def lm(main_module, monkeypatch, tmp_path):
     main.assistant_api.clear_proposals()
     monkeypatch.setattr(main, "schedule", [])
     main.state.update(active_profile=None, switching=False, rotating=False,
-                      last_switched=None, last_stopped=None, running_services=[], last_error=None, phase=None,
+                      last_switched=None, last_stopped=None, running_services=[], last_error=None, last_error_at=None, phase=None,
                       skipped_services=[])
     main._maintenance.clear()
     main._ws_clients.clear()
@@ -678,7 +678,7 @@ def lm(main_module, monkeypatch, tmp_path):
     main._maintenance.clear()
     NVML.reset()
     main.state.update(active_profile=None, switching=False,
-                      last_switched=None, last_stopped=None, running_services=[], last_error=None, phase=None)
+                      last_switched=None, last_stopped=None, running_services=[], last_error=None, last_error_at=None, phase=None)
 
 
 # ── api/* router harness ─────────────────────────────────────────────────────
@@ -691,6 +691,12 @@ class FakeProc:
         self._lines = [l if isinstance(l, bytes) else l.encode() for l in lines]
         self.returncode = None
         self.stdout = self
+        self._unread = b"".join(line + b"\n" for line in self._lines)
+
+    async def read(self, n=-1):
+        end = len(self._unread) if n < 0 else n
+        chunk, self._unread = self._unread[:end], self._unread[end:]
+        return chunk
 
     def __aiter__(self):
         return self._iter()

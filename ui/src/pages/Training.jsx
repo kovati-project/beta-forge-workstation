@@ -10,11 +10,17 @@ export function Training() {
   const [mode, setMode] = useState(null); // 'text' | 'image' | null
   const [isLive, setIsLive] = useState(false);
   const [currentConfig, setCurrentConfig] = useState(null);
+  const [leftMode, setLeftMode] = useState(null); // the wizard gone back from
   // No status poll: /api/training/status reports container states, not jobs, so
   // there is nothing to resume a live view from.
 
   const handleModeSelect = (selectedMode) => {
     setMode(selectedMode);
+  };
+
+  const handleBack = () => {
+    setLeftMode(mode);
+    setMode(null);
   };
 
   // Only a job the backend confirmed (config.job, the start response) opens the
@@ -28,6 +34,7 @@ export function Training() {
   const handleStopTraining = () => {
     setIsLive(false);
     setMode(null);
+    setLeftMode(null);
     setCurrentConfig(null);
   };
 
@@ -41,16 +48,16 @@ export function Training() {
           onStop={handleStopTraining}
         />
       ) : mode === null ? (
-        <TrainingModeSelector onSelect={handleModeSelect} />
+        <TrainingModeSelector onSelect={handleModeSelect} focusMode={leftMode} />
       ) : mode === 'text' ? (
         <TextLoRAWorkflow
           onSuccess={handleWorkflowSuccess}
-          onBack={() => setMode(null)}
+          onBack={handleBack}
         />
       ) : (
         <ImageLoRAWorkflow
           onSuccess={handleWorkflowSuccess}
-          onBack={() => setMode(null)}
+          onBack={handleBack}
         />
       )}
     </div>

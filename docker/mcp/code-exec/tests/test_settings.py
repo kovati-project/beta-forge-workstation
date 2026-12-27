@@ -63,3 +63,35 @@ def test_a_valid_value_is_used(name):
     maximum = SETTINGS[name][2]
     assert _import_with(name, "1")[0] == 1
     assert _import_with(name, str(maximum))[0] == maximum
+
+
+LIST = """
+import asyncio, json, sys
+sys.path[:0] = sys.argv[1:]
+import server
+tool, = asyncio.run(server.mcp.list_tools())
+
+class Recorder:
+    async def run(self, code, timeout):
+        return {"ran_with": timeout}
+
+server.launcher = Recorder()
+print(json.dumps([tool.description, tool.inputSchema["properties"]["timeout_seconds"]["default"],
+                  asyncio.run(server.run_python("pass"))]))
+"""
+
+
+@pytest.mark.parametrize("maximum, default", [(None, 10), (600, 10), (5, 5)])
+def test_the_listed_tool_names_the_limit_in_force(maximum, default):
+    env = {k: v for k, v in os.environ.items() if k not in SETTINGS}
+    if maximum:
+        env["CODE_EXEC_MAX_TIMEOUT"] = str(maximum)
+    done = subprocess.run(
+        [sys.executable, "-c", LIST, str(HERE.parent), str(HERE.parents[1] / "common")],
+        env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    description, schema_default, result = json.loads(done.stdout)
+    assert f"wall-clock limit, 1-{maximum or 30} seconds (default {default})" in description
+    assert "timeout_limit_seconds" in description
+    # a call without a timeout gets that default, and no note that it was cut
+    assert schema_default == default and result == {"ran_with": default}

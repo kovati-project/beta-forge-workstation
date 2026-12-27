@@ -24,3 +24,27 @@ export function sttState(status) {
   }
   return { state: 'offline', label: 'Offline', reason: '' };
 }
+
+// What to say when recording could not start or failed, from a voiceAPI
+// recording error (its `stage`, and the DOMException name of getUserMedia).
+export function micErrorText(err) {
+  const message = err?.message || 'unknown error';
+  if (err?.stage === 'insecure') {
+    return 'The browser offers the microphone only on a secure page: open the dashboard over HTTPS or on localhost.';
+  }
+  if (err?.stage === 'microphone') {
+    switch (err.name) {
+      case 'NotAllowedError':
+      case 'SecurityError':
+        return 'Microphone access was denied. Allow the microphone for this site in the browser and try again.';
+      case 'NotFoundError':
+      case 'OverconstrainedError':
+        return 'No microphone was found. Connect one and try again.';
+      case 'NotReadableError':
+        return 'The microphone could not be opened: another application may be using it. Close that application and try again.';
+      default:
+        return `The microphone could not be opened: ${message}`;
+    }
+  }
+  return `Recording failed: ${message}`;
+}

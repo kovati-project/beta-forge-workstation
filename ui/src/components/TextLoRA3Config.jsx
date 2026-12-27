@@ -26,7 +26,7 @@ export function TextLoRA3Config({ values, onChange, onNext, onBack }) {
 
   return (
     <div className="text-lora-config">
-      <div className="config-header">LoRA CONFIG</div>
+      <h2 className="config-header" tabIndex={-1}>LoRA CONFIG</h2>
 
       <div className="config-grid">
         {SLIDERS.map(({ key, label, min, max, step }) => (

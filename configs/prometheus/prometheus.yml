@@ -28,7 +28,7 @@ alerting:
 # ai-workstation for the Alertmanager webhook, so it is scraped the same way.
 #
 # Every job here serves real Prometheus exposition format (TASK-060 / #28).
-# Services whose stock image has no /metrics (ollama, comfyui, open-webui) are
+# Services whose stock image has no /metrics (comfyui, open-webui) are
 # deliberately NOT scraped; see the note at the end of scrape_configs.
 #
 # Profile-gated targets
@@ -215,7 +215,7 @@ scrape_configs:
   # Not scraped: comfyui, open-webui. Their stock images serve no
   # Prometheus endpoint (/metrics is a 404 or the web UI's HTML; Open WebUI's
   # telemetry is OTLP push), so a job for them could never be UP and only kept
-  # ServiceDown firing. Container liveness and resource use for all three are
+  # ServiceDown firing. Container liveness and resource use for both are
   # already covered by cadvisor (docker-containers job, `name` label). Add a
   # job back only together with an exporter that serves real metrics; if the
   # service is profile-gated, give it the profile_gated/service labels above.

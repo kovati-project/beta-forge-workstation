@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DotStatus } from './DotStatus';
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
@@ -34,15 +34,22 @@ const OPENAI_ENDPOINTS = [
 export function OpenAIEndpointsSection() {
   // The app's /api/services poll, not a request of this panel's own (#287).
   const { services, loading, error, staleReason, refresh, refreshing } = useSharedServices();
+  // { url } of the copy marked as done: a new object for each copy, so each one
+  // gets its own two seconds.
   const [copied, setCopied] = useState(null);
   const { notify } = useDialogs();
+
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = setTimeout(() => setCopied(null), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
 
   const getURL = (endpoint) => `http://localhost:${endpoint.port}${endpoint.path}`;
 
   const handleCopy = async (url) => {
     if (await copyText(url)) {
-      setCopied(url);
-      setTimeout(() => setCopied(null), 2000);
+      setCopied({ url });
     } else {
       notify(`Could not copy ${url}. Select it in the table and copy it by hand.`, { kind: 'error' });
     }
@@ -58,7 +65,7 @@ export function OpenAIEndpointsSection() {
           title="Copy URL"
           aria-label="Copy LAN base URL"
         >
-          {copied === LAN_BASE_URL ? '✓ copied' : '📋'}
+          {copied?.url === LAN_BASE_URL ? '✓ copied' : '📋'}
         </button>
         <br />
         API key: <code>LLM_PROXY_LAN_API_KEY</code> from <code>docker/.env</code>. Model:{' '}
@@ -112,7 +119,7 @@ export function OpenAIEndpointsSection() {
                       title="Copy URL"
                       aria-label={`Copy ${endpoint.name} URL`}
                     >
-                      {copied === url ? '✓ copied' : '📋'}
+                      {copied?.url === url ? '✓ copied' : '📋'}
                     </button>
                   </td>
                 </tr>

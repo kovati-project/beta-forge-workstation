@@ -41,6 +41,12 @@ of the OpenAI-compatible provider, and `LOADOUT_ASSISTANT_CONFIG_PATH` the file
   was saved for: changing the provider, base URL, Bedrock region or Bedrock
   authentication removes it, so a key is never sent somewhere you did not enter
   it for.
+* A key goes into an HTTP header, so **Save**, **Create** and **Test** refuse
+  (422) one with a character outside plain ASCII, such as an accented letter or a
+  curly quote. A stored key that cannot be sent is left out: the API says
+  `api_key_set: false` and `api_key_unusable: true`, and the config's form offers
+  **Remove stored key**. Entering a new key and saving replaces it. It stays in
+  the file until then, also when the provider or the URL is changed.
 * Test saves nothing. It tries what **Create** or **Save** would store: a new
   config uses only the key typed in the form, never another config's, and a saved
   one with the key field empty uses its own stored key, unless its endpoint was
