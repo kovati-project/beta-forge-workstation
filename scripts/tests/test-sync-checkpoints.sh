@@ -1,0 +1,628 @@
+#!/usr/bin/env bash
+# Test harness for scripts/sync-checkpoints.sh. Runs a copy of the real script, with
+# /data pointed into a temp directory, against a stub `mc` that keeps the "bucket" in a
+# directory and a stub `date`. The script's PATH holds only the stubs and a few named
+# tools. No MinIO, no network, no /data. What it can NOT prove: that the real mc lists,
+# mirrors and removes the way the stub does.
+#
+# Usage: bash scripts/tests/test-sync-checkpoints.sh [-h|--help]   (exit 0 = all passed)
+
+set -uo pipefail
+
+case "${1-}" in
+    -h|--help) echo "Usage: bash scripts/tests/test-sync-checkpoints.sh   (no options; exit 0 = all passed)"; exit 0 ;;
+    "") ;;
+    *) echo "ERROR: unknown argument: $1" >&2; exit 2 ;;
+esac
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+WORK="$(mktemp -d)" || exit 1
+trap 'chmod -R u+rwx "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
+
+PASSES=0
+FAILS=0
+pass() { PASSES=$((PASSES + 1)); echo "  ok   $1"; }
+fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; sed 's/^/       | /' <<<"${OUT:-}" | tail -14; }
+check() { # check <description> <command...>
+    local desc=$1
+    shift
+    if "$@"; then pass "$desc"; else fail "$desc"; fi
+}
+
+STUB="$WORK/bin"
+TOOLS="$WORK/tools"
+NOFLOCK="$WORK/tools-without-flock"
+REPO="$WORK/repo"
+DATA="$WORK/data"
+STORE="$WORK/store"
+LOG="$WORK/calls"
+ALL_CALLS="$WORK/all-calls"
+mkdir -p "$STUB" "$TOOLS" "$NOFLOCK" "$REPO/scripts" "$REPO/docker" "$WORK/tmp" \
+    "$WORK/home/.mc" "$WORK/nohome"
+echo '{}' > "$WORK/home/.mc/config.json"
+: > "$ALL_CALLS"
+cp -R "$ROOT/scripts/lib" "$REPO/scripts/"
+sed "s|/data/|$DATA/|g" "$ROOT/scripts/sync-checkpoints.sh" > "$REPO/scripts/sync-checkpoints.sh"
+
+for tool in bash env cat sed awk grep dirname basename readlink ls rm mktemp python3 flock printenv timeout; do
+    # the system's own first: under `env -i` a toolcache python may not start
+    path=$(PATH="/usr/bin:/bin:$PATH"; type -P "$tool") || { echo "ABORT: $tool not found" >&2; exit 1; }
+    ln -s "$path" "$TOOLS/$tool"
+    [ "$tool" = flock ] || ln -s "$path" "$NOFLOCK/$tool"
+done
+
+# mc stub. Objects are files under $STUB_STORE; an empty directory is no folder, as
+# in S3. Knobs (env), each a source prefix such as "unsloth" unless said otherwise:
+#   STUB_MIRROR_FAIL     uploads one file, then exits 1
+#   STUB_MIRROR_SHORT    leaves one file out and still exits 0
+#   STUB_MIRROR_CUT      uploads one file one byte short and exits 0
+#   STUB_MIRROR_GROW     a new local file appears during the upload
+#   STUB_PIPE_FAIL       the completion mark cannot be written
+#   STUB_LS_FAIL         the ls of the new folder fails
+#   STUB_PLAN_LS         of the ls of a whole source: "fail", "error" (an error answer
+#                        with exit 0), "junk" (not JSON) or "empty"; from the
+#                        STUB_PLAN_LS_FROM-th such ls of a source on (default 1)
+#   STUB_RM_FAIL         rm of a path that ends in this text fails
+#   STUB_RM_KILL         rm of a path that ends in this text removes one file, then
+#                        sends SIGTERM to the script
+#   STUB_ALIAS_RC        exit status of `alias ls`
+cat > "$STUB/mc" <<'EOF'
+#!/usr/bin/env python3
+import json, os, re, shutil, signal, sys
+
+args = sys.argv[1:]
+with open(os.environ["STUB_LOG"], "a") as log:
+    log.write("mc " + " ".join(args) + "\n")
+store = os.environ["STUB_STORE"]
+words = [a for a in args if not a.startswith("--")]
+command = words[0]
+knob = os.environ.get
+
+
+def path_of(url):
+    return os.path.join(store, url.rstrip("/"))
+
+
+def prefix_of(url):
+    return url.split("/")[2]
+
+
+def files_under(root):
+    for base, _, names in os.walk(root):
+        for name in names:
+            full = os.path.join(base, name)
+            yield os.path.relpath(full, root), full
+
+
+if command == "alias":
+    if words[1] == "ls":
+        sys.exit(int(knob("STUB_ALIAS_RC", "0")))
+    sys.stdin.read()
+    sys.exit(0)
+if command == "mirror":
+    source, dest = words[1], words[2]
+    prefix = prefix_of(dest)
+    found = sorted((name, full) for name, full in files_under(source) if os.path.isfile(full))
+    if knob("STUB_MIRROR_SHORT") == prefix:
+        found = found[1:]
+    for number, (name, full) in enumerate(found):
+        target = os.path.join(path_of(dest), name)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(full, target)
+        if knob("STUB_MIRROR_CUT") == prefix and number == 0:
+            os.truncate(target, os.path.getsize(target) - 1)
+        if knob("STUB_MIRROR_FAIL") == prefix:
+            sys.exit("mc: <ERROR> Failed to copy")
+    if knob("STUB_MIRROR_GROW") == prefix:
+        with open(os.path.join(source, "written-during-upload"), "w") as handle:
+            handle.write("new")
+elif command == "pipe":
+    if knob("STUB_PIPE_FAIL") == prefix_of(words[1]):
+        sys.exit("mc: <ERROR> Unable to write")
+    data = sys.stdin.buffer.read()
+    with open(path_of(words[1]), "wb") as handle:
+        handle.write(data)
+elif command == "ls" and "--recursive" in args:
+    url = words[1]
+    how = None
+    if re.search(r"[0-9]{8}-[0-9]{6}/$", url):
+        if knob("STUB_LS_FAIL") == prefix_of(url):
+            how = "fail"
+    else:
+        with open(os.environ["STUB_LOG"]) as log:
+            seen = log.read().splitlines().count("mc " + " ".join(args))
+        if seen >= int(knob("STUB_PLAN_LS_FROM", "1")):
+            how = knob("STUB_PLAN_LS")
+    if how == "junk":
+        print("mc: something that is not JSON")
+    elif how in ("fail", "error"):
+        print(json.dumps({"status": "error", "error": {"message": "Access Denied."}}))
+        sys.exit(0 if how == "error" else 1)
+    elif how != "empty":
+        for name, full in sorted(files_under(path_of(url))):
+            print(json.dumps({"status": "success", "type": "file", "key": name,
+                              "size": os.path.getsize(full)}))
+elif command == "rm":
+    url = words[1]
+    if knob("STUB_RM_FAIL") and url.endswith(knob("STUB_RM_FAIL")):
+        sys.exit("mc: <ERROR> Failed to remove")
+    if knob("STUB_RM_KILL") and url.endswith(knob("STUB_RM_KILL")):
+        os.remove(sorted(files_under(path_of(url)))[0][1])
+        os.kill(os.getppid(), signal.SIGTERM)
+        sys.exit(1)
+    if "--recursive" in args:
+        shutil.rmtree(path_of(url))
+    else:
+        os.remove(path_of(url))
+else:
+    sys.exit("stub mc: unhandled: " + " ".join(args))
+EOF
+
+REAL_DATE="$(type -P date)"
+cat > "$STUB/date" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-} \${2:-}" = "-u +%Y%m%d-%H%M%S" ]; then echo "\${STUB_NOW:?}"
+elif [ "\${1:-}" = "+%Y%m%d-%H%M%S" ]; then echo 19990101-000000   # local time: not wanted
+else exec "$REAL_DATE" "\$@"; fi
+EOF
+
+# Commands the script must never run: each call is recorded and fails
+TRAPPED="sudo docker curl wget gpg apt apt-get systemctl ssh"
+for c in $TRAPPED; do
+    printf '#!/usr/bin/env bash\necho "TRAPPED %s $*" >> "$STUB_LOG"\nexit 97\n' "$c" > "$STUB/$c"
+done
+chmod +x "$STUB"/*
+
+# A stub that is not executable would fall through to the real command
+for c in mc date $TRAPPED; do
+    for tools in "$TOOLS" "$NOFLOCK"; do
+        found=$(env -i PATH="$STUB:$tools" "$TOOLS/bash" -c 'command -v "$1"' _ "$c")
+        [ "$found" = "$STUB/$c" ] && [ -x "$STUB/$c" ] \
+            || { echo "ABORT: $c resolves to '$found', not to the stub" >&2; exit 1; }
+    done
+done
+
+SOURCES="axolotl loras unsloth kohya-outputs"
+NOW=20260601-120000
+BUCKET="$STORE/local/models"
+RUN_HOME="$WORK/home"
+RUN_TOOLS="$TOOLS"
+
+# new_case: two files in each of the four sources and an empty bucket
+new_case() {
+    chmod -R u+rwx "$DATA" 2>/dev/null
+    rm -rf "$DATA" "$STORE"
+    local d
+    for d in checkpoints/axolotl checkpoints/unsloth checkpoints/kohya models/comfyui/loras; do
+        mkdir -p "$DATA/$d/run/checkpoint-1"
+        printf 'weights of %s\n' "$d" > "$DATA/$d/run/checkpoint-1/model.safetensors"
+        printf '{}\n' > "$DATA/$d/run/config.json"
+    done
+    mkdir -p "$BUCKET"
+    rm -f "$REPO/docker/.env"
+    printf 'MINIO_ROOT_PASSWORD=fake-test-value\n' > "$REPO/docker/.env"
+}
+setting() { printf 'SYNC_CHECKPOINTS_KEEP=%s\n' "$1" >> "$REPO/docker/.env"; }
+
+# seed <prefix> <stamp> [unmarked]: a copy made earlier, one small file
+seed() {
+    mkdir -p "$BUCKET/$1/$2"
+    echo old > "$BUCKET/$1/$2/model.safetensors"
+    [ "${3:-}" = unmarked ] || echo ok > "$BUCKET/$1/$2.complete"
+}
+seed_all() { local p; for p in $SOURCES; do seed "$p" "$@"; done; }
+# full <prefix> <stamp> <files> [bytes each] [unmarked]: a copy of a given size
+full() {
+    local i
+    mkdir -p "$BUCKET/$1/$2"
+    for ((i = 0; i < $3; i++)); do head -c "${4:-1}" /dev/zero > "$BUCKET/$1/$2/file$i"; done
+    [ "${5:-}" = unmarked ] || echo ok > "$BUCKET/$1/$2.complete"
+}
+three_old() { new_case; seed_all 20260101-000000; seed_all 20260201-000000; seed_all 20260301-000000; }
+
+# copies <prefix> / marks <prefix>: what the bucket holds, oldest first, on one line
+copies() { find "$BUCKET/$1" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort | tr '\n' ' ' | sed 's/ $//'; }
+marks() { find "$BUCKET/$1" -mindepth 1 -maxdepth 1 -name '*.complete' -printf '%f\n' 2>/dev/null | sed 's/\.complete$//' | sort | tr '\n' ' ' | sed 's/ $//'; }
+has_copies() { # <prefix> <stamps...>
+    local p=$1
+    shift
+    [ "$(copies "$p")" = "$*" ] || { echo "       $p holds: $(copies "$p")"; return 1; }
+}
+all_have() { local p; for p in $SOURCES; do has_copies "$p" "$@" || return 1; done; }
+snapshot() { (cd "$STORE" && find . -type f -printf '%p %s\n' | sort); }
+
+# run [VAR=value...] -- [script args...]: sets RC and OUT
+run() {
+    local vars=()
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do vars+=("$1"); shift; done
+    [ $# -eq 0 ] || shift
+    : > "$LOG"
+    OUT=$(env -i PATH="$STUB:$RUN_TOOLS" HOME="$RUN_HOME" TMPDIR="$WORK/tmp" LC_ALL=C \
+        STUB_LOG="$LOG" STUB_STORE="$STORE" STUB_NOW="$NOW" ${vars[@]+"${vars[@]}"} \
+        timeout 60 bash "$REPO/scripts/sync-checkpoints.sh" "$@" 2>&1)
+    RC=$?
+    cat "$LOG" >> "$ALL_CALLS"
+}
+says() { grep -qF -- "$1" <<<"$OUT"; }
+called() { grep -q -- "$1" "$LOG"; }
+no_rm() { ! called '^mc rm'; }
+ok_and_no_rm() { [ "$RC" -eq 0 ] && no_rm; }
+
+echo "arguments"
+new_case
+for a in --help -h "--dry-run --help"; do
+    # shellcheck disable=SC2086  # the words of $a are the arguments
+    run -- $a
+    check "$a: the usage, exit 0, mc not called" eval '[ "$RC" -eq 0 ] && says "Usage:" && [ ! -s "$LOG" ]'
+done
+run -- --help
+check "--help states the archive consequence" says "deleted locally is eventually deleted in MinIO"
+check "--help gives the way out of a full MinIO" says "--keep 1 --prune-only"
+for a in "--keep" "--keep abc" "--keep -1" "--keep=" "--keep 1234567" "--nope" "one two" \
+    "--prune-only" "--prune-unmarked" "--prune-only --keep 0" "--prune-unmarked --keep 0"; do
+    # shellcheck disable=SC2086
+    run -- $a
+    check "$a: exit 2, mc not called" eval '[ "$RC" -eq 2 ] && says "ERROR:" && [ ! -s "$LOG" ]'
+done
+
+echo "a first run"
+new_case
+run -- some-profile
+check "exits 0" [ "$RC" -eq 0 ]
+check "says the profile is ignored" says "'some-profile' is ignored"
+check "one copy of every source, named by the UTC time" all_have "$NOW"
+check "each copy is marked" [ "$(marks axolotl) $(marks loras) $(marks unsloth) $(marks kohya-outputs)" = "$NOW $NOW $NOW $NOW" ]
+check "nothing is removed" no_rm
+
+echo "retention is off by default"
+new_case
+for s in 20260101-000000 20260201-000000 20260301-000000 20260401-000000; do seed_all "$s"; done
+seed_all 20251201-000000 unmarked
+run --
+check "exits 0, removes nothing" ok_and_no_rm
+check "every copy is there" all_have 20251201-000000 20260101-000000 20260201-000000 20260301-000000 20260401-000000 "$NOW"
+check "says retention is off" says "Retention is off"
+check "names the unmarked folder" says "left alone (no .complete mark): local/models/loras/20251201-000000/"
+
+echo "--keep 3: the newest 3 marked copies; unmarked ones are left alone"
+new_case
+for s in 20260101-000000 20260201-000000 20260301-000000 20260401-000000; do seed_all "$s"; done
+seed_all 20251201-000000 unmarked
+seed axolotl manual-backup unmarked
+echo note > "$BUCKET/axolotl/readme.txt"
+run -- --keep 3
+check "exits 0" [ "$RC" -eq 0 ]
+check "keeps this run, the two newest older ones and the unmarked one" \
+    has_copies loras 20251201-000000 20260301-000000 20260401-000000 "$NOW"
+check "in every source" eval 'for p in unsloth kohya-outputs; do has_copies $p 20251201-000000 20260301-000000 20260401-000000 "$NOW" || exit 1; done'
+check "the marks of the deleted copies go too" [ "$(marks loras)" = "20260301-000000 20260401-000000 $NOW" ]
+check "a folder that is not a timestamp stays" [ -d "$BUCKET/axolotl/manual-backup" ]
+check "a file that is not a mark stays" [ -f "$BUCKET/axolotl/readme.txt" ]
+check "says what it deleted" says "deleted local/models/loras/20260101-000000/ (marked)"
+check "names the unmarked folder" says "left alone (no .complete mark): local/models/unsloth/20251201-000000/"
+check "the mark is removed before its folder" eval '[ "$(grep -n "^mc rm .*loras/20260101-000000.complete" "$LOG" | cut -d: -f1)" -lt "$(grep -n "^mc rm .*loras/20260101-000000/" "$LOG" | cut -d: -f1)" ]'
+
+echo "--prune-unmarked"
+new_case
+for s in 20260101-000000 20260201-000000; do seed_all "$s"; done
+seed_all 20251201-000000 unmarked
+run -- --keep 2 --prune-unmarked
+check "exits 0" [ "$RC" -eq 0 ]
+check "the unmarked folder older than the kept copies goes" all_have 20260201-000000 "$NOW"
+check "says it was unmarked" says "deleted local/models/loras/20251201-000000/ (unmarked)"
+
+echo "fewer marked copies than N: nothing is deleted"
+new_case
+seed_all 20250101-000000 unmarked
+seed_all 20250201-000000 unmarked
+seed_all 20260401-000000
+run -- --keep 3 --prune-unmarked
+check "exits 0, removes nothing" ok_and_no_rm
+check "all copies are there" has_copies loras 20250101-000000 20250201-000000 20260401-000000 "$NOW"
+NOW=20260602-120000 run -- --keep 3 --prune-unmarked
+check "the third marked copy lets the unmarked ones go" all_have 20260401-000000 20260601-120000 20260602-120000
+
+echo "copies of failed runs do not push good ones out"
+new_case
+seed_all 20260101-000000
+seed_all 20260201-000000
+seed_all 20260301-000000
+seed_all 20260401-000000 unmarked   # interrupted
+seed_all 20260501-000000 unmarked
+run -- --keep 3
+check "exits 0" [ "$RC" -eq 0 ]
+check "3 marked copies stay, the unmarked ones too" \
+    has_copies loras 20260201-000000 20260301-000000 20260401-000000 20260501-000000 "$NOW"
+
+echo "a mark without a folder is not a copy"
+new_case
+seed loras 20260101-000000
+seed loras 20260201-000000
+echo ok > "$BUCKET/loras/20260301-000000.complete"
+echo ok > "$BUCKET/loras/20260401-000000.complete"
+run -- --keep 3
+check "both real copies stay" has_copies loras 20260101-000000 20260201-000000 "$NOW"
+
+echo "--keep 1 and --keep 0"
+three_old
+run -- --keep 1
+check "--keep 1: only the copy of this run stays" all_have "$NOW"
+three_old
+run -- --keep=0
+check "--keep=0: exits 0, removes nothing" ok_and_no_rm
+
+echo "the copy of this run stays even when older copies carry later dates"
+new_case
+seed_all 20270101-000000
+seed_all 20270201-000000
+run -- --keep 1
+check "exits 0" [ "$RC" -eq 0 ]
+check "this run's copy is not deleted" all_have "$NOW" 20270101-000000 20270201-000000
+
+echo "where N comes from"
+three_old
+setting 1
+run --
+check "docker/.env" all_have "$NOW"
+three_old
+setting 1
+run SYNC_CHECKPOINTS_KEEP=2 --
+check "the environment wins over docker/.env" all_have 20260301-000000 "$NOW"
+three_old
+setting 1
+run SYNC_CHECKPOINTS_KEEP=0 --
+check "0 in the environment wins over 1 in docker/.env" ok_and_no_rm
+three_old
+run SYNC_CHECKPOINTS_KEEP=1 -- --keep 3
+check "--keep wins over the environment" all_have 20260201-000000 20260301-000000 "$NOW"
+three_old
+setting 0
+run --
+check "0 in docker/.env keeps everything" ok_and_no_rm
+three_old
+run SYNC_CHECKPOINTS_KEEP=08 --
+check "08 is eight" ok_and_no_rm
+three_old
+setting three
+run --
+check "a bad value: exit 2 before anything" eval '[ "$RC" -eq 2 ] && says "SYNC_CHECKPOINTS_KEEP" && [ ! -s "$LOG" ]'
+
+echo "no readable setting: keep everything"
+three_old
+rm "$REPO/docker/.env"
+run --
+check "no docker/.env: exits 0, removes nothing" ok_and_no_rm
+check "no docker/.env: every copy is there" all_have 20260101-000000 20260201-000000 20260301-000000 "$NOW"
+if [ "$(id -u)" -ne 0 ]; then
+    three_old
+    setting 1
+    chmod 000 "$REPO/docker/.env"
+    run --
+    check "unreadable docker/.env: exits 0, removes nothing" ok_and_no_rm
+    check "unreadable docker/.env: warns" says "cannot read"
+    check "unreadable docker/.env: every copy is there" all_have 20260101-000000 20260201-000000 20260301-000000 "$NOW"
+    chmod 600 "$REPO/docker/.env"
+fi
+
+echo "a source with links to directories is not pruned"
+for target in inside outside; do
+    three_old
+    if [ "$target" = inside ]; then
+        ln -s run "$DATA/checkpoints/axolotl/latest"
+    else
+        mkdir -p "$WORK/elsewhere-run" && echo x > "$WORK/elsewhere-run/weights"
+        ln -s "$WORK/elsewhere-run" "$DATA/checkpoints/axolotl/latest"
+    fi
+    run -- --dry-run --keep 1
+    check "$target: the dry run says so" says "NOT MARKED, pruning skipped for local/models/axolotl/"
+    check "$target: ...and names no deletion there" eval '! says "would delete local/models/axolotl/"'
+    run -- --keep 1
+    check "$target: exits 0" [ "$RC" -eq 0 ]
+    check "$target: says why" says "link(s) to directories (e.g. 'latest')"
+    check "$target: every axolotl copy is there" has_copies axolotl 20260101-000000 20260201-000000 20260301-000000 "$NOW"
+    check "$target: the new copy is not marked" [ "$(marks axolotl)" = "20260101-000000 20260201-000000 20260301-000000" ]
+    check "$target: the other sources are pruned" has_copies loras "$NOW"
+done
+
+echo "a source that shrank does not push out fuller copies"
+new_case   # this run has 2 files of each source
+full unsloth 20260101-000000 5
+seed unsloth 20260201-000000
+seed unsloth 20260301-000000
+seed loras 20260101-000000
+run -- --keep 1
+check "exits 0" [ "$RC" -eq 0 ]
+check "says why, and the way on" says "less than half of local/models/unsloth/20260101-000000/ (5 files, 5 bytes). If the smaller set is right: mc rm local/models/unsloth/20260101-000000.complete"
+check "nothing of that source is deleted" has_copies unsloth 20260101-000000 20260201-000000 20260301-000000 "$NOW"
+check "the new copy is not marked" [ "$(marks unsloth)" = "20260101-000000 20260201-000000 20260301-000000" ]
+check "the other sources are pruned" has_copies loras "$NOW"
+NOW=20260602-120000 run -- --keep 1
+check "not on the next run either" has_copies unsloth 20260101-000000 20260201-000000 20260301-000000 20260601-120000 20260602-120000
+rm "$BUCKET/unsloth/20260101-000000.complete"
+NOW=20260603-120000 run -- --keep 1
+check "the mark removed by hand: pruning goes on, the folder stays" \
+    has_copies unsloth 20260101-000000 20260601-120000 20260602-120000 20260603-120000
+new_case
+full loras 20260101-000000 1 100000
+run -- --keep 1
+check "far fewer bytes: nothing deleted" has_copies loras 20260101-000000 "$NOW"
+new_case
+full loras 20260101-000000 4
+run -- --keep 1
+check "exactly half the files is not \"less than half\"" has_copies loras "$NOW"
+new_case
+full loras 20260101-000000 5 1 unmarked
+seed loras 20260201-000000
+run -- --keep 1 --prune-unmarked
+check "--prune-unmarked does not delete a much fuller folder" has_copies loras 20260101-000000 20260201-000000 "$NOW"
+check "...and says so" says "PRUNING SKIPPED for local/models/loras/: local/models/loras/20260101-000000/"
+
+# unsloth is the third source: two copies are uploaded and checked before it
+for knob in STUB_MIRROR_FAIL STUB_MIRROR_SHORT STUB_MIRROR_CUT STUB_PIPE_FAIL STUB_LS_FAIL; do
+    echo "upload not complete ($knob)"
+    three_old
+    run "$knob=unsloth" -- --keep 1
+    check "exits 1" [ "$RC" -eq 1 ]
+    check "says nothing was deleted" says "Nothing was deleted"
+    check "removes nothing, of the earlier sources either" no_rm
+    check "the bad copy is not marked" eval '[[ " $(marks unsloth) " != *" $NOW "* ]]'
+    check "the old copies are there" has_copies loras 20260101-000000 20260201-000000 20260301-000000 "$NOW"
+done
+
+echo "files that appear during the upload"
+three_old
+run STUB_MIRROR_GROW=unsloth -- --keep 1
+check "do not fail the check" eval '[ "$RC" -eq 0 ] && has_copies unsloth "$NOW"'
+
+echo "links to files"
+three_old
+ln -s run/config.json "$DATA/checkpoints/axolotl/latest.json"
+ln -s nowhere "$DATA/checkpoints/axolotl/broken"
+run -- --keep 1
+check "are followed and checked; broken ones are skipped" eval '[ "$RC" -eq 0 ] && has_copies axolotl "$NOW"'
+check "the linked file was uploaded" [ -f "$BUCKET/axolotl/$NOW/latest.json" ]
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "a directory that cannot be read"
+    three_old
+    mkdir -p "$DATA/checkpoints/unsloth/locked"
+    echo x > "$DATA/checkpoints/unsloth/locked/file"
+    chmod 000 "$DATA/checkpoints/unsloth/locked"
+    run -- --keep 1
+    check "exits 1" [ "$RC" -eq 1 ]
+    check "says so" says "cannot read everything"
+    check "removes nothing" no_rm
+    chmod 700 "$DATA/checkpoints/unsloth/locked"
+fi
+
+echo "sources with nothing to upload"
+three_old
+rm -rf "$DATA/checkpoints/axolotl" "$DATA/checkpoints/unsloth/run"
+find "$DATA/checkpoints/kohya" -type f -delete
+run -- --keep 1
+check "exits 0" [ "$RC" -eq 0 ]
+for p in axolotl unsloth kohya-outputs; do
+    check "$p: no new copy, so its old ones stay" has_copies "$p" 20260101-000000 20260201-000000 20260301-000000
+done
+check "only empty directories: no mark" [ "$(marks kohya-outputs)" = "20260101-000000 20260201-000000 20260301-000000" ]
+check "the source that was uploaded is pruned" has_copies loras "$NOW"
+
+for how in fail error junk empty; do
+    for from in 1 2; do
+        # the first listing of a source decides the mark, the second the deletions
+        echo "listing of a source: $how, from listing $from"
+        three_old
+        run "STUB_PLAN_LS=$how" "STUB_PLAN_LS_FROM=$from" -- --keep 1
+        check "exits 0: the upload is fine" [ "$RC" -eq 0 ]
+        check "warns" says "nothing deleted there"
+        check "removes nothing" no_rm
+        if [ "$from" = 1 ]; then
+            check "the copy that could not be compared is not marked" \
+                eval '[[ " $(marks loras) " != *" $NOW "* ]]'
+        fi
+    done
+done
+
+echo "a delete that fails"
+three_old
+run STUB_RM_FAIL=loras/20260101-000000.complete -- --keep 1
+check "the mark: exits 0 and warns" eval '[ "$RC" -eq 0 ] && says "WARNING: cannot delete"'
+check "the mark: its folder is kept" has_copies loras 20260101-000000 "$NOW"
+three_old
+run STUB_RM_FAIL=loras/20260101-000000/ -- --keep 1
+check "the folder: exits 0 and warns" eval '[ "$RC" -eq 0 ] && says "WARNING: cannot delete"'
+check "the folder: it no longer counts as a copy" [ "$(marks loras)" = "$NOW" ]
+
+echo "interrupted while pruning"
+three_old
+echo second > "$BUCKET/loras/20260101-000000/second"
+run STUB_RM_KILL=loras/20260101-000000/ -- --keep 1
+check "the script stops" [ "$RC" -ne 0 ]
+check "the half deleted folder has no mark" [ "$(marks loras)" = "20260201-000000 20260301-000000 $NOW" ]
+check "the other copies are whole" eval '[ -f "$BUCKET/loras/20260201-000000/model.safetensors" ] && [ -f "$BUCKET/loras/$NOW/run/config.json" ]'
+check "later sources are untouched" has_copies unsloth 20260101-000000 20260201-000000 20260301-000000 "$NOW"
+NOW=20260602-120000 run -- --keep 2
+check "the next run names it and leaves it" eval '[ "$RC" -eq 0 ] && says "left alone (no .complete mark): local/models/loras/20260101-000000/"'
+check "...and prunes the marked ones as usual" has_copies loras 20260101-000000 20260601-120000 20260602-120000
+NOW=20260603-120000 run -- --keep 2 --prune-unmarked
+check "--prune-unmarked removes it" has_copies loras 20260602-120000 20260603-120000
+
+echo "--prune-only"
+three_old
+seed_all 20251201-000000 unmarked
+run STUB_MIRROR_FAIL=axolotl -- --keep 1
+check "a full MinIO: a normal run fails and deletes nothing" eval '[ "$RC" -eq 1 ] && no_rm'
+rm -rf "$BUCKET/axolotl/$NOW" "$DATA/checkpoints" "$DATA/models"
+mkdir -p "$DATA"
+before=$(snapshot)
+run -- --keep 1 --prune-only --dry-run
+check "dry run: names the deletions, changes nothing" eval 'says "would delete local/models/loras/20260201-000000/" && [ "$(snapshot)" = "$before" ]'
+run -- --keep 1 --prune-only
+check "exits 0" [ "$RC" -eq 0 ]
+check "uploads and marks nothing" eval '! called "^mc \(mirror\|pipe\)"'
+check "keeps the newest marked copy, leaves the unmarked one" all_have 20251201-000000 20260301-000000
+run -- --keep 1 --prune-only --prune-unmarked
+check "with --prune-unmarked the unmarked one goes too" all_have 20260301-000000
+run -- --keep 1 --prune-only
+check "again: the only marked copy is never deleted" eval 'ok_and_no_rm && all_have 20260301-000000'
+new_case
+full loras 20260101-000000 5
+seed loras 20260201-000000
+run -- --keep 1 --prune-only
+check "a newest copy much smaller than an older one: nothing deleted" eval 'ok_and_no_rm && says "PRUNING SKIPPED for local/models/loras/"'
+new_case
+setting 2
+seed_all 20260101-000000
+run -- --prune-only
+check "fewer than N: nothing deleted" ok_and_no_rm
+
+echo "--dry-run"
+three_old
+seed_all 20251201-000000 unmarked
+before=$(snapshot)
+run -- --dry-run --keep 2 --prune-unmarked
+check "exits 0" [ "$RC" -eq 0 ]
+check "the bucket is unchanged" [ "$(snapshot)" = "$before" ]
+check "no upload, mark, removal or alias set" eval '! called "^mc \(mirror\|pipe\|rm\|alias set\)"'
+check "names the upload" says "Would upload 2 file(s) from $DATA/checkpoints/unsloth/ to local/models/unsloth/$NOW/"
+would=$(sed -n 's/^  would delete \(.*\) (.*)$/\1/p' <<<"$OUT" | sort)
+check "names what would be deleted (3 of each source)" [ "$(grep -c . <<<"$would")" -eq 12 ]
+run -- --keep 2 --prune-unmarked
+did=$(sed -n 's/^  deleted \(.*\) (.*)$/\1/p' <<<"$OUT" | sort)
+check "the real run deletes exactly that" [ "$did" = "$would" ]
+three_old
+run STUB_ALIAS_RC=1 -- --dry-run
+check "no alias: exit 1, and it is not set up" eval '[ "$RC" -eq 1 ] && says "does not set it up" && ! called "alias set"'
+RUN_HOME="$WORK/nohome"
+run -- --dry-run
+check "no mc config: mc is not run, so none is written" eval '[ "$RC" -eq 1 ] && [ ! -s "$LOG" ] && [ -z "$(ls -A "$WORK/nohome")" ]'
+RUN_HOME="$WORK/home"
+run STUB_ALIAS_RC=1 --
+check "a real run sets the missing alias up" eval '[ "$RC" -eq 0 ] && called "^mc alias set local"'
+
+echo "two runs at once"
+new_case
+: > "$LOG"
+OUT=$(flock -n "$DATA" env -i PATH="$STUB:$TOOLS" HOME="$RUN_HOME" STUB_LOG="$LOG" STUB_STORE="$STORE" \
+    STUB_NOW="$NOW" "$TOOLS/bash" "$REPO/scripts/sync-checkpoints.sh" 2>&1)
+RC=$?
+check "a lock on the data directory refuses the second" eval '[ "$RC" -eq 1 ] && says "another sync-checkpoints.sh is running" && [ ! -s "$LOG" ]'
+RUN_TOOLS="$NOFLOCK"
+run --
+check "no flock: warns and goes on" eval '[ "$RC" -eq 0 ] && says "flock is not installed"'
+RUN_TOOLS="$TOOLS"
+rm -rf "$DATA"
+run --
+check "no data directory to lock: warns and goes on" eval 'ok_and_no_rm && says "cannot open $DATA to lock it"'
+
+echo "everything that was run"
+rm_target='local/models/(axolotl|loras|unsloth|kohya-outputs)/[0-9]{8}-[0-9]{6}'
+removals=$(grep '^mc rm' "$ALL_CALLS")
+OUT=$(grep -Ev "^mc rm (--recursive --force $rm_target/|--force $rm_target\\.complete)\$" <<<"$removals")
+check "every mc rm names one copy or one mark of a source ($(grep -c . <<<"$removals") calls)" \
+    eval '[ -n "$removals" ] && [ -z "$OUT" ]'
+check "no sudo, docker, download or service command" eval '! grep -q "^TRAPPED" "$ALL_CALLS"'
+
+echo ""
+echo "$PASSES passed, $FAILS failed"
+[ "$FAILS" -eq 0 ]
