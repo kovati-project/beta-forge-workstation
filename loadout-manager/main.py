@@ -51,6 +51,7 @@ from api import optional_services
 from api import state_files
 from api import yaml_load
 from api import runtime
+from api import restart_busy
 from api.log_limit import warn_occasionally
 from api.activity import log_event
 
@@ -1224,6 +1225,8 @@ def get_status():
         "skipped_services": skipped_now(running, now["skipped_services"]),
         "last_error": now["last_error"],
         "last_error_at": now["last_error_at"],
+        # busy, restart_stops: what else a restart of the manager would cut off.
+        **restart_busy.fields(now["rotating"], _maintenance),
         "gpus": telemetry["gpus"],
         "gpu_telemetry": _telemetry_summary(telemetry),
         # An unfinished docker/.env write ({message, copies, command}), else null:

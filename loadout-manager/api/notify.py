@@ -249,6 +249,25 @@ def _clean(text: str, limit: int = 200) -> str:
     return " ".join(out.split())[:limit]
 
 
+# Short spellings, coloured as these by the UI too (ui/src/utils/severity.js).
+_SEVERITY_ALIASES = {"warn": "warning", "crit": "critical"}
+
+
+def severity_of(labels: Dict[str, Any]) -> str:
+    """The severity label without its case and surrounding spaces, a short spelling
+    written out. No label (or an empty one) is a warning: every rule in
+    configs/prometheus/alerts.yml has one, so such an alert was added by hand, and it
+    must not be lost under the default floor."""
+    severity = str(labels.get("severity") or "").strip().lower() or "warning"
+    return _SEVERITY_ALIASES.get(severity, severity)
+
+
+def _rank(severity: str) -> int:
+    """One that is not known (``page``) ranks as critical: someone set it on purpose,
+    what they meant by it cannot be told, and so no floor may drop it."""
+    return SEVERITY_RANK.get(severity, SEVERITY_RANK["critical"])
+
+
 def select_alerts(payload: Dict[str, Any], *, force: bool = False) -> List[Dict[str, Any]]:
     """Alerts in a notification that should leave the box, per the severity floor
     and the resolved switch. ``force`` (the test message) skips both."""
@@ -259,8 +278,7 @@ def select_alerts(payload: Dict[str, Any], *, force: bool = False) -> List[Dict[
         if force:
             keep.append(alert)
             continue
-        severity = (alert.get("labels") or {}).get("severity", "info")
-        if SEVERITY_RANK.get(severity, 0) < floor:
+        if _rank(severity_of(alert.get("labels") or {})) < floor:
             continue
         if alert.get("status") == "resolved" and not resolved_ok:
             continue
@@ -269,8 +287,8 @@ def select_alerts(payload: Dict[str, Any], *, force: bool = False) -> List[Dict[
 
 
 def _top_severity(alerts: List[Dict[str, Any]]) -> str:
-    return max(((a.get("labels") or {}).get("severity", "info") for a in alerts),
-               key=lambda s: SEVERITY_RANK.get(s, 0), default="info")
+    return max((severity_of(a.get("labels") or {}) for a in alerts),
+               key=_rank, default="info")
 
 
 def build_title(alerts: List[Dict[str, Any]]) -> str:
@@ -285,7 +303,7 @@ def build_text(alerts: List[Dict[str, Any]]) -> str:
     for a in alerts:
         labels, ann = a.get("labels") or {}, a.get("annotations") or {}
         head = f"{'RESOLVED' if a.get('status') == 'resolved' else 'FIRING'} " \
-               f"{labels.get('severity', 'info')}: {labels.get('alertname', 'alert')}"
+               f"{severity_of(labels)}: {labels.get('alertname', 'alert')}"
         where = labels.get("gpu") and f" (gpu {labels['gpu']})" or labels.get("instance") and f" ({labels['instance']})" or ""
         lines.append(_clean(head + where, 300))
         detail = ann.get("description") or ann.get("summary")
@@ -330,7 +348,7 @@ async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: Li
     headers: Dict[str, str] = {}
     kwargs: Dict[str, Any]
     if cfg["format"] == "text":
-        priority = {"critical": "5", "warning": "3"}.get(_top_severity(alerts), "2")
+        priority = {2: "5", 1: "3"}.get(_rank(_top_severity(alerts)), "2")
         headers.update({"Title": build_title(alerts).encode("ascii", "replace").decode(),
                         "Priority": priority, "Content-Type": "text/plain; charset=utf-8"})
         kwargs = {"content": build_text(alerts).encode("utf-8")}

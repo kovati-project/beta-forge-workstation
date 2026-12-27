@@ -9,7 +9,8 @@
 # there is none (#123). If that loadout is already running it is left alone, and
 # if it is only partly running just the stopped containers are started.
 #
-# The loadout manager is not recreated in the middle of a loadout switch (#405):
+# The loadout manager is not recreated in the middle of a loadout switch (#405) or
+# of other work a restart would cut off (an image update, a secret rotation, ...):
 # the script waits for it (DEPLOY_UI_SWITCH_WAIT, default 600 s, never more than
 # the boot unit's time limit leaves), then leaves the manager as it is.
 #
@@ -234,20 +235,20 @@ log_step "Authentik is ready"
 # shellcheck source=lib/loadout-network.sh
 source "$REPO_ROOT/scripts/lib/loadout-network.sh"
 check_loadout_network || { log_error "ai-loadout network needs a one-time recreate (see above)"; exit 1; }
-# Never recreate the manager in the middle of a loadout switch (#405). A manager that
-# is down or was never installed does not hold this up.
+# Never recreate the manager in the middle of a loadout switch (#405) or of its other
+# work. A manager that is down or was never installed does not hold this up.
 loadout_idle_wait   # DEPLOY_UI_SWITCH_WAIT
 switch_left=$((UNIT_START_TIMEOUT - SWITCH_WAIT_RESERVE - SECONDS))
 (( switch_left > 0 )) || switch_left=0
 (( LOADOUT_IDLE_WAIT <= switch_left )) || LOADOUT_IDLE_WAIT=$switch_left
-SWITCH_UNFINISHED=0
+WAIT_UNFINISHED=0
 manager_up=(up -d)
 if ! loadout_wait_idle; then
-    SWITCH_UNFINISHED=1
+    WAIT_UNFINISHED=1
     START_FAILED=1
     manager_up=(up -d --no-recreate)   # starts a stopped or missing one, replaces none
-    log_error "A loadout switch has not finished after ${LOADOUT_IDLE_WAIT}s: not recreating the Loadout Manager, which would break the switch off"
-    log_error "  Once $LOADOUT_API/status shows no switch: bash scripts/start-all.sh  (safe to run again)"
+    log_error "${LOADOUT_IDLE_WHAT^} has not finished after ${LOADOUT_IDLE_WAIT}s: not recreating the Loadout Manager, which would break it off"
+    log_error "  Once $LOADOUT_API/status shows no switch and nothing under busy: bash scripts/start-all.sh  (safe to run again)"
     log_error "  If this was the boot unit, which is failed now: sudo systemctl start ai-workstation"
 fi
 log_step "Starting Loadout Manager (GPU orchestrator)..."
@@ -322,11 +323,13 @@ fi
 if [ "$STATE_READ" = 0 ]; then
     GPU_NOTE="loadout state unreadable (no /status, no $LOADOUT_STATE_FILE)"
     log_step "No GPU loadout restored: $GPU_NOTE. Nothing started on the GPUs."
-elif [ "$LOADOUT_SWITCHING" = "true" ] || { [ "$SWITCH_UNFINISHED" = 1 ] && [ "$LOADOUT_SOURCE" != api ]; }; then
-    # state.json does not record a switch: without the manager's answer the one seen
-    # above may still be running
-    GPU_NOTE="a loadout switch is already in progress"
-    log_step "Loadout manager is mid-switch; leaving the GPUs alone."
+elif [ "$LOADOUT_SWITCHING" = "true" ] || { [ "$WAIT_UNFINISHED" = 1 ] && { [ "$LOADOUT_SOURCE" != api ] || [ -n "$LOADOUT_BUSY" ]; }; }; then
+    # state.json records neither a switch nor other work: without the manager's answer
+    # what was seen above may still be running
+    in_progress="a loadout switch"
+    [ "$LOADOUT_SWITCHING" = "true" ] || in_progress=${LOADOUT_BUSY:-$LOADOUT_IDLE_WHAT}
+    GPU_NOTE="$in_progress is already in progress"
+    log_step "Loadout manager: $GPU_NOTE; leaving the GPUs alone."
 elif [ -z "$LOADOUT_ACTIVE_PROFILE" ]; then
     GPU_NOTE="no active loadout recorded (source: $LOADOUT_SOURCE)"
     log_step "No active loadout recorded; nothing started on the GPUs."
@@ -602,7 +605,7 @@ if [ "${START_FAILED:-0}" = "1" ]; then
     [ -n "$STORAGE_DB_DOWN" ] && log_error "  Unhealthy database(s): $STORAGE_DB_DOWN. Storage services that depend on them were not started."
     [ "${AGENTIC_FAILED:-0}" = "1" ] && log_error "  The agentic stack (n8n, MCP servers) is NOT running."
     [ -n "$mcp_left_out" ] && log_error "  $mcp_left_out: $mcp_summary, because of the Docker version."
-    [ "$SWITCH_UNFINISHED" = 1 ] && log_error "  The Loadout Manager was not recreated: a loadout switch had not finished."
+    [ "$WAIT_UNFINISHED" = 1 ] && log_error "  The Loadout Manager was not recreated: $LOADOUT_IDLE_WHAT had not finished."
     [ "${VOICE_FAILED:-0}" = "1" ] && log_error "  The voice services (Piper text-to-speech) are NOT fully running."
     [ "$DIFY_FAILED" = "1" ] && log_error "  Dify is NOT fully running."
     log_error "Startup finished with errors (see above)."

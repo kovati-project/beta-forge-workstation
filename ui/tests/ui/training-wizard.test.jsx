@@ -372,7 +372,6 @@ describe('Text LoRA wizard: GPU facts come from this host', () => {
 describe('Text LoRA wizard: checking a local file', () => {
   const check = async (w, content) => {
     const local = new File([content], 'mine.jsonl');
-    local.text = async () => content; // jsdom's Blob has no text()
     await w.click(/Check a local/);
     await w.act(() => fireEvent.change(w.container.querySelector('input[type="file"]'), { target: { files: [local] } }));
   };
@@ -381,7 +380,7 @@ describe('Text LoRA wizard: checking a local file', () => {
     const w = await open('text');
     let finish;
     const slow = new File(['x'], 'slow.jsonl');
-    slow.text = () => new Promise((resolve) => { finish = resolve; });
+    slow.slice = () => ({ text: () => new Promise((resolve) => { finish = resolve; }) });
     await w.click('train.jsonl');
     await w.click(/Check a local/);
     await w.act(() => fireEvent.change(w.container.querySelector('input[type="file"]'), { target: { files: [slow] } }));

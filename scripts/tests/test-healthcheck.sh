@@ -83,6 +83,7 @@ STUBEOF
 # docker stub. Knobs (env):
 #   STUB_RUNNING="a b"   containers `docker inspect` reports as running
 #   STUB_PG_DOWN="a b"   `docker exec <name> pg_isready` fails for these containers
+#   STUB_RESTARTING="a b" containers in a crash loop: State.Running is true for them too
 #   STUB_UNHEALTHY="a b" running containers whose Docker healthcheck says unhealthy
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
@@ -96,7 +97,10 @@ case "$1" in
         for r in ${STUB_UNHEALTHY:-}; do [ "$r" = "$c" ] && { echo unhealthy; exit 0; }; done
         for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo healthy; exit 0; }; done ;;
     esac
-    for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo true; exit 0; }; done
+    up=true; loop=true
+    case "$*" in *State.Status*) up=running; loop=restarting ;; esac
+    for r in ${STUB_RESTARTING:-}; do [ "$r" = "$c" ] && { echo "$loop"; exit 0; }; done
+    for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo "$up"; exit 0; }; done
     echo "Error: No such object: $c" >&2; exit 1 ;;
   exec)
     if [ "$3" = pg_isready ]; then
@@ -639,6 +643,33 @@ run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?
 check "overseer token empty: not configured, skipped, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "(not running; opt-in)" "$2"' _ "$rc" "$WORK/out"
 
+# set -u: nothing but PATH (no LOADOUT_API_KEY, DISABLED_SERVICES, WORKSTATION_HOST,
+# HOME or USER), with no docker/.env and with one that has none of the optional keys.
+# Still in the scratch repo $R.
+echo "set -u: a bare environment"
+# bare VAR=val...: output in $WORK/out, exit status in rc
+bare() { env -i PATH="$STUB:/usr/bin:/bin" "$@" bash "$SCRIPT" > "$WORK/out" 2>&1; rc=$?; }
+# ran EXIT: that status, the summary reached, and no unbound variable on the way
+ran() {
+    [ "$rc" -eq "$1" ] && said "Summary:" && said "Check Grafana dashboards" && ! said "unbound variable" \
+        || { tail -5 "$WORK/out" | sed 's/^/       /'; return 1; }
+}
+for envfile in none bare; do
+    rm -f "$R/docker/.env"
+    [ "$envfile" = none ] || printf 'A=fake\n' > "$R/docker/.env"
+    bare STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+    check "docker/.env $envfile: all up, to the end"            ran 0
+    bare STUB_STATUS_DOWN=1
+    check "docker/.env $envfile: everything stopped, to the end" ran 1
+    bare STUB_RUNNING="$ALWAYS_ON postgres dify-db"
+    check "docker/.env $envfile: no /status body, to the end"    ran 1
+done
+bare STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" LOADOUT_API_KEY=fake-key
+check "with LOADOUT_API_KEY"                                    ran 0
+bare STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON='{"switching":false}' STUB_METRICS="" \
+    STUB_TIMER_LOAD= STUB_DF="0 0 1" STUB_PERSIST=Disabled STUB_ECC=fail
+check "no profile or services, no metrics, no systemd, df without a size" ran 0
+
 # Back to the real script: the scratch repo's docker/.env is of no interest here.
 SCRIPT="$(cd "$HERE/.." && pwd)/healthcheck.sh"
 healthy() { run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" "$@"; rc=$?; }
@@ -656,6 +687,20 @@ run_hc STUB_RUNNING="${HUIHUI_RUN/ authentik-worker/}" STUB_STATUS_JSON="$HUIHUI
 rc=$?
 check "Authentik worker down: fails"                 test "$rc" -ne 0
 check "Authentik worker down: named"                 said "✗.*Authentik worker"
+check "Authentik worker down: no crash loop claimed" bash -c '! grep -q "keeps restarting" "$1"' _ "$WORK/out"
+
+echo "containers in a crash loop"
+WITH_DIFY="$HUIHUI_RUN dify-db dify-api dify-web dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox"
+run_hc STUB_RUNNING="$WITH_DIFY" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "none in a crash loop, Dify up: exit 0"        test "$rc" -eq 0
+for name in authentik-worker authentik-redis dcgm-exporter mcp-filesystem mcp-browser mcp-relay mcp-egress \
+            dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox; do
+    run_hc STUB_RUNNING="${WITH_DIFY/ $name/}" STUB_RESTARTING="$name" STUB_STATUS_JSON="$HUIHUI_JSON"
+    rc=$?
+    check "$name: fails"                             test "$rc" -ne 0
+    check "$name: says that it keeps restarting"     said "✗.*(keeps restarting, see: docker logs --tail 50 $name)"
+done
 
 echo "rembg"
 STUDIO_JSON='{"active_profile":"image-studio","switching":false,"running_services":["comfyui","rembg","vllm-pair-b"],"last_error":null}'

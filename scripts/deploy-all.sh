@@ -31,6 +31,8 @@ NC='\033[0m'
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# shellcheck source=lib/optional-services.sh
+source "$REPO_ROOT/scripts/lib/optional-services.sh" # DISABLED_SERVICES (#385)
 
 # ── Defaults ──────────────────────────────────────────────────────────────────
 FROM_PHASE=3
@@ -322,12 +324,14 @@ fi
 
 echo ""
 echo "Service URLs (if all phases deployed):"
-echo "  Open WebUI:     http://${WORKSTATION_HOST}:3000"
-echo "  Grafana:        https://ai.local/grafana/ (port 3001 is loopback only)"
-echo "  n8n:            https://ai.local/n8n/ (port 5678 is loopback only)"
-echo "  Authentik:      http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
-echo "  Loadout Status: http://${WORKSTATION_HOST}:8800/status"
-echo "  OpenHands:      https://openhands.ai.local (port 3003 is loopback only)"
+# url <phase> <line>: not for a phase this run skipped (its script is missing)
+url() { [[ " ${SKIPPED_PHASES[*]:-} " == *" $1 "* ]] || echo "  $2"; }
+url 5  "Open WebUI:     http://${WORKSTATION_HOST}:3000"
+url 10 "Grafana:        https://ai.local/grafana/ (port 3001 is loopback only)"
+url 8  "n8n:            https://ai.local/n8n/ (port 5678 is loopback only)"
+url 13 "Authentik:      http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
+url 6  "Loadout Status: http://${WORKSTATION_HOST}:8800/status"
+service_disabled openhands || url 11 "OpenHands:      https://openhands.ai.local (port 3003 is loopback only)"
 echo ""
 echo "Run full health check:"
 echo "  bash scripts/healthcheck.sh"

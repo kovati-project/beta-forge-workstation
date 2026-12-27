@@ -561,7 +561,7 @@ export function OperationsPanel() {
             announced; a failure is an alert of its own, outside them. */}
         <LiveStatus className={noticeClass}>{notice?.tone === 'fail' ? null : noticeBody}</LiveStatus>
         {notice?.tone === 'fail' && <div className={noticeClass} role="alert">{noticeBody}</div>}
-        <ManualUpdates lines={imageUpdate.manual} />
+        <ManualUpdates {...imageUpdate.manual} />
         {/* Restart outcomes: the failures first, each an alert. The region for the
             others is not atomic, so only the one just added is read. An outcome that
             is there when the page opens goes in after the region (`announce`). */}

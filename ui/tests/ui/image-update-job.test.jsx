@@ -35,7 +35,10 @@ function stream(started) {
     await settle(api);
   };
   return {
-    response: new Response(body, { headers: { 'Content-Type': 'text/event-stream', 'X-Job-Started': started } }),
+    // no `started`: a stream that started no run
+    response: new Response(body, {
+      headers: { 'Content-Type': 'text/event-stream', ...(started && { 'X-Job-Started': started }) },
+    }),
     send: (api, ...lines) => push(api, lines),
     end: async (api, ...lines) => {
       await push(api, lines);
@@ -62,6 +65,7 @@ async function render(server = {}) {
     server.asked.push(`${init?.method ?? 'GET'} ${path.split('?')[0]}`);
     if (server.down) throw new TypeError('Failed to fetch');
     if (path.startsWith('/api/stack/update/job?')) {
+      await server.held;
       return new Response(JSON.stringify({ job: server.job }), { headers: { 'Content-Type': 'application/json' } });
     }
     if (init?.method === 'POST' && server.post) return server.post();
@@ -421,4 +425,142 @@ it('keeps to its own run when the server still shows the one before', async () =
   expect(main()).not.toContain('Update complete');
   await run.end(api, 'Update complete');
   expect(main()).toContain('Update complete.');
+});
+
+// What is left to do by hand stays listed after a reload, when its result does not
+// come back, until it is dismissed or a later update replaces it.
+const DONE = [MANUAL, 'Update complete'];
+const listed = () => screen.queryAllByRole('listitem').filter((li) => li.textContent === PG);
+const dismissButton = () => screen.queryByRole('button', { name: 'Dismiss the manual update list' });
+// the job of a run whose result the page before the reload had
+const seen = (log) => {
+  const started = nextRun();
+  window.sessionStorage.setItem(SHOWN_KEY, started);
+  return job(started, 'success', log);
+};
+
+it.each(Object.keys(PAGES))('%s lists the manual updates after a reload, quietly', async (page) => {
+  const { api } = await render({ job: seen(DONE) });
+  await show(api, page);
+  expect(listed()).toHaveLength(1);
+  expect(alerts()).toEqual([]);
+  expect(notices()).toEqual([]);
+  expect(main()).not.toContain('pdate complete');
+  expect(document.querySelector('.update-progress')).toBeNull();
+  await go(api, '/help');
+  await show(api, page);
+  expect(listed()).toHaveLength(1);
+});
+
+it.each([
+  ['Operations', () => screen.getByRole('heading', { level: 1 })],
+  ['Settings', () => screen.getByRole('group', { name: 'Stack management' })],
+])('on %s, the list can be dismissed, for good in this tab', async (page, home) => {
+  const server = { job: seen(DONE) };
+  const { api } = await render(server);
+  await show(api, page);
+  await click(api, dismissButton());
+  expect(listed()).toEqual([]);
+  expect(dismissButton()).toBeNull();
+  expect(document.activeElement).toBe(home());
+  expect(window.sessionStorage.getItem('stack_update_manual_dismissed')).toBe(server.job.started);
+  for (const to of Object.keys(PAGES)) {
+    await show(api, to);
+    expect(listed()).toEqual([]);
+  }
+});
+
+it('does not list what was dismissed before a reload, and does list a later run', async () => {
+  const before = seen(DONE);
+  window.sessionStorage.setItem('stack_update_manual_dismissed', before.started);
+  const server = { job: before };
+  const { api } = await render(server);
+  await show(api, 'Settings');
+  expect(listed()).toEqual([]);
+  server.job = seen(DONE);
+  await go(api, '/help');
+  await show(api, 'Settings');
+  expect(listed()).toHaveLength(1);
+});
+
+it('lists them after a reload also when they were said in notices', async () => {
+  const run = stream(nextRun());
+  const { api, server } = await render({ streams: [run] });
+  await startOn(api, 'Settings');
+  await go(api, '/help');
+  server.job = job(run.response.headers.get('X-Job-Started'), 'success', DONE);
+  await run.end(api, ...DONE);
+  expect(notices()).toEqual([MANUAL]);
+  await show(api, 'Settings');
+  expect(listed()).toHaveLength(1);
+  expect(alerts()).toEqual([]);
+});
+
+it('a later update replaces the list, with Dismiss once it has ended', async () => {
+  const run = stream(nextRun());
+  const { api } = await render({ job: seen(DONE), streams: [run] });
+  await startOn(api, 'Settings');
+  await run.send(api, 'Pulling images...', 'Manual update needed: qdrant: run Y');
+  expect(listed()).toEqual([]);
+  expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toContain('qdrant: run Y');
+  expect(dismissButton()).toBeNull();
+  await run.end(api, 'Update complete');
+  expect(dismissButton()).not.toBeNull();
+});
+
+it('a later update with nothing to do by hand empties the list', async () => {
+  const run = stream(nextRun());
+  const { api } = await render({ job: seen(DONE), streams: [run] });
+  await startOn(api, 'Settings');
+  await run.end(api, 'Pulling images...', 'Update complete');
+  expect(listed()).toEqual([]);
+});
+
+it('a refused update leaves the list', async () => {
+  const { api } = await render({ job: seen(DONE), post: busyRefusal });
+  await startOn(api, 'Settings');
+  expect(main()).toContain(BUSY);
+  expect(listed()).toHaveLength(1);
+});
+
+it.each([
+  'ERROR: a profile switch is in progress; try again when it finishes',
+  'ERROR: A secret rotation is in progress; try again when it finishes',
+])('a refusal that comes as a stream leaves the list: %s', async (line) => {
+  const run = stream(null);
+  const { api } = await render({ job: seen(DONE), streams: [run] });
+  await startOn(api, 'Settings');
+  // the line, and only later the end of the stream
+  await run.send(api, line);
+  expect(listed()).toHaveLength(1);
+  await run.end(api);
+  expect(main()).toContain('Busy: ');
+  expect(listed()).toHaveLength(1);
+});
+
+it('an answer about the job that comes after the run has ended here leaves its alert', async () => {
+  const started = nextRun();
+  const run = stream(started);
+  let answerNow;
+  const server = { streams: [run], held: new Promise((resolve) => { answerNow = resolve; }) };
+  const { api } = await render(server);
+  await startOn(api, 'Settings');
+  await run.end(api, ...DONE);
+  server.job = job(started, 'success', DONE);
+  await act(async () => { answerNow(); });
+  await settle(api);
+  expect(alerts()).toEqual([expect.stringContaining(PG)]);
+});
+
+it.each(Object.keys(PAGES))('%s, given a result late that notices named, lists it without an alert', async (page) => {
+  const run = stream(nextRun());
+  const { api } = await render({ streams: [run] });
+  await startOn(api, page);
+  await go(api, '/help');
+  await run.end(api, ...DONE);
+  expect(notices()).toEqual([MANUAL]);
+  // the mock server has no job: the list is that of the result the page was given
+  await show(api, page);
+  expect(listed()).toHaveLength(1);
+  expect(alerts()).toEqual([]);
 });

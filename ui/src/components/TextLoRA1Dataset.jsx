@@ -28,6 +28,10 @@ async function fetchPreview(path) {
 
 const NO_PREVIEW = { lines: [], columns: false };
 
+// How much of a local file the check reads: a dataset can be many GB and only
+// three rows are checked. 1 MiB holds three rows of about 340 KB each.
+const CHECK_BYTES = 1024 * 1024;
+
 export function TextLoRA1Dataset({ values, onChange, onNext }) {
   const [mode, setMode] = useState('browse');
   const [files, setFiles] = useState([]);
@@ -107,13 +111,31 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
 
     latestPreview.current += 1;
     const request = latestPreview.current;
+    // So that the same result for this choice is announced again.
+    setError(null);
     // Validate JSONL
-    const text = await file.text();
+    let text;
+    let readFailure;
+    try {
+      // Two bytes more, for the line end (LF or CRLF) of a line that ends at
+      // the limit.
+      text = await file.slice(0, CHECK_BYTES + 2).text();
+    } catch (err) {
+      readFailure = `Could not read ${file.name}: ${err.message}`;
+    }
     // A file picked meanwhile, or leaving the step, wins over a slow read.
     if (request !== latestPreview.current) return;
     // The previous file's lines must not stay under this file's error.
     setPreview(NO_PREVIEW);
-    const lines = text.split('\n').filter((l) => l.trim());
+    if (readFailure) {
+      setError(readFailure);
+      return;
+    }
+    const parts = text.split('\n');
+    // The last piece of a partly read file is cut off (maybe inside a character).
+    const cut = file.size > CHECK_BYTES + 2;
+    if (cut) parts.pop();
+    const lines = parts.filter((l) => l.trim());
     
     const previewLines = [];
     const errors = [];
@@ -139,7 +161,9 @@ export function TextLoRA1Dataset({ values, onChange, onNext }) {
       return;
     }
     if (lines.length === 0) {
-      setError(`${file.name} has no rows.`);
+      if (!cut) setError(`${file.name} has no rows.`);
+      else if (!text.trim()) setError(`The first 1 MiB of ${file.name} is blank, so it cannot be checked.`);
+      else setError(`The first row of ${file.name} does not end within the first 1 MiB, the most that is read here, so it cannot be checked.`);
       return;
     }
 

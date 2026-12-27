@@ -15,6 +15,34 @@
 #   sudo systemctl enable --now ai-workstation-healthcheck.timer
 # The timer and service are installed by scripts/setup-systemd-service.sh.
 
+# No -e: a failed check is counted and the others still run.
+set -u
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/healthcheck.sh [-h|--help]
+
+Checks the services, the Postgres app role passwords and the backups, and prints
+the deployed version and the GPU status. Changes nothing. Which GPU services are
+required follows the active loadout (:8800/status).
+
+Environment:
+  LOADOUT_API_KEY    key for /status, when the Loadout Manager requires one
+  DISABLED_SERVICES  optional services that are not required while they do not
+                     run (default: the value in docker/.env)
+  WORKSTATION_HOST   address in the printed Authentik link (default: the value
+                     in docker/.env, else a built-in one)
+
+DIFY_AT_BOOT=true in docker/.env makes Dify required.
+
+Exit status: 0 no failure (warnings do not fail), 1 at least one failure, 2 a
+bad argument.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -84,6 +112,25 @@ container_running() {
     [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = "true" ]
 }
 
+# check_container NAME CONTAINER: required, for a container without a port to ask.
+# State.Running is also true while Docker waits to restart a container that crashed,
+# so this goes by State.Status and names the crash loop. A container that stays up for
+# a while between crashes is mostly "running" and can still pass.
+check_container() {
+    local status
+    status=$(docker inspect -f '{{.State.Status}}' "$2" 2>/dev/null)
+    case "$status" in
+        running)
+            echo -e "  ${GREEN}✓${NC} $1"
+            HEALTHY=$(( HEALTHY + 1 ))
+            return 0 ;;
+        restarting) echo -e "  ${RED}✗${NC} $1 (keeps restarting, see: docker logs --tail 50 $2)" ;;
+        *) echo -e "  ${RED}✗${NC} $1" ;;
+    esac
+    UNHEALTHY=$(( UNHEALTHY + 1 ))
+    return 1
+}
+
 # check_optional NAME CONTAINER URL [ALLOWED_CODES] [METHOD]
 # Optional service: skipped only when its container is not running. If the
 # container IS running, an unhealthy answer is a failure. (The old pattern
@@ -118,7 +165,7 @@ check_wanted() {
     if service_disabled "$2" && ! container_running "$2"; then
         echo -e "  ${YELLOW}◇${NC} $1 (disabled)"
     else
-        check_command "$1" "container_running $2"
+        check_container "$1" "$2"
     fi
 }
 
@@ -449,7 +496,7 @@ check_service "Grafana" "http://localhost:3001/api/health" "200"
 check_service "Node Exporter" "http://localhost:9100/metrics" "200"
 # cAdvisor redirects / to /containers/ (307), so 307 is healthy; 200 kept in case that changes
 check_service "cAdvisor" "http://localhost:8989/" "200|307"
-check_command "DCGM Exporter" "container_running dcgm-exporter"
+check_container "DCGM Exporter" dcgm-exporter
 
 # 4. Authentication & Gateway
 echo ""
@@ -457,10 +504,10 @@ echo -e "${BLUE}Authentication & Gateway:${NC}"
 # Unauthenticated IdP redirects / to its login/flow page (302), which is correct behaviour
 check_service "Authentik" "http://localhost:9080" "200|302"
 # No published port. Its background tasks (e-mail, blueprints, outposts) run here.
-check_command "Authentik worker" "container_running authentik-worker"
+check_container "Authentik worker" authentik-worker
 # A running container is not a serving database: ask Postgres itself.
 check_command "Authentik PostgreSQL (pg_isready)" "docker exec authentik-postgres pg_isready"
-check_command "Authentik Redis" "docker inspect -f '{{.State.Running}}' authentik-redis 2>/dev/null | grep -q true"
+check_container "Authentik Redis" authentik-redis
 # Caddy (HTTPS gateway, phase 13; optional): /.health answers without auth. -k: the
 # certificate comes from Caddy's internal CA, which this host need not trust (#291).
 if container_running caddy; then
@@ -605,13 +652,13 @@ check_dify "Dify API" dify-api "http://localhost:5001/health" "200"
 check_dify "Dify console API (/console/api/setup)" dify-api "http://localhost:5001/console/api/setup" "200"
 check_dify "Dify Web" dify-web "http://localhost:3010" "200|307"
 if [ "$DIFY_WANTED" -eq 1 ] || container_running dify-api; then
-    check_command "Dify worker" "container_running dify-worker"
-    check_command "Dify beat" "container_running dify-beat"
-    check_command "Dify plugin daemon" "container_running dify-plugin-daemon"
+    check_container "Dify worker" dify-worker
+    check_container "Dify beat" dify-beat
+    check_container "Dify plugin daemon" dify-plugin-daemon
     # Dify's outbound requests and code nodes go through it (#305)
-    check_command "Dify SSRF proxy" "container_running dify-ssrf-proxy"
-    check_command "Dify Redis" "container_running dify-redis"
-    check_command "Dify code sandbox" "container_running dify-sandbox"
+    check_container "Dify SSRF proxy" dify-ssrf-proxy
+    check_container "Dify Redis" dify-redis
+    check_container "Dify code sandbox" dify-sandbox
 fi
 # Dify has its own Postgres (not the storage one); checked when it is deployed
 if [ "$DIFY_WANTED" -eq 1 ] || container_running dify-db; then
@@ -624,8 +671,8 @@ check_wanted "MCP Fetch Server" mcp-fetch
 check_wanted "MCP Browser Server" mcp-browser
 # The only way in and out of mcp-fetch and mcp-browser (#68).
 if container_running mcp-fetch || container_running mcp-browser; then
-    check_command "MCP relay (in front of fetch and browser)" "container_running mcp-relay"
-    check_command "MCP egress proxy" "container_running mcp-egress"
+    check_container "MCP relay (in front of fetch and browser)" mcp-relay
+    check_container "MCP egress proxy" mcp-egress
 fi
 
 # 9. Voice services
