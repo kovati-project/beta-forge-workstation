@@ -360,6 +360,22 @@ def test_health_does_not_measure_the_next_path_when_the_data_disk_cannot_be_read
     assert "/data/models" in line and "Transport endpoint is not connected" in line
 
 
+def test_the_storage_check_does_not_measure_the_next_path_either(dk, monkeypatch, caplog):
+    import os
+    _fake_disk(monkeypatch, used=1, total=10)
+    real_stat = os.stat
+
+    def stat(path, *a, **kw):
+        if str(path) == "/data/models":
+            raise OSError(107, "Transport endpoint is not connected")
+        return real_stat(path, *a, **kw)
+    monkeypatch.setattr(os, "stat", stat)
+    _, checks = _checks(dk)
+    assert checks["Storage Capacity"]["status"] == "unknown"
+    assert checks["Storage Capacity"]["detail"] == (
+        "cannot read /data/models: OSError (see the loadout-manager log)")
+
+
 def test_health_does_not_shell_out_to_df(dk, monkeypatch):
     _fake_disk(monkeypatch, used=1, total=10)
     _health(dk)

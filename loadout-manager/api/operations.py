@@ -77,23 +77,29 @@ def _disk_unreadable(path: str, why: str) -> None:
     warn_occasionally(logger, "Cannot read the data disk at %s (%s)", path, why)
 
 
-def _read_disk() -> Optional[Dict]:
-    """Capacity of the data disk, None if it cannot be read (the log says why).
-    Uses statvfs directly, not a `df` subprocess, so it cannot block or hang the
-    event loop."""
-    data_dir = DATA_PROBE_PATHS[-1]
+def _data_dir() -> Tuple[str, Optional[OSError]]:
+    """The DATA_PROBE_PATHS entry to measure; with an error, the one that could
+    not be looked at."""
     for path in DATA_PROBE_PATHS:
         try:
             if stat.S_ISDIR(os.stat(path).st_mode):
-                data_dir = path
-                break
+                return path, None
         except (FileNotFoundError, NotADirectoryError):
             pass
         except OSError as e:
             # not on to the next path: /data is the container's own filesystem
-            _disk_unreadable(path, e.strerror or type(e).__name__)
-            return None
+            return path, e
+    return DATA_PROBE_PATHS[-1], None
+
+
+def _read_disk() -> Optional[Dict]:
+    """Capacity of the data disk, None if it cannot be read (the log says why).
+    Uses statvfs directly, not a `df` subprocess, so it cannot block or hang the
+    event loop."""
+    data_dir, error = _data_dir()
     try:
+        if error:
+            raise error
         usage = shutil.disk_usage(data_dir)
     except OSError as e:
         _disk_unreadable(data_dir, e.strerror or type(e).__name__)
@@ -419,8 +425,10 @@ async def run_diagnostics():
         warn_occasionally(logger, "Diagnostics: Docker unavailable: %s", e)
         checks.append(_check("Docker Daemon", "fail", f"{e.answer} (see the loadout-manager log)"))
 
-    data_dir = next((p for p in DATA_PROBE_PATHS if os.path.isdir(p)), DATA_PROBE_PATHS[-1])
+    data_dir, error = _data_dir()
     try:
+        if error:
+            raise error
         usage = shutil.disk_usage(data_dir)
         pct = usage.used / usage.total * 100 if usage.total else 0
         checks.append(_check("Storage Capacity", "pass" if pct < 90 else "fail",

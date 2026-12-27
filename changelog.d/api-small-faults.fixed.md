@@ -7,9 +7,9 @@
 - When the recreate step of a rollback fails after a container was already made from the previous
   image, the image reference now stays on that image instead of being moved back to the newer one.
   The error says which image the reference points at and how to get the newer one back.
-- The health check now logs why it could not read the data disk. A data disk mount that fails is
-  reported as unknown; before, the container's own file system could be measured in its place and
-  read as healthy.
+- The health check now logs why it could not read the data disk. When a data disk mount fails, it and
+  the diagnostics report the disk as unknown; before, the container's own file system could be
+  measured in its place and read as healthy.
 - Reading the alert channels or the alert routing no longer hangs on a file that does not answer:
   after 10 or 5 seconds the request ends with an error.
 - Label Studio's message for an empty `LABEL_STUDIO_PASSWORD` no longer says to run
