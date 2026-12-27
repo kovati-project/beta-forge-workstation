@@ -25,6 +25,7 @@ OVERSEER_URL=http://localhost:3004 skips Caddy. The bearer token is sent either 
 """
 
 import argparse
+import http.client
 import json
 import os
 import ssl
@@ -39,6 +40,13 @@ DEFAULT_URL = "https://overseer.ai.local"
 CA_HINT = ("the certificate is from Caddy's internal CA: trust its root.crt "
            "(/data/caddy/certs/caddy/pki/authorities/local/root.crt on the workstation) "
            "or set OVERSEER_CA_FILE to a copy of it")
+POLL = 10       # seconds between the polls of --follow
+GIVE_UP = 300   # seconds --follow goes on without an answer
+
+
+class Unavailable(SystemExit):
+    """No usable answer, but a later request may get one. Uncaught, it ends the client
+    with its message and exit code 1; only --follow, which just reads, tries again."""
 
 
 def base_url() -> str:
@@ -70,13 +78,25 @@ def call(method: str, path: str, body: dict | None = None, timeout: float = 30):
         sys.exit(f"cannot load OVERSEER_CA_FILE: {e}")
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
-            return json.loads(r.read() or b"null")
+            return json.loads(r.read())
     except urllib.error.HTTPError as e:
-        sys.exit(clean(f"{method} {path}: HTTP {e.code} {e.read().decode(errors='replace')}"))
+        try:
+            detail = e.read().decode(errors="replace")
+        except (OSError, http.client.HTTPException):
+            detail = ""
+        msg = one_line(f"{method} {path}: HTTP {e.code} {detail}")
+        # 5xx: the overseer or Caddy in front of it has a bad moment. 401, 404 and the rest stay.
+        raise (Unavailable if e.code >= 500 or e.code in (408, 429) else SystemExit)(msg)
     except urllib.error.URLError as e:
         if isinstance(e.reason, ssl.SSLCertVerificationError):
             sys.exit(f"cannot reach {url}: {e.reason}; {CA_HINT}")
-        sys.exit(f"cannot reach {url}: {e.reason}")
+        raise Unavailable(one_line(f"cannot reach {url}: {e.reason}"))
+    except (OSError, http.client.HTTPException, ValueError) as e:  # cut off, timed out, not JSON
+        what = f"the answer is not JSON ({e})" if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"
+        msg = f"{method} {path}: no usable answer from {url}: {what}"
+        if method == "POST":  # never sent again from here: it may have arrived
+            msg += "; the request may have been applied, check before repeating it"
+        raise Unavailable(one_line(msg))
 
 
 def clean(text) -> str:
@@ -86,12 +106,20 @@ def clean(text) -> str:
     return "".join(c for c in str(text) if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
 
 
+def one_line(text) -> str:
+    return " ".join(clean(text).split())[:500]
+
+
 def emit(text: str = "") -> None:
     print(clean(text))
 
 
 def ts(t: float) -> str:
     return datetime.fromtimestamp(t).strftime("%H:%M:%S")
+
+
+def day(t: float) -> str:
+    return datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")
 
 
 def print_decision(d: dict) -> None:
@@ -107,9 +135,26 @@ def print_decision(d: dict) -> None:
 
 def show(tid: str, follow: bool) -> None:
     seen = 0
+    header = False
+    lost = None  # when the first of the polls that are failing now failed
     while True:
-        t = call("GET", f"/tasks/{tid}")
-        if seen == 0:
+        try:
+            t = call("GET", f"/tasks/{tid}")
+        except Unavailable as e:
+            if not follow:
+                raise
+            if lost is None:
+                lost = time.monotonic()
+                print(f"Connection lost ({e.code}); retrying.", file=sys.stderr)
+            elif time.monotonic() - lost >= GIVE_UP:
+                sys.exit(f"Gave up: no answer for {GIVE_UP // 60} minutes. Last error: {e.code}")
+            time.sleep(POLL)
+            continue
+        if lost is not None:
+            lost = None
+            print("Connection restored.", file=sys.stderr)
+        if not header:
+            header = True
             emit(f"Task {t['id']} [{t['status']}]  conversations: {', '.join(t['conversations']) or '-'}")
             emit(f"  {t['task'][:300]}")
         for d in t["decisions"][seen:]:
@@ -117,7 +162,7 @@ def show(tid: str, follow: bool) -> None:
         seen = len(t["decisions"])
         if not follow or t["status"] in ("done", "stopped", "failed"):
             break
-        time.sleep(10)
+        time.sleep(POLL)
     if t["status"] in ("done", "stopped", "failed"):
         emit(f"\nOutcome: {t['status']} — {t.get('outcome') or ''}")
         if t.get("notes"):
@@ -188,7 +233,7 @@ def main() -> None:
         for t in call("GET", "/tasks"):
             esc = " (escalated)" if t["escalated"] else ""
             emit(f"{t['id']}  {t['status']:<8}{esc}  reviews={t['reviews']} steers={t['steers']}  "
-                 f"{ts(t['created'])}  {t['task'][:70]}")
+                 f"{day(t['created'])}  {t['task'][:70]}")
     elif a.cmd == "show":
         show(a.id, a.follow)
     elif a.cmd == "say":
@@ -206,4 +251,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)

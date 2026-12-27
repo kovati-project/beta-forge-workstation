@@ -6,11 +6,14 @@ system trust store plus OVERSEER_CA_FILE (Caddy's internal root). OVERSEER_URL s
 overrides it (http://localhost:3004 on the workstation). No network: urlopen is faked.
 """
 
+import http.client
 import importlib.util
 import io
 import json
+import runpy
 import ssl
 import urllib.error
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -147,3 +150,166 @@ def test_next_and_show_print_agent_text_without_control_characters(ov, monkeypat
         out = capsys.readouterr().out
         assert all(c not in out for c in (ESC, BEL, CSI, RLO, "\r"))
         assert SHOWN in out
+
+
+# --follow, lost connections and the dates of `list`.
+
+def _task(status="running", decisions=0):
+    return {"id": "t1", "status": status, "conversations": ["c"], "task": "the task text", "outcome": "ok",
+            "decisions": [{"ts": 0, "source": "supervisor", "action": "continue", "reason": f"r{i}"}
+                          for i in range(decisions)]}
+
+
+def _http(code, body=b'{"detail": "no"}'):
+    return urllib.error.HTTPError("u", code, "m", {}, io.BytesIO(body))
+
+
+class _Cut(_Resp):
+    """The connection goes while the body is read."""
+
+    def __init__(self, exc):
+        super().__init__()
+        self.exc = exc
+
+    def read(self, *a):
+        raise self.exc
+
+
+@pytest.fixture
+def server(ov, monkeypatch):
+    """One scripted answer per request (the last one repeats); sleeping moves a fake clock."""
+    class Server:
+        script = []
+        methods = []
+        now = 0.0
+
+    def fake_urlopen(req, timeout=None, context=None):
+        Server.methods.append(req.get_method())
+        assert len(Server.methods) < 200, "the client never stops polling"
+        a = Server.script.pop(0) if len(Server.script) > 1 else Server.script[0]
+        if isinstance(a, _Cut):
+            return a
+        if isinstance(a, BaseException):
+            raise a
+        return _Resp(a if isinstance(a, bytes) else json.dumps(a).encode())
+
+    def sleep(seconds):
+        Server.now += seconds
+
+    monkeypatch.setattr(ov.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ov.time, "sleep", sleep)
+    monkeypatch.setattr(ov.time, "monotonic", lambda: Server.now)
+    return Server
+
+
+def test_follow_prints_the_header_once_then_only_what_is_new(ov, server, capsys):
+    server.script = [_task(), _task(), _task(decisions=1), _task(decisions=1), _task("done", 2)]
+    ov.show("t1", True)
+    out = capsys.readouterr().out
+    assert out.count("Task t1 [") == 1 and out.count("the task text") == 1
+    assert out.count("r0") == 1 and out.count("r1") == 1
+    assert "Outcome: done" in out
+
+
+FAILURES = [
+    urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")),
+    TimeoutError("timed out"),
+    http.client.RemoteDisconnected("Remote end closed connection without response"),
+    ConnectionResetError(104, "Connection reset by peer"),
+    http.client.BadStatusLine("junk\x1b[2J\nmore"),
+    _Cut(http.client.IncompleteRead(b"abc", 10)),
+    _Cut(TimeoutError("timed out")),
+    b"<html>\n<body>proxy page</body>",
+    b"\xff\xfe\x00",
+    b"",
+    _http(502, b"<html>\nbad gateway\n</html>"),
+]
+
+
+@pytest.mark.parametrize("failure", FAILURES, ids=lambda f: type(f).__name__)
+def test_a_failed_request_is_one_line_and_a_non_zero_exit(ov, server, failure):
+    server.script = [failure]
+    with pytest.raises(SystemExit) as e:
+        ov.show("t1", False)
+    msg = e.value.code
+    assert isinstance(msg, str) and msg and "\n" not in msg and "\x1b" not in msg
+    assert server.methods == ["GET"]
+
+
+@pytest.mark.parametrize("failure", FAILURES, ids=lambda f: type(f).__name__)
+def test_follow_outlasts_a_brief_failure_and_says_so_once(ov, server, capsys, failure):
+    if isinstance(failure, urllib.error.HTTPError):
+        failure = _http(failure.code)  # its body can be read only once
+    server.script = [_task(), failure, failure, failure, _task(decisions=1), _task("done", 1)]
+    ov.show("t1", True)
+    got = capsys.readouterr()
+    assert got.err.count("Connection lost") == 1 and got.err.count("Connection restored") == 1
+    assert got.out.count("Task t1 [") == 1 and "Outcome: done" in got.out
+
+
+def test_follow_gives_up_after_minutes_without_an_answer(ov, server, capsys):
+    server.script = [_task(), TimeoutError("timed out")]
+    with pytest.raises(SystemExit) as e:
+        ov.show("t1", True)
+    assert "Gave up" in e.value.code and "5 minutes" in e.value.code and "timed out" in e.value.code
+    assert server.now == ov.POLL + ov.GIVE_UP
+    assert capsys.readouterr().err.count("Connection lost") == 1
+
+
+def test_the_bound_starts_again_after_an_answer(ov, server, capsys):
+    outage = [TimeoutError("timed out")] * 20  # 200 s, twice: more than the bound together
+    server.script = [*outage, _task(), *outage, _task("done")]
+    ov.show("t1", True)
+    assert capsys.readouterr().err.count("Connection lost") == 2
+
+
+@pytest.mark.parametrize("code", [401, 404])
+def test_follow_ends_at_once_on_a_permanent_error(ov, server, capsys, code):
+    server.script = [_task(), _http(code), _task("done")]
+    with pytest.raises(SystemExit) as e:
+        ov.show("t1", True)
+    assert f"HTTP {code}" in e.value.code
+    assert server.methods == ["GET", "GET"] and server.now == ov.POLL
+    assert "Connection lost" not in capsys.readouterr().err
+
+
+def test_follow_does_not_retry_an_untrusted_certificate(ov, server):
+    server.script = [urllib.error.URLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))]
+    with pytest.raises(SystemExit) as e:
+        ov.show("t1", True)
+    assert "OVERSEER_CA_FILE" in e.value.code and len(server.methods) == 1
+
+
+@pytest.mark.parametrize("failure", [TimeoutError("timed out"), _http(502), b"not json"],
+                         ids=lambda f: type(f).__name__)
+def test_a_post_is_sent_only_once(ov, server, monkeypatch, failure):
+    server.script = [failure]
+    monkeypatch.setattr(ov.sys, "argv", ["overseer.py", "submit", "add a flag to cli.py", "--follow"])
+    with pytest.raises(SystemExit) as e:
+        ov.main()
+    assert server.methods == ["POST"]
+    if not isinstance(failure, urllib.error.HTTPError):
+        assert "may have been applied" in e.value.code
+
+
+def test_ctrl_c_ends_quietly(server, monkeypatch, capsys):
+    server.script = [KeyboardInterrupt()]
+    monkeypatch.setattr("sys.argv", ["overseer.py", "show", "t1", "--follow"])
+    try:
+        runpy.run_path(str(CLIENT), run_name="__main__")
+    except SystemExit as e:
+        assert e.code == 130
+    except KeyboardInterrupt:  # would abort the whole pytest run
+        pytest.fail("Ctrl-C ended in a traceback")
+    else:
+        pytest.fail("the client did not stop")
+    assert capsys.readouterr() == ("", "")
+
+
+def test_list_shows_the_creation_date_in_local_time(ov, server, monkeypatch, capsys):
+    created = datetime(2026, 3, 4, 5, 6, 7).timestamp()  # local, as the client shows it
+    server.script = [[{"id": "t1", "status": "done", "escalated": 0, "reviews": 1, "steers": 0,
+                       "created": created, "task": "the task text"}]]
+    monkeypatch.setattr(ov.sys, "argv", ["overseer.py", "list"])
+    ov.main()
+    assert "2026-03-04 05:06  the task text" in capsys.readouterr().out
