@@ -15,6 +15,7 @@ command lines and the error handling. They can NOT prove that a real
 the rewritten file; both need a check on the host (see the PR).
 """
 
+import asyncio
 import logging
 import os
 import re
@@ -670,6 +671,52 @@ def test_down_is_reported_ahead_of_a_missing_token(adm, monkeypatch):
     monkeypatch.setattr(adm.admin, "AUTHENTIK_TOKEN", "")
     adm.fake.error = httpx.ConnectError("connection refused")
     assert adm.client.get("/api/admin/status").json()["detail"]["authentik"] == "unreachable"
+
+
+@pytest.mark.anyio
+async def test_a_refused_update_does_not_take_a_later_one_back(am, async_client, monkeypatch):
+    """The second update waits: without that, the first one's rollback would
+    write the file of before both of them."""
+    monkeypatch.setattr(am.operations, "_alert_routing_lock", asyncio.Lock())   # of this loop
+    reloading, refuse, seen = asyncio.Event(), asyncio.Event(), []
+
+    async def reload(request):
+        seen.append(request.url.path)
+        if len(seen) == 1:
+            reloading.set()
+            await refuse.wait()
+            return httpx.Response(400, text="rejected")
+        return httpx.Response(200)
+
+    transport = httpx.MockTransport(reload)
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(am.operations, "httpx", SimpleNamespace(
+        AsyncClient=lambda *a, **kw: real_client(*a, transport=transport, **kw)))
+
+    def save(client, body):
+        return asyncio.ensure_future(client.patch("/api/operations/alert-routing", json=body))
+
+    async with async_client as client:
+        first = save(client, {"route": GOOD_ROUTE})
+        await asyncio.wait_for(reloading.wait(), 5)
+        second = save(client, {"inhibit_rules": []})
+        await asyncio.sleep(0.3)
+        refuse.set()
+        assert [(await first).status_code, (await second).status_code] == [502, 200]
+    saved, before = yaml.safe_load(am.path.read_text()), yaml.safe_load(am.original)
+    assert saved["inhibit_rules"] == [] and saved["route"] == before["route"]
+
+
+def test_the_rewritten_config_keeps_its_owner(am, monkeypatch):
+    """Alertmanager is not root: a file handed to root could stop being readable."""
+    owned = am.path.stat()
+    given = []
+    monkeypatch.setattr(am.operations.os, "chown",
+                        lambda path, uid, gid: given.append((str(path), uid, gid)))
+    r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
+    assert r.status_code == 200
+    (path, uid, gid), = given
+    assert (uid, gid) == (owned.st_uid, owned.st_gid) and Path(path).parent == am.dir
 
 
 def test_get_alert_routing_gives_up_on_a_file_that_does_not_answer(am, monkeypatch):
