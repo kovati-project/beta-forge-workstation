@@ -101,12 +101,13 @@ without `--api-key`, so the LAN must not reach it (#213).
 
 ```bash
 M=huihui-qwen3.8-27b-coder390-abliterated-fp8
+source scripts/lib/vllm-image.sh   # vllm_image: the image the compose stack runs
 docker run -d --name vllm-fp8-test --gpus all --ipc host -p 127.0.0.1:8009:8000 \
   -e CUDA_DEVICE_ORDER=PCI_BUS_ID -e CUDA_VISIBLE_DEVICES=0,3,1,2 \
   -e NCCL_P2P_LEVEL=NVL -e NCCL_SHM_DISABLE=0 \
   -v /data/models/vllm:/models:ro \
   -v "$PWD/configs/nccl/nccl.conf:/etc/nccl.conf:ro" \
-  vllm/vllm-openai:v0.23.0 \
+  "$(vllm_image "$PWD")" \
   /models/$M --served-model-name $M \
   --tensor-parallel-size 2 --pipeline-parallel-size 2 \
   --max-num-batched-tokens 8192 --max-model-len 131072 \
