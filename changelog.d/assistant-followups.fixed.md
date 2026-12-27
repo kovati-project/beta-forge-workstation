@@ -12,3 +12,7 @@
 - The assistant panel has a **Retry** button when its configuration could not be
   read, a new config says **Saved**, and **Confirm** and **Dismiss** no longer
   drop the keyboard focus to the top of the page.
+- After a send that failed, the loadout assistant joins your messages into one
+  turn, so a provider that needs the roles to alternate accepts the next one.
+- When the model server fails after the assistant has already created or changed
+  a loadout, the error now says which.

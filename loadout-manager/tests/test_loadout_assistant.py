@@ -632,3 +632,107 @@ def test_the_ui_has_the_same_message_limit(lm):
     source = (Path(__file__).parents[2] / "ui/src/utils/loadoutAPI.js").read_text()
     found = re.search(r"MAX_MESSAGE_CHARS = (\d+);", source)
     assert found and int(found[1]) == lm.main.assistant_api.MAX_MESSAGE_CHARS
+
+
+# ── turns of one role in a row (a send that failed) ──────────────────────────
+
+def _u(text):
+    return {"role": "user", "content": text}
+
+
+def _a(text):
+    return {"role": "assistant", "content": text}
+
+
+def _sent(lm, model, messages):
+    """What the model gets of `messages`, without the system prompt."""
+    model.script.append("ok")
+    r = _chat_raw(lm, messages)
+    assert r.status_code == 200, r.text
+    return model.seen[-1][1:]
+
+
+def test_turns_of_one_role_in_a_row_are_joined(lm, model):
+    """The UI keeps a message whose send failed, and the next one follows it;
+    Bedrock may require that user and assistant alternate."""
+    assert _sent(lm, model, [_u("one"), _a("two"), _a("three"), _u("failed"),
+                             {"role": "system", "content": "ignored"}, _a("  "), _u("again")]) == [
+        _u("one"), _a("two\n\nthree"), _u("failed\n\nagain")]
+
+
+def test_turns_are_joined_before_the_cut_to_the_last_40(lm, model):
+    assert _sent(lm, model, [_u("first"), _a("reply")] + [_u(f"m{i}") for i in range(60)]) == [
+        _u("first"), _a("reply"), _u("\n\n".join(f"m{i}" for i in range(60)))]
+    pairs = [m for i in range(25) for m in (_u(f"u{i}"), _u(f"v{i}"), _a(f"a{i}"))]
+    sent = _sent(lm, model, pairs + [_u("last")])
+    assert [m["role"] for m in sent] == ["user", "assistant"] * 19 + ["user"]
+    assert sent[0] == _u("u6\n\nv6") and sent[-1] == _u("last")
+
+
+def test_joining_keeps_the_new_message_whole(lm, model):
+    limit = lm.main.assistant_api.MAX_MESSAGE_CHARS
+    old, new = "o" * limit, "n" * limit
+    assert _sent(lm, model, [_u(old), _u(new)]) == [_u(f"{old}\n\n{new}")]
+    # after many failed sends: as much again of what came before, the latest of it
+    recent = "r" * (limit - 10)
+    (turn,) = _sent(lm, model, [_u("x" * limit)] * 30 + [_u(recent), _u("short")])
+    assert turn["content"] == "x" * 8 + "\n\n" + recent + "\n\nshort"
+    (turn,) = _sent(lm, model, [_u("p" * (limit + 500)), _u(new)])
+    assert turn["content"] == "p" * limit + "\n\n" + new
+
+
+def test_the_limit_is_on_the_new_message_not_on_the_joined_turn(lm, model):
+    limit = lm.main.assistant_api.MAX_MESSAGE_CHARS
+    r = _chat_raw(lm, [_u("short"), _u("x" * (limit + 1))])
+    assert r.status_code == 422 and f"{limit + 1} characters" in r.json()["detail"]["message"]
+    assert model.seen == []
+
+
+# ── a failure after tools have run ───────────────────────────────────────────
+
+def _then_fail(lm, monkeypatch, steps, failure="connection reset"):
+    """The model calls `steps`, one list per turn, then its server fails."""
+    a = lm.main.assistant_api
+    script = list(steps)
+
+    async def fake(cfg, messages, tools):
+        if script:
+            return {"role": "assistant", "content": "", "tool_calls": script.pop(0)}
+        raise a.AssistantUnavailable(failure)
+    monkeypatch.setattr(a, "_complete", fake)
+    monkeypatch.setattr(a, "list_models", _one_model)
+
+
+async def _one_model(cfg, timeout=5.0):
+    return ["m"]
+
+
+def _failure(lm):
+    r = _chat(lm)
+    assert r.status_code == 502
+    return r.json()["detail"]["message"]
+
+
+def test_a_failure_names_what_had_already_been_done(lm, monkeypatch):
+    spec = {**PAIR_B, "description": "changed"}
+    _then_fail(lm, monkeypatch, [[_call("list_loadouts"), _call("create_loadout", PAIR_B, "c2")],
+                                 [_call("update_loadout", spec)], [_call("update_loadout", spec)]])
+    assert _failure(lm) == ('Assistant backend unavailable: connection reset. Already done before '
+                            'that: created loadout "solo-pair-b", updated loadout "solo-pair-b".')
+    assert lm.main.load_profiles()["solo-pair-b"]["description"] == "changed"
+
+
+def test_a_malformed_later_reply_names_it_too(lm, monkeypatch):
+    _then_fail(lm, monkeypatch, [[_call("create_loadout", PAIR_B)], "not a list"])
+    message = _failure(lm)
+    assert "not a list." in message and 'created loadout "solo-pair-b"' in message
+
+
+@pytest.mark.parametrize("steps", [
+    [],
+    [[_call("list_loadouts")]],
+    [[_call("create_loadout", {"name": "image-studio", "services": []})]],    # refused
+])
+def test_a_failure_with_nothing_done_says_only_why(lm, monkeypatch, steps):
+    _then_fail(lm, monkeypatch, steps)
+    assert _failure(lm) == "Assistant backend unavailable: connection reset"

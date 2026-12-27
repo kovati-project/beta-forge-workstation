@@ -128,7 +128,8 @@ def scrub(text: str, cfg: Dict, *also: Optional[str]) -> str:
 
 # A tool call cut off by the token limit has arguments that are not what the
 # model meant; running it, or telling the model its arguments were invalid, would
-# only mislead. Nothing has been done when this is raised.
+# only mislead. No call of the cut reply is run; those of earlier steps of the
+# same turn have been, and the tool loop adds their writes to the text.
 def truncated() -> AssistantUnavailable:
     return AssistantUnavailable(
         "The model's reply hit the max_tokens limit in the middle of a tool call, so it "

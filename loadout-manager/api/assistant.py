@@ -1139,32 +1139,90 @@ def _read_call(call: Any, step: int, index: int) -> Tuple[Dict, Dict, Optional[s
     return _replayable(call, args, error), args, error
 
 
+def _joined(parts: List[str]) -> str:
+    """The messages of one turn as one text. The last one, which for the newest
+    turn is the new message, up to MAX_MESSAGE_CHARS; of what came before it at
+    most as much again, the latest, so that failed sends cannot pile up."""
+    *earlier, last = [p[:MAX_MESSAGE_CHARS] for p in parts]
+    before = "\n\n".join(earlier)[-MAX_MESSAGE_CHARS:]
+    return f"{before}\n\n{last}" if before else last
+
+
 def _sanitize_history(messages: Any) -> List[Dict]:
     """Only user/assistant text turns from the client; tool results come from us.
-    The last MAX_HISTORY of them, without the replies the cut leaves in front:
-    Bedrock refuses a conversation that does not start with the user."""
+    Messages of one role in a row (the UI keeps one whose send failed) are one
+    turn. Of the turns the last MAX_HISTORY, from the first of the user's:
+    Bedrock refuses a conversation that starts otherwise, and may require that
+    the roles alternate."""
     if not isinstance(messages, list):
         raise ValueError("messages must be a list")
-    out = []
-    for m in messages[-MAX_HISTORY:]:
+    turns: List[Tuple[str, List[str]]] = []
+    for m in messages:
         if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
             continue
         content = m.get("content")
         if isinstance(content, str) and content.strip():
-            out.append({"role": m["role"], "content": content})
-    while out and out[0]["role"] == "assistant":
-        del out[0]
-    if not out or out[-1]["role"] != "user":
+            if not turns or turns[-1][0] != m["role"]:
+                turns.append((m["role"], []))
+            turns[-1][1].append(content)
+    turns = turns[-MAX_HISTORY:]
+    while turns and turns[0][0] == "assistant":
+        del turns[0]
+    if not turns or turns[-1][0] != "user":
         raise ValueError("the last message must be from the user")
     # The new message is refused, so its sender knows; older ones are cut, as the
     # UI sends them again each time and one would fail every later turn.
-    length = len(out[-1]["content"])
+    length = len(turns[-1][1][-1])
     if length > MAX_MESSAGE_CHARS:
         raise ValueError(f"The message is {length} characters long; the limit is "
                          f"{MAX_MESSAGE_CHARS}. Shorten it and send it again.")
     # An unpaired surrogate cannot be sent on. Replaced, not refused, likewise.
-    return [{**m, "content": providers.well_formed(m["content"][:MAX_MESSAGE_CHARS])}
-            for m in out]
+    return [{"role": role, "content": providers.well_formed(_joined(parts))}
+            for role, parts in turns]
+
+
+async def _model_turn(cfg: Dict, convo: List[Dict], step: int):
+    """The model's next message, fit to be sent on: (its text or None, its tool
+    calls, _read_call of each, whether the token limit cut it)."""
+    msg = await _complete(cfg, convo, TOOLS)
+    sent_calls = msg.get("tool_calls") or []
+    if not isinstance(sent_calls, list):
+        raise AssistantUnavailable("the model's reply has tool_calls that are not a list")
+    read = [_read_call(c, step, i) for i, c in enumerate(sent_calls)]
+    calls = [call for call, _, _ in read]
+    content = msg.get("content")
+    # Both go back to the model server as JSON. Arguments are strings by
+    # now; what was wrong with a call is told to the model by chat().
+    if too_deep([content, calls]):
+        raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
+    if not isinstance(content, str):
+        # Beside tool calls it can be left out; on its own it was the answer.
+        if content and not calls:
+            raise AssistantUnavailable("the model's reply has content that is not text")
+        content = None
+    try:        # fields beside the arguments are sent back too, as strict JSON
+        json.dumps(calls, allow_nan=False)
+    except ValueError:
+        raise AssistantUnavailable(
+            "the model's reply has a tool call holding NaN or an infinite number")
+    # The text, tool names and ids are echoed to the client and the model
+    # server. Arguments were judged above, as the model sent them.
+    content, calls = providers.well_formed([content, calls])
+    return content, calls, read, msg.get("cut_off")
+
+
+_WRITES = {"create_loadout": "created", "update_loadout": "updated"}
+
+
+def _with_done(error: Exception, actions: List[Dict]) -> str:
+    """``error``'s text, followed by the loadouts already written in this turn: a
+    failed request returns no `actions`. Switches and stops are only proposals.
+    The names are ones the write accepted, never the server's text."""
+    done = dict.fromkeys(f'{_WRITES[a["tool"]]} loadout "{a["args"].get("name")}"'
+                         for a in actions if a["ok"] and a["tool"] in _WRITES)
+    if not done:
+        return str(error)
+    return f"{str(error).rstrip(' .')}. Already done before that: {', '.join(done)}."
 
 
 async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
@@ -1188,32 +1246,12 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
     actions: List[Dict] = []
     proposals: List[Dict] = []
     for step in range(MAX_STEPS):
-        msg = await _complete(cfg, convo, TOOLS)
-        sent_calls = msg.get("tool_calls") or []
-        if not isinstance(sent_calls, list):
-            raise AssistantUnavailable("the model's reply has tool_calls that are not a list")
-        read = [_read_call(c, step, i) for i, c in enumerate(sent_calls)]
-        calls = [call for call, _, _ in read]
-        content = msg.get("content")
-        # Both go back to the model server as JSON. Arguments are strings by
-        # now; what was wrong with a call is told to the model below.
-        if too_deep([content, calls]):
-            raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
-        if not isinstance(content, str):
-            # Beside tool calls it can be left out; on its own it was the answer.
-            if content and not calls:
-                raise AssistantUnavailable("the model's reply has content that is not text")
-            content = None
-        try:        # fields beside the arguments are sent back too, as strict JSON
-            json.dumps(calls, allow_nan=False)
-        except ValueError:
-            raise AssistantUnavailable(
-                "the model's reply has a tool call holding NaN or an infinite number")
-        # The text, tool names and ids are echoed to the client and the model
-        # server. Arguments were judged above, as the model sent them.
-        content, calls = providers.well_formed([content, calls])
+        try:
+            content, calls, read, cut_off = await _model_turn(cfg, convo, step)
+        except AssistantUnavailable as e:
+            raise AssistantUnavailable(_with_done(e, actions)) from e
         if not calls:
-            return {"reply": _reply_text(content, msg.get("cut_off")),
+            return {"reply": _reply_text(content, cut_off),
                     "actions": actions, "proposals": proposals,
                     "model": cfg["model"], "provider": cfg.get("provider", "openai"),
                     "self": self_info}
