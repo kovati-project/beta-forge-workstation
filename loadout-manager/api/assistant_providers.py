@@ -195,16 +195,21 @@ def _split_system(messages: List[Dict]) -> Tuple[str, List[Dict]]:
     return system, [m for m in messages if m.get("role") != "system"]
 
 
-def _canonical(texts: List[Any], calls: List[Dict]) -> Dict:
+def _canonical(texts: List[Any], calls: List[Dict], cut_off: bool = False) -> Dict:
     """``texts`` are the reply's text parts as they came. One that is not a string
     is left out of a turn that also calls tools; on its own it was part of the
-    answer, so that is an error (as for an OpenAI-compatible server's content)."""
+    answer, so that is an error (as for an OpenAI-compatible server's content).
+    ``cut_off``: the token limit ended the reply (assistant._complete)."""
+    if calls and cut_off:
+        raise truncated()
     text = [t for t in texts if isinstance(t, str)]
     if len(text) < len(texts) and not calls:
         raise AssistantUnavailable("the model's reply has content that is not text")
     msg: Dict[str, Any] = {"role": "assistant", "content": "\n".join(text)}
     if calls:
         msg["tool_calls"] = calls
+    if cut_off:
+        msg["cut_off"] = True
     return msg
 
 
@@ -327,9 +332,7 @@ def from_anthropic(body: Dict) -> Dict:
             text.append(b["text"])
         elif b.get("type") == "tool_use":
             calls.append(_call(b.get("id"), b.get("name"), b.get("input")))
-    if calls and body.get("stop_reason") == "max_tokens":
-        raise truncated()
-    return _canonical(text, calls)
+    return _canonical(text, calls, body.get("stop_reason") == "max_tokens")
 
 
 async def anthropic_complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
@@ -420,9 +423,7 @@ def from_converse(body: Dict) -> Dict:
         elif isinstance(b.get("toolUse"), dict):
             tu = b["toolUse"]
             calls.append(_call(tu.get("toolUseId"), tu.get("name"), tu.get("input")))
-    if calls and body.get("stopReason") == "max_tokens":
-        raise truncated()
-    return _canonical(text, calls)
+    return _canonical(text, calls, body.get("stopReason") == "max_tokens")
 
 
 def _sigv4_headers(url: str, region: str, payload: bytes) -> Dict[str, str]:
