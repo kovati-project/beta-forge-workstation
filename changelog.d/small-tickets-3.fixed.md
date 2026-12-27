@@ -4,3 +4,6 @@
 - Storage: the size of a directory counts each file once, so the Hugging Face
   cache no longer shows at twice its size. A MinIO that hangs now shows as
   unavailable after a few seconds instead of holding the page.
+- Operations > Runbook: it names the pages and buttons as they are in the UI, and
+  its curl commands send an API key from `LOADOUT_API_KEY`, so they also work
+  with sign-in required.

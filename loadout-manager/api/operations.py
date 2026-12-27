@@ -366,7 +366,7 @@ async def system_update():
         detail="System updates are not run from the API. OS packages, the NVIDIA driver and "
                "images are updated on the host with: bash scripts/update-system.sh "
                "[driver|images|model-add]. To update the container images of the running "
-               "services use POST /api/stack/update (Settings, Stack update).")
+               "services use POST /api/stack/update (Settings > Stack Management, Update Images).")
 
 
 def _check(name: str, status: str, detail: str) -> Dict:
@@ -441,6 +441,8 @@ def build_runbook() -> List[Dict]:
     by_name = {s["name"]: s for s in catalog}
     lm_port = (by_name.get("loadout-manager") or {}).get("port")
     api = f"http://localhost:{lm_port}" if lm_port else "http://localhost:<loadout-manager port>"
+    # A shell variable, filled in by whoever runs the line: the runbook never carries a key.
+    auth = '-H "Authorization: Bearer $LOADOUT_API_KEY"'
     profiles = runtime.load_profiles()
 
     loadout_lines = []
@@ -468,7 +470,9 @@ def build_runbook() -> List[Dict]:
         "Run the health check: bash scripts/healthcheck.sh",
         f"Open the Loadout Manager: http://{host}:{lm_port}" if lm_port
         else "Open the Loadout Manager from its published port (see Services and ports)",
-        f"Activate a loadout: curl -X POST {api}/activate/<loadout> "
+        "For the curl lines, when LOADOUT_REQUIRE_AUTH is on: run read -rs LOADOUT_API_KEY "
+        "and paste an API key of scope admin (Admin > API Keys)",
+        f"Activate a loadout: curl -X POST {api}/activate/<loadout> {auth} "
         f"(loadouts are listed below{f', e.g. {first}' if first else ''})",
         "Verify inference: curl http://localhost:<port>/v1/models for each vLLM service "
         "of the active loadout (ports are listed below)",
@@ -481,19 +485,20 @@ def build_runbook() -> List[Dict]:
         {"section": "Services and ports (from docker/compose.*.yml)",
          "steps": service_lines or [f"no compose files found in {secrets_api.COMPOSE_DIR}"]},
         {"section": "Common Tasks", "steps": [
-            "Download a model: Models page (Hugging Face) or "
+            "Download a model: Resources > Models, 'Browse Hugging Face', or "
             "huggingface-cli download <repo> --local-dir /data/models/vllm/<name>",
             "View GPU status: nvidia-smi (watch -n 1 for continuous)",
             "Check service logs: docker logs -f <container_name>, or the Logs tab here",
-            f"Switch loadout: curl -X POST {api}/activate/<loadout>",
-            "Update images: Settings, Stack update (GPU and loadout services are not "
+            f"Switch loadout: curl -X POST {api}/activate/<loadout> {auth}",
+            "Update images: Settings > Stack Management, 'Update Images' (GPU and loadout services are not "
             "recreated by it; stop the loadout and activate it again)",
         ]},
         {"section": "Maintenance", "steps": [
             "Backups: scripts/install-backup-timer.sh installs ai-workstation-backup.timer "
             "(nightly; check with: systemctl list-timers ai-workstation-backup.timer). "
             "It runs scripts/backup.sh into /data/backups: volumes, service data, Postgres "
-            "dumps and configs, not model weights. 'Run now' is on the Backups page.",
+            "dumps and configs, not model weights. To run one now: Settings > Backups, "
+            "'Run Backup Now'.",
             "Update code and compose changes: bash scripts/update.sh",
             "Update the NVIDIA driver or images, or add a model: bash scripts/update-system.sh "
             "[driver|images|model-add]",
