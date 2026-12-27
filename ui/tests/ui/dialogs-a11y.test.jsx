@@ -112,6 +112,28 @@ describe('Modal', () => {
     expect(inner).toHaveBeenCalledTimes(2);
     expect(outer).not.toHaveBeenCalled();
   });
+
+  it('asks the current onClose, not the first one, once the focus fell to the page', () => {
+    const [first, now] = [vi.fn(), vi.fn()];
+    const { rerender } = render(<Modal title="Edit" onClose={first}><button>A</button></Modal>);
+    rerender(<Modal title="Edit" onClose={now}><button>A</button></Modal>);
+    document.activeElement.blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(first).not.toHaveBeenCalled();
+    expect(now).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves keys pressed on another control alone', () => {
+    const onClose = vi.fn();
+    const { getByRole } = render(
+      <>
+        <button>Dismiss notice</button>
+        <Modal title="Edit" onClose={onClose}><button>A</button></Modal>
+      </>,
+    );
+    fireEvent.keyDown(getByRole('button', { name: 'Dismiss notice' }), { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });
 
 describe('confirm dialog in place of window.confirm', () => {
