@@ -149,17 +149,19 @@ _KEY_END_MARK = re.compile(r"-----END [A-Z ]{0,40}PRIVATE KEY-----")
 # the quotes and commas of a string, and \n written out inside one.
 _KEY_AROUND = re.compile(r"(?:[ \t]++|\\{1,4}+[rnt]|\\|(?!-----(?:BEGIN|END) )(?:[+\->|#*;]|//)"
                          r"|\d{1,7}+(?:[:|]|[ \t]++)|[rbfu]{1,2}+(?=[\"'])|[\"'`,()\[\]{}])*+")
-_KEY_TOKEN = re.compile(r"[A-Za-z0-9+/]++={0,2}+(?![^\s\"'`,;)\]}\\<|&])")
+# JSON may write / as \/
+_KEY_TOKEN = re.compile(r"(?:[A-Za-z0-9+/]|\\/)++={0,2}+(?![^\s\"'`,;)\]}\\<|&])")
 # Long base64 within a line of something else (echo, a log prefix, markup), looked for only
 # behind a BEGIN line, up to its END line or this many lines
 _KEY_WINDOW = 200
-_KEY_RUN = re.compile(r"(?:(?<![A-Za-z0-9+/\\])|(?<=\\[rnt]))[A-Za-z0-9+/]{40,}+={0,2}+")
+_KEY_RUN = re.compile(r"(?:(?<![A-Za-z0-9+/\\])|(?<=\\[rnt]))(?:[A-Za-z0-9+/]|\\/){40,}+={0,2}+")
 # Lines that belong between the two markers, or between two parts of a diff, and are no secret
 _KEY_HEADER = re.compile(r"(?:Proc-Type|DEK-Info|Comment|Version|Charset|Hash|MessageID)[ \t]*+:|@@ ")
 
 
 def _like_a_key_line(token: str) -> bool:
     """Long and mixed enough to be a full line of a key rather than a word of code."""
+    token = token.replace("\\/", "/")
     upper = any(c.isupper() for c in token)
     lower = any(c.islower() for c in token)
     digit = any(c.isdigit() for c in token)
@@ -171,6 +173,7 @@ def _like_a_key_line(token: str) -> bool:
 def _like_base64(run: str) -> bool:
     """Random bytes rather than a path, a hash or a name: both cases and digits, and not cut
     by slashes into short parts only."""
+    run = run.replace("\\/", "/")
     return (any(c.isupper() for c in run) and any(c.islower() for c in run) and any(c.isdigit() for c in run)
             and max(map(len, run.split("/"))) >= 16)
 
@@ -269,9 +272,10 @@ _SECRET_NAME = r"[\w.-]{0,64}?(?:secret|passwd|password|passphrase|token|credent
 # What follows a name: its closing quote, perhaps escaped (JSON inside a string), then : or =
 _KEY_END = r"(?:\\{0,3}[\"'])?[ \t]{0,3}[:=][ \t]{0,3}"
 # A quoted value. Not one that both starts and ends like code between two strings (a blank,
-# a comma, a +): there the first quote closes one string and the second opens the next.
-_QUOTED = (r"\"(?![ \t,;)+.][^\"\n]*+(?<=[ \t,(+=])\")[^\"\n]++\""
-           r"|'(?![ \t,;)+.][^'\n]*+(?<=[ \t,(+=])')[^'\n]++'")
+# a comma, a +) with a blank or a comma in it: there the first quote closes one string and
+# the second opens the next.
+_QUOTED = (r"\"(?!(?=[^\"\n]*?[ \t,])[ \t,;)+.][^\"\n]*+(?<=[ \t,(+=])\")[^\"\n]++\""
+           r"|'(?!(?=[^'\n]*?[ \t,])[ \t,;)+.][^'\n]*+(?<=[ \t,(+=])')[^'\n]++'")
 # In escaped quotes: up to the closing ones, and without those only one word
 _ESCAPED = (r"\\{1,3}+\"(?:[^\"\n]*?(?=\\{1,3}+\")|[^\"'\\\s]++)"
             r"|\\{1,3}+'(?:[^'\n]*?(?=\\{1,3}+')|[^\"'\\\s]++)")

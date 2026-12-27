@@ -307,6 +307,7 @@ async def test_what_bedrock_and_reviewers_get_is_redacted(harness):
     f"curl --proxy-user=me:{FAKE} https://host/x", f"curl -sSu me:{FAKE} x", f"curl -ume:{FAKE} x",
     f'curl -u "Jo Doe:two words {FAKE}" x', f"curl 'http://h/?a=1&b=2;c' -u me:{FAKE}",
     f"curl https://host/x \\\n  -u me:{FAKE}", f"+curl -sS \\\r\n+  -u me:{FAKE}", f'curl -u \\"me:{FAKE}\\" x',
+    f'password="+{FAKE}="', f'{{"api_key": "+{FAKE}="}}', f"token='.{FAKE}+'", f"/usr/bin/mysql -p{FAKE} app",
     f"mysql -h db -u root -p{FAKE} app", f"mysqldump -p'{FAKE}' app", f'mariadb-admin -p"{FAKE}" ping',
     f"-mysql -p{FAKE}", f"sshpass -p {FAKE} ssh host", f"sshpass -p'{FAKE}' scp a b",
     f"sshpass -v -P 'word:' -p {FAKE} ssh host", f"PASS={FAKE} ./run.sh", f'{{"pass": "{FAKE}"}}',
@@ -402,6 +403,13 @@ async def test_a_command_that_writes_the_end_line_stays():
     for after in (f'echo "{END}" >> key.pem', f"echo {END}", f"cat <<< '{END}'"):
         assert redact(f"{BEGIN}\n{BODY}\n{after}") == f"{BEGIN}\n{MARK}\n{after}"
     assert redact(f'"{BEGIN}\\n{BODY}\\nQwerty\\n{END}"') == f'"{BEGIN}\\n{MARK}\\n{MARK}\\n{END}"'
+
+
+async def test_a_key_in_json_with_escaped_slashes_is_replaced():
+    body = "Zx9Qw7/Zx9Qw7Zx/9Qw7Zx9+Qw7Zx9Qw7/Zx9Qw7Zx9Qw7Zx/9Qw7Zx9Qw7Zx9Qw7".replace("/", "\\/")
+    for text in (f'{{"key": "{BEGIN}\\n{body}\\n{body}\\nZx9\\/Qw=\\n{END}"}}', f"{BEGIN}\n10:00:00 INFO key: {body} x"):
+        out = redact(text)
+        assert not any(part in out for part in ("Zx9", "Qw7", "Qw=")) and MARK in out, out
 
 
 async def test_only_the_run_is_replaced_and_the_line_stays_readable():
