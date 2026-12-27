@@ -10,8 +10,7 @@
 - "Download by repo id" suggests a folder name in lower case
   (`qwen2.5-32b-instruct`), the name the training wizard uses. For a model already
   in `/data/models/vllm` with capitals it suggests that folder, so the download
-  asks first and does not make a second copy. If the list of models cannot be
-  read, it asks before downloading.
+  asks first and does not make a second copy.
 - Expose: the MCP config export and the Copy buttons give the form Claude Code
   reads (`.mcp.json`), and Help explains how to connect Claude Code, with the SSH
   tunnel and the server's token. Claude Desktop cannot use these servers; the

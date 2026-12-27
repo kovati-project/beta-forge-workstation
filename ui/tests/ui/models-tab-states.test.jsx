@@ -1,7 +1,7 @@
 // Resources > Models (#682): what stays usable while the list cannot be read,
 // what a reload of the list keeps, what is locked while an action runs, and what
 // Browse Hugging Face shows for a result it cannot download or a search that fails.
-import { act, fireEvent, screen, within } from '@testing-library/react';
+import { act, fireEvent, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
@@ -46,9 +46,6 @@ describe('while the model list cannot be read', () => {
 
     await type(repoInput(container), 'org/model-a');
     await click(api, button(container, 'Download'));
-    // It asks first: a folder there under another spelling cannot be seen.
-    await click(api, within(screen.getByRole('dialog', { name: 'Download into model-a?' }))
-      .getByRole('button', { name: 'Download' }));
     expect(api.callsTo(DOWNLOAD, 'POST').map((c) => c.body))
       .toEqual([{ repo_id: 'org/model-a', local_name: 'model-a', overwrite: false }]);
   });

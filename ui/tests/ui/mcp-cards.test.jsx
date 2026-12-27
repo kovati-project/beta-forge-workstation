@@ -192,6 +192,13 @@ describe('Expose > MCP servers: the config entries', () => {
     expect(JSON.parse(copy.mock.calls[0][0])).toEqual(entry);
   });
 
+  it('says by the export button what to change before use', async () => {
+    const t = await open();
+    expect(t.container.querySelector('.mcp-export-note')?.textContent).toBe(
+      'Before use, put each token in place of its placeholder. Outside the Docker network, change the addresses too: see Help → Expose.',
+    );
+  });
+
   it('the export holds the same entry under mcpServers', async () => {
     const blobs = [];
     vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => { blobs.push(b); return 'blob:mock'; });

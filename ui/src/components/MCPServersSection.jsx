@@ -285,6 +285,7 @@ export function MCPServersSection() {
         disabled={!reported}
         variant="amber"
       />
+      <div className="mcp-export-note">Before use, put each token in place of its placeholder. Outside the Docker network, change the addresses too: see Help → Expose.</div>
     </div>
   );
 }
