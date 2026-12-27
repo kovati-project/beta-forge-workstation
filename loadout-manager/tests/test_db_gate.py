@@ -235,16 +235,22 @@ def test_the_waiting_line_is_sent_before_the_wait_is_over(stack, monkeypatch, le
         assert "langfuse" not in _ups(stack.exec)
         if leave:
             await body.aclose()
+            await asyncio.sleep(0.05)
+            assert stack_mod._stack_lock.locked()       # still waiting for postgres
+        release.set()
+        if leave:
+            await stack_mod._job_task
         else:
-            release.set()
             seen += [chunk async for chunk in body]
-        # the wait ended with the stream: nothing is left running or locked
+        # the update has ended: nothing is left running or locked
         assert not stack_mod._stack_lock.locked()
         assert asyncio.all_tasks() == {asyncio.current_task()}
         return seen
 
     seen = asyncio.run(asyncio.wait_for(drive(), 10))
-    assert ("langfuse" in _ups(stack.exec)) is not leave
+    # the update goes on to the end whether or not anyone reads it (the job)
+    assert "langfuse" in _ups(stack.exec)
+    assert stack_mod._job.lines[-1] == "Update complete"
     assert ("data: Update complete\n\n" in seen) is not leave
 
 

@@ -51,9 +51,10 @@ export function StackManagementSection({ isAppliance }) {
     failed.deliver('images');
   };
 
-  const failureText = ({ failed: message, line }) => {
+  const failureText = ({ failed: message, line, unknown }) => {
+    if (unknown) return message;
     if (!line) return `Update failed: ${message}`;
-    return message.startsWith('Update finished with') ? message : `Update did not finish: ${message}`;
+    return message.startsWith('Update finished with') ? message : `Update did not finish: ${message.replace(/^✗\s*/, '')}`;
   };
   const imageUpdate = useImageUpdate(async (result, outcome, late) => {
     if (!result.noticed) {
