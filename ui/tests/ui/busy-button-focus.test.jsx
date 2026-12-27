@@ -132,6 +132,19 @@ const UPDATE = () => sse(['Update complete']);
 const BOOM = () => error(500, 'boom');
 const rotated = () => ({ status: 'rotated', services: [] });
 
+// A download's start that the status then reports, as the backend's does.
+function startsDownload() {
+  let status = {};
+  return {
+    answer: (req) => {
+      const { repo_id, local_name } = req.body;
+      status = { status: 'running', repo_id, local_name, phase: 'listing', files: [] };
+      return { status: 'started', new_folder: true };
+    },
+    overrides: { 'GET /api/models/vllm/download/status': () => status },
+  };
+}
+
 // `confirm`: the label of the confirm dialog's button. `after`: what the button is
 // once the request is answered ('ready' unless said).
 const CASES = [
@@ -170,13 +183,13 @@ const CASES = [
     overrides: { 'GET /api/models/vllm/local': withIncomplete },
     button: named('Delete half'), confirm: 'Delete', busy: 'Deleting…' },
   { name: 'Models: Download by repo id', route: '/resources?tab=models', endpoint: 'POST /api/models/vllm/download',
-    answer: () => ({ status: 'started' }),
+    ...startsDownload(),
     prepare: async (t) => {
       await act(async () => { fireEvent.change(t.q.getByLabelText('Repo ID'), { target: { value: 'org/new' } }); });
     },
     button: named('Download'), busy: 'Starting…', after: 'busy' },
   { name: 'Browse: Download for vLLM', route: '/resources?tab=models', endpoint: 'POST /api/models/vllm/download',
-    answer: () => ({ status: 'started' }),
+    ...startsDownload(),
     prepare: async (t) => {
       await tab('Browse Hugging Face')(t);
       await go(t, t.q.getByRole('button', { name: 'Search' }));

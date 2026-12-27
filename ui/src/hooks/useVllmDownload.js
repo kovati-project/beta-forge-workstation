@@ -6,6 +6,10 @@ import { useDialogs } from './useDialogs';
 import { usePoll } from './usePoll';
 import { ACTIVE_DL, cancelQuestion, slotsServing } from '../utils/models';
 
+export const DOWNLOAD_POLL_MS = 2000;
+// With nothing running: another tab, or another person, may start one.
+export const DOWNLOAD_IDLE_POLL_MS = 10000;
+
 // `status` still is the running download that `asked` was.
 const stillRunning = (asked, status) => status?.status === 'running'
   && status.repo_id === asked.repo_id
@@ -39,11 +43,10 @@ export function useVllmDownload(onDone) {
     if (askedRef.current && !stillRunning(askedRef.current, status)) withdraw();
   };
 
-  // Asks until the first answer (a download may have been started before this
-  // page was opened), then only while one is active.
+  // Every 2 s until the first answer and while one is active, then every 10 s.
+  // Paused while the tab is hidden (utils/poll.js).
   const refresh = usePoll(async ({ active, signal }) => {
     const before = statusRef.current;
-    if (before && !ACTIVE_DL.has(before.status)) return;
     const writes = writesRef.current;
     const s = await getVllmDownloadStatus({ signal });
     if (!active() || writes !== writesRef.current) return;
@@ -52,10 +55,22 @@ export function useVllmDownload(onDone) {
       setStale(true);
       return;
     }
+    // With nothing running, the same answer again is no news.
+    if (before && !ACTIVE_DL.has(s.status) && JSON.stringify(s) === JSON.stringify(before)) {
+      setStale(false);
+      return;
+    }
     show(s);
     // done, error or cancelled: the model lists have changed
     if (before && !ACTIVE_DL.has(s.status)) onDoneRef.current?.();
-  }, 2000);
+  }, () => (statusRef.current && !ACTIVE_DL.has(statusRef.current.status)
+    ? DOWNLOAD_IDLE_POLL_MS : DOWNLOAD_POLL_MS));
+
+  // Back from another window: the tab stayed visible, so ask now.
+  useEffect(() => {
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [refresh]);
 
   const start = async (repoId, localName) => {
     if (startingRef.current) return false;
@@ -82,8 +97,10 @@ export function useVllmDownload(onDone) {
       const started = await downloadVllmModel(repoId, localName, { overwrite });
       writesRef.current += 1;
       show({ status: 'running', repo_id: repoId, local_name: localName, new_folder: started?.new_folder });
+      refresh();                      // the next poll is up to 10 s away
       return true;
     } catch (e) {
+      refresh();                      // e.g. refused because another one is running: show it
       setDlError(e.message);
       notifyIfGone(`Download of ${repoId} not started: ${e.message}`, { kind: 'error' });
       return false;

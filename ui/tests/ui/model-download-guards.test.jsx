@@ -20,6 +20,19 @@ const running = (name) => ({
   bytes_done: 0, bytes_total: null, percent: null, files: [],
 });
 
+// A start the status then reports, as the backend's does.
+function starts(name, post = () => ({ status: 'started', new_folder: true })) {
+  let status = {};
+  return {
+    [`GET ${STATUS}`]: () => status,
+    [`POST ${DOWNLOAD}`]: async (req) => {
+      const answer = await post(req);
+      status = running(name);
+      return answer;
+    },
+  };
+}
+
 const withIncomplete = (...items) => ({
   ...vllmLocal(),
   incomplete: items.map((d) => d.name),
@@ -128,9 +141,7 @@ describe('a model folder without weights', () => {
 describe('double submit', () => {
   it('sends one POST and disables every Download button while it starts', async () => {
     let release;
-    const t = await open({
-      'POST /api/models/vllm/download': () => new Promise((r) => { release = r; }),
-    });
+    const t = await open(starts('new', () => new Promise((r) => { release = r; })));
     await t.fill('org/new', 'new');
     const btn = t.button('Download');
     await act(async () => {
@@ -151,7 +162,7 @@ describe('incomplete downloads', () => {
   const half = { name: 'half', repo_id: 'org/half', size_gb: 12.3 };
 
   it('are listed with their repo and can be resumed under the same name', async () => {
-    const t = await open({ 'GET /api/models/vllm/local': () => withIncomplete(half) });
+    const t = await open({ 'GET /api/models/vllm/local': () => withIncomplete(half), ...starts('half') });
     expect(pageText(t.container)).toMatch(/Incomplete downloads/);
     expect(pageText(t.container)).toMatch(/from org\/half/);
     await t.click(t.button('Resume half'));
@@ -217,11 +228,107 @@ describe('the status poll', () => {
     await settle(api);
   };
 
-  it('asks once when nothing is downloading', async () => {
+  const asks = (t) => t.api.callsTo(STATUS, 'GET').length;
+  const lists = (t) => t.api.callsTo('/api/models/vllm/local', 'GET').length;
+
+  it('asks only every 10 s while nothing is downloading, and reloads nothing', async () => {
     fakePollTimers();
     const t = await open();
+    const listed = lists(t);
+    await tick(t.api, 8000);
+    expect(asks(t)).toBe(1);
+    await tick(t.api, 2100);
+    expect(asks(t)).toBe(2);
     await tick(t.api, 10000);
-    expect(t.api.callsTo(STATUS, 'GET')).toHaveLength(1);
+    expect(asks(t)).toBe(3);
+    expect(lists(t)).toBe(listed);
+  });
+
+  it('shows a download started in another tab, then follows it to its end', async () => {
+    fakePollTimers();
+    let status = {};
+    const t = await open({ [`GET ${STATUS}`]: () => status });
+    status = running('new');
+    await tick(t.api, 10100);
+    expect(t.q.getByTestId('download-progress').textContent).toMatch(/org\/new/);
+    expect(t.button('Downloading…')).toBeTruthy();
+    const before = asks(t);
+    await tick(t.api);                        // every 2 s again
+    expect(asks(t)).toBe(before + 1);
+
+    const listed = lists(t);
+    status = { ...status, status: 'done' };
+    await tick(t.api);
+    expect(pageText(t.container)).toMatch(/Download complete: new/);
+    expect(lists(t)).toBe(listed + 1);
+  });
+
+  it('reloads the lists for a download that came and went between two polls', async () => {
+    fakePollTimers();
+    let status = {};
+    const t = await open({ [`GET ${STATUS}`]: () => status });
+    const listed = lists(t);
+    status = { ...running('new'), status: 'done' };
+    await tick(t.api, 10100);
+    expect(pageText(t.container)).toMatch(/Download complete: new/);
+    expect(lists(t)).toBe(listed + 1);
+    await tick(t.api, 10100);                 // once
+    expect(lists(t)).toBe(listed + 1);
+  });
+
+  it('asks at once when the window gets the focus again', async () => {
+    fakePollTimers();
+    let status = {};
+    const t = await open({ [`GET ${STATUS}`]: () => status });
+    status = running('new');
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await settle(t.api);
+    expect(t.q.getByTestId('download-progress')).toBeTruthy();
+  });
+
+  it('asks nothing while hidden and at once when shown again', async () => {
+    fakePollTimers();
+    let status = {};
+    let shown = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => shown });
+    const t = await open({ [`GET ${STATUS}`]: () => status });
+    const turn = async (to) => {
+      shown = to;
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      await settle(t.api);
+    };
+    await turn('hidden');
+    const before = asks(t);
+    status = running('new');
+    await tick(t.api, 30000);
+    expect(asks(t)).toBe(before);
+    await turn('visible');
+    expect(asks(t)).toBe(before + 1);
+    expect(t.q.getByTestId('download-progress')).toBeTruthy();
+  });
+
+  it('shows its own download at once, not at the next idle poll', async () => {
+    fakePollTimers();
+    const t = await open(starts('new', () => ({ status: 'started', new_folder: true })));
+    await t.fill('org/new', 'new');
+    await t.click(t.button('Download'));
+    expect(t.q.getByTestId('download-progress').textContent).toMatch(/Listing files/);
+  });
+
+  it('shows the download that a refused start ran into', async () => {
+    fakePollTimers();
+    let status = {};
+    const t = await open({
+      [`GET ${STATUS}`]: () => status,
+      [`POST ${DOWNLOAD}`]: () => {
+        status = running('theirs');
+        return reply(409, { detail: 'A download is already in progress' });
+      },
+    });
+    await t.fill('org/new', 'new');
+    await t.click(t.button('Download'));
+    expect(t.q.getByRole('alert').textContent).toBe('A download is already in progress');
+    expect(t.q.getByTestId('download-progress').textContent).toMatch(/theirs/);
   });
 
   it('stops while the tab is hidden', async () => {

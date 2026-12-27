@@ -7,3 +7,5 @@
   with the reason. The GGUF files were skipped, the page reported "Download complete" and listed
   the folder as ready for vLLM, with no model in it. A folder without any model weights is now
   listed under **Not ready for vLLM** instead of **Ready for vLLM**.
+- Models: a tab that was already open now shows a download that another tab or person starts,
+  within about ten seconds, or at once when you switch back to it. It never did.
