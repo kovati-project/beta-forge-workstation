@@ -773,7 +773,7 @@ services:
     # Chromium only reaches public addresses, WebRTC included (do not add --config
     # here: it refuses to start); the -egress3 tag makes an older image rebuild.
     build: ./mcp/browser
-    image: kovati/mcp-browser:v0.0.83-auth2-egress3
+    image: kovati/mcp-browser:v0.0.83-auth2-egress4
     container_name: mcp-browser
     restart: unless-stopped
     depends_on: *mcp-gateway
@@ -853,7 +853,7 @@ services:
       context: ./mcp
       dockerfile: gateway/Dockerfile
       target: egress
-    image: kovati/mcp-egress:1
+    image: kovati/mcp-egress:2
     container_name: mcp-egress
     restart: unless-stopped
     networks:

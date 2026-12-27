@@ -206,6 +206,9 @@ export function createEgressProxy({
       res.end(body);
       return;
     }
+    // The client may have left during the lookup. Its 'close' has been and gone, so
+    // a connection opened now would never be destroyed by the listeners below.
+    if (!req.socket.writable) return;
     const headers = { ...req.headers };
     for (const h of HOP_BY_HOP) delete headers[h];
     headers.host = url.host;
@@ -239,6 +242,7 @@ export function createEgressProxy({
       client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
     }
+    if (client.destroyed) return;   // left during the lookup, as in forward()
     if (next) {
       tunnelThrough(req.url, client, head);
       return;

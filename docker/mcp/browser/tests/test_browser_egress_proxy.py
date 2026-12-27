@@ -36,8 +36,9 @@ BROWSER_CONFIG = HERE.parent / "egress-browser.json"
 TOKEN = "t0ken-" + "1a2b3c4d" * 6
 
 
-def _harness(mode):
-    proc = subprocess.Popen([NODE, str(HARNESS), mode], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+def _harness(mode, *args):
+    proc = subprocess.Popen([NODE, str(HARNESS), mode, *args],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     line = proc.stdout.readline()
     if not line:
         proc.kill()
@@ -317,6 +318,53 @@ def test_a_client_that_goes_away_takes_the_upstream_connection_with_it(permissiv
             assert b"200" in client.recv(4096)
         _abort(client)
         assert origin.closed_by_peer()
+
+
+def _ask_slow(via, origin, method):
+    """Ask for a name whose lookup takes a second, and return once the lookup runs.
+
+    `origin` is what the proxy would connect to: the site, or its upstream proxy.
+    """
+    mode = ("test",) if via == "direct" else ("chained", str(origin.port))
+    proc, proxy, _, _ = _harness(*mode)
+    target = f"slow.stubbed.invalid:{origin.port if via == 'direct' else 80}"
+    client = socket.create_connection(("127.0.0.1", proxy), timeout=10)
+    url = target if method == "CONNECT" else f"http://{target}/"
+    client.sendall(f"{method} {url} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
+    assert proc.stderr.readline().startswith("looking up")
+    return proc, client
+
+
+# An orderly close of a CONNECT client is not here: until the tunnel is read from, it
+# looks like a half-close, which is passed on like on an open tunnel.
+@pytest.mark.parametrize("via", ["direct", "upstream"])
+@pytest.mark.parametrize("method, leave", [("CONNECT", _abort), ("GET", _abort), ("GET", socket.socket.close)],
+                         ids=["connect-reset", "get-reset", "get-close"])
+def test_a_client_that_leaves_during_the_lookup_gets_no_connection_opened(via, method, leave):
+    with _Origin() as origin:
+        proc, client = _ask_slow(via, origin, method)
+        try:
+            leave(client)
+            origin.listener.settimeout(3)                    # the lookup ends after one
+            with pytest.raises(TimeoutError):
+                origin.accept()
+            assert proc.poll() is None
+        finally:
+            proc.kill()
+            proc.wait(10)
+
+
+@pytest.mark.parametrize("via", ["direct", "upstream"])
+@pytest.mark.parametrize("method", ["CONNECT", "GET"])
+def test_a_client_that_waits_through_the_lookup_is_connected(via, method):
+    with _Origin() as origin:
+        proc, client = _ask_slow(via, origin, method)
+        try:
+            origin.accept()
+        finally:
+            client.close()
+            proc.kill()
+            proc.wait(10)
 
 
 def test_unreachable_allowed_destination_gets_502(permissive):

@@ -151,7 +151,7 @@ const SERVICE_ROWS = {
   'piper-tts': ['running', 5000, 'kovati/piper-openai:1.0', 3600, 'compose.voice.yml', []],
   'mcp-filesystem': ['running', 3100, 'kovati/mcp-filesystem:1.0', 3600, 'compose.agentic.yml', []],
   'mcp-relay': ['running', null, 'kovati/mcp-relay:1', 3600, 'compose.agentic.yml', []],
-  'mcp-egress': ['running', null, 'kovati/mcp-egress:1', 3600, 'compose.agentic.yml', []],
+  'mcp-egress': ['running', null, 'kovati/mcp-egress:2', 3600, 'compose.agentic.yml', []],
   qdrant: ['running', 6333, 'qdrant/qdrant:v1.13.4', 86400, 'compose.storage.yml', []],
   minio: ['running', 9000, 'minio/minio:RELEASE.2025-01-20', 86400, 'compose.storage.yml', []],
   postgres: ['running', 5432, 'postgres:16', 86400, 'compose.storage.yml', []],
