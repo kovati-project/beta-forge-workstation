@@ -131,7 +131,7 @@ services:
       # Keys: Langfuse UI -> project settings -> API keys (see docker/.env.example).
       # The API re-reads the keys from docker/.env on each request, so saving them
       # on the Settings page needs no recreate. Unset keys make GET /api/traces
-      # answer {"available": false, "reason": ...}.
+      # answer 503, with the reason in detail.message.
       - LOADOUT_LANGFUSE_URL=http://langfuse:3000
       - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
       - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
@@ -157,8 +157,9 @@ services:
       # set, clients must send it as a Bearer token. LLM_PROXY_LAN_API_KEY is the key
       # for LAN clients through Caddy (https://ai.local/v1, #213); with neither set
       # the LAN gets nothing but an Authentik browser session. Neither is passed in
-      # (#429): the proxy reads both from the mounted docker/.env on each request, the
-      # same value compose gives OpenHands, so the two cannot disagree after a change.
+      # (#429): the proxy reads both from the mounted docker/.env on each request.
+      # OpenHands and its overseer get LLM_PROXY_API_KEY only when their containers are
+      # created (compose.codegen.yml): recreate them after changing it.
       # Body limit in bytes and the longest wait for the next byte from vLLM, in seconds.
       - LLM_PROXY_MAX_BODY_BYTES=${LLM_PROXY_MAX_BODY_BYTES:-16777216}
       - LLM_PROXY_READ_TIMEOUT=${LLM_PROXY_READ_TIMEOUT:-600}

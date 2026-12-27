@@ -13,3 +13,7 @@
   trained again with the same settings, check that model: it may hold the old
   data. The old prepared data in `/data/datasets/text/.cache` is no longer read;
   delete it to free the space (`sudo rm -rf /data/datasets/text/.cache`).
+- `docker/.env.example`: after changing `LLM_PROXY_API_KEY`, loadout-manager
+  needs no recreate, but `openhands` and `openhands-overseer` do (and OpenHands
+  needs the new key in its Settings). Without Langfuse keys, `/api/traces`
+  answers 503, not `available: false`.
