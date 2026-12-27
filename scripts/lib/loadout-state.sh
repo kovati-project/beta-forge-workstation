@@ -37,6 +37,7 @@ LOADOUT_SWITCHING="false"    # "true" while the manager is mid-switch
 LOADOUT_SOURCE=""            # "api", "state-file" or "" (neither readable)
 LOADOUT_LAST_SWITCHED=""     # time of the last successful activation, "" if none
 LOADOUT_LAST_STOPPED=""      # time of the last operator Stop, "" if none
+LOADOUT_API_EXIT=0           # curl's exit status of the last GET /status
 
 # _json_string <key>  (JSON on stdin) -> the string value as one line of terminal
 # output, or nothing for null. Escapes are decoded; a newline, tab or any other
@@ -89,8 +90,10 @@ loadout_read_state() {
     LOADOUT_SOURCE=""
     LOADOUT_LAST_SWITCHED=""
     LOADOUT_LAST_STOPPED=""
-    local body
-    if body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) && [[ -n "$body" ]]; then
+    local body rc=0
+    body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) || rc=$?
+    LOADOUT_API_EXIT=$rc
+    if (( rc == 0 )) && [[ -n "$body" ]]; then
         LOADOUT_SOURCE="api"
     elif [[ -r "$LOADOUT_STATE_FILE" ]]; then
         body=$(cat "$LOADOUT_STATE_FILE")
@@ -123,21 +126,37 @@ loadout_idle_wait() {
 
 # loadout_wait_idle: before the manager is restarted, wait for a running loadout switch
 # to end (#405). A restart kills its background `down`/`up`, leaves the GPU stacks half
-# switched and the manager reporting the old profile. GET /status needs no API key. A
-# manager that cannot be reached is not switching anything. Returns
+# switched and the manager reporting the old profile. GET /status needs no API key.
+# Once a switch has been seen, only the manager saying it is not switching ends the
+# wait: a slow or failed read says nothing, and state.json never records a switch.
+# With none seen, a manager that cannot be reached is not switching anything; one that
+# takes the call and does not answer in time (curl 28) is asked three times. The limit
+# is LOADOUT_IDLE_WAIT seconds, slept or elapsed, whichever comes first. Returns
 #   0  no switch is running
-#   1  still switching after LOADOUT_IDLE_WAIT seconds: do not restart it
+#   1  a switch is not known to have ended: do not restart it
 loadout_wait_idle() {
-    local waited=0
-    while loadout_read_state && [[ "$LOADOUT_SWITCHING" == "true" ]]; do
-        (( waited < LOADOUT_IDLE_WAIT )) || return 1
+    local waited=0 began=$SECONDS seen=0 slow=0
+    while :; do
+        loadout_read_state || true
+        if [[ "$LOADOUT_SWITCHING" == "true" ]]; then
+            seen=1
+        elif [[ "$LOADOUT_SOURCE" == "api" ]]; then
+            return 0
+        elif (( ! seen )); then
+            (( LOADOUT_API_EXIT == 28 && ++slow < 3 )) || return 0
+            continue
+        fi
+        if (( waited >= LOADOUT_IDLE_WAIT || SECONDS - began >= LOADOUT_IDLE_WAIT )); then
+            [[ "$LOADOUT_SOURCE" == "api" ]] \
+                || echo "  The Loadout Manager stopped answering during a loadout switch, which is therefore not known to have ended." >&2
+            return 1
+        fi
         if (( waited % 30 == 0 )); then
             echo "  A loadout switch is in progress; waiting for it to finish before restarting loadout-manager (${waited}/${LOADOUT_IDLE_WAIT}s)..."
         fi
         sleep 5
         waited=$((waited + 5))
     done
-    return 0
 }
 
 # container_running <name>: is a container with exactly this name running?

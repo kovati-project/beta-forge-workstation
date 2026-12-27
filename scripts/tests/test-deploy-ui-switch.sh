@@ -57,7 +57,8 @@ EOF
 
 # curl stub. GET /status reports switching:true for the first STUB_SWITCH_FOR
 # reads (default 0; "always" never stops), then switching:false. STUB_STATUS_FAIL=1:
-# the manager cannot be reached. /health always answers.
+# the manager cannot be reached. STUB_SLOW_READS=" 1 2 ": those reads (from 0) get
+# no answer in time; STUB_GONE_AFTER=n: from read n on, refused. /health answers.
 cat > "$STUB/curl" <<'EOF'
 #!/usr/bin/env bash
 url=""
@@ -66,6 +67,8 @@ case "$url" in
   */status)
     [ -n "${STUB_STATUS_FAIL:-}" ] && { echo "status unreachable" >> "$STUB_LOG"; exit 7; }
     n=$(cat "$STUB_STATUS_N" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_STATUS_N"
+    case "${STUB_SLOW_READS:-}" in *" $n "*) echo "status slow" >> "$STUB_LOG"; exit 28 ;; esac
+    [ -n "${STUB_GONE_AFTER:-}" ] && [ "$n" -ge "$STUB_GONE_AFTER" ] && { echo "status unreachable" >> "$STUB_LOG"; exit 7; }
     if [ "${STUB_SWITCH_FOR:-0}" = always ] || [ "$n" -lt "${STUB_SWITCH_FOR:-0}" ]; then
       echo "status switching" >> "$STUB_LOG"
       echo '{"active_profile":"inference-4gpu","switching":true,"running_services":[]}'
@@ -120,6 +123,25 @@ run STUB_SWITCH_FOR=always DEPLOY_UI_SWITCH_WAIT=20
 check "switch that never ends: exits non-zero"                  rc_nonzero
 check "switch that never ends: the manager is not stopped or restarted" not_restarted
 check "switch that never ends: says why"                        out_has 'loadout switch is still in progress after 20s'
+
+# one unanswered read is not the end of a switch; state.json never records one
+for reads in " 1 " " 1 2 " " 0 "; do
+    run STUB_SWITCH_FOR=4 STUB_SLOW_READS="$reads"
+    check "slow reads$reads: exits 0"                           rc_is 0
+    check "slow reads$reads: restarted only after it ended"     restart_after_switch_ended
+done
+run STUB_SWITCH_FOR=always STUB_GONE_AFTER=1 DEPLOY_UI_SWITCH_WAIT=20
+check "gone mid-switch: exits non-zero"                         rc_nonzero
+check "gone mid-switch: the manager is not stopped or restarted" not_restarted
+check "gone mid-switch: says it stopped answering"              out_has 'stopped answering during a loadout switch'
+# the limit counts the time the reads take, not only the sleeps: here 5 s each
+sleeps=$(LOADOUT_IDLE_WAIT=20 bash -c '
+    source "$0"
+    loadout_read_state() { SECONDS=$((SECONDS + 5)); LOADOUT_SWITCHING=true; LOADOUT_SOURCE=api; }
+    n=0; sleep() { SECONDS=$((SECONDS + 5)); n=$((n + 1)); }
+    rc=0; loadout_wait_idle >/dev/null || rc=$?
+    echo "$rc $n"' "$REPO/scripts/lib/loadout-state.sh")
+check "slow answers count towards the limit"                    bash -c 'case "$0" in "1 1"|"1 2") ;; *) echo "rc and sleeps: $0"; exit 1 ;; esac' "$sleeps"
 
 echo "a DEPLOY_UI_SWITCH_WAIT that is not a number of seconds"
 ended() { ! grep -q '^endless wait$' "$STUB_LOG"; }
