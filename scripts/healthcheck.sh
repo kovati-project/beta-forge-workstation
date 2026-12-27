@@ -444,6 +444,7 @@ check_db_role_passwords
 echo ""
 echo -e "${BLUE}Monitoring Services:${NC}"
 check_service "Prometheus" "http://localhost:9091/-/healthy" "200"
+check_service "Alertmanager" "http://localhost:9093/-/healthy" "200"
 check_service "Grafana" "http://localhost:3001/api/health" "200"
 check_service "Node Exporter" "http://localhost:9100/metrics" "200"
 # cAdvisor redirects / to /containers/ (307), so 307 is healthy; 200 kept in case that changes
@@ -455,6 +456,8 @@ echo ""
 echo -e "${BLUE}Authentication & Gateway:${NC}"
 # Unauthenticated IdP redirects / to its login/flow page (302), which is correct behaviour
 check_service "Authentik" "http://localhost:9080" "200|302"
+# No published port. Its background tasks (e-mail, blueprints, outposts) run here.
+check_command "Authentik worker" "container_running authentik-worker"
 # A running container is not a serving database: ask Postgres itself.
 check_command "Authentik PostgreSQL (pg_isready)" "docker exec authentik-postgres pg_isready"
 check_command "Authentik Redis" "docker inspect -f '{{.State.Running}}' authentik-redis 2>/dev/null | grep -q true"
@@ -557,6 +560,13 @@ fi
 if in_running_services comfyui; then
     check_service "ComfyUI" "http://localhost:8188/system_stats" "200"
 fi
+# rembg: required when the active loadout lists it (image-studio). Otherwise
+# optional: deploy-phase04.sh starts it too, and a loadout switch stops it.
+if in_running_services rembg; then
+    check_service "rembg" "http://localhost:8190/api" "200"
+else
+    check_optional "rembg" rembg "http://localhost:8190/api" "200"
+fi
 check_service "Open WebUI" "http://localhost:3000" "200"
 check_service "SearXNG" "http://localhost:8080" "200"
 
@@ -600,6 +610,8 @@ if [ "$DIFY_WANTED" -eq 1 ] || container_running dify-api; then
     check_command "Dify plugin daemon" "container_running dify-plugin-daemon"
     # Dify's outbound requests and code nodes go through it (#305)
     check_command "Dify SSRF proxy" "container_running dify-ssrf-proxy"
+    check_command "Dify Redis" "container_running dify-redis"
+    check_command "Dify code sandbox" "container_running dify-sandbox"
 fi
 # Dify has its own Postgres (not the storage one); checked when it is deployed
 if [ "$DIFY_WANTED" -eq 1 ] || container_running dify-db; then
@@ -609,6 +621,7 @@ else
 fi
 check_wanted "MCP Filesystem Server" mcp-filesystem
 check_wanted "MCP Fetch Server" mcp-fetch
+check_wanted "MCP Browser Server" mcp-browser
 # The only way in and out of mcp-fetch and mcp-browser (#68).
 if container_running mcp-fetch || container_running mcp-browser; then
     check_command "MCP relay (in front of fetch and browser)" "container_running mcp-relay"
@@ -637,10 +650,10 @@ echo ""
 echo -e "${BLUE}GPU Status:${NC}"
 if command -v nvidia-smi &>/dev/null; then
     echo "  GPU Summary:"
-    nvidia-smi --query-gpu=index,name,temperature.gpu,utilization.gpu,memory.used,memory.free \
+    nvidia-smi --query-gpu=index,name,temperature.gpu,utilization.gpu,memory.used,memory.total \
         --format=csv,noheader,nounits 2>/dev/null | \
         while read -r line; do
-            echo "    $line" | awk -F', ' '{printf "    GPU%s: %.2f°C | %s%% util | %s/%sM\n", $1,$3,$4,$5,$6}'
+            echo "$line" | awk -F', ' '{printf "    GPU%s: %.2f°C | %s%% util | %s/%sM\n", $1,$3,$4,$5,$6}'
         done || echo -e "    ${YELLOW}(nvidia-smi not available)${NC}"
     
     # Persistence mode keeps the driver loaded between CUDA processes. The packaged
@@ -680,21 +693,34 @@ fi
 echo ""
 echo -e "${BLUE}Storage & Resources:${NC}"
 if df /data &>/dev/null; then
-    df_output=$(df -h /data | awk 'NR==2 {printf "  Data volume: %s used of %s (%s)\n", $3, $2, $5}')
-    echo "$df_output"
-    
-    # Check if usage is high
-    usage_pct=$(df /data | awk 'NR==2 {print $5}' | sed 's/%//')
-    if [ "$usage_pct" -gt 85 ]; then
-        echo -e "  ${YELLOW}⚠ Storage >85% full${NC}"
-        WARNINGS=$(( WARNINGS + 1 ))
+    # Counted as on the dashboard and by the FilesystemCritical alert: used is all
+    # that is not available, root's reserved blocks included (df's Use% leaves
+    # them out, and reads lower).
+    read -r disk_used disk_total disk_pct disk_high < <(df -Pk /data | awk '
+        function human(k,    i) {
+            for (i = 1; k >= 1024 && i < 5; i++) k /= 1024
+            return sprintf(k < 10 ? "%.1f%s" : "%.0f%s", k, substr("KMGTP", i, 1))
+        }
+        NR == 2 && $2 > 0 {
+            used = $2 - $4
+            print human(used), human($2), sprintf("%.1f", 100 * used / $2), (100 * used > 85 * $2)
+        }')
+    if [ -n "$disk_pct" ]; then
+        echo "  Data volume: $disk_used used of $disk_total ($disk_pct%)"
+
+        # Check if usage is high
+        if [ "$disk_high" -eq 1 ]; then
+            echo -e "  ${YELLOW}⚠ Storage >85% full${NC}"
+            WARNINGS=$(( WARNINGS + 1 ))
+        fi
     fi
 fi
 
 # System RAM
 if command -v free &>/dev/null; then
-    ram_output=$(free -h | awk 'NR==2 {printf "  System RAM: %s used of %s (%.0f%%)\n", $3, $2, ($3/$2)*100}')
-    echo "$ram_output"
+    # The share from bytes: `free -h` may give the two in different units.
+    ram_pct=$(free -b | awk 'NR==2 && $2 > 0 {printf "%.0f", 100 * $3 / $2}')
+    free -h | awk -v pct="$ram_pct" 'NR==2 {printf "  System RAM: %s used of %s (%s%%)\n", $3, $2, pct}'
 fi
 
 # 14. Backups
