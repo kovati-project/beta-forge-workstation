@@ -19,9 +19,9 @@ export function HelpResources() {
             <li><strong>Local models</strong> — models and checkpoints found under <span className="help-code">/data/models/</span> and <span className="help-code">/data/checkpoints/</span>; a Hugging Face format folder can be registered for vLLM, which links it without copying. vLLM cannot load a model linked from outside <span className="help-code">/data/models/vllm/</span>; the page marks such a model and says what to do</li>
           </ul>
           <p><strong>Browse Hugging Face</strong> searches and downloads models. A finished model cannot be exported or deleted from this page.</p>
-          <p>A download that was cancelled, failed or cut off is listed under <strong>Incomplete downloads</strong> on the Models page. <strong>Resume</strong> continues it from the same Hugging Face repo; <strong>Delete</strong> removes its files (not while a slot points at it). Downloading under the name of a finished model asks before replacing it.</p>
+          <p>A download that was cancelled, failed or cut off is listed under <strong>Incomplete downloads</strong> on the Models tab. <strong>Resume</strong> continues it from the same Hugging Face repo; <strong>Delete</strong> removes its files (not while a slot points at it). Downloading under the name of a finished model asks before replacing it.</p>
           <div className="help-tip">
-            <strong>Tip:</strong> To use your own model with vLLM, copy its folder (Hugging Face format) onto the workstation under <span className="help-code">/data/models/vllm/</span>. When the copy has finished, press <strong>Rescan</strong> on the Models page.
+            <strong>Tip:</strong> To use your own model with vLLM, copy its folder (Hugging Face format) onto the workstation under <span className="help-code">/data/models/vllm/</span>. When the copy has finished, press <strong>Rescan</strong> on the Models tab.
           </div>
         </div>
       </Panel>
