@@ -210,16 +210,17 @@ if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<
     # the ProfileServiceDown alert joins against.
     GATED=$(jq -r '.data.activeTargets[] | select(.health != "up" and .labels.profile_gated == "true") | [.labels.job, .labels.service // .labels.job, .health] | @tsv' <<< "$TARGETS")
     if [ -n "$GATED" ]; then
-        if ! METRICS=$(curl -sf --max-time 5 http://localhost:8800/metrics) \
-                || ! grep -q '^loadout_switching ' <<< "$METRICS"; then
+        METRICS_RC=0
+        loadout_read_metrics || METRICS_RC=$?
+        if (( METRICS_RC == 1 )); then
             check_warn "Gated targets not up: $(cut -f1 <<< "$GATED" | paste -sd' ') (loadout-manager did not answer on :8800, so whether the active loadout needs them is unknown)"
-        elif grep -Eq '^loadout_switching 1(\.0)?$' <<< "$METRICS"; then
+        elif (( METRICS_RC == 2 )); then
             check_warn "Gated targets not up: $(cut -f1 <<< "$GATED" | paste -sd' ') (a loadout switch is in progress; run this again)"
         else
             EXPECTED_DOWN=""; EXPECTED_LOADING=""; EXPECTED_UNSCRAPED=""; NOT_EXPECTED=""
             CRASH_LOOPS=""; HEALTHY_DOWN=""
             while IFS=$'\t' read -r job service health; do
-                if ! grep -Eq "^loadout_service_expected\{.*service=\"$service\"" <<< "$METRICS"; then
+                if ! loadout_expects "$service"; then
                     NOT_EXPECTED+=" $job"
                 elif [ "$health" = down ]; then
                     # The switch is over once the containers are up; a model

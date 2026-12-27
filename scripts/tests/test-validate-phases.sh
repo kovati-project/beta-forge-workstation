@@ -319,6 +319,66 @@ check "no docker: the four docker checks fail"            rc_is 4
 run_without "$NO_CURL" 05 STUB_PS="$UP05"
 check "no curl: the five HTTP checks fail"                rc_is 5
 
+metrics() { # metrics <loadout or ""> [service...]: /metrics, as the manager writes it
+    local p=$1 s
+    shift
+    echo 'loadout_switching 0'
+    [[ -z "$p" ]] || echo "loadout_active_profile_info{profile=\"$p\"} 1"
+    for s in "$@"; do echo "loadout_service_expected{profile=\"$p\",service=\"$s\"} 1"; done
+}
+healthy; metrics inference-4gpu vllm-4gpu vllm-embed > "$WWW/metrics"
+run 05 STUB_PS="$UP05"
+check "default loadout: 10 checks, 6 manual"              says 'Result: 10 passed, 0 failed, 6 manual checks'
+run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+check "default loadout, backends down: two failures"      rc_is 2
+metrics inference-pair-a vllm-pair-a vllm-embed > "$WWW/metrics"
+echo healthy > "$WWW/inspect.vllm-pair-a"
+run 05 STUB_PS="$UP05 vllm-pair-a" STUB_DOWN=8002
+check "a loadout without vllm-4gpu: exits 0"              rc_is 0
+check "...says so"                                        says "SKIP vllm-4gpu check: not expected by the active loadout 'inference-pair-a'"
+check "...its API is not asked"                           log_lacks 'curl .*:8002'
+check "...no qwen manual checks"                          lacks 'qwen3.8-27b'
+check "...its own vllm service is healthy"                says '✓ vllm-pair-a container healthy (state: healthy)'
+check "...vllm-embed is not reported twice"               lacks 'vllm-embed container healthy'
+for state in starting unhealthy; do
+    echo "$state" > "$WWW/inspect.vllm-pair-a"
+    run 05 STUB_PS="$UP05 vllm-pair-a"
+    check "pair A $state: fails"                          says "✗ vllm-pair-a container healthy (state: $state)"
+    check "...only that"                                  rc_is 1
+done
+run 05 STUB_PS="$UP05"
+check "pair A stopped: fails"                             says '✗ vllm-pair-a container healthy (state: stopped)'
+rm "$WWW/inspect.vllm-pair-a"
+run 05 STUB_PS="$UP05"
+check "pair A missing: fails"                             says '✗ vllm-pair-a container healthy (state: missing)'
+metrics my-custom vllm-custom vllm-embed > "$WWW/metrics"
+run 05 STUB_PS="$UP05"
+check "a custom loadout's vllm service down: fails"       says '✗ vllm-custom container healthy (state: missing)'
+check "...only that"                                      rc_is 1
+metrics my-custom vllm-4gpu > "$WWW/metrics"
+run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+check "a custom loadout with vllm-4gpu down: fails"       says '✗ vllm-4gpu reachable'
+check "...vllm-embed is not in it"                        says "SKIP vllm-embed check: not expected by the active loadout 'my-custom'"
+check "...only that"                                      rc_is 1
+metrics idle > "$WWW/metrics"
+run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+check "idle: backends skipped, exits 0"                   rc_is 0
+check "...and said to have no vllm service"               says "the active loadout 'idle' has no vllm service"
+for name in "" gone-loadout; do
+    metrics "$name" > "$WWW/metrics"
+    run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+    check "loadout '$name', backends down: two failures"  rc_is 2
+    check "...says the default is checked"                says 'checking the default backends'
+done
+run 05 STUB_PS="$UP05" STUB_DOWN="8800 8002"
+check "manager not answering: vllm-4gpu still checked"    says '✗ vllm-4gpu reachable'
+check "...and says why"                                   says 'the Loadout Manager did not answer: checking the default backends'
+echo 'loadout_switching 1' > "$WWW/metrics"
+run 05 STUB_PS="$UP05"
+check "switch in progress: fails"                         says '✗ vLLM backends not checked: a loadout switch is in progress, run this again'
+check "...only that"                                      rc_is 1
+check "...no backend asked"                               log_lacks 'curl .*:800[23]'
+
 # ── phase 06 ──────────────────────────────────────────────────────────────────
 echo "validate-phase06.sh"
 UP06="loadout-manager"

@@ -46,6 +46,57 @@ LOADOUT_API_EXIT=0           # curl's exit status of the last GET /status
 # Set by loadout_wait_idle: what it last saw running and waited for.
 LOADOUT_IDLE_WHAT=""
 
+# loadout_read_metrics: GET /metrics, which needs no API key, into LOADOUT_METRICS.
+# Returns 0, 1 when the manager did not answer, 2 while a switch is in progress.
+loadout_read_metrics() {
+    LOADOUT_METRICS=$(curl -sf --max-time 5 "$LOADOUT_API/metrics") \
+        && grep -q '^loadout_switching ' <<< "$LOADOUT_METRICS" || return 1
+    ! grep -Eq '^loadout_switching 1(\.0)?$' <<< "$LOADOUT_METRICS" || return 2
+}
+
+# loadout_expects <service>: should the active loadout be running it?
+loadout_expects() {
+    grep -Eq "^loadout_service_expected\{.*service=\"$1\"" <<< "$LOADOUT_METRICS"
+}
+
+# loadout_check_other_vllm <service the caller checks itself>...: one `check` of the
+# caller for every other vllm-* service the active loadout should be running, passed
+# only while its container runs and is healthy (they all have a compose healthcheck).
+# Needs lib/wait-helpers.sh.
+loadout_check_other_vllm() {
+    local services service state
+    services=$(sed -n 's/^loadout_service_expected{.*service="\(vllm-[^"]*\)".*/\1/p' <<< "$LOADOUT_METRICS")
+    [[ -n "$services" ]] || echo -e "${YELLOW:-}—${NC:-} the active loadout '$LOADOUT_PROFILE' has no vllm service"
+    for service in $services; do
+        [[ " $* " != *" $service "* ]] || continue
+        if container_running "$service"; then
+            state=$(wait_for_healthy 0 "$service") || true    # 0: one look, no waiting
+        elif container_exists "$service"; then
+            state="stopped"
+        else
+            state="missing"
+        fi
+        check "$service container healthy (state: $state)" "[[ '$state' == healthy ]]"
+    done
+}
+
+# loadout_read_scope: loadout_read_metrics for a validator with services of its
+# own to fall back on: 1 also when no loadout says what should run, with the
+# reason in LOADOUT_WHY. With 0, LOADOUT_PROFILE names the loadout.
+loadout_read_scope() {
+    local rc=0
+    LOADOUT_PROFILE=""
+    LOADOUT_WHY="the Loadout Manager did not answer"
+    loadout_read_metrics || rc=$?
+    (( rc == 0 )) || return "$rc"
+    LOADOUT_PROFILE=$(sed -n 's/^loadout_active_profile_info{profile="\([^"]*\)"}.*/\1/p' <<< "$LOADOUT_METRICS")
+    LOADOUT_WHY="no loadout is active"
+    [[ -n "$LOADOUT_PROFILE" ]] || return 1
+    # idle runs nothing; any other loadout without a service is one the manager no longer knows
+    LOADOUT_WHY="the Loadout Manager lists no service for loadout '$LOADOUT_PROFILE'"
+    [[ "$LOADOUT_PROFILE" == idle ]] || grep -q '^loadout_service_expected{' <<< "$LOADOUT_METRICS"
+}
+
 # _json_string <key>  (JSON on stdin) -> the string value as one line of terminal
 # output, or nothing for null. Escapes are decoded; a newline, tab or any other
 # control character, escaped or not, comes out as a space. A \u escape beyond
