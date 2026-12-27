@@ -423,6 +423,8 @@ async def rotate_secret(key: str, background_tasks: BackgroundTasks):
 
 ### `POST /api/stack/update` **[Changed]** SSE stream, but it updates only running non-GPU services whose image changed (`loadout-manager/api/stack.py`).
 
+**[Changed]** The update is a job of the server, as the backup is: it does not end with the request. `GET /api/stack/update/job` and `GET /api/stack/update/job/stream` show the last one. It is kept in memory only, so a restart of loadout-manager ends it and forgets it.
+
 Returns an SSE stream:
 
 ```python

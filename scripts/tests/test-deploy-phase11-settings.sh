@@ -166,6 +166,17 @@ expect "...noted for deploy-all.sh" noted "could not read LLM_MODEL"
 export MODELS_DOWN=1 UI_RC=7
 run_phase11 openai/kovati-chat http://loadout-manager:8801/v1
 expect "no coding model: noted" noted "vllm-4gpu is not serving"
+expect "...it points to the loadout" grep -qF "curl -X POST http://localhost:8800/activate/inference-4gpu" <<< "$OUT"
+if grep -qF "docker compose -f docker/compose.inference.yml" <<< "$OUT"; then
+    fail "raw compose for vLLM is still suggested: $OUT"
+else
+    pass "no raw compose command for vLLM"
+fi
+if grep -qF "started, but not answering on :3003 yet" <<< "$OUT" && ! grep -qF "https://openhands.ai.local (http" <<< "$OUT"; then
+    pass "OpenHands not answering: the closing text does not list it as ready"
+else
+    fail "closing text with OpenHands not answering: $OUT"
+fi
 expect "no embedding model: noted" noted "vllm-embed is not serving"
 expect "OpenHands not answering: noted" noted "OpenHands initializing"
 expect "...once each, not for every wait" test "$(wc -l < "$DEPLOY_WARNINGS_FILE")" = 3

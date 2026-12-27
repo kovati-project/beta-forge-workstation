@@ -5,7 +5,11 @@
 //                                  loopback stub can stand in for a public site;
 //                                  names under .stubbed.invalid get the DNS
 //                                  answers in ANSWERS below
+//   node egress_harness.mjs chained <port>
+//                                  as "test", sending what it allows on through
+//                                  an upstream proxy at 127.0.0.1:<port>
 //
+// The answer for slow.stubbed.invalid takes a second, announced on stderr.
 // Starts a stub HTTP server, a misbehaving raw server and the proxy on loopback
 // and prints one JSON line, {"proxy": <port>, "stub": <port>, "bad": <port>},
 // then runs until killed. The stub answers every request with JSON naming the
@@ -19,7 +23,8 @@ import net from 'node:net';
 import { createEgressProxy } from '../egress-proxy.mjs';
 
 const mode = process.argv[2];
-const options = mode === 'test' ? { isBlocked: (a) => a !== '127.0.0.1' } : {};
+const options = mode === 'real' ? {} : { isBlocked: (a) => a !== '127.0.0.1' };
+if (mode === 'chained') options.upstream = { host: '127.0.0.1', port: Number(process.argv[3]) };
 
 // Only the proxy's own lookup (dns/promises) sees these. The real resolver does
 // not know the names, so a connection made by name instead of by the checked
@@ -29,10 +34,17 @@ const ANSWERS = {
   'mixed.stubbed.invalid': ['127.0.0.1', '127.0.0.2'],     // one allowed, one not
   'empty.stubbed.invalid': [],
 };
-if (mode === 'test') {
+if (mode !== 'real') {
   const lookup = dns.lookup;
-  dns.lookup = async (host, opts) => (Object.hasOwn(ANSWERS, host)
-    ? ANSWERS[host].map((address) => ({ address, family: 4 })) : lookup(host, opts));
+  dns.lookup = async (host, opts) => {
+    if (host === 'slow.stubbed.invalid') {
+      console.error(`looking up ${host}`);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      return [{ address: '127.0.0.1', family: 4 }];
+    }
+    return Object.hasOwn(ANSWERS, host)
+      ? ANSWERS[host].map((address) => ({ address, family: 4 })) : lookup(host, opts);
+  };
 }
 
 const stub = http.createServer((req, res) => {

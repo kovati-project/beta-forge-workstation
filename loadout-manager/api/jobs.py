@@ -17,8 +17,9 @@ logger = logging.getLogger(__name__)
 
 _tasks: Set["asyncio.Task"] = set()   # strong references: the loop keeps only weak ones
 
-# Most log lines GET /api/backup/job and /api/setup/provision/job return (``n``).
-# These runs print a few hundred; the whole output is on the job's /stream.
+# Most log lines a job's GET returns (``n``): /api/backup/job, /api/setup/provision/job
+# and /api/stack/update/job. A backup or setup run prints a few hundred; the whole
+# output is on the job's /stream.
 MAX_DESCRIBE_LINES = 5000
 
 
@@ -30,15 +31,19 @@ class Job:
     """One run: its status and its output lines.
 
     ``status`` is running | success | fail. The last line says how the run ended
-    ("✓ ..." or "✗ ..."), so a stream's last event is its result.
+    ("✓ ..." or "✗ ..."; the stack update words its own), so a stream's last event
+    is its result. With ``max_lines`` only that many of the latest lines are kept,
+    and a reader of the older ones is told how many are gone.
     """
 
-    def __init__(self):
+    def __init__(self, max_lines: Optional[int] = None):
         self.started = _now()
         self.finished: Optional[str] = None
         self.status = "running"
         self.rc: Optional[int] = None
-        self.lines: List[str] = []       # the whole output; these runs print a few hundred lines
+        self.lines: List[str] = []       # the output, less the oldest ``dropped`` lines
+        self.dropped = 0
+        self.max_lines = max_lines
         self._changed = asyncio.Event()
 
     @property
@@ -48,6 +53,9 @@ class Job:
     def add(self, text: str) -> None:
         # One SSE event per line: a newline inside would split it.
         self.lines.append(text.replace("\r", " ").replace("\n", " "))
+        if self.max_lines and len(self.lines) > self.max_lines:
+            del self.lines[0]
+            self.dropped += 1
         self._changed.set()
         self._changed = asyncio.Event()
 
@@ -61,6 +69,9 @@ class Job:
     def describe(self, n: int = 200) -> Dict:
         """Status and the last ``n`` lines; the routes bound ``n`` to
         0..MAX_DESCRIBE_LINES."""
+        log = self.lines[-n:] if n > 0 else []
+        if self.dropped and n > len(self.lines):
+            log = [_not_kept(self.dropped), *log]
         return {
             "status": self.status,
             "started": self.started,
@@ -68,21 +79,31 @@ class Job:
             "rc": self.rc,
             # How it ended ("✓ ..." or "✗ ..."); None while running.
             "result": self.lines[-1] if not self.running and self.lines else None,
-            "lines": len(self.lines),
-            "log": self.lines[-n:] if n > 0 else [],
+            "lines": self.dropped + len(self.lines),
+            "log": log,
         }
 
     async def follow(self):
         """SSE events: every line so far, then each new one until the run ends."""
-        i = 0
+        i = 0   # counted from the run's first line, kept or not
         while True:
             changed = self._changed
-            while i < len(self.lines):
-                yield f"data: {self.lines[i]}\n\n"
+            # ``dropped`` can grow during any yield
+            while i < self.dropped + len(self.lines):
+                if i < self.dropped:
+                    gone, i = self.dropped - i, self.dropped
+                    yield f"data: {_not_kept(gone)}\n\n"
+                    continue
+                line = self.lines[i - self.dropped]
                 i += 1
+                yield f"data: {line}\n\n"
             if not self.running:
                 return
             await changed.wait()
+
+
+def _not_kept(count: int) -> str:
+    return f"({count} earlier line{'' if count == 1 else 's'} not kept)"
 
 
 def launch(job: Job, work: Callable[[Job], Awaitable[None]],

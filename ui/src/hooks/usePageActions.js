@@ -20,5 +20,9 @@ export function usePageActions(scope, onOutcome) {
   return snapshot;
 }
 
-export const lateNote = ({ finishedAt }, late) => (late
-  ? ` (finished at ${finishedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})` : '');
+// With the date when that was not today: an image update's result stays on the server.
+export const lateNote = ({ finishedAt }, late) => {
+  if (!late) return '';
+  const day = finishedAt.toDateString() === new Date().toDateString() ? {} : { day: 'numeric', month: 'short' };
+  return ` (finished at ${finishedAt.toLocaleString([], { ...day, hour: '2-digit', minute: '2-digit' })})`;
+};

@@ -206,6 +206,9 @@ export function createEgressProxy({
       res.end(body);
       return;
     }
+    // The client may have left during the lookup. Its 'close' has been and gone, so
+    // a connection opened now would never be destroyed by the listeners below.
+    if (!req.socket.writable) return;
     const headers = { ...req.headers };
     for (const h of HOP_BY_HOP) delete headers[h];
     headers.host = url.host;
@@ -220,6 +223,23 @@ export function createEgressProxy({
     res.on('error', () => upstream.destroy());
     res.on('close', () => upstream.destroy());
     req.pipe(upstream);
+  }
+
+  // Until the 200 is sent, a client that closes its side with nothing sent has nothing
+  // to put through a tunnel: hang up, which also stops a connect under way. `head` holds
+  // what came with the request; 'end' does not come while later bytes wait to be read,
+  // and may have come during the lookup. Returns what sends the 200: from then on a
+  // half-close is passed on.
+  function untilEstablished(client, head) {
+    const giveUp = () => client.destroy();
+    if (!head.length) {
+      if (client.readableEnded) giveUp();
+      else client.once('end', giveUp);
+    }
+    return () => {
+      client.off('end', giveUp);
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    };
   }
 
   // https and WebSockets: CONNECT host:port, then a raw tunnel to the checked address.
@@ -239,14 +259,16 @@ export function createEgressProxy({
       client.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
     }
+    const establish = untilEstablished(client, head);
+    if (client.destroyed) return;   // left during the lookup, as in forward()
     if (next) {
-      tunnelThrough(req.url, client, head);
+      tunnelThrough(req.url, client, head, establish);
       return;
     }
     let connected = false;
     const upstream = net.connect(target.port, address, () => {
       connected = true;
-      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      establish();
       if (head && head.length) upstream.write(head);
       upstream.pipe(client);
       client.pipe(upstream);
@@ -262,7 +284,7 @@ export function createEgressProxy({
   }
 
   // The same through the upstream proxy: its CONNECT, then the tunnel it opened.
-  function tunnelThrough(authority, client, head) {
+  function tunnelThrough(authority, client, head, establish) {
     const request = http.request({
       host: next.host, port: next.port, method: 'CONNECT', path: authority,
       headers: { host: authority }, agent: false,
@@ -284,7 +306,7 @@ export function createEgressProxy({
         socket.destroy();
         return;
       }
-      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      establish();
       if (early.length) client.write(early);
       if (head && head.length) socket.write(head);
       socket.pipe(client);

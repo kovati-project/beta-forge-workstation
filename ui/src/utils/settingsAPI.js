@@ -80,6 +80,31 @@ export const IMAGE_UPDATE_CONFIRM = 'Pull the latest images and recreate running
 // (MANUAL_PREFIX in loadout-manager/api/stack.py).
 export const MANUAL_PREFIX = 'Manual update needed: ';
 
+// POST /api/stack/update runs as a job on the server: it goes on when the page
+// goes away, and getUpdateJob() and followUpdate() show it again. Which run a
+// stream is of is in this header: the job's `started`.
+export const UPDATE_JOB_HEADER = 'X-Job-Started';
+
+// The image update the server has ({status, started, finished, log, ...}), null
+// when it has none (nothing run since loadout-manager started), undefined when it
+// cannot be asked.
+export async function getUpdateJob() {
+  try {
+    const response = await fetch('/api/stack/update/job?n=5000');
+    if (!response.ok) return undefined;
+    return (await response.json()).job ?? null;
+  } catch {
+    return undefined;
+  }
+}
+
+// The stream of that run, from its first line.
+export async function followUpdate() {
+  const response = await fetch('/api/stack/update/job/stream');
+  if (response.ok) return response;
+  throw await apiError(response, `HTTP ${response.status}`);
+}
+
 export async function updateAllServices() {
   try {
     const response = await fetch('/api/stack/update', {

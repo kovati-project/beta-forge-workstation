@@ -121,6 +121,10 @@ check "no token: exits 0"                                     test "$RC" -eq 0
 check "no token: skip names the opt-in command"               said "init-secrets.sh --ensure-overseer-token"
 check "no token: the overseer is not started"                 not_called "up .*openhands-overseer"
 check "no token: OpenHands itself is still started"           called "compose -f docker/compose.codegen.yml up -d openhands"
+check "no token: the closing text lists OpenHands"            said "OpenHands (autonomous agent): *https://openhands.ai.local"
+check "no token: the closing text says the overseer was skipped" said "OpenHands overseer: *skipped (opt-in"
+check "no token: it does not call the overseer ready"         bash -c '! grep -q "Overseer: *ready" <<<"$1"' _ "$OUT"
+check "no token: OpenHands is in the steps, then validation"  bash -c 'grep -q "^6. Test OpenHands" <<<"$1" && grep -q "^7. Run validation" <<<"$1"' _ "$OUT"
 
 set_env 'OVERSEER_API_TOKEN=\n'
 run deploy-phase11.sh
@@ -143,6 +147,10 @@ set_env "OVERSEER_API_TOKEN=$TOKEN\nDISABLED_SERVICES=openhands\n"
 run deploy-phase11.sh
 check "openhands disabled: skipped with the reason, exit 0"   bash -c '[ "$1" -eq 0 ] && grep -q "Overseer skipped: openhands is in DISABLED_SERVICES" <<<"$2"' _ "$RC" "$OUT"
 check "openhands disabled: nothing is started"                not_called " up "
+check "openhands disabled: closing text says it was not started" said "OpenHands (autonomous agent): *not started: openhands is in DISABLED_SERVICES"
+check "openhands disabled: no address or test step for it"    bash -c '! grep -q "openhands.ai.local\|Test OpenHands" <<<"$1"' _ "$OUT"
+check "openhands disabled: validation is step 6"              said "^6. Run validation"
+check "openhands disabled: overseer listed as skipped"        said "OpenHands overseer: *skipped"
 
 set_env "WORKSTATION_HOST=test.host\nOVERSEER_API_TOKEN=$TOKEN\n"
 run deploy-phase11.sh
@@ -153,6 +161,7 @@ check "token set: waits for Docker's healthcheck"             called "docker ins
 check "token set: probes :3004/health on the host"            called "curl http://localhost:3004/health"
 check "token set: runs the doctor"                            called "exec openhands-overseer python -m overseer doctor"
 check "token set: reports it ready"                           said "✓ Overseer ready on :3004"
+check "token set: the closing text lists it as ready"         said "OpenHands overseer: *ready on :3004"
 check "token set: the token is never printed"                 no_token
 
 set_env "OVERSEER_API_TOKEN=\"$TOKEN\"\n"

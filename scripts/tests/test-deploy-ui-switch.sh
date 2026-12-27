@@ -57,15 +57,28 @@ EOF
 
 # curl stub. GET /status reports switching:true for the first STUB_SWITCH_FOR
 # reads (default 0; "always" never stops), then switching:false. STUB_STATUS_FAIL=1:
-# the manager cannot be reached. /health always answers.
+# the manager cannot be reached. STUB_SLOW_READS=" 1 2 ": those reads (from 0) get
+# no answer in time; STUB_GONE_AFTER=n: from read n on, refused. STUB_KEY=k: as in
+# appliance mode, 401 unless k comes as a Bearer token on stdin (-K -). /health answers.
 cat > "$STUB/curl" <<'EOF'
 #!/usr/bin/env bash
-url=""
+url="" cfg=""
 for a in "$@"; do case "$a" in http*) url=$a ;; esac; done
+case " $* " in *" -K - "*) cfg=$(cat) ;; esac
 case "$url" in
   */status)
+    if [ -n "${STUB_KEY:-}" ]; then
+      [[ "$*" != *nk_* ]] || echo "key on argv" >> "$STUB_LOG"
+      if [ "$cfg" != "header = \"Authorization: Bearer $STUB_KEY\"" ]; then
+        echo "status refused" >> "$STUB_LOG"
+        case "$*" in *'%{http_code}'*) printf 401; exit 0 ;; esac
+        exit 22
+      fi
+    fi
     [ -n "${STUB_STATUS_FAIL:-}" ] && { echo "status unreachable" >> "$STUB_LOG"; exit 7; }
     n=$(cat "$STUB_STATUS_N" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUB_STATUS_N"
+    case "${STUB_SLOW_READS:-}" in *" $n "*) echo "status slow" >> "$STUB_LOG"; exit 28 ;; esac
+    [ -n "${STUB_GONE_AFTER:-}" ] && [ "$n" -ge "$STUB_GONE_AFTER" ] && { echo "status unreachable" >> "$STUB_LOG"; exit 7; }
     if [ "${STUB_SWITCH_FOR:-0}" = always ] || [ "$n" -lt "${STUB_SWITCH_FOR:-0}" ]; then
       echo "status switching" >> "$STUB_LOG"
       echo '{"active_profile":"inference-4gpu","switching":true,"running_services":[]}'
@@ -88,6 +101,7 @@ EOF
 chmod +x "$STUB"/*
 
 export LOADOUT_STATE_FILE="$WORK/no-such-state.json"
+unset LOADOUT_API_KEY
 RC=0
 run() { # run [VAR=value ...]
     : > "$STUB_LOG"; rm -f "$STUB_STATUS_N"
@@ -120,6 +134,60 @@ run STUB_SWITCH_FOR=always DEPLOY_UI_SWITCH_WAIT=20
 check "switch that never ends: exits non-zero"                  rc_nonzero
 check "switch that never ends: the manager is not stopped or restarted" not_restarted
 check "switch that never ends: says why"                        out_has 'loadout switch is still in progress after 20s'
+
+# one unanswered read is not the end of a switch; state.json never records one
+for reads in " 1 " " 1 2 " " 0 "; do
+    run STUB_SWITCH_FOR=4 STUB_SLOW_READS="$reads"
+    check "slow reads$reads: exits 0"                           rc_is 0
+    check "slow reads$reads: restarted only after it ended"     restart_after_switch_ended
+done
+run STUB_SWITCH_FOR=always STUB_GONE_AFTER=1 DEPLOY_UI_SWITCH_WAIT=20
+check "gone mid-switch: exits non-zero"                         rc_nonzero
+check "gone mid-switch: the manager is not stopped or restarted" not_restarted
+check "gone mid-switch: says it stopped answering"              out_has 'stopped answering during a loadout switch'
+# the limit counts the time the reads take, not only the sleeps: here 5 s each
+sleeps=$(LOADOUT_IDLE_WAIT=20 bash -c '
+    source "$0"
+    loadout_read_state() { SECONDS=$((SECONDS + 5)); LOADOUT_SWITCHING=true; LOADOUT_SOURCE=api; }
+    n=0; sleep() { SECONDS=$((SECONDS + 5)); n=$((n + 1)); }
+    rc=0; loadout_wait_idle >/dev/null || rc=$?
+    echo "$rc $n"' "$REPO/scripts/lib/loadout-state.sh")
+check "slow answers count towards the limit"                    bash -c 'case "$0" in "1 1"|"1 2") ;; *) echo "rc and sleeps: $0"; exit 1 ;; esac' "$sleeps"
+
+# appliance mode refuses GET /status without a key, and state.json never records a switch
+no_key_shown() { ! grep -q '^key on argv$' "$STUB_LOG" && ! out_has 'nk_'; }
+refusals_warned() { [ "$(grep -c 'WARNING: the Loadout Manager refuses GET /status (HTTP 401; '"$1" "$WORK/err")" = 1 ]; }
+no_sleep() { ! grep -q '^sleep ' "$STUB_LOG"; }
+for from in environment docker/.env; do
+    if [ "$from" = environment ]; then
+        run STUB_KEY=nk_good LOADOUT_API_KEY=nk_good STUB_SWITCH_FOR=3
+    else
+        echo 'LOADOUT_API_KEY=nk_good' > "$REPO/docker/.env"
+        run STUB_KEY=nk_good STUB_SWITCH_FOR=3
+        rm -f "$REPO/docker/.env"
+    fi
+    check "401, key from $from: exits 0"                        rc_is 0
+    check "401, key from $from: restarted only after the switch ended" restart_after_switch_ended
+    check "401, key from $from: never on argv, never printed"   no_key_shown
+    check "401, key from $from: no warning"                     bash -c '! grep -q WARNING "$0"' "$WORK/err"
+done
+run STUB_KEY=nk_good LOADOUT_API_KEY=nk_bad STUB_SWITCH_FOR=always
+check "401, refused key: exits 0, restarted as before"          eval 'rc_is 0 && restarted'
+check "401, refused key: does not wait"                         no_sleep
+check "401, refused key: one warning, saying so"                refusals_warned 'it does not accept LOADOUT_API_KEY)'
+check "401, refused key: never on argv, never printed"          no_key_shown
+run STUB_KEY=nk_good STUB_SWITCH_FOR=always
+check "401, no key: exits 0, restarted as before"               eval 'rc_is 0 && restarted'
+check "401, no key: does not wait"                              no_sleep
+check "401, no key: one warning, saying so"                     refusals_warned 'no LOADOUT_API_KEY in'
+run STUB_STATUS_FAIL=1
+check "manager unreachable: no word of a key"                   bash -c '! grep -q "refuses GET" "$0"' "$WORK/err"
+# the waits after a POST /activate and /stop read /status with the key too
+for call in "loadout_wait_switched inference-huihui-4gpu" "_loadout_wait_stopped"; do
+    : > "$STUB_LOG"; rm -f "$STUB_STATUS_N"
+    check "401, ${call%% *}: reads with the key" env PATH="$STUB:$PATH" STUB_KEY=nk_good LOADOUT_API_KEY=nk_good \
+        LOADOUT_SWITCH_WAIT=2 LOADOUT_STOP_WAIT=2 bash -c 'source "$0"; '"$call" "$REPO/scripts/lib/loadout-state.sh"
+done
 
 echo "a DEPLOY_UI_SWITCH_WAIT that is not a number of seconds"
 ended() { ! grep -q '^endless wait$' "$STUB_LOG"; }
