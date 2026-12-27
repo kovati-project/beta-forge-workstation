@@ -593,6 +593,14 @@ if [ "$(id -u)" -ne 0 ]; then
     check "the source after it is uploaded" [ -f "$BUCKET/kohya-outputs/$NOW.complete" ]
     check "names it at the end" says "ERROR: not synced: unsloth"
     chmod 700 "$DATA/checkpoints/unsloth/locked"
+    three_old
+    chmod 000 "$DATA/checkpoints/unsloth"
+    run -- --keep 1
+    check "a whole source: exits 1, not taken for empty" [ "$RC" -eq 1 ]
+    check "a whole source: names it at the end" says "ERROR: not synced: unsloth"
+    check "a whole source: removes nothing" no_rm
+    check "a whole source: the one after it is uploaded" [ -f "$BUCKET/kohya-outputs/$NOW.complete" ]
+    chmod 755 "$DATA/checkpoints/unsloth"
 fi
 
 echo "sources with nothing to upload"

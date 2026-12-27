@@ -347,10 +347,13 @@ not_counted() {
 
 # sync_source NAME WHAT DIR PREFIX
 sync_source() {
-    local name=$1 what=$2 dir=$3 prefix=$4 found count bytes links link listing fuller other others size
+    local name=$1 what=$2 dir=$3 prefix=$4 inside="" found count bytes links link listing fuller other others size
     local base="$MINIO_BUCKET/$prefix"
     local dest="$base/$TIMESTAMP"
-    if [ ! -d "$dir" ] || [ -z "$(ls -A "$dir")" ]; then
+    if [ -d "$dir" ]; then
+        inside=$(ls -A "$dir") || { source_failed "$prefix" "cannot read $dir"; return 0; }
+    fi
+    if [ -z "$inside" ]; then
         echo "  ⊘ No $what found (skip)"
         return 0
     fi
