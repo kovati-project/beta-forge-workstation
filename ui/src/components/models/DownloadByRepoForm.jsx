@@ -47,7 +47,7 @@ export function DownloadByRepoForm({ dl, local }) {
           size="sm"
           busy={dl.busy}
           disabled={!dlRepo.trim() || !dlName.trim()}
-          onClick={() => dl.start(dlRepo.trim(), dlName.trim())}
+          onClick={() => dl.start(dlRepo.trim(), dlName.trim(), { suggested: typed === null })}
         >
           {dl.running ? 'Downloading…' : dl.starting ? 'Starting…' : 'Download'}
         </Btn>

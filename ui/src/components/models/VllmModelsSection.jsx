@@ -211,6 +211,31 @@ export function VllmModelsSection({ refreshKey, dl }) {
         </tbody>
       </table>
 
+      {vllmData.not_ready?.length > 0 && (
+        <>
+          <div className="vllm-subsection-label">Not ready for vLLM</div>
+          <table className="models-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Size</th>
+              </tr>
+            </thead>
+            <tbody>
+              {vllmData.not_ready.map((m) => (
+                <tr key={m.name}>
+                  <td className="model-name">
+                    {m.name}
+                    <div className="model-path">{m.reason}</div>
+                  </td>
+                  <td>{m.size_gb} GB</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+
       <IncompleteDownloads vllmData={vllmData} dl={dl} loadVllm={loadVllm} />
       </>
       )}

@@ -529,9 +529,29 @@ def _holds_nothing(d: Path) -> bool:
     return all(f.name == DOWNLOADING_MARKER for f in d.iterdir())
 
 
+def _lacks_weights(d: Path) -> bool:
+    """No weight file anywhere under ``d``, as a download of a GGUF-only repo used
+    to leave it (config and readme, no model). A folder that cannot be read all
+    through is not said to lack them."""
+    def fail(error: OSError):
+        raise error
+    try:
+        return not any(hf_download.is_weights(name)
+                       for _root, _dirs, names in os.walk(d, onerror=fail) for name in names)
+    except OSError:
+        return False
+
+
+NO_WEIGHTS = ("No model weights that vLLM can load are in this folder (GGUF files are not "
+              "served here). If you are still copying the model in, wait until the copy has "
+              "finished and press Rescan. If not, download the safetensors repo of the model "
+              "under this name, or remove the folder on the workstation")
+
+
 def _scan_vllm_local() -> Dict:
     skip = set(VLLM_SLOTS.values())  # {"current", "current-b", "large"}
     models = []
+    not_ready = []
     incomplete = []
     incomplete_downloads = []
 
@@ -551,6 +571,10 @@ def _scan_vllm_local() -> Dict:
             # (POST /models/local/register); size it at its target.
             registered = entry.is_symlink()
             target = entry.resolve() if registered else entry
+            if not registered and _lacks_weights(entry):
+                not_ready.append({"name": entry.name, "size_gb": _dir_size_gb(entry),
+                                  "reason": NO_WEIGHTS})
+                continue
             models.append({
                 "name": entry.name,
                 "size_gb": _dir_size_gb(target),
@@ -569,13 +593,15 @@ def _scan_vllm_local() -> Dict:
                               slot, type(e).__name__)
             slots[slot] = None
 
-    return {"models": models, "slots": slots, "incomplete": incomplete,
+    return {"models": models, "not_ready": not_ready, "slots": slots, "incomplete": incomplete,
             "incomplete_downloads": incomplete_downloads}
 
 
 @router.get("/models/vllm/local")
 async def list_vllm_local() -> Dict:
     """List model directories in /data/models/vllm and current slot assignments.
+    ``models`` are the ones to load; ``not_ready`` are folders without weights and
+    ``incomplete`` the unfinished downloads.
 
     Sized with an rglob per model, so the scan runs in a thread (see
     list_local_models)."""
@@ -717,6 +743,29 @@ async def delete_incomplete_download(name: str) -> Dict:
     return {"status": "deleted", "name": name}
 
 
+def _remove_cancelled(dest: Path, repo_id: str) -> Optional[str]:
+    """Remove the folder a cancelled download made; None when it is gone. What
+    cannot be removed is marked incomplete again, as the marker may be gone by
+    then: "incomplete", or "unmarked" when that fails too."""
+    errors: List[BaseException] = []
+    # onerror goes on to the next file, as ignore_errors did.
+    shutil.rmtree(dest, onerror=lambda _func, _path, exc_info: errors.append(exc_info[1]))
+    try:
+        os.lstat(dest)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        pass                    # cannot tell: not reported as deleted
+    logger.warning("Download of %s cancelled, but %s could not be removed completely: %s",
+                   repo_id, dest, errors[0] if errors else "no error was reported")
+    if not _is_partial(dest):
+        try:
+            (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
+        except OSError:
+            logger.exception("Cannot mark what is left in %s as incomplete", dest)
+    return "incomplete" if _is_partial(dest) else "unmarked"
+
+
 class DownloadRequest(BaseModel):
     repo_id: str = Field(max_length=limits.MAX_REPO_ID)
     local_name: str = Field(max_length=limits.MAX_FILE_NAME_BYTES)
@@ -757,7 +806,8 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     """Download a HuggingFace model into /data/models/vllm/<local_name>.
 
     Runs in a thread; GET .../download/status reports its progress and
-    POST .../download/cancel stops it (#361). A name that already holds a model
+    POST .../download/cancel stops it (#361). A repo whose weights are only GGUF
+    files is a 400, as they are not downloaded. A name that already holds a model
     is a 409 unless ``overwrite`` is set; an incomplete download is resumed by
     the repo it came from only (#398).
 
@@ -795,6 +845,9 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     finally:
         _starting = None
 
+    # Cancel removes the whole folder only when this download made it; the
+    # status says which, so that the UI can ask truthfully.
+    created = not dest.exists()
     cancel = Event()
     with _download_lock:
         _download_cancel = cancel
@@ -803,6 +856,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             "status": "running",
             "repo_id": repo_id,
             "local_name": local_name,
+            "new_folder": created,
             "phase": "listing",
             "bytes_done": 0,
             "bytes_total": None,
@@ -815,7 +869,6 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
         })
 
     def _run():
-        created = not dest.exists()
         listed = False
         try:
             dest.mkdir(parents=True, exist_ok=True)
@@ -855,10 +908,15 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             # and a directory this run created goes with them. A directory that
             # was there before keeps the marker, so it stays listed as incomplete.
             hf_download.remove_partials(dest)
+            left = None
             if created and not dest.is_symlink():
-                shutil.rmtree(dest, ignore_errors=True)
+                left = _remove_cancelled(dest, repo_id)
+            if left:
+                with _download_lock:
+                    _download_state["leftover"] = left
             _finish("cancelled")
-            log_event("model", f"download of {repo_id} cancelled")
+            log_event("model", f"download of {repo_id} cancelled"
+                      + ("; its folder could not be removed completely" if left else ""))
         except Exception as e:
             logger.exception("Download of %s failed", repo_id)
             if created and not listed and not dest.is_symlink():
@@ -870,7 +928,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
 
     threading.Thread(target=_run, daemon=True).start()
     return {"status": "started", "repo_id": repo_id, "local_name": local_name,
-            "warnings": list(warnings)}
+            "new_folder": created, "warnings": list(warnings)}
 
 
 # How long the start waits for the Hub's file list before it starts without
@@ -903,7 +961,8 @@ def _space_verdict(repo_id: str, files, dest: Path):
 
 
 async def _check_space_before_start(repo_id: str, dest: Path):
-    """List the repo and refuse (507) when its files do not fit on the disk.
+    """List the repo and refuse it when it has no model to download (400) or its
+    files do not fit on the disk (507).
     Returns (files, warnings); files is None when the list could not be had in
     time, and the download then starts unchecked (it lists the repo itself and
     reports any error with the status, as before)."""
@@ -911,6 +970,9 @@ async def _check_space_before_start(repo_id: str, dest: Path):
         token = _hf_token()
         files = await asyncio.wait_for(
             asyncio.to_thread(hf_download.list_files, repo_id, token), LIST_TIMEOUT)
+    except hf_download.OnlyGguf:
+        log_event("model", f"download of {repo_id} refused: it has its model only as GGUF files")
+        raise HTTPException(status_code=400, detail=hf_download.OnlyGguf.MESSAGE)
     except Exception as e:      # the Hub, the network, a timeout: unknown, not a refusal
         logger.warning("Cannot list %s before the download (%s); free space not checked",
                        repo_id, type(e).__name__)
@@ -986,7 +1048,9 @@ async def cancel_vllm_download() -> Dict:
 async def vllm_download_status() -> Dict:
     """Return the current download state: ``status`` (running, cancelling,
     done, cancelled, error), byte and file totals with ``percent``, and per
-    file ``bytes_done``. ``bytes_total``/``percent`` are null until the file
+    file ``bytes_done``. ``new_folder`` is true when this download made the
+    model's folder, which a cancel then removes; ``leftover`` is there when it
+    could not all be removed. ``bytes_total``/``percent`` are null until the file
     list is known. The state is in memory only; after a restart a cut-off
     download shows up in GET /models/vllm/local `incomplete` (its directory
     keeps the .downloading marker)."""
