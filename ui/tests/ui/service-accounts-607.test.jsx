@@ -50,7 +50,7 @@ describe('Admin > Users: service accounts', () => {
     }
     for (const name of ['app', 'outpost', 'mystery', 'robot']) {
       expect(within(rows[name]).queryByRole('button', { name: /Delete/ })).toBeNull();
-      expect(within(rows[name]).getByRole('button', { name: 'Edit' })).toBeTruthy();
+      expect(within(rows[name]).getByRole('button', { name: `Edit user ${name}` })).toBeTruthy();
     }
   });
 });

@@ -39,11 +39,12 @@ from . import receiver_mask
 from . import runtime
 from . import service_locks
 from . import yaml_load
+from .activity import log_event
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
-from .log_limit import warn_env_unreadable
+from .log_limit import warn_env_unreadable, warn_occasionally
 # _mask_url is not used here; the tests call it as operations._mask_url
 from .receiver_mask import mask_url as _mask_url  # noqa: F401
 from .receiver_mask import (RECEIVER_SECRET_MASK, mask_secrets as _mask_secrets,
@@ -106,7 +107,8 @@ async def system_health():
     try:
         await runtime.docker_version()
     except runtime.DockerUnavailable as e:
-        reasons.append(f"Docker daemon unavailable: {e}")
+        warn_occasionally(logger, "Health: Docker unavailable: %s", e)
+        reasons.append(f"Docker daemon unavailable: {e.answer} (see the loadout-manager log)")
     if disk is None:
         unknown.append("data disk could not be read")
         disk_percent = None
@@ -324,6 +326,11 @@ async def _recreate_and_verify(entry: Dict, previous_status: str,
     doing, done = ("Restarting", "restarted") if database else ("Recreating", "recreated")
     if rc != 0:
         logger.error("%s %s failed (exit %s): %s", doing, label, rc, secrets_api.log_tail(out))
+        if rc == 124:
+            # _run stopped the CLI, but docker may still finish the operation.
+            log_event("service", f"{doing.lower()} {label} timed out and may still complete")
+        else:
+            log_event("service", f"{doing.lower()} {label} failed (exit {rc})")
         raise HTTPException(status_code=502,
                             detail=f"{doing} {label} failed (exit {rc}); see the loadout-manager log")
     try:
@@ -331,11 +338,13 @@ async def _recreate_and_verify(entry: Dict, previous_status: str,
     except runtime.DockerUnavailable:
         after = None
     if after is not None and after != "running":
+        log_event("service", f"{label} was {done} but is {after}")
         raise HTTPException(status_code=502,
                             detail=f"{label} was {done} but is {after}; see its logs "
                                    f"(GET /api/operations/logs?service={label})")
     result = {"status": "restarted", "service": label, "container": entry["container"],
               "previous_status": previous_status, "current_status": after or "unknown"}
+    log_event("service", f"{label} {done} (was {previous_status})")
     if database:
         result["note"] = ("It holds a database, so it was not recreated: a new image or "
                           "definition is not applied by a restart.")
@@ -387,7 +396,8 @@ async def run_diagnostics():
     try:
         checks.append(_check("Docker Daemon", "pass", f"Version {await runtime.docker_version()}"))
     except runtime.DockerUnavailable as e:
-        checks.append(_check("Docker Daemon", "fail", str(e)))
+        warn_occasionally(logger, "Diagnostics: Docker unavailable: %s", e)
+        checks.append(_check("Docker Daemon", "fail", f"{e.answer} (see the loadout-manager log)"))
 
     data_dir = next((p for p in DATA_PROBE_PATHS if os.path.isdir(p)), DATA_PROBE_PATHS[-1])
     try:
@@ -397,7 +407,10 @@ async def run_diagnostics():
                              f"{usage.used / 1e12:.2f} TB used / {usage.total / 1e12:.2f} TB total "
                              f"({pct:.0f}%) on {data_dir}"))
     except OSError as e:
-        checks.append(_check("Storage Capacity", "unknown", f"cannot read {data_dir}: {e}"))
+        warn_occasionally(logger, "Diagnostics: cannot read %s: %s", data_dir, e)
+        # data_dir is one of DATA_PROBE_PATHS, our own text, as in the passing check.
+        checks.append(_check("Storage Capacity", "unknown",
+                             f"cannot read {data_dir}: {type(e).__name__} (see the loadout-manager log)"))
 
     statuses = {c["status"] for c in checks}
     overall = "fail" if "fail" in statuses else ("unknown" if "unknown" in statuses else "pass")

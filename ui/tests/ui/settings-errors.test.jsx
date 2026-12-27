@@ -76,6 +76,58 @@ describe('Settings > Secrets', () => {
     expect(within(secrets(container)).getByRole('alert').textContent).toBe(
       'Rotation incomplete (not rotated: MCP_AUTH_TOKEN; recreate failed: langfuse; langfuse: compose up timed out).');
   });
+
+  it('Rotate All says why each key was not rotated, an uncertain outcome included', async () => {
+    // ROTATION_UNCERTAIN and ROTATION_FAILED in api/secrets.py
+    const uncertain = 'Secret rotation failed and the outcome is uncertain for a database role: its '
+      + 'new password may have been set, or may still be. The old password was set again and '
+      + 'docker/.env was not changed. Once the database answers, check that services can log in, '
+      + 'or rotate again (the loadout-manager log names the role; see '
+      + 'docs/runbooks/rotate-postgres-passwords.md, Rollback)';
+    const other = 'Secret rotation failed; see the loadout-manager log for the reason';
+    const { container, api } = await renderPage('/settings', {
+      overrides: {
+        'POST /api/secrets/rotate-all': () => ({
+          status: 'partial',
+          failed: [
+            { key: 'POSTGRES_PASSWORD', detail: uncertain },
+            { key: 'MCP_AUTH_TOKEN', detail: other },
+          ],
+          services: [],
+        }),
+      },
+    });
+    await click(api, within(secrets(container)).getByRole('button', { name: 'Rotate All Secrets' }));
+    await typeInDialog('rotate all');
+    await answer(api, 'Rotate All');
+    expect(within(secrets(container)).getByRole('alert').textContent).toBe(
+      'Rotation incomplete (not rotated: POSTGRES_PASSWORD, MCP_AUTH_TOKEN; '
+      + `POSTGRES_PASSWORD: ${uncertain}; MCP_AUTH_TOKEN: ${other}).`);
+  });
+
+  it('Rotate All says a reason that several keys share only once', async () => {
+    const shared = 'A write of docker/.env did not finish, so it may be cut short or empty';
+    const own = 'Secret rotation failed; see the loadout-manager log for the reason';
+    const { container, api } = await renderPage('/settings', {
+      overrides: {
+        'POST /api/secrets/rotate-all': () => ({
+          status: 'partial',
+          failed: [
+            { key: 'POSTGRES_PASSWORD', detail: shared },
+            { key: 'MCP_AUTH_TOKEN', detail: own },
+            { key: 'WEBUI_SECRET_KEY', detail: shared },
+          ],
+          services: [],
+        }),
+      },
+    });
+    await click(api, within(secrets(container)).getByRole('button', { name: 'Rotate All Secrets' }));
+    await typeInDialog('rotate all');
+    await answer(api, 'Rotate All');
+    expect(within(secrets(container)).getByRole('alert').textContent).toBe(
+      'Rotation incomplete (not rotated: POSTGRES_PASSWORD, MCP_AUTH_TOKEN, WEBUI_SECRET_KEY; '
+      + `POSTGRES_PASSWORD, WEBUI_SECRET_KEY: ${shared}; MCP_AUTH_TOKEN: ${own}).`);
+  });
 });
 
 describe('Settings > Configuration', () => {

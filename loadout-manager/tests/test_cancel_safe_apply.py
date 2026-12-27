@@ -329,18 +329,24 @@ async def test_a_cancelled_setup_pull_stops_its_plugin_and_stays_cancelled(
 @linux
 async def test_a_setup_pull_whose_output_cannot_be_read_takes_its_plugin_with_it(
         api, child, monkeypatch):
-    """A line over the stream's 64 KiB limit ends the reading with a ValueError:
-    neither a timeout nor a cancel, and the job goes on to the next stack."""
+    """Neither a timeout nor a cancel, and the job goes on to the next stack."""
     from api import setup
     from api.jobs import Job
     monkeypatch.setattr(setup, "_stack_files",
                         lambda: ["compose.core.yml", "compose.agentic.yml"])
     c = child()
-    c.script = (f"{c.script.removesuffix(' wait')} "
-                f"while [ ! -s {shlex.quote(str(c.pid_file))} ]; do sleep 0.02; done; "
-                "head -c 200000 /dev/zero | tr '\\0' x; wait")
     runs(monkeypatch, api, c,
          lambda a: "pull" in a and any(str(x).endswith("compose.core.yml") for x in a))
+
+    lines = api.secrets.output_lines
+
+    async def broken(stream):
+        if isinstance(stream, asyncio.StreamReader):    # the real command's
+            await until(c.started, "the plugin")
+            raise OSError("read failed")
+        async for line in lines(stream):
+            yield line
+    monkeypatch.setattr(api.secrets, "output_lines", broken)
     job = Job()
     await asyncio.wait_for(setup._provision(job), 30)
     assert job.status == "fail" and c.started()

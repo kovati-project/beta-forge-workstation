@@ -457,7 +457,9 @@ printf 'x\n' > "$T/requirements.txt"
 printf '#!/usr/bin/env bash\necho 595.00\n' > "$S/nvidia-smi"
 urun update-system -- check;                 check "check: os-release without ID" ran 0 "Current: 595.00"
 printf 'ID=ubuntu\n' > "$WORK/os-release"
-urun update-system -- check;                 check "check: ubuntu, nothing to upgrade" ran 0 "Up to date"
+mkdir -p "$WORK/apt/periodic"; touch "$WORK/apt/periodic/update-success-stamp"   # not the age of this machine's list
+urun update-system APT_STATE_DIR="$WORK/apt" -- check
+check "check: ubuntu, nothing to upgrade" ran 0 "Up to date"
 rm "$T/requirements.txt" "$T/docker/compose.voice.yml"
 urun update-system -- check;                 check "check: a compose file is missing" ran 0 "compose.voice.yml not found"
 urun update-system STUB_SWITCHING=true -- images

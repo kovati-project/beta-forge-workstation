@@ -146,9 +146,18 @@ export function SecretsSection({ isAppliance }) {
       const result = await rotateAllSecrets();
       addByHand(result);
       if (result.status !== 'rotated') {
-        const failedKeys = (result.failed || []).map((f) => f.key);
+        const notRotated = result.failed || [];
         const parts = [];
-        if (failedKeys.length) parts.push(`not rotated: ${failedKeys.join(', ')}`);
+        // Why: the outcome can be uncertain, with the password changed after all.
+        // Keys often fail for one reason, so each reason is said once.
+        if (notRotated.length) {
+          const byDetail = new Map();
+          for (const { key, detail } of notRotated) {
+            if (detail) byDetail.set(detail, [...(byDetail.get(detail) || []), key]);
+          }
+          parts.push(`not rotated: ${notRotated.map((f) => f.key).join(', ')}`,
+            ...[...byDetail].map(([detail, keys]) => `${keys.join(', ')}: ${detail}`));
+        }
         const failed = failedServices(result);
         if (failed.length) parts.push(`recreate failed: ${names(failed)}`, ...withDetail(failed));
         parts.push(...heldBack(result));

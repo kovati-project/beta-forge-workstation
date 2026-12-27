@@ -14,6 +14,7 @@ Current pages first; [historical](#historical) ones, whose commands you should n
 - [What to do when an alert fires](runbooks/alerts.md): one section per alert.
 - [Alert notifications](runbooks/alert-notifications.md): send alerts by webhook or email, or read them from the API.
 - [What Prometheus collects](runbooks/metrics.md): scrape jobs, and what is not collected.
+- [System smoke test](../configs/workload-1/runbook.md): chat, image and training test on all GPUs; takes the models offline.
 - [Change the DCGM counters](runbooks/dcgm-counters.md): edit the GPU metrics list without losing all GPU metrics.
 
 ## Access and security

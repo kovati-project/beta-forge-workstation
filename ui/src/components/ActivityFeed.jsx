@@ -36,9 +36,12 @@ function formatTimestamp(ts) {
 const TYPE_VARIANTS = {
   alert: 'amber',
   alert_notify: 'amber',
+  backup: 'green',
   loadout: 'cyan',
   model: 'purple',
   service: 'amber',
+  storage: 'red',
+  vector: 'red',
 };
 
 export function ActivityFeed() {

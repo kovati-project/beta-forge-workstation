@@ -157,6 +157,9 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
       unsureFields.current.set(pk, Object.keys(payload));
       if (editForm.isCurrent(form)) setEditError(err.message);
       else notify(`Could not save user ${username}: ${err.message}`, { kind: 'error' });
+      // Part of it was stored: read the users back, or the form opened again
+      // shows the old values and its next save would undo what was stored.
+      if (err.partlySaved) await reloadAndTell();
     } finally {
       savingUsers.current.delete(pk);
       setSavingForm(cur => (cur === form ? null : cur));

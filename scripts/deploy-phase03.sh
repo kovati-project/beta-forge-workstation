@@ -8,12 +8,15 @@ usage() {
     cat <<'USAGE'
 Usage: bash scripts/deploy-phase03.sh [-h|--help]
 
-Deploys Phase 03, text inference: starts vllm-4gpu (Qwen3.8-27B) and vllm-embed
+Deploys Phase 03, text inference: starts vllm-4gpu and vllm-embed
 when they are not running and waits for both to answer. Before that it runs
-setup-storage.sh if the model directories are missing, downloads the model
-(about 31 GB) if it is missing, points /data/models/vllm/large at it and removes
-stopped ollama and vllm-pair-a/b containers. It stops while another GPU loadout
-is active.
+setup-storage.sh if the model directories are missing and removes stopped ollama
+and vllm-pair-a/b containers. It stops while another GPU loadout is active.
+
+The model for vllm-4gpu is the one /data/models/vllm/large points to. If you have
+set another model there, it is kept. Otherwise the script downloads the default,
+Qwen3.8-27B-FP8 (about 31 GB), or the rest of it after a download that was cut
+short, and points the link at it.
 
 Environment:
   PHASE03_MODEL_TIMEOUT  seconds to wait for vllm-4gpu (default 900)
@@ -79,23 +82,131 @@ for dir in /data/models/vllm /data/models/hf-cache; do
 done
 echo "  ✓ Storage directories present"
 
-# ── 2. Default model (Qwen3.8-27B-FP8 on all four GPUs) ───────────────────────
+# ── 2. The model vllm-4gpu serves ─────────────────────────────────────────────
 # vllm-4gpu serves /models/large. The loadout manager UI (Models → download,
-# then activate slot "4gpu") does the same as the commands below.
-MODEL_DIR=/data/models/vllm/qwen3.8-27b-fp8
-echo "[2/4] Checking the default model..."
-if [[ ! -f "$MODEL_DIR/config.json" ]]; then
-    echo "  Downloading Qwen/Qwen3.8-27B-FP8 (~31 GB) to $MODEL_DIR..."
-    # shellcheck source=lib/hf-hub.sh
-    source "$REPO_ROOT/scripts/lib/hf-hub.sh"   # no pip3 into the system Python (PEP 668, #291)
-    ensure_hf_hub || exit 1
-    huggingface-cli download Qwen/Qwen3.8-27B-FP8 --local-dir "$MODEL_DIR" --exclude '*.gguf'
+# then activate slot "4gpu") sets the same link, so a link to another model is the
+# user's choice: it is kept, and the default model is then not downloaded.
+VLLM_DIR=/data/models/vllm
+DEFAULT_MODEL=qwen3.8-27b-fp8
+MODEL_DIR="$VLLM_DIR/$DEFAULT_MODEL"
+SLOT="$VLLM_DIR/large"
+
+# model_problem <dir>: print why the model in <dir> cannot be loaded; nothing when it
+# looks complete. config.json arrives early in a download, so it proves nothing about
+# the weights: every weight file that the index names must be there. (huggingface-cli
+# and the loadout manager give a file its real name only when it is complete.)
+model_problem() {
+    local dir=$1 index files f
+    if [[ -d "$dir" && ! ( -r "$dir" && -x "$dir" ) ]]; then
+        echo "$(id -un) may not read it"; return 0
+    elif [[ -e "$dir/.downloading" ]]; then
+        echo "its download in the loadout manager UI has not finished"; return 0
+    elif [[ ! -f "$dir/config.json" && ! -f "$dir/params.json" ]]; then
+        echo "it has no config.json"; return 0
+    elif [[ -f "$dir/params.json" ]] && compgen -G "$dir/consolidated*.safetensors" > /dev/null; then
+        return 0    # Mistral's own format, without an index
+    fi
+    for index in "$dir/model.safetensors.index.json" "$dir/pytorch_model.bin.index.json"; do
+        [[ -f "$index" ]] || continue
+        files=$(grep -oE '"[^"]*\.(safetensors|bin)"' "$index" | tr -d '"' | sort -u) || true
+        [[ -n "$files" ]] || { echo "${index##*/} names no files"; return 0; }
+        while IFS= read -r f; do
+            [[ -s "$dir/$f" ]] || { echo "$f is missing"; return 0; }
+        done <<< "$files"
+        return 0
+    done
+    if compgen -G "$dir/*-of-*.safetensors" > /dev/null || compgen -G "$dir/*-of-*.bin" > /dev/null; then
+        echo "it is in several parts, and the index that lists them is missing"
+    elif ! compgen -G "$dir/*.safetensors" > /dev/null && ! compgen -G "$dir/pytorch_model*.bin" > /dev/null; then
+        echo "it has no weight files"
+    fi
+}
+
+# default_model_problem: the same for the default model, whose files are known. The
+# index and the tokenizer come after most of the weights in its download.
+default_model_problem() {
+    local f
+    for f in config.json model.safetensors.index.json tokenizer.json tokenizer_config.json \
+        chat_template.jinja preprocessor_config.json video_preprocessor_config.json; do
+        [[ -s "$MODEL_DIR/$f" ]] || { echo "$f is missing"; return 0; }
+    done
+    model_problem "$MODEL_DIR"
+}
+
+# slot_leaves_models: does the slot lead somewhere the vLLM container cannot follow? It
+# has $VLLM_DIR only, as /models, so an absolute link or one out of the folder is a
+# dead end there. The loadout manager refuses the same links.
+slot_leaves_models() {
+    local path=$SLOT target n=0
+    while [[ -L "$path" ]]; do
+        target=$(readlink "$path")
+        [[ "$target" != /* ]] || return 0
+        [[ "$target" != ../* || "$(dirname "$path")" != "$VLLM_DIR" ]] || return 0
+        path="$(dirname "$path")/$target"
+        n=$((n + 1))
+        (( n <= 40 )) || return 0
+    done
+    [[ "$(realpath "$path")" != "$(realpath "$VLLM_DIR")"/* ]]
+}
+
+echo "[2/4] Checking the model for vllm-4gpu..."
+slot_target=$(readlink "$SLOT" || true)
+if [[ -d "$SLOT" && ! "$SLOT" -ef "$MODEL_DIR" ]]; then
+    if slot_leaves_models; then
+        echo "ERROR: vLLM cannot reach the model behind $SLOT -> $slot_target: its container sees only $VLLM_DIR." >&2
+        echo "  Put the model folder itself in $VLLM_DIR and use a relative link to it:" >&2
+        echo "    ln -sfn <folder name> $SLOT" >&2
+        echo "  For the default model: rm $SLOT, then run this script again." >&2
+        exit 1
+    fi
+    problem=$(model_problem "$SLOT")
+    if [[ -n "$problem" ]]; then
+        echo "ERROR: $SLOT (${slot_target:-a folder, not a link}) is not a usable model: $problem." >&2
+        if [[ -L "$SLOT" ]]; then
+            echo "  Finish its download, or choose another model for slot 4gpu (loadout manager UI, Models)." >&2
+        else
+            echo "  Move that folder away, then run this script again for the default model." >&2
+        fi
+        exit 1
+    fi
+    echo "  Keeping the model you have set: $SLOT -> ${slot_target:-(a folder)}, not the default $DEFAULT_MODEL."
+    if [[ -L "$SLOT" ]]; then
+        echo "  For the default model: rm $SLOT, run this script again, and if vllm-4gpu was"
+        echo "  already running: docker restart vllm-4gpu"
+    fi
+else
+    if [[ -n "$slot_target" && "$slot_target" != "$DEFAULT_MODEL" && ! -e "$SLOT" ]]; then
+        echo "  WARNING: $SLOT points to $slot_target, which does not exist; using the default model." >&2
+    fi
+    if [[ -e "$MODEL_DIR/.downloading" ]]; then
+        echo "ERROR: the download of $DEFAULT_MODEL in the loadout manager UI has not finished." >&2
+        echo "  Let it finish, or resume it there (Models), then run this script again." >&2
+        exit 1
+    fi
+    problem=$(default_model_problem)
+    if [[ -n "$problem" ]]; then
+        if [[ -f "$MODEL_DIR/config.json" ]]; then
+            echo "  $MODEL_DIR is incomplete: $problem. Downloading the rest..."
+        else
+            echo "  Downloading Qwen/Qwen3.8-27B-FP8 (~31 GB) to $MODEL_DIR..."
+        fi
+        # shellcheck source=lib/hf-hub.sh
+        source "$REPO_ROOT/scripts/lib/hf-hub.sh"   # no pip3 into the system Python (PEP 668, #291)
+        ensure_hf_hub || exit 1
+        # Files that are complete are not downloaded again.
+        huggingface-cli download Qwen/Qwen3.8-27B-FP8 --local-dir "$MODEL_DIR" --exclude '*.gguf'
+        problem=$(default_model_problem)
+        if [[ -n "$problem" ]]; then
+            echo "ERROR: $MODEL_DIR is still not complete after the download: $problem." >&2
+            exit 1
+        fi
+    fi
+    if [[ "$slot_target" != "$DEFAULT_MODEL" ]]; then
+        # relative target: it must resolve inside the container too (/models/large)
+        ln -sfn "$DEFAULT_MODEL" "$SLOT"
+    fi
+    echo "  ✓ $SLOT -> $(readlink "$SLOT")"
 fi
-if [[ "$(readlink /data/models/vllm/large)" != "qwen3.8-27b-fp8" ]]; then
-    # relative target: it must resolve inside the container too (/models/large)
-    ln -sfn qwen3.8-27b-fp8 /data/models/vllm/large
-fi
-echo "  ✓ /data/models/vllm/large -> $(readlink /data/models/vllm/large)"
 
 # ── 3. Remove stale containers that would hold VRAM ───────────────────────────
 # Only containers that are NOT running (step 0 already refused if any other GPU
@@ -116,7 +227,7 @@ done
 # profiles, so naming them is what enables them). A running vllm-4gpu or
 # vllm-embed is never recreated, and there is no --remove-orphans: it would
 # remove containers of other profiles in this project (Huihui, pair A/B).
-echo "[4/4] Starting vllm-4gpu (Qwen3.8-27B) and vllm-embed..."
+echo "[4/4] Starting vllm-4gpu ($(readlink "$SLOT" || echo large)) and vllm-embed..."
 to_start=()
 for c in vllm-4gpu vllm-embed; do
     if container_running "$c"; then
@@ -176,8 +287,12 @@ echo ""
 echo "=== Deploy complete ==="
 echo ""
 echo "Optional: the pair A profile (GPU 0+3; it stops the default stack)."
-echo "It serves /data/models/vllm/current. If that does not exist yet, the default model fits there too:"
-echo "    ln -sfn qwen3.8-27b-fp8 /data/models/vllm/current"
+if [[ -z "$(default_model_problem)" ]]; then
+    echo "It serves /data/models/vllm/current. If that does not exist yet, the default model fits there too:"
+    echo "    ln -sfn qwen3.8-27b-fp8 /data/models/vllm/current"
+else
+    echo "It serves /data/models/vllm/current: choose a model for slot pair-a in the loadout manager UI (Models)."
+fi
 echo "It is then served as current-model, and also under the finetune name set for vllm-pair-a in"
 echo "docker/compose.inference.yml: change that name to match. Then start it:"
 echo "    curl -X POST http://localhost:8800/activate/inference-pair-a"

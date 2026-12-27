@@ -54,6 +54,21 @@ function DownloadProgress({ s }) {
   );
 }
 
+// How a download ended, as shown and as announced; null for any other status.
+function endText(s) {
+  if (s.status === 'done') return `Download complete: ${s.local_name}`;
+  if (s.status === 'cancelled') return `Download of ${s.repo_id} cancelled; its partial files were removed.`;
+  if (s.status === 'error') return `Download failed: ${s.error}`;
+  return null;
+}
+
+// Says the end of a download to a screen reader. The page renders it once, outside
+// DownloadStatus: that one is mounted anew on a switch between Installed and
+// Browse, and a new region would say the same end again.
+export function DownloadAnnouncement({ dl }) {
+  return <LiveStatus className="visually-hidden">{dl.ended && endText(dl.ended)}</LiveStatus>;
+}
+
 export function DownloadStatus({ dl }) {
   const { dlStatus, dlError, stale } = dl;
   const status = dlStatus?.status;
@@ -81,19 +96,9 @@ export function DownloadStatus({ dl }) {
           </LiveStatus>
         </div>
       )}
-      {status === 'done' && (
-        <div className="dl-status dl-done">
-          Download complete: {dlStatus.local_name}
-        </div>
-      )}
-      {status === 'cancelled' && (
-        <div className="dl-status">
-          Download of {dlStatus.repo_id} cancelled; its partial files were removed.
-        </div>
-      )}
-      {status === 'error' && (
-        <div className="error-message">Download failed: {dlStatus.error}</div>
-      )}
+      {status === 'done' && <div className="dl-status dl-done">{endText(dlStatus)}</div>}
+      {status === 'cancelled' && <div className="dl-status">{endText(dlStatus)}</div>}
+      {status === 'error' && <div className="error-message">{endText(dlStatus)}</div>}
     </>
   );
 }

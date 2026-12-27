@@ -27,11 +27,28 @@ describe('Admin > Users', () => {
     expectBtn(view.getByRole('button', { name: 'Delete user guest' }), 'red');
 
     await click(api, view.getByRole('button', { name: '+ Create User' }));
-    await click(api, view.getAllByRole('button', { name: 'Edit' })[0]);
+    await click(api, view.getByRole('button', { name: 'Edit user kasem' }));
     expectBtn(view.getByRole('button', { name: 'Create User' }), 'cyan');
     expectBtn(view.getByRole('button', { name: 'Save' }), 'cyan');
-    for (const cancel of view.getAllByRole('button', { name: 'Cancel' })) expectBtn(cancel, 'gray');
+    for (const cancel of view.getAllByRole('button', { name: /^Cancel/ })) expectBtn(cancel, 'gray');
     for (const button of buttons(container)) expect([...button.classList], button.textContent).toContain('btn');
+  });
+});
+
+describe('Admin > Users row buttons', () => {
+  it('name the user, also while the button reads Cancel', async () => {
+    const { container, api } = await renderPage('/admin/users');
+    const view = within(container);
+    const names = () => [...container.querySelectorAll('.user-list .col-actions button:first-child')]
+      .map((b) => [b.textContent, b.getAttribute('aria-label')]);
+    const users = [...container.querySelectorAll('.user-list .table-row .col-username')]
+      .map((c) => c.firstChild.textContent);
+    expect(users.length).toBeGreaterThan(1);
+    expect(names()).toEqual(users.map((u) => ['Edit', `Edit user ${u}`]));
+
+    await click(api, view.getByRole('button', { name: 'Edit user guest' }));
+    expect(view.getByRole('button', { name: 'Cancel editing guest' }).textContent).toBe('Cancel');
+    expect(view.getByRole('button', { name: 'Edit user kasem' })).toBeTruthy();
   });
 });
 

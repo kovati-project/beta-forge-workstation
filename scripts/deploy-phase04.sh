@@ -11,7 +11,8 @@ Usage: bash scripts/deploy-phase04.sh [-h|--help]
 Deploys Phase 04, image inference: starts rembg. When ComfyUI is running (the
 image-studio loadout) without ComfyUI-Manager, installs that and restarts it. Runs
 setup-storage-phase04.sh if the /data directories are missing, and removes a
-stopped comfyui or rembg container left by another compose project.
+stopped comfyui or rembg container left by another compose project. A failed
+Manager install still exits 0, and ends with "completed with warnings".
 
 Environment:
   PHASE04_REMBG_TIMEOUT    seconds to wait for rembg (default 180)
@@ -75,6 +76,9 @@ else
 fi
 
 # ── 3. ComfyUI Manager ────────────────────────────────────────────────────────
+# Optional: images are generated without it, so a failure is a warning, not an
+# exit. It still must not end in "Deploy complete".
+MANAGER_FAILED=false
 echo "[3/3] Installing ComfyUI Manager..."
 if ! container_running comfyui; then
     echo "  -  Skipped: ComfyUI is not running. It starts with the image-studio loadout; activate it"
@@ -82,18 +86,26 @@ if ! container_running comfyui; then
 elif docker exec comfyui test -d /opt/ComfyUI/custom_nodes/ComfyUI-Manager 2>/dev/null; then
     echo "  ✓ ComfyUI Manager already installed"
 else
+    # The clone is removed when pip fails: custom_nodes is a volume, and the next
+    # run would report the Manager as already installed.
     docker exec comfyui bash -c "
         cd /opt/ComfyUI/custom_nodes && \
         git clone https://github.com/ltdrdata/ComfyUI-Manager && \
-        pip install -q -r ComfyUI-Manager/requirements.txt
+        { pip install -q -r ComfyUI-Manager/requirements.txt || { rm -rf ComfyUI-Manager; exit 1; }; }
     " && docker restart comfyui \
         && wait_for_url http://localhost:8188/system_stats "$COMFYUI_TIMEOUT" 5 \
         && echo "  ✓ ComfyUI Manager installed" \
-        || echo "  ✗ ComfyUI Manager install failed or ComfyUI did not come back — check: docker logs comfyui"
+        || MANAGER_FAILED=true
 fi
+MANAGER_WARNING="  ⚠ WARNING: ComfyUI Manager install failed or ComfyUI did not come back — check: docker logs comfyui, then run this script again."
 
 echo ""
-echo "=== Deploy complete ==="
+if $MANAGER_FAILED; then
+    echo "=== Deploy completed with warnings ==="
+    echo "$MANAGER_WARNING"
+else
+    echo "=== Deploy complete ==="
+fi
 echo ""
 echo "Model downloads (run manually — bandwidth-dependent):"
 echo ""
@@ -127,3 +139,9 @@ echo "  After downloading, install recommended custom nodes via ComfyUI Manager 
 echo "    https://comfyui.ai.local (or http://localhost:8188 on this machine) → Manager → Install Missing Custom Nodes"
 echo "    (ComfyUI runs while the image-studio loadout is active)"
 echo "    Recommended: Impact Pack, Efficiency Nodes, ControlNet Aux, WAS Node Suite"
+# Repeated here: the text above scrolls the first one away.
+if $MANAGER_FAILED; then
+    echo ""
+    echo "=== Completed with warnings ==="
+    echo "$MANAGER_WARNING"
+fi

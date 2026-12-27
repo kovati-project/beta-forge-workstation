@@ -8,7 +8,9 @@ import {
 import { viewerLevel } from '../utils/logLevel';
 import { Unavailable } from './Unavailable';
 import { LiveStatus } from './LiveStatus';
+import { BusyButton } from './BusyButton';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
+import { STREAMING, useStreamAnnouncement } from '../hooks/useStreamAnnouncement';
 import './LogViewerSection.css';
 
 // Shown first when it is running: it serves this page, so it has a container
@@ -60,15 +62,6 @@ const STATUS_TEXT = {
   reconnecting: 'disconnected, reconnecting...',
 };
 
-// What a screen reader hears. A stream has to stay live this long to count: the
-// one of a stopped container opens, sends its last lines and ends, every 2 s.
-const STEADY_MS = 5000;
-const LOST_TEXT = 'Log stream disconnected, reconnecting';
-const BACK_TEXT = 'Log stream live again';
-// Services whose stream should stay open. Not "starting": until the new container
-// runs, the old one's stream sends its last lines and ends.
-const STREAMING = new Set(['running', 'degraded']);
-
 export function LogViewerSection() {
   // null until GET /api/services has answered (or failed): then defaultLogService.
   const [serviceName, setServiceName] = useState(null);
@@ -79,7 +72,7 @@ export function LogViewerSection() {
   const [autoScroll, setAutoScroll] = useState(true);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('connecting');
-  const [announcement, setAnnouncement] = useState(''); // only changes; '' is silent
+  const [announcement, watch] = useStreamAnnouncement();
   const [downloading, setDownloading] = useState(() => new Set()); // services being saved
   const [downloadErrors, setDownloadErrors] = useState({}); // service -> message
 
@@ -120,31 +113,13 @@ export function LogViewerSection() {
     if (serviceName === null) return undefined; // waiting for the service list
     let cancelled = false;
     let stop = null;
-    let steady = false; // this stream has stayed live for STEADY_MS
-    let lost = false; // LOST_TEXT said, BACK_TEXT not yet
-    let timer = null;
-
-    // Silent: the first connect, each retry, and a stream that ends because its
-    // service is not running. A service that stops after a steady stream is news.
-    const announce = (next) => {
-      clearTimeout(timer);
-      if (next === 'live') {
-        timer = setTimeout(() => {
-          steady = true;
-          if (lost) setAnnouncement(BACK_TEXT);
-          lost = false;
-        }, STEADY_MS);
-      } else if (!lost && (steady || STREAMING.has(servicesRef.current?.[serviceName]?.status))) {
-        lost = true;
-        setAnnouncement(LOST_TEXT);
-      }
-    };
+    let news = null; // what a screen reader is told about this stream
 
     const load = async () => {
       setLoading(true);
       setLoadError(null);
       setStatus('connecting');
-      setAnnouncement('');
+      news = watch(() => STREAMING.has(servicesRef.current?.[serviceName]?.status));
       const data = await getInitialLogs(serviceName, BACKFILL_LINES);
       if (cancelled) return;
       const lines = data.logs || [];
@@ -161,7 +136,7 @@ export function LogViewerSection() {
         onLine: (line) => setLogLines((prev) => appendLines(prev, [line], MAX_LINES)),
         onStatus: (next) => {
           setStatus(next);
-          announce(next);
+          news.onStatus(next);
         },
       });
     };
@@ -169,10 +144,10 @@ export function LogViewerSection() {
     load();
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      news.stop();
       if (stop) stop();
     };
-  }, [serviceName, deliver]);
+  }, [serviceName, deliver, watch]);
 
   useEffect(() => {
     if (autoScroll && logContainerRef.current) {
@@ -266,15 +241,19 @@ export function LogViewerSection() {
           <span>Auto-scroll</span>
         </label>
 
-        <button
+        {/* Busy, not disabled, so it keeps the focus. A button per service: another
+            service can be saved while this one still is. */}
+        <BusyButton
+          key={serviceName}
           type="button"
           className="log-download"
           onClick={handleDownload}
-          disabled={isDownloading || serviceName === null}
+          busy={isDownloading}
+          disabled={serviceName === null}
           title={`Save the last ${MAX_LINES} log lines of this service as a .log file`}
         >
           {isDownloading ? 'Downloading…' : 'Download'}
-        </button>
+        </BusyButton>
       </div>
 
       {downloadErrors[serviceName] && (

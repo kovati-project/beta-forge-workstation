@@ -715,7 +715,7 @@ describe('the backend going away', () => {
 
   it('GPU cards: a failed /status adds no status regions of their own', async () => {
     const { container } = await renderPage('/', { overrides: { 'GET /status': () => fail('down') } });
-    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(4);
+    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(1);
     expect(container.querySelectorAll('.gpu-status-row [role="status"]')).toHaveLength(0);
   });
 
@@ -723,7 +723,7 @@ describe('the backend going away', () => {
     const { container } = await renderPage('/', {
       overrides: { 'GET /status': () => ({ gpus: [], gpu_telemetry: { available: false, error: 'no NVML' } }) },
     });
-    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(4);
+    expect(container.querySelectorAll('.gpu-status-row .gpu-card-warning')).toHaveLength(1);
     expect(container.querySelectorAll('.gpu-status-row [role="status"]')).toHaveLength(1);
   });
 });

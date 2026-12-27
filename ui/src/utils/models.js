@@ -7,6 +7,23 @@ export const SLOT_LABELS = {
   '4gpu':   '4-GPU',
 };
 
+// The vLLM service that serves from each slot. The huihui services are not here:
+// they name a model directory, not a slot.
+export const SLOT_TO_SERVICE = {
+  'pair-a': 'vllm-pair-a',
+  'pair-b': 'vllm-pair-b',
+  '4gpu':   'vllm-4gpu',
+};
+
+// The slot of the default loadout, inference-4gpu (loadout-manager/profiles.yaml).
+const DEFAULT_SLOT = '4gpu';
+
+// The slot "Load to Slot" starts on: one the active loadout serves from (the
+// first listed, if it has two), else the default loadout's: none is active, or
+// its servers use no slot.
+export const preselectedSlot = (runningServices) => Object.keys(SLOT_LABELS)
+  .find((slot) => runningServices.includes(SLOT_TO_SERVICE[slot])) || DEFAULT_SLOT;
+
 // Labels of the slots that point at the model directory `name`.
 export const slotsServing = (data, name) => Object.entries(data?.slots || {})
   .filter(([, model]) => model === name)

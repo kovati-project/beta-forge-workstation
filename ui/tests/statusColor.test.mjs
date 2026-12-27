@@ -1,7 +1,7 @@
 // #288: one status → colour mapping for dots, tags, tiles and the top bar.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { statusColor, statusDetail, statusLabel, isErrorStatus } from '../src/utils/statusColor.js';
+import { statusColor, statusDetail, statusLabel, isErrorStatus, isSwitchedOn } from '../src/utils/statusColor.js';
 
 test('statuses map to one colour each; anything unknown is gray', () => {
   assert.equal(statusColor('running'), 'green');
@@ -38,4 +38,17 @@ test('statusDetail is the backend reason for a degraded service only', () => {
   assert.equal(statusDetail({ status: 'running', status_detail: why }), null);
   assert.equal(statusDetail(undefined), null);
   assert.equal(statusDetail(null), null);
+});
+
+test('a crash loop is an error with a reason', () => {
+  const why = 'restarted 7 times, last exit code 1';
+  assert.equal(statusColor('crash_loop'), 'red');
+  assert.equal(isErrorStatus('crash_loop'), true);
+  assert.equal(statusLabel('crash_loop'), 'Crash loop');
+  assert.equal(statusDetail({ status: 'crash_loop', status_detail: why }), why);
+});
+
+test('the switch is on for what Docker keeps up', () => {
+  for (const s of ['running', 'restarting', 'crash_loop']) assert.equal(isSwitchedOn(s), true, s);
+  for (const s of ['stopped', 'error', 'starting', 'stopping', 'paused', undefined]) assert.equal(isSwitchedOn(s), false, String(s));
 });

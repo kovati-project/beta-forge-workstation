@@ -61,7 +61,7 @@ describe('Resources > Models', () => {
     const load = [...container.querySelectorAll('.load-row button')].find((b) => b.textContent === 'Load');
     await act(async () => { fireEvent.click(load); });
     await settle(api);
-    expect(within(container).getByRole('alert').textContent).toBe(`Load failed: qwen3.8-27b → Pair A: ${detail}`);
+    expect(within(container).getByRole('alert').textContent).toBe(`Load failed: qwen3.8-27b → 4-GPU: ${detail}`);
   });
 });
 

@@ -452,8 +452,35 @@ def test_a_broken_voice_list_is_a_502_and_no_voice(adapter, tts):
     _, wy, call = adapter
     wy.raw = json.dumps({"type": "info", "data": {"tts": tts}}).encode() + b"\n"
     assert call("GET", "/v1/audio/voices")[0] == 502
-    status, _, _ = call("POST", "/v1/audio/speech", {"input": "Hi", "voice": "en_GB-alan-medium"})
-    assert status == 400
+    status, _, resp = call("POST", "/v1/audio/speech", {"input": "Hi", "voice": "en_GB-alan-medium"})
+    assert status == 502
+    assert "bad voice list" in json.loads(resp)["error"]["message"]
+
+
+def test_a_named_voice_with_piper_down_is_not_called_missing(adapter, monkeypatch):
+    # The voice may well be installed: the caller has to hear that Piper is down.
+    mod, wy, call = adapter
+
+    def refused(*args, **kwargs):
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    monkeypatch.setattr(mod, "_connect", refused)
+    status, _, resp = call("POST", "/v1/audio/speech", {"input": "Hi", "voice": "en_GB-alan-medium"})
+    error = json.loads(resp)["error"]
+    assert (status, error["type"]) == (502, "upstream_error")
+    assert "Connection refused" in error["message"]
+    assert "not installed" not in error["message"]
+    # A name that can be no voice is still the caller's mistake.
+    assert call("POST", "/v1/audio/speech", {"input": "Hi", "voice": "../x"})[0] == 400
+
+
+def test_a_named_voice_when_piper_refuses_to_list_them(adapter):
+    _, wy, call = adapter
+    wy.raw = b'{"type": "error", "data": {"text": "no catalog"}}\n'
+    status, _, resp = call("POST", "/v1/audio/speech", {"input": "Hi", "voice": "en_GB-alan-medium"})
+    assert status == 502
+    assert "no catalog" in json.loads(resp)["error"]["message"]
+    assert [r["type"] for r in wy.requests] == ["describe"]     # nothing was synthesized
 
 
 # ── compose wiring ───────────────────────────────────────────────────────────

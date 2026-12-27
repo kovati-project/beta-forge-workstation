@@ -12,7 +12,9 @@ and one canonical tool list ({"type": "function", "function": {name, description
 parameters}}). An adapter here does exactly two things for its provider: translate
 that conversation and tool list into the provider's request, and translate the
 reply back into one canonical assistant message. The loop, the proposal/confirm
-flow and self-protection never see a provider-specific shape.
+flow and self-protection never see a provider-specific shape. In that reply a
+call's "id" is what the provider sent, None if it sent none; the tool loop names
+such a call.
 
 Nothing here follows redirects or logs a request body. Errors are
 AssistantUnavailable (the caller maps it to HTTP 502); whatever an upstream said
@@ -51,6 +53,25 @@ BEDROCK_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/-]{0,2047}$")
 
 class AssistantUnavailable(RuntimeError):
     """The model server could not be reached or returned an unusable reply."""
+
+
+# ── Upstream text that can be sent on ────────────────────────────────────────
+# JSON may escape half a surrogate pair ("\ud800"). It parses, but neither an
+# answer to the client nor a request to the model server can be encoded with it.
+
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
+def well_formed(value: Any) -> Any:
+    """``value``, parsed JSON, with every unpaired surrogate in its strings and
+    keys replaced by U+FFFD. Recurses: check too_deep() first."""
+    if isinstance(value, str):
+        return _SURROGATE_RE.sub("\ufffd", value)
+    if isinstance(value, dict):
+        return {well_formed(k): well_formed(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [well_formed(v) for v in value]
+    return value
 
 
 # ── Upstream text in error messages ──────────────────────────────────────────
@@ -99,7 +120,7 @@ def scrub(text: str, cfg: Dict, *also: Optional[str]) -> str:
         if len(in_turn(string[:2 * _SCAN_CHARS], ordered)) < _SCAN_CHARS + longest:
             return "***"
     shown = blank_forms(text, ordered, rules, longest=_SCAN_CHARS, more=env_forms)
-    return shown[:ERROR_CHARS]                  # a "***" put in can make it longer
+    return well_formed(shown[:ERROR_CHARS])     # a "***" put in can make it longer
 
 
 # A tool call cut off by the token limit has arguments that are not what the
@@ -189,8 +210,14 @@ def _split_system(messages: List[Dict]) -> Tuple[str, List[Dict]]:
     return system, [m for m in messages if m.get("role") != "system"]
 
 
-def _canonical(text: str, calls: List[Dict]) -> Dict:
-    msg: Dict[str, Any] = {"role": "assistant", "content": text}
+def _canonical(texts: List[Any], calls: List[Dict]) -> Dict:
+    """``texts`` are the reply's text parts as they came. One that is not a string
+    is left out of a turn that also calls tools; on its own it was part of the
+    answer, so that is an error (as for an OpenAI-compatible server's content)."""
+    text = [t for t in texts if isinstance(t, str)]
+    if len(text) < len(texts) and not calls:
+        raise AssistantUnavailable("the model's reply has content that is not text")
+    msg: Dict[str, Any] = {"role": "assistant", "content": "\n".join(text)}
     if calls:
         msg["tool_calls"] = calls
     return msg
@@ -201,10 +228,12 @@ def _canonical(text: str, calls: List[Dict]) -> Dict:
 _TOO_DEEP_ARGS = "[" * (MAX_DEPTH + 1) + "]" * (MAX_DEPTH + 1)
 
 
-def _call(i: int, call_id: Any, name: Any, args: Any) -> Dict:
+def _call(call_id: Any, name: Any, args: Any) -> Dict:
     arguments = (_TOO_DEEP_ARGS if too_deep(args)
                  else json.dumps(args if isinstance(args, dict) else {}))
-    return {"id": call_id or f"call_{i}", "type": "function",
+    # A missing id or name is left to the tool loop, which knows the step: an
+    # id made here would be made again by the next reply.
+    return {"id": call_id, "type": "function",
             "function": {"name": name or "", "arguments": arguments}}
 
 
@@ -255,8 +284,10 @@ def _error_text(r: httpx.Response, host: str, cfg: Dict, headers: Dict[str, str]
 # ── Anthropic: Messages API ──────────────────────────────────────────────────
 
 def anthropic_headers(cfg: Dict) -> Dict[str, str]:
+    # The key is the whole value here, and a value cannot start with a space or a
+    # tab. A stored key can; after "Bearer " it is sent as it is.
     return {"content-type": "application/json", "anthropic-version": ANTHROPIC_VERSION,
-            "x-api-key": cfg.get("api_key") or ""}
+            "x-api-key": (cfg.get("api_key") or "").lstrip(" \t")}
 
 
 def to_anthropic(messages: List[Dict], tools: List[Dict]) -> Dict:
@@ -310,10 +341,10 @@ def from_anthropic(body: Dict) -> Dict:
         if b.get("type") == "text" and b.get("text"):
             text.append(b["text"])
         elif b.get("type") == "tool_use":
-            calls.append(_call(len(calls), b.get("id"), b.get("name"), b.get("input")))
+            calls.append(_call(b.get("id"), b.get("name"), b.get("input")))
     if calls and body.get("stop_reason") == "max_tokens":
         raise _truncated()
-    return _canonical("\n".join(text), calls)
+    return _canonical(text, calls)
 
 
 async def anthropic_complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
@@ -341,7 +372,7 @@ async def anthropic_list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
     if r.status_code != 200:
         raise AssistantUnavailable(_error_text(r, host, cfg, headers))
     try:
-        return [m["id"] for m in r.json().get("data", [])
+        return [well_formed(m["id"]) for m in r.json().get("data", [])
                 if isinstance(m.get("id"), str) and m["id"]]
     except Exception:
         raise AssistantUnavailable(f"{host} returned an unexpected body")
@@ -390,7 +421,9 @@ def to_converse(messages: List[Dict], tools: List[Dict]) -> Dict:
 
 
 def from_converse(body: Dict) -> Dict:
-    content = ((body.get("output") or {}).get("message") or {}).get("content")
+    output = body.get("output")
+    message = output.get("message") if isinstance(output, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, list):
         raise AssistantUnavailable("converse returned an unexpected body")
     text, calls = [], []
@@ -401,10 +434,10 @@ def from_converse(body: Dict) -> Dict:
             text.append(b["text"])
         elif isinstance(b.get("toolUse"), dict):
             tu = b["toolUse"]
-            calls.append(_call(len(calls), tu.get("toolUseId"), tu.get("name"), tu.get("input")))
+            calls.append(_call(tu.get("toolUseId"), tu.get("name"), tu.get("input")))
     if calls and body.get("stopReason") == "max_tokens":
         raise _truncated()
-    return _canonical("\n".join(text), calls)
+    return _canonical(text, calls)
 
 
 def _sigv4_headers(url: str, region: str, payload: bytes) -> Dict[str, str]:
@@ -437,7 +470,9 @@ def _sigv4_headers(url: str, region: str, payload: bytes) -> Dict[str, str]:
 async def bedrock_headers(cfg: Dict, url: str, payload: bytes) -> Dict[str, str]:
     if cfg.get("auth") == "api_key":
         if not cfg.get("api_key"):
-            raise AssistantUnavailable("No Bedrock API key is set for this config.")
+            raise AssistantUnavailable(
+                "The stored API key cannot be used; enter it again." if cfg.get("api_key_unusable")
+                else "No Bedrock API key is set for this config.")
         return {"Content-Type": "application/json", "Authorization": f"Bearer {cfg['api_key']}"}
     return await asyncio.to_thread(_sigv4_headers, url, cfg["region"], payload)
 

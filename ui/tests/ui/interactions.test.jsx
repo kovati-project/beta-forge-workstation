@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { FakeEventSource } from './setup.js';
 import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
+import * as d from '../../tools/mock-api/data.js';
 import { confirmIfAsked, notices } from './dialogHelpers.jsx';
 // Loaded up front. The setup page is lazy, and "does not redirect away after it
 // has been left" has to see it before its redirect timer fires: fetching its
@@ -259,8 +260,8 @@ describe('Alert channels test button', () => {
     const { container, api } = await renderPage('/monitor/alerts');
     await click(api, button(container, 'Send test'));
     expect(api.callsTo('/api/alerts/channels/test', 'POST')).toHaveLength(1);
-    expect(within(container.querySelector('.alert-channels-section'))
-      .getByRole('status').textContent).toMatch(/Webhook: delivered/);
+    expect(container.querySelector('.alert-channels-result-list').closest('[role="status"]').textContent)
+      .toMatch(/Webhook: delivered/);
     // the channels are read again: the test updates each one's last result
     expect(api.callsTo('/api/alerts/channels', 'GET')).toHaveLength(2);
   });
@@ -284,6 +285,52 @@ describe('Alert channels test button', () => {
     });
     await click(api, button(container, 'Send test'));
     expect(within(container).getByRole('alert').textContent).toBe('Test failed: Admin access required');
+  });
+
+  it('keeps the result and the last list, marked old, when reading the channels again fails', async () => {
+    let fail = false;
+    const { container, api } = await renderPage('/monitor/alerts', {
+      overrides: {
+        'GET /api/alerts/channels': () => (fail ? reply(503, { detail: 'loadout-manager is restarting' }) : d.alertChannels()),
+      },
+    });
+    const panel = () => container.querySelector('.alert-channels-section');
+    const oldMark = () => panel().querySelector('.stale-list');
+    const results = () => panel().querySelector('.alert-channels-result-list');
+    const listed = () => [...panel().querySelectorAll('.alert-channel-name')].map((el) => el.textContent);
+    const before = listed();
+    expect(before).toHaveLength(2);
+
+    fail = true;
+    await click(api, button(container, 'Send test'));
+    expect(results().textContent).toMatch(/Webhook: delivered/);
+    expect(listed()).toEqual(before);
+    expect(oldMark().getAttribute('role')).toBe('status');
+    expect(oldMark().textContent).toBe('⚠ Could not reload the alert channels (loadout-manager is restarting). '
+      + 'This is the last list received, so it may be out of date.');
+
+    // the next read that works takes the mark away
+    fail = false;
+    await click(api, button(container, 'Send test'));
+    expect(oldMark()).toBeNull();
+    expect(listed()).toEqual(before);
+  });
+
+  it('says so again when the next read fails too', async () => {
+    let fail = false;
+    const { container, api } = await renderPage('/monitor/alerts', {
+      overrides: {
+        'GET /api/alerts/channels': () => (fail ? reply(503, { detail: 'still down' }) : d.alertChannels()),
+      },
+    });
+    fail = true;
+    await click(api, button(container, 'Send test'));
+    const first = container.querySelector('.stale-list');
+    await click(api, button(container, 'Send test'));
+    const second = container.querySelector('.stale-list');
+    expect(second.textContent).toBe(first.textContent);
+    // a new element, so that it is announced again
+    expect(second).not.toBe(first);
   });
 
   it('is disabled when no channel is configured, and says why', async () => {

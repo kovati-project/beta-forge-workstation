@@ -40,7 +40,9 @@
 }
 
 @media (max-width: 1200px) {
+  /* minmax: a plain 1fr is never narrower than the widest table in it, which
+     pushed every panel off a phone's screen. */
   .settings-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }

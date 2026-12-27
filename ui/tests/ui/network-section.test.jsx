@@ -82,9 +82,9 @@ describe('interfaces', () => {
   });
 
   it('that could not be read say why, not "none"; the rest still shows', async () => {
-    const { container } = await open(interfaces({ available: false, reason: 'cannot read interfaces: denied' }));
+    const { container } = await open(interfaces({ available: false, reason: 'cannot read interfaces: PermissionError; see the loadout-manager log' }));
     const row = item(container, 'Interfaces');
-    expect(row.querySelector('.unavailable').textContent).toContain('cannot read interfaces: denied');
+    expect(row.querySelector('.unavailable').textContent).toContain('cannot read interfaces: PermissionError; see the loadout-manager log');
     expect(row.textContent).not.toContain('none');
     expect(item(container, 'Caddy Proxy')).toBeTruthy();
   });

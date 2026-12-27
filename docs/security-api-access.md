@@ -43,7 +43,12 @@ Everything is protected except:
 
 `/api/activity` is open because the dashboard polls it without credentials, so
 its events carry no alert text (name and severity only; the rest is in
-`/api/alerts/history`) and no assistant backend URL (#409).
+`/api/alerts/history`) and no assistant backend URL (#409). A line for a
+deleted storage item, vector collection or backup uses fixed wording without the
+item's name ("deleted a file under datasets", "deleted a collection", "deleted a
+backup"); a service restart names the service. These delete and restart lines
+carry no error text, command output or host path; those are in the
+loadout-manager log.
 
 So `/api/storage/*` (including `preview`), `/api/services/*/logs`, `/api/network`,
 `/api/stack/images`, `/api/operations/*`, `/api/traces`, `/api/metrics/*/history`
@@ -327,9 +332,10 @@ what they say and fails closed:
   endpoint on `:8801` (it cannot tell whether a key is set). If it was read,
   `:8801` keeps asking for the keys as last read.
 * Security Policies (`GET /api/admin/security-policies`) is refused with the same
-  503, so the Admin page shows that message in place of the values. Its
-  `require_auth_source` is `unreadable`, never a setting's name, whenever sign-in
-  is enforced while the file cannot be read.
+  503, so the Admin page shows that message in place of the values and no
+  `require_auth_source` is returned. (The API's value for this state,
+  `unreadable`, can appear in a response only if the file stops being readable
+  while that request is already being handled.)
 * "Sign-in was off" is what was last *read*. If you turn sign-in on with an edit
   that also makes the file unreadable, it is not on: check for the 401 below.
 * A missing file does not happen to a running container: compose will not start
