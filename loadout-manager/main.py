@@ -726,8 +726,9 @@ def _release_maintenance(label: str) -> None:
 
 def _claim_rotation() -> bool:
     """Atomically take the slot for a secret rotation (no await between the
-    check and the claim). Refused while a switch/stop or another rotation runs."""
-    if state["switching"] or state["rotating"]:
+    check and the claim). Refused while a switch/stop, another rotation or a
+    maintenance operation (_claim_maintenance) runs."""
+    if state["switching"] or state["rotating"] or _maintenance:
         return False
     state["rotating"] = True
     return True

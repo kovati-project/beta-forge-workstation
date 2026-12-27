@@ -1037,13 +1037,16 @@ def _claim_rotation():
     overlap in either direction. The claim is atomic (no await between check and
     set) and main._claim_switch() refuses while it is held, so a switch arriving
     mid-rotation is rejected too. A second rotation is also refused rather than
-    queued: a queued one could otherwise start in the middle of a switch.
+    queued: a queued one could otherwise start in the middle of a switch. So is
+    one during an image update or another maintenance hold (main._claim_maintenance).
     """
     m = _main()
     if m.state["switching"]:
         raise errors.busy("a profile switch is in progress; retry when it finishes")
     if not m._claim_rotation():
-        raise errors.busy("a secret rotation is already in progress; retry when it finishes")
+        what = ("a secret rotation is already in progress" if m.state["rotating"]
+                else m._busy_detail())
+        raise errors.busy(f"{what}; retry when it finishes")
 
 
 @contextlib.contextmanager

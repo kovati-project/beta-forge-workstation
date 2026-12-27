@@ -374,6 +374,20 @@ describe('secret rotation left running and come back to', () => {
     expect(results()[0]).toContain(`${KEY} was not rotated. Busy: a profile switch is in progress`);
   });
 
+  it.each([
+    ['one key', () => rotateKey(KEY)],
+    ['"Rotate All"', () => act(async () => { fireEvent.click(allButton()); })],
+  ])('calls a refusal during an image update busy, not a failure: %s', async (_, start) => {
+    const api = held();
+    await visit();
+    await start();
+    const message = 'A stack update is in progress; retry when it finishes';
+    await api.answer({ detail: { message, code: 'busy' } }, 409);
+    await pause();
+    expect(results()[0]).toContain(`Busy: ${message}`);
+    expect(results()[0]).not.toMatch(/Failed to rotate|may or may not|uncertain/);
+  });
+
   const INTERNAL = 'Internal server error; see the loadout-manager log';
   it.each([
     ['a lost connection', (api) => api.drop(), 'Failed to fetch.'],
