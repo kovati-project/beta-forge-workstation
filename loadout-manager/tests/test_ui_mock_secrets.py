@@ -24,5 +24,5 @@ def test_listed_secrets_match_the_config():
 
 def test_generated_secrets_are_generated_ones():
     body = re.search(r"export const setupSecrets = .*?\n\}\);", DATA, re.S).group(0)
-    names = set(re.findall(r"\b[A-Z][A-Z0-9_]{4,}\b", body))
+    names = set(re.findall(r"\b[A-Z][A-Z0-9_]+\b", body))
     assert names and names <= set(GENERATED_SECRETS)

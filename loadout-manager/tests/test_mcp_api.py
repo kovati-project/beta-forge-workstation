@@ -191,6 +191,8 @@ def _break_tools_list(mcp, monkeypatch, reply):
     # a code that is not a number is the server's own text too
     (_reply(error={"code": UPSTREAM, "message": UPSTREAM}), "JSON-RPC error"),
     (_reply(error={"message": UPSTREAM}), "JSON-RPC error"),
+    (_reply(error={"code": True, "message": UPSTREAM}), "failed: JSON-RPC error\n"),
+    (_reply(error={"code": 10 ** 400, "message": UPSTREAM}), "failed: JSON-RPC error\n"),
     (_reply(error=UPSTREAM), "JSON-RPC error"),
     (_raise(httpx.ReadTimeout), "Timeout after 5.0s"),
     (_raise(httpx.ConnectError), "it no longer accepts connections"),
@@ -215,7 +217,7 @@ def test_failed_tool_listing_is_not_reported_as_zero_tools(lm, mcp, monkeypatch,
               lm.client.get("/api/mcp/servers/fetch/tools")):
         assert r.status_code == 502
         detail = r.json()["detail"]["message"]
-        assert detail.startswith(FAILED) and reason in detail
+        assert detail.startswith(FAILED) and reason in detail + "\n"
         assert UPSTREAM not in r.text and TOKEN not in r.text
     assert (3103, "DELETE") in mcp.calls      # the session is still closed
 
@@ -241,6 +243,39 @@ def test_odd_server_info_does_not_break_the_test(lm, mcp, info, label, capabilit
     assert body["message"] == f"{label}: 2 tools"
     assert body["server_info"] == (info if isinstance(info, dict) else {})
     assert body["capabilities"] == (["tools"] if isinstance(capabilities, dict) else [])
+
+
+@pytest.mark.parametrize("name,version,label", [
+    ("n" * 500, "v" * 500, "n" * 80 + " " + "v" * 80),
+    ({"a": 1}, ["x"], "fetch"),
+    ("\ud800x", "\udfff", "\ufffdx \ufffd"),        # half a pair cannot be encoded
+])
+def test_the_label_is_short_text_that_can_be_sent(lm, mcp, name, version, label):
+    mcp.init_fields = {"serverInfo": {"name": name, "version": version},
+                       "capabilities": {"\ud800": 1}}
+    r = lm.client.post("/api/mcp/mcp-fetch/test")
+    assert r.status_code == 200
+    assert r.json()["message"] == f"{label}: 2 tools"
+    assert lm.client.get("/api/mcp/servers").status_code == 200
+
+
+def test_an_error_that_is_plain_text_is_logged(lm, mcp, monkeypatch, caplog):
+    _break_tools_list(mcp, monkeypatch, _reply(error=UPSTREAM))
+    r = lm.client.post("/api/mcp/mcp-fetch/test")
+    assert r.status_code == 502 and UPSTREAM not in r.text
+    assert UPSTREAM in caplog.text
+
+
+def test_an_unexpected_failure_says_where_to_look(lm, mcp, monkeypatch):
+    from api import mcp as mod
+
+    async def broken(self):
+        raise RuntimeError(UPSTREAM)
+
+    monkeypatch.setattr(mod.MCPSession, "initialize", broken)
+    r = lm.client.post("/api/mcp/mcp-fetch/test")
+    assert r.status_code == 503 and UPSTREAM not in r.text
+    assert "Could not probe the MCP server" in r.json()["detail"]["message"]
 
 
 def test_unusable_initialize_result_is_not_reported_as_up(lm, mcp, monkeypatch):

@@ -26,7 +26,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from .envfile import read_env
-from .json_depth import TOO_DEEP, too_deep
+from .json_depth import TOO_DEEP, too_deep, well_formed
 from .log_limit import warn_env_unreadable
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,7 @@ ENV_FILE = Path(os.getenv("ENV_FILE", "/compose/.env"))
 MCP_PATH = "/mcp"
 PROTOCOL_VERSION = "2025-03-26"
 _JSONRPC_TIMEOUT = 5.0
+_LABEL_CHARS = 80
 _HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 
 
@@ -112,13 +113,14 @@ def _parse_response(resp: httpx.Response, request_id: int) -> Dict[str, Any]:
         if isinstance(msg, dict) and msg.get("id") == request_id:
             if too_deep(msg):       # the result is returned to our own client
                 raise MCPError(f"the reply is {TOO_DEEP}")
+            msg = well_formed(msg)
             if "error" in msg:
-                err = _dict(msg["error"])
-                code = err.get("code")
+                code = _dict(msg["error"]).get("code")
                 # the server's message is its own text, and so is a code that is not a
                 # number: log them, do not return them (#317)
-                logger.warning("MCP JSON-RPC error %s: %s", code, err.get("message"))
-                raise MCPError(f"JSON-RPC error {code}" if type(code) is int else "JSON-RPC error")
+                logger.warning("MCP JSON-RPC error: %.500r", msg["error"])
+                known = type(code) is int and abs(code) < 10 ** 9
+                raise MCPError(f"JSON-RPC error {code}" if known else "JSON-RPC error")
             return msg.get("result", {})
     raise MCPError("no JSON-RPC response in reply")
 
@@ -268,7 +270,9 @@ async def _test(name: str) -> Dict:
         raise HTTPException(status_code=502, detail=result["error"])
 
     info = result.get("server_info", {})
-    label = f"{info.get('name') or key} {info.get('version') or ''}".strip()
+    # The server's own words, which the UI puts on the card: text only, and not much.
+    named = [v[:_LABEL_CHARS] if isinstance(v, str) else "" for v in (info.get("name"), info.get("version"))]
+    label = f"{named[0] or key} {named[1]}".strip()
     result["message"] = f"{label}: {len(result.get('tools', []))} tools"
     return result
 

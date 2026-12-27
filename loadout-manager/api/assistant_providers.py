@@ -36,7 +36,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
 
 from . import limits
-from .json_depth import MAX_DEPTH, too_deep
+from .json_depth import MAX_DEPTH, too_deep, well_formed
 from .secrets import blank_forms, in_turn, known_secrets
 from .url_mask import (echo_forms, parseable, request_logged_as, requestable,
                        shown_request, url_secrets)
@@ -53,25 +53,6 @@ BEDROCK_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/-]{0,2047}$")
 
 class AssistantUnavailable(RuntimeError):
     """The model server could not be reached or returned an unusable reply."""
-
-
-# ── Upstream text that can be sent on ────────────────────────────────────────
-# JSON may escape half a surrogate pair ("\ud800"). It parses, but neither an
-# answer to the client nor a request to the model server can be encoded with it.
-
-_SURROGATE_RE = re.compile("[\ud800-\udfff]")
-
-
-def well_formed(value: Any) -> Any:
-    """``value``, parsed JSON, with every unpaired surrogate in its strings and
-    keys replaced by U+FFFD. Recurses: check too_deep() first."""
-    if isinstance(value, str):
-        return _SURROGATE_RE.sub("\ufffd", value)
-    if isinstance(value, dict):
-        return {well_formed(k): well_formed(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [well_formed(v) for v in value]
-    return value
 
 
 # ── Upstream text in error messages ──────────────────────────────────────────
