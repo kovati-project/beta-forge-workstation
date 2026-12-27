@@ -2,7 +2,7 @@
   (not when it has just recreated the container, which reads the file anyway).
   Before, a new Caddyfile that was copied but not loaded (a failed reload or an
   interrupted run) stayed unused, because the next run saw the file was up to
-  date.
+  date. A newly started Caddy that does not stay up is now a warning, not a success.
 - `deploy-phase13.sh` shows Caddy's reason when the Caddyfile does not validate or
   the reload fails, and reports what `caddy trust` really did instead of always
   saying a certificate was generated.

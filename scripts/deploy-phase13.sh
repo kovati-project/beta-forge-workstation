@@ -27,6 +27,15 @@ MANUAL=()
 # What `caddy` itself said, indented. The Caddyfile holds no password, key or
 # environment placeholder, so its messages cannot quote one.
 show_output() { [[ -z "$1" ]] || printf '%s\n' "$1" | tail -n 20 | sed 's/^/    /'; }
+# caddy_stays_up: false when the container just started has stopped or restarted
+# within 5 seconds, as it does when Caddy rejects its Caddyfile or cannot take a port.
+caddy_stays_up() {
+    local before after
+    before=$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}}' caddy 2>/dev/null) || return 0
+    sleep 5
+    after=$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}}' caddy 2>/dev/null) || return 0
+    [[ "$after" == "$before" && ( -z "$after" || "$after" == "running "* ) ]]
+}
 AUTHENTIK_TIMEOUT="${PHASE13_AUTHENTIK_TIMEOUT:-300}"
 
 # Paths are built from REPO_ROOT, not the caller's cwd: this script is run from
@@ -194,20 +203,24 @@ if [ -f "$CADDY_SRC" ]; then
             if ! ensure_workstation_network; then
                 phase_warning "⚠ Caddy not started: the ai-workstation network is missing — fix that and re-run"
             elif docker compose -f "$CADDY_COMPOSE" up -d; then
-                echo "✓ Caddy started"
-                # Also when the file was already up to date: an earlier run may have copied
-                # it and stopped before Caddy took it. An unchanged config is a no-op.
-                if [ -n "$CADDY_WAS_RUNNING" ]; then
-                    CADDY_NEW_ID=$(docker inspect -f '{{.Id}}' caddy 2>/dev/null) || CADDY_NEW_ID=""
-                    # A new container reads the file as it starts, and may not take a reload yet.
-                    if [ -n "$CADDY_OLD_ID" ] && [ -n "$CADDY_NEW_ID" ] && [ "$CADDY_OLD_ID" != "$CADDY_NEW_ID" ]; then
+                CADDY_NEW_ID=$(docker inspect -f '{{.Id}}' caddy 2>/dev/null) || CADDY_NEW_ID=""
+                # A new container reads the file as it starts, and may not take a reload yet.
+                if [ -z "$CADDY_WAS_RUNNING" ] ||
+                   { [ -n "$CADDY_OLD_ID" ] && [ -n "$CADDY_NEW_ID" ] && [ "$CADDY_OLD_ID" != "$CADDY_NEW_ID" ]; }; then
+                    if ! caddy_stays_up; then
+                        phase_warning "⚠ Caddy was started but does not stay up — check: docker logs caddy"
+                    elif [ -n "$CADDY_WAS_RUNNING" ]; then
                         echo "✓ Caddy was recreated: it reads the Caddyfile as it starts, no reload needed"
-                    elif CADDY_OUT=$(docker exec caddy caddy reload --config /etc/caddy/Caddyfile 2>&1); then
-                        echo "✓ Caddy configuration reloaded"
                     else
-                        show_output "$CADDY_OUT"
-                        phase_warning "⚠ Caddy reload failed (reason above) — fix it and re-run this script, or: docker restart caddy"
+                        echo "✓ Caddy started"
                     fi
+                # Reload also when the file was already up to date: an earlier run may have
+                # copied it and stopped before Caddy took it. An unchanged config is a no-op.
+                elif CADDY_OUT=$(docker exec caddy caddy reload --config /etc/caddy/Caddyfile 2>&1); then
+                    echo "✓ Caddy configuration reloaded"
+                else
+                    show_output "$CADDY_OUT"
+                    phase_warning "⚠ Caddy reload failed (reason above) — fix it and re-run this script, or: docker restart caddy"
                 fi
             else
                 phase_warning "⚠ Caddy failed to start — check: docker logs caddy"

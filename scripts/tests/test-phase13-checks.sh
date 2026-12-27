@@ -60,6 +60,8 @@ chmod 600 "$REPO/docker/.env"
 # docker. STUB_PS: running containers. STUB_INVALID=1: `caddy validate` fails.
 # STUB_RELOAD_FAILS=1: `caddy reload` fails. STUB_BAD_COMPOSE: compose
 # files that do not render. Everything compose prints holds a fake secret.
+# STUB_CADDY_CRASHES=1: the caddy container restarts between two looks;
+# STUB_CADDY_STATE: its state (default running).
 # STUB_RECREATE=1: `up` of compose.caddy.yml replaces the caddy container.
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
@@ -79,6 +81,10 @@ case "$1" in
     inspect)
         case "$*" in
             *'{{.Id}}'*) if grep -q '^docker recreated' "$LOG"; then echo new-id; else echo old-id; fi ;;
+            *'{{.State.Status}} {{.State.StartedAt}}'*)
+                started=t0
+                [[ -z "${STUB_CADDY_CRASHES:-}" ]] || started="t$(grep -c 'State.Status}} {{' "$LOG")"
+                echo "${STUB_CADDY_STATE:-running} $started" ;;
             *State.Restarting*) echo "healthy true false t0" ;;
             *) exit 1 ;;     # no container of another project
         esac ;;
@@ -155,6 +161,7 @@ run deploy-phase13.sh STUB_PS="$AUTH"
 check "succeeds and copies the Caddyfile"          cmp -s "$SRC" "$DEPLOYED"
 check "...exit 0"                                  rc_is 0
 check "Caddy was not running: no reload"           log_lacks "$RELOAD"
+check "...and it is said to have started"          says '✓ Caddy started'
 
 echo "deploy: a failed reload, then a second run"
 echo "# changed" >> "$SRC"
@@ -172,6 +179,18 @@ run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_RECREATE=1 STUB_RELOAD_FAILS=1
 check "the new container is not asked to reload"   log_lacks "$RELOAD"
 check "...so there is no false warning"            lacks 'Caddy reload failed'
 check "...and it says why"                         says 'Caddy was recreated'
+
+echo "deploy: a new container that does not stay up"
+for how in STUB_CADDY_CRASHES=1 STUB_CADDY_STATE=restarting STUB_CADDY_STATE=exited; do
+    for before in "$AUTH" "$AUTH caddy"; do
+        rm -f "$WORK/warnings"
+        run deploy-phase13.sh STUB_PS="$before" STUB_RECREATE=1 "$how" DEPLOY_WARNINGS_FILE="$WORK/warnings"
+        check "$how: the phase still succeeds"     rc_is 0
+        check "...with a warning"                  grep -q "does not stay up" "$WORK/warnings"
+        check "...and no success is claimed"       lacks '✓ Caddy started'
+        check "...nor for a recreated one"         lacks '✓ Caddy was recreated'
+    done
+done
 
 echo "deploy: a Caddyfile that does not validate"
 cp "$DEPLOYED" "$WORK/deployed.kept"
