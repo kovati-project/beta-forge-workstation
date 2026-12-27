@@ -6,3 +6,8 @@
 - The same five scripts now run with `set -u`: a variable that does not exist stops
   the script instead of being read as empty. What they do after a failed command or
   check is unchanged.
+- The security audit and the phase 11 and 13 validation no longer report a result
+  they could not get (no Docker, no `sudo`, an unreadable file): they say it was not
+  checked. The audit now counts really privileged containers (cAdvisor is named as
+  intended) and no longer asks for a `sudo` password (run `sudo -v` first), and
+  `validate-phase11.sh` works from any directory.

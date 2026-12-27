@@ -4,8 +4,9 @@
 # validate-phase13.sh and security-hardening-audit.sh: the local CA is looked for
 # where the container keeps it, SSH password login is read as sshd reads it
 # (scripts/lib/ssh-access.sh, scripts/lib/caddy-ca.sh), and compose files that do
-# not render are not reported as valid. docs/configuration.md lists the scripts'
-# waiting times.
+# not render are not reported as valid. Both also say "not checked" where docker,
+# sudo or a file cannot answer, and the audit looks at the real privileged mode.
+# docs/configuration.md lists the scripts' waiting times.
 #
 # The scripts run in a throwaway repo, with /data and /var/log rewritten into it,
 # against stub `docker`, `sudo`, `caddy`, `curl` and `sleep`. Nothing touches
@@ -63,9 +64,18 @@ chmod 600 "$REPO/docker/.env"
 # STUB_CADDY_CRASHES=1: the caddy container restarts between two looks;
 # STUB_CADDY_STATE: its state (default running).
 # STUB_RECREATE=1: `up` of compose.caddy.yml replaces the caddy container.
+# STUB_PRIV: privileged containers; STUB_USERLESS: started without a user;
+# STUB_GONE: listed, but inspect fails. STUB_DOCKER_DOWN=1: the daemon does not
+# answer (compose still renders files). STUB_NO_COMPOSE=1: no compose plugin.
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$LOG"
+if [[ "$1" == compose ]]; then
+    [[ -z "${STUB_NO_COMPOSE:-}" ]] || exit 1
+elif [[ -n "${STUB_DOCKER_DOWN:-}" ]]; then
+    echo "Cannot connect to the Docker daemon" >&2
+    exit 1
+fi
 case "$1" in
     run)
         [[ -z "${STUB_INVALID:-}" ]] && exit 0
@@ -76,7 +86,9 @@ case "$1" in
         [[ "$*" == "exec caddy caddy reload"* && -n "${STUB_RELOAD_FAILS:-}" ]] || exit 0
         echo "Error: sending configuration to instance: listen tcp :443: address already in use" >&2
         exit 1 ;;
-    ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
+    ps) for n in ${STUB_PS:-}; do
+            if [[ "$*" == *'{{.ID}}'* ]]; then echo "$n $n"; else echo "$n"; fi
+        done ;;
     version) echo 29.10.2 ;;
     inspect)
         case "$*" in
@@ -86,6 +98,12 @@ case "$1" in
                 [[ -z "${STUB_CADDY_CRASHES:-}" ]] || started="t$(grep -c 'State.Status}} {{' "$LOG")"
                 echo "${STUB_CADDY_STATE:-running} $started" ;;
             *State.Restarting*) echo "healthy true false t0" ;;
+            *HostConfig.Privileged*)
+                t=${!#} priv=false user=1000
+                [[ " ${STUB_GONE:-} " != *" $t "* ]] || exit 1
+                [[ " ${STUB_PRIV:-} " != *" $t "* ]] || priv=true
+                [[ " ${STUB_USERLESS:-} " != *" $t "* ]] || user=""
+                echo "$priv $user" ;;
             *) exit 1 ;;     # no container of another project
         esac ;;
     compose)
@@ -124,6 +142,9 @@ case "$1" in
     test) [[ -n "${STUB_ROOT_CA:-}" ]] || exit 1 ;;
     cat) cat -- "$STUB_AS_ROOT/${!###*/}" 2>/dev/null || exit 1 ;;
     sshd) [[ -n "${STUB_SSHD_T:-}" ]] || exit 1; printf '%b' "$STUB_SSHD_T" ;;
+    # refused with or without -n: there is no terminal to ask on
+    ufw) [[ -z "${STUB_NO_SUDO:-}" ]] || exit 1
+         [[ "$2" != status ]] || echo "Status: ${STUB_UFW_STATUS:-inactive}" ;;
 esac
 exit 0
 STUBEOF
@@ -398,6 +419,119 @@ check "...and the second"                      says '✗ Invalid: compose.webui.
 check "...the run fails"                       rc_is 1
 check "...nothing rendered is printed"         lacks 'fake-rendered-value'
 check "...nor an error message"                lacks 'fake-error-value'
+
+# ── privileged containers ─────────────────────────────────────────────────────
+echo "security-hardening-audit.sh: privileged containers"
+# the container names docker/compose.*.yml starts privileged
+composed=$(awk 'FNR == 1 { svc = "" }
+    /^  [A-Za-z0-9_-]+:[ ]*$/ { svc = $1; sub(/:$/, "", svc); name[svc] = svc }
+    /^    container_name:/ { name[svc] = $2 }
+    /^    privileged:[ ]*true/ { print name[svc] }' "$ROOT"/docker/compose.*.yml | sort)
+excused=$(sed -n '/^privileged_on_purpose() {/,/^}/s/^        \([a-z0-9_|-]*\)) echo .*/\1/p' \
+    "$ROOT/scripts/security-hardening-audit.sh" | tr '|' '\n' | sort)
+OUT="compose: $composed / audit: $excused"
+check "the excused names are what compose makes privileged" test -n "$composed" -a "$composed" = "$excused"
+for name in $composed; do
+    run security-hardening-audit.sh STUB_PS="$name $AUTH" STUB_PRIV="$name"
+    check "$name: no finding"                  says '✓ No running container is privileged without a documented reason'
+    check "...named, with the reason"          says "    $name is privileged on purpose: "
+done
+run security-hardening-audit.sh STUB_PS="cadvisor rogue $AUTH" STUB_PRIV="cadvisor rogue"
+check "another privileged container is named"  says '⊘ 1 container(s) run privileged that no compose file here makes privileged: rogue'
+check "...not passed over"                     lacks '✓ No running container is privileged'
+run security-hardening-audit.sh STUB_PS="$AUTH"
+check "none privileged: a pass"                says '✓ No running container is privileged without a documented reason'
+check "...and every container has a user"      says '✓ No containers running as root'
+run security-hardening-audit.sh STUB_PS="$AUTH" STUB_USERLESS=authentik
+check "one without a user is counted"          says '⊘ 1 container(s) may be running as root'
+run security-hardening-audit.sh STUB_PS="$AUTH" STUB_GONE=authentik
+check "inspect fails: users not checked"       says '⊘ Container users not checked for 1 container(s)'
+check "...privileged mode neither"             says '⊘ Privileged mode not checked for 1 container(s)'
+check "...no pass for either"                  eval "lacks '✓ No containers running as root' && lacks '✓ No running container is privileged'"
+check "...and it is not counted as root"       lacks 'may be running as root'
+
+# ── a docker that does not answer ─────────────────────────────────────────────
+echo "security-hardening-audit.sh: docker does not answer"
+run security-hardening-audit.sh STUB_PS="$AUTH" STUB_DOCKER_DOWN=1
+check "fails"                                  rc_is 1
+check "users not checked"                      says '⊘ Container users not checked: cannot query docker'
+check "privileged mode not checked"            says '⊘ Privileged containers not checked: cannot query docker'
+for name in "Authentik service" "Authentik PostgreSQL" "Authentik Redis"; do
+    check "$name: not checked"                 says "✗ $name not checked: cannot query docker"
+    check "...not: not running"                lacks "$name not running"
+done
+for pass_line in '✓ No containers running as root' '✓ No running container is privileged' \
+    '✓ No OpenHands sandbox' '✓ OpenHands sandbox' "✓ Network '" '✓ Docker can keep' \
+    '✓ Authentik service' '✓ Authentik PostgreSQL' '✓ Authentik Redis' '✓ Every container'; do
+    check "no pass: $pass_line"                lacks "$pass_line"
+done
+echo "validate-phase13.sh: docker does not answer"
+run validate-phase13.sh STUB_PS="$AUTH" STUB_DOCKER_DOWN=1
+check "fails"                                  rc_is 1
+for name in "Authentik server" "Authentik PostgreSQL" "Authentik Redis"; do
+    check "$name: not checked"                 says "✗ $name not checked: cannot query docker"
+    check "...not: not running"                lacks "$name not running"
+done
+run validate-phase13.sh STUB_PS="$AUTH" STUB_NO_COMPOSE=1
+check "no compose plugin: fails"               rc_is 1
+check "...the files are not checked"           says '✗ Docker compose files not checked: docker compose does not answer'
+check "...nor compose.auth.yml"                says '✗ docker/compose.auth.yml not checked'
+check "...and none is called broken"           eval "lacks 'does not render' && lacks 'has syntax errors' && lacks 'compose files valid'"
+
+# ── UFW status ────────────────────────────────────────────────────────────────
+for s in $CHECKS; do
+    echo "$s: UFW status"
+    run "$s" STUB_NO_SUDO=1
+    check "sudo refused: could not be read"    says 'UFW status could not be read'
+    check "...not: not enabled"                lacks 'UFW firewall not enabled'
+    check "...and no sudo call can prompt"     eval '! grep -Eq "^sudo [^-]" "$LOG"'
+    run "$s"
+    check "inactive: not enabled"              says '⊘ UFW firewall not enabled'
+    run "$s" STUB_UFW_STATUS=active
+    check "active: a pass"                     says '✓ UFW firewall enabled'
+done
+
+# ── files that cannot be read, and a Caddyfile without routes ─────────────────
+CADDYFILE="$REPO/configs/caddy/Caddyfile.security"
+cp "$CADDYFILE" "$WORK/Caddyfile.kept"
+printf '{\n}\n' > "$CADDYFILE"
+run validate-phase13.sh STUB_PS="$AUTH"
+echo "validate-phase13.sh: a Caddyfile without routes"
+check "one line that says none"                grep -qx '⊘ Only 0 Caddy routes found' <<<"$OUT"
+check "...and no error from the comparison"    lacks 'integer expression'
+check "...forward auth is not configured"      says '✗ Caddy forward auth not configured'
+cp "$WORK/Caddyfile.kept" "$CADDYFILE"
+if [[ $EUID -ne 0 ]]; then
+    chmod 000 "$CADDYFILE"
+    echo "a Caddyfile that cannot be read"
+    run validate-phase13.sh STUB_PS="$AUTH"
+    check "validate: routes not counted"       says '⊘ Caddy routes not counted'
+    check "...forward auth not checked"        says '✗ Caddy forward auth not checked'
+    check "...TLS not checked"                 says '✗ Internal TLS not checked'
+    check "...nothing called missing"          eval "lacks 'not configured' && lacks 'Caddy routes found'"
+    run security-hardening-audit.sh STUB_PS="$AUTH"
+    check "audit: forward auth not checked"    says '⊘ Caddy forward auth not checked'
+    check "...TLS not checked"                 says '⊘ Internal TLS not checked'
+    chmod 644 "$CADDYFILE"
+
+    echo "a docker/.env that cannot be read"
+    chmod 000 "$REPO/docker/.env"
+    run validate-phase13.sh STUB_PS="$AUTH"
+    check "validate: secrets not checked"      says '✗ Authentik secrets not checked: docker/.env is not readable'
+    check "...not: missing"                    lacks 'Missing secrets'
+    run security-hardening-audit.sh STUB_PS="$AUTH"
+    check "audit: says which address it compares with" says 'compared with the default'
+    chmod 600 "$REPO/docker/.env"
+
+    echo "a compose file that cannot be read"
+    chmod 000 "$REPO/docker/compose.webui.yml"
+    run security-hardening-audit.sh STUB_PS="$AUTH"
+    for what in 'Read-only root filesystems' 'Volume permissions' 'Capability drops' 'no-new-privileges'; do
+        check "$what: not checked"             says "⊘ $what not checked: cannot read the compose files"
+    done
+    check "...and none of them passes"         eval "lacks '✓ Read-only root' && lacks '✓ Volume permissions' && lacks '✓ Most services drop' && lacks '✓ no-new-privileges'"
+    chmod 644 "$REPO/docker/compose.webui.yml"
+fi
 
 # ── docs/configuration.md ─────────────────────────────────────────────────────
 echo "waiting times are documented"

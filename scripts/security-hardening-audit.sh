@@ -12,8 +12,8 @@ Usage: bash scripts/security-hardening-audit.sh [-h|--help]
 Phase 13 security audit: container settings, secrets written into docker/ and
 configs/ (found by key name; values are not printed), OpenHands sandbox ports,
 Docker networks, docker/.env, UFW and SSH, Authentik, the Caddyfile, logging and
-the Caddy CA. Changes nothing. `sudo ufw status` may ask for a password; its
-other sudo calls never do (sudo -n).
+the Caddy CA. Changes nothing and never asks for a password (sudo -n); run
+`sudo -v` first for what needs root.
 
 Environment:
   WORKSTATION_HOST  address in the printed setup link (default: the value in
@@ -68,25 +68,78 @@ check_warn() {
 echo "Docker Security Checks:"
 echo ""
 
-# 1. Check for containers running as root
-ROOT_CONTAINERS=$(docker ps --format "{{.Names}} {{.ID}}" | while read name id; do
-    user=$(docker inspect --format='{{.Config.User}}' "$id" 2>/dev/null || echo "")
-    [ -z "$user" ] && echo "$name"
-done | wc -l)
+# The containers docker/compose.*.yml starts privileged, and why. Fails for any
+# other name. scripts/tests/test-phase13-checks.sh compares this with the files.
+privileged_on_purpose() {
+    case "$1" in
+        cadvisor) echo "reads host and container metrics (docker/compose.monitoring.yml, accepted exception #43)" ;;
+        *) return 1 ;;
+    esac
+}
 
-if [ "$ROOT_CONTAINERS" -eq 0 ]; then
-    check_pass "No containers running as root (or explicitly set non-root)"
+# Of each running container: the user it was started with and whether it is
+# privileged. A docker that does not answer gives neither a pass nor a finding.
+DOCKER_ANSWERS=1
+RUNNING_CONTAINERS=$(docker ps --format "{{.Names}} {{.ID}}" 2>/dev/null) || DOCKER_ANSWERS=0
+ROOT_CONTAINERS=0 UNREAD_CONTAINERS=0
+PRIV_EXPECTED=() PRIV_OTHER=()
+while read -r name id; do
+    [ -n "$name" ] || continue
+    priv="" user=""
+    if info=$(docker inspect --format='{{.HostConfig.Privileged}} {{.Config.User}}' "$id" 2>/dev/null); then
+        read -r priv user <<<"$info"
+    fi
+    case $priv in
+        true) if privileged_on_purpose "$name" >/dev/null; then PRIV_EXPECTED+=("$name"); else PRIV_OTHER+=("$name"); fi ;;
+        false) ;;
+        *) UNREAD_CONTAINERS=$(( UNREAD_CONTAINERS + 1 )); continue ;;
+    esac
+    [ -n "$user" ] || ROOT_CONTAINERS=$(( ROOT_CONTAINERS + 1 ))
+done <<<"$RUNNING_CONTAINERS"
+
+# 1. Check for containers running as root
+if [ "$DOCKER_ANSWERS" -eq 0 ]; then
+    check_warn "Container users not checked: cannot query docker"
 else
-    check_warn "$ROOT_CONTAINERS container(s) may be running as root"
+    if [ "$ROOT_CONTAINERS" -gt 0 ]; then
+        check_warn "$ROOT_CONTAINERS container(s) may be running as root"
+    fi
+    if [ "$UNREAD_CONTAINERS" -gt 0 ]; then
+        check_warn "Container users not checked for $UNREAD_CONTAINERS container(s): docker inspect failed"
+    elif [ "$ROOT_CONTAINERS" -eq 0 ]; then
+        check_pass "No containers running as root (or explicitly set non-root)"
+    fi
 fi
 
 # 2. Check for privileged containers
-PRIV_CONTAINERS=$(docker ps --format "{{.Names}}" --filter "label=privileged" 2>/dev/null | wc -l)
-echo "Privileged containers (should be documented): $PRIV_CONTAINERS"
+if [ "$DOCKER_ANSWERS" -eq 0 ]; then
+    check_warn "Privileged containers not checked: cannot query docker"
+else
+    if [ "${#PRIV_OTHER[@]}" -gt 0 ]; then
+        check_warn "${#PRIV_OTHER[@]} container(s) run privileged that no compose file here makes privileged: ${PRIV_OTHER[*]}"
+    fi
+    if [ "$UNREAD_CONTAINERS" -gt 0 ]; then
+        check_warn "Privileged mode not checked for $UNREAD_CONTAINERS container(s): docker inspect failed"
+    elif [ "${#PRIV_OTHER[@]}" -eq 0 ]; then
+        check_pass "No running container is privileged without a documented reason"
+    fi
+    for name in "${PRIV_EXPECTED[@]}"; do
+        echo "    $name is privileged on purpose: $(privileged_on_purpose "$name")"
+    done
+fi
+
+# The checks of compose settings count lines in docker/: fewer lines because a
+# compose file cannot be read must not look like a result.
+COMPOSE_READABLE=1
+for file in docker/compose*.yml; do
+    [ -r "$file" ] || COMPOSE_READABLE=0
+done
 
 # 3. Check for read-only root filesystems in compose files
 RO_COUNT=$(grep -r "read_only: true" docker/ 2>/dev/null | wc -l)
-if [ "$RO_COUNT" -gt 5 ]; then
+if [ "$COMPOSE_READABLE" -eq 0 ]; then
+    check_warn "Read-only root filesystems not checked: cannot read the compose files in docker/"
+elif [ "$RO_COUNT" -gt 5 ]; then
     check_pass "Read-only root filesystems configured ($RO_COUNT services)"
 else
     check_warn "Only $RO_COUNT services have read-only root filesystem"
@@ -192,7 +245,9 @@ fi
 
 # 5. Check for volume mounts with excessive permissions
 RW_ROOT=$(grep -r "rw\|/data:rw\|/:/data" docker/ 2>/dev/null | grep -v "ro" | wc -l)
-if [ "$RW_ROOT" -lt 3 ]; then
+if [ "$COMPOSE_READABLE" -eq 0 ]; then
+    check_warn "Volume permissions not checked: cannot read the compose files in docker/"
+elif [ "$RW_ROOT" -lt 3 ]; then
     check_pass "Volume permissions reasonable (only $RW_ROOT excessive RW mounts)"
 else
     check_warn "$RW_ROOT services have broad RW volume access"
@@ -200,7 +255,9 @@ fi
 
 # 6. Check capability drops
 CAP_DROP=$(grep -r "cap_drop:" docker/ 2>/dev/null | grep -c "ALL" || true)
-if [ "$CAP_DROP" -gt 5 ]; then
+if [ "$COMPOSE_READABLE" -eq 0 ]; then
+    check_warn "Capability drops not checked: cannot read the compose files in docker/"
+elif [ "$CAP_DROP" -gt 5 ]; then
     check_pass "Most services drop all capabilities"
 else
     check_warn "Only $CAP_DROP services drop ALL capabilities"
@@ -208,7 +265,9 @@ fi
 
 # 7. Check for no-new-privileges
 NO_NEW=$(grep -r "no-new-privileges:true" docker/ 2>/dev/null | wc -l)
-if [ "$NO_NEW" -gt 5 ]; then
+if [ "$COMPOSE_READABLE" -eq 0 ]; then
+    check_warn "no-new-privileges not checked: cannot read the compose files in docker/"
+elif [ "$NO_NEW" -gt 5 ]; then
     check_pass "no-new-privileges enabled on $NO_NEW services"
 else
     check_warn "Only $NO_NEW services have no-new-privileges"
@@ -222,6 +281,9 @@ check_openhands_sandbox_ports() {
     local bad=()
     bind_ip=$(env_file_value docker/.env OPENHANDS_SANDBOX_BIND_IP)
     bind_ip=${bind_ip:-172.17.0.1}
+    if [ -f docker/.env ] && [ ! -r docker/.env ]; then
+        check_warn "OpenHands sandbox ports: docker/.env is not readable, so they are compared with the default $bind_ip"
+    fi
 
     if ! names=$(docker ps -a --format '{{.Names}}' 2>/dev/null); then
         check_warn "OpenHands sandbox ports not checked: cannot query docker"
@@ -374,11 +436,15 @@ echo "Host Firewall & BMC:"
 echo ""
 
 # Check if UFW is enabled
-if sudo ufw status | grep -q "Status: active"; then
+# sudo -n: never stop at a password prompt; "cannot read" is not "not there" (#469).
+# Never suggest a bare `ufw enable`: with no SSH allow rule it locks a remote operator out.
+UFW_ADVICE="do not enable it by hand, that can cut off SSH; preview the safe setup: bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user"
+if ! UFW_STATUS=$(sudo -n ufw status 2>/dev/null); then
+    check_warn "UFW status could not be read (sudo refused, or ufw missing; run 'sudo -v' first). If it is not enabled, $UFW_ADVICE"
+elif [[ $UFW_STATUS == *"Status: active"* ]]; then
     check_pass "UFW firewall enabled"
 else
-    # Never suggest a bare `ufw enable`: with no SSH allow rule it locks a remote operator out.
-    check_warn "UFW firewall not enabled (do not enable it by hand, that can cut off SSH; preview the safe setup: bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user)"
+    check_warn "UFW firewall not enabled ($UFW_ADVICE)"
 fi
 
 # Check SSH key-only auth, as sshd reads its whole configuration
@@ -396,26 +462,20 @@ echo ""
 echo "Authentik Identity Provider:"
 echo ""
 
-# Check if Authentik is running
-if container_running authentik; then
-    check_pass "Authentik service running"
-else
-    check_fail "Authentik service not running"
-fi
-
-# Check Authentik database
-if container_running authentik-postgres; then
-    check_pass "Authentik PostgreSQL running"
-else
-    check_fail "Authentik PostgreSQL not running"
-fi
-
-# Check Authentik Redis
-if container_running authentik-redis; then
-    check_pass "Authentik Redis running"
-else
-    check_fail "Authentik Redis not running"
-fi
+# check_authentik <container> <name>: still a failure when docker does not answer,
+# but not one that says the container is down.
+check_authentik() {
+    if [ "$DOCKER_ANSWERS" -eq 0 ]; then
+        check_fail "$2 not checked: cannot query docker"
+    elif container_running "$1"; then
+        check_pass "$2 running"
+    else
+        check_fail "$2 not running"
+    fi
+}
+check_authentik authentik "Authentik service"
+check_authentik authentik-postgres "Authentik PostgreSQL"
+check_authentik authentik-redis "Authentik Redis"
 
 # Check Authentik API responding
 if curl -sf --max-time 10 http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
@@ -438,18 +498,23 @@ else
 fi
 
 # Check for Authentik forward_auth in Caddy config
-if grep -q "forward_auth.*authentik" configs/caddy/Caddyfile.security 2>/dev/null; then
-    check_pass "Caddy configured with Authentik forward auth"
-else
-    check_warn "Caddy forward auth not configured"
-fi
+# grep: 1 is "not in the file", more than 1 "the file could not be read".
+rc=0
+grep -q "forward_auth.*authentik" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
+case $rc in
+    0) check_pass "Caddy configured with Authentik forward auth" ;;
+    1) check_warn "Caddy forward auth not configured" ;;
+    *) check_warn "Caddy forward auth not checked: cannot read configs/caddy/Caddyfile.security" ;;
+esac
 
 # Check for internal TLS
-if grep -q "tls internal" configs/caddy/Caddyfile.security 2>/dev/null; then
-    check_pass "Internal TLS enabled in Caddy"
-else
-    check_warn "Internal TLS might not be enabled"
-fi
+rc=0
+grep -q "tls internal" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
+case $rc in
+    0) check_pass "Internal TLS enabled in Caddy" ;;
+    1) check_warn "Internal TLS might not be enabled" ;;
+    *) check_warn "Internal TLS not checked: cannot read configs/caddy/Caddyfile.security" ;;
+esac
 
 echo ""
 
