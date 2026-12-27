@@ -2,6 +2,21 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Run on the workstation after deploy-phase03.sh and model downloads complete.
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase03.sh [-h|--help]
+
+Checks Phase 03, text inference: vllm-4gpu (not while vLLM pair A runs),
+vllm-embed, that no ollama container is left, pair A when it runs, and the
+model directories. Changes nothing.
+Exit status: the number of failed checks.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, container_exists, output_has (no `docker ... | grep -q` under pipefail)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
