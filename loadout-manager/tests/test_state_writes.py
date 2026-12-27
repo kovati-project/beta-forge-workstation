@@ -265,6 +265,74 @@ def test_a_key_that_is_there_is_not_written_over(lm, paths, tmp_path):
     assert key.read_text() == "the first one"
 
 
+def _names(directory):
+    return sorted(p.name for p in directory.iterdir())
+
+
+def _no_links(*args, **kwargs):
+    raise OSError(errno.EPERM, "Operation not permitted")
+
+
+@pytest.mark.parametrize("file", EXCLUSIVE)
+def test_a_new_copy_or_key_gets_its_name_only_when_complete(lm, paths, monkeypatch, tmp_path,
+                                                            file):
+    write, path = file(lm, paths, tmp_path)
+    path.parent.mkdir(exist_ok=True)
+    before, seen = _names(path.parent), []
+
+    def fail(fd):
+        seen.append(path.exists())
+        _no_space()
+
+    monkeypatch.setattr(os, "fsync", fail)
+    with pytest.raises(OSError, match="No space left"):
+        write()
+    assert seen == [False] and _names(path.parent) == before
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["linked", "no hard links"])
+def test_a_key_is_whole_and_leaves_no_temp_file(lm, paths, monkeypatch, tmp_path, links):
+    if not links:
+        monkeypatch.setattr(os, "link", _no_links)
+    write, key = _wireguard_key(lm, paths, tmp_path)
+    write()
+    assert key.read_text() == "not-a-real-key\n"
+    if os.name != "nt":
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    assert _names(key.parent) == ["private.key"]
+    with pytest.raises(FileExistsError):
+        write()
+    assert key.read_text() == "not-a-real-key\n" and _names(key.parent) == ["private.key"]
+
+
+def test_a_key_that_fails_without_hard_links_is_removed(lm, paths, monkeypatch, tmp_path):
+    monkeypatch.setattr(os, "link", _no_links)
+    synced = []
+
+    def fail_second(fd):
+        synced.append(fd)
+        if len(synced) == 2:        # the write under the final name
+            _no_space()
+
+    monkeypatch.setattr(os, "fsync", fail_second)
+    write, key = _wireguard_key(lm, paths, tmp_path)
+    with pytest.raises(OSError, match="No space left"):
+        write()
+    assert _names(key.parent) == []
+
+
+def test_a_temp_file_left_by_a_crash_is_replaced(lm, paths, tmp_path):
+    write, key = _wireguard_key(lm, paths, tmp_path)
+    key.parent.mkdir()
+    left = key.with_name("private.key.tmp")
+    left.write_text("half a k")
+    left.chmod(0o644)
+    write()
+    assert key.read_text() == "not-a-real-key\n" and _names(key.parent) == ["private.key"]
+    if os.name != "nt":
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
+
+
 # ── an empty file ────────────────────────────────────────────────────────────
 
 def _read(lm, which):
