@@ -38,8 +38,8 @@ source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # container_running
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
 # shellcheck source=lib/comfyui-manager.sh
 source "$REPO_ROOT/scripts/lib/comfyui-manager.sh"  # manager_complete, MANAGER_UNFINISHED
-COMFYUI_TIMEOUT="${PHASE04_COMFYUI_TIMEOUT:-300}"
-REMBG_TIMEOUT="${PHASE04_REMBG_TIMEOUT:-180}"
+COMFYUI_TIMEOUT=$(wait_seconds "${PHASE04_COMFYUI_TIMEOUT:-300}" 300 PHASE04_COMFYUI_TIMEOUT)
+REMBG_TIMEOUT=$(wait_seconds "${PHASE04_REMBG_TIMEOUT:-180}" 180 PHASE04_REMBG_TIMEOUT)
 
 echo "=== Phase 04: Image Inference Deploy ==="
 echo ""

@@ -37,6 +37,8 @@ source "$REPO_ROOT/scripts/lib/loadout-state.sh"
 source "$REPO_ROOT/scripts/lib/env-file.sh"      # env_file_complete
 # shellcheck source=lib/phase-warnings.sh
 source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"      # wait_seconds
 
 echo "=== Phase 03: Text Inference Deploy ==="
 echo ""
@@ -254,8 +256,8 @@ fi
 # Fail the deploy when a model never loads (#134): a "complete" Phase 03 with
 # nothing serving made Phase 05 and every later phase fail in confusing ways.
 # Timeouts (seconds) can be shortened, e.g. PHASE03_MODEL_TIMEOUT=60 on a retry.
-MODEL_TIMEOUT="${PHASE03_MODEL_TIMEOUT:-900}"
-EMBED_TIMEOUT="${PHASE03_EMBED_TIMEOUT:-300}"
+MODEL_TIMEOUT=$(wait_seconds "${PHASE03_MODEL_TIMEOUT:-900}" 900 PHASE03_MODEL_TIMEOUT)
+EMBED_TIMEOUT=$(wait_seconds "${PHASE03_EMBED_TIMEOUT:-300}" 300 PHASE03_EMBED_TIMEOUT)
 # wait_for_models <port> <seconds> <interval>: 0 once /v1/models answers.
 wait_for_models() {
     local port="$1" limit="$2" step="$3" waited=0

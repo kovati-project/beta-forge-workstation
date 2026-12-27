@@ -9,7 +9,8 @@
 #   phase 07      validate does not require a JupyterLab that deploy does not
 #                 start; a pre-/jupyter container is named at once, by deploy
 #                 and validate, with the command that recreates it
-#   wait-helpers  a hanging probe counts towards the limit
+#   wait-helpers  a hanging probe counts towards the limit; a limit that is not a
+#                 whole number still ends
 #
 # The scripts run in a throwaway repo against stub `docker`, `curl`, `sudo`, `ip`
 # and `sleep`. Nothing touches Docker, the network or the firewall.
@@ -816,6 +817,57 @@ check "wait_for_url: near its 4 s limit"           test "$TOOK" -le 9
 timed wait_for_containers 6 nothing
 check "wait_for_containers: gives up"              rc_is 1
 check "wait_for_containers: near its 6 s limit"    test "$TOOK" -le 12
+
+# A limit from the environment that (( )) cannot compare ("60s", "1.5", "08") never
+# became true: the wait went on for ever, or ended at once under set -u.
+QUICK="$WORK/quick"   # nothing answers, and `sleep` only notes how long was asked for
+mkdir -p "$QUICK"
+printf '#!/bin/sh\nexit 7\n' > "$QUICK/curl"
+printf '#!/bin/sh\necho "$1" >> "$SLEEPS"\n' > "$QUICK/sleep"
+printf '#!/bin/sh\ncase "$*" in *Health*) echo starting ;; *) echo false ;; esac\n' > "$QUICK/docker"
+chmod +x "$QUICK"/*
+limited() { # limited <function> <args...>: sets RC, OUT (stdout), ERR and SLEPT (seconds)
+    : > "$WORK/sleeps"
+    SLEEPS="$WORK/sleeps" PATH="$QUICK:$PATH" timeout 20 bash -c 'set -euo pipefail; source "$0"; "$@"' \
+        "$ROOT/scripts/lib/wait-helpers.sh" "$@" > "$WORK/limited.out" 2> "$WORK/limited.err"
+    RC=$?
+    OUT=$(head -c 500 "$WORK/limited.out")
+    ERR=$(head -c 500 "$WORK/limited.err")
+    SLEPT=$(awk '{ s += $1 } END { print s + 0 }' "$WORK/sleeps")
+}
+# the probes' own seconds count too, so a little less than the limit is slept
+slept() { [[ "$SLEPT" -gt "$1" && "$SLEPT" -le "$2" ]] || { echo "       slept ${SLEPT}s, exit $RC: $ERR"; return 1; }; }
+warned() { [[ "$ERR" == *"$1"* ]]; }
+quiet()  { [[ -z "$ERR" ]]; }
+for bad in 60s 1.5 soon ''; do
+    limited wait_for_url http://localhost:1/ "$bad"
+    check "wait_for_url '$bad': gives up"                   rc_is 1
+    check "wait_for_url '$bad': waits the default"          slept 150 300
+    check "wait_for_url '$bad': names the value"            warned "wait limit '$bad' is not a whole number of seconds; using 300"
+done
+# value|more than this is slept|the limit; read as octal, ' 060 ' would be 48
+for good in '08|2|8' ' 060 |50|60'; do
+    IFS='|' read -r value low limit <<< "$good"   # keeps the blanks of the value
+    limited wait_for_url http://localhost:1/ "$value"
+    check "wait_for_url '$value': gives up"                 rc_is 1
+    check "wait_for_url '$value': decimal, $limit s"        slept "$low" "$limit"
+    check "wait_for_url '$value': no warning"               quiet
+done
+limited wait_for_url http://localhost:1/ 8 2s
+check "wait_for_url, interval '2s': gives up"               rc_is 1
+check "wait_for_url, interval '2s': pauses 2 s"             eval 'grep -qx 2 "$WORK/sleeps" && ! grep -qvx 2 "$WORK/sleeps"'
+check "wait_for_url, interval '2s': names it"               warned "wait interval '2s' is not a whole number"
+limited wait_for_containers 60s nothing
+check "wait_for_containers '60s': gives up"                 rc_is 1
+check "wait_for_containers '60s': waits the default"        slept 150 300
+check "wait_for_containers '60s': names the value"          warned "'60s'"
+limited wait_for_healthy 60s nothing
+check "wait_for_healthy '60s': gives up"                    rc_is 1
+check "wait_for_healthy '60s': waits the default"           slept 150 300
+check "wait_for_healthy '60s': stdout is the status only"   test "$OUT" = starting
+check "wait_for_healthy '60s': warns on stderr"             warned "'60s'"
+limited wait_for_healthy ' 08' nothing
+check "wait_for_healthy ' 08': gives up after 8 s"          slept 4 8
 
 # ── a write of docker/.env that did not finish: no phase applies it (#555) ───
 echo "an unfinished write of docker/.env"

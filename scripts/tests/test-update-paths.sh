@@ -47,6 +47,7 @@ cat > "$WORK/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_LOG"
 case "$1" in
+  version) echo 29.1.3 ;;
   ps)
     if [[ " $* " == *" -a "* ]]; then for c in ${STUB_CONTAINERS:-}; do echo "$c"; done
     else

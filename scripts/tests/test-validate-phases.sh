@@ -558,6 +558,9 @@ check "...looked twice, no more"                          test "$(grep -c 'api/v
 check "...with the wait overridden"                       log_has '^sleep 0$'
 run 10
 check "the wait is prometheus.yml's scrape_interval"      log_has '^sleep 15$'
+run 10 PHASE10_SCRAPE_WAIT=1.5
+check "PHASE10_SCRAPE_WAIT=1.5: named in a warning"       says "PHASE10_SCRAPE_WAIT '1.5' is not a whole number of seconds; using 15"
+check "...and the scrape interval is waited"              log_has '^sleep 15$'
 targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
 sed 's/"health":"down"/"health":"up"/g' "$WWW/targets" > "$WWW/targets.later"
 run 10 PHASE10_SCRAPE_WAIT=0

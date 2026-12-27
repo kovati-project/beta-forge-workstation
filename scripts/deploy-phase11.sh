@@ -148,7 +148,7 @@ fi
 # failure, fails the phase (#291). The token is never printed.
 echo ""
 echo "OpenHands overseer:"
-OVERSEER_TIMEOUT=${PHASE11_OVERSEER_TIMEOUT:-180}
+OVERSEER_TIMEOUT=$(wait_seconds "${PHASE11_OVERSEER_TIMEOUT:-180}" 180 PHASE11_OVERSEER_TIMEOUT)
 # env_value KEY: the value compose reads for KEY from docker/.env (lib/env-file.sh)
 env_value() { env_file_value "$REPO_ROOT/docker/.env" "$1" || true; }
 if service_disabled openhands; then

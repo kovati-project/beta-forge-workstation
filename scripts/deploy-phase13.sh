@@ -36,7 +36,7 @@ caddy_stays_up() {
     after=$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}}' caddy 2>/dev/null) || return 0
     [[ "$after" == "$before" && ( -z "$after" || "$after" == "running "* ) ]]
 }
-AUTHENTIK_TIMEOUT="${PHASE13_AUTHENTIK_TIMEOUT:-300}"
+AUTHENTIK_TIMEOUT=$(wait_seconds "${PHASE13_AUTHENTIK_TIMEOUT:-300}" 300 PHASE13_AUTHENTIK_TIMEOUT)
 
 # Paths are built from REPO_ROOT, not the caller's cwd: this script is run from
 # deploy-all.sh, systemd and by hand from anywhere (#134).
