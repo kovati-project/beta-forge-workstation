@@ -98,9 +98,12 @@ describe('Setup step 7: a Busy refusal', () => {
     const live = { switching: false };
     live.afterRefusal = () => { live.switching = true; };
     await refused(live, 'compose failed', (text) => error(500, text));
+    await advance(5000);
+    expect(said()).toMatch(/being switched/);
     live.switching = false;
     await advance(5000);
-    expect(document.body.textContent).toContain('compose failed');
+    expect(said()).toBe('');
+    expect(screen.getByRole('alert').textContent).toContain('compose failed');
   });
 
   it('stays while no switch has been seen: something else is running', async () => {
