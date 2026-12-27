@@ -236,22 +236,18 @@ def test_slot_that_cannot_be_resolved_is_logged(roots, caplog):
 
 # ── metrics.py ───────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("error, logged", [(OSError(5, "I/O error"), True),
-                                           (FileNotFoundError(2, "no /data"), False)])
-def test_root_figures_for_an_unreadable_data_disk_are_logged(
-        lm, monkeypatch, caplog, error, logged):
-    from api import metrics
-    root = SimpleNamespace(total=2 * 1024 ** 3, used=1024 ** 3, free=1024 ** 3, percent=50.0)
+@pytest.mark.parametrize("error", [OSError(5, "I/O error"), FileNotFoundError(2, "no /data")])
+def test_an_unreadable_data_disk_gives_no_figures_and_is_logged(lm, monkeypatch, caplog, error):
+    from api import operations
 
     def disk_usage(path):
-        if path == "/data":
-            raise error
-        return root
-    monkeypatch.setattr(metrics.psutil, "disk_usage", disk_usage)
-    with caplog.at_level(logging.WARNING, logger="api.metrics"):
+        raise error
+    monkeypatch.setattr(operations.shutil, "disk_usage", disk_usage)
+    with caplog.at_level(logging.WARNING, logger="api.operations"):
         for _ in range(2):
-            assert lm.client.get("/api/metrics/system").status_code == 200
-    assert len(_warnings(caplog, "api.metrics", "usage of /data")) == (1 if logged else 0)
+            body = lm.client.get("/api/metrics/system").json()
+    assert body["storage_used_tb"] is None and body["storage_used_pct"] is None
+    assert len(_warnings(caplog, "api.operations", "Cannot read the data disk")) == 1
 
 
 # ── alerts.py ────────────────────────────────────────────────────────────────

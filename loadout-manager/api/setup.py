@@ -9,7 +9,6 @@ import re
 import subprocess
 import secrets as pysecrets
 import psutil
-import shutil
 from pathlib import Path
 from typing import Annotated, Dict, List, NamedTuple, Optional, Set
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -24,7 +23,7 @@ try:
     from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
 except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
-from . import activation_gates, limits, optional_services, runtime
+from . import activation_gates, limits, operations, optional_services, runtime
 from .env_number import env_number
 from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env, refuse_pending,
                       set_env_values)
@@ -170,7 +169,7 @@ def _probe_blocking() -> Dict:
     cores = psutil.cpu_count(logical=False) or threads
     ram_gb = psutil.virtual_memory().total / GIB
 
-    storage_stat = shutil.disk_usage(DATA_DIR if DATA_DIR.exists() else "/")
+    disk = operations.read_disk()   # not DATA_DIR: see operations.DATA_PROBE_PATHS
 
     return {
         "cpu": {
@@ -184,8 +183,8 @@ def _probe_blocking() -> Dict:
         "total_vram_gb": round(total_vram, 1),
         "storage": {
             "data_path": str(DATA_DIR),
-            "total_gb": round(storage_stat.total / GIB, 1),
-            "free_gb": round(storage_stat.free / GIB, 1),
+            "total_gb": round(disk["total"] / GIB, 1) if disk else None,
+            "free_gb": round((disk["total"] - disk["used"]) / GIB, 1) if disk else None,
         }
     }
 

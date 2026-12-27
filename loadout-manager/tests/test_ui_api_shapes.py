@@ -26,6 +26,7 @@ Langfuse version's source (LANGFUSE_VERSION), not recorded from a running one.
 import json
 import os
 import re
+import shutil
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -139,6 +140,7 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
     for module in (metrics, setup, storage):
         monkeypatch.setattr(module, "psutil", host, raising=False)
     monkeypatch.setattr(storage, "_have_psutil", True)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage)   # the data disk
 
     # storage sources
     bucket = SimpleNamespace(name="datasets", creation_date=datetime(2026, 1, 1))
