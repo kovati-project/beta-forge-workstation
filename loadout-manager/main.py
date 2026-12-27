@@ -269,11 +269,14 @@ _PERSISTED_KEYS = ("active_profile", "last_switched", "last_stopped", "running_s
 # been tried, working or not, memory is the newer record and it is not read again.
 _state_unread = False
 _state_save_tried = False
+# Why the last save failed, for /status (fixed text only), None after one that
+# worked. scheduler_loop saves again while it is set.
+_state_not_saved: Optional[str] = None
 
 
 def save_state() -> None:
     """Persist state to disk. Never fatal — a failed write must not break a switch."""
-    global _state_unread, _state_save_tried
+    global _state_unread, _state_save_tried, _state_not_saved
     _state_save_tried = True
     try:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -291,8 +294,13 @@ def save_state() -> None:
         # cannot leave a truncated state.json behind.
         state_files.replace_durably(STATE_PATH, json.dumps(payload),
                                     STATE_PATH.with_suffix(".json.tmp"))
+        _state_not_saved = None
     except Exception as e:
-        logger.warning(f"Could not persist state to {STATE_PATH}: {e}")
+        _state_not_saved = ("The disk is full; free some space on the host"
+                            if api_errors.disk_full(e) else
+                            "The state file could not be written; see the loadout-manager log "
+                            "on the host")
+        warn_occasionally(logger, "Could not persist state to %s: %s", STATE_PATH, e)
 
 
 def load_state() -> None:
@@ -1233,6 +1241,9 @@ def get_status():
         # An unfinished docker/.env write ({message, copies, command}), else null:
         # nothing is applied or started until it is resolved on the host.
         "env_write_pending": switch_steps._env_write_pending_state(),
+        # Why the state file could not be saved, else null: a restart then brings
+        # back what was saved before.
+        "state_not_saved": _state_not_saved,
         # KOVATI_OS_MODE as the API applies it (environment, else docker/.env);
         # the UI switches between workstation and appliance views on it.
         "system_mode": api_access.system_mode(),
@@ -2125,7 +2136,8 @@ def _save_schedule_change(entries: List[Dict], not_done: str) -> None:
         save_schedule(entries)
     except Exception as e:
         logger.error(f"Could not persist schedule: {e}")
-        raise HTTPException(500, f"Could not save the switch schedule, so {not_done}; {_SEE_LOG}")
+        why = f". {api_errors.DISK_FULL_ADVICE}" if api_errors.disk_full(e) else f"; {_SEE_LOG}"
+        raise HTTPException(500, f"Could not save the switch schedule, so {not_done}{why}")
 
 
 def _entry_due(entry: Dict, now) -> bool:
@@ -2190,6 +2202,8 @@ async def scheduler_loop() -> None:
     while True:
         try:
             _retry_state_read()
+            if _state_not_saved:        # until it works, and never on a poll
+                save_state()
             readable = _schedule_readable()     # `schedule` is empty until a read succeeds
             now = _schedule_now()
             if readable:    # reports runs missed since the last pass or process

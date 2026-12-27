@@ -450,11 +450,9 @@ def _keep_v1_backup(path: Path) -> None:
             stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
             bak = path.with_name(f"{path.name}.v1.{stamp}{'' if attempt == 1 else f'-{attempt}'}.bak")
         try:
-            fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            state_files.create_durably(bak, data)
         except FileExistsError:
             continue
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
         return
     raise OSError(f"could not find a free backup name for {path}")
 

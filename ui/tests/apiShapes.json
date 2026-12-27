@@ -330,6 +330,7 @@
     "service": "value"
    }
   ],
+  "state_not_saved": "value",
   "switching": "value",
   "system_mode": "value"
  },
