@@ -3,6 +3,8 @@ What the storage routes answer when the backend is there: GET /storage/detail
 for MinIO, Postgres, Qdrant and a directory, and the limits of /storage/preview.
 """
 
+import gc
+import weakref
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -44,6 +46,34 @@ def _detail(api, type_, name):
     return r.json()
 
 
+def test_large_bucket_detail_sends_the_largest_and_counts_all(api, storage, monkeypatch):
+    class Obj:
+        last_modified = None
+
+        def __init__(self, i):
+            self.object_name, self.size = f"o{i}", i
+
+    alive = weakref.WeakSet()
+    held = []
+
+    def listing(name, recursive):
+        for i in range(2000):
+            obj = Obj(i * 7 % 2000)      # every size from 0 to 1999, in no order
+            alive.add(obj)
+            yield obj
+        del obj
+        gc.collect()
+        held.append(len(alive))
+
+    monkeypatch.setattr(storage, "_minio", lambda: SimpleNamespace(list_objects=listing))
+    body = _detail(api, "minio", "models")
+    assert [i["size_bytes"] for i in body["items"]] == list(range(1999, 1499, -1))
+    assert body["meta"]["object_count"] == 2000
+    assert body["meta"]["total_size_bytes"] == sum(range(2000))
+    # the listing is not collected whole before it is cut
+    assert held[0] <= 502
+
+
 def test_bucket_detail_lists_the_largest_object_first(api, storage, data_disk, monkeypatch):
     when = datetime(2026, 1, 2, tzinfo=timezone.utc)
     objects = [SimpleNamespace(object_name="small", size=10, last_modified=when),
@@ -54,7 +84,8 @@ def test_bucket_detail_lists_the_largest_object_first(api, storage, data_disk, m
     body = _detail(api, "minio", "models")
     assert [(i["name"], i["size_bytes"], i["size_human"]) for i in body["items"]] == [
         ("big", 2048, "2.0 KiB"), ("small", 10, "10.0 B"), ("marker", 0, "0.0 B")]
-    assert body["meta"] == {"object_count": 3}
+    assert body["meta"] == {"object_count": 3, "total_size_bytes": 2058,
+                            "total_size_human": "2.0 KiB"}
     assert body["hardware"] == data_disk
 
 

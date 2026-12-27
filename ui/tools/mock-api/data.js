@@ -538,7 +538,7 @@ export const storageDetail = (type, name) => ({
   type, name,
   hardware: { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
   items: [{ name: 'train.jsonl', size_human: '1.2 GiB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00+00:00' }],
-  meta: { object_count: 1 },
+  meta: { object_count: 1, total_size_bytes: 1288490188, total_size_human: '1.2 GiB' },
 });
 
 // api/vectors.py normalises Qdrant's answer: count (points) and dimension (vector size)

@@ -103,9 +103,9 @@ describe('Qdrant collection', () => {
 
 describe('the other stores', () => {
   it.each([
-    ['minio', { object_count: 3 }, { Objects: '3' }],
-    ['minio', { object_count: 0 }, { Objects: '0' }],
-    ['minio', {}, { Objects: '—' }],
+    ['minio', { object_count: 3, total_size_human: '2.0 KiB' }, { Objects: '3', 'Total size': '2.0 KiB' }],
+    ['minio', { object_count: 0, total_size_human: '0.0 B' }, { Objects: '0', 'Total size': '0.0 B' }],
+    ['minio', {}, { Objects: '—', 'Total size': '—' }],
     ['postgres', { table_count: 0 }, { Tables: '0' }],
     ['postgres', {}, { Tables: '—' }],
     ['filesystem', { path: '/data/models', item_count: 2 }, { Path: '/data/models', Items: '2' }],
@@ -146,6 +146,19 @@ describe('the other stores', () => {
       ['a.bin', '1.0 KiB', new Date(when).toLocaleDateString()],
       ['b.bin', '—', '—'],
     ]);
+  });
+
+  it('says when only the largest objects of a bucket are listed', async () => {
+    const items = Array.from({ length: 500 }, (_, i) => ({ name: `o${i}`, size_human: '1.0 B' }));
+    const { container } = await open('minio', { items, meta: { object_count: 12345 } });
+    expect(container.querySelector('.detail-limit').textContent)
+      .toBe(`Showing the largest 500 of ${(12345).toLocaleString()} objects.`);
+    expect(tableRows(container)).toHaveLength(500);
+  });
+
+  it('says nothing of the sort when every object is listed', async () => {
+    const { container } = await open('minio');
+    expect(container.querySelector('.detail-limit')).toBeNull();
   });
 
   it('lists database tables by name and size', async () => {
