@@ -39,8 +39,9 @@ echo "Checking vLLM coding model (vllm-4gpu :8002) and embeddings (vllm-embed :8
 if curl -sf --max-time 10 http://localhost:8002/v1/models 2>/dev/null | grep -q '"qwen3.8-27b"'; then
     echo "✓ vllm-4gpu serving qwen3.8-27b"
 else
-    phase_warning "WARNING: vllm-4gpu is not serving qwen3.8-27b — OpenHands will deploy but needs it at runtime:"
-    echo "  docker compose -f docker/compose.inference.yml up -d vllm-4gpu vllm-embed"
+    phase_warning "WARNING: vllm-4gpu is not serving qwen3.8-27b, the coding model OpenHands and the IDE tools use."
+    echo "  Activate the inference-4gpu loadout, which includes vllm-embed (a switch stops the active loadout):"
+    echo "  in the loadout manager UI, or: curl -X POST http://localhost:8800/activate/inference-4gpu"
 fi
 if curl -sf --max-time 10 http://localhost:8003/v1/models 2>/dev/null | grep -q '"nomic-embed-text"'; then
     echo "✓ vllm-embed serving nomic-embed-text"
@@ -65,6 +66,8 @@ sudo chmod 755 /data/openhands /data/code-cache
 echo "✓ Directories created"
 echo ""
 
+# What this run did with OpenHands, for the closing text.
+openhands_summary="not started: openhands is in DISABLED_SERVICES"
 # Opted out (DISABLED_SERVICES): not created, not started, not waited for, as in
 # start-all.sh. A container that already exists is left alone.
 if service_disabled openhands; then
@@ -95,8 +98,10 @@ else
     echo "Verifying services..."
     if curl -sf --max-time 10 http://localhost:3003 > /dev/null 2>&1; then
         echo "✓ OpenHands responding on :3003"
+        openhands_summary="https://openhands.ai.local (http://localhost:3003 on the host; loopback only)"
     else
         phase_warning "⊘ OpenHands initializing (might need more time)"
+        openhands_summary="started, but not answering on :3003 yet (docker logs openhands)"
     fi
 
     # OpenHands keeps its own saved settings in /data/openhands/state, and those
@@ -151,6 +156,7 @@ echo "OpenHands overseer:"
 OVERSEER_TIMEOUT=$(wait_seconds "${PHASE11_OVERSEER_TIMEOUT:-180}" 180 PHASE11_OVERSEER_TIMEOUT)
 # env_value KEY: the value compose reads for KEY from docker/.env (lib/env-file.sh)
 env_value() { env_file_value "$REPO_ROOT/docker/.env" "$1" || true; }
+overseer_summary="skipped (opt-in; the reason is under \"OpenHands overseer\" above)"
 if service_disabled openhands; then
     # its depends_on would start openhands
     echo "⊘ Overseer skipped: openhands is in DISABLED_SERVICES, and the overseer needs it"
@@ -188,14 +194,16 @@ else
         exit 1
     fi
     echo "✓ Overseer ready on :3004 (loopback; from the LAN: https://overseer.ai.local with scripts/overseer.py; token: OVERSEER_API_TOKEN in docker/.env)"
+    overseer_summary="ready on :3004"
 fi
 
 echo ""
 echo "=== Setup Complete ==="
 echo ""
-echo "Code generation stack ready:"
+echo "Code generation stack:"
 echo ""
-echo "  OpenHands (autonomous agent):      https://openhands.ai.local (http://localhost:3003 on the host; loopback only)"
+echo "  OpenHands (autonomous agent):      $openhands_summary"
+echo "  OpenHands overseer:                $overseer_summary"
 echo "  LLM API for LAN clients (#213):    https://ai.local/v1 with LLM_PROXY_LAN_API_KEY as Bearer key"
 echo "    (qwen3.8-27b, nomic-embed-text, kovati-chat; the vLLM ports :8002/:8003 are loopback only)"
 echo ""
@@ -221,12 +229,16 @@ echo ""
 echo "5. Test tab autocomplete:"
 echo "   Type incomplete code, wait for suggestions (should be instant)"
 echo ""
-echo "6. Test OpenHands:"
-echo "   Visit https://openhands.ai.local (or tunnel: ssh -L 3003:localhost:3003 <host>)"
-echo "   Create workspace and run tasks like:"
-echo "   - 'Implement a FastAPI endpoint for X with tests'"
-echo "   - 'Fix the failing test in test_module.py'"
-echo "   - 'Refactor this function to use async/await'"
-echo ""
-echo "7. Run validation:"
+step=6
+if ! service_disabled openhands; then
+    echo "$step. Test OpenHands:"
+    echo "   Visit https://openhands.ai.local (or tunnel: ssh -L 3003:localhost:3003 <host>)"
+    echo "   Create workspace and run tasks like:"
+    echo "   - 'Implement a FastAPI endpoint for X with tests'"
+    echo "   - 'Fix the failing test in test_module.py'"
+    echo "   - 'Refactor this function to use async/await'"
+    echo ""
+    step=$((step + 1))
+fi
+echo "$step. Run validation:"
 echo "   bash scripts/validate-phase11.sh"
