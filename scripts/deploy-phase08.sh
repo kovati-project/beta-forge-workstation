@@ -38,7 +38,7 @@ source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url, wait_for_cont
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 # shellcheck source=lib/phase13-networks.sh
 source "$REPO_ROOT/scripts/lib/phase13-networks.sh"    # docker_isolates_gateway (#68)
-AGENTIC_TIMEOUT="${PHASE08_TIMEOUT:-120}"
+AGENTIC_TIMEOUT=$(wait_seconds "${PHASE08_TIMEOUT:-120}" 120 PHASE08_TIMEOUT)
 
 echo "=== Phase 08: Agentic Workflows & MCP Deploy ==="
 echo ""

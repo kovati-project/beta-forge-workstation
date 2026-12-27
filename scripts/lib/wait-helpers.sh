@@ -10,7 +10,8 @@
 # wait_seconds <value> <default> [what]: <value> as a decimal number of seconds, with
 # blanks around it or leading zeros. Anything else warns on stderr and gives <default>.
 # In (( )) a value like "60s" or "08" is an error that reads as "limit not reached".
-# The functions below fall back to 300, no shorter than any deploy script's default.
+# A script checks its setting here, with its name and default, where it reads it; the
+# functions below check again (300) for a caller that did not.
 wait_seconds() {
     if [[ "$1" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
         echo "$(( 10#${BASH_REMATCH[1]} ))"

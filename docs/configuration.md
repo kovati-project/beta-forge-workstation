@@ -192,13 +192,12 @@ How long a script waits, in seconds, for a service before it warns or fails.
 Raise one when a first start takes longer on your machine. Like the settings
 above they come from the environment, for example
 `PHASE08_TIMEOUT=300 bash scripts/deploy-phase08.sh`. Give a whole number of up
-to six digits, unless the row gives a range. For anything else the script warns
-and waits `300` seconds, unless the row says what it uses instead.
-`PHASE10_SCRAPE_WAIT` is the one that is not checked.
+to six digits, unless the row gives a range. For anything else the script warns,
+naming the setting, and uses the default in the last column.
 
 | Name | Script | What it waits for | Default |
 |---|---|---|---|
-| `PHASE03_MODEL_TIMEOUT` | `deploy-phase03.sh` | vllm-4gpu to list its models on :8002. Anything but a whole number gives a warning and `900` | `900` |
+| `PHASE03_MODEL_TIMEOUT` | `deploy-phase03.sh` | vllm-4gpu to list its models on :8002 | `900` |
 | `PHASE03_EMBED_TIMEOUT` | `deploy-phase03.sh` | vllm-embed to list its models on :8003, after vllm-4gpu | `300` |
 | `PHASE04_REMBG_TIMEOUT` | `deploy-phase04.sh` | Rembg on :8190 | `180` |
 | `PHASE04_COMFYUI_TIMEOUT` | `deploy-phase04.sh` | ComfyUI on :8188 after the restart that follows installing ComfyUI Manager | `300` |
@@ -206,14 +205,14 @@ and waits `300` seconds, unless the row says what it uses instead.
 | `PHASE05_SEARXNG_TIMEOUT` | `deploy-phase05.sh` | SearXNG on :8080, after Open WebUI | `60` |
 | `PHASE07_TIMEOUT` | `deploy-phase07.sh` | Label Studio on :8081 and JupyterLab on :8888, this long for each | `300` |
 | `PHASE08_TIMEOUT` | `deploy-phase08.sh` | the started containers to run, then n8n on :5678, this long for each | `120` |
-| `PHASE09_TIMEOUT` | `deploy-phase09.sh` | MinIO, Qdrant and PostgreSQL to answer, this long for each. Anything but a whole number gives a warning and `120` | `120` |
+| `PHASE09_TIMEOUT` | `deploy-phase09.sh` | MinIO, Qdrant and PostgreSQL to answer, this long for each | `120` |
 | `PHASE09_PG_TIMEOUT` | `deploy-phase09.sh` | PostgreSQL on its first start, while `init.sql` is applied; also this script's default for `DB_WAIT_TIMEOUT`. From 0 to 3600: more is cut to 3600, anything else gives a warning and `180` | `180` |
-| `PHASE10_TIMEOUT` | `deploy-phase10.sh`, `validate-phase10.sh` | Prometheus and Grafana (deploy), cAdvisor (validate), this long for each. For anything but a whole number `deploy-phase10.sh` warns and uses `120`, `validate-phase10.sh` `300` | `120` |
-| `PHASE10_SCRAPE_WAIT` | `validate-phase10.sh` | the next Prometheus scrape, before it looks again at a target that reads as down although its service is healthy. Handed to `sleep` as it is: a value `sleep` does not take ends the validation there | the scrape interval in `configs/prometheus/prometheus.yml` (`15` when that cannot be read) |
+| `PHASE10_TIMEOUT` | `deploy-phase10.sh`, `validate-phase10.sh` | Prometheus and Grafana (deploy), cAdvisor (validate), this long for each | `120` |
+| `PHASE10_SCRAPE_WAIT` | `validate-phase10.sh` | the next Prometheus scrape, before it looks again at a target that reads as down although its service is healthy | the scrape interval in `configs/prometheus/prometheus.yml` (`15` when that cannot be read) |
 | `PHASE11_OVERSEER_TIMEOUT` | `deploy-phase11.sh` | the OpenHands overseer to be healthy, when it is switched on | `180` |
-| `PHASE12_TIMEOUT` | `deploy-phase12.sh` | Piper on :5000 (the first start downloads the voice). Anything but a whole number gives a warning and `300` | `300` |
+| `PHASE12_TIMEOUT` | `deploy-phase12.sh` | Piper on :5000 (the first start downloads the voice) | `300` |
 | `PHASE13_AUTHENTIK_TIMEOUT` | `deploy-phase13.sh` | Authentik on :9080 (the first start runs its database migrations) | `300` |
-| `AUTHENTIK_WAIT_TIMEOUT` | `start-all.sh` | the Authentik server to be healthy. Anything but a whole number gives a warning and `180` | `180` |
+| `AUTHENTIK_WAIT_TIMEOUT` | `start-all.sh` | the Authentik server to be healthy | `180` |
 | `DB_WAIT_TIMEOUT` | `start-all.sh`, `update.sh`, `deploy-phase09.sh`, `deploy-phase13.sh` | databases and Redis to be healthy, before what needs them. From 0 (look once) to 3600, else a warning and the default. The Loadout Manager has a setting of the same name, set in [`docker/.env`](../docker/.env.example) | `180` (`deploy-phase09.sh`: `PHASE09_PG_TIMEOUT`) |
 | `DB_STABLE_INTERVAL` | the same scripts | how long a database without a healthcheck has to stay up to count as healthy. From 1 to 300, else a warning and the default | `5` |
 | `DEPLOY_UI_SWITCH_WAIT` | `deploy-ui.sh`, `deploy-phase06.sh` | a running loadout switch to end, before loadout-manager is restarted. A whole number of up to six digits, else a warning and the default | `600` |

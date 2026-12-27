@@ -94,6 +94,7 @@ grep -nE '^LANGFUSE_URL=' docker/.env                            # expect nothin
 grep -E '^LOADOUT_.*( #|["'\''])' docker/.env | cut -d= -f1      # expect nothing
 grep -E '^ALERT_WEBHOOK_URL=.*(@|:5678)' docker/.env | cut -d= -f1   # expect nothing
 node --version                                                   # v20 or newer
+docker version --format '{{.Server.Version}}'                    # 28 or newer
 sudo du -sh /data/datasets                                       # only for the datasets decision
 ```
 
@@ -102,6 +103,10 @@ sudo du -sh /data/datasets                                       # only for the 
 - modified tracked files, another commit, or a loadout switch in progress;
 - Node older than 20: the update builds the UI on the host, and `react-router` 7 declares
   Node 20 or newer (`deploy-ui.sh` itself only refuses below 18). Update Node first;
+- a Docker older than 28, or no answer, while `mcp-fetch` or `mcp-browser` is wanted or has a
+  container (#68): step 4's `update.sh` would stop in the middle of the window. Upgrade Docker
+  first (that restarts every container), or put both in `DISABLED_SERVICES` and `docker stop`
+  them;
 - a `STOP:` line. Set `GF_ADMIN_PASSWORD` by hand; never re-run `init-secrets.sh` in full,
   it replaces every secret;
 - `not here: <image>` for vLLM or whisper: `docker pull` it now, or step 8 fails;
@@ -136,8 +141,8 @@ shows one:
   prints nothing; step 8's `up -d` fallback then runs without `--no-deps`.
 - #659 (MCP browser and fetch isolated): needs Docker 28 or newer; step 3 also builds
   `mcp-relay` and `mcp-egress`, and the rollback removes both first. On an older Docker the
-  `update.sh` of step 4 stops before it changes anything while either server has a container,
-  unless both are in `DISABLED_SERVICES` and stopped.
+  `update.sh` of step 4 stops before it changes anything while either server has a container
+  or an unfinished run lists it, unless both are in `DISABLED_SERVICES` and stopped.
 - #750 (memory limits): before step 4, compare `docker stats --no-stream` with its limits and
   set the ones that are too low; step 4 also recreates more than
   [What restarts](#what-restarts) lists.
@@ -188,6 +193,7 @@ Write that path down: a new shell, or one opened after midnight, needs exactly t
 ### 2. Move the code
 
 ```bash
+docker version --format '{{.Server.Version}}'   # before the merge: 28 or newer, or see B
 git fetch origin && git merge --ff-only "$TARGET"
 git rev-parse HEAD; cat scripts/.last-applied-commit
 ```
@@ -317,9 +323,10 @@ containers as `RECREATE`: `update.sh` leaves those alone, step 8 does them. Expe
 - any `jupyterlab`, `kohya` or `unsloth` container: GPU services, left alone.
 
 Its list of keys missing from `docker/.env` and its owner accounts section are for
-information. **STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE` or `NOT-CHECKED` (a compose
-file does not render, or `docker ps` failed: the check prints the command that shows why, and
-its error can quote secrets, so do not paste it). The expected exit 1 hides these, so look for
+information. **STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE`, `DOCKER TOO OLD` or `NOT-CHECKED`
+(a compose file does not render, or `docker ps` or Docker's version could not be read: the
+check prints the command that shows why, and the error of a compose file can quote secrets,
+so do not paste it). The expected exit 1 hides these, so look for
 the words. For `UNFINISHED WRITE`, follow
 [A `docker/.env` Write Did Not Finish](../troubleshooting-runbook.md#a-dockerenv-write-did-not-finish).
 

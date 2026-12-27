@@ -47,8 +47,9 @@
 # followed through applied services and one-shots) are not applied and the run fails.
 #
 # Before the pull: with a Docker older than 28 (or one whose version cannot be read) it
-# stops while mcp-fetch or mcp-browser has a container, unless that one is in
-# DISABLED_SERVICES and not running (#68). Their apply would fail after the rest was in.
+# stops while mcp-fetch or mcp-browser has a container (unless that one is in
+# DISABLED_SERVICES and not running), or an unfinished run is to start it again (#68).
+# It cannot know yet whether this update would apply them, which would fail there.
 #
 # Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
 # (init-secrets.sh --ensure-mcp-token; the MCP servers restart-loop without it,
@@ -291,15 +292,33 @@ require_complete_env() {
 }
 require_complete_env "nothing was pulled or changed."
 
-# mcp-fetch and mcp-browser need Docker 28 (#68). update.sh creates neither, so without a
-# container of theirs there is nothing that could fail: it only says so then.
-mcp_isolated="" mcp_there=""
+# recorded <compose file>: its services in $RUN_FILE to start again. One the host
+# has opted out of since it was recorded stays as it is.
+recorded() {
+    local file svc off
+    [[ -f "$RUN_FILE" && -r "$RUN_FILE" ]] || return 0
+    while read -r file svc off; do
+        [[ "$file" == "$1" && -n "$svc" ]] || continue
+        [[ "$off" == off ]] || ! opted_out "$file" "$svc" || continue
+        echo "$svc"
+    done < "$RUN_FILE"
+}
+
+# mcp-fetch and mcp-browser need Docker 28 (#68). update.sh creates neither, except on a
+# retry: one that an unfinished run recorded is started also without a container. With no
+# container and no record there is nothing that could fail: it only says so then.
+mcp_isolated="" mcp_there="" mcp_listed=""
+mcp_retry=$(recorded compose.agentic.yml)
 for c in mcp-fetch mcp-browser; do
+    if grep -qx -- "$c" <<< "$mcp_retry"; then
+        mcp_listed=1 mcp_there=1
     # an opted-out one that runs is still updated, as in predeploy-check.sh
-    if ! service_disabled "$c" || container_running "$c"; then
-        mcp_isolated="${mcp_isolated:+$mcp_isolated and }$c"
+    elif ! service_disabled "$c" || container_running "$c"; then
         ! container_exists "$c" || mcp_there=1
+    else
+        continue
     fi
+    mcp_isolated="${mcp_isolated:+$mcp_isolated and }$c"
 done
 mcp_docker=0
 [[ -z "$mcp_isolated" ]] || docker_isolates_gateway || mcp_docker=$?
@@ -312,6 +331,7 @@ if (( mcp_docker )); then
     if [[ -n "$mcp_there" ]]; then
         err "$mcp_why"
         err "  Upgrade Docker, or put both in DISABLED_SERVICES (docker/.env) and stop them."
+        [[ -z "$mcp_listed" ]] || err "  An unfinished run lists what to start again in $RUN_FILE: delete the line to leave one stopped."
         pin=""
         [[ -z "$TARGET" ]] || pin=" --to $(git rev-parse --short "$TARGET")"
         err "Update stopped: nothing was pulled or changed. Then run scripts/update.sh$pin again."
@@ -606,17 +626,6 @@ in_use() {
     return 1
 }
 
-# recorded <compose file>: its services in $RUN_FILE to start again. One the host
-# has opted out of since it was recorded stays as it is.
-recorded() {
-    local file svc off
-    [[ -f "$RUN_FILE" && -r "$RUN_FILE" ]] || return 0
-    while read -r file svc off; do
-        [[ "$file" == "$1" && -n "$svc" ]] || continue
-        [[ "$off" == off ]] || ! opted_out "$file" "$svc" || continue
-        echo "$svc"
-    done < "$RUN_FILE"
-}
 # remember <compose file> [service...]: add the ones not listed yet, with "off"
 # for one already opted out of (it runs anyway, so a retry restores it). The
 # record is replaced only by a complete copy. Fails when it cannot be kept.

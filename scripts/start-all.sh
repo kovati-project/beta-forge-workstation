@@ -402,26 +402,38 @@ agentic_services="n8n"
 # mcp-fetch and mcp-browser need Docker 28 for their network (#68). compose creates the
 # networks of all the services on one `up` before any container, so naming them to an
 # older one could keep n8n down too. Version unreadable: left out, as deploy-phase08.sh.
-mcp_docker=0 mcp_left_out=""
+mcp_docker=0 mcp_left_out="" mcp_running=""
 if ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
-    docker_isolates_gateway || mcp_docker=$?
+    # not reading the version may pass (a busy daemon at boot): ask for a few seconds
+    for attempt in 1 2 3 4 5; do
+        mcp_docker=0
+        docker_isolates_gateway || mcp_docker=$?
+        if [ "$mcp_docker" != 2 ] || [ "$attempt" = 5 ]; then break; fi
+        sleep 2
+    done
 fi
 for svc in mcp-filesystem mcp-fetch mcp-browser; do
     if service_disabled "$svc"; then
         log_step "  $svc is in DISABLED_SERVICES; not starting it."
     elif [ "$mcp_docker" != 0 ] && [ "$svc" != mcp-filesystem ]; then
         mcp_left_out="${mcp_left_out:+$mcp_left_out and }$svc"
+        ! container_running "$svc" || mcp_running="${mcp_running:+$mcp_running and }$svc"
     else
         agentic_services="$agentic_services $svc"
     fi
 done
 if [ -n "$mcp_left_out" ]; then
-    if [ "$mcp_docker" = 1 ]; then
-        log_error "Not starting $mcp_left_out: Docker 28 or newer is needed, as older ones cannot isolate their network."
-    else
-        log_error "Not starting $mcp_left_out: Docker's version, which must be 28 or newer for them, could not be read: docker version --format '{{.Server.Version}}'"
+    mcp_skip="Not starting $mcp_left_out" mcp_summary="not started"
+    if [ -n "$mcp_running" ]; then
+        mcp_skip="Leaving $mcp_left_out untouched, not started or recreated (running now: $mcp_running)"
+        mcp_summary="left untouched"
     fi
-    log_error "  Nor mcp-egress and mcp-relay, which only serve them. Upgrade Docker, or put both in DISABLED_SERVICES (docker/.env)."
+    if [ "$mcp_docker" = 1 ]; then
+        log_error "$mcp_skip: Docker 28 or newer is needed, as older ones cannot isolate their network."
+    else
+        log_error "$mcp_skip: Docker's version, which must be 28 or newer for them, could not be read: docker version --format '{{.Server.Version}}'"
+    fi
+    log_error "  The same for mcp-egress and mcp-relay, which only serve them. Upgrade Docker, or put both in DISABLED_SERVICES (docker/.env)."
     START_FAILED=1
 elif ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
     agentic_services="$agentic_services mcp-egress mcp-relay"   # the way in and out of those two
@@ -564,7 +576,7 @@ log_step "GPU loadout: ${GPU_NOTE}"
 if [ "${START_FAILED:-0}" = "1" ]; then
     [ -n "$STORAGE_DB_DOWN" ] && log_error "  Unhealthy database(s): $STORAGE_DB_DOWN. Storage services that depend on them were not started."
     [ "${AGENTIC_FAILED:-0}" = "1" ] && log_error "  The agentic stack (n8n, MCP servers) is NOT running."
-    [ -n "$mcp_left_out" ] && log_error "  $mcp_left_out: not started, because of the Docker version."
+    [ -n "$mcp_left_out" ] && log_error "  $mcp_left_out: $mcp_summary, because of the Docker version."
     [ "${VOICE_FAILED:-0}" = "1" ] && log_error "  The voice services (Piper text-to-speech) are NOT fully running."
     [ "$DIFY_FAILED" = "1" ] && log_error "  Dify is NOT fully running."
     log_error "Startup finished with errors (see above)."
