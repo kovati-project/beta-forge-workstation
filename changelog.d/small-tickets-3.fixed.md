@@ -9,3 +9,8 @@
   with sign-in required.
 - `deploy-phase10.sh`: a service that runs but does not answer, Grafana for
   example, is now listed under "Failed services" at the end, with its log.
+- Custom loadouts: a service whose GPU reservation gives no `count` or
+  `device_ids`, or `count: -1` or a count in quotes, is no longer taken to use no
+  GPU. A service that reserves only a number of GPUs makes its loadout
+  incompatible with every other GPU loadout, since the compose file does not say
+  which ones it gets.
