@@ -13,6 +13,10 @@ FakeExec. These prove which commands are built and how failures surface; they
 cannot prove that a live compose or Docker accepts them.
 """
 
+import asyncio
+import io
+from types import SimpleNamespace
+
 import pytest
 
 from test_no_fabricated_data import DOCKER, FakeDockerHost, dk  # noqa: F401  (dk is a fixture)
@@ -345,3 +349,100 @@ def test_restart_of_an_init_backed_service_lets_compose_run_its_init(dk, service
     assert cmd[cmd.index("-f") + 1] == str(DOCKER / compose_file)
     assert cmd[-4:] == ["up", "-d", "--force-recreate", service]
     assert "--no-deps" not in cmd
+
+
+# ── edges of restart-service, diagnostics and health ─────────────────────────
+
+@pytest.mark.anyio
+async def test_compose_restarts_of_different_services_run_one_at_a_time(
+        dk, async_client, monkeypatch):
+    from api import operations
+    for name in ("n8n", "caddy"):
+        dk.host.add(name, "running")
+    monkeypatch.setattr(operations, "_restart_lock", asyncio.Lock())    # a lock of this loop
+    real, started, release = operations.secrets_api._run, [], asyncio.Event()
+
+    async def run(argv, *args, **kwargs):
+        if "up" in argv:
+            started.append(argv[-1])
+            if len(started) == 1:
+                await release.wait()
+        return await real(argv, *args, **kwargs)
+    monkeypatch.setattr(operations.secrets_api, "_run", run)
+
+    def restart(client, service):
+        return asyncio.ensure_future(
+            client.post("/api/operations/restart-service", json={"service": service}))
+
+    async with async_client as client:
+        first = restart(client, "n8n")
+        for _ in range(500):
+            if started:
+                break
+            await asyncio.sleep(0.01)
+        second = restart(client, "caddy")
+        await asyncio.sleep(0.3)
+        assert started == ["n8n"]
+        release.set()
+        assert [(await first).status_code, (await second).status_code] == [200, 200]
+    assert started == ["n8n", "caddy"]
+
+
+def test_a_restart_that_docker_cannot_confirm_says_unknown_not_failed(dk, monkeypatch):
+    from api import operations
+    dk.host.add("n8n", "running")
+    real, asked = operations.runtime.container_states, []
+
+    async def states():
+        if asked:
+            raise operations.runtime.DockerUnavailable("the daemon went away")
+        asked.append(None)
+        return await real()
+    monkeypatch.setattr(operations.runtime, "container_states", states)
+    r = dk.client.post("/api/operations/restart-service", json={"service": "n8n"})
+    assert r.status_code == 200, r.text
+    assert r.json()["current_status"] == "unknown" and _up(dk)
+
+
+def test_a_gpu_service_is_refused_when_the_loadouts_cannot_be_read(dk, lm, monkeypatch):
+    def broken():
+        raise ValueError("profiles.yaml is broken")
+    monkeypatch.setattr(lm.main, "load_profiles", broken)
+    r = dk.client.post("/api/operations/restart-service", json={"service": "vllm-4gpu"})
+    assert r.status_code == 409, r.text
+    assert "Activate a loadout that includes it" in r.json()["detail"]["message"]
+    assert not _up(dk)
+
+
+@pytest.mark.parametrize("used, health, check, overall", [
+    (899, "healthy", "pass", "pass"),
+    (900, "degraded", "fail", "fail"),              # 90% is full
+    (None, "unknown", "unknown", "unknown"),
+])
+def test_the_data_disk_is_full_from_90_percent(dk, monkeypatch, used, health, check, overall):
+    from api import operations
+
+    def usage(path):
+        if used is None:
+            raise OSError("cannot stat")
+        return SimpleNamespace(total=1000, used=used, free=1000 - used)
+    monkeypatch.setattr(operations.shutil, "disk_usage", usage)
+    assert dk.client.get("/api/operations/health").json()["status"] == health
+    body = dk.client.get("/api/operations/diagnostics").json()
+    checks = {c["check"]: c["status"] for c in body["diagnostics"]}
+    assert checks["Storage Capacity"] == check
+    assert body["overall"] == overall, body
+
+
+def test_uptime_is_the_time_since_boot(dk, monkeypatch):
+    from api import operations
+    # /proc/uptime: seconds since boot, then the idle time summed over all CPUs
+    monkeypatch.setattr(operations, "open", lambda *a, **kw: io.StringIO("120.57 9000.00\n"),
+                        raising=False)
+    assert dk.client.get("/api/operations/health").json()["uptime_seconds"] == 120
+
+
+def test_runbook_commands_use_the_published_port_of_the_api(dk):
+    runbook = dk.client.get("/api/operations/runbook").json()["runbook"]
+    steps = [step for section in runbook for step in section["steps"]]
+    assert any("curl -X POST http://localhost:8800/activate/" in step for step in steps)

@@ -90,6 +90,10 @@ def partitions(api, monkeypatch, tmp_path):
     mps.write_text("x")
     data_mount = tmp_path / "mnt-bind"
     data_mount.mkdir()
+    snap = tmp_path / "snap-core"
+    snap.mkdir()
+    share = tmp_path / "nas-share"
+    share.mkdir()
     listing = [
         Part("/dev/nvme0n1p2", str(real_dir), "ext4", "rw"),
         Part("/dev/nvme0n1p2", str(data_mount), "ext4", "rw"),      # bind of same device
@@ -101,6 +105,8 @@ def partitions(api, monkeypatch, tmp_path):
         Part("nsfs", "/run/netns/x", "nsfs", "rw"),
         Part("/dev/sdb1", str(tmp_path), "xfs", "rw"),
         Part("/dev/mapper/x", "/also-a-device-but-pseudo", "tmpfs", "rw"),
+        Part("/dev/loop3", str(snap), "squashfs", "ro"),             # a snap package
+        Part("nas:/export", str(share), "nfs4", "rw"),               # no block device here
     ]
     fake = SimpleNamespace(
         disk_partitions=lambda all=False: listing,

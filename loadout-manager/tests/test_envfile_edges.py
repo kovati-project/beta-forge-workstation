@@ -172,6 +172,8 @@ def test_appending_after_a_second_assignment_takes_effect(tmp_path):
     b'N_NOTE="x\nK="\nZ=1\n',
     b'N_NOTE="x\nK=fake-pw\nend"\n',
     b'N_NOTE="x\n  export\tK=fake-pw"\n',
+    # a bare `export` with a line break after it, also just before the last line
+    b"export\nA=fake-pw",
 ])
 def test_refuses_without_writing_or_naming_a_value(tmp_path, before):
     from api import envfile
@@ -479,3 +481,35 @@ def test_rotation_refuses_a_database_password_with_such_an_escape(api, value):
     rb"fake\apw", rb"'fake\apw'", rb'"fake\\apw"', rb'"fake\tpw"', rb'"fake\xpw"'])
 def test_an_escape_read_as_compose_reads_it_is_rotated(api, value):
     assert _rotate(api, b"LANGFUSE_DB_PASSWORD=" + value + b"\n").status_code == 200
+
+
+@pytest.mark.parametrize("value", ["$OTHER", "${OTHER}", "${OTHER:-x}/y"])
+def test_a_reference_compose_can_read_is_written(tmp_path, value):
+    assert _set(tmp_path, b"K=old\n", {"K": value}) == f"K={value}\n".encode()
+
+
+def test_a_value_over_several_lines_is_found_after_a_quoted_one(tmp_path):
+    """For redaction (#454): a quoted value on one line must not hide the next one
+    that runs over several."""
+    from api import envfile
+    path = _file(tmp_path, b'A="x"\nCERT="\nfake-key-line\n"\n')
+    assert ("CERT", "fake-key-line") in envfile.multiline_values(path)
+    assert {key for key, _ in envfile.multiline_values(path)} == {"CERT"}
+
+
+def test_a_reference_is_named_by_its_line_not_its_text(tmp_path):
+    """The answer goes into refusals, which must not quote the line."""
+    from api import envfile
+    path = _file(tmp_path, b"# one\nK=fake-pw-$OTHER\n")
+    assert envfile.reference_line(path, "K") == 2
+    assert envfile.reference_line(path, "OTHER") is None
+
+
+@pytest.mark.parametrize("name", ["PATH", "HOME", "DOCKER_HOST", "COMPOSE_PROJECT_NAME"])
+def test_compose_keeps_the_docker_clients_own_variables(tmp_path, monkeypatch, name):
+    from api import envfile
+    monkeypatch.setenv(name, "/from/the/process")
+    monkeypatch.setenv("KOVATI_EDGE_SETTING", "old")
+    path = _file(tmp_path, f"{name}=/from/the/file\nKOVATI_EDGE_SETTING=new\n".encode())
+    env = envfile.compose_environment(path)
+    assert env[name] == "/from/the/process" and "KOVATI_EDGE_SETTING" not in env
