@@ -452,6 +452,8 @@ function ServiceCardInner({
           onClick={() => setExpanded(!expanded)}
           aria-expanded={expanded}
           aria-label={`${serviceName} details`}
+          // Where the focus goes after a link to this card (RouteFocus.jsx).
+          data-route-target={focused || undefined}
         >
           {expanded ? '▾' : '▸'}
         </button>

@@ -143,7 +143,7 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | `deploy-ui.sh` | Build the React UI, then rebuild and restart the loadout-manager container (`--build-only`, `--docker-only`). Does not restart it while a loadout switch is running |
 | `test-coding-agent.ps1` | From a Windows client: smoke test of the coding stack (model and context window, tool calls, autocomplete, embeddings, speed, OpenHands settings) |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
-| `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` and the LoRAs in `/data/models/comfyui/loras/` to MinIO |
+| `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` and the LoRAs in `/data/models/comfyui/loras/` to MinIO. Deletes nothing unless `--keep N` or `SYNC_CHECKPOINTS_KEEP` is set: then only the newest N checked copies of each source are kept, and **a file deleted locally is eventually deleted in MinIO too, once N newer copies exist**. `--dry-run` previews; MinIO full: `--keep 1 --prune-only`; see `--help` |
 | `predeploy-check.sh` | Read-only preview: for every existing container, would `docker compose up` leave it alone, recreate it, or fail on a project mismatch; also reports Postgres roles that reject their `docker/.env` password. Exits 1 on an unfinished write of `docker/.env` (a `docker/.env.bak-write-*` that differs from it), as it does for a vLLM container that would be recreated, a project mismatch, a rejected password that a service uses, or anything listed as `NOT-CHECKED` (a compose file that does not render, or a failed `docker ps`); 2 on usage errors, an env file it cannot read or a missing docker |
 | `enable-gpu-persistence.sh` | Keep NVIDIA persistence mode on through the distro `nvidia-persistenced` with a drop-in. Dry run by default, `--apply` to change the host *(sudo)* |
 | `check-nvlink.sh` | Read-only: does every GPU have its 4 NVLink links up (`--links N` for another count)? Exits 0 when all are active, 1 when a link is down or a GPU's status cannot be read, 2 when nvidia-smi is missing, fails or lists no GPU. `deploy-phase02.sh --post-reboot` runs it and warns on a non-zero exit; `configs/drivers/verify-drivers.sh` check [5] runs it and fails on any non-zero exit |
@@ -198,7 +198,7 @@ These steps cannot be automated — visit each URL after `deploy-all.sh` complet
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `https://ai.local/n8n/` | Complete first-run owner setup at once (needs the hosts entry, see the main README) |
 | Langfuse | `https://langfuse.ai.local` | Create the first account; sign-up is off by default ([how](../docs/runbooks/caddy-subpaths.md#langfuse-accounts)) |
-| Grafana | `http://<WORKSTATION_HOST>:3001` | Nothing required: the GPU (12239), host (1860) and vLLM dashboards are provisioned in the Kovati folder; import 893 if you want per-container panels |
+| Grafana | `https://ai.local/grafana/` (needs the hosts entry) | Nothing required: the GPU (12239), host (1860) and vLLM dashboards are provisioned in the Kovati folder; import 893 if you want per-container panels |
 
 ---
 

@@ -178,7 +178,7 @@ if [[ -d "$SLOT" && ! "$SLOT" -ef "$MODEL_DIR" ]]; then
     fi
 else
     if [[ -n "$slot_target" && "$slot_target" != "$DEFAULT_MODEL" && ! -e "$SLOT" ]]; then
-        echo "  WARNING: $SLOT points to $slot_target, which does not exist; using the default model." >&2
+        phase_warning "  WARNING: $SLOT points to $slot_target, which does not exist; using the default model." >&2
     fi
     if [[ -e "$MODEL_DIR/.downloading" ]]; then
         echo "ERROR: the download of $DEFAULT_MODEL in the loadout manager UI has not finished." >&2

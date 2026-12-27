@@ -63,9 +63,11 @@ These work on `5ab203c` and close the most urgent gaps.
 
 - When vLLM may restart (step 8). Until then the models keep serving on the old, LAN-wide
   ports.
-- Which LAN clients use a vLLM or whisper port, n8n webhooks or Langfuse directly. After
-  the deploy those ports answer on the host only (step 9). An outside system that calls an
-  n8n webhook has **no replacement route**: do not deploy until that is settled.
+- Which LAN clients use a vLLM or whisper port, n8n webhooks, Langfuse, Grafana's API
+  (`:3001`), Label Studio (`:8081`), JupyterLab (`:8888`) or the MinIO console (`:9001`)
+  directly. After the deploy those ports answer on the host only (step 9). An outside
+  system that calls an n8n webhook has **no replacement route**: do not deploy until that
+  is settled.
 - Whether backups include `/data/datasets` (#707). They do not unless you set it in step 3,
   and they never did on this host. Each run then keeps a full copy for 30 days under
   `/data/backups`, and a second one in MinIO.
@@ -140,8 +142,7 @@ shows one:
 - #864 (four UIs only through Caddy): ports 3001, 8081, 8888 and 9001 also stop answering
   the LAN; add them to the client decision above and to the check in step 9, and try the
   sign-ins its upgrade note asks for before you start.
-- #824, then #861 (backup): a run without a MinIO copy exits 1 and the script restores the
-  `mc` alias itself (steps 3, 4, 13, 14); with #861, changing checkpoint files only warn.
+- #861 (backup): checkpoint files that change during the backup only warn (steps 3, 13, 14).
 - #760 (Caddy response headers): after step 6, try the apps listed in the PR in a browser.
 - #370 (Authentik upgrade): this deploy stays on 2025.2.4; run its upgrade script later, in
   a window of its own.
@@ -298,7 +299,7 @@ middle of step 4:
 bash scripts/deploy-ui.sh --build-only                  # ends with "Deploy complete"
 docker compose -f docker/compose.loadout.yml build loadout-manager
 docker compose -f docker/compose.agentic.yml --profile code-exec build \
-  mcp-filesystem mcp-fetch mcp-browser mcp-code-exec
+  mcp-filesystem mcp-fetch mcp-browser mcp-code-exec mcp-relay mcp-egress
 bash scripts/predeploy-check.sh
 ```
 
@@ -373,9 +374,9 @@ first command answers `Access settings are unavailable` (a 503:
 [`docker/.env` cannot be read](../security-api-access.md#when-dockerenv-cannot-be-read-503)).
 
 The MinIO line is needed: this step recreates MinIO, which drops the `mc` alias `local`
-that `backup.sh` copies runs into MinIO with. Without it a backup still exits 0 and only
-warns `MinIO alias 'local' is not configured`. `--check` restores the alias and creates
-nothing else; if it cannot log in yet, run it again after a minute. If it says `MISSING`,
+that `backup.sh` copies runs into MinIO with. The backup saves the alias again itself; if it
+cannot, or MinIO is stopped, or the `backups` bucket is missing, it exits 1 and its manifest
+lists `minio-sync` as FAILED. `--check` restores the alias and creates nothing else; if it cannot log in yet, run it again after a minute. If it says `MISSING`,
 running it without `--check` creates what is missing; `[DATA]` `[IRREVERSIBLE]` that
 includes a rule that deletes objects in the `outputs` bucket 90 days after they were
 written.
@@ -536,7 +537,7 @@ answer.
 
 Check from another machine: `curl https://ai.local/v1/models -H "Authorization: Bearer <key>"`
 lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect for 8003,
-8004, 8005, 9099, 5678, 3002 and 8801.
+8004, 8005, 9099, 5678, 3002, 8801, 3001, 9001, 8081 and 8888.
 
 `scripts/test-coding-agent.ps1` (Windows client), with a tunnel to OpenHands open, is
 expected to fail its check 7 (`OpenHands LLM settings`) on this host: it wants
@@ -640,8 +641,9 @@ systemctl list-timers 'ai-workstation-*' --no-pager
 
 Expect no failures and `exit=0` twice. The three PostgreSQL containers, `qdrant` and
 `qdrant-init-permissions` stay `RECREATE` until step 14; no other line says `RECREATE`. The
-backup prints `Synced to MinIO: local/backups/<run>/`; if it warns about the alias `local`
-instead, run `bash scripts/setup-minio-buckets.sh --check` and back up again.
+backup prints `Synced to MinIO: local/backups/<run>/`. It saves a lost alias `local` again by
+itself; if it says there is `NO MinIO copy`, run `bash scripts/setup-minio-buckets.sh --check`
+and back up again.
 
 The health check's last section, just before its `Summary:`, is now `Backups:`. The check (also
 from its 6-hourly unit) fails on a failed or overdue backup or a stopped timer (#583). Expect
@@ -916,12 +918,12 @@ bash scripts/predeploy-check.sh; echo "exit=$?"
 | Step 4 | Dify (at least the web, sandbox and plugin containers) | short outage, up to 5 minutes until healthy |
 | Step 4 | the MCP servers | clients reconnect |
 | Step 4 | `authentik`, `authentik-worker` | no sign-in through Caddy until it is back |
-| Step 4 | `prometheus`, `alertmanager`, `grafana` | short gap in graphs and alerts |
+| Step 4 | `prometheus`, `alertmanager`, `grafana` | short gap in graphs and alerts; Grafana's port becomes loopback |
 | Step 4 | `openhands` | settings and history are kept |
 | Step 4 | `open-webui` | away, up to 5 minutes until healthy |
 | Step 4 | `searxng` | no web search until it is back |
 | Step 4 | `authentik-redis`, `dify-redis` | brief Authentik and Dify interruption; data is kept |
-| Step 4 | `minio` | S3 API and console away briefly |
+| Step 4 | `minio` | S3 API and console away briefly; the console's port becomes loopback |
 | Step 4 | `node-exporter` | short gap in host metrics |
 | Step 4 | `caddy` | every `ai.local` address away briefly |
 | Step 4 | `piper-openai`, if it runs | restarted; no speech output for a moment |
@@ -972,6 +974,7 @@ changing anything if that path is wrong or git refuses, and names each service t
   done; }
   back compose.storage.yml langfuse
   back compose.monitoring.yml prometheus alertmanager grafana
+  docker rm -f mcp-relay mcp-egress 2>/dev/null || true   # new since; mcp-relay holds the names of the next ones
   back compose.agentic.yml n8n mcp-filesystem mcp-fetch mcp-browser mcp-code-exec \
     dify-plugin-daemon dify-sandbox dify-api dify-worker dify-beat dify-web
   docker compose -f docker/compose.codegen.yml -f docker/openhands.local-override.yml up -d openhands || failed=1
