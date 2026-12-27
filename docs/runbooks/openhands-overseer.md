@@ -160,6 +160,14 @@ covers exactly that digest: anything the agent did since stays in the next one, 
 `--notes` replaces the task's running notes (they end up in the report); leave
 it out to keep them.
 
+`list` shows each task's creation date and time, in the client's local time.
+`show <id> --follow` (and `submit --follow`) prints the task once and then each
+new decision until the run ends. If the overseer stops answering, it says so once
+and keeps trying, and gives up after 5 minutes without an answer; a permanent
+error such as 401 or 404 ends it at once, and Ctrl-C stops following (the run
+goes on). A command that changes something is never sent a second time: if its
+answer is lost, check with `list` or `show` before repeating it.
+
 **Having Claude Code supervise:** ask it to "submit this task to the overseer
 and supervise it". It loops on `next` and `decide` with the same CLI, reading
 each digest and checking the work in `/data/openhands/workspace` before

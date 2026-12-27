@@ -331,6 +331,7 @@ class Overseer:
             except asyncio.TimeoutError:
                 pass
         if not run or run.ended:
+            t = self.store.task(tid)  # the run may have ended during the wait
             return {"id": tid, "status": t["status"], "task": redact(t["task"]), "review_due": False,
                     "due_reasons": [], "outcome": t["outcome"] and redact(t["outcome"]), "notes": redact(t["notes"])}
         return await run.digest()
