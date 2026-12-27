@@ -14,7 +14,8 @@ import httpx
 from anthropic import BetaFallbackState
 
 from .config import Config
-from .digest import IDLE_STATES, Signals, one_line, redact, render, scan, visible
+from .digest import (IDLE_STATES, Signals, mask_private_keys, one_line, redact, render, scan,
+                     visible)
 from .store import Store
 from .supervisor import Decision, ReviewInput
 
@@ -166,7 +167,8 @@ class Overseer:
                     await self.recover_swap()
                 return
             except Exception as e:  # noqa: BLE001
-                log.error("OpenHands still has the cloud model saved; next attempt in %ss: %r", delay, e)
+                log.error("OpenHands still has the cloud model saved; next attempt in %ss: %s",
+                          delay, redact(repr(e)))
             await self.sleep(delay)
             delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
 
@@ -222,7 +224,8 @@ class Overseer:
                     await self.stop_leftovers()
                 return
             except Exception as e:  # noqa: BLE001
-                log.error("a conversation of an ended task is still running; next attempt in %ss: %r", delay, e)
+                log.error("conversation of an ended task still running (%s); next attempt in %ss: %s",
+                          ", ".join(self.store.get_meta(UNSTOPPED_KEY) or []), delay, redact(repr(e)))
             await self.sleep(delay)
             delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
 
@@ -260,8 +263,8 @@ class Overseer:
             except asyncio.TimeoutError:
                 pass
         if not run or run.ended:
-            return {"id": tid, "status": t["status"], "task": t["task"], "review_due": False,
-                    "due_reasons": [], "outcome": t["outcome"], "notes": t["notes"]}
+            return {"id": tid, "status": t["status"], "task": redact(t["task"]), "review_due": False,
+                    "due_reasons": [], "outcome": t["outcome"] and redact(t["outcome"]), "notes": redact(t["notes"])}
         return await run.digest()
 
     async def shutdown(self) -> None:
@@ -368,11 +371,11 @@ class TaskRun:
                     raise RuntimeError(
                         f"OpenHands unavailable: could not start a conversation after {attempt} "
                         f"attempts over {self.ov.clock() - (deadline - CREATE_DEADLINE):.0f}s "
-                        f"(last error: {e!r})") from e
-                log.warning("task %s: OpenHands unavailable (attempt %d/%d), retrying in %ss: %r",
-                            self.tid, attempt, CREATE_ATTEMPTS, delay, e)
+                        f"(last error: {redact(repr(e))})") from e
+                log.warning("task %s: OpenHands unavailable (attempt %d/%d), retrying in %ss: %s",
+                            self.tid, attempt, CREATE_ATTEMPTS, delay, redact(repr(e)))
                 self.store.add_decision(self.tid, None, "error", "start_retry",
-                                        reason=f"attempt {attempt}: {e!r}"[:500])
+                                        reason=redact(f"attempt {attempt}: {e!r}")[:500])
                 await self._sleep_unless_stopped(delay)
                 delay = min(delay * 2, CREATE_BACKOFF_MAX)
         raise AssertionError("unreachable")
@@ -433,7 +436,7 @@ class TaskRun:
         self.store.update(self.tid, status=status, outcome=reason, report=report)
         self.ended = True
         self.due_event.set()  # wake anyone waiting on a digest
-        log.info("task %s ended: %s (%s)", self.tid, status, reason)
+        log.info("task %s ended: %s (%s)", self.tid, status, one_line(redact(reason)))
 
     # ── the loop ─────────────────────────────────────────────────────────────
 
@@ -458,8 +461,8 @@ class TaskRun:
                 if self.oh_errors >= MAX_OPENHANDS_ERRORS:
                     raise
                 delay = min(cfg.poll_seconds * 2 ** self.oh_errors, OPENHANDS_BACKOFF_MAX)
-                log.warning("task %s: OpenHands error %d/%d, next poll in %ss: %r",
-                            self.tid, self.oh_errors, MAX_OPENHANDS_ERRORS, delay, e)
+                log.warning("task %s: OpenHands error %d/%d, next poll in %ss: %s",
+                            self.tid, self.oh_errors, MAX_OPENHANDS_ERRORS, delay, redact(repr(e)))
                 continue
             self.oh_errors, delay = 0, cfg.poll_seconds
 
@@ -554,8 +557,8 @@ class TaskRun:
             result = await self._review(review)
         except Exception as e:  # noqa: BLE001 - SupervisorError, API, auth and network errors alike
             self.failures += 1
-            self.store.add_decision(self.tid, cid, "error", "review_failed", reason=str(e)[:500])
-            log.warning("task %s review failed (%d): %s", self.tid, self.failures, e)
+            self.store.add_decision(self.tid, cid, "error", "review_failed", reason=redact(e)[:500])
+            log.warning("task %s review failed (%d): %s", self.tid, self.failures, one_line(redact(e)))
             if self.failures >= MAX_SUPERVISOR_FAILURES:
                 await self._end("failed", f"supervisor unavailable: {e}", "limit",
                                 stop_conversation=True)
@@ -632,7 +635,7 @@ class TaskRun:
             ended = await self._apply(d, idle, source)
         except httpx.HTTPError as e:
             self.store.add_decision(self.tid, t["conversation"], "error", "apply_failed",
-                                    reason=f"{d.action}: {e!r}"[:500])
+                                    reason=redact(f"{d.action}: {e!r}")[:500])
             self.store.update(self.tid, reviews=t["reviews"] + 1)  # it still cost a review
             raise
         if d.action == "escalate" and not ended:  # a new conversation, nothing seen yet
@@ -692,12 +695,12 @@ class TaskRun:
         sig, cid = self.sig, t["conversation"]
         # Everything up to the await is one moment: `cursor` names exactly what `log` shows.
         out = {
-            "id": self.tid, "status": t["status"], "task": t["task"],
+            "id": self.tid, "status": t["status"], "task": redact(t["task"]),
             "review_due": bool(self.due_reasons), "due_reasons": list(self.due_reasons),
             "agent_state": sig.agent_state,
             "elapsed_minutes": round((self.ov.clock() - self._started(t)) / 60, 1),
             "steers_used": t["steers"], "steers_left": max(self.cfg.max_steers - t["steers"], 0),
-            "error_streak": sig.error_streak, "risky": list(sig.risky), "notes": t["notes"],
+            "error_streak": sig.error_streak, "risky": list(sig.risky), "notes": redact(t["notes"]),
             "last_agent_message": redact(sig.last_agent_message),
             "log": render(self.pending, self.cfg.digest_chars),
             "cursor": f"{cid}:{self.seen_id}" if cid else None,
@@ -707,7 +710,8 @@ class TaskRun:
 
     async def _changed_files(self, cid: str) -> list[str]:
         # one line each, whatever characters a file name holds
-        return [one_line(f"{c.get('status', '?')} {c.get('path', '')}") for c in await self.oh.git_changes(cid)]
+        return [redact(one_line(f"{c.get('status', '?')} {c.get('path', '')}"))
+                for c in await self.oh.git_changes(cid)]
 
     def _can_escalate(self, t: dict) -> bool:
         return bool(self.cfg.escalation_llm_model) and t["escalations"] < self.cfg.max_escalations
@@ -806,24 +810,27 @@ class TaskRun:
 
     async def _report(self, t: dict, d: Decision, max_chars: int = 40000) -> str:
         cid = t["conversation"]
-        parts = [f"# Task {self.tid}: {d.action}", "", d.reason, "", "## Supervisor notes",
-                 d.progress_summary, "", "## Changed files"]
+        # Redacted piece by piece: a cut-off private key in one must not blank the next.
+        parts = [f"# Task {self.tid}: {d.action}", "", redact(d.reason), "", "## Supervisor notes",
+                 redact(d.progress_summary), "", "## Changed files"]
         changes = await self.oh.git_changes(cid)
-        parts += [f"- {c.get('status', '?')} {c.get('path', '')}" for c in changes] or ["(none)"]
+        parts += [redact(one_line(f"- {c.get('status', '?')} {c.get('path', '')}"))
+                  for c in changes] or ["(none)"]
         used = sum(len(p) for p in parts)
         for c in changes:
-            path = c.get("path", "")
+            path = c.get("path", "")  # as OpenHands knows it: for git_diff only
+            shown = redact(one_line(path))
             try:
                 diff = await self.oh.git_diff(cid, path)
             except Exception:  # noqa: BLE001
                 continue
-            text = "".join(difflib.unified_diff(
-                (diff.get("original") or "").splitlines(keepends=True),
-                (diff.get("modified") or "").splitlines(keepends=True),
-                fromfile=f"a/{path}", tofile=f"b/{path}"))
+            original, modified = mask_private_keys(diff.get("original") or "", diff.get("modified") or "")
+            text = redact("".join(difflib.unified_diff(
+                original.splitlines(keepends=True), modified.splitlines(keepends=True),
+                fromfile=f"a/{shown}", tofile=f"b/{shown}")))
             if used + len(text) > max_chars:
                 parts.append(f"\n(diffs truncated at {max_chars} characters)")
                 break
-            parts += ["", f"## {path}", "```diff", text, "```"]
+            parts += ["", f"## {shown}", "```diff", text, "```"]
             used += len(text)
         return "\n".join(parts)

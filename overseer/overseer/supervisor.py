@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from anthropic import AnthropicBedrockMantle, BetaFallbackState, BetaRefusalFallbackMiddleware
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .digest import redact
 
@@ -158,7 +158,9 @@ class Supervisor:
         try:
             decision = Decision.model_validate(json.loads(text))
         except (ValueError, TypeError) as e:
-            raise SupervisorError(f"unparseable decision: {e}: {text[:300]!r}") from e
+            # Redacted before it is cut, and without pydantic's own shortened copy of the input.
+            why = e.errors(include_url=False, include_input=False) if isinstance(e, ValidationError) else e
+            raise SupervisorError(f"unparseable decision: {why}: {redact(text)[:300]!r}") from e
         u = response.usage
         usage = {
             "model": response.model,
