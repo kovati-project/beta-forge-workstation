@@ -747,7 +747,8 @@ async def _check_stack(cf: str) -> List[tuple]:
 
     ok is None for a service the host opted out of (DISABLED_SERVICES) that is
     not running: nothing to check. One that runs anyway is checked like any
-    other, as healthcheck.sh does, and its detail says it is opted out."""
+    other, as healthcheck.sh does, and its detail says it is opted out. Only an
+    optional service (and the MCP gateway behind two of them) can be opted out."""
     try:
         rc, out, err = await _compose_output(cf, ["config", "--services"])
         if rc != 0:
@@ -762,8 +763,10 @@ async def _check_stack(cf: str) -> List[tuple]:
     except Exception as e:
         logger.exception("Checking %s failed", cf)
         return [(cf, False, f"could not be checked ({type(e).__name__}); see the loadout-manager log")]
-    # Unreadable: nothing counts as opted out, so everything is checked.
-    disabled = optional_services.disabled_services_or_none(secrets_api.ENV_FILE) or frozenset()
+    # Other names do not count, as for boot-services.sh: start-all.sh reports them as
+    # an error. Unreadable: nothing counts as opted out, so everything is checked.
+    listed = optional_services.disabled_services_or_none(secrets_api.ENV_FILE) or frozenset()
+    disabled = listed & optional_services.OPTIONAL_SERVICES
     results = []
     for svc in expected:
         row = running.get(svc)

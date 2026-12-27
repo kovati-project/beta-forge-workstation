@@ -395,13 +395,48 @@ def test_an_opted_out_service_that_is_not_running_is_listed_outside_the_count(ap
 
 
 def test_a_stack_with_every_service_opted_out_counts_nothing(api, monkeypatch):
+    _stack(api, monkeypatch, [], ["langfuse", "label-studio"])
+    _opt_out(api, "langfuse", "label-studio")
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert [l for l in lines if l.startswith("◇")] == [
+        f"◇ langfuse: {OPTED_OUT}", f"◇ label-studio: {OPTED_OUT}"], lines
+    assert "Progress: 1/1" in lines     # the secrets
+    assert lines[-1] == "✓ Validation complete"
+
+
+def test_a_service_that_cannot_be_opted_out_still_fails_when_listed(api, monkeypatch):
     _stack(api, monkeypatch, [], ["minio", "langfuse"])
     _opt_out(api, "minio", "langfuse")
     lines = _sse_lines(api.client.post("/api/setup/validate").text)
-    assert [l for l in lines if l.startswith("◇")] == [
-        f"◇ minio: {OPTED_OUT}", f"◇ langfuse: {OPTED_OUT}"], lines
-    assert "Progress: 1/1" in lines     # the secrets
-    assert lines[-1] == "✓ Validation complete"
+    assert "✗ minio: not created" in lines, lines
+    assert f"◇ langfuse: {OPTED_OUT}" in lines
+    assert lines[-1].startswith("✗ Validation failed: 1 of 2")
+
+
+def test_nothing_counts_as_opted_out_when_docker_env_cannot_be_read(api, monkeypatch):
+    _stack(api, monkeypatch, [MINIO], ["minio", "langfuse"])
+    _opt_out(api, "langfuse")
+
+    def unreadable(*_):
+        raise OSError("Permission denied")
+
+    monkeypatch.setattr(api.setup.optional_services, "shell_value", unreadable)
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert "✗ langfuse: not created" in lines, lines
+    assert lines[-1].startswith("✗ Validation failed: 1 of 3")
+
+
+@pytest.mark.parametrize("listed, opted_out", [
+    (("mcp-fetch", "mcp-browser"), True),
+    (("mcp-fetch",), False),
+    (("mcp-relay", "mcp-egress"), False),   # not names a host can list
+])
+def test_the_mcp_gateway_is_opted_out_with_both_servers_behind_it(api, monkeypatch, listed, opted_out):
+    _stack(api, monkeypatch, [], ["mcp-relay", "mcp-egress"])
+    _opt_out(api, *listed)
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    for name in ("mcp-relay", "mcp-egress"):
+        assert (f"◇ {name}: {OPTED_OUT}" if opted_out else f"✗ {name}: not created") in lines, lines
 
 
 def test_an_opted_out_service_that_runs_and_is_healthy_counts_and_says_so(api, monkeypatch):

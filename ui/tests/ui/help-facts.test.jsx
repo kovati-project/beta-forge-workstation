@@ -31,14 +31,16 @@ describe('Help pages', () => {
     expect(text).toContain('use 5000 in both places for Piper');
   });
 
-  it('the Claude Desktop steps give the tunnel and the token', () => {
+  it('the Claude Code steps give the port, the tunnel and the command', () => {
     const { container } = render(<HelpExpose />);
-    const list = [...container.querySelectorAll('h3')]
-      .find((h) => h.textContent.includes('Claude Desktop')).nextElementSibling;
-    const steps = pageText(list);
-    expect(steps).toContain('ssh -N -L <port>:127.0.0.1:<port> <user>@<workstation>');
-    expect(steps).toContain('http://127.0.0.1:<port>/mcp');
-    expect(steps).toMatch(/token from docker\/\.env in place of the placeholder/);
+    const heading = [...container.querySelectorAll('h3')].find((h) => h.textContent.includes('Claude Code'));
+    const intro = heading.nextElementSibling;
+    expect(pageText(intro)).toBe("Claude Desktop can't use these servers directly, because its config file only starts programs on the same computer.");
+    const steps = pageText(intro.nextElementSibling);
     expect(steps).toContain('docs/runbooks/mcp-client-access.md');
+    expect(steps).toContain('For mcp-browser and mcp-fetch the port is published on mcp-relay');
+    expect(steps).toContain('ssh -N -L <port>:127.0.0.1:<port> <user>@<workstation>');
+    expect(steps).toContain('claude mcp add --transport http <name> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <token>"');
+    expect(steps).toContain("kept in Claude Code's own settings (~/.claude.json)");
   });
 });

@@ -20,6 +20,8 @@ import './MCPServersSection.css';
 // container name on the ai-workstation network, with `Authorization: Bearer
 // <token>`, each server its own (`tokenVar` in docker/.env, #215). The token
 // itself is never put in the UI or in exported files.
+// The entries are in the form of Claude Code's .mcp.json. Claude Desktop cannot
+// use them: its config file only starts programs.
 // How long a test result stays on its card.
 const RESULT_MS = 10000;
 
@@ -81,7 +83,7 @@ export function MCPServersSection() {
   const reported = MCP_SERVERS.some((server) => services[server.name]);
 
   const getServerEntry = (server) => ({
-    type: 'streamable_http',
+    type: 'http',
     url: `http://${server.name}:${server.port}/mcp`,
     headers: { Authorization: `Bearer <${server.tokenVar} from docker/.env>` },
   });
@@ -196,7 +198,7 @@ export function MCPServersSection() {
   return (
     <div className="mcp-section">
       <div className="mcp-header">
-        <span>MCP spec 2025-03 · streamable_http</span>
+        <span>MCP spec 2025-03 · Streamable HTTP</span>
         <RefreshButton onClick={refresh} refreshing={refreshing} what="MCP server status" />
       </div>
       {/* Not a status region: on Expose the endpoints panel above announces the
@@ -246,7 +248,7 @@ export function MCPServersSection() {
                   <button
                     className="action-btn"
                     onClick={() => handleCopyConnection(server)}
-                    title="Copy connection string"
+                    title="Copy its entry for Claude Code's .mcp.json"
                   >
                     {copied === server.name ? '✓ Copied' : 'Copy'}
                   </button>
@@ -278,7 +280,7 @@ export function MCPServersSection() {
       )}
 
       <Btn
-        label="Export claude_desktop_config.json"
+        label="Export config for Claude Code (.mcp.json)"
         onClick={handleExportConfig}
         disabled={!reported}
         variant="amber"

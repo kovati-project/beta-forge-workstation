@@ -81,7 +81,8 @@ export function HelpExpose() {
               ))}
             </tbody>
           </table>
-          <h3 style={{marginTop: 12}}>Adding an MCP server to Claude Desktop</h3>
+          <h3 style={{marginTop: 12}}>Adding an MCP server to Claude Code</h3>
+          <p>Claude Desktop can&apos;t use these servers directly, because its config file only starts programs on the same computer.</p>
           <ol className="help-steps" style={{marginTop: 6}}>
             <li className="help-step">
               <span className="help-step-number">1</span>
@@ -89,25 +90,22 @@ export function HelpExpose() {
             </li>
             <li className="help-step">
               <span className="help-step-number">2</span>
-              <div className="help-step-body">Click <strong>Test</strong> on its card to verify the server is reachable. <strong>Copy</strong> copies its connection string.</div>
+              <div className="help-step-body">Click <strong>Test</strong> on its card to verify the server is reachable.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">3</span>
-              <div className="help-step-body">Click <strong>Export claude_desktop_config.json</strong> to download a pre-filled snippet (<span className="help-code">kovati-mcp-config-&lt;date&gt;.json</span>) with the servers that are running.</div>
+              <div className="help-step-body">The servers are not published on the host. On the workstation, publish the server&apos;s port on <span className="help-code">127.0.0.1</span> only, with a compose override as <span className="help-code">docs/runbooks/mcp-client-access.md</span> shows. For <span className="help-code">mcp-browser</span> and <span className="help-code">mcp-fetch</span> the port is published on <span className="help-code">mcp-relay</span>, not on the server itself.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">4</span>
-              <div className="help-step-body">Open a way to the server: the addresses in the snippet work only on the Docker network. On the workstation, publish the server&apos;s port on <span className="help-code">127.0.0.1</span> only, with a compose override as <span className="help-code">docs/runbooks/mcp-client-access.md</span> shows. If Claude Desktop runs on another computer, open an SSH tunnel there and keep it open: <span className="help-code">ssh -N -L &lt;port&gt;:127.0.0.1:&lt;port&gt; &lt;user&gt;@&lt;workstation&gt;</span>, with the port from the table above.</div>
+              <div className="help-step-body">If Claude Code runs on another computer, open an SSH tunnel there and keep it open: <span className="help-code">ssh -N -L &lt;port&gt;:127.0.0.1:&lt;port&gt; &lt;user&gt;@&lt;workstation&gt;</span>, with the port from the table above.</div>
             </li>
             <li className="help-step">
               <span className="help-step-number">5</span>
-              <div className="help-step-body">In the snippet, change each address to <span className="help-code">http://127.0.0.1:&lt;port&gt;/mcp</span> and put that server&apos;s token from <span className="help-code">docker/.env</span> in place of the placeholder, keeping the word <span className="help-code">Bearer</span>. The file then holds a secret: treat it like <span className="help-code">docker/.env</span>.</div>
-            </li>
-            <li className="help-step">
-              <span className="help-step-number">6</span>
-              <div className="help-step-body">Merge the snippet into your Claude Desktop configuration file and restart Claude Desktop.</div>
+              <div className="help-step-body">On the computer with Claude Code, run <span className="help-code">claude mcp add --transport http &lt;name&gt; http://127.0.0.1:&lt;port&gt;/mcp --header &quot;Authorization: Bearer &lt;token&gt;&quot;</span>, with the server&apos;s name and its token from <span className="help-code">docker/.env</span>. The token is then kept in Claude Code&apos;s own settings (<span className="help-code">~/.claude.json</span>) on that computer, and the command in your shell history: treat both like <span className="help-code">docker/.env</span>. Add <span className="help-code">--scope user</span> to have the server in every folder, not only the one you run this in.</div>
             </li>
           </ol>
+          <p style={{marginTop: 8}}>You can write the entry into a project&apos;s <span className="help-code">.mcp.json</span> instead. <strong>Copy</strong> on a card copies that server&apos;s entry, and <strong>Export config for Claude Code (.mcp.json)</strong> downloads those of the running servers (<span className="help-code">kovati-mcp-config-&lt;date&gt;.json</span>). Both hold a placeholder where the token goes, and the address on the Docker network: from outside it, use <span className="help-code">http://127.0.0.1:&lt;port&gt;/mcp</span>. Keep a <span className="help-code">.mcp.json</span> with a token in it out of version control.</p>
         </div>
       </Panel>
 

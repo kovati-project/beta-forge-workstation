@@ -118,6 +118,32 @@ describe('Operations > Restart, by state', () => {
     expect(reasonOf(button)).toMatch(reason);
   });
 
+  // A restart takes the container down and up, so a poll can see it between states.
+  it('gives no reason while its own restart runs', async () => {
+    let status = 'running';
+    let release;
+    const { container, api } = await renderPage('/operations', {
+      overrides: {
+        'GET /api/operations/services': () => ({ available: true, services: [row('n8n', status)] }),
+        'GET /api/services': () => ({}),
+        'POST /api/operations/restart-service': () => new Promise((r) => { release = r; }),
+      },
+    });
+    const tab = [...container.querySelectorAll('button')].find((b) => b.textContent.trim().startsWith('Services ('));
+    await click(api, tab);
+    await act(async () => { fireEvent.click(cardButton(container, 'n8n')); });
+    await confirmIfAsked(api);
+    status = 'not_deployed';
+    const refresh = [...container.querySelectorAll('button')].find((b) => /refresh/i.test(b.getAttribute('aria-label') ?? b.textContent));
+    await act(async () => { fireEvent.click(refresh); });
+    await settle(api, { held: 1 });
+    expect(container.querySelector('.service-card').textContent).toMatch(/not_deployed|not deployed/i);
+    expect(reasonOf(cardButton(container, 'n8n'))).toBeNull();
+    await act(async () => { release({ service: 'n8n', current_status: 'running' }); });
+    await settle(api);
+    expect(reasonOf(cardButton(container, 'n8n'))).toMatch(/^Not deployed/);
+  });
+
   it.each(['running', 'restarting'])('restarts a log-only service that is %s', async (status) => {
     const { container } = await open([row('cadvisor', status)], logOnly);
     expect(cardButton(container, 'cadvisor').disabled).toBe(false);

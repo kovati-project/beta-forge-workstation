@@ -31,11 +31,14 @@ export const slotsServing = (data, name) => Object.entries(data?.slots || {})
 
 // The folder a repo is saved as: lower case, as the training wizard and the loadouts
 // name models. A folder already there in another case keeps its name (`local`: the
-// GET /api/models/vllm/local answer), so it is not downloaded a second time.
+// GET /api/models/vllm/local answer), so it is not downloaded a second time. Of
+// several: the lower-case one, else the one spelled as the repo.
 export const deriveLocalName = (repoId, local) => {
-  const name = repoId.trim().split('/').pop().toLowerCase();
+  const own = repoId.trim().split('/').pop();
+  const name = own.toLowerCase();
   const onDisk = [...(local?.models ?? []).map((m) => m.name), ...(local?.incomplete ?? [])];
-  return onDisk.includes(name) ? name : onDisk.find((n) => n.toLowerCase() === name) ?? name;
+  return [name, own].find((n) => onDisk.includes(n))
+    ?? onDisk.find((n) => n.toLowerCase() === name) ?? name;
 };
 
 // While these hold, the backend is still working on the download (polling

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buttonState, fakePollTimers, renderPage, settle } from './helpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
+import * as clipboard from '../../src/utils/clipboard';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -168,6 +169,37 @@ describe('Expose > MCP servers: busy buttons keep the focus', () => {
     await act(async () => { held.resolve({ status: 'stopping' }); });
     await settle(t.api);
     expect(buttonState(toggle)).toBe('ready');
+  });
+});
+
+// Claude Code's .mcp.json names the transport "http"; it does not know "streamable_http".
+describe('Expose > MCP servers: the config entries', () => {
+  const entry = {
+    type: 'http',
+    url: 'http://mcp-filesystem:3100/mcp',
+    headers: { Authorization: 'Bearer <MCP_FILESYSTEM_TOKEN from docker/.env>' },
+  };
+  const readBlob = (blob) => new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.readAsText(blob);
+  });
+
+  it('Copy gives the entry of its server', async () => {
+    const copy = vi.spyOn(clipboard, 'copyText').mockResolvedValue(true);
+    const t = await open();
+    await click(t.api, within(t.card('mcp-filesystem')).getByRole('button', { name: 'Copy' }));
+    expect(JSON.parse(copy.mock.calls[0][0])).toEqual(entry);
+  });
+
+  it('the export holds the same entry under mcpServers', async () => {
+    const blobs = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => { blobs.push(b); return 'blob:mock'; });
+    vi.spyOn(window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const t = await open();
+    await click(t.api, screen.getByRole('button', { name: 'Export config for Claude Code (.mcp.json)' }));
+    const config = JSON.parse(await readBlob(blobs[0]));
+    expect(config.mcpServers['kovati-filesystem']).toEqual(entry);
   });
 });
 
