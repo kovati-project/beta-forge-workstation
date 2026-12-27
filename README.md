@@ -332,6 +332,15 @@ Its certificates and local CA are in `/data/caddy`, archived as `caddy`. Jupyter
 `bash scripts/backup.sh datasets` archives it alone whatever the setting. `volumes`, `configs` and
 `models` never include it.
 
+Every run is also copied to the MinIO bucket `local/backups`. If the `mc` alias in the container is
+gone (recreating MinIO drops it), the backup saves it again from the container's own keys. Where the
+`minio` container exists, running or not, a copy that cannot be made marks the run FAILED
+(`minio-sync`); a host that never created it lists the copy as `SKIPPED`. While files are being
+copied the run reads as incomplete, so one that is killed outright then is never a success.
+A failed MinIO copy does not stop the pruning of old local runs, as the local run is complete;
+the MinIO copies are pruned only after a complete copy. If it says the bucket `backups` is
+missing, run `bash scripts/setup-minio-buckets.sh`.
+
 In an `all` run the datasets come last, after the other archives, `MANIFEST.txt`, the MinIO sync and
 the pruning of old runs, so an archive that takes hours or fills the disk costs none of those.
 Until the archive is made and verified, `MANIFEST.txt` lists the datasets as not finished and the
@@ -340,7 +349,7 @@ power loss or `SIGKILL`); then it is written again and copied to MinIO with `dat
 
 A datasets step that fails (including the timer's 6 h timeout, or a setting that is neither `true`
 nor `false`) marks the run FAILED and leaves no partial `datasets.tar.gz`, but old runs are still
-pruned: only a failure in the rest of the backup stops that. So if the datasets keep failing, after
+pruned: only a failure to back up one of the other sources stops that. So if the datasets keep failing, after
 30 days no copy of them is left. A run that is killed outright can leave `datasets.tar.gz.partial`
 in its directory, which is not a usable archive. In mode `datasets`, where they are the whole run,
 a failure prunes nothing.
@@ -360,7 +369,8 @@ inside mode 600 (whatever the umask or the mode of `/data/backups`); `docker-env
 uploaded to MinIO, the other archives are. Keep `/data/backups` on a disk only the owner can
 read, encrypt any copy that leaves the host, and do not put a run in a shared location, a
 ticket or a chat. Restore `docker-env` to `docker/.env` with mode 600. MinIO copies under
-`local/backups/` are pruned with the same 30-day retention as local runs.
+`local/backups/` are pruned with the same 30-day retention as local runs, by a run whose own copy
+is complete.
 
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
