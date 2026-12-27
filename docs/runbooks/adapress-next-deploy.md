@@ -178,14 +178,18 @@ same `TARGET`, then `export NBK=<the path you wrote down>`. Do not reboot before
   as the old one, and the rollback would be lost.
 - **Step 2:** `git rev-parse HEAD` shows whether the merge happened. If not, run it again.
 - **Step 3:** the backup and the builds can run again. Each line for `docker/.env` goes in
-  once: look first, and add only what is missing.
+  once: look first, and add only what is missing. A new shell needs the `addenv` line again.
 - **Step 4:** run the same `update.sh --to` line again. It starts from the recorded commit and
   brings back what was running. Do not delete `scripts/.last-applied-commit*`.
   `Another update.sh is running`: wait for it. `Already up to date`: the first run finished,
   so do the checks.
 - **Steps 5 to 7:** run the step again.
 - **Step 8:** read `curl -s localhost:8800/status` first and wait while `switching` is `true`.
-  Then activate again only if the profile is not the active one.
+  The profile is the same before and after the switch, so it does not show whether the switch
+  ran. Look at `docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'vllm|whisper'` instead:
+  - every port shown is `127.0.0.1:`: it ran. Go on with the checks and the wait block.
+  - one shows `0.0.0.0`: it did not run. Do step 8 again, from the copy-out on.
+  - nothing is listed: see "`last_error` is set and nothing runs" in step 8.
 - **No way forward:** [Rollback](#rollback) works at any point after step 2.
 
 ### 1. Record the old state `[SECRETS]`
@@ -208,6 +212,21 @@ otherwise: the rollback needs all of them.
 Write that path down: a new shell, or one opened after midnight, needs exactly this `NBK`.
 
 **Do not prune images** until you are sure you will not roll back.
+
+`[IRREVERSIBLE]` **Old backups.** From step 2 on, `backup.sh` (also the nightly run) deletes
+runs older than 30 days: in `/data/backups` once its own copy on disk is complete (also if it
+then exits 1 for MinIO), and in MinIO once the copy there is complete too. To keep an old run,
+link it now into a folder that is not pruned:
+
+```bash
+sudo ls /data/backups                        # a run is named YYYYmmdd-HHMMSS
+RUN=NAME_OF_THE_RUN
+sudo install -d -m 700 /data/backups-keep
+sudo cp -al "/data/backups/${RUN:?}" /data/backups-keep/    # hard links, takes hardly any space
+```
+
+If `cp` says `Invalid cross-device link`, remove what it left of that run in
+`/data/backups-keep` and use `cp -a` instead.
 
 ### 2. Move the code
 
@@ -284,18 +303,8 @@ echo 'BACKUP_INCLUDE_DATASETS=true' >> docker/.env
 The new `backup.sh` handles Label Studio's stale volumes and covers the volumes the old
 one missed. It stops nothing.
 
-`[IRREVERSIBLE]` It **deletes runs older than 30 days**: in `/data/backups` once its own copy
-on disk is complete (also if it then exits 1 for MinIO), and in MinIO once the copy there is
-complete too. To keep an old run, first link it into a folder that is not pruned:
-
-```bash
-sudo ls /data/backups                        # a run is named YYYYmmdd-HHMMSS
-RUN=NAME_OF_THE_RUN
-sudo install -d -m 700 /data/backups-keep
-sudo cp -al "/data/backups/${RUN:?}" /data/backups-keep/    # hard links, takes hardly any space
-```
-
-If `cp` says `Invalid cross-device link`, use `cp -a` instead.
+`[IRREVERSIBLE]` It deletes runs older than 30 days: what you want to keep was set aside in
+step 1.
 
 ```bash
 sudo bash scripts/backup.sh 2>&1 | tee "$NBK/backup.log"; echo "exit=${PIPESTATUS[0]}"
@@ -750,7 +759,8 @@ Then:
 - The rotation of the three Postgres role passwords is still unproven
   ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75),
   [how](rotate-postgres-passwords.md)). Do it on another day, not in this window.
-- After some days without trouble, delete `$NBK` and the catch-up's `$BK`: both hold secrets.
+- After some days without trouble, delete `$NBK` and the catch-up's `$BK`: both
+  hold secrets. So do the runs in `/data/backups-keep`, which nothing deletes for you.
 
 ### 13b. Optional: container log limit (Kasem's choice) `[DATA]` `[IRREVERSIBLE]`
 
