@@ -419,10 +419,18 @@ def _legacy_wg_key_file() -> Path:
     return LEGACY_WIREGUARD_DIR / "private.key"
 
 
+def _holds_a_key(key_file: Path) -> bool:
+    """False for no file and for an empty or blank one, which a power cut could
+    leave when the key was written under its final name."""
+    return key_file.exists() and bool(key_file.read_bytes().strip())
+
+
 def _write_private_key(key_file: Path, privkey: str) -> None:
-    """Create ``key_file`` (0600, in a 0700 directory); never overwrites."""
+    """Create ``key_file`` (0600, in a 0700 directory); never overwrites a key."""
     key_file.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(key_file.parent, 0o700)
+    if key_file.exists() and not _holds_a_key(key_file):
+        key_file.unlink()
     state_files.create_durably(key_file, privkey + "\n")      # no half-written key is left
 
 
@@ -453,7 +461,7 @@ def migrate_wireguard_key() -> bool:
     """
     key_file = _wg_key_file()
     try:
-        if key_file.exists():
+        if _holds_a_key(key_file):
             return False
         privkey = _legacy_wg_key_file().read_text().strip()
         if not privkey:
@@ -479,7 +487,7 @@ def _wireguard_keypair() -> tuple:
     key_file = _wg_key_file()
     migrate_wireguard_key()
     try:
-        if key_file.exists():
+        if _holds_a_key(key_file):
             privkey = key_file.read_text().strip()
         else:
             try:

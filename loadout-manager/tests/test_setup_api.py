@@ -849,6 +849,39 @@ def test_network_ignores_an_empty_old_key_file(api, genkeys):
     assert genkeys == [api.setup._wg_key_file().read_text().strip()]
 
 
+@pytest.mark.parametrize("left", ["", " \n"], ids=["empty", "blank"])
+def test_network_replaces_an_empty_key_file(api, genkeys, left):
+    import stat
+    key = api.setup._wg_key_file()
+    key.parent.mkdir(parents=True)
+    key.write_text(left)
+    r = api.client.post("/api/setup/network", json={})
+    assert r.status_code == 200, r.text
+    assert genkeys == [key.read_text().strip()]
+    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("left", ["", " \n"], ids=["empty", "blank"])
+def test_the_old_key_is_copied_over_an_empty_key_file(api, genkeys, left):
+    for f, text in ((api.setup._wg_key_file(), left),
+                    (api.setup._legacy_wg_key_file(), OLD_KEY + "\n")):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+    assert api.setup.migrate_wireguard_key() is True
+    assert api.setup._wg_key_file().read_text().strip() == OLD_KEY
+    assert not genkeys
+
+
+def test_the_old_key_is_not_copied_over_a_key(api):
+    for f, text in ((api.setup._wg_key_file(), NEW_KEY), (api.setup._legacy_wg_key_file(), OLD_KEY)):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text + "\n")
+    assert api.setup.migrate_wireguard_key() is False
+    with pytest.raises(FileExistsError):
+        api.setup._write_private_key(api.setup._wg_key_file(), OLD_KEY)
+    assert api.setup._wg_key_file().read_text().strip() == NEW_KEY
+
+
 # ── provision / validate ────────────────────────────────────────────────────
 
 def _sse_lines(text):
