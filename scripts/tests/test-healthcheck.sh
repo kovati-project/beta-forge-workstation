@@ -83,6 +83,7 @@ STUBEOF
 # docker stub. Knobs (env):
 #   STUB_RUNNING="a b"   containers `docker inspect` reports as running
 #   STUB_PG_DOWN="a b"   `docker exec <name> pg_isready` fails for these containers
+#   STUB_RESTARTING="a b" containers in a crash loop: State.Running is true for them too
 #   STUB_UNHEALTHY="a b" running containers whose Docker healthcheck says unhealthy
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
@@ -96,7 +97,10 @@ case "$1" in
         for r in ${STUB_UNHEALTHY:-}; do [ "$r" = "$c" ] && { echo unhealthy; exit 0; }; done
         for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo healthy; exit 0; }; done ;;
     esac
-    for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo true; exit 0; }; done
+    up=true; loop=true
+    case "$*" in *State.Status*) up=running; loop=restarting ;; esac
+    for r in ${STUB_RESTARTING:-}; do [ "$r" = "$c" ] && { echo "$loop"; exit 0; }; done
+    for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo "$up"; exit 0; }; done
     echo "Error: No such object: $c" >&2; exit 1 ;;
   exec)
     if [ "$3" = pg_isready ]; then
@@ -656,6 +660,20 @@ run_hc STUB_RUNNING="${HUIHUI_RUN/ authentik-worker/}" STUB_STATUS_JSON="$HUIHUI
 rc=$?
 check "Authentik worker down: fails"                 test "$rc" -ne 0
 check "Authentik worker down: named"                 said "✗.*Authentik worker"
+check "Authentik worker down: no crash loop claimed" bash -c '! grep -q "keeps restarting" "$1"' _ "$WORK/out"
+
+echo "containers in a crash loop"
+WITH_DIFY="$HUIHUI_RUN dify-db dify-api dify-web dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox"
+run_hc STUB_RUNNING="$WITH_DIFY" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "none in a crash loop, Dify up: exit 0"        test "$rc" -eq 0
+for name in authentik-worker authentik-redis dcgm-exporter mcp-filesystem mcp-browser mcp-relay mcp-egress \
+            dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox; do
+    run_hc STUB_RUNNING="${WITH_DIFY/ $name/}" STUB_RESTARTING="$name" STUB_STATUS_JSON="$HUIHUI_JSON"
+    rc=$?
+    check "$name: fails"                             test "$rc" -ne 0
+    check "$name: says that it keeps restarting"     said "✗.*(keeps restarting, see: docker logs --tail 50 $name)"
+done
 
 echo "rembg"
 STUDIO_JSON='{"active_profile":"image-studio","switching":false,"running_services":["comfyui","rembg","vllm-pair-b"],"last_error":null}'
