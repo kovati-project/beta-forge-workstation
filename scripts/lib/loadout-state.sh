@@ -336,7 +336,7 @@ loadout_activate() {
 
 # loadout_start_service <name>: POST /api/services/<name>/start (a SERVICE_MAP
 # name, e.g. whisper-stt). The manager creates the container when there is none,
-# and refuses (409) a GPU service that is not expected by the active loadout. The answer
+# and refuses (409) a GPU service that is not in the active loadout. The answer
 # body of a refusal is printed to stderr. Returns 0 only on a 2xx answer.
 loadout_start_service() {
     local name="$1" code body_file
