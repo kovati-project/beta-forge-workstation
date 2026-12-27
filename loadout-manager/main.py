@@ -1184,6 +1184,7 @@ def list_loadouts():
             "vram_required_gb": p.get("vram_required_gb"),
             "compatible_with": p.get("compatible_with", []),
             "incompatible_with": p.get("incompatible_with", []),
+            "declared_incompatible_with": p.get("declared_incompatible_with", []),
             "accent": _profile_accent(p),
             "nvlink_pairs": _profile_nvlink_pairs(p, pairs),
             "active": name == state["active_profile"],
@@ -1382,7 +1383,7 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
         refs = custom_loadouts.referenced_by(name)
         if refs:
             raise HTTPException(409, f"'{name}' is listed in incompatible_with by {refs}; "
-                                     f"update those first, or they would become invalid and disappear")
+                                     f"remove it there first (custom-profiles.yaml), or they become invalid and disappear")
     try:
         profile, warnings = custom_loadouts.write(
             op, name, spec, builtins, secrets_api.COMPOSE_DIR,

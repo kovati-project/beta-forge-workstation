@@ -2,6 +2,7 @@
 // that fails after the user left the page is said in a notice.
 import { act, fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { loadouts } from '../../tools/mock-api/data.js';
 import { error } from '../../tools/mock-api/index.js';
 import { buttonState, renderPage, settle } from './helpers.jsx';
 import { notices } from './dialogHelpers.jsx';
@@ -128,5 +129,32 @@ describe('LoadoutEditor save still running when the page is left', () => {
     await finish();
     expect(notices()).toEqual([]);
     expect(con.unexpected()).toEqual([]);
+  });
+});
+
+// incompatible_with entries written into custom-profiles.yaml by hand: the form
+// has no field for them and must hand them back.
+describe('LoadoutEditor and hand-written incompatibilities', () => {
+  const sentOnSave = async (declared) => {
+    const listed = loadouts();
+    listed['my-coder-pair'].declared_incompatible_with = declared;
+    const { api } = await renderPage('/loadout', { overrides: { 'GET /loadouts': () => listed } });
+    await click(button('Edit'));
+    await settle(api);
+    await type('VRAM required (GiB)', '40');
+    await click(button('Save'));
+    await settle(api);
+    const [put] = api.callsTo('/loadouts/my-coder-pair', 'PUT');
+    return put.body;
+  };
+
+  it('sends them back unchanged', async () => {
+    const body = await sentOnSave(['idle', 'dual-stack']);
+    expect(body.incompatible_with).toEqual(['idle', 'dual-stack']);
+    expect(body.vram_required_gb).toBe(40);
+  });
+
+  it('sends no list when there are none, so the stored one is left alone', async () => {
+    expect(await sentOnSave([])).not.toHaveProperty('incompatible_with');
   });
 });

@@ -383,6 +383,8 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
         "exclusive_gpus": sorted(exclusive_set, key=int),
         "vram_required_gb": vram,
         "incompatible_with": incompatible,
+        # The stored list alone, without the GPU overlaps added above.
+        "declared_incompatible_with": list(spec.get("incompatible_with") or []),
         "custom": True,
     }
     if accent:
@@ -545,6 +547,12 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
         if too_deep(spec):      # before anything recurses into it
             raise LoadoutError([f"spec is {TOO_DEEP}"])
         clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}
+        # Older clients do not send this field and the editor cannot change it:
+        # left out (or null) keeps the stored list, [] empties it.
+        stored = specs.get(name)
+        if op == "update" and "incompatible_with" not in clean and isinstance(stored, dict) \
+                and stored.get("incompatible_with") is not None:
+            clean["incompatible_with"] = stored["incompatible_with"]
         others = _others(specs, catalog, {name})
         profile, warnings = normalize(name, clean, builtins, catalog, others)
         specs[name] = clean

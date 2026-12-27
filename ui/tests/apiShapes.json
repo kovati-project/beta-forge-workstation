@@ -248,6 +248,9 @@
     "value"
    ],
    "custom": "value",
+   "declared_incompatible_with": [
+    "value"
+   ],
    "description": "value",
    "exclusive_gpus": [
     "value"

@@ -132,6 +132,47 @@ def test_a_retired_builtin_in_incompatible_with_does_not_hide_the_loadout(lm):
     assert "idle" in declared and "dual-stack" not in declared
 
 
+def _hand_written(lm):
+    """A saved loadout with an incompatibility added by hand, one the GPUs do not give."""
+    lm.main.custom_loadouts.CUSTOM_PATH.write_text(
+        "loadouts:\n  mine:\n    description: x\n    services: [vllm-pair-b]\n"
+        "    vram_required_gb: 44\n    incompatible_with: [idle]\n")
+
+
+def _listed_and_stored(lm, name="mine"):
+    listed = lm.client.get("/loadouts").json()[name]
+    stored = lm.main.custom_loadouts.load_specs()[name]
+    return listed, stored.get("incompatible_with")
+
+
+def test_the_listing_tells_stored_incompatibilities_from_the_gpu_ones(lm):
+    _hand_written(lm)
+    listed, _ = _listed_and_stored(lm)
+    assert listed["declared_incompatible_with"] == ["idle"]
+    assert {"idle", "inference-4gpu"} <= set(listed["incompatible_with"])
+    assert lm.client.get("/loadouts").json()["inference-4gpu"]["declared_incompatible_with"] == []
+
+
+@pytest.mark.parametrize("sent", [{}, {"incompatible_with": None}], ids=["left-out", "null"])
+def test_an_update_without_incompatible_with_keeps_the_stored_list(lm, sent):
+    _hand_written(lm)
+    r = lm.client.put("/loadouts/mine", json={**PAIR_B_COMFY, **sent})
+    assert r.status_code == 200, r.text
+    listed, stored = _listed_and_stored(lm)
+    assert stored == ["idle"]
+    assert "idle" in listed["incompatible_with"]
+
+
+@pytest.mark.parametrize("sent", [[], ["inference-pair-a"]], ids=["emptied", "replaced"])
+def test_an_update_with_incompatible_with_replaces_the_stored_list(lm, sent):
+    _hand_written(lm)
+    r = lm.client.put("/loadouts/mine", json={**PAIR_B_COMFY, "incompatible_with": sent})
+    assert r.status_code == 200, r.text
+    listed, stored = _listed_and_stored(lm)
+    assert stored == sent and listed["declared_incompatible_with"] == sent
+    assert "idle" not in listed["incompatible_with"]
+
+
 def test_custom_loadout_activates_through_the_normal_switch(lm):
     assert _create(lm).status_code == 201
     r = lm.activate("pair-b-comfy")

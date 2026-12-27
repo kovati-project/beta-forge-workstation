@@ -984,7 +984,8 @@ _SPEC_PROPS = {
                                       "every GPU its services reserve"},
     "incompatible_with": {"type": "array", "items": {"type": "string"},
                           "description": "Optional extra loadouts it cannot run beside; GPU "
-                                         "overlaps are added automatically"},
+                                         "overlaps are added automatically. On an update, "
+                                         "leave out to keep the stored ones; [] removes them"},
     "accent": {"type": "string", "enum": ["cyan", "amber", "purple"]},
 }
 
