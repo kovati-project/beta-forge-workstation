@@ -182,8 +182,10 @@ if [ -f "$CADDY_SRC" ]; then
     # this phase and a 80/443 port clash should not abort the deploy.
     if [ -f "$CADDY_COMPOSE" ]; then
         CADDY_WAS_RUNNING=""
+        CADDY_OLD_ID=""
         if container_running caddy; then
             CADDY_WAS_RUNNING=1
+            CADDY_OLD_ID=$(docker inspect -f '{{.Id}}' caddy 2>/dev/null) || CADDY_OLD_ID=""
         fi
         # Non-fatal like the rest of this step: a running `caddy` from another
         # compose project is reported (remove_orphan explains it) and left alone,
@@ -196,14 +198,11 @@ if [ -f "$CADDY_SRC" ]; then
                 # Also when the file was already up to date: an earlier run may have copied
                 # it and stopped before Caddy took it. An unchanged config is a no-op.
                 if [ -n "$CADDY_WAS_RUNNING" ]; then
-                    # A few tries: `up` may just have recreated the container.
-                    for _try in 1 2 3; do
-                        CADDY_RELOADED=1
-                        CADDY_OUT=$(docker exec caddy caddy reload --config /etc/caddy/Caddyfile 2>&1) && break
-                        CADDY_RELOADED=0
-                        [ "$_try" -eq 3 ] || sleep 2
-                    done
-                    if [ "$CADDY_RELOADED" -eq 1 ]; then
+                    CADDY_NEW_ID=$(docker inspect -f '{{.Id}}' caddy 2>/dev/null) || CADDY_NEW_ID=""
+                    # A new container reads the file as it starts, and may not take a reload yet.
+                    if [ -n "$CADDY_OLD_ID" ] && [ -n "$CADDY_NEW_ID" ] && [ "$CADDY_OLD_ID" != "$CADDY_NEW_ID" ]; then
+                        echo "✓ Caddy was recreated: it reads the Caddyfile as it starts, no reload needed"
+                    elif CADDY_OUT=$(docker exec caddy caddy reload --config /etc/caddy/Caddyfile 2>&1); then
                         echo "✓ Caddy configuration reloaded"
                     else
                         show_output "$CADDY_OUT"

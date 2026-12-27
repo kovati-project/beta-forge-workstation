@@ -3,41 +3,69 @@
 # port sshd listens on, whether a ufw rule lets it in, and whether sshd takes
 # passwords. Read-only.
 
-# _sshd_walk <file> <keywords> <in a Match block: 0|1> <depth>: what the config says
-# about the keywords (lower case, space around each), in the order sshd reads it,
-# Include in place: "global <value>", "match <value>" or "unreadable".
+# _sshd_walk <file> <keywords> <context> <depth>: what the config says about the
+# keywords (lower case, space around each), in the order sshd reads it, Include in
+# place. The context is global, all (after "Match all") or match (any other Match
+# block). Prints "<context> <yes|no>", and "unclear" for every file or line it
+# cannot read for certain.
 _sshd_walk() {
     local LC_ALL=C   # sshd reads the files of an Include in byte order
-    local file=$1 keys=$2 outer=$3 depth=$4 match=$3 text line key rest word path f
-    local quotes=$'["\'\r]'
+    local file=$1 keys=$2 outer=$3 depth=$4 context=$3
+    local text line key word dir files f i
+    local setting=$'^([A-Za-z0-9]+)([ \t]*=[ \t]*|[ \t]+)(.*)$'
     local -a words
     # 16 is sshd's own limit. Some drop-in files are readable by root only.
     if (( depth > 16 )) \
         || ! text=$(cat -- "$file" 2>/dev/null || sudo -n cat -- "$file" 2>/dev/null); then
-        echo unreadable
+        echo unclear
         return 0
     fi
     while IFS= read -r line; do
-        [[ $line =~ ^[[:space:]]*([A-Za-z0-9]+)([[:space:]]*=[[:space:]]*|[[:space:]]+)(.*)$ ]] || continue
+        while [[ $line == *[$' \t\r\f'] ]]; do line=${line%?}; done
+        while [[ $line == [$' \t\r']* ]]; do line=${line#?}; done
+        [[ -n $line && $line != '#'* ]] || continue
+        # A keyword, blanks or one "=", the rest. sshd takes more (a quoted keyword,
+        # a leading "="): not understood here, so not for certain.
+        if [[ ! $line =~ $setting ]]; then echo unclear; continue; fi
         key=${BASH_REMATCH[1],,}
-        rest=${BASH_REMATCH[3]//$quotes/}
-        read -r -a words <<<"${rest%%#*}"
+        IFS=$' \t' read -r -a words <<<"${BASH_REMATCH[3]}"
+        # a "#" starts a comment only at the start of a word
+        i=0
+        while (( i < ${#words[@]} )) && [[ ${words[i]} != '#'* ]]; do
+            word=${words[i]}
+            if [[ $word =~ ^\"(.*)\"$ || $word =~ ^\'(.*)\'$ ]]; then words[i]=${BASH_REMATCH[1]}; fi
+            i=$(( i + 1 ))
+        done
+        words=(${words[@]+"${words[@]:0:i}"})
+        word=${words[0]:-}
         if [[ $key == match ]]; then
-            # "Match all" ends the block; an included file cannot leave its includer's
-            word=${words[0]:-}
-            if [[ ${word,,} == all ]]; then match=$outer; else match=1; fi
+            # only a bare "all" is every connection; anything else may be some of them
+            if (( ${#words[@]} == 1 )) && [[ ${word,,} == all ]]; then context=all; else context=match; fi
         elif [[ $key == include ]]; then
+            (( ${#words[@]} )) || echo unclear
             for word in ${words[@]+"${words[@]}"}; do
+                # quotes, escapes, spaces, "~" and "[...]" are not followed
+                if [[ ! $word =~ ^[A-Za-z0-9_./*?#@%+=:,-]+$ ]]; then echo unclear; continue; fi
                 [[ $word == /* ]] || word=$(dirname "${SSHD_CONFIG:-/etc/ssh/sshd_config}")/$word
-                path=${word%/*}
-                if [[ -d $path && ! ( -r $path && -x $path ) ]]; then echo unreadable; continue; fi
+                # A pattern finds nothing in a folder this user cannot look into,
+                # just as in one that is not there: see which it is.
+                dir=${word%/*}
+                if [[ $dir == *[*?]* ]]; then echo unclear; continue; fi
+                while [[ -n $dir && ! -d $dir && ! -L $dir ]]; do dir=${dir%/*}; done
+                dir=${dir:-/}
+                if [[ ! -d $dir || ! -r $dir || ! -x $dir ]]; then echo unclear; continue; fi
+                files=$(compgen -G "$word" | LC_ALL=C sort)
+                if [[ -z $files && -L $word ]]; then echo unclear; fi
                 while IFS= read -r f; do
-                    _sshd_walk "$f" "$keys" "$match" $(( depth + 1 ))
-                done < <(compgen -G "$word" | LC_ALL=C sort)
+                    [[ -z $f ]] || _sshd_walk "$f" "$keys" "$context" $(( depth + 1 ))
+                done <<<"$files"
             done
         elif [[ $keys == *" $key "* ]]; then
-            word=${words[0]:-}
-            if (( match )); then echo "match ${word,,}"; else echo "global ${word,,}"; fi
+            if (( ${#words[@]} == 1 )) && [[ ${word,,} =~ ^(yes|no)$ ]]; then
+                echo "$context ${word,,}"
+            else
+                echo unclear
+            fi
         fi
     done <<<"$text"
 }
@@ -47,31 +75,42 @@ _sshd_walk() {
 #   no       off for every connection
 #   yes      on
 #   match    off, but a Match block turns it on again
-#   unknown  cannot tell: a file that may say something could not be read
-# The global value is the one `sshd -T` gives (needs root), else the first one in
-# the files, else "yes". `sshd -T` does not show Match blocks, so those always come
-# from the files.
+#   unknown  cannot tell for certain
+# A wrong "no" is the worst answer, so it takes all of these: the first global value
+# in the files is "no", every file and line was read and understood, no Match block
+# says otherwise, and `sshd -T` (needs root), where it runs, says "no" too.
+# A value under "Match all" overrides the global one, and `sshd -T` shows it but no
+# other Match block. Either turns the answer to "yes"; where one says "no" against
+# the global value, the answer is "unknown".
 sshd_login_state() {
-    local keys=" ${*,,} " effective found scope value global="" in_match=0 unread=0
+    local keys=" ${*,,} " effective found context value
+    local global="" all="" in_match=0 unclear=0
     effective=$(sudo -n sshd -T 2>/dev/null | awk -v k="${1,,}" '$1 == k { print $2 }') || true
-    found=$(_sshd_walk "${SSHD_CONFIG:-/etc/ssh/sshd_config}" "$keys" 0 0)
-    while read -r scope value; do
-        case $scope in
-            global)     # the first one wins; one in an unread file would come before
-                        if [[ -z $global ]]; then
-                            if (( unread )); then global=unknown; else global=$value; fi
-                        fi ;;
-            match)      [[ $value == no ]] || in_match=1 ;;
-            unreadable) unread=1 ;;
+    found=$(_sshd_walk "${SSHD_CONFIG:-/etc/ssh/sshd_config}" "$keys" global 0)
+    while read -r context value; do
+        case $context in
+            global) # the first one wins; one in an unread part would come before
+                    if [[ -z $global ]]; then
+                        if (( unclear )); then global=unknown; else global=$value; fi
+                    fi ;;
+            all)    all=${all:-$value}
+                    [[ $value == no ]] || in_match=1 ;;
+            match)  [[ $value == no ]] || in_match=1 ;;
+            unclear) unclear=1 ;;
         esac
     done <<<"$found"
-    [[ -z $effective ]] || global=$effective
     if [[ -z $global ]]; then
-        if (( unread )); then global=unknown; else global=yes; fi
+        if (( unclear )); then global=unknown; else global=yes; fi   # sshd's default
     fi
+    for value in "$all" "$effective"; do
+        case $value in
+            yes) global=yes ;;
+            no)  [[ $global == no ]] || global=unknown ;;
+        esac
+    done
     case $global in
         no)  if (( in_match )); then echo match
-             elif (( unread )); then echo unknown
+             elif (( unclear )); then echo unknown
              else echo no; fi ;;
         yes) echo yes ;;
         *)   echo unknown ;;
@@ -87,7 +126,8 @@ sshd_login_state() {
 sshd_password_login() {
     local password keyboard
     password=$(sshd_login_state PasswordAuthentication)
-    keyboard=$(sshd_login_state KbdInteractiveAuthentication ChallengeResponseAuthentication)
+    # sshd's two older names for it still work
+    keyboard=$(sshd_login_state KbdInteractiveAuthentication ChallengeResponseAuthentication SkeyAuthentication)
     case "$password $keyboard" in
         "yes "*)     echo "on PasswordAuthentication" ;;
         *" yes")     echo "on KbdInteractiveAuthentication" ;;

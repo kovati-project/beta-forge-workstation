@@ -236,7 +236,7 @@ case $SSH_LOGIN in
     off)   check_pass "SSH key-only authentication enabled" ;;
     on)    check_warn "SSH password login is allowed by $SSH_SETTING (consider disabling)" ;;
     match) check_warn "SSH password login is allowed for some connections: a Match block turns $SSH_SETTING on" ;;
-    *)     check_warn "SSH password login not checked: sshd's settings could not all be read (run 'sudo -v' first)" ;;
+    *)     check_warn "SSH password login not checked: cannot tell for certain from sshd's settings (run 'sudo -v' first, or read sshd_config and its Include files)" ;;
 esac
 
 # 3. SSH port restricted: a rule for the port sshd uses (#455)

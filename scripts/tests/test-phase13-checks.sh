@@ -58,8 +58,9 @@ chmod 600 "$REPO/docker/.env"
 
 # ── stubs ─────────────────────────────────────────────────────────────────────
 # docker. STUB_PS: running containers. STUB_INVALID=1: `caddy validate` fails.
-# STUB_RELOAD_FAILS=n: the first n `caddy reload` fail. STUB_BAD_COMPOSE: compose
+# STUB_RELOAD_FAILS=1: `caddy reload` fails. STUB_BAD_COMPOSE: compose
 # files that do not render. Everything compose prints holds a fake secret.
+# STUB_RECREATE=1: `up` of compose.caddy.yml replaces the caddy container.
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$LOG"
@@ -70,20 +71,23 @@ case "$1" in
         echo "Error: adapting config: /etc/caddy/Caddyfile:7: unrecognized directive: bogus" >&2
         exit 1 ;;
     exec)
-        [[ "$*" == "exec caddy caddy reload"* ]] || exit 0
-        (( $(grep -c '^docker exec caddy caddy reload' "$LOG") > ${STUB_RELOAD_FAILS:-0} )) && exit 0
+        [[ "$*" == "exec caddy caddy reload"* && -n "${STUB_RELOAD_FAILS:-}" ]] || exit 0
         echo "Error: sending configuration to instance: listen tcp :443: address already in use" >&2
         exit 1 ;;
     ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
     version) echo 29.10.2 ;;
     inspect)
         case "$*" in
+            *'{{.Id}}'*) if grep -q '^docker recreated' "$LOG"; then echo new-id; else echo old-id; fi ;;
             *State.Restarting*) echo "healthy true false t0" ;;
             *) exit 1 ;;     # no container of another project
         esac ;;
     compose)
         file=""; prev=""
         for a in "$@"; do [[ "$prev" == -f ]] && file=$a; prev=$a; done
+        if [[ -n "${STUB_RECREATE:-}" && "$file" == *compose.caddy.yml && " $* " == *" up "* ]]; then
+            echo "docker recreated caddy" >> "$LOG"
+        fi
         case " $* " in
             *" config --services "*)
                 awk '/^services:/ {s=1; next} /^[a-z]/ {s=0}
@@ -154,20 +158,20 @@ check "Caddy was not running: no reload"           log_lacks "$RELOAD"
 
 echo "deploy: a failed reload, then a second run"
 echo "# changed" >> "$SRC"
-run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_RELOAD_FAILS=9 DEPLOY_WARNINGS_FILE="$WORK/warnings"
+run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_RELOAD_FAILS=1 DEPLOY_WARNINGS_FILE="$WORK/warnings"
 check "the phase still succeeds"                   rc_is 0
 check "the failed reload is noted"                 grep -q "Caddy reload failed" "$WORK/warnings"
 check "Caddy's reason is shown"                    says 'listen tcp :443: address already in use'
-check "...after a few tries, not for ever"         test "$(grep -c "$RELOAD" "$LOG")" -eq 3
 run deploy-phase13.sh STUB_PS="$AUTH caddy"
 check "second run: the file is already up to date" says 'already up to date'
 check "...and Caddy is reloaded all the same"      log_has "$RELOAD"
 check "...and says so"                             says 'Caddy configuration reloaded'
 
-echo "deploy: a reload that works on the second try"
-run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_RELOAD_FAILS=1
-check "counts as reloaded"                         says 'Caddy configuration reloaded'
-check "...without a warning"                       lacks 'Caddy reload failed'
+echo "deploy: up recreates Caddy"
+run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_RECREATE=1 STUB_RELOAD_FAILS=1
+check "the new container is not asked to reload"   log_lacks "$RELOAD"
+check "...so there is no false warning"            lacks 'Caddy reload failed'
+check "...and it says why"                         says 'Caddy was recreated'
 
 echo "deploy: a Caddyfile that does not validate"
 cp "$DEPLOYED" "$WORK/deployed.kept"
@@ -268,13 +272,44 @@ cfg "$NO\nMatch User someone\n  PasswordAuthentication yes"
 login "a Match block turns it on again" "$MATCH"
 cfg "$NOKBD\nMatch User someone\n  PasswordAuthentication no"
 login "off in a Match block only: still the default" "$ON"
-cfg "Match User someone\n  X11Forwarding no\nMatch all\n$NO"
-login "Match all ends the block" off
+# a value under "Match all" overrides the global one
+cfg "$NO\nMatch all\n  PasswordAuthentication yes"
+login "global no, then Match all yes: on" "$ON"
+cfg "$NOKBD\nPasswordAuthentication no\nMatch all # every one\n  PasswordAuthentication yes"
+login "...also with a comment behind it" "$ON"
+cfg "$INC\n$NO" 50-a.conf "Match all\nPasswordAuthentication yes"
+login "...also from an included file" "$ON"
+cfg "PasswordAuthentication yes\n$NOKBD\nMatch all\n  PasswordAuthentication no"
+login "global yes, then Match all no: not trusted as off" unknown
+cfg "Match all\n$NO";                    login "only under Match all: not trusted as off" unknown
+cfg "$NO\nMatch all\n  X11Forwarding no\n  PasswordAuthentication no"
+login "Match all repeating no" off
 cfg "$INC\n$NO" 50-a.conf "Match User someone\n  X11Forwarding no"
 login "a Match block ends with its included file" off
 cfg "$NO\nMatch User someone\n  Include $SSH/extra.conf"
 echo "PasswordAuthentication yes" > "$SSH/extra.conf"
 login "a file included inside a Match block" "$MATCH"
+cfg "$NO\nSkeyAuthentication yes";       login "the second name after a no: first wins" off
+cfg "PasswordAuthentication no\nSkeyAuthentication no"
+login "sshd's oldest name for keyboard-interactive" off
+
+# lines this cannot read for certain are never an "off"
+for line in '"PasswordAuthentication" yes' '=PasswordAuthentication yes' 'Password"Authentication" yes' \
+    'PasswordAuthentication yes no' 'PasswordAuthentication maybe' 'PasswordAuthentication' \
+    'PasswordAuthentication y"es"' 'PasswordAuthentication no#x' '\fPasswordAuthentication yes' \
+    'Include "/a b/c.conf"' 'Include ~/x.conf' 'Include /etc/ssh/[x].conf' 'Include /nowhere*/x.conf'; do
+    cfg "$line\n$NO";                    login "before the global no: $line" unknown
+    cfg "$NO\n$line";                    login "after it: $line" unknown
+done
+
+# comments: a "#" starts one at the start of a word only
+echo "PasswordAuthentication yes" > "$WORK/yes.conf"
+cfg "$NO"; echo "Include $SSH/none.conf # $WORK/yes.conf" >> "$SSH/sshd_config"
+login "a commented-out Include path is not followed" off
+cfg "x"; printf 'Include %s\n%b\n' "$SSH/a#b.conf" "$NO" > "$SSH/sshd_config"
+echo "PasswordAuthentication yes" > "$SSH/a#b.conf"
+login "a # inside an Include path is part of it" "$ON"
+rm -f "$SSH/a#b.conf"
 cfg "  passwordauthentication=\"no\" # why\r\n\tKBDINTERACTIVEAUTHENTICATION   No"
 login "case, =, quotes, comments and CRLF" off
 cfg "#PasswordAuthentication no\n$NOKBD"; login "a commented-out line does not count" "$ON"
@@ -282,8 +317,9 @@ rm -f "$SSH/sshd_config";                login "no config to read: cannot tell" 
 
 T_OFF='passwordauthentication no\nkbdinteractiveauthentication no\n'
 cfg "PasswordAuthentication yes"
-login "sshd -T is believed for the global value" off STUB_SSHD_T="$T_OFF"
+login "sshd -T says off, the files say yes: not certain" unknown STUB_SSHD_T="$T_OFF"
 cfg "$NO"
+login "both say off" off STUB_SSHD_T="$T_OFF"
 login "...also when it says yes" "$ON" STUB_SSHD_T='passwordauthentication yes\nkbdinteractiveauthentication no\n'
 cfg "$NO\nMatch Address 192.0.2.0/24\n  PasswordAuthentication yes"
 login "...but Match blocks come from the files" "$MATCH" STUB_SSHD_T="$T_OFF"
@@ -300,6 +336,20 @@ if [[ $EUID -ne 0 ]]; then
     cfg "PasswordAuthentication yes\n$INC" 50-a.conf x
     chmod 000 "$SSH/sshd_config.d/50-a.conf"
     login "a yes before the unreadable file stands"     "$ON" STUB_NO_SUDO=1
+    cfg "$NO\n$INC" 50-a.conf x
+    chmod 000 "$SSH/sshd_config.d/50-a.conf"
+    login "a global no, then an unreadable file: cannot tell" unknown STUB_NO_SUDO=1
+    # a folder that cannot be looked into shows no files, like an empty one
+    mkdir -p "$SSH/locked/sub"
+    echo "Match all" > "$SSH/locked/sub/a.conf"
+    ln -sfn "$SSH/locked/sub" "$SSH/link"
+    chmod 000 "$SSH/locked"
+    for inc in "$SSH/locked/*.conf" "$SSH/locked/sub/*.conf" "$SSH/link/*.conf" "$SSH/locked/sub/a.conf"; do
+        cfg "$NO\nInclude $inc"
+        login "below a closed folder, after the no: ${inc#"$SSH"/}" unknown STUB_NO_SUDO=1
+    done
+    chmod 700 "$SSH/locked"
+    rm -rf "$SSH/locked" "$SSH/link"
 fi
 
 for s in $CHECKS; do
