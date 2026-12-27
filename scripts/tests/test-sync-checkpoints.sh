@@ -612,13 +612,30 @@ if [ "$(id -u)" -ne 0 ]; then
     done
 fi
 
-echo "a source that is a link to a missing folder"
+echo "a link to a missing folder"
+for link in checkpoints/unsloth checkpoints; do
+    three_old
+    rm -rf "${DATA:?}/$link"
+    ln -s "$WORK/not-mounted" "$DATA/$link"
+    run -- --keep 1
+    check "$link: exits 1" [ "$RC" -eq 1 ]
+    check "$link: says so" says "$DATA/$link is a link to a folder that is not there"
+    check "$link: removes nothing" no_rm
+done
 three_old
 rm -rf "$DATA/checkpoints/unsloth"
-ln -s "$WORK/not-mounted" "$DATA/checkpoints/unsloth"
+mv "$DATA/checkpoints" "$DATA/other-disk"
+ln -s other-disk "$DATA/checkpoints"
+run -- --keep 1
+check "a missing source below a good link: exits 0" [ "$RC" -eq 0 ]
+
+echo "a source that is a file"
+three_old
+rm -rf "$DATA/checkpoints/unsloth"
+echo x > "$DATA/checkpoints/unsloth"
 run -- --keep 1
 check "exits 1" [ "$RC" -eq 1 ]
-check "says so" says "is a link to a folder that is not there"
+check "says so" says "unsloth is not a folder"
 check "removes nothing" no_rm
 
 echo "sources with nothing to upload"

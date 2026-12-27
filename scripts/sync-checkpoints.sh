@@ -222,7 +222,8 @@ print(len(files), sum(size for size, _ in files.values()), len(links),
 PY
 
 # absent.py DIR: fails, with the reason, unless DIR is really not there. [ -d ] is false
-# too for a folder below one this user may not enter, and for a link to nowhere.
+# too for a folder below one this user may not enter, and when it or a folder above it
+# is a link to nowhere (a disk that is not mounted).
 read -r -d '' ABSENT_PY <<'PY' || true
 import os, sys
 
@@ -230,8 +231,11 @@ try:
     os.stat(sys.argv[1])
     sys.exit("%s is not a folder" % sys.argv[1])
 except FileNotFoundError:
-    if os.path.islink(sys.argv[1]):
-        sys.exit("%s is a link to a folder that is not there" % sys.argv[1])
+    path = sys.argv[1]
+    while path != os.path.dirname(path):
+        if os.path.islink(path) and not os.path.exists(path):
+            sys.exit("%s is a link to a folder that is not there" % path)
+        path = os.path.dirname(path)
 except OSError as e:
     sys.exit("%s: %s" % (sys.argv[1], e.strerror))
 PY

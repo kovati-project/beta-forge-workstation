@@ -2,8 +2,8 @@
   training is writing there) no longer stops the others. The run names it at the
   end, exits 1 and deletes nothing. A file rewritten during the upload now fails
   its source too, even when its size stays the same: that copy used to count as
-  good. A source folder that cannot be read, or is a link to a missing one, fails
-  too, instead of being skipped as if it were empty.
+  good. A source folder that cannot be read, or lies behind a link to a missing one
+  (a disk that is not mounted), fails too, instead of being skipped as if it were empty.
 - `sync-checkpoints.sh` refuses any word it does not know (exit 2) before
   uploading or deleting anything. It used to take `dry-run`, without the dashes,
   as a profile name and run for real. The profile name, which was ignored, is no
