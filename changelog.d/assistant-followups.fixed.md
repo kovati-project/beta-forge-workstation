@@ -15,4 +15,4 @@
 - After a send that failed, the loadout assistant joins your messages into one
   turn, so a provider that needs the roles to alternate accepts the next one.
 - When the model server fails after the assistant has already created or changed
-  a loadout, the error now says which.
+  a loadout, the error now says which, and the Loadouts page shows it.

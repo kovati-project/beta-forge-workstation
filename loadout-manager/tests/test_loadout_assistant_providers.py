@@ -1363,3 +1363,17 @@ def test_the_aws_error_text_stays_out_of_the_answer(lm, http, monkeypatch, tmp_p
     for text in (chat.text, test.text):
         assert "CredentialRetrievalError" in text and "printed-by-the-helper" not in text
     assert "custom-process" in caplog.text          # the reason is for the log
+
+
+def test_the_logged_aws_reason_is_scrubbed(lm, http, monkeypatch, tmp_path, caplog):
+    """A credential helper can print an assignment; the log line is redacted too."""
+    import boto3
+
+    class Session:
+        def get_credentials(self):
+            raise RuntimeError("helper failed: AWS_SECRET_ACCESS_KEY=printed-by-the-helper-42")
+
+    monkeypatch.setattr(boto3, "Session", Session)
+    _aws_config(lm, monkeypatch, tmp_path)
+    assert _chat(lm).status_code == 502
+    assert "helper failed" in caplog.text and "printed-by-the-helper" not in caplog.text

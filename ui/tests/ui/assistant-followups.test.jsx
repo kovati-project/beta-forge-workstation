@@ -3,7 +3,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { pageText, buttonState, renderPage, settle } from './helpers.jsx';
-import { createMockApi, reply } from '../../tools/mock-api/index.js';
+import { createMockApi, error, reply } from '../../tools/mock-api/index.js';
 import { MAX_MESSAGE_CHARS } from '../../src/utils/loadoutAPI';
 
 const click = async (api, el) => {
@@ -258,5 +258,20 @@ describe('Assistant: the focus of a proposal', () => {
     box.focus();
     await click(view.api, view.button('Dismiss'));
     expect(document.activeElement).toBe(box);
+  });
+});
+
+describe('Assistant: a send that failed', () => {
+  it('reads the loadouts again: an earlier step may have created one', async () => {
+    const api = createMockApi({ overrides: {
+      'POST /api/assistant/chat': () => error(502, 'HTTP 500. Already done before that: created loadout "foo".'),
+    } });
+    const view = await renderPage('/loadout', { api });
+    const reads = () => api.callsTo('/loadouts', 'GET').length;
+    const before = reads();
+    await change(api, panel(view).getByLabelText('Message to the loadout assistant'), 'make foo');
+    await click(api, panel(view).getByRole('button', { name: 'Send' }));
+    expect(panel(view).getByText(/created loadout "foo"/)).toBeTruthy();
+    expect(reads()).toBeGreaterThan(before);
   });
 });

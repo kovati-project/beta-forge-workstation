@@ -193,6 +193,7 @@ export function LoadoutAssistant({ onChanged }) {
     } catch (e) {
       setError(e.message);
       // it may have used its tools before the answer failed
+      onChanged?.();
       notifyIfGone(`The loadout assistant did not answer: ${asSentence(e.message)} It may already have changed a loadout.`,
         { kind: 'error' });
     } finally {
