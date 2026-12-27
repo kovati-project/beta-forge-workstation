@@ -92,8 +92,9 @@ def _data_dir() -> Tuple[str, Optional[OSError]]:
     return DATA_PROBE_PATHS[-1], None
 
 
-def _read_disk() -> Optional[Dict]:
+def read_disk() -> Optional[Dict]:
     """Capacity of the data disk, None if it cannot be read (the log says why).
+    Operations, the Monitor page and the setup wizard all report this one.
     Uses statvfs directly, not a `df` subprocess, so it cannot block or hang the
     event loop."""
     data_dir, error = _data_dir()
@@ -128,7 +129,7 @@ async def system_health():
     0.
     """
     uptime_sec, disk = await asyncio.gather(
-        asyncio.to_thread(_read_uptime), asyncio.to_thread(_read_disk))
+        asyncio.to_thread(_read_uptime), asyncio.to_thread(read_disk))
 
     reasons: List[str] = []
     unknown: List[str] = []
@@ -432,7 +433,7 @@ async def run_diagnostics():
         if error:
             raise error
         usage = shutil.disk_usage(data_dir)
-        used = usage.total - usage.free   # as in _read_disk
+        used = usage.total - usage.free   # as in read_disk
         pct = used / usage.total * 100 if usage.total else 0
         checks.append(_check("Storage Capacity", "pass" if pct < 90 else "fail",
                              f"{used / 1e12:.2f} TB used / {usage.total / 1e12:.2f} TB total "

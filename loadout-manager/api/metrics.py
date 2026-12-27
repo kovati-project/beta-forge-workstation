@@ -13,11 +13,10 @@ try:
     from config import PROMETHEUS_URL
 except ImportError:
     from ..config import PROMETHEUS_URL
-from . import runtime
+from . import operations, runtime
 from .env_number import env_number
 from .errors import unavailable
 from .gpu import cached_gpu_telemetry
-from .log_limit import warn_occasionally
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -137,7 +136,8 @@ async def get_system_metrics() -> Dict:
     Units: `ram_used_gb`, `ram_total_gb` and `vram_used_gb` are GiB (bytes /
     1024**3) and `storage_used_tb` is TiB (bytes / 1024**4), despite the `_gb`
     and `_tb` in their names, which are kept because the UI and API clients read
-    them. Label them GiB and TiB when showing them.
+    them. Label them GiB and TiB when showing them. The storage figures are the
+    data disk's, null when it cannot be read.
 
     `cpu_load_pct` and `cpu_cores` are one reading shared by all clients, at most
     1 s old: the load since the reading before it, or over a 0.2 s sample when
@@ -145,17 +145,9 @@ async def get_system_metrics() -> Dict:
     """
     vm = psutil.virtual_memory()
 
-    # Storage: prefer /data (mounted data volume), fall back to root
-    try:
-        disk = psutil.disk_usage("/data")
-    except Exception as e:
-        if not isinstance(e, FileNotFoundError):    # no /data is expected outside the box
-            warn_occasionally(logger, "Cannot read the usage of /data (%s); the storage figures "
-                              "are those of the root filesystem", type(e).__name__)
-        disk = psutil.disk_usage("/")
-    # Not disk.percent (df's figure): root's reserved blocks count as used here, as
-    # in the history chart and the FilesystemCritical alert
-    disk_pct = (disk.total - disk.free) / disk.total * 100 if disk.total else 0.0
+    # The data disk as Operations reads it: /data itself is this container's own
+    # filesystem, only folders below it are mounted from the host
+    disk = await asyncio.to_thread(operations.read_disk)
 
     vram_used_gb = await asyncio.to_thread(_nvml_gpu_vram_used_gb)
 
@@ -170,8 +162,8 @@ async def get_system_metrics() -> Dict:
         "ram_used_gb":     round(vm.used  / 1024 ** 3, 1),   # GiB
         "ram_total_gb":    round(vm.total / 1024 ** 3, 1),   # GiB
         "vram_used_gb":    vram_used_gb,  # GiB; None when NVML telemetry unavailable
-        "storage_used_tb": round(disk.used  / 1024 ** 4, 2),  # TiB
-        "storage_used_pct": round(disk_pct, 1),
+        "storage_used_tb": round(disk["used"] / 1024 ** 4, 2) if disk else None,  # TiB
+        "storage_used_pct": round(disk["used"] / disk["total"] * 100, 1) if disk else None,
     }
 
 

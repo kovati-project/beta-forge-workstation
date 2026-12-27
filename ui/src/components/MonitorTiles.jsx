@@ -64,7 +64,7 @@ function systemTile(system) {
     <Tile key="sys" title="Host">
       <div className="mt-big">{system.cpu_load_pct ?? '—'}% CPU</div>
       <div className="mt-sub">
-        RAM {system.ram_used_gb} / {system.ram_total_gb} GiB · disk {system.storage_used_pct}%
+        RAM {system.ram_used_gb} / {system.ram_total_gb} GiB · disk {system.storage_used_pct ?? '—'}%
       </div>
     </Tile>
   );

@@ -207,16 +207,17 @@ def _get_partitions(errors: Optional[Dict[str, str]] = None) -> List[Dict]:
     if not _have_psutil:
         try:
             stat = shutil.disk_usage(DATA_DIR)
+            used = stat.total - stat.free   # as below
             return [{
                 "device": "unknown",
                 "mountpoint": str(DATA_DIR),
                 "fstype": "unknown",
                 "total": stat.total,
-                "used": stat.used,
+                "used": used,
                 "free": stat.free,
-                "percent": round(stat.used / stat.total * 100, 1) if stat.total else 0,
+                "percent": round(used / stat.total * 100, 1) if stat.total else 0,
                 "total_human": _fmt(stat.total),
-                "used_human": _fmt(stat.used),
+                "used_human": _fmt(used),
                 "free_human": _fmt(stat.free),
             }]
         except OSError:
@@ -235,16 +236,19 @@ def _get_partitions(errors: Optional[Dict[str, str]] = None) -> List[Dict]:
         try:
             usage = psutil.disk_usage(part.mountpoint)
             seen.add(part.device)
+            # root's reserved blocks count as used, as in the FilesystemCritical
+            # alert (usage.used and usage.percent are df's figures)
+            used = usage.total - usage.free
             result.append({
                 "device": part.device,
                 "mountpoint": part.mountpoint,
                 "fstype": part.fstype,
                 "total": usage.total,
-                "used": usage.used,
+                "used": used,
                 "free": usage.free,
-                "percent": round(usage.percent, 1),
+                "percent": round(used / usage.total * 100, 1) if usage.total else 0,
                 "total_human": _fmt(usage.total),
-                "used_human": _fmt(usage.used),
+                "used_human": _fmt(used),
                 "free_human": _fmt(usage.free),
             })
         except OSError:

@@ -5,6 +5,7 @@ the figures GiB and TiB. These tests pin the divisors, so a change to decimal
 units (/ 1e9, / 1e12) fails here and the labels can be changed with it.
 """
 
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -18,9 +19,8 @@ def system(lm, monkeypatch):
     from api import metrics
     monkeypatch.setattr(metrics.psutil, "virtual_memory",
                         lambda: SimpleNamespace(used=GIB, total=512 * GIB))
-    monkeypatch.setattr(metrics.psutil, "disk_usage",
-                        lambda path: SimpleNamespace(total=8 * TIB, used=TIB, free=7 * TIB,
-                                                     percent=12.5))
+    monkeypatch.setattr(shutil, "disk_usage",
+                        lambda path: SimpleNamespace(total=8 * TIB, used=TIB, free=7 * TIB))
 
     def get():
         r = lm.client.get("/api/metrics/system")
@@ -42,11 +42,24 @@ def test_storage_is_tib(system):
 
 
 def test_storage_percent_counts_reserved_blocks_as_used(system, monkeypatch):
-    from api import metrics
     # as ext4 reports it: 85 used, 5 of the other 15 reserved for root
-    monkeypatch.setattr(metrics.psutil, "disk_usage",
+    monkeypatch.setattr(shutil, "disk_usage",
                         lambda path: SimpleNamespace(total=100 * TIB, used=85 * TIB,
-                                                     free=10 * TIB, percent=89.5))
+                                                     free=10 * TIB))
     body = system()
     assert body["storage_used_pct"] == 90.0
-    assert body["storage_used_tb"] == 85.0
+    assert body["storage_used_tb"] == 90.0
+
+
+def test_storage_is_the_data_disk_not_the_containers_own(system, monkeypatch, tmp_path):
+    from api import operations
+    models = tmp_path / "models"        # stands for /data/models, mounted from the host
+    models.mkdir()
+    monkeypatch.setattr(operations, "DATA_PROBE_PATHS", (str(models), str(tmp_path)))
+
+    def disk_usage(path):
+        used = 6 if str(path) == str(models) else 1
+        return SimpleNamespace(total=8 * TIB, used=used * TIB, free=(8 - used) * TIB)
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    body = system()
+    assert (body["storage_used_tb"], body["storage_used_pct"]) == (6.0, 75.0)

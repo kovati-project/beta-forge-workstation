@@ -99,7 +99,7 @@ export default function Step1Hardware({ onComplete, onData, hardware: stored }) 
 
         <div className="hw-section">
           <h3>Storage</h3>
-          <p>{hardware.storage.total_gb} GiB total · {hardware.storage.free_gb} GiB free</p>
+          <p>{hardware.storage.total_gb ?? '—'} GiB total · {hardware.storage.free_gb ?? '—'} GiB free</p>
         </div>
       </div>
 
