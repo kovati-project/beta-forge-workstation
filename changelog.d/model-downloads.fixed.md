@@ -18,6 +18,7 @@
   within about ten seconds, or at once when you switch back to it. It never did.
 - Models: **Download for vLLM** under Browse Hugging Face also goes into a folder that has the
   suggested name in other upper and lower case, and both it and the repo form look again as the
-  download starts, so a model is not downloaded a second time beside its folder. A registered
+  download starts, so a model is not downloaded a second time beside its folder. When the
+  list of models cannot be read, the suggested name is used. A registered
   (linked) model is not suggested as a folder to download into. A name typed by hand is used as
   typed.
