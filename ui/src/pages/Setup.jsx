@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageHeader } from '../components/PageHeader';
 import { EnvWriteBanner } from '../components/EnvWriteBanner';
+import { StateNotSavedBanner } from '../components/StateNotSavedBanner';
 import { Btn } from '../components/Btn';
 import SetupWizard from '../components/setup/SetupWizard';
 import { setupAPI } from '../utils/setupAPI';
@@ -82,6 +83,7 @@ export function Setup() {
     <>
       <PageHeader title={SETUP_TITLE} hidden />
       <EnvWriteBanner />
+      <StateNotSavedBanner />
       {content}
     </>
   );

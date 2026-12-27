@@ -1,0 +1,10 @@
+/* On top of .warning-banner (tokens.css). */
+.state-not-saved-banner {
+  margin-bottom: 12px;
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.state-not-saved-banner p {
+  margin: 4px 0 0;
+}
