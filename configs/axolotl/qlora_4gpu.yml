@@ -42,7 +42,8 @@ datasets:
     data_files:
       - train.jsonl
 
-dataset_prepared_path: /workspace/datasets/.cache
+# No dataset_prepared_path: data kept there is reused by settings, not by content, so
+# compose.training.yml switches it off for every config.
 val_set_size: 0.02
 
 output_dir: /workspace/outputs/qlora-run-001

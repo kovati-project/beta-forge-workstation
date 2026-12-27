@@ -48,9 +48,6 @@ datasets:
     data_files:
       - train.jsonl
 
-# Not on a mounted folder: axolotl reuses prepared data by file name and settings, not by
-# content, so a later run with the same settings would train on this made-up data.
-dataset_prepared_path: /tmp/prepared
 # No evaluation: with sample_packing a 2% split of a small dataset is too small, and
 # axolotl then stops with an error.
 val_set_size: 0

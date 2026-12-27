@@ -202,6 +202,8 @@ Update:
 
 Activating `training-lora-text` starts the `axolotl` container, which trains at once with the file in `configs/axolotl/` named by `AXOLOTL_CONFIG` (default `qlora_4gpu.yml`). Set `AXOLOTL_CONFIG=my_run.yml` in `docker/.env` (or in the UI settings) first.
 
+Every start reads the dataset files and prepares them anew, so a replaced `train.jsonl` is used; a `dataset_prepared_path` in a config is ignored. A resumed run reads the files as they are then.
+
 Stop first, then activate:
 
 ```bash

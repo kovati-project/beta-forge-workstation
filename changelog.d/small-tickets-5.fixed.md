@@ -5,3 +5,11 @@
   `/data/loadout-manager/custom-profiles.yaml`. Entries that an earlier save
   removed do not come back; add them again. Comments in that file are still lost
   on every save.
+- Text training (Axolotl): a new `train.jsonl` could train on the old data
+  without an error, because data prepared by an earlier run was reused when the
+  settings and the dataset folder matched. Every start now prepares the data from
+  your files, also with your own copies of `qlora_4gpu.yml`, from the next time
+  `training-lora-text` is activated. If you changed your data after a run and
+  trained again with the same settings, check that model: it may hold the old
+  data. The old prepared data in `/data/datasets/text/.cache` is no longer read;
+  delete it to free the space (`sudo rm -rf /data/datasets/text/.cache`).
