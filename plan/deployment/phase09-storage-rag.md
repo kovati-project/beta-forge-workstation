@@ -105,7 +105,7 @@ ssh kasemo@10.10.10.2 "python3 -m venv ~/.local/share/beta-forge/ingest-venv && 
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py"
 ```
 
-The script chunks and embeds the files in those three directories into the collection of the same name via `nomic-embed-text` (vLLM `vllm-embed`, :8003): `.pdf`, `.md`, `.txt`, `.html` in `research`, source files and `.md` in `code`, `.md` and `.txt` in `security`. PDF text is extracted with `pypdf`; scanned PDFs without a text layer are skipped. A file that is read but has no text any more (emptied, or a PDF replaced by a scan) has its earlier chunks removed; a file that cannot be read keeps them. Re-running is safe: point IDs come from the file path and chunk number, so a file's chunks are replaced, not duplicated. Chunks of a file that was since deleted or renamed stay in the collection.
+The script chunks and embeds the files in those three directories into the collection of the same name via `nomic-embed-text` (vLLM `vllm-embed`, :8003): `.pdf`, `.md`, `.txt`, `.html` in `research`, source files and `.md` in `code`, `.md` and `.txt` in `security`. PDF text is extracted with `pypdf`; scanned PDFs without a text layer are skipped. Of HTML only the visible text is taken (no tags, scripts, styles or templates), and the data of base64 `data:` URIs is cut out of Markdown. A chunk is 512 words with 64 of overlap; one longer than 8000 characters (minified code, text without spaces) is cut into overlapping pieces, because `vllm-embed` refuses more than 8192 tokens. A file that is read but has no text any more (emptied, or a PDF replaced by a scan) has its earlier chunks removed; a file that cannot be read keeps them. Re-running is safe: point IDs come from the file path and chunk number, so a file's chunks are replaced, not duplicated. Chunks of a file that was since deleted or renamed stay in the collection.
 
 The script exits 1 if a file or folder could not be ingested (it goes on with the others), or if none of the three directories exists. Empty directories, and files without text, are not errors.
 
@@ -208,6 +208,7 @@ python3 scripts/setup-qdrant.py
 | Qdrant ingestion fails or hangs | Embedding server not up: `curl -s localhost:8003/v1/models` (`vllm-embed`, `docker/compose.inference.yml`) |
 | Postgres `init.sql` not run | It runs only when the `ai-storage_postgres-data` volume is first created; follow what `deploy-phase09.sh` prints |
 | Langfuse login fails | Postgres not yet initialised — `docker logs postgres` to confirm init.sql ran |
+| `ERROR embedding <file> ... HTTP 4xx` | `vllm-embed` refused that request and gives its reason on the same line; running again will not help. The file's other chunks are stored |
 | Open WebUI RAG returns no results | Open WebUI does not read the collections `ingest-documents.py` fills. Upload the files to a knowledge base (Workspace → Knowledge) and reference it with `#` in the chat; `vllm-embed` must be running to embed them |
 | Qdrant dimension mismatch error | Embedding model changed — delete and recreate collections (see note above) |
 | MinIO console inaccessible | Container still starting — `docker logs minio`; first start can take 10–15s |
