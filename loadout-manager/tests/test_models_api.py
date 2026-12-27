@@ -347,6 +347,7 @@ def test_register_and_both_lists_warn_about_a_model_outside_the_vllm_dir(models_
     src, registered = _register_outside(models_api)
     vllm = models_api.models.VLLM_MODEL_DIR
     _touch(vllm / "qwen" / "config.json")
+    _touch(vllm / "qwen" / "model.safetensors")
     _touch(models_api.root / "models" / "gguf" / "tiny" / "tiny.gguf")
     mounted = f"the vLLM containers mount only {vllm.as_posix()}"
 
@@ -418,7 +419,7 @@ def test_download_starts_for_a_valid_request(downloads):
     r = _download(downloads, "Qwen/Qwen3-8B", "qwen3.8b_v2")
     assert r.status_code == 200, r.text
     assert r.json() == {"status": "started", "repo_id": "Qwen/Qwen3-8B",
-                        "local_name": "qwen3.8b_v2", "warnings": []}
+                        "local_name": "qwen3.8b_v2", "new_folder": True, "warnings": []}
     assert len(downloads.started) == 1
     status = downloads.client.get("/api/models/vllm/download/status").json()
     assert status["status"] == "running" and status["local_name"] == "qwen3.8b_v2"

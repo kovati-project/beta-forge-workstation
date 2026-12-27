@@ -96,8 +96,8 @@ describe('Settings status regions', () => {
     const [region] = emptyStatuses(section);
     await click(api, within(section).getAllByRole('button', { name: 'Rotate' }).find((b) => !b.disabled));
     await confirmIfAsked(api);
-    expect(region.textContent).toBe(`Busy: ${SWITCHING}`);
-    expect(region.className).toBe('warning-banner');
+    // a list of rotation outcomes, each with its own dismiss button
+    expect(region.querySelector('.warning-banner').textContent).toBe(`Busy: ${SWITCHING}`);
   });
 
   it('a refused config save arrives in the region that was already there', async () => {

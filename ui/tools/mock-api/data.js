@@ -504,6 +504,7 @@ export const vllmLocal = () => ({
   slots: { 'pair-a': 'qwen3.8-27b', 'pair-b': null, '4gpu': 'qwen3.8-27b' },
   incomplete: [],
   incomplete_downloads: [],
+  not_ready: [],
 });
 
 export const localModels = () => ({

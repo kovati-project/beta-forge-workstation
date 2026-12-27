@@ -262,7 +262,7 @@ const ACTIONS = [
     what: 'rotating one secret',
     route: '/settings',
     key: 'POST /api/secrets/LANGFUSE_DB_PASSWORD/rotate',
-    result: error(500, 'compose failed'),
+    result: error(502, 'compose failed'),
     start: (api) => confirmed(api, screen.getAllByRole('button', { name: 'Rotate' })[0], 'Rotate'),
     error: ['Failed to rotate LANGFUSE_DB_PASSWORD: compose failed'],
     here: 'Failed to rotate LANGFUSE_DB_PASSWORD: compose failed',
@@ -289,7 +289,7 @@ const ACTIONS = [
     what: 'a failed Rotate All',
     route: '/settings',
     key: 'POST /api/secrets/rotate-all',
-    result: error(500, 'compose failed'),
+    result: error(502, 'compose failed'),
     start: async (api) => {
       await click(api, button('Rotate All Secrets'));
       await typeInDialog('rotate all');

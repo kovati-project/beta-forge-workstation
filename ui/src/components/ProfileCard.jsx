@@ -81,15 +81,13 @@ function VramCheck({ profile, gpuMap, hostGpus }) {
 
   const availableVram = profile.gpus.reduce(
     (sum, gpuIdx) => sum + gpuMap[gpuIdx].vram_total_gb - gpuMap[gpuIdx].vram_used_gb, 0);
-  const hasSpace = availableVram >= required;
 
+  // Numbers only: what a switch needs is not this figure (api/activation_gates.py),
+  // so comparing the two here would reject loadouts that start.
   return (
-    <div className={`vram-check ${hasSpace ? 'available' : 'unavailable'}`}>
+    <div className="vram-check">
       <span className="vram-label">
         ~{required} GiB · {Math.round(availableVram)} GiB avail
-      </span>
-      <span className="vram-check-icon">
-        {hasSpace ? '✓' : '✗'}
       </span>
     </div>
   );

@@ -52,7 +52,8 @@ export async function unavailableFrom(response, empty = {}) {
   return { ...empty, available: false, reason };
 }
 
-// errorDetail() as an Error that also carries the body's `code`, when it has one.
+// errorDetail() as an Error that also carries the response's `status`, and the
+// body's `code` when it has one.
 export async function apiError(response, fallback) {
   let detail;
   try {
@@ -61,6 +62,7 @@ export async function apiError(response, fallback) {
     // body was not JSON
   }
   const error = new Error(formatDetail(detail) || fallback);
+  error.status = response.status;
   if (detail?.code) error.code = detail.code;
   return error;
 }

@@ -118,7 +118,7 @@ describe('a switch, stop, rotation or save refused as busy', () => {
     await click(api, rotate);
     await confirmIfAsked(api);
     const section = container.querySelector('.secrets-section');
-    expect(section.querySelector('.warning-banner[role="status"]').textContent).toBe(`Busy: ${ROTATING}`);
+    expect(section.querySelector('[role="status"] .warning-banner').textContent).toBe(`Busy: ${ROTATING}`);
     expect(section.querySelector('.error-banner')).toBeNull();
   });
 

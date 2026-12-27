@@ -137,10 +137,6 @@
   border-radius: 3px;
 }
 
-.vram-check.available {
-  color: var(--green);
-}
-
 .vram-check.unavailable {
   color: var(--red);
   /* flex-direction, gap and the amber border came from the Unavailable component's
