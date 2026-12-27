@@ -31,7 +31,8 @@ export function HelpExpose() {
 
       <Panel title="OpenAI-Compatible Endpoints">
         <div className="help-body">
-          <p>All inference services expose an OpenAI-compatible <span className="help-code">/v1</span> API. Their ports are bound to the workstation&apos;s loopback (127.0.0.1): from another machine, use one base URL, <span className="help-code">https://ai.local/v1</span>, with the API key <span className="help-code">LLM_PROXY_LAN_API_KEY</span> from <span className="help-code">docker/.env</span>, and pick the server with the model name (<span className="help-code">kovati-chat</span> is always the active loadout&apos;s chat model; embeddings work the same way). The ports below answer on the workstation itself.</p>
+          <p>All inference services expose an OpenAI-compatible <span className="help-code">/v1</span> API. Their ports are bound to the workstation&apos;s loopback (127.0.0.1). From another machine, reach the vLLM servers at one base URL, <span className="help-code">https://ai.local/v1</span>, with the API key <span className="help-code">LLM_PROXY_LAN_API_KEY</span> from <span className="help-code">docker/.env</span>, and pick the server with the model name (<span className="help-code">kovati-chat</span> is always the active loadout&apos;s chat model; embeddings work the same way). The ports below answer on the workstation itself.</p>
+          <p>Whisper and Piper are not served at <span className="help-code">https://ai.local/v1</span>. From another machine, open an SSH tunnel and keep it open, for example <span className="help-code">ssh -N -L 9099:127.0.0.1:9099 &lt;user&gt;@&lt;workstation&gt;</span> for Whisper (use 5000 in both places for Piper), then use <span className="help-code">http://127.0.0.1:9099/v1/audio/transcriptions</span> on your machine.</p>
           <table className="help-table" style={{marginTop: 8}}>
             <thead>
               <tr>
@@ -96,6 +97,14 @@ export function HelpExpose() {
             </li>
             <li className="help-step">
               <span className="help-step-number">4</span>
+              <div className="help-step-body">Open a way to the server: the addresses in the snippet work only on the Docker network. On the workstation, publish the server&apos;s port on <span className="help-code">127.0.0.1</span> only, with a compose override as <span className="help-code">docs/runbooks/mcp-client-access.md</span> shows. If Claude Desktop runs on another computer, open an SSH tunnel there and keep it open: <span className="help-code">ssh -N -L &lt;port&gt;:127.0.0.1:&lt;port&gt; &lt;user&gt;@&lt;workstation&gt;</span>, with the port from the table above.</div>
+            </li>
+            <li className="help-step">
+              <span className="help-step-number">5</span>
+              <div className="help-step-body">In the snippet, change each address to <span className="help-code">http://127.0.0.1:&lt;port&gt;/mcp</span> and put that server&apos;s token from <span className="help-code">docker/.env</span> in place of the placeholder, keeping the word <span className="help-code">Bearer</span>. The file then holds a secret: treat it like <span className="help-code">docker/.env</span>.</div>
+            </li>
+            <li className="help-step">
+              <span className="help-step-number">6</span>
               <div className="help-step-body">Merge the snippet into your Claude Desktop configuration file and restart Claude Desktop.</div>
             </li>
           </ol>

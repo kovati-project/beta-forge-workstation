@@ -11,3 +11,6 @@
   (`qwen2.5-32b-instruct`), the name the training wizard uses. For a model already
   in `/data/models/vllm` with capitals it suggests that folder, so the download
   asks first and does not make a second copy.
+- Help: the Claude Desktop steps include the SSH tunnel and the server's token,
+  Expose says that Whisper and Piper are not served at `https://ai.local/v1`, and
+  the Tools page no longer shows `&apos;` in a description.
