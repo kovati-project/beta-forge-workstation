@@ -16,6 +16,7 @@ the rewritten file; both need a check on the host (see the PR).
 """
 
 import asyncio
+import errno
 import logging
 import os
 import re
@@ -545,6 +546,23 @@ def test_failed_restore_is_reported_too(am, monkeypatch):
     r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
     assert r.status_code == 502
     assert "ALSO failed" in r.json()["detail"]["message"] and "No space left" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT, errno.EIO],
+                         ids=["full", "over quota", "another error"])
+def test_a_write_that_fails_says_whether_the_disk_is_full(am, monkeypatch, code):
+    from api.errors import DISK_FULL_MESSAGE
+
+    def fsync(fd):
+        raise OSError(code, os.strerror(code), str(am.path))
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    r = am.client.patch("/api/operations/alert-routing", json={"route": GOOD_ROUTE})
+    why = "; see the loadout-manager log" if code == errno.EIO else f". {DISK_FULL_MESSAGE}"
+    assert (r.status_code, r.json()) == (500, {"detail": {
+        "message": f"Failed to write the Alertmanager config{why}"}})
+    assert am.path.read_text() == am.original
+    assert am.fake.calls == [] and _leftovers(am) == []
 
 
 def test_missing_config_is_404(am):

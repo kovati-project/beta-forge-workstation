@@ -446,8 +446,7 @@ def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
             + dumped)
     def keep_backup(_tmp) -> None:
         if path.exists():
-            bak = path.with_suffix(path.suffix + ".bak")
-            bak.write_bytes(path.read_bytes())
+            state_files.copy_durably(path, path.with_suffix(path.suffix + ".bak"))
 
     state_files.replace_durably(path, body, path.with_suffix(path.suffix + ".tmp"),
                                 before_replace=keep_backup)

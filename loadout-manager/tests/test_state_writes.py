@@ -150,6 +150,121 @@ def test_the_backup_of_the_custom_loadouts_is_the_file_replaced(lm, paths):
     assert path.with_suffix(".yaml.bak").read_text() == "loadouts: {}  # before\n"
 
 
+# ── the copies and the WireGuard key ─────────────────────────────────────────
+
+def _old_loadouts(paths, content=b"loadouts: {}  # before\r\n"):
+    path = paths["custom loadouts"]
+    path.write_bytes(content)
+    return path, path.with_suffix(".yaml.bak")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot open a directory to sync it")
+def test_the_loadouts_backup_is_on_disk_before_the_loadouts_are_replaced(lm, paths, monkeypatch):
+    path, bak = _old_loadouts(paths)
+    calls = _spy(monkeypatch)
+    _write(lm, paths, "custom loadouts")
+    new, copy, directory = (p.stat().st_ino for p in (path, bak, path.parent))
+    assert calls == [("fsync", new), ("fsync", copy), ("replace", copy), ("fsync", directory),
+                     ("replace", new), ("fsync", directory)]
+    assert bak.read_bytes() == b"loadouts: {}  # before\r\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.parametrize("had, has", [(None, 0o644), (0o600, 0o600), (0o666, 0o666)])
+def test_the_loadouts_backup_keeps_its_mode(lm, paths, umask, had, has):
+    path, bak = _old_loadouts(paths)
+    if had is not None:
+        bak.write_text("older")
+        bak.chmod(had)
+    _write(lm, paths, "custom loadouts")
+    assert stat.S_IMODE(bak.stat().st_mode) == has
+
+
+def test_a_loadouts_backup_that_cannot_be_written_stops_the_save(lm, paths, monkeypatch):
+    path, bak = _old_loadouts(paths)
+    bak.write_text("older")
+    fsync, seen = os.fsync, []
+
+    def second_fails(fd):       # the first is the new file, the second the backup
+        seen.append(fd)
+        if len(seen) == 2:
+            _no_space()
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", second_fails)
+    with pytest.raises(OSError, match="No space left"):
+        _write(lm, paths, "custom loadouts")
+    assert bak.read_text() == "older"
+    assert path.read_bytes() == b"loadouts: {}  # before\r\n"
+    assert not [p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")]
+
+
+def _v1_backup(lm, paths, tmp_path):
+    path = paths["assistant"]
+    path.write_text('{"model": "one"}')
+    return (lambda: lm.main.assistant_api._keep_v1_backup(path),
+            path.with_name(path.name + ".v1.bak"))
+
+
+def _wireguard_key(lm, paths, tmp_path):
+    from api import setup
+    key = tmp_path / "wireguard" / "private.key"
+    return lambda: setup._write_private_key(key, "not-a-real-key"), key
+
+
+EXCLUSIVE = [_v1_backup, _wireguard_key]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot open a directory to sync it")
+@pytest.mark.parametrize("file", EXCLUSIVE)
+def test_a_new_copy_or_key_is_on_disk(lm, paths, monkeypatch, tmp_path, file):
+    write, path = file(lm, paths, tmp_path)
+    calls = _spy(monkeypatch)
+    write()
+    assert calls == [("fsync", path.stat().st_ino), ("fsync", path.parent.stat().st_ino)]
+
+
+@pytest.mark.parametrize("file", EXCLUSIVE)
+def test_a_new_copy_or_key_that_cannot_be_written_is_removed(lm, paths, monkeypatch, tmp_path,
+                                                             file):
+    write, path = file(lm, paths, tmp_path)
+    monkeypatch.setattr(os, "fsync", _no_space)
+    with pytest.raises(OSError, match="No space left"):
+        write()
+    assert not path.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.parametrize("file", EXCLUSIVE)
+def test_a_new_copy_or_key_is_never_readable_by_others(lm, paths, monkeypatch, tmp_path, file):
+    write, path = file(lm, paths, tmp_path)
+    modes, made, opened = [], [], os.open
+
+    def spy_open(name, flags, *mode, **kwargs):
+        fd = opened(name, flags, *mode, **kwargs)
+        if flags & os.O_CREAT:
+            made.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        return fd
+
+    monkeypatch.setattr(os, "open", spy_open)
+    monkeypatch.setattr(os, "fsync", lambda fd: modes.append(stat.S_IMODE(os.fstat(fd).st_mode)))
+    old = os.umask(0)
+    try:
+        write()
+    finally:
+        os.umask(old)
+    assert made == [0o600] and modes[0] == 0o600 == stat.S_IMODE(path.stat().st_mode)
+
+
+def test_a_key_that_is_there_is_not_written_over(lm, paths, tmp_path):
+    write, key = _wireguard_key(lm, paths, tmp_path)
+    key.parent.mkdir()
+    key.write_text("the first one")
+    with pytest.raises(FileExistsError):
+        write()
+    assert key.read_text() == "the first one"
+
+
 # ── an empty file ────────────────────────────────────────────────────────────
 
 def _read(lm, which):

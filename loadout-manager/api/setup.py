@@ -23,7 +23,7 @@ try:
     from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
 except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
-from . import activation_gates, limits, operations, optional_services, runtime
+from . import activation_gates, limits, operations, optional_services, runtime, state_files
 from .env_number import env_number
 from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env, refuse_pending,
                       set_env_values)
@@ -423,13 +423,7 @@ def _write_private_key(key_file: Path, privkey: str) -> None:
     """Create ``key_file`` (0600, in a 0700 directory); never overwrites."""
     key_file.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(key_file.parent, 0o700)
-    fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(privkey + "\n")
-    except OSError:
-        key_file.unlink(missing_ok=True)   # no half-written key to be read later
-        raise
+    state_files.create_durably(key_file, privkey + "\n")      # no half-written key is left
 
 
 # The image has no `wg`: what `wg genkey` and `wg pubkey` do is done here.
