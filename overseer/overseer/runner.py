@@ -14,7 +14,7 @@ import httpx
 from anthropic import BetaFallbackState
 
 from .config import Config
-from .digest import IDLE_STATES, Signals, redact, render, scan, visible
+from .digest import IDLE_STATES, Signals, one_line, redact, render, scan, visible
 from .store import Store
 from .supervisor import Decision, ReviewInput
 
@@ -706,7 +706,8 @@ class TaskRun:
         return out
 
     async def _changed_files(self, cid: str) -> list[str]:
-        return [f"{c.get('status', '?')} {c.get('path', '')}" for c in await self.oh.git_changes(cid)]
+        # one line each, whatever characters a file name holds
+        return [one_line(f"{c.get('status', '?')} {c.get('path', '')}") for c in await self.oh.git_changes(cid)]
 
     def _can_escalate(self, t: dict) -> bool:
         return bool(self.cfg.escalation_llm_model) and t["escalations"] < self.cfg.max_escalations

@@ -56,6 +56,8 @@ TASK_FIELDS = {"status", "started", "conversations", "conversation", "last_event
 class Store:
     def __init__(self, path: str):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+        if path != ":memory:":  # task texts and diffs: for this service's user only
+            Path(path).touch(mode=0o600)
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()

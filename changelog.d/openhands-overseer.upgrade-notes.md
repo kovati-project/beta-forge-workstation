@@ -1,6 +1,9 @@
 - **#276, #291 (OpenHands overseer).** It is off by default: without `OVERSEER_API_TOKEN`
   in `docker/.env` there is nothing to do. The new `overseer.ai.local` site in the
-  Caddyfile answers only once the overseer runs, so copying it can wait.
+  Caddyfile answers as soon as the Caddyfile is copied and reloaded, whether or not the
+  overseer runs: a browser is sent to Authentik's sign-in and gets a 502 after it while
+  there is no overseer (a `/tasks` request with a Bearer header gets the 502 at once).
+  Copying it can wait; until then `update.sh` says that the deployed Caddyfile differs.
   - **To turn it on:** `bash scripts/init-secrets.sh --ensure-overseer-token`, then
     `bash scripts/deploy-phase11.sh`, then the Caddyfile and hosts entry below. See
     [docs/runbooks/openhands-overseer.md](docs/runbooks/openhands-overseer.md).

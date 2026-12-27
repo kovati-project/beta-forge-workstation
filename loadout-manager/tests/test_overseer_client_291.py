@@ -126,3 +126,24 @@ def test_no_token_no_request(ov, sent, monkeypatch):
     with pytest.raises(SystemExit):
         ov.call("GET", "/tasks")
     assert sent == []
+
+
+ESC, BEL, CSI, RLO = "\x1b", "\x07", "\x9b", "\u202e"
+AGENT = f"a{ESC}]0;t{BEL}b{ESC}[2J{CSI}c{RLO}d\re\n\tf é"  # what the agent wrote
+SHOWN = "a]0;tb[2Jcde\n\tf é"
+
+
+def test_next_and_show_print_agent_text_without_control_characters(ov, monkeypatch, capsys):
+    digest = {"status": "running", "review_due": False, "due_reasons": [], "agent_state": "running",
+              "elapsed_minutes": 1, "steers_used": 0, "steers_left": 8, "task": AGENT, "notes": AGENT,
+              "risky": [AGENT], "changed_files": [AGENT], "log": AGENT, "cursor": "c:1"}
+    task = {"id": "t1", "status": "done", "conversations": ["c"], "task": AGENT, "outcome": AGENT,
+            "notes": AGENT, "report": AGENT,
+            "decisions": [{"ts": 0, "source": "supervisor", "action": "steer", "reason": AGENT,
+                           "message": AGENT, "risk_flags": [AGENT]}]}
+    for reply, run in ((digest, lambda: ov.next_review("t1", 0, False)), (task, lambda: ov.show("t1", False))):
+        monkeypatch.setattr(ov, "call", lambda *a, **kw: reply)
+        run()
+        out = capsys.readouterr().out
+        assert all(c not in out for c in (ESC, BEL, CSI, RLO, "\r"))
+        assert SHOWN in out

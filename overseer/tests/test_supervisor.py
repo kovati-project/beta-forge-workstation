@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -78,3 +79,13 @@ def test_review_text_carries_the_run_state():
                    "escalation_available: yes", "flag parsed; tests missing", "- M cli.py",
                    "consecutive_failed_observations: 1", "[#4]   -> exit 1: 1 failed"):
         assert needle in text
+
+
+def test_the_whole_review_text_is_redacted():
+    """The log is redacted line by line; the task, the notes, the file names and the
+    flagged commands reach the supervisor only through render_review."""
+    fake = "Zx9" * 8  # stands for a credential; not one
+    review = replace(REVIEW, task=f"Use DB_PASSWORD={fake} for the tests", notes=f"api_key: {fake}a",
+                     changed_files=[f"A notes-token={fake}b"], risky=[f"#1 x: tool --token {fake}c"])
+    text = render_review(review)
+    assert "Zx9" not in text and text.count("[redacted]") == 4

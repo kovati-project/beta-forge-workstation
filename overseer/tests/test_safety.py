@@ -227,6 +227,18 @@ async def test_limits_are_checked(monkeypatch, name, value, ok):
             Config.from_env()
 
 
+async def test_the_api_token_needs_24_characters(monkeypatch):
+    for short in (None, "", "t" * 23):
+        if short is None:
+            monkeypatch.delenv("OVERSEER_API_TOKEN", raising=False)
+        else:
+            monkeypatch.setenv("OVERSEER_API_TOKEN", short)
+        with pytest.raises(SystemExit, match="OVERSEER_API_TOKEN"):
+            Config.from_env()
+    monkeypatch.setenv("OVERSEER_API_TOKEN", "t" * 24)
+    assert Config.from_env().api_token == "t" * 24
+
+
 # ── credentials in the log ──────────────────────────────────────────────────
 
 FAKE = "Zx9" * 8  # stands for a credential; not one

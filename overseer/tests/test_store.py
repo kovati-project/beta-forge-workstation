@@ -33,3 +33,12 @@ def test_an_older_database_gets_the_started_column(tmp_path):
     s.update("a", started=5.0)
     assert s.task("a")["started"] == 5.0
     s._db.close()
+
+
+def test_a_new_database_is_readable_by_its_owner_only(tmp_path):
+    import stat
+
+    from overseer.store import Store
+    path = tmp_path / "data" / "overseer.db"
+    Store(str(path)).create_task("Some task text here.", None, None)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600

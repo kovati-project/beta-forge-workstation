@@ -30,6 +30,7 @@ import os
 import ssl
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -71,11 +72,22 @@ def call(method: str, path: str, body: dict | None = None, timeout: float = 30):
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
             return json.loads(r.read() or b"null")
     except urllib.error.HTTPError as e:
-        sys.exit(f"{method} {path}: HTTP {e.code} {e.read().decode(errors='replace')}")
+        sys.exit(clean(f"{method} {path}: HTTP {e.code} {e.read().decode(errors='replace')}"))
     except urllib.error.URLError as e:
         if isinstance(e.reason, ssl.SSLCertVerificationError):
             sys.exit(f"cannot reach {url}: {e.reason}; {CA_HINT}")
         sys.exit(f"cannot reach {url}: {e.reason}")
+
+
+def clean(text) -> str:
+    """Text safe to print: agent output is part of what the API returns, so control
+    and format characters (terminal escape sequences among them) are left out, except
+    newline and tab."""
+    return "".join(c for c in str(text) if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
+
+
+def emit(text: str = "") -> None:
+    print(clean(text))
 
 
 def ts(t: float) -> str:
@@ -86,11 +98,11 @@ def print_decision(d: dict) -> None:
     line = f"  {ts(d['ts'])} [{d['source']}] {d['action']}"
     if d.get("reason"):
         line += f" — {d['reason']}"
-    print(line)
+    emit(line)
     if d.get("message") and d["action"] in ("steer", "escalated"):
-        print("      → " + d["message"].replace("\n", "\n        "))
+        emit("      → " + d["message"].replace("\n", "\n        "))
     for flag in d.get("risk_flags") or []:
-        print(f"      ! {flag}")
+        emit(f"      ! {flag}")
 
 
 def show(tid: str, follow: bool) -> None:
@@ -98,8 +110,8 @@ def show(tid: str, follow: bool) -> None:
     while True:
         t = call("GET", f"/tasks/{tid}")
         if seen == 0:
-            print(f"Task {t['id']} [{t['status']}]  conversations: {', '.join(t['conversations']) or '-'}")
-            print(f"  {t['task'][:300]}")
+            emit(f"Task {t['id']} [{t['status']}]  conversations: {', '.join(t['conversations']) or '-'}")
+            emit(f"  {t['task'][:300]}")
         for d in t["decisions"][seen:]:
             print_decision(d)
         seen = len(t["decisions"])
@@ -107,11 +119,11 @@ def show(tid: str, follow: bool) -> None:
             break
         time.sleep(10)
     if t["status"] in ("done", "stopped", "failed"):
-        print(f"\nOutcome: {t['status']} — {t.get('outcome') or ''}")
+        emit(f"\nOutcome: {t['status']} — {t.get('outcome') or ''}")
         if t.get("notes"):
-            print("\nSupervisor notes:\n" + t["notes"])
+            emit("\nSupervisor notes:\n" + t["notes"])
         if t.get("report"):
-            print("\n" + t["report"])
+            emit("\n" + t["report"])
 
 
 def next_review(tid: str, wait: int, as_json: bool) -> None:
@@ -120,19 +132,19 @@ def next_review(tid: str, wait: int, as_json: bool) -> None:
         print(json.dumps(d, indent=2))
         return
     if d["status"] != "running":
-        print(f"Task {tid} is {d['status']}: {d.get('outcome') or ''}")
+        emit(f"Task {tid} is {d['status']}: {d.get('outcome') or ''}")
         return
     due = "REVIEW DUE: " + "; ".join(d["due_reasons"]) if d["review_due"] else "no review due yet"
-    print(f"Task {tid} [{d['agent_state'] or '?'}] {d['elapsed_minutes']} min, "
-          f"steers {d['steers_used']} used / {d['steers_left']} left — {due}")
-    print("\nTask:\n" + d["task"])
+    emit(f"Task {tid} [{d['agent_state'] or '?'}] {d['elapsed_minutes']} min, "
+         f"steers {d['steers_used']} used / {d['steers_left']} left — {due}")
+    emit("\nTask:\n" + d["task"])
     if d["notes"]:
-        print("\nNotes:\n" + d["notes"])
+        emit("\nNotes:\n" + d["notes"])
     if d["risky"]:
-        print("\nFlagged commands:\n" + "\n".join(f"  ! {r}" for r in d["risky"]))
-    print("\nChanged files:\n" + ("\n".join(f"  {c}" for c in d["changed_files"]) or "  (none)"))
-    print("\nNew activity:\n" + d["log"])
-    print(f"\nDecide with: --cursor {d['cursor']}")
+        emit("\nFlagged commands:\n" + "\n".join(f"  ! {r}" for r in d["risky"]))
+    emit("\nChanged files:\n" + ("\n".join(f"  {c}" for c in d["changed_files"]) or "  (none)"))
+    emit("\nNew activity:\n" + d["log"])
+    emit(f"\nDecide with: --cursor {d['cursor']}")
 
 
 def main() -> None:
@@ -175,8 +187,8 @@ def main() -> None:
     elif a.cmd == "list":
         for t in call("GET", "/tasks"):
             esc = " (escalated)" if t["escalated"] else ""
-            print(f"{t['id']}  {t['status']:<8}{esc}  reviews={t['reviews']} steers={t['steers']}  "
-                  f"{ts(t['created'])}  {t['task'][:70]}")
+            emit(f"{t['id']}  {t['status']:<8}{esc}  reviews={t['reviews']} steers={t['steers']}  "
+                 f"{ts(t['created'])}  {t['task'][:70]}")
     elif a.cmd == "show":
         show(a.id, a.follow)
     elif a.cmd == "say":
