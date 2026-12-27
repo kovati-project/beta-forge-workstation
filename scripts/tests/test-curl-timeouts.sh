@@ -353,8 +353,8 @@ run . validate-phase09.sh
 expect "phase 09" fail '✗ MinIO API not responding' '✗ Qdrant REST API not responding' \
     '⊘ Langfuse not responding' 'Phase 09 has '
 run . validate-phase10.sh PHASE10_TIMEOUT=1
-expect "phase 10" fail '✗ Prometheus not responding' '✗ Node Exporter not responding' \
-    '✗ Prometheus targets could not be read' '⊘ No alert rules loaded' 'Phase 10 has '
+expect "phase 10" fail '✗ Prometheus not responding' '✗ Alertmanager not responding' \
+    '✗ Node Exporter not responding' '✗ Prometheus targets could not be read' '⊘ No alert rules loaded' 'Phase 10 has '
 run . validate-phase11.sh STUB_PS="openhands"
 expect "phase 11" fail '✗ vllm-4gpu not serving' '✗ vllm-embed not serving' '✗ OpenHands not responding' \
     '⊘ FIM completion test failed' '⊘ Could not query vLLM models on :8003' 'Phase 11 has '
