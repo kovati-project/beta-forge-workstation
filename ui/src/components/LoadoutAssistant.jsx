@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Btn } from './Btn';
 import { AssistantSettings } from './AssistantSettings';
 import { LiveStatus } from './LiveStatus';
+import { RefreshButton } from './RefreshButton';
 import { HOSTED_NOTICE, PROVIDER_LABELS } from '../utils/assistantProviders';
 import { asSentence, busyText, errorNotice } from '../utils/apiErrors';
 import { useDialogs } from '../hooks/useDialogs';
@@ -11,6 +13,7 @@ import {
   confirmAssistantAction,
   dismissAssistantAction,
   getAssistantConfig,
+  MAX_MESSAGE_CHARS,
 } from '../utils/loadoutAPI';
 import './LoadoutAssistant.css';
 
@@ -64,15 +67,24 @@ function ActionChip({ action }) {
 function Proposal({ proposal, onResolved }) {
   const [state, setState] = useState({ phase: 'pending', message: null });
   const workingRef = useRef(false);  // two clicks in one tick both see 'pending'
+  const outcomeRef = useRef(null);
   const { notifyIfGone } = useDialogs();
 
-  const confirm = async () => {
+  // The answer takes the buttons with it. Had the pressed one still the focus,
+  // the line that replaces them gets it: otherwise it falls to the top of the page.
+  const finish = (next, button) => {
+    const hadFocus = document.activeElement === button;
+    flushSync(() => setState(next));
+    if (hadFocus) outcomeRef.current?.focus();
+  };
+
+  const confirm = async ({ currentTarget }) => {
     if (workingRef.current) return;
     workingRef.current = true;
     setState({ phase: 'working', message: null });
     try {
       const r = await confirmAssistantAction(proposal.id);
-      setState({ phase: 'done', message: r.message });
+      finish({ phase: 'done', message: r.message }, currentTarget);
       onResolved(true);
     } catch (e) {
       const busy = busyText(e);
@@ -84,23 +96,24 @@ function Proposal({ proposal, onResolved }) {
     }
   };
 
-  const dismiss = async () => {
-    setState({ phase: 'dismissed', message: null });
+  const dismiss = async ({ currentTarget }) => {
+    finish({ phase: 'dismissed', message: null }, currentTarget);
     try { await dismissAssistantAction(proposal.id); } catch { /* it expires on its own */ }
   };
 
+  const working = state.phase === 'working';
   return (
     <div className={`la-proposal ${state.phase}`}>
       <div className="la-proposal-text">{proposal.summary}</div>
-      {(state.phase === 'pending' || state.phase === 'failed') && (
+      {(state.phase === 'pending' || working || state.phase === 'failed') && (
         <div className="la-row">
-          <Btn variant="cyan" size="sm" onClick={confirm}>Confirm</Btn>
-          <Btn variant="gray" size="sm" onClick={dismiss}>Dismiss</Btn>
+          <Btn variant="cyan" size="sm" onClick={confirm} busy={working}>Confirm</Btn>
+          <Btn variant="gray" size="sm" onClick={dismiss} disabled={working}>Dismiss</Btn>
         </div>
       )}
-      {state.phase === 'working' && <div className="la-muted">Working…</div>}
-      {state.phase === 'done' && <div className="la-action ok">✓ {state.message}</div>}
-      {state.phase === 'dismissed' && <div className="la-muted">Dismissed</div>}
+      {working && <div className="la-muted">Working…</div>}
+      {state.phase === 'done' && <div ref={outcomeRef} tabIndex={-1} className="la-action ok">✓ {state.message}</div>}
+      {state.phase === 'dismissed' && <div ref={outcomeRef} tabIndex={-1} className="la-muted">Dismissed</div>}
       <LiveStatus className="la-action-warn">{state.busy}</LiveStatus>
       {state.phase === 'failed' && !state.busy && (
         <div role="alert" className="la-action-error">{state.message}</div>
@@ -111,6 +124,9 @@ function Proposal({ proposal, onResolved }) {
 
 export function LoadoutAssistant({ onChanged }) {
   const [config, setConfig] = useState(null);
+  const [configError, setConfigError] = useState(null);  // why it could not be read
+  const [retrying, setRetrying] = useState(false);
+  const headerRef = useRef(null);
   const [showSettings, setShowSettings] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
@@ -122,8 +138,27 @@ export function LoadoutAssistant({ onChanged }) {
   const { notifyIfGone } = useDialogs();
 
   useEffect(() => {
-    getAssistantConfig().then(setConfig).catch((e) => setError(e.message));
+    getAssistantConfig().then(setConfig).catch((e) => setConfigError(e.message));
   }, []);
+
+  const retryConfig = async ({ currentTarget }) => {
+    setRetrying(true);
+    setConfigError(null);  // so that the same failure is announced again
+    try {
+      const state = await getAssistantConfig();
+      // Retry goes now. Had it still the focus, Configs, which now works, gets it.
+      const hadFocus = document.activeElement === currentTarget;
+      flushSync(() => { setConfig(state); setRetrying(false); });
+      if (hadFocus) headerRef.current?.querySelector('[data-configs]')?.focus();
+    } catch (e) {
+      setConfigError(e.message);
+      setRetrying(false);
+    }
+  };
+
+  // Characters as the server counts them (not UTF-16 units).
+  const length = [...input.trim()].length;
+  const tooLong = length > MAX_MESSAGE_CHARS;
 
   useEffect(() => {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
@@ -141,7 +176,7 @@ export function LoadoutAssistant({ onChanged }) {
 
   const send = async () => {
     const text = input.trim();
-    if (!text || busyRef.current) return;
+    if (!text || tooLong || busyRef.current) return;
     busyRef.current = true;
     const next = [...messages, { role: 'user', content: text }];
     setMessages(next);
@@ -168,7 +203,7 @@ export function LoadoutAssistant({ onChanged }) {
 
   return (
     <div className="loadout-assistant">
-      <div className="la-header">
+      <div className="la-header" ref={headerRef}>
         <div>
           <div className="la-title">Loadout assistant</div>
           {config && (
@@ -191,11 +226,20 @@ export function LoadoutAssistant({ onChanged }) {
             </select>
           )}
           {/* The settings are built from the config: without it there is nothing to open. */}
-          <Btn variant="gray" size="sm" disabled={!config} onClick={() => setShowSettings((s) => !s)}>
+          <Btn data-configs variant="gray" size="sm" disabled={!config} onClick={() => setShowSettings((s) => !s)}>
             {showSettings ? 'Close' : 'Configs'}
           </Btn>
         </div>
       </div>
+
+      {!config && (retrying || configError !== null) && (
+        <div className="la-load-failed">
+          {configError !== null && (
+            <div role="alert" className="la-error">Could not read the assistant configuration: {configError}</div>
+          )}
+          <RefreshButton retry what="assistant configuration" refreshing={retrying} onClick={retryConfig} />
+        </div>
+      )}
 
       {config?.hosted && !showSettings && <div className="la-muted la-hosted-note">{HOSTED_NOTICE}</div>}
       {/* A chat goes without it, which fails where the server wants a key. AWS credentials use none. */}
@@ -224,15 +268,26 @@ export function LoadoutAssistant({ onChanged }) {
         {error && <div role="alert" className="la-error">{error}</div>}
       </div>
 
+      {length > MAX_MESSAGE_CHARS - 1000 && (
+        <div id="la-length" className={`la-muted${tooLong ? ' la-action-warn' : ''}`}>
+          {length} / {MAX_MESSAGE_CHARS} characters
+        </div>
+      )}
+      <LiveStatus className="la-muted la-action-warn">
+        {tooLong ? `The message is too long to send: shorten it to ${MAX_MESSAGE_CHARS} characters.` : null}
+      </LiveStatus>
+
       <div className="la-input">
         <textarea ref={inputRef} rows={2} value={input} placeholder="Ask about or change loadouts…"
                   aria-label="Message to the loadout assistant"
+                  aria-invalid={tooLong || undefined}
+                  aria-describedby={length > MAX_MESSAGE_CHARS - 1000 ? 'la-length' : undefined}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
                   }} />
         {/* Send empties the field, which disables this button: focus goes to the field. */}
-        <Btn variant="cyan" disabled={busy || !input.trim()}
+        <Btn variant="cyan" disabled={busy || !input.trim() || tooLong}
              onClick={(e) => { if (document.activeElement === e.currentTarget) inputRef.current.focus(); send(); }}>
           Send
         </Btn>
