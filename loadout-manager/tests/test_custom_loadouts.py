@@ -142,15 +142,7 @@ def _hand_written(lm):
 def _listed_and_stored(lm, name="mine"):
     listed = lm.client.get("/loadouts").json()[name]
     stored = lm.main.custom_loadouts.load_specs()[name]
-    return listed, stored.get("incompatible_with")
-
-
-def test_the_listing_tells_stored_incompatibilities_from_the_gpu_ones(lm):
-    _hand_written(lm)
-    listed, _ = _listed_and_stored(lm)
-    assert listed["declared_incompatible_with"] == ["idle"]
-    assert {"idle", "inference-4gpu"} <= set(listed["incompatible_with"])
-    assert lm.client.get("/loadouts").json()["inference-4gpu"]["declared_incompatible_with"] == []
+    return listed["incompatible_with"], stored.get("incompatible_with")
 
 
 @pytest.mark.parametrize("sent", [{}, {"incompatible_with": None}], ids=["left-out", "null"])
@@ -160,7 +152,7 @@ def test_an_update_without_incompatible_with_keeps_the_stored_list(lm, sent):
     assert r.status_code == 200, r.text
     listed, stored = _listed_and_stored(lm)
     assert stored == ["idle"]
-    assert "idle" in listed["incompatible_with"]
+    assert {"idle", "inference-4gpu"} <= set(listed)
 
 
 @pytest.mark.parametrize("sent", [[], ["inference-pair-a"]], ids=["emptied", "replaced"])
@@ -169,8 +161,8 @@ def test_an_update_with_incompatible_with_replaces_the_stored_list(lm, sent):
     r = lm.client.put("/loadouts/mine", json={**PAIR_B_COMFY, "incompatible_with": sent})
     assert r.status_code == 200, r.text
     listed, stored = _listed_and_stored(lm)
-    assert stored == sent and listed["declared_incompatible_with"] == sent
-    assert "idle" not in listed["incompatible_with"]
+    assert stored == sent
+    assert "idle" not in listed and "inference-4gpu" in listed
 
 
 def test_custom_loadout_activates_through_the_normal_switch(lm):

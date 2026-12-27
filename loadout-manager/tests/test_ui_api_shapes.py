@@ -197,8 +197,7 @@ def loadouts(w):
     with w.monkeypatch.context() as m:      # no shipped loadout has compatible_with
         m.setattr(w.lm.main.models_api, "slot_warnings", lambda services: ["no model"])
         m.setattr(w.lm.main, "load_profiles",
-                  lambda: {**profiles, name: dict(profiles[name], compatible_with=["idle"],
-                                                  declared_incompatible_with=["idle"])})
+                  lambda: {**profiles, name: dict(profiles[name], compatible_with=["idle"])})
         return [_ok(w.client.get("/loadouts"))]
 
 

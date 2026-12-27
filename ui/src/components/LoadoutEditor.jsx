@@ -50,10 +50,6 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
       services,
       vram_required_gb: vram === '' ? null : Number(vram),
       accent,
-      // Hand-written in custom-profiles.yaml; the form has no field for them. An empty
-      // list is not sent: it would remove entries added since this list was read.
-      incompatible_with: profile?.declared_incompatible_with?.length
-        ? profile.declared_incompatible_with : undefined,
     };
     try {
       if (editing) await updateLoadout(profile.name, spec);

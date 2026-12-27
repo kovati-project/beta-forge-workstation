@@ -132,12 +132,12 @@ describe('LoadoutEditor save still running when the page is left', () => {
   });
 });
 
-// incompatible_with entries written into custom-profiles.yaml by hand: the form
-// has no field for them and must hand them back.
-describe('LoadoutEditor and hand-written incompatibilities', () => {
-  const sentOnSave = async (declared) => {
+// The server keeps the stored incompatible_with when it is not sent. Sent back from
+// a stale page it could restore an entry just removed from custom-profiles.yaml.
+describe('LoadoutEditor and incompatible_with', () => {
+  it('does not send it', async () => {
     const listed = loadouts();
-    listed['my-coder-pair'].declared_incompatible_with = declared;
+    listed['my-coder-pair'].incompatible_with = ['idle', 'inference-4gpu'];
     const { api } = await renderPage('/loadout', { overrides: { 'GET /loadouts': () => listed } });
     await click(button('Edit'));
     await settle(api);
@@ -145,16 +145,7 @@ describe('LoadoutEditor and hand-written incompatibilities', () => {
     await click(button('Save'));
     await settle(api);
     const [put] = api.callsTo('/loadouts/my-coder-pair', 'PUT');
-    return put.body;
-  };
-
-  it('sends them back unchanged', async () => {
-    const body = await sentOnSave(['idle', 'dual-stack']);
-    expect(body.incompatible_with).toEqual(['idle', 'dual-stack']);
-    expect(body.vram_required_gb).toBe(40);
-  });
-
-  it('sends no list when there are none, so the stored one is left alone', async () => {
-    expect(await sentOnSave([])).not.toHaveProperty('incompatible_with');
+    expect(put.body.vram_required_gb).toBe(40);
+    expect(put.body).not.toHaveProperty('incompatible_with');
   });
 });

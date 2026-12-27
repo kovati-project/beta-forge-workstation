@@ -1184,7 +1184,6 @@ def list_loadouts():
             "vram_required_gb": p.get("vram_required_gb"),
             "compatible_with": p.get("compatible_with", []),
             "incompatible_with": p.get("incompatible_with", []),
-            "declared_incompatible_with": p.get("declared_incompatible_with", []),
             "accent": _profile_accent(p),
             "nvlink_pairs": _profile_nvlink_pairs(p, pairs),
             "active": name == state["active_profile"],
