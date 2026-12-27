@@ -3,7 +3,7 @@ import { Tag } from './Tag';
 import { VBar } from './VBar';
 import './GpuCard.css';
 
-function GpuCardContent({ gpu, telemetryError, index, announce }) {
+function GpuCardContent({ gpu, telemetryError, index, announce, bridged }) {
   // The backend answered but could not read NVML. This is not "loading" (skeleton)
   // and not "idle" (zeros): the hardware state is simply unknown.
   if (!gpu && telemetryError) {
@@ -76,7 +76,7 @@ function GpuCardContent({ gpu, telemetryError, index, announce }) {
 
   return (
     <div className={`gpu-card ${borderClass}`}>
-      {gpu.nvlink_bridge && (
+      {bridged && gpu.nvlink_bridge && (
         <div className="gpu-card-bridge-badge">
           {gpu.nvlink_bridge}
         </div>
@@ -125,12 +125,14 @@ function GpuCardContent({ gpu, telemetryError, index, announce }) {
   );
 }
 
-export const GpuCard = React.memo(({ gpu, activeProfile, telemetryError, index, announce }) => (
+// `bridged`: the GPU its nvlink_bridge joins it to is in the host too.
+export const GpuCard = React.memo(({ gpu, activeProfile, telemetryError, index, announce, bridged }) => (
   <GpuCardContent
     gpu={gpu}
     activeProfile={activeProfile}
     telemetryError={telemetryError}
     index={index}
     announce={announce}
+    bridged={bridged}
   />
 ));

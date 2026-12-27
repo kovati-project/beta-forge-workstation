@@ -1,10 +1,11 @@
 /* Phones, and windows as narrow as the sidebar drawer's: the five columns of an
    alert table do not fit, so each alert stacks: name and severity on the first
    line, then its values one below the other, with the column's name before the
-   ones that would not be understood alone.
+   ones that would not be understood alone. The container table (Monitor) and the
+   image table (Settings > Stack Management) stack by the same rules.
    The column headers are only hidden from sight, and the components give the
    table parts explicit roles: changing `display` drops them in some browsers.
-   `table.` outweighs the cell rules of the two tables. */
+   `table.` outweighs the cell rules of the tables. */
 @media (max-width: 768px) {
   table.stacked-alerts,
   table.stacked-alerts tbody {

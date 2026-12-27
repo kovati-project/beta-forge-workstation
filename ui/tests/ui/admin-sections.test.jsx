@@ -445,13 +445,13 @@ describe('Admin: what was typed outlasts a tab change', () => {
 });
 
 describe('Admin > Auth Logs', () => {
-  it('lists the first 20 events, while the overview counts all of them', async () => {
+  it('lists the first 20 events, while the overview counts all that were read', async () => {
     const logs = Array.from({ length: 25 }, (_, i) => ({ event: 'login', user: `u${i}` }));
     const { container, show } = await open('logs', { 'GET /api/admin/auth-logs': () => ({ logs }) });
     const users = [...container.querySelectorAll('.logs-table .table-row .col-user')].map((c) => c.textContent);
     expect(users).toEqual(logs.slice(0, 20).map((l) => l.user));
     await show('Overview');
-    const tile = within(container).getByRole('heading', { name: 'Recent Auth Events' }).parentElement;
+    const tile = within(container).getByRole('heading', { name: 'Auth Events' }).parentElement;
     expect(tile.querySelector('.status-value').textContent).toBe('25');
   });
 
