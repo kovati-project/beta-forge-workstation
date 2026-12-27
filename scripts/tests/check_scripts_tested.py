@@ -59,6 +59,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/install-backup-timer.sh": T + "test-install-backup-timer.sh",
     "scripts/lib/args.sh": (T + "test-gpu-safe-start.sh", "scripts/deploy-phase03.sh"),
     "scripts/lib/boot-services.sh": T + "test-env-file.sh",
+    "scripts/lib/caddy-ca.sh": T + "test-phase13-checks.sh",
     "scripts/lib/container-helpers.sh": T + "test-script-defects.sh",
     "scripts/lib/databases.sh": T + "test-script-defects.sh",
     "scripts/lib/db-roles.sh": T + "test-db-role-passwords.sh",
@@ -120,6 +121,7 @@ UNTESTED: dict[str, str] = {
     ".github/requirements/lock.sh": "CI runs it to check three locks, but no test does",
     "docker/mcp/lock.sh": "regenerates the MCP dependency locks; tests only read lock files",
     "loadout-manager/lock.sh": "CI runs it to check the locks, but no test does",
+    "overseer/lock.sh": "CI runs it to check the locks, but no test does",
     "scripts/archive/deploy-integration-2026-11.sh": "archived one-off deploy; a test only reads its text",
 }
 

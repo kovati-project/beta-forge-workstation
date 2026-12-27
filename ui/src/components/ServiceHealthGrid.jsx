@@ -24,6 +24,7 @@ const SERVICE_CATEGORIES = {
   'label-studio': 'training',
   'jupyterlab': 'training',
   'openhands': 'agentic',
+  'openhands-overseer': 'agentic',
   'mcp-relay': 'agentic',
   'mcp-egress': 'agentic',
   'dify-web': 'agentic',
