@@ -27,6 +27,8 @@ IMPORT_TIME = {
                                  ["8h", "-1", "0", "inf", "nan", "1e300"]),
     "KOVATI_SETUP_PULL_TIMEOUT": ("setup.PULL_TIMEOUT_S", 3600, "90", 90,
                                   ["1h", "1.5", "-1", "0", "9" * 400]),
+    "KOVATI_UPDATE_PULL_IDLE_TIMEOUT": ("stack.PULL_IDLE_TIMEOUT_S", 3600, "90", 90,
+                                        ["1h", "1.5", "-1", "0", "9" * 400]),
     "LOADOUT_GPU_COUNT": ("custom_loadouts.GPU_COUNT", 4, "2", 2,
                           ["two", "-1", "0", "inf", "nan", "1000000000"]),
     "LOADOUT_GPU_VRAM_GB": ("custom_loadouts.CARD_VRAM_GB", 24, "16", 16,
@@ -36,7 +38,7 @@ IMPORT_TIME = {
 READ = """
 import json, sys
 sys.path.insert(0, sys.argv[1])
-from api import alerts, custom_loadouts, setup, voice
+from api import alerts, custom_loadouts, setup, stack, voice
 print(json.dumps([{}]))
 """.format(", ".join(expr for expr, *_ in IMPORT_TIME.values()))
 

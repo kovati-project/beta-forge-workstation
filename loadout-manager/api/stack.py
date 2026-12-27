@@ -29,6 +29,7 @@ from . import optional_services  # DISABLED_SERVICES
 from . import progress
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
+from .env_number import env_number
 from .envfile import EnvPendingError
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from .db_gate import REPORT_ONLY  # the database containers, never recreated (#233)
@@ -61,6 +62,13 @@ _job_task: Optional["asyncio.Task"] = None
 MAX_JOB_LINES = 2000
 # On the streams of an update: which run it is (the job's "started").
 JOB_HEADER = "X-Job-Started"
+# Seconds a pull of the update may print nothing at all before it is stopped: nothing
+# else ends a stalled one, and it holds the stack lock and keeps switches out. Not a
+# limit on the whole pull. Compose without a terminal may be silent while one large
+# layer downloads: an hour is a 9 GB layer at 20 Mbit/s, and is what the setup
+# wizard allows for a whole stack's pull.
+PULL_IDLE_TIMEOUT_S = env_number("KOVATI_UPDATE_PULL_IDLE_TIMEOUT", 3600, minimum=1,
+                                 maximum=1_000_000, integer=True)
 
 
 def _key(compose_file: str, service: str) -> str:
@@ -221,11 +229,25 @@ def _is_gpu_service(name: str) -> bool:
     return name in GPU_ASSIGNMENT or name in SERVICE_PROFILES
 
 
-async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
+class _NotSilent:
+    """A child's output for secrets.output_lines: read() raises asyncio.TimeoutError
+    once nothing at all, not even part of a line, has come for ``idle`` seconds."""
+
+    def __init__(self, stream, idle: Optional[float]):
+        self.stream, self.idle = stream, idle
+
+    async def read(self, n: int) -> bytes:
+        return await asyncio.wait_for(self.stream.read(n), self.idle)
+
+
+async def _stream_cmd(argv: List[str], result: Dict,
+                      idle: Optional[float] = None) -> AsyncIterator[str]:
     """Run argv, yield its output lines as they arrive, put the exit code in
-    result["rc"]. If the consumer is cancelled or closed mid-run (the manager
-    stopping), the process is stopped. Close it (aclosing) so that happens before
-    the stack lock is released: a pull still running moves image tags."""
+    result["rc"]. After ``idle`` seconds without output it is stopped, with rc 124
+    and the reason in result["why"]. If the consumer is cancelled or closed mid-run
+    (the manager stopping), the process is stopped too. Close it (aclosing) so that
+    happens before the stack lock is released: a pull still running moves image
+    tags."""
     try:
         proc = await secrets_api.start_process(
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
@@ -236,12 +258,16 @@ async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
         yield "Could not run docker compose; see the loadout-manager log"
         return
     try:
-        async for line in secrets_api.output_lines(proc.stdout):
+        async for line in secrets_api.output_lines(_NotSilent(proc.stdout, idle)):
             text = line.decode("utf-8", errors="ignore").strip()
             if text:
                 # compose can quote docker/.env in an error (#480)
                 yield secrets_api.redact_log(text)
-        result["rc"] = await proc.wait()
+        result["rc"] = await asyncio.wait_for(proc.wait(), idle)
+    except asyncio.TimeoutError:
+        await secrets_api.stop_process(proc)    # the compose plugin too
+        result["rc"], result["why"] = 124, f"no output for {idle}s, so it was stopped"
+        logger.error("%s: %s", " ".join(argv), result["why"])
     finally:
         if proc.returncode is None:
             await secrets_api.stop_process(proc)
@@ -590,12 +616,14 @@ async def _update_lines(errors: List[str]) -> AsyncIterator[str]:
             result: Dict = {}
             # --ignore-buildable: locally built images (minio) have nothing to pull
             argv = secrets_api._compose(compose_file) + ["pull", "--ignore-buildable"]
-            async with contextlib.aclosing(_stream_cmd(argv, result)) as output:
+            async with contextlib.aclosing(
+                    _stream_cmd(argv, result, PULL_IDLE_TIMEOUT_S)) as output:
                 async for line in output:
                     yield line
             if result.get("rc") != 0:
-                errors.append(f"{compose_file}: pull failed (exit {result.get('rc')})")
-                yield f"ERROR: pull failed for {compose_file} (exit {result.get('rc')}); not applying it"
+                why = result.get("why") or f"exit {result.get('rc')}"
+                errors.append(f"{compose_file}: pull failed ({why})")
+                yield f"ERROR: pull failed for {compose_file} ({why}); not applying it"
                 continue
             pulled.append(compose_file)
             yield f"✓ Pulled images from {compose_file}"

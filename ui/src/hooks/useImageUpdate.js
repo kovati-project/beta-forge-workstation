@@ -21,13 +21,27 @@ const UNKNOWN = 'The result of the image update is not known: loadout-manager no
   + 'as after a restart. It may not have finished; check the images and run it again.';
 const LOST = 'Lost the connection to loadout-manager during the image update, which may still be '
   + 'running. Reload the page to see it.';
+const UNANSWERED = 'Lost the connection to loadout-manager while starting the image update, so its '
+  + 'result is not known. Reload the page to see whether it is running.';
 
 // How many pages that show the update are on screen: with none, its end is said
 // in app-wide notices.
 let shownOn = 0;
-// The runs (the job's `started`) whose result this tab has had: the server's last
-// result is not shown a second time.
+// The server's last result is not shown a second time. `had`: the runs (the job's
+// `started`) whose result this page load has, shown yet or not. The last one shown
+// is kept in the tab's storage too, for after a reload; without storage, `had` is
+// all there is.
 const had = new Set();
+const SHOWN_KEY = 'stack_update_shown';
+const shownBefore = (id) => {
+  if (had.has(id)) return true;
+  try { return sessionStorage.getItem(SHOWN_KEY) === id; } catch { return false; }
+};
+const markShown = (id) => {
+  if (!id) return;
+  had.add(id);
+  try { sessionStorage.setItem(SHOWN_KEY, id); } catch { /* shown again after a reload */ }
+};
 
 // Whether a run can end with this line (loadout-manager/api/stack.py, api/jobs.py).
 const isResult = (line = '') => line === 'Update complete' || line.startsWith('Update finished with')
@@ -55,12 +69,18 @@ async function read(response, lines, onProgress) {
   }
 }
 
-// Attaches to the running update again; its stream starts at the first line, so it
-// replaces `lines`. They stay when nothing comes.
-async function readAgain(lines, onProgress) {
+// Attaches to the run `id` again; its stream starts at the first line, so it
+// replaces `lines`. They stay when nothing comes, or when the server's stream is by
+// now that of another run.
+async function readAgain(id, lines, onProgress) {
   const replay = [];
   try {
-    await read(await followUpdate(), replay, onProgress);
+    const response = await followUpdate();
+    if (response.headers.get(UPDATE_JOB_HEADER) !== id) {
+      await response.body?.cancel();
+      return lines;
+    }
+    await read(response, replay, onProgress);
   } catch (error) {
     console.error('Failed to follow the image update:', error);
   }
@@ -69,16 +89,16 @@ async function readAgain(lines, onProgress) {
 
 // Starts an update (`attach`: follows the one with that `started` instead) and
 // resolves to how it ended. The stream is not the run: one that ends without a
-// result is followed again for as long as the server has the run. The signal of
-// runPageAction is not used on purpose: a pull can be silent for longer than the
-// idle timeout.
+// result is followed again for as long as the server has the run. A start that is
+// refused because an update runs, or gets no answer while one does, follows that
+// one. The signal of runPageAction is not used on purpose: a pull can be silent for
+// longer than the idle timeout.
 async function update(onProgress, attach) {
   let id = attach;
+  let following = Boolean(attach); // a run that is already there
   let lines = [];
   let broken = null;
-  if (attach) {
-    lines = await readAgain(lines, onProgress);
-  } else {
+  if (!attach) {
     try {
       const response = await updateAllServices();
       id = response.headers.get(UPDATE_JOB_HEADER);
@@ -86,10 +106,20 @@ async function update(onProgress, attach) {
       broken = await read(response, lines, onProgress);
     } catch (error) {
       const busy = busyText(error);
-      // refused: nothing was started
-      return busy ? { lines, busy, refused: true } : { lines, failed: error.message };
+      // no answer at all (fetch rejects with a TypeError): it may have started
+      const unanswered = error instanceof TypeError;
+      const job = busy || unanswered ? await getUpdateJob() : null;
+      if (job?.status !== 'running') {
+        // refused: nothing was started
+        if (busy) return { lines, busy, refused: true };
+        if (job === undefined) return { lines, failed: UNANSWERED, unknown: true };
+        return { lines, failed: error.message };
+      }
+      id = job.started;
+      following = true;
     }
   }
+  if (following) lines = await readAgain(id, lines, onProgress);
   let unreachable = 0;
   // no id: no run was started (a refusal that came as a stream)
   while (id && !isResult(lines[lines.length - 1])) {
@@ -107,11 +137,12 @@ async function update(onProgress, attach) {
       unreachable = 0;
     }
     await new Promise((resolve) => { setTimeout(resolve, RETRY_MS); });
-    if (job) lines = await readAgain(lines, onProgress);
+    if (job) lines = await readAgain(id, lines, onProgress);
   }
-  if (id) had.add(id);
   if (broken && !id) return { lines, failed: broken.message };
-  return resultOf(lines);
+  if (!id) return resultOf(lines);
+  had.add(id);
+  return { ...resultOf(lines), run: id };
 }
 
 // The image update of Settings > Stack and Operations: one for both, kept outside
@@ -133,6 +164,7 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
   // page (a removed alert is announced again, a removed log loses its scroll).
   const [kept, setKept] = useState(null);
   const actions = usePageActions(shown ? SCOPE : null, (outcome, late) => {
+    markShown(outcome.value.run);
     setKept(outcome.value);
     onEnd(outcome.value, outcome, late);
   });
@@ -153,6 +185,7 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
     if (result.failed !== undefined) {
       notify(result.unknown ? result.failed : failureNotice(result), { kind: result.unknown ? 'warning' : 'error' });
     }
+    if (result.failed !== undefined) markShown(result.run); // said
     const manual = result.lines.filter((line) => line.startsWith(MANUAL_PREFIX));
     manual.forEach((line) => notify(line, { kind: 'warning' }));
     return { ...result, noticed: Boolean(result.busy || result.failed !== undefined), manualNoticed: manual.length > 0 };
@@ -166,8 +199,8 @@ export function useImageUpdate(onEnd, { shown = true } = {}) {
       if (isPageActionRunning(pageActionsSnapshot(), SCOPE, NAME)) return;
       if (job.status === 'running') {
         run((result) => `Image update failed: ${result.failed.replace(/^✗\s*/, '')}`, job.started);
-      } else if (!had.has(job.started)) {
-        had.add(job.started);
+      } else if (!shownBefore(job.started)) {
+        markShown(job.started);
         const result = resultOf(job.log);
         setKept(result);
         onEnd(result, { finishedAt: new Date(job.finished) }, true);

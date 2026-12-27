@@ -96,6 +96,7 @@ anything is saved and for a new config that leaves the field out. See
 | `HF_TOKEN` | Hugging Face token of loadout-manager; wins over `HUGGINGFACE_TOKEN` in `docker/.env`, which needs no compose change | empty | a token |
 | `KOVATI_CORE_STACKS` | Stacks the setup wizard brings up and checks | `compose.storage.yml,compose.auth.yml,compose.monitoring.yml,compose.webui.yml` | comma-separated compose file names in `docker/` |
 | `KOVATI_SETUP_PULL_TIMEOUT` | Seconds the setup wizard waits for each stack's image pull | `3600` | whole number from 1 to 1000000 |
+| `KOVATI_UPDATE_PULL_IDLE_TIMEOUT` | Seconds a pull of **Update Images** may print nothing at all before it is stopped and counted as failed. It does not limit a pull that goes on printing. Raise it if one large image layer takes longer than this to download | `3600` | whole number from 1 to 1000000 |
 
 ## MCP code execution (`mcp-code-exec`)
 

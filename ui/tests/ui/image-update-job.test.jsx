@@ -6,11 +6,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { buttonState, fakePollTimers, renderPage, settle } from './helpers.jsx';
 import { answer, notices } from './dialogHelpers.jsx';
 
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 const PG = 'postgres holds a database, so it was not recreated: run X';
 const MANUAL = `Manual update needed: ${PG}`;
 const PAGES = { Operations: '/operations', Settings: '/settings' };
+const SHOWN_KEY = 'stack_update_shown';
+const BUSY = 'A stack update or rollback is already running; try again when it finishes';
 const NOT_KNOWN = 'The result of the image update is not known';
 
 // Each test's runs have their own start time: the tab remembers what it has shown.
@@ -48,10 +50,11 @@ function stream(started) {
 }
 
 // The server's side of /api/stack/update: its job, the streams it hands out in
-// turn and whether it can be reached. Everything else is the mock API's.
+// turn, whether it can be reached and, with `post`, another answer to the start.
+// Everything else is the mock API's.
 async function render(server = {}) {
   const view = await renderPage('/help');
-  Object.assign(server, { job: null, down: false, streams: [], asked: [], ...server });
+  Object.assign(server, { job: null, down: false, post: null, streams: [], asked: [], ...server });
   const { fetch } = window;
   window.fetch = globalThis.fetch = async (url, init) => {
     const path = String(url);
@@ -61,6 +64,7 @@ async function render(server = {}) {
     if (path.startsWith('/api/stack/update/job?')) {
       return new Response(JSON.stringify({ job: server.job }), { headers: { 'Content-Type': 'application/json' } });
     }
+    if (init?.method === 'POST' && server.post) return server.post();
     return server.streams.shift().response;
   };
   return { ...view, server };
@@ -80,6 +84,10 @@ const show = async (api, page) => {
 };
 const button = () => screen.getByRole('button', { name: /Update Images|Updating/ });
 const main = () => document.getElementById('main-content').textContent;
+const log = () => document.querySelector('.update-progress').textContent;
+const busyRefusal = () => new Response(JSON.stringify({ detail: { message: BUSY, code: 'busy' } }),
+  { status: 409, headers: { 'Content-Type': 'application/json' } });
+const unanswered = () => { throw new TypeError('Failed to fetch'); };
 const alerts = () => [...document.querySelectorAll('#main-content [role="alert"]')].map((a) => a.textContent);
 const tick = async (api, ms) => {
   await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -178,6 +186,7 @@ it.each(['drops', 'ends without a result'])(
     await again.end(api, 'Update complete');
     expect(buttonState(button())).toBe('ready');
     expect(main()).toContain('Update complete.');
+    expect(log().split('Applying caddy last')).toHaveLength(2);
     expect(alerts()).toEqual([]);
     expect(server.asked.filter((a) => a === 'POST /api/stack/update')).toHaveLength(1);
   },
@@ -235,4 +244,181 @@ it('gives up on a server it cannot reach, without saying how the update went', a
   expect(buttonState(button())).toBe('ready');
   expect(alerts()).toEqual([expect.stringContaining('may still be running. Reload the page')]);
   expect(main()).not.toContain('Update complete');
+});
+
+it('keeps in the tab which result it has shown', async () => {
+  const started = nextRun();
+  const { api } = await render({ job: job(started, 'success', ['Update complete']) });
+  await show(api, 'Settings');
+  expect(main()).toContain('Update complete (finished at');
+  expect(window.sessionStorage.getItem(SHOWN_KEY)).toBe(started);
+});
+
+it('does not show a result again after a reload of the tab', async () => {
+  const started = nextRun();
+  // what the page before the reload left behind
+  window.sessionStorage.setItem(SHOWN_KEY, started);
+  const { api } = await render({ job: job(started, 'fail', ['Update finished with 1 error(s): x']) });
+  await show(api, 'Settings');
+  expect(alerts()).toEqual([]);
+  expect(main()).not.toContain('Update finished');
+});
+
+it('still shows a result once when the tab has no storage', async () => {
+  const { getItem, setItem } = Storage.prototype;
+  const blocked = (real) => function call(...args) {
+    if (this === window.sessionStorage) throw new DOMException('blocked', 'SecurityError');
+    return real.apply(this, args);
+  };
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked(getItem));
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked(setItem));
+  const { api } = await render({ job: job(nextRun(), 'success', ['Update complete']) });
+  await show(api, 'Settings');
+  expect(main()).toContain('Update complete (finished at');
+  await go(api, '/help');
+  await show(api, 'Settings');
+  expect(main()).not.toContain('Update complete');
+});
+
+it('a success nobody has seen yet is not marked as shown', async () => {
+  const started = nextRun();
+  const run = stream(started);
+  const { api } = await render({ streams: [run] });
+  await startOn(api, 'Settings');
+  await go(api, '/help');
+  await run.end(api, 'Update complete');
+  expect(window.sessionStorage.getItem(SHOWN_KEY)).toBeNull();
+  await show(api, 'Settings');
+  expect(main()).toContain('Update complete (finished at');
+  expect(window.sessionStorage.getItem(SHOWN_KEY)).toBe(started);
+});
+
+it('a failure said in a notice is marked as shown', async () => {
+  const started = nextRun();
+  const run = stream(started);
+  const { api } = await render({ streams: [run] });
+  await startOn(api, 'Settings');
+  await go(api, '/help');
+  await run.end(api, 'Update finished with 1 error(s): x');
+  expect(notices()).toHaveLength(1);
+  expect(window.sessionStorage.getItem(SHOWN_KEY)).toBe(started);
+});
+
+it.each(Object.keys(PAGES))('%s, a start that gets no answer follows the update that runs', async (page) => {
+  const started = nextRun();
+  const run = stream(started);
+  const server = { streams: [run] };
+  server.post = () => { server.job = job(started, 'running', []); unanswered(); };
+  const { api } = await render(server);
+  await startOn(api, page);
+  await run.send(api, 'Applying grafana');
+  expect(buttonState(button())).toBe('busy');
+  expect(main()).toContain('Applying grafana');
+  expect(alerts()).toEqual([]);
+  await run.end(api, 'Update complete');
+  expect(main()).toContain(page === 'Settings' ? 'Update complete.' : 'Image update complete.');
+  expect(alerts()).toEqual([]);
+});
+
+it.each(Object.keys(PAGES))('%s, a start that gets no answer from an unreachable server is not called failed', async (page) => {
+  const server = {};
+  server.post = () => { server.down = true; unanswered(); };
+  const { api } = await render(server);
+  await startOn(api, page);
+  expect(buttonState(button())).toBe('ready');
+  expect(alerts()).toEqual([expect.stringMatching(/^Lost the connection .* result is not known/)]);
+});
+
+it('a start that gets no answer while nothing runs has failed', async () => {
+  const { api } = await render({ post: unanswered });
+  await startOn(api, 'Settings');
+  expect(alerts()).toEqual(['Update failed: Failed to fetch']);
+});
+
+it.each(Object.keys(PAGES))('%s, a start refused because an update runs follows that one', async (page) => {
+  const started = nextRun();
+  const run = stream(started);
+  const server = { streams: [run] };
+  // another tab started one after this page was opened
+  server.post = () => { server.job = job(started, 'running', []); return busyRefusal(); };
+  const { api } = await render(server);
+  await startOn(api, page);
+  await run.send(api, 'Applying grafana');
+  expect(buttonState(button())).toBe('busy');
+  expect(main()).toContain('Applying grafana');
+  expect(main()).not.toContain('Busy:');
+  await run.end(api, 'Update complete');
+  expect(buttonState(button())).toBe('ready');
+  expect(main()).toContain(page === 'Settings' ? 'Update complete.' : 'Image update complete.');
+});
+
+it('a start refused while no update runs keeps the refusal', async () => {
+  const server = {};
+  // a rollback holds the lock; the last update is over
+  server.post = () => { server.job = job(nextRun(), 'success', ['Update complete']); return busyRefusal(); };
+  const { api } = await render(server);
+  await startOn(api, 'Settings');
+  expect(document.querySelector('.stack-section .warning-banner').textContent).toBe(`Busy: ${BUSY}`);
+  expect(main()).not.toContain('Update complete');
+  expect(server.asked).not.toContain('GET /api/stack/update/job/stream');
+});
+
+it('does not take the output of another run for the one it followed', async () => {
+  const started = nextRun();
+  const other = nextRun();
+  const first = stream(started);
+  const next = stream(other);
+  const { api, server } = await render({ streams: [first, next] });
+  fakePollTimers();
+  await startOn(api, 'Settings');
+  await first.send(api, 'Applying grafana');
+  server.job = job(started, 'running', []);
+  await first.drop(api);
+  // by the time it follows again, another run has taken its place
+  await next.end(api, 'Update complete');
+  server.job = job(other, 'success', ['Update complete']);
+  await tick(api, 2500);
+  expect(alerts()).toEqual([expect.stringContaining(NOT_KNOWN)]);
+  expect(main()).not.toContain('Update complete');
+  expect(log()).toContain('Applying grafana');
+});
+
+it('counts only tries in a row against a server it cannot reach', async () => {
+  const started = nextRun();
+  const first = stream(started);
+  const again = stream(started);
+  const { api, server } = await render({ streams: [first, again] });
+  fakePollTimers();
+  await startOn(api, 'Settings');
+  server.down = true;
+  await first.drop(api);
+  await tick(api, 80 * 1000);
+  server.job = job(started, 'running', []);
+  server.down = false;
+  await tick(api, 2500);
+  await again.send(api, 'Applying n8n');
+  server.down = true;
+  await again.drop(api);
+  await tick(api, 80 * 1000);
+  expect(buttonState(button())).toBe('busy');
+  server.job = job(started, 'success', ['Update complete']);
+  server.down = false;
+  await tick(api, 2500);
+  expect(main()).toContain('Update complete.');
+  expect(alerts()).toEqual([]);
+});
+
+it('keeps to its own run when the server still shows the one before', async () => {
+  const run = stream(nextRun());
+  const { api, server } = await render({ streams: [run] });
+  await startOn(api, 'Settings');
+  await run.send(api, 'Applying grafana');
+  server.job = job(nextRun(), 'success', ['Update complete']);
+  await go(api, '/help');
+  await show(api, 'Settings');
+  expect(buttonState(button())).toBe('busy');
+  expect(log()).toContain('Applying grafana');
+  expect(main()).not.toContain('Update complete');
+  await run.end(api, 'Update complete');
+  expect(main()).toContain('Update complete.');
 });

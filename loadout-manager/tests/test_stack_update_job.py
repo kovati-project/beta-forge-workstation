@@ -12,7 +12,7 @@ import asyncio
 import httpx
 import pytest
 from test_cancel_safe_apply import (  # noqa: F401  (fixtures)
-    no_claim_is_left_behind, only_running, post_update, stack, until, ups)
+    child, linux, no_claim_is_left_behind, only_running, post_update, runs, stack, until, ups)
 
 pytestmark = pytest.mark.anyio
 
@@ -278,3 +278,76 @@ async def test_a_job_without_a_bound_keeps_every_line():
         job.add(str(i))
     assert len(job.lines) == 10000 and job.dropped == 0
     assert job.describe(5000)["log"][0] == "5000"
+
+
+# ── a pull that says nothing ─────────────────────────────────────────────────
+
+IDLE = 1.0      # seconds, for these tests
+
+
+@pytest.fixture
+def pulls(stack, child, monkeypatch):
+    """The pull of the monitoring stack is a real /bin/sh, with a plugin under it
+    (test_cancel_safe_apply.Child); ``script`` replaces what it runs."""
+    monkeypatch.setattr(stack.stack, "PULL_IDLE_TIMEOUT_S", IDLE)
+    only_running(stack, "grafana", "n8n")
+    c = child()
+
+    def real(script=None):
+        if script:
+            c.script = script
+        runs(monkeypatch, stack, c,
+             lambda a: "pull" in a and a[a.index("-f") + 1].endswith("compose.monitoring.yml"))
+        return c
+    return real
+
+
+async def update(stack, lm):
+    request, _leave, _sent = await start(lm)
+    await asyncio.wait_for(request, 20)
+    return stack.stack._job
+
+
+@linux
+async def test_a_stalled_pull_is_stopped_and_counts_as_failed(stack, lm, pulls):
+    c = pulls()                                     # never prints, never ends
+    job = await update(stack, lm)
+
+    assert not c.alive() and not c.done.exists()    # the plugin under `docker` too
+    why = f"no output for {IDLE}s, so it was stopped"
+    assert f"ERROR: pull failed for compose.monitoring.yml ({why}); not applying it" in job.lines
+    assert job.status == "fail"
+    assert job.lines[-1] == (
+        f"Update finished with 1 error(s): compose.monitoring.yml: pull failed ({why})")
+    assert ups(stack) == ["n8n"]                    # the other stacks still are
+    assert released(stack, lm)
+
+
+@linux
+@pytest.mark.parametrize("says", ["echo layer", "printf ."], ids=["lines", "part of a line"])
+async def test_a_slow_pull_that_goes_on_printing_is_not_cut(stack, lm, pulls, says):
+    # 2.4 s of output, well over the limit, with no silence anywhere near it
+    pulls(f"i=0; while [ $i -lt 12 ]; do sleep 0.2; {says}; i=$((i+1)); done")
+    job = await update(stack, lm)
+    assert job.status == "success", job.lines
+    assert ups(stack) == ["n8n", "grafana"]
+
+
+@linux
+async def test_a_pull_that_closes_its_output_and_hangs_is_stopped(stack, lm, pulls):
+    c = pulls()
+    c.script = f"exec >/dev/null 2>&1; {c.script}"
+    job = await update(stack, lm)
+    assert "compose.monitoring.yml: pull failed (no output for" in job.lines[-1]
+    assert not c.alive()
+    assert released(stack, lm)
+
+
+async def test_a_start_that_cannot_launch_releases_the_lock(stack, lm, monkeypatch):
+    def broken(*_a, **_k):
+        raise RuntimeError("no task")
+    monkeypatch.setattr(stack.stack, "launch", broken)
+    with pytest.raises(RuntimeError):
+        await stack.stack.update_all_services()
+    assert released(stack, lm)
+    assert stack.stack._job is None
