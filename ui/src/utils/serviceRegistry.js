@@ -63,7 +63,8 @@ export function displayGroups(services) {
 // docs/runbooks/caddy-subpaths.md). They are fixed names, not {host}: the browser has to
 // reach Caddy by a name the Caddy certificate covers. Everything Caddy does not serve keeps
 // {host}:port (the registry holds one URL per service, so there is no fallback to a port
-// for the apps below: use <host>:<port> by hand if Caddy is down).
+// for the apps below. If Caddy is down, most answer only on the workstation itself, at
+// localhost:<port>).
 // tests/serviceRegistry.test.mjs and loadout-manager/tests/test_caddyfile_routes.py keep
 // this table and configs/caddy/Caddyfile.security in step.
 // No entry = no Open button (ServiceCard): rembg, piper-tts, searxng, qdrant and postgres
