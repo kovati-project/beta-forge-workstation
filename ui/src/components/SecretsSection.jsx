@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 import { getSecrets, rotateSecret, rotateAllSecrets } from '../utils/settingsAPI';
 import { useDialogs } from '../hooks/useDialogs';
 import { useRefreshable } from '../hooks/useRefreshable';
@@ -6,8 +7,8 @@ import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { NO_ANSWER, runningPageAction } from '../utils/serviceActions';
 import {
-  ROTATION, dismissByHand, dismissResult, rotationsSnapshot, runRotation, showRotations,
-  subscribeRotations,
+  ROTATION, dismissByHand, dismissResult, markSeen, rotationsSnapshot, runRotation,
+  showRotations, subscribeRotations,
 } from '../utils/secretRotations';
 import { asSentence, busyText } from '../utils/apiErrors';
 import { RefreshButton } from './RefreshButton';
@@ -53,21 +54,27 @@ function rotatedOne(key, result) {
   return { tone: 'fail', text: parts.join(' '), byHand };
 }
 
+// An ALTER ROLE that may have happened. The answer has no code for it: only the
+// text of ROTATION_UNCERTAIN* (api/secrets.py) says so.
+const uncertain = (text) => /outcome is uncertain/.test(text || '');
+const keysOf = (failures) => failures.map((f) => f.key).join(', ');
+
 function rotatedAll(result) {
   const byHand = result.recreate_by_hand || [];
   if (result.status === 'rotated') return { tone: 'ok', text: 'All rotatable secrets were rotated.', byHand };
-  const notRotated = result.failed || [];
+  const failures = result.failed || [];
+  const unsure = failures.filter((f) => uncertain(f.detail));
+  const notRotated = failures.filter((f) => !uncertain(f.detail));
   const parts = [];
-  // Why: the outcome can be uncertain, with the password changed after all.
-  // Keys often fail for one reason, so each reason is said once.
-  if (notRotated.length) {
-    const byDetail = new Map();
-    for (const { key, detail } of notRotated) {
-      if (detail) byDetail.set(detail, [...(byDetail.get(detail) || []), key]);
-    }
-    parts.push(`not rotated: ${notRotated.map((f) => f.key).join(', ')}`,
-      ...[...byDetail].map(([detail, keys]) => `${keys.join(', ')}: ${detail}`));
+  if (notRotated.length) parts.push(`not rotated: ${keysOf(notRotated)}`);
+  // the password may have changed after all
+  if (unsure.length) parts.push(`outcome uncertain: ${keysOf(unsure)}`);
+  // Why: keys often fail for one reason, so each reason is said once.
+  const byDetail = new Map();
+  for (const { key, detail } of failures) {
+    if (detail) byDetail.set(detail, [...(byDetail.get(detail) || []), key]);
   }
+  parts.push(...[...byDetail].map(([detail, keys]) => `${keys.join(', ')}: ${detail}`));
   const failed = failedServices(result);
   if (failed.length) parts.push(`recreate failed: ${names(failed)}`, ...withDetail(failed));
   parts.push(...heldBack(result));
@@ -80,10 +87,12 @@ function failedRotation(what, notDone, err) {
   const refused = busyText(err);
   // `lead` says which rotation, where the banner is read on a later visit.
   if (refused) return { tone: 'warn', text: refused, lead: notDone };
+  // A 500 is an error nothing handled, which can come after the value changed.
   // fetch() rejects with a TypeError, a cut-off body does not parse, and a
   // proxy's 5xx has no detail: the rotation may have happened all the same.
   const late = err.message === NO_ANSWER;
-  if (late || err instanceof TypeError || err instanceof SyntaxError || /^HTTP 5\d\d$/.test(err.message)) {
+  if (late || err.status === 500 || err instanceof TypeError || err instanceof SyntaxError
+    || /^HTTP 5\d\d$/.test(err.message)) {
     return {
       tone: 'fail',
       text: `The rotation of ${what} may or may not have been done: ${asSentence(err.message)} `
@@ -92,6 +101,9 @@ function failedRotation(what, notDone, err) {
           : 'Any commands to recreate a database by hand are lost with that answer; Update stack '
             + 'reports "Manual update needed" for a database that still needs it.'),
     };
+  }
+  if (uncertain(err.message)) {
+    return { tone: 'fail', text: `The outcome of rotating ${what} is uncertain. ${asSentence(err.message)}` };
   }
   return { tone: 'fail', text: `Failed to rotate ${what}: ${err.message}` };
 }
@@ -113,9 +125,11 @@ export function SecretsSection({ isAppliance }) {
   const [loadError, setLoadError] = useState(null);
   const { confirm, notify } = useDialogs();
   // Kept outside the page (utils/secretRotations.js): still here after leaving.
-  const { results, byHand, last } = useSyncExternalStore(subscribeRotations, rotationsSnapshot);
-  // What ended before this visit is page content; what ends during it is news.
+  const { results, byHand, byHandAt, last } = useSyncExternalStore(subscribeRotations, rotationsSnapshot);
+  // What ends during this visit is news (`before`). What an earlier visit showed
+  // (`seen`) is page content, outside the live regions: not read out again.
   const [before] = useState(() => rotationsSnapshot().last);
+  const [seen] = useState(() => rotationsSnapshot().seen);
   // A rotation runs outside the page too, so it is still busy on coming back. Its
   // outcome is in the store above: taking it only empties the queue.
   const actions = usePageActions(ROTATION, () => {});
@@ -124,6 +138,7 @@ export function SecretsSection({ isAppliance }) {
   const announce = useLiveRegionReady(!loading);
   const shown = !loading && !isAppliance;
   useLayoutEffect(() => (shown ? showRotations() : undefined), [shown]);
+  useEffect(() => { if (shown && announce) markSeen(last); }, [shown, announce, last]);
 
   // On mount, on Refresh and after a rotation; an answer that arrives after
   // the panel closed, or after a newer load started, is dropped (#287).
@@ -212,10 +227,15 @@ export function SecretsSection({ isAppliance }) {
   const displayedSecrets = showAll ? secrets : secrets.slice(0, 8);
   const hiddenCount = secrets.length - 8;
 
-  // The button leaves with what it dismisses, which would drop the focus to <body>.
-  const dismiss = (drop) => {
-    drop();
-    document.getElementById('main-content')?.focus({ preventScroll: true });
+  // The button leaves with what it dismisses: the focus goes to the Dismiss button
+  // that takes its place, else to the one before, else to the section.
+  const dismiss = (event, drop) => {
+    const section = event.currentTarget.closest('.secrets-section');
+    const buttons = () => [...section.querySelectorAll('[data-dismiss]')];
+    const at = buttons().indexOf(event.currentTarget);
+    flushSync(drop);
+    const left = buttons();
+    (left[at] || left.at(-1) || section).focus();
   };
   const isNew = (r) => r.live && r.id > before;
   const resultBanner = (r, className, role) => (
@@ -225,47 +245,54 @@ export function SecretsSection({ isAppliance }) {
       </div>
       <button
         type="button"
+        data-dismiss
         aria-label={`Dismiss the ${r.name === 'all' ? 'Rotate All' : r.name} rotation ${r.tone === 'fail' ? 'error' : 'notice'}`}
-        onClick={() => dismiss(() => dismissResult(r.id))}
+        onClick={(event) => dismiss(event, () => dismissResult(r.id))}
       >
         ×
       </button>
     </div>
   );
-  const quiet = announce ? results.filter((r) => r.tone !== 'fail') : [];
+  const quiet = results.filter((r) => r.tone !== 'fail');
+  const quietBanner = (r) => resultBanner(r, r.tone === 'ok' ? 'secrets-ok' : 'warning-banner');
+  const shownBefore = quiet.filter((r) => r.id <= seen);
+  const news = announce ? quiet.filter((r) => r.id > seen) : [];
+  const commandsShownBefore = byHandAt <= seen;
+  const commands = byHand.length > 0 && (<>
+    <p>
+      The new password already works. {byHand.map((d) => d.container).join(', ')} holds a
+      database, so it was not recreated, and Update stack will report &quot;Manual update
+      needed&quot; until you do it. On the host, in the repository directory, back up first
+      (<code>bash scripts/backup.sh volumes</code>), then run (clients lose the connection
+      for a moment):
+    </p>
+    {byHand.map((d) => <code key={d.container}>{d.command}</code>)}
+    {recoveryText(byHand) && <p>{recoveryText(byHand)}</p>}
+    <button
+      type="button"
+      data-dismiss
+      className="secrets-dismiss"
+      aria-label="Dismiss the database commands"
+      onClick={(event) => dismiss(event, dismissByHand)}
+    >
+      Dismiss
+    </button>
+  </>);
 
   return (
-    <div className="secrets-section">
+    <div className="secrets-section" role="group" aria-label="Secrets" tabIndex={-1}>
       <RefreshButton row onClick={reload} refreshing={refreshing} disabled={rotating !== null} what="secrets" />
       {/* Failures first, an alert if it ended while the page was shown. The region
           for the others is not atomic, so only the one just added is read. */}
       {results.filter((r) => r.tone === 'fail')
         .map((r) => resultBanner(r, 'error-banner', isNew(r) ? 'alert' : undefined))}
-      <div role="status" aria-atomic="false" className={quiet.length ? 'secrets-results' : 'live-empty'}>
-        {quiet.map((r) => resultBanner(r, r.tone === 'ok' ? 'secrets-ok' : 'warning-banner'))}
+      {shownBefore.length > 0 && <div className="secrets-results">{shownBefore.map(quietBanner)}</div>}
+      <div role="status" aria-atomic="false" className={news.length ? 'secrets-results' : 'live-empty'}>
+        {news.map(quietBanner)}
       </div>
       {loadError && <div role="alert" className="error-banner">{loadError}</div>}
-      <LiveStatus className="secrets-by-hand">
-        {byHand.length > 0 && (<>
-          <p>
-            The new password already works. {byHand.map((d) => d.container).join(', ')} holds a
-            database, so it was not recreated, and Update stack will report &quot;Manual update
-            needed&quot; until you do it. On the host, in the repository directory, back up first
-            (<code>bash scripts/backup.sh volumes</code>), then run (clients lose the connection
-            for a moment):
-          </p>
-          {byHand.map((d) => <code key={d.container}>{d.command}</code>)}
-          {recoveryText(byHand) && <p>{recoveryText(byHand)}</p>}
-          <button
-            type="button"
-            className="secrets-dismiss"
-            aria-label="Dismiss the database commands"
-            onClick={() => dismiss(dismissByHand)}
-          >
-            Dismiss
-          </button>
-        </>)}
-      </LiveStatus>
+      {commandsShownBefore && commands && <div className="secrets-by-hand">{commands}</div>}
+      <LiveStatus className="secrets-by-hand">{!commandsShownBefore && commands}</LiveStatus>
 
       <p className="rotation-hint">
         Last Rotated records only rotations made on this page or through the API. The value can

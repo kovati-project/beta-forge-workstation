@@ -1,9 +1,12 @@
 // Settings -> Secrets: a rotation of a database superuser password says which
 // database still has to be recreated (#379).
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { SecretsSection } from '../../src/components/SecretsSection';
 import { SERVICE_ACTION_TIMEOUT_MS } from '../../src/utils/serviceActions.js';
+import { runRotation } from '../../src/utils/secretRotations.js';
 import { buttonState, renderPage, settle } from './helpers.jsx';
 import { confirmIfAsked, notices } from './dialogHelpers.jsx';
 
@@ -193,6 +196,9 @@ describe('secret rotation left running and come back to', () => {
       answer: (body, status = 200) => act(async () => {
         waiting.shift().resolve({ ok: status < 400, status, json: async () => body });
       }),
+      answerNewest: (body, status = 200) => act(async () => {
+        waiting.pop().resolve({ ok: status < 400, status, json: async () => body });
+      }),
       drop: () => act(async () => { waiting.shift().reject(new TypeError('Failed to fetch')); }),
     };
     globalThis.fetch = window.fetch = vi.fn((url) => {
@@ -224,6 +230,20 @@ describe('secret rotation left running and come back to', () => {
   const results = () => [...document.querySelectorAll('.secrets-result > div')].map((s) => s.textContent);
   const alerts = () => screen.queryAllByRole('alert').map((a) => a.textContent);
   const dismiss = (name) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+  // the commands, in a live region or not
+  const commandBox = () => document.querySelector('.secrets-by-hand');
+  const liveText = () => [...document.querySelectorAll('[role="status"]')].map((r) => r.textContent).join('');
+  const busy409 = { detail: { message: 'a secret rotation is already in progress', code: 'busy' } };
+  // api/secrets.py ROTATION_UNCERTAIN*, read there so that a reworded one is noticed
+  const backend = readFileSync(resolve(process.cwd(), '../loadout-manager/api/secrets.py'), 'utf8');
+  const constant = (name) => [...backend.match(new RegExp(`\\n${name} = \\(([\\s\\S]*?)\\)\\n(?=\\S|\\n)`))[1]
+    .matchAll(/"([^"]*)"/g)].map((m) => m[1]).join('');
+  // Gives up on the rotation of KEY that was just started.
+  const giveUp = async () => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(SERVICE_ACTION_TIMEOUT_MS); });
+    vi.useRealTimers();
+  };
+  const fakeTimeout = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
   it('is still running: its button is busy and the others are blocked', async () => {
     const api = held();
@@ -274,15 +294,13 @@ describe('secret rotation left running and come back to', () => {
     await visit();
     await pause();
     expect(results()).toHaveLength(1);
-    expect(byHand().textContent).toContain(COMMAND);
+    expect(commandBox().textContent).toContain(COMMAND);
 
     await dismiss(`Dismiss the ${KEY} rotation notice`);
     expect(results()).toEqual([]);
-    expect(byHand().textContent).toContain(COMMAND);
-    expect(document.activeElement.id).toBe('main-content');
+    expect(commandBox().textContent).toContain(COMMAND);
     await dismiss('Dismiss the database commands');
-    expect(byHand()).toBeNull();
-    expect(document.activeElement.id).toBe('main-content');
+    expect(commandBox()).toBeNull();
   });
 
   it('keeps what was on the page when it is left after the end', async () => {
@@ -296,7 +314,7 @@ describe('secret rotation left running and come back to', () => {
     await visit();
     await pause();
     expect(results()[0]).toContain(`${KEY} was rotated.`);
-    expect(byHand().textContent).toContain(COMMAND);
+    expect(commandBox().textContent).toContain(COMMAND);
     expect(api.noticed).not.toHaveBeenCalled();
   });
 
@@ -356,9 +374,11 @@ describe('secret rotation left running and come back to', () => {
     expect(results()[0]).toContain(`${KEY} was not rotated. Busy: a profile switch is in progress`);
   });
 
+  const INTERNAL = 'Internal server error; see the loadout-manager log';
   it.each([
     ['a lost connection', (api) => api.drop(), 'Failed to fetch.'],
     ['a proxy error without detail', (api) => api.answer(undefined, 504), 'HTTP 504.'],
+    ['an unhandled error in the API', (api) => api.answer({ detail: { message: INTERNAL } }, 500), `${INTERNAL}.`],
   ])('does not call %s a failed rotation', async (_, end, reason) => {
     const api = held();
     await visit();
@@ -368,6 +388,7 @@ describe('secret rotation left running and come back to', () => {
     await pause();
     expect(alerts()[0]).toContain(`The rotation of ${KEY} may or may not have been done: ${reason}`);
     expect(alerts()[0]).toContain('Check Last Rotated before rotating again.');
+    expect(alerts()[0]).toContain('Any commands to recreate a database by hand are lost with that answer');
     expect(alerts()[0]).not.toContain('Failed to rotate');
     expect(api.listed).toBeGreaterThan(before);
   });
@@ -427,6 +448,179 @@ describe('secret rotation left running and come back to', () => {
     await api.answer(null);
     await pause();
     expect(alerts()[0]).toContain(`The rotation of ${KEY} may or may not have been done`);
+  });
+
+  it.each(['ROTATION_UNCERTAIN', 'ROTATION_UNCERTAIN_NOT_ROLLED_BACK'])(
+    'calls %s uncertain, not failed', async (name) => {
+      const api = held();
+      await visit();
+      await rotateKey(KEY);
+      await api.answer({ detail: { message: constant(name) } }, 502);
+      await pause();
+      expect(alerts()[0]).toBe(`The outcome of rotating ${KEY} is uncertain. ${constant(name)}.`);
+    });
+
+  it('does not call an unhandled error in "Rotate All" a failed rotation', async () => {
+    const api = held();
+    await visit();
+    await act(async () => { fireEvent.click(allButton()); });
+    await api.answer({ detail: { message: INTERNAL } }, 500);
+    await pause();
+    expect(alerts()[0]).toContain(`The rotation of all secrets may or may not have been done: ${INTERNAL}.`);
+    expect(alerts()[0]).toContain('Any commands to recreate a database by hand are lost with that answer');
+  });
+
+  it('keeps the uncertain keys of "Rotate All" apart from those not rotated', async () => {
+    const api = held();
+    await visit();
+    await act(async () => { fireEvent.click(allButton()); });
+    await api.answer({
+      status: 'partial', services: [],
+      failed: [{ key: KEY, detail: constant('ROTATION_UNCERTAIN') }, { key: OTHER, detail: 'it is stopped' }],
+    });
+    await pause();
+    expect(alerts()[0]).toContain(`(not rotated: ${OTHER}; outcome uncertain: ${KEY}; ${KEY}: Secret rotation`);
+  });
+
+  const partial = { status: 'partial', services: [{ service: 'langfuse', status: 'held back', detail: 'run X afterwards' }] };
+
+  it.each([
+    ['one key', () => rotateKey(KEY), `${KEY} was rotated.`],
+    ['"Rotate All"', () => act(async () => { fireEvent.click(allButton()); }), 'All rotatable secrets were rotated.'],
+  ])('keeps what is left to do for %s until a rotation succeeds', async (_, rotate, success) => {
+    const api = held();
+    await visit();
+    await rotate();
+    await api.answer(partial);
+    await pause();
+    await rotate();
+    await api.answer(busy409, 409);
+    await pause();
+    expect(results()).toHaveLength(2);
+    expect(results()[0]).toContain('run X afterwards');
+    expect(results()[1]).toContain('Busy: ');
+    await rotate();
+    await api.answer(rotated());
+    await pause();
+    expect(results()).toEqual([success]);
+  });
+
+  it('lets a successful "Rotate All" settle what one key left to do', async () => {
+    const api = held();
+    await visit();
+    await rotateKey(KEY);
+    await api.answer(partial);
+    await pause();
+    await rotateKey(OTHER);
+    await api.answer(rotated());
+    await pause();
+    expect(results()).toHaveLength(2); // another key's success settles nothing
+    await act(async () => { fireEvent.click(allButton()); });
+    await api.answer(rotated());
+    await pause();
+    expect(results()).toEqual([`${OTHER} was rotated.`, 'All rotatable secrets were rotated.']);
+  });
+
+  it('takes a late answer after a second try was refused as busy', async () => {
+    const api = held();
+    await visit();
+    fakeTimeout();
+    await rotateKey(KEY);
+    await giveUp();
+    await rotateKey(KEY);
+    // the oldest request is the first one: answer the second
+    await api.answerNewest(busy409, 409);
+    await pause();
+    expect(results()).toHaveLength(2);
+    expect(results()[0]).toContain('may or may not have been done: no answer after 11 minutes');
+    expect(results()[1]).toContain('Busy: a secret rotation is already in progress');
+
+    await api.answer({ ...partial, recreate_by_hand: [postgres] });
+    await pause();
+    expect(results()).toHaveLength(2);
+    expect(results().join()).not.toContain('may or may not');
+    expect(results().join()).toContain('run X afterwards');
+    expect(commandBox().textContent).toContain(COMMAND);
+  });
+
+  it('does not let a late success settle what failed after it began', async () => {
+    const api = held();
+    await visit();
+    fakeTimeout();
+    await rotateKey(KEY);
+    await giveUp();
+    await rotateKey(KEY);
+    await api.answerNewest({ detail: { message: 'compose failed' } }, 502);
+    await pause();
+    await api.answer(rotated());
+    await pause();
+    expect(results()).toEqual([`Failed to rotate ${KEY}: compose failed`, `${KEY} was rotated.`]);
+  });
+
+  it('starts nothing while a rotation runs', async () => {
+    let finish;
+    const run = (name, send) => runRotation(name, {
+      send, done: () => ({ tone: 'ok', text: 'done' }), failed: () => ({ tone: 'fail', text: 'no' }), tell: () => {},
+    });
+    const first = run(KEY, () => new Promise((r) => { finish = r; }));
+    const second = vi.fn(async () => ({}));
+    await run(OTHER, second);
+    await run(KEY, second);
+    expect(second).not.toHaveBeenCalled();
+    finish({});
+    await first;
+    await run(OTHER, second);
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads an entry out on the visit that first shows it, not on later ones', async () => {
+    const api = held();
+    const first = await visit();
+    await rotateKey(KEY);
+    first.unmount();
+    await api.answer(rotated(postgres));
+    await pause();
+
+    const second = await visit();
+    await pause();
+    expect(liveText()).toContain(`${KEY} was rotated.`);
+    expect(liveText()).toContain(COMMAND);
+    second.unmount();
+    await visit();
+    await pause();
+    expect(results()).toHaveLength(1);
+    expect(commandBox().textContent).toContain(COMMAND);
+    expect(liveText()).toBe('');
+
+    // a new one is read, without the old result
+    await rotateKey(OTHER);
+    await api.answer(rotated({ container: 'dify-db', command: DIFY }));
+    await pause();
+    expect(liveText()).toContain(`${OTHER} was rotated.`);
+    expect(liveText()).not.toContain(`${KEY} was rotated.`);
+    expect(liveText()).toContain(DIFY);
+  });
+
+  it('moves the focus to the next Dismiss button, then to the section', async () => {
+    const api = held();
+    await visit();
+    await rotateKey(KEY);
+    await api.answer(rotated(postgres));
+    await pause();
+    await rotateKey(OTHER);
+    await api.answer(rotated());
+    await pause();
+    const named = (name) => screen.getByRole('button', { name });
+    const press = async (name) => { named(name).focus(); await dismiss(name); };
+
+    // the middle one: on to the next, not back to the first
+    await press(`Dismiss the ${OTHER} rotation notice`);
+    expect(document.activeElement).toBe(named('Dismiss the database commands'));
+    // the last one: back to the one before
+    await press('Dismiss the database commands');
+    expect(document.activeElement).toBe(named(`Dismiss the ${KEY} rotation notice`));
+    await press(`Dismiss the ${KEY} rotation notice`);
+    expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Secrets' }));
   });
 });
 
