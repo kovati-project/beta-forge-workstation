@@ -1,14 +1,14 @@
 #!/bin/bash
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Sync training checkpoints to MinIO after each training run; optionally keep the newest copies
-# Usage: ./sync-checkpoints.sh [--keep N] [--dry-run] [--prune-only] [--prune-unmarked] [profile]
+# Usage: ./sync-checkpoints.sh [--keep N] [--dry-run] [--prune-only] [--prune-unmarked]
 
 set -eu
 
 usage() {
     cat <<'USAGE'
 Usage: bash scripts/sync-checkpoints.sh [--keep N] [--dry-run] [--prune-only]
-                                        [--prune-unmarked] [profile] [-h|--help]
+                                        [--prune-unmarked] [-h|--help]
 
 Uploads /data/checkpoints/{axolotl,unsloth,kohya} and /data/models/comfyui/loras
 with mc to new timestamped (UTC) folders in the MinIO bucket local/models. Sets
@@ -27,17 +27,21 @@ Leave retention off if MinIO is your archive.
                     nothing, and do not set up the mc alias
   --prune-only      upload nothing, only apply --keep to the copies already there
   --prune-unmarked  also delete unmarked folders older than the N copies kept
-  profile           accepted and ignored: everything above is uploaded
+Any other argument is refused before anything is uploaded or deleted.
 
 Each new copy is checked against the local files (names and sizes) and marked
 with an object <timestamp>.complete. Only marked copies count towards N, and
 the folders older than the newest N of a source are deleted. Nothing is deleted
-after a failed upload, or before N marked copies exist. A copy gets no mark, and
-nothing of its source is deleted, when
+after a failed upload, or before N marked copies exist. A source that fails (its
+upload, or a file rewritten while it ran, as by a training still writing there)
+does not stop the others; the run names it at the end and exits 1.
+A copy gets no mark, and nothing of its source is deleted, when
   - the source holds links to directories (what is behind them is not checked)
   - it has less than half the files, or half the bytes, of an older marked copy.
     If the smaller set is right, remove that copy's mark: mc rm
     local/models/<source>/<timestamp>.complete (its folder then stays)
+Nothing of a source is deleted either while a marked copy is dated later than
+this run (a clock was or is wrong).
 Folders without a mark (made before the marks, interrupted runs) are named by
 every run that gets through its uploads, and left alone.
 
@@ -65,7 +69,6 @@ DRY_RUN=false
 PRUNE_ONLY=false
 PRUNE_UNMARKED=false
 KEEP=""
-PROFILES=()
 while [ $# -gt 0 ]; do
     case "$1" in
         -h|--help) usage; exit 0 ;;
@@ -79,12 +82,11 @@ while [ $# -gt 0 ]; do
             fi
             KEEP=${1#--keep=}
             is_count "$KEEP" || usage_error "--keep needs a whole number, not '$KEEP'" ;;
-        -*) usage_error "unknown argument: $1" ;;
-        *) PROFILES+=("$1") ;;
+        # a bare word too: "dry-run" must not start a real run
+        *) usage_error "unknown argument: $1" ;;
     esac
     shift
 done
-[ "${#PROFILES[@]}" -le 1 ] || usage_error "unknown argument: ${PROFILES[1]}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="$REPO_ROOT/docker/.env"
@@ -102,7 +104,6 @@ warn() {
 echo "=== Checkpoint Sync to MinIO ==="
 echo "Timestamp: $TIMESTAMP (UTC)"
 [ "$DRY_RUN" = false ] || echo "DRY RUN: nothing is uploaded or deleted"
-[ "${#PROFILES[@]}" -eq 0 ] || echo "NOTE: the argument '${PROFILES[0]}' is ignored: every checkpoint is uploaded" >&2
 
 # Check if mc (MinIO client) is installed
 if ! command -v mc &> /dev/null; then
@@ -190,7 +191,7 @@ if ! alias_ready; then
     printf '%s\n' admin "$MINIO_ROOT_PASSWORD" | mc alias set local http://localhost:9000
 fi
 
-# manifest.py DIR OUT: write {path: size} of the files mc mirror uploads and print
+# manifest.py DIR OUT: write {path: [size, mtime]} of the files mc mirror uploads and print
 # their number, their bytes, the number of links to directories (not followed, so
 # not checked) and one of those. A directory that cannot be read is an error: its
 # files would be missed by the check.
@@ -212,19 +213,32 @@ for base, dirs, names in os.walk(root, onerror=stop):
         except FileNotFoundError:   # a broken link, or gone since the listing
             continue
         if stat.S_ISREG(info.st_mode):
-            files[os.path.relpath(path, root)] = info.st_size
+            files[os.path.relpath(path, root)] = info.st_size, info.st_mtime_ns
 with open(out, "w") as handle:
     json.dump(files, handle)
-print(len(files), sum(files.values()), len(links), repr(sorted(links)[0]) if links else "")
+print(len(files), sum(size for size, _ in files.values()), len(links),
+      repr(sorted(links)[0]) if links else "")
 PY
 
-# verify.py MANIFEST < `mc ls --recursive --json` of the new folder: fails unless
-# every file of the manifest is there with the same size
+# verify.py MANIFEST DIR < `mc ls --recursive --json` of the new folder: fails if a
+# file of the manifest was rewritten meanwhile, or is not there with the same size
 read -r -d '' VERIFY_PY <<'PY' || true
-import json, sys
+import json, os, sys
 
 with open(sys.argv[1]) as handle:
     files = json.load(handle)
+# A rewrite of the same size would pass the size check with mixed content in the
+# copy. A file that is gone was read whole or fails the check below.
+changed = []
+for name, was in sorted(files.items()):
+    try:
+        info = os.stat(os.path.join(sys.argv[2], name))
+    except FileNotFoundError:
+        continue
+    if [info.st_size, info.st_mtime_ns] != was:
+        changed.append(name)
+if changed:
+    sys.exit("%d of %d files changed during the upload, e.g. %r" % (len(changed), len(files), changed[0]))
 remote = {}
 for line in sys.stdin:
     if line.strip():
@@ -233,7 +247,7 @@ for line in sys.stdin:
             sys.exit("mc ls reported an error")
         if entry.get("type") == "file":
             remote[entry["key"]] = entry["size"]
-bad = sorted(name for name, size in files.items() if remote.get(name) != size)
+bad = sorted(name for name, (size, _) in files.items() if remote.get(name) != size)
 if bad:
     sys.exit("%d of %d files are missing or differ in size, e.g. %r" % (len(bad), len(files), bad[0]))
 PY
@@ -241,9 +255,10 @@ PY
 # copies.py < `mc ls --recursive --json` of one source
 #   fuller THIS_RUN FILES BYTES DRY_RUN: print "stamp files bytes" of a marked copy
 #     that holds more than twice this run's files or bytes, if there is one
-#   plan KEEP PRUNE_UNMARKED DRY_RUN [THIS_RUN FILES BYTES]: print what to do, a
+#   plan KEEP PRUNE_UNMARKED DRY_RUN THIS_RUN [FILES BYTES]: print what to do, a
 #     line per folder: "delete stamp marked|unmarked", "left stamp" (no mark), or
-#     once "refuse stamp files bytes" (too full to lose; then nothing is deleted)
+#     once "refuse stamp files bytes" (too full to lose) or "later stamp" (marked
+#     after THIS_RUN); then nothing is deleted. FILES BYTES: of this run's new copy
 read -r -d '' COPIES_PY <<'PY' || true
 import json, re, sys
 
@@ -281,16 +296,21 @@ if sys.argv[1] == "fuller":
     sys.exit(0)
 
 keep, prune_unmarked, dry_run = int(sys.argv[2]), sys.argv[3] == "true", sys.argv[4] == "true"
-new = sys.argv[5:]
-current = new[0] if new else None
+now, new = sys.argv[5], sys.argv[6:]
+current = now if new else None
 if current and not dry_run and current not in marked:
     sys.exit("the copy of this run is not in the listing")
 kept = (([current] if current else []) + sorted(marked - {current}, reverse=True))[:keep]
 doomed = set()
 if keep and len(kept) == keep:
     doomed = {s for s in folders if s < min(kept) and (s in marked or prune_unmarked)}
+# a copy "from the future": which ones are the newest cannot be told
+later = [s for s in marked if s > now]
+if doomed and later:
+    print("later", max(later))
+    doomed = set()
 if doomed:
-    files, size = (int(new[1]), int(new[2])) if new else folders[kept[0]]
+    files, size = (int(new[0]), int(new[1])) if new else folders[kept[0]]
     found = fuller(files, size, doomed)
     if found:
         print("refuse", found, *folders[found])
@@ -306,11 +326,15 @@ py() { python3 -I -X utf8 -c "$@"; }
 
 MANIFEST=$(mktemp)
 trap 'rm -f "$MANIFEST"' EXIT
+# mc takes Ctrl-C and exits like any failure: without this the run would go on
+trap 'exit 130' INT
 
-stop_sync() {
-    echo "ERROR: $*" >&2
-    echo "  Nothing was deleted from $MINIO_BUCKET." >&2
-    exit 1
+FAILED=()   # sources that could not be uploaded and checked
+
+# source_failed PREFIX REASON
+source_failed() {
+    echo "ERROR: $1: $2" >&2
+    FAILED+=("$1")
 }
 
 declare -A NEW_COPIES=()   # source (bucket prefix) -> "files bytes" of its new copy
@@ -331,7 +355,8 @@ sync_source() {
         return 0
     fi
     # Listed before the upload: files a training run adds meanwhile do not count
-    found=$(py "$MANIFEST_PY" "$dir" "$MANIFEST") || stop_sync "cannot read everything under $dir"
+    found=$(py "$MANIFEST_PY" "$dir" "$MANIFEST") \
+        || { source_failed "$prefix" "cannot read everything under $dir"; return 0; }
     read -r count bytes links link <<<"$found"
     count=${count:-0}
     bytes=${bytes:-0}
@@ -340,10 +365,13 @@ sync_source() {
         echo "Would upload $count file(s) from $dir/ to $dest/"
     else
         echo "Syncing $what..."
-        mc mirror --overwrite "$dir/" "$dest/" || stop_sync "the upload of $dir to $dest/ failed"
+        mc mirror --overwrite "$dir/" "$dest/" \
+            || { source_failed "$prefix" "the upload of $dir to $dest/ failed"; return 0; }
         if [ "$count" -gt 0 ]; then
-            listing=$(mc ls --recursive --json "$dest/") || stop_sync "cannot list $dest/ to check the upload"
-            py "$VERIFY_PY" "$MANIFEST" <<<"$listing" || stop_sync "the copy in $dest/ is incomplete"
+            listing=$(mc ls --recursive --json "$dest/") \
+                || { source_failed "$prefix" "cannot list $dest/ to check the upload"; return 0; }
+            py "$VERIFY_PY" "$MANIFEST" "$dir" <<<"$listing" \
+                || { source_failed "$prefix" "the copy in $dest/ is incomplete"; return 0; }
         fi
     fi
     if [ "$links" -gt 0 ]; then
@@ -359,7 +387,7 @@ sync_source() {
         else
             if [ "$DRY_RUN" = false ]; then
                 printf '%s files checked\n' "$count" | mc pipe "$dest.complete" > /dev/null \
-                    || stop_sync "cannot mark $dest/ as complete"
+                    || { source_failed "$prefix" "cannot mark $dest/ as complete"; return 0; }
             fi
             NEW_COPIES[$prefix]="$count $bytes"
         fi
@@ -375,11 +403,11 @@ retain() {
     local -a new=()
     if [ "$keep" -gt 0 ] && [ -n "${NEW_COPIES[$prefix]:-}" ]; then
         read -r files size <<<"${NEW_COPIES[$prefix]}"
-        new=("$TIMESTAMP" "$files" "$size")
+        new=("$files" "$size")
     fi
     listing=$(mc ls --recursive --json "$base/") \
         || { warn "cannot list $base/: nothing deleted there, unmarked folders not named"; return 0; }
-    plan=$(py "$COPIES_PY" plan "$keep" "$PRUNE_UNMARKED" "$DRY_RUN" "${new[@]}" <<<"$listing") \
+    plan=$(py "$COPIES_PY" plan "$keep" "$PRUNE_UNMARKED" "$DRY_RUN" "$TIMESTAMP" "${new[@]}" <<<"$listing") \
         || { warn "cannot tell the copies in $base/ apart: nothing deleted there"; return 0; }
     while read -r action folder first second; do
         case "$action" in
@@ -388,6 +416,9 @@ retain() {
             refuse)
                 quiet=true
                 echo "  PRUNING SKIPPED for $base/: $base/$folder/ ($first files, $second bytes) holds more than twice the newest copy" ;;
+            later)
+                quiet=true
+                echo "  PRUNING SKIPPED for $base/: $base/$folder/ is dated later than this run (wrong clock?). If it is not the newest copy: mc rm $base/$folder.complete" ;;
             delete)
                 quiet=true
                 if [ "$DRY_RUN" = true ]; then
@@ -412,8 +443,14 @@ if [ "$PRUNE_ONLY" = false ]; then
     sync_source "Kohya training outputs" "Kohya training outputs" "$CHECKPOINT_DIR/kohya" kohya-outputs
 fi
 
-# Retention, only after every upload above passed (a failed one has left by now)
 echo ""
+if [ "${#FAILED[@]}" -gt 0 ]; then
+    echo "ERROR: not synced: ${FAILED[*]}" >&2
+    echo "  Nothing was deleted from $MINIO_BUCKET. If a training was writing there, run again when it is done." >&2
+    exit 1
+fi
+
+# Retention, only after every upload above passed
 if [ "$KEEP" -eq 0 ]; then
     echo "Retention is off (keep 0): nothing is deleted. See --help before turning it on."
 else

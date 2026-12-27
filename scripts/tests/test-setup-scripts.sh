@@ -483,7 +483,7 @@ check "no alias, empty docker/.env" ran 1 "MINIO_ROOT_PASSWORD is not set"
 urun sync-checkpoints STUB_ALIAS_RC=1 MINIO_ROOT_PASSWORD=fake-test-value
 check "no alias, the password from the environment" ran 0 "Configuring MinIO alias"
 mkdir -p "$D/checkpoints/"{axolotl,unsloth,kohya}/run "$D/models/comfyui/loras/x"
-urun sync-checkpoints -- some-profile
+urun sync-checkpoints
 check "every source is mirrored" ran 0 "Kohya training outputs synced"
 check "...all four" [ "$(grep -c '^mc mirror' "$WORK/log")" -eq 4 ]
 
