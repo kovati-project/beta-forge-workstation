@@ -372,7 +372,7 @@ async def test_key_material_is_replaced_and_the_lines_stay(text):
     f'MARKER = "{BEGIN}"\nif marker in text:\n    return\n', f"# {BEGIN} marks the start of a key\nx = 1\n",
     f"-{BEGIN}\n-fi\n-done\n", f"{BEGIN}\n" + "/" * 70 + "\n", f"{BEGIN}\nsubprocess.run(cmd)\n{END}\n",
     f"{BEGIN}\n    ModelStatusCard,\n", f"{BEGIN}\nnetworks:\n  - backend\n", f"{BEGIN}\n```\n## Heading\n",
-    f"# {BEGIN}\nimport os\n{BODY}\n"])  # the first line of something else ends the key
+    f"# {BEGIN}\nimport os\nZx9Qw7Zx9Qw7Zx9Qw7\n"])  # the first line of something else ends the key
 async def test_code_behind_a_key_marker_stays(text):
     assert redact(text) == text
 
@@ -380,6 +380,67 @@ async def test_code_behind_a_key_marker_stays(text):
 @pytest.mark.parametrize("after", ["done", "fi", "EOF", "return", "else:"])
 async def test_a_word_of_code_behind_a_key_line_stays(after):
     assert redact(f"{BEGIN}\n{BODY}\n{after}\n") == f"{BEGIN}\n[redacted private key]\n{after}\n"
+
+
+RUN = "Zx9Qw7" * 7  # 42 characters: stands for part of a key among other text
+MARK = "[redacted private key]"
+
+
+@pytest.mark.parametrize("line", [
+    'echo "{}" >> key.pem', "printf '%s\\n' '{}' >> key.pem", "2026-01-01T10:00:00Z {}", "app-1  | INFO key: {}",
+    "<line>{}</line>", '  "part{{}}": "{}",', "x.pem:{} # copied", "+echo {}", "key += '{}'", "data\\n{}\\nmore",
+    "//registry/{}"])
+async def test_long_base64_among_other_text_behind_a_marker_is_replaced(line):
+    line = line.format(BODY)
+    for text in (f'echo "{BEGIN}" > key.pem\n{line}\n{line}\necho "{END}" >> key.pem', f"log: {BEGIN}\n{line}"):
+        out = redact(text)
+        assert "Zx9Qw7" not in out and out == text.replace(line, redact(f"{BEGIN}\n{line}").split("\n", 1)[1])
+        assert out.count("\n") == text.count("\n") and MARK in out
+
+
+async def test_a_command_that_writes_the_end_line_stays():
+    for after in (f'echo "{END}" >> key.pem', f"echo {END}", f"cat <<< '{END}'"):
+        assert redact(f"{BEGIN}\n{BODY}\n{after}") == f"{BEGIN}\n{MARK}\n{after}"
+    assert redact(f'"{BEGIN}\\n{BODY}\\nQwerty\\n{END}"') == f'"{BEGIN}\\n{MARK}\\n{MARK}\\n{END}"'
+
+
+async def test_only_the_run_is_replaced_and_the_line_stays_readable():
+    text = f"{BEGIN}\n10:00:00 key {RUN} written\n+{RUN} x\n<k>{RUN}</k>"
+    assert redact(text) == f"{BEGIN}\n10:00:00 key {MARK} written\n+{MARK} x\n<k>{MARK}</k>"
+    # \n written out stays whole: its n is not the start of the run behind it
+    assert redact(f"{BEGIN}\nkey data\\n{RUN}\\nmore") == f"{BEGIN}\nkey data\\n{MARK}\\nmore"
+
+
+async def test_ordinary_code_behind_a_mention_of_the_marker_stays():
+    text = (f"# looks for {BEGIN}\n"
+            "def get_user_account_settings_by_identifier_and_region_version_2(self):\n"
+            "    return self.theUserAccountSettingsRepositoryForEveryRegion\n"
+            "    path = '/opt/Application2/Resources/DataModels/ItemV3Schema'\n"
+            "    url = 'https://host.example/Org2/Repo/blob/Main/docs/ReadMe2'\n"
+            f"    sha = '{'0a1b2c3d' * 8}'\n    SHA = '{'0A1B2C3D' * 8}'\n"
+            "    name = 'ArchiveOfTheYear2026'\n")
+    assert redact(text) == text
+    name = "Sha256OfTheUploadedArchiveAfterVerification2"
+    text = f"# looks for {BEGIN}\nif ready:\n    check({name}, retries=3)\n"
+    assert redact(text) == text.replace(name, MARK)  # no more than the run itself
+
+
+async def test_base64_is_replaced_only_up_to_the_end_line_or_the_limit():
+    text = f"{BEGIN}\nx\n{END}\necho {RUN}\n"
+    assert redact(text) == text
+    assert redact(f"{BEGIN} {END} echo {RUN}") == f"{BEGIN} {END} echo {RUN}"
+    for lines, replaced in ((199, True), (201, False)):
+        out = redact(f"{BEGIN}\n" + "ok\n" * lines + f"echo {RUN}\n")
+        assert (RUN not in out) == replaced, lines
+    again = f"{BEGIN}\n" + "ok\n" * 150 + f"{BEGIN}\n" + "ok\n" * 150 + f"echo {RUN}\n"
+    assert RUN not in redact(again)  # a further BEGIN line starts the count anew
+    assert RUN not in redact(f"ok {BEGIN} ok {END} ok {BEGIN} echo {RUN}")
+
+
+async def test_keys_written_line_by_line_are_masked_before_diffing():
+    old = f'echo "{BEGIN}" > k\n' + f'echo "{BODY}" >> k\n' * 6 + "port=1\n"
+    masked = mask_private_keys(old, old.replace("port=1", "port=2"))
+    assert "Zx9" not in masked[0] + masked[1] and "port=2" in masked[1] and ", changed]" not in masked[1]
 
 
 async def test_blank_lines_of_a_key_are_not_marked():

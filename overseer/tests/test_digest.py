@@ -155,6 +155,11 @@ LONG_TEXT = [
     # quoted arguments around the pieces of a command
     ("curl ", " '"), ("curl ", ' "'), ('curl "', "\\"), ("curl ", "='a"), ('curl ', ' "a\\'),
     ('curl "', "a\n"), ("mysql ", "' | "), ("curl", ' -u "a:b'),
+    # long base64 behind a marker
+    ("-----BEGIN PRIVATE KEY-----\n", "a" * 39 + " "), ("-----BEGIN PRIVATE KEY-----\n", "Zx9/" * 20 + " "),
+    ("-----BEGIN PRIVATE KEY-----\n", "\\n" + "Zx9Qw7" * 7), ("-----BEGIN PRIVATE KEY-----\n", "x " + "Zx9Qw7" * 7 + "\n"),
+    ("-----BEGIN PRIVATE KEY----- x ", "Zx9Qw7" * 7 + " "),  # many runs on one line of other text
+    ("", "-----BEGIN PRIVATE KEY----------END PRIVATE KEY-----"), ("-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----"),
 ]
 
 

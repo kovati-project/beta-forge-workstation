@@ -141,7 +141,8 @@ def risk_labels(cmd: str) -> list[str]:
 # next line, where it could take a diff sign, a heading or the next command with it.
 
 # Private keys. Behind a BEGIN line only what has the form of key material is replaced,
-# piece by piece; anything else there stays.
+# piece by piece; anything else there stays. Two passes: the lines that are a key's, then long
+# base64 that stands among other text.
 _KEY_BEGIN = re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----")
 _KEY_END_MARK = re.compile(r"-----END [A-Z ]{0,40}PRIVATE KEY-----")
 # What may stand around key material: blanks, a diff, comment or quote sign, a line number,
@@ -149,6 +150,10 @@ _KEY_END_MARK = re.compile(r"-----END [A-Z ]{0,40}PRIVATE KEY-----")
 _KEY_AROUND = re.compile(r"(?:[ \t]++|\\{1,4}+[rnt]|\\|(?!-----(?:BEGIN|END) )(?:[+\->|#*;]|//)"
                          r"|\d{1,7}+(?:[:|]|[ \t]++)|[rbfu]{1,2}+(?=[\"'])|[\"'`,()\[\]{}])*+")
 _KEY_TOKEN = re.compile(r"[A-Za-z0-9+/]++={0,2}+(?![^\s\"'`,;)\]}\\<|&])")
+# Long base64 within a line of something else (echo, a log prefix, markup), looked for only
+# behind a BEGIN line, up to its END line or this many lines
+_KEY_WINDOW = 200
+_KEY_RUN = re.compile(r"(?:(?<![A-Za-z0-9+/\\])|(?<=\\[rnt]))[A-Za-z0-9+/]{40,}+={0,2}+")
 # Lines that belong between the two markers, or between two parts of a diff, and are no secret
 _KEY_HEADER = re.compile(r"(?:Proc-Type|DEK-Info|Comment|Version|Charset|Hash|MessageID)[ \t]*+:|@@ ")
 
@@ -161,6 +166,43 @@ def _like_a_key_line(token: str) -> bool:
     return ((len(token) >= 16 and upper and lower and (digit or "+" in token))
             or (len(token) >= 40 and upper + lower + digit >= 2)
             or len(token) in (64, 70, 76))  # the widths keys are wrapped at
+
+
+def _like_base64(run: str) -> bool:
+    """Random bytes rather than a path, a hash or a name: both cases and digits, and not cut
+    by slashes into short parts only."""
+    return (any(c.isupper() for c in run) and any(c.islower() for c in run) and any(c.isdigit() for c in run)
+            and max(map(len, run.split("/"))) >= 16)
+
+
+def _mask_runs(text: str, mark) -> str:
+    """`text` with the long base64 behind a BEGIN line replaced, the rest of each line kept."""
+    lines = text.splitlines(keepends=True)
+    left = 0  # lines still looked at
+    for n, line in enumerate(lines):
+        pos, parts, last = 0, [], 0
+        while True:
+            if not left:
+                begin = _KEY_BEGIN.search(line, pos)
+                if not begin:
+                    break
+                left, pos = _KEY_WINDOW + 1, begin.end()
+            end = _KEY_END_MARK.search(line, pos)
+            for run in _KEY_RUN.finditer(line, pos, end.start() if end else len(line)):
+                start = run.start() + (run.start() == 0 and line[0] == "+")  # a diff sign stays
+                if _like_base64(run[0]):
+                    parts += [line[last:start], mark(line[start:run.end()])]
+                    last = run.end()
+            if end:
+                left, pos = 0, end.end()
+                continue
+            if _KEY_BEGIN.search(line, pos):
+                left = _KEY_WINDOW + 1
+            break
+        left = max(left - 1, 0)
+        if parts:
+            lines[n] = "".join([*parts, line[last:]])
+    return "".join(lines)
 
 
 def _mask_keys(text: str, mark) -> str:
@@ -200,10 +242,12 @@ def _mask_keys(text: str, mark) -> str:
                 continue
             if token and after_full:  # a short line, directly behind a full one
                 rest = _KEY_AROUND.match(line, token.end()).end()
-                if rest == len(line) or _KEY_END_MARK.match(line, rest):
-                    if token[0].endswith("=") or any(c.isdigit() for c in token[0]):
+                ends_line = rest == len(line)
+                if ends_line or _KEY_END_MARK.match(line, rest):
+                    written = not ends_line and "\\" in line[token.end():rest]  # \n, then END
+                    if written or token[0].endswith("=") or any(c.isdigit() for c in token[0]):
                         found[n].append(token.span())
-                    else:
+                    elif ends_line:  # else a word before an END line: echo "-----END
                         short = (n, token.span())
                     after_full, pos, first = False, token.end(), False
                     continue
@@ -218,7 +262,7 @@ def _mask_keys(text: str, mark) -> str:
                 parts += [line[last:start], mark(line[start:end])]
                 last = end
             lines[n] = "".join([*parts, line[last:]])
-    return "".join(lines)
+    return _mask_runs("".join(lines), mark)
 
 
 _SECRET_NAME = r"[\w.-]{0,64}?(?:secret|passwd|password|passphrase|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|encryption[_-]?key|_key|_pass|_pwd|_salt)[\w.-]{0,64}"
