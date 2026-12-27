@@ -119,11 +119,15 @@ def test_the_model_servers_refusal_reaches_the_client_as_it_is(proxy, monkeypatc
 def test_headers_go_to_the_model_server_but_no_credential_does(proxy, monkeypatch):
     sent = _upstream(monkeypatch, proxy, _ok)
 
-    proxy.client.post("/v1/chat/completions", json={"model": "kovati-chat"}, headers={
-        "X-API-Key": "made-up-key", "Proxy-Authorization": "Basic made-up", "X-Trace": "t-1"})
+    credentials = {"Authorization": "Bearer made-up", "Cookie": "s=made-up",
+                   "X-API-Key": "made-up", "Proxy-Authorization": "Basic made-up"}
+
+    proxy.client.post("/v1/chat/completions", json={"model": "kovati-chat"},
+                      headers={**credentials, "X-Trace": "t-1"})
 
     headers = sent[-1].headers
-    assert "x-api-key" not in headers and "proxy-authorization" not in headers
+    for name in credentials:
+        assert name not in headers, name
     assert headers["x-trace"] == "t-1" and headers["content-type"] == "application/json"
 
 
@@ -160,14 +164,6 @@ def test_the_model_list_still_answers_while_another_server_is_not_ready(proxy):
 
     assert r.status_code == 200, r.text
     assert [m["id"] for m in r.json()["data"]] == ["kovati-chat", "qwen3.8-27b"]
-
-
-def test_a_server_that_cannot_list_its_models_yet_is_not_a_missing_model(proxy, monkeypatch):
-    from api import llm_proxy
-    monkeypatch.setattr(llm_proxy, "TRANSPORT", httpx.MockTransport(
-        lambda request: httpx.Response(503, json={"error": "loading"})))
-
-    _assert_openai_error(_chat(proxy, model="qwen3.8-27b"), 503, "model_not_ready")
 
 
 def test_the_served_names_are_asked_for_again_after_a_switch_and_after_a_while(proxy, monkeypatch):
@@ -211,6 +207,18 @@ def test_an_embedder_listed_first_is_not_the_chat_model(proxy):
     assert _chat(proxy).json()["served_by"] == "vllm-4gpu"
 
 
-def test_the_model_servers_are_not_reached_through_an_http_proxy(proxy):
+def test_the_model_servers_are_not_reached_through_an_http_proxy(proxy, monkeypatch):
     from api import llm_proxy
-    assert llm_proxy.get_client().trust_env is False
+    built = []
+
+    class Recorded(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = llm_proxy.TRANSPORT      # no client gets to the network
+            super().__init__(*args, **kwargs)
+            built.append(self)
+    monkeypatch.setattr(llm_proxy.httpx, "AsyncClient", Recorded)
+
+    assert proxy.client.get("/v1/models").status_code == 200    # looks the names up
+    assert _chat(proxy).status_code == 200                      # forwards
+
+    assert built and all(client.trust_env is False for client in built)

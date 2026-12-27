@@ -1309,6 +1309,8 @@ def test_the_marker_is_the_last_thing_a_delete_removes(dl, monkeypatch, idle_doc
         return iter(sorted(listing(path), key=lambda p: p.name != dl.models.DOWNLOADING_MARKER))
 
     def fail(path, *a, **kw):
+        if dl.models.Path(path).samefile(d):    # all of it at once, stopping halfway
+            (d / dl.models.DOWNLOADING_MARKER).unlink()
         raise OSError("busy")
     monkeypatch.setattr(dl.models.Path, "iterdir", marker_first)
     monkeypatch.setattr(dl.models.shutil, "rmtree", fail)
