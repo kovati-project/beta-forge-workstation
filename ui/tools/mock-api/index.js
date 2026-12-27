@@ -312,6 +312,8 @@ const ROUTES = [
     'Manual update needed: postgres holds a database, so it was not recreated.',
     'Update complete',
   ])],
+  ['GET', '/api/stack/update/job', () => ({ job: null })],
+  ['GET', '/api/stack/update/job/stream', () => error(404, 'No image update has been started')],
   ['POST', '/api/stack/rollback/:service', (r) => no.refuseRollback(r.params.service) ?? (() => {
     const image = d.stackImages().images.find((i) => i.service === r.params.service);
     const row = no.knownServices()[image.service];

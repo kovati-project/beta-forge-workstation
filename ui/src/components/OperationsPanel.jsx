@@ -167,7 +167,8 @@ export function OperationsPanel() {
   // The same run, confirmation, log and result as the Backups and Storage pages.
   const backup = useBackupRun();
 
-  const failureText = ({ failed: message, line, missing }) => {
+  const failureText = ({ failed: message, line, missing, unknown }) => {
+    if (unknown) return message;
     if (missing) return `Update: ${message}`;
     return line ? message.replace(/^✗\s*/, '') : message;
   };
