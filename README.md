@@ -182,7 +182,7 @@ Other stacks: `docker compose -f docker/compose.<stack>.yml up -d <service>`.
 
 Models are Hugging Face checkpoints under `/data/models/vllm/`; a vLLM service
 serves whichever one its slot symlink (`current`, `current-b`, `large`) points at.
-The loadout manager's Models page does the same as:
+The loadout manager's Resources page (Models tab) does the same as:
 
 ```bash
 bash scripts/update-system.sh model-add <org>/<repo> <name>
