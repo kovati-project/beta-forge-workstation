@@ -26,8 +26,8 @@ services:
     cap_drop:
       - ALL
     ports:
-      - "9000:9000"      # S3 API
-      - "9001:9001"      # Web console
+      - "9000:9000"      # S3 API: no route through Caddy, so on all interfaces
+      - "127.0.0.1:9001:9001"      # Web console: the LAN goes through Caddy (#68)
     volumes:
       - /data/minio:/data
     environment:
@@ -35,7 +35,7 @@ services:
       - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
       - MINIO_VOLUMES=/data
       # Console served behind Caddy at https://ai.local/minio/ (prefix stripped by
-      # Caddy; the console writes it into its page). Direct :9001 keeps working.
+      # Caddy; the console writes it into its page). Direct :9001 works on the host itself.
       - MINIO_BROWSER_REDIRECT_URL=https://ai.local/minio/
     command: server /data --console-address ":9001"
     depends_on:

@@ -15,7 +15,6 @@ Environment:
   PHASE07_TIMEOUT             seconds to wait for each service (default 300)
   PHASE07_FORCE_JUPYTERLAB=1  start JupyterLab without checking GPU0
   DISABLED_SERVICES           label-studio in it: not started (default: docker/.env)
-  WORKSTATION_HOST            address printed for JupyterLab (default: docker/.env)
   REMOVE_ORPHAN_FORCE=1       remove a running container of these names that
                               belongs to another compose project
 USAGE
@@ -25,7 +24,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
@@ -162,7 +160,7 @@ if (( START_JUPYTER )) || [[ "$JUPYTER_NOTE" == already* ]]; then
             echo "     Set a real JUPYTER_TOKEN in docker/.env first: it is empty or 'changeme'."
         fi
     elif wait_for_url http://localhost:8888/jupyter/login "$jupyter_limit" 3; then
-        echo "  ✓ JupyterLab running at http://${WORKSTATION_HOST}:8888/jupyter/"
+        echo "  ✓ JupyterLab running at https://ai.local/jupyter/ (port 8888 is loopback only)"
     elif (( ! JUPYTER_TOKEN_OK )); then
         echo "  ⚠  JupyterLab refuses to start: JUPYTER_TOKEN in docker/.env is empty or 'changeme'."
         echo "     Set a real one, then: docker compose -f docker/compose.training.yml up -d jupyterlab"
@@ -214,7 +212,7 @@ else
 fi
 echo ""
 echo "5. JupyterLab (experimentation):"
-echo "   - http://${WORKSTATION_HOST}:8888/jupyter/"
+echo "   - https://ai.local/jupyter/ (port 8888 is loopback only)"
 echo "   - Token: JUPYTER_TOKEN in docker/.env"
 echo ""
 echo "Troubleshooting:"

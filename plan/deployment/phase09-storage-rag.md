@@ -1,6 +1,6 @@
 # Phase 09 — Storage, Vector DB & RAG
 
-**Services:** MinIO S3 API (`:9000`), MinIO Console (`:9001`), Qdrant (`:6333`/`:6334`), PostgreSQL (`:5432`), Langfuse (`:3002`); Qdrant, PostgreSQL and Langfuse are loopback only  
+**Services:** MinIO S3 API (`:9000`), MinIO Console (`:9001`), Qdrant (`:6333`/`:6334`), PostgreSQL (`:5432`), Langfuse (`:3002`); the MinIO Console, Qdrant, PostgreSQL and Langfuse are loopback only  
 **Compose file:** `docker/compose.storage.yml`  
 **Scripts:** `deploy-phase09.sh`, `validate-phase09.sh`, `setup-qdrant.py`, `ingest-documents.py`, `sync-checkpoints.sh`
 

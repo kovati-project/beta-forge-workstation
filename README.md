@@ -25,7 +25,7 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 | Voice | Whisper STT (9099, only in loadouts that include it), Piper TTS (5000) |
 | Code | OpenHands (`https://openhands.ai.local`; port 3003 is loopback only), Continue.dev |
 
-Host ports on all interfaces: 80, 443, 3000, 3001, 8081, 8800, 8888, 9000, 9001, 9080, 9443.
+Host ports on all interfaces: 80, 443, 3000, 8800, 9000, 9080, 9443.
 (80/443 are Caddy, 9443 is Authentik's HTTPS port.) Every other port above is published on `127.0.0.1` only (#213); from another machine use the
 Caddy names (`ai.local/...`, `*.ai.local`) or an SSH tunnel. A host can leave out the optional
 services `langfuse`, `label-studio`, `mcp-filesystem`, `mcp-fetch`, `mcp-browser` and `openhands`
@@ -383,7 +383,7 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `https://ai.local/n8n/` | Complete owner setup at once (needs the hosts entry below) |
 | Langfuse | `https://langfuse.ai.local` | Create the first account: sign-up is off by default, [open it first](docs/runbooks/caddy-subpaths.md#langfuse-accounts) (needs the hosts entry below) |
-| Grafana | `https://ai.local/grafana/` (port 3001 redirects there; needs the hosts entry below) | The GPU (12239), Node Exporter Full (1860) and [vLLM](docs/runbooks/metrics.md#vllm-dashboard) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
+| Grafana | `https://ai.local/grafana/` (port 3001 is loopback only; needs the hosts entry below) | The GPU (12239), Node Exporter Full (1860) and [vLLM](docs/runbooks/metrics.md#vllm-dashboard) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
 | Authentik | `https://auth.ai.local/if/admin/` | Set the embedded outpost's `authentik_host` to `https://auth.ai.local/` so the SSO login stays on HTTPS ([runbook](docs/runbooks/authentik-https.md)) |
 
 Clients reach the proxied services through Caddy by name. Add the names to the
