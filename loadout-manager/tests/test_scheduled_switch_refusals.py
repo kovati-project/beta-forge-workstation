@@ -225,10 +225,9 @@ def _not_saved(not_done):
 
 
 def _fail_half_way(monkeypatch, schedule):
-    def dump(obj, f):
-        f.write('[{"id": "sc')
+    def fsync(fd):                                      # written, not on disk
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(schedule.main.json, "dump", dump)
+    monkeypatch.setattr(schedule.main.state_files.os, "fsync", fsync)
 
 
 def _fail_open(monkeypatch, schedule):

@@ -289,10 +289,8 @@ def save_state() -> None:
         payload = {k: state[k] for k in _PERSISTED_KEYS}
         # Write via a temp file in the same directory so a crash mid-write
         # cannot leave a truncated state.json behind.
-        tmp = STATE_PATH.with_suffix(".json.tmp")
-        with open(tmp, "w") as f:
-            json.dump(payload, f)
-        os.replace(tmp, STATE_PATH)
+        state_files.replace_durably(STATE_PATH, json.dumps(payload),
+                                    STATE_PATH.with_suffix(".json.tmp"))
     except Exception as e:
         logger.warning(f"Could not persist state to {STATE_PATH}: {e}")
 
@@ -303,6 +301,8 @@ def load_state() -> None:
     try:
         with open(STATE_PATH, "rb") as f:
             raw = f.read()
+        if not raw.strip():
+            logger.warning("The state file %s is empty: nothing is restored from it", STATE_PATH)
         saved = json.loads(raw) if raw.strip() else {}
         if not isinstance(saved, dict):
             raise ValueError("state file is not an object")
@@ -1398,9 +1398,10 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
         raise HTTPException(409, f"A loadout named '{name}' already exists")
     except KeyError:
         raise HTTPException(404, f"No custom loadout '{name}'")
-    except Exception:
+    except Exception as e:
         logger.exception(f"Custom loadout {op} '{name}' failed")
-        raise HTTPException(500, "Could not save custom loadouts; see the loadout-manager log")
+        raise HTTPException(500, api_errors.DISK_FULL_MESSAGE if api_errors.disk_full(e)
+                            else "Could not save custom loadouts; see the loadout-manager log")
     log_event("loadout", f"{actor} {op}d custom loadout '{name}'")
     logger.info(f"{actor} {op}d custom loadout '{name}'")
     return {"name": name, "profile": profile, "warnings": warnings}
@@ -2047,6 +2048,8 @@ def load_schedule() -> None:
     global schedule, _schedule_unreadable
     try:
         raw = SCHEDULE_PATH.read_bytes()
+        if not raw.strip():
+            logger.warning("The schedule file %s is empty: no switch is scheduled", SCHEDULE_PATH)
         loaded = json.loads(raw) if raw.strip() else []
         if not isinstance(loaded, list) or not all(map(_is_schedule_entry, loaded)):
             raise ValueError("not a list of schedule entries")
@@ -2109,15 +2112,8 @@ def save_schedule(entries: List[Dict]) -> None:
     """Replace the schedule file with `entries`. Raises when it cannot, leaving
     the file as it was."""
     SCHEDULE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = SCHEDULE_PATH.with_suffix(".json.tmp")
-    try:
-        with open(tmp, "w") as f:
-            json.dump(entries, f)
-        os.replace(tmp, SCHEDULE_PATH)
-    except Exception:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
-        raise
+    state_files.replace_durably(SCHEDULE_PATH, json.dumps(entries),
+                                SCHEDULE_PATH.with_suffix(".json.tmp"))
 
 
 def _save_schedule_change(entries: List[Dict], not_done: str) -> None:

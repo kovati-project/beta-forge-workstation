@@ -10,7 +10,7 @@ JSON-lines file under the data dir, so it survives a restart (#361):
   most about twice that. Only one rotated file is kept.
 * At startup the last ``ACTIVITY_LOG_MAX_ENTRIES`` events of ``<path>.1`` and
   ``<path>`` are loaded. A line that does not parse (a write cut off by a crash)
-  is skipped.
+  is skipped, and the next event starts on a new line.
 
 Writes are serialised by a thread lock (handlers run on the event loop and in
 worker threads) and, where the OS has it, an exclusive ``flock`` on
@@ -98,8 +98,12 @@ def _append(path: Path, event: Dict) -> None:
             size = 0
         if size and size + len(line) > MAX_BYTES:
             os.replace(path, _rotated(path))
-        fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        fd = os.open(str(path), os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
         try:
+            if os.fstat(fd).st_size:
+                os.lseek(fd, -1, os.SEEK_END)
+                if os.read(fd, 1) != b"\n":        # a write was cut short
+                    line = b"\n" + line
             os.write(fd, line)
         finally:
             os.close(fd)

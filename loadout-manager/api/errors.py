@@ -27,6 +27,7 @@ cannot be read (Authentik, Langfuse, Prometheus, Docker). These routes used to
 answer 200 ``{"available": false, "reason": ...}``.
 """
 
+import errno
 import logging
 from http import HTTPStatus
 from typing import Any, Dict, List, Mapping, Optional
@@ -42,6 +43,9 @@ from .envfile import PENDING_COMMAND, EnvPendingError
 logger = logging.getLogger(__name__)
 
 INTERNAL_ERROR_MESSAGE = "Internal server error; see the loadout-manager log"
+# "may not": what a request did before the write that failed is not known here.
+DISK_FULL_MESSAGE = ("The disk is full, so the request failed and its changes may not have "
+                     "been saved; free some space and try again")
 VALIDATION_MESSAGE = "Invalid request"
 # Of each validation error only these keys are returned: pydantic v2 also gives
 # `input` (the submitted value, which can be a password or token) and `ctx`.
@@ -156,11 +160,17 @@ async def _validation_error(request: Request, exc: RequestValidationError) -> JS
     }})
 
 
+def disk_full(exc: BaseException) -> bool:
+    """A write refused for lack of space or quota."""
+    return isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT)
+
+
 async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
     # The traceback is logged by the server; the body stays fixed text.
     logger.error("Unhandled error on %s %s: %s", request.method, request.url.path,
                  type(exc).__name__)
-    return JSONResponse(status_code=500, content={"detail": {"message": INTERNAL_ERROR_MESSAGE}})
+    message = DISK_FULL_MESSAGE if disk_full(exc) else INTERNAL_ERROR_MESSAGE
+    return JSONResponse(status_code=500, content={"detail": {"message": message}})
 
 
 def install(app: FastAPI) -> None:

@@ -152,3 +152,14 @@ def test_concurrent_writers_with_rotation_keep_every_line_whole(act, monkeypatch
     for p in (act.path, rotated):
         assert p.stat().st_size <= 4096
         _lines(p)                          # raises if a line was torn
+
+
+def test_an_event_after_a_cut_off_write_is_not_lost_with_it(act):
+    act.log_event("t", "first")
+    with open(act.path, "ab") as f:
+        f.write(b'{"ts": 1, "type": "t", "det')
+    act.log_event("t", "after the crash")
+    act.log_event("t", "next")
+    assert act.load() == 3
+    assert [e["detail"] for e in act.activity_log] == ["next", "after the crash", "first"]
+    assert b"\n\n" not in act.path.read_bytes()     # only the cut line gets one

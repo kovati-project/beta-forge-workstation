@@ -6,7 +6,6 @@ import json
 import logging
 import os
 import re
-import tempfile
 from datetime import datetime
 from typing import Annotated, AsyncIterator, Callable, Dict, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -24,6 +23,7 @@ except ImportError:
 from . import db_gate
 from . import errors
 from . import service_locks
+from . import state_files
 from . import yaml_load
 from . import optional_services  # DISABLED_SERVICES
 from . import progress
@@ -97,19 +97,8 @@ def _write_previous(data: Dict[str, Dict]) -> None:
     """Atomic: write a temp file in the same directory, then rename over the old one."""
     directory = os.path.dirname(PREVIOUS_IMAGES_PATH) or "."
     os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".stack-previous-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2, sort_keys=True)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, PREVIOUS_IMAGES_PATH)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    state_files.replace_durably(PREVIOUS_IMAGES_PATH, json.dumps(data, indent=2, sort_keys=True),
+                                prefix=".stack-previous-", suffix=".tmp")
 
 
 def _record_previous(service: str, image_id: str, image_ref: str) -> None:

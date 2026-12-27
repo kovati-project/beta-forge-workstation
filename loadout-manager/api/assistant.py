@@ -76,6 +76,7 @@ except ImportError:
 
 from . import assistant_providers as providers
 from . import limits
+from . import state_files
 from .assistant_providers import AssistantUnavailable  # noqa: F401  (re-exported)
 from .errors import unavailable
 from .json_depth import TOO_DEEP, too_deep
@@ -397,6 +398,8 @@ def _read_store(path: Path):
     try:
         raw = path.read_bytes()
         if not raw.strip():
+            warn_occasionally(logger, "The assistant config file %s is empty: the default "
+                              "config is used", path)
             return store, False, True
         saved = json.loads(raw)
     except FileNotFoundError:
@@ -430,11 +433,8 @@ def _read_store(path: Path):
 
 def _write_store(store: Dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(store, f, indent=2)
-    os.replace(tmp, path)
+    state_files.replace_durably(path, json.dumps(store, indent=2),
+                                path.with_suffix(".json.tmp"), mode=0o600)
 
 
 def _keep_v1_backup(path: Path) -> None:

@@ -176,6 +176,8 @@ def _read_file() -> Tuple[List[Dict], bool]:
     except FileNotFoundError:
         return [], False
     if not raw.strip():
+        warn_occasionally(logger, "The alert history %s is empty: no earlier alerts are read "
+                          "from it", ALERT_HISTORY_PATH)
         return [], False
     try:
         data = json.loads(raw)
@@ -227,9 +229,9 @@ def _save() -> None:
         return
     try:
         ALERT_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = ALERT_HISTORY_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"alerts": list(_history.values())}))
-        os.replace(tmp, ALERT_HISTORY_PATH)
+        state_files.replace_durably(ALERT_HISTORY_PATH,
+                                    json.dumps({"alerts": list(_history.values())}),
+                                    ALERT_HISTORY_PATH.with_suffix(".tmp"))
     except Exception as e:
         logger.warning("Could not write alert history %s: %s", ALERT_HISTORY_PATH, e)
 

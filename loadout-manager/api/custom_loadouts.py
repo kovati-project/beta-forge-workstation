@@ -36,9 +36,10 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
-from . import limits, yaml_load
+from . import limits, state_files, yaml_load
 from .env_number import env_number
 from .json_depth import TOO_DEEP, too_deep
+from .log_limit import warn_occasionally
 
 logger = logging.getLogger(__name__)
 
@@ -399,6 +400,9 @@ def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
         return {}
     doc = yaml_load.load(path)
     if doc is None:
+        if path.stat().st_size == 0:
+            warn_occasionally(logger, "The custom loadouts file %s is empty: it is read as "
+                              "holding no loadouts", path)
         return {}
     # Anything else must not read as "no loadouts": the next save would replace it.
     if not isinstance(doc, dict) or (doc and "loadouts" not in doc):
@@ -440,12 +444,13 @@ def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
     body = ("# Custom loadouts written by Loadout Manager (GUI / assistant).\n"
             "# Built-in loadouts are in loadout-manager/profiles.yaml.\n"
             + dumped)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(body)
-    if path.exists():
-        bak = path.with_suffix(path.suffix + ".bak")
-        bak.write_bytes(path.read_bytes())
-    os.replace(tmp, path)
+    def keep_backup(_tmp) -> None:
+        if path.exists():
+            bak = path.with_suffix(path.suffix + ".bak")
+            bak.write_bytes(path.read_bytes())
+
+    state_files.replace_durably(path, body, path.with_suffix(path.suffix + ".tmp"),
+                                before_replace=keep_backup)
 
 
 def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],

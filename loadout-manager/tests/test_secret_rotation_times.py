@@ -355,7 +355,8 @@ def test_the_new_file_is_on_disk_before_it_replaces_the_old_one(rot, monkeypatch
         calls.append(("replace", os.stat(src).st_ino)) if str(dst) == str(rot.times) else None,
         replace(src, dst)))
     rot.rotation_times.record_rotated("MINIO_ROOT_PASSWORD")
-    assert calls == [("fsync", rot.times.stat().st_ino), ("replace", rot.times.stat().st_ino)]
+    assert calls == [("fsync", rot.times.stat().st_ino), ("replace", rot.times.stat().st_ino),
+                     ("fsync", rot.times.parent.stat().st_ino)]
 
 
 def test_a_rotation_that_could_not_be_recorded_is_not_marked_and_does_not_fail(rot):
