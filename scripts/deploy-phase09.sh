@@ -43,6 +43,8 @@ source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_exists
 # shellcheck source=lib/databases.sh
 source "$REPO_ROOT/scripts/lib/databases.sh"       # up_keeping_databases (#233)
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 
@@ -50,7 +52,7 @@ cd "$REPO_ROOT"
 # one. Add it to docker/.env if it is missing (never rotated), before compose reads the file
 # below. If that fails the deploy goes on; only Langfuse is affected.
 if [ -f "$REPO_ROOT/docker/.env" ]; then
-    ensure_langfuse_salt || echo "WARNING: LANGFUSE_SALT is not set; Langfuse will not start until it is"
+    ensure_langfuse_salt || phase_warning "WARNING: LANGFUSE_SALT is not set; Langfuse will not start until it is"
 fi
 # a write of docker/.env that did not finish: apply nothing from a cut-short file
 env_file_complete "$REPO_ROOT/docker/.env" || exit 1
@@ -158,7 +160,7 @@ pg_timeout() {
 PG_TIMEOUT=$(pg_timeout)
 restore_pg_init_mode() {
     if [ "$PG_FIRST_INIT" -eq 1 ] && [ -f "$PG_INIT" ]; then
-        chmod 600 "$PG_INIT" || echo "WARNING: could not restore $PG_INIT to mode 600: chmod 600 $REPO_ROOT/$PG_INIT" >&2
+        chmod 600 "$PG_INIT" || phase_warning "WARNING: could not restore $PG_INIT to mode 600: chmod 600 $REPO_ROOT/$PG_INIT" >&2
     fi
 }
 trap restore_pg_init_mode EXIT
@@ -340,3 +342,5 @@ echo "5. Run validation:"
 echo "   bash scripts/validate-phase09.sh"
 echo ""
 print_database_notes
+[[ ${#MANUAL[@]} -eq 0 ]] \
+    || phase_warning "WARNING: not recreated, update by hand (see the phase's output): ${MANUAL[*]%%:*}"

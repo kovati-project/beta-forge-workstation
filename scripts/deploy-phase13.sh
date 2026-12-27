@@ -7,6 +7,8 @@ set -e
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
@@ -61,7 +63,7 @@ for _dir in /data/authentik/media /data/authentik/custom-templates; do
     if [ -z "$_entry" ]; then
         sudo chown 1000:1000 "$_dir"
     elif [ "$(sudo stat -L -c %u "$_dir")" != 1000 ]; then
-        warn "$_dir has files and is not owned by uid 1000 (Authentik); owner left as is. See docs/troubleshooting-runbook.md, \"Authentik cannot save uploads or read custom templates\"."
+        phase_warning "WARNING: $_dir has files and is not owned by uid 1000 (Authentik); owner left as is. See docs/troubleshooting-runbook.md, \"Authentik cannot save uploads or read custom templates\"."
     fi
 done
 echo "✓ Authentik directories created"
@@ -185,21 +187,21 @@ if [ -f "$CADDY_SRC" ]; then
         # instead of aborting the phase under `set -e` after Authentik started.
         if remove_orphan caddy ai-caddy; then
             if ! ensure_workstation_network; then
-                echo "⚠ Caddy not started: the ai-workstation network is missing — fix that and re-run"
+                phase_warning "⚠ Caddy not started: the ai-workstation network is missing — fix that and re-run"
             elif docker compose -f "$CADDY_COMPOSE" up -d; then
                 echo "✓ Caddy started"
                 if [ -n "$CADDY_WAS_RUNNING" ] && [ "$CADDY_CHANGED" -eq 1 ]; then
                     if docker exec caddy caddy reload --config /etc/caddy/Caddyfile > /dev/null 2>&1; then
                         echo "✓ Caddy configuration reloaded"
                     else
-                        echo "⚠ Caddy reload failed — run: docker restart caddy"
+                        phase_warning "⚠ Caddy reload failed — run: docker restart caddy"
                     fi
                 fi
             else
-                echo "⚠ Caddy failed to start — check: docker logs caddy"
+                phase_warning "⚠ Caddy failed to start — check: docker logs caddy"
             fi
         else
-            echo "⚠ Caddy not (re)started: a running container named caddy belongs to another compose project (see above)."
+            phase_warning "⚠ Caddy not (re)started: a running container named caddy belongs to another compose project (see above)."
             echo "  Stop it yourself and re-run, or REMOVE_ORPHAN_FORCE=1 bash scripts/deploy-phase13.sh to replace it."
         fi
     else
@@ -309,3 +311,5 @@ echo "    Services that need elevated privileges (Loadout, OpenHands, cAdvisor)"
 echo "    should have explicit comments in compose files explaining why."
 echo ""
 print_database_notes
+[[ ${#MANUAL[@]} -eq 0 ]] \
+    || phase_warning "WARNING: not recreated, update by hand (see the phase's output): ${MANUAL[*]%%:*}"

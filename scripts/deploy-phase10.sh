@@ -32,6 +32,8 @@ source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url (#291)
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
 MONITORING_TIMEOUT="${PHASE10_TIMEOUT:-120}"
@@ -50,7 +52,7 @@ echo ""
 # Verify Phase 06 (Loadout Manager) is running
 echo "Checking Phase 06 (Loadout Manager)..."
 if ! curl -sf --max-time 10 http://localhost:8800/health > /dev/null 2>&1; then
-    echo "WARNING: Loadout Manager not answering on :8800"
+    phase_warning "WARNING: Loadout Manager not answering on :8800"
     echo "Monitoring will work but GPU orchestrator metrics unavailable"
 fi
 echo ""
@@ -84,7 +86,7 @@ echo ""
 # Alertmanager authenticates to loadout-manager's webhook with this secret (#161).
 # Adds it to docker/.env on a host that predates it; a no-op otherwise.
 bash "$REPO_ROOT/scripts/init-secrets.sh" --ensure-webhook-token \
-    || echo "WARNING: ALERTMANAGER_WEBHOOK_TOKEN not set; the alert webhook stays unauthenticated"
+    || phase_warning "WARNING: ALERTMANAGER_WEBHOOK_TOKEN not set; the alert webhook stays unauthenticated"
 # a write of docker/.env that did not finish: apply nothing from a cut-short file
 env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
@@ -124,7 +126,7 @@ fi
 if curl -sf --max-time 10 http://localhost:9400/metrics > /dev/null 2>&1; then
     echo "✓ DCGM Exporter running on :9400"
 else
-    echo "⊘ DCGM Exporter not responding (check: docker logs dcgm-exporter)"
+    phase_warning "⊘ DCGM Exporter not responding (check: docker logs dcgm-exporter)"
     echo "  Common fix: nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker"
 fi
 

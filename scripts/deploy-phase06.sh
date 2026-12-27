@@ -29,6 +29,8 @@ no_args "$@"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 export REPO_ROOT
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
@@ -115,7 +117,7 @@ fi
 if grep -q '<div id="root">' <<< "$(curl -sf --max-time 10 http://localhost:8800/ 2>/dev/null || true)"; then
     echo "  ✓ UI served at http://${WORKSTATION_HOST}:8800/"
 else
-    echo "  ⚠ /health answers but / does not serve the UI — check: docker logs loadout-manager"
+    phase_warning "  ⚠ /health answers but / does not serve the UI — check: docker logs loadout-manager"
 fi
 
 echo ""

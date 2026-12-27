@@ -34,8 +34,8 @@ healthcheck.sh start-all.sh reset-secrets.sh security-hardening-audit.sh
 OWN_PARSER="
 backup.sh check-nvlink.sh convert-fp8-block.sh deploy-all.sh deploy-phase02.sh
 deploy-ui.sh enable-gpu-persistence.sh host-consolidate-checkouts.sh init-secrets.sh
-predeploy-check.sh release.sh setup-minio-buckets.sh setup-ufw.sh update-system.sh
-update.sh
+predeploy-check.sh release.sh setup-minio-buckets.sh setup-ufw.sh sync-checkpoints.sh
+update-system.sh update.sh
 "
 # Of those: the help is the header comment and has no "Usage" line.
 NO_USAGE_WORD="check-nvlink.sh convert-fp8-block.sh enable-gpu-persistence.sh host-consolidate-checkouts.sh"
@@ -195,7 +195,7 @@ done
 
 # checked <script>: may this one be run with arguments it should refuse?
 checked() {
-    if [ "$1" = release.sh ]; then has_help "$ROOT/scripts/$1"
+    if [[ "$1" == release.sh || "$1" == sync-checkpoints.sh ]]; then has_help "$ROOT/scripts/$1"
     else [ "$ARGS_LIB_OK" -eq 1 ] && [ -n "$(preamble "$ROOT/scripts/$1")" ]; fi
 }
 
