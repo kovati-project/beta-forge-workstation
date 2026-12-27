@@ -6,6 +6,6 @@
   to the next rotation of the same key. The commands stay until you dismiss them. Reloading
   the browser page clears all of this.
 - Settings > Secrets says "may or may not have been done" when it cannot tell how a rotation
-  ended, and "uncertain", not failed, when a database password may have been changed. It
+  ended, and lists keys the server reports as uncertain as such, not as failed. It
   opens the whole list when a row past the first eight reads "Not every service confirmed
   recreated", and reports a rotation that worked.
