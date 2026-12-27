@@ -178,6 +178,8 @@ jobs:
       - run: bash scripts/tests/test-deploy-phase11-overseer.sh
       # Phase 13 gives Authentik's empty media/template dirs to uid 1000; docker and sudo are stubs.
       - run: bash scripts/tests/test-phase13-data-owner.sh
+      # Phase 13: Caddy reload and messages, the CA and SSH checks, compose rendering; all stubbed.
+      - run: bash scripts/tests/test-phase13-checks.sh
       # #26: ingest-documents.py; standard library only, Qdrant and embeddings are stubs.
       - run: python3 scripts/tests/test_ingest_documents.py
       # setup-qdrant.py: exit statuses, against a small HTTP server on 127.0.0.1.
