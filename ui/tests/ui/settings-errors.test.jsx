@@ -48,7 +48,7 @@ describe('Settings > Secrets', () => {
     expect(rotateButton(container, 'MCP_AUTH_TOKEN').disabled).toBe(true);
     expect(all().disabled).toBe(true);
 
-    await act(async () => { held.release(error(500, 'ALTER ROLE failed; nothing was changed')); });
+    await act(async () => { held.release(error(502, 'ALTER ROLE failed; nothing was changed')); });
     await settle(api);
     expect(within(secrets(container)).getByRole('alert').textContent)
       .toBe('Failed to rotate LANGFUSE_DB_PASSWORD: ALTER ROLE failed; nothing was changed');
@@ -101,7 +101,7 @@ describe('Settings > Secrets', () => {
     await typeInDialog('rotate all');
     await answer(api, 'Rotate All');
     expect(within(secrets(container)).getByRole('alert').textContent).toBe(
-      'Rotation incomplete (not rotated: LANGFUSE_DB_PASSWORD, MCP_AUTH_TOKEN; '
+      'Rotation incomplete (not rotated: MCP_AUTH_TOKEN; outcome uncertain: LANGFUSE_DB_PASSWORD; '
       + `LANGFUSE_DB_PASSWORD: ${uncertain}; MCP_AUTH_TOKEN: ${other}).`);
   });
 

@@ -11,6 +11,7 @@ import { fetchWithProgress } from './progress.js';
 // for a database says so every few seconds, and each such line starts the time
 // again.
 export const SERVICE_ACTION_TIMEOUT_MS = 11 * 60 * 1000;
+export const NO_ANSWER = `no answer after ${SERVICE_ACTION_TIMEOUT_MS / 60000} minutes; the server may still be working on it`;
 
 const inFlight = new Set();
 
@@ -53,7 +54,7 @@ async function withIdleTimeout(fn, onLine) {
     });
   } catch (error) {
     if (!abort.signal.aborted) throw error;
-    throw new Error(`no answer after ${SERVICE_ACTION_TIMEOUT_MS / 60000} minutes; the server may still be working on it`, { cause: error });
+    throw new Error(NO_ANSWER, { cause: error });
   } finally {
     clearTimeout(timer);
   }
@@ -106,6 +107,12 @@ export const TOOLS_RESTART = 'tools-restart';
 export const pageActionsSnapshot = () => pageActions;
 export const isPageActionRunning = (snapshot, scope, name) => snapshot.running.has(actionKey(scope, name));
 export const pageActionProgress = (snapshot, scope, name) => snapshot.running.get(actionKey(scope, name)) || null;
+// The name of a running action of `scope`, or null: for a kind that runs one at a time.
+export function runningPageAction(snapshot, scope) {
+  const prefix = actionKey(scope, '');
+  const key = [...snapshot.running.keys()].find((k) => k.startsWith(prefix));
+  return key === undefined ? null : key.slice(prefix.length);
+}
 
 // Runs `run(onProgress, signal)` and keeps what it resolves to (or throws) until
 // takeOutcomes() hands it to a page. Does nothing when it is already running. It
