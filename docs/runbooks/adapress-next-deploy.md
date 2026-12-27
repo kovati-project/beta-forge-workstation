@@ -135,7 +135,9 @@ shows one:
 - #372 (non-root vLLM): before step 8, check that `sudo find /data/models/vllm ! -perm -o+r`
   prints nothing; step 8's `up -d` fallback then runs without `--no-deps`.
 - #659 (MCP browser and fetch isolated): needs Docker 28 or newer; step 3 also builds
-  `mcp-relay` and `mcp-egress`, and the rollback removes both first.
+  `mcp-relay` and `mcp-egress`, and the rollback removes both first. On an older Docker the
+  `update.sh` of step 4 stops before it changes anything while either server has a container,
+  unless both are in `DISABLED_SERVICES` and stopped.
 - #750 (memory limits): before step 4, compare `docker stats --no-stream` with its limits and
   set the ones that are too low; step 4 also recreates more than
   [What restarts](#what-restarts) lists.

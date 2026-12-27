@@ -46,6 +46,10 @@
 # script does not create it), the services that depend on it (compose depends_on,
 # followed through applied services and one-shots) are not applied and the run fails.
 #
+# Before the pull: with a Docker older than 28 (or one whose version cannot be read) it
+# stops while mcp-fetch or mcp-browser has a container, unless that one is in
+# DISABLED_SERVICES and not running (#68). Their apply would fail after the rest was in.
+#
 # Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
 # (init-secrets.sh --ensure-mcp-token; the MCP servers restart-loop without it,
 # #174). If that fails, compose.agentic.yml and compose.webui.yml are skipped
@@ -92,6 +96,7 @@ source "$REPO_ROOT/scripts/lib/jupyter-token.sh"       # JUPYTER_TOKEN (compose.
 source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (#245)
 source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
 source "$REPO_ROOT/scripts/lib/boot-services.sh"       # boot_starts: what start-all.sh starts
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"     # docker_isolates_gateway (#68)
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -285,6 +290,36 @@ require_complete_env() {
     exit 1
 }
 require_complete_env "nothing was pulled or changed."
+
+# mcp-fetch and mcp-browser need Docker 28 (#68). update.sh creates neither, so without a
+# container of theirs there is nothing that could fail: it only says so then.
+mcp_isolated="" mcp_there=""
+for c in mcp-fetch mcp-browser; do
+    # an opted-out one that runs is still updated, as in predeploy-check.sh
+    if ! service_disabled "$c" || container_running "$c"; then
+        mcp_isolated="${mcp_isolated:+$mcp_isolated and }$c"
+        ! container_exists "$c" || mcp_there=1
+    fi
+done
+mcp_docker=0
+[[ -z "$mcp_isolated" ]] || docker_isolates_gateway || mcp_docker=$?
+if (( mcp_docker )); then
+    if (( mcp_docker == 1 )); then
+        mcp_why="$mcp_isolated: Docker 28 or newer is needed, as older ones cannot isolate their network."
+    else
+        mcp_why="Docker's version, which must be 28 or newer for $mcp_isolated, could not be read: docker version --format '{{.Server.Version}}'"
+    fi
+    if [[ -n "$mcp_there" ]]; then
+        err "$mcp_why"
+        err "  Upgrade Docker, or put both in DISABLED_SERVICES (docker/.env) and stop them."
+        pin=""
+        [[ -z "$TARGET" ]] || pin=" --to $(git rev-parse --short "$TARGET")"
+        err "Update stopped: nothing was pulled or changed. Then run scripts/update.sh$pin again."
+        exit 1
+    fi
+    warn "$mcp_why"
+    warn "  update.sh does not create them; continuing."
+fi
 
 BEFORE=$(git rev-parse HEAD)
 # No record yet: write where this run starts BEFORE pulling (#405). A run cut
