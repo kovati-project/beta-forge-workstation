@@ -165,9 +165,9 @@ Things that moved as a side effect:
   `overseer.ai.local` is an API without a page and has no link. The registry holds one URL
   per service, so there is no direct-port fallback behind the buttons; the ports themselves
   still answer where they did (Grafana's and Label Studio's pages redirect to the Caddy
-  URL). The links need the hosts entries in "One-time host steps". Of the services Caddy
-  does not serve, Axolotl keeps `http://<host>:<port>` and others (vLLM, Qdrant, ...) have
-  no link. `loadout-manager/tests/test_caddyfile_routes.py` checks every Caddy link against
+  URL). The links need the hosts entries in "One-time host steps". Services
+  Caddy does not serve (vLLM, Qdrant, ...) have no link, nor has Axolotl, a batch job
+  without a page. `loadout-manager/tests/test_caddyfile_routes.py` checks every Caddy link against
   the Caddyfile's sites and `/x/*` routes.
 * **Langfuse's direct port** (`:3002`, loopback only since #474): sign-in there redirects to
   `https://langfuse.ai.local` (`NEXTAUTH_URL`). To use the port without Caddy, tunnel it

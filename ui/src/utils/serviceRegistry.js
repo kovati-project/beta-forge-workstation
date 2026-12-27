@@ -60,15 +60,15 @@ export function displayGroups(services) {
 // app's own hostname when it cannot run under a prefix (webui, dify, openhands, langfuse).
 // Those are the only addresses that sit behind the single Authentik login, and several of
 // the direct ports now redirect to them or have no usable page (see
-// docs/runbooks/caddy-subpaths.md). They are fixed names, not {host}: the browser has to
+// docs/runbooks/caddy-subpaths.md). They are fixed names: the browser has to
 // reach Caddy by a name the Caddy certificate covers. The registry holds one URL per
 // service, so there is no fallback to a port: if Caddy is down, most apps answer only on
 // the workstation itself, at localhost:<port>.
 // tests/serviceRegistry.test.mjs and loadout-manager/tests/test_caddyfile_routes.py keep
 // this table and configs/caddy/Caddyfile.security in step.
-// No entry = no Open button (ServiceCard): axolotl (a batch job that serves no page), rembg, piper-tts, searxng, qdrant and postgres
-// are bound to 127.0.0.1 since #257 and Caddy does not serve them, so a {host}:port link
-// would be dead from a LAN browser (#304). The same holds for the vLLM servers and
+// No entry = no Open button (ServiceCard). axolotl is a batch job that serves no page.
+// rembg, piper-tts, searxng, qdrant and postgres are bound to 127.0.0.1 since #257 and
+// Caddy does not serve them, so a <host>:<port> link would be dead from a LAN browser (#304). The same holds for the vLLM servers and
 // whisper-stt since #213 (APIs without a page; LAN clients use https://ai.local/v1).
 export const SERVICE_URLS = {
   'comfyui': 'https://comfyui.ai.local/',          // own Caddy host; port 8188 is loopback only (#213)
