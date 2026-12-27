@@ -1,3 +1,6 @@
+import { SERVICE_TYPES } from '../../utils/accountTypes';
+import { getServiceUrl } from '../../utils/serviceRegistry';
+
 // GET /api/admin/status: 'ready', or the 503 detail's authentik value.
 const AUTHENTIK_STATES = {
   ready: { label: '● Ready', cls: 'ready' },
@@ -7,7 +10,7 @@ const AUTHENTIK_STATES = {
 };
 
 export function OverviewSection({
-  status, statusReason, users, usersReason, apps, appsReason, logs, logsReason, failed,
+  status, statusReason, users, usersReason, apps, appsReason, logs, logsTotal, logsReason, failed,
 }) {
   const authentikState = AUTHENTIK_STATES[status?.authentik]
     || { label: `● ${status?.authentik || 'Unknown'}`, cls: 'error' };
@@ -16,6 +19,9 @@ export function OverviewSection({
   // one there when the page opened is page content.
   const tileKey = (name, reason) => `${name}-${reason ? failed.key('overview') : 0}`;
   const tileRole = (reason) => (reason ? failed.role('overview') : undefined);
+
+  // People only: Authentik's list also has service accounts (the outpost's, and others).
+  const activeUsers = users.filter((u) => u.is_active !== false && !SERVICE_TYPES.includes(u.type));
 
   return (
     <div className="admin-section">
@@ -34,8 +40,8 @@ export function OverviewSection({
 
         <div className="status-card" key={tileKey('users', usersReason)} role={tileRole(usersReason)}>
           <h3>Active Users</h3>
-          <div className="status-value">{usersReason ? '—' : users.filter((u) => u.is_active !== false).length}</div>
-          <p className="status-detail">{usersReason ? `Unavailable: ${usersReason}` : 'Accounts that are not deactivated'}</p>
+          <div className="status-value">{usersReason ? '—' : activeUsers.length}</div>
+          <p className="status-detail">{usersReason ? `Unavailable: ${usersReason}` : 'Not deactivated; service accounts not counted'}</p>
         </div>
 
         <div className="status-card" key={tileKey('apps', appsReason)} role={tileRole(appsReason)}>
@@ -45,21 +51,20 @@ export function OverviewSection({
         </div>
 
         <div className="status-card" key={tileKey('logs', logsReason)} role={tileRole(logsReason)}>
-          <h3>Recent Auth Events</h3>
-          <div className="status-value">{logsReason ? '—' : logs.length}</div>
-          <p className="status-detail">{logsReason ? `Unavailable: ${logsReason}` : 'Latest from Authentik'}</p>
+          <h3>Auth Events</h3>
+          {/* `logs` is only the latest few; `total` is all that Authentik holds. */}
+          <div className="status-value">{logsReason ? '—' : logsTotal ?? logs.length}</div>
+          <p className="status-detail">{logsReason ? `Unavailable: ${logsReason}` : "In Authentik's event log"}</p>
         </div>
       </div>
 
       <div className="quick-links">
         <h3>Quick Access</h3>
-        {status?.url ? (
-          <a href={`${status.url}/if/admin/`} target="_blank" rel="noopener noreferrer" className="btn-link">
-            Open Authentik Admin Panel
-          </a>
-        ) : (
-          <p className="muted">The Authentik URL is not known: its status could not be read.</p>
-        )}
+        {/* The browser's address for Authentik, as the Tools page opens it: status.url
+            is the API's own (host.docker.internal), which a browser cannot reach. */}
+        <a href={`${getServiceUrl('authentik')}if/admin/`} target="_blank" rel="noopener noreferrer" className="btn-link">
+          Open Authentik Admin Panel
+        </a>
         <p className="muted">Configure users, apps, and policies in the web admin interface</p>
       </div>
     </div>
