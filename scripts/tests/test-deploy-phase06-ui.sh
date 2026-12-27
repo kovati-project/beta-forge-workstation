@@ -71,8 +71,12 @@ for a in "$@"; do last=$a; done
 case "$last" in
     */status)
         n=$(grep -c '^status' "$CALL_LOG")
+        # FAKE_SLOW_READ=n: that read (from 0) gets no answer in time
+        if [ "$n" = "${FAKE_SLOW_READ:-}" ]; then echo "status slow" >> "$CALL_LOG"; exit 28; fi
         if [ "${FAKE_SWITCH_FOR:-0}" = always ] || [ "$n" -lt "${FAKE_SWITCH_FOR:-0}" ]; then
             echo "status switching" >> "$CALL_LOG"; echo '{"active_profile":"a","switching":true}'
+        elif [ "${FAKE_BUSY_FOR:-0}" = always ] || [ "$n" -lt "${FAKE_BUSY_FOR:-0}" ]; then
+            echo "status busy" >> "$CALL_LOG"; echo '{"active_profile":"a","switching":false,"busy":"an image update"}'
         else
             echo "status idle" >> "$CALL_LOG"; echo '{"active_profile":"b","switching":false}'
         fi ;;
@@ -160,6 +164,33 @@ else
     fail "DEPLOY_UI_SWITCH_WAIT=10m: exit $RC"
 fi
 unset FAKE_SWITCH_FOR DEPLOY_UI_SWITCH_WAIT
+
+# the manager's other work; the runs above answer as an older manager does, without `busy`
+for slow in "" 1; do
+    export FAKE_BUSY_FOR=4 FAKE_SLOW_READ="$slow"
+    run_phase ok
+    last_busy=$(grep -n '^status busy$' "$LOG" | tail -n1 | cut -d: -f1)
+    idle=$(line_of "^status idle")
+    up=$(line_of "docker compose.* up -d")
+    if [[ "$RC" -eq 0 && -n "$last_busy" && -n "$idle" && -n "$up" && "$last_busy" -lt "$idle" && "$idle" -lt "$up" ]] \
+        && grep -q "An image update is in progress" <<<"$OUT"; then
+        pass "other work${slow:+, a slow answer in the middle}: waits, names it, starts the manager after it"
+    else
+        fail "other work${slow:+, slow answer}: exit $RC, last busy at '${last_busy}', idle at '${idle}', up at '${up}'"
+    fi
+done
+unset FAKE_SLOW_READ
+
+export FAKE_BUSY_FOR=always DEPLOY_UI_SWITCH_WAIT=20
+run_phase ok
+if [[ "$RC" -ne 0 ]] && ! grep -Eq "docker (compose.* up|stop|rm)" "$LOG" \
+    && grep -q "An image update is still in progress after 20s" <<<"$OUT"; then
+    pass "other work that does not end: stops and names it, the manager is left alone"
+else
+    fail "other work that does not end: exit $RC"
+    echo "$OUT" | tail -5 | sed 's/^/       /'
+fi
+unset FAKE_BUSY_FOR DEPLOY_UI_SWITCH_WAIT
 
 export FAKE_NO_UI=1 DEPLOY_WARNINGS_FILE="$WORK/warnings"
 run_phase ok
