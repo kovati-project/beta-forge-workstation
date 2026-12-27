@@ -25,7 +25,7 @@ export function ConfigSection({ isAppliance }) {
   const [draft, setDraft] = useState('');
   const [showValue, setShowValue] = useState(false);
   const [saving, setSaving] = useState(null);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(null);  // { text, mayBeSaved }
   const [busy, setBusy] = useState(null);  // a save refused because a switch runs
   const [saved, setSaved] = useState(null);
 
@@ -47,17 +47,22 @@ export function ConfigSection({ isAppliance }) {
     <RefreshButton row onClick={reloadAndTell} refreshing={refreshing} disabled={saving !== null} what="configuration" />
   );
 
+  // A refused save's message goes with its edit. One about a save that may have
+  // taken effect stays until the next save.
+  const dropRefusal = () => setError((e) => (e?.mayBeSaved ? e : null));
+
   function startEdit(entry) {
     setEditing(entry.key);
     setDraft(entry.sensitive ? '' : entry.current_value);
     setShowValue(false);
-    setError(null);
+    dropRefusal();
   }
 
   // Closing the editor takes its field and Cancel off the page, and the keyboard
   // focus with them: it goes to the row's Edit button. Focus moved out of the row
   // while a save ran is left alone.
   function closeEditor() {
+    dropRefusal();
     const row = document.activeElement?.closest('.config-entry.editing');
     flushSync(() => {
       setEditing(null);
@@ -93,7 +98,8 @@ export function ConfigSection({ isAppliance }) {
     try {
       await updateConfig(key, draft);
       setSaved(key);
-      setTimeout(() => setSaved(null), 2000);
+      // Not the "Saved" of a row saved since.
+      setTimeout(() => setSaved((k) => (k === key ? null : k)), 2000);
       closeEditor();
       // Refresh to update value_set indicator
       await reloadAndTell();
@@ -103,7 +109,10 @@ export function ConfigSection({ isAppliance }) {
         setBusy(refused);
         notifyIfGone(`${key} was not saved. ${refused}`, { kind: 'warning' });
       } else {
-        setError(`Failed to save ${key}: ${err.message}`);
+        // 502: saved to docker/.env but not applied. That, a 504 or no answer
+        // at all leaves the value possibly written.
+        const mayBeSaved = !err.status || err.status === 502 || err.status === 504;
+        setError({ text: `Failed to save ${key}: ${err.message}`, mayBeSaved });
         notifyIfGone(`Failed to save ${key}: ${err.message}`, { kind: 'error' });
       }
     } finally {
@@ -142,7 +151,7 @@ export function ConfigSection({ isAppliance }) {
   return (
     <div className="config-section">
       {refresh}
-      {error && <div role="alert" className="error-banner">{error}</div>}
+      {error && <div role="alert" className="error-banner">{error.text}</div>}
       <LiveStatus className="warning-banner">{busy}</LiveStatus>
 
       {Object.entries(grouped).map(([category, items]) => (

@@ -1,7 +1,7 @@
 // Settings and the setup wizard when a change to secrets or configuration fails,
 // or a result cannot be read: the reason is shown and nothing is claimed.
 import { act, fireEvent, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buttonState, pageText, renderPage, settle } from './helpers.jsx';
 import { answer, typeInDialog } from './dialogHelpers.jsx';
 import { error, sse } from '../../tools/mock-api/index.js';
@@ -153,6 +153,65 @@ describe('Settings > Configuration', () => {
       .toBe('Failed to save WORKSTATION_HOST: Not a host name');
     expect(input().value).toBe('bad host');
     expect(buttonState(within(row()).getByRole('button', { name: 'Save' }))).toBe('ready');
+  });
+
+  const failedSave = async (status, message) => {
+    const view = await edit(
+      { 'PATCH /api/config/WORKSTATION_HOST': () => error(status, message) },
+      'WORKSTATION_HOST', 'box.local');
+    await click(view.api, within(view.row()).getByRole('button', { name: 'Save' }));
+    const alert = () => within(section(view.container)).queryByRole('alert');
+    expect(alert().textContent).toBe(`Failed to save WORKSTATION_HOST: ${message}`);
+    return { ...view, alert };
+  };
+  const leave = {
+    Cancel: ({ row }) => fireEvent.click(within(row()).getByRole('button', { name: 'Cancel' })),
+    Escape: ({ input }) => fireEvent.keyDown(input(), { key: 'Escape' }),
+  };
+
+  it.each(Object.keys(leave))('%s takes a refused save\'s message with the edit', async (how) => {
+    const view = await failedSave(400, 'Not a host name');
+    await act(async () => { leave[how](view); });
+    expect(within(view.row()).queryByRole('textbox')).toBeNull();
+    expect(view.alert()).toBeNull();
+  });
+
+  it.each([502, 504])('after a %i the message outlives Cancel and a new edit', async (status) => {
+    const view = await failedSave(status, 'WORKSTATION_HOST was saved to docker/.env but not applied');
+    await act(async () => { leave.Cancel(view); });
+    expect(view.alert()).not.toBeNull();
+    await click(view.api, within(view.row()).getByRole('button', { name: 'Edit' }));
+    expect(view.alert()).not.toBeNull();
+    await act(async () => { leave.Escape(view); });
+    expect(view.alert().textContent).toMatch(/saved to docker/);
+  });
+
+  it('the "Saved" of one row is not cut short by the timer of the row before', async () => {
+    const { api, row } = await edit({}, 'WORKSTATION_HOST', 'box.local');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const save = async () => {
+        await act(async () => { fireEvent.click(within(row()).getByRole('button', { name: 'Save' })); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      };
+      await save();
+      expect(within(row()).getByRole('button', { name: 'Saved' })).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      const other = () => [...document.querySelectorAll('.config-entry')]
+        .find((tr) => tr.querySelector('.config-key').textContent === 'LANGFUSE_PUBLIC_KEY');
+      await act(async () => { fireEvent.click(within(other()).getByRole('button', { name: 'Edit' })); });
+      await act(async () => {
+        fireEvent.change(within(other()).getByRole('textbox'), { target: { value: 'pk' } });
+      });
+      await act(async () => { fireEvent.click(within(other()).getByRole('button', { name: 'Save' })); });
+      const dialog = within(document.body).queryByRole('dialog');
+      await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Save' })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      expect(within(other()).getByRole('button', { name: 'Saved' })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+      await settle(api);
+    }
   });
 
   it('keys do nothing while a save runs, like the buttons', async () => {
