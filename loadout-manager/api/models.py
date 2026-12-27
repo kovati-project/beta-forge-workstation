@@ -529,9 +529,28 @@ def _holds_nothing(d: Path) -> bool:
     return all(f.name == DOWNLOADING_MARKER for f in d.iterdir())
 
 
+def _lacks_weights(d: Path) -> bool:
+    """No weight file anywhere under ``d``, as a download of a GGUF-only repo used
+    to leave it (config and readme, no model). A folder that cannot be read all
+    through is not said to lack them."""
+    def fail(error: OSError):
+        raise error
+    try:
+        return not any(hf_download.is_weights(name)
+                       for _root, _dirs, names in os.walk(d, onerror=fail) for name in names)
+    except OSError:
+        return False
+
+
+NO_WEIGHTS = ("No model weights that vLLM can load are in this folder (GGUF files are not "
+              "served here). Download the safetensors repo of the model under this name, or "
+              "remove the folder on the workstation")
+
+
 def _scan_vllm_local() -> Dict:
     skip = set(VLLM_SLOTS.values())  # {"current", "current-b", "large"}
     models = []
+    not_ready = []
     incomplete = []
     incomplete_downloads = []
 
@@ -551,6 +570,10 @@ def _scan_vllm_local() -> Dict:
             # (POST /models/local/register); size it at its target.
             registered = entry.is_symlink()
             target = entry.resolve() if registered else entry
+            if not registered and _lacks_weights(entry):
+                not_ready.append({"name": entry.name, "size_gb": _dir_size_gb(entry),
+                                  "reason": NO_WEIGHTS})
+                continue
             models.append({
                 "name": entry.name,
                 "size_gb": _dir_size_gb(target),
@@ -569,13 +592,15 @@ def _scan_vllm_local() -> Dict:
                               slot, type(e).__name__)
             slots[slot] = None
 
-    return {"models": models, "slots": slots, "incomplete": incomplete,
+    return {"models": models, "not_ready": not_ready, "slots": slots, "incomplete": incomplete,
             "incomplete_downloads": incomplete_downloads}
 
 
 @router.get("/models/vllm/local")
 async def list_vllm_local() -> Dict:
     """List model directories in /data/models/vllm and current slot assignments.
+    ``models`` are the ones to load; ``not_ready`` are folders without weights and
+    ``incomplete`` the unfinished downloads.
 
     Sized with an rglob per model, so the scan runs in a thread (see
     list_local_models)."""
@@ -757,7 +782,8 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     """Download a HuggingFace model into /data/models/vllm/<local_name>.
 
     Runs in a thread; GET .../download/status reports its progress and
-    POST .../download/cancel stops it (#361). A name that already holds a model
+    POST .../download/cancel stops it (#361). A repo whose weights are only GGUF
+    files is a 400, as they are not downloaded. A name that already holds a model
     is a 409 unless ``overwrite`` is set; an incomplete download is resumed by
     the repo it came from only (#398).
 
@@ -906,7 +932,8 @@ def _space_verdict(repo_id: str, files, dest: Path):
 
 
 async def _check_space_before_start(repo_id: str, dest: Path):
-    """List the repo and refuse (507) when its files do not fit on the disk.
+    """List the repo and refuse it when it has no model to download (400) or its
+    files do not fit on the disk (507).
     Returns (files, warnings); files is None when the list could not be had in
     time, and the download then starts unchecked (it lists the repo itself and
     reports any error with the status, as before)."""
@@ -914,6 +941,9 @@ async def _check_space_before_start(repo_id: str, dest: Path):
         token = _hf_token()
         files = await asyncio.wait_for(
             asyncio.to_thread(hf_download.list_files, repo_id, token), LIST_TIMEOUT)
+    except hf_download.OnlyGguf:
+        log_event("model", f"download of {repo_id} refused: it has its model only as GGUF files")
+        raise HTTPException(status_code=400, detail=hf_download.OnlyGguf.MESSAGE)
     except Exception as e:      # the Hub, the network, a timeout: unknown, not a refusal
         logger.warning("Cannot list %s before the download (%s); free space not checked",
                        repo_id, type(e).__name__)

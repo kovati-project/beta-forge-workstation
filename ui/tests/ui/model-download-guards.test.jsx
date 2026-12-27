@@ -101,6 +101,30 @@ describe('downloading under the name of an existing model', () => {
   });
 });
 
+// A folder without weights (what a GGUF-only repo used to leave) is listed apart.
+describe('a model folder without weights', () => {
+  const left = { name: 'left-behind', size_gb: 0, reason: 'No model weights that vLLM can load are in this folder' };
+  const local = () => ({ ...vllmLocal(), not_ready: [left] });
+
+  it('is listed as not ready, with the reason and no Load button', async () => {
+    const t = await open({ 'GET /api/models/vllm/local': local });
+    const row = t.q.getByRole('cell', { name: /^left-behind/ }).closest('tr');
+    expect(row.textContent).toContain(left.reason);
+    expect(pageText(t.container)).toMatch(/Not ready for vLLM/);
+    expect(t.q.queryByRole('button', { name: 'Load left-behind' })).toBeNull();
+  });
+
+  it('is downloaded into only after the same question as a model', async () => {
+    const t = await open({ 'GET /api/models/vllm/local': local });
+    await t.fill('org/new', 'left-behind');
+    await t.click(t.button('Download'));
+    expect(t.posts()).toHaveLength(0);
+    await t.click(within(screen.getByRole('dialog', { name: 'Replace left-behind?' }))
+      .getByRole('button', { name: 'Replace' }));
+    expect(t.posts()[0].body.overwrite).toBe(true);
+  });
+});
+
 describe('double submit', () => {
   it('sends one POST and disables every Download button while it starts', async () => {
     let release;

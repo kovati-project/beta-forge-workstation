@@ -66,7 +66,8 @@ export function useVllmDownload(onDone) {
       // Ask before downloading into a finished model (#398). Without the list,
       // or for a registered (linked) model, the backend refuses with its reason.
       const local = await getVllmLocalModels().catch(() => null);
-      const existing = local?.models?.find(m => m.name === localName);
+      const existing = [...(local?.models ?? []), ...(local?.not_ready ?? [])]
+        .find(m => m.name === localName);
       const overwrite = Boolean(existing && !existing.registered_from);
       if (overwrite) {
         const slots = slotsServing(local, localName);

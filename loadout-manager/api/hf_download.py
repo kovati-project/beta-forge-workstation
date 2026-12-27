@@ -41,6 +41,13 @@ PART_SUFFIX = ".incomplete"
 CHUNK_SIZE = 1 << 20
 REVISION = "main"
 
+# File names that hold model weights, GGUF aside (it is not downloaded).
+WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pt2", ".pth", ".ckpt", ".sft", ".onnx", ".h5",
+                   ".pb", ".msgpack", ".npz", ".pkl", ".ot", ".tflite", ".nemo", ".tensors",
+                   ".pdparams", ".mlmodel")
+# Trainer settings, not weights, despite the suffix.
+NOT_WEIGHTS = ("training_args.bin",)
+
 
 class Cancelled(Exception):
     """The download was cancelled through the API."""
@@ -48,6 +55,17 @@ class Cancelled(Exception):
 
 class DownloadError(Exception):
     """A failure whose message is safe to show to the user."""
+
+
+class OnlyGguf(DownloadError):
+    """The repo's weights are all GGUF files: a download would bring no model."""
+
+    MESSAGE = ("This repo has its model only as GGUF files, which are not downloaded because "
+               "vLLM here does not serve them. Nothing was downloaded. Look for the safetensors "
+               "repo of the same model under Browse Hugging Face.")
+
+    def __init__(self):
+        super().__init__(self.MESSAGE)
 
 
 @dataclass
@@ -73,18 +91,28 @@ def _ignored(path: str, patterns: Iterable[str]) -> bool:
     return any(fnmatch.fnmatch(path, p) for p in patterns)
 
 
+def is_weights(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1].lower()
+    return name.endswith(WEIGHT_SUFFIXES) and name not in NOT_WEIGHTS
+
+
 def list_files(repo_id: str, token: Optional[str],
                ignore_patterns: Iterable[str] = IGNORE_PATTERNS) -> List[RemoteFile]:
-    """Files of ``repo_id`` at REVISION to download, with sizes and LFS hashes."""
+    """Files of ``repo_id`` at REVISION to download, with sizes and LFS hashes.
+    Raises :class:`OnlyGguf` when leaving out the GGUF files leaves no weights.
+    A repo without GGUF files is never refused: adapters, tokenizers and
+    diffusion models have no model config of their own."""
     from huggingface_hub import HfApi
 
     files = []
+    skipped_gguf = False
     for entry in HfApi(token=token).list_repo_tree(repo_id, recursive=True, revision=REVISION):
         size = getattr(entry, "size", None)
         if size is None:            # a folder
             continue
         path = entry.path
         if _ignored(path, ignore_patterns):
+            skipped_gguf = skipped_gguf or path.endswith(".gguf")
             continue
         if not _safe_repo_path(path):
             raise DownloadError(f"The repo lists a file name that is not safe to write: {path!r}")
@@ -92,6 +120,8 @@ def list_files(repo_id: str, token: Optional[str],
         sha = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
         files.append(RemoteFile(path=path, size=int(size), sha256=sha,
                                 blob_id=getattr(entry, "blob_id", None)))
+    if skipped_gguf and not any(is_weights(f.path) for f in files):
+        raise OnlyGguf()
     return files
 
 

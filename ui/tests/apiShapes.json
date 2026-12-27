@@ -107,6 +107,13 @@
     "warning": "value"
    }
   ],
+  "not_ready": [
+   {
+    "name": "value",
+    "reason": "value",
+    "size_gb": "value"
+   }
+  ],
   "slots": {
    "4gpu": "value",
    "pair-a": "value",

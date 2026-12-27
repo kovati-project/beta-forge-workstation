@@ -347,6 +347,7 @@ def test_register_and_both_lists_warn_about_a_model_outside_the_vllm_dir(models_
     src, registered = _register_outside(models_api)
     vllm = models_api.models.VLLM_MODEL_DIR
     _touch(vllm / "qwen" / "config.json")
+    _touch(vllm / "qwen" / "model.safetensors")
     _touch(models_api.root / "models" / "gguf" / "tiny" / "tiny.gguf")
     mounted = f"the vLLM containers mount only {vllm.as_posix()}"
 

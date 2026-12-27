@@ -327,13 +327,15 @@ def dl(api, monkeypatch, tmp_path, small_chunks):
     # Only models.py's view of threading: asyncio.to_thread needs the real one.
     monkeypatch.setattr(models, "threading", types.SimpleNamespace(Thread=FakeThread))
     server = Server()
+    real_list_files = hf_download.list_files
     monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: _remote())
     real_client = hf_download.client
     monkeypatch.setattr(hf_download, "client",
                         lambda token: real_client(token, transport=httpx.MockTransport(server)))
     activity.activity_log.clear()
     return types.SimpleNamespace(client=api.client, models=models, vllm=vllm, server=server,
-                                 started=started, activity=activity)
+                                 started=started, activity=activity,
+                                 real_list_files=real_list_files)
 
 
 def _start(dl, local_name="qwen3", **extra):
@@ -515,6 +517,7 @@ def _model(dl, name="qwen3", marker=None):
     d = dl.vllm / name
     d.mkdir()
     (d / "config.json").write_text("mine")
+    (d / "model.safetensors").write_text("mine")
     if marker is not None:
         (d / dl.models.DOWNLOADING_MARKER).write_text(marker + "\n")
     return d
@@ -936,3 +939,123 @@ def test_a_name_that_became_a_link_during_the_check_is_refused(dl, monkeypatch, 
     assert dl.started == [] and dl.models._starting is None
     assert sorted(p.name for p in other.iterdir()) == ["config.json"]
     assert (other / "config.json").read_text() == "mine"
+
+
+# ── repos whose weights are only GGUF files ──────────────────────────────────
+
+def _entries(*paths):
+    return [types.SimpleNamespace(path=p, size=1, lfs=None) for p in paths]
+
+
+@pytest.mark.parametrize("paths", [
+    (".gitattributes", "README.md", "m-q4.gguf"),
+    ("LICENSE", "config.json", "generation_config.json", "m.Q4_K_M.gguf", "m.Q8_0.gguf"),
+    ("README.md", "m.imatrix", "imatrix.dat", "BF16/m-00001-of-00002.gguf"),
+    ("config.json", "tokenizer.json", "tokenizer.model", "training_args.bin", "m.gguf"),
+    ("adapter_config.json", "lora.gguf"),
+], ids=["bare", "with-config", "split-and-imatrix", "with-tokenizer", "gguf-adapter"])
+def test_list_files_refuses_a_repo_with_only_gguf_weights(monkeypatch, paths):
+    _fake_hub(monkeypatch, _entries(*paths))
+    with pytest.raises(hf_download.OnlyGguf, match="GGUF"):
+        hf_download.list_files("o/m", None)
+
+
+@pytest.mark.parametrize("paths", [
+    ("config.json", "model.safetensors", "m.gguf"),
+    ("config.json", "pytorch_model.bin", "m.gguf"),
+    ("adapter_config.json", "adapter_model.safetensors"),
+    ("adapter_config.json", "adapter_model.safetensors", "adapter.gguf"),
+    ("tokenizer.json", "tokenizer_config.json", "vocab.txt"),
+    ("model_index.json", "unet/diffusion_pytorch_model.safetensors", "vae/config.json"),
+    ("flux1-dev.sft", "flux1-q4.gguf"),
+    ("params.json", "consolidated.safetensors", "tekken.json"),
+    ("en_US-voice.onnx", "en_US-voice.onnx.json"),
+    ("README.md",),
+], ids=["safetensors", "bin", "lora", "lora-and-gguf", "tokenizer", "diffusion", "single-file",
+        "mistral", "piper", "readme-only"])
+def test_list_files_takes_every_other_repo(monkeypatch, paths):
+    _fake_hub(monkeypatch, _entries(*paths))
+    assert [f.path for f in hf_download.list_files("o/m", None)] == [
+        p for p in paths if not p.endswith(".gguf")]
+
+
+def _gguf_repo(dl, monkeypatch):
+    monkeypatch.setattr(hf_download, "list_files", dl.real_list_files)
+    _fake_hub(monkeypatch, _entries("README.md", "config.json", "m-q4.gguf"))
+
+
+def test_a_gguf_only_repo_is_refused_before_anything_is_written(dl, monkeypatch):
+    _gguf_repo(dl, monkeypatch)
+    r = _post(dl)
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"]["message"] == hf_download.OnlyGguf.MESSAGE
+    assert dl.started == [] and _status(dl) == {} and list(dl.vllm.iterdir()) == []
+    assert "refused" in dl.activity.activity_log[0]["detail"]
+    assert dl.models._starting is None            # the next download can start
+
+
+def test_a_gguf_only_repo_leaves_a_finished_model_as_it_was(dl, monkeypatch):
+    d = _model(dl)
+    _gguf_repo(dl, monkeypatch)
+    assert _post(dl, overwrite=True).status_code == 400
+    assert dl.started == []
+    assert sorted(p.name for p in d.iterdir()) == ["config.json", "model.safetensors"]
+    assert (d / "config.json").read_text() == "mine"
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_gguf_only_repo_found_only_after_the_start_fetches_nothing(dl, monkeypatch, existing):
+    """The list could not be had before the start: the worker refuses it."""
+    if existing:
+        _model(dl)
+    calls = []
+
+    def late(repo_id, token):
+        calls.append(repo_id)
+        if len(calls) == 1:
+            raise httpx.ConnectError("no route")
+        _gguf_repo(dl, monkeypatch)
+        return dl.real_list_files(repo_id, token)
+    monkeypatch.setattr(hf_download, "list_files", late)
+    assert _post(dl, overwrite=existing).status_code == 200
+    dl.started[-1]()
+    s = _status(dl)
+    assert s["status"] == "error" and s["error"] == hf_download.OnlyGguf.MESSAGE
+    assert dl.server.requests == []
+    if existing:
+        assert [m["name"] for m in _local(dl)["models"]] == ["qwen3"]
+        assert not (dl.vllm / "qwen3" / dl.models.DOWNLOADING_MARKER).exists()
+    else:
+        assert not (dl.vllm / "qwen3").exists()
+
+
+def test_a_folder_without_weights_is_not_listed_as_ready(dl):
+    """What a download of a GGUF-only repo used to leave behind."""
+    left = dl.vllm / "left-behind"
+    left.mkdir()
+    (left / "config.json").write_text("{}")
+    (left / "README.md").write_text("x")
+    (dl.vllm / "empty").mkdir()
+    (dl.vllm / "hand-copied").mkdir()
+    (dl.vllm / "hand-copied" / "m.gguf").write_text("w")
+    _model(dl, "ready")
+    nested = dl.vllm / "diffusers" / "unet"
+    nested.mkdir(parents=True)
+    (nested / "weights.safetensors").write_text("w")
+
+    local = _local(dl)
+    assert [m["name"] for m in local["models"]] == ["diffusers", "ready"]
+    assert [m["name"] for m in local["not_ready"]] == ["empty", "hand-copied", "left-behind"]
+    assert all(m["reason"] == dl.models.NO_WEIGHTS for m in local["not_ready"])
+    assert local["incomplete"] == []
+
+
+def test_a_folder_that_cannot_be_read_through_is_not_called_weightless(dl, monkeypatch):
+    d = dl.vllm / "locked"
+    d.mkdir()
+
+    def denied(top, onerror=None, **kw):
+        onerror(PermissionError(13, "denied"))
+        return iter(())
+    monkeypatch.setattr(dl.models.os, "walk", denied)
+    assert dl.models._lacks_weights(d) is False
