@@ -295,6 +295,12 @@ taken from the environment or, when it is not exported, from `docker/.env`. The
 key is passed to curl on stdin, never on its command line, so `ps` does not show
 it. Without a key they get 401 once enforcement is on (#394).
 
+In appliance mode `GET /status` needs a key too. `start-all.sh`, `deploy-ui.sh`
+and `deploy-phase06.sh` send the same one to see a running loadout switch, or
+other work of the manager that a restart would cut off, before they restart
+loadout-manager. Without a key the manager accepts, they warn that they cannot
+see either and restart it.
+
 Direct `http://<host>:8800` in a browser: reads on the allowlist and the UI
 files load, but every other page gets 401, because browsers cannot send a key.
 Use `https://ai.local/loadout/`.
@@ -434,7 +440,8 @@ bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'
 same file, apply at the next request. loadout-manager mounts the file itself,
 so a tool that saves by writing a new file and renaming it over the old one
 (`sed -i`, `mv`, some editors) leaves the container with the old one. Run
-`docker restart loadout-manager` (not during a loadout switch) if it still
+`docker restart loadout-manager` (not during a loadout switch, nor while
+`GET /status` names work under `busy`) if it still
 answers 503, and also if it was started while the file was unreadable: the CORS
 origins are built at start.
 

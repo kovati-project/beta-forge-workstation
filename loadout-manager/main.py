@@ -52,6 +52,7 @@ from api import state_files
 from api import schedule_missed
 from api import yaml_load
 from api import runtime
+from api import restart_busy
 from api.log_limit import warn_occasionally
 from api.activity import log_event
 
@@ -727,8 +728,9 @@ def _release_maintenance(label: str) -> None:
 
 def _claim_rotation() -> bool:
     """Atomically take the slot for a secret rotation (no await between the
-    check and the claim). Refused while a switch/stop or another rotation runs."""
-    if state["switching"] or state["rotating"]:
+    check and the claim). Refused while a switch/stop, another rotation or a
+    maintenance operation (_claim_maintenance) runs."""
+    if state["switching"] or state["rotating"] or _maintenance:
         return False
     state["rotating"] = True
     return True
@@ -1224,6 +1226,8 @@ def get_status():
         "skipped_services": skipped_now(running, now["skipped_services"]),
         "last_error": now["last_error"],
         "last_error_at": now["last_error_at"],
+        # busy, restart_stops: what else a restart of the manager would cut off.
+        **restart_busy.fields(now["rotating"], _maintenance),
         "gpus": telemetry["gpus"],
         "gpu_telemetry": _telemetry_summary(telemetry),
         # An unfinished docker/.env write ({message, copies, command}), else null:
@@ -1383,7 +1387,7 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
         refs = custom_loadouts.referenced_by(name)
         if refs:
             raise HTTPException(409, f"'{name}' is listed in incompatible_with by {refs}; "
-                                     f"update those first, or they would become invalid and disappear")
+                                     f"remove it there first (custom-profiles.yaml), or they become invalid and disappear")
     try:
         profile, warnings = custom_loadouts.write(
             op, name, spec, builtins, secrets_api.COMPOSE_DIR,

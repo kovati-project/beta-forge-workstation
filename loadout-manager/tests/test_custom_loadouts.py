@@ -132,6 +132,39 @@ def test_a_retired_builtin_in_incompatible_with_does_not_hide_the_loadout(lm):
     assert "idle" in declared and "dual-stack" not in declared
 
 
+def _hand_written(lm):
+    """A saved loadout with an incompatibility added by hand, one the GPUs do not give."""
+    lm.main.custom_loadouts.CUSTOM_PATH.write_text(
+        "loadouts:\n  mine:\n    description: x\n    services: [vllm-pair-b]\n"
+        "    vram_required_gb: 44\n    incompatible_with: [idle]\n")
+
+
+def _listed_and_stored(lm, name="mine"):
+    listed = lm.client.get("/loadouts").json()[name]
+    stored = lm.main.custom_loadouts.load_specs()[name]
+    return listed["incompatible_with"], stored.get("incompatible_with")
+
+
+@pytest.mark.parametrize("sent", [{}, {"incompatible_with": None}], ids=["left-out", "null"])
+def test_an_update_without_incompatible_with_keeps_the_stored_list(lm, sent):
+    _hand_written(lm)
+    r = lm.client.put("/loadouts/mine", json={**PAIR_B_COMFY, **sent})
+    assert r.status_code == 200, r.text
+    listed, stored = _listed_and_stored(lm)
+    assert stored == ["idle"]
+    assert {"idle", "inference-4gpu"} <= set(listed)
+
+
+@pytest.mark.parametrize("sent", [[], ["inference-pair-a"]], ids=["emptied", "replaced"])
+def test_an_update_with_incompatible_with_replaces_the_stored_list(lm, sent):
+    _hand_written(lm)
+    r = lm.client.put("/loadouts/mine", json={**PAIR_B_COMFY, "incompatible_with": sent})
+    assert r.status_code == 200, r.text
+    listed, stored = _listed_and_stored(lm)
+    assert stored == sent
+    assert "idle" not in listed and "inference-4gpu" in listed
+
+
 def test_custom_loadout_activates_through_the_normal_switch(lm):
     assert _create(lm).status_code == 201
     r = lm.activate("pair-b-comfy")
@@ -369,3 +402,54 @@ def test_two_saves_at_once_keep_both_loadouts(lm, monkeypatch):
     first.join(10)
     second.join(10)
     assert set(store.load_specs()) == {"first-one", "second-one"}
+
+
+# ── a file edited by hand, and saves that must not lose anything ──────────────
+
+_MINE = "  mine:\n    description: x\n    services: [vllm-pair-b]\n    vram_required_gb: 44\n"
+
+
+def _file(lm, entries):
+    lm.main.custom_loadouts.CUSTOM_PATH.write_text("loadouts:\n" + entries)
+
+
+def _skipped(lm):
+    return lm.client.get("/loadouts/catalog").json()["skipped"]
+
+
+def test_a_stored_entry_cannot_replace_a_built_in(lm):
+    built_in = lm.main.load_profiles()["inference-4gpu"]
+    _file(lm, _MINE.replace("mine:", "inference-4gpu:"))
+    assert lm.main.load_profiles()["inference-4gpu"] == built_in
+    assert "inference-4gpu" in _skipped(lm)
+
+
+def test_a_yes_is_not_a_memory_figure(lm):
+    _file(lm, _MINE.replace("44", "yes"))
+    assert "mine" not in lm.main.load_profiles()
+    assert "mine" in _skipped(lm)
+
+
+def test_a_value_that_contains_itself_does_not_stall_the_list(lm):
+    _file(lm, _MINE + "    incompatible_with: &again [*again]\n")
+    found = []
+    # a thread, so that a list that never ends fails the test instead of hanging it
+    worker = threading.Thread(target=lambda: found.append(lm.main.load_profiles()), daemon=True)
+    worker.start()
+    worker.join(5)
+    assert found and "inference-4gpu" in found[0] and "mine" not in found[0]
+
+
+def test_a_save_keeps_the_previous_file_beside_the_new_one(lm):
+    path = lm.main.custom_loadouts.CUSTOM_PATH
+    assert _create(lm).status_code == 201
+    before = path.read_bytes()
+    assert lm.client.delete("/loadouts/pair-b-comfy").status_code == 200
+    assert path.with_name(path.name + ".bak").read_bytes() == before
+
+
+def test_the_first_loadout_is_saved_on_a_host_without_the_directory(lm, tmp_path, monkeypatch):
+    path = tmp_path / "data" / "loadout-manager" / "custom-profiles.yaml"
+    monkeypatch.setattr(lm.main.custom_loadouts, "CUSTOM_PATH", path)
+    assert _create(lm).status_code == 201
+    assert "pair-b-comfy" in lm.main.load_profiles()

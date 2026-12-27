@@ -591,8 +591,9 @@ not a deploy fault. Without the tunnel the check is skipped.
   Dify, OpenHands) fail; a reply still streaming is cut off. The vLLM containers are not
   restarted. A model download from the UI is cut off and stays listed as incomplete until
   resumed. A backup started from the UI carries on in its helper container, but the page loses
-  its output. So do it when no loadout switch, model download, OpenHands task or n8n execution
-  is running. Once it is healthy, press **Send test** on the Monitor page.
+  its output. An image update (**Update Images**) is cut off and its result is lost. So do it
+  when no loadout switch, image update, model download, OpenHands task or n8n execution is
+  running. Once it is healthy, press **Send test** on the Monitor page.
 - Optional `[SECRETS]`: MinIO metrics in Prometheus (#713,
   [metrics](metrics.md#minio)). This adds the token without printing it:
 

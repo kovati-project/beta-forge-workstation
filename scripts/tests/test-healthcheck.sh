@@ -83,6 +83,7 @@ STUBEOF
 # docker stub. Knobs (env):
 #   STUB_RUNNING="a b"   containers `docker inspect` reports as running
 #   STUB_PG_DOWN="a b"   `docker exec <name> pg_isready` fails for these containers
+#   STUB_RESTARTING="a b" containers in a crash loop: State.Running is true for them too
 #   STUB_UNHEALTHY="a b" running containers whose Docker healthcheck says unhealthy
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
@@ -96,7 +97,10 @@ case "$1" in
         for r in ${STUB_UNHEALTHY:-}; do [ "$r" = "$c" ] && { echo unhealthy; exit 0; }; done
         for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo healthy; exit 0; }; done ;;
     esac
-    for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo true; exit 0; }; done
+    up=true; loop=true
+    case "$*" in *State.Status*) up=running; loop=restarting ;; esac
+    for r in ${STUB_RESTARTING:-}; do [ "$r" = "$c" ] && { echo "$loop"; exit 0; }; done
+    for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo "$up"; exit 0; }; done
     echo "Error: No such object: $c" >&2; exit 1 ;;
   exec)
     if [ "$3" = pg_isready ]; then
@@ -112,9 +116,15 @@ STUBEOF
 # nvidia-smi stub. STUB_PERSIST=Disabled makes every GPU report that persistence mode;
 # STUB_ECC holds the uncorrected ECC count of each GPU (default: 0 0 0 0), STUB_ECC=fail
 # makes that query fail the way nvidia-smi does for a field it does not know.
+# The GPU summary query is answered field by field: 1000 MiB used, 23000 free, 24000 total.
 cat > "$STUB/nvidia-smi" <<'STUBEOF'
 #!/usr/bin/env bash
 case "$*" in
+  *--query-gpu=index,name,*)
+    fields=""
+    for a in "$@"; do case "$a" in --query-gpu=*) fields=${a#*=} ;; esac; done
+    echo "$fields" | sed 's/index/0/; s/name/Stub GPU/; s/temperature.gpu/40/; s/utilization.gpu/5/
+        s/memory.used/1000/; s/memory.free/23000/; s/memory.total/24000/; s/,/, /g' ;;
   *persistence_mode*) for i in 0 1 2 3; do echo "${STUB_PERSIST:-Enabled}"; done ;;
   *index,ecc.errors.uncorrected.volatile.total*)
     if [ "${STUB_ECC:-}" = fail ]; then echo 'Field "ecc" is not a valid field to query.'; exit 2; fi
@@ -137,10 +147,25 @@ case "$1" in
   *) echo "stub systemctl: unhandled: $*" >&2; exit 99 ;;
 esac
 STUBEOF
-chmod +x "$STUB/curl" "$STUB/docker" "$STUB/nvidia-smi" "$STUB/systemctl"
+# df stub, for the data volume: sizes in KiB blocks. STUB_DF="total used available"
+# (default: 40 % used). Use% is df's own: used of what is used or available.
+cat > "$STUB/df" <<'STUBEOF'
+#!/usr/bin/env bash
+read -r total used avail <<<"${STUB_DF:-100000000 40000000 55000000}"
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/stub $total $used $avail $(( (100 * used + used + avail - 1) / (used + avail) ))% /data"
+STUBEOF
+# free stub: 512 GiB used of 1 TiB, which `-h` prints in different units.
+cat > "$STUB/free" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "               total        used        free"
+if [[ "$1" == -b ]]; then echo "Mem:  1099511627776  549755813888  549755813888"
+else echo "Mem:           1.0Ti       512Gi       512Gi"; fi
+STUBEOF
+chmod +x "$STUB/curl" "$STUB/docker" "$STUB/nvidia-smi" "$STUB/systemctl" "$STUB/df" "$STUB/free"
 
 # Containers the always-on checks look at.
-ALWAYS_ON="authentik-postgres authentik-redis dcgm-exporter mcp-filesystem mcp-fetch mcp-relay mcp-egress"
+ALWAYS_ON="authentik-postgres authentik-redis authentik-worker dcgm-exporter mcp-filesystem mcp-fetch mcp-browser mcp-relay mcp-egress"
 HUIHUI_RUN="$ALWAYS_ON vllm-huihui-fp8 vllm-huihui-coder-fp8 vllm-embed"
 HUIHUI_JSON='{"active_profile":"inference-huihui-fp8-dual","switching":false,"running_services":["vllm-huihui-fp8","vllm-huihui-coder-fp8","vllm-embed"],"last_error":null}'
 
@@ -311,25 +336,34 @@ check "caddy running but /.health fails: exit non-zero" test "$rc" -ne 0
 check "caddy failure is named" said "Caddy (https://localhost/.health)"
 
 # 13. Opted-out optional services (#385) are not required
-NO_MCP="authentik-postgres authentik-redis dcgm-exporter vllm-huihui-fp8 vllm-huihui-coder-fp8 vllm-embed"
+NO_MCP="authentik-postgres authentik-redis authentik-worker dcgm-exporter vllm-huihui-fp8 vllm-huihui-coder-fp8 vllm-embed"
 run_hc STUB_RUNNING="$NO_MCP" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?
 check "no setting, MCP not running: exit non-zero (as before)" test "$rc" -ne 0
-run_hc STUB_RUNNING="$NO_MCP" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-filesystem,mcp-fetch"
+run_hc STUB_RUNNING="$NO_MCP" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-filesystem,mcp-fetch,mcp-browser"
 rc=$?
 check "MCP disabled and not running: exit 0" test "$rc" -eq 0
 check "MCP disabled: says so" said "MCP Filesystem Server (disabled)"
 run_hc STUB_RUNNING="$NO_MCP" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-fetch"
 rc=$?
 check "only mcp-fetch disabled: mcp-filesystem is still required" test "$rc" -ne 0
-run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-filesystem mcp-fetch"
+run_hc STUB_RUNNING="$NO_MCP mcp-filesystem mcp-fetch mcp-relay mcp-egress" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "mcp-browser not running: exit non-zero" test "$rc" -ne 0
+check "mcp-browser not running: named" said "✗.*MCP Browser Server"
+run_hc STUB_RUNNING="$NO_MCP mcp-filesystem mcp-fetch mcp-relay mcp-egress" STUB_STATUS_JSON="$HUIHUI_JSON" \
+    DISABLED_SERVICES="mcp-browser"
+rc=$?
+check "mcp-browser disabled and not running: exit 0, says so" \
+    bash -c '[ "$1" -eq 0 ] && grep -q "MCP Browser Server (disabled)" "$2"' _ "$rc" "$WORK/out"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-filesystem mcp-fetch mcp-browser"
 rc=$?
 check "disabled but running: still shown as checked" bash -c '[ "$1" -eq 0 ] && ! grep -q "(disabled)" "$2"' _ "$rc" "$WORK/out"
 # mcp-fetch and mcp-browser are of no use without the two around them (#68)
 run_hc STUB_RUNNING="${HUIHUI_RUN/ mcp-relay/}" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?
 check "mcp-fetch without mcp-relay: exit non-zero" test "$rc" -ne 0
-run_hc STUB_RUNNING="$NO_MCP mcp-filesystem" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-fetch"
+run_hc STUB_RUNNING="$NO_MCP mcp-filesystem" STUB_STATUS_JSON="$HUIHUI_JSON" DISABLED_SERVICES="mcp-fetch mcp-browser"
 rc=$?
 check "neither fetch nor browser runs: the two are not required" test "$rc" -eq 0
 
@@ -369,7 +403,7 @@ check "label-studio disabled but running and down: exit non-zero" test "$rc" -ne
 
 # 14. Apps without an owner, and a Loadout API without a key (#579): warnings
 echo "owner accounts and API access"
-APPS="$HUIHUI_RUN n8n open-webui dify-api dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy loadout-manager"
+APPS="$HUIHUI_RUN n8n open-webui dify-api dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox loadout-manager"
 hc_apps() { run_hc STUB_RUNNING="$APPS" STUB_STATUS_JSON="$HUIHUI_JSON" "$@"; }
 hc_apps
 rc=$?
@@ -517,7 +551,7 @@ check "a copy equal to docker/.env: nothing said, kept" \
 echo "DIFY_AT_BOOT"
 env_clean() { rm -f "$R"/docker/.env.bak-*; }
 env_clean
-DIFY_UP="dify-db dify-api dify-web dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy"
+DIFY_UP="dify-db dify-api dify-web dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox"
 # the stubs answer HTTP and pg_isready for anything: "down" says so for both
 dify_down() { run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_DOWN_PORTS="5001 3010" STUB_PG_DOWN=dify-db; rc=$?; }
 for value in unset false; do
@@ -531,7 +565,7 @@ printf 'DIFY_AT_BOOT=" True "\n' > "$R/docker/.env"
 dify_down
 check "on, Dify down: fails"                                 test "$rc" -ne 0
 for name in "Dify API (HTTP 000" "Dify console API" "Dify Web (HTTP 000" "Dify worker" "Dify beat" \
-            "Dify plugin daemon" "Dify SSRF proxy" "Dify PostgreSQL (pg_isready)"; do
+            "Dify plugin daemon" "Dify SSRF proxy" "Dify Redis" "Dify code sandbox" "Dify PostgreSQL (pg_isready)"; do
     check "on, Dify down: $name is a failure"                bash -c 'grep -F -- "$1" "$0" | grep -q "✗"' "$WORK/out" "$name"
 done
 run_hc STUB_RUNNING="$HUIHUI_RUN $DIFY_UP" STUB_STATUS_JSON="$HUIHUI_JSON"
@@ -547,6 +581,12 @@ run_hc STUB_RUNNING="$HUIHUI_RUN ${DIFY_UP/ dify-worker/}" STUB_STATUS_JSON="$HU
 rc=$?
 check "off, Dify running, worker down: fails"                test "$rc" -ne 0
 check "off, Dify running, worker down: named"                bash -c 'grep -F "Dify worker" "$0" | grep -q "✗"' "$WORK/out"
+for part in "dify-redis:Dify Redis" "dify-sandbox:Dify code sandbox"; do
+    run_hc STUB_RUNNING="$HUIHUI_RUN ${DIFY_UP/ ${part%%:*}/}" STUB_STATUS_JSON="$HUIHUI_JSON"
+    rc=$?
+    check "off, Dify running, ${part%%:*} down: fails"      test "$rc" -ne 0
+    check "off, Dify running, ${part%%:*} down: named"      bash -c 'grep -F -- "$1" "$0" | grep -q "✗"' "$WORK/out" "${part#*:}"
+done
 printf 'DIFY_AT_BOOT=maybe-s3cret\n' > "$R/docker/.env"
 dify_down
 check "invalid value: treated as off, exit 0"                test "$rc" -eq 0
@@ -602,6 +642,98 @@ printf 'OVERSEER_API_TOKEN=\n' > "$R/docker/.env"
 run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?
 check "overseer token empty: not configured, skipped, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "(not running; opt-in)" "$2"' _ "$rc" "$WORK/out"
+
+# set -u: nothing but PATH (no LOADOUT_API_KEY, DISABLED_SERVICES, WORKSTATION_HOST,
+# HOME or USER), with no docker/.env and with one that has none of the optional keys.
+# Still in the scratch repo $R.
+echo "set -u: a bare environment"
+# bare VAR=val...: output in $WORK/out, exit status in rc
+bare() { env -i PATH="$STUB:/usr/bin:/bin" "$@" bash "$SCRIPT" > "$WORK/out" 2>&1; rc=$?; }
+# ran EXIT: that status, the summary reached, and no unbound variable on the way
+ran() {
+    [ "$rc" -eq "$1" ] && said "Summary:" && said "Check Grafana dashboards" && ! said "unbound variable" \
+        || { tail -5 "$WORK/out" | sed 's/^/       /'; return 1; }
+}
+for envfile in none bare; do
+    rm -f "$R/docker/.env"
+    [ "$envfile" = none ] || printf 'A=fake\n' > "$R/docker/.env"
+    bare STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+    check "docker/.env $envfile: all up, to the end"            ran 0
+    bare STUB_STATUS_DOWN=1
+    check "docker/.env $envfile: everything stopped, to the end" ran 1
+    bare STUB_RUNNING="$ALWAYS_ON postgres dify-db"
+    check "docker/.env $envfile: no /status body, to the end"    ran 1
+done
+bare STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" LOADOUT_API_KEY=fake-key
+check "with LOADOUT_API_KEY"                                    ran 0
+bare STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON='{"switching":false}' STUB_METRICS="" \
+    STUB_TIMER_LOAD= STUB_DF="0 0 1" STUB_PERSIST=Disabled STUB_ECC=fail
+check "no profile or services, no metrics, no systemd, df without a size" ran 0
+
+# Back to the real script: the scratch repo's docker/.env is of no interest here.
+SCRIPT="$(cd "$HERE/.." && pwd)/healthcheck.sh"
+healthy() { run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" "$@"; rc=$?; }
+
+echo "always-on services without a check before"
+healthy
+check "all up: exit 0"                               test "$rc" -eq 0
+check "Alertmanager probed"                          probed "localhost:9093/-/healthy"
+check "Authentik worker reported"                    said "✓.*Authentik worker"
+check "MCP browser reported"                         said "✓.*MCP Browser Server"
+healthy STUB_DOWN_PORTS="9093"
+check "Alertmanager down: fails"                     test "$rc" -ne 0
+check "Alertmanager down: named"                     said "✗.*Alertmanager"
+run_hc STUB_RUNNING="${HUIHUI_RUN/ authentik-worker/}" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "Authentik worker down: fails"                 test "$rc" -ne 0
+check "Authentik worker down: named"                 said "✗.*Authentik worker"
+check "Authentik worker down: no crash loop claimed" bash -c '! grep -q "keeps restarting" "$1"' _ "$WORK/out"
+
+echo "containers in a crash loop"
+WITH_DIFY="$HUIHUI_RUN dify-db dify-api dify-web dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox"
+run_hc STUB_RUNNING="$WITH_DIFY" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "none in a crash loop, Dify up: exit 0"        test "$rc" -eq 0
+for name in authentik-worker authentik-redis dcgm-exporter mcp-filesystem mcp-browser mcp-relay mcp-egress \
+            dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox; do
+    run_hc STUB_RUNNING="${WITH_DIFY/ $name/}" STUB_RESTARTING="$name" STUB_STATUS_JSON="$HUIHUI_JSON"
+    rc=$?
+    check "$name: fails"                             test "$rc" -ne 0
+    check "$name: says that it keeps restarting"     said "✗.*(keeps restarting, see: docker logs --tail 50 $name)"
+done
+
+echo "rembg"
+STUDIO_JSON='{"active_profile":"image-studio","switching":false,"running_services":["comfyui","rembg","vllm-pair-b"],"last_error":null}'
+STUDIO_RUN="$ALWAYS_ON comfyui vllm-pair-b"
+run_hc STUB_RUNNING="$STUDIO_RUN rembg" STUB_STATUS_JSON="$STUDIO_JSON"
+rc=$?
+check "in the loadout and up: exit 0"                test "$rc" -eq 0
+check "in the loadout: probed"                       probed "localhost:8190/api"
+run_hc STUB_RUNNING="$STUDIO_RUN" STUB_STATUS_JSON="$STUDIO_JSON" STUB_DOWN_PORTS="8190"
+rc=$?
+check "in the loadout and down: fails"               test "$rc" -ne 0
+check "in the loadout and down: named"               said "✗.*rembg"
+healthy
+check "not in the loadout, not running: exit 0"      test "$rc" -eq 0
+check "not running: says so"                         said "rembg (not running)"
+check "not running: not probed"                      not_probed "localhost:8190"
+run_hc STUB_RUNNING="$HUIHUI_RUN rembg" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_DOWN_PORTS="8190"
+rc=$?
+check "outside a loadout, running and down: fails"   test "$rc" -ne 0
+
+echo "GPU memory and data volume"
+healthy
+check "GPU memory is used of total"                  said "1000/24000M"
+check "a GPU line starts with its number"            said "    GPU0: 40"
+check "RAM share with mixed units"                   said "System RAM: 512Gi used of 1.0Ti (50%)"
+# df counts 80.5 of 95.5 as 85 %; with the 5 reserved for root it is 85.5 % used
+healthy STUB_DF="100000000 80500000 14500000"
+check "reserved blocks count as used"                said "Data volume: 82G used of 95G (85.5%)"
+check "over 85 %: warns"                             said "Storage >85% full"
+check "over 85 %: a warning only, exit 0"            test "$rc" -eq 0
+healthy STUB_DF="100000000 80000000 15000000"
+check "exactly 85 %: shown"                          said "(85.0%)"
+check "exactly 85 %: no warning"                     bash -c '! grep -q "Storage >85" "$0"' "$WORK/out"
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

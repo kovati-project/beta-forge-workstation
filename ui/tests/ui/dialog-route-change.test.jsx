@@ -335,8 +335,8 @@ const ACTIONS = [
     key: 'PATCH /api/config/HF_TOKEN',
     result: error(500, 'recreate failed'),
     start: startSaving,
-    error: ['Failed to save HF_TOKEN: recreate failed'],
-    here: 'Failed to save HF_TOKEN: recreate failed',
+    error: ['HF_TOKEN may not have been saved: recreate failed'],
+    here: 'HF_TOKEN may not have been saved: recreate failed',
   },
   {
     what: 'saving a setting, refused while something runs',

@@ -283,6 +283,27 @@ fi
 if [ -n "${STUB_URL_FAIL:-}" ] && grep -Eq "$STUB_URL_FAIL" <<< "$url"; then exit 7; fi
 case "$url" in
   */status)
+    # STUB_STATUS_SEQ="switching slow idle ...": before any activation, one word per
+    # read and the last one repeats. slow: no answer in time (curl 28); down: refused;
+    # busy: not switching, but a secret rotation in progress.
+    if [ -n "${STUB_STATUS_SEQ:-}" ] && ! grep -q /activate/ "$STUB_CURL_LOG"; then
+      read -ra seq <<< "$STUB_STATUS_SEQ"
+      n=$(grep -c '^status-read' "$STUB_COMPOSE_LOG")
+      word=${seq[n]:-${seq[-1]}}
+      # STUB_STATUS_NEEDS_KEY=1: as in appliance mode
+      if [ -n "${STUB_STATUS_NEEDS_KEY:-}" ] \
+          && ! grep -Fxq "Authorization: Bearer $(envval LOADOUT_API_KEY)" <<< "$hdrs"; then
+        [ -z "$want_code" ] || { printf 401; exit 0; }
+        exit 22
+      fi
+      echo "status-read|$word" >> "$STUB_COMPOSE_LOG"
+      case "$word" in
+        switching) echo '{"active_profile":"inference-4gpu","switching":true,"running_services":[]}'; exit 0 ;;
+        busy) echo '{"active_profile":"inference-4gpu","switching":false,"busy":"a secret rotation","running_services":["vllm-4gpu","vllm-embed"]}'; exit 0 ;;
+        slow) exit 28 ;;
+        down) exit 7 ;;
+      esac   # idle: STUB_STATUS_JSON, below
+    fi
     # after an accepted POST /activate/<p> the switch has succeeded, unless
     # STUB_AFTER_ACTIVATE_JSON says otherwise
     activated=$(sed -n 's#.*/activate/##p' "$STUB_CURL_LOG" | tail -n1)
@@ -2376,6 +2397,105 @@ for script in update.sh start-all.sh; do
     check "$script, n8n temp file fails: says the line stays"  err_has 'N8N_ENCRYPTION_KEY was not removed'
 done
 n8n_clean
+
+# ── start-all.sh during a loadout switch (#405) ───────────────────────────────
+# Recreating the manager mid-switch leaves the GPU stacks half switched.
+echo "start-all.sh during a loadout switch"
+seed_env
+# line number of the manager's `up`, and of the first answer "no switch"
+manager_line() { grep -n -m1 '^compose|compose.loadout.yml|up|' "$STUB_COMPOSE_LOG" | cut -d: -f1; }
+idle_line()    { grep -n -m1 '^status-read|idle$' "$STUB_COMPOSE_LOG" | cut -d: -f1; }
+manager_after_switch() { local u i; u=$(manager_line); i=$(idle_line); [ -n "$u" ] && [ -n "$i" ] && [ "$i" -lt "$u" ]; }
+manager_up_args() { grep -qx "compose|compose.loadout.yml|up|$1" "$STUB_COMPOSE_LOG"; }
+reads_before_manager() { [ "$(sed '/^compose|compose.loadout.yml|up|/q' "$STUB_COMPOSE_LOG" | grep -c '^status-read')" = "$1" ]; }
+waiting_said() { out_has 'loadout switch is in progress'; }
+
+for seq in "switching switching idle" "switching slow switching idle" "switching down idle" "slow switching idle"; do
+    run start-all.sh STUB_STATUS_SEQ="$seq" STUB_STATUS_JSON="$ACTIVE_4GPU" \
+        STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+    check "'$seq': the manager is recreated only after the switch"  manager_after_switch
+    check "'$seq': an ordinary up, exit 0"                          eval 'manager_up_args -d && rc_is 0'
+    check "'$seq': says it is waiting"                              waiting_said
+done
+
+# appliance mode answers /status only with the key, here from docker/.env
+echo "LOADOUT_API_KEY=nk_start_all" >> "$REPO/docker/.env"
+run start-all.sh STUB_STATUS_NEEDS_KEY=1 STUB_STATUS_SEQ="switching switching idle" STUB_STATUS_JSON="$ACTIVE_4GPU" \
+    STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+check "appliance mode: the manager is recreated only after the switch" manager_after_switch
+check "appliance mode: exit 0, the key never printed"              eval 'rc_is 0 && ! out_has nk_start_all'
+seed_env
+
+# a switch that outlasts the limit: the manager is left alone, the rest still starts
+run start-all.sh STUB_STATUS_SEQ="switching" STUB_CONTAINERS="" STUB_RUNNING="" DEPLOY_UI_SWITCH_WAIT=10
+check "switch that does not end: the manager is not recreated"     manager_up_args '-d --no-recreate'
+check "switch that does not end: says so, and what to run"         eval 'err_has "has not finished after 10s" && err_has "bash scripts/start-all.sh"'
+check "switch that does not end: what to do for a failed boot"     err_has 'sudo systemctl start ai-workstation'
+check "switch that does not end: nothing started on the GPUs"      eval 'no_post && ! gpu_up_issued'
+check "switch that does not end: the other stacks still start"     up_names '^compose.webui.yml'
+check "switch that does not end: exits 1, in the summary too"      eval 'rc_is 1 && err_has "Loadout Manager was not recreated"'
+
+# the boot unit's time limit caps the wait; SECONDS stands for the time already run
+for pair in "350 10" "500 0"; do
+    run start-all.sh STUB_STATUS_SEQ="switching" STUB_CONTAINERS="" STUB_RUNNING="" SECONDS="${pair% *}"
+    check "${pair% *}s into the start: waits no more than ${pair#* }s more" \
+        err_has "has not finished after ([0-9]|${pair#* })s"
+    check "${pair% *}s into the start: the manager is not recreated" manager_up_args '-d --no-recreate'
+done
+run start-all.sh STUB_STATUS_SEQ="switching" STUB_CONTAINERS="" STUB_RUNNING=""
+check "default: never more than the unit leaves (360s)"            err_has 'has not finished after (3[0-5][0-9]|360)s'
+
+# the manager stops answering mid-switch: state.json names a loadout but never a
+# switch, so neither the manager nor a container of it is touched
+echo '{"active_profile": "inference-4gpu", "running_services": ["vllm-4gpu", "vllm-embed"]}' > "$WORK/state.json"
+run start-all.sh STUB_STATUS_SEQ="switching down" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="" \
+    DEPLOY_UI_SWITCH_WAIT=15 LOADOUT_STATE_FILE="$WORK/state.json"
+check "gone mid-switch: the manager is not recreated"              manager_up_args '-d --no-recreate'
+check "gone mid-switch: says it stopped answering"                 err_has 'stopped answering during a loadout switch'
+check "gone mid-switch: no activation, no docker start"            eval 'no_post && ! grep -q "^docker start" "$STUB_DOCKER_LOG"'
+
+# nothing to wait for: down or never installed (refused), or hung from the start
+for pair in "down 1" "slow 3"; do
+    run start-all.sh STUB_STATUS_SEQ="${pair% *}" STUB_CONTAINERS="" STUB_RUNNING=""
+    check "manager ${pair% *}: ${pair#* } read(s), then it is started"  reads_before_manager "${pair#* }"
+    check "manager ${pair% *}: an ordinary up, exit 0"             eval 'manager_up_args -d && rc_is 0'
+    check "manager ${pair% *}: no word of a switch"                eval '! out_has "loadout switch"'
+done
+
+# The manager's other work (`busy`) is waited for as a switch is. The runs above answer
+# as an older manager does, without the field.
+echo "start-all.sh during other work of the manager"
+seed_env
+rotation_said() { out_has 'A secret rotation is in progress; waiting'; }
+for seq in "busy busy idle" "busy slow busy idle" "busy down idle" "slow busy idle" "switching busy idle"; do
+    run start-all.sh STUB_STATUS_SEQ="$seq" STUB_STATUS_JSON="$ACTIVE_4GPU" \
+        STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+    check "'$seq': the manager is recreated only after the work"    manager_after_switch
+    check "'$seq': an ordinary up, exit 0"                          eval 'manager_up_args -d && rc_is 0'
+    check "'$seq': names what it waits for"                         rotation_said
+done
+
+# past the limit: the manager is left alone, and so are the GPUs of a partly running loadout
+run start-all.sh STUB_STATUS_SEQ="busy" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu" DEPLOY_UI_SWITCH_WAIT=10
+check "work that does not end: the manager is not recreated"       manager_up_args '-d --no-recreate'
+check "work that does not end: names it, and what to run"          eval 'err_has "A secret rotation has not finished after 10s" && err_has "bash scripts/start-all.sh"'
+check "work that does not end: no activation, no docker start"     eval 'no_post && ! grep -q "^docker start" "$STUB_DOCKER_LOG"'
+check "work that does not end: says the GPUs are left alone"       out_has 'a secret rotation is already in progress; leaving the GPUs alone'
+check "work that does not end: the other stacks still start"       up_names '^compose.webui.yml'
+check "work that does not end: exits 1, named in the summary"      eval 'rc_is 1 && err_has "not recreated: a secret rotation had not finished"'
+# over by the time the GPUs are looked at: they are restored as usual, as after a switch
+run start-all.sh STUB_STATUS_SEQ="busy busy busy idle" STUB_STATUS_JSON="$ACTIVE_4GPU" \
+    STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu" DEPLOY_UI_SWITCH_WAIT=10
+check "work over after the limit: the stopped service is started"  grep -q '^docker start vllm-embed' "$STUB_DOCKER_LOG"
+# the boot unit's limit caps this wait too
+run start-all.sh STUB_STATUS_SEQ="busy" STUB_CONTAINERS="" STUB_RUNNING="" SECONDS=500
+check "500s into the start: does not wait for the work"            err_has 'A secret rotation has not finished after 0s'
+# the manager stops answering: state.json never says what it was doing
+run start-all.sh STUB_STATUS_SEQ="busy down" STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="" \
+    DEPLOY_UI_SWITCH_WAIT=15 LOADOUT_STATE_FILE="$WORK/state.json"
+check "gone mid-work: the manager is not recreated"                manager_up_args '-d --no-recreate'
+check "gone mid-work: says it stopped answering"                   err_has 'stopped answering during a secret rotation'
+check "gone mid-work: no activation, no docker start"              eval 'no_post && ! grep -q "^docker start" "$STUB_DOCKER_LOG"'
 
 # ── container_running under pipefail ──────────────────────────────────────────
 # `docker ps | grep -q` died of SIGPIPE under pipefail when the output was larger

@@ -3,7 +3,34 @@
 # Security hardening audit for Phase 13
 # Checks Docker configurations, network segmentation, secrets management
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/security-hardening-audit.sh [-h|--help]
+
+Phase 13 security audit: container settings, secrets written into docker/ and
+configs/ (found by key name; values are not printed), OpenHands sandbox ports,
+Docker networks, docker/.env, UFW and SSH, Authentik, the Caddyfile, logging and
+the Caddy CA. Changes nothing and never asks for a password (sudo -n); run
+`sudo -v` first for what needs root.
+
+Environment:
+  WORKSTATION_HOST  address in the printed setup link (default: the value in
+                    docker/.env, else a built-in one)
+  SSHD_CONFIG       sshd configuration to read (default /etc/ssh/sshd_config)
+
+The sandbox ports are compared with OPENHANDS_SANDBOX_BIND_IP in docker/.env
+(default: the Docker bridge gateway).
+
+Exit status: 0 no check failed (warnings do not fail), 1 a check failed, 2 a bad
+argument.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
@@ -41,25 +68,82 @@ check_warn() {
 echo "Docker Security Checks:"
 echo ""
 
-# 1. Check for containers running as root
-ROOT_CONTAINERS=$(docker ps --format "{{.Names}} {{.ID}}" | while read name id; do
-    user=$(docker inspect --format='{{.Config.User}}' "$id" 2>/dev/null || echo "")
-    [ -z "$user" ] && echo "$name"
-done | wc -l)
+# The containers docker/compose.*.yml starts privileged, and why. Fails for any
+# other name. scripts/tests/test-phase13-checks.sh compares this with the files.
+privileged_on_purpose() {
+    case "$1" in
+        cadvisor) echo "reads host and container metrics (docker/compose.monitoring.yml, accepted exception #43)" ;;
+        *) return 1 ;;
+    esac
+}
 
-if [ "$ROOT_CONTAINERS" -eq 0 ]; then
-    check_pass "No containers running as root (or explicitly set non-root)"
+# Of each running container: the user it was started with and whether it is
+# privileged. A docker that does not answer gives neither a pass nor a finding.
+DOCKER_ANSWERS=1
+RUNNING_CONTAINERS=$(docker ps --format "{{.Names}} {{.ID}}" 2>/dev/null) || DOCKER_ANSWERS=0
+ROOT_CONTAINERS=0 UNREAD_CONTAINERS=0
+PRIV_EXPECTED=() PRIV_OTHER=()
+while read -r name id; do
+    [ -n "$name" ] || continue
+    priv="" user=""
+    if info=$(docker inspect --format='{{.HostConfig.Privileged}} {{.Config.User}}' "$id" 2>/dev/null); then
+        read -r priv user <<<"$info"
+    fi
+    case $priv in
+        true) if privileged_on_purpose "$name" >/dev/null; then PRIV_EXPECTED+=("$name"); else PRIV_OTHER+=("$name"); fi ;;
+        false) ;;
+        *) UNREAD_CONTAINERS=$(( UNREAD_CONTAINERS + 1 )); continue ;;
+    esac
+    # No user at all is root too, and so is root or uid 0 with or without a group.
+    case $user in
+        ""|root|0|root:*|0:*|:*) ROOT_CONTAINERS=$(( ROOT_CONTAINERS + 1 )) ;;
+    esac
+done <<<"$RUNNING_CONTAINERS"
+
+# 1. Check for containers running as root
+if [ "$DOCKER_ANSWERS" -eq 0 ]; then
+    check_warn "Container users not checked: cannot query docker"
 else
-    check_warn "$ROOT_CONTAINERS container(s) may be running as root"
+    if [ "$ROOT_CONTAINERS" -gt 0 ]; then
+        check_warn "$ROOT_CONTAINERS container(s) may be running as root"
+    fi
+    if [ "$UNREAD_CONTAINERS" -gt 0 ]; then
+        check_warn "Container users not checked for $UNREAD_CONTAINERS container(s): docker inspect failed"
+    elif [ "$ROOT_CONTAINERS" -eq 0 ]; then
+        check_pass "No containers running as root"
+    fi
 fi
 
 # 2. Check for privileged containers
-PRIV_CONTAINERS=$(docker ps --format "{{.Names}}" --filter "label=privileged" 2>/dev/null | wc -l)
-echo "Privileged containers (should be documented): $PRIV_CONTAINERS"
+if [ "$DOCKER_ANSWERS" -eq 0 ]; then
+    check_warn "Privileged containers not checked: cannot query docker"
+else
+    if [ "${#PRIV_OTHER[@]}" -gt 0 ]; then
+        check_warn "${#PRIV_OTHER[@]} container(s) run privileged that no compose file here makes privileged: ${PRIV_OTHER[*]}"
+    fi
+    if [ "$UNREAD_CONTAINERS" -gt 0 ]; then
+        check_warn "Privileged mode not checked for $UNREAD_CONTAINERS container(s): docker inspect failed"
+    elif [ "${#PRIV_OTHER[@]}" -eq 0 ]; then
+        check_pass "No running container is privileged without a documented reason"
+    fi
+    for name in "${PRIV_EXPECTED[@]}"; do
+        echo "    $name is privileged on purpose: $(privileged_on_purpose "$name")"
+    done
+fi
+
+# The checks of compose settings count lines in docker/: fewer lines because a
+# compose file cannot be read must not look like a result.
+COMPOSE_READABLE=1
+for file in docker/compose*.yml; do
+    [ -r "$file" ] || COMPOSE_READABLE=0
+done
 
 # 3. Check for read-only root filesystems in compose files
-RO_COUNT=$(grep -r "read_only: true" docker/ 2>/dev/null | wc -l)
-if [ "$RO_COUNT" -gt 5 ]; then
+# a service's own setting is indented by four; deeper ones are options of a volume
+RO_COUNT=$(cat docker/compose*.yml 2>/dev/null | grep -cE '^    read_only: *true' || true)
+if [ "$COMPOSE_READABLE" -eq 0 ]; then
+    check_warn "Read-only root filesystems not checked: cannot read the compose files in docker/"
+elif [ "$RO_COUNT" -gt 5 ]; then
     check_pass "Read-only root filesystems configured ($RO_COUNT services)"
 else
     check_warn "Only $RO_COUNT services have read-only root filesystem"
@@ -164,24 +248,221 @@ else
 fi
 
 # 5. Check for volume mounts with excessive permissions
-RW_ROOT=$(grep -r "rw\|/data:rw\|/:/data" docker/ 2>/dev/null | grep -v "ro" | wc -l)
-if [ "$RW_ROOT" -lt 3 ]; then
-    check_pass "Volume permissions reasonable (only $RW_ROOT excessive RW mounts)"
+
+# The host mounts of each service, from the `volumes:` lists of the compose files
+# given, short and long form (awk: the host has no yaml library to count on). One
+# line per mount, "<service><TAB><source><TAB>ro|rw"; a relative source is written
+# from the repo root (./ or ../). "?<TAB><file>:<line>" for what it cannot read.
+# A ${NAME:-default} source is read as its default; docker/.env is not applied.
+compose_host_mounts() {
+    awk -v sq="'" '
+    function indent(s) { match(s, /^ */); return RLENGTH }
+    # A YAML scalar without its quotes or trailing comment.
+    function scalar(s,    q, end) {
+        sub(/^[ \t]+/, "", s)
+        q = substr(s, 1, 1)
+        if (q == "\"" || q == sq) {
+            s = substr(s, 2)
+            end = index(s, q)
+            return end ? substr(s, 1, end - 1) : s
+        }
+        sub(/(^|[ \t]+)#.*$/, "", s)
+        sub(/[ \t]+$/, "", s)
+        return s
+    }
+    function defaults(s,    d) {
+        gsub(/\$\{HOME\}|\$HOME/, "~", s)
+        while (match(s, /\$\{[A-Za-z0-9_]+:?-[^${}]*\}/)) {
+            d = substr(s, RSTART + 2, RLENGTH - 3)
+            sub(/^[A-Za-z0-9_]+:?-/, "", d)
+            s = substr(s, 1, RSTART - 1) d substr(s, RSTART + RLENGTH)
+        }
+        return s
+    }
+    # The path with "." and ".." resolved; a relative one is below docker/.
+    function normal(p,    absolute, n, part, kept, top, above, i, out) {
+        if (p ~ /^~/) { sub(/\/+$/, "", p); return p }
+        absolute = (p ~ /^\//)
+        n = split(absolute ? p : "docker/" p, part, "/")
+        for (i = 1; i <= n; i++) {
+            if (part[i] == "" || part[i] == ".") continue
+            if (part[i] != "..") kept[++top] = part[i]
+            else if (top > 0) top--
+            else if (!absolute) above = 1
+        }
+        for (i = 1; i <= top; i++) out = out (i > 1 ? "/" : "") kept[i]
+        return (absolute ? "/" : above ? "../" : "./") out
+    }
+    function unreadable(where) { print "?\t" where }
+    function long_key(s,    key) {
+        key = s; sub(/:.*/, "", key)
+        sub(/^[^:]*:/, "", s)
+        if (key == "type") type = scalar(s)
+        else if (key == "source") source = scalar(s)
+        else if (key == "read_only") readonly = (tolower(scalar(s)) == "true")
+    }
+    # Print the volume entry just read.
+    function entry_done(    src, n, f, o, m, i, ro) {
+        if (!open) return
+        open = 0
+        if (long) {
+            if (type != "" && type != "bind") return
+            src = defaults(source)
+            if (type == "" && src !~ /^[\/.~$]/) return        # a named volume
+            ro = readonly
+        } else {
+            n = split(defaults(text), f, ":")
+            if (n < 2) return                                  # no host side
+            src = f[1]
+            if (src !~ /^[\/.~$]/) return                      # a named volume
+            m = split(f[3], o, ",")
+            for (i = 1; i <= m; i++) if (o[i] == "ro") ro = 1
+        }
+        if (src == "" || index(src, "$")) unreadable(at)
+        else print service "\t" normal(src) "\t" (ro ? "ro" : "rw")
+    }
+    FNR == 1 { entry_done(); section = ""; volumes = 0 }
+    { sub(/\r$/, "") }
+    /^[ \t]*(#|$)/ { next }
+    { ind = indent($0); body = substr($0, ind + 1) }
+    ind == 0 && body !~ /^-/ {
+        entry_done()
+        section = body; sub(/:.*/, "", section)
+        volumes = 0; service_indent = -1
+        if (section == "include") unreadable(FILENAME ":" FNR)
+        next
+    }
+    # a named volume can be a bind mount in disguise
+    section == "volumes" && body ~ /driver_opts/ { unreadable(FILENAME ":" FNR); next }
+    section != "services" { next }
+    service_indent < 0 { service_indent = ind }
+    ind == service_indent {
+        entry_done()
+        volumes = 0; key_indent = -1
+        service = body; sub(/:.*/, "", service); service = scalar(service)
+        rest = body; sub(/^[^:]*:/, "", rest); rest = scalar(rest)
+        if (rest != "" && rest !~ /^&/) unreadable(FILENAME ":" FNR)
+        next
+    }
+    key_indent < 0 { key_indent = ind }
+    volumes && body ~ /^-([ \t]|$)/ && ind >= key_indent && (item_indent < 0 || ind == item_indent) {
+        entry_done()
+        open = 1; item_indent = ind; at = FILENAME ":" FNR
+        long = 0; type = ""; source = ""; readonly = 0
+        text = substr(body, 2)
+        item_key_indent = ind + 1 + indent(text)
+        sub(/^[ \t]+/, "", text)
+        if (text == "") { long = 1; item_key_indent = -1 }
+        else if (text ~ /^[A-Za-z_]+:([ \t]|$)/) { long = 1; long_key(text) }
+        else if (text ~ /^[{[*<&]/) { open = 0; unreadable(at) }
+        else text = scalar(text)
+        next
+    }
+    volumes && ind > key_indent {
+        if (!open || !long) unreadable(FILENAME ":" FNR)
+        else {
+            if (item_key_indent < 0) item_key_indent = ind
+            if (ind == item_key_indent) long_key(body)         # deeper: bind options
+        }
+        next
+    }
+    ind == key_indent {
+        entry_done()
+        volumes = 0; item_indent = -1
+        key = body; sub(/:.*/, "", key); key = scalar(key)
+        rest = body; sub(/^[^:]*:/, "", rest); rest = scalar(rest)
+        if (key == "volumes") {
+            if (rest == "" || rest ~ /^&[^ ]+$/) volumes = 1
+            else if (rest != "[]") unreadable(FILENAME ":" FNR)
+        }
+        if (key == "<<" || key == "extends" || key == "volumes_from") unreadable(FILENAME ":" FNR)
+    }
+    END { entry_done() }
+    ' "$@"
+}
+
+# Whether a mount gives its container much of the host.
+broad_mount() { # broad_mount <source> <ro|rw>
+    case $1 in
+        # the Docker socket and what holds it: `:ro` does not stop a connection
+        /|/run|/var/run|/run/docker.sock|/var/run/docker.sock) return 0 ;;
+        ./docker/.env) return 0 ;;    # every secret: reading it is enough
+    esac
+    [ "$2" = rw ] || return 1
+    case $1 in
+        /dev/null|/dev/shm|/dev/shm/*) return 1 ;;
+        /etc|/etc/*|/root|/root/*|/boot|/boot/*|/usr|/usr/*|/home|/home/*|/proc|/proc/*|/sys|/sys/*) return 0 ;;
+        /dev|/dev/*|/var|/var/lib|/var/lib/docker|/var/lib/docker/*|/data) return 0 ;;
+        \~|\~/.ssh*) return 0 ;;    # a literal ~, as the compose file has it
+        # the checkout with docker/.env, the scripts the host runs, and above it
+        ./|./docker|./scripts|./scripts/*|../*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# The broad mounts docker/compose.*.yml makes on purpose, and why. Fails for any
+# other service, path or mode.
+mount_on_purpose() { # mount_on_purpose <service> <source> <ro|rw>
+    case "$1:$2:$3" in
+        openhands:/var/run/docker.sock:*) echo "Docker socket, to start its sandbox containers (accepted exception #43)" ;;
+        loadout-manager:/var/run/docker.sock:*) echo "Docker socket, to start and stop the GPU services; :ro does not limit it (accepted exception #43)" ;;
+        loadout-manager:./docker/.env:rw) echo "docker/.env, which the Settings page edits (docker/compose.loadout.yml)" ;;
+        cadvisor:/:ro|cadvisor:/var/run:ro) echo "host and container metrics (accepted exception #43)" ;;
+        node-exporter:/:ro) echo "host filesystem metrics (docker/compose.monitoring.yml)" ;;
+        *) return 1 ;;
+    esac
+}
+
+if [ "$COMPOSE_READABLE" -eq 0 ]; then
+    check_warn "Volume permissions not checked: cannot read the compose files in docker/"
+elif ! MOUNTS=$(compose_host_mounts docker/compose*.yml); then
+    check_warn "Volume permissions not checked: reading the compose files in docker/ failed"
 else
-    check_warn "$RW_ROOT services have broad RW volume access"
+    UNREAD_MOUNTS=() OTHER_MOUNTS=() EXPECTED_MOUNTS=()
+    while IFS=$'\t' read -r service src mode; do
+        if [ "$service" = "?" ]; then
+            UNREAD_MOUNTS+=("$src")
+        elif [ -n "$service" ] && broad_mount "$src" "$mode"; then
+            if why=$(mount_on_purpose "$service" "$src" "$mode"); then
+                EXPECTED_MOUNTS+=("$service mounts $src ($mode): $why")
+            else
+                OTHER_MOUNTS+=("$service: $src ($mode)")
+            fi
+        fi
+    done <<<"$MOUNTS"
+    if [ "${#OTHER_MOUNTS[@]}" -gt 0 ]; then
+        check_warn "Volume permissions: ${#OTHER_MOUNTS[@]} mount(s) give a container much of the host without a documented reason"
+        for line in "${OTHER_MOUNTS[@]}"; do echo "    $line"; done
+    fi
+    if [ "${#UNREAD_MOUNTS[@]}" -gt 0 ]; then
+        check_warn "Volume permissions not checked for ${#UNREAD_MOUNTS[@]} part(s) of the compose files that cannot be read here:"
+        for line in "${UNREAD_MOUNTS[@]}"; do echo "    $line"; done
+    elif [ "${#OTHER_MOUNTS[@]}" -eq 0 ]; then
+        check_pass "Volume permissions: no compose file mounts the Docker socket or much of the host without a documented reason"
+    fi
+    for line in "${EXPECTED_MOUNTS[@]}"; do echo "    $line"; done
 fi
 
 # 6. Check capability drops
-CAP_DROP=$(grep -r "cap_drop:" docker/ 2>/dev/null | grep -c "ALL" || true)
-if [ "$CAP_DROP" -gt 5 ]; then
-    check_pass "Most services drop all capabilities"
+# `cap_drop: [ALL]`, or ALL as an entry of the list below it
+CAP_DROP=$(cat docker/compose*.yml 2>/dev/null | awk '
+    /^    cap_drop:/ { list = 1; if (/ALL/) { n++; list = 0 }; next }
+    list && /^ *- *["\047]?ALL/ { n++; list = 0; next }
+    list && !/^ *(-|#|$)/ { list = 0 }
+    END { print n + 0 }')
+if [ "$COMPOSE_READABLE" -eq 0 ]; then
+    check_warn "Capability drops not checked: cannot read the compose files in docker/"
+elif [ "$CAP_DROP" -gt 5 ]; then
+    check_pass "$CAP_DROP services drop all capabilities"
 else
     check_warn "Only $CAP_DROP services drop ALL capabilities"
 fi
 
 # 7. Check for no-new-privileges
 NO_NEW=$(grep -r "no-new-privileges:true" docker/ 2>/dev/null | wc -l)
-if [ "$NO_NEW" -gt 5 ]; then
+if [ "$COMPOSE_READABLE" -eq 0 ]; then
+    check_warn "no-new-privileges not checked: cannot read the compose files in docker/"
+elif [ "$NO_NEW" -gt 5 ]; then
     check_pass "no-new-privileges enabled on $NO_NEW services"
 else
     check_warn "Only $NO_NEW services have no-new-privileges"
@@ -195,6 +476,9 @@ check_openhands_sandbox_ports() {
     local bad=()
     bind_ip=$(env_file_value docker/.env OPENHANDS_SANDBOX_BIND_IP)
     bind_ip=${bind_ip:-172.17.0.1}
+    if [ -f docker/.env ] && [ ! -r docker/.env ]; then
+        check_warn "OpenHands sandbox ports: docker/.env is not readable, so they are compared with the default $bind_ip"
+    fi
 
     if ! names=$(docker ps -a --format '{{.Names}}' 2>/dev/null); then
         check_warn "OpenHands sandbox ports not checked: cannot query docker"
@@ -347,11 +631,15 @@ echo "Host Firewall & BMC:"
 echo ""
 
 # Check if UFW is enabled
-if sudo ufw status | grep -q "Status: active"; then
+# sudo -n: never stop at a password prompt; "cannot read" is not "not there" (#469).
+# Never suggest a bare `ufw enable`: with no SSH allow rule it locks a remote operator out.
+UFW_ADVICE="do not enable it by hand, that can cut off SSH; preview the safe setup: bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user"
+if ! UFW_STATUS=$(sudo -n ufw status 2>/dev/null); then
+    check_warn "UFW status could not be read (sudo refused, or ufw missing; run 'sudo -v' first). If it is not enabled, $UFW_ADVICE"
+elif [[ $UFW_STATUS == *"Status: active"* ]]; then
     check_pass "UFW firewall enabled"
 else
-    # Never suggest a bare `ufw enable`: with no SSH allow rule it locks a remote operator out.
-    check_warn "UFW firewall not enabled (do not enable it by hand, that can cut off SSH; preview the safe setup: bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user)"
+    check_warn "UFW firewall not enabled ($UFW_ADVICE)"
 fi
 
 # Check SSH key-only auth, as sshd reads its whole configuration
@@ -369,26 +657,20 @@ echo ""
 echo "Authentik Identity Provider:"
 echo ""
 
-# Check if Authentik is running
-if container_running authentik; then
-    check_pass "Authentik service running"
-else
-    check_fail "Authentik service not running"
-fi
-
-# Check Authentik database
-if container_running authentik-postgres; then
-    check_pass "Authentik PostgreSQL running"
-else
-    check_fail "Authentik PostgreSQL not running"
-fi
-
-# Check Authentik Redis
-if container_running authentik-redis; then
-    check_pass "Authentik Redis running"
-else
-    check_fail "Authentik Redis not running"
-fi
+# check_authentik <container> <name>: still a failure when docker does not answer,
+# but not one that says the container is down.
+check_authentik() {
+    if [ "$DOCKER_ANSWERS" -eq 0 ]; then
+        check_fail "$2 not checked: cannot query docker"
+    elif container_running "$1"; then
+        check_pass "$2 running"
+    else
+        check_fail "$2 not running"
+    fi
+}
+check_authentik authentik "Authentik service"
+check_authentik authentik-postgres "Authentik PostgreSQL"
+check_authentik authentik-redis "Authentik Redis"
 
 # Check Authentik API responding
 if curl -sf --max-time 10 http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
@@ -411,18 +693,23 @@ else
 fi
 
 # Check for Authentik forward_auth in Caddy config
-if grep -q "forward_auth.*authentik" configs/caddy/Caddyfile.security 2>/dev/null; then
-    check_pass "Caddy configured with Authentik forward auth"
-else
-    check_warn "Caddy forward auth not configured"
-fi
+# grep: 1 is "not in the file", more than 1 "the file could not be read".
+rc=0
+grep -q "forward_auth.*authentik" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
+case $rc in
+    0) check_pass "Caddy configured with Authentik forward auth" ;;
+    1) check_warn "Caddy forward auth not configured" ;;
+    *) check_warn "Caddy forward auth not checked: cannot read configs/caddy/Caddyfile.security" ;;
+esac
 
 # Check for internal TLS
-if grep -q "tls internal" configs/caddy/Caddyfile.security 2>/dev/null; then
-    check_pass "Internal TLS enabled in Caddy"
-else
-    check_warn "Internal TLS might not be enabled"
-fi
+rc=0
+grep -q "tls internal" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
+case $rc in
+    0) check_pass "Internal TLS enabled in Caddy" ;;
+    1) check_warn "Internal TLS might not be enabled" ;;
+    *) check_warn "Internal TLS not checked: cannot read configs/caddy/Caddyfile.security" ;;
+esac
 
 echo ""
 
@@ -470,6 +757,13 @@ echo ""
 echo "================================"
 echo "Automated checks: $PASSED passed, $FAILED failed"
 echo ""
+
+# This script never asks for a password (sudo -n), so say how to give one.
+if command -v sudo >/dev/null 2>&1 && ! sudo -n true 2>/dev/null; then
+    echo "sudo needs a password, and this audit does not ask for one: what only root"
+    echo "can read was not checked. Run 'sudo -v' first, then run the audit again."
+    echo ""
+fi
 
 if [ $FAILED -eq 0 ]; then
     echo "✓ Phase 13 Security Audit PASSED"

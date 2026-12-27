@@ -2,7 +2,30 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 13 validation: Security hardening verification
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase13.sh [-h|--help]
+
+Checks Phase 13: the Authentik containers and API, the Docker networks, the
+Authentik secrets in docker/.env, the Caddyfile, UFW and SSH, logging, the Caddy
+CA, the compose files and the Authentik directories. Changes nothing and never
+asks for a password (sudo -n); run `sudo -v` first for what needs root.
+
+Environment:
+  WORKSTATION_HOST  address in the printed setup link (default: the value in
+                    docker/.env, else a built-in one)
+  SSHD_CONFIG       sshd configuration to read (default /etc/ssh/sshd_config)
+
+Exit status: 0 no check failed (warnings do not fail), 1 a check failed, 2 a bad
+argument.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/env-file.sh
@@ -41,26 +64,28 @@ check_warn() {
 echo "Authentik Services:"
 echo ""
 
-# 1. Authentik container running
-if container_running authentik; then
-    check_pass "Authentik server running"
-else
-    check_fail "Authentik server not running"
-fi
+# A tool that does not answer says nothing about what it was asked: still a failed
+# check, but not one that reports a container down or a file broken.
+DOCKER_ANSWERS=1
+docker ps -q >/dev/null 2>&1 || DOCKER_ANSWERS=0
+COMPOSE_ANSWERS=1
+docker compose version >/dev/null 2>&1 || COMPOSE_ANSWERS=0
 
-# 2. PostgreSQL running
-if container_running authentik-postgres; then
-    check_pass "Authentik PostgreSQL running"
-else
-    check_fail "Authentik PostgreSQL not running"
-fi
+# check_authentik <container> <name>
+check_authentik() {
+    if [ "$DOCKER_ANSWERS" -eq 0 ]; then
+        check_fail "$2 not checked: cannot query docker"
+    elif container_running "$1"; then
+        check_pass "$2 running"
+    else
+        check_fail "$2 not running"
+    fi
+}
 
-# 3. Redis running
-if container_running authentik-redis; then
-    check_pass "Authentik Redis running"
-else
-    check_fail "Authentik Redis not running"
-fi
+# 1-3. Authentik server, PostgreSQL and Redis containers running
+check_authentik authentik "Authentik server"
+check_authentik authentik-postgres "Authentik PostgreSQL"
+check_authentik authentik-redis "Authentik Redis"
 
 # 4. Authentik API health check
 if curl -sf --max-time 10 http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
@@ -70,7 +95,9 @@ else
 fi
 
 # 5. Compose file valid
-if docker compose -f docker/compose.auth.yml config > /dev/null 2>&1; then
+if [ "$COMPOSE_ANSWERS" -eq 0 ]; then
+    check_fail "docker/compose.auth.yml not checked: docker compose does not answer"
+elif docker compose -f docker/compose.auth.yml config > /dev/null 2>&1; then
     check_pass "docker/compose.auth.yml valid"
 else
     check_fail "docker/compose.auth.yml has syntax errors"
@@ -161,7 +188,10 @@ for var in AUTHENTIK_PG_PASSWORD AUTHENTIK_REDIS_PASSWORD AUTHENTIK_SECRET_KEY; 
     fi
 done
 
-if [ "$VARS_FOUND" -eq 3 ]; then
+# env_file_value reads nothing from a file it cannot open, which is not "missing".
+if [ -f "docker/.env" ] && [ ! -r "docker/.env" ]; then
+    check_fail "Authentik secrets not checked: docker/.env is not readable by $(id -un)"
+elif [ "$VARS_FOUND" -eq 3 ]; then
     check_pass "All Authentik secrets in docker/.env (3/3)"
 else
     check_fail "Missing secrets in docker/.env: $((3 - VARS_FOUND))"
@@ -191,22 +221,31 @@ else
 fi
 
 # 2. Authentik forward auth configured
-if grep -q "forward_auth.*authentik" configs/caddy/Caddyfile.security 2>/dev/null; then
-    check_pass "Caddy Authentik forward auth configured"
-else
-    check_fail "Caddy forward auth not configured"
-fi
+# grep: 1 is "not in the file", more than 1 "the file could not be read".
+rc=0
+grep -q "forward_auth.*authentik" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
+case $rc in
+    0) check_pass "Caddy Authentik forward auth configured" ;;
+    1) check_fail "Caddy forward auth not configured" ;;
+    *) check_fail "Caddy forward auth not checked: cannot read configs/caddy/Caddyfile.security" ;;
+esac
 
 # 3. Internal TLS configured
-if grep -q "tls internal" configs/caddy/Caddyfile.security 2>/dev/null; then
-    check_pass "Internal TLS configured"
-else
-    check_fail "Internal TLS not configured"
-fi
+rc=0
+grep -q "tls internal" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
+case $rc in
+    0) check_pass "Internal TLS configured" ;;
+    1) check_fail "Internal TLS not configured" ;;
+    *) check_fail "Internal TLS not checked: cannot read configs/caddy/Caddyfile.security" ;;
+esac
 
 # 4. Caddy config has service routes
-SERVICE_ROUTES=$(grep -c "handle /" configs/caddy/Caddyfile.security 2>/dev/null || echo "0")
-if [ "$SERVICE_ROUTES" -gt 5 ]; then
+# grep -c prints 0 and exits 1 when there is none.
+rc=0
+SERVICE_ROUTES=$(grep -c "handle /" configs/caddy/Caddyfile.security 2>/dev/null) || rc=$?
+if [ "$rc" -gt 1 ]; then
+    check_warn "Caddy routes not counted: cannot read configs/caddy/Caddyfile.security"
+elif [ "$SERVICE_ROUTES" -gt 5 ]; then
     check_pass "Caddy routes configured ($SERVICE_ROUTES routes)"
 else
     check_warn "Only $SERVICE_ROUTES Caddy routes found"
@@ -303,17 +342,21 @@ echo ""
 VALID_FILES=0
 INVALID_FILES=0
 
-for file in docker/compose.*.yml; do
-    if docker compose -f "$file" config > /dev/null 2>&1; then
-        VALID_FILES=$(( VALID_FILES + 1 ))
-    else
-        check_fail "Invalid: $(basename "$file") does not render (see: docker compose -f $file config -q)"
-        INVALID_FILES=$(( INVALID_FILES + 1 ))
-    fi
-done
+if [ "$COMPOSE_ANSWERS" -eq 0 ]; then
+    check_fail "Docker compose files not checked: docker compose does not answer"
+else
+    for file in docker/compose.*.yml; do
+        if docker compose -f "$file" config > /dev/null 2>&1; then
+            VALID_FILES=$(( VALID_FILES + 1 ))
+        else
+            check_fail "Invalid: $(basename "$file") does not render (see: docker compose -f $file config -q)"
+            INVALID_FILES=$(( INVALID_FILES + 1 ))
+        fi
+    done
 
-if [ "$INVALID_FILES" -eq 0 ]; then
-    check_pass "Docker compose files valid ($VALID_FILES files)"
+    if [ "$INVALID_FILES" -eq 0 ]; then
+        check_pass "Docker compose files valid ($VALID_FILES files)"
+    fi
 fi
 
 echo ""

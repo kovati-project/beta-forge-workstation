@@ -52,7 +52,16 @@ the Redis first, then the consumer, as the response says. Update stack, rollback
 Operations > Restart and starting a service from Tools refuse it the same way. A stopped consumer (e.g. an
 exited `langfuse`) is recreated too and left stopped (`up --no-start`), so that a later
 `docker start` or Tools start uses the new value; one whose container was never created
-gets none. It is held back only while its Redis has the old password. Rotation is refused, with nothing changed, if `docker/.env` has a
+gets none. It is held back only while its Redis has the old password.
+
+Rotate and Rotate All are refused (409, nothing changed) while a loadout switch or stop, another
+rotation, an image update, a rollback, a config update, an Operations restart, a start or stop of
+a GPU service from Tools, or an automatic whisper restart is running; the message says which.
+While an Operations restart still waits for a database, a rotation is accepted; the restart is
+then refused.
+Try again when it has finished. The other way round, an image update, a rollback, a config
+update and an Operations restart are refused while a rotation runs; a start or stop of a GPU
+service from Tools is not. Rotation is also refused, with nothing changed, if `docker/.env` has a
 line compose cannot read, or if the current database password there refers to a
 variable (`$NAME`, `${...}`) or is double-quoted with `\a`, `\b`, `\f`, `\v` or `\0`:
 write the value itself first. It does **not** take the backups in step 3 or re-render `init.sql`

@@ -103,6 +103,11 @@ def test_static_files_open_only_when_they_exist(access, tmp_path, monkeypatch):
     assert p("GET", "/assets")                     # directory
     assert p("POST", "/assets/app.js")             # only reads
     assert p("GET", "/api/anything")
+    # /api and /ws are never static, whatever the built UI contains
+    (static / "api").mkdir()
+    (static / "api" / "secrets").write_text("x")
+    (static / "ws").write_text("x")
+    assert p("GET", "/api/secrets") and p("GET", "/ws")
 
 
 # ── /ws ──────────────────────────────────────────────────────────────────────
@@ -387,6 +392,17 @@ def test_startup_warns_loudly_when_enforcement_is_off(access, caplog):
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     text = "\n".join(r.getMessage() for r in warnings)
     assert "SECURITY WARNING" in text and "LOADOUT_REQUIRE_AUTH" in text and "docker.sock" in text
+
+
+def test_startup_goes_on_when_counting_the_keys_fails(enforce, caplog, monkeypatch):
+    def fail():
+        raise PermissionError("api_keys.json")
+
+    monkeypatch.setattr(enforce, "key_count", fail)
+    caplog.set_level(logging.INFO, logger="api.access")
+    enforce.log_startup_posture()
+    assert "ENFORCED" in caplog.text and "Could not read the API key store" in caplog.text
+    assert "No API keys exist" not in caplog.text       # unknown, not none
 
 
 def test_startup_is_quiet_about_security_when_enforced_with_keys(enforce, caplog, monkeypatch):

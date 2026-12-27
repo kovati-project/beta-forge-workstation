@@ -262,6 +262,37 @@ check "...and are not checked"                     lacks "shared-dify-internal"
 run security-hardening-audit.sh "$CLEAN" STUB_LS_FAIL=1
 check "docker network ls failing is a warning"     says '⊘ Docker networks not checked'
 
+# ── set -u: a bare environment ────────────────────────────────────────────────
+# Nothing but PATH and what the stubs read (no WORKSTATION_HOST, SSHD_CONFIG, HOME or
+# USER), with no docker/.env and with one that has none of the keys the scripts read.
+# No Dify and no MCP network leaves their lists empty.
+echo "set -u: a bare environment"
+bare() { # bare <script> <networks> [VAR=value ...]: as run, with env -i
+    local script=$1 nets=$2
+    shift 2
+    OUT=$(env -i PATH="$STUB:/usr/bin:/bin" STUB_NETS="$nets" STUB_INTERNAL="$INTERNAL" "$@" \
+          timeout 60 bash "$REPO/scripts/$script" 2>&1 </dev/null)
+    RC=$?
+}
+# ran <last line>: reached the end, a verdict rather than an abort, no unbound variable
+ran() { [[ "$RC" -le 1 ]] && says 'Automated checks:' && says "$1" && lacks 'unbound variable'; }
+NO_DIFY=$(without ai-agentic_dify-internal ai-agentic_dify-backend)
+for envfile in none bare; do
+    rm -f "$REPO/docker/.env"
+    [[ "$envfile" == none ]] || { echo 'A=1' > "$REPO/docker/.env"; chmod 600 "$REPO/docker/.env"; }
+    for nets in "$CLEAN ai-agentic_mcp-isolated" "$NO_DIFY" ""; do
+        label="docker/.env $envfile, $(wc -w <<<"$nets") networks"
+        bare validate-phase13.sh "$nets"
+        check "validate-phase13, $label"      ran 'Check audit logs for authentication'
+        bare security-hardening-audit.sh "$nets"
+        check "audit, $label"                 ran 'Ensure least-privilege principle applied'
+    done
+done
+bare validate-phase13.sh "" STUB_LS_FAIL=1
+check "validate-phase13, docker does not answer" ran 'Check audit logs for authentication'
+bare security-hardening-audit.sh "" STUB_LS_FAIL=1
+check "audit, docker does not answer"            ran 'Ensure least-privilege principle applied'
+
 echo ""
 echo "$PASSES passed, $FAILS failed"
 [[ "$FAILS" -eq 0 ]]

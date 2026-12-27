@@ -1041,3 +1041,146 @@ def test_ps_json_array_and_ndjson_parse_the_same():
     rows = [{"Service": "a", "State": "running"}, {"Service": "b", "State": "exited"}]
     assert setup._parse_ps(_json.dumps(rows)) == setup._parse_ps(
         "\n".join(_json.dumps(r) for r in rows)) == {"a": rows[0], "b": rows[1]}
+
+
+# ── hardware the probe and the recommendation may meet ──────────────────────
+
+def test_nvlink_is_asked_of_the_topology_and_not_waited_for_without_end(api, monkeypatch):
+    asked = []
+
+    def run(cmd, **kwargs):
+        asked.append((cmd, kwargs.get("timeout")))
+        return subprocess.CompletedProcess(cmd, 0, "a warning first\n" + TOPO_M, "")
+    monkeypatch.setattr(api.setup.subprocess, "run", run)
+
+    assert api.client.post("/api/setup/probe").json()["nvlink_pairs"] == [[0, 3], [1, 2]]
+    [(cmd, timeout)] = asked
+    assert cmd == ["nvidia-smi", "topo", "-m"] and timeout
+
+
+@pytest.mark.parametrize("needs", [
+    {"exclusive_gpus": ["0"]},                          # no memory figure
+    {"vram_required_gb": 20},                           # no GPU of its own
+    {"exclusive_gpus": ["0"], "vram_required_gb": 0},
+], ids=["no figure", "no exclusive GPU", "zero"])
+def test_a_loadout_with_nothing_to_measure_is_still_recommended(api, monkeypatch, needs):
+    monkeypatch.setattr(api.setup.runtime, "load_profiles", lambda: {"inference-4gpu": needs})
+    r = api.client.post("/api/setup/recommend", json=_report(0, 1, 2, 3))
+    assert r.status_code == 200, r.text
+    assert r.json()["recommended"] == "inference-4gpu"
+
+
+# ── secrets, keys and flags that are already partly there ───────────────────
+
+@pytest.mark.parametrize("token", ["MCP_FILESYSTEM_TOKEN", "MCP_BROWSER_TOKEN",
+                                   "MCP_CODE_EXEC_TOKEN"])
+def test_any_mcp_token_already_there_keeps_the_shared_one_accepted(api, token):
+    api.env_file.write_text(f"{token}=made-up\n")
+    api.client.post("/api/setup/generate-secrets")
+    assert "MCP_ACCEPT_LEGACY_TOKEN" not in _env(api)
+
+
+def test_a_key_that_cannot_be_written_whole_is_not_left_behind(api, monkeypatch):
+    real = api.setup.os.fdopen
+
+    class Full:
+        def __init__(self, f):
+            self.f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.f.close()
+
+        def write(self, text):
+            self.f.write(text[:10])
+            raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as full:
+        full.setattr(api.setup.os, "fdopen", lambda fd, *a, **kw: Full(real(fd, *a, **kw)))
+        assert api.client.post("/api/setup/network", json={}).status_code == 500
+
+    assert not api.setup._wg_key_file().exists()
+    assert api.client.post("/api/setup/network", json={}).status_code == 200
+
+
+def test_an_old_flag_is_copied_into_a_directory_already_there(api):
+    """The usual case: the state file lives in that directory."""
+    api.setup.SETUP_COMPLETE_FLAG.parent.mkdir(parents=True, exist_ok=True)
+    legacy = api.setup.LEGACY_SETUP_COMPLETE_FLAG
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text("")
+    assert api.client.get("/api/setup/status").json()["complete"] is True
+    assert api.setup.SETUP_COMPLETE_FLAG.exists()
+
+
+@pytest.mark.parametrize("make, complete", [
+    (lambda state: state.write_text("{not json"), False),
+    (lambda state: state.write_text("[1]"), False),
+    (lambda state: state.mkdir(), False),
+    (lambda state: state.write_text(json.dumps(
+        {"active_profile": None, "last_switched": "2026-01-01T00:00:00Z"})), True),
+], ids=["not JSON", "not an object", "unreadable", "stopped after a switch"])
+def test_status_copes_with_whatever_the_state_file_holds(api, monkeypatch, make, complete):
+    _script_configured(api, monkeypatch)
+    state = api.tmp / "other-state.json"
+    make(state)
+    monkeypatch.setattr(api.setup, "STATE_PATH", state)
+    r = api.client.get("/api/setup/status")
+    assert r.status_code == 200, r.text
+    assert r.json()["complete"] is complete
+
+
+# ── provisioning and validation when compose says something odd ─────────────
+
+def test_the_reason_a_pull_wrote_to_stderr_reaches_the_wizard(api, monkeypatch):
+    import asyncio
+    from conftest import FakeProc
+
+    async def docker(*argv, stderr=None, **kwargs):
+        # compose says why on stderr, which is read only if it was joined to stdout
+        said = ["no space left on device"] if stderr == asyncio.subprocess.STDOUT else []
+        return FakeProc(1, said)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", docker)
+
+    lines = _sse_lines(api.client.post("/api/setup/provision").text)
+
+    assert "✗ compose.storage.yml: no space left on device" in lines
+
+
+def test_a_finished_provision_can_be_run_again(api, no_sleep):
+    api.client.post("/api/setup/provision")
+    api.client.post("/api/setup/provision")
+    assert len(api.exec.find("pull")) == 2 * len(api.setup._stack_files())
+
+
+def _validate(api):
+    r = api.client.post("/api/setup/validate")
+    assert r.headers["content-type"].startswith("text/event-stream")
+    return _sse_lines(r.text)
+
+
+def test_a_finished_one_shot_container_is_seen_by_validate(api, no_sleep):
+    """`ps` lists exited containers only with -a."""
+    def rule(argv):
+        if "config" in argv:
+            return 0, ["minio-init"]
+        if "ps" in argv:
+            row = {"Service": "minio-init", "State": "exited", "ExitCode": 0}
+            return 0, [json.dumps(row)] if "-a" in argv else []
+    api.client.post("/api/setup/generate-secrets")
+    api.exec.rules.append(rule)
+    assert _validate(api)[-1] == "✓ Validation complete"
+
+
+def test_a_stack_without_services_does_not_pass_validation(api, no_sleep):
+    api.client.post("/api/setup/generate-secrets")
+    api.exec.on(lambda argv: "config" in argv, rc=0, lines=[])
+    assert _validate(api)[-1].startswith("✗ Validation failed")
+
+
+def test_a_stack_that_cannot_be_checked_does_not_pass_validation(api, monkeypatch):
+    api.client.post("/api/setup/generate-secrets")
+    monkeypatch.setattr(api.setup.secrets_api, "_compose", _raise_on_secret_text)
+    assert _validate(api)[-1].startswith("✗ Validation failed")

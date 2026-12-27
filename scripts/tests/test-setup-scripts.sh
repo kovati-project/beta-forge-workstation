@@ -243,13 +243,8 @@ echo "set -u: every script that is run"
 # Still without it. Add it, then take the name off this list; a new script gets
 # no entry: give it `set -u`.
 ALLOWED='
-deploy-phase11.sh
 deploy-phase13.sh
-healthcheck.sh
-security-hardening-audit.sh
 start-all.sh
-validate-phase11.sh
-validate-phase13.sh
 '
 nounset() { # the first `set` line of the file turns nounset on
     local line

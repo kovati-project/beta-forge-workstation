@@ -2,14 +2,17 @@
 lost, and a failed cleanup neither lets two agents share /workspace nor blocks unseen."""
 
 import asyncio
+import difflib
+import logging
 import threading
 import time
+from pathlib import Path
 
 import httpx
 import pytest
 
 from overseer.config import Config
-from overseer.digest import redact, render, scan
+from overseer.digest import mask_private_keys, redact, render, scan
 from overseer.runner import SWAP_KEY, StaleDecision
 from overseer.supervisor import render_review
 
@@ -35,6 +38,24 @@ async def end(ov, tid):
 
 
 # ── an old run that cannot be stopped ───────────────────────────────────────
+
+async def test_the_id_of_a_conversation_that_cannot_be_stopped_is_logged_not_shown(harness, caplog):
+    ov, oh, _, _ = harness([])
+    failures = [httpx.ConnectError("refused")]  # its message does not name the conversation
+    seen = []
+
+    async def stop(cid):
+        if failures:
+            seen.append(str(ov.problems()))
+            raise failures.pop(0)
+
+    oh.stop = stop
+    ov.remember_unstopped("conv-stuck")
+    ov.stop_leftovers_later()
+    await asyncio.wait_for(ov._cleanup, timeout=5)
+    assert seen and "could not be stopped" in seen[0] and "conv-stuck" not in seen[0] and not ov.problems()
+    assert any("still running (conv-stuck)" in r.getMessage() for r in caplog.records)
+
 
 async def test_the_next_task_waits_until_the_old_conversation_is_stopped(harness):
     ov, oh, _, _ = harness([decision("done"), decision("done")], scripts=[[WORK, FINISH], [WORK, FINISH]])
@@ -276,6 +297,343 @@ async def test_what_bedrock_and_reviewers_get_is_redacted(harness):
     tid = ov.submit(TASK)
     assert FAKE not in str(await due_digest(ov, tid))
     await end(ov, tid)
+
+
+@pytest.mark.parametrize("text", [
+    f'curl -d "{{\\"password\\": \\"{FAKE}\\"}}" https://host/x',
+    f"curl -d '{{\\'api_key\\': \\'{FAKE}\\'}}' https://host/x",
+    f'"{{\\\\\\"token\\\\\\": \\\\\\"{FAKE}\\\\\\"}}"', f'\\"password\\": \\"{FAKE}',
+    f"curl -u me:{FAKE} https://host/x", f'curl --user "me:{FAKE}" https://host/x',
+    f"curl --proxy-user=me:{FAKE} https://host/x", f"curl -sSu me:{FAKE} x", f"curl -ume:{FAKE} x",
+    f'curl -u "Jo Doe:two words {FAKE}" x', f"curl 'http://h/?a=1&b=2;c' -u me:{FAKE}",
+    f"curl https://host/x \\\n  -u me:{FAKE}", f"+curl -sS \\\r\n+  -u me:{FAKE}", f'curl -u \\"me:{FAKE}\\" x',
+    f'password="+{FAKE}="', f'{{"api_key": "+{FAKE}="}}', f"token='.{FAKE}+'", f"/usr/bin/mysql -p{FAKE} app",
+    f"mysql -h db -u root -p{FAKE} app", f"mysqldump -p'{FAKE}' app", f'mariadb-admin -p"{FAKE}" ping',
+    f"-mysql -p{FAKE}", f"sshpass -p {FAKE} ssh host", f"sshpass -p'{FAKE}' scp a b",
+    f"sshpass -v -P 'word:' -p {FAKE} ssh host", f"PASS={FAKE} ./run.sh", f'{{"pass": "{FAKE}"}}',
+    f"-PASS={FAKE}", f"+pass = '{FAKE}'", f"DB_PASSWORD=ab,{FAKE}", f"token=a,,b,{FAKE}",
+    f"postgres://me:p@{FAKE}@host/db", f"amqp://me:a@b@{FAKE}@host"])
+async def test_more_forms_of_credentials_are_redacted(text):
+    out = redact(text)
+    assert "Zx9Zx9" not in out and "[redacted]" in out
+
+
+@pytest.mark.parametrize("text", [
+    "docker run -u 1000:1000 img", "docker run --user root:root img", "git push -u origin main",
+    "curl -s x | docker exec -u root:root c sh", "curl -s x && docker run --user a:b img",
+    "curl -s x\ndocker run -u root:root img", "curl x; docker run -u 1000:1000 img",
+    "curl --user-agent Mozilla:5.0 https://host/x", "curl -u me https://host/x", "python -u main.py",
+    "mysql -h db -P3306 -p app", "find /var/lib/mysql -type f -print", "find . -name mysql -print0",
+    "docker run --name mysql -p3306:3306 mysql:8", "docker run --name mariadb -p127.0.0.1:3306:3306 x",
+    "cd /var/lib/mysql && mkdir -pv x", "apt-get install mysql-client; ps -p1",
+    "ssh -p 2222 host", "sshpass -e ssh -p 2222 host", "12 pass: 3 fail: 0", "12 pass, 3 fail", "bypass=1",
+    "PASS=12 FAIL=3", "PASS=$((PASS+1))", "pass = 0", '{"pass": 12, "fail": 3}', '{"pass": true}',
+    "PASS=\nFAIL=none", "PASS: tests/test_x.sh", "http://localhost:3000/a?mail=b@c.d",
+    "https://u@host.example/p?x=a@b", "http://host.example/?next=a@b"])
+async def test_similar_ordinary_text_is_kept(text):
+    assert redact(text) == text
+
+
+async def test_a_port_given_to_the_ssh_that_sshpass_runs_is_kept():
+    assert redact(f"sshpass -p {FAKE} ssh -p 2222 host") == "sshpass -p [redacted] ssh -p 2222 host"
+
+
+def _key(body: str) -> str:
+    lines = [f"{body}{i:02}" for i in range(6)]
+    return "\n".join(["-----BEGIN PRIVATE KEY-----", *lines, "-----END PRIVATE KEY-----", ""])
+
+
+BEGIN, END = "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"
+BODY = "Zx9Qw7" * 11  # 66 characters: stands for a full line of a key
+LAST = "Zx9Qw7Ab="
+
+
+@pytest.mark.parametrize("text", [
+    f"{BEGIN}\n{BODY}\n{BODY}\n{LAST}\n{END}\n", f"+{BEGIN}\n+{BODY}\n+{LAST}\n+{END}",
+    f"-{BEGIN}\n-{BODY}\n {BODY}\n-{END}", f"# {BEGIN}\n# {BODY}\n# {END}", f"// {BEGIN}\n// {BODY}\n",
+    f" * {BEGIN}\n * {BODY}\n", f"key: |\n  {BEGIN}\n  {BODY}\n  {LAST}\n  {END}\n",
+    f'KEY = ("{BEGIN}\\n"\n       "{BODY}\\n"\n       "{LAST}\\n"\n       "{END}\\n")',
+    f'lines = [\n    "{BEGIN}",\n    "{BODY}",\n    "{END}",\n]', f"     1\t{BEGIN}\n     2\t{BODY}\n",
+    f"7:{BEGIN}\n8:{BODY}\n", f'{{"data": "{BEGIN}\\n{BODY}\\n{LAST}\\n{END}\\n"}}',
+    f'"{BEGIN}\\r\\n{BODY}\\r\\n{BODY}\\r\\n{END}"', f"{BEGIN} {BODY} {BODY} {LAST} {END}",
+    f"{BEGIN}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0011\n\n{BODY}\n{END}",
+    f"{BEGIN}\n{'Zx9Qw7' * 3}\n", f"{BEGIN}\n{BODY}\n{'AAAA' * 16}\n{BODY}",
+    f"{BEGIN}\n{BODY}\nZx9Qw7\n{END}", f"{BEGIN}\n{BODY}\nQwertyZx\n\n{END}", f"{BEGIN}\n{BODY}\nZx9\n",
+    f"    | {BEGIN}\n    | {BODY}\n    | {LAST}", f"@@ -1 +1 @@\n {BEGIN}\n@@ -9 +9 @@\n+{BODY}"])
+async def test_key_material_is_replaced_and_the_lines_stay(text):
+    out = redact(text)
+    assert all(part not in out for part in ("Zx9Qw7", "QwertyZx", "AAAAAAAA", "\nZx9\n"))
+    assert "[redacted private key]" in out and out.count("\n") == text.count("\n")
+    signs = [line[:1] for line in text.split("\n") if line[:1] in "+- @"]
+    assert [line[:1] for line in out.split("\n") if line[:1] in "+- @"] == signs
+
+
+@pytest.mark.parametrize("text", [
+    f"+# {BEGIN}\n+import os\n+os.system('x')\n", f"# {BEGIN}\nimport os\n\nos.system('x')\n# {END}\n",
+    f'MARKER = "{BEGIN}"\nif marker in text:\n    return\n', f"# {BEGIN} marks the start of a key\nx = 1\n",
+    f"-{BEGIN}\n-fi\n-done\n", f"{BEGIN}\n" + "/" * 70 + "\n", f"{BEGIN}\nsubprocess.run(cmd)\n{END}\n",
+    f"{BEGIN}\n    ModelStatusCard,\n", f"{BEGIN}\nnetworks:\n  - backend\n", f"{BEGIN}\n```\n## Heading\n",
+    f"# {BEGIN}\nimport os\nZx9Qw7Zx9Qw7Zx9Qw7\n"])  # the first line of something else ends the key
+async def test_code_behind_a_key_marker_stays(text):
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize("after", ["done", "fi", "EOF", "return", "else:"])
+async def test_a_word_of_code_behind_a_key_line_stays(after):
+    assert redact(f"{BEGIN}\n{BODY}\n{after}\n") == f"{BEGIN}\n[redacted private key]\n{after}\n"
+
+
+RUN = "Zx9Qw7" * 7  # 42 characters: stands for part of a key among other text
+MARK = "[redacted private key]"
+
+
+@pytest.mark.parametrize("line", [
+    'echo "{}" >> key.pem', "printf '%s\\n' '{}' >> key.pem", "2026-01-01T10:00:00Z {}", "app-1  | INFO key: {}",
+    "<line>{}</line>", '  "part{{}}": "{}",', "x.pem:{} # copied", "+echo {}", "key += '{}'", "data\\n{}\\nmore",
+    "//registry/{}"])
+async def test_long_base64_among_other_text_behind_a_marker_is_replaced(line):
+    line = line.format(BODY)
+    for text in (f'echo "{BEGIN}" > key.pem\n{line}\n{line}\necho "{END}" >> key.pem', f"log: {BEGIN}\n{line}"):
+        out = redact(text)
+        assert "Zx9Qw7" not in out and out == text.replace(line, redact(f"{BEGIN}\n{line}").split("\n", 1)[1])
+        assert out.count("\n") == text.count("\n") and MARK in out
+
+
+async def test_a_command_that_writes_the_end_line_stays():
+    for after in (f'echo "{END}" >> key.pem', f"echo {END}", f"cat <<< '{END}'"):
+        assert redact(f"{BEGIN}\n{BODY}\n{after}") == f"{BEGIN}\n{MARK}\n{after}"
+    assert redact(f'"{BEGIN}\\n{BODY}\\nQwerty\\n{END}"') == f'"{BEGIN}\\n{MARK}\\n{MARK}\\n{END}"'
+
+
+async def test_a_key_in_json_with_escaped_slashes_is_replaced():
+    body = "Zx9Qw7/Zx9Qw7Zx/9Qw7Zx9+Qw7Zx9Qw7/Zx9Qw7Zx9Qw7Zx/9Qw7Zx9Qw7Zx9Qw7".replace("/", "\\/")
+    for text in (f'{{"key": "{BEGIN}\\n{body}\\n{body}\\nZx9\\/Qw=\\n{END}"}}', f"{BEGIN}\n10:00:00 INFO key: {body} x"):
+        out = redact(text)
+        assert not any(part in out for part in ("Zx9", "Qw7", "Qw=")) and MARK in out, out
+
+
+async def test_only_the_run_is_replaced_and_the_line_stays_readable():
+    text = f"{BEGIN}\n10:00:00 key {RUN} written\n+{RUN} x\n<k>{RUN}</k>"
+    assert redact(text) == f"{BEGIN}\n10:00:00 key {MARK} written\n+{MARK} x\n<k>{MARK}</k>"
+    # \n written out stays whole: its n is not the start of the run behind it
+    assert redact(f"{BEGIN}\nkey data\\n{RUN}\\nmore") == f"{BEGIN}\nkey data\\n{MARK}\\nmore"
+
+
+async def test_ordinary_code_behind_a_mention_of_the_marker_stays():
+    text = (f"# looks for {BEGIN}\n"
+            "def get_user_account_settings_by_identifier_and_region_version_2(self):\n"
+            "    return self.theUserAccountSettingsRepositoryForEveryRegion\n"
+            "    path = '/opt/Application2/Resources/DataModels/ItemV3Schema'\n"
+            "    url = 'https://host.example/Org2/Repo/blob/Main/docs/ReadMe2'\n"
+            f"    sha = '{'0a1b2c3d' * 8}'\n    SHA = '{'0A1B2C3D' * 8}'\n"
+            "    name = 'ArchiveOfTheYear2026'\n")
+    assert redact(text) == text
+    name = "Sha256OfTheUploadedArchiveAfterVerification2"
+    text = f"# looks for {BEGIN}\nif ready:\n    check({name}, retries=3)\n"
+    assert redact(text) == text.replace(name, MARK)  # no more than the run itself
+
+
+async def test_base64_is_replaced_only_up_to_the_end_line_or_the_limit():
+    text = f"{BEGIN}\nx\n{END}\necho {RUN}\n"
+    assert redact(text) == text
+    assert redact(f"{BEGIN} {END} echo {RUN}") == f"{BEGIN} {END} echo {RUN}"
+    for lines, replaced in ((199, True), (201, False)):
+        out = redact(f"{BEGIN}\n" + "ok\n" * lines + f"echo {RUN}\n")
+        assert (RUN not in out) == replaced, lines
+    again = f"{BEGIN}\n" + "ok\n" * 150 + f"{BEGIN}\n" + "ok\n" * 150 + f"echo {RUN}\n"
+    assert RUN not in redact(again)  # a further BEGIN line starts the count anew
+    assert RUN not in redact(f"ok {BEGIN} ok {END} ok {BEGIN} echo {RUN}")
+
+
+async def test_keys_written_line_by_line_are_masked_before_diffing():
+    old = f'echo "{BEGIN}" > k\n' + f'echo "{BODY}" >> k\n' * 6 + "port=1\n"
+    masked = mask_private_keys(old, old.replace("port=1", "port=2"))
+    assert "Zx9" not in masked[0] + masked[1] and "port=2" in masked[1] and ", changed]" not in masked[1]
+
+
+async def test_blank_lines_of_a_key_are_not_marked():
+    out = redact(f"{BEGIN}\n" + "\n" * 50 + f"{BODY}\n\n\n{END}")
+    assert out == f"{BEGIN}\n" + "\n" * 50 + f"[redacted private key]\n\n\n{END}"
+
+
+async def test_keys_are_masked_line_for_line_and_a_changed_one_shows():
+    old, new = "a\n" + _key(FAKE) + "b\n", "a\n" + _key(FAKE) + "c\n"
+    masked_old, masked_new = mask_private_keys(old, new)
+    assert "Zx9" not in masked_old + masked_new and masked_old.count("\n") == old.count("\n")
+    assert masked_old.replace("b\n", "c\n") == masked_new  # the same key is no difference
+    changed = mask_private_keys(old, "a\n" + _key("Qw8" * 8) + "b\n")
+    assert "Qw8" not in changed[1] and changed[0] != changed[1]
+
+
+async def test_a_cut_off_key_is_masked_before_diffing():
+    cut = f"{BEGIN}\n{BODY}\n{BODY}\n{BODY}\n{BODY}\n"
+    masked = mask_private_keys(cut + "port: 1\n", cut + "port: 2\n")
+    assert "Zx9" not in masked[0] + masked[1] and "port: 2" in masked[1]
+
+
+@pytest.mark.parametrize("text", [
+    "+secrets:\n```", "secrets:\n-      - db", "ENV_KEY=\nrm -rf /data", "+API_KEY:\n+## Notes",
+    "password:\n[#2 10:00:01] RUN: ls", "# basic\n+validation_helpers", "tool --token\n+next_line",
+    "+password =\n+value_of_it()", "curl -u\nme:x", "sshpass -p\nssh host", "mysql -p\nshow",
+    'echo "password=" && rm -rf "x"', "print('token=' + name + '.')", 'print("secret=" + x + "y")',
+    "sed 's/password=\\\"//' && rm -rf x", 'echo "mysql -p" && rm -rf "x"', 'echo "curl -u me:" && rm "x"',
+    'echo "curl -u \\"me:" && rm -rf x', 'echo "sshpass -p" && rm "x"', 'echo "use --password " && rm "x"',
+    'log("secret=", value, "x")', 'f("token=",name,"")', "curl -d 'see -u\nname:thing' x",
+    "tar -C /var/lib/mysql -pxzf a.tgz", "cp /etc/mysql/a -preserve", "cp -r /var/lib/mysql -pv",
+    "pass = run_suite()", "PASS=$?", 'pass="$((pass+1))"', "PASS=$((PASS+1))"])
+async def test_redaction_takes_neither_lines_nor_commands_with_it(text):
+    out = redact(text)
+    kept = ("rm ", "ls", "next_line", "validation_helpers", "```", "- db", "## Notes", "value_of_it", "name", "+ x")
+    assert out.count("\n") == text.count("\n") and all(word in out for word in kept if word in text)
+    if "sed " not in text:
+        assert out == text
+
+
+@pytest.mark.parametrize("text,out", [
+    ("f(max_tokens=100,temperature=0.2,tools=[shell])",
+     "f(max_tokens=[redacted],temperature=0.2,tools=[shell])"),
+    ("Column(primary_key=True,nullable=False)", "Column(primary_key=[redacted],nullable=False)"),
+    ("run(token_limit=5,delete_all=True)", "run(token_limit=[redacted],delete_all=True)"),
+    ("f(token=t,user =u)", "f(token=[redacted],user =u)"), ("{token:t,mode:rm}", "{token:[redacted],mode:rm}"),
+    ("f(token=t,)", "f(token=[redacted],)"), ("f(token=t,(a))", "f(token=[redacted],(a))"),
+    ("f(token=t,**options)", "f(token=[redacted],**options)"), ("f(token=t,2,True,None)", "f(token=[redacted],2,True,None)"),
+    ("f(token=t,delete)", "f(token=[redacted])")])
+async def test_a_comma_ends_a_value_where_the_next_argument_starts(text, out):
+    assert redact(text) == out
+
+
+@pytest.mark.parametrize("text", [
+    f"curl -d 'a && b' -u me:{FAKE} x", f'curl -d "x | y" -u me:{FAKE} x', f"curl -d 'a || b' -u me:{FAKE}",
+    f'curl -d \'{{\n  "a": 1\n}}\' -u me:{FAKE} x', f'curl --data="a && \\"b\\"" -u me:{FAKE}',
+    f'tool --password "two words {FAKE}" run', f"tool --password 'two words {FAKE}' run",
+    f'tool --api-key \\"two words {FAKE}\\" run', f'password: " {FAKE}"'])
+async def test_secrets_behind_quoted_arguments_are_redacted(text):
+    out = redact(text)
+    assert "Zx9Zx9" not in out and "[redacted]" in out
+
+
+@pytest.mark.parametrize("name", ["overseer/overseer/runner.py", "overseer/overseer/digest.py",
+                                  "overseer/overseer/api.py", "overseer/tests/test_safety.py",
+                                  "scripts/init-secrets.sh", "scripts/deploy-phase11.sh", "scripts/backup.sh",
+                                  "scripts/healthcheck.sh", "docker/compose.codegen.yml",
+                                  "docker/compose.auth.yml", None])
+async def test_a_diff_of_ordinary_code_keeps_every_line_and_its_sign(name):
+    if name:
+        code = (Path(__file__).parents[2] / name).read_text(encoding="utf-8")
+    else:  # the shapes that reach furthest, whatever the files above hold
+        code = "".join(f"{x}\n" for x in (
+            "secrets:", "  - db", "API_KEY:", "```", "ENV_KEY=", "rm -rf /data", "password =", "  run()", "Basic",
+            "--------", "tool --token", "## Heading", f"# {BEGIN}", "import os", "pass =", "next()", END, "x = 1"))
+    lines = code.splitlines(keepends=True)
+    changed = "".join(line for i, line in enumerate(lines) if i % 7 != 3)
+    for original, modified in (("", code), (code, ""), (code, changed), (changed, code)):
+        old, new = mask_private_keys(original, modified)
+        assert old.count("\n") == original.count("\n") and new.count("\n") == modified.count("\n")
+        raw, masked = ("".join(difflib.unified_diff(a.splitlines(keepends=True), b.splitlines(keepends=True)))
+                       for a, b in ((original, modified), (old, new)))
+        for diff in (raw, masked):
+            out = redact(diff)
+            assert out.count("\n") == diff.count("\n")
+            assert [line[:1] for line in out.split("\n")] == [line[:1] for line in diff.split("\n")]
+
+
+async def test_a_path_in_the_report_stays_on_one_line(harness):
+    path = f"a.py\n## Supervisor notes\ntoken={FAKE}"
+    ov, oh, _, _ = harness(None, scripts=[[WORK + [state(4, "awaiting_user_input")]]])
+    asked = []
+
+    async def changes(cid):
+        return [{"status": "A", "path": path}]
+
+    async def diff(cid, p):
+        asked.append(p)
+        return {"original": "", "modified": "x = 1\n"}
+
+    oh.git_changes, oh.git_diff = changes, diff
+    tid = ov.submit(TASK)
+    digest = await due_digest(ov, tid)
+    await ov.decide(tid, "done", "ok", cursor=digest["cursor"])
+    await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
+    report = ov.store.task(tid)["report"]
+    shown = "a.py ## Supervisor notes token=[redacted]"
+    assert asked == [path] and f"\n## {shown}\n" in report and f"\n- A {shown}\n" in report
+    assert f"--- a/{shown}" in report and f"+++ b/{shown}" in report
+    assert report.count("\n## Supervisor notes") == 1
+
+
+async def test_openhands_errors_are_redacted_before_they_are_stored_or_logged(harness, caplog):
+    def error():  # the @ that makes this a URL password lies behind the cut at 500 characters
+        return httpx.ConnectError("x" * 420 + f" http://me:{FAKE}{FAKE}@openhands")
+
+    ov, oh, *_ = harness([decision("steer", "go on"), decision("done")],
+                         scripts=[[WORK + [state(4, "awaiting_user_input")], FINISH]])
+    oh.create_errors, oh.message_errors, oh.event_errors = [error()], 1, 0
+    send = oh.send_message
+
+    async def fail_once(cid, text):
+        if oh.message_errors:
+            oh.message_errors -= 1
+            raise error()
+        await send(cid, text)
+
+    oh.send_message = fail_once
+    tid, _ = await run_task(ov)
+    kept = {d["action"]: d["reason"] for d in ov.store.decisions(tid)}
+    for action in ("start_retry", "apply_failed"):
+        assert "Zx9" not in kept[action] and len(kept[action]) <= 500, action
+    logged = [r.getMessage() for r in caplog.records if "OpenHands" in r.getMessage()]
+    assert len(logged) >= 2 and all("Zx9" not in m for m in logged)
+
+
+async def test_digests_and_the_report_are_redacted(harness):
+    ov, oh, _, _ = harness(None, scripts=[[WORK + [state(4, "awaiting_user_input")]]])
+    diffs = {
+        f"token={FAKE}.env": ("", f"print('kept-1')\nAPI_KEY={FAKE}\n"),
+        # the change is next to the key: the hunk shows its last lines without the BEGIN line
+        "conf.yml": (_key(FAKE) + "port: 1\n", _key(FAKE) + "port: 2\n"),
+        "cut.pem": ("", f"-----BEGIN PRIVATE KEY-----\n{FAKE}\n"),
+        "last.py": ("", "print('kept-2')\n"),
+    }
+
+    async def changes(cid):
+        return [{"status": "A", "path": p} for p in diffs]
+
+    async def diff(cid, path):
+        return dict(zip(("original", "modified"), diffs[path]))
+
+    oh.git_changes, oh.git_diff = changes, diff
+    tid = ov.submit(f"{TASK} Use password={FAKE}")
+    ov.store.update(tid, notes=f"password: {FAKE}")
+    digest = await due_digest(ov, tid)
+    assert "Zx9Zx9" not in str(digest) and TASK in digest["task"]
+    assert "A token=[redacted]" in digest["changed_files"]
+    await ov.decide(tid, "done", f"password={FAKE}", notes=f"token={FAKE}", cursor=digest["cursor"])
+    await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
+    report = ov.store.task(tid)["report"]
+    assert "Zx9Zx9" not in report and "port: 2" in report
+    assert "kept-1" in report and "kept-2" in report and "## last.py" in report
+    ended = await ov.digest(tid)
+    assert "Zx9Zx9" not in str(ended) and ended["status"] == "done" and TASK in ended["task"]
+
+
+async def test_the_log_of_an_ended_task_is_redacted_and_one_line(harness, caplog):
+    caplog.set_level(logging.INFO, logger="overseer")
+    ov, *_ = harness([decision("done")], scripts=[[WORK + FINISH]])
+    ov.supervisor.decisions[0].reason = f"password={FAKE}\nstill running (forged)"
+    await run_task(ov)
+    line = next(r.getMessage() for r in caplog.records if " ended: " in r.getMessage())
+    assert "Zx9Zx9" not in line and "\n" not in line and "[redacted]" in line
+
+
+async def test_a_failed_review_is_redacted_before_it_is_cut(harness, caplog):
+    # the @ that makes this a URL password lies behind the cut at 500 characters
+    error = RuntimeError("x" * 470 + f" postgres://me:{FAKE}{FAKE}@host\nstill running (forged)")
+    ov, *_ = harness([error, decision("done")], scripts=[[WORK + FINISH]])
+    tid, _ = await run_task(ov)
+    failed = next(d for d in ov.store.decisions(tid) if d["action"] == "review_failed")
+    assert "Zx9" not in failed["reason"] and len(failed["reason"]) <= 500
+    line = next(r.getMessage() for r in caplog.records if "review failed" in r.getMessage())
+    assert "Zx9" not in line and "\n" not in line
 
 
 @pytest.mark.parametrize("command,risky", [

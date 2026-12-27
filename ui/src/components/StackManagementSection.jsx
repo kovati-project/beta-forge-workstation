@@ -51,9 +51,10 @@ export function StackManagementSection({ isAppliance }) {
     failed.deliver('images');
   };
 
-  const failureText = ({ failed: message, line }) => {
+  const failureText = ({ failed: message, line, unknown }) => {
+    if (unknown) return message;
     if (!line) return `Update failed: ${message}`;
-    return message.startsWith('Update finished with') ? message : `Update did not finish: ${message}`;
+    return message.startsWith('Update finished with') ? message : `Update did not finish: ${message.replace(/^✗\s*/, '')}`;
   };
   const imageUpdate = useImageUpdate(async (result, outcome, late) => {
     if (!result.noticed) {
@@ -142,7 +143,7 @@ export function StackManagementSection({ isAppliance }) {
   }
 
   return (
-    <div className="stack-section">
+    <div className="stack-section" role="group" aria-label="Stack management" tabIndex={-1}>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <LiveStatus className="success-banner">{notice}</LiveStatus>
       <LiveStatus className="warning-banner">{busy}</LiveStatus>
@@ -156,7 +157,7 @@ export function StackManagementSection({ isAppliance }) {
           <div key={id} className={`${tone}-banner`}>{text}</div>
         ))}
       </div>
-      <ManualUpdates lines={imageUpdate.manual} />
+      <ManualUpdates {...imageUpdate.manual} />
 
       <BusyButton
         className="update-all-btn"

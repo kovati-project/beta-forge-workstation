@@ -135,6 +135,31 @@ LONG_TEXT = [
     ("", "sk-"), ("", "ghp_"), ("", "a"), ("", "-"), ("", " "), ("", "\n"),
     ("", "_key"), ("", "key_"), ("", 'x_key="'), ("", "x_key='"), ("", " --a_key "), (" --", "a_key"),
     ("password", " "), ("password=", '"'),
+    ("x://a:", "b@"), ("", "x://a:b@"), ("x://a:", "b" * 199 + "@"), ("x://a:b", "@c"),
+    ("", 'password\\": \\"'), ("", "password=\\'"), ("password=", "a,"), ("password=", ",,"),
+    ("", "pass="), ("pass=", "a,"), ("", "-pass"), ("", "pass=1 "),
+    ("", "curl -u "), ("curl", " -u a:"), ("curl", ' -u "a:'), ("curl -u ", "1"), ("curl", " -sSu"),
+    ("curl", " --user "), ("", "curl && "), ("curl", "\\\n"), ("curl", "\n"),
+    ("", "mysql "), ("mysql", " -p"), ("mysql", ' -p"'), ("", "mysql\n"),
+    ("", "sshpass "), ("sshpass", " -v"), ("", "sshpass -p "), ("sshpass -P ", " "), ("sshpass", " -P a"),
+    ("", "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n"),
+    # key material: many lines, many pieces on a line, signs around it, markers without any
+    ("-----BEGIN PRIVATE KEY-----\n", "Zx9Qw7Zx9Qw7Zx9Qw7\n"), ("-----BEGIN PRIVATE KEY-----", " Zx9Qw7Zx9Qw7Zx9Qw7"),
+    ("-----BEGIN PRIVATE KEY-----", "Zx9Qw7Zx9Qw7Zx9Qw7\\nab\\n"), ("-----BEGIN PRIVATE KEY-----\n", "\n"),
+    ("-----BEGIN PRIVATE KEY-----", "+-# "), ("-----BEGIN PRIVATE KEY-----", "1 "),
+    ("-----BEGIN PRIVATE KEY-----", "a"), ("", "-----BEGIN PRIVATE KEY-----x\n"),
+    # quoted, escaped and comma-separated values
+    ("", 'password=" '), ("password=", '" a '), ('password="', " "), ('password="', " ,"), ("", 'password=\\"a '),
+    ('password=\\"', "a "), ("password=", "a,,,"), ("password=a", ",b"), ("password=a,", "b"),
+    ("password=a,", "1,"), ("", "pass=a("), ("pass=", "a"), ("", 'x_key="a" '), ("", ' --a_key "'),
+    # quoted arguments around the pieces of a command
+    ("curl ", " '"), ("curl ", ' "'), ('curl "', "\\"), ("curl ", "='a"), ('curl ', ' "a\\'),
+    ('curl "', "a\n"), ("mysql ", "' | "), ("curl", ' -u "a:b'),
+    # long base64 behind a marker
+    ("-----BEGIN PRIVATE KEY-----\n", "a" * 39 + " "), ("-----BEGIN PRIVATE KEY-----\n", "Zx9/" * 20 + " "),
+    ("-----BEGIN PRIVATE KEY-----\n", "\\n" + "Zx9Qw7" * 7), ("-----BEGIN PRIVATE KEY-----\n", "x " + "Zx9Qw7" * 7 + "\n"),
+    ("-----BEGIN PRIVATE KEY----- x ", "Zx9Qw7" * 7 + " "),  # many runs on one line of other text
+    ("", "-----BEGIN PRIVATE KEY----------END PRIVATE KEY-----"), ("-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----"),
 ]
 
 

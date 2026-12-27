@@ -235,16 +235,22 @@ def test_the_waiting_line_is_sent_before_the_wait_is_over(stack, monkeypatch, le
         assert "langfuse" not in _ups(stack.exec)
         if leave:
             await body.aclose()
+            await asyncio.sleep(0.05)
+            assert stack_mod._stack_lock.locked()       # still waiting for postgres
+        release.set()
+        if leave:
+            await stack_mod._job_task
         else:
-            release.set()
             seen += [chunk async for chunk in body]
-        # the wait ended with the stream: nothing is left running or locked
+        # the update has ended: nothing is left running or locked
         assert not stack_mod._stack_lock.locked()
         assert asyncio.all_tasks() == {asyncio.current_task()}
         return seen
 
     seen = asyncio.run(asyncio.wait_for(drive(), 10))
-    assert ("langfuse" in _ups(stack.exec)) is not leave
+    # the update goes on to the end whether or not anyone reads it (the job)
+    assert "langfuse" in _ups(stack.exec)
+    assert stack_mod._job.lines[-1] == "Update complete"
     assert ("data: Update complete\n\n" in seen) is not leave
 
 
@@ -560,3 +566,31 @@ def test_the_gate_waits_for_what_the_scripts_wait_for():
 def test_what_a_service_waits_for(compose_file, service, containers):
     from api import db_gate
     assert db_gate.dependencies(DOCKER, compose_file, service) == containers
+
+
+# ── what the gate cannot use or compare ─────────────────────────────────────
+
+@pytest.mark.parametrize("make", [
+    lambda path: path.mkdir(),
+    lambda path: path.write_bytes(b"AUTHENTIK_REDIS_PASSWORD=\xff\xfe\n"),
+], ids=["unreadable", "not UTF-8"])
+def test_a_docker_env_that_cannot_be_read_shows_no_changed_password(api, make):
+    from api import db_gate
+    api.env_file.unlink(missing_ok=True)
+    make(api.env_file)
+    api.exec.rules.insert(0, lambda a: (0, ['["REDISCLI_AUTH=fake-a"]'])
+                          if "Config.Env" in a[-2] else None)
+    assert asyncio.run(db_gate.has_old_password("authentik-redis")) is False
+
+
+def test_a_redis_that_was_not_recreated_is_not_waited_for(api, monkeypatch):
+    from api import db_gate
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", "180")
+    slept = _fake_sleep(monkeypatch)
+    _says(api.exec, "authentik-postgres", HEALTHY)
+    _says(api.exec, "authentik-redis", STARTING)
+    held = asyncio.run(db_gate.held_back(DOCKER, "compose.auth.yml", "authentik",
+                                         not_recreated={"authentik-redis"}))
+    assert held.first == ["authentik-redis"] and slept == []
+    # healthy or not was never looked at, so it is not called unhealthy
+    assert "not healthy" not in held.summary

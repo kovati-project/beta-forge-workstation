@@ -67,7 +67,7 @@ export function HelpTraining() {
             <span className="help-step-number">1</span>
             <div className="help-step-body">
               <strong className="help-step-title">Dataset</strong>
-              Put your instruction-tuning JSONL in <span className="help-code">/data/datasets/text/formatted/</span> on the workstation. The default config reads <span className="help-code">train.jsonl</span> there; for another file name, change <span className="help-code">data_files</span> (the wizard shows the line).
+              Put your instruction-tuning JSONL in <span className="help-code">/data/datasets/text/formatted/</span> on the workstation. The default config reads <span className="help-code">train.jsonl</span> there; for another file name, change <span className="help-code">path</span> under <span className="help-code">datasets</span>, which names the file itself (the wizard shows the line).
             </div>
           </li>
           <li className="help-step">

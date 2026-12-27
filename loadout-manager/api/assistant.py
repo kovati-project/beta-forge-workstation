@@ -983,8 +983,14 @@ _SPEC_PROPS = {
                        "description": "Optional. GPUs the loadout owns outright; default: "
                                       "every GPU its services reserve"},
     "incompatible_with": {"type": "array", "items": {"type": "string"},
-                          "description": "Optional extra loadouts it cannot run beside; GPU "
-                                         "overlaps are added automatically"},
+                          "description": "Optional. Leave it out unless the user asks to "
+                                         "change it: GPU overlaps are added automatically, "
+                                         "and an update without it keeps the stored entries. "
+                                         "Do not copy back the names list_loadouts shows, "
+                                         "which include the GPU overlaps. A list sent here "
+                                         "replaces the stored entries; [] removes them. No tool "
+                                         "shows the stored entries, so before you send a "
+                                         "list, tell the user it replaces any they had."},
     "accent": {"type": "string", "enum": ["cyan", "amber", "purple"]},
 }
 
@@ -1008,8 +1014,9 @@ TOOLS = [
                                       **_SPEC_PROPS}}}},
     {"type": "function", "function": {
         "name": "update_loadout",
-        "description": "Replace a custom loadout's definition (send every field you want "
-                       "to keep). Built-in loadouts cannot be changed; create a new one.",
+        "description": "Replace a custom loadout's definition: send every field you want "
+                       "to keep, except incompatible_with, which is kept when left out. "
+                       "Built-in loadouts cannot be changed; create a new one.",
         "parameters": {"type": "object", "required": ["name", "description", "services"],
                        "properties": {"name": {"type": "string"}, **_SPEC_PROPS}}}},
     {"type": "function", "function": {

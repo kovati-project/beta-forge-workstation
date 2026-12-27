@@ -96,6 +96,7 @@ anything is saved and for a new config that leaves the field out. See
 | `HF_TOKEN` | Hugging Face token of loadout-manager; wins over `HUGGINGFACE_TOKEN` in `docker/.env`, which needs no compose change | empty | a token |
 | `KOVATI_CORE_STACKS` | Stacks the setup wizard brings up and checks | `compose.storage.yml,compose.auth.yml,compose.monitoring.yml,compose.webui.yml` | comma-separated compose file names in `docker/` |
 | `KOVATI_SETUP_PULL_TIMEOUT` | Seconds the setup wizard waits for each stack's image pull | `3600` | whole number from 1 to 1000000 |
+| `KOVATI_UPDATE_PULL_IDLE_TIMEOUT` | Seconds a pull of **Update Images** may print nothing at all before it is stopped and counted as failed. It does not limit a pull that goes on printing. Raise it if one large image layer takes longer than this to download | `3600` | whole number from 1 to 1000000 |
 
 ## MCP code execution (`mcp-code-exec`)
 
@@ -215,7 +216,7 @@ naming the setting, and uses the default in the last column.
 | `AUTHENTIK_WAIT_TIMEOUT` | `start-all.sh` | the Authentik server to be healthy | `180` |
 | `DB_WAIT_TIMEOUT` | `start-all.sh`, `update.sh`, `deploy-phase09.sh`, `deploy-phase13.sh` | databases and Redis to be healthy, before what needs them. From 0 (look once) to 3600, else a warning and the default. The Loadout Manager has a setting of the same name, set in [`docker/.env`](../docker/.env.example) | `180` (`deploy-phase09.sh`: `PHASE09_PG_TIMEOUT`) |
 | `DB_STABLE_INTERVAL` | the same scripts | how long a database without a healthcheck has to stay up to count as healthy. From 1 to 300, else a warning and the default | `5` |
-| `DEPLOY_UI_SWITCH_WAIT` | `deploy-ui.sh`, `deploy-phase06.sh` | a running loadout switch to end, before loadout-manager is restarted. A whole number of up to six digits, else a warning and the default | `600` |
+| `DEPLOY_UI_SWITCH_WAIT` | `deploy-ui.sh`, `deploy-phase06.sh`, `start-all.sh` | a running loadout switch to end, and other work of the Loadout Manager that a restart would cut off (`busy` of `GET /status`: a secret rotation, an image update or rollback, a config update, a service start, stop or restart, the setup wizard's image pull), before loadout-manager is restarted or recreated; the limit is for all of it together. Not waited for: a model download, which the script says has to be started again (what it has fetched is kept), and a backup, which runs in a container of its own and goes on. A whole number of up to six digits, else a warning and the default. `start-all.sh` also stops at what the boot unit's time limit leaves (never more than 360); it then leaves the running manager in place and exits non-zero | `600` |
 
 `LOADOUT_STOP_WAIT` and `DIFY_START_TIMEOUT` are in the table above.
 
