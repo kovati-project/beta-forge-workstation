@@ -12,3 +12,5 @@
   read as healthy.
 - Reading the alert channels or the alert routing no longer hangs on a file that does not answer:
   after 10 or 5 seconds the request ends with an error.
+- Label Studio's message for an empty `LABEL_STUDIO_PASSWORD` no longer says to run
+  `scripts/init-secrets.sh`, which would replace every secret. It says to set that one value.
