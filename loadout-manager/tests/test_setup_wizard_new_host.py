@@ -370,3 +370,59 @@ def test_probe_reports_sizes_in_gib(api, monkeypatch):
     assert body["total_vram_gb"] == 24.0 * len(NVML.devices)
     assert body["cpu"]["ram_gb"] == 256.0
     assert (body["storage"]["total_gb"], body["storage"]["free_gb"]) == (8192.0, 2048.0)
+
+
+# ── services the host opted out of, in the validation ───────────────────────
+
+OPTED_OUT = "opted out in DISABLED_SERVICES, not checked"
+
+
+def _opt_out(api, *names):
+    with api.env_file.open("a") as env:
+        env.write(f"DISABLED_SERVICES={' '.join(names)}\n")
+
+
+@pytest.mark.parametrize("state", [None, "exited", "created"])
+def test_an_opted_out_service_that_is_not_running_is_listed_outside_the_count(api, monkeypatch, state):
+    rows = [MINIO] + ([{"Service": "langfuse", "State": state, "Health": "", "ExitCode": 1}]
+                      if state else [])
+    _stack(api, monkeypatch, rows, ["minio", "langfuse"])
+    _opt_out(api, "langfuse")
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert f"◇ langfuse: {OPTED_OUT}" in lines, lines
+    assert "Progress: 2/2" in lines
+    assert lines[-1] == "✓ Validation complete"
+
+
+def test_a_stack_with_every_service_opted_out_counts_nothing(api, monkeypatch):
+    _stack(api, monkeypatch, [], ["minio", "langfuse"])
+    _opt_out(api, "minio", "langfuse")
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert [l for l in lines if l.startswith("◇")] == [
+        f"◇ minio: {OPTED_OUT}", f"◇ langfuse: {OPTED_OUT}"], lines
+    assert "Progress: 1/1" in lines     # the secrets
+    assert lines[-1] == "✓ Validation complete"
+
+
+def test_an_opted_out_service_that_runs_and_is_healthy_counts_and_says_so(api, monkeypatch):
+    _stack(api, monkeypatch, [MINIO, {"Service": "langfuse", "State": "running", "Health": ""}],
+           ["minio", "langfuse"])
+    _opt_out(api, "langfuse")
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert "✓ langfuse (opted out in DISABLED_SERVICES, but running)" in lines, lines
+    assert "Progress: 3/3" in lines
+
+
+@pytest.mark.parametrize("state, health, why", [
+    ("running", "unhealthy", "unhealthy"),
+    ("restarting", "", "restarting"),
+    ("paused", "", "paused"),
+])
+def test_an_opted_out_service_that_runs_badly_still_fails(api, monkeypatch, state, health, why):
+    _stack(api, monkeypatch, [MINIO, {"Service": "langfuse", "State": state, "Health": health}],
+           ["minio", "langfuse"])
+    _opt_out(api, "langfuse")
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert (f"✗ langfuse: {why} (opted out in DISABLED_SERVICES but still running: stop it, "
+            "or remove it from that list)") in lines, lines
+    assert lines[-1].startswith("✗ Validation failed: 1 of 3")
