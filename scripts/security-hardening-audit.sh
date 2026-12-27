@@ -3,7 +3,34 @@
 # Security hardening audit for Phase 13
 # Checks Docker configurations, network segmentation, secrets management
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/security-hardening-audit.sh [-h|--help]
+
+Phase 13 security audit: container settings, secrets written into docker/ and
+configs/ (found by key name; values are not printed), OpenHands sandbox ports,
+Docker networks, docker/.env, UFW and SSH, Authentik, the Caddyfile, logging and
+the Caddy CA. Changes nothing. `sudo ufw status` may ask for a password; its
+other sudo calls never do (sudo -n).
+
+Environment:
+  WORKSTATION_HOST  address in the printed setup link (default: the value in
+                    docker/.env, else a built-in one)
+  SSHD_CONFIG       sshd configuration to read (default /etc/ssh/sshd_config)
+
+The sandbox ports are compared with OPENHANDS_SANDBOX_BIND_IP in docker/.env
+(default: the Docker bridge gateway).
+
+Exit status: 0 no check failed (warnings do not fail), 1 a check failed, 2 a bad
+argument.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)

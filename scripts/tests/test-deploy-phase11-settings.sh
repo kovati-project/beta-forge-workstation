@@ -182,6 +182,32 @@ expect "OpenHands not answering: noted" noted "OpenHands initializing"
 expect "...once each, not for every wait" test "$(wc -l < "$DEPLOY_WARNINGS_FILE")" = 3
 unset MODELS_DOWN UI_RC
 
+# set -u: every way through the settings step with nothing but PATH and what the stubs
+# read (no DEPLOY_WARNINGS_FILE, WORKSTATION_HOST, HOME or USER).
+bare_phase11() { # bare_phase11 <text> [VAR=value...]
+    local text=$1
+    shift
+    rm -f "$POSTED" "$POSTED.limit"
+    OUT=$(env -i PATH="$WORK/bin:/usr/bin:/bin" POSTED="$POSTED" SAVED_SETTINGS="$SAVED_SETTINGS" "$@" \
+        bash "$REPO_ROOT/scripts/deploy-phase11.sh" 2>&1)
+    RC=$?
+    if [ "$RC" = 0 ] && grep -qF -- "$text" <<< "$OUT" && grep -q "Setup Complete" <<< "$OUT" \
+        && ! grep -q "unbound variable" <<< "$OUT"; then
+        pass "bare environment: $text"
+    else
+        fail "bare environment, $text (rc=$RC): $(tail -5 <<< "$OUT")"
+    fi
+}
+MODEL=(CONTAINER_LLM_MODEL=openai/a CONTAINER_LLM_BASE_URL=http://a:8000/v1)
+bare_phase11 "saved settings now use openai/a" "${MODEL[@]}"
+bare_phase11 "already use openai/kovati-chat" CONTAINER_LLM_MODEL=openai/kovati-chat \
+    CONTAINER_LLM_BASE_URL=http://loadout-manager:8801/v1
+bare_phase11 "could not update OpenHands settings" "${MODEL[@]}" POST_RC=28
+bare_phase11 "has no saved settings yet" "${MODEL[@]}" GET_RC=22 GET_STATUS=404
+bare_phase11 "could not read OpenHands' saved settings" "${MODEL[@]}" GET_RC=7 GET_STATUS=000
+bare_phase11 "saved settings were not synced"
+bare_phase11 "vllm-4gpu is not serving" MODELS_DOWN=1 UI_RC=7
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

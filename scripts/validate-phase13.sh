@@ -2,7 +2,30 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 13 validation: Security hardening verification
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase13.sh [-h|--help]
+
+Checks Phase 13: the Authentik containers and API, the Docker networks, the
+Authentik secrets in docker/.env, the Caddyfile, UFW and SSH, logging, the Caddy
+CA, the compose files and the Authentik directories. Changes nothing and never
+asks for a password (sudo -n); run `sudo -v` first for what needs root.
+
+Environment:
+  WORKSTATION_HOST  address in the printed setup link (default: the value in
+                    docker/.env, else a built-in one)
+  SSHD_CONFIG       sshd configuration to read (default /etc/ssh/sshd_config)
+
+Exit status: 0 no check failed (warnings do not fail), 1 a check failed, 2 a bad
+argument.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/env-file.sh

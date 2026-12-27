@@ -3,7 +3,30 @@
 # Phase 11 validation: Verify code generation stack deployment
 # Checks: OpenHands, vLLM (Qwen3.8-27B + embeddings), configuration
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase11.sh [-h|--help]
+
+Checks Phase 11: the coding model (vllm-4gpu) and the embeddings (vllm-embed),
+OpenHands, the OpenHands overseer when docker/.env has OVERSEER_API_TOKEN, the
+compose and editor config files and the directories. Sends the model one
+completion request and changes nothing. Run it from the repository root.
+
+Environment:
+  DISABLED_SERVICES  with openhands in it, the overseer is not checked, nor is
+                     OpenHands unless its container is running (default: the
+                     value in docker/.env)
+
+Exit status: 0 no check failed (warnings and skipped checks do not fail), 1 a
+check failed, 2 a bad argument.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"     # container_running
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh" # DISABLED_SERVICES (#385)

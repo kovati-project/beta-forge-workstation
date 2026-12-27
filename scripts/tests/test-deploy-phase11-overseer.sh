@@ -193,6 +193,44 @@ check "doctor fails: the phase fails"                         test "$RC" -ne 0
 check "doctor fails: says so"                                 said "overseer doctor reported failures"
 check "doctor fails: the token is never printed"              no_token
 
+# set -u: nothing but PATH (no PHASE11_OVERSEER_TIMEOUT, DISABLED_SERVICES,
+# DEPLOY_WARNINGS_FILE, HOME or USER), with no docker/.env, with one that has none of
+# the optional keys, and with only the token.
+echo "set -u: a bare environment"
+bare() { # bare <script> [VAR=value...]: as run, with env -i
+    local script=$1
+    shift
+    : > "$LOG"
+    OUT=$(cd "$WORK/elsewhere" && env -i CALL_LOG="$LOG" PATH="$WORK/bin:/usr/bin:/bin" \
+        "$@" bash "$REPO/scripts/$script" 2>&1 </dev/null)
+    RC=$?
+}
+# ran <exit> <text>: that status, that text, and no unbound variable on the way
+ran() {
+    [ "$RC" -eq "$1" ] && said "$2" && ! said "unbound variable" \
+        || { tail -5 <<<"$OUT" | sed 's/^/       /'; return 1; }
+}
+rm -f "$REPO/docker/.env"
+bare deploy-phase11.sh
+check "deploy, no docker/.env"                                ran 0 "=== Setup Complete ==="
+# from elsewhere the relative file checks fail, so exit 1
+bare validate-phase11.sh
+check "validate, no docker/.env"                              ran 1 "Overseer not configured"
+set_env 'A=fake\n'
+bare deploy-phase11.sh
+check "deploy, a docker/.env without the optional keys"       ran 0 "=== Setup Complete ==="
+bare validate-phase11.sh
+check "validate, the same"                                    ran 1 "Overseer not configured"
+bare deploy-phase11.sh DISABLED_SERVICES=openhands
+check "deploy, openhands disabled"                            ran 0 "=== Setup Complete ==="
+bare validate-phase11.sh DISABLED_SERVICES=openhands
+check "validate, openhands disabled"                          ran 1 "Overseer not checked"
+set_env "OVERSEER_API_TOKEN=$TOKEN\n"
+bare deploy-phase11.sh
+check "deploy, only the token: the overseer is started"       ran 0 "✓ Overseer ready on :3004"
+bare validate-phase11.sh
+check "validate, only the token"                              ran 1 "openhands-overseer container healthy"
+
 echo "validate-phase11.sh overseer checks (#291)"
 
 set_env 'WORKSTATION_HOST=test.host\n'
