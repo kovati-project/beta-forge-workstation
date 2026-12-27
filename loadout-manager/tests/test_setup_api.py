@@ -872,11 +872,12 @@ def test_the_old_key_is_copied_over_an_empty_key_file(api, genkeys, left):
     assert not genkeys
 
 
-def test_the_old_key_is_not_copied_over_a_key(api):
+def test_the_old_key_is_not_copied_over_a_key(api, caplog):
     for f, text in ((api.setup._wg_key_file(), NEW_KEY), (api.setup._legacy_wg_key_file(), OLD_KEY)):
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(text + "\n")
     assert api.setup.migrate_wireguard_key() is False
+    assert "Could not copy" not in caplog.text
     with pytest.raises(FileExistsError):
         api.setup._write_private_key(api.setup._wg_key_file(), OLD_KEY)
     assert api.setup._wg_key_file().read_text().strip() == NEW_KEY
