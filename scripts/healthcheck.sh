@@ -653,7 +653,7 @@ if command -v nvidia-smi &>/dev/null; then
     nvidia-smi --query-gpu=index,name,temperature.gpu,utilization.gpu,memory.used,memory.total \
         --format=csv,noheader,nounits 2>/dev/null | \
         while read -r line; do
-            echo "    $line" | awk -F', ' '{printf "    GPU%s: %.2f°C | %s%% util | %s/%sM\n", $1,$3,$4,$5,$6}'
+            echo "$line" | awk -F', ' '{printf "    GPU%s: %.2f°C | %s%% util | %s/%sM\n", $1,$3,$4,$5,$6}'
         done || echo -e "    ${YELLOW}(nvidia-smi not available)${NC}"
     
     # Persistence mode keeps the driver loaded between CUDA processes. The packaged
@@ -718,8 +718,9 @@ fi
 
 # System RAM
 if command -v free &>/dev/null; then
-    ram_output=$(free -h | awk 'NR==2 {printf "  System RAM: %s used of %s (%.0f%%)\n", $3, $2, ($3/$2)*100}')
-    echo "$ram_output"
+    # The share from bytes: `free -h` may give the two in different units.
+    ram_pct=$(free -b | awk 'NR==2 && $2 > 0 {printf "%.0f", 100 * $3 / $2}')
+    free -h | awk -v pct="$ram_pct" 'NR==2 {printf "  System RAM: %s used of %s (%s%%)\n", $3, $2, pct}'
 fi
 
 # 14. Backups

@@ -151,7 +151,14 @@ read -r total used avail <<<"${STUB_DF:-100000000 40000000 55000000}"
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 echo "/dev/stub $total $used $avail $(( (100 * used + used + avail - 1) / (used + avail) ))% /data"
 STUBEOF
-chmod +x "$STUB/curl" "$STUB/docker" "$STUB/nvidia-smi" "$STUB/systemctl" "$STUB/df"
+# free stub: 512 GiB used of 1 TiB, which `-h` prints in different units.
+cat > "$STUB/free" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "               total        used        free"
+if [[ "$1" == -b ]]; then echo "Mem:  1099511627776  549755813888  549755813888"
+else echo "Mem:           1.0Ti       512Gi       512Gi"; fi
+STUBEOF
+chmod +x "$STUB/curl" "$STUB/docker" "$STUB/nvidia-smi" "$STUB/systemctl" "$STUB/df" "$STUB/free"
 
 # Containers the always-on checks look at.
 ALWAYS_ON="authentik-postgres authentik-redis authentik-worker dcgm-exporter mcp-filesystem mcp-fetch mcp-browser mcp-relay mcp-egress"
@@ -672,6 +679,8 @@ check "outside a loadout, running and down: fails"   test "$rc" -ne 0
 echo "GPU memory and data volume"
 healthy
 check "GPU memory is used of total"                  said "1000/24000M"
+check "a GPU line starts with its number"            said "    GPU0: 40"
+check "RAM share with mixed units"                   said "System RAM: 512Gi used of 1.0Ti (50%)"
 # df counts 80.5 of 95.5 as 85 %; with the 5 reserved for root it is 85.5 % used
 healthy STUB_DF="100000000 80500000 14500000"
 check "reserved blocks count as used"                said "Data volume: 82G used of 95G (85.5%)"

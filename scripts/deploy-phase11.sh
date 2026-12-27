@@ -39,7 +39,7 @@ echo "Checking vLLM coding model (vllm-4gpu :8002) and embeddings (vllm-embed :8
 if curl -sf --max-time 10 http://localhost:8002/v1/models 2>/dev/null | grep -q '"qwen3.8-27b"'; then
     echo "✓ vllm-4gpu serving qwen3.8-27b"
 else
-    phase_warning "WARNING: vllm-4gpu is not serving qwen3.8-27b, the coding model OpenHands and the IDE tools use."
+    phase_warning "WARNING: vllm-4gpu is not serving qwen3.8-27b, which the IDE tools ask for by name (OpenHands uses the active loadout's chat model by default)."
     echo "  Activate the inference-4gpu loadout, which includes vllm-embed (a switch stops the active loadout):"
     echo "  in the loadout manager UI, or: curl -X POST http://localhost:8800/activate/inference-4gpu"
 fi
