@@ -94,3 +94,36 @@ def test_summary_still_answers_with_every_backend_down(api, storage, caplog):
     assert "filesystem" not in body["errors"]
     assert SECRET not in r.text
     assert SECRET in caplog.text
+
+
+# What the client libraries really raise for a server that is not there: neither
+# is an OSError.
+
+def _raising(error):
+    def call(*_a, **_kw):
+        raise error
+    return call
+
+
+def test_an_unreachable_minio_server_is_503_on_every_route(api, storage, monkeypatch):
+    import urllib3
+
+    refused = _raising(urllib3.exceptions.MaxRetryError(None, "/", SECRET))
+    monkeypatch.setattr(storage, "_minio", lambda: SimpleNamespace(
+        list_buckets=refused, list_objects=refused))
+    for r in (api.client.get("/api/storage/buckets"), _detail(api, "minio")):
+        assert r.status_code == 503, r.text
+        assert r.json() == {"detail": {"message": "MinIO unavailable"}}
+    summary = api.client.get("/api/storage/summary").json()
+    assert summary["errors"]["minio"] == "MinIO unavailable"
+
+
+def test_a_postgres_that_refuses_connections_is_503(api, storage, monkeypatch):
+    psycopg2 = pytest.importorskip("psycopg2")
+    monkeypatch.setattr(storage, "psycopg2", SimpleNamespace(
+        connect=_raising(psycopg2.OperationalError(SECRET))))
+    r = _detail(api, "postgres")
+    assert r.status_code == 503, r.text
+    assert r.json() == {"detail": {"message": "Postgres unavailable"}}
+    summary = api.client.get("/api/storage/summary").json()
+    assert summary["errors"]["postgres"] == "Postgres unavailable"
