@@ -4,9 +4,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { act, fireEvent, render, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AppProvider } from '../../src/context/AppContext';
 import { TextLoRAWorkflow } from '../../src/components/TextLoRAWorkflow';
+import { TextLoRA1Dataset } from '../../src/components/TextLoRA1Dataset';
 import { captureConsole, pageText, settle } from './helpers.jsx';
 import { createMockApi } from '../../tools/mock-api/index.js';
 
@@ -22,10 +23,7 @@ async function mount() {
 
 const jsonl = (name, rows) => {
   const content = rows.map((r) => JSON.stringify(r)).join('\n');
-  const file = new File([content], name, { type: 'application/jsonl' });
-  // jsdom's Blob has no text(); the component reads the file with it.
-  file.text = async () => content;
-  return file;
+  return new File([content], name, { type: 'application/jsonl' });
 };
 
 const showCheck = async (container) => {
@@ -94,6 +92,105 @@ describe('Text LoRA dataset check', () => {
     expect(set).toEqual(['', '']);
     expect(pageText(container)).toMatch(/good.jsonl looks valid/);
     expect(pageText(container)).not.toMatch(/missing required fields/);
+  });
+});
+
+// A dataset can be many GB: only its start is read.
+describe('Text LoRA dataset check: large and unreadable files', () => {
+  const MIB = 1024 * 1024;
+  const row = (instruction) => JSON.stringify({ instruction, input: '', output: 'hi' });
+  const fileOf = (name, content) => new File([content], name);
+  const alert = (container) => within(container).getByRole('alert').textContent;
+  const rows = (container) => container.querySelectorAll('.preview-row').length;
+  const check = async (file) => {
+    const view = await mount();
+    await showCheck(view.container);
+    await choose(view.api, view.container, file);
+    return view;
+  };
+  // A file whose read ends only when the test says so.
+  const held = (name) => {
+    const file = fileOf(name, row('late'));
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    file.slice = () => ({ text: () => promise });
+    return { file, resolve, reject };
+  };
+  const gone = () => new DOMException('The file could not be found.', 'NotFoundError');
+
+  it('reads only the first 1 MiB and leaves out the line that was cut off', async () => {
+    const read = vi.spyOn(Blob.prototype, 'text');
+    const { container } = await check(
+      fileOf('big.jsonl', `${row('one')}\n${row('two')}\n${row('x'.repeat(2 * MIB))}\n`));
+    expect(read.mock.contexts.map((blob) => blob.size)).toEqual([MIB]);
+    read.mockRestore();
+    expect(alert(container)).toMatch(/big.jsonl looks valid in its first 2 rows/);
+    expect(rows(container)).toBe(2);
+  });
+
+  it('takes three long rows', async () => {
+    const long = row('x'.repeat(300 * 1024));
+    const { container } = await check(fileOf('long.jsonl', `${long}\n${long}\n${long}\n${long}\n`));
+    expect(alert(container)).toMatch(/looks valid in its first 3 rows/);
+  });
+
+  it('a multi-byte character cut at the end does no harm', async () => {
+    const first = `${row('one')}\n`;
+    const content = `${first}${'é'.repeat(MIB)}`;
+    // The cut falls inside a two-byte character.
+    expect((MIB - first.length) % 2).toBe(1);
+    const { container } = await check(fileOf('accents.jsonl', content));
+    expect(alert(container)).toMatch(/looks valid in its first row/);
+  });
+
+  it('says that a first line longer than the part read cannot be checked', async () => {
+    const { container } = await check(fileOf('wide.jsonl', row('x'.repeat(2 * MIB))));
+    expect(alert(container))
+      .toBe('The first line of wide.jsonl is longer than 1 MiB, the most that is read here, so it cannot be checked.');
+    expect(rows(container)).toBe(0);
+  });
+
+  it('takes a BOM and CRLF line ends', async () => {
+    const { container } = await check(fileOf('windows.jsonl', `\uFEFF${row('one')}\r\n${row('two')}\r\n`));
+    expect(alert(container)).toMatch(/looks valid in its first 2 rows/);
+  });
+
+  it('says why a file could not be read, and clears the previous preview', async () => {
+    const { api, container } = await check(GOOD);
+    const { file, reject } = held('gone.jsonl');
+    await choose(api, container, file);
+    await act(async () => { reject(gone()); });
+    expect(alert(container)).toBe('Could not read gone.jsonl: The file could not be found.');
+    expect(rows(container)).toBe(0);
+  });
+
+  it.each([
+    ['content', (first) => first.resolve(row('late'))],
+    ['failure', (first) => first.reject(gone())],
+  ])('the late %s of an earlier choice does not replace the later one', async (_, finish) => {
+    const first = held('slow.jsonl');
+    const { api, container } = await check(first.file);
+    await choose(api, container, GOOD);
+    await act(async () => { finish(first); });
+    expect(alert(container)).toMatch(/good.jsonl looks valid/);
+    expect(pageText(container)).not.toMatch(/slow.jsonl|late/);
+  });
+
+  it('a read that ends after the step was left changes nothing', async () => {
+    const api = createMockApi();
+    window.fetch = api.fetch;
+    globalThis.fetch = api.fetch;
+    const onChange = vi.fn();
+    const { container, unmount } = render(
+      <TextLoRA1Dataset values={{}} onChange={onChange} onNext={() => {}} />);
+    await settle(api);
+    await showCheck(container);
+    const { file, resolve } = held('slow.jsonl');
+    await choose(api, container, file);
+    unmount();
+    await act(async () => { resolve(row('late')); });
+    expect(onChange).not.toHaveBeenCalled();
   });
 });
 
