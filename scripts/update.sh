@@ -384,7 +384,7 @@ while IFS= read -r f; do
             # MinIO image is built locally (docker/minio/Dockerfile)
             add_compose compose.storage.yml
             ;;
-        overseer/tests/*|overseer/pytest.ini|overseer/requirements-dev.txt) ;;   # not in the image
+        overseer/tests/*|overseer/pytest.ini|overseer/requirements-dev.*|overseer/requirements.in|overseer/lock.sh) ;;   # not in the image
         overseer/*)
             # built locally too (overseer/Dockerfile). Without the overseer (opt-in) its
             # code is no reason to pull and re-apply OpenHands.
