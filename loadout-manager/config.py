@@ -62,6 +62,7 @@ SERVICE_MAP = {
     "dify-db": "dify-db",
     "dify-redis": "dify-redis",
     "openhands": "openhands",
+    "openhands-overseer": "openhands-overseer",
     "label-studio": "label-studio",
     "jupyterlab": "jupyterlab",
     "unsloth": "unsloth",
@@ -97,7 +98,14 @@ LOG_ONLY_SERVICES: Dict[str, str] = {
     "authentik-worker": _SIGN_IN,
     "authentik-postgres": _SIGN_IN,
     "loadout-manager": "it is the Loadout Manager, which serves this page",
+    "openhands-overseer": "it is set up and started on the host with scripts/deploy-phase11.sh",
 }
+
+# Opt-in services that GET /api/services lists only once the host has set one up:
+# name -> the docker/.env key that does that. Listed when it has a container or the
+# key has a value; otherwise the Dashboard, the Tools page and the top bar's counts
+# are as if there were no such service (#276, off by default).
+OPT_IN_SERVICES: Dict[str, str] = {"openhands-overseer": "OVERSEER_API_TOKEN"}
 
 # The platform the rest depends on: POST /api/services/<name>/stop refuses them
 # (409). They can still be started, and restarted on the Operations page. The UI
@@ -162,6 +170,7 @@ PORT_MAP = {
     "dify-db": None,
     "dify-redis": None,
     "openhands": 3003,
+    "openhands-overseer": 3004,
     "label-studio": 8081,
     "jupyterlab": 8888,
     "unsloth": 8501,       # Unsloth Studio (its JupyterLab is on 8889)
@@ -219,6 +228,7 @@ COMPOSE_FILES = {
     "dify-db":            "compose.agentic.yml",
     "dify-redis":         "compose.agentic.yml",
     "openhands":          "compose.codegen.yml",
+    "openhands-overseer": "compose.codegen.yml",
     "label-studio":       "compose.training.yml",
     "jupyterlab":         "compose.training.yml",
     "unsloth":            "compose.training.yml",
@@ -259,6 +269,7 @@ SERVICE_PROFILES = {
     "unsloth":     "training",
     "jupyterlab":  "notebook",
     "invokeai":    "studio",
+    "openhands-overseer": "overseer",   # no GPU: opt-in, needs its token
 }
 
 

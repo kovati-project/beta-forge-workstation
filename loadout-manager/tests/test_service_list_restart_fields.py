@@ -6,7 +6,7 @@ piper-tts are not compose or container names) and whether it is a GPU service
 """
 
 from api import runtime
-from config import SERVICE_MAP
+from config import OPT_IN_SERVICES, SERVICE_MAP
 
 from test_service_gates_and_storage_delete import FakeContainer, svc  # noqa: F401
 
@@ -15,7 +15,9 @@ def test_every_service_has_its_container_name(lm, svc):
     svc.install(FakeContainer("searxng", "running"))
     body = svc.api.client.get("/api/services").json()
 
-    assert {n: s["container"] for n, s in body.items()} == SERVICE_MAP
+    # every service, except an opt-in one that was never set up (#276)
+    assert {n: s["container"] for n, s in body.items()} == {
+        n: c for n, c in SERVICE_MAP.items() if n not in OPT_IN_SERVICES}
     assert body["whisper-stt"]["container"] == "whisper"
     assert body["piper-tts"]["container"] == "piper"
 

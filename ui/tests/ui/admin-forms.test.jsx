@@ -5,7 +5,7 @@
 import { act, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { buttonState, renderPage, settle } from './helpers.jsx';
-import { notices } from './dialogHelpers.jsx';
+import { answer, notices } from './dialogHelpers.jsx';
 import { error } from '../../tools/mock-api/index.js';
 
 const USER = {
@@ -390,12 +390,12 @@ describe('Admin > Users: a save that was stored in part', () => {
     return { ...page, reads };
   }
 
-  const PARTLY = 'Saved the email, but changing the groups failed: Authentik add_user failed for group g: 500; '
-    + 'the group change that failed may have been made anyway; reload the users to see their groups now';
+  const PARTLY = 'Saved the email, but changing the groups failed: Authentik add_user failed for group g: 403; '
+    + 'the groups were not changed; reload the users to see the saved values';
 
   it('shows the message and reads the users back', async () => {
-    const { editForm, listed, reads } = await saveAnswered(
-      error(502, PARTLY, { saved: ['email'], group_changes_made: 0, last_change_unknown: true }));
+    const { editForm, listed, reads } = await saveAnswered(error(502, PARTLY,
+      { saved: ['email'], group_changes_made: 0, last_change_unknown: false, outcome_unknown: false }));
     expect(within(editForm()).getByRole('alert').textContent).toBe(PARTLY);
     expect(reads).toEqual(['alice@example.org', 'new@example.org']);
     expect(listed()).toEqual(['new@example.org', 'bo@example.org']);
@@ -405,5 +405,62 @@ describe('Admin > Users: a save that was stored in part', () => {
     const { editForm, reads } = await saveAnswered(error(400, 'email is taken'));
     expect(within(editForm()).getByRole('alert').textContent).toBe('email is taken');
     expect(reads).toEqual(['alice@example.org']);
+  });
+});
+
+describe('Admin > Users: a change Authentik did not answer', () => {
+  // detail.outcome_unknown: it may have been made, so it is not called a failure
+  // and the list is read back.
+  const SAID = 'Authentik did not answer; see the loadout-manager log. It is not known whether the change was made';
+  const unknown = () => error(502, SAID, { outcome_unknown: true });
+
+  // `stored` is what Authentik has after the change it did not answer.
+  async function answered(request, answer, stored) {
+    let listed = [USER, BO];
+    const reads = [];
+    const page = await open('users', {
+      'GET /api/admin/users': () => { reads.push(1); return { users: listed, count: listed.length }; },
+      [request]: () => { listed = stored; return answer(); },
+    });
+    return { ...page, reads };
+  }
+  const bannerText = (page) => page.container.querySelector('.error-banner')?.textContent ?? null;
+
+  it('a save: an amber notice, not a form error, and the users read back', async () => {
+    const page = await answered('PATCH /api/admin/users/7', unknown,
+      [{ ...USER, email: 'new@example.org' }, BO]);
+    await page.press(/^Edit user/, 0, page.row('alice'));
+    type(page.field('Email'), 'new@example.org');
+    await page.press('Save');
+    expect(notices()).toEqual([`Not confirmed, saving user alice: ${SAID}`]);
+    expect(document.querySelector('.notice-warning')).not.toBeNull();
+    expect(within(page.editForm()).queryByRole('alert')).toBeNull();
+    expect(page.reads).toHaveLength(2);
+    expect(page.listed()).toEqual(['new@example.org', 'bo@example.org']);
+  });
+
+  it.each([
+    ['delete', 'DELETE /api/admin/users/7', /^Delete user/, 'deleting user alice', 'Delete'],
+    ['promote', 'POST /api/admin/users/7/promote', /^Promote/, 'promoting alice', 'Promote'],
+  ])('%s: not called failed, and the users are read back', async (_name, request, button, doing, confirm) => {
+    const page = await answered(request, unknown, [BO]);
+    await page.press(button, 0, page.row('alice'));
+    await answer(page.api, confirm);
+    expect(notices()).toEqual([`Not confirmed, ${doing}: ${SAID}`]);
+    expect(bannerText(page)).toBeNull();
+    expect(page.reads).toHaveLength(2);
+    expect(page.listed()).toEqual(['bo@example.org']);
+  });
+
+  it('a role change that could not be read back is not called a failure', async () => {
+    const said = 'The groups were changed, but the user could not be read back';
+    const page = await answered('POST /api/admin/users/7/promote',
+      () => error(502, said, { saved: ['groups'], outcome_unknown: true }),
+      [{ ...USER, is_superuser: true }, BO]);
+    await page.press(/^Promote/, 0, page.row('alice'));
+    await answer(page.api, 'Promote');
+    expect(notices()).toEqual([`Not confirmed, promoting alice: ${said}`]);
+    expect(bannerText(page)).toBeNull();
+    expect(page.reads).toHaveLength(2);
   });
 });

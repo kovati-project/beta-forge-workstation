@@ -131,8 +131,11 @@ capping is not this alert (230 W at full load is normal for the A5500).
 ## GPUXidError
 
 **Means:** the NVIDIA driver reported a new XID error on a GPU in the last 15
-minutes. A repeat of the same code does not fire it again, so read `dmesg` for
-repeats. XIDs range from an application fault (13, 31, 43) to a card that fell off
+minutes. The alert names the GPU's index and the code. It does not fire for the
+same code twice in a row, or for an error that is already there at the first
+sample after a long gap in the metrics, so read `dmesg` for those. A second,
+different code resolves the first alert and raises its own, although nothing was
+fixed. XIDs range from an application fault (13, 31, 43) to a card that fell off
 the bus (79) or a memory fault (48, 63, 64, 94, 95).
 
 **Check:**
@@ -289,7 +292,9 @@ Docker itself, or memory grows again after every restart.
 ## FilesystemCritical
 
 **Means:** an ext4/xfs filesystem has been more than 90 % full for 2 minutes. At 100 %
-databases, Prometheus and Docker stop writing, and backups fail.
+databases, Prometheus and Docker stop writing, and backups fail. Full is what is not
+available: the blocks reserved for root count as used, so the `Use%` of `df` reads a
+little lower (about 89.5 % at the threshold with ext4's default 5 % reserve).
 
 **Check:**
 ```bash

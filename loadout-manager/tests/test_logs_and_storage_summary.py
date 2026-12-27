@@ -131,6 +131,19 @@ def test_summary_endpoint_returns_only_real_partitions(api, partitions):
     assert {p["device"] for p in r.json()["partitions"]} == {"/dev/nvme0n1p2", "/dev/sdb1"}
 
 
+@pytest.mark.parametrize("have_psutil", [True, False])
+def test_partition_figures_count_reserved_blocks_as_used(partitions, monkeypatch, have_psutil):
+    storage, gib = partitions.storage, 1024 ** 3
+    # as ext4 reports it: 85 used, 5 of the other 15 reserved for root
+    usage = SimpleNamespace(total=100 * gib, used=85 * gib, free=10 * gib, percent=89.5)
+    monkeypatch.setattr(storage.psutil, "disk_usage", lambda path: usage)
+    monkeypatch.setattr(storage.shutil, "disk_usage", lambda path: usage)
+    monkeypatch.setattr(storage, "_have_psutil", have_psutil)
+    part = storage._get_partitions()[0]
+    assert (part["used"], part["free"], part["percent"]) == (90 * gib, 10 * gib, 90.0)
+    assert part["used_human"] == "90.0 GiB"
+
+
 def _wait_streams_drained(timeout=5.0):
     """A stream's slot comes back when its reader thread returns, which is
     shortly after the request ends, not at the same instant."""

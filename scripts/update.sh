@@ -384,6 +384,14 @@ while IFS= read -r f; do
             # MinIO image is built locally (docker/minio/Dockerfile)
             add_compose compose.storage.yml
             ;;
+        overseer/tests/*|overseer/pytest.ini|overseer/requirements-dev.*|overseer/requirements.in|overseer/lock.sh) ;;   # not in the image
+        overseer/*)
+            # built locally too (overseer/Dockerfile). Without the overseer (opt-in) its
+            # code is no reason to pull and re-apply OpenHands.
+            if overseer_configured || docker inspect --format '{{.Name}}' openhands-overseer > /dev/null 2>&1; then
+                add_compose compose.codegen.yml
+            fi
+            ;;
         configs/prometheus/tests/*|configs/alertmanager/*.md) ;;   # nothing reads them
         configs/prometheus/*)   PROM_CONFIG_CHANGED=true;    add_compose compose.monitoring.yml ;;
         configs/alertmanager/*) AM_CONFIG_CHANGED=true;      add_compose compose.monitoring.yml ;;
@@ -678,6 +686,8 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         for svc in $all_defined; do
             # what brings mcp-fetch and mcp-browser up brings these up too, see below
             [[ "$svc" != mcp-relay && "$svc" != mcp-egress ]] || continue
+            # the overseer is opt-in: where it is not set up, it is not missing (#276)
+            [[ "$svc" != openhands-overseer ]] || overseer_configured || continue
             # an init one-shot runs with its service (#68), it is not a service to start
             if [[ "$svc" == *-init-permissions && " $all_defined " == *" ${svc%-init-permissions} "* ]]; then
                 continue
@@ -785,6 +795,11 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         if [[ "$compose_file" == compose.storage.yml ]]; then
             log "Building MinIO image from source (cached after the first build)..."
             docker compose -f "$full" build minio || fail "$compose_file: MinIO image build failed"
+        fi
+        if [[ "$compose_file" == compose.codegen.yml && " ${targets[*]} " == *" openhands-overseer "* ]]; then
+            log "Building the OpenHands overseer image..."
+            docker compose -f "$full" build openhands-overseer \
+                || fail "$compose_file: OpenHands overseer image build failed; it keeps running the old one"
         fi
         # Databases and Redis first (scripts/lib/databases.sh): what depends on one
         # that is missing or does not get healthy is left as it is (#501 does the

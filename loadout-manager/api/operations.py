@@ -92,8 +92,9 @@ def _data_dir() -> Tuple[str, Optional[OSError]]:
     return DATA_PROBE_PATHS[-1], None
 
 
-def _read_disk() -> Optional[Dict]:
+def read_disk() -> Optional[Dict]:
     """Capacity of the data disk, None if it cannot be read (the log says why).
+    Operations, the Monitor page and the setup wizard all report this one.
     Uses statvfs directly, not a `df` subprocess, so it cannot block or hang the
     event loop."""
     data_dir, error = _data_dir()
@@ -107,7 +108,9 @@ def _read_disk() -> Optional[Dict]:
     if not usage.total:
         _disk_unreadable(data_dir, "its size is 0")
         return None
-    return {"path": data_dir, "total": usage.total, "used": usage.used}
+    # used is all that is not available, root's reserved blocks included, as the
+    # FilesystemCritical alert counts it
+    return {"path": data_dir, "total": usage.total, "used": usage.total - usage.free}
 
 
 def _utc_now() -> str:
@@ -126,7 +129,7 @@ async def system_health():
     0.
     """
     uptime_sec, disk = await asyncio.gather(
-        asyncio.to_thread(_read_uptime), asyncio.to_thread(_read_disk))
+        asyncio.to_thread(_read_uptime), asyncio.to_thread(read_disk))
 
     reasons: List[str] = []
     unknown: List[str] = []
@@ -392,7 +395,7 @@ async def system_update():
         detail="System updates are not run from the API. OS packages, the NVIDIA driver and "
                "images are updated on the host with: bash scripts/update-system.sh "
                "[driver|images|model-add]. To update the container images of the running "
-               "services use POST /api/stack/update (Settings, Stack update).")
+               "services use POST /api/stack/update (Settings > Stack Management, Update Images).")
 
 
 def _check(name: str, status: str, detail: str) -> Dict:
@@ -430,9 +433,10 @@ async def run_diagnostics():
         if error:
             raise error
         usage = shutil.disk_usage(data_dir)
-        pct = usage.used / usage.total * 100 if usage.total else 0
+        used = usage.total - usage.free   # as in read_disk
+        pct = used / usage.total * 100 if usage.total else 0
         checks.append(_check("Storage Capacity", "pass" if pct < 90 else "fail",
-                             f"{usage.used / 1e12:.2f} TB used / {usage.total / 1e12:.2f} TB total "
+                             f"{used / 1e12:.2f} TB used / {usage.total / 1e12:.2f} TB total "
                              f"({pct:.0f}%) on {data_dir}"))
     except OSError as e:
         warn_occasionally(logger, "Diagnostics: cannot read %s: %s", data_dir, e)
@@ -469,6 +473,8 @@ def build_runbook() -> List[Dict]:
     by_name = {s["name"]: s for s in catalog}
     lm_port = (by_name.get("loadout-manager") or {}).get("port")
     api = f"http://localhost:{lm_port}" if lm_port else "http://localhost:<loadout-manager port>"
+    # A shell variable, filled in by whoever runs the line: the runbook never carries a key.
+    auth = '-H "Authorization: Bearer $LOADOUT_API_KEY"'
     profiles = runtime.load_profiles()
 
     loadout_lines = []
@@ -496,7 +502,9 @@ def build_runbook() -> List[Dict]:
         "Run the health check: bash scripts/healthcheck.sh",
         f"Open the Loadout Manager: http://{host}:{lm_port}" if lm_port
         else "Open the Loadout Manager from its published port (see Services and ports)",
-        f"Activate a loadout: curl -X POST {api}/activate/<loadout> "
+        "For the curl lines, when LOADOUT_REQUIRE_AUTH is on: run read -rs LOADOUT_API_KEY "
+        "and paste an API key of scope admin (Admin > API Keys)",
+        f"Activate a loadout: curl -X POST {api}/activate/<loadout> {auth} "
         f"(loadouts are listed below{f', e.g. {first}' if first else ''})",
         "Verify inference: curl http://localhost:<port>/v1/models for each vLLM service "
         "of the active loadout (ports are listed below)",
@@ -509,19 +517,20 @@ def build_runbook() -> List[Dict]:
         {"section": "Services and ports (from docker/compose.*.yml)",
          "steps": service_lines or [f"no compose files found in {secrets_api.COMPOSE_DIR}"]},
         {"section": "Common Tasks", "steps": [
-            "Download a model: Models page (Hugging Face) or "
+            "Download a model: Resources > Models, 'Browse Hugging Face', or "
             "huggingface-cli download <repo> --local-dir /data/models/vllm/<name>",
             "View GPU status: nvidia-smi (watch -n 1 for continuous)",
             "Check service logs: docker logs -f <container_name>, or the Logs tab here",
-            f"Switch loadout: curl -X POST {api}/activate/<loadout>",
-            "Update images: Settings, Stack update (GPU and loadout services are not "
+            f"Switch loadout: curl -X POST {api}/activate/<loadout> {auth}",
+            "Update images: Settings > Stack Management, 'Update Images' (GPU and loadout services are not "
             "recreated by it; stop the loadout and activate it again)",
         ]},
         {"section": "Maintenance", "steps": [
             "Backups: scripts/install-backup-timer.sh installs ai-workstation-backup.timer "
             "(nightly; check with: systemctl list-timers ai-workstation-backup.timer). "
             "It runs scripts/backup.sh into /data/backups: volumes, service data, Postgres "
-            "dumps and configs, not model weights. 'Run now' is on the Backups page.",
+            "dumps and configs, not model weights. To run one now: Settings > Backups, "
+            "'Run Backup Now'.",
             "Update code and compose changes: bash scripts/update.sh",
             "Update the NVIDIA driver or images, or add a model: bash scripts/update-system.sh "
             "[driver|images|model-add]",

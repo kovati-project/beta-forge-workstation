@@ -162,7 +162,7 @@ tests:
     input_series:
       - series: 'node_filesystem_size_bytes{device="/dev/nvme0n1p2", fstype="ext4", mountpoint="/"}'
         values: '1000+0x10'
-      - series: 'node_filesystem_free_bytes{device="/dev/nvme0n1p2", fstype="ext4", mountpoint="/"}'
+      - series: 'node_filesystem_avail_bytes{device="/dev/nvme0n1p2", fstype="ext4", mountpoint="/"}'
         values: '50+0x10'
     alert_rule_test:
       - eval_time: 5m
@@ -477,7 +477,7 @@ tests:
         values: '100+0x40'
       - series: 'DCGM_FI_DEV_GPU_TEMP{gpu="0"}'
         values: '70+0x40'
-      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0"}'
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0", err_code="0", err_msg="No Error"}'
         values: '0+0x40'
       - series: 'DCGM_FI_DEV_FB_FREE{gpu="0"}'
         values: '1900+0x40'
@@ -548,17 +548,33 @@ tests:
         alertname: GPUThermalThrottling
         exp_alerts: []
 
-  # A new XID code fires once and resolves after 15 minutes; a stable value
-  # (including a stale non-zero one from earlier) does not keep paging.
+  # A new XID code fires once, names the code and resolves after 15 minutes.
+  # dcgm-exporter puts the code in the err_code label as well as the value, so a
+  # new code ends one series and starts another. A stable code (also across a
+  # recreated exporter, which changes Hostname) and a reset to 0 stay quiet.
   - name: gpu_xid_error_fires_on_new_code_only
     interval: 1m
     input_series:
-      # gpu 0: 0 then Xid 79 appears at minute 10 and stays
-      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0"}'
-        values: '0x9 79+0x40'
-      # gpu 1: stale XID 43 from before the window, never changes
-      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="1"}'
-        values: '43+0x50'
+      # gpu 0: no error, then Xid 79 from minute 10
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0", err_code="0", err_msg="No Error"}'
+        values: '0x9 stale'
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0", err_code="79", err_msg="GPU has fallen off the bus"}'
+        values: '_x10 79+0x40'
+      # gpu 1: old XID 43, exporter recreated at minute 10
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="1", err_code="43", Hostname="aaa"}'
+        values: '43x9 stale'
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="1", err_code="43", Hostname="bbb"}'
+        values: '_x10 43+0x40'
+      # gpu 2: XID 31, then XID 79 from minute 10
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="2", err_code="31"}'
+        values: '31x9 stale'
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="2", err_code="79"}'
+        values: '_x10 79+0x40'
+      # gpu 3: old XID 43, back to 0 at minute 10
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="3", err_code="43"}'
+        values: '43x9 stale'
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="3", err_code="0", err_msg="No Error"}'
+        values: '_x10 0+0x40'
     alert_rule_test:
       - eval_time: 5m
         alertname: GPUXidError
@@ -570,9 +586,20 @@ tests:
               severity: warning
               component: gpu
               gpu: "0"
+              err_code: "79"
+              err_msg: "GPU has fallen off the bus"
             exp_annotations:
-              summary: "GPU 0 reported an XID error"
-              description: "GPU 0 reported a new XID error in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
+              summary: "GPU 0 reported XID error 79"
+              description: "GPU 0 reported a new XID error, code 79, in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuxiderror"
+          - exp_labels:
+              severity: warning
+              component: gpu
+              gpu: "2"
+              err_code: "79"
+            exp_annotations:
+              summary: "GPU 2 reported XID error 79"
+              description: "GPU 2 reported a new XID error, code 79, in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
               runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuxiderror"
       - eval_time: 40m
         alertname: GPUXidError
@@ -1233,20 +1260,46 @@ tests:
     input_series:
       - series: 'node_filesystem_size_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
         values: '100+0x10'
-      - series: 'node_filesystem_free_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+      - series: 'node_filesystem_avail_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
         values: '9+0x10'
       - series: 'node_filesystem_size_bytes{device="/dev/sdb1", fstype="xfs", mountpoint="/data"}'
         values: '100+0x10'
-      - series: 'node_filesystem_free_bytes{device="/dev/sdb1", fstype="xfs", mountpoint="/data"}'
+      - series: 'node_filesystem_avail_bytes{device="/dev/sdb1", fstype="xfs", mountpoint="/data"}'
         values: '11+0x10'
       - series: 'node_filesystem_size_bytes{device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
         values: '100+0x10'
-      - series: 'node_filesystem_free_bytes{device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
+      - series: 'node_filesystem_avail_bytes{device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
         values: '1+0x10'
     alert_rule_test:
       - eval_time: 1m
         alertname: FilesystemCritical
         exp_alerts: []
+      - eval_time: 2m
+        alertname: FilesystemCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              component: "system"
+              device: "/dev/sda1"
+              fstype: "ext4"
+              mountpoint: "/"
+            exp_annotations:
+              summary: "Filesystem /dev/sda1 nearly full"
+              description: "Filesystem / is 91% full"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#filesystemcritical"
+
+  # 91% full counting the blocks reserved for root (86% without them), as the
+  # Monitor storage chart shows it.
+  - name: filesystem_critical_counts_reserved_blocks
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_size_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '100+0x10'
+      - series: 'node_filesystem_free_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '14+0x10'
+      - series: 'node_filesystem_avail_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '9+0x10'
+    alert_rule_test:
       - eval_time: 2m
         alertname: FilesystemCritical
         exp_alerts:
