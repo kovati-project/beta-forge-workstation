@@ -158,16 +158,17 @@ Things that moved as a side effect:
 * **Label Studio's direct port** (`:8081`, loopback only, #68): `/health` and the `/` redirect still answer (the
   health check passes), but its pages link to `https://ai.local/label-studio/`, so use
   that URL.
-* **Dashboard links** (`ui/src/utils/serviceRegistry.js`): every app Caddy serves opens at its
-  Caddy address, not at a direct port: `https://ai.local/{grafana,prometheus,n8n,jupyter,minio,label-studio}/`
-  and `https://{webui,dify,openhands,langfuse,auth,comfyui,invokeai,kohya,unsloth}.ai.local/`.
-  The registry holds one URL per service, so there is no direct-port fallback behind the
-  buttons; the ports themselves still answer where they did (Grafana's and Label Studio's
-  pages redirect to the Caddy URL). The links need the hosts entries in "One-time host
-  steps". Of the services Caddy does not serve, Axolotl keeps `http://<host>:<port>` and
-  others (vLLM, Qdrant, ...) have no link.
-  `loadout-manager/tests/test_caddyfile_routes.py` checks every Caddy link against the
-  Caddyfile's sites and `/x/*` routes.
+* **Dashboard links** (`ui/src/utils/serviceRegistry.js`): every app with a page that Caddy
+  serves opens at its Caddy address, not at a direct port:
+  `https://ai.local/{grafana,prometheus,n8n,jupyter,minio,label-studio}/` and
+  `https://{webui,dify,openhands,langfuse,auth,comfyui,invokeai,kohya,unsloth}.ai.local/`.
+  `overseer.ai.local` is an API without a page and has no link. The registry holds one URL
+  per service, so there is no direct-port fallback behind the buttons; the ports themselves
+  still answer where they did (Grafana's and Label Studio's pages redirect to the Caddy
+  URL). The links need the hosts entries in "One-time host steps". Of the services Caddy
+  does not serve, Axolotl keeps `http://<host>:<port>` and others (vLLM, Qdrant, ...) have
+  no link. `loadout-manager/tests/test_caddyfile_routes.py` checks every Caddy link against
+  the Caddyfile's sites and `/x/*` routes.
 * **Langfuse's direct port** (`:3002`, loopback only since #474): sign-in there redirects to
   `https://langfuse.ai.local` (`NEXTAUTH_URL`). To use the port without Caddy, tunnel it
   (`ssh -L 3002:127.0.0.1:3002 <user>@<workstation>`) and set
@@ -307,8 +308,10 @@ repo. If you commit one of these changes, change that test with it.
 
 ## One-time host steps
 
-Do these in this order. The Caddyfile can be deployed first; the app hostnames
-simply do not work until steps 1 and 2.
+Do these in this order. The Caddyfile can be deployed first. The app hostnames need step 1,
+and a browser sign-in on them step 2 as well. `auth.ai.local` (Authentik itself) and the
+requests that carry their own key (Bearer on Dify's `/v1` and the overseer's `/tasks`, Basic on
+Langfuse's `/api/public`) do not need step 2.
 
 1. **DNS / hosts on every client:**
    ```text
@@ -439,8 +442,10 @@ the parts that can regress silently (prefix strip/keep versus each app's setting
 
 ## Limits
 
-* Every app on its own hostname needs the Authentik step above for a browser sign-in. Open WebUI, Dify, OpenHands and Langfuse were broken before, so
-  for them nothing that worked stopped working.
+* A browser sign-in on an app's own hostname needs the Authentik step above; `auth.ai.local`
+  and the requests that carry their own key (see "One-time host steps") do not. Open WebUI,
+  Dify, OpenHands and Langfuse were broken before, so for them nothing that worked stopped
+  working.
 * `/v1` needs the `Authorization: Bearer` header to skip forward auth (see above). A client
   that sends its key some other way (query string, custom header) is sent to the Authentik
   login. Dify does not take keys any other way.
