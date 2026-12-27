@@ -669,3 +669,85 @@ def test_channel_test_without_a_channel_is_a_409_with_the_shape(notify):
     assert r.status_code == 409
     assert _is_error_shape(r.json())
     assert "channel" in r.json()["detail"]["message"].lower()
+
+
+# ── which stored secret a masked value stands for ────────────────────────────
+
+def _with_receiver(am, **configs):
+    """The repo's alertmanager.yml plus the receiver ``phone``; returns it as GET
+    shows it."""
+    config = yaml.safe_load(am.path.read_text())
+    config["receivers"].append({"name": "phone", **configs})
+    am.path.write_text(yaml.safe_dump(config, sort_keys=False))
+    body = am.client.get("/api/operations/alert-routing").json()
+    return body["receivers"], next(r for r in body["receivers"] if r["name"] == "phone")
+
+
+def _save(am, receivers):
+    return am.client.patch("/api/operations/alert-routing", json={"receivers": receivers})
+
+
+def _phone(am):
+    return next(r for r in yaml.safe_load(am.path.read_text())["receivers"]
+                if r["name"] == "phone")
+
+
+def _hook(host, topic, token):
+    return {"url": f"https://{host}/{topic}",
+            "http_config": {"authorization": {"type": "Bearer", "credentials": token}}}
+
+
+def test_entries_that_change_places_or_address_keep_their_own_secrets(am):
+    one, two = _hook("one.example", "a", "token-a"), _hook("two.example", "b", "token-b")
+    receivers, phone = _with_receiver(am, webhook_configs=[one, two])
+    phone["webhook_configs"].reverse()
+    assert _save(am, receivers).status_code == 200
+    assert _phone(am)["webhook_configs"] == [two, one]
+
+    phone["webhook_configs"][0]["url"] = "https://two.example/moved"      # its token stays
+    assert _save(am, receivers).status_code == 200, "a new address keeps the masked token"
+    assert _phone(am)["webhook_configs"] == [_hook("two.example", "moved", "token-b"), one]
+
+
+def test_look_alikes_with_new_addresses_need_their_real_tokens(am):
+    """Both URLs are replaced and both tokens left masked: the masks look alike,
+    so their order proves nothing and a token could go to the wrong address."""
+    receivers, phone = _with_receiver(am, webhook_configs=[
+        _hook("ntfy.sh", "old-a", "token-a"), _hook("ntfy.sh", "old-b", "token-b")])
+    before = am.path.read_text()
+    for hook, topic in zip(phone["webhook_configs"], ("new-b", "new-a")):
+        hook["url"] = f"https://ntfy.sh/{topic}"
+    r = _save(am, receivers)
+    assert r.status_code == 422, r.text
+    assert am.path.read_text() == before
+
+
+@pytest.mark.parametrize("sent, status, stored", [
+    ("•••", 200, "smtp-secret"),                    # any run of the mask character
+    ("new-••••••", 422, "smtp-secret"),             # an edited mask is not the old value
+])
+def test_only_a_bare_mask_stands_for_the_stored_secret(am, sent, status, stored):
+    receivers, phone = _with_receiver(am, email_configs=[
+        {"to": "me@example.com", "auth_password": "smtp-secret"}])
+    phone["email_configs"][0]["auth_password"] = sent
+    r = _save(am, receivers)
+    assert r.status_code == status, r.text
+    assert _phone(am)["email_configs"][0]["auth_password"] == stored
+
+
+def test_more_masks_than_stored_secrets_is_422_and_nothing_is_written(am):
+    receivers, phone = _with_receiver(am, webhook_configs=[{
+        "url_file": "/run/url",
+        "http_config": {"http_headers": {"X-Key": {"secrets": ["one"]}}}}])
+    before = am.path.read_text()
+    phone["webhook_configs"][0]["http_config"]["http_headers"]["X-Key"]["secrets"] *= 2
+    r = _save(am, receivers)
+    assert r.status_code == 422, r.text
+    assert am.path.read_text() == before and am.fake.calls == []
+
+
+def test_child_routes_that_are_not_a_list_are_422(am):
+    r = am.client.patch("/api/operations/alert-routing",
+                        json={"route": {"receiver": "critical-all", "routes": 5}})
+    assert r.status_code == 422, r.text
+    assert "route.routes must be a list" in r.json()["detail"]["errors"]

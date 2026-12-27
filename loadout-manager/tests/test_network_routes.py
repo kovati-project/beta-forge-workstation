@@ -171,3 +171,24 @@ def test_garbage_from_the_admin_api_is_unavailable(dk, raw):
     assert body["routes_reason"] == ("Caddy's config has an unexpected shape; "
                                      "see the loadout-manager log")
 
+
+
+def test_a_forward_auth_check_that_is_not_authentiks_still_guards_its_routes(dk):
+    other = {**FORWARD_AUTH, "rewrite": {"method": "GET", "uri": "/api/verify"},
+             "upstreams": [{"dial": "authelia:9091"}]}
+    _fake_caddy(dk, {"srv0": {"routes": [{"handle": [other]}, {"handle": [
+        {"handler": "reverse_proxy", "upstreams": [{"dial": "n8n:5678"}]}]}]}})
+    (route,) = _net(dk)["routes"]
+    assert route["upstreams"] == ["n8n:5678"] and route["auth"] == "authelia:9091"
+
+
+def test_what_the_walk_does_not_know_is_skipped_not_an_error(dk):
+    """An upstream without an address (Caddy's dynamic upstreams), and entries
+    that are not objects."""
+    _fake_caddy(dk, {"srv0": {"routes": [{"match": [{"path": ["/x"]}], "handle": [
+        "not a handler",
+        {"handler": "reverse_proxy",
+         "upstreams": [{"max_requests": 3}, "not an upstream", {"dial": "n8n:5678"}]}]}]}})
+    body = _net(dk)
+    assert body["routes_available"] is True
+    assert [(r["path"], r["upstreams"]) for r in body["routes"]] == [("/x", ["n8n:5678"])]

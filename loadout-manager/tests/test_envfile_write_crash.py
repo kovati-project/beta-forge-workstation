@@ -458,3 +458,79 @@ def test_compose_mounts_the_directory_for_the_copies(envfile):
     assert mount["bind"] == {"create_host_path": False}     # not created by docker, as root
     assert (REPO / "docker" / envfile.PENDING_DIR / ".gitkeep").is_file()
     assert f"/{envfile.PENDING_DIR}'" in (REPO / "scripts" / "lib" / "env-file.sh").read_text()
+
+
+# ── cleaning up around a write ───────────────────────────────────────────────
+
+def test_no_copy_of_the_new_value_stays_when_the_old_content_cannot_be_set_aside(
+        envfile, tmp_path, monkeypatch):
+    """The disk fills up after the copy of the new content was made: nothing is
+    written, so nothing may offer to finish the write."""
+    path = _docker(tmp_path)
+    real, made = envfile.tempfile.mkstemp, []
+
+    def full_after_one(**kwargs):
+        if made:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        made.append(None)
+        return real(**kwargs)
+
+    monkeypatch.setattr(envfile.tempfile, "mkstemp", full_after_one)
+    with pytest.raises(OSError):
+        envfile.set_env_values(path, {"A": "fake"})
+    monkeypatch.undo()
+    assert path.read_text() == OLD and _files(path) == [".env"]
+    assert envfile.pending_copies(path) == []
+
+
+def test_a_write_is_not_reported_as_failed_because_a_copy_cannot_be_removed(
+        envfile, tmp_path, monkeypatch):
+    """docker/.env is written; a caller told otherwise would roll back what now
+    matches the file (a rotation, the database password)."""
+    path = _docker(tmp_path)
+    real = envfile.Path.unlink
+
+    def refuse(self, *args, **kwargs):
+        if ".bak-" in self.name:
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(envfile.Path, "unlink", refuse)
+    envfile.set_env_values(path, {"A": "fake"})
+    monkeypatch.undo()
+    assert path.read_text() == NEW and envfile.pending_copies(path) == []
+
+
+def test_a_rollback_goes_ahead_on_a_disk_too_full_for_a_copy(envfile, tmp_path, monkeypatch):
+    path = _docker(tmp_path, content=NEW)
+
+    def full(**kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(envfile.tempfile, "mkstemp", full)
+    assert envfile.restore(path, OLD) is True
+    assert path.read_text() == OLD
+
+
+def test_a_rollback_keeps_the_copy_of_another_unfinished_write(envfile, tmp_path):
+    """A host script's write that did not finish: the operator may still need it."""
+    path = _docker(tmp_path, content=NEW)
+    theirs = path.with_name(".env.bak-write-host")
+    theirs.write_text("A=theirs\n")
+    assert envfile.restore(path, OLD) is True
+    assert theirs.read_text() == "A=theirs\n"
+    assert [c.name for c in envfile.pending_copies(path)] == ["docker/.env.bak-write-host"]
+
+
+def test_a_copy_that_goes_away_while_it_is_looked_at_is_not_pending(
+        envfile, tmp_path, monkeypatch):
+    """A write that finishes during the check must not refuse the next action."""
+    path = _docker(tmp_path)
+    (path.parent / ".env.bak-write-running").write_text(NEW)
+
+    def its_writer_finishes(copy, _path):
+        copy.unlink()
+        return False
+
+    monkeypatch.setattr(envfile, "_same_content", its_writer_finishes)
+    assert envfile.pending_copies(path) == []
