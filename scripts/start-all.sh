@@ -39,6 +39,7 @@ source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never rec
 source "$REPO_ROOT/scripts/lib/boot-services.sh"       # caddy_disabled; update.sh mirrors this script
 source "$REPO_ROOT/scripts/lib/optional-services.sh"    # DISABLED_SERVICES (#385)
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"         # wait_seconds
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"     # docker_isolates_gateway (#68)
 
 unknown_disabled=$(unknown_disabled_services)
 [ -z "$unknown_disabled" ] || log_error "DISABLED_SERVICES names no optional service: $unknown_disabled (optional: $OPTIONAL_SERVICES)"
@@ -398,16 +399,32 @@ log_step "Starting agentic services (n8n, MCP servers)..."
 # remaining stacks are still started: n8n and the MCP servers are not a
 # prerequisite of the web UI, codegen or voice.
 agentic_services="n8n"
+# mcp-fetch and mcp-browser need Docker 28 for their network (#68). compose creates the
+# networks of all the services on one `up` before any container, so naming them to an
+# older one could keep n8n down too. Version unreadable: left out, as deploy-phase08.sh.
+mcp_docker=0 mcp_left_out=""
+if ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
+    docker_isolates_gateway || mcp_docker=$?
+fi
 for svc in mcp-filesystem mcp-fetch mcp-browser; do
     if service_disabled "$svc"; then
         log_step "  $svc is in DISABLED_SERVICES; not starting it."
+    elif [ "$mcp_docker" != 0 ] && [ "$svc" != mcp-filesystem ]; then
+        mcp_left_out="${mcp_left_out:+$mcp_left_out and }$svc"
     else
         agentic_services="$agentic_services $svc"
     fi
 done
-# The way in and out of those two (#68).
-if ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
-    agentic_services="$agentic_services mcp-egress mcp-relay"
+if [ -n "$mcp_left_out" ]; then
+    if [ "$mcp_docker" = 1 ]; then
+        log_error "Not starting $mcp_left_out: Docker 28 or newer is needed, as older ones cannot isolate their network."
+    else
+        log_error "Not starting $mcp_left_out: Docker's version, which must be 28 or newer for them, could not be read: docker version --format '{{.Server.Version}}'"
+    fi
+    log_error "  Nor mcp-egress and mcp-relay, which only serve them. Upgrade Docker, or put both in DISABLED_SERVICES (docker/.env)."
+    START_FAILED=1
+elif ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
+    agentic_services="$agentic_services mcp-egress mcp-relay"   # the way in and out of those two
 fi
 # shellcheck disable=SC2086  # one word per service
 if ! $COMPOSE -f "$BASE/compose.agentic.yml" up -d $agentic_services; then
@@ -547,6 +564,7 @@ log_step "GPU loadout: ${GPU_NOTE}"
 if [ "${START_FAILED:-0}" = "1" ]; then
     [ -n "$STORAGE_DB_DOWN" ] && log_error "  Unhealthy database(s): $STORAGE_DB_DOWN. Storage services that depend on them were not started."
     [ "${AGENTIC_FAILED:-0}" = "1" ] && log_error "  The agentic stack (n8n, MCP servers) is NOT running."
+    [ -n "$mcp_left_out" ] && log_error "  $mcp_left_out: not started, because of the Docker version."
     [ "${VOICE_FAILED:-0}" = "1" ] && log_error "  The voice services (Piper text-to-speech) are NOT fully running."
     [ "$DIFY_FAILED" = "1" ] && log_error "  Dify is NOT fully running."
     log_error "Startup finished with errors (see above)."

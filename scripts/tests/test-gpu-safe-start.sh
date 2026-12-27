@@ -116,6 +116,7 @@ mkdir -p "$STUB"
 #                           what it waits on goes to $WORK/hang.pid
 #   STUB_FULL_ON_UP=path    an `up` turns that path into /dev/full (disk full from
 #                           then on for whatever is written there)
+#   STUB_DOCKER_VERSION=v   what `docker version` answers (default 29.1.3)
 #   STUB_LOGIN_FAIL=1       `docker login` fails (expired PAT, ghcr down; #405)
 #   STUB_LOGIN_KILL=1       `docker login` kills the script that ran it (SIGKILL:
 #                           a run cut short, as by a power loss or Ctrl-C; #405)
@@ -128,6 +129,8 @@ echo "docker $*" >> "$STUB_DOCKER_LOG"
 [ -z "${STUB_LOCK_PROBE:-}" ] || ! ls -l /proc/$$/fd 2>/dev/null | grep -q '\.running\.lock' || echo "$0 $1" >> "$STUB_LOCK_PROBE"
 case "$1" in
   info) exit 0 ;;
+  # STUB_DOCKER_VERSION: the server's version (set but empty: it cannot be read)
+  version) echo "${STUB_DOCKER_VERSION-29.1.3}" ;;
   login)
     [ -n "${STUB_LOGIN_KILL:-}" ] && kill -9 "$PPID"
     [ -n "${STUB_LOGIN_FAIL:-}" ] && { echo "stub: login failed: unauthorized" >&2; exit 1; }
@@ -1945,6 +1948,40 @@ check "agentic up fails: voice was still started"          up_names '^compose.vo
 check "agentic up fails: the run still completed"          out_has 'Startup Complete'
 run start-all.sh STUB_STATUS_JSON="$NONE"
 check "agentic up works: exits 0"                          rc_is 0
+
+# Docker below 28 refuses mcp-isolated (or ignores its setting), and compose creates the
+# networks of every named service first: naming mcp-fetch or mcp-browser loses n8n too.
+echo "start-all.sh with a Docker older than 28"
+agentic_up() { grep -qxF "compose|compose.agentic.yml|up|-d $1" "$STUB_COMPOSE_LOG"; }
+seed_env
+for version in 27.5.1 26.1.4; do
+    run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION="$version"
+    check "Docker $version: only what needs no isolated network" agentic_up 'n8n mcp-filesystem'
+    check "Docker $version: names what is left out and why"    err_has 'Not starting mcp-fetch and mcp-browser: Docker 28 or newer is needed'
+    check "Docker $version: names the relay and proxy too"     err_has 'Nor mcp-egress and mcp-relay.*DISABLED_SERVICES'
+    check "Docker $version: named again in the summary"        err_has 'mcp-fetch and mcp-browser: not started, because of the Docker version'
+    check "Docker $version: exits non-zero"                    rc_nonzero
+    check "Docker $version: does not say the stack is down"    bash -c '! grep -q "agentic stack .* is NOT running" "$0"' "$WORK/err"
+    check "Docker $version: the rest is still started"         bash -c 'up_names "^compose.voice.yml\|.*piper" && up_names "^compose.webui.yml\|"'
+done
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION=
+check "version unreadable: they are left out"              agentic_up 'n8n mcp-filesystem'
+check "version unreadable: says so"                        err_has 'could not be read'
+check "version unreadable: exits non-zero"                 rc_nonzero
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION=28.0.0
+check "Docker 28: all of them, as before"                  agentic_up 'n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay'
+check "Docker 28: exits 0"                                 rc_is 0
+echo "DISABLED_SERVICES=mcp-browser" >> "$REPO/docker/.env"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION=27.5.1
+check "Docker 27, browser off: only mcp-fetch is named"    err_has 'Not starting mcp-fetch: Docker 28'
+check "Docker 27, browser off: its relay is not started"   agentic_up 'n8n mcp-filesystem'
+seed_env
+echo "DISABLED_SERVICES=mcp-fetch,mcp-browser" >> "$REPO/docker/.env"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_DOCKER_VERSION=27.5.1
+check "Docker 27, both off: exits 0"                       rc_is 0
+check "Docker 27, both off: the version is not asked for"  bash -c '! grep -q "^docker version" "$STUB_DOCKER_LOG"'
+check "Docker 27, both off: nothing is said about it"      bash -c '! grep -q "Docker 28" "$0"' "$WORK/err"
+seed_env
 
 echo "start-all.sh voice failure"
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.voice.yml"
