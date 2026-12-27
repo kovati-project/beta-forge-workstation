@@ -184,7 +184,7 @@ services:
       - -c
       - |
         if [ -z "$$LABEL_STUDIO_PASSWORD" ]; then
-          echo "label-studio: LABEL_STUDIO_PASSWORD is empty in docker/.env, refusing to start (run: bash scripts/init-secrets.sh)" >&2
+          echo "label-studio: LABEL_STUDIO_PASSWORD is empty in docker/.env, refusing to start. Set it there (for example: openssl rand -hex 16), then recreate the container; a full re-run of init-secrets.sh would replace every secret." >&2
           exit 1
         fi
         exec label-studio

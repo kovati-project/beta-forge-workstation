@@ -15,6 +15,7 @@ from typing import Dict, FrozenSet, Iterable, List, Optional
 
 from fastapi import HTTPException
 
+from .compose_deps import MCP_GATEWAY
 from .envfile import shell_value
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,8 @@ logger = logging.getLogger(__name__)
 # docker/.env cannot be read.
 OPTIONAL_SERVICES = frozenset({"langfuse", "label-studio", "mcp-filesystem", "mcp-fetch",
                                "mcp-browser", "openhands"})
+# What MCP_GATEWAY is there for: with both opted out the host scripts leave it out too.
+_BEHIND_MCP_GATEWAY = frozenset({"mcp-fetch", "mcp-browser"})
 
 
 def disabled_services(env_file: Path) -> FrozenSet[str]:
@@ -41,6 +44,9 @@ def disabled_services(env_file: Path) -> FrozenSet[str]:
 def opt_out_reason(service: str, disabled: FrozenSet[str]) -> Optional[str]:
     """Why the compose service ``service`` must not be started, or None."""
     if service not in disabled:
+        if service in MCP_GATEWAY and _BEHIND_MCP_GATEWAY <= disabled:
+            return (f"{service} only serves mcp-browser and mcp-fetch, and both are listed in "
+                    "DISABLED_SERVICES in docker/.env, so this host does not start it")
         return None
     return f"{service} is listed in DISABLED_SERVICES in docker/.env, so this host does not start it"
 

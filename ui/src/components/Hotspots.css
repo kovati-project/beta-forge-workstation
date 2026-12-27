@@ -121,11 +121,10 @@
   font-size: var(--fs-xs);
 }
 
+/* Wrapped, not cut off: the rest of a long name was only in a tooltip. */
 .hs-container-name {
   color: var(--text2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .hs-container-mem {
