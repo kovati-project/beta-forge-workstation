@@ -420,6 +420,13 @@ for p in 9091:'Prometheus not responding' 3001:'Grafana not responding' \
 done
 run 10 STUB_DOWN=9091
 check "Prometheus down: the summary still prints"         says 'issue(s)'
+check "...after the alert rules, which curl cannot read"  says '⊘ No alert rules loaded'
+run 10 PHASE10_TIMEOUT=soon
+check "a timeout that is a word: warned about"            says 'PHASE10_TIMEOUT is not a whole number of seconds; using 120'
+check "a timeout that is a word: the checks still run"    says 'Phase 10 READY'
+# more than a pipe holds: `config --services | grep -q` would fail under pipefail
+run 10 STUB_SERVICES="prometheus grafana dcgm-exporter node-exporter cadvisor $(seq -s ' ' 1 20000)"
+check "a long service list: every service is found"       says 'Automated checks: 16 passed, 0 failed'
 run 10 STUB_DOWN=8989 PHASE10_TIMEOUT=20
 check "cAdvisor down: a warning only"                     says '⊘ cAdvisor not responding on :8989 after 20s'
 check "cAdvisor down: exits 0"                            rc_is 0

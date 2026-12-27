@@ -248,7 +248,6 @@ deploy-phase13.sh
 healthcheck.sh
 security-hardening-audit.sh
 start-all.sh
-validate-phase10.sh
 validate-phase11.sh
 validate-phase13.sh
 '
