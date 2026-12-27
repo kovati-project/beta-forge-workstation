@@ -27,12 +27,14 @@ export function Topbar({ menuOpen = false, onMenuClick, menuButtonRef, menuContr
     return () => clearInterval(interval);
   }, []);
 
-  // Running, failed and the rest. A service in error is not "idle" (#288); one the
-  // host opted out of (DISABLED_SERVICES) is idle, whatever its container's state.
+  // Running, failed, degraded and the rest. A service in error or degraded is not "idle"
+  // (#288); one the host opted out of (DISABLED_SERVICES) is not in error, whatever its
+  // container's state.
   const services = Object.values(state.services || {});
   const runningCount = services.filter(s => s.status === 'running').length;
   const errorCount = services.filter(s => isErrorStatus(s.status) && !isOptedOut(s)).length;
-  const idleCount = services.length - runningCount - errorCount;
+  const degradedCount = services.filter(s => s.status === 'degraded').length;
+  const idleCount = services.length - runningCount - errorCount - degradedCount;
 
   return (
     <div className="topbar">
@@ -66,6 +68,9 @@ export function Topbar({ menuOpen = false, onMenuClick, menuButtonRef, menuContr
         )}
         {errorCount > 0 && (
           <Tag variant="red">{errorCount} error{errorCount === 1 ? '' : 's'}</Tag>
+        )}
+        {degradedCount > 0 && (
+          <Tag variant="amber">{degradedCount} degraded</Tag>
         )}
         {idleCount > 0 && (
           <Tag variant="amber">{idleCount} idle</Tag>
