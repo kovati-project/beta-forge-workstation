@@ -1646,6 +1646,18 @@ def test_far_smaller_weights_do_not_replace_a_lone_partial_one(dl, monkeypatch):
     assert (dl.vllm / "qwen3" / "model.safetensors.incomplete").stat().st_size == 256
 
 
+def test_far_smaller_weights_do_not_replace_a_finished_one(dl, monkeypatch):
+    model = _cancelled_v1(dl, monkeypatch)
+    for partial in model.glob("*.incomplete"):
+        partial.unlink()
+    finished = _snapshot(model)
+    assert any(name.endswith(".safetensors") for name in finished), finished
+    _publish(dl, monkeypatch, {"config.json": CONFIG, "new.safetensors": b"xy"})
+    _start(dl)()
+    assert "less than half the size" in (_status(dl).get("error") or ""), _status(dl)
+    assert _snapshot(model) == finished
+
+
 def test_a_far_smaller_model_replacing_a_finished_one_can_be_resumed(dl, monkeypatch):
     """The old weights are not on record: no download would remove them."""
     model = _model(dl)
