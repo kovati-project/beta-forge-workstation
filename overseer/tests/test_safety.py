@@ -2,6 +2,7 @@
 lost, and a failed cleanup neither lets two agents share /workspace nor blocks unseen."""
 
 import asyncio
+import logging
 import threading
 import time
 
@@ -9,7 +10,7 @@ import httpx
 import pytest
 
 from overseer.config import Config
-from overseer.digest import redact, render, scan
+from overseer.digest import mask_private_keys, redact, render, scan
 from overseer.runner import SWAP_KEY, StaleDecision
 from overseer.supervisor import render_review
 
@@ -35,6 +36,24 @@ async def end(ov, tid):
 
 
 # ── an old run that cannot be stopped ───────────────────────────────────────
+
+async def test_the_id_of_a_conversation_that_cannot_be_stopped_is_logged_not_shown(harness, caplog):
+    ov, oh, _, _ = harness([])
+    failures = [httpx.ConnectError("refused")]  # its message does not name the conversation
+    seen = []
+
+    async def stop(cid):
+        if failures:
+            seen.append(str(ov.problems()))
+            raise failures.pop(0)
+
+    oh.stop = stop
+    ov.remember_unstopped("conv-stuck")
+    ov.stop_leftovers_later()
+    await asyncio.wait_for(ov._cleanup, timeout=5)
+    assert seen and "could not be stopped" in seen[0] and "conv-stuck" not in seen[0] and not ov.problems()
+    assert any("still running (conv-stuck)" in r.getMessage() for r in caplog.records)
+
 
 async def test_the_next_task_waits_until_the_old_conversation_is_stopped(harness):
     ov, oh, _, _ = harness([decision("done"), decision("done")], scripts=[[WORK, FINISH], [WORK, FINISH]])
@@ -276,6 +295,111 @@ async def test_what_bedrock_and_reviewers_get_is_redacted(harness):
     tid = ov.submit(TASK)
     assert FAKE not in str(await due_digest(ov, tid))
     await end(ov, tid)
+
+
+@pytest.mark.parametrize("text", [
+    f'curl -d "{{\\"password\\": \\"{FAKE}\\"}}" https://host/x',
+    f"curl -d '{{\\'api_key\\': \\'{FAKE}\\'}}' https://host/x",
+    f'"{{\\\\\\"token\\\\\\": \\\\\\"{FAKE}\\\\\\"}}"', f'\\"password\\": \\"{FAKE}',
+    f"curl -u me:{FAKE} https://host/x", f'curl --user "me:{FAKE}" https://host/x',
+    f"curl --proxy-user=me:{FAKE} https://host/x", f"curl -sSu me:{FAKE} x", f"curl -ume:{FAKE} x",
+    f'curl -u "Jo Doe:two words {FAKE}" x', f"curl 'http://h/?a=1&b=2;c' -u me:{FAKE}",
+    f"curl https://host/x \\\n  -u me:{FAKE}", f"+curl -sS \\\r\n+  -u me:{FAKE}", f'curl -u \\"me:{FAKE}\\" x',
+    f"mysql -h db -u root -p{FAKE} app", f"mysqldump -p'{FAKE}' app", f'mariadb-admin -p"{FAKE}" ping',
+    f"-mysql -p{FAKE}", f"sshpass -p {FAKE} ssh host", f"sshpass -p'{FAKE}' scp a b",
+    f"sshpass -v -P 'word:' -p {FAKE} ssh host", f"PASS={FAKE} ./run.sh", f'{{"pass": "{FAKE}"}}',
+    f"-PASS={FAKE}", f"+pass = '{FAKE}'", f"DB_PASSWORD=ab,{FAKE}", f"token=a,,b,{FAKE}",
+    f"postgres://me:p@{FAKE}@host/db", f"amqp://me:a@b@{FAKE}@host"])
+async def test_more_forms_of_credentials_are_redacted(text):
+    out = redact(text)
+    assert "Zx9Zx9" not in out and "[redacted]" in out
+
+
+@pytest.mark.parametrize("text", [
+    "docker run -u 1000:1000 img", "docker run --user root:root img", "git push -u origin main",
+    "curl -s x | docker exec -u root:root c sh", "curl -s x && docker run --user a:b img",
+    "curl -s x\ndocker run -u root:root img", "curl x; docker run -u 1000:1000 img",
+    "curl --user-agent Mozilla:5.0 https://host/x", "curl -u me https://host/x", "python -u main.py",
+    "mysql -h db -P3306 -p app", "find /var/lib/mysql -type f -print", "find . -name mysql -print0",
+    "docker run --name mysql -p3306:3306 mysql:8", "docker run --name mariadb -p127.0.0.1:3306:3306 x",
+    "cd /var/lib/mysql && mkdir -pv x", "apt-get install mysql-client; ps -p1",
+    "ssh -p 2222 host", "sshpass -e ssh -p 2222 host", "12 pass: 3 fail: 0", "12 pass, 3 fail", "bypass=1",
+    "PASS=12 FAIL=3", "PASS=$((PASS+1))", "pass = 0", '{"pass": 12, "fail": 3}', '{"pass": true}',
+    "PASS=\nFAIL=none", "PASS: tests/test_x.sh", "http://localhost:3000/a?mail=b@c.d",
+    "https://u@host.example/p?x=a@b", "http://host.example/?next=a@b"])
+async def test_similar_ordinary_text_is_kept(text):
+    assert redact(text) == text
+
+
+async def test_a_port_given_to_the_ssh_that_sshpass_runs_is_kept():
+    assert redact(f"sshpass -p {FAKE} ssh -p 2222 host") == "sshpass -p [redacted] ssh -p 2222 host"
+
+
+def _key(body: str) -> str:
+    lines = [f"{body}{i:02}" for i in range(6)]
+    return "\n".join(["-----BEGIN PRIVATE KEY-----", *lines, "-----END PRIVATE KEY-----", ""])
+
+
+async def test_keys_are_masked_line_for_line_and_a_changed_one_shows():
+    old, new = "a\n" + _key(FAKE) + "b\n", "a\n" + _key(FAKE) + "c\n"
+    masked_old, masked_new = mask_private_keys(old, new)
+    assert "Zx9" not in masked_old + masked_new and masked_old.count("\n") == old.count("\n")
+    assert masked_old.replace("b\n", "c\n") == masked_new  # the same key is no difference
+    changed = mask_private_keys(old, "a\n" + _key("Qw8" * 8) + "b\n")
+    assert "Qw8" not in changed[1] and changed[0] != changed[1]
+    cut = "-----BEGIN PRIVATE KEY-----\n" + FAKE
+    assert mask_private_keys(cut, cut) == (cut, cut)  # redact() takes it from here
+
+
+async def test_digests_and_the_report_are_redacted(harness):
+    ov, oh, _, _ = harness(None, scripts=[[WORK + [state(4, "awaiting_user_input")]]])
+    diffs = {
+        f"token={FAKE}.env": ("", f"print('kept-1')\nAPI_KEY={FAKE}\n"),
+        # the change is next to the key: the hunk shows its last lines without the BEGIN line
+        "conf.yml": (_key(FAKE) + "port: 1\n", _key(FAKE) + "port: 2\n"),
+        "cut.pem": ("", f"-----BEGIN PRIVATE KEY-----\n{FAKE}\n"),
+        "last.py": ("", "print('kept-2')\n"),
+    }
+
+    async def changes(cid):
+        return [{"status": "A", "path": p} for p in diffs]
+
+    async def diff(cid, path):
+        return dict(zip(("original", "modified"), diffs[path]))
+
+    oh.git_changes, oh.git_diff = changes, diff
+    tid = ov.submit(f"{TASK} Use password={FAKE}")
+    ov.store.update(tid, notes=f"password: {FAKE}")
+    digest = await due_digest(ov, tid)
+    assert "Zx9Zx9" not in str(digest) and TASK in digest["task"]
+    assert "A token=[redacted]" in digest["changed_files"]
+    await ov.decide(tid, "done", f"password={FAKE}", notes=f"token={FAKE}", cursor=digest["cursor"])
+    await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
+    report = ov.store.task(tid)["report"]
+    assert "Zx9Zx9" not in report and "port: 2" in report
+    assert "kept-1" in report and "kept-2" in report and "## last.py" in report
+    ended = await ov.digest(tid)
+    assert "Zx9Zx9" not in str(ended) and ended["status"] == "done" and TASK in ended["task"]
+
+
+async def test_the_log_of_an_ended_task_is_redacted_and_one_line(harness, caplog):
+    caplog.set_level(logging.INFO, logger="overseer")
+    ov, *_ = harness([decision("done")], scripts=[[WORK + FINISH]])
+    ov.supervisor.decisions[0].reason = f"password={FAKE}\nstill running (forged)"
+    await run_task(ov)
+    line = next(r.getMessage() for r in caplog.records if " ended: " in r.getMessage())
+    assert "Zx9Zx9" not in line and "\n" not in line and "[redacted]" in line
+
+
+async def test_a_failed_review_is_redacted_before_it_is_cut(harness, caplog):
+    # the @ that makes this a URL password lies behind the cut at 500 characters
+    error = RuntimeError("x" * 470 + f" postgres://me:{FAKE}{FAKE}@host\nstill running (forged)")
+    ov, *_ = harness([error, decision("done")], scripts=[[WORK + FINISH]])
+    tid, _ = await run_task(ov)
+    failed = next(d for d in ov.store.decisions(tid) if d["action"] == "review_failed")
+    assert "Zx9" not in failed["reason"] and len(failed["reason"]) <= 500
+    line = next(r.getMessage() for r in caplog.records if "review failed" in r.getMessage())
+    assert "Zx9" not in line and "\n" not in line
 
 
 @pytest.mark.parametrize("command,risky", [

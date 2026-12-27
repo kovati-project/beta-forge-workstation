@@ -168,7 +168,9 @@ merge or open PRs.
 
 The agent works in `/data/openhands/workspace` on the host (`/workspace` in
 the sandbox), shared by every conversation. Put the project there before
-submitting, and review the report's diffs before copying anything back.
+submitting, and review the report's diffs before copying anything back. A diff
+can show `[redacted]` where the file holds something else, so copy the files
+themselves, not the diff text.
 
 HTTP API (all but `/health` need `Authorization: Bearer <token>`):
 
@@ -194,9 +196,14 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
 - The database holds task texts, notes, decisions and reports with their diffs.
   It is created readable by the overseer's user (uid 10001) only, and
   `backup.sh` does not copy it.
-- A report (changed files and diffs, shown by `show` and `GET /tasks/{id}`) holds
-  file contents as they are: credentials in its diffs are not redacted. With
-  Claude Code as the reviewer, what it reads of a report goes to Anthropic.
+- Digests, reports and what `GET /tasks` and `GET /tasks/{id}` answer have values
+  that look like credentials replaced by `[redacted]`, diffs included, so a
+  harmless line such as `token = get_token()` can lose its value there too. The
+  files in `/workspace` are not changed, and the database keeps task texts, notes
+  and decisions as they were written. This is best effort: it knows common
+  shapes, not every secret, so keep real ones out of `/workspace` and out of task
+  texts. With Claude Code as the reviewer, what it reads (files it opens in the
+  workspace are not redacted) goes to Anthropic.
 - If OpenHands stops answering, the overseer backs off and retries; a task
   fails after 5 failed polls in a row.
 - If OpenHands is unavailable when a task's conversation starts (no
@@ -209,6 +216,13 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   settings cannot be restored after an escalation, the overseer keeps retrying. No new
   conversation starts meanwhile: a waiting task retries as above and then fails with
   the reason. `/health` lists it under `problems`, and `healthcheck.sh` warns.
+- If a conversation stays unstoppable, delete it. `/health` needs no token, so it
+  does not name the conversation; the log does:
+  `docker logs openhands-overseer 2>&1 | grep 'ended task still running' | tail -1`.
+  Find the conversation with that ID in the OpenHands UI, save what you need from
+  it, and delete it there. The overseer tries again within 5
+  minutes and drops it once OpenHands accepts the stop or answers that there is
+  no such conversation. Files in `/workspace` stay.
 - Logs: `docker logs -f openhands-overseer`.
 
 ## Bedrock mode
@@ -256,9 +270,10 @@ alongside the supervisor's.
   (up to about 700 characters each) and the agent's messages, capped at
   24,000 characters per review.
 - **Secrets in that text:** the overseer replaces values that look like credentials
-  (`NAME_KEY=...`, bearer tokens, private keys, passwords in URLs, common token
-  formats) before sending. This is best effort. It cannot recognise every secret, so
-  keep real ones out of `/workspace`.
+  (`NAME_KEY=...`, the same in JSON, bearer tokens, private keys, passwords in URLs,
+  passwords given to `curl`, `mysql`, `mariadb` and `sshpass`, common token formats)
+  before sending. This is best effort. It cannot recognise every secret, so keep
+  real ones out of `/workspace`.
 - **An escalated run** sends its entire working context to Bedrock, the way
   any OpenHands conversation sends everything to its model. Nothing is redacted there.
 - Non-escalated runs still do their work on the local model.

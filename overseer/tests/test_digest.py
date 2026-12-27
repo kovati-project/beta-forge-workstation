@@ -135,6 +135,14 @@ LONG_TEXT = [
     ("", "sk-"), ("", "ghp_"), ("", "a"), ("", "-"), ("", " "), ("", "\n"),
     ("", "_key"), ("", "key_"), ("", 'x_key="'), ("", "x_key='"), ("", " --a_key "), (" --", "a_key"),
     ("password", " "), ("password=", '"'),
+    ("x://a:", "b@"), ("", "x://a:b@"), ("x://a:", "b" * 199 + "@"), ("x://a:b", "@c"),
+    ("", 'password\\": \\"'), ("", "password=\\'"), ("password=", "a,"), ("password=", ",,"),
+    ("", "pass="), ("pass=", "a,"), ("", "-pass"), ("", "pass=1 "),
+    ("", "curl -u "), ("curl", " -u a:"), ("curl", ' -u "a:'), ("curl -u ", "1"), ("curl", " -sSu"),
+    ("curl", " --user "), ("", "curl && "), ("curl", "\\\n"), ("curl", "\n"),
+    ("", "mysql "), ("mysql", " -p"), ("mysql", ' -p"'), ("", "mysql\n"),
+    ("", "sshpass "), ("sshpass", " -v"), ("", "sshpass -p "), ("sshpass -P ", " "), ("sshpass", " -P a"),
+    ("", "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n"),
 ]
 
 

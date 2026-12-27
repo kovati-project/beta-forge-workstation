@@ -138,10 +138,23 @@ def risk_labels(cmd: str) -> list[str]:
 # effort: it knows common shapes, not every secret. These also run on whole outputs, so
 # each has to stay linear: lengths are bounded, or a match starts only once per stretch.
 _SECRET_NAME = r"[\w.-]{0,64}?(?:secret|passwd|password|passphrase|token|credential|api[_-]?key|access[_-]?key|private[_-]?key|encryption[_-]?key|_key|_pass|_pwd|_salt)[\w.-]{0,64}"
+# What follows a name: its closing quote, perhaps escaped (JSON inside a string), then : or =
+_KEY_END = r"(?:\\{0,3}[\"'])?\s{0,3}[:=]\s{0,3}"
+# A value: quoted, in escaped quotes, or bare. A comma belongs to a bare value unless a
+# space or a quote follows it.
+_VALUE = (r"(?:\"[^\"\n]+\"|'[^'\n]+'|\\{1,3}\"[^\"\n]+|\\{1,3}'[^'\n]+"
+          r"|(?:[^\s\"',;&]++|,(?=[^\s\"']))++)")
+# A password given to an option of a command
+_ARGUMENT = r"(?:\"[^\"\n]++\"|'[^'\n]++'|\\{1,3}+[\"'][^\"'\n]++|[^\s\"']++)"
+# Group 1 is the END line; a block that is cut off has none and runs to the end of the text.
+_PRIVATE_KEY = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:(-----END [A-Z ]*PRIVATE KEY-----)|\Z)", re.S)
 _REDACT = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),
-     "[redacted private key]"),
-    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,30}://[^\s:/@]{0,200}:)[^\s@/]{1,500}(?=@)", re.I), r"\1[redacted]"),
+    (_PRIVATE_KEY, "[redacted private key]"),
+    # The password in a URL, up to the last @ before the host. A part after an @ is taken
+    # for more of it only if it cannot be the start of a query.
+    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,30}://[^\s:/@]{0,200}:)[^\s@/]{1,500}+"
+                r"(?:@[^\s@/?#\"'<>`]{0,200}+(?=@)){0,8}(?=@)", re.I), r"\1[redacted]"),
     (re.compile(r"\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1[redacted]"),
     # A JSON web token. Tried only at the start of a stretch of [\w-] that has a long
     # enough second part behind it, then at the eyJ within; what precedes eyJ is kept.
@@ -150,17 +163,69 @@ _REDACT = [
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|A[KS]IA[A-Z0-9]{16}"
                 r"|sk-[\w-]{16,}|hf_[A-Za-z0-9]{20,}|xox[a-z]-[\w-]{10,}|AIza[\w-]{30,})"), "[redacted]"),
     # NAME=value, NAME: value, "name": "value", --name value
-    (re.compile(rf"(?<![\w.-])({_SECRET_NAME}[\"']?\s{{0,3}}[:=]\s{{0,3}})(\"[^\"\n]+\"|'[^'\n]+'|[^\s\"',;&]+)", re.I),
+    (re.compile(rf"(?<![\w.-])({_SECRET_NAME}{_KEY_END}){_VALUE}", re.I), r"\1[redacted]"),
+    # "pass" alone is also a word of test output ("12 pass: 3 fail"), so only PASS=value and
+    # "pass": value, not a counter or a flag, and on one line: an empty PASS= is common in
+    # scripts. The - is a removed line of a diff.
+    (re.compile(r"(?<![\w.-])(-?+pass(?:[ \t]{0,3}=[ \t]{0,3}|\\{0,3}[\"'][ \t]{0,3}[:=][ \t]{0,3}))"
+                r"(?!(?:\d{1,4}+|true|false|none|null)(?![^\s\"',;&)}\]])|\$\(\()" + _VALUE, re.I),
      r"\1[redacted]"),
+    # sshpass -p: only sshpass's own -p, not the port of the ssh it runs
+    (re.compile(r"(\bsshpass\s{1,3}+(?:(?:-[vh]|-P\s{0,3}+(?:\"[^\"\n]{0,100}+\"|'[^'\n]{0,100}+'"
+                r"|[^\s\"']{1,100}+))\s{1,3}+){0,3}-p\s{0,3}+)" + _ARGUMENT), r"\1[redacted]"),
     (re.compile(rf"(\s--?{_SECRET_NAME}\s+)([^\s-]\S*)", re.I), r"\1[redacted]"),
 ]
+
+# curl -u and mysql -p. Other programs have these options too (docker -u, ssh -p), so they
+# count only after the program's name, within one piece of the text: up to the end of a line
+# (one continued with \ goes on), or a |, || or && between spaces.
+_PIECE_END = re.compile(r"((?<!\\)(?<!\\\r)\n| (?:\|\|?+|&&) )")
+_OPTIONS = [
+    # -u user:password, also -sSu and --proxy-user; two numbers are docker's uid:gid
+    (re.compile(r"\bcurl\b"),
+     re.compile(r"(\s(?:-[sSfkLvIin#]{0,8}+u(?:=|\s{0,3}+)|--(?:proxy-)?+user(?:=|\s{1,3}+))"
+                r"(?![\"']?+\d{1,10}+:\d{1,10}+(?![^\s\"']))"
+                r"(?:\\{0,3}+(?P<quote>[\"'])[^:\"'/\n]{1,200}+:|[^\s:\"'/]{1,200}+:))"
+                r"(?(quote)(?:(?!(?P=quote))[^\n])++|" + _ARGUMENT + ")")),
+    # -ppassword, without a space; not a port mapping of a container named mysql, nor
+    # find's -print and its like
+    (re.compile(r"(?<![\w.])(?:mysql(?:dump|admin|import|show|check|slap|binlog|pump|_upgrade)?+"
+                r"|mariadb(?:-(?:dump|admin|import|show|check|slap|binlog|backup))?+|mariabackup)(?![\w.-])"),
+     re.compile(r"(\s-p)(?!\d{1,5}+:\d|\d{1,3}+\.\d|(?:rint[0f]?+|rune|erm|ath)(?![^\s\"']))" + _ARGUMENT)),
+]
+
+
+def _redact_options(text: str) -> str:
+    if not any(program.search(text) for program, _ in _OPTIONS):
+        return text
+    pieces = _PIECE_END.split(text)  # what ends a piece is at the odd places
+    for i in range(0, len(pieces), 2):
+        for program, option in _OPTIONS:
+            if found := program.search(pieces[i]):
+                pieces[i] = pieces[i][:found.end()] + option.sub(r"\1[redacted]", pieces[i][found.end():])
+    return "".join(pieces)
 
 
 def redact(text) -> str:
     text = "" if text is None else str(text)
     for rx, to in _REDACT:
         text = rx.sub(to, text)
-    return text
+    return _redact_options(text)
+
+
+def mask_private_keys(original: str, modified: str) -> tuple[str, str]:
+    """Both sides of a diff with their private keys masked, line for line. Before diffing,
+    because a hunk can show lines of a key without the BEGIN line redact() knows it by. A
+    key that differs still shows as a change. One that is cut off is left to redact()."""
+    known = {m[0] for m in _PRIVATE_KEY.finditer(original)}
+
+    def mask(m: re.Match) -> str:
+        if not m[1]:
+            return m[0]
+        mark = "[redacted private key]" if m[0] in known else "[redacted private key, changed]"
+        return "".join(mark + line[len(line.rstrip("\r\n")):] for line in m[0].splitlines(keepends=True))
+
+    return _PRIVATE_KEY.sub(mask, original), _PRIVATE_KEY.sub(mask, modified)
 
 
 # What starts every further line of a clipped text, so that nothing the agent or a tool

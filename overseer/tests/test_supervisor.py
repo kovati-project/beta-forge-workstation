@@ -89,3 +89,14 @@ def test_the_whole_review_text_is_redacted():
                      changed_files=[f"A notes-token={fake}b"], risky=[f"#1 x: tool --token {fake}c"])
     text = render_review(review)
     assert "Zx9" not in text and text.count("[redacted]") == 4
+
+
+@pytest.mark.parametrize("text", [
+    "x" * 270 + " postgres://me:" + "Zx9" * 20 + "@host",        # not JSON
+    '{"action": "done", "note": "' + "x" * 240 + " postgres://me:" + "Zx9" * 20 + '@host"}',  # wrong fields
+])
+def test_an_unreadable_decision_is_redacted_before_it_is_cut(text):
+    sup, _ = supervisor_with(response(text))
+    with pytest.raises(SupervisorError) as error:
+        sup.review(REVIEW, BetaFallbackState())
+    assert "Zx9" not in str(error.value)

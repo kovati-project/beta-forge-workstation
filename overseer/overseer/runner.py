@@ -14,7 +14,8 @@ import httpx
 from anthropic import BetaFallbackState
 
 from .config import Config
-from .digest import IDLE_STATES, Signals, one_line, redact, render, scan, visible
+from .digest import (IDLE_STATES, Signals, mask_private_keys, one_line, redact, render, scan,
+                     visible)
 from .store import Store
 from .supervisor import Decision, ReviewInput
 
@@ -222,7 +223,8 @@ class Overseer:
                     await self.stop_leftovers()
                 return
             except Exception as e:  # noqa: BLE001
-                log.error("a conversation of an ended task is still running; next attempt in %ss: %r", delay, e)
+                log.error("conversation of an ended task still running (%s); next attempt in %ss: %r",
+                          ", ".join(self.store.get_meta(UNSTOPPED_KEY) or []), delay, e)
             await self.sleep(delay)
             delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
 
@@ -260,8 +262,8 @@ class Overseer:
             except asyncio.TimeoutError:
                 pass
         if not run or run.ended:
-            return {"id": tid, "status": t["status"], "task": t["task"], "review_due": False,
-                    "due_reasons": [], "outcome": t["outcome"], "notes": t["notes"]}
+            return {"id": tid, "status": t["status"], "task": redact(t["task"]), "review_due": False,
+                    "due_reasons": [], "outcome": t["outcome"] and redact(t["outcome"]), "notes": redact(t["notes"])}
         return await run.digest()
 
     async def shutdown(self) -> None:
@@ -433,7 +435,7 @@ class TaskRun:
         self.store.update(self.tid, status=status, outcome=reason, report=report)
         self.ended = True
         self.due_event.set()  # wake anyone waiting on a digest
-        log.info("task %s ended: %s (%s)", self.tid, status, reason)
+        log.info("task %s ended: %s (%s)", self.tid, status, one_line(redact(reason)))
 
     # ── the loop ─────────────────────────────────────────────────────────────
 
@@ -554,8 +556,8 @@ class TaskRun:
             result = await self._review(review)
         except Exception as e:  # noqa: BLE001 - SupervisorError, API, auth and network errors alike
             self.failures += 1
-            self.store.add_decision(self.tid, cid, "error", "review_failed", reason=str(e)[:500])
-            log.warning("task %s review failed (%d): %s", self.tid, self.failures, e)
+            self.store.add_decision(self.tid, cid, "error", "review_failed", reason=redact(e)[:500])
+            log.warning("task %s review failed (%d): %s", self.tid, self.failures, one_line(redact(e)))
             if self.failures >= MAX_SUPERVISOR_FAILURES:
                 await self._end("failed", f"supervisor unavailable: {e}", "limit",
                                 stop_conversation=True)
@@ -692,12 +694,12 @@ class TaskRun:
         sig, cid = self.sig, t["conversation"]
         # Everything up to the await is one moment: `cursor` names exactly what `log` shows.
         out = {
-            "id": self.tid, "status": t["status"], "task": t["task"],
+            "id": self.tid, "status": t["status"], "task": redact(t["task"]),
             "review_due": bool(self.due_reasons), "due_reasons": list(self.due_reasons),
             "agent_state": sig.agent_state,
             "elapsed_minutes": round((self.ov.clock() - self._started(t)) / 60, 1),
             "steers_used": t["steers"], "steers_left": max(self.cfg.max_steers - t["steers"], 0),
-            "error_streak": sig.error_streak, "risky": list(sig.risky), "notes": t["notes"],
+            "error_streak": sig.error_streak, "risky": list(sig.risky), "notes": redact(t["notes"]),
             "last_agent_message": redact(sig.last_agent_message),
             "log": render(self.pending, self.cfg.digest_chars),
             "cursor": f"{cid}:{self.seen_id}" if cid else None,
@@ -707,7 +709,8 @@ class TaskRun:
 
     async def _changed_files(self, cid: str) -> list[str]:
         # one line each, whatever characters a file name holds
-        return [one_line(f"{c.get('status', '?')} {c.get('path', '')}") for c in await self.oh.git_changes(cid)]
+        return [redact(one_line(f"{c.get('status', '?')} {c.get('path', '')}"))
+                for c in await self.oh.git_changes(cid)]
 
     def _can_escalate(self, t: dict) -> bool:
         return bool(self.cfg.escalation_llm_model) and t["escalations"] < self.cfg.max_escalations
@@ -806,10 +809,11 @@ class TaskRun:
 
     async def _report(self, t: dict, d: Decision, max_chars: int = 40000) -> str:
         cid = t["conversation"]
-        parts = [f"# Task {self.tid}: {d.action}", "", d.reason, "", "## Supervisor notes",
-                 d.progress_summary, "", "## Changed files"]
+        # Redacted piece by piece: a cut-off private key in one must not blank the next.
+        parts = [f"# Task {self.tid}: {d.action}", "", redact(d.reason), "", "## Supervisor notes",
+                 redact(d.progress_summary), "", "## Changed files"]
         changes = await self.oh.git_changes(cid)
-        parts += [f"- {c.get('status', '?')} {c.get('path', '')}" for c in changes] or ["(none)"]
+        parts += [redact(f"- {c.get('status', '?')} {c.get('path', '')}") for c in changes] or ["(none)"]
         used = sum(len(p) for p in parts)
         for c in changes:
             path = c.get("path", "")
@@ -817,13 +821,13 @@ class TaskRun:
                 diff = await self.oh.git_diff(cid, path)
             except Exception:  # noqa: BLE001
                 continue
-            text = "".join(difflib.unified_diff(
-                (diff.get("original") or "").splitlines(keepends=True),
-                (diff.get("modified") or "").splitlines(keepends=True),
-                fromfile=f"a/{path}", tofile=f"b/{path}"))
+            original, modified = mask_private_keys(diff.get("original") or "", diff.get("modified") or "")
+            text = redact("".join(difflib.unified_diff(
+                original.splitlines(keepends=True), modified.splitlines(keepends=True),
+                fromfile=f"a/{path}", tofile=f"b/{path}")))
             if used + len(text) > max_chars:
                 parts.append(f"\n(diffs truncated at {max_chars} characters)")
                 break
-            parts += ["", f"## {path}", "```diff", text, "```"]
+            parts += ["", f"## {redact(path)}", "```diff", text, "```"]
             used += len(text)
         return "\n".join(parts)

@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from .digest import redact
 from .runner import Overseer, StaleDecision
 
 HEALTH_TIMEOUT = 3.0  # seconds for the OpenHands check; the Docker healthcheck gives /health 5
@@ -21,6 +22,17 @@ def _digest(value: str) -> bytes:
     # header holds (it raises TypeError on non-ASCII str), and timing reveals
     # neither the token nor its length. Same as docker/mcp/common/bearer_auth.py.
     return hashlib.sha256(value.encode("utf-8", "surrogateescape")).digest()
+
+
+def _redacted(value):
+    """A stored record as it is sent out: every text in it redacted."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {k: _redacted(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redacted(v) for v in value]
+    return value
 
 
 class NewTask(BaseModel):
@@ -96,7 +108,8 @@ def create_app(build_overseer) -> FastAPI:
 
     @app.get("/tasks")
     async def list_tasks(limit: int = 50, ov: Overseer = Depends(overseer)):
-        return ov.store.tasks(min(max(limit, 1), 200))
+        rows = _redacted(ov.store.tasks(min(max(limit, 1), 200)))
+        return [{**t, "task": t["task"][:120]} for t in rows]  # cut only once redacted
 
     @app.get("/tasks/{tid}")
     async def show(tid: str, ov: Overseer = Depends(overseer)):
@@ -104,7 +117,7 @@ def create_app(build_overseer) -> FastAPI:
         if not t:
             raise HTTPException(404, "no such task")
         t["decisions"] = ov.store.decisions(tid)
-        return t
+        return _redacted(t)
 
     @app.post("/tasks/{tid}/stop")
     async def stop(tid: str, ov: Overseer = Depends(overseer)):
