@@ -3,7 +3,7 @@ import { act, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import * as d from '../../tools/mock-api/data.js';
-import { error } from '../../tools/mock-api/index.js';
+import { createMockApi, error } from '../../tools/mock-api/index.js';
 
 const ROUTE = 'GET /schedule';
 
@@ -20,9 +20,18 @@ const show = (entries, options = {}) => renderPage('/loadout', {
   overrides: { [ROUTE]: () => ({ schedule: entries, timezone: 'CET (UTC+01:00)' }), ...options.overrides },
 });
 const column = async (entries, index) => cells(await show(entries)).map((row) => row[index]);
-const nextPoll = async (api) => {
-  await act(async () => { await vi.advanceTimersByTimeAsync(30100); });
+const advance = async (api, ms) => {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   await settle(api);
+};
+const nextPoll = (api) => advance(api, 30100);
+// fakePollTimers, with the date faked too and set to `now`.
+const fakeClock = (now) => {
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    shouldAdvanceTime: true,
+  });
+  vi.setSystemTime(now);
 };
 
 describe('scheduled switches', () => {
@@ -76,10 +85,49 @@ describe('scheduled switches', () => {
   });
 
   it('calls no loadout unknown while the loadouts cannot be read', async () => {
+    fakePollTimers();
+    let fail = false;
     const view = await show([entry({ profile: 'gone' })], {
-      overrides: { 'GET /loadouts': () => error(503, 'no loadouts') },
+      overrides: { 'GET /loadouts': () => (fail ? error(503, 'no loadouts') : {}) },
     });
+    expect(cells(view)[0][0]).toBe('goneUnknown loadout: there is none with this name');
+    fail = true;
+    await advance(view.api, 60100);
     expect(cells(view)[0][0]).toBe('gone');
+  });
+
+  it('shows a last error that is not text instead of failing', async () => {
+    expect(await column([entry({ last_status: 'failed', last_error: { code: 7 } })], 3))
+      .toEqual(['Failed{"code":7}']);
+  });
+
+  it('gives up on a read with no answer', async () => {
+    fakePollTimers();
+    const api = createMockApi();
+    const answered = api.fetch;
+    let hang = false;
+    api.fetch = (url, init) => (hang && url === '/schedule'
+      ? new Promise((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal.reason));
+      })
+      : answered(url, init));
+    const view = await renderPage('/loadout', { api });
+    hang = true;
+    await advance(view.api, 30100); // the next read starts
+    await advance(view.api, 15100);
+    expect(pageText(view.container)).toContain('no answer within 15 seconds');
+  });
+
+  it('dates the last list once it was not read today', async () => {
+    const read = new Date(2026, 10, 27, 23, 59, 45);
+    fakeClock(read);
+    let fail = false;
+    const view = await renderPage('/loadout', {
+      overrides: { [ROUTE]: () => (fail ? error(503, 'damaged') : { schedule: [entry()], timezone: 'UTC' }) },
+    });
+    fail = true;
+    await nextPoll(view.api);
+    expect(pageText(view.container)).toContain(`Showing the list read at ${read.toLocaleDateString()}`);
   });
 
   it('is one line with nothing scheduled', async () => {
@@ -103,7 +151,7 @@ describe('scheduled switches', () => {
   });
 
   it('keeps the last list when a later read fails, says so, and drops the note once one works', async () => {
-    fakePollTimers();
+    fakeClock(new Date(2026, 10, 27, 12, 0));
     let fail = false;
     const view = await renderPage('/loadout', {
       overrides: { [ROUTE]: () => (fail ? error(503, 'the file is damaged') : { schedule: [entry()], timezone: 'UTC' }) },
@@ -112,6 +160,7 @@ describe('scheduled switches', () => {
     await nextPoll(view.api);
     expect(cells(view)).toHaveLength(1);
     expect(pageText(view.container)).toMatch(/Unavailable: scheduled switchesthe file is damaged\. Showing the list read at /);
+    expect(pageText(view.container)).not.toContain(`read at ${new Date().toLocaleDateString()}`);
     fail = false;
     await nextPoll(view.api);
     expect(pageText(view.container)).not.toContain('the file is damaged');

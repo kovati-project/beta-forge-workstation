@@ -22,10 +22,17 @@ const daysText = (days) => (!days?.length || DAYS.every((_, i) => days.includes(
 // last_run and last_missed are Unix seconds.
 const at = (seconds) => localTime(seconds * 1000);
 
+// With the date when that was not today: the list stays for as long as reads fail.
+const readTime = (ms) => {
+  const date = new Date(ms);
+  return date.toDateString() === new Date().toDateString() ? date.toLocaleTimeString() : date.toLocaleString();
+};
+
 // last_status is "running", "fired" or "failed"; a refused switch is a failed one
 // whose last_error starts with "refused: ".
 function LastResult({ entry }) {
-  const { last_status: status, last_error: error, last_run: ran } = entry;
+  const { last_status: status, last_error: raw, last_run: ran } = entry;
+  const error = raw && typeof raw !== 'string' ? JSON.stringify(raw) : raw; // from a file
   if (!status && !ran) return 'Not run yet';
   const refused = status === 'failed' && error?.startsWith('refused: ');
   const [variant, label] = {
@@ -106,7 +113,7 @@ export function ScheduledSwitches({ loadouts }) {
   const notice = error && (
     <Unavailable
       what="scheduled switches"
-      reason={list ? `${error}. Showing the list read at ${new Date(list.readAt).toLocaleTimeString()}.` : error}
+      reason={list ? `${error}. Showing the list read at ${readTime(list.readAt)}.` : error}
     />
   );
   const rows = list?.schedule.length > 0;
