@@ -2111,6 +2111,16 @@ ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9100" STUB_PS="grafana no
 check "phase10: a stopped one is named as not running"       out_has 'prometheus \(not running\) logs'
 check "phase10: ...beside a running one that fails"          out_has 'node-exporter \(running, but its check failed\) logs'
 check "phase10: ...and Grafana, which answers, is not"       log_lacks 'logs --tail 20 grafana'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_PS="prometheus grafana node-exporter"
+check "phase10: all answer: exits 0"                         rc_is 0
+check "phase10: all answer: complete"                        out_has 'Setup Complete'
+check "phase10: all answer: no list of failed services"      bash -c '! grep -q "Failed services" "$0"' "$WORK/out"
+check "phase10: all answer: no logs shown"                   log_lacks 'logs --tail'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9100 3001" STUB_PS=
+check "phase10: no container at all: fails"                  rc_nonzero
+for svc in prometheus node-exporter grafana; do
+    check "phase10: no container at all: names $svc"         out_has "$svc \\(not running\\) logs"
+done
 
 ph deploy-phase03.sh
 check "phase03: exits 0"                                     rc_is 0
