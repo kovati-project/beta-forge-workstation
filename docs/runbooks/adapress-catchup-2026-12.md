@@ -1061,7 +1061,7 @@ sudo ufw status verbose
 
 Check from **another machine**: a new SSH session opens, `https://ai.local/` loads.
 Check on the host that `http://localhost:9091/targets` is unchanged: vLLM services that are
-not in the active loadout are always down there.
+not expected by the active loadout are always down there.
 
 Rollback: `sudo ufw disable`, then `sudo iptables -F DOCKER-USER`.
 

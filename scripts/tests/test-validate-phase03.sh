@@ -229,17 +229,17 @@ check "default loadout, both down: exit 4"     rc_is 4
 
 run STUB_RUNNING="vllm-huihui vllm-embed" STUB_CURL_DOWN=8002 STUB_METRICS="$(metrics inference-huihui-4gpu vllm-huihui vllm-embed)"
 check "a loadout without vllm-4gpu: exits 0"   rc_is 0
-check "  says it is not checked"               says "vllm-4gpu not checked: not in the active loadout 'inference-huihui-4gpu'"
+check "  says it is not checked"               says "vllm-4gpu not checked: not expected by the active loadout 'inference-huihui-4gpu'"
 check "  vllm-embed still checked"             says "✓ vllm-embed serving nomic-embed-text"
 
 run "${NONE_UP[@]}" STUB_METRICS="$(metrics my-custom vllm-4gpu)"
 check "a custom loadout with vllm-4gpu down"   says "✗ vllm-4gpu container running"
-check "  vllm-embed is not in it"              says "vllm-embed not checked: not in the active loadout 'my-custom'"
+check "  vllm-embed is not in it"              says "vllm-embed not checked: not expected by the active loadout 'my-custom'"
 check "  exit 2"                               rc_is 2
 
 run "${NONE_UP[@]}" STUB_METRICS="$(metrics idle)"
 check "idle, nothing up: exits 0"              rc_is 0
-check "  both skipped"                         says "vllm-embed not checked: not in the active loadout 'idle'"
+check "  both skipped"                         says "vllm-embed not checked: not expected by the active loadout 'idle'"
 
 run STUB_METRICS="$(metrics "")"
 check "no loadout active: default checked"     says "no loadout is active: checking the default stack"

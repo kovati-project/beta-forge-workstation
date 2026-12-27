@@ -335,7 +335,7 @@ metrics inference-pair-a vllm-pair-a vllm-embed > "$WWW/metrics"
 echo healthy > "$WWW/inspect.vllm-pair-a"
 run 05 STUB_PS="$UP05 vllm-pair-a" STUB_DOWN=8002
 check "a loadout without vllm-4gpu: exits 0"              rc_is 0
-check "...says so"                                        says "SKIP vllm-4gpu check: not in the active loadout 'inference-pair-a'"
+check "...says so"                                        says "SKIP vllm-4gpu check: not expected by the active loadout 'inference-pair-a'"
 check "...its API is not asked"                           log_lacks 'curl .*:8002'
 check "...no qwen manual checks"                          lacks 'qwen3.8-27b'
 check "...its own vllm service is healthy"                says '✓ vllm-pair-a container healthy (state: healthy)'
@@ -358,7 +358,7 @@ check "...only that"                                      rc_is 1
 metrics my-custom vllm-4gpu > "$WWW/metrics"
 run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
 check "a custom loadout with vllm-4gpu down: fails"       says '✗ vllm-4gpu reachable'
-check "...vllm-embed is not in it"                        says "SKIP vllm-embed check: not in the active loadout 'my-custom'"
+check "...vllm-embed is not in it"                        says "SKIP vllm-embed check: not expected by the active loadout 'my-custom'"
 check "...only that"                                      rc_is 1
 metrics idle > "$WWW/metrics"
 run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
@@ -571,7 +571,7 @@ targets node:up vllm-4gpu:down:gated
 run 10
 check "an inactive loadout's target down: still passes"   rc_is 0
 check "...and is listed"                                  says 'vllm-4gpu: down'
-check "...and said to be outside the loadout"             says 'not in the active loadout (expected): vllm-4gpu'
+check "...and said to be outside the loadout"             says 'not expected by the active loadout (expected): vllm-4gpu'
 expected() { # expected <service>...: /metrics of a manager running these
     local s
     echo 'loadout_switching 0'
@@ -583,7 +583,7 @@ run 10
 check "a target the active loadout runs is down: fails"   says '✗ Gated targets down that the active loadout should be running: vllm-4gpu'
 check "...not READY"                                      lacks 'Phase 10 READY'
 check "...exits 1"                                        rc_is 1
-check "...the other one is only noted"                    says 'not in the active loadout (expected): vllm-pair-a'
+check "...the other one is only noted"                    says 'not expected by the active loadout (expected): vllm-pair-a'
 check "no such container: says to run it again"           says 'then run this again'
 # inspect.<container> is what `docker inspect` says: "<restarts> <status> <health>"
 echo '0 running starting' > "$WWW/inspect.vllm-4gpu"

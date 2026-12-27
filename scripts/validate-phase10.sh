@@ -280,7 +280,7 @@ if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<
                 check_warn "Gated targets of the active loadout not scraped yet:$EXPECTED_UNSCRAPED (run this again)"
             fi
             if [ -n "$NOT_EXPECTED" ]; then
-                check_warn "Gated targets down, not in the active loadout (expected):$NOT_EXPECTED"
+                check_warn "Gated targets down, not expected by the active loadout (expected):$NOT_EXPECTED"
             fi
         fi
     fi

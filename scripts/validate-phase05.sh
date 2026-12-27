@@ -72,12 +72,12 @@ else
         VLLM4=1
         check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
     else
-        warn "SKIP vllm-4gpu check: not in the active loadout '$LOADOUT_PROFILE'"
+        warn "SKIP vllm-4gpu check: not expected by the active loadout '$LOADOUT_PROFILE'"
     fi
     if wanted vllm-embed; then
         check "vllm-embed has nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
     else
-        warn "SKIP vllm-embed check: not in the active loadout '$LOADOUT_PROFILE'"
+        warn "SKIP vllm-embed check: not expected by the active loadout '$LOADOUT_PROFILE'"
     fi
     (( LOADOUT_RC != 0 )) || loadout_check_other_vllm vllm-4gpu vllm-embed
 fi

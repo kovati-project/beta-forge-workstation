@@ -67,7 +67,7 @@ if (( LOADOUT_RC == 2 )); then
 else
     (( LOADOUT_RC == 0 )) || skip "$LOADOUT_WHY: checking the default stack"
     if ! wanted vllm-4gpu; then
-        skip "vllm-4gpu not checked: not in the active loadout '$LOADOUT_PROFILE'"
+        skip "vllm-4gpu not checked: not expected by the active loadout '$LOADOUT_PROFILE'"
     elif (( LOADOUT_RC == 1 )) && container_running vllm-pair-a && ! container_running vllm-4gpu; then
         skip "vllm-4gpu not checked: vLLM pair A is using its GPUs"
     else
@@ -78,7 +78,7 @@ else
         check "vllm-embed container running"     "container_running vllm-embed"
         check "vllm-embed serving nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
     else
-        skip "vllm-embed not checked: not in the active loadout '$LOADOUT_PROFILE'"
+        skip "vllm-embed not checked: not expected by the active loadout '$LOADOUT_PROFILE'"
     fi
     (( LOADOUT_RC != 0 )) || loadout_check_other_vllm vllm-4gpu vllm-embed vllm-pair-a
 fi
