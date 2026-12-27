@@ -721,8 +721,8 @@ async def update_all_services():
 
     409 while an update or rollback runs. The response is a stream, so it is
     HTTP 200 once it starts; the last line says whether anything failed ("Update
-    finished with N error(s)"). Refused during a profile switch with a stream of
-    that one line, and no job.
+    finished with N error(s)"). Refused during a profile switch or a secret
+    rotation with a stream of that one line, and no job.
     """
     global _job, _job_task
     if not docker_client:
@@ -788,8 +788,8 @@ async def follow_update_job():
 
 @contextlib.asynccontextmanager
 async def _rollback_hold(label: str, containers: List[str]):
-    """The update/rollback lock, then the hold that keeps profile switches out
-    (409 while one runs), then the services it recreates (409 while one is busy):
+    """The update/rollback lock, then the hold that keeps profile switches and secret
+    rotations out (409 while one runs), then the services it recreates (409 while one is busy):
     the order in api/service_locks.py."""
     async with _stack_lock:
         with secrets_api.outside_switch(label):
