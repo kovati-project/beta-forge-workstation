@@ -232,3 +232,11 @@ async def test_the_client_lists_conversations_and_reads_the_first_message(fizzbu
     assert (await oh.first_message("full")).startswith("In /workspace create a folder named smoke_test.")
     assert await oh.first_message("early") is None
     await oh.aclose()
+
+
+async def test_a_conversation_that_no_longer_runs_is_not_waited_for(harness):
+    ov, oh, _, _ = harness([decision("done")], scripts=[[], [WORK, FINISH]])
+    lose_first_answer(oh, http_503())
+    oh.status["c1"] = "ERROR"
+    _, t = await run_task(ov, TASK)
+    assert t["conversations"] == ["c2"] and "c1" not in oh.stopped
