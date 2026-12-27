@@ -2155,6 +2155,30 @@ check "phase12: Piper down: fails"                           rc_nonzero
 check "phase12: Piper down: names it"                        err_has 'Phase 12 FAILED: Piper is not serving'
 check "phase12: Piper down: no 'Setup Complete'"             no_complete
 
+# phase 10: a container that runs but fails its check is named too
+cp "$REAL_ROOT"/scripts/deploy-phase10.sh "$REPO/scripts/"
+mkdir -p "$REPO/configs/prometheus"
+cp "$REAL_ROOT"/configs/prometheus/{prometheus,alerts}.yml "$REPO/configs/prometheus/"
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN=3001 STUB_PS="prometheus grafana node-exporter"
+check "phase10: Grafana runs, does not answer: fails"        rc_nonzero
+check "phase10: ...and is named under Failed services"       out_has 'grafana \(running, but its check failed\) logs'
+check "phase10: ...with its log"                             log_has 'logs --tail 20 grafana'
+check "phase10: ...and no log of those that answer"          log_lacks 'logs --tail 20 (prometheus|node-exporter)'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9100" STUB_PS="grafana node-exporter"
+check "phase10: a stopped one is named as not running"       out_has 'prometheus \(not running\) logs'
+check "phase10: ...beside a running one that fails"          out_has 'node-exporter \(running, but its check failed\) logs'
+check "phase10: ...and Grafana, which answers, is not"       log_lacks 'logs --tail 20 grafana'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_PS="prometheus grafana node-exporter"
+check "phase10: all answer: exits 0"                         rc_is 0
+check "phase10: all answer: complete"                        out_has 'Setup Complete'
+check "phase10: all answer: no list of failed services"      bash -c '! grep -q "Failed services" "$0"' "$WORK/out"
+check "phase10: all answer: no logs shown"                   log_lacks 'logs --tail'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9100 3001" STUB_PS=
+check "phase10: no container at all: fails"                  rc_nonzero
+for svc in prometheus node-exporter grafana; do
+    check "phase10: no container at all: names $svc"         out_has "$svc \\(not running\\) logs"
+done
+
 ph deploy-phase03.sh
 check "phase03: exits 0"                                     rc_is 0
 check "phase03: no pip3 into the system Python"              bash -c '! grep -q "pip3 install" "$WORK/out"'
