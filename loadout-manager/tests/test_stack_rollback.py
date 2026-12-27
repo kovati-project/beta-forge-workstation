@@ -32,6 +32,10 @@ def stack(api, monkeypatch):
                         str(api.tmp / "data" / "loadout-manager" / "previous.json"))
     monkeypatch.setattr(api.secrets, "COMPOSE_DIR", DOCKER)
     monkeypatch.setattr(api.secrets, "HOST_COMPOSE_DIR", "/srv/beta-workstation/docker")
+
+    async def no_pause(_seconds):
+        pass
+    monkeypatch.setattr(stack_mod.db_gate, "_sleep", no_pause)
     api.env_file.write_text("X=1\n")
     api.stack = stack_mod
     api.record_path = Path(stack_mod.PREVIOUS_IMAGES_PATH)
@@ -1012,3 +1016,97 @@ def test_rollback_of_caddy_recreates_it_with_its_init(stack):
     assert r.status_code == 200, r.text
     (up,) = [c for c in stack.exec.calls if "up" in c]
     assert up[-4:] == ["up", "-d", "--force-recreate", "caddy"] and "--no-deps" not in up
+
+
+# ── a rollback succeeded only if what it recreated stays up ──────────────────
+
+def _looks(api, container, look):
+    """What the n-th look at whether ``container`` stays up finds, as
+    "<health> <running> <restarting> <start time>"."""
+    seen = []
+
+    def rule(argv):
+        if argv[:2] == ["docker", "inspect"] and "State.Health" in argv[-2] and argv[-1] == container:
+            seen.append(argv)
+            return 0, [look(len(seen) - 1)]
+    api.exec.rules.append(rule)
+    return seen
+
+
+# `ps` sees each of these running right after the `up`
+NOT_STAYING_UP = {
+    "restarting between tries": lambda n: f"none true {'true' if n % 2 else 'false'} t{n // 2}",
+    "a new start at every look": lambda n: f"none true false t{n}",
+    "healthcheck never passes": lambda n: "starting true false t1",
+    "stopped for good": lambda n: "none false false t1",
+}
+
+
+@pytest.mark.parametrize("look", list(NOT_STAYING_UP.values()), ids=list(NOT_STAYING_UP))
+def test_a_container_that_does_not_stay_up_is_a_failed_rollback(stack, look):
+    _record(stack)
+    _healthy_rollback(stack)
+    _tag_was_newer(stack)
+    _looks(stack, "grafana", look)
+    message = _assert_left_on_previous(stack, _rollback(stack), _newer_command("grafana"))
+    assert "grafana did not stay running and healthy" in message
+    assert "the rollback did not succeed" in message
+    assert _key() in _stored(stack)
+
+
+@pytest.mark.parametrize("look", [
+    lambda n: "none true false t1",
+    lambda n: "healthy true false t1" if n > 3 else "starting true false t1",
+], ids=["keeps its start time", "gets healthy"])
+def test_a_rollback_is_reported_once_the_container_has_stayed_up(stack, look):
+    _record(stack)
+    _healthy_rollback(stack)
+    seen = _looks(stack, "grafana", look)
+    r = _rollback(stack)
+    assert r.status_code == 200, r.text
+    assert len(seen) > 1
+    assert _stored(stack) == {}
+
+
+@pytest.mark.parametrize("setting", ["0", "10"])
+def test_a_short_database_wait_does_not_fail_a_rollback_that_is_still_starting(
+        stack, monkeypatch, setting):
+    """DB_WAIT_TIMEOUT=0 means "check once" for a database; a container just created
+    cannot pass that."""
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", setting)
+    _record(stack)
+    _healthy_rollback(stack)
+    _looks(stack, "grafana", lambda n: "healthy true false t1" if n > 20 else "starting true false t1")
+    assert _rollback(stack).status_code == 200
+
+
+def test_the_check_after_a_rollback_is_shown_to_a_client_that_streams(stack):
+    _record(stack)
+    _healthy_rollback(stack)
+    _looks(stack, "grafana", lambda n: "healthy true false t1" if n else "starting true false t1")
+    r = stack.client.post("/api/stack/rollback/grafana", headers={"Accept": "text/event-stream"})
+    assert "data: Waiting for grafana to be healthy (up to 180 s)…" in r.text
+    assert '"status": "rolled back"' in r.text.split("event: result")[1]
+
+
+def test_a_worker_that_is_crash_looping_is_rolled_back_with_its_server(stack):
+    """The usual state after a bad update; it was taken for stopped and left alone."""
+    _ak_records(stack)
+    stack.exec.on(lambda a: "ps" in a and a[-1] == "authentik-worker" and "restarting" in a,
+                  lines=["c0ffee"])
+    _ak_rollback_ready(stack, worker_running=False)
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 200, r.text
+    assert r.json()["also_rolled_back"] == ["authentik-worker"]
+
+
+def test_a_worker_that_does_not_stay_up_fails_the_rollback_of_its_server(stack):
+    _ak_records(stack)
+    _ak_rollback_ready(stack)
+    _looks(stack, "authentik-worker", lambda n: f"none true false t{n}")
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 502
+    message = r.json()["detail"]["message"]
+    assert message.startswith("authentik-worker did not stay running and healthy")
+    assert message.endswith("up -d --no-deps authentik authentik-worker")
+    assert len(_stored(stack)) == 2

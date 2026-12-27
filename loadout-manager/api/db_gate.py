@@ -144,7 +144,8 @@ def _seconds(name: str, default: int, minimum: int, maximum: int) -> int:
 
 
 async def wait_healthy(containers: List[str],
-                       report: Optional[Callable[[str], None]] = None) -> List[bool]:
+                       report: Optional[Callable[[str], None]] = None,
+                       at_least: int = 0) -> List[bool]:
     """wait_db_healthy of databases.sh: whether each of ``containers`` got healthy.
     All are looked at in turn, every POLL_INTERVAL seconds, against one deadline of
     DB_WAIT_TIMEOUT seconds of pauses, none of which passes it. A container without
@@ -157,10 +158,13 @@ async def wait_healthy(containers: List[str],
     the first pause, then every PROGRESS_INTERVAL seconds or so, and when one of
     them is waited for no longer. Nothing when no pause is needed, so a healthy
     healthcheck is silent, while a container without one gets the first line, as it
-    takes two looks."""
+    takes two looks.
+
+    ``at_least``: the deadline is no shorter than this, for a caller that looks at
+    a container it has just created, which "check once" (0) would always fail."""
     if not containers:
         return []
-    limit = _seconds("DB_WAIT_TIMEOUT", DEFAULT_WAIT_TIMEOUT, 0, MAX_WAIT_TIMEOUT)
+    limit = max(at_least, _seconds("DB_WAIT_TIMEOUT", DEFAULT_WAIT_TIMEOUT, 0, MAX_WAIT_TIMEOUT))
     need = min(limit, _seconds("DB_STABLE_INTERVAL", DEFAULT_STABLE_INTERVAL,
                                1, MAX_STABLE_INTERVAL))
     waited, next_line, reported = 0, 0, []
