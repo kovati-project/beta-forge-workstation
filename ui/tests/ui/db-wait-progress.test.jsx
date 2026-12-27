@@ -438,6 +438,17 @@ describe('Settings > Stack rollback that waits for a database', () => {
     expect(pageText(container)).toMatch(/prometheus rolled back to prom\/prometheus:v3\.14\.0/);
   });
 
+  it('does not call an unconfirmed rollback done', async () => {
+    const { container, push } = await rollback();
+    const message = 'prometheus is still starting on the previous image, so the rollback is not confirmed yet.';
+    await push((s) => s.result({ status: 200, body: {
+      service: 'prometheus', image: 'prom/prometheus:v3.14.0', image_id: 'sha256:cccccccccccc3333',
+      status: 'not confirmed', verified: false, message,
+    } }));
+    expect(container.querySelector('.stack-results .warning-banner').textContent).toBe(message);
+    expect(pageText(container)).not.toMatch(/rolled back to/);
+  });
+
   it('shows a streamed refusal', async () => {
     const { container, push } = await rollback();
     await push((s) => s.line(FIRST));

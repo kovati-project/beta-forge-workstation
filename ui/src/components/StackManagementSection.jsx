@@ -90,7 +90,10 @@ export function StackManagementSection({ isAppliance }) {
     const { id, name, value: result, error: failure } = outcome;
     let tone = 'success';
     let text;
-    if (!failure) {
+    if (!failure && result.status === 'not confirmed') {
+      tone = 'warning';
+      text = namingService(result.service, result.message);
+    } else if (!failure) {
       text = `${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`;
     } else if (isBusyRefusal(failure)) {
       tone = 'warning';
