@@ -23,6 +23,9 @@
 # times, so EXCLUDE_NEWER does not apply to torch: fp8-convert.in pins it.
 set -euo pipefail
 cd "$(dirname "$0")"
+usage() { echo "Usage: ./lock.sh [-h|--help] [caddy] [ci-scripts] [fp8-convert]   (no name: all)"; }
+. ../../scripts/lib/args.sh
+help_arg "$@"
 
 EXCLUDE_NEWER=2026-12-24T00:00:00Z
 

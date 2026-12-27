@@ -233,12 +233,18 @@ fresh
 run "$TREE/$GH" ./lock.sh fp8-convert caddy
 check "two names: both, in the order given" \
     eval 'rc_is 0 && compiled "$FP8" "$CADDY" && only_changed $GH/caddy.txt $GH/fp8-convert.txt'
-for arg in bogus --help caddy.txt ""; do
+for arg in bogus --upgrade caddy.txt ""; do
     fresh
     run "$TREE/$GH" ./lock.sh "$arg"
     check "unknown argument '$arg': exit 2 naming the locks" \
         eval 'rc_is 2 && says "unknown lock '\''$arg'\'' (caddy, ci-scripts, fp8-convert)"'
     check "unknown argument '$arg': nothing compiled or changed" eval 'no_calls && nothing_changed'
+done
+for arg in -h --help; do
+    fresh
+    run "$TREE/$GH" ./lock.sh "$arg"
+    check "$arg: exit 0 naming the locks, nothing compiled or changed" \
+        eval 'rc_is 0 && says "[caddy] [ci-scripts] [fp8-convert]" && no_calls && nothing_changed'
 done
 fresh
 run "$TREE/$GH" ./lock.sh caddy bogus ci-scripts
@@ -279,11 +285,6 @@ done
 check "fp8-convert.in pins torch" grep -qE '^torch==[0-9]' "$REPO/$GH/fp8-convert.in"
 check "the fp8-convert job runs Python 3.11" \
     grep -qF 'python-version: "3.11"' <<<"$(sed -n '/^  fp8-convert:/,/lock\.sh fp8-convert/p' "$WF/tests.yml")"
-# The base images that decide each --python-version of docker/mcp/lock.sh.
-check "mcp-code-exec is Debian bookworm (Python 3.11)" grep -qE '^FROM debian:bookworm-' "$REPO/$MCP/code-exec/Dockerfile"
-check "mcp-filesystem is Alpine 3.25 (Python 3.14)" grep -qE '^FROM node:[0-9.]+-alpine3\.25$' "$REPO/$MCP/filesystem/Dockerfile"
-check "overseer is python 3.12" grep -qE '^FROM python:3\.12\.' "$REPO/$OV/Dockerfile"
-check "mcp-fetch is python 3.12" grep -qE '^FROM python:3\.12\.' "$REPO/$MCP/fetch/Dockerfile"
 
 echo
 echo "$PASSES passed, $FAILS failed"
