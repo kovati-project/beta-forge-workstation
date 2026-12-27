@@ -425,6 +425,45 @@ def test_cancel_into_an_existing_directory_keeps_it_marked_incomplete(dl):
     assert local["incomplete"] == ["qwen3"] and local["models"] == []
 
 
+@pytest.mark.parametrize("before", ["nothing", "empty", "finished model", "incomplete download"])
+def test_new_folder_says_whether_cancel_removes_the_whole_folder(dl, before):
+    """The UI asks before Cancel and tells from ``new_folder`` what is deleted:
+    everything, or only the files that are not complete."""
+    model = dl.vllm / "qwen3"
+    if before != "nothing":
+        model.mkdir()
+    if before in ("finished model", "incomplete download"):
+        (model / "README.md").write_text("mine")
+        (model / "old.bin.incomplete").write_text("from an earlier try")
+    if before == "incomplete download":
+        (model / dl.models.DOWNLOADING_MARKER).write_text("Qwen/Qwen3-8B\n")
+    r = dl.client.post("/api/models/vllm/download", json={
+        "repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3", "overwrite": before == "finished model"})
+    assert r.status_code == 200, r.text
+    new = before == "nothing"
+    assert r.json()["new_folder"] is new and _status(dl)["new_folder"] is new
+
+    finished = []
+
+    def cancel_midway(path, i):
+        if path == "model.safetensors" and i == 256:
+            finished.append((model / "config.json").read_bytes())
+            dl.client.post("/api/models/vllm/download/cancel")
+    dl.server.hook = cancel_midway
+    dl.started[-1]()
+
+    s = _status(dl)
+    assert s["status"] == "cancelled" and s["new_folder"] is new and s["phase"] == "downloading"
+    assert finished == [CONFIG]                 # a file was complete when it was cancelled
+    if new:
+        assert not model.exists()
+        return
+    assert (model / "config.json").read_bytes() == CONFIG
+    assert not list(model.rglob("*.incomplete"))
+    if before != "empty":
+        assert (model / "README.md").read_text() == "mine"
+
+
 def test_cancel_without_a_download_is_refused(dl):
     r = dl.client.post("/api/models/vllm/download/cancel")
     assert r.status_code == 409, r.text

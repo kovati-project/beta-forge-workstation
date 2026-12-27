@@ -233,6 +233,10 @@ describe('the status poll', () => {
       'POST /api/models/vllm/download/cancel': () => new Promise((r) => { release = r; }),
     });
     await act(async () => { fireEvent.click(t.button('Cancel')); });
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel download' }));
+    });
+    await settle(t.api, { held: 1 });
     status = { ...status, status: 'cancelled' };
     await act(async () => { vi.advanceTimersByTime(2100); });
     await act(async () => { await new Promise((r) => setTimeout(r, 100)); });

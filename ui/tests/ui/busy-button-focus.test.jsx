@@ -241,8 +241,10 @@ describe('the button that started an action', () => {
     button.focus();
     t.hold();
     await twice(button);
+    await go(t, within(openDialog('Cancel the download of org/new?')).getByRole('button', { name: 'Cancel download' }));
     await press(button);
     await settle(t.api, { held: 1 });
+    expect(openDialog()).toBeNull();
     expect(t.sent()).toBe(1);
 
     await t.release();

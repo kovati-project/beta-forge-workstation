@@ -1,16 +1,6 @@
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
-import { ACTIVE_DL } from '../../utils/models';
-
-// Steps by 1024, so the units are binary: KiB, MiB, GiB, TiB.
-function formatBytes(n) {
-  if (n == null) return '?';
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-  let v = n;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
-  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
-}
+import { ACTIVE_DL, formatBytes } from '../../utils/models';
 
 function DownloadProgress({ s }) {
   const known = s.bytes_total != null;
@@ -54,10 +44,23 @@ function DownloadProgress({ s }) {
   );
 }
 
+// What the cancel removed (see cancelQuestion in utils/models.js).
+function cancelledText(s) {
+  const cancelled = `Download of ${s.repo_id} cancelled`;
+  if (s.new_folder === true) {
+    return `${cancelled}; the folder ${s.local_name} was deleted with everything downloaded into it.`;
+  }
+  if (s.new_folder !== false) return `${cancelled}.`;
+  // Before the file list was in, nothing had been written into it (phase 'listing').
+  const resume = s.phase === 'downloading' ? ' You can resume it under Incomplete downloads.' : '';
+  return `${cancelled}. The folder ${s.local_name} was there before, so it was kept; `
+    + `only partly downloaded files were removed.${resume}`;
+}
+
 // How a download ended, as shown and as announced; null for any other status.
 function endText(s) {
   if (s.status === 'done') return `Download complete: ${s.local_name}`;
-  if (s.status === 'cancelled') return `Download of ${s.repo_id} cancelled; its partial files were removed.`;
+  if (s.status === 'cancelled') return cancelledText(s);
   if (s.status === 'error') return `Download failed: ${s.error}`;
   return null;
 }

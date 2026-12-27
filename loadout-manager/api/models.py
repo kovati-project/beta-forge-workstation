@@ -795,6 +795,9 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     finally:
         _starting = None
 
+    # Cancel removes the whole folder only when this download made it; the
+    # status says which, so that the UI can ask truthfully.
+    created = not dest.exists()
     cancel = Event()
     with _download_lock:
         _download_cancel = cancel
@@ -803,6 +806,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             "status": "running",
             "repo_id": repo_id,
             "local_name": local_name,
+            "new_folder": created,
             "phase": "listing",
             "bytes_done": 0,
             "bytes_total": None,
@@ -815,7 +819,6 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
         })
 
     def _run():
-        created = not dest.exists()
         listed = False
         try:
             dest.mkdir(parents=True, exist_ok=True)
@@ -870,7 +873,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
 
     threading.Thread(target=_run, daemon=True).start()
     return {"status": "started", "repo_id": repo_id, "local_name": local_name,
-            "warnings": list(warnings)}
+            "new_folder": created, "warnings": list(warnings)}
 
 
 # How long the start waits for the Hub's file list before it starts without
@@ -986,7 +989,8 @@ async def cancel_vllm_download() -> Dict:
 async def vllm_download_status() -> Dict:
     """Return the current download state: ``status`` (running, cancelling,
     done, cancelled, error), byte and file totals with ``percent``, and per
-    file ``bytes_done``. ``bytes_total``/``percent`` are null until the file
+    file ``bytes_done``. ``new_folder`` is true when this download made the
+    model's folder, which a cancel then removes. ``bytes_total``/``percent`` are null until the file
     list is known. The state is in memory only; after a restart a cut-off
     download shows up in GET /models/vllm/local `incomplete` (its directory
     keeps the .downloading marker)."""

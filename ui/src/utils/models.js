@@ -29,6 +29,42 @@ export const slotsServing = (data, name) => Object.entries(data?.slots || {})
   .filter(([, model]) => model === name)
   .map(([slot]) => SLOT_LABELS[slot] || slot);
 
+// Steps by 1024, so the units are binary: KiB, MiB, GiB, TiB.
+export function formatBytes(n) {
+  if (n == null) return '?';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
+}
+
+// The question before a running download is cancelled, from its status.
+// `new_folder` says what the backend removes: the whole folder when this
+// download made it, else only the files that are not complete.
+export function cancelQuestion({ repo_id: repo, local_name: name, new_folder: newFolder, bytes_done: done }) {
+  const whole = `the folder ${name} is deleted with everything downloaded into it, finished files included.`;
+  const partOnly = 'Only partly downloaded files are removed, also ones left by an earlier try.';
+  let message;
+  if (newFolder === true) {
+    const soFar = done > 0 ? ` Downloaded so far: ${formatBytes(done)}.` : '';
+    message = `This download made the folder, so ${whole}${soFar} It cannot be resumed afterwards.`;
+  } else if (newFolder === false) {
+    message = `The folder ${name} was there before this download, so it is kept, with the files it had `
+      + `and the files already finished. ${partOnly} Once files are being downloaded into it, it is `
+      + 'listed under Incomplete downloads until a download of it finishes.';
+  } else {
+    message = `If this download made the folder, ${whole} A folder that was there before is kept. ${partOnly}`;
+  }
+  return {
+    title: `Cancel the download of ${repo}?`,
+    message,
+    confirmLabel: 'Cancel download',
+    cancelLabel: 'Keep downloading',
+    danger: true,
+  };
+}
+
 export const deriveLocalName = (repoId) => (repoId.includes('/') ? repoId.split('/').pop() : repoId);
 
 // While these hold, the backend is still working on the download (polling

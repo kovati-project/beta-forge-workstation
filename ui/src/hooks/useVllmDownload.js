@@ -4,7 +4,13 @@ import {
 } from '../utils/resourcesAPI';
 import { useDialogs } from './useDialogs';
 import { usePoll } from './usePoll';
-import { ACTIVE_DL, slotsServing } from '../utils/models';
+import { ACTIVE_DL, cancelQuestion, slotsServing } from '../utils/models';
+
+// `status` still is the running download that `asked` was.
+const stillRunning = (asked, status) => status?.status === 'running'
+  && status.repo_id === asked.repo_id
+  && status.local_name === asked.local_name
+  && status.new_folder === asked.new_folder;
 
 // One vLLM download at a time (the backend enforces it); shared by the
 // by-repo form and the Hugging Face browser so both show the same progress.
@@ -17,10 +23,11 @@ export function useVllmDownload(onDone) {
   const startingRef = useRef(false);  // two clicks in one tick both see the old state
   const statusRef = useRef(null);     // the last status; null until the backend has answered
   const writesRef = useRef(0);        // our own changes: an answer asked for before one is stale
+  const askedRef = useRef(null);      // the download whose Cancel is being asked about
   const onDoneRef = useRef(onDone);
   // Updated after render, not during it (#288 lint: react-hooks/refs).
   useEffect(() => { onDoneRef.current = onDone; });
-  const { confirm, notifyIfGone } = useDialogs();
+  const { confirm, notifyIfGone, withdraw } = useDialogs();
 
   const show = (status) => {
     setStale(false);
@@ -28,11 +35,13 @@ export function useVllmDownload(onDone) {
     setEnded(ACTIVE_DL.has(statusRef.current?.status) && !ACTIVE_DL.has(status.status) ? status : null);
     statusRef.current = status;
     setDlStatus(status);
+    // It finished, failed or was cancelled elsewhere: nothing left to ask about.
+    if (askedRef.current && !stillRunning(askedRef.current, status)) withdraw();
   };
 
   // Asks until the first answer (a download may have been started before this
   // page was opened), then only while one is active.
-  usePoll(async ({ active, signal }) => {
+  const refresh = usePoll(async ({ active, signal }) => {
     const before = statusRef.current;
     if (before && !ACTIVE_DL.has(before.status)) return;
     const writes = writesRef.current;
@@ -69,9 +78,9 @@ export function useVllmDownload(onDone) {
           danger: true,
         }))) return false;
       }
-      await downloadVllmModel(repoId, localName, { overwrite });
+      const started = await downloadVllmModel(repoId, localName, { overwrite });
       writesRef.current += 1;
-      show({ status: 'running', repo_id: repoId, local_name: localName });
+      show({ status: 'running', repo_id: repoId, local_name: localName, new_folder: started?.new_folder });
       return true;
     } catch (e) {
       setDlError(e.message);
@@ -84,6 +93,15 @@ export function useVllmDownload(onDone) {
   };
 
   const cancel = async () => {
+    const asked = statusRef.current;
+    if (askedRef.current || asked?.status !== 'running') return;
+    askedRef.current = asked;
+    const yes = await confirm(cancelQuestion(asked));
+    askedRef.current = null;
+    if (!yes) return;
+    // It may have ended since the last poll, and another one started.
+    await refresh();
+    if (!stillRunning(asked, statusRef.current)) return;
     setDlError(null);
     try {
       await cancelVllmDownload();

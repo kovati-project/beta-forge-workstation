@@ -418,7 +418,7 @@ def test_download_starts_for_a_valid_request(downloads):
     r = _download(downloads, "Qwen/Qwen3-8B", "qwen3.8b_v2")
     assert r.status_code == 200, r.text
     assert r.json() == {"status": "started", "repo_id": "Qwen/Qwen3-8B",
-                        "local_name": "qwen3.8b_v2", "warnings": []}
+                        "local_name": "qwen3.8b_v2", "new_folder": True, "warnings": []}
     assert len(downloads.started) == 1
     status = downloads.client.get("/api/models/vllm/download/status").json()
     assert status["status"] == "running" and status["local_name"] == "qwen3.8b_v2"
