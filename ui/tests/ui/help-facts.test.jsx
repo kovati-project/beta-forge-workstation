@@ -30,7 +30,8 @@ describe('Help pages', () => {
     const text = textOf(HelpDashboard);
     expect(text).toContain('deletions of dataset and output files, Qdrant collections and backups (also ones that failed)');
     expect(text).toContain('service restarts from the Tools or Operations pages');
-    expect(text).toContain('(running, error, degraded and idle counts)');
+    expect(text).toContain('counts of running, error (including crash loops), degraded, paused, unknown and idle');
+    expect(text).toContain('one count for those starting, restarting or stopping');
   });
 
   it('Tools promises no CPU or memory on a service card', () => {

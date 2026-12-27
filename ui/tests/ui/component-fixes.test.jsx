@@ -245,6 +245,36 @@ describe('Top bar', () => {
     expect(tags.map((t) => t.textContent)).toEqual(expect.arrayContaining(['1 running', '2 degraded', '1 idle']));
     expect(tags.find((t) => t.textContent === '2 degraded').className).toContain('tag-amber');
   });
+
+  // The count tags of the top bar for services with these statuses.
+  const countTags = async (...statuses) => {
+    const services = Object.fromEntries(statuses.map((status, i) => [`s${i}`, { status }]));
+    const { container } = await renderPage('/settings', { overrides: { 'GET /api/services': () => services } });
+    return [...container.querySelectorAll('.topbar .tag')].map((t) => t.textContent).filter((t) => /^\d/.test(t));
+  };
+
+  it('counts starting, restarting and stopping services in one tag, apart from idle ones', async () => {
+    expect(await countTags('starting', 'restarting', 'restarting', 'stopping', 'stopped'))
+      .toEqual(['4 starting/restarting/stopping', '1 idle']);
+  });
+
+  it('names only the transitional statuses that are there', async () => {
+    expect(await countTags('restarting', 'restarting')).toEqual(['2 restarting']);
+  });
+
+  it('counts paused services apart from idle ones', async () => {
+    expect(await countTags('paused', 'stopped')).toEqual(['1 paused', '1 idle']);
+  });
+
+  it('counts a status it does not know, or none, as unknown', async () => {
+    expect(await countTags('hibernating', undefined, 'toString', 'stopped')).toEqual(['3 unknown', '1 idle']);
+  });
+
+  it('counts every service in exactly one tag', async () => {
+    expect(await countTags('running', 'error', 'crash_loop', 'degraded', 'starting', 'paused',
+      'new-state', 'stopped', 'exited', 'created', 'not_deployed'))
+      .toEqual(['1 running', '2 errors', '1 degraded', '1 starting', '1 paused', '1 unknown', '4 idle']);
+  });
 });
 
 describe('Tools > service card', () => {

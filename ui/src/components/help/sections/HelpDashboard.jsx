@@ -68,7 +68,7 @@ export function HelpDashboard() {
 
       <Panel title="Topbar Alert Indicator">
         <div className="help-body">
-          <p>When active alerts are present, the Monitor link in the sidebar shows a red badge with the count. The topbar also shows a service status summary (running, error, degraded and idle counts); on a narrow screen the alert count is on the menu button. Go to Monitor → Alerts to review them. An alert cannot be dismissed there: it goes away when its condition clears.</p>
+          <p>When active alerts are present, the Monitor link in the sidebar shows a red badge with the count. The topbar also shows a service status summary: counts of running, error (including crash loops), degraded, paused, unknown and idle (stopped, not deployed or opted out) services, and one count for those starting, restarting or stopping. A count appears only when it is above zero; on a narrow screen the alert count is on the menu button. Go to Monitor → Alerts to review them. An alert cannot be dismissed there: it goes away when its condition clears.</p>
         </div>
       </Panel>
     </div>

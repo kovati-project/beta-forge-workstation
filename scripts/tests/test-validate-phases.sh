@@ -378,6 +378,30 @@ run 05 STUB_PS="$UP05"
 check "switch in progress: fails"                         says '✗ vLLM backends not checked: a loadout switch is in progress, run this again'
 check "...only that"                                      rc_is 1
 check "...no backend asked"                               log_lacks 'curl .*:800[23]'
+run 05 STUB_PS="open-webui searxng"
+check "switch in progress, ComfyUI stopped: one failure"  rc_is 1
+check "...says why it is skipped"                         says 'SKIP ComfyUI checks: not running, and a loadout switch is in progress'
+
+metrics image-studio comfyui > "$WWW/metrics"
+run 05 STUB_PS="open-webui searxng"
+check "ComfyUI expected but stopped: fails"               says "✗ ComfyUI container running (the active loadout 'image-studio' has it)"
+check "...only that"                                      rc_is 1
+check "...not skipped as well"                            lacks 'SKIP ComfyUI'
+check "...no /image check"                                lacks '/image command'
+run 05 STUB_PS="$UP05"
+check "ComfyUI expected and running: checked"             says '✓ ComfyUI reachable at :8188'
+check "...exits 0"                                        rc_is 0
+metrics inference-4gpu vllm-4gpu vllm-embed > "$WWW/metrics"
+run 05 STUB_PS="open-webui searxng"
+check "ComfyUI not expected and stopped: exits 0"         rc_is 0
+check "...says why it is skipped"                         says "SKIP ComfyUI checks: not expected by the active loadout 'inference-4gpu' and not running"
+run 05 STUB_PS="$UP05" STUB_DOWN=8188
+check "ComfyUI not expected but running: still checked"   says '✗ ComfyUI reachable at :8188'
+check "...only that"                                      rc_is 1
+metrics "" > "$WWW/metrics"
+run 05 STUB_PS="open-webui searxng" STUB_DOWN=8800
+check "manager not answering, ComfyUI stopped: skipped"   says 'SKIP ComfyUI checks: ComfyUI is not running (activate'
+check "...exits 0"                                        rc_is 0
 
 # ── phase 06 ──────────────────────────────────────────────────────────────────
 echo "validate-phase06.sh"

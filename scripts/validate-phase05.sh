@@ -8,8 +8,9 @@ usage() {
     cat <<'USAGE'
 Usage: bash scripts/validate-phase05.sh [-h|--help]
 
-Checks Phase 05: Open WebUI, SearXNG, the model backends, ComfyUI (only while
-it runs) and the settings.
+Checks Phase 05: Open WebUI, SearXNG, the model backends, ComfyUI and the
+settings. ComfyUI is checked while it runs, and fails when the active loadout has
+it and it is not running.
 vllm-4gpu and vllm-embed are checked when the active loadout has them, and also
 when the Loadout Manager does not say what should run. The loadout's other vllm-*
 services must have a healthy container. During a loadout switch the check fails:
@@ -82,11 +83,17 @@ else
     (( LOADOUT_RC != 0 )) || loadout_check_other_vllm vllm-4gpu vllm-embed
 fi
 # ComfyUI is a loadout member (image-studio), not part of the phase deploy
-# (#406): it is checked only while it runs.
+# (#406): missing only fails when the active loadout has it.
 COMFYUI=0
 container_running comfyui && COMFYUI=1
 if (( COMFYUI )); then
     check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
+elif (( LOADOUT_RC == 0 )) && loadout_expects comfyui; then
+    check "ComfyUI container running (the active loadout '$LOADOUT_PROFILE' has it)" false
+elif (( LOADOUT_RC == 0 )); then
+    warn "SKIP ComfyUI checks: not expected by the active loadout '$LOADOUT_PROFILE' and not running"
+elif (( LOADOUT_RC == 2 )); then
+    warn "SKIP ComfyUI checks: not running, and a loadout switch is in progress"
 else
     warn "SKIP ComfyUI checks: ComfyUI is not running (activate the image-studio loadout, then run this again)"
 fi
