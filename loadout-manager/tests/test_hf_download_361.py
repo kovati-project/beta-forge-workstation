@@ -7,10 +7,14 @@ bytes come from an ``httpx.MockTransport``.
 
 import hashlib
 import sys
+import threading
 import types
 
 import httpx
+import huggingface_hub.errors
 import pytest
+import requests
+import urllib3.exceptions
 
 hf_download = None   # api.hf_download, imported once main_module has set the env
 
@@ -112,6 +116,100 @@ def test_checksum_mismatch_leaves_no_file(tmp_path):
     with _http(Server()) as http, pytest.raises(hf_download.DownloadError, match="checksum"):
         hf_download.fetch_file(http, "o/m", rf, tmp_path, _Never(), lambda n: None)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_fresh_download_with_a_wrong_checksum_is_not_fetched_twice(tmp_path):
+    rf = hf_download.RemoteFile("model.safetensors", len(WEIGHTS), "0" * 64)
+    server = Server()
+    with _http(server) as http, pytest.raises(hf_download.DownloadError, match="checksum"):
+        hf_download.fetch_file(http, "o/m", rf, tmp_path, _Never(), lambda n: None)
+    assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("partial,ranges", [
+    (WEIGHTS + b"left over", [None]),                       # longer than the file
+    (WEIGHTS, []),                                          # all there: only checked
+    (b"x" * len(WEIGHTS), [None]),                          # all there, wrong content
+], ids=["too long", "complete", "complete but wrong"])
+def test_a_partial_file_that_cannot_be_appended_to(tmp_path, partial, ranges):
+    (tmp_path / "model.safetensors.incomplete").write_bytes(partial)
+    server = Server()
+    with _http(server) as http:
+        hf_download.fetch_file(http, "o/m", _remote()[1], tmp_path, _Never(), lambda n: None)
+    assert [r.headers.get("range") for r in server.requests] == ranges
+    assert (tmp_path / "model.safetensors").read_bytes() == WEIGHTS
+
+
+def test_cancel_stops_a_file_in_the_middle(tmp_path, small_chunks):
+    cancel, seen = threading.Event(), []
+
+    def progress(n):
+        seen.append(n)
+        if n:
+            cancel.set()
+    with _http(Server()) as http, pytest.raises(hf_download.Cancelled):
+        hf_download.fetch_file(http, "o/m", _remote()[1], tmp_path, cancel, progress)
+    assert seen == [0, 64]
+    assert not (tmp_path / "model.safetensors").exists()
+
+
+def test_a_link_under_the_files_name_is_replaced_not_trusted(tmp_path, symlinks):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_bytes(WEIGHTS)
+    dest = tmp_path / "model"
+    dest.mkdir()
+    (dest / "model.safetensors").symlink_to(elsewhere)
+    with _http(Server()) as http:
+        hf_download.fetch_file(http, "o/m", _remote()[1], dest, _Never(), lambda n: None)
+    assert not (dest / "model.safetensors").is_symlink()
+    assert (dest / "model.safetensors").read_bytes() == WEIGHTS
+    assert elsewhere.read_bytes() == WEIGHTS
+
+
+@pytest.mark.parametrize("on_disk,fetched", [(WEIGHTS, 0), (WEIGHTS[:10], 1)],
+                         ids=["same size", "other size"])
+def test_a_file_the_hub_gives_no_hash_for_is_judged_by_its_size(tmp_path, on_disk, fetched):
+    (tmp_path / "model.safetensors").write_bytes(on_disk)
+    rf = hf_download.RemoteFile("model.safetensors", len(WEIGHTS))
+    server = Server()
+    with _http(server) as http:
+        hf_download.fetch_file(http, "o/m", rf, tmp_path, _Never(), lambda n: None)
+    assert len(server.requests) == fetched
+    assert (tmp_path / "model.safetensors").read_bytes() == WEIGHTS
+
+
+def test_a_wrong_size_file_and_an_oversize_partial_count_whole(tmp_path):
+    files = [hf_download.RemoteFile("a", 3000), hf_download.RemoteFile("b", 5000)]
+    (tmp_path / "a").write_bytes(b"x" * 10)
+    (tmp_path / "b.incomplete").write_bytes(b"x" * 6000)
+    assert hf_download.bytes_to_fetch(files, tmp_path) == 8000
+
+
+@pytest.mark.parametrize("status,says,not_said", [
+    (403, "HUGGINGFACE_TOKEN", "HTTP 404"),
+    (404, "no such repo or file", "HUGGINGFACE_TOKEN"),
+])
+def test_a_refused_file_request_says_why(tmp_path, status, says, not_said):
+    with _http(lambda request: httpx.Response(status)) as http, \
+            pytest.raises(hf_download.DownloadError) as caught:
+        hf_download.fetch_file(http, "o/m", _remote()[1], tmp_path, _Never(), lambda n: None)
+    assert says in str(caught.value) and not_said not in str(caught.value)
+
+
+def test_an_unusable_redirect_address_is_not_quoted(tmp_path):
+    def handler(request):
+        raise httpx.InvalidURL("bad address https://cdn.example/blob?sig=placeholder")
+
+    with _http(handler) as http, pytest.raises(hf_download.DownloadError) as caught:
+        hf_download.fetch_file(http, "o/m", _remote()[1], tmp_path, _Never(), lambda n: None)
+    assert "cdn.example" not in str(caught.value)
+
+
+def test_without_a_token_no_authorization_is_sent(tmp_path):
+    server = Server()
+    with _http(server) as http:
+        hf_download.fetch_file(http, "o/m", _remote()[1], tmp_path, _Never(), lambda n: None)
+    assert "authorization" not in server.requests[0].headers
 
 
 def test_short_body_never_gets_the_real_name(tmp_path):
@@ -264,14 +362,26 @@ def test_http_errors_are_described_without_host_paths():
     assert "/data" not in hf_download.describe_error(RuntimeError("/data/models/vllm/x"))
 
 
+@pytest.mark.parametrize("error", [
+    requests.ConnectionError(),
+    urllib3.exceptions.ProtocolError(),
+    huggingface_hub.errors.OfflineModeIsEnabled(),
+], ids=["requests", "urllib3", "huggingface_hub"])
+def test_a_hub_library_error_is_not_reported_as_a_disk_problem(error):
+    """Some of these are OSErrors too."""
+    msg = hf_download.describe_error(error)
+    assert msg.startswith("Network error talking to Hugging Face"), msg
+
+
 # ── list_files ───────────────────────────────────────────────────────────────
 
-def _fake_hub(monkeypatch, entries):
+def _fake_hub(monkeypatch, entries, tokens=None):
     hub = types.ModuleType("huggingface_hub")
 
     class HfApi:
         def __init__(self, token=None):
-            self.token = token
+            if tokens is not None:
+                tokens.append(token)
 
         def list_repo_tree(self, repo_id, recursive, revision):
             assert recursive and revision == "main"
@@ -296,7 +406,15 @@ def test_list_files_skips_folders_and_gguf_and_reads_lfs_hashes(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("bad", ["../x", "/etc/passwd", "a/../../b", "a\\b", "a//b"])
+def test_the_file_list_is_asked_for_with_the_token(monkeypatch):
+    """A gated or private repo cannot be listed without it."""
+    tokens = []
+    _fake_hub(monkeypatch, [], tokens)
+    assert hf_download.list_files("o/m", "hf_placeholder") == []
+    assert tokens == ["hf_placeholder"]
+
+
+@pytest.mark.parametrize("bad", ["../x", "/etc/passwd", "a/../../b", "a\\b", "a//b", "a\x00b"])
 def test_list_files_refuses_paths_that_leave_the_model_dir(monkeypatch, bad):
     _fake_hub(monkeypatch, [types.SimpleNamespace(path=bad, size=1, lfs=None)])
     with pytest.raises(hf_download.DownloadError):

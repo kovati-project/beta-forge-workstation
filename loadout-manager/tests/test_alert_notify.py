@@ -7,9 +7,11 @@ fakes, and retries do not sleep. What this cannot prove: delivery to a real SMTP
 server, ntfy, or a real Alertmanager (host check, see docs/runbooks/alert-notifications.md).
 """
 
+import asyncio
 import base64
 import json
 import smtplib
+import ssl
 import threading
 
 import httpx
@@ -108,7 +110,7 @@ def notify(lm, monkeypatch, tmp_path):
 
         def __init__(self, host, port, timeout=None, context=None):
             self.rec = {"host": host, "port": port, "ssl": self.ssl, "starttls": False,
-                        "login": None, "messages": []}
+                        "login": None, "messages": [], "timeout": timeout, "tls": context}
             net.smtp.append(self.rec)
 
         def __enter__(self):
@@ -124,13 +126,16 @@ def notify(lm, monkeypatch, tmp_path):
             self.rec["quit"] = True
             if net.quit_answer is None:
                 raise smtplib.SMTPServerDisconnected("gone")
+            if net.quit_answer == "reset":
+                raise ConnectionResetError()
             return net.quit_answer, b""
 
         def close(self):
             self.rec["closed"] = True
 
         def starttls(self, context=None):
-            self.rec["starttls"] = context is not None
+            self.rec["starttls"] = True
+            self.rec["tls"] = context
 
         def login(self, user, password):
             self.rec["login"] = (user, password)
@@ -285,7 +290,8 @@ async def test_discord_url_alone_sends_content_without_mentions(notify, monkeypa
 def test_discord_content_is_cut_to_the_message_limit(notify):
     many = [_alert(f"Alert{i:03d}", "critical", gpu=str(i)) for i in range(100)]
     content = notify.mod.build_discord(many)["content"]
-    assert len(content) == notify.mod.DISCORD_LIMIT and content.endswith("\u2026")
+    assert len(content) == 2000 and content.endswith("\u2026")      # Discord's own limit
+    assert not notify.mod.build_discord(many[:1])["content"].endswith("\u2026")
 
 
 RUNBOOK = "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuhightemperature"
@@ -436,6 +442,11 @@ async def test_resolved_is_sent_by_default(notify, monkeypatch):
 
 # ── email ────────────────────────────────────────────────────────────────────
 
+def _verifies_the_server(conn):
+    assert conn["tls"].verify_mode == ssl.CERT_REQUIRED and conn["tls"].check_hostname
+    assert conn["timeout"] > 0                 # a silent server does not hold the send for ever
+
+
 @pytest.mark.anyio
 async def test_email_starttls_with_login(notify, monkeypatch):
     _email_env(monkeypatch, ALERT_SMTP_USER="alerts@example.org", ALERT_SMTP_PASSWORD=SMTP_PASSWORD)
@@ -444,6 +455,7 @@ async def test_email_starttls_with_login(notify, monkeypatch):
     [conn] = notify.net.smtp
     assert (conn["host"], conn["port"], conn["ssl"], conn["starttls"]) == ("smtp.example.org", 587, False, True)
     assert conn["login"] == ("alerts@example.org", SMTP_PASSWORD)
+    _verifies_the_server(conn)
     [msg] = conn["messages"]
     assert msg["To"] == "me@example.org, you@example.org"
     assert msg["From"] == "alerts@example.org"
@@ -453,10 +465,11 @@ async def test_email_starttls_with_login(notify, monkeypatch):
 
 @pytest.mark.anyio
 async def test_email_ssl_uses_smtp_ssl_and_port_465(notify, monkeypatch):
-    _email_env(monkeypatch, ALERT_SMTP_SECURITY="ssl", ALERT_EMAIL_FROM="kovati@example.org")
+    _email_env(monkeypatch, ALERT_SMTP_SECURITY="SSL", ALERT_EMAIL_FROM="kovati@example.org")
     await notify.mod.deliver(_payload(_alert()))
     [conn] = notify.net.smtp
-    assert (conn["ssl"], conn["port"], conn["login"]) == (True, 465, None)
+    assert (conn["ssl"], conn["port"], conn["login"], conn["starttls"]) == (True, 465, None, False)
+    _verifies_the_server(conn)
     assert conn["messages"][0]["From"] == "kovati@example.org"
 
 
@@ -475,6 +488,7 @@ async def test_email_subject_cannot_be_header_injected(notify, monkeypatch):
     ({"ALERT_SMTP_SECURITY": "tls13"}, "starttls, ssl or none"),
     ({"ALERT_SMTP_PORT": "abc"}, "not a number"),
     ({"ALERT_EMAIL_TO": "not-an-address"}, "invalid address"),
+    ({"ALERT_EMAIL_TO": "Me <me@example.org>"}, "invalid address"),
 ])
 @pytest.mark.anyio
 async def test_email_misconfiguration_is_reported_not_sent(notify, monkeypatch, env, fragment):
@@ -486,9 +500,11 @@ async def test_email_misconfiguration_is_reported_not_sent(notify, monkeypatch, 
     assert notify.net.smtp == []
 
 
+@pytest.mark.parametrize("name,value", [("ALERT_EMAIL_TO", "me@example.org"),
+                                        ("ALERT_SMTP_HOST", "smtp.example.org")])
 @pytest.mark.anyio
-async def test_email_needs_both_recipient_and_host(notify, monkeypatch):
-    monkeypatch.setenv("ALERT_EMAIL_TO", "me@example.org")
+async def test_email_needs_both_recipient_and_host(notify, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
     result = await notify.mod.deliver(_payload(_alert()))
     assert "must both be set" in result["email"]["error"]
 
@@ -556,6 +572,7 @@ async def test_email_refusal_for_good_is_remembered_over_the_retry(notify, monke
     ({ME: (550, b"x"), YOU: (550, b"x")}, 1, "2 of 2 recipients not reached (SMTP 550)"),
     # 421: smtplib gives up at once, and the answer lists only the addresses tried so far
     ({ME: (421, b"x")}, 3, "2 of 2 recipients not reached (SMTP 421)"),
+    ({ME: (500, b"x"), YOU: (500, b"x")}, 1, "2 of 2 recipients not reached (SMTP 500)"),
 ])
 async def test_email_refused_for_all(notify, monkeypatch, answers, tries, error):
     _email_env(monkeypatch)
@@ -566,7 +583,7 @@ async def test_email_refused_for_all(notify, monkeypatch, answers, tries, error)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("answer", [421, 250, None])
+@pytest.mark.parametrize("answer", [421, 250, None, "reset"])
 async def test_email_trouble_at_quit_does_not_send_it_again(notify, monkeypatch, answer):
     _email_env(monkeypatch)
     notify.net.quit_answer = answer
@@ -625,6 +642,133 @@ async def test_one_channel_failing_does_not_stop_the_other(notify, monkeypatch):
     notify.net.responses = [500, 500, 500]
     result = await notify.mod.deliver(_payload(_alert()))
     assert result["webhook"]["ok"] is False and result["email"]["ok"] is True
+    events = [e["detail"] for e in notify.activity.activity_log]
+    assert events == ["webhook notification failed: HTTP 500"]     # nothing about the sent mail
+
+
+@pytest.mark.anyio
+async def test_email_without_tls_and_without_a_login(notify, monkeypatch):
+    """A relay on the local network."""
+    _email_env(monkeypatch, ALERT_SMTP_SECURITY="none")
+    assert (await notify.mod.deliver(_payload(_alert())))["email"]["ok"] is True
+    [conn] = notify.net.smtp
+    assert (conn["ssl"], conn["starttls"], conn["login"], conn["port"]) == (False, False, None, 587)
+
+
+@pytest.mark.anyio
+async def test_a_login_name_that_is_no_address_is_not_the_sender(notify, monkeypatch):
+    monkeypatch.setattr(notify.mod.socket, "gethostname", lambda: "workstation")
+    _email_env(monkeypatch, ALERT_SMTP_USER="apikey", ALERT_SMTP_PASSWORD=SMTP_PASSWORD)
+    await notify.mod.deliver(_payload(_alert()))
+    assert notify.net.smtp[0]["messages"][0]["From"] == "alerts@workstation"
+
+
+@pytest.mark.parametrize("error,tries", [
+    (smtplib.SMTPDataError(400, b"x"), 3),
+    (smtplib.SMTPDataError(500, b"x"), 1),
+    (smtplib.SMTPNotSupportedError("AUTH"), 1),
+    (ValueError("x"), 1),                        # nothing smtplib documents
+], ids=["400", "500", "not supported", "unexpected"])
+@pytest.mark.anyio
+async def test_what_is_worth_a_second_attempt(notify, monkeypatch, error, tries):
+    _email_env(monkeypatch)
+    notify.net.smtp_errors = [error] * 3
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert result["email"]["ok"] is False and len(notify.net.smtp) == tries
+
+
+@pytest.mark.parametrize("status,tries", [(302, 1), (500, 3)])
+@pytest.mark.anyio
+async def test_a_webhook_answer_that_is_no_success(notify, monkeypatch, status, tries):
+    """A redirect is not followed: it counts as not delivered."""
+    _webhook_env(monkeypatch, ALERT_WEBHOOK_BEARER_TOKEN=TOKEN)
+    def answer(request):
+        notify.net.requests.append(request)
+        return httpx.Response(status, headers={"location": "https://other.example/"})
+    notify.net.handler = answer
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert result["webhook"]["error"] == f"HTTP {status}"
+    assert [str(r.url) for r in notify.net.requests] == [SECRET_URL] * tries
+
+
+@pytest.mark.anyio
+async def test_attempts_are_spaced_out(notify, monkeypatch):
+    _webhook_env(monkeypatch)
+    pauses = []
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+    monkeypatch.setattr(notify.mod, "_sleep", sleep)
+    notify.net.responses = [503, 503, 503]
+    await notify.mod.deliver(_payload(_alert()))
+    assert len(pauses) == 2 and 0 < pauses[0] < pauses[1]     # none after the last attempt
+
+
+@pytest.mark.anyio
+async def test_a_misconfigured_channel_does_not_stop_the_other(notify, monkeypatch):
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", "ftp://x/y")
+    _email_env(monkeypatch)
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert result["email"]["ok"] is True and result["webhook"]["ok"] is False
+    seen = notify.mod.channel_states()["webhook"]["last_result"]
+    assert seen == result["webhook"] and seen["at"].endswith("Z")
+
+
+@pytest.mark.parametrize("url", [SECRET_URL, "ftp://x/y"], ids=["configured", "misconfigured"])
+@pytest.mark.anyio
+async def test_a_scheduled_notification_is_delivered(notify, monkeypatch, url):
+    """What the Alertmanager webhook calls; a broken setting is recorded too."""
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", url)
+    notify.mod.schedule(_payload(_alert()))
+    await asyncio.gather(*notify.mod._tasks)
+    assert notify.mod.channel_states()["webhook"]["last_result"]["ok"] is (url == SECRET_URL)
+    assert len(notify.net.requests) == (url == SECRET_URL)
+
+
+# ── what gets sent ───────────────────────────────────────────────────────────
+
+def test_a_severity_floor_that_is_no_severity_does_not_silence_alerts(notify, monkeypatch):
+    monkeypatch.setenv("ALERT_NOTIFY_MIN_SEVERITY", "CRITICAL")
+    assert notify.mod.min_severity() == "critical"
+    monkeypatch.setenv("ALERT_NOTIFY_MIN_SEVERITY", "criticl")
+    assert notify.mod.min_severity() == "warning"
+    assert notify.mod.select_alerts(_payload(_alert()))
+
+
+def test_the_ways_to_say_yes_keep_resolved_alerts_on(notify, monkeypatch):
+    for value, kept in [("1", True), ("yes", True), ("on", True), ("TRUE", True),
+                        ("False", False), ("0", False)]:
+        monkeypatch.setenv("ALERT_NOTIFY_RESOLVED", value)
+        assert notify.mod.send_resolved() is kept, value
+
+
+def test_the_priority_is_that_of_the_worst_alert(notify, monkeypatch):
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", NTFY_URL)
+    asyncio.run(notify.mod.deliver(_payload(
+        _alert("A", "warning"), _alert("B", "critical"), _alert("C", "warning"))))
+    assert notify.net.requests[0].headers["priority"] == "5"
+
+
+def test_text_names_the_place_and_copes_with_missing_annotations(notify):
+    resolved = _alert(status="resolved")
+    resolved["labels"] = {"alertname": "NodeDown", "severity": "critical", "instance": "node:9100"}
+    resolved["annotations"] = {"summary": "node gone"}
+    bare = {"status": "resolved", "labels": {"alertname": "Bare", "severity": "warning"}}
+    assert notify.mod.build_text([resolved, bare]).splitlines() == [
+        "RESOLVED critical: NodeDown (node:9100)", "  node gone", "RESOLVED warning: Bare"]
+    assert notify.mod.build_title([resolved, bare]) == "[RESOLVED:2] Bare, NodeDown"
+    lan = _alert()
+    lan["annotations"]["runbook_url"] = "http://wiki.lan/gpu"
+    assert "  runbook: http://wiki.lan/gpu" in notify.mod.build_text([lan])
+    assert notify.mod.build_title([_alert("a\x00b\x1bc")]) == "[FIRING:1] a b c"
+
+
+def test_json_status_is_that_of_the_alerts_sent(notify):
+    """The firing info alert is below the floor, so what goes out is all resolved."""
+    payload = _payload(_alert(status="resolved"), _alert("Chatty", "info"))
+    assert payload["status"] == "firing"
+    kept = notify.mod.select_alerts(payload)
+    assert notify.mod.build_json(payload, kept)["status"] == "resolved"
 
 
 # ── API surface ──────────────────────────────────────────────────────────────
@@ -658,7 +802,9 @@ def test_channels_endpoint_reports_state_without_secrets(notify, monkeypatch):
     body = r.json()["channels"]
     assert body["webhook"] == {"enabled": True, "error": None, "last_result": None, "host": "hooks.example.org",
                                "scheme": "https", "auth": "bearer", "format": "json"}
-    assert body["email"]["enabled"] and body["email"]["recipients"] == 2 and body["email"]["auth"] is True
+    assert body["email"] == {"enabled": True, "error": None, "last_result": None, "recipients": 2,
+                             "smtp_host": "smtp.example.org", "port": 587, "security": "starttls",
+                             "auth": True}
     for secret in (TOKEN, SMTP_PASSWORD, "kovati-s3cr3t-topic", "me@example.org"):
         assert secret not in r.text
 
@@ -692,7 +838,8 @@ def test_test_endpoint_sends_once_to_each_enabled_channel(notify, monkeypatch):
     r = notify.client.post("/api/alerts/channels/test")
     assert r.status_code == 200
     assert {k: v["ok"] for k, v in r.json()["results"].items()} == {"webhook": True, "email": True}
-    assert json.loads(notify.net.requests[0].content)["alerts"][0]["labels"]["alertname"] == "TestNotification"
+    [alert] = json.loads(notify.net.requests[0].content)["alerts"]       # once, not twice
+    assert alert["labels"]["alertname"] == "TestNotification"
     # last result is visible afterwards
     assert notify.client.get("/api/alerts/channels").json()["channels"]["webhook"]["last_result"]["ok"] is True
 

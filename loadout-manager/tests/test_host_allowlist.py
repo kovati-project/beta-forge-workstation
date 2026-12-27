@@ -28,12 +28,14 @@ def test_foreign_names_are_refused(access, host):
 
 def test_configured_names_are_accepted(access, monkeypatch):
     monkeypatch.setenv("WORKSTATION_HOST", "kovati.example.org")
-    monkeypatch.setenv("LOADOUT_ALLOWED_HOSTS", "box.tail1234.ts.net, *.corp.example")
+    monkeypatch.setenv("LOADOUT_ALLOWED_HOSTS",
+                       "box.tail1234.ts.net, *.Dmz.Example , .lab.example, *.corp.example")
     monkeypatch.setenv("LOADOUT_ALLOWED_ORIGINS", "http://localhost:5173,https://ui.dev.example:9443")
     for host in ("kovati.example.org:8800", "box.tail1234.ts.net", "a.corp.example",
-                 "a.b.corp.example", "ui.dev.example"):
+                 "a.b.corp.example", "ui.dev.example", "a.dmz.example", "a.lab.example"):
         assert access.host_allowed(host), host
-    for host in ("corp.example", "evilcorp.example", "other.ts.net", "kovati.example.org.evil.io"):
+    for host in ("corp.example", "evilcorp.example", "other.ts.net", "kovati.example.org.evil.io",
+                 "lab.example", "evillab.example"):
         assert not access.host_allowed(host), host
 
 

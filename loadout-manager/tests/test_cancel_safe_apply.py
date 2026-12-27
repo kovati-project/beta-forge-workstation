@@ -543,3 +543,28 @@ async def test_cancelling_while_a_pull_is_starting_stops_it_before_the_lock_is_r
     assert done, "the request did not end"
     await until(lambda: not stack.stack._stack_lock.locked(), "the release")
     assert not c.alive() and not c.done.exists()
+
+
+async def test_a_cancellation_during_a_stop_is_raised_once_the_child_is_gone(main_module):
+    from api import secrets
+    gone = asyncio.Event()
+
+    class Child:
+        pid = returncode = None
+
+        def kill(self):
+            pass
+
+        async def wait(self):
+            await gone.wait()
+
+    stopping = asyncio.ensure_future(secrets.stop_process(Child()))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    stopping.cancel()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not stopping.done()                  # the child is still there
+    gone.set()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping

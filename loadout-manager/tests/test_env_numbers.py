@@ -117,6 +117,14 @@ def test_the_warning_does_not_repeat_the_value(main_module, monkeypatch, caplog)
     assert "SOME_SETTING" in caplog.text and "pasted-by-mistake" not in caplog.text
 
 
+def test_the_switch_timeouts_survive_a_bad_value(main_module, monkeypatch):
+    """LOADOUT_UP_TIMEOUT and its neighbours, read when the manager starts."""
+    from api import switch_steps
+    for text, seconds in (("900", 900), ("0", 1), ("-5", 1), ("5m", 300), ("", 300)):
+        monkeypatch.setenv("LOADOUT_UP_TIMEOUT", text)
+        assert switch_steps._env_seconds("LOADOUT_UP_TIMEOUT", 300) == seconds, text
+
+
 # ── compose ──────────────────────────────────────────────────────────────────
 
 def test_every_service_that_names_the_piper_voice_gets_the_same_one():
