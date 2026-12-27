@@ -42,6 +42,11 @@ def fields(rotating: bool, maintenance: List[str]) -> Dict[str, Optional[str]]:
     pull = setup._provision_job
     if pull is not None and pull.running:
         work.append("an image pull of the setup wizard")
-    downloading = models._download_state.get("status") in ("running", "cancelling")
-    return {"busy": ", ".join(dict.fromkeys(work)) or None,
+    work = list(dict.fromkeys(work))
+    busy = work[0] if work else None
+    if work[1:]:
+        busy += f" (also {', '.join(work[1:])})"    # the scripts say "... is in progress"
+    # one being cancelled is not named: nothing of it is to be started again
+    downloading = models._download_state.get("status") == "running"
+    return {"busy": busy,
             "restart_stops": "a model download" if downloading else None}

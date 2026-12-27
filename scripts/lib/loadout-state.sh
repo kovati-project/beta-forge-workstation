@@ -164,7 +164,7 @@ loadout_wait_idle() {
         elif [[ "$LOADOUT_SOURCE" == "api" ]]; then
             if [[ -z "$LOADOUT_BUSY" ]]; then
                 [[ -z "$LOADOUT_RESTART_STOPS" ]] \
-                    || echo "  NOTE: $LOADOUT_RESTART_STOPS is running, and a restart of loadout-manager stops it: start it again afterwards (what was downloaded is kept)."
+                    || echo "  NOTE: $LOADOUT_RESTART_STOPS is running, and a restart of loadout-manager stops it: if it has stopped, start it again afterwards (what was downloaded is kept)."
                 return 0
             fi
             seen=1
@@ -177,6 +177,9 @@ loadout_wait_idle() {
         if (( waited >= LOADOUT_IDLE_WAIT || SECONDS - began >= LOADOUT_IDLE_WAIT )); then
             [[ "$LOADOUT_SOURCE" == "api" ]] \
                 || echo "  The Loadout Manager stopped answering during $LOADOUT_IDLE_WHAT, which is therefore not known to have ended." >&2
+            # an image download can hang for up to an hour; what else is running must not be cut off
+            [[ "$LOADOUT_SOURCE" != "api" || ! "$LOADOUT_IDLE_WHAT" =~ ^an\ image\ (update|pull\ of\ the\ setup\ wizard)$ ]] \
+                || echo "  If it hangs (its progress stands still in the UI): 'docker restart loadout-manager' ends it unfinished. Then run this again." >&2
             return 1
         fi
         if (( waited % 30 == 0 )) || [[ "$LOADOUT_IDLE_WHAT" != "$said" ]]; then

@@ -225,6 +225,14 @@ check "older manager (no busy field): restarted at once"        eval 'rc_is 0 &&
 run STUB_IDLE_FIELDS=',"busy":null,"restart_stops":"a model download"'
 check "a model download: not waited for"                        eval 'rc_is 0 && restarted && no_sleep'
 check "a model download: says to start it again"                out_has 'a model download is running, and a restart of loadout-manager stops it'
+for work in "an image update" "an image pull of the setup wizard"; do
+    run STUB_BUSY_FOR=always STUB_BUSY="$work" DEPLOY_UI_SWITCH_WAIT=10
+    check "$work that hangs: says how to end it"                eval 'rc_nonzero && not_restarted && grep -q "docker restart loadout-manager" "$WORK/err"'
+done
+for work in "a secret rotation" "a secret rotation (also an image pull of the setup wizard)" "an image pull of the setup wizard (also a service start)"; do
+    run STUB_BUSY_FOR=always STUB_BUSY="$work" DEPLOY_UI_SWITCH_WAIT=10
+    check "$work: no advice to cut it off"                      eval 'rc_nonzero && not_restarted && ! grep -q "docker restart loadout-manager" "$WORK/err"'
+done
 run STUB_BUSY_FOR=always STUB_BUSY="a rollback" DEPLOY_UI_SWITCH_WAIT=0
 check "a limit of 0: refuses at once"                           eval 'rc_nonzero && not_restarted && no_sleep'
 

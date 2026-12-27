@@ -150,7 +150,7 @@ def test_several_at_once_each_named_once(api, lm):
         assert lm.main._claim_maintenance(label)
     try:
         with service_locks.held("a restart", "grafana"):
-            assert status(api.client) == busy("a service restart, a config update")
+            assert status(api.client) == busy("a service restart (also a config update)")
     finally:
         for label in labels:
             lm.main._release_maintenance(label)
@@ -176,7 +176,7 @@ def test_a_model_download_is_named_and_not_waited_for(api, monkeypatch, tmp_path
         assert entered.wait(5)
         assert status(api.client) == {"busy": None, "restart_stops": "a model download"}
         assert api.client.post("/api/models/vllm/download/cancel").status_code == 200
-        assert status(api.client)["restart_stops"] == "a model download"   # still stopping
+        assert status(api.client) == IDLE    # being cancelled: nothing to start again
     finally:
         release.set()
     for _ in range(500):
