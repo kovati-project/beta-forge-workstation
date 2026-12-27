@@ -733,14 +733,15 @@ async def update_all_services():
 
     # Not locked and nothing awaited since the check: acquire() returns at once.
     await _stack_lock.acquire()
-    # Keep profile switches out while containers are recreated (and be kept out
-    # by one): a switch tears down the stacks being updated.
+    # Keep profile switches and secret rotations out while containers are recreated
+    # (and be kept out by one): both change the stacks being updated.
     hold = secrets_api.outside_switch("a stack update")
     try:
         hold.__enter__()
-    except HTTPException:
+    except HTTPException as e:
         _stack_lock.release()
-        refusal = "ERROR: a profile switch is in progress; try again when it finishes"
+        # the UI reads these lines as busy (ui/src/utils/apiErrors.js)
+        refusal = "ERROR: " + e.detail["message"].replace("; retry ", "; try again ")
         return StreamingResponse(iter([f"data: {refusal}\n\n"]), media_type="text/event-stream")
 
     released = False

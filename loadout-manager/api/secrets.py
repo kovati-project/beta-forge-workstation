@@ -1051,13 +1051,17 @@ def _claim_rotation():
 
 @contextlib.contextmanager
 def outside_switch(label: str):
-    """Hold off profile switches and stops while `label` (e.g. "a config
-    update") recreates or starts containers, or refuse with 409 while one runs.
+    """Hold off profile switches, stops and secret rotations while `label` (e.g.
+    "a config update") recreates or starts containers, or refuse with 409 while a
+    switch, stop or rotation runs. A rotation's own recreate must not come here.
     A switch tears down every managed stack; a recreate that interleaves with
     it can bring a container back up behind the switch or be torn down half
     way. See main._claim_maintenance. The claim is atomic: enter it with no
     await between any check of the state and the `with`."""
     m = _main()
+    # no await between this check and the claim
+    if m.state["rotating"]:
+        raise errors.busy("A secret rotation is in progress; retry when it finishes")
     if not m._claim_maintenance(label):
         raise errors.busy("a profile switch is in progress; retry when it finishes")
     try:

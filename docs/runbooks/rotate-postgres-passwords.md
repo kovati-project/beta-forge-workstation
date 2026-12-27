@@ -57,7 +57,9 @@ gets none. It is held back only while its Redis has the old password.
 Rotate and Rotate All are refused (409, nothing changed) while a loadout switch or stop, another
 rotation, an image update, a rollback, a config update, an Operations restart, a start or stop of
 a GPU service from Tools, or an automatic whisper restart is running; the message says which.
-Try again when it has finished. Rotation is also refused, with nothing changed, if `docker/.env` has a
+Try again when it has finished. The other way round, an image update, a rollback, a config
+update and an Operations restart are refused while a rotation runs; a start or stop of a GPU
+service from Tools is not. Rotation is also refused, with nothing changed, if `docker/.env` has a
 line compose cannot read, or if the current database password there refers to a
 variable (`$NAME`, `${...}`) or is double-quoted with `\a`, `\b`, `\f`, `\v` or `\0`:
 write the value itself first. It does **not** take the backups in step 3 or re-render `init.sql`
