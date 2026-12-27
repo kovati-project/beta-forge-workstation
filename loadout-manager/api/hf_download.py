@@ -8,9 +8,13 @@ be stopped from another thread, so the files are fetched here instead:
 * Each file is streamed from ``<endpoint>/<repo>/resolve/<revision>/<path>``
   into ``<path>.incomplete`` and renamed to ``<path>`` only after its size (and
   sha256, for LFS files) matched. A file under its real name is always whole.
-* An ``.incomplete`` file left by a failed run is resumed with a Range request.
+* An ``.incomplete`` file left by a failed or cancelled run is resumed with a
+  Range request.
 * Between chunks the cancel event is checked; a cancelled run raises
-  :class:`Cancelled` and the caller removes what it wrote.
+  :class:`Cancelled` and leaves its files, as a failed one does.
+* Each file this code gives its real name is written down in RECORD_NAME, so
+  that :func:`tidy` can remove one an earlier run fetched and the repo has
+  dropped since, when a later run completes.
 
 Error messages raised here name repo paths and HTTP statuses only, never a
 path on the host.
@@ -23,13 +27,14 @@ replaced before they reach the caller, which logs the traceback.
 import errno
 import fnmatch
 import hashlib
+import json
 import os
 import shutil
 import socket
 import ssl
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Callable, Iterable, List, Optional
+from typing import Callable, Iterable, List, Optional, Set, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -38,6 +43,9 @@ from .url_mask import mask_url, request_logged_as
 
 IGNORE_PATTERNS = ("*.gguf",)
 PART_SUFFIX = ".incomplete"
+# In the download's directory until it completes: the repo paths written so far,
+# one JSON string per line.
+RECORD_NAME = ".downloading-files"
 CHUNK_SIZE = 1 << 20
 REVISION = "main"
 
@@ -149,15 +157,70 @@ def part_path(target: Path) -> Path:
     return target.with_name(target.name + PART_SUFFIX)
 
 
-def remove_partials(dest: Path) -> None:
-    """Delete every ``*.incomplete`` file under ``dest`` (not following links)."""
-    for root, _dirs, names in os.walk(dest):
+def _record(dest: Path, path: str) -> None:
+    with open(dest / RECORD_NAME, "a", encoding="ascii") as f:
+        f.write(json.dumps(path) + "\n")
+
+
+def forget_record(dest: Path) -> None:
+    (dest / RECORD_NAME).unlink(missing_ok=True)
+
+
+def _recorded(dest: Path) -> Set[str]:
+    try:
+        lines = (dest / RECORD_NAME).read_text(encoding="ascii", errors="replace").splitlines()
+    except FileNotFoundError:
+        return set()
+    paths = set()
+    for line in lines:
+        try:
+            path = json.loads(line)
+        except ValueError:          # cut off by a crash
+            continue
+        if isinstance(path, str) and _safe_repo_path(path):
+            paths.add(path)
+    return paths
+
+
+def tidy(dest: Path, files: Iterable[RemoteFile]) -> Tuple[List[str], List[str]]:
+    """Once all of ``files`` are in ``dest``: remove what earlier runs of this
+    download wrote and the repo no longer lists, so that two revisions are not
+    mixed, and partial files nothing will resume. Returns (removed, unlisted);
+    ``unlisted`` are weight and index files the repo does not list which no run
+    on record wrote (copied in by hand, or there before): they are kept.
+    Raises OSError when a file that has to go cannot be removed."""
+    listed = {rf.path for rf in files}
+    inside = dest.resolve()
+    removed = []
+    for path in sorted(_recorded(dest) - listed):
+        target = dest.joinpath(*PurePosixPath(path).parts)
+        # A folder on the way may have become a link since: nothing outside goes.
+        if not target.parent.resolve().is_relative_to(inside):
+            continue
+        if target.is_dir() and not target.is_symlink():
+            continue
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            continue
+        removed.append(path)
+
+    unlisted = []
+    for root, dirs, names in os.walk(dest):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]      # tool caches
         for name in names:
+            path = Path(root, name).relative_to(dest).as_posix()
+            if path in listed:
+                continue
             if name.endswith(PART_SUFFIX):
                 try:
                     os.unlink(os.path.join(root, name))
                 except OSError:
-                    pass
+                    pass                    # takes space, but is no model file
+            elif is_weights(name) or name.lower().endswith(".index.json"):
+                unlisted.append(path)
+    forget_record(dest)
+    return removed, sorted(unlisted)
 
 
 # Free space a download must leave on the disk: the larger of 2 GiB and 5% of
@@ -261,6 +324,7 @@ def fetch_file(http: httpx.Client, repo_id: str, rf: RemoteFile, dest: Path,
         _download(http, repo_id, rf, part, cancel, on_progress)
         if not _verify(part, rf, cancel):
             raise DownloadError(f"{rf.path}: checksum mismatch, the partial file was removed")
+    _record(dest, rf.path)          # first: a file under its real name is on record
     os.replace(part, target)
 
 

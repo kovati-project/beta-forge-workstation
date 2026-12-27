@@ -100,9 +100,15 @@ describe('Resources > Models download progress and cancel (#361)', () => {
   });
 });
 
-// Cancel deletes the whole folder of a first download, so it asks first and says
-// what the backend removes (`new_folder` in the status).
-describe('Resources > Models: Cancel asks before it deletes', () => {
+// Cancel keeps what is downloaded, as an unfinished model that takes disk space,
+// so it asks first and says so (`new_folder` in the status: whether there may be
+// older files in the folder).
+const GO_ON = 'Incomplete downloads, on the Installed view: Resume there carries on from what is downloaded, '
+  + 'Delete removes the folder and frees the space.';
+const REPLACED = 'Files already finished stay, and have replaced any old files of the same name, '
+  + 'so a model that was there before may not load until the download is completed.';
+
+describe('Resources > Models: Cancel asks first and says what is kept', () => {
   const CANCEL = '/api/models/vllm/download/cancel';
   const TITLE = 'Cancel the download of Qwen/Qwen3-8B?';
 
@@ -121,11 +127,12 @@ describe('Resources > Models: Cancel asks before it deletes', () => {
   }
   const message = () => openDialog(TITLE).querySelector('.confirm-message').textContent;
 
-  it('says a first download loses the folder and how much was downloaded', async () => {
+  it('says a first download keeps the files, how much, and how to go on or delete', async () => {
     const t = await open();
     await t.ask();
-    expect(message()).toBe('This download made the folder, so the folder qwen3-8b is deleted with everything '
-      + 'downloaded into it, finished files included. Downloaded so far: 768.0 MiB. It cannot be resumed afterwards.');
+    expect(message()).toBe('What is downloaded into the folder qwen3-8b is kept, finished files included. '
+      + `Downloaded so far: 768.0 MiB. The unfinished model is listed under ${GO_ON} `
+      + 'A cancel before anything is downloaded keeps no folder.');
     // Enter on the button that has the focus keeps the download.
     expect(document.activeElement).toBe(within(openDialog()).getByRole('button', { name: 'Keep downloading' }));
     await answer(t.api, 'Keep downloading');
@@ -136,28 +143,23 @@ describe('Resources > Models: Cancel asks before it deletes', () => {
   it('gives no amount while nothing is downloaded yet', async () => {
     const t = await open({ ...running, phase: 'listing', bytes_done: 0, bytes_total: null, percent: null, files: [] });
     await t.ask();
-    expect(message()).toMatch(/finished files included\. It cannot be resumed/);
+    expect(message()).toMatch(/finished files included\. The unfinished model/);
     expect(message()).not.toMatch(/so far/);
   });
 
-  it('says a folder that was there before is kept', async () => {
+  it('says a folder that was there before is kept, with old files replaced', async () => {
     const t = await open({ ...running, new_folder: false });
     await t.ask();
-    expect(message()).toMatch(/^The folder qwen3-8b was there before this download, so it is kept/);
-    expect(message()).toMatch(/Only partly downloaded files are removed/);
-    // An update cancelled midway leaves old and new files together.
-    expect(message()).toContain('Files already finished stay, and have replaced any old files of the same name, '
-      + 'so a model that was there before may not load until the download is completed.');
-    expect(message()).toMatch(/press Resume there to complete it/);
-    expect(message()).not.toMatch(/is deleted|so far/);
+    expect(message()).toBe('The folder qwen3-8b was there before this download. It is kept, with what this '
+      + `download has written into it. Downloaded so far: 768.0 MiB. ${REPLACED} Once files are being `
+      + `downloaded into the folder, it is listed under ${GO_ON}`);
   });
 
-  it('claims neither when the status does not say', async () => {
+  it('warns of replaced files when the status does not say which it is', async () => {
     const t = await open({ ...running, new_folder: undefined });
     await t.ask();
-    expect(message()).toMatch(/^If this download made the folder, the folder qwen3-8b is deleted/);
-    expect(message()).toMatch(/A folder that was there before is kept/);
-    expect(message()).toMatch(/may not load until the download is completed\. Resume/);
+    expect(message()).toBe('What is downloaded into the folder qwen3-8b is kept. Downloaded so far: 768.0 MiB. '
+      + `${REPLACED} The unfinished model is listed under ${GO_ON}`);
   });
 
   it('Escape keeps downloading', async () => {
@@ -279,7 +281,7 @@ describe('Resources > Models: Cancel asks before it deletes', () => {
     await settle(api, { held: 1 });
     await act(async () => { fireEvent.click(q.getByRole('button', { name: 'Cancel' })); });
     await settle(api, { held: 1 });
-    expect(message()).toMatch(/^This download made the folder/);
+    expect(message()).toMatch(/^What is downloaded into the folder qwen3-8b is kept, finished files included\./);
     hold = false;
     await act(async () => { release(running); });
     await settle(api);
@@ -309,32 +311,55 @@ describe('useVllmDownload: cancel() called again while its question is open', ()
   });
 });
 
-describe('Resources > Models: what a cancelled download says it removed', () => {
+describe('Resources > Models: what a cancelled download says it left', () => {
   const cancelled = { ...running, status: 'cancelled', current_file: null };
+  const CANCELLED = 'Download of Qwen/Qwen3-8B cancelled';
 
   it.each([
-    ['a new folder', {}, 'Download of Qwen/Qwen3-8B cancelled; the folder qwen3-8b was deleted with everything downloaded into it.'],
-    ['a folder that was there', { new_folder: false },
-      'Download of Qwen/Qwen3-8B cancelled. The folder qwen3-8b was there before, so it was kept; '
-      + 'only partly downloaded files were removed. Files already finished stay, and have replaced any old files '
-      + 'of the same name, so a model that was there before may not load until the download is completed. '
-      + 'To complete it, press Resume under Incomplete downloads.'],
-    ['a folder nothing was written to yet', { new_folder: false, phase: 'listing' },
-      'Download of Qwen/Qwen3-8B cancelled. The folder qwen3-8b was there before, so it was kept; '
-      + 'only partly downloaded files were removed. If it is listed under Incomplete downloads, '
-      + 'press Resume there to complete it.'],
-    ['a new folder that could not be removed', { leftover: 'incomplete' },
-      'Download of Qwen/Qwen3-8B cancelled, but the folder qwen3-8b could not be deleted completely. '
-      + 'What is left is listed under Incomplete downloads, where you can delete it or resume the download. '
-      + 'The loadout-manager log says why.'],
-    ['a leftover that could not be marked', { leftover: 'unmarked' },
-      'Download of Qwen/Qwen3-8B cancelled, but the folder qwen3-8b could not be deleted completely. '
-      + 'What is left could not be marked as incomplete: check it on the workstation before you load it. '
-      + 'The loadout-manager log says why.'],
+    ['a new folder', { unfinished: true, kept_bytes: 768 * MiB },
+      `${CANCELLED}. The folder qwen3-8b (768.0 MiB) is kept as an unfinished model. It is listed under ${GO_ON}`],
+    ['a folder that was there', { new_folder: false, unfinished: true, kept_bytes: 2048 * MiB },
+      `${CANCELLED}. The folder qwen3-8b (2.0 GiB) is kept as an unfinished model. ${REPLACED} `
+      + `It is listed under ${GO_ON}`],
+    ['a folder that could not be sized', { unfinished: true, kept_bytes: null },
+      `${CANCELLED}. The folder qwen3-8b is kept as an unfinished model. It is listed under ${GO_ON}`],
+    ['nothing downloaded', { unfinished: false, kept_bytes: null },
+      `${CANCELLED} before anything was downloaded, so no folder was kept.`],
+    ['a folder nothing was written to', { new_folder: false, unfinished: false, kept_bytes: null },
+      `${CANCELLED} before anything was written; the folder qwen3-8b is as it was.`],
+    ['a status that does not say', {}, `${CANCELLED}.`],
   ])('for %s', async (_, patch, text) => {
     const { overrides } = backend({ ...cancelled, ...patch });
     const { container } = await renderPage('/resources', { overrides });
     expect(within(container).getByText(text)).toBeTruthy();
+  });
+});
+
+describe('Resources > Models: an unfinished model', () => {
+  const half = { name: 'qwen3-8b', repo_id: 'Qwen/Qwen3-8B', size_gb: 0.8 };
+  const local = () => ({
+    models: [], not_ready: [], slots: {}, incomplete: [half.name], incomplete_downloads: [half],
+  });
+
+  it('is listed as unfinished, carried on by a new download, and deletable', async () => {
+    const { container, api } = await renderPage('/resources', {
+      overrides: { 'GET /api/models/vllm/local': local },
+    });
+    expect(pageText(container)).toContain('These models are unfinished and cannot be loaded into a slot. '
+      + 'Resume, or a new download of the same repo under the same name, carries on from the files '
+      + 'already there. Until then they take disk space; Delete frees it.');
+    await act(async () => {
+      fireEvent.click(within(container).getByRole('button', { name: 'Delete qwen3-8b' }));
+    });
+    await settle(api);
+    expect(openDialog('Delete qwen3-8b?').textContent).toContain('finished files included');
+  });
+
+  it('that has finished says what the backend noted about the folder', async () => {
+    const note = 'Removed what an earlier try had downloaded and Qwen/Qwen3-8B no longer has: old.bin.';
+    const { overrides } = backend({ ...running, status: 'done', current_file: null, notes: [note] });
+    const { container } = await renderPage('/resources', { overrides });
+    expect(within(container).getByText(`Download complete: qwen3-8b. ${note}`)).toBeTruthy();
   });
 });
 
@@ -343,8 +368,8 @@ describe('Resources > Models: what a cancelled download says it removed', () => 
 describe('Resources > Models: the end of a download is announced', () => {
   const ENDS = [
     ['done', { status: 'done' }, 'Download complete: qwen3-8b'],
-    ['cancelled', { status: 'cancelled' },
-      'Download of Qwen/Qwen3-8B cancelled; the folder qwen3-8b was deleted with everything downloaded into it.'],
+    ['cancelled', { status: 'cancelled', unfinished: false },
+      'Download of Qwen/Qwen3-8B cancelled before anything was downloaded, so no folder was kept.'],
     ['failed', { status: 'error', error: 'disk full' }, 'Download failed: disk full'],
   ];
   const ending = (patch) => ({ ...running, current_file: null, ...patch });

@@ -50,7 +50,7 @@ export function HelpAdmin() {
           <p>Click <strong>Delete</strong> in the user&apos;s row and confirm. The account is removed from Authentik, so it can no longer sign in to the services behind it.</p>
           <p>Accounts marked <strong>service account</strong> are used by apps, not people. They have no Delete button, because deleting one can break an app&apos;s sign-in; delete them in Authentik if you are sure. The same applies to an account marked <strong>unknown type</strong>.</p>
           <div className="help-warn" style={{marginTop: 8}}>
-            <strong>Note:</strong> Deleting a user deletes no files. Models, datasets and checkpoints are shared by everyone, not kept per user, and this UI deletes no finished files (only incomplete model downloads, under Resources → Models). Apps with accounts of their own, such as Open WebUI, keep theirs.
+            <strong>Note:</strong> Deleting a user deletes no files. Models, datasets and checkpoints are shared by everyone, not kept per user, and this UI deletes no finished models (only incomplete model downloads, under Resources → Models). Apps with accounts of their own, such as Open WebUI, keep theirs.
           </div>
         </div>
       </Panel>

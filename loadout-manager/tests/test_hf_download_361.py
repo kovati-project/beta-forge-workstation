@@ -506,25 +506,135 @@ def test_repo_of_only_empty_files_finishes_at_100_percent(dl, monkeypatch):
     assert (dl.vllm / "qwen3" / "__init__.py").read_bytes() == b""
 
 
-def test_cancel_stops_the_download_and_removes_the_directory_it_created(dl):
-    run = _start(dl)
-    answers = []
+def _cancel_at(dl, name, byte, seen=None):
+    """A server hook that cancels the download as ``name`` reaches ``byte``."""
+    def hook(path, i):
+        if path == name and i == byte:
+            answer = dl.client.post("/api/models/vllm/download/cancel")
+            if seen is not None:
+                seen.append((answer, _status(dl)["status"]))
+    dl.server.hook = hook
 
-    def cancel_midway(path, i):
-        if path == "model.safetensors" and i == 256:
-            answers.append(dl.client.post("/api/models/vllm/download/cancel"))
-            answers.append(_status(dl)["status"])
-    dl.server.hook = cancel_midway
+
+def test_cancel_keeps_the_finished_files_and_the_partial_one(dl, idle_docker):
+    run = _start(dl)
+    seen = []
+    _cancel_at(dl, "model.safetensors", 256, seen)
     run()
 
-    assert answers[0].status_code == 200 and answers[0].json()["status"] == "cancelling"
-    assert answers[1] == "cancelling"
-    assert _status(dl)["status"] == "cancelled"
+    answer, then = seen[0]
+    assert answer.status_code == 200 and then == "cancelling"
+    assert answer.json() == {"status": "cancelling", "repo_id": REPO, "local_name": "qwen3"}
+    model = dl.vllm / "qwen3"
+    assert (model / "config.json").read_bytes() == CONFIG
+    assert (model / "model.safetensors.incomplete").read_bytes() == WEIGHTS[:256]
+    assert not (model / "model.safetensors").exists()
+    assert (model / dl.models.DOWNLOADING_MARKER).read_text() == REPO + "\n"
+
+    s = _status(dl)
+    assert s["status"] == "cancelled" and s["unfinished"] is True, s
+    assert s["kept_bytes"] == len(CONFIG) + 256
+    assert "kept as qwen3" in dl.activity.activity_log[0]["detail"]
+
+    # Listed as unfinished from the disk alone, as after a restart of the manager.
+    dl.models._download_state.clear()
+    local = _local(dl)
+    assert local["incomplete"] == ["qwen3"] and local["models"] == [] and local["not_ready"] == []
+    assert local["incomplete_downloads"][0]["repo_id"] == REPO
+    r = dl.client.post("/api/models/vllm/activate", json={"slot": "pair-a", "model": "qwen3"})
+    assert r.status_code == 409 and "incomplete" in r.text, r.text
+    r = _post(dl, repo_id="org/other")
+    assert r.status_code == 409 and "incomplete download of " + REPO in r.text, r.text
+    assert _delete(dl).status_code == 200 and not model.exists()
+
+
+def test_a_new_download_carries_on_from_a_cancelled_one(dl):
+    run = _start(dl)
+    _cancel_at(dl, "model.safetensors", 256)
+    run()
+
+    dl.server.hook = None
+    dl.server.requests.clear()
+    _start(dl)()
+
+    assert _status(dl)["status"] == "done", _status(dl)
+    assert [(r.url.path.rsplit("/", 1)[1], r.headers.get("range")) for r in dl.server.requests] == [
+        ("model.safetensors", "bytes=256-")]
+    model = dl.vllm / "qwen3"
+    assert sorted(p.name for p in model.iterdir()) == ["config.json", "model.safetensors"]
+    assert (model / "model.safetensors").read_bytes() == WEIGHTS
+    assert _status(dl)["notes"] == []
+    assert _local(dl)["models"][0]["name"] == "qwen3"
+
+
+def test_a_cancel_with_only_a_partial_file_keeps_it(dl, monkeypatch):
+    monkeypatch.setattr(hf_download, "list_files",
+                        lambda repo_id, token: _remote({"model.safetensors": WEIGHTS}))
+    run = _start(dl)
+    _cancel_at(dl, "model.safetensors", 128)
+    run()
+    assert (dl.vllm / "qwen3" / "model.safetensors.incomplete").stat().st_size == 128
+    s = _status(dl)
+    assert s["unfinished"] is True and s["kept_bytes"] == 128, s
+
+
+def _nothing_left(dl):
+    s = _status(dl)
+    assert s["status"] == "cancelled", s
+    assert s["unfinished"] is False and s["kept_bytes"] is None, s
     assert not (dl.vllm / "qwen3").exists()
-    assert "cancelled" in dl.activity.activity_log[0]["detail"]
-    # A new download can start.
-    assert dl.client.post("/api/models/vllm/download",
-                          json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3"}).status_code == 200
+    assert "kept" not in dl.activity.activity_log[0]["detail"]
+    # The name is free, also for another repo.
+    assert _post(dl, repo_id="org/other").status_code == 200
+
+
+def test_a_cancel_before_the_first_byte_leaves_no_folder(dl):
+    run = _start(dl)
+    _cancel_at(dl, "config.json", 0)          # its partial file is open and empty
+    run()
+    _nothing_left(dl)
+
+
+def test_a_cancel_while_listing_leaves_no_folder(dl):
+    run = _start(dl)
+    assert dl.client.post("/api/models/vllm/download/cancel").status_code == 200
+    run()
+    _nothing_left(dl)
+
+
+def test_an_empty_folder_that_cannot_be_removed_stays_listed(dl, monkeypatch, caplog):
+    def denied(path):
+        raise PermissionError(13, "Permission denied", str(path))
+    monkeypatch.setattr(dl.models, "_delete_partial", denied)
+    run = _start(dl)
+    _cancel_at(dl, "config.json", 0)
+    run()
+    s = _status(dl)
+    assert s["status"] == "cancelled" and s["unfinished"] is True and s["kept_bytes"] == 0, s
+    assert _local(dl)["incomplete"] == ["qwen3"]
+    assert "could not be removed" in caplog.text
+
+
+def test_a_folder_that_cannot_be_sized_is_not_taken_for_empty(dl, monkeypatch, caplog):
+    def denied(d):
+        raise PermissionError(13, "Permission denied", str(d))
+    monkeypatch.setattr(dl.models, "_downloaded_bytes", denied)
+    run = _start(dl)
+    _cancel_at(dl, "model.safetensors", 256)
+    run()
+    s = _status(dl)
+    assert s["status"] == "cancelled" and s["unfinished"] is True and s["kept_bytes"] is None, s
+    assert (dl.vllm / "qwen3" / "config.json").exists()
+    assert "Cannot size" in caplog.text
+
+
+def test_the_size_of_a_folder_that_cannot_be_read_through_is_an_error(dl, monkeypatch):
+    def unreadable(path, onerror=None, **kw):
+        onerror(PermissionError(13, "Permission denied", str(path)))
+        return iter(())
+    monkeypatch.setattr(dl.models.os, "walk", unreadable)
+    with pytest.raises(PermissionError):
+        dl.models._downloaded_bytes(dl.vllm)
 
 
 def test_cancel_into_an_existing_directory_keeps_it_marked_incomplete(dl):
@@ -541,15 +651,16 @@ def test_cancel_into_an_existing_directory_keeps_it_marked_incomplete(dl):
     assert (model / "README.md").read_text() == "mine"
     assert (model / dl.models.DOWNLOADING_MARKER).exists()
     assert not (model / "model.safetensors").exists()
-    assert not any(p.name.endswith(".incomplete") for p in model.rglob("*"))
+    assert (model / "model.safetensors.incomplete").stat().st_size == 256
+    assert _status(dl)["unfinished"] is True
     local = dl.client.get("/api/models/vllm/local").json()
     assert local["incomplete"] == ["qwen3"] and local["models"] == []
 
 
 @pytest.mark.parametrize("before", ["nothing", "empty", "finished model", "incomplete download"])
-def test_new_folder_says_whether_cancel_removes_the_whole_folder(dl, before):
-    """The UI asks before Cancel and tells from ``new_folder`` what is deleted:
-    everything, or only the files that are not complete."""
+def test_cancel_keeps_the_files_whatever_was_there_before(dl, before):
+    """The UI asks before Cancel and tells from ``new_folder`` whether there may
+    be older files in the folder."""
     model = dl.vllm / "qwen3"
     if before != "nothing":
         model.mkdir()
@@ -576,65 +687,12 @@ def test_new_folder_says_whether_cancel_removes_the_whole_folder(dl, before):
     s = _status(dl)
     assert s["status"] == "cancelled" and s["new_folder"] is new and s["phase"] == "downloading"
     assert finished == [CONFIG]                 # a file was complete when it was cancelled
-    if new:
-        assert not model.exists()
-        return
+    assert s["unfinished"] is True
     assert (model / "config.json").read_bytes() == CONFIG
-    assert not list(model.rglob("*.incomplete"))
-    if before != "empty":
+    assert (model / "model.safetensors.incomplete").stat().st_size == 256
+    if before in ("finished model", "incomplete download"):
         assert (model / "README.md").read_text() == "mine"
-
-
-def _cancel_with_a_file_that_stays(dl, monkeypatch, on_cancel=lambda: None):
-    """A first download, cancelled, where ``config.json`` cannot be removed."""
-    real_unlink = hf_download.os.unlink
-
-    def unlink(path, *a, **kw):
-        if str(path).endswith("config.json"):
-            raise PermissionError(13, "Permission denied", str(path))
-        return real_unlink(path, *a, **kw)
-
-    def cancel_midway(path, i):
-        if path == "model.safetensors" and i == 256:
-            monkeypatch.setattr(hf_download.os, "unlink", unlink)
-            on_cancel()
-            dl.client.post("/api/models/vllm/download/cancel")
-    dl.server.hook = cancel_midway
-    _start(dl)()
-    return dl.vllm / "qwen3"
-
-
-def test_a_folder_that_cannot_be_removed_is_left_marked_incomplete(dl, monkeypatch, caplog):
-    model = _cancel_with_a_file_that_stays(dl, monkeypatch)
-    s = _status(dl)
-    assert s["status"] == "cancelled" and s["leftover"] == "incomplete", s
-    # Only what could not be removed is left, and the marker is back.
-    assert sorted(p.name for p in model.iterdir()) == [dl.models.DOWNLOADING_MARKER, "config.json"]
-    local = _local(dl)
-    assert local["incomplete"] == ["qwen3"] and local["models"] == [] and local["not_ready"] == []
-    assert local["incomplete_downloads"][0]["repo_id"] == REPO          # Resume works
-    assert "could not be removed completely" in caplog.text and "Permission denied" in caplog.text
-    assert "could not be removed completely" in dl.activity.activity_log[0]["detail"]
-
-
-def test_a_leftover_that_cannot_be_marked_is_reported_as_unmarked(dl, monkeypatch):
-    def no_more_writes():
-        def denied(self, *a, **kw):
-            raise PermissionError(13, "Permission denied", str(self))
-        monkeypatch.setattr(dl.models.Path, "write_text", denied)
-    _cancel_with_a_file_that_stays(dl, monkeypatch, no_more_writes)
-    s = _status(dl)
-    assert s["status"] == "cancelled" and s["leftover"] == "unmarked", s
-
-
-def test_a_removed_folder_leaves_no_leftover_in_the_status(dl):
-    run = _start(dl)
-    dl.server.hook = lambda path, i: (
-        path == "model.safetensors" and i == 256
-        and dl.client.post("/api/models/vllm/download/cancel"))
-    run()
-    assert _status(dl)["status"] == "cancelled" and "leftover" not in _status(dl)
-    assert not (dl.vllm / "qwen3").exists()
+        assert (model / "old.bin.incomplete").exists()
 
 
 def test_cancel_without_a_download_is_refused(dl):
@@ -1349,4 +1407,143 @@ def test_the_name_is_held_while_it_is_being_deleted_and_free_after(dl, monkeypat
 
     assert asyncio.run(drive()) == [409, 409]
     assert not (dl.vllm / "qwen3").exists()
+    assert _post(dl).status_code == 200
+
+
+# ── a resume after the repo changed ──────────────────────────────────────────
+
+SHARD_1, SHARD_2 = b"1" * 200, b"2" * 200
+V1 = {"config.json": CONFIG, "model-1.safetensors": SHARD_1, "sub/model-2.safetensors": SHARD_2,
+      "model.safetensors.index.json": b"{}", "zz.bin": WEIGHTS}
+# model-2 and the index are gone, model-1 has other content of the same size.
+V2 = {"config.json": CONFIG, "model-1.safetensors": b"9" * 200, "zz.bin": WEIGHTS}
+
+
+def _publish(dl, monkeypatch, files):
+    dl.server.files = dict(files)
+    dl.server.hook = None
+    monkeypatch.setattr(hf_download, "list_files",
+                        lambda repo_id, token: _remote(files, lfs=("zz.bin",)))
+
+
+def _cancelled_v1(dl, monkeypatch):
+    """Every file of V1 finished but the last."""
+    _publish(dl, monkeypatch, V1)
+    run = _start(dl)
+    _cancel_at(dl, "zz.bin", 512)
+    run()
+    assert _status(dl)["status"] == "cancelled", _status(dl)
+    return dl.vllm / "qwen3"
+
+
+def _files(model):
+    return sorted(p.relative_to(model).as_posix() for p in model.rglob("*") if p.is_file())
+
+
+def test_a_resume_does_not_mix_in_files_the_repo_has_dropped(dl, monkeypatch):
+    model = _cancelled_v1(dl, monkeypatch)
+    (model / "notes.txt").write_text("mine")        # not the download's: kept
+    _publish(dl, monkeypatch, V2)
+    _start(dl)()
+
+    s = _status(dl)
+    assert s["status"] == "done", s
+    assert _files(model) == ["config.json", "model-1.safetensors", "notes.txt", "zz.bin"]
+    assert (model / "model-1.safetensors").read_bytes() == V2["model-1.safetensors"]
+    assert s["notes"] == ["Removed what an earlier try had downloaded and Qwen/Qwen3-8B no longer "
+                          "has: model.safetensors.index.json, sub/model-2.safetensors."]
+    assert s["notes"][0] in dl.activity.activity_log[0]["detail"]
+
+
+def test_dropped_files_stay_until_the_new_revision_is_complete(dl, monkeypatch):
+    model = _cancelled_v1(dl, monkeypatch)
+    _publish(dl, monkeypatch, V2)
+    run = _start(dl)
+    _cancel_at(dl, "model-1.safetensors", 64)
+    run()
+    assert _status(dl)["status"] == "cancelled"
+    assert (model / "sub" / "model-2.safetensors").read_bytes() == SHARD_2
+    # Still on record for the run that does complete.
+    dl.server.hook = None
+    _start(dl)()
+    assert _status(dl)["status"] == "done", _status(dl)
+    assert not (model / "sub" / "model-2.safetensors").exists()
+
+
+def test_a_dropped_file_that_cannot_be_removed_leaves_the_model_unfinished(dl, monkeypatch):
+    model = _cancelled_v1(dl, monkeypatch)
+    _publish(dl, monkeypatch, V2)
+    real_unlink = hf_download.Path.unlink
+
+    def unlink(path, *a, **kw):
+        if path.name == "model-2.safetensors":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_unlink(path, *a, **kw)
+    monkeypatch.setattr(hf_download.Path, "unlink", unlink)
+    _start(dl)()
+    assert _status(dl)["status"] == "error", _status(dl)
+    assert (model / dl.models.DOWNLOADING_MARKER).exists()
+
+
+def test_a_partial_file_of_a_dropped_file_is_removed_on_completion(dl, monkeypatch):
+    model = _cancelled_v1(dl, monkeypatch)
+    assert (model / "zz.bin.incomplete").exists()
+    cache = model / ".cache" / "huggingface"
+    cache.mkdir(parents=True)
+    (cache / "x.incomplete").write_text("a tool's own")
+    _publish(dl, monkeypatch, {"config.json": CONFIG})
+    _start(dl)()
+    assert _status(dl)["status"] == "done", _status(dl)
+    assert _files(model) == [".cache/huggingface/x.incomplete", "config.json"]
+
+
+def test_files_the_repo_does_not_list_are_kept_and_named(dl):
+    model = _model(dl)                     # a finished model, updated over
+    for name in ("old-shard.safetensors", "old.safetensors.index.json", "README.old"):
+        (model / name).write_text("old")
+    _start(dl, overwrite=True)()
+    s = _status(dl)
+    assert s["status"] == "done", s
+    assert (model / "old-shard.safetensors").read_text() == "old"
+    assert s["notes"] == ["The folder also holds weight or index files that Qwen/Qwen3-8B does not "
+                          "list, left as they are: old-shard.safetensors, old.safetensors.index.json. "
+                          "Check them before you load the model."]
+
+
+def test_a_long_list_of_unlisted_files_is_cut_short(dl):
+    notes = dl.models._folder_notes("o/m", [], [f"{i}.bin" for i in range(7)])
+    assert "0.bin, 1.bin, 2.bin, 3.bin, 4.bin and 2 more." in notes[0]
+
+
+def test_a_record_left_in_a_finished_model_removes_nothing(dl, monkeypatch):
+    """One that an older manager finished, say: it knows the marker only."""
+    model = _model(dl)
+    (model / "old.safetensors").write_text("old")
+    (model / hf_download.RECORD_NAME).write_text('"old.safetensors"\n')
+    _start(dl, overwrite=True)()
+    assert _status(dl)["status"] == "done", _status(dl)
+    assert (model / "old.safetensors").read_text() == "old"
+    assert not (model / hf_download.RECORD_NAME).exists()
+
+
+def test_only_records_of_files_inside_the_folder_are_removed(tmp_path, symlinks):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept").write_text("x")
+    dest = tmp_path / "model"
+    (dest / "dir").mkdir(parents=True)
+    (dest / "link").symlink_to(outside, target_is_directory=True)
+    (dest / "gone.txt").write_text("x")
+    (dest / hf_download.RECORD_NAME).write_text(
+        '"link/kept"\n"../outside/kept"\n"dir"\n"never-there"\n7\n"cut off\n"gone.txt"\n')
+    removed, unlisted = hf_download.tidy(dest, [])
+    assert removed == ["gone.txt"] and unlisted == []
+    assert (outside / "kept").exists() and (dest / "dir").is_dir()
+
+
+def test_a_marker_and_record_alone_take_any_repo(dl):
+    d = dl.vllm / "qwen3"
+    d.mkdir()
+    (d / dl.models.DOWNLOADING_MARKER).write_text("org/other\n")
+    (d / hf_download.RECORD_NAME).write_text('"a.safetensors"\n')
     assert _post(dl).status_code == 200

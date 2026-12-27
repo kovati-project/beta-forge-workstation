@@ -1,6 +1,6 @@
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
-import { ACTIVE_DL, KEPT_FILES, formatBytes } from '../../utils/models';
+import { ACTIVE_DL, GO_ON, KEPT_FILES, formatBytes } from '../../utils/models';
 
 function DownloadProgress({ s }) {
   const known = s.bytes_total != null;
@@ -44,32 +44,26 @@ function DownloadProgress({ s }) {
   );
 }
 
-// What the cancel removed (see cancelQuestion in utils/models.js).
+// What the cancel left (see cancelQuestion in utils/models.js).
 function cancelledText(s) {
   const cancelled = `Download of ${s.repo_id} cancelled`;
-  if (s.leftover) {
-    const rest = s.leftover === 'incomplete'
-      ? 'What is left is listed under Incomplete downloads, where you can delete it or resume the download.'
-      : 'What is left could not be marked as incomplete: check it on the workstation before you load it.';
-    return `${cancelled}, but the folder ${s.local_name} could not be deleted completely. ${rest} `
-      + 'The loadout-manager log says why.';
+  if (s.unfinished === true) {
+    const size = s.kept_bytes != null ? ` (${formatBytes(s.kept_bytes)})` : '';
+    const older = s.new_folder === false ? ` ${KEPT_FILES}` : '';
+    return `${cancelled}. The folder ${s.local_name}${size} is kept as an unfinished model.${older} `
+      + `It is listed under ${GO_ON}`;
   }
-  if (s.new_folder === true) {
-    return `${cancelled}; the folder ${s.local_name} was deleted with everything downloaded into it.`;
+  if (s.unfinished === false) {
+    return s.new_folder
+      ? `${cancelled} before anything was downloaded, so no folder was kept.`
+      : `${cancelled} before anything was written; the folder ${s.local_name} is as it was.`;
   }
-  if (s.new_folder !== false) return `${cancelled}.`;
-  // Before the file list is in (phase 'listing') this run has written nothing,
-  // but it may have been resuming a download.
-  const rest = s.phase === 'downloading'
-    ? `${KEPT_FILES} To complete it, press Resume under Incomplete downloads.`
-    : 'If it is listed under Incomplete downloads, press Resume there to complete it.';
-  return `${cancelled}. The folder ${s.local_name} was there before, so it was kept; `
-    + `only partly downloaded files were removed. ${rest}`;
+  return `${cancelled}.`;
 }
 
 // How a download ended, as shown and as announced; null for any other status.
 function endText(s) {
-  if (s.status === 'done') return `Download complete: ${s.local_name}`;
+  if (s.status === 'done') return [`Download complete: ${s.local_name}`, ...(s.notes || [])].join('. ');
   if (s.status === 'cancelled') return cancelledText(s);
   if (s.status === 'error') return `Download failed: ${s.error}`;
   return null;
