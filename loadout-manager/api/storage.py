@@ -55,19 +55,24 @@ try:
     # What the MinIO client raises when the server cannot be reached
     # (MaxRetryError, timeouts): urllib3's, which are not OSErrors.
     _MINIO_DOWN: tuple = (OSError, urllib3.exceptions.HTTPError)
+    # Of those, the ones that took the whole time limit to arrive.
+    _MINIO_SLOW: tuple = (TimeoutError, urllib3.exceptions.TimeoutError)
 except ImportError:
     _MINIO_DOWN = (OSError,)
+    _MINIO_SLOW = (TimeoutError,)
 
 _minio_cache: Dict = {}
 
-# Seconds, as for Qdrant. The library's own default is five minutes and five
+# Seconds. Connect as for Qdrant; read long enough for a listing page of a large
+# bucket on cold disks. The library's own default is five minutes and five
 # retries, which holds a request for half an hour on a MinIO that hangs.
-_MINIO_TIMEOUT = 3.0
+_MINIO_CONNECT_TIMEOUT = 3.0
+_MINIO_READ_TIMEOUT = 30.0
 
 
 def _minio_http():
     return urllib3.PoolManager(
-        timeout=urllib3.Timeout(connect=_MINIO_TIMEOUT, read=_MINIO_TIMEOUT),
+        timeout=urllib3.Timeout(connect=_MINIO_CONNECT_TIMEOUT, read=_MINIO_READ_TIMEOUT),
         retries=False, maxsize=10)
 
 
@@ -154,6 +159,8 @@ class _SourceDown(Exception):
 # Per-item errors in listings: fixed text, the cause goes to the log.
 _DIR_SIZE_ERROR = "Cannot read the whole directory; the size is incomplete"
 _BUCKET_ERROR = "Cannot list the bucket's objects"
+_BUCKET_TIMED_OUT = "MinIO did not answer in time; the bucket's objects are not all listed"
+_BUCKET_NOT_ASKED = "Not listed: MinIO had stopped answering"
 _QDRANT_INFO_ERROR = "Cannot read the collection's info"
 
 
@@ -271,10 +278,26 @@ def _bucket_usage(minio_client, name: str) -> Tuple[int, int, Optional[str]]:
         for obj in minio_client.list_objects(name, recursive=True):
             size += obj.size or 0
             count += 1
+    except _MINIO_SLOW:
+        logger.exception("MinIO did not answer listing the objects of bucket %s", name)
+        return size, count, _BUCKET_TIMED_OUT
     except Exception:
         logger.exception("MinIO error listing the objects of bucket %s", name)
         return size, count, _BUCKET_ERROR
     return size, count, None
+
+
+def _usage_of_each(minio_client, buckets) -> Iterator[tuple]:
+    """(bucket, size, object count, error) for each. After one that timed out the
+    rest are not asked: a hung MinIO would hold the request that long for each."""
+    hung = False
+    for bucket in buckets:
+        if hung:
+            yield bucket, 0, 0, _BUCKET_NOT_ASKED
+            continue
+        size, count, error = _bucket_usage(minio_client, bucket.name)
+        hung = error == _BUCKET_TIMED_OUT
+        yield bucket, size, count, error
 
 
 def _list_buckets(minio_client) -> list:
@@ -294,8 +317,7 @@ def _get_minio_collections(partitions: List[Dict]) -> List[Dict]:
     if not minio_client:
         raise _SourceDown("MinIO unavailable")
     result = []
-    for bucket in _list_buckets(minio_client):
-        size, count, error = _bucket_usage(minio_client, bucket.name)
+    for bucket, size, count, error in _usage_of_each(minio_client, _list_buckets(minio_client)):
         row = {
             "name": bucket.name,
             "object_count": count,
@@ -733,8 +755,7 @@ def list_buckets() -> Dict:
         raise HTTPException(status_code=503 if str(e) == "MinIO unavailable" else 500,
                             detail=str(e))
     result = []
-    for bucket in buckets:
-        size, _count, error = _bucket_usage(minio_client, bucket.name)
+    for bucket, size, _count, error in _usage_of_each(minio_client, buckets):
         row = {
             "name": bucket.name,
             "size": size,
