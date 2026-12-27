@@ -31,6 +31,7 @@ cat > "$BIN/docker" <<'STUB'
 echo "docker $*" >> "$STUB_LOG"
 case "$1" in
   info) [ -z "${STUB_NO_DOCKER:-}" ] || exit 1 ;;
+  version) echo 28.0.1 ;;
   inspect)
     c=${!#}
     [[ " $STUB_RUNNING " == *" $c "* ]] && { echo true; exit 0; }
