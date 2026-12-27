@@ -4,6 +4,11 @@
   gap: 12px;
 }
 
+.mcp-export-note {
+  font-size: var(--fs-2xs);
+  color: var(--text2);
+}
+
 .mcp-header {
   font-size: var(--fs-xs);
   color: var(--text3);

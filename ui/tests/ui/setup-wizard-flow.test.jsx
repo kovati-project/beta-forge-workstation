@@ -116,6 +116,19 @@ describe('Steps 5/6 resume', () => {
     expect(JSON.parse(sessionStorage.getItem('setup_data')).provisioned).toBe(true);
   });
 
+  it('lists a service the host opted out of, not as passed, and lets the step pass', async () => {
+    atStep(5, { profile: 'inference-huihui-fp8-dual', provisioned: true });
+    const line = '◇ langfuse: opted out in DISABLED_SERVICES, not checked';
+    const { container } = await renderPage('/setup', {
+      overrides: { ...incomplete, 'POST /api/setup/validate': () => sse(
+        ['✓ Secrets', line, 'Progress: 1/1', '✓ Validation complete']) },
+    });
+    const item = [...container.querySelectorAll('.check-item')].find((el) => el.textContent === line);
+    expect(item.classList.contains('passed')).toBe(false);
+    expect(pageText(container)).toMatch(/1 \/ 1 checks passing/);
+    expect(within(container).getByRole('button', { name: /Next: Complete/ })).toBeTruthy();
+  });
+
   it('a passed validation is not run again on resume', async () => {
     atStep(5, { profile: 'inference-huihui-fp8-dual', provisioned: true, validated: true });
     const { container, api } = await renderPage('/setup', { overrides: incomplete });
