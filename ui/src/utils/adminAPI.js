@@ -6,6 +6,18 @@
 import { errorDetail, formatDetail } from './apiErrors';
 import { withSaveLimit } from './saveLimit';
 
+// The error of a refused or failed user change. `unanswered` (as in saveLimit.js):
+// the change, or part of it, may have been made and was not confirmed (no answer
+// from Authentik, a 5xx, no read-back). `partlySaved`: some of it was stored.
+// Either way the list no longer shows what Authentik has.
+async function userChangeError(res, fallback) {
+  const detail = (await res.json().catch(() => null))?.detail;
+  const err = new Error(formatDetail(detail) || fallback);
+  err.unanswered = detail?.outcome_unknown === true;
+  err.partlySaved = Array.isArray(detail?.saved);
+  return err;
+}
+
 export const adminAPI = {
   // GET /api/admin/status answers 200 {authentik: 'ready'} or 503 with
   // detail {authentik: 'unreachable' | 'not_ready' | 'token_not_configured',
@@ -58,22 +70,13 @@ export const adminAPI = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) {
-      const detail = (await res.json().catch(() => null))?.detail;
-      const err = new Error(formatDetail(detail) || `Update user: ${res.status}`);
-      // detail.saved: the save failed after part of it was stored (the fields are
-      // saved before the groups), so the list no longer shows what Authentik has.
-      err.partlySaved = Array.isArray(detail?.saved);
-      throw err;
-    }
+    if (!res.ok) throw await userChangeError(res, `Update user: ${res.status}`);
     return res.json();
   },
 
   async deleteUser(userId) {
     const res = await fetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
-    if (!res.ok) {
-      throw new Error(await errorDetail(res, `Delete user: ${res.status}`));
-    }
+    if (!res.ok) throw await userChangeError(res, `Delete user: ${res.status}`);
     return res.json();
   },
 
@@ -81,13 +84,13 @@ export const adminAPI = {
   // backend refuses to demote the only active admin (409 with the reason).
   async promoteUser(userId) {
     const res = await fetch(`/api/admin/users/${userId}/promote`, { method: 'POST' });
-    if (!res.ok) throw new Error(await errorDetail(res, `Promote user: ${res.status}`));
+    if (!res.ok) throw await userChangeError(res, `Promote user: ${res.status}`);
     return res.json();
   },
 
   async demoteUser(userId) {
     const res = await fetch(`/api/admin/users/${userId}/demote`, { method: 'POST' });
-    if (!res.ok) throw new Error(await errorDetail(res, `Demote user: ${res.status}`));
+    if (!res.ok) throw await userChangeError(res, `Demote user: ${res.status}`);
     return res.json();
   },
 

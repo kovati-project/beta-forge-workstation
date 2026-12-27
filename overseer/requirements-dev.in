@@ -1,0 +1,6 @@
+# Test dependencies of the overseer: the runtime dependencies plus the test tools.
+# requirements-dev.txt is the lock generated from this file by ./lock.sh,
+# constrained to the runtime lock so both pin the same versions.
+-r requirements.in
+pytest==9.2.0
+pytest-asyncio==1.5.0

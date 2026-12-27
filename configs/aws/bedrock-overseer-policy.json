@@ -1,0 +1,32 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SupervisorMessagesApi",
+      "Effect": "Allow",
+      "Action": "bedrock-mantle:CreateInference",
+      "Resource": "*"
+    },
+    {
+      "Sid": "EscalationInvokeModel",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ],
+      "Resource": [
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-5-5*",
+        "arn:aws:bedrock:*:*:inference-profile/*anthropic.claude-opus-5-5*"
+      ]
+    },
+    {
+      "Sid": "ShortTermBearerTokensOnly",
+      "Effect": "Allow",
+      "Action": "bedrock:CallWithBearerToken",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "bedrock:BearerTokenType": "SHORT_TERM" }
+      }
+    }
+  ]
+}
