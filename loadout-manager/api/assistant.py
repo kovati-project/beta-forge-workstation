@@ -915,7 +915,8 @@ async def discover_local(timeout: float = 2.0) -> List[Dict]:
 
 
 async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
-    """One model turn: the canonical messages in, one canonical assistant message out."""
+    """One model turn: the canonical messages in, one canonical assistant message out.
+    "cut_off" on it: the token limit ended a reply that calls no tool."""
     provider = cfg.get("provider", "openai")
     if provider == "anthropic":
         return await providers.anthropic_complete(cfg, messages, tools)
@@ -936,19 +937,34 @@ async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
         raise AssistantUnavailable(f"chat/completions returned HTTP {r.status_code}: "
                                    f"{providers.scrub(r.text, cfg)}")
     try:
-        msg = r.json()["choices"][0]["message"]
+        choice = r.json()["choices"][0]
+        msg = choice["message"]
     except Exception:
         msg = None
     if not isinstance(msg, dict):
         raise AssistantUnavailable("chat/completions returned an unexpected body")
+    if choice.get("finish_reason") == "length":
+        if msg.get("tool_calls"):
+            raise providers.truncated()
+        msg = {**msg, "cut_off": True}
     return msg
 
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
+# A block with no end: the reply was cut inside it. Only one that opens a line,
+# as reasoning does; inside a sentence it is the tag being written about.
+_OPEN_THINK_RE = re.compile(r"^[ \t]*<think>.*", re.M | re.S)
+# Shown when a reply was cut before anything but reasoning. A reply and not an
+# error: what the tools already did, and any proposal, is returned with it.
+NO_ANSWER = ("The model's reply was cut off before it reached an answer. Ask again, "
+             "or ask for a smaller change.")
 
 
-def _clean(text: Optional[str]) -> str:
-    return _THINK_RE.sub("", text or "").strip()
+def _reply_text(content: Optional[str], cut_off: Any) -> str:
+    """What the user is shown of a reply without tool calls."""
+    text = _THINK_RE.sub("", content or "")
+    text, unfinished = _OPEN_THINK_RE.subn("", text)
+    return text.strip() or (NO_ANSWER if unfinished or cut_off else "(no reply)")
 
 
 # ── Tools ────────────────────────────────────────────────────────────────────
@@ -1124,7 +1140,9 @@ def _read_call(call: Any, step: int, index: int) -> Tuple[Dict, Dict, Optional[s
 
 
 def _sanitize_history(messages: Any) -> List[Dict]:
-    """Only user/assistant text turns from the client; tool results come from us."""
+    """Only user/assistant text turns from the client; tool results come from us.
+    The last MAX_HISTORY of them, without the replies the cut leaves in front:
+    Bedrock refuses a conversation that does not start with the user."""
     if not isinstance(messages, list):
         raise ValueError("messages must be a list")
     out = []
@@ -1133,13 +1151,20 @@ def _sanitize_history(messages: Any) -> List[Dict]:
             continue
         content = m.get("content")
         if isinstance(content, str) and content.strip():
-            # An unpaired surrogate cannot be sent on. Replaced, not refused: the
-            # UI sends the whole history again, so one would fail every later turn.
-            out.append({"role": m["role"],
-                        "content": providers.well_formed(content[:MAX_MESSAGE_CHARS])})
+            out.append({"role": m["role"], "content": content})
+    while out and out[0]["role"] == "assistant":
+        del out[0]
     if not out or out[-1]["role"] != "user":
         raise ValueError("the last message must be from the user")
-    return out
+    # The new message is refused, so its sender knows; older ones are cut, as the
+    # UI sends them again each time and one would fail every later turn.
+    length = len(out[-1]["content"])
+    if length > MAX_MESSAGE_CHARS:
+        raise ValueError(f"The message is {length} characters long; the limit is "
+                         f"{MAX_MESSAGE_CHARS}. Shorten it and send it again.")
+    # An unpaired surrogate cannot be sent on. Replaced, not refused, likewise.
+    return [{**m, "content": providers.well_formed(m["content"][:MAX_MESSAGE_CHARS])}
+            for m in out]
 
 
 async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
@@ -1188,7 +1213,7 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
         # server. Arguments were judged above, as the model sent them.
         content, calls = providers.well_formed([content, calls])
         if not calls:
-            return {"reply": _clean(content) or "(no reply)",
+            return {"reply": _reply_text(content, msg.get("cut_off")),
                     "actions": actions, "proposals": proposals,
                     "model": cfg["model"], "provider": cfg.get("provider", "openai"),
                     "self": self_info}

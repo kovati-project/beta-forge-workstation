@@ -29,6 +29,7 @@ Bedrock config using the credential chain is actually used.
 
 import asyncio
 import json
+import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -40,6 +41,8 @@ from .json_depth import MAX_DEPTH, too_deep
 from .secrets import blank_forms, in_turn, known_secrets
 from .url_mask import (echo_forms, parseable, request_logged_as, requestable,
                        shown_request, url_secrets)
+
+logger = logging.getLogger(__name__)
 
 ANTHROPIC_VERSION = "2023-06-01"
 ANTHROPIC_DEFAULT_URL = "https://api.anthropic.com"
@@ -126,7 +129,7 @@ def scrub(text: str, cfg: Dict, *also: Optional[str]) -> str:
 # A tool call cut off by the token limit has arguments that are not what the
 # model meant; running it, or telling the model its arguments were invalid, would
 # only mislead. Nothing has been done when this is raised.
-def _truncated() -> AssistantUnavailable:
+def truncated() -> AssistantUnavailable:
     return AssistantUnavailable(
         "The model's reply hit the max_tokens limit in the middle of a tool call, so it "
         "was not run. Ask again, or ask for a smaller change.")
@@ -343,7 +346,7 @@ def from_anthropic(body: Dict) -> Dict:
         elif b.get("type") == "tool_use":
             calls.append(_call(b.get("id"), b.get("name"), b.get("input")))
     if calls and body.get("stop_reason") == "max_tokens":
-        raise _truncated()
+        raise truncated()
     return _canonical(text, calls)
 
 
@@ -436,7 +439,7 @@ def from_converse(body: Dict) -> Dict:
             tu = b["toolUse"]
             calls.append(_call(tu.get("toolUseId"), tu.get("name"), tu.get("input")))
     if calls and body.get("stopReason") == "max_tokens":
-        raise _truncated()
+        raise truncated()
     return _canonical(text, calls)
 
 
@@ -456,7 +459,14 @@ def _sigv4_headers(url: str, region: str, payload: bytes) -> Dict[str, str]:
         creds = boto3.Session().get_credentials()
         frozen = creds.get_frozen_credentials() if creds is not None else None
     except Exception as e:
-        raise AssistantUnavailable(f"AWS credentials could not be loaded: {type(e).__name__}: {e}")
+        # botocore's text can quote what a credential helper printed, an account
+        # or a path: the answer is fixed text, the reason goes to the log.
+        logger.warning("AWS credentials could not be loaded: %s: %s",
+                       type(e).__name__, scrub(str(e), {}))
+        raise AssistantUnavailable(
+            f"AWS credentials could not be loaded ({type(e).__name__}): the login may have "
+            "expired, or the AWS configuration is wrong. Sign in again or fix it, or use a "
+            "Bedrock API key; the reason is in the loadout-manager log.")
     if frozen is None:
         raise AssistantUnavailable(
             "No AWS credentials found (environment variables, ~/.aws, or an instance role). "

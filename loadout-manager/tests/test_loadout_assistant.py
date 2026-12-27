@@ -6,6 +6,8 @@ The model is faked by replacing assistant._complete with a script of replies;
 nothing here talks to a model server."""
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -571,3 +573,62 @@ def test_assistant_routes_need_credentials_when_enforcement_is_on(lm, monkeypatc
     assert access.is_protected("GET", "/api/assistant/config")
     assert access.is_protected("GET", "/api/assistant/discover")
     assert access.is_protected("POST", "/api/assistant/confirm")
+
+
+# ── long histories and long messages ─────────────────────────────────────────
+
+def _turns(n):
+    """n alternating turns that begin and, for an odd n, end with the user."""
+    return [{"role": "assistant" if i % 2 else "user", "content": f"m{i}"} for i in range(n)]
+
+
+@pytest.mark.parametrize("count", [41, 43, 101])
+def test_a_long_history_still_starts_with_a_user_turn(lm, model, count):
+    """The cut to the last 40 turns of an odd-numbered chat begins with a reply,
+    which Bedrock refuses, on that message and every later one."""
+    model.script += ["ok"]
+    assert _chat_raw(lm, _turns(count)).status_code == 200
+    sent = model.seen[0][1:]                       # without the system prompt
+    assert sent[0] == {"role": "user", "content": f"m{count - 39}"}
+    assert sent[-1]["content"] == f"m{count - 1}" and len(sent) == 39
+
+
+def test_leading_replies_are_dropped_from_a_short_history_too(lm, model):
+    model.script += ["ok"]
+    r = _chat_raw(lm, [{"role": "assistant", "content": "a"}, {"role": "assistant", "content": "b"},
+                       {"role": "user", "content": "c"}])
+    assert r.status_code == 200
+    assert [m["role"] for m in model.seen[0]] == ["system", "user"]
+
+
+def test_a_message_over_the_limit_is_refused_not_cut(lm, model):
+    limit = lm.main.assistant_api.MAX_MESSAGE_CHARS
+    r = _chat(lm, "x" * (limit + 1))
+    assert r.status_code == 422
+    message = r.json()["detail"]["message"]
+    assert str(limit) in message and str(limit + 1) in message
+    assert model.seen == []                        # nothing was sent to the model
+
+
+def test_a_message_at_the_limit_is_sent_whole(lm, model):
+    limit = lm.main.assistant_api.MAX_MESSAGE_CHARS
+    text = "\U0001F600" * limit                    # characters, not UTF-16 units or bytes
+    model.script += ["ok"]
+    assert _chat(lm, text).status_code == 200
+    assert model.seen[0][-1]["content"] == text
+
+
+def test_an_older_long_turn_is_cut_and_does_not_block_the_chat(lm, model):
+    limit = lm.main.assistant_api.MAX_MESSAGE_CHARS
+    model.script += ["ok"]
+    r = _chat_raw(lm, [{"role": "user", "content": "u" * (limit + 500)},
+                       {"role": "assistant", "content": "a" * (limit + 500)},
+                       {"role": "user", "content": "next"}])
+    assert r.status_code == 200
+    assert [len(m["content"]) for m in model.seen[0][1:]] == [limit, limit, 4]
+
+
+def test_the_ui_has_the_same_message_limit(lm):
+    source = (Path(__file__).parents[2] / "ui/src/utils/loadoutAPI.js").read_text()
+    found = re.search(r"MAX_MESSAGE_CHARS = (\d+);", source)
+    assert found and int(found[1]) == lm.main.assistant_api.MAX_MESSAGE_CHARS
