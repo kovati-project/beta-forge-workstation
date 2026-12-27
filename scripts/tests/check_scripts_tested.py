@@ -32,9 +32,13 @@ LM = "loadout-manager/tests/"
 # Script -> the test that runs or sources it. A library the test reaches only
 # through a script it runs is (test, that script).
 TESTED: dict[str, str | tuple[str, str]] = {
+    ".github/requirements/lock.sh": T + "test-lock-scripts.sh",
     "configs/alertmanager/init.sh": LM + "test_alertmanager_config_401.py",
     "configs/drivers/install-nvidia.sh": T + "test-script-defects.sh",
     "configs/drivers/verify-drivers.sh": T + "test-verify-drivers.sh",
+    "docker/mcp/lock.sh": T + "test-lock-scripts.sh",
+    "loadout-manager/lock.sh": T + "test-lock-scripts.sh",
+    "overseer/lock.sh": T + "test-lock-scripts.sh",
     "scripts/backup.sh": T + "test-backup.sh",
     "scripts/check-nvlink.sh": T + "test-check-nvlink.sh",
     "scripts/convert-fp8-block.sh": T + "test-convert-fp8-block.sh",
@@ -118,10 +122,6 @@ TESTED: dict[str, str | tuple[str, str]] = {
 
 # Script -> why it has no test. This list only gets shorter.
 UNTESTED: dict[str, str] = {
-    ".github/requirements/lock.sh": "CI runs it to check three locks, but no test does",
-    "docker/mcp/lock.sh": "regenerates the MCP dependency locks; tests only read lock files",
-    "loadout-manager/lock.sh": "CI runs it to check the locks, but no test does",
-    "overseer/lock.sh": "CI runs it to check the locks, but no test does",
     "scripts/archive/deploy-integration-2026-11.sh": "archived one-off deploy; a test only reads its text",
 }
 

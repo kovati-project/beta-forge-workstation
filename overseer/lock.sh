@@ -16,6 +16,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+usage() { echo "Usage: ./lock.sh [-h|--help]  (no arguments: regenerates the locks from the .in files)"; }
+. ../scripts/lib/args.sh
+no_args "$@"
+
 EXCLUDE_NEWER=2026-12-24T00:00:00Z
 
 want=$(sed -n 's/^uv==\([^ ]*\).*/\1/p' ../loadout-manager/requirements-uv.txt)
