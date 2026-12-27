@@ -46,7 +46,8 @@ its events carry no alert text (name and severity only; the rest is in
 `/api/alerts/history`) and no assistant backend URL (#409). A line for a
 deleted storage item, vector collection or backup uses fixed wording without the
 item's name ("deleted a file under datasets", "deleted a collection", "deleted a
-backup"); a service restart names the service. These delete and restart lines
+backup"); a service restart names the service, and a missed scheduled switch
+names the loadout and its time. These delete and restart lines
 carry no error text, command output or host path; those are in the
 loadout-manager log.
 
@@ -682,6 +683,33 @@ when the schedule file cannot be written. Nothing is changed: a new entry is not
 added, and a deleted one stays scheduled. A scheduled switch that cannot be
 started because of an error is listed by `GET /schedule` with `last_status`
 `failed`.
+
+### A missed scheduled switch is reported, not run late
+
+The scheduler starts an entry only in its own minute. When loadout-manager was
+down then (restart, reboot, deploy) or the scheduler did not get to it (the
+machine slept), the run does not happen, and the next one is at its next
+scheduled time. It is reported once (twice if the manager dies while saving the
+report), in the log and the Activity feed, and
+`GET /schedule` adds two fields to the entry:
+
+| Field | Holds |
+|---|---|
+| `last_missed` | the latest scheduled time that was missed (Unix time) |
+| `missed_count` | how many of the entry's runs that one gap covered |
+
+Both are absent until a run has been missed, and stay after later runs: compare
+`last_missed` with `last_run`. `last_status` and `last_error` still describe the
+last run that was started or refused; a missed run changes neither, is not
+counted in `loadout_scheduled_switches_total` and raises no alert.
+
+Nothing is reported for an entry added, changed or enabled since the scheduler
+last looked, for a disabled or deleted one, on the first start, for a time that
+daylight saving skips, for a gap of more than a year, or, after a clock that ran
+ahead was set back, until it reaches the time it had shown. The last look is kept
+in `schedule-checked.json` next to the schedule file; without a usable one,
+nothing before the start is reported. Restoring an older copy of both files from
+a backup can report runs as missed that did happen.
 
 ### Alert routing: one shape, secrets masked
 
