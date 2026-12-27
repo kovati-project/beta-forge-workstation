@@ -38,6 +38,7 @@ source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (
 source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
 source "$REPO_ROOT/scripts/lib/boot-services.sh"       # caddy_disabled; update.sh mirrors this script
 source "$REPO_ROOT/scripts/lib/optional-services.sh"    # DISABLED_SERVICES (#385)
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"         # wait_seconds
 
 unknown_disabled=$(unknown_disabled_services)
 [ -z "$unknown_disabled" ] || log_error "DISABLED_SERVICES names no optional service: $unknown_disabled (optional: $OPTIONAL_SERVICES)"
@@ -192,7 +193,7 @@ fi
 # Uses the container healthcheck from compose.auth.yml when present, otherwise
 # falls back to an HTTP probe on the published port (9080 -> 9000).
 # Override the timeout with AUTHENTIK_WAIT_TIMEOUT (seconds, default 180).
-AUTHENTIK_WAIT_TIMEOUT="${AUTHENTIK_WAIT_TIMEOUT:-180}"
+AUTHENTIK_WAIT_TIMEOUT=$(wait_seconds "${AUTHENTIK_WAIT_TIMEOUT:-180}" 180 AUTHENTIK_WAIT_TIMEOUT)
 AUTHENTIK_WAIT_INTERVAL=5
 log_step "Waiting for Authentik to be healthy (timeout ${AUTHENTIK_WAIT_TIMEOUT}s)..."
 authentik_waited=0

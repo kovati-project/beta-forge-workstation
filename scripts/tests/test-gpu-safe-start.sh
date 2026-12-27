@@ -1924,6 +1924,15 @@ check "disabled dify-web: boot_starts matches start-all.sh" boot_parity
 seed_env
 
 # ── deploy-phase03.sh ─────────────────────────────────────────────────────────
+# A limit that is not a whole number: `[` failed, so the wait ended before its first look.
+run start-all.sh STUB_STATUS_JSON="$NONE" AUTHENTIK_WAIT_TIMEOUT=60s
+check "AUTHENTIK_WAIT_TIMEOUT=60s: a healthy Authentik passes" rc_is 0
+check "...and the value is named"                          err_has "AUTHENTIK_WAIT_TIMEOUT '60s' is not a whole number of seconds; using 180"
+run start-all.sh STUB_STATUS_JSON="$NONE" AUTHENTIK_WAIT_TIMEOUT=1.5 STUB_UNHEALTHY=authentik
+check "AUTHENTIK_WAIT_TIMEOUT=1.5: waits the default"      err_has 'did not become healthy within 180s \(last status: unhealthy\)'
+run start-all.sh STUB_STATUS_JSON="$NONE" AUTHENTIK_WAIT_TIMEOUT=' 010 ' STUB_UNHEALTHY=authentik
+check "AUTHENTIK_WAIT_TIMEOUT=' 010 ': ten seconds"        err_has 'did not become healthy within 10s'
+
 echo "start-all.sh agentic failure (#188)"
 seed_env
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_FAIL="up:compose.agentic.yml"
@@ -2036,6 +2045,12 @@ run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="
 check "both never load: exits non-zero and names both"     bash -c '[ "$RC" != 0 ] && grep -q "vllm-4gpu is not serving" "$WORK/err" && grep -q "vllm-embed is not serving" "$WORK/err"'
 run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" $P3A $P3B
 check "both serve: exits 0 and prints Deploy complete"     bash -c '[ "$RC" = 0 ] && grep -q "Deploy complete" "$WORK/out"'
+# "60s" and "08" never compared as reached, so a model that does not load hung the deploy
+run deploy-phase03.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" STUB_MODELS_FAIL="8002 8003" \
+    PHASE03_MODEL_TIMEOUT=60s PHASE03_EMBED_TIMEOUT=08 timeout 60
+check "timeouts '60s' and '08': the deploy ends and fails" rc_is 1
+check "...'60s' is named, with the default used"           err_has "PHASE03_MODEL_TIMEOUT '60s' is not a whole number of seconds; using 900"
+check "...'08' is eight seconds"                           err_has 'vllm-embed is not serving after 8s'
 
 # ── deploy-phase04.sh (#406): ComfyUI takes GPU0, so only a loadout starts it ──
 echo "deploy-phase04.sh"
