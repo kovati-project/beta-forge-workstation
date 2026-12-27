@@ -163,8 +163,8 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     affects = CONFIG_SCHEMA_MAP[key]["affects"]
     # before the write: a value that is written already recreates without one
     secrets_api.refuse_if_env_pending()
-    # Refused (409, nothing saved) while a profile switch runs; a switch is
-    # refused while this recreates.
+    # Refused (409, nothing saved) while a profile switch or a secret rotation
+    # runs; both are refused while this recreates.
     with secrets_api.outside_switch(f"a config update ({key})"):
         try:
             _write_value(key, body.value)
