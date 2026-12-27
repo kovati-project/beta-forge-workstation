@@ -320,7 +320,7 @@ def test_a_client_that_goes_away_takes_the_upstream_connection_with_it(permissiv
         assert origin.closed_by_peer()
 
 
-def _ask_slow(via, origin, method):
+def _ask_slow(via, origin, method, with_it=b""):
     """Ask for a name whose lookup takes a second, and return once the lookup runs.
 
     `origin` is what the proxy would connect to: the site, or its upstream proxy.
@@ -330,16 +330,15 @@ def _ask_slow(via, origin, method):
     target = f"slow.stubbed.invalid:{origin.port if via == 'direct' else 80}"
     client = socket.create_connection(("127.0.0.1", proxy), timeout=10)
     url = target if method == "CONNECT" else f"http://{target}/"
-    client.sendall(f"{method} {url} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode())
+    client.sendall(f"{method} {url} HTTP/1.1\r\nHost: {target}\r\n\r\n".encode() + with_it)
     assert proc.stderr.readline().startswith("looking up")
     return proc, client
 
 
-# An orderly close of a CONNECT client is not here: until the tunnel is read from, it
-# looks like a half-close, which is passed on like on an open tunnel.
 @pytest.mark.parametrize("via", ["direct", "upstream"])
-@pytest.mark.parametrize("method, leave", [("CONNECT", _abort), ("GET", _abort), ("GET", socket.socket.close)],
-                         ids=["connect-reset", "get-reset", "get-close"])
+@pytest.mark.parametrize("method, leave", [("CONNECT", _abort), ("CONNECT", socket.socket.close),
+                                           ("GET", _abort), ("GET", socket.socket.close)],
+                         ids=["connect-reset", "connect-close", "get-reset", "get-close"])
 def test_a_client_that_leaves_during_the_lookup_gets_no_connection_opened(via, method, leave):
     with _Origin() as origin:
         proc, client = _ask_slow(via, origin, method)
@@ -363,6 +362,84 @@ def test_a_client_that_waits_through_the_lookup_is_connected(via, method):
             origin.accept()
         finally:
             client.close()
+            proc.kill()
+            proc.wait(10)
+
+
+def _read_all(sock):
+    data = b""
+    while chunk := sock.recv(4096):
+        data += chunk
+    return data
+
+
+@pytest.mark.parametrize("via", ["direct", "upstream"])
+def test_a_client_that_half_closes_with_nothing_sent_is_hung_up_on(via):
+    with _Origin() as origin:
+        proc, client = _ask_slow(via, origin, "CONNECT")
+        try:
+            client.shutdown(socket.SHUT_WR)                  # it could still read an answer
+            assert client.recv(4096) == b""                  # not left half open
+            origin.listener.settimeout(3)
+            with pytest.raises(TimeoutError):
+                origin.accept()
+        finally:
+            client.close()
+            proc.kill()
+            proc.wait(10)
+
+
+@pytest.mark.parametrize("via", ["direct", "upstream"])
+@pytest.mark.parametrize("when", ["with the request", "during the lookup", "after the 200"])
+def test_a_half_closed_client_with_data_or_with_its_200_keeps_the_tunnel(via, when):
+    with _Origin() as origin:
+        proc, client = _ask_slow(via, origin, "CONNECT", b"hello" if when == "with the request" else b"")
+        try:
+            if when == "during the lookup":
+                client.sendall(b"hello")
+            if when != "after the 200":
+                client.shutdown(socket.SHUT_WR)
+            site = origin.accept(request=via == "upstream")  # an upstream proxy reads a CONNECT first
+            if via == "upstream":
+                site.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            got = b""
+            if when == "after the 200":
+                while b"\r\n\r\n" not in got:
+                    got += client.recv(4096)
+                client.shutdown(socket.SHUT_WR)
+            assert _read_all(site) == (b"" if when == "after the 200" else b"hello")
+            site.sendall(b"the answer")
+            site.close()
+            got += _read_all(client)
+            assert got == b"HTTP/1.1 200 Connection Established\r\n\r\nthe answer"
+        finally:
+            client.close()
+            proc.kill()
+            proc.wait(10)
+
+
+@pytest.mark.parametrize("sent", [b"", b"hello"], ids=["nothing-sent", "data-sent"])
+def test_a_half_close_while_the_upstream_proxy_has_not_answered(sent):
+    with _Origin() as origin:
+        proc, proxy, _, _ = _harness("chained", str(origin.port))
+        try:
+            status = b"HTTP/1.1 200 Connection Established\r\n\r\n"
+            client = socket.create_connection(("127.0.0.1", proxy), timeout=10)
+            client.sendall(b"CONNECT 127.0.0.1:80 HTTP/1.1\r\nHost: x\r\n\r\n")
+            upstream = origin.accept(request=True)           # past the address check
+            client.sendall(sent)
+            client.shutdown(socket.SHUT_WR)
+            if sent:
+                time.sleep(0.2)
+                upstream.sendall(status)
+                assert _read_all(upstream) == sent
+                upstream.close()
+                assert _read_all(client) == status
+            else:
+                assert origin.closed_by_peer()               # given up, not left waiting
+                assert client.recv(4096) == b""
+            client.close()
+        finally:
             proc.kill()
             proc.wait(10)
 
