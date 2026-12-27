@@ -3,13 +3,41 @@
 # Phase 10 validation: Verify monitoring stack deployment
 # Checks: Prometheus, Grafana, exporters, targets, alerts
 
-set -e
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase10.sh [-h|--help]
+
+Checks Phase 10, monitoring: Prometheus, Grafana and the exporters, the
+monitoring compose file and configs, the Prometheus targets and alert rules.
+Changes nothing. Run it from the repository root.
+Exit status: 1 if a check failed.
+
+Environment:
+  PHASE10_TIMEOUT      seconds to wait for cAdvisor (default 120)
+  PHASE10_SCRAPE_WAIT  seconds to wait before a second look at a model that is
+                       healthy but still down (default: the scrape interval)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/wait-helpers.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"      # wait_for_url (#291)
 # shellcheck source=lib/loadout-state.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"     # container_running
 MONITORING_TIMEOUT="${PHASE10_TIMEOUT:-120}"                      # as deploy-phase10.sh
+# set -u takes a word in an arithmetic context for a variable name and ends the script
+# ([0-9] would match more than ASCII digits in some locales)
+if [[ "$MONITORING_TIMEOUT" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
+    MONITORING_TIMEOUT=$((10#${BASH_REMATCH[1]}))
+else
+    echo "WARNING: PHASE10_TIMEOUT is not a whole number of seconds; using 120"
+    MONITORING_TIMEOUT=120
+fi
 
 echo "=== Phase 10 Validation ==="
 echo ""
@@ -89,7 +117,8 @@ fi
 
 # 8. All services defined in compose
 for service in prometheus grafana dcgm-exporter node-exporter cadvisor; do
-    if docker compose -f docker/compose.monitoring.yml config --services 2>/dev/null | grep -qx "$service"; then
+    # not `| grep -q`: under pipefail that fails when grep stops reading early
+    if output_has "^$service\$" docker compose -f docker/compose.monitoring.yml config --services 2>/dev/null; then
         check_pass "Service defined: $service"
     else
         check_fail "Service not defined: $service"
@@ -264,7 +293,8 @@ echo ""
 echo "Alert rules:"
 echo ""
 
-ALERTS=$(curl -s --max-time 10 http://localhost:9091/api/v1/rules | jq '.data.groups[].rules | length' | awk '{sum+=$1} END {print sum}')
+# || true: an unreachable Prometheus is a warning below, not the end of the script
+ALERTS=$(curl -s --max-time 10 http://localhost:9091/api/v1/rules | jq '.data.groups[].rules | length' | awk '{sum+=$1} END {print sum}') || true
 if [ -n "$ALERTS" ] && [ "$ALERTS" -gt 0 ]; then
     check_pass "Alert rules loaded: $ALERTS rules"
 else

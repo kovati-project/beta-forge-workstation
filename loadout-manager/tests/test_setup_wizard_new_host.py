@@ -10,6 +10,7 @@ material here is public (RFC 7748) or made up.
 import base64
 import json
 import logging
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -361,7 +362,7 @@ def test_an_unfinished_write_that_cut_env_short_still_says_how_to_restore_it(api
 def test_probe_reports_sizes_in_gib(api, monkeypatch):
     monkeypatch.setattr(api.setup.psutil, "virtual_memory",
                         lambda: SimpleNamespace(total=256 * GIB))
-    monkeypatch.setattr(api.setup.shutil, "disk_usage",
+    monkeypatch.setattr(shutil, "disk_usage",
                         lambda path: SimpleNamespace(total=8192 * GIB, free=2048 * GIB, used=0))
     r = api.client.post("/api/setup/probe")
     assert r.status_code == 200, r.text
@@ -370,3 +371,23 @@ def test_probe_reports_sizes_in_gib(api, monkeypatch):
     assert body["total_vram_gb"] == 24.0 * len(NVML.devices)
     assert body["cpu"]["ram_gb"] == 256.0
     assert (body["storage"]["total_gb"], body["storage"]["free_gb"]) == (8192.0, 2048.0)
+
+
+def test_probe_measures_the_data_disk_and_names_none_when_it_cannot(api, monkeypatch, tmp_path):
+    from api import operations
+    monkeypatch.setattr(operations, "DATA_PROBE_PATHS", (str(tmp_path),))
+
+    def disk_usage(path):
+        if str(path) != str(tmp_path):      # the container's own filesystem
+            return SimpleNamespace(total=GIB, free=GIB, used=0)
+        return SimpleNamespace(total=8192 * GIB, free=2048 * GIB, used=0)
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    storage = api.client.post("/api/setup/probe").json()["storage"]
+    assert (storage["total_gb"], storage["free_gb"]) == (8192.0, 2048.0)
+
+    def broken(path):
+        raise OSError(5, "I/O error")
+    monkeypatch.setattr(shutil, "disk_usage", broken)
+    r = api.client.post("/api/setup/probe")
+    assert r.status_code == 200, r.text
+    assert (r.json()["storage"]["total_gb"], r.json()["storage"]["free_gb"]) == (None, None)

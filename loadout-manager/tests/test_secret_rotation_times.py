@@ -356,3 +356,10 @@ def test_the_new_file_is_on_disk_before_it_replaces_the_old_one(rot, monkeypatch
         replace(src, dst)))
     rot.rotation_times.record_rotated("MINIO_ROOT_PASSWORD")
     assert calls == [("fsync", rot.times.stat().st_ino), ("replace", rot.times.stat().st_ino)]
+
+
+def test_a_rotation_that_could_not_be_recorded_is_not_marked_and_does_not_fail(rot):
+    """record_rotated returned None; the file may be writable again by now."""
+    _seed_record(rot, "MINIO_ROOT_PASSWORD", record=INCOMPLETE)
+    rot.rotation_times.record_recreated({"MINIO_ROOT_PASSWORD": None})
+    assert _stored(rot) == {"MINIO_ROOT_PASSWORD": INCOMPLETE}

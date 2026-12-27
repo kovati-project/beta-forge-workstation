@@ -2,6 +2,25 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Validate Phase 08: Agentic Workflows & MCP
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase08.sh [-h|--help]
+
+Checks Phase 08: n8n, the MCP servers (an initialize request with and without
+the token, sent from inside each container), the agentic compose file and the
+n8n directories. Changes nothing. Run it from the repository root.
+Exit status: the number of failed checks.
+
+Environment:
+  DISABLED_SERVICES  an MCP server in it: skipped while it has no container
+                     running (default: docker/.env)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 

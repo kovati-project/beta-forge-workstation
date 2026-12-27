@@ -55,10 +55,25 @@ try:
     # What the MinIO client raises when the server cannot be reached
     # (MaxRetryError, timeouts): urllib3's, which are not OSErrors.
     _MINIO_DOWN: tuple = (OSError, urllib3.exceptions.HTTPError)
+    # Of those, the ones that took the whole time limit to arrive.
+    _MINIO_SLOW: tuple = (TimeoutError, urllib3.exceptions.TimeoutError)
 except ImportError:
     _MINIO_DOWN = (OSError,)
+    _MINIO_SLOW = (TimeoutError,)
 
 _minio_cache: Dict = {}
+
+# Seconds. Connect as for Qdrant; read long enough for a listing page of a large
+# bucket on cold disks. The library's own default is five minutes and five
+# retries, which holds a request for half an hour on a MinIO that hangs.
+_MINIO_CONNECT_TIMEOUT = 3.0
+_MINIO_READ_TIMEOUT = 30.0
+
+
+def _minio_http():
+    return urllib3.PoolManager(
+        timeout=urllib3.Timeout(connect=_MINIO_CONNECT_TIMEOUT, read=_MINIO_READ_TIMEOUT),
+        retries=False, maxsize=10)
 
 
 def _minio():
@@ -74,7 +89,8 @@ def _minio():
     client = _minio_cache.get(key)
     if client is None:
         try:
-            client = Minio(MINIO_ENDPOINT, access_key=access, secret_key=secret, secure=False)
+            client = Minio(MINIO_ENDPOINT, access_key=access, secret_key=secret, secure=False,
+                           http_client=_minio_http())
         except (ValueError, TypeError):
             # A malformed MINIO_ENDPOINT. Callers report "MinIO unavailable".
             logger.exception("MinIO client could not be created")
@@ -143,6 +159,8 @@ class _SourceDown(Exception):
 # Per-item errors in listings: fixed text, the cause goes to the log.
 _DIR_SIZE_ERROR = "Cannot read the whole directory; the size is incomplete"
 _BUCKET_ERROR = "Cannot list the bucket's objects"
+_BUCKET_TIMED_OUT = "MinIO did not answer in time; the bucket's objects are not all listed"
+_BUCKET_NOT_ASKED = "Not listed: MinIO had stopped answering"
 _QDRANT_INFO_ERROR = "Cannot read the collection's info"
 
 
@@ -150,21 +168,31 @@ def _dir_size(path: Path) -> Tuple[int, Optional[str]]:
     """Total size of the files under ``path`` and, when part of it could not be
     read, the per-item ``error`` text. A file that disappears during the walk is
     not an error; an unreadable directory or file is (logged, then counted as
-    missing, so the size is a lower bound)."""
+    missing, so the size is a lower bound).
+
+    Each file counts once. Links are not followed: a target under ``path`` is
+    counted where it is (a Hugging Face snapshot links to its blobs), one
+    outside is not part of it."""
     failures: List[OSError] = []
     total = 0
+    linked = set()      # files with more than one hard link, already counted
     for dirpath, _dirs, files in os.walk(path, onerror=failures.append):
         for f in files:
             fp = os.path.join(dirpath, f)
             try:
-                st = os.stat(fp)     # a link to a file counts as the file, as before
+                st = os.stat(fp, follow_symlinks=False)
             except FileNotFoundError:
-                continue             # removed during the walk, or a dangling link
+                continue             # removed during the walk
             except OSError as e:
                 failures.append(e)
                 continue
-            if S_ISREG(st.st_mode):
-                total += st.st_size
+            if not S_ISREG(st.st_mode):
+                continue
+            if st.st_nlink > 1:
+                if (st.st_dev, st.st_ino) in linked:
+                    continue
+                linked.add((st.st_dev, st.st_ino))
+            total += st.st_size
     if failures:
         logger.warning("Size of %s is incomplete: %d unreadable entries, first: %s",
                        path, len(failures), failures[0])
@@ -179,16 +207,17 @@ def _get_partitions(errors: Optional[Dict[str, str]] = None) -> List[Dict]:
     if not _have_psutil:
         try:
             stat = shutil.disk_usage(DATA_DIR)
+            used = stat.total - stat.free   # as below
             return [{
                 "device": "unknown",
                 "mountpoint": str(DATA_DIR),
                 "fstype": "unknown",
                 "total": stat.total,
-                "used": stat.used,
+                "used": used,
                 "free": stat.free,
-                "percent": round(stat.used / stat.total * 100, 1) if stat.total else 0,
+                "percent": round(used / stat.total * 100, 1) if stat.total else 0,
                 "total_human": _fmt(stat.total),
-                "used_human": _fmt(stat.used),
+                "used_human": _fmt(used),
                 "free_human": _fmt(stat.free),
             }]
         except OSError:
@@ -207,16 +236,19 @@ def _get_partitions(errors: Optional[Dict[str, str]] = None) -> List[Dict]:
         try:
             usage = psutil.disk_usage(part.mountpoint)
             seen.add(part.device)
+            # root's reserved blocks count as used, as in the FilesystemCritical
+            # alert (usage.used and usage.percent are df's figures)
+            used = usage.total - usage.free
             result.append({
                 "device": part.device,
                 "mountpoint": part.mountpoint,
                 "fstype": part.fstype,
                 "total": usage.total,
-                "used": usage.used,
+                "used": used,
                 "free": usage.free,
-                "percent": round(usage.percent, 1),
+                "percent": round(used / usage.total * 100, 1) if usage.total else 0,
                 "total_human": _fmt(usage.total),
-                "used_human": _fmt(usage.used),
+                "used_human": _fmt(used),
                 "free_human": _fmt(usage.free),
             })
         except OSError:
@@ -250,10 +282,26 @@ def _bucket_usage(minio_client, name: str) -> Tuple[int, int, Optional[str]]:
         for obj in minio_client.list_objects(name, recursive=True):
             size += obj.size or 0
             count += 1
+    except _MINIO_SLOW:
+        logger.exception("MinIO did not answer listing the objects of bucket %s", name)
+        return size, count, _BUCKET_TIMED_OUT
     except Exception:
         logger.exception("MinIO error listing the objects of bucket %s", name)
         return size, count, _BUCKET_ERROR
     return size, count, None
+
+
+def _usage_of_each(minio_client, buckets) -> Iterator[tuple]:
+    """(bucket, size, object count, error) for each. After one that timed out the
+    rest are not asked: a hung MinIO would hold the request that long for each."""
+    hung = False
+    for bucket in buckets:
+        if hung:
+            yield bucket, 0, 0, _BUCKET_NOT_ASKED
+            continue
+        size, count, error = _bucket_usage(minio_client, bucket.name)
+        hung = error == _BUCKET_TIMED_OUT
+        yield bucket, size, count, error
 
 
 def _list_buckets(minio_client) -> list:
@@ -273,8 +321,7 @@ def _get_minio_collections(partitions: List[Dict]) -> List[Dict]:
     if not minio_client:
         raise _SourceDown("MinIO unavailable")
     result = []
-    for bucket in _list_buckets(minio_client):
-        size, count, error = _bucket_usage(minio_client, bucket.name)
+    for bucket, size, count, error in _usage_of_each(minio_client, _list_buckets(minio_client)):
         row = {
             "name": bucket.name,
             "object_count": count,
@@ -712,8 +759,7 @@ def list_buckets() -> Dict:
         raise HTTPException(status_code=503 if str(e) == "MinIO unavailable" else 500,
                             detail=str(e))
     result = []
-    for bucket in buckets:
-        size, _count, error = _bucket_usage(minio_client, bucket.name)
+    for bucket, size, _count, error in _usage_of_each(minio_client, buckets):
         row = {
             "name": bucket.name,
             "size": size,
