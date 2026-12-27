@@ -44,9 +44,18 @@ TOKEN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 #   STUB_HEALTH=healthy|unhealthy|starting|none   openhands-overseer's health (default healthy)
 #   STUB_UP_FAIL=1       `compose ... up ... openhands-overseer` fails
 #   STUB_DOCTOR_FAIL=1   `exec openhands-overseer python -m overseer doctor` fails
+#   STUB_DOCKER_DOWN=1   the daemon does not answer (compose still renders files)
+#   STUB_NO_COMPOSE=1    no compose plugin
 cat > "$WORK/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$CALL_LOG"
+if [ "$1" = compose ]; then
+  [ -z "${STUB_NO_COMPOSE:-}" ] || exit 1
+  # like compose, `config` needs the file it is given, from where it is run
+  case "$*" in *" config") [ -f "$3" ] || exit 1 ;; esac
+elif [ -n "${STUB_DOCKER_DOWN:-}" ]; then
+  exit 1
+fi
 case "$1" in
   inspect)
     c=${!#}
@@ -193,6 +202,44 @@ check "doctor fails: the phase fails"                         test "$RC" -ne 0
 check "doctor fails: says so"                                 said "overseer doctor reported failures"
 check "doctor fails: the token is never printed"              no_token
 
+# set -u: nothing but PATH (no PHASE11_OVERSEER_TIMEOUT, DISABLED_SERVICES,
+# DEPLOY_WARNINGS_FILE, HOME or USER), with no docker/.env, with one that has none of
+# the optional keys, and with only the token.
+echo "set -u: a bare environment"
+bare() { # bare <script> [VAR=value...]: as run, with env -i
+    local script=$1
+    shift
+    : > "$LOG"
+    OUT=$(cd "$WORK/elsewhere" && env -i CALL_LOG="$LOG" PATH="$WORK/bin:/usr/bin:/bin" \
+        "$@" bash "$REPO/scripts/$script" 2>&1 </dev/null)
+    RC=$?
+}
+# ran <exit> <text>: that status, that text, and no unbound variable on the way
+ran() {
+    [ "$RC" -eq "$1" ] && said "$2" && ! said "unbound variable" \
+        || { tail -5 <<<"$OUT" | sed 's/^/       /'; return 1; }
+}
+rm -f "$REPO/docker/.env"
+bare deploy-phase11.sh
+check "deploy, no docker/.env"                                ran 0 "=== Setup Complete ==="
+# no container runs and the scratch repo has no editor configs, so exit 1
+bare validate-phase11.sh
+check "validate, no docker/.env"                              ran 1 "Overseer not configured"
+set_env 'A=fake\n'
+bare deploy-phase11.sh
+check "deploy, a docker/.env without the optional keys"       ran 0 "=== Setup Complete ==="
+bare validate-phase11.sh
+check "validate, the same"                                    ran 1 "Overseer not configured"
+bare deploy-phase11.sh DISABLED_SERVICES=openhands
+check "deploy, openhands disabled"                            ran 0 "=== Setup Complete ==="
+bare validate-phase11.sh DISABLED_SERVICES=openhands
+check "validate, openhands disabled"                          ran 1 "Overseer not checked"
+set_env "OVERSEER_API_TOKEN=$TOKEN\n"
+bare deploy-phase11.sh
+check "deploy, only the token: the overseer is started"       ran 0 "✓ Overseer ready on :3004"
+bare validate-phase11.sh
+check "validate, only the token"                              ran 1 "openhands-overseer container healthy"
+
 echo "validate-phase11.sh overseer checks (#291)"
 
 set_env 'WORKSTATION_HOST=test.host\n'
@@ -206,6 +253,38 @@ run validate-phase11.sh STUB_HEALTH=unhealthy STUB_OVERSEER_DOWN=1
 check "token set, down: both overseer checks fail"            bash -c 'grep -q "✗ openhands-overseer container not healthy" <<<"$1" && grep -q "✗ Overseer API not answering" <<<"$1"' _ "$OUT"
 check "token set, down: validation exits non-zero"            test "$RC" -ne 0
 check "validate: the token is never printed"                  no_token
+
+echo "validate-phase11.sh: the repo's files, from any directory"
+mkdir -p "$REPO/configs"
+cp -R "$REAL_ROOT/configs/continue" "$REAL_ROOT/configs/vscode" "$REPO/configs/"
+set_env "OVERSEER_API_TOKEN=$TOKEN\n"
+found_all() {
+    said "✓ docker/compose.codegen.yml is valid" && said "✓ File exists: configs/continue/config.yaml" \
+        && said "✓ File exists: configs/continue/config.json" \
+        && said "✓ File exists: configs/vscode/chatLanguageModels.json" && ! said "File missing"
+}
+run validate-phase11.sh
+check "from another directory: they are found"                found_all
+OUT=$(cd "$WORK" && env CALL_LOG="$LOG" PATH="$WORK/bin:$PATH" bash repo/scripts/validate-phase11.sh 2>&1)
+check "by a relative path: they are found"                    found_all
+check "...and so is the overseer step"                        said "✓ openhands-overseer container healthy"
+
+echo "validate-phase11.sh: a tool that does not answer"
+run validate-phase11.sh STUB_DOCKER_DOWN=1
+check "docker does not answer: fails"                         test "$RC" -eq 1
+check "...OpenHands container not checked"                    said "✗ OpenHands container not checked: cannot query docker"
+check "...the overseer neither"                               said "✗ openhands-overseer container not checked: cannot query docker"
+check "...neither is called down"                             bash -c '! grep -q "container not running\|not healthy" <<<"$1"' _ "$OUT"
+run validate-phase11.sh STUB_NO_COMPOSE=1
+check "no compose plugin: not checked"                        said "✗ docker/compose.codegen.yml not checked: docker compose does not answer"
+check "...not a syntax error"                                 bash -c '! grep -q "syntax error" <<<"$1"' _ "$OUT"
+if [ "$(id -u)" -ne 0 ]; then
+    chmod 000 "$REPO/docker/.env"
+    run validate-phase11.sh
+    check "docker/.env not readable: overseer not checked"    said "Overseer not checked: docker/.env is not readable"
+    check "...not: not configured"                            bash -c '! grep -q "Overseer not configured" <<<"$1"' _ "$OUT"
+    chmod 600 "$REPO/docker/.env"
+fi
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

@@ -3,7 +3,37 @@
 # Phase 11 deployment: Code Generation Stack
 # Deploys OpenHands autonomous agent, configures Continue.dev IDE integration, model routing
 
-set -e
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase11.sh [-h|--help]
+
+Deploys Phase 11, code generation: makes /data/openhands and /data/code-cache
+(with sudo), starts OpenHands (docker/compose.codegen.yml), writes the model and
+base URL of its container into OpenHands' saved settings (when there are none
+yet, says what to save), and starts the OpenHands overseer when docker/.env has
+OVERSEER_API_TOKEN (with OVERSEER_SUPERVISOR=bedrock, the BEDROCK_AWS keys too).
+
+Environment:
+  DISABLED_SERVICES         with openhands in it, neither OpenHands nor the
+                            overseer is started (default: the value in docker/.env)
+  PHASE11_OVERSEER_TIMEOUT  seconds to wait for the overseer to be healthy
+                            (default 180)
+  REMOVE_ORPHAN_FORCE=1     remove a running container of these names that
+                            belongs to another compose project
+  DEPLOY_WARNINGS_FILE      file the warnings are also added to (deploy-all.sh
+                            sets it)
+
+Exit status: 0 done (a warning does not change it); 1 an unfinished write of
+docker/.env, a missing compose file, or an overseer that did not come up or whose
+doctor failed; 2 a bad argument. Another command that fails stops it with a
+non-zero status.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)

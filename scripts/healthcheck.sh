@@ -15,6 +15,34 @@
 #   sudo systemctl enable --now ai-workstation-healthcheck.timer
 # The timer and service are installed by scripts/setup-systemd-service.sh.
 
+# No -e: a failed check is counted and the others still run.
+set -u
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/healthcheck.sh [-h|--help]
+
+Checks the services, the Postgres app role passwords and the backups, and prints
+the deployed version and the GPU status. Changes nothing. Which GPU services are
+required follows the active loadout (:8800/status).
+
+Environment:
+  LOADOUT_API_KEY    key for /status, when the Loadout Manager requires one
+  DISABLED_SERVICES  optional services that are not required while they do not
+                     run (default: the value in docker/.env)
+  WORKSTATION_HOST   address in the printed Authentik link (default: the value
+                     in docker/.env, else a built-in one)
+
+DIFY_AT_BOOT=true in docker/.env makes Dify required.
+
+Exit status: 0 no failure (warnings do not fail), 1 at least one failure, 2 a
+bad argument.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
