@@ -1,8 +1,11 @@
 // Settings -> Secrets: a rotation of a database superuser password says which
 // database still has to be recreated (#379).
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { SecretsSection } from '../../src/components/SecretsSection';
+import { SERVICE_ACTION_TIMEOUT_MS } from '../../src/utils/serviceActions.js';
+import { buttonState, renderPage, settle } from './helpers.jsx';
+import { confirmIfAsked, notices } from './dialogHelpers.jsx';
 
 const COMMAND = 'docker compose --env-file docker/.env -f docker/compose.storage.yml up -d --no-deps postgres';
 const RECOVERY = 'If the recreate fails after the stop, `docker start postgres` brings the old container back.';
@@ -31,7 +34,7 @@ async function rotate(index) {
     .length).toBeGreaterThan(1));
 }
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 const byHand = () => document.querySelector('.secrets-by-hand[role="status"]');
 
@@ -168,4 +171,288 @@ describe('secret rotation of stopped services', () => {
     expect(alert).toContain('recreate failed: authentik');
     expect(alert).toContain(`authentik: ${failed.detail}`);
   });
+});
+
+// Leaving Settings unmounts the section and coming back mounts a new one; the
+// rotation and what it said live outside both.
+describe('secret rotation left running and come back to', () => {
+  const KEY = 'POSTGRES_ADMIN_PASSWORD';
+  const OTHER = 'DIFY_DB_PASSWORD';
+  const DIFY = 'docker compose --env-file docker/.env -f docker/compose.agentic.yml up -d dify-db';
+  const rows = [KEY, OTHER].map((key) => ({ key, affects: [], rotatable: true }));
+  const rotated = (...recreate_by_hand) => ({ status: 'rotated', services: [], recreate_by_hand });
+  const postgres = { container: 'postgres', command: COMMAND, recovery: RECOVERY };
+
+  // Every rotation request waits to be answered; `answer(body, status)` answers
+  // the oldest one, `drop()` loses its connection.
+  function held(secrets = rows) {
+    const waiting = [];
+    const api = {
+      posts: [],
+      listed: 0,
+      answer: (body, status = 200) => act(async () => {
+        waiting.shift().resolve({ ok: status < 400, status, json: async () => body });
+      }),
+      drop: () => act(async () => { waiting.shift().reject(new TypeError('Failed to fetch')); }),
+    };
+    globalThis.fetch = window.fetch = vi.fn((url) => {
+      if (url === '/api/secrets') {
+        api.listed += 1;
+        return Promise.resolve(json({ secrets }));
+      }
+      api.posts.push(url);
+      return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+    });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.spyOn(window, 'prompt').mockReturnValue('rotate all');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.noticed = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    return api;
+  }
+
+  const visit = async () => {
+    const view = render(<main id="main-content" tabIndex={-1}><SecretsSection /></main>);
+    await screen.findByRole('button', { name: /Rotate All Secrets|Rotating all/ });
+    return view;
+  };
+  // A turn of the event loop for what follows an answer, then the live regions.
+  const pause = () => act(async () => { await new Promise((r) => setTimeout(r, 150)); });
+  const rowButton = (key) => within(screen.getByText(key, { selector: '.key-name' }).closest('tr'))
+    .getByRole('button');
+  const allButton = () => screen.getByRole('button', { name: /Rotate All Secrets|Rotating all/ });
+  const rotateKey = (key) => act(async () => { fireEvent.click(rowButton(key)); });
+  const results = () => [...document.querySelectorAll('.secrets-result > div')].map((s) => s.textContent);
+  const alerts = () => screen.queryAllByRole('alert').map((a) => a.textContent);
+  const dismiss = (name) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+
+  it('is still running: its button is busy and the others are blocked', async () => {
+    const api = held();
+    const first = await visit();
+    await rotateKey(KEY);
+    first.unmount();
+    await visit();
+    expect(rowButton(KEY).textContent).toContain('Rotating...');
+    expect(rowButton(KEY).getAttribute('aria-busy')).toBe('true');
+    expect(rowButton(OTHER).disabled).toBe(true);
+    expect(allButton().disabled).toBe(true);
+    await rotateKey(KEY);
+    expect(api.posts).toHaveLength(1);
+    await api.answer(rotated());
+    await pause();
+    expect(rowButton(OTHER).disabled).toBe(false);
+  });
+
+  it('keeps "Rotate All" busy too', async () => {
+    const api = held();
+    const first = await visit();
+    await act(async () => { fireEvent.click(allButton()); });
+    first.unmount();
+    await visit();
+    expect(allButton().textContent).toContain('Rotating all...');
+    expect(allButton().getAttribute('aria-busy')).toBe('true');
+    expect(rowButton(KEY).disabled).toBe(true);
+    await api.answer(rotated());
+    await pause();
+    expect(results()).toEqual(['All rotatable secrets were rotated.']);
+  });
+
+  it('says a success and its commands until each is dismissed', async () => {
+    const api = held();
+    const first = await visit();
+    await rotateKey(KEY);
+    first.unmount();
+    await api.answer(rotated(postgres));
+    await pause();
+    // said app-wide at once, as before
+    expect(api.noticed.mock.calls.join(' ')).toContain(COMMAND);
+
+    const second = await visit();
+    await pause();
+    expect(results()[0]).toContain(`${KEY} was rotated. (finished at `);
+    expect(byHand().textContent).toContain(COMMAND);
+    second.unmount();
+    await visit();
+    await pause();
+    expect(results()).toHaveLength(1);
+    expect(byHand().textContent).toContain(COMMAND);
+
+    await dismiss(`Dismiss the ${KEY} rotation notice`);
+    expect(results()).toEqual([]);
+    expect(byHand().textContent).toContain(COMMAND);
+    expect(document.activeElement.id).toBe('main-content');
+    await dismiss('Dismiss the database commands');
+    expect(byHand()).toBeNull();
+    expect(document.activeElement.id).toBe('main-content');
+  });
+
+  it('keeps what was on the page when it is left after the end', async () => {
+    const api = held();
+    const first = await visit();
+    await rotateKey(KEY);
+    await api.answer(rotated(postgres));
+    await pause();
+    expect(results()).toEqual([`${KEY} was rotated.`]);
+    first.unmount();
+    await visit();
+    await pause();
+    expect(results()[0]).toContain(`${KEY} was rotated.`);
+    expect(byHand().textContent).toContain(COMMAND);
+    expect(api.noticed).not.toHaveBeenCalled();
+  });
+
+  it('keeps the commands of two rotations, one after the other', async () => {
+    const api = held();
+    const first = await visit();
+    await rotateKey(KEY);
+    await api.answer(rotated(postgres));
+    await pause();
+    first.unmount();
+    await visit();
+    await rotateKey(OTHER);
+    await api.answer(rotated({ container: 'dify-db', command: DIFY }));
+    await pause();
+    const commands = [...byHand().querySelectorAll(':scope > code')].map((c) => c.textContent);
+    expect(commands).toEqual([COMMAND, DIFY]);
+    expect(results()).toHaveLength(2);
+  });
+
+  it('says an error from the time away, as page content and not again as an alert', async () => {
+    const api = held();
+    const first = await visit();
+    await rotateKey(KEY);
+    first.unmount();
+    await api.answer({ detail: { message: 'compose failed' } }, 502);
+    await pause();
+    await visit();
+    expect(results()[0]).toContain(`Failed to rotate ${KEY}: compose failed (finished at `);
+    expect(alerts()).toEqual([]);
+  });
+
+  it('says which services of a partial "Rotate All" are behind', async () => {
+    const api = held();
+    const first = await visit();
+    await act(async () => { fireEvent.click(allButton()); });
+    first.unmount();
+    await api.answer({
+      status: 'partial', failed: [{ key: OTHER, detail: 'it is stopped' }],
+      services: [{ service: 'langfuse', status: 'error' }], recreate_by_hand: [postgres],
+    });
+    await pause();
+    await visit();
+    await pause();
+    expect(results()[0]).toContain(`not rotated: ${OTHER}; ${OTHER}: it is stopped; recreate failed: langfuse`);
+    expect(byHand().textContent).toContain(COMMAND);
+  });
+
+  it('keeps a refusal that came while away', async () => {
+    const api = held();
+    const first = await visit();
+    await rotateKey(KEY);
+    first.unmount();
+    await api.answer({ detail: { message: 'a profile switch is in progress', code: 'busy' } }, 409);
+    await pause();
+    await visit();
+    await pause();
+    expect(results()[0]).toContain(`${KEY} was not rotated. Busy: a profile switch is in progress`);
+  });
+
+  it.each([
+    ['a lost connection', (api) => api.drop(), 'Failed to fetch.'],
+    ['a proxy error without detail', (api) => api.answer(undefined, 504), 'HTTP 504.'],
+  ])('does not call %s a failed rotation', async (_, end, reason) => {
+    const api = held();
+    await visit();
+    await rotateKey(KEY);
+    const before = api.listed;
+    await end(api);
+    await pause();
+    expect(alerts()[0]).toContain(`The rotation of ${KEY} may or may not have been done: ${reason}`);
+    expect(alerts()[0]).toContain('Check Last Rotated before rotating again.');
+    expect(alerts()[0]).not.toContain('Failed to rotate');
+    expect(api.listed).toBeGreaterThan(before);
+  });
+
+  it('gives up waiting after a while, and still takes a later answer', async () => {
+    const api = held();
+    const first = await visit();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await rotateKey(KEY);
+    first.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(SERVICE_ACTION_TIMEOUT_MS); });
+    vi.useRealTimers();
+    await visit();
+    await pause();
+    expect(results()[0]).toContain('may or may not have been done: no answer after 11 minutes; '
+      + 'the server may still be working on it.');
+    expect(rowButton(KEY).getAttribute('aria-busy')).toBeNull();
+    expect(rowButton(OTHER).disabled).toBe(false);
+
+    await api.answer(rotated(postgres));
+    await pause();
+    expect(results()).toEqual([`${KEY} was rotated.`]);
+    expect(byHand().textContent).toContain(COMMAND);
+  });
+
+  const many = (change = {}) => Array.from({ length: 11 }, (_, i) => ({
+    key: `KEY_${i}`, affects: [], rotatable: true, ...change[i],
+  }));
+  const shown = () => document.querySelectorAll('.key-name').length;
+
+  it('opens the list for a rotation running past the first eight rows', async () => {
+    const api = held(many());
+    const first = await visit();
+    expect(shown()).toBe(8);
+    fireEvent.click(screen.getByRole('button', { name: '[Show All]' }));
+    await rotateKey('KEY_10');
+    first.unmount();
+    await visit();
+    expect(shown()).toBe(11);
+    expect(rowButton('KEY_10').textContent).toContain('Rotating...');
+    await api.answer(rotated());
+    await pause();
+    expect(shown()).toBe(11); // the row and its button stay
+  });
+
+  // What a reload leaves to see: the list's own warning.
+  it('opens the list for a row not confirmed recreated past the first eight', async () => {
+    held(many({ 9: { last_rotated: '2026-03-04T05:06:07Z', all_services_recreated: false } }));
+    await visit();
+    expect(shown()).toBe(11);
+  });
+
+  it('says so when an answer cannot be used', async () => {
+    const api = held();
+    await visit();
+    await rotateKey(KEY);
+    await api.answer(null);
+    await pause();
+    expect(alerts()[0]).toContain(`The rotation of ${KEY} may or may not have been done`);
+  });
+});
+
+it('in the app, a rotation is followed across pages', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const view = await renderPage('/settings', {
+    overrides: {
+      'POST /api/secrets/LANGFUSE_DB_PASSWORD/rotate': () => gate.then(
+        () => ({ status: 'rotated', services: [] })),
+    },
+  });
+  const go = async (path, held) => {
+    await act(async () => { window.location.hash = `#${path}`; });
+    await settle(view.api, { held });
+  };
+  const rotate = () => within(screen.getByText('LANGFUSE_DB_PASSWORD', { selector: '.key-name' })
+    .closest('tr')).getByRole('button');
+  await act(async () => { fireEvent.click(rotate()); });
+  await confirmIfAsked({ get calls() { return view.api.calls; }, get inflight() { return view.api.inflight - 1; } });
+  await go('/help', 1);
+  await go('/settings', 1);
+  expect(buttonState(rotate())).toBe('busy');
+  await act(async () => { release(); });
+  await settle(view.api);
+  expect(buttonState(rotate())).toBe('ready');
+  expect(document.querySelector('.secrets-result > div').textContent).toBe('LANGFUSE_DB_PASSWORD was rotated.');
+  expect(notices()).toEqual([]);
 });
