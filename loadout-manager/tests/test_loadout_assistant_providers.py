@@ -1236,3 +1236,144 @@ def test_a_converse_output_that_is_not_an_object_is_502(lm, http, body):
     r = lm.client.post("/api/assistant/test")
     assert r.status_code == 200, r.text
     assert r.json()["ok"] is False and "unexpected body" in r.json()["error"]
+
+
+# ── OpenAI-compatible replies cut off at the token limit ─────────────────────
+
+def _completion(finish_reason, content=None, **message):
+    return httpx.Response(200, json={"choices": [{
+        "index": 0, "finish_reason": finish_reason,
+        "message": {"role": "assistant", "content": content, **message}}]})
+
+
+def _openai_call(name, arguments, cid="c1"):
+    return {"id": cid, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+def test_a_truncated_openai_tool_call_is_not_run(lm, http):
+    _put(lm, model="qwen")
+    http.script.append(_completion("length", tool_calls=[
+        _openai_call("create_loadout", '{"name": "solo-pair-b", "descr')]))
+    r = _chat(lm)
+    assert r.status_code == 502
+    message = r.json()["detail"]["message"]
+    assert "max_tokens" in message and "not run" in message and "invalid arguments" not in message
+    assert "solo-pair-b" not in lm.main.load_profiles() and len(http.requests) == 1
+
+
+CUT_OFF = "cut off before it reached an answer"
+
+
+@pytest.mark.parametrize("content,reply", [
+    ("<think>the user wants", CUT_OFF),
+    ("  \n<think>the user wants", CUT_OFF),
+    ("<think>a</think>\n<think>and then", CUT_OFF),
+    ("Done.\n<think>should I also", "Done."),
+    ("<think>a</think>Done.", "Done."),
+    ("The <think> tag holds the reasoning.", "The <think> tag holds the reasoning."),
+])
+def test_a_think_block_without_an_end_is_not_shown(lm, http, content, reply):
+    _put(lm, model="qwen")
+    http.script.append(_completion("length", content))
+    got = _chat(lm).json()["reply"]
+    assert got == reply or (reply == CUT_OFF and CUT_OFF in got and "<think>" not in got)
+
+
+def test_a_reply_cut_off_in_separate_reasoning_says_so(lm, http):
+    """With a reasoning parser (compose.inference.yml) the thinking is not in the
+    content, which is then empty."""
+    _put(lm, model="qwen")
+    http.script.append(_completion("length", None, reasoning_content="the user wants"))
+    assert CUT_OFF in _chat(lm).json()["reply"]
+
+
+@pytest.mark.parametrize("finish_reason,content,reply", [
+    ("stop", None, "(no reply)"),
+    ("stop", "<think></think>", "(no reply)"),
+    ("length", "Part of an answ", "Part of an answ"),
+])
+def test_other_replies_are_as_before(lm, http, finish_reason, content, reply):
+    _put(lm, model="qwen")
+    http.script.append(_completion(finish_reason, content))
+    assert _chat(lm).json()["reply"] == reply
+
+
+def test_a_cut_off_last_answer_keeps_what_was_already_done(lm, http):
+    _put(lm, model="qwen")
+    http.script += [_completion("tool_calls", tool_calls=[
+        _openai_call("create_loadout", json.dumps(PAIR_B))]), _completion("length", "<think>now")]
+    body = _chat(lm).json()
+    assert [a["ok"] for a in body["actions"]] == [True]
+    assert CUT_OFF in body["reply"]
+
+
+# ── AWS credentials that cannot be loaded ────────────────────────────────────
+
+SSO_CONFIG = """[default]
+sso_start_url = https://example.awsapps.com/start
+sso_region = us-east-1
+sso_account_id = 123456789012
+sso_role_name = Developer
+"""
+
+
+def _aws_config(lm, monkeypatch, tmp_path):
+    _aws_env(monkeypatch, keys=False)
+    _create(lm, "bedrock", activate=True, provider="bedrock", region="us-east-1", auth="aws",
+            model="m.v1:0")
+
+
+def test_an_expired_aws_login_is_a_readable_502(lm, http, monkeypatch, tmp_path, caplog):
+    """Real botocore: an SSO profile with no cached token, as after it expired."""
+    _aws_config(lm, monkeypatch, tmp_path)
+    config = tmp_path / "config"
+    config.write_text(SSO_CONFIG)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    r = _chat(lm)
+    assert r.status_code == 502
+    message = r.json()["detail"]["message"]
+    assert "AWS credentials could not be loaded" in message and "expired" in message
+    assert "loadout-manager log" in message and "123456789012" not in message
+    assert http.requests == []
+    assert "AWS credentials could not be loaded" in caplog.text
+
+
+@pytest.mark.parametrize("failing", ["get_credentials", "get_frozen_credentials"])
+def test_the_aws_error_text_stays_out_of_the_answer(lm, http, monkeypatch, tmp_path, caplog, failing):
+    """botocore's text quotes what a credential process printed."""
+    import boto3
+    from botocore.exceptions import CredentialRetrievalError
+
+    def fail():
+        raise CredentialRetrievalError(provider="custom-process",
+                                       error_msg="token printed-by-the-helper-42 rejected")
+
+    class Session:
+        def get_credentials(self):
+            if failing == "get_credentials":
+                fail()
+            return type("Creds", (), {"get_frozen_credentials": staticmethod(fail)})()
+
+    monkeypatch.setattr(boto3, "Session", Session)
+    _aws_config(lm, monkeypatch, tmp_path)
+    chat = _chat(lm)
+    test = lm.client.post("/api/assistant/configs/bedrock/test", json={})
+    assert chat.status_code == 502 and test.json()["ok"] is False
+    for text in (chat.text, test.text):
+        assert "CredentialRetrievalError" in text and "printed-by-the-helper" not in text
+    assert "custom-process" in caplog.text          # the reason is for the log
+
+
+def test_the_logged_aws_reason_is_scrubbed(lm, http, monkeypatch, tmp_path, caplog):
+    """A credential helper can print an assignment; the log line is redacted too."""
+    import boto3
+
+    class Session:
+        def get_credentials(self):
+            raise RuntimeError("helper failed: AWS_SECRET_ACCESS_KEY=printed-by-the-helper-42")
+
+    monkeypatch.setattr(boto3, "Session", Session)
+    _aws_config(lm, monkeypatch, tmp_path)
+    assert _chat(lm).status_code == 502
+    assert "helper failed" in caplog.text and "printed-by-the-helper" not in caplog.text

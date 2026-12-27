@@ -126,7 +126,7 @@ Verify:
 ssh kasemo@10.10.10.2 "ls -lh /data/backups/"
 ```
 
-`backup.sh` also copies each backup to the MinIO bucket `local/backups` when the `minio` container has that alias (set up by `scripts/setup-minio-buckets.sh`).
+`backup.sh` also copies each backup to the MinIO bucket `local/backups` when the `minio` container exists. It saves the container's `mc` alias again if it was lost; a copy that cannot be made fails the run (`minio-sync`). The bucket is created by `scripts/setup-minio-buckets.sh`.
 
 ---
 

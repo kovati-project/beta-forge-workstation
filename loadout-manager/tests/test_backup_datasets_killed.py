@@ -70,12 +70,37 @@ def _start_backup(api, **env):
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
 
+WAIT_SECONDS = 60    # far above what a run takes here: only a hang gets this far
+
+
+def _wait_for(done, what):
+    """Wait until ``done()`` is true; fail the test instead of hanging."""
+    deadline = time.monotonic() + WAIT_SECONDS
+    while not done():
+        assert time.monotonic() < deadline, f"still waiting for {what} after {WAIT_SECONDS} s"
+        time.sleep(0.05)
+
+
+def _kill(proc):
+    """End the script and the stubs it started, if it is still running."""
+    if proc.poll() is None:
+        os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait(timeout=WAIT_SECONDS)
+
+
+def _exit_code(proc):
+    try:
+        return proc.wait(timeout=WAIT_SECONDS)
+    finally:
+        _kill(proc)    # a run that timed out is not left behind
+
+
 def _newest(api):
     return api.client.get("/api/backup/history").json()["backups"][0]
 
 
 def test_a_finished_run_with_datasets_is_a_success(api):
-    assert _start_backup(api).wait() == 0, (api.tmp / "backup.log").read_text()
+    assert _exit_code(_start_backup(api)) == 0, (api.tmp / "backup.log").read_text()
     run = _newest(api)
     assert run["status"] == "success"
     assert (Path(run["path"]) / "datasets.tar.gz").is_file()
@@ -90,8 +115,7 @@ def test_a_run_killed_during_the_datasets_is_never_a_success(api):
     hanging = api.tmp / "hanging"
     proc = _start_backup(api, STUB_HANG=str(hanging))
     try:
-        while not hanging.exists() and proc.poll() is None:
-            time.sleep(0.05)
+        _wait_for(lambda: hanging.exists() or proc.poll() is not None, "the datasets step")
         assert hanging.exists(), (api.tmp / "backup.log").read_text()
         # While backup.sh holds the run's lock it is no result, however old it looks
         running = _newest(api)
@@ -99,14 +123,12 @@ def test_a_run_killed_during_the_datasets_is_never_a_success(api):
         assert _after_the_timeout(api)["data_available"] is False
         assert api.client.delete(f"/api/backup/{running['id']}").status_code == 409
     finally:
-        if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
+        _kill(proc)
 
     run = _newest(api)
     path = Path(run["path"])
-    while api.backup._locked(path):    # until the killed stub processes are gone
-        time.sleep(0.05)
+    # until the killed stub processes are gone
+    _wait_for(lambda: not api.backup._locked(path), "the run's lock to be released")
     manifest = (path / "MANIFEST.txt").read_text()
     assert "project-configs.tar.gz" in manifest            # the core backup is listed
     assert "docker volume create <volume-name>" in manifest     # with its restore steps
