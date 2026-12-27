@@ -49,6 +49,7 @@ import smtplib
 import socket
 import ssl
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from functools import partial
@@ -59,6 +60,8 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from .activity import log_event
+from .errors import unavailable
+from .log_limit import warn_occasionally
 from .url_mask import request_logged_as, requestable
 
 logger = logging.getLogger(__name__)
@@ -70,6 +73,10 @@ _TRUE = {"1", "true", "yes", "on"}
 
 HTTP_TIMEOUT_S = 10.0
 SMTP_TIMEOUT_S = 15.0
+CONFIG_READ_TIMEOUT_S = HTTP_TIMEOUT_S     # for GET /api/alerts/channels
+# A thread stuck on a hanging file system cannot be stopped, so these reads have
+# their own two and leave asyncio's pool to everything else.
+_config_reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alert-channels")
 # Delivery attempts per notification and the pause before attempts 2 and 3.
 ATTEMPTS = 3
 BACKOFF_S = (2.0, 10.0)
@@ -514,12 +521,25 @@ def schedule(payload: Dict[str, Any]) -> None:
 
 # ── routes ───────────────────────────────────────────────────────────────────
 
+def _channels_view() -> Dict[str, Any]:
+    return {"min_severity": min_severity(), "send_resolved": send_resolved(),
+            "channels": channel_states()}
+
+
 @router.get("/alerts/channels")
 async def get_channels() -> Dict[str, Any]:
     """Which off-box notification channels are enabled, and how the last delivery
-    went. Settings only; no URL path, token or password is returned."""
-    return {"min_severity": min_severity(), "send_resolved": send_resolved(),
-            "channels": channel_states()}
+    went. Settings only; no URL path, token or password is returned. 503 when the
+    ``*_FILE`` settings are not read within CONFIG_READ_TIMEOUT_S."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(_config_reads, _channels_view),
+            CONFIG_READ_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        warn_occasionally(logger, "The alert channel settings were not read within %s s; is a "
+                          "*_FILE setting on a file system that hangs?", CONFIG_READ_TIMEOUT_S)
+        raise unavailable("The alert channel settings could not be read in time; "
+                          "see the loadout-manager log")
 
 
 @router.post("/alerts/channels/test")

@@ -10,3 +10,5 @@
 - The health check now logs why it could not read the data disk. A data disk mount that fails is
   reported as unknown; before, the container's own file system could be measured in its place and
   read as healthy.
+- Reading the alert channels or the alert routing no longer hangs on a file that does not answer:
+  after 10 or 5 seconds the request ends with an error.

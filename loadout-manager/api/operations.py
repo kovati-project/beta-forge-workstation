@@ -16,6 +16,7 @@ import os
 import stat
 import tempfile
 import json
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
@@ -798,6 +799,21 @@ def _routing_view(config: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+ROUTING_READ_TIMEOUT_S = 5.0    # as for the reload
+# A thread stuck on a hanging file system cannot be stopped, so these reads have
+# their own two and leave asyncio's pool to everything else.
+_routing_reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alert-routing")
+
+
+def _read_routing() -> Optional[Dict]:
+    """The body of GET /operations/alert-routing, None when there is no config file."""
+    if not os.path.exists(ALERTMANAGER_CONFIG):
+        return None
+    with open(ALERTMANAGER_CONFIG, "r") as f:
+        config = receiver_mask.load_config(f) or {}
+    return {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
+
+
 @router.get("/operations/alert-routing")
 async def get_alert_routing():
     """Read the current AlertManager routing configuration.
@@ -805,19 +821,25 @@ async def get_alert_routing():
     ``{route, receivers, inhibit_rules, config_path}``: the same shape PATCH
     accepts (``config_path`` is informational and ignored by PATCH). Receivers
     are full objects with credentials masked (see RECEIVER_SECRET_MASK); until
-    #289 they were a list of names."""
+    #289 they were a list of names. 503 when the file is not read within
+    ROUTING_READ_TIMEOUT_S."""
     if not _YAML_AVAILABLE:
         raise HTTPException(status_code=501, detail="PyYAML not installed — run: pip install pyyaml")
-    if not os.path.exists(ALERTMANAGER_CONFIG):
-        logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
-        raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
     try:
-        with open(ALERTMANAGER_CONFIG, "r") as f:
-            config = receiver_mask.load_config(f) or {}
-        return {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
+        view = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(_routing_reads, _read_routing),
+            ROUTING_READ_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        warn_occasionally(logger, "The Alertmanager config %s was not read within %s s",
+                          ALERTMANAGER_CONFIG, ROUTING_READ_TIMEOUT_S)
+        raise unavailable("Reading the Alertmanager config timed out; see the loadout-manager log")
     except Exception as e:
         logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
         raise HTTPException(status_code=500, detail="Failed to read the Alertmanager config; see the loadout-manager log")
+    if view is None:
+        logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
+        raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
+    return view
 
 
 def _validate_alertmanager_config(config: Any) -> List[str]:
