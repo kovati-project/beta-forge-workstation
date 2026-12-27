@@ -197,20 +197,27 @@ def _place(dest: Path, path: str) -> Path:
     return target.parent.resolve() / target.name
 
 
-def _unlisted_weight_bytes(dest: Path, listed: Set[str]) -> int:
+def _unlisted_weight_bytes(dest: Path, listed: Set[str]) -> Tuple[int, int]:
     """The size of the weights in ``dest``, whole or partly downloaded, that
-    ``listed`` does not name."""
-    total = 0
+    ``listed`` does not name: of all of them, and of those a download wrote,
+    which :func:`tidy` would remove."""
+    total = written = 0
+    recorded = {_place(dest, path) for path in _recorded(dest)}
     kept = {_place(dest, path) for path in listed}
     for root, dirs, names in os.walk(dest):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for name in names:
             found = Path(root, name)
-            if name.endswith(PART_SUFFIX):
+            partial = name.endswith(PART_SUFFIX)
+            if partial:
                 name = name[:-len(PART_SUFFIX)]
-            if is_weights(name) and found.parent.resolve() / name not in kept:
-                total += found.lstat().st_size
-    return total
+            place = found.parent.resolve() / name
+            if is_weights(name) and place not in kept:
+                size = found.lstat().st_size
+                total += size
+                if partial or place in recorded:
+                    written += size
+    return total, written
 
 
 def _fetch_bytes(http: httpx.Client, repo_id: str, path: str, cancel) -> bytes:
@@ -246,13 +253,14 @@ def check_resume(http: httpx.Client, repo_id: str, files: Iterable[RemoteFile],
                  dest: Path, cancel) -> None:
     """Before an unfinished download is carried on: raise :class:`DownloadError`
     when ``dest`` holds weights the repo no longer lists and the repo has
-    nothing whole to put in their place (none at all, less than half the size,
-    or an index that names shards it does not list, as during an upload). Carrying on would delete or
-    mix what is there for no usable model."""
+    nothing whole to put in their place (none at all, less than half the size of
+    what was downloaded, or an index that names shards it does not list, as
+    during an upload). Carrying on would delete or mix what is there for no
+    usable model."""
     sizes = {rf.path: rf.size for rf in files}
     listed = set(sizes)
-    gone = _unlisted_weight_bytes(dest, listed)
-    if not gone:
+    unlisted, downloaded = _unlisted_weight_bytes(dest, listed)
+    if not unlisted:
         return
     kept = "so the download was not carried on. What was downloaded is kept. "
     delete = "the unfinished model under Incomplete downloads to free the space."
@@ -269,8 +277,9 @@ def check_resume(http: httpx.Client, repo_id: str, files: Iterable[RemoteFile],
             raise DownloadError(
                 f"{path} in {repo_id} names weight files the repo does not have, or cannot be "
                 "read (an upload may be under way), " + later)
-    # An unknown size (None) is no reason to refuse.
-    if None not in (found := [sizes[p] for p in weights]) and sum(found) < gone / 2:
+    # An unknown size (None) is no reason to refuse, nor are larger weights no
+    # download on record wrote: those of a model being replaced, say. They stay.
+    if None not in (found := [sizes[p] for p in weights]) and sum(found) < downloaded / 2:
         raise DownloadError(
             f"The weight files {repo_id} has now are less than half the size of downloaded ones "
             "it no longer has (an upload may be under way), " + later)

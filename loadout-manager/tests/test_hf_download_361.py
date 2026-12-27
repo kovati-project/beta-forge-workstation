@@ -1635,6 +1635,31 @@ def test_far_smaller_weights_do_not_replace_what_is_there(dl, monkeypatch, files
     assert "less than half the size" in error and "Try Resume again later, or delete" in error
 
 
+def test_far_smaller_weights_do_not_replace_a_lone_partial_one(dl, monkeypatch):
+    _publish(dl, monkeypatch, {"config.json": CONFIG, "model.safetensors": WEIGHTS})
+    run = _start(dl)
+    _cancel_at(dl, "model.safetensors", 256)
+    run()
+    _publish(dl, monkeypatch, {"config.json": CONFIG, "new.safetensors": WEIGHTS[:100]})
+    _start(dl)()
+    assert "less than half the size" in (_status(dl).get("error") or ""), _status(dl)
+    assert (dl.vllm / "qwen3" / "model.safetensors.incomplete").stat().st_size == 256
+
+
+def test_a_far_smaller_model_replacing_a_finished_one_can_be_resumed(dl, monkeypatch):
+    """The old weights are not on record: no download would remove them."""
+    model = _model(dl)
+    (model / "old.safetensors").write_bytes(b"o" * 10 * len(WEIGHTS))
+    run = _start(dl, overwrite=True)
+    _cancel_at(dl, "model.safetensors", 256)
+    run()
+    assert _status(dl)["status"] == "cancelled", _status(dl)
+    _publish(dl, monkeypatch, {"config.json": CONFIG, "model.safetensors": WEIGHTS})
+    _start(dl)()
+    assert _status(dl)["status"] == "done", _status(dl)
+    assert (model / "old.safetensors").stat().st_size == 10 * len(WEIGHTS)
+
+
 def test_an_index_is_read_up_to_a_limit(dl, monkeypatch):
     monkeypatch.setattr(hf_download, "INDEX_MAX", 1000)
     index = _index("new-1.safetensors")
