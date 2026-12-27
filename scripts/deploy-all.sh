@@ -188,6 +188,11 @@ if [[ "$DRY_RUN" == false ]]; then
     export DEPLOY_WARNINGS_FILE
 fi
 
+note_phase_warnings() {
+    local line
+    while read -r line; do PHASE_WARNINGS+=("Phase $num: $line"); done < "$DEPLOY_WARNINGS_FILE"
+}
+
 # ── Main loop ─────────────────────────────────────────────────────────────────
 for entry in "${PHASES[@]}"; do
     IFS='|' read -r num name script notes <<< "$entry"
@@ -238,7 +243,7 @@ for entry in "${PHASES[@]}"; do
     if $SUDO_PREFIX bash "$REPO_ROOT/$script"; then
         ELAPSED=$(( $(date +%s) - START ))
         log "Phase $num complete (${ELAPSED}s)"
-        while read -r line; do PHASE_WARNINGS+=("Phase $num: $line"); done < "$DEPLOY_WARNINGS_FILE"
+        note_phase_warnings
 
         # Run validation if requested and validate script exists
         if [[ "$VALIDATE" == true && -n "${VALIDATE_SCRIPTS[$num]:-}" ]]; then
@@ -263,6 +268,7 @@ for entry in "${PHASES[@]}"; do
         EXIT_CODE=$?
         err "Phase $num FAILED (exit $EXIT_CODE)"
         FAILED_PHASES+=("$num ($name)")
+        note_phase_warnings
         echo ""
         if [[ "$KEEP_GOING" == true ]]; then
             warn "--keep-going: continuing with the next phase"

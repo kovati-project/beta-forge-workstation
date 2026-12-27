@@ -2,7 +2,8 @@
 
 .hardware-summary {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  /* never wider than the step, as .profiles-grid */
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
   gap: 1.5rem;
   margin: 2rem 0;
 }

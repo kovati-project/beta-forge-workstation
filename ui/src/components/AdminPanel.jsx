@@ -38,7 +38,7 @@ export function AdminPanel() {
     groups, groupsReason,
     apps, appsReason,
     policies, policiesReason,
-    logs, logsReason,
+    logs, logsTotal, logsReason,
     apiKeys, setApiKeys, keysReason, keysStale, reloadKeys,
     loading, reload, refreshing,
   } = useAdminData();
@@ -96,7 +96,7 @@ export function AdminPanel() {
             status={status} statusReason={statusReason}
             users={users} usersReason={usersReason}
             apps={apps} appsReason={appsReason}
-            logs={logs} logsReason={logsReason}
+            logs={logs} logsTotal={logsTotal} logsReason={logsReason}
             failed={failed}
           />
         )}

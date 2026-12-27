@@ -210,10 +210,11 @@ if [[ -n "$path" && ! -e "$path" ]]; then
 else
     fail "...the temporary file is removed: '$(cat "$WORK/warnings-path")'"
 fi
-warning_phase 6 7
+warning_phase 6 7 '⚠ said before it failed'
 deploy --from 4 --to 6 --keep-going
 expect_run "...next to a failed phase: both are reported" 1 "4 5 6" 'Failed: Phase 6'
 expect_run "...the warning too" 1 "4 5 6" '^  Phase 4: ⚠ and another$'
+expect_run "...and that of the phase that failed" 1 "4 5 6" '^  Phase 6: ⚠ said before it failed$'
 # no temporary file for the warnings: the phases run all the same, and the summary
 # does not claim there were none
 printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/run-bin/mktemp"

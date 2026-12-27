@@ -18,8 +18,10 @@ function MiniGpuDiagram({ profile, hostGpus }) {
   const gpuList = mergeGpuIndices(hostGpus, claimedGpus);
 
   // NVLink bridges the profile spans (from /loadouts): A joins GPU0+GPU3, B joins GPU1+GPU2.
-  const bridges = (profile.nvlink_pairs || []).map((pair) =>
-    pair.includes(0) || pair.includes(3) ? 'Bridge A' : 'Bridge B');
+  // None with a GPU the host does not have; as above, all while that is not known.
+  const bridges = (profile.nvlink_pairs || [])
+    .filter((pair) => !hostGpus.length || pair.every((gpu) => hostGpus.includes(gpu)))
+    .map((pair) => (pair.includes(0) || pair.includes(3) ? 'Bridge A' : 'Bridge B'));
 
   return (
     <div className="mini-gpu-diagram">

@@ -36,9 +36,11 @@
 # It reports an unfinished write of the env file (FILE.bak-write-*): the deploy
 # scripts start nothing until that is resolved.
 #
+# It says when Docker is older than 28, which mcp-fetch and mcp-browser need (#68).
+#
 # Exit status: 0 if no vLLM container would be recreated, nothing is in MISMATCH
-# or NOT-CHECKED, no role a service logs in with is STALE and no write is
-# unfinished, 1 otherwise, 2 on usage errors.
+# or NOT-CHECKED, no role a service logs in with is STALE, no write is unfinished
+# and Docker is new enough, 1 otherwise, 2 on usage errors.
 #
 # Usage: bash scripts/predeploy-check.sh [--env-file FILE] [--all]
 #   --env-file  env file for interpolation (default docker/.env; must be
@@ -58,7 +60,7 @@ while [[ $# -gt 0 ]]; do
             [[ -n "${2:-}" ]] || { echo "--env-file needs a file: --env-file FILE" >&2; exit 2; }
             ENV_FILE="$2"; shift 2 ;;
         --all)      SHOW_ALL=1; shift ;;
-        -h|--help)  sed -n '2,46p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '2,48p' "$0"; exit 0 ;;
         *)          echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -86,6 +88,8 @@ dc() { docker compose --env-file "$ENV_FILE" "$@"; }
 DISABLED_SERVICES_ENV_FILE="$ENV_FILE"
 # shellcheck source=lib/optional-services.sh
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # service_disabled, OPTIONAL_SERVICES
+# shellcheck source=lib/phase13-networks.sh
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"    # docker_isolates_gateway
 
 # (project, service) -> compose file, compose file -> declared project, and for a
 # container of another project: (service, container_name) -> compose file, service
@@ -131,6 +135,27 @@ if ! containers="$(docker ps -a --format "$fmt" | sort -t'|' -k2,2 -k1,1)"; then
     printf 'NOT-CHECKED: cannot list containers (docker ps failed), so none were compared.\n\n'
     containers=""
     bad=1
+fi
+
+# As in deploy-phase08.sh, but also for one that is opted out and in use: update.sh
+# still updates that.
+mcp_isolated=""
+for c in mcp-fetch mcp-browser; do
+    if ! service_disabled "$c" || grep -qE "^$c\|.*\|(running|restarting|paused)\$" <<<"$containers"; then
+        mcp_isolated="${mcp_isolated:+$mcp_isolated and }$c"
+    fi
+done
+if [[ -n "$mcp_isolated" ]]; then
+    rc=0
+    docker_isolates_gateway || rc=$?
+    case "$rc" in
+        0) ;;
+        1) printf 'DOCKER TOO OLD: %s: Docker 28 or newer is needed, as older ones cannot isolate their network.\n' "$mcp_isolated"
+           printf '  Upgrade Docker, or put both in DISABLED_SERVICES (%s) and stop them.\n\n' "$(basename "$ENV_FILE")"
+           bad=1 ;;
+        *) printf "NOT-CHECKED: Docker's version, which must be 28 or newer for %s: docker version --format '{{.Server.Version}}'\n\n" "$mcp_isolated"
+           bad=1 ;;
+    esac
 fi
 
 printf '%-12s %-22s %-16s %s\n' STATUS CONTAINER PROJECT NOTE

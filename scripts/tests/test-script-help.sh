@@ -255,7 +255,8 @@ surplus install-backup-timer.sh --remove extra
 surplus install-backup-timer.sh extra --remove
 surplus migrate-network.sh --check extra
 surplus migrate-network.sh --check --check
-surplus sync-checkpoints.sh a-profile extra
+surplus sync-checkpoints.sh a-profile
+surplus sync-checkpoints.sh dry-run
 surplus stage-hf-upload.sh model org/repo card.md
 surplus stage-hf-upload.sh model org/repo card.md org/src@rev extra
 surplus stage-hf-upload.sh model org/repo card.md --no-such-option
@@ -275,17 +276,6 @@ if checked release.sh; then
         expect_help release.sh Usage "$WORK/elsewhere" "$TREE/scripts/release.sh" $cmd
         unchanged "$before" "release.sh $cmd"
     done
-fi
-
-# The one argument sync-checkpoints.sh takes and ignores still gets past the check:
-# the script goes on to look for mc, which the PATH here does not have.
-if checked sync-checkpoints.sh; then
-    run "$WORK/elsewhere" "$TREE/scripts/sync-checkpoints.sh" a-profile
-    if [ "$RC" -eq 1 ] && [[ "$OUT" == *"mc (MinIO client) not found"* && "$ERR" == *"'a-profile' is ignored"* ]]; then
-        pass
-    else
-        fail "sync-checkpoints.sh a-profile: accepted, and said to be ignored" "$(report)"
-    fi
 fi
 
 echo ""

@@ -70,6 +70,8 @@ function LoadoutHandoff({ profile }) {
       setStartError({ message: err.message, busy });
       notifyIfGone(busy ? `"${profile}" was not started. ${busy}` : errorNotice(`starting "${profile}"`, err),
         { kind: busy ? 'warning' : 'error' });
+      // Refused for something else that is running: read the status now, to say so.
+      if (busy) refresh();
     } finally {
       startingRef.current = false;
       setStarting(false);
@@ -84,6 +86,13 @@ function LoadoutHandoff({ profile }) {
   // Not while /status can't be read: `switching` is then the last known value.
   const whyNot = canStart && switching && !statusError
     ? 'Start is unavailable while a loadout is being switched or stopped.' : null;
+
+  // A "Busy:" refusal from before or during a switch is old news once it has
+  // ended: left there, it would say something is still running.
+  useEffect(() => {
+    if (!switching) return undefined;
+    return () => setStartError((e) => (e?.busy ? null : e));
+  }, [switching]);
 
   // Once the chosen loadout is active its Start button goes: if the focus went
   // with it, the section's heading takes it.
@@ -115,7 +124,7 @@ function LoadoutHandoff({ profile }) {
         </BusyButton>
       )}
       <div id="handoff-start-reason">
-        <LiveStatus className="step-busy">{whyNot || startError?.busy}</LiveStatus>
+        <LiveStatus className="step-busy">{whyNot || (canStart ? startError?.busy : null)}</LiveStatus>
       </div>
       {startError && !startError.busy && (
         <div className="step-error" role="alert">Could not start {profile}: {startError.message}</div>

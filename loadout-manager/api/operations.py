@@ -13,8 +13,10 @@ import httpx
 import re
 import shutil
 import os
+import stat
 import tempfile
 import json
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
@@ -71,15 +73,39 @@ def _read_uptime() -> Optional[int]:
         return None
 
 
+def _disk_unreadable(path: str, why: str) -> None:
+    warn_occasionally(logger, "Cannot read the data disk at %s (%s)", path, why)
+
+
+def _data_dir() -> Tuple[str, Optional[OSError]]:
+    """The DATA_PROBE_PATHS entry to measure; with an error, the one that could
+    not be looked at."""
+    for path in DATA_PROBE_PATHS:
+        try:
+            if stat.S_ISDIR(os.stat(path).st_mode):
+                return path, None
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError as e:
+            # not on to the next path: /data is the container's own filesystem
+            return path, e
+    return DATA_PROBE_PATHS[-1], None
+
+
 def _read_disk() -> Optional[Dict]:
-    """Capacity of the data disk, None if it cannot be read. Uses statvfs
-    directly, not a `df` subprocess, so it cannot block or hang the event loop."""
-    data_dir = next((p for p in DATA_PROBE_PATHS if os.path.isdir(p)), DATA_PROBE_PATHS[-1])
+    """Capacity of the data disk, None if it cannot be read (the log says why).
+    Uses statvfs directly, not a `df` subprocess, so it cannot block or hang the
+    event loop."""
+    data_dir, error = _data_dir()
     try:
+        if error:
+            raise error
         usage = shutil.disk_usage(data_dir)
-    except OSError:
+    except OSError as e:
+        _disk_unreadable(data_dir, e.strerror or type(e).__name__)
         return None
     if not usage.total:
+        _disk_unreadable(data_dir, "its size is 0")
         return None
     return {"path": data_dir, "total": usage.total, "used": usage.used}
 
@@ -399,8 +425,10 @@ async def run_diagnostics():
         warn_occasionally(logger, "Diagnostics: Docker unavailable: %s", e)
         checks.append(_check("Docker Daemon", "fail", f"{e.answer} (see the loadout-manager log)"))
 
-    data_dir = next((p for p in DATA_PROBE_PATHS if os.path.isdir(p)), DATA_PROBE_PATHS[-1])
+    data_dir, error = _data_dir()
     try:
+        if error:
+            raise error
         usage = shutil.disk_usage(data_dir)
         pct = usage.used / usage.total * 100 if usage.total else 0
         checks.append(_check("Storage Capacity", "pass" if pct < 90 else "fail",
@@ -784,6 +812,21 @@ def _routing_view(config: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+ROUTING_READ_TIMEOUT_S = 5.0    # as for the reload
+# A thread stuck on a hanging file system cannot be stopped, so these reads have
+# their own two and leave asyncio's pool to everything else.
+_routing_reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alert-routing")
+
+
+def _read_routing() -> Optional[Dict]:
+    """The body of GET /operations/alert-routing, None when there is no config file."""
+    if not os.path.exists(ALERTMANAGER_CONFIG):
+        return None
+    with open(ALERTMANAGER_CONFIG, "r") as f:
+        config = receiver_mask.load_config(f) or {}
+    return {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
+
+
 @router.get("/operations/alert-routing")
 async def get_alert_routing():
     """Read the current AlertManager routing configuration.
@@ -791,19 +834,25 @@ async def get_alert_routing():
     ``{route, receivers, inhibit_rules, config_path}``: the same shape PATCH
     accepts (``config_path`` is informational and ignored by PATCH). Receivers
     are full objects with credentials masked (see RECEIVER_SECRET_MASK); until
-    #289 they were a list of names."""
+    #289 they were a list of names. 503 when the file is not read within
+    ROUTING_READ_TIMEOUT_S."""
     if not _YAML_AVAILABLE:
         raise HTTPException(status_code=501, detail="PyYAML not installed — run: pip install pyyaml")
-    if not os.path.exists(ALERTMANAGER_CONFIG):
-        logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
-        raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
     try:
-        with open(ALERTMANAGER_CONFIG, "r") as f:
-            config = receiver_mask.load_config(f) or {}
-        return {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
+        view = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(_routing_reads, _read_routing),
+            ROUTING_READ_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        warn_occasionally(logger, "The Alertmanager config %s was not read within %s s",
+                          ALERTMANAGER_CONFIG, ROUTING_READ_TIMEOUT_S)
+        raise unavailable("Reading the Alertmanager config timed out; see the loadout-manager log")
     except Exception as e:
         logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
         raise HTTPException(status_code=500, detail="Failed to read the Alertmanager config; see the loadout-manager log")
+    if view is None:
+        logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
+        raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
+    return view
 
 
 def _validate_alertmanager_config(config: Any) -> List[str]:

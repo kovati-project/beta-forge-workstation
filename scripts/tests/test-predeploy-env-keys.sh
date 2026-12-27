@@ -19,7 +19,7 @@ cp "$REPO/scripts/predeploy-check.sh" "$TMP/repo/scripts/"
 cp -R "$REPO/scripts/lib" "$TMP/repo/scripts/"
 cp "$REPO"/docker/compose.*.yml "$TMP/repo/docker/"
 printf 'MCP_A=\nMCPB=\n# OPTIONAL_KEY=x\nZED=\n' > "$TMP/repo/docker/.env.example"
-printf '#!/bin/sh\n[ "$1" = compose ] && echo "{}"\nexit 0\n' > "$TMP/bin/docker"
+printf '#!/bin/sh\n[ "$1" = version ] && echo 28.0.1\n[ "$1" = compose ] && echo "{}"\nexit 0\n' > "$TMP/bin/docker"
 real_sort="$(command -v sort)"
 cat > "$TMP/bin/sort" <<EOF
 #!/bin/sh
@@ -70,7 +70,7 @@ check "exportKEY is another key"           'grep -qx "  OPTIONAL_KEY" <<<"$out"'
 # Apps without an owner and an open API are listed (#579), without changing the exit status.
 check "owners: nothing runs, all skipped" '[ "$(grep -c "^  skipped .*: not running" <<<"$out")" = 4 ]'
 cp "$TMP/bin/docker" "$TMP/docker.keep"
-printf '#!/bin/sh\n[ "$1" = compose ] && echo "{}"\n[ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = "{{.State.Running}}" ] && echo true\nexit 0\n' > "$TMP/bin/docker"
+printf '#!/bin/sh\n[ "$1" = version ] && echo 28.0.1\n[ "$1" = compose ] && echo "{}"\n[ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = "{{.State.Running}}" ] && echo true\nexit 0\n' > "$TMP/bin/docker"
 cat > "$TMP/bin/curl" <<'EOF'
 #!/bin/sh
 for u; do :; done
@@ -139,6 +139,7 @@ rm "$TMP/repo/docker/.env.bak-write-abc123"
 cp "$TMP/bin/docker" "$TMP/docker.keep"
 cat > "$TMP/bin/docker" <<STUB
 #!/bin/sh
+[ "\$1" != version ] || { [ "\${STUB_VERSION-28.0.1}" ] || exit 1; echo "\${STUB_VERSION-28.0.1}"; exit 0; }
 case "\$*" in
   *"config --services"*) case "\$*" in *compose.training.yml*) echo label-studio ;; esac ;;
   *"config --format json"*) case "\$*" in
@@ -184,6 +185,7 @@ mv "$TMP/docker.keep" "$TMP/bin/docker"
 cp "$TMP/bin/docker" "$TMP/docker.keep"
 cat > "$TMP/bin/docker" <<STUB
 #!/bin/sh
+[ "\$1" != version ] || { [ "\${STUB_VERSION-28.0.1}" ] || exit 1; echo "\${STUB_VERSION-28.0.1}"; exit 0; }
 boom() { echo "invalid interpolation: fake-secret-v12" >&2; exit 15; }
 file=none
 for a; do case "\$a" in */compose.*.yml) file=\${a##*/} ;; esac; done
@@ -250,6 +252,7 @@ mv "$TMP/docker.keep" "$TMP/bin/docker"
 cp "$TMP/bin/docker" "$TMP/docker.keep"
 cat > "$TMP/bin/docker" <<STUB
 #!/bin/sh
+[ "\$1" != version ] || { [ "\${STUB_VERSION-28.0.1}" ] || exit 1; echo "\${STUB_VERSION-28.0.1}"; exit 0; }
 file=none
 for a; do case "\$a" in */compose.*.yml) file=\${a##*/} ;; esac; done
 case "\$*" in
@@ -303,6 +306,40 @@ check "our default name: exit 1"   '[ "$rc" = 1 ]'
 check "our default name: MISMATCH" 'grep -qE "^MISMATCH +ai-storage-redis-1 .*compose.auth.yml declares project .ai-auth-stack.; remove this container" <<<"$out"'
 ps_run "shop-mail-1|shop|mail"
 check "a service of no file: as before" 'grep -qE "^NOT-IN-REPO +shop-mail-1 .*no compose file defines .mail." <<<"$out"'
+
+# mcp-fetch and mcp-browser need the isolated gateway mode of Docker 28 (#68).
+for v in 28.0.0 29.1.3-ce; do
+    STUB_VERSION=$v ps_run
+    check "Docker $v: exit 0, nothing said" '[ "$rc" = 0 ] && ! grep -qE "DOCKER TOO OLD|NOT-CHECKED" <<<"$out"'
+done
+STUB_VERSION=27.5.1 ps_run
+check "Docker 27: exit 1"             '[ "$rc" = 1 ]'
+check "Docker 27: says who needs 28"  'grep -q "^DOCKER TOO OLD: mcp-fetch and mcp-browser: Docker 28 or newer" <<<"$out"'
+check "Docker 27: the report goes on" 'grep -q "^Owner accounts" <<<"$out"'
+for v in "" unknown; do
+    STUB_VERSION=$v ps_run
+    check "Docker version \"$v\": exit 1, not checked" '[ "$rc" = 1 ] && grep -q "^NOT-CHECKED: Docker.s version" <<<"$out"'
+done
+printf 'DISABLED_SERVICES=mcp-fetch\n' >> "$TMP/repo/docker/.env"
+STUB_VERSION=27.5.1 ps_run
+check "one opted out, Docker 27: the other needs it" '[ "$rc" = 1 ] && grep -q "^DOCKER TOO OLD: mcp-browser:" <<<"$out"'
+printf 'DISABLED_SERVICES=mcp-fetch,mcp-browser\n' >> "$TMP/repo/docker/.env"
+for v in 27.5.1 ""; do
+    STUB_VERSION=$v ps_run
+    check "both opted out, Docker \"$v\": exit 0" '[ "$rc" = 0 ] && ! grep -qE "DOCKER TOO OLD|NOT-CHECKED" <<<"$out"'
+done
+for st in running restarting paused exited; do
+    # ps_run lists its containers as running
+    sed "s/|h|running/|h|$st/" "$TMP/bin/docker" > "$TMP/docker.st"; cp "$TMP/bin/docker" "$TMP/docker.run"
+    cat "$TMP/docker.st" > "$TMP/bin/docker"
+    STUB_VERSION=27.5.1 ps_run "mcp-browser|ai-agentic|mcp-browser"
+    cat "$TMP/docker.run" > "$TMP/bin/docker"
+    if [ "$st" = exited ]; then
+        check "opted out and $st, Docker 27: nothing said" '! grep -q "DOCKER TOO OLD" <<<"$out"'
+    else
+        check "opted out but $st, Docker 27: exit 1" '[ "$rc" = 1 ] && grep -q "^DOCKER TOO OLD: mcp-browser:" <<<"$out"'
+    fi
+done
 mv "$TMP/docker.keep" "$TMP/bin/docker"
 
 # An option that takes a value, given without one, is a usage error.
