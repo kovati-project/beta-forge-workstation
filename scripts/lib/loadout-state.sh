@@ -179,7 +179,7 @@ loadout_wait_idle() {
                 || echo "  The Loadout Manager stopped answering during $LOADOUT_IDLE_WHAT, which is therefore not known to have ended." >&2
             # an image download can hang for up to an hour; what else is running must not be cut off
             [[ "$LOADOUT_SOURCE" != "api" || ! "$LOADOUT_IDLE_WHAT" =~ ^an\ image\ (update|pull\ of\ the\ setup\ wizard)$ ]] \
-                || echo "  If it hangs (its progress stands still in the UI): 'docker restart loadout-manager' ends it unfinished. Then run this again." >&2
+                || echo "  If a download hangs (nothing new in the UI for an hour): 'docker restart loadout-manager' ends it unfinished, then run this again. Not while an update is applying services: one could stay stopped." >&2
             return 1
         fi
         if (( waited % 30 == 0 )) || [[ "$LOADOUT_IDLE_WHAT" != "$said" ]]; then
