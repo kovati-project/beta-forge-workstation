@@ -166,6 +166,15 @@ def test_the_model_list_still_answers_while_another_server_is_not_ready(proxy):
     assert [m["id"] for m in r.json()["data"]] == ["kovati-chat", "qwen3.8-27b"]
 
 
+def test_a_server_that_answers_its_model_list_with_an_error_is_not_a_missing_model(proxy, monkeypatch):
+    # an answer, unlike the refused connection in test_llm_proxy_290.py
+    from api import llm_proxy
+    monkeypatch.setattr(llm_proxy, "TRANSPORT", httpx.MockTransport(
+        lambda request: httpx.Response(503, json={"error": "loading"})))
+
+    _assert_openai_error(_chat(proxy, model="qwen3.8-27b"), 503, "model_not_ready")
+
+
 def test_the_served_names_are_asked_for_again_after_a_switch_and_after_a_while(proxy, monkeypatch):
     from api import llm_proxy
     now, name = [100.0], ["first"]
