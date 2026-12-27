@@ -480,6 +480,7 @@ openhands.ai.local {
 # timeout by default, so the wait is not cut short here.
 overseer.ai.local {
 	tls internal
+	import security_headers
 
 	@overseer_api {
 		header_regexp Authorization (?i)^Bearer\s+\S

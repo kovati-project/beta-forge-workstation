@@ -1,8 +1,11 @@
 FROM python:3.12.16-slim
 
 WORKDIR /app
+# requirements.txt is a lock with exact pins and the sha256 of every file, generated
+# from requirements.in by lock.sh (#374). --require-hashes refuses any file whose hash
+# is not in it.
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements.txt
 
 COPY overseer ./overseer
 

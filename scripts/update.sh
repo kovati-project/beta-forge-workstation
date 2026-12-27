@@ -686,6 +686,8 @@ if [[ -n "$COMPOSE_CHANGED" ]]; then
         for svc in $all_defined; do
             # what brings mcp-fetch and mcp-browser up brings these up too, see below
             [[ "$svc" != mcp-relay && "$svc" != mcp-egress ]] || continue
+            # the overseer is opt-in: where it is not set up, it is not missing (#276)
+            [[ "$svc" != openhands-overseer ]] || overseer_configured || continue
             # an init one-shot runs with its service (#68), it is not a service to start
             if [[ "$svc" == *-init-permissions && " $all_defined " == *" ${svc%-init-permissions} "* ]]; then
                 continue

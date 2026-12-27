@@ -175,6 +175,17 @@ If you move the file, change both.
 `LOADOUT_API_KEY` and `LOADOUT_SWITCH_WAIT` are described in
 [`docker/.env.example`](../docker/.env.example).
 
+`scripts/overseer.py`, the client of the OpenHands overseer, runs on any machine
+and also takes its settings from the environment:
+
+| Name | What it does | Default | Valid values |
+|---|---|---|---|
+| `OVERSEER_TOKEN` | Bearer token of the overseer API: the value of `OVERSEER_API_TOKEN` on the workstation | none; required | the token |
+| `OVERSEER_URL` | Address of the overseer API | `https://overseer.ai.local` | base URL |
+| `OVERSEER_CA_FILE` | Certificate to verify it with, when Caddy's internal root is not in the system trust store | the system trust store | a path to a PEM file |
+
+See [the overseer runbook](runbooks/openhands-overseer.md).
+
 ## Internal
 
 Read by the code, but not meant to be changed:

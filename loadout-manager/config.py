@@ -101,6 +101,12 @@ LOG_ONLY_SERVICES: Dict[str, str] = {
     "openhands-overseer": "it is set up and started on the host with scripts/deploy-phase11.sh",
 }
 
+# Opt-in services that GET /api/services lists only once the host has set one up:
+# name -> the docker/.env key that does that. Listed when it has a container or the
+# key has a value; otherwise the Dashboard, the Tools page and the top bar's counts
+# are as if there were no such service (#276, off by default).
+OPT_IN_SERVICES: Dict[str, str] = {"openhands-overseer": "OVERSEER_API_TOKEN"}
+
 # The platform the rest depends on: POST /api/services/<name>/stop refuses them
 # (409). They can still be started, and restarted on the Operations page. The UI
 # offers no toggle for them (ui/src/utils/serviceRegistry.js ALWAYS_ON_SERVICES;

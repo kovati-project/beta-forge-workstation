@@ -73,7 +73,8 @@ def test_logs_of_an_added_service(lm, svc, name):
 
 
 def test_list_reports_which_services_are_log_only(lm, svc):
-    svc.install(FakeContainer("dify-db"), FakeContainer("openhands", "exited"))
+    svc.install(FakeContainer("dify-db"), FakeContainer("openhands", "exited"),
+                FakeContainer("openhands-overseer", "exited"))    # opt-in: listed once set up
     body = svc.api.client.get("/api/services").json()
 
     assert set(ADDED) <= set(body)
@@ -87,6 +88,28 @@ def test_list_reports_which_services_are_log_only(lm, svc):
     assert body["jupyterlab"]["gpus"] == [0] and body["unsloth"]["gpus"] == [0, 3]
     one = svc.api.client.get("/api/services/dify-db").json()
     assert one["log_only_reason"] == body["dify-db"]["log_only_reason"]
+
+
+@pytest.mark.parametrize("line, listed", [
+    ("", False),                                       # off by default: as if not there
+    ("OVERSEER_API_TOKEN=\n", False),
+    ("OVERSEER_API_TOKEN=''\n", False),
+    ("# OVERSEER_API_TOKEN=fake\n", False),
+    ("OVERSEER_API_TOKEN=fake-token\n", True),         # set up, container gone: shown as down
+], ids=["no-key", "empty", "quoted-empty", "commented", "set"])
+def test_the_overseer_is_listed_only_once_set_up(lm, svc, line, listed):
+    env_file = svc.mod._ENV_FILE
+    env_file.write_text(env_file.read_text() + line)
+    svc.install(FakeContainer("openhands"))
+    body = svc.api.client.get("/api/services").json()
+    assert ("openhands-overseer" in body) is listed
+    assert "openhands" in body and "n8n" in body       # nothing else is left out
+
+
+@pytest.mark.parametrize("status", ["running", "exited"])
+def test_an_overseer_with_a_container_is_listed_without_its_token(lm, svc, status):
+    svc.install(FakeContainer("openhands-overseer", status))
+    assert "openhands-overseer" in svc.api.client.get("/api/services").json()
 
 
 @pytest.mark.parametrize("name", LOG_ONLY)

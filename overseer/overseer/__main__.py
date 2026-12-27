@@ -53,6 +53,7 @@ def doctor(escalation_model: str | None = None) -> int:
     `escalation_model` tests a candidate before it goes into ESCALATION_LLM_MODEL."""
     from dataclasses import replace
 
+    import httpx
     from anthropic import BetaFallbackState
 
     from .openhands import OpenHands
@@ -73,6 +74,14 @@ def doctor(escalation_model: str | None = None) -> int:
         try:
             s = await oh.settings()
             report("OpenHands", True, f"{cfg.openhands_url}, model {s.get('llm_model')}")
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 404:
+                report("OpenHands", False, f"{cfg.openhands_url}: {e}")
+            else:
+                # A new host, not a fault (deploy-phase11.sh takes it the same way): OpenHands
+                # answers, but starts no conversation until its settings have been saved once.
+                print("  WARN  OpenHands: no saved settings yet. Open https://openhands.ai.local "
+                      "and save them before submitting a task")
         except Exception as e:  # noqa: BLE001
             report("OpenHands", False, f"{cfg.openhands_url}: {e}")
         finally:

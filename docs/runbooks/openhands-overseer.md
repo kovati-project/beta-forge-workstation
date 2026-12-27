@@ -71,8 +71,9 @@ stops it.
 2. **Start it:** `bash scripts/deploy-phase11.sh` (from any directory). It
    builds the image, starts the container, waits for its Docker healthcheck,
    checks `http://localhost:3004/health` and runs the doctor
-   (`python -m overseer doctor`), which checks that OpenHands is reachable. If
-   any of those fails, the phase fails. Without a token it skips the overseer
+   (`python -m overseer doctor`), which checks that OpenHands is reachable (and
+   warns when it has no saved settings yet, see below). If any of those fails,
+   the phase fails. Without a token it skips the overseer
    and says so, as it does for `OVERSEER_SUPERVISOR=bedrock` without
    `BEDROCK_AWS_*`.
 3. **Check it:** `bash scripts/healthcheck.sh` and
@@ -89,6 +90,16 @@ stops it.
    is recreated cannot start, and with it the next boot brings it back.
    (`DISABLED_SERVICES` has no entry for the overseer; `openhands` there switches
    both off.)
+
+The Loadout Manager's Dashboard and Tools pages list the overseer once it has a
+token or a container, with its status and log. A running one can be restarted on
+the Operations page; setting it up, starting and updating it are done on the
+host. (The Operations page lists every service of the compose files, so it shows
+`openhands-overseer` as *Not deployed* until then.)
+
+On a new host, OpenHands has no saved settings until someone saves them once at
+`https://openhands.ai.local`. The doctor warns about it; the overseer can be set
+up, but a task fails until they are saved.
 
 ## Access
 

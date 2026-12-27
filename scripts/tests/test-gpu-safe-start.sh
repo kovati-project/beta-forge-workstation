@@ -592,12 +592,20 @@ run update.sh STUB_CHANGED="docker/compose.codegen.yml" STUB_CONTAINERS="openhan
     STUB_STATUS_JSON="$NONE"
 check "overseer stopped, no token: left stopped"           bash -c '! positional up | grep -q overseer'
 check "overseer stopped, no token: not built"              bash -c '! positional build | grep -q overseer'
+# off means off: a host that never set it up is told nothing about it
+run update.sh STUB_CHANGED="docker/compose.codegen.yml" STUB_CONTAINERS="openhands" STUB_RUNNING="openhands" \
+    STUB_STATUS_JSON="$NONE"
+check "overseer off, never created: not mentioned"         bash -c '! grep -qi overseer "$0" "$1"' "$WORK/out" "$WORK/err"
+check "overseer off, never created: not built or started"  bash -c '! grep -q overseer "$STUB_COMPOSE_LOG"'
 run update.sh STUB_CHANGED="overseer/overseer/runner.py" STUB_CONTAINERS="openhands" STUB_RUNNING="openhands" \
     STUB_STATUS_JSON="$NONE"
 check "overseer code changed, overseer off: openhands is left alone" bash -c '! grep -q "compose.codegen.yml|\(pull\|up\)" "$STUB_COMPOSE_LOG"'
 echo "OVERSEER_API_TOKEN=fake-token" >> "$REPO/docker/.env"
 check "overseer configured: boot_starts matches start-all.sh" boot_parity
 check "overseer configured: a start brings it up"          up_names '^compose.codegen.yml\|.*openhands-overseer'
+run update.sh STUB_CHANGED="docker/compose.codegen.yml" STUB_CONTAINERS="openhands" STUB_RUNNING="openhands" \
+    STUB_STATUS_JSON="$NONE"
+check "overseer configured, not created: said so"          out_has 'not created, so not started here: openhands-overseer'
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING="" OVERSEER_DATA_DIR="$WORK/none"
 check "overseer never set up: not started"                 bash -c '! positional up | grep -q overseer'
 check "overseer never set up: says what to run"            out_has 'the overseer is not set up; run: bash scripts/deploy-phase11.sh'
