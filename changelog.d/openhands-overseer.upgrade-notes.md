@@ -3,7 +3,7 @@
   Caddyfile answers as soon as the Caddyfile is copied and reloaded, whether or not the
   overseer runs: a browser is sent to Authentik's sign-in and gets a 502 after it while
   there is no overseer (a `/tasks` request with a Bearer header gets the 502 at once).
-  Copying it can wait; until then `update.sh` says that the deployed Caddyfile differs.
+  Copying it can wait; the `update.sh` run that brings this change says so once.
   - **To turn it on:** `bash scripts/init-secrets.sh --ensure-overseer-token`, then
     `bash scripts/deploy-phase11.sh`, then the Caddyfile and hosts entry below. See
     [docs/runbooks/openhands-overseer.md](docs/runbooks/openhands-overseer.md).
