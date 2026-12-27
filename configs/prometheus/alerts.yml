@@ -98,11 +98,12 @@ groups:
       # DCGM_FI_DEV_XID_ERRORS is in the default counters CSV. Its value is the
       # code of the LAST XID error (0 = none), and dcgm-exporter repeats the code
       # in the err_code label, so each new code is a new series: changes() on the
-      # raw metric never sees one (hence `max by`). It does not clear on its own,
-      # so alerting on `> 0` would stay on until the GPU is reset; instead fire
-      # when a GPU's code changed in the last 15 minutes and is not 0. An
-      # identical repeat code is not seen by this rule. Look the code up in
-      # NVIDIA's XID catalog and `dmesg | grep -i xid` on the host.
+      # raw metric never sees one (hence `max by`). The exporter keeps the last
+      # code until dcgm-exporter restarts, so alerting on `> 0` would stay on long
+      # after the error; instead fire when a GPU's code changed in the last 15
+      # minutes and is not 0. An identical repeat code is not seen by this rule.
+      # Look the code up in NVIDIA's XID catalog and `dmesg | grep -i xid` on the
+      # host.
       - alert: GPUXidError
         expr: |
           DCGM_FI_DEV_XID_ERRORS > 0

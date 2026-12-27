@@ -131,8 +131,11 @@ capping is not this alert (230 W at full load is normal for the A5500).
 ## GPUXidError
 
 **Means:** the NVIDIA driver reported a new XID error on a GPU in the last 15
-minutes. The alert names the GPU's index and the code. A repeat of the same code
-does not fire it again, so read `dmesg` for repeats. XIDs range from an application fault (13, 31, 43) to a card that fell off
+minutes. The alert names the GPU's index and the code. It does not fire for the
+same code twice in a row, or for an error that is already there at the first
+sample after a long gap in the metrics, so read `dmesg` for those. A second,
+different code resolves the first alert and raises its own, although nothing was
+fixed. XIDs range from an application fault (13, 31, 43) to a card that fell off
 the bus (79) or a memory fault (48, 63, 64, 94, 95).
 
 **Check:**
