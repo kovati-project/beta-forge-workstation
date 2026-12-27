@@ -138,7 +138,7 @@ when the container is recreated. Changing one does not move the existing file.
 | Name | Holds | Default |
 |---|---|---|
 | `LOADOUT_STATE_PATH` | active loadout | `/data/loadout-manager/state.json` |
-| `LOADOUT_SCHEDULE_PATH` | loadout schedule | `schedule.json` next to the state file |
+| `LOADOUT_SCHEDULE_PATH` | loadout schedule; `schedule-checked.json` next to it holds when the scheduler last looked ([missed runs](security-api-access.md#a-missed-scheduled-switch-is-reported-not-run-late)) | `schedule.json` next to the state file |
 | `LOADOUT_CUSTOM_PROFILES_PATH` | custom loadouts | `/data/loadout-manager/custom-profiles.yaml` |
 | `LOADOUT_ASSISTANT_CONFIG_PATH` | assistant configs and their keys | `/data/loadout-manager/assistant.json` |
 | `API_KEYS_FILE` | API keys (hashed) | `/data/loadout-manager/api_keys.json` |

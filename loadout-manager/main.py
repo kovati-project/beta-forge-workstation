@@ -49,6 +49,7 @@ from api import llm_proxy
 from api import models as models_api
 from api import optional_services
 from api import state_files
+from api import schedule_missed
 from api import yaml_load
 from api import runtime
 from api.log_limit import warn_occasionally
@@ -2170,8 +2171,10 @@ async def scheduler_loop() -> None:
     while True:
         try:
             _retry_state_read()
-            _schedule_readable()        # `schedule` is empty until a read succeeds
+            readable = _schedule_readable()     # `schedule` is empty until a read succeeds
             now = _schedule_now()
+            if readable:    # reports runs missed since the last pass or process
+                schedule_missed.check(schedule, now, SCHEDULE_PATH, save_schedule)
             for entry in list(schedule):
                 if not _entry_due(entry, now):
                     continue
