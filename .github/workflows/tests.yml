@@ -259,6 +259,8 @@ jobs:
       - run: bash scripts/tests/test-host-consolidate-checkouts.sh
       - run: bash scripts/tests/test-convert-fp8-block.sh
       - run: python3 scripts/tests/test_whisper_realtime.py
+      # #682: the three lock.sh scripts that CI runs for their drift checks; uv is a stub.
+      - run: bash scripts/tests/test-lock-scripts.sh
       # Every scripts/*.sh (but those in its NOT_DONE list) answers --help and refuses an
       # unknown argument before it does anything. Runs copies; docker, sudo, curl, git ... are stubs.
       - run: bash scripts/tests/test-script-help.sh
