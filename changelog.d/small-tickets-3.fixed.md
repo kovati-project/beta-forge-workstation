@@ -7,3 +7,5 @@
 - Operations > Runbook: it names the pages and buttons as they are in the UI, and
   its curl commands send an API key from `LOADOUT_API_KEY`, so they also work
   with sign-in required.
+- `deploy-phase10.sh`: a service that runs but does not answer, Grafana for
+  example, is now listed under "Failed services" at the end, with its log.
