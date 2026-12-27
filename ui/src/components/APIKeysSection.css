@@ -88,12 +88,13 @@
   transition: all 0.15s ease;
 }
 
-.revoke-btn:hover:not(:disabled) {
+.revoke-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--red);
   color: var(--red);
 }
 
-.revoke-btn:disabled {
+.revoke-btn:disabled,
+.revoke-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }

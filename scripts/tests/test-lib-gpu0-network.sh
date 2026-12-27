@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Contract tests for two sourced helpers:
+# Contract tests for sourced helpers:
 #   lib/jupyter-gpu.sh      jupyter_gpu0_free (#455)
+#   lib/loadout-state.sh    _json_string
 #   lib/loadout-network.sh  check_loadout_network (#161)
 # test-gpu-safe-start.sh reaches jupyter_gpu0_free through deploy-phase07.sh;
 # here the return status, JUPYTER_GPU0_REASON and the state-file fallback are
@@ -102,6 +103,52 @@ run "$GPU"
 check "manager down, state file idle: free"        rc_is 0
 run "JUPYTER_GPU0_REASON=stale; $GPU" "$(api '"idle"')"
 check "an earlier reason is cleared"               out_is ""
+
+# ── _json_string ──────────────────────────────────────────────────────────────
+echo "_json_string"
+js() { # js <key> <json> [VAR=value ...]
+    run 'source "$REPO_ROOT/scripts/lib/loadout-state.sh"; printf "%s" "$BODY" | _json_string "$KEY"' \
+        KEY="$1" BODY="$2" "${@:3}"
+}
+is() { rc_is 0 && out_is "$1"; }
+for loc in C C.UTF-8; do
+    js last_error '{"last_error":"Switch to \"x\" failed: compose up exited 1","b":"c"}' LC_ALL=$loc
+    check "$loc: an escaped quote does not end the value"  is 'Switch to "x" failed: compose up exited 1'
+    js last_error '{"last_error":"C:\\tmp\\new a\/b \\\"q\" end\\","b":"c"}' LC_ALL=$loc
+    check "$loc: \\\\ and \\/ are decoded, once"           is 'C:\tmp\new a/b \"q" end\'
+    js last_error '{"last_error":"a\nb\tc\rd\be\ff"}' LC_ALL=$loc
+    check "$loc: \\n, \\t and the like become spaces"      is 'a b c d e f'
+    js last_error '{"last_error":"\u0041\u0022\u005C|\u001b[2J\u0000\u007F\u009B|\u00e9 \ud83d\ude00"}' LC_ALL=$loc
+    check "$loc: \\u: ASCII decoded, controls blanked"     is 'A"\| [2J   |\u00e9 \ud83d\ude00'
+    js last_error $'{"last_error":"a\x1b[31mb\x7fc\xc2\x9bd\x01e \xc3\xa9 \xe2\x9c\x93"}' LC_ALL=$loc
+    check "$loc: no raw control character comes out"       is $'a [31mb c d e \xc3\xa9 \xe2\x9c\x93'
+done
+js last_error '{"last_error":"\n"}'
+check "a value of control characters only is not empty"    is ' '
+js last_error '{"last_error":""}'
+check "an empty value: nothing"                            is ''
+js last_error '{"last_error":null,"b":"c"}'
+check "null: nothing"                                      is ''
+js last_error '{"active_profile":"idle"}'
+check "no such key: nothing"                               is ''
+js active_profile '{"active_profile":"inference-huihui-4gpu","last_error":"x"}'
+check "a plain value is as it was"                         is 'inference-huihui-4gpu'
+js active_profile '{"active_profile":"real","last_error":"\"active_profile\": \"fake\""}'
+check "a key quoted inside a later value is not taken"     is 'real'
+js last_error '{"last_error":"\"last_error\": \"inner\" \\"}'
+check "...nor the key of that very value"                  is '"last_error": "inner" \'
+js last_error '{"schedule":[{"last_error":"old"}],"last_error":"new \"one\""}'
+check "the last of two is taken, as before"                is 'new "one"'
+js active_profile $'{\n  "active_profile": "idle",\n  "switching": false\n}'
+check "an indented state file is read"                     is 'idle'
+long=$(printf 'say \\"no\\" %.0s' {1..2000})
+js last_error "{\"last_error\":\"$long\"}"
+check "a long value comes out whole"                       is "$(printf 'say "no" %.0s' {1..2000})"
+js last_error '{"last_error":"cut off \"here'
+check "a value without its closing quote: nothing"         is ''
+run 'source "$REPO_ROOT/scripts/lib/loadout-state.sh"; loadout_wait_switched y' \
+    STUB_STATUS='{"switching":false,"active_profile":null,"last_error":"Switch to \"y\" failed:\nsee the log"}'
+check "a failed switch is reported in full"                err_has 'did not succeed: Switch to "y" failed: see the log'
 
 # ── check_loadout_network ─────────────────────────────────────────────────────
 echo "check_loadout_network"

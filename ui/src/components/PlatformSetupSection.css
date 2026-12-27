@@ -89,7 +89,8 @@
   background-color: var(--amber-a20);
 }
 
-.rerun-wizard-btn:disabled {
+.rerun-wizard-btn:disabled,
+.rerun-wizard-btn[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
 }

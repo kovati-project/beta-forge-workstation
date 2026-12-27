@@ -5,7 +5,7 @@ Endpoints for diagnostics, backups, service control, and operations
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Optional, Tuple
 import logging
 import asyncio
@@ -39,11 +39,12 @@ from . import receiver_mask
 from . import runtime
 from . import service_locks
 from . import yaml_load
+from .activity import log_event
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
 from .errors import DOCKER_UNAVAILABLE, unavailable
 from .gpu import read_gpu_telemetry
-from .log_limit import warn_env_unreadable
+from .log_limit import warn_env_unreadable, warn_occasionally
 # _mask_url is not used here; the tests call it as operations._mask_url
 from .receiver_mask import mask_url as _mask_url  # noqa: F401
 from .receiver_mask import (RECEIVER_SECRET_MASK, mask_secrets as _mask_secrets,
@@ -83,6 +84,11 @@ def _read_disk() -> Optional[Dict]:
     return {"path": data_dir, "total": usage.total, "used": usage.used}
 
 
+def _utc_now() -> str:
+    """Now in UTC, with the Z: a browser reads a time without a zone as local."""
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 @router.get("/operations/health")
 async def system_health():
     """System health, from what can be measured here.
@@ -101,7 +107,8 @@ async def system_health():
     try:
         await runtime.docker_version()
     except runtime.DockerUnavailable as e:
-        reasons.append(f"Docker daemon unavailable: {e}")
+        warn_occasionally(logger, "Health: Docker unavailable: %s", e)
+        reasons.append(f"Docker daemon unavailable: {e.answer} (see the loadout-manager log)")
     if disk is None:
         unknown.append("data disk could not be read")
         disk_percent = None
@@ -114,7 +121,7 @@ async def system_health():
     return {
         "status": status,
         "reasons": reasons + unknown,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": _utc_now(),
         "uptime_seconds": uptime_sec,
         "disk_path": disk["path"] if disk else None,
         "disk_total_gb": round(disk["total"] / 1e9, 2) if disk else None,
@@ -159,7 +166,7 @@ async def service_status():
         "total": len(services),
         "running": len([s for s in services if s["status"] == "running"]),
         "unreadable_compose_files": unreadable,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": _utc_now(),
     }
 
 @router.post("/operations/backup")
@@ -319,6 +326,11 @@ async def _recreate_and_verify(entry: Dict, previous_status: str,
     doing, done = ("Restarting", "restarted") if database else ("Recreating", "recreated")
     if rc != 0:
         logger.error("%s %s failed (exit %s): %s", doing, label, rc, secrets_api.log_tail(out))
+        if rc == 124:
+            # _run stopped the CLI, but docker may still finish the operation.
+            log_event("service", f"{doing.lower()} {label} timed out and may still complete")
+        else:
+            log_event("service", f"{doing.lower()} {label} failed (exit {rc})")
         raise HTTPException(status_code=502,
                             detail=f"{doing} {label} failed (exit {rc}); see the loadout-manager log")
     try:
@@ -326,11 +338,13 @@ async def _recreate_and_verify(entry: Dict, previous_status: str,
     except runtime.DockerUnavailable:
         after = None
     if after is not None and after != "running":
+        log_event("service", f"{label} was {done} but is {after}")
         raise HTTPException(status_code=502,
                             detail=f"{label} was {done} but is {after}; see its logs "
                                    f"(GET /api/operations/logs?service={label})")
     result = {"status": "restarted", "service": label, "container": entry["container"],
               "previous_status": previous_status, "current_status": after or "unknown"}
+    log_event("service", f"{label} {done} (was {previous_status})")
     if database:
         result["note"] = ("It holds a database, so it was not recreated: a new image or "
                           "definition is not applied by a restart.")
@@ -382,7 +396,8 @@ async def run_diagnostics():
     try:
         checks.append(_check("Docker Daemon", "pass", f"Version {await runtime.docker_version()}"))
     except runtime.DockerUnavailable as e:
-        checks.append(_check("Docker Daemon", "fail", str(e)))
+        warn_occasionally(logger, "Diagnostics: Docker unavailable: %s", e)
+        checks.append(_check("Docker Daemon", "fail", f"{e.answer} (see the loadout-manager log)"))
 
     data_dir = next((p for p in DATA_PROBE_PATHS if os.path.isdir(p)), DATA_PROBE_PATHS[-1])
     try:
@@ -392,11 +407,14 @@ async def run_diagnostics():
                              f"{usage.used / 1e12:.2f} TB used / {usage.total / 1e12:.2f} TB total "
                              f"({pct:.0f}%) on {data_dir}"))
     except OSError as e:
-        checks.append(_check("Storage Capacity", "unknown", f"cannot read {data_dir}: {e}"))
+        warn_occasionally(logger, "Diagnostics: cannot read %s: %s", data_dir, e)
+        # data_dir is one of DATA_PROBE_PATHS, our own text, as in the passing check.
+        checks.append(_check("Storage Capacity", "unknown",
+                             f"cannot read {data_dir}: {type(e).__name__} (see the loadout-manager log)"))
 
     statuses = {c["status"] for c in checks}
     overall = "fail" if "fail" in statuses else ("unknown" if "unknown" in statuses else "pass")
-    return {"diagnostics": checks, "overall": overall, "timestamp": datetime.utcnow().isoformat()}
+    return {"diagnostics": checks, "overall": overall, "timestamp": _utc_now()}
 
 
 def _workstation_host() -> str:
@@ -500,20 +518,47 @@ async def get_runbook():
     }
 
 
-_LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\dT[\d:.]+Z)\s?(.*)$")
+_LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\dT[\d:.]+Z) ?(.*)$")
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_LEVEL_WORD = re.compile(r"\b(CRITICAL|FATAL|ERROR|WARNING|WARN|INFO|DEBUG)\b")
-_LEVEL_KV = re.compile(r"\blevel=\"?(critical|fatal|error|warning|warn|info|debug)\b", re.I)
+# A line's level, the same rule as ui/src/utils/logLevel.js (cases for both:
+# ui/tests/logLevelCases.json). In this order: the level in a service's own line
+# prefix, the level field of a JSON line, a capital word, level=, and last a
+# line that reports a crash. (?a) keeps "any case" to ASCII, as in the UI.
+_LEVEL_PREFIX = re.compile(
+    r"(?:[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9:]{8} )?"                              # nginx
+    r"\[(emerg|alert|crit|error|warn|notice|info|debug)\] [0-9]+#[0-9]+:"
+    r"|([IWEF])[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]"                     # klog (cAdvisor)
+    r"|\[([DIWEC]) [0-9]{4}-[0-9]{2}-[0-9]{2}"                                # Jupyter
+    r"|[0-9]+:[XCSM] [0-9]{1,2} [A-Z][a-z]{2} [0-9]{4} [0-9:.]+ (#)")          # Redis warning
+_LEVEL_NAMES = r"(?ai:(critical|crit|fatal|panic|error|eror|warning|warn|info|debug))"
+_LEVEL_JSON = re.compile(rf'"(?ai:level|lvl|severity)"[ \t]*:[ \t]*"{_LEVEL_NAMES}"')
+_LEVEL_WORD = re.compile(r"\b(CRITICAL|FATAL|ERROR|WARNING|WARN|INFO|DEBUG|PANIC(?=:))\b")
+_LEVEL_KV = re.compile(rf'(?<![\w?&])(?ai:level|lvl)="?{_LEVEL_NAMES}\b')   # not ?level= in a URL
+_FAILURE = re.compile(
+    # After the prefix of a vLLM or torch worker, if any. At the end of a name,
+    # the class is what rstrip() here or trimEnd() in the UI may leave behind.
+    r"(?:\([A-Za-z0-9_.:-]+ pid=[0-9]+\) )?(?:\[rank[0-9]+\]: )?"
+    r"(?:Traceback \(most recent call last\):|panic:|fatal error:"
+    r"|thread '[^']*' (?:\([0-9]+\) )?panicked at"
+    r"|(?:[A-Za-z_][A-Za-z0-9_.]*\.)?"                                  # a dotted exception name
+    r"(?:_*[A-Z][A-Za-z0-9_]*Error|(?:_*[A-Z][A-Za-z0-9_]*)?Exception)(?=:|[\s\x1c-\x1f\x85\ufeff]*\Z))")
+_LEVEL_ALIASES = {
+    "WARN": "WARNING", "EROR": "ERROR", "CRIT": "CRITICAL", "PANIC": "FATAL",
+    "EMERG": "FATAL", "ALERT": "CRITICAL", "NOTICE": "INFO", "#": "WARNING",
+    "C": "CRITICAL", "F": "FATAL", "E": "ERROR", "W": "WARNING", "I": "INFO", "D": "DEBUG",
+}
 DEFAULT_LOG_SERVICE = "loadout-manager"
 MAX_LOG_LINES = 500
 
 
 def _log_level(message: str) -> str:
-    m = _LEVEL_WORD.search(message) or _LEVEL_KV.search(message)
+    m = (_LEVEL_PREFIX.match(message)
+         or (message.startswith("{") and _LEVEL_JSON.search(message))
+         or _LEVEL_WORD.search(message) or _LEVEL_KV.search(message))
     if not m:
-        return "UNKNOWN"
-    level = m.group(1).upper()
-    return "WARNING" if level == "WARN" else level
+        return "ERROR" if _FAILURE.match(message) else "UNKNOWN"
+    level = m.group(m.lastindex).upper()
+    return _LEVEL_ALIASES.get(level, level)
 
 
 def _parse_logs(raw: bytes, redact=secrets_api.redact_log) -> List[Dict]:
@@ -540,7 +585,8 @@ async def get_operation_logs(service: Optional[str] = None,
     itself). ``limit`` is 1..MAX_LOG_LINES, else 422 (it was clamped), and is
     the ``--tail`` given to Docker.
     Read from `docker logs`; the level is taken from the line when it carries
-    one, else UNKNOWN. ``total`` is the number of lines returned.
+    one, ERROR for a line that reports a crash (a traceback header, an
+    exception, a panic), else UNKNOWN. ``total`` is the number of lines returned.
 
     503 ``{"detail": {"message": ...}}`` when Docker cannot be queried or the
     container does not exist (until #289, 200 ``{"available": false}``).

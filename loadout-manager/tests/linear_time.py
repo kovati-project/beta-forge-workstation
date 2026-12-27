@@ -19,6 +19,9 @@ MOST = 20       # linear: about 8; quadratic: about 64
 # are long enough that a quadratic algorithm takes far longer on any machine.
 # This can only let a test pass, never fail it.
 QUICK = 0.02
+# A busy machine can still slow the full input more than the short one (they share
+# its caches), so only a ratio that is too high every time counts.
+TRIES = 3
 
 
 def cpu_seconds(run) -> float:
@@ -49,8 +52,11 @@ def assert_linear(run, full, short, what: str = "") -> None:
     run(full)
     if time.thread_time() - start < QUICK:
         return
-    long_time, short_time = cpu_seconds(lambda: run(full)), cpu_seconds(lambda: run(short))
-    assert long_time < MOST * short_time, (
+    for _ in range(TRIES):
+        long_time, short_time = cpu_seconds(lambda: run(full)), cpu_seconds(lambda: run(short))
+        if long_time < MOST * short_time:
+            return
+    raise AssertionError(
         f"{what} {SHRINK} times the input took {long_time / short_time:.0f} times as long "
         f"({short_time:.4f} s and {long_time:.4f} s): the time is not linear")
 

@@ -88,6 +88,7 @@ put docker/compose.a.yml "      - POSTGRES_PASSWORD=\${PG_PASSWORD}
       - REDISCLI_AUTH=\${REDIS_PASSWORD:-}
       - INNER_API_KEY_FOR_PLUGIN=\${DIFY_INNER_API_KEY}
       - API_KEY_HEADER=Authorization
+      - \"\${OIDC_CLIENT_SECRET:+CLIENT_SECRET=}\${OIDC_CLIENT_SECRET:-ENABLE_COMMUNITY_SHARING=unset-CLIENT_SECRET}\"
       api_keys: []
       if [ \"\$\$JUPYTER_TOKEN\" = changeme ]; then"
 put configs/c.yml "secret_key: \"@SEARXNG_SECRET_KEY@\"
@@ -115,6 +116,8 @@ one "compose mapping"        docker/compose.a.yml "      MINIO_ROOT_PASSWORD: \"
 one "literal default"        docker/compose.a.yml "      - DB_PASSWORD=\${DB_PASSWORD:-$FAKE}" DB_PASSWORD
 one "default of another name" docker/compose.a.yml "      - API_KEY=\${OTHER:-$FAKE}" API_KEY
 one "default in a command"   docker/compose.a.yml "      command: run --x \${REDIS_PASSWORD:-$FAKE}" REDIS_PASSWORD
+one "default that sets a name" docker/compose.a.yml "      - \"\${OIDC_SECRET:+A=}\${OIDC_SECRET:-SOME_NAME=$FAKE}\"" OIDC_SECRET
+one "value after the SSO name" docker/compose.a.yml "      - \"\${OIDC_SECRET:+A=}\${OIDC_SECRET:-ENABLE_COMMUNITY_SHARING=$FAKE}\"" OIDC_SECRET
 one "commented out"          docker/compose.a.yml "      # - API_KEY=$FAKE" API_KEY
 one "config yaml"            configs/c.yml "  smtp_auth_password: '$FAKE'" smtp_auth_password
 one "config json"            configs/d.json "{\"apiKey\": \"$FAKE\"}" apiKey

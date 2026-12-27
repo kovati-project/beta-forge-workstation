@@ -4,6 +4,7 @@ import { useVllmDownload } from '../hooks/useVllmDownload';
 import { VllmModelsSection } from './models/VllmModelsSection';
 import { LocalModelsSection } from './models/LocalModelsSection';
 import { HfBrowseSection } from './models/HfBrowseSection';
+import { DownloadAnnouncement } from './models/DownloadStatus';
 import './ModelsTab.css';
 
 // Ollama was removed: every model is a vLLM checkpoint under /data/models/vllm,
@@ -12,10 +13,10 @@ export function ModelsTab() {
   const [mode, setMode] = useState('installed');   // 'installed' | 'hf'
   const [refreshKey, setRefreshKey] = useState(0);
   const refresh = useCallback(() => setRefreshKey(k => k + 1), []);
-  // A Register changes only the vLLM list: the local list has been scanned again
-  // by the Register itself, and a second scan would repeat its error.
-  const [registered, setRegistered] = useState(0);
-  const onRegistered = useCallback(() => setRegistered(k => k + 1), []);
+  // After a Register or a Rescan only the vLLM list is left to read: the local list
+  // has been scanned by that action itself, and a second scan would repeat its error.
+  const [scans, setScans] = useState(0);
+  const onScan = useCallback(() => setScans(k => k + 1), []);
   const dl = useVllmDownload(refresh);
 
   return (
@@ -36,13 +37,14 @@ export function ModelsTab() {
       <TabPanel idBase="models-mode" id={mode}>
         {mode === 'installed' ? (
           <>
-            <VllmModelsSection refreshKey={`${refreshKey}.${registered}`} dl={dl} />
-            <LocalModelsSection refreshKey={refreshKey} onRegistered={onRegistered} />
+            <VllmModelsSection refreshKey={`${refreshKey}.${scans}`} dl={dl} />
+            <LocalModelsSection refreshKey={refreshKey} onScan={onScan} />
           </>
         ) : (
           <HfBrowseSection dl={dl} />
         )}
       </TabPanel>
+      <DownloadAnnouncement dl={dl} />
     </div>
   );
 }

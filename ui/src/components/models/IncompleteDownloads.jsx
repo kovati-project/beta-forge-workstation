@@ -7,6 +7,7 @@ import { slotsServing } from '../../utils/models';
 
 export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
   const deletion = useInFlight();
+  const resuming = useInFlight();
   const [deleteError, setDeleteError] = useState(null);
   const { confirm, notifyIfGone } = useDialogs();
 
@@ -66,8 +67,9 @@ export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
                       <div className="load-row">
                         <Btn
                           size="sm"
+                          busy={resuming.isBusy(d.name)}
                           disabled={!d.repo_id || dl.busy || deletion.isBusy(d.name)}
-                          onClick={() => dl.start(d.repo_id, d.name)}
+                          onClick={() => resuming.run(d.name, () => dl.start(d.repo_id, d.name))}
                           aria-label={`Resume ${d.name}`}
                         >
                           Resume
@@ -75,7 +77,8 @@ export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
                         <Btn
                           size="sm"
                           variant="red"
-                          disabled={slots.length > 0 || deletion.isBusy(d.name)}
+                          busy={deletion.isBusy(d.name)}
+                          disabled={slots.length > 0}
                           onClick={() => handleDelete(d)}
                           aria-label={`Delete ${d.name}`}
                         >

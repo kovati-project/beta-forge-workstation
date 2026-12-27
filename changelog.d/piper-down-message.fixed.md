@@ -1,0 +1,1 @@
+- The Piper speech adapter no longer refuses a named voice as "not installed" (400) when Piper is down or gives no usable voice list: it answers 502 with the real reason.

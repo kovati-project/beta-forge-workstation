@@ -6,7 +6,7 @@ import logging
 import os
 import shutil
 from stat import S_ISREG
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, Dict, Iterator, List, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Query
 from pathlib import Path
@@ -16,6 +16,7 @@ try:
 except ImportError:
     from ..config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
 from . import limits
+from .activity import log_event
 from .env_number import env_number
 from .envfile import read_env
 from . import services as services_api
@@ -611,7 +612,8 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
                     "is_dir": is_dir,
                     "size_bytes": size,
                     "size_human": _fmt(size) if size else "0 B",
-                    "modified": datetime.fromtimestamp(info.st_mtime).isoformat(),
+                    "modified": datetime.fromtimestamp(info.st_mtime, timezone.utc)
+                        .isoformat().replace("+00:00", "Z"),
                 }
                 if error:
                     item["error"] = error
@@ -884,10 +886,26 @@ def delete_file(path: Annotated[str, Query(max_length=limits.MAX_PATH)]) -> Dict
         _check_deletable(full_path)
         if not full_path.exists() and not full_path.is_symlink():
             raise HTTPException(status_code=404, detail="File not found")
-        if full_path.is_symlink() or full_path.is_file():
-            full_path.unlink()
+        # The activity line names the top-level area (datasets, outputs) only.
+        area = full_path.relative_to(DATA_DIR.resolve()).parts[0]
+        if full_path.is_symlink():
+            kind = "a link"
+        elif full_path.is_file():
+            kind = "a file"
         else:
-            shutil.rmtree(full_path)
+            kind = "a folder"
+        try:
+            if kind == "a folder":
+                shutil.rmtree(full_path)
+            else:
+                full_path.unlink()
+        except Exception:
+            # Not the exception: its text names the host path. rmtree stops at
+            # the first error, so a folder may be partly gone.
+            gone = "; part of it may be gone" if kind == "a folder" else ""
+            log_event("storage", f"delete of {kind} under {area} failed{gone}")
+            raise
+        log_event("storage", f"deleted {kind} under {area}")
         return {"status": "deleted", "path": path}
     except HTTPException:
         raise

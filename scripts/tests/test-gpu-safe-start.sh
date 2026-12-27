@@ -54,7 +54,12 @@ sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase03.sh" > "$REPO/scr
 # deploy-phase04 too (#406).
 sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase04.sh" > "$REPO/scripts/deploy-phase04.sh"
 mkdir -p "$WORK/data/models/comfyui/checkpoints" "$WORK/data/outputs/comfyui"
-echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
+# a complete model: phase 03 looks for the weights that the index names, and these files
+for f in config.json tokenizer.json tokenizer_config.json chat_template.jinja preprocessor_config.json \
+    video_preprocessor_config.json layers-0.safetensors; do
+    echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/$f"
+done
+echo '{"weight_map": {"a": "layers-0.safetensors"}}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/model.safetensors.index.json"
 mkdir -p "$WORK/data/models/hf-cache"
 ln -s qwen3.8-27b-fp8 "$WORK/data/models/vllm/large"
 for s in setup-storage.sh healthcheck.sh; do
@@ -267,6 +272,8 @@ if [ "$method" = POST ]; then
     exit 0
   fi
 fi
+# STUB_URL_FAIL=<regex>: nothing answers at a url that matches
+if [ -n "${STUB_URL_FAIL:-}" ] && grep -Eq "$STUB_URL_FAIL" <<< "$url"; then exit 7; fi
 case "$url" in
   */status)
     # after an accepted POST /activate/<p> the switch has succeeded, unless
@@ -468,6 +475,11 @@ check "db: postgres: backup, stop, recreate"              prints_step postgres c
 check "db: qdrant: backup, stop, recreate"                prints_step qdrant compose.storage.yml qdrant
 check "db: dify-db: backup, stop, recreate"               prints_step dify-db compose.agentic.yml '--no-deps dify-db'
 check "db: authentik-postgres: backup, stop, recreate"    prints_step authentik-postgres compose.auth.yml '--no-deps postgres'
+# the stop may work and the recreate not: under the line and again in the summary
+for c in postgres qdrant dify-db authentik-postgres; do
+    check "db: $c: says how to recover, twice" \
+        bash -c '[ "$(grep -Fc "\`docker start $1\` brings the old container back. If compose had already created the new container, this starts that one: check \`docker logs $1\`. If it was the old one, the container has not been recreated yet" "$0")" = 2 ]' "$WORK/out" "$c"
+done
 run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE"
 check "db: a current database is not reported as behind"  bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
 check "db: a current database prints nothing about itself" bash -c '! grep -Eq "not recreated|could not be checked" "$0"' "$WORK/out"
@@ -743,6 +755,7 @@ for unknown in STUB_NO_LABEL=1 STUB_LATEST_IMAGE=; do
     check "db: $unknown: says it could not be checked, for both" \
         bash -c '[ "$(grep -Ec "(postgres|qdrant) was not recreated \(database\), and whether it is current could not be checked" "$0")" = 2 ]' "$WORK/out"
     check "db: $unknown: gives the command"                out_has 'could not be checked. To apply after a backup: docker stop -t 60 qdrant && docker compose --env-file docker/.env -f docker/compose.storage.yml up -d qdrant'
+    check "db: $unknown: says how to recover"              out_has '`docker start qdrant` brings the old container back'
     check "db: $unknown: claims no change"                 bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
     check "db: $unknown: exits 0"                          rc_is 0
 done
@@ -1895,6 +1908,21 @@ seed_env
 run deploy-phase05.sh STUB_STATUS_JSON="$NONE"
 check "token present: it is not rotated"                   token_kept
 check "token present: exits 0"                             rc_is 0
+P5="PHASE05_WEBUI_TIMEOUT=0 PHASE05_SEARXNG_TIMEOUT=0"
+complete() { grep -q 'Deploy complete' "$WORK/out"; }
+# shellcheck disable=SC2086  # P5 is two words on purpose
+p5_down() { run deploy-phase05.sh STUB_STATUS_JSON="$NONE" $P5 STUB_URL_FAIL="$1"; }
+p5_down ""
+check "phase05, both answer: complete"                     complete
+p5_down ":8080/"
+check "phase05, SearXNG down: exits non-zero"              rc_nonzero
+check "phase05, SearXNG down: named, Open WebUI is not"    err_has 'Phase 05 FAILED: not responding: searxng '
+check "phase05, SearXNG down: not reported as complete"    bash -c '! grep -q "Deploy complete" "$WORK/out"'
+p5_down ":3000/"
+check "phase05, Open WebUI down: fails, names it"          bash -c '[ "$RC" != 0 ] && grep -q "not responding: open-webui (" "$WORK/err"'
+check "phase05, Open WebUI down: SearXNG is still checked" out_has 'SearXNG running'
+p5_down ":3000/|:8080/"
+check "phase05, both down: names both"                     err_has 'not responding: open-webui searxng'
 rm -f "$REPO/docker/.env"
 run deploy-phase05.sh STUB_STATUS_JSON="$NONE"
 check "no docker/.env: exits non-zero"                     rc_nonzero

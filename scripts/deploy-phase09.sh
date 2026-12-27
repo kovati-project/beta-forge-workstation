@@ -100,7 +100,8 @@ if [ ! -f "configs/postgres/init.sql" ]; then
             if [ "$render_rc" = 3 ] || [ "$render_rc" = 4 ]; then
                 echo "       Edit the line of docker/.env named above by hand, then run this again."
             else
-                echo "       Run: bash scripts/init-secrets.sh"
+                echo "       Fix the error above, then run this again. Do not run init-secrets.sh without an"
+                echo "       argument unless the error says so: it replaces every secret in docker/.env."
             fi
             exit 1
         fi

@@ -903,7 +903,8 @@ rm -f "$E".bak-*
 echo "an unfinished write"
 rm -f "$E".bak-*
 sed 's#/dev/tty#/nonexistent/tty#g' "$R/scripts/init-secrets.sh" > "$R/scripts/init-secrets-notty.sh"
-full_run() { printf 'y\n\n\n' | WORKSTATION_HOST=fake.lan bash "$R/scripts/init-secrets-notty.sh"; }
+# "y" only when there is a docker/.env to confirm; then a blank GitHub username and PAT
+full_run() { { [[ ! -e "$E" ]] || echo y; printf '\n\n'; } | WORKSTATION_HOST=fake.lan bash "$R/scripts/init-secrets-notty.sh"; }
 stale=$E.bak-write-abc123
 complete="${dbpw}MCP_AUTH_TOKEN=fake-mcp\nHUGGINGFACE_TOKEN=fake-hf\nZ=fake-z\n"
 cut_short() { # docker/.env cut inside its second line, the complete content beside it

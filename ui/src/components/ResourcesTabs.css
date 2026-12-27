@@ -21,6 +21,13 @@
   text-transform: capitalize;
 }
 
+/* The smallest phones: with less padding the five labels still fit their tabs. */
+@media (max-width: 360px) {
+  .resources-tab {
+    padding-inline: 8px;
+  }
+}
+
 .resources-tab:hover {
   color: var(--text2);
 }

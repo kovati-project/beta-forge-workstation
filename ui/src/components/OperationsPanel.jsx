@@ -3,18 +3,21 @@
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { operationsAPI } from '../utils/operationsAPI';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
+import { useImageUpdate } from '../hooks/useImageUpdate';
 import { useInFlight } from '../hooks/useInFlight';
 import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
 import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
-import { IMAGE_UPDATE_CONFIRM, MANUAL_PREFIX } from '../utils/settingsAPI';
+import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { ManualUpdates } from './ManualUpdates';
+import { BusyButton } from './BusyButton';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { PageHeader } from './PageHeader';
@@ -39,13 +42,11 @@ export function OperationsPanel() {
   const [logService, setLogService] = useState('loadout-manager');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [actionInProgress, setActionInProgress] = useState(null);
   const [notice, setNotice] = useState(null);
-  const [manualLines, setManualLines] = useState([]); // of the last image update
   // One banner per restart outcome: several can arrive together.
   const [restartResults, setRestartResults] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
-  const refreshClicks = useInFlight(); // two clicks before `refreshing` renders
+  const working = useInFlight(); // 'refresh' and 'diagnostics' can overlap
   // A section that a Refresh, a run or a selection replaced with "Unavailable".
   const failed = useDeliveredFailure(tab);
   // the status regions come with the loaded page
@@ -128,71 +129,53 @@ export function OperationsPanel() {
   };
 
   // "Run diagnostics" runs them again, then shows the result.
-  const handleRunDiagnostics = async () => {
-    setTab('diagnostics');
-    setActionInProgress('diagnostics');
+  const handleRunDiagnostics = ({ currentTarget }) => working.run('diagnostics', async () => {
+    // The switch removes the button: its focus goes to the tab now shown.
+    const focused = document.activeElement === currentTarget;
+    flushSync(() => setTab('diagnostics'));
+    if (focused) document.getElementById('ops-tab-diagnostics').focus();
     const di = await settle(operationsAPI.runDiagnostics());
     if (!mounted.current) return;
     setDiagnostics(di.value ?? null);
     setDiagnosticsReason(di.reason ?? null);
     failed.deliver('diagnostics');
-    setActionInProgress(null);
-  };
+  });
 
-  const { confirm, notifyIfGone } = useDialogs();
-
-  // Run one action; `notice` says what happened, `error` says what went wrong.
-  // successMessage returns a string or { tone: 'ok' | 'warn' | 'fail', text, items }.
-  const runAction = async (key, action, successMessage) => {
-    setActionInProgress(key);
-    setNotice(null);
-    setError(null);
-    setManualLines([]);
-    setRestartResults([]);
-    try {
-      const result = await action();
-      const msg = successMessage(result);
-      setNotice(typeof msg === 'string' ? { tone: 'ok', text: msg, items: [] } : msg);
-    } catch (err) {
-      const busy = busyText(err);
-      if (busy) {
-        setNotice({ tone: 'warn', text: busy, items: [] });
-        notifyIfGone(`Images were not updated. ${busy}`, { kind: 'warning' });
-      } else {
-        setError(err.message);
-        notifyIfGone(`Image update failed: ${err.message}`, { kind: 'error' });
-      }
-    } finally {
-      setActionInProgress(null);
-    }
-  };
+  const { confirm } = useDialogs();
 
   // The same run, confirmation, log and result as the Backups and Storage pages.
   const backup = useBackupRun();
 
+  const failureText = ({ failed: message, line, missing }) => {
+    if (missing) return `Update: ${message}`;
+    return line ? message.replace(/^✗\s*/, '') : message;
+  };
+  const imageUpdate = useImageUpdate((result, outcome, late) => {
+    const note = lateNote(outcome, late);
+    if (result.noticed) return;
+    if (result.done) setNotice({ tone: 'ok', text: `Image update complete${note}.`, items: [] });
+    if (result.busy) setNotice({ tone: 'warn', text: result.busy + note, items: [] });
+    if (result.failed !== undefined) setError(failureText(result) + note);
+  }, { shown: !loading });
+
   const handleImageUpdate = async () => {
+    if (imageUpdate.running) return;
     if (!(await confirm({
       title: 'Update images?',
       message: IMAGE_UPDATE_CONFIRM,
       confirmLabel: 'Update Images',
     }))) return;
-    // Whatever the outcome, these are the databases left to do by hand.
-    const manual = [];
-    await runAction(
-      'update',
-      () => operationsAPI.triggerImageUpdate((line) => {
-        if (!line.startsWith(MANUAL_PREFIX)) return;
-        manual.push(line);
-        setManualLines([...manual]);
-      }),
-      () => 'Image update complete.'
-    );
-    manual.forEach((line) => notifyIfGone(line, { kind: 'warning' }));
+    setNotice(null);
+    setError(null);
+    setRestartResults([]);
+    // a refused request's own text starts with "Update failed: " when the API gave none
+    await imageUpdate.start((result) => `Image update failed: ${failureText(result).replace(/^Update failed: /, '')}`);
   };
 
   // A restart is kept outside the page (utils/serviceActions.js), so it is still
-  // busy, and its outcome still shown, after leaving and coming back.
-  const restarts = usePageActions('restart', async (outcome, late) => {
+  // busy, and its outcome still shown, after leaving and coming back. While the
+  // page only says it is loading it takes none: leaving then would drop them.
+  const restarts = usePageActions(loading ? null : 'restart', async (outcome, late) => {
     const { id, name, value: r, error: failure } = outcome;
     let tone = 'ok';
     let text;
@@ -338,16 +321,16 @@ export function OperationsPanel() {
                 <span className={`service-status ${svc.status}`}>{statusLabel(svc)}</span>
               </div>
               <p className="service-port">{svc.port ? `:${svc.port}` : 'no published port'}</p>
-              <button
+              <BusyButton
                 className="btn-restart"
                 onClick={() => handleRestartService(svc.container)}
-                disabled={svc.status !== 'running' || svc.gpu || svc.container === 'loadout-manager'
-                  || restarting}
+                busy={restarting}
+                disabled={svc.status !== 'running' || svc.gpu || svc.container === 'loadout-manager'}
                 title={svc.gpu ? 'GPU services are run by loadouts: activate one that includes it. If the active one does, stop it and activate it again'
                   : svc.container === 'loadout-manager' ? 'loadout-manager cannot restart itself' : undefined}
               >
                 {restarting ? 'Restarting...' : 'Restart'}
-              </button>
+              </BusyButton>
               <LiveStatus className="restart-progress">{waitingFor}</LiveStatus>
             </div>
             );
@@ -414,13 +397,13 @@ export function OperationsPanel() {
         <div className="maintenance-card">
           <h3>System Backup</h3>
           <p>Back up volumes, service data, databases and configs (not model weights) to /data/backups.</p>
-          <button
+          <BusyButton
             className="btn-action"
             onClick={backup.start}
-            disabled={backup.running}
+            busy={backup.running}
           >
             {backup.running ? 'Backing up...' : 'Start Backup'}
-          </button>
+          </BusyButton>
           <BackupRunOutput running={backup.running} lines={backup.lines} notice={backup.notice} />
         </div>
 
@@ -429,25 +412,28 @@ export function OperationsPanel() {
           <p>Pull the latest container images and recreate the running services that changed.
             GPU services are not touched; for those, stop the loadout and activate it again. OS
             and driver updates run on the host: <code>bash scripts/update-system.sh</code>.</p>
-          <button
+          <BusyButton
             className="btn-action btn-update"
             onClick={handleImageUpdate}
-            disabled={actionInProgress === 'update'}
+            busy={imageUpdate.running}
           >
-            {actionInProgress === 'update' ? 'Updating...' : 'Update Images'}
-          </button>
+            {imageUpdate.running ? 'Updating...' : 'Update Images'}
+          </BusyButton>
+          {imageUpdate.running && imageUpdate.log.length > 0 && (
+            <p className="restart-progress">{imageUpdate.log[imageUpdate.log.length - 1]}</p>
+          )}
         </div>
 
         <div className="maintenance-card">
           <h3>Diagnostics</h3>
           <p>Run full system diagnostics and health checks.</p>
-          <button
+          <BusyButton
             className="btn-action"
             onClick={handleRunDiagnostics}
-            disabled={actionInProgress === 'diagnostics'}
+            busy={working.isBusy('diagnostics')}
           >
-            {actionInProgress === 'diagnostics' ? 'Running...' : 'Run Diagnostics'}
-          </button>
+            {working.isBusy('diagnostics') ? 'Running...' : 'Run Diagnostics'}
+          </BusyButton>
         </div>
 
         <div className="maintenance-card">
@@ -536,7 +522,7 @@ export function OperationsPanel() {
         <button
           type="button"
           className="btn-action btn-refresh"
-          onClick={() => refreshClicks.run('refresh', handleRefresh)}
+          onClick={() => working.run('refresh', handleRefresh)}
           aria-disabled={refreshing || undefined}
           aria-busy={refreshing || undefined}
         >
@@ -547,7 +533,7 @@ export function OperationsPanel() {
             announced; a failure is an alert of its own, outside them. */}
         <LiveStatus className={noticeClass}>{notice?.tone === 'fail' ? null : noticeBody}</LiveStatus>
         {notice?.tone === 'fail' && <div className={noticeClass} role="alert">{noticeBody}</div>}
-        <ManualUpdates lines={manualLines} />
+        <ManualUpdates lines={imageUpdate.manual} />
         {/* Restart outcomes: the failures first, each an alert. The region for the
             others is not atomic, so only the one just added is read. An outcome that
             is there when the page opens goes in after the region (`announce`). */}

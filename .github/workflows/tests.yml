@@ -166,6 +166,8 @@ jobs:
       - run: bash scripts/tests/test-phase-leftovers.sh
       # Phase 02 never chowns existing service data under /data; sudo is a stub.
       - run: bash scripts/tests/test-phase02-storage.sh
+      # Partial installs: phase 02 keyring downloads, phase 04 ComfyUI-Manager; all but dpkg-deb is stubbed.
+      - run: bash scripts/tests/test-deploy-partial-installs.sh
       # Container log limits: phase 02 adds them to an existing daemon.json; sudo and docker are stubs.
       - run: bash scripts/tests/test-docker-logs.sh
       # #280: phase 06 builds the UI before the loadout-manager image.
@@ -174,6 +176,8 @@ jobs:
       - run: bash scripts/tests/test-phase13-data-owner.sh
       # #26: ingest-documents.py; standard library only, Qdrant and embeddings are stubs.
       - run: python3 scripts/tests/test_ingest_documents.py
+      # setup-qdrant.py: exit statuses, against a small HTTP server on 127.0.0.1.
+      - run: python3 scripts/tests/test_setup_qdrant.py
       # deploy-phase11.sh syncs the running container's model and base URL into
       # OpenHands (#383); docker, curl and sudo are stubs.
       - run: bash scripts/tests/test-deploy-phase11-settings.sh
@@ -213,6 +217,10 @@ jobs:
           test -z "$(docker compose -f docker/compose.inference.yml config --services)"
           test "$(docker compose -f docker/compose.training.yml config --services)" = label-studio
           test "$(docker compose -f docker/compose.studio.yml config --services)" = rembg
+      # #452: Open WebUI SSO is off by default (render unchanged against main, which a
+      # depth-1 checkout does not have) and complete when set.
+      - run: git fetch --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+      - run: bash scripts/tests/test-webui-oidc.sh
       # Image tag policy (mutable, pre-release and dated tags) with no registry access:
       # the policy's own test, then the repository's compose files against it.
       - run: bash scripts/tests/test-check-compose-images.sh

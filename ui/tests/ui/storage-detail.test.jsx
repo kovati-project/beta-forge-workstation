@@ -115,6 +115,16 @@ describe('the other stores', () => {
     expect(meta(container)).toEqual(expected);
   });
 
+  it.each([
+    ['minio', 'Bucket Info'],
+    ['qdrant', 'Collection Info'],
+    ['postgres', 'Database Info'],
+    ['filesystem', 'Directory Info'],
+  ])('the info card of a %s item is headed "%s"', async (type, heading) => {
+    const { container } = await open(type, { meta: {} });
+    expect(container.querySelector('.detail-meta-card__header').textContent).toBe(heading);
+  });
+
   it('shows no info card when the answer has none', async () => {
     const { container } = await open('minio', { meta: null });
     expect(container.querySelector('.detail-meta-card')).toBeNull();

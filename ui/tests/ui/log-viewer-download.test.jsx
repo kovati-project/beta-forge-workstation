@@ -1,7 +1,7 @@
 // The log viewer's Download button, which the Monitor help page points at.
 import { act, fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { renderPage, settle } from './helpers.jsx';
+import { buttonState, renderPage, settle } from './helpers.jsx';
 import { error } from '../../tools/mock-api/index.js';
 
 const RAW = '2026-11-29T11:00:00.000000000Z error X\rprogress 10%\n';
@@ -13,7 +13,7 @@ const change = async (api, fire) => {
 };
 
 // `download` answers the ?download=1 request; the panel's own request gets JSON.
-async function downloadLogs(download, service = 'axolotl') {
+async function downloadLogs(download, service = 'loadout-manager') {
   const blobs = [];
   const names = [];
   vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => { blobs.push(b); return 'blob:mock'; });
@@ -25,7 +25,7 @@ async function downloadLogs(download, service = 'axolotl') {
       [`GET /api/services/${service}/logs`]: (r) => (r.query.get('download') ? download : { logs: [] }),
     },
   });
-  if (service !== 'axolotl') {
+  if (service !== 'loadout-manager') {
     await change(api, () => fireEvent.change(screen.getByRole('combobox', { name: 'Service' }), { target: { value: service } }));
   }
   await change(api, () => fireEvent.click(screen.getByRole('button', { name: 'Download' })));
@@ -72,7 +72,7 @@ describe('Log viewer download state', () => {
   ));
   const button = () => screen.getByRole('button', { name: /^Download/ });
 
-  // The axolotl download stays unanswered until `answer(reply)`.
+  // The loadout-manager download stays unanswered until `answer(reply)`.
   async function slowDownload() {
     let answer;
     const held = new Promise((resolve) => { answer = resolve; });
@@ -83,7 +83,7 @@ describe('Log viewer download state', () => {
     });
     const { api } = await renderPage('/monitor/logs', {
       overrides: {
-        'GET /api/services/axolotl/logs': (r) => (r.query.get('download') ? held : { logs: [] }),
+        'GET /api/services/loadout-manager/logs': (r) => (r.query.get('download') ? held : { logs: [] }),
       },
     });
     // Not settle(): the request is still in flight.
@@ -91,33 +91,34 @@ describe('Log viewer download state', () => {
     return { names, answer: (reply) => change(api, () => answer(reply)) };
   }
 
-  // Changes the selection while the axolotl request is still unanswered.
+  // Changes the selection while the loadout-manager request is still unanswered.
   const selectWhileBusy = async (value) => {
     await act(async () => {
       fireEvent.change(screen.getByRole('combobox', { name: 'Service' }), { target: { value } });
     });
   };
 
-  it('is disabled and says Downloading… until the request ends', async () => {
+  it('is busy and says Downloading… until the request ends', async () => {
     const { answer } = await slowDownload();
     expect(button().textContent).toBe('Downloading…');
-    expect(button().disabled).toBe(true);
+    expect(buttonState(button())).toBe('busy');
     await answer(raw);
     expect(button().textContent).toBe('Download');
-    expect(button().disabled).toBe(false);
+    expect(buttonState(button())).toBe('ready');
   });
 
   it('is busy only for the service being saved, and names the file after it', async () => {
     const { names, answer } = await slowDownload();
     await selectWhileBusy('whisper-stt');
     expect(button().textContent).toBe('Download');
-    expect(button().disabled).toBe(false);
-    await selectWhileBusy('axolotl');
-    expect(button().disabled).toBe(true);
+    expect(buttonState(button())).toBe('ready');
+    await selectWhileBusy('loadout-manager');
+    expect(buttonState(button())).toBe('busy');
     await selectWhileBusy('whisper-stt');
+    // The other service can be saved while the first download is unanswered.
+    await act(async () => { fireEvent.click(button()); });
     await answer(raw);
-    expect(names).toHaveLength(1);
-    expect(names[0]).toMatch(/^axolotl-\d{4}-.*\.log$/);
+    expect(names.map((n) => n.replace(/-\d{4}-.*\.log$/, '')).sort()).toEqual(['loadout-manager', 'whisper-stt']);
   });
 
   it('shows a failure that happened while another service was selected', async () => {
@@ -125,8 +126,8 @@ describe('Log viewer download state', () => {
     await selectWhileBusy('whisper-stt');
     await answer(error(500, 'Could not read the logs'));
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(button().disabled).toBe(false);
-    await selectWhileBusy('axolotl');
+    expect(buttonState(button())).toBe('ready');
+    await selectWhileBusy('loadout-manager');
     expect(screen.getByRole('alert').textContent).toBe('Download failed: Could not read the logs');
   });
 
@@ -134,7 +135,7 @@ describe('Log viewer download state', () => {
     const { api } = await downloadLogs(error(500, 'Could not read the logs'));
     expect(screen.getByRole('alert')).toBeTruthy();
     await select(api, 'whisper-stt');
-    await select(api, 'axolotl');
+    await select(api, 'loadout-manager');
     expect(screen.queryByRole('alert')).toBeNull();
   });
 

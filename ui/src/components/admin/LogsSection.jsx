@@ -21,10 +21,10 @@ export function LogsSection({ logs, logsReason, failed }) {
           {logs.slice(0, 20).map((log, idx) => (
             <div key={idx} className={`table-row ${/error|failed/.test(log.event || '') ? 'error' : ''}`}>
               <span className="col-time">{log.timestamp ? new Date(log.timestamp).toLocaleString() : '—'}</span>
-              <span className="col-user">{log.user || '—'}</span>
-              <span className="col-event">{log.event}</span>
-              <span className="col-ip">{log.ip || '—'}</span>
-              <span className="col-app">{log.application || '—'}</span>
+              <span className="col-user" data-label="User">{log.user || '—'}</span>
+              <span className="col-event" data-label="Event">{log.event}</span>
+              <span className="col-ip" data-label="IP Address">{log.ip || '—'}</span>
+              <span className="col-app" data-label="Application">{log.application || '—'}</span>
             </div>
           ))}
         </div>

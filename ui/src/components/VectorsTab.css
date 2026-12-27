@@ -162,12 +162,13 @@
   border-color: var(--red);
 }
 
-.btn-delete:hover:not(:disabled) {
+.btn-delete:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--red);
   color: var(--surface);
 }
 
-.btn-delete:disabled {
+.btn-delete:disabled,
+.btn-delete[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }

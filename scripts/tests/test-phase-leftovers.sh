@@ -412,6 +412,8 @@ db validate-phase09.sh
 check "validate-phase09, prints the venv creation (#26)"    says 'python3 -m venv ~/.local/share/beta-forge/ingest-venv'
 check "...and the pip install"                              says 'ingest-venv/bin/pip install requests qdrant-client pypdf'
 check "...and the venv interpreter"                         says 'ingest-venv/bin/python scripts/ingest-documents.py'
+check "...and the Qdrant address Open WebUI has"            says "$(sed -n 's/^ *- QDRANT_URI=//p' "$ROOT/docker/compose.webui.yml") and the model"
+check "...not one inside its own container"                 lacks 'URL: http://localhost:6333'
 
 db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_STALE="postgres qdrant"
 check "phase09, databases behind the repo: exits 0"         rc_is 0
@@ -850,11 +852,11 @@ for case in 'a second assignment|LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nA="x
     db deploy-phase09.sh
     check "phase09, ${case%%|*}: fails"                    rc_is 1
     check "phase09, ${case%%|*}: says to edit the line"    says 'Edit the line of docker/.env named above by hand'
-    check "phase09, ${case%%|*}: no full regeneration"     lacks 'Run: bash scripts/init-secrets.sh'
+    check "phase09, ${case%%|*}: no full regeneration"     lacks 'run: bash scripts/init-secrets.sh'
 done
 printf 'LANGFUSE_SALT=fake-salt\n' > "$REPO/docker/.env"
 db deploy-phase09.sh
-check "phase09, no passwords at all: still says to run init-secrets" says 'Run: bash scripts/init-secrets.sh'
+check "phase09, no passwords at all: still says to run init-secrets" says 'run: bash scripts/init-secrets.sh'
 printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/init-secrets.sh"
 
 echo ""

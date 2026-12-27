@@ -28,7 +28,7 @@ export function DownloadByRepoForm({ dl }) {
             placeholder="e.g. Qwen/Qwen2.5-32B-Instruct"
             value={dlRepo}
             onChange={e => handleRepoChange(e.target.value)}
-            disabled={dl.busy}
+            readOnly={dl.busy}
           />
         </div>
         <div className="dl-field">
@@ -39,12 +39,13 @@ export function DownloadByRepoForm({ dl }) {
             placeholder="e.g. qwen2.5-32b"
             value={dlName}
             onChange={e => setDlName(e.target.value)}
-            disabled={dl.busy}
+            readOnly={dl.busy}
           />
         </div>
         <Btn
           size="sm"
-          disabled={!dlRepo.trim() || !dlName.trim() || dl.busy}
+          busy={dl.busy}
+          disabled={!dlRepo.trim() || !dlName.trim()}
           onClick={() => dl.start(dlRepo.trim(), dlName.trim())}
         >
           {dl.running ? 'Downloading…' : dl.starting ? 'Starting…' : 'Download'}

@@ -152,11 +152,12 @@ test('the active alerts can be scrolled to at any width', () => {
 
 // The header and each row of these two tables are grids of their own: a track
 // sized by its content (`auto`, or `fr` alone) put them out of line.
-test('the columns of the Admin users and API keys tables line up', () => {
+test('the columns of the Admin users, API keys and auth logs tables line up', () => {
   const file = 'components/AdminPanel.css';
   for (const [selector, columns] of [
     ['.user-list', (size) => ['header', 'row'].map((part) => style(file, `.user-list .table-${part}`, size))],
-    ['.keys-table', (size) => ['header', 'row'].map((part) => style(file, `:where(.admin-container) .keys-table .table-${part}`, size))],
+    ...['.keys-table', '.logs-table'].map((table) => [table,
+      (size) => ['header', 'row'].map((part) => style(file, `:where(.admin-container) ${table} .table-${part}`, size))]),
   ]) {
     for (const size of ['1200x800', ...DESKTOP]) {
       const [head, row] = columns(size).map((given) => given['grid-template-columns']);
@@ -170,22 +171,48 @@ test('the columns of the Admin users and API keys tables line up', () => {
 });
 
 // Seven columns in 230 to 900 px cut names, addresses and buttons off.
-test('Admin users and API keys are stacked where the columns do not fit', () => {
+test('Admin users, API keys and auth logs are stacked where the columns do not fit', () => {
   const file = 'components/AdminPanel.css';
-  for (const size of ['320', '360', '390', '667x375', '768x1024', '1024x768', '1199x800']) {
-    const row = style(file, '.users-table .table-row', size);
-    assert.equal(row.display, 'flex', size);
-    assert.ok(WRAPS.includes(row['flex-wrap']), size);
-    const cell = style(file, '.users-table .table-row > span', size);
-    assert.equal(cell['overflow-wrap'], 'anywhere', size);
-    assert.ok(['0', '0px'].includes(cell['min-width']), size);
-    assert.equal(style(file, '.users-table .table-row > .col-actions', size)['flex-basis'], '100%', size);
-    assert.equal(style(file, '.users-table .table-header', size)['clip-path'], 'inset(50%)', size);
-    assert.equal(style(file, '.users-table .table-row > span[data-label]::before', size).content, 'attr(data-label)', size);
+  // not `.logs-table` alone: Operations has a table of that class too
+  for (const [table, first, last] of [
+    ['.users-table', 'col-username', 'col-actions'],
+    ['.admin-section .logs-table', 'col-time'],
+  ]) for (const size of ['320', '360', '390', '667x375', '768x1024', '1024x768', '1199x800']) {
+    const row = style(file, `${table} .table-row`, size);
+    assert.equal(row.display, 'flex', `${table} at ${size}`);
+    assert.ok(WRAPS.includes(row['flex-wrap']), `${table} at ${size}`);
+    const cell = style(file, `${table} .table-row > span`, size);
+    assert.equal(cell['overflow-wrap'], 'anywhere', `${table} at ${size}`);
+    assert.ok(['0', '0px'].includes(cell['min-width']), `${table} at ${size}`);
+    for (const whole of [first, last].filter(Boolean)) {
+      assert.equal(style(file, `${table} .table-row > .${whole}`, size)['flex-basis'], '100%', `${whole} at ${size}`);
+    }
+    assert.equal(style(file, `${table} .table-header`, size)['clip-path'], 'inset(50%)', `${table} at ${size}`);
+    assert.equal(style(file, `${table} .table-row > span[data-label]::before`, size).content, 'attr(data-label)', `${table} at ${size}`);
   }
-  for (const size of ['1200x800', ...DESKTOP]) {
-    assert.equal(style(file, '.users-table .table-row', size).display, undefined, size);
-    assert.equal(style(file, '.users-table .table-header', size)['clip-path'], undefined, size);
+  for (const table of ['.users-table', '.admin-section .logs-table']) {
+    for (const size of ['1200x800', ...DESKTOP]) {
+      assert.equal(style(file, `${table} .table-row`, size).display, undefined, `${table} at ${size}`);
+      assert.equal(style(file, `${table} .table-header`, size)['clip-path'], undefined, `${table} at ${size}`);
+    }
+  }
+});
+
+// Six tabs under each other filled most of a phone screen.
+test('the Admin tabs are one row that scrolls sideways on phones', () => {
+  const file = 'components/AdminPanel.css';
+  for (const size of ['320', '360', '390', '600']) {
+    const strip = style(file, '.admin-tabs', size);
+    assert.ok(SCROLLS.includes(strip['overflow-x']), size);
+    assert.equal(strip['flex-wrap'], 'nowrap', size);
+    assert.notEqual(strip['flex-direction'], 'column', size);
+    assert.equal(style(file, ':where(.admin-container) .tab', size)['flex-shrink'], '0', size);
+  }
+  // wider than a phone they wrap, so that none is out of sight
+  for (const size of ['601', '768x1024', '1024x768']) {
+    const strip = style(file, '.admin-tabs', size);
+    assert.ok(WRAPS.includes(strip['flex-wrap']), size);
+    assert.notEqual(strip['flex-direction'], 'column', size);
   }
 });
 

@@ -7,6 +7,7 @@
 #   - deploy-ui.sh --build-only runs, and before `docker build`
 #   - a failed UI build, or one that leaves no static/index.html, stops the
 #     phase before any image is built or container started
+#   - a running manager is not replaced during a loadout switch (#405)
 #
 # Runs a copy of the real phase 06 in a temporary repo with a fake deploy-ui.sh
 # and stub docker, sudo, curl and jq on PATH. Nothing touches Docker or /data.
@@ -68,6 +69,13 @@ cat > "$WORK/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 for a in "$@"; do last=$a; done
 case "$last" in
+    */status)
+        n=$(grep -c '^status' "$CALL_LOG")
+        if [ "${FAKE_SWITCH_FOR:-0}" = always ] || [ "$n" -lt "${FAKE_SWITCH_FOR:-0}" ]; then
+            echo "status switching" >> "$CALL_LOG"; echo '{"active_profile":"a","switching":true}'
+        else
+            echo "status idle" >> "$CALL_LOG"; echo '{"active_profile":"b","switching":false}'
+        fi ;;
     */health) echo '{"status":"ok"}' ;;
     */loadouts) echo '[]' ;;
     */) echo '<div id="root"></div>' ;;
@@ -122,6 +130,36 @@ else
     fail "missing index.html: exit $RC"
     echo "$OUT" | tail -5 | sed 's/^/       /'
 fi
+
+export FAKE_SWITCH_FOR=3
+run_phase ok
+last_switching=$(grep -n '^status switching$' "$LOG" | tail -n1 | cut -d: -f1)
+up=$(line_of "docker compose.* up -d")
+if [[ "$RC" -eq 0 && -n "$last_switching" && -n "$up" && "$last_switching" -lt "$up" ]] \
+    && [[ "$(grep -c '^status switching$' "$LOG")" -eq 3 ]] && grep -q "loadout switch is in progress" <<<"$OUT"; then
+    pass "a loadout switch: waits, and starts the manager after it has ended"
+else
+    fail "loadout switch that ends: exit $RC, last switching read at line '${last_switching}', up at line '${up}'"
+fi
+
+export FAKE_SWITCH_FOR=always DEPLOY_UI_SWITCH_WAIT=20
+run_phase ok
+if [[ "$RC" -ne 0 ]] && ! grep -Eq "docker (compose.* up|stop|rm)" "$LOG" \
+    && grep -q "still in progress after 20s" <<<"$OUT"; then
+    pass "a loadout switch that does not end: stops, the manager is left alone"
+else
+    fail "loadout switch that does not end: exit $RC"
+    echo "$OUT" | tail -5 | sed 's/^/       /'
+fi
+
+export FAKE_SWITCH_FOR=0 DEPLOY_UI_SWITCH_WAIT=10m
+run_phase ok
+if [[ "$RC" -eq 0 ]] && grep -q "WARNING: DEPLOY_UI_SWITCH_WAIT is not a number of seconds; using 600" <<<"$OUT"; then
+    pass "DEPLOY_UI_SWITCH_WAIT=10m: warns, and deploys"
+else
+    fail "DEPLOY_UI_SWITCH_WAIT=10m: exit $RC"
+fi
+unset FAKE_SWITCH_FOR DEPLOY_UI_SWITCH_WAIT
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

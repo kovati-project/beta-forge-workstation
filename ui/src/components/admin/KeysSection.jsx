@@ -2,11 +2,12 @@ import { KEY_SCOPES, keyAccess } from '../../utils/keyScopes';
 import { localTime } from '../../utils/localTime';
 import { Btn } from '../Btn';
 import { Unavailable } from '../Unavailable';
+import { StaleList } from '../StaleList';
 
-export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) {
+export function KeysSection({ apiKeys, keysReason, keysStale, failed, deleting, actions }) {
   const {
     newKeyName, setNewKeyName, newKeyScope, setNewKeyScope,
-    createdKey, keyFormError, keyFormBusy, handleGenerateKey, handleDeleteKey,
+    createdKey, keyFormError, keyFormUnsure, keyFormBusy, handleGenerateKey, handleDeleteKey,
   } = actions;
 
   return (
@@ -15,7 +16,7 @@ export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) 
 
       <form className="create-form" onSubmit={handleGenerateKey}>
         <h3>Generate New Key</h3>
-        {keyFormError && <div key={failed.key('keyForm')} role={failed.role('keyForm')} className="form-error">{keyFormError}</div>}
+        {keyFormError && <div key={failed.key('keyForm')} role={failed.role('keyForm')} className={keyFormUnsure ? 'form-error form-unconfirmed' : 'form-error'}>{keyFormError}</div>}
         {createdKey && (
           <div className="key-reveal">
             <p>Key generated — copy it now, it will not be shown again:</p>
@@ -33,11 +34,14 @@ export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) 
           >
             {KEY_SCOPES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
           </select>
-          <Btn type="submit" variant="cyan" disabled={keyFormBusy}>
+          <Btn type="submit" variant="cyan" busy={keyFormBusy}>
             {keyFormBusy ? 'Generating…' : 'Generate'}
           </Btn>
         </div>
       </form>
+
+      {/* An "unavailable" list has no old rows to call out of date. */}
+      <StaleList key={`stale-${failed.key('keys')}`} what="API keys" reason={keysReason ? null : keysStale} />
 
       {keysReason ? (
         <Unavailable key={failed.key('keys')} role={failed.role('keys')} what="API keys" reason={keysReason} />
@@ -67,7 +71,7 @@ export function KeysSection({ apiKeys, keysReason, failed, deleting, actions }) 
                   variant="red"
                   size="sm"
                   onClick={() => handleDeleteKey(k.name)}
-                  disabled={deleting.isBusy(`key:${k.name}`)}
+                  busy={deleting.isBusy(`key:${k.name}`)}
                   aria-label={`Revoke API key ${k.name}`}
                 >
                   {deleting.isBusy(`key:${k.name}`) ? 'Revoking…' : 'Revoke'}

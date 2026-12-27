@@ -1,5 +1,6 @@
 import { NVLinkTopology } from '../components/NVLinkTopology';
 import { SwitchingBanner } from '../components/SwitchingBanner';
+import { LoadoutError } from '../components/LoadoutError';
 import { ProfileGrid } from '../components/ProfileGrid';
 import { LoadoutAssistant } from '../components/LoadoutAssistant';
 import { useLoadouts } from '../hooks/useLoadouts';
@@ -14,6 +15,7 @@ export function Loadout() {
       <PageHeader title="Loadout" hidden />
       <NVLinkTopology />
       <SwitchingBanner />
+      <LoadoutError />
       <LoadoutAssistant onChanged={refresh} />
       <ProfileGrid profiles={profiles} loading={profiles === null && !error} error={error}
                    onChanged={refresh} />

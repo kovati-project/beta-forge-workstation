@@ -34,14 +34,14 @@ echo "Automated checks:"
 echo ""
 
 # 1. Coding model (vllm-4gpu) serving qwen3.8-27b
-if curl -sf http://localhost:8002/v1/models 2>/dev/null | grep -q '"qwen3.8-27b"'; then
+if curl -sf --max-time 10 http://localhost:8002/v1/models 2>/dev/null | grep -q '"qwen3.8-27b"'; then
     check_pass "vllm-4gpu serving qwen3.8-27b on :8002"
 else
     check_fail "vllm-4gpu not serving qwen3.8-27b on :8002"
 fi
 
 # 2. Embeddings (vllm-embed) serving nomic-embed-text
-if curl -sf http://localhost:8003/v1/models 2>/dev/null | grep -q '"nomic-embed-text"'; then
+if curl -sf --max-time 10 http://localhost:8003/v1/models 2>/dev/null | grep -q '"nomic-embed-text"'; then
     check_pass "vllm-embed serving nomic-embed-text on :8003"
 else
     check_fail "vllm-embed not serving nomic-embed-text on :8003"
@@ -56,7 +56,7 @@ fi
 
 # 3. OpenHands responding
 if (( ! OPENHANDS_SKIP )); then
-    if curl -sf http://localhost:3003 > /dev/null 2>&1; then
+    if curl -sf --max-time 10 http://localhost:3003 > /dev/null 2>&1; then
         check_pass "OpenHands responding on :3003"
     else
         check_fail "OpenHands not responding on :3003"
@@ -99,7 +99,7 @@ done
 
 # 8. Fill-in-the-middle completion (Continue tab autocomplete path)
 FIM_BODY='{"model": "qwen3.8-27b", "prompt": "<|fim_prefix|>def add(a, b):\n    <|fim_suffix|>\n<|fim_middle|>", "max_tokens": 16, "temperature": 0}'
-if curl -sf -X POST http://localhost:8002/v1/completions \
+if curl -sf --max-time 60 -X POST http://localhost:8002/v1/completions \
     -H "Content-Type: application/json" -d "$FIM_BODY" 2>/dev/null | grep -q "return"; then
     check_pass "vllm-4gpu completes fill-in-the-middle requests"
 else
@@ -158,8 +158,8 @@ echo ""
 echo ""
 echo "vLLM served models:"
 for port in 8002 8003; do
-    curl -s "http://localhost:$port/v1/models" 2>/dev/null \
-        | jq -r --arg p "$port" '.data[] | "  :\($p) \(.id) (max_model_len \(.max_model_len))"' 2>/dev/null \
+    curl -s --max-time 10 "http://localhost:$port/v1/models" 2>/dev/null \
+        | jq -er --arg p "$port" '.data[] | "  :\($p) \(.id) (max_model_len \(.max_model_len))"' 2>/dev/null \
         || check_warn "Could not query vLLM models on :$port"
 done
 

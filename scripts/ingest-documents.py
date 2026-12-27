@@ -190,17 +190,20 @@ def ingest_directory(directory: str, collection: str, extensions: List[str]) -> 
         print(f"  ERROR reading {e.filename}: {e.strerror}")
     failed = len(unlisted)
 
-    for ext in extensions:
-        for filepath in sorted(dir_path.rglob(f"*{ext}")):
-            # A package folder called chart.js, say. Not Path.is_dir(): it raises
-            # where the folder may be listed but not entered; the read reports that.
-            if os.path.isdir(filepath):
-                continue
-            try:
-                total += ingest_file(filepath, collection)
-            except IngestError as e:
-                print(f"  ERROR {e}")
-                failed += 1
+    # Compared in lower case: rglob("*.pdf") passes over REPORT.PDF on Linux.
+    wanted = tuple(ext.lower() for ext in extensions)
+    for filepath in sorted(dir_path.rglob("*")):
+        if not filepath.name.lower().endswith(wanted):
+            continue
+        # A package folder called chart.js, say. Not Path.is_dir(): it raises
+        # where the folder may be listed but not entered; the read reports that.
+        if os.path.isdir(filepath):
+            continue
+        try:
+            total += ingest_file(filepath, collection)
+        except IngestError as e:
+            print(f"  ERROR {e}")
+            failed += 1
     
     if total > 0:
         print(f"\n✓ Total: {total} chunks ingested into '{collection}'")

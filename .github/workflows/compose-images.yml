@@ -19,6 +19,8 @@ on:
       - "docker/compose.*.yml"
       - "docker/**/Dockerfile*"
       - "loadout-manager/Dockerfile*"
+      - "scripts/tests/check-compose-images.sh"
+      - ".github/workflows/compose-images.yml"
   schedule:
     - cron: "17 6 * * 1"   # Mondays 06:17 UTC
   workflow_dispatch:

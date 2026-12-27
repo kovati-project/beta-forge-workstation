@@ -3,13 +3,17 @@ import { getAPIKeys, createAPIKey, revokeAPIKey } from '../utils/exposeAPI';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { RefreshButton } from './RefreshButton';
 import { Btn } from './Btn';
+import { BusyButton } from './BusyButton';
 import { Modal } from './Modal';
 import { useDialogs } from '../hooks/useDialogs';
 import { copyText } from '../utils/clipboard';
 import { localTime } from '../utils/localTime';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
-import { KEY_SCOPES as SCOPES, keyNotShown } from '../utils/keyScopes';
+import { KEY_SCOPES as SCOPES, keyNotShown, keyTakenAfterUnconfirmed, keyUnconfirmed } from '../utils/keyScopes';
+import { errorNotice } from '../utils/apiErrors';
+import { POLL_TIMEOUT_MS } from '../utils/poll';
+import { StaleList } from './StaleList';
 import './APIKeysSection.css';
 
 export function APIKeysSection() {
@@ -27,28 +31,51 @@ export function APIKeysSection() {
   // Refs, not the state: two clicks in one tick both see the old state.
   const creatingRef = useRef(false);
   const revokingRef = useRef(false);
+  // A create got no answer: closing the dialog then reads the list again.
+  const unconfirmed = useRef(false);
+  // A create or revoke got no answer and the list has not been read since.
+  const unread = useRef(false);
+  // Names whose create got no answer and has not succeeded since.
+  const unsureNames = useRef(new Set());
+  const [staleReason, setStaleReason] = useState(null);
   const { confirm, notify, notifyIfGone } = useDialogs();
   const nameId = useId();
   const scopeId = useId();
 
   const showKeys = (data) => {
+    setLoading(false);
+    // Until the list is read after such a save, a failed read keeps the old rows.
+    if (data.error && unread.current && !loadError) {
+      setStaleReason(data.error);
+      return;
+    }
+    if (!data.error) unread.current = false;
+    setStaleReason(null);
     setKeys(data.keys || []);
     setLoadError(data.error || null);
-    setLoading(false);
   };
 
   // On mount, on Refresh and after a create or revoke. The list stays on
   // screen while it reloads; a late or superseded answer is dropped (#287).
-  const { reload: loadKeys, refreshing } = useRefreshable(async (isCurrent) => {
-    const data = await getAPIKeys();
+  const { reload: loadKeys, refreshing } = useRefreshable(async (isCurrent, signal) => {
+    const data = await getAPIKeys({ signal });
     if (isCurrent()) showKeys(data);
-  });
+  }, { timeoutMs: POLL_TIMEOUT_MS });
 
   // Refresh, and the reload after a create or revoke.
   const failed = useDeliveredFailure();
   const reloadAndTell = async () => {
     await loadKeys();
     failed.deliver('keys');
+  };
+
+  const closeCreate = () => {
+    if (creating) return;
+    setShowModal(false);
+    if (unconfirmed.current) {
+      unconfirmed.current = false;
+      reloadAndTell();
+    }
   };
 
   const handleCreateKey = async () => {
@@ -64,11 +91,21 @@ export function APIKeysSection() {
       setCopied(false);
       setCopyFailed(false);
       setShowModal(false);
+      unconfirmed.current = false; // the list is read again below
+      unsureNames.current.delete(name);
       setNewKeyName('');
       setNewKeyScope('read-only');
       await reloadAndTell();
     } catch (error) {
-      notify(`Failed to create key: ${error.message}`, { kind: 'error' });
+      const taken = error.status === 409 && unsureNames.current.has(name);
+      if (error.unanswered || taken) {
+        unsureNames.current.add(name);
+        unconfirmed.current = true;
+        unread.current = true;
+        notify((taken ? keyTakenAfterUnconfirmed : keyUnconfirmed)(name, error), { kind: 'warning' });
+      } else {
+        notify(`Failed to create key: ${error.message}`, { kind: 'error' });
+      }
     } finally {
       creatingRef.current = false;
       setCreating(false);
@@ -103,7 +140,13 @@ export function APIKeysSection() {
       await revokeAPIKey(name);
       await reloadAndTell();
     } catch (error) {
-      notify(`Failed to revoke key: ${error.message}`, { kind: 'error' });
+      if (error.unanswered) {
+        unread.current = true;
+        notify(errorNotice(`revoking API key "${name}"`, error), { kind: 'warning' });
+        await reloadAndTell();
+      } else {
+        notify(`Failed to revoke key: ${error.message}`, { kind: 'error' });
+      }
     } finally {
       revokingRef.current = false;
       setRevoking(null);
@@ -124,6 +167,8 @@ export function APIKeysSection() {
           />
         </span>
       </div>
+
+      <StaleList key={`stale-${failed.key('keys')}`} what="API keys" reason={staleReason} />
 
       {loading ? (
         <div className="loading">Loading API keys...</div>
@@ -155,15 +200,16 @@ export function APIKeysSection() {
                   <td>{localTime(key.created)}</td>
                   <td>{localTime(key.last_used)}</td>
                   <td>
-                    <button
+                    <BusyButton
                       className="revoke-btn"
                       onClick={() => handleRevokeKey(key.name)}
+                      busy={revoking === key.name}
                       disabled={revoking !== null}
                       title="Revoke key"
                       aria-label={`Revoke API key ${key.name}`}
                     >
                       Revoke
-                    </button>
+                    </BusyButton>
                   </td>
                 </tr>
               ))
@@ -175,7 +221,7 @@ export function APIKeysSection() {
       {showModal && (
         // Escape and Cancel close it; a backdrop click does not (a stray click
         // would throw away what was typed).
-        <Modal title="Create New API Key" onClose={() => { if (!creating) setShowModal(false); }} className="modal-dialog">
+        <Modal title="Create New API Key" onClose={closeCreate} className="modal-dialog">
           <div className="form-group">
             <label htmlFor={nameId}>Key Name</label>
             <input
@@ -184,7 +230,7 @@ export function APIKeysSection() {
               placeholder="e.g., laptop-kasemo"
               value={newKeyName}
               onChange={(e) => setNewKeyName(e.target.value)}
-              disabled={creating}
+              readOnly={creating}
             />
           </div>
 
@@ -207,7 +253,7 @@ export function APIKeysSection() {
           <div className="modal-buttons">
             <button
               className="btn-cancel"
-              onClick={() => setShowModal(false)}
+              onClick={closeCreate}
               disabled={creating}
             >
               Cancel
@@ -215,7 +261,8 @@ export function APIKeysSection() {
             <Btn
               label={creating ? 'Generating…' : 'Generate Key'}
               onClick={handleCreateKey}
-              disabled={creating || !newKeyName.trim()}
+              busy={creating}
+              disabled={!newKeyName.trim()}
             />
           </div>
         </Modal>
