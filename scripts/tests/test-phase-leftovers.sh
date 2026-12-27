@@ -47,6 +47,7 @@ for s in deploy-phase07 deploy-phase08 deploy-phase11 validate-phase07 validate-
 done
 sed -i "s#/data/#$WORK/data/#g" "$REPO"/scripts/deploy-phase0*.sh
 cp "$ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+sed -i "s#/data/#$WORK/data/#g" "$REPO"/scripts/lib/caddy-ca.sh   # never the host's Caddy
 cp "$ROOT"/docker/compose.*.yml "$REPO/docker/"
 cp "$ROOT/loadout-manager/profiles.yaml" "$REPO/loadout-manager/"
 for s in setup-storage-phase07 init-secrets; do

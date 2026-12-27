@@ -9,6 +9,9 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
 source "$REPO_ROOT/scripts/lib/docker-logs.sh"       # log size limits
 source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value: docker/.env values
+source "$REPO_ROOT/scripts/lib/ssh-access.sh"        # sshd_password_login
+# shellcheck source=lib/caddy-ca.sh
+source "$REPO_ROOT/scripts/lib/caddy-ca.sh"          # caddy_ca_state
 # shellcheck source=lib/phase13-networks.sh
 source "$REPO_ROOT/scripts/lib/phase13-networks.sh"  # the networks compose defines
 # The checks below read docker/, configs/ and docker/.env relative to the repo.
@@ -351,12 +354,14 @@ else
     check_warn "UFW firewall not enabled (do not enable it by hand, that can cut off SSH; preview the safe setup: bash scripts/setup-ufw.sh --allow-from <your management CIDR> --docker-user)"
 fi
 
-# Check SSH key-only auth
-if grep -q "^PasswordAuthentication no" /etc/ssh/sshd_config 2>/dev/null; then
-    check_pass "SSH key-only auth configured"
-else
-    check_warn "SSH password auth still enabled (consider disabling)"
-fi
+# Check SSH key-only auth, as sshd reads its whole configuration
+read -r SSH_LOGIN SSH_SETTING <<<"$(sshd_password_login)"
+case $SSH_LOGIN in
+    off)   check_pass "SSH key-only auth configured" ;;
+    on)    check_warn "SSH password login is allowed by $SSH_SETTING (consider disabling)" ;;
+    match) check_warn "SSH password login is allowed for some connections: a Match block turns $SSH_SETTING on" ;;
+    *)     check_warn "SSH password login not checked: sshd's settings could not all be read (run 'sudo -v' first)" ;;
+esac
 
 echo ""
 
@@ -452,12 +457,12 @@ echo ""
 echo "TLS Certificates:"
 echo ""
 
-# Check if Caddy root CA exists (created by `caddy trust`)
-if [ -f "$HOME/.local/share/caddy/pki/authorities/local/root.crt" ]; then
-    check_pass "Local Caddy CA certificate exists"
-else
-    check_warn "Local Caddy CA not found (run: caddy trust)"
-fi
+# Check if Caddy root CA exists (the Caddy container makes it on its first start)
+case $(caddy_ca_state "$CADDY_CA_CERT") in
+    present) check_pass "Local Caddy CA certificate exists" ;;
+    missing) check_warn "Local Caddy CA not found at $CADDY_CA_CERT (is Caddy running? bash scripts/deploy-phase13.sh)" ;;
+    *) check_warn "Local Caddy CA not checked: cannot tell, only root can look into its folder (run 'sudo -v' first)" ;;
+esac
 
 echo ""
 

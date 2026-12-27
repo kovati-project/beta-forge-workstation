@@ -1,6 +1,102 @@
 #!/usr/bin/env bash
-# Shared helper for validate-phase13.sh (#455): the port sshd listens on, and
-# whether a ufw rule lets it in. Read-only.
+# Shared helper for validate-phase13.sh (#455) and security-hardening-audit.sh: the
+# port sshd listens on, whether a ufw rule lets it in, and whether sshd takes
+# passwords. Read-only.
+
+# _sshd_walk <file> <keywords> <in a Match block: 0|1> <depth>: what the config says
+# about the keywords (lower case, space around each), in the order sshd reads it,
+# Include in place: "global <value>", "match <value>" or "unreadable".
+_sshd_walk() {
+    local LC_ALL=C   # sshd reads the files of an Include in byte order
+    local file=$1 keys=$2 outer=$3 depth=$4 match=$3 text line key rest word path f
+    local quotes=$'["\'\r]'
+    local -a words
+    # 16 is sshd's own limit. Some drop-in files are readable by root only.
+    if (( depth > 16 )) \
+        || ! text=$(cat -- "$file" 2>/dev/null || sudo -n cat -- "$file" 2>/dev/null); then
+        echo unreadable
+        return 0
+    fi
+    while IFS= read -r line; do
+        [[ $line =~ ^[[:space:]]*([A-Za-z0-9]+)([[:space:]]*=[[:space:]]*|[[:space:]]+)(.*)$ ]] || continue
+        key=${BASH_REMATCH[1],,}
+        rest=${BASH_REMATCH[3]//$quotes/}
+        read -r -a words <<<"${rest%%#*}"
+        if [[ $key == match ]]; then
+            # "Match all" ends the block; an included file cannot leave its includer's
+            word=${words[0]:-}
+            if [[ ${word,,} == all ]]; then match=$outer; else match=1; fi
+        elif [[ $key == include ]]; then
+            for word in ${words[@]+"${words[@]}"}; do
+                [[ $word == /* ]] || word=$(dirname "${SSHD_CONFIG:-/etc/ssh/sshd_config}")/$word
+                path=${word%/*}
+                if [[ -d $path && ! ( -r $path && -x $path ) ]]; then echo unreadable; continue; fi
+                while IFS= read -r f; do
+                    _sshd_walk "$f" "$keys" "$match" $(( depth + 1 ))
+                done < <(compgen -G "$word" | LC_ALL=C sort)
+            done
+        elif [[ $keys == *" $key "* ]]; then
+            word=${words[0]:-}
+            if (( match )); then echo "match ${word,,}"; else echo "global ${word,,}"; fi
+        fi
+    done <<<"$text"
+}
+
+# sshd_login_state <keyword> [other name...]: a yes/no login setting that sshd has
+# on by default. Prints
+#   no       off for every connection
+#   yes      on
+#   match    off, but a Match block turns it on again
+#   unknown  cannot tell: a file that may say something could not be read
+# The global value is the one `sshd -T` gives (needs root), else the first one in
+# the files, else "yes". `sshd -T` does not show Match blocks, so those always come
+# from the files.
+sshd_login_state() {
+    local keys=" ${*,,} " effective found scope value global="" in_match=0 unread=0
+    effective=$(sudo -n sshd -T 2>/dev/null | awk -v k="${1,,}" '$1 == k { print $2 }') || true
+    found=$(_sshd_walk "${SSHD_CONFIG:-/etc/ssh/sshd_config}" "$keys" 0 0)
+    while read -r scope value; do
+        case $scope in
+            global)     # the first one wins; one in an unread file would come before
+                        if [[ -z $global ]]; then
+                            if (( unread )); then global=unknown; else global=$value; fi
+                        fi ;;
+            match)      [[ $value == no ]] || in_match=1 ;;
+            unreadable) unread=1 ;;
+        esac
+    done <<<"$found"
+    [[ -z $effective ]] || global=$effective
+    if [[ -z $global ]]; then
+        if (( unread )); then global=unknown; else global=yes; fi
+    fi
+    case $global in
+        no)  if (( in_match )); then echo match
+             elif (( unread )); then echo unknown
+             else echo no; fi ;;
+        yes) echo yes ;;
+        *)   echo unknown ;;
+    esac
+}
+
+# sshd_password_login: may someone log in with a password? Prints
+#   "off"                no
+#   "on <setting>"       yes
+#   "match <setting>"    for the connections a Match block names
+#   "unknown"            cannot tell
+# Keyboard-interactive counts: with PAM it asks for the password too.
+sshd_password_login() {
+    local password keyboard
+    password=$(sshd_login_state PasswordAuthentication)
+    keyboard=$(sshd_login_state KbdInteractiveAuthentication ChallengeResponseAuthentication)
+    case "$password $keyboard" in
+        "yes "*)     echo "on PasswordAuthentication" ;;
+        *" yes")     echo "on KbdInteractiveAuthentication" ;;
+        "match "*)   echo "match PasswordAuthentication" ;;
+        *" match")   echo "match KbdInteractiveAuthentication" ;;
+        "no no")     echo "off" ;;
+        *)           echo "unknown" ;;
+    esac
+}
 
 # sshd_ports: one port per line. What sshd listens on now (loopback listeners are
 # X11 and agent forwarding, and ufw does not filter them), else its effective
