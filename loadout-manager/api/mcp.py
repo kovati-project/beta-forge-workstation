@@ -89,6 +89,11 @@ def _auth_token(name: str) -> Tuple[str, str]:
     return own, ""
 
 
+def _dict(value: Any) -> Dict[str, Any]:
+    """``value`` if the server sent an object there, else an empty one."""
+    return value if isinstance(value, dict) else {}
+
+
 def _parse_response(resp: httpx.Response, request_id: int) -> Dict[str, Any]:
     """Extract the JSON-RPC response for ``request_id`` from a JSON or SSE body."""
     ctype = resp.headers.get("content-type", "")
@@ -108,10 +113,12 @@ def _parse_response(resp: httpx.Response, request_id: int) -> Dict[str, Any]:
             if too_deep(msg):       # the result is returned to our own client
                 raise MCPError(f"the reply is {TOO_DEEP}")
             if "error" in msg:
-                err = msg["error"]
-                # the server's message is its own text: log it, do not return it (#317)
-                logger.warning("MCP JSON-RPC error %s: %s", err.get("code"), err.get("message"))
-                raise MCPError(f"JSON-RPC error {err.get('code')}")
+                err = _dict(msg["error"])
+                code = err.get("code")
+                # the server's message is its own text, and so is a code that is not a
+                # number: log them, do not return them (#317)
+                logger.warning("MCP JSON-RPC error %s: %s", code, err.get("message"))
+                raise MCPError(f"JSON-RPC error {code}" if type(code) is int else "JSON-RPC error")
             return msg.get("result", {})
     raise MCPError("no JSON-RPC response in reply")
 
@@ -194,9 +201,11 @@ async def _probe_server(name: str, port: int, list_tools: bool = False) -> Dict:
             session = MCPSession(client, url, token, token_env)
             try:
                 init = await session.initialize()
+                if not isinstance(init, dict):
+                    raise MCPError("the reply to initialize holds no result")
                 result["status"] = "up"
-                result["capabilities"] = list(init.get("capabilities", {}).keys())
-                result["server_info"] = init.get("serverInfo", {})
+                result["capabilities"] = list(_dict(init.get("capabilities")))
+                result["server_info"] = _dict(init.get("serverInfo"))
                 if list_tools:
                     listing = True
                     result["tools"] = await session.list_tools()
@@ -204,11 +213,13 @@ async def _probe_server(name: str, port: int, list_tools: bool = False) -> Dict:
             finally:
                 await session.close()
     except httpx.ConnectError:
-        result["error"] = "Connection refused — container not running"
+        result["error"] = ("it no longer accepts connections" if listing
+                           else "Connection refused — container not running")
     except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError):
         # mcp-relay answers for mcp-browser and mcp-fetch and drops the connection
         # when the server behind it does not run (#68)
-        result["error"] = "Connection closed without an answer — container not running or still starting"
+        result["error"] = ("it closed the connection without an answer" if listing else
+                           "Connection closed without an answer — container not running or still starting")
     except httpx.TimeoutException:
         result["error"] = f"Timeout after {_JSONRPC_TIMEOUT}s"
     except MCPError as e:  # texts built in this module (status codes, no upstream text)
@@ -257,7 +268,7 @@ async def _test(name: str) -> Dict:
         raise HTTPException(status_code=502, detail=result["error"])
 
     info = result.get("server_info", {})
-    label = f"{info.get('name', key)} {info.get('version', '')}".strip()
+    label = f"{info.get('name') or key} {info.get('version') or ''}".strip()
     result["message"] = f"{label}: {len(result.get('tools', []))} tools"
     return result
 

@@ -25,6 +25,7 @@ class FakeMCP:
     def __init__(self, json_response=False, down=()):
         self.tokens = dict.fromkeys(AUTH_PORTS, TOKEN)   # port -> the token it accepts
         self.json_response = json_response
+        self.init_fields = {}        # replaces fields of the initialize result
         self.down = set(down)
         self.dropped = set()       # ports whose connection is closed without an answer
         self.calls = []
@@ -59,7 +60,8 @@ class FakeMCP:
 
         if method == "initialize":
             result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
-                      "serverInfo": {"name": f"fake-{port}", "version": "9.9"}}
+                      "serverInfo": {"name": f"fake-{port}", "version": "9.9"},
+                      **self.init_fields}
         elif method == "tools/list":
             result = {"tools": [{"name": "t1"}, {"name": "t2"}]}
         else:
@@ -186,9 +188,13 @@ def _break_tools_list(mcp, monkeypatch, reply):
 
 @pytest.mark.parametrize("reply,reason", [
     (_reply(error={"code": -32000, "message": UPSTREAM}), "JSON-RPC error -32000"),
+    # a code that is not a number is the server's own text too
+    (_reply(error={"code": UPSTREAM, "message": UPSTREAM}), "JSON-RPC error"),
+    (_reply(error={"message": UPSTREAM}), "JSON-RPC error"),
+    (_reply(error=UPSTREAM), "JSON-RPC error"),
     (_raise(httpx.ReadTimeout), "Timeout after 5.0s"),
-    (_raise(httpx.ConnectError), "Connection refused"),
-    (_raise(httpx.ReadError), "Connection closed without an answer"),
+    (_raise(httpx.ConnectError), "it no longer accepts connections"),
+    (_raise(httpx.ReadError), "it closed the connection without an answer"),
     (lambda request, msg: httpx.Response(500, text=UPSTREAM), "HTTP 500 on tools/list"),
     (lambda request, msg: httpx.Response(200, text=UPSTREAM), "unreadable response"),
     (lambda request, msg: httpx.Response(200, text=f"data: {{{UPSTREAM}\n\n",
@@ -222,6 +228,21 @@ def test_empty_tool_list_is_a_success(lm, mcp, monkeypatch):
     assert lm.client.get("/api/mcp/servers/fetch/tools").json()["count"] == 0
 
 
+@pytest.mark.parametrize("info,label", [
+    (None, "fetch"), ("fake", "fetch"), ([], "fetch"), ({}, "fetch"),
+    ({"name": None, "version": None}, "fetch"), ({"name": "fake"}, "fake"),
+])
+@pytest.mark.parametrize("capabilities", [None, "tools", {"tools": {}}])
+def test_odd_server_info_does_not_break_the_test(lm, mcp, info, label, capabilities):
+    mcp.init_fields = {"serverInfo": info, "capabilities": capabilities}
+    r = lm.client.post("/api/mcp/mcp-fetch/test")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["message"] == f"{label}: 2 tools"
+    assert body["server_info"] == (info if isinstance(info, dict) else {})
+    assert body["capabilities"] == (["tools"] if isinstance(capabilities, dict) else [])
+
+
 def test_unusable_initialize_result_is_not_reported_as_up(lm, mcp, monkeypatch):
     from api import mcp as mod
 
@@ -231,7 +252,7 @@ def test_unusable_initialize_result_is_not_reported_as_up(lm, mcp, monkeypatch):
     monkeypatch.setattr(mod.MCPSession, "initialize", odd)
     r = lm.client.post("/api/mcp/mcp-fetch/test")
     assert r.status_code == 502
-    assert "Could not probe" in r.json()["detail"]["message"]
+    assert "the reply to initialize holds no result" in r.json()["detail"]["message"]
     servers = lm.client.get("/api/mcp/servers").json()["servers"]
     assert {s["status"] for s in servers} == {"error"}
 
