@@ -110,7 +110,7 @@ def get_embedding(text: str) -> List[float]:
         status = answer.status_code
         raise EmbedError(
             f"HTTP {status}: {one_line(server_message(answer))}",
-            refused=400 <= status < 500 and status not in (408, 429),
+            refused=status in (400, 413, 422),  # this text; 401 or 404 is the setup, which can be fixed
         )
 
 def chunk_text(text: str) -> List[str]:

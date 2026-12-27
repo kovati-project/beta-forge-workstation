@@ -499,7 +499,7 @@ class IngestTest(unittest.TestCase):
         self.assertNotIn("run again", out)
 
     def test_failure_that_may_pass_says_run_again(self):
-        for answer in (vllm_error(500, "boom"), vllm_error(429, "busy"), vllm_error(408, "slow"),
+        for answer in (vllm_error(500, "boom"), vllm_error(429, "busy"), vllm_error(408, "slow"), vllm_error(404, "no such model"),
                        ConnectionError("connection refused")):
             _, out = self.run_refused(answer)
             self.assertIn("run again", out, answer)

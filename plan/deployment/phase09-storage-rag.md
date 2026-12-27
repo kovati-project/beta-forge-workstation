@@ -208,7 +208,7 @@ python3 scripts/setup-qdrant.py
 | Qdrant ingestion fails or hangs | Embedding server not up: `curl -s localhost:8003/v1/models` (`vllm-embed`, `docker/compose.inference.yml`) |
 | Postgres `init.sql` not run | It runs only when the `ai-storage_postgres-data` volume is first created; follow what `deploy-phase09.sh` prints |
 | Langfuse login fails | Postgres not yet initialised — `docker logs postgres` to confirm init.sql ran |
-| `ERROR embedding <file> ... HTTP 4xx` | `vllm-embed` refused that request and gives its reason on the same line; running again will not help. The file's other chunks are stored |
+| `ERROR embedding <file> ... HTTP 400` | `vllm-embed` refused that request and gives its reason on the same line; running again will not help. The file's other chunks are stored |
 | Open WebUI RAG returns no results | Open WebUI does not read the collections `ingest-documents.py` fills. Upload the files to a knowledge base (Workspace → Knowledge) and reference it with `#` in the chat; `vllm-embed` must be running to embed them |
 | Qdrant dimension mismatch error | Embedding model changed — delete and recreate collections (see note above) |
 | MinIO console inaccessible | Container still starting — `docker logs minio`; first start can take 10–15s |
