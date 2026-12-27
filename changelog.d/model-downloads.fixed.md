@@ -16,6 +16,8 @@
   in `.GGUF` in capitals are skipped like `.gguf` ones.
 - Models: a tab that was already open now shows a download that another tab or person starts,
   within about ten seconds, or at once when you switch back to it. It never did.
-- Models: when a model folder already has the suggested name in other upper and lower case, a
-  download started with that suggestion now goes into that folder (after the usual question, or
-  as a resume) instead of making a second copy beside it. A name typed by hand is used as typed.
+- Models: **Download for vLLM** under Browse Hugging Face also goes into a folder that has the
+  suggested name in other upper and lower case, and both it and the repo form look again as the
+  download starts, so a model is not downloaded a second time beside its folder. A registered
+  (linked) model is not suggested as a folder to download into. A name typed by hand is used as
+  typed.

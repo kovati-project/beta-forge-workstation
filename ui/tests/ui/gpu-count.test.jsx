@@ -188,6 +188,29 @@ describe('Loadout cards', () => {
     expect(card(container, 'cpu-only').boxes).toEqual([[0, ''], [1, '']]);
   });
 
+  // The free figure of an empty host is below the card size a loadout names, yet
+  // the switch accepts it: the card gives the numbers and leaves the verdict out.
+  it.each([
+    ['less', 48, 1],
+    ['more', 10, 0],
+  ])('compare nothing when %s is needed than is free', async (_, required, used) => {
+    const { container } = await renderPage('/loadout', {
+      overrides: {
+        ...host([0, 1]).overrides,
+        'GET /status': () => {
+          const status = d.status();
+          status.gpus = status.gpus.slice(0, 2).map((g, index) => (
+            { ...g, index, vram_total_gb: 24, vram_used_gb: used / 2 }));
+          return status;
+        },
+        'GET /loadouts': () => ({ 'on-both': { ...loadout(['0', '1']), vram_required_gb: required } }),
+      },
+    });
+    const line = container.querySelector('.profile-grid .vram-check');
+    expect(line.textContent).toBe(`~${required} GiB · ${48 - used} GiB avail`);
+    expect(line.className).toBe('vram-check');
+  });
+
   it('follow indices with gaps', async () => {
     const { container } = await renderPage('/loadout', {
       overrides: { ...host([1, 5]).overrides, 'GET /loadouts': LOADOUTS },

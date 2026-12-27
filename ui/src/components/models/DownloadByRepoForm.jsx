@@ -2,19 +2,18 @@ import { useState, useId } from 'react';
 import { Btn } from '../Btn';
 import { deriveLocalName } from '../../utils/models';
 
-export function DownloadByRepoForm({ dl }) {
+export function DownloadByRepoForm({ dl, local }) {
   const repoId = useId();
   const nameId = useId();
   const [dlRepo, setDlRepo]           = useState('');
-  const [dlName, setDlName]           = useState('');
-  const [typed, setTyped]             = useState(false);  // the name was entered by hand
+  // null: the name follows the repo id, also when the model list arrives later.
+  const [typed, setTyped]             = useState(null);
+  const suggested = deriveLocalName(dlRepo, local);
+  const dlName = typed ?? suggested;
 
   const handleRepoChange = (val) => {
     setDlRepo(val);
-    if (!dlName || dlName === deriveLocalName(dlRepo)) {
-      setDlName(deriveLocalName(val));
-      setTyped(false);
-    }
+    if (typed === '' || typed === suggested) setTyped(null);
   };
 
   return (
@@ -40,7 +39,7 @@ export function DownloadByRepoForm({ dl }) {
             type="text"
             placeholder="e.g. qwen2.5-32b"
             value={dlName}
-            onChange={e => { setDlName(e.target.value); setTyped(true); }}
+            onChange={e => setTyped(e.target.value)}
             readOnly={dl.busy}
           />
         </div>
@@ -48,7 +47,7 @@ export function DownloadByRepoForm({ dl }) {
           size="sm"
           busy={dl.busy}
           disabled={!dlRepo.trim() || !dlName.trim()}
-          onClick={() => dl.start(dlRepo.trim(), dlName.trim(), { suggested: !typed })}
+          onClick={() => dl.start(dlRepo.trim(), dlName.trim(), { suggested: typed === null })}
         >
           {dl.running ? 'Downloading…' : dl.starting ? 'Starting…' : 'Download'}
         </Btn>

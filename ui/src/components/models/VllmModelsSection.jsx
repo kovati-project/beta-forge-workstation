@@ -240,7 +240,7 @@ export function VllmModelsSection({ refreshKey, dl }) {
       </>
       )}
 
-      <DownloadByRepoForm dl={dl} />
+      <DownloadByRepoForm dl={dl} local={vllmData} />
 
       <DownloadStatus dl={dl} />
     </div>

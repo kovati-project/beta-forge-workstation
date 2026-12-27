@@ -37,7 +37,8 @@ export default function Step6Validate({ onComplete, onData, validated }) {
           return;
         }
         if (msg.startsWith('✓ Validation complete')) ok = true;
-        if (msg.startsWith('✓') || msg.startsWith('✗')) setChecks(prev => [...prev, msg].slice(-60));
+        // ◇: opted out on this host, so not checked and not counted.
+        if (/^[✓✗◇]/.test(msg)) setChecks(prev => [...prev, msg].slice(-60));
       });
     } catch (err) {
       if (ctl.signal.aborted) return;

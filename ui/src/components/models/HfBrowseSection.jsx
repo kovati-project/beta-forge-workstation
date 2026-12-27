@@ -60,7 +60,7 @@ export function HfBrowseSection({ dl }) {
   const handleDownload = async (r) => {
     setPressed(r.id);
     setNote(null);
-    const name = r.suggested_name || deriveLocalName(r.id).toLowerCase();
+    const name = r.suggested_name || deriveLocalName(r.id);
     if (await dl.start(r.id, name, { suggested: true })) {
       setNote(`Downloading ${r.id} for vLLM. It appears under Installed → Ready for vLLM when done.`);
     }
