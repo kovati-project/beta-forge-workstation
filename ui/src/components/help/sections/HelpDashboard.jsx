@@ -53,7 +53,7 @@ export function HelpDashboard() {
           <ul>
             <li><strong style={{color: 'var(--green)'}}>Green dot</strong> — service is running</li>
             <li><strong style={{color: 'var(--amber)'}}>Amber dot</strong> — service is starting, stopping, restarting, paused or degraded (a degraded tile says why)</li>
-            <li><strong style={{color: 'var(--red)'}}>Red dot</strong> — service is in error, dead or unhealthy</li>
+            <li><strong style={{color: 'var(--red)'}}>Red dot</strong> — service is in error, dead, unhealthy or in a crash loop (the tile says how often Docker has restarted it)</li>
             <li><strong>Gray dot</strong> — service is stopped or not deployed, or <strong>opted out</strong> (listed in <span className="help-code">DISABLED_SERVICES</span>)</li>
           </ul>
           <p>Click any service to jump to its card on the Tools page for detailed controls.</p>

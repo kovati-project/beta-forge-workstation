@@ -56,13 +56,19 @@ STUB
 echo "-- fake" > "$REPO/configs/postgres/init.sql"
 mkdir -p "$DATA/models/vllm/qwen3.8-27b-fp8" "$DATA/models/hf-cache" \
     "$DATA/models/comfyui/checkpoints" "$DATA/outputs/comfyui"
-echo '{}' > "$DATA/models/vllm/qwen3.8-27b-fp8/config.json"
+# a complete model: phase 03 looks for the weights that the index names, and these files
+for f in config.json tokenizer.json tokenizer_config.json chat_template.jinja preprocessor_config.json \
+    video_preprocessor_config.json layers-0.safetensors; do
+    echo '{}' > "$DATA/models/vllm/qwen3.8-27b-fp8/$f"
+done
+echo '{"weight_map": {"a": "layers-0.safetensors"}}' > "$DATA/models/vllm/qwen3.8-27b-fp8/model.safetensors.index.json"
 
 # ── stubs ────────────────────────────────────────────────────────────────────
 cat > "$WORK/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "docker $*" >> "$CALL_LOG"
 case "$1 ${2:-}" in
+    "version --format") echo 29.10.2 ;;
     "network inspect")
         [[ "$3" != ai-workstation || -e "$NET_FILE" ]] || exit 1 ;;
     "network create")
@@ -81,7 +87,7 @@ case "$1 ${2:-}" in
             echo "network ai-workstation declared as external, but could not be found" >&2
             exit 1
         fi ;;
-    "ps "*) printf '%s\n' n8n mcp-filesystem mcp-fetch mcp-browser \
+    "ps "*) printf '%s\n' n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay \
                 authentik-postgres authentik-redis authentik-worker ;;
     "inspect "*)
         # no container before the run (nothing to remove as an orphan); after an

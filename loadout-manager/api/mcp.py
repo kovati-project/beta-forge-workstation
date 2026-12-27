@@ -162,6 +162,15 @@ class MCPSession:
         await self.notify("notifications/initialized")
         return result
 
+    async def list_tools(self) -> list:
+        """The server's tools. An empty list is an answer; anything else that is
+        not a list of objects is an error, not "no tools"."""
+        result = await self.request("tools/list")
+        tools = result.get("tools") if isinstance(result, dict) else None
+        if not isinstance(tools, list) or not all(isinstance(t, dict) for t in tools):
+            raise MCPError("the reply holds no tool list")
+        return tools
+
     async def close(self) -> None:
         if self.session_id:
             try:
@@ -178,6 +187,7 @@ async def _probe_server(name: str, port: int, list_tools: bool = False) -> Dict:
         "status": "down", "capabilities": [], "error": None,
     }
     token_env, token = _auth_token(name)
+    listing = False
 
     try:
         async with httpx.AsyncClient(timeout=_JSONRPC_TIMEOUT) as client:
@@ -188,11 +198,17 @@ async def _probe_server(name: str, port: int, list_tools: bool = False) -> Dict:
                 result["capabilities"] = list(init.get("capabilities", {}).keys())
                 result["server_info"] = init.get("serverInfo", {})
                 if list_tools:
-                    result["tools"] = (await session.request("tools/list")).get("tools", [])
+                    listing = True
+                    result["tools"] = await session.list_tools()
+                    listing = False
             finally:
                 await session.close()
     except httpx.ConnectError:
         result["error"] = "Connection refused — container not running"
+    except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError):
+        # mcp-relay answers for mcp-browser and mcp-fetch and drops the connection
+        # when the server behind it does not run (#68)
+        result["error"] = "Connection closed without an answer — container not running or still starting"
     except httpx.TimeoutException:
         result["error"] = f"Timeout after {_JSONRPC_TIMEOUT}s"
     except MCPError as e:  # texts built in this module (status codes, no upstream text)
@@ -205,6 +221,12 @@ async def _probe_server(name: str, port: int, list_tools: bool = False) -> Dict:
     except Exception:
         logger.exception("MCP probe of %s failed", name)
         result["error"] = "Could not probe the MCP server (see the loadout-manager log)"
+
+    # A failure after a good start must not pass for "up" with no tools.
+    if result["error"] and result["status"] == "up":
+        result["status"] = "error"
+    if result["error"] and listing:
+        result["error"] = f"The server started, but listing its tools failed: {result['error']}"
 
     return result
 

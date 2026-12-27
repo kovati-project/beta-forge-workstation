@@ -29,7 +29,8 @@ loadout_service_degraded on /metrics. On /metrics an idle whisper counts as
 healthy only once this container start's load check has finished (or a
 transcription worked). Until then there is no series, unless it was degraded:
 that stands, also across a restart. A whisper that does not answer /api/ps is
-degraded for as long as it does not answer, and no longer:
+degraded for as long as it does not answer, and no longer; an answer that is not
+a list of models does not end it:
 
 * requests that fail: from STARTUP_GRACE_SECONDS after the container started,
   or after it last answered, whichever comes first. So a crash loop that never
@@ -119,7 +120,8 @@ _PER_START: Dict = {"load_tried": None, "leak_since": None, "held_back": None,
 # degraded: the last verdict on the model, None while unknown (only a 1 is kept
 # for a new start). silent_since: since when /api/ps has not answered;
 # unreachable: that silence counts as degraded. hang_logged, slow_logged: the
-# silence / the slow load check was logged.
+# silence / the slow load check was logged. A malformed answer ends the silence
+# but leaves unreachable set.
 _CARRIED: Dict = {"degraded": None, "silent_since": None, "unreachable": False,
                   "hang_logged": False, "slow_logged": False}
 # started: State.StartedAt of the container _PER_START is about. server: the last
@@ -346,7 +348,9 @@ def _listen(ps, uptime: float) -> None:
     when it answered, else voice._models_loaded's verdict."""
     timed_out = ps == voice.PS_TIMED_OUT
     if not timed_out and (ps is None or ps[0] is None):  # it answered
-        _seen.update(silent_since=None, unreachable=False, hang_logged=False)
+        _seen.update(silent_since=None, hang_logged=False)
+        if ps != voice.PS_INVALID:  # a malformed answer is no recovery
+            _seen["unreachable"] = False
         return
     if _seen["silent_since"] is None:
         _seen["silent_since"] = _now()

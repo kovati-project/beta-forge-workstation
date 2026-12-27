@@ -84,7 +84,7 @@ export function HelpTools() {
             <span className="help-step-number">3</span>
             <div className="help-step-body">
               <strong className="help-step-title">Wait for status confirmation</strong>
-              The status dot changes: amber = starting/stopping, green = running, gray = stopped. If it stays amber for more than 30 seconds, open the card&apos;s details (▸) and read its log.
+              The status dot changes: amber = starting/stopping, green = running, gray = stopped, red = error or crash loop. If it stays amber for more than 30 seconds, open the card&apos;s details (▸) and read its log.
             </div>
           </li>
         </ol>
@@ -121,7 +121,7 @@ export function HelpTools() {
         <div className="help-body">
           <p>Each service card shows:</p>
           <ul>
-            <li><strong>Status dot and tag</strong> — green (running), amber (starting, stopping, restarting, degraded), red (error), gray (stopped, not deployed or opted out)</li>
+            <li><strong>Status dot and tag</strong> — green (running), amber (starting, stopping, restarting, degraded), red (error, or a crash loop: Docker keeps restarting the service, and the card says how often; its switch is on and stops it), gray (stopped, not deployed or opted out)</li>
             <li><strong>Port</strong> — the host port this service is published on</li>
             <li><strong>GPU tags</strong> — the GPUs a GPU service uses</li>
             <li><strong>Open ↗</strong> — opens the app&apos;s web page, where it has one</li>

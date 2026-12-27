@@ -51,10 +51,24 @@
 .upload-input {
   cursor: pointer;
   display: block;
+  position: relative;
 }
 
+/* Hidden from sight, not from the keyboard: display: none would take the file
+   field out of the tab order. The label shows where the focus is. */
 .upload-input input {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  opacity: 0;
+}
+
+.upload-input:focus-within {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
 }
 
 .upload-input {

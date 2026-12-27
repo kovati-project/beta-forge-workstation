@@ -101,12 +101,13 @@
   font-family: 'JetBrains Mono', monospace;
 }
 
-.btn-record:hover:not(:disabled) {
+.btn-record:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--cyan-a80);
   transform: translateY(-1px);
 }
 
-.btn-record:disabled {
+.btn-record:disabled,
+.btn-record[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -279,12 +280,13 @@
   font-family: 'JetBrains Mono', monospace;
 }
 
-.btn-speak:hover:not(:disabled) {
+.btn-speak:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--cyan-a20);
   transform: translateY(-1px);
 }
 
-.btn-speak:disabled {
+.btn-speak:disabled,
+.btn-speak[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }

@@ -1,11 +1,21 @@
+import { useState } from 'react';
 import { Btn } from './Btn';
 import { Tag } from './Tag';
 import { useApp } from '../context/useApp';
+import { mergeGpuIndices } from '../utils/gpus';
 import './ProfileCard.css';
 
-function MiniGpuDiagram({ profile }) {
+// The GPUs the loadout names that the host does not have. None while the host's
+// GPUs are not known: then nothing can be said to be missing.
+const absentGpus = (profile, hostGpus) => (hostGpus.length
+  ? (profile.gpus || []).filter((gpu) => !hostGpus.includes(gpu))
+  : []);
+
+// One box per GPU of the host, and per GPU the loadout names beyond those.
+function MiniGpuDiagram({ profile, hostGpus }) {
   const claimedGpus = profile.gpus || [];
-  const gpuList = [0, 1, 2, 3];
+  const absent = absentGpus(profile, hostGpus);
+  const gpuList = mergeGpuIndices(hostGpus, claimedGpus);
 
   // NVLink bridges the profile spans (from /loadouts): A joins GPU0+GPU3, B joins GPU1+GPU2.
   const bridges = (profile.nvlink_pairs || []).map((pair) =>
@@ -17,7 +27,8 @@ function MiniGpuDiagram({ profile }) {
         {gpuList.map((gpu) => (
           <div
             key={gpu}
-            className={`mini-gpu-box ${claimedGpus.includes(gpu) ? 'claimed' : ''}`}
+            className={`mini-gpu-box ${claimedGpus.includes(gpu) ? 'claimed' : ''} ${absent.includes(gpu) ? 'absent' : ''}`}
+            title={absent.includes(gpu) ? `GPU ${gpu} was not found on this host` : undefined}
           >
             {gpu}
           </div>
@@ -34,7 +45,7 @@ function MiniGpuDiagram({ profile }) {
 }
 
 // `gpuMap` holds the current reading of each GPU; a GPU without one is missing.
-function VramCheck({ profile, gpuMap }) {
+function VramCheck({ profile, gpuMap, hostGpus }) {
   if (!profile.gpus || profile.gpus.length === 0) {
     return (
       <div className="vram-check">
@@ -44,6 +55,18 @@ function VramCheck({ profile, gpuMap }) {
   }
 
   const required = profile.vram_required_gb || 0;
+
+  const absent = absentGpus(profile, hostGpus);
+  if (absent.length) {
+    return (
+      <div className="vram-check unavailable">
+        <span className="vram-label">
+          ~{required} GiB · {absent.length === 1 ? 'GPU' : 'GPUs'} {absent.join(', ')} not found
+        </span>
+        <span className="vram-check-icon">✗</span>
+      </div>
+    );
+  }
 
   // Not read yet, or not readable now: not "0 GiB avail".
   if (profile.gpus.some((gpuIdx) => !gpuMap[gpuIdx])) {
@@ -71,8 +94,16 @@ function VramCheck({ profile, gpuMap }) {
 }
 
 // `canEdit` false: the profile may be out of date, and the editor would save its old values back.
-export function ProfileCard({ profile, isActive, isIncompatible, onActivate, canEdit = true, onEdit, onDelete, switching }) {
+// `busy`: this loadout is the one being switched to. `deleting`: its DELETE is running.
+export function ProfileCard({ profile, isActive, isIncompatible, onActivate, canEdit = true, onEdit, onDelete, switching, busy = false, deleting = false }) {
   const { state } = useApp();
+  const off = isActive || isIncompatible || switching;
+  // Set by its own switch, cleared when focus leaves: the button must keep the focus
+  // also once the switch is over and it reads "Active".
+  const [held, setHeld] = useState(false);
+  if (busy && !held) setHeld(true);
+  // Switching to another window also fires blur, but focus stays on the button.
+  const handleBlur = (e) => { if (document.activeElement !== e.target) setHeld(false); };
 
   // Build GPU map from current status. After a failed /status the list is an old
   // reading, so it is left out.
@@ -84,10 +115,10 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, can
   }
 
   const handleActivate = () => {
-    if (isActive || isIncompatible || switching) {
-      return;
+    if (off) {
+      return undefined;
     }
-    onActivate(profile.name);
+    return onActivate(profile.name); // the promise: no second switch meanwhile
   };
 
   const getAccentColor = () => {
@@ -112,7 +143,7 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, can
         <div className="profile-description">{profile.description}</div>
       </div>
 
-      <MiniGpuDiagram profile={profile} />
+      <MiniGpuDiagram profile={profile} hostGpus={state.knownGpus} />
 
       <div className="profile-services">
         {profile.services && profile.services.map((service) => (
@@ -122,12 +153,15 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, can
         ))}
       </div>
 
-      <VramCheck profile={profile} gpuMap={gpuMap} />
+      <VramCheck profile={profile} gpuMap={gpuMap} hostGpus={state.knownGpus} />
 
       <Btn
         variant={profile.accent || 'cyan'}
         onClick={handleActivate}
-        disabled={isActive || isIncompatible || switching}
+        busy={busy}
+        disabled={off && !held}
+        aria-disabled={(off && held) || undefined}
+        onBlur={handleBlur}
       >
         {isActive ? '✓ Active' : 'Activate'}
       </Btn>
@@ -136,8 +170,8 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, can
         <div className="profile-custom-actions">
           <Btn variant="gray" size="sm" disabled={isActive || switching || !canEdit}
                onClick={() => onEdit?.(profile)}>Edit</Btn>
-          <Btn variant="gray" size="sm" disabled={isActive || switching}
-               onClick={() => onDelete?.(profile)}>Delete</Btn>
+          <Btn variant="gray" size="sm" disabled={isActive || switching} busy={deleting}
+               onClick={() => onDelete?.(profile)}>{deleting ? 'Deleting…' : 'Delete'}</Btn>
         </div>
       )}
 

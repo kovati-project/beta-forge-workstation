@@ -1060,6 +1060,39 @@ compose_ports() {
     ' "$1"
 }
 
+# Every name other containers can reach service SVC of compose file FILE by, one per
+# line: the service name, container_name and network aliases (list or [a, b] form).
+compose_names() {
+    awk -v want="$2" '
+        function emit(v) { gsub(/["\047\[\],]/, " ", v); n = split(v, w, " "); for (i = 1; i <= n; i++) print w[i] }
+        BEGIN { print want }
+        { sub(/\r$/, ""); sub(/[[:space:]]+#.*$/, "") }
+        /^[[:space:]]*(#|$)/ { next }
+        /^services:/ { ins = 1; next }
+        /^[A-Za-z]/  { ins = 0 }
+        ins && /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ { svc = $1; sub(":", "", svc); ina = 0; next }
+        !ins || svc != want { next }
+        /^    container_name:/ { sub(/^    container_name:/, ""); emit($0); next }
+        /^ +aliases:/ { ina = 1; sub(/^ +aliases:/, ""); emit($0); next }
+        ina && /^ +- / { sub(/^ +- /, ""); emit($0); next }
+        { ina = 0 }
+    ' "$1"
+}
+
+# Print the name under which the Caddyfile proxies to port CONT of service SVC of
+# compose file FILE; returns 1 when it does not, or cannot be read.
+caddy_upstream() {
+    local file=$1 svc=$2 cont=$3 name
+    [[ -r $UFW_CADDYFILE ]] || return 1
+    while IFS= read -r name; do
+        if grep -Eq "reverse_proxy[[:space:]]+${name//./\\.}:${cont}([[:space:]]|\$)" "$UFW_CADDYFILE"; then
+            printf '%s\n' "$name"
+            return 0
+        fi
+    done < <(compose_names "$file" "$svc")
+    return 1
+}
+
 # 0 if PORT (number) lies in table-style spec P ("80" or "3100:3103")
 port_in_spec() {
     local port=$1 p=$2
@@ -1074,7 +1107,7 @@ internal_specs() {
 
 cmd_check() {
     local hard=0 soft=0 unknown=0 i c p a key f line svc spec bind host cont proto n
-    local in_table is_internal fronted ti rules_verified=0 present tag note after_rules
+    local in_table is_internal fronted upstream ti rules_verified=0 present tag note after_rules
     local -a parts=() internal=()
     local -A seen=()
 
@@ -1186,7 +1219,7 @@ cmd_check() {
             for p in ${internal[@]+"${internal[@]}"}; do
                 if port_in_spec "$host" "$p"; then is_internal=1; fi
             done
-            if [[ -r $UFW_CADDYFILE ]] && grep -Eq "reverse_proxy[[:space:]]+${svc}:${cont}([[:space:]]|\$)" "$UFW_CADDYFILE"; then fronted=1; fi
+            if upstream=$(caddy_upstream "$f" "$svc" "$cont"); then fronted=1; fi
             if (( is_internal )); then
                 printf '  EXPOSED  %-8s %-18s %s: internal-only service published on 0.0.0.0 (debt #68: bind 127.0.0.1 / network only)\n' "$host/$proto" "$svc" "$n"
                 soft=$(( soft + 1 ))
@@ -1194,7 +1227,7 @@ cmd_check() {
                 printf '  FINDING  %-8s %-18s %s: published but NOT in PORT_TABLE (blocked from the LAN once enforced)\n' "$host/$proto" "$svc" "$n"
                 hard=$(( hard + 1 ))
             elif (( fronted )); then
-                printf '  EXPOSED  %-8s %-18s %s: Caddy fronts %s:%s, direct port also open (bypasses forward-auth)\n' "$host/$proto" "$svc" "$n" "$svc" "$cont"
+                printf '  EXPOSED  %-8s %-18s %s: Caddy fronts %s:%s, direct port also open (bypasses forward-auth)\n' "$host/$proto" "$svc" "$n" "$upstream" "$cont"
                 soft=$(( soft + 1 ))
             else
                 # "ok" only when the live ufw state was read and the allow rule(s)

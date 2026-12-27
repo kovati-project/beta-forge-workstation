@@ -7,7 +7,10 @@ import {
 } from '../utils/logTail';
 import { viewerLevel } from '../utils/logLevel';
 import { Unavailable } from './Unavailable';
+import { LiveStatus } from './LiveStatus';
+import { BusyButton } from './BusyButton';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
+import { STREAMING, useStreamAnnouncement } from '../hooks/useStreamAnnouncement';
 import './LogViewerSection.css';
 
 // Shown first when it is running: it serves this page, so it has a container
@@ -69,6 +72,7 @@ export function LogViewerSection() {
   const [autoScroll, setAutoScroll] = useState(true);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('connecting');
+  const [announcement, watch] = useStreamAnnouncement();
   const [downloading, setDownloading] = useState(() => new Set()); // services being saved
   const [downloadErrors, setDownloadErrors] = useState({}); // service -> message
 
@@ -79,6 +83,11 @@ export function LogViewerSection() {
   const { services, loading: servicesLoading } = useSharedServices(); // the app's /api/services poll
   // Chosen once, from the first answer: a later poll does not move the panel.
   if (serviceName === null && !servicesLoading) setServiceName(defaultLogService(services));
+  // For the stream's callback: a new poll must not reopen the stream.
+  const servicesRef = useRef(services);
+  useEffect(() => {
+    servicesRef.current = services;
+  }, [services]);
   const serviceOptions = logServiceOptions(services, serviceName);
 
   const logContainerRef = useRef(null);
@@ -104,11 +113,13 @@ export function LogViewerSection() {
     if (serviceName === null) return undefined; // waiting for the service list
     let cancelled = false;
     let stop = null;
+    let news = null; // what a screen reader is told about this stream
 
     const load = async () => {
       setLoading(true);
       setLoadError(null);
       setStatus('connecting');
+      news = watch(() => STREAMING.has(servicesRef.current?.[serviceName]?.status));
       const data = await getInitialLogs(serviceName, BACKFILL_LINES);
       if (cancelled) return;
       const lines = data.logs || [];
@@ -123,16 +134,20 @@ export function LogViewerSection() {
         keep: MAX_LINES,
         shown,
         onLine: (line) => setLogLines((prev) => appendLines(prev, [line], MAX_LINES)),
-        onStatus: setStatus,
+        onStatus: (next) => {
+          setStatus(next);
+          news.onStatus(next);
+        },
       });
     };
 
     load();
     return () => {
       cancelled = true;
+      news.stop();
       if (stop) stop();
     };
-  }, [serviceName, deliver]);
+  }, [serviceName, deliver, watch]);
 
   useEffect(() => {
     if (autoScroll && logContainerRef.current) {
@@ -226,15 +241,19 @@ export function LogViewerSection() {
           <span>Auto-scroll</span>
         </label>
 
-        <button
+        {/* Busy, not disabled, so it keeps the focus. A button per service: another
+            service can be saved while this one still is. */}
+        <BusyButton
+          key={serviceName}
           type="button"
           className="log-download"
           onClick={handleDownload}
-          disabled={isDownloading || serviceName === null}
+          busy={isDownloading}
+          disabled={serviceName === null}
           title={`Save the last ${MAX_LINES} log lines of this service as a .log file`}
         >
           {isDownloading ? 'Downloading…' : 'Download'}
-        </button>
+        </BusyButton>
       </div>
 
       {downloadErrors[serviceName] && (
@@ -292,6 +311,9 @@ export function LogViewerSection() {
           <span className={`log-status ${status}`}> · {STATUS_TEXT[status]}</span>
         )}
       </div>
+
+      {/* Not the footer itself: its line count changes with every log line. */}
+      <LiveStatus className="visually-hidden">{announcement}</LiveStatus>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { getPlatformSetup } from '../utils/settingsAPI';
 import { setupAPI, clearWizardState } from '../utils/setupAPI';
 import { Unavailable } from './Unavailable';
+import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
 import './PlatformSetupSection.css';
 
@@ -15,7 +16,7 @@ const RERUN_WIZARD_CONFIRMATION = [
   '',
   'The wizard itself, if you go through it:',
   '- Secrets: only generates secrets that are missing; existing ones are kept.',
-  '- Network: writes CADDY_ENABLED (on by default) and the WireGuard public key to docker/.env; the existing WireGuard key is reused.',
+  '- Network: keeps the saved Caddy choice (CADDY_ENABLED; on when none is saved) unless you change it, and writes the WireGuard public key to docker/.env; the existing WireGuard key is reused.',
   '- Provision: pulls the images of every stack.',
   '',
   'Until it is finished (or you leave it), this page reports the wizard as pending. Needs the admin role when API enforcement is on.',
@@ -97,9 +98,9 @@ export function PlatformSetupSection({ isAppliance }) {
       </div>
 
       {!isAppliance && setup.completed && (
-        <button className="rerun-wizard-btn" onClick={handleRerun} disabled={resetting}>
+        <BusyButton className="rerun-wizard-btn" onClick={handleRerun} busy={resetting}>
           {resetting ? 'Re-opening…' : 'Re-run First-Boot Wizard'}
-        </button>
+        </BusyButton>
       )}
       {resetError && <Unavailable what="wizard reset" reason={resetError} role="alert" />}
     </div>

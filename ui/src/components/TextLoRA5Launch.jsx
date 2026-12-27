@@ -32,7 +32,7 @@ export function TextLoRA5Launch({ values, onBack, onLaunchSuccess }) {
 
   return (
     <div className="text-lora-launch">
-      <div className="launch-header">READY TO LAUNCH</div>
+      <h2 className="launch-header" tabIndex={-1}>READY TO LAUNCH</h2>
 
       <div className="summary-box">
         <div className="summary-section">
@@ -88,7 +88,8 @@ export function TextLoRA5Launch({ values, onBack, onLaunchSuccess }) {
           variant="amber"
           size="sm"
           onClick={handleLaunch}
-          disabled={launching || !TRAINING_JOBS_SUPPORTED}
+          busy={launching}
+          disabled={!TRAINING_JOBS_SUPPORTED}
         >
           {launching ? 'Starting...' : 'Start Training'}
         </Btn>

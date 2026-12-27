@@ -46,6 +46,11 @@
   color: var(--text);
 }
 
+/* Why a row has no figures: it takes the room of all four. */
+.hs-gpu > .hs-note {
+  grid-column: 2 / -1;
+}
+
 .hs-cell {
   display: flex;
   flex-direction: column;
@@ -86,6 +91,22 @@
   min-width: 0;
 }
 
+.hs-core-list summary {
+  cursor: pointer;
+  color: var(--text3);
+  font-size: var(--fs-xs);
+}
+
+.hs-core-list ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 2px 8px;
+  margin-top: 4px;
+  list-style: none;
+  color: var(--text2);
+  font-size: var(--fs-xs);
+}
+
 .hs-containers {
   display: flex;
   flex-direction: column;
@@ -118,11 +139,19 @@
   }
 }
 
+/* A touch target of 24 px, as tokens.css gives the other controls. */
+@media (max-width: 1024px) {
+  .hs-core-list summary {
+    line-height: 24px;
+  }
+}
+
 @media (max-width: 700px) {
   .hs-gpu {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .hs-gpu-name {
+  .hs-gpu-name,
+  .hs-gpu > .hs-note {
     grid-column: 1 / -1;
   }
 }

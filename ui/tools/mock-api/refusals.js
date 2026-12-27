@@ -61,6 +61,14 @@ export function checkLimits(req) {
   return null;
 }
 
+// api/traces.py _NO_SUCH_FILTER: an empty value asks for no filter.
+export function checkTraceFilters(req) {
+  if (req.method !== 'GET' || req.path !== '/api/traces') return null;
+  if (!req.query.get('model') && !req.query.get('status')) return null;
+  return error(400, "The model and status filters are not supported: Langfuse's traces have neither. "
+    + 'Filter with name=<the exact trace name> instead.');
+}
+
 // ── roles (api/access.py check_admin) ───────────────────────────────────────
 
 export const ADMIN_GROUP = 'authentik Admins';
@@ -311,6 +319,42 @@ export function refuseRestart(service, { disabled, active, switching }) {
 }
 export const RESTART_BUSY = 'a profile switch is in progress; retry when it finishes';
 
+// ── stack rollback (api/stack.py _rollback) ─────────────────────────────────
+
+// A service GET /api/stack/images lists with a previous image can be rolled back.
+// Not copied: the API's answers for a lock-step companion and for a service the
+// stack update does not apply; here they are "No previous image".
+export function refuseRollback(service) {
+  const row = serviceRow(service);
+  if (!row) return error(404, `Service ${service} not found`);
+  if (row.database) return error(409, `${row.container} holds a database, so it is not rolled back here.`);
+  if (row.gpu) {
+    return error(409, `${row.container} is a GPU/loadout service; the active loadout owns it. Roll back its `
+      + 'image on the host, then stop the loadout and activate it again');
+  }
+  if (d.stackImages().images.some((i) => i.service === service && i.previous_digest)) return null;
+  // the mock does not know the compose file of every service
+  const key = row.compose_file ? ` (${row.compose_file}:${row.container})` : '';
+  return error(404, `No previous image is recorded for ${row.container}${key}: `
+    + 'POST /api/stack/update has not replaced its image since recording was added');
+}
+
+// ── voice (api/voice.py) ────────────────────────────────────────────────────
+
+// POST /api/voice/transcribe: 409 when the active loadout has no whisper.
+export function refuseTranscribe({ active, switching }) {
+  if (switching) return null;
+  const all = loadoutServices();
+  if (active && all[active]?.includes('whisper')) return null;
+  const owners = Object.keys(all).filter((p) => all[p].includes('whisper')).sort();
+  const where = active ? `not in the active loadout ('${active}')` : 'no loadout is active';
+  return error(409, `Whisper unavailable: ${where}; switch to one that includes it: ${owners.join(', ')}`);
+}
+
+// POST /api/voice/synthesize
+export const refuseSynthesize = (body) => (String(body?.text ?? '').trim()
+  ? null : error(400, 'text must not be empty'));
+
 // ── models, storage, vectors (api/models.py, api/storage.py, api/vectors.py) ─
 
 const VLLM_SLOTS = ['pair-a', 'pair-b', '4gpu'];
@@ -326,8 +370,9 @@ export function refuseModelActivate(body) {
     }
   }
   if (!VLLM_SLOTS.includes(body?.slot)) return error(400, `Unknown slot: ${body?.slot ?? 'None'}`);
-  const models = d.vllmLocal().models.map((m) => m.name);
-  return models.includes(body?.model) ? null : error(404, `Model directory not found: ${body?.model}`);
+  const model = d.vllmLocal().models.find((m) => m.name === body?.model);
+  if (!model) return error(404, `Model directory not found: ${body?.model}`);
+  return model.warning ? error(409, model.warning) : null;
 }
 
 // DELETE /api/models/vllm/incomplete/{name}: only a partial download.

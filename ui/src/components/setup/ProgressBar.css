@@ -8,13 +8,16 @@
 }
 
 .wizard-progress-bar {
+  --circle: 2.5rem;
+  --step-gap: 1rem;
+  --line-clear: 4px; /* between a circle and the line */
   display: flex;
   justify-content: space-between;
   align-items: center;
   max-width: 900px;
   margin: 0 auto;
   padding: 0 2rem;
-  gap: 1rem;
+  gap: var(--step-gap);
 }
 
 .wizard-progress-step {
@@ -25,14 +28,25 @@
   position: relative;
 }
 
+/* The line between two circles is two halves, one from each step, so that it
+   ends at the circles however wide the steps are. */
+.wizard-progress-step:not(:first-child)::before,
 .wizard-progress-step:not(:last-child)::after {
   content: '';
   position: absolute;
-  top: 1.25rem;
-  left: 50%;
-  width: 50%;
+  top: calc(var(--circle) / 2 - 1px);
   height: 2px;
   background: var(--border);
+}
+
+.wizard-progress-step:not(:first-child)::before {
+  left: calc(var(--step-gap) / -2);
+  right: calc(50% + var(--circle) / 2 + var(--line-clear));
+}
+
+.wizard-progress-step:not(:last-child)::after {
+  left: calc(50% + var(--circle) / 2 + var(--line-clear));
+  right: calc(var(--step-gap) / -2);
 }
 
 /* rendered values: PlatformSetupSection's .completed used to apply here (#354) */
@@ -42,13 +56,14 @@
   color: var(--green);
 }
 
-.wizard-progress-step.completed:not(:last-child)::after {
+.wizard-progress-step.completed:not(:last-child)::after,
+.wizard-progress-step.completed + .wizard-progress-step::before {
   background: var(--cyan);
 }
 
 .step-circle {
-  width: 2.5rem;
-  height: 2.5rem;
+  width: var(--circle);
+  height: var(--circle);
   border-radius: 50%;
   display: flex;
   align-items: center;
@@ -92,7 +107,9 @@
 /* Phones: all seven steps across 360px. */
 @media (max-width: 600px) {
   .wizard-progress-bar {
-    gap: 2px;
+    --circle: min(1.75rem, 32px); /* a larger text size must not make seven circles collide */
+    --step-gap: 2px;
+    --line-clear: 2px;
     padding: 0 4px;
   }
 
@@ -101,16 +118,17 @@
   }
 
   .step-circle {
-    width: 1.75rem;
-    height: 1.75rem;
     font-size: var(--fs-md);
-  }
-
-  .wizard-progress-step:not(:last-child)::after {
-    top: 0.875rem;
   }
 
   .step-label {
     font-size: var(--fs-xs);
+  }
+}
+
+/* The smallest phones: "Provision" beside "Validate" in a seventh of 320px. */
+@media (max-width: 360px) {
+  .step-label {
+    font-size: var(--fs-2xs);
   }
 }

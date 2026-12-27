@@ -1,16 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
+import { BusyButton } from '../BusyButton';
 import { LiveStatus } from '../LiveStatus';
 import { useDialogs } from '../../hooks/useDialogs';
 import { useApp } from '../../context/useApp';
 import { withService } from '../../utils/serviceActions';
 import { apiError, asSentence, busyText } from '../../utils/apiErrors';
-import { SLOT_LABELS } from '../../utils/models';
-
-const SLOT_TO_SERVICE = {
-  'pair-a': 'vllm-pair-a',
-  'pair-b': 'vllm-pair-b',
-  '4gpu':   'vllm-4gpu',
-};
+import { SLOT_LABELS, SLOT_TO_SERVICE } from '../../utils/models';
 
 // /status env_write_pending as it is now; `lastPolled` when it cannot be read
 // (the API still refuses the start then).
@@ -27,7 +22,7 @@ async function readEnvWritePending(lastPolled) {
   }
 }
 
-export function VllmSlotsTable({ vllmData }) {
+export function VllmSlotsTable({ vllmData, onRestart }) {
   const [restarting, setRestarting]   = useState(null);   // slotKey being restarted
   const [restartError, setRestartError] = useState(null);  // { text, busy }
   const restartingRef = useRef(false);  // two clicks in one tick both see the old state
@@ -77,11 +72,13 @@ export function VllmSlotsTable({ vllmData }) {
           fail(`Restart of ${svc} refused: ${pending.message}`);
           return;
         }
+        const restarted = onRestart?.(slot);
         try {
           await call('stop');
           stopped = true;
           await new Promise(r => setTimeout(r, 1000));
           await call('start');
+          restarted?.();
         } catch (e) {
           const busy = busyText(e, svc);
           const why = e.action ? `${e.action} failed: ${e.message}` : e.message;
@@ -123,16 +120,17 @@ export function VllmSlotsTable({ vllmData }) {
                 <td>{active || <span className="empty-slot">—</span>}</td>
                 <td>
                   {active && (
-                    <button
+                    <BusyButton
                       className="action-btn restart-btn"
                       onClick={() => handleRestart(slot)}
+                      busy={restarting === slot}
                       disabled={restarting !== null || Boolean(pending)}
                       title={`Restart ${SLOT_TO_SERVICE[slot]}`}
                     >
                       {restarting === slot ? 'Restarting…'
                         : pending === 'starting' ? 'Starting…'
                         : pending === 'stopping' ? 'Stopping…' : 'Restart Service'}
-                    </button>
+                    </BusyButton>
                   )}
                 </td>
               </tr>

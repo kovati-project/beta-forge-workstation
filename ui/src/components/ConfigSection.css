@@ -140,11 +140,12 @@
   font-weight: 500;
 }
 
-:where(.config-section) .edit-btn:hover:not(:disabled) {
+:where(.config-section) .edit-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--cyan-a20);
 }
 
-:where(.config-section) .edit-btn:disabled {
+:where(.config-section) .edit-btn:disabled,
+:where(.config-section) .edit-btn[aria-disabled="true"] {
   opacity: 0.4;
   cursor: not-allowed;
 }
@@ -162,11 +163,12 @@
   transition: all 0.15s ease;
 }
 
-:where(.config-section) .save-btn:hover:not(:disabled) {
+:where(.config-section) .save-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--green-a20);
 }
 
-:where(.config-section) .save-btn:disabled {
+:where(.config-section) .save-btn:disabled,
+:where(.config-section) .save-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }

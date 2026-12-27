@@ -19,7 +19,9 @@
  * `--proxy-server http://127.0.0.1:<port> --proxy-bypass <-loopback>` to the
  * child's command line, after the compose options, so they cannot turn the
  * filter off. It also appends `--config egress-browser.json`, which stops
- * WebRTC from sending UDP around the proxy. Playwright MCP takes one config
+ * WebRTC from sending UDP around the proxy. MCP_EGRESS_PROXY=<host>:<port> (set in
+ * compose, #68) makes the filter send allowed requests on through that proxy, the
+ * container's only way out. Playwright MCP takes one config
  * file, so it refuses to start if it is given another.
  *
  * Fails closed: exits at startup if the token is unset or shorter than 16
@@ -36,7 +38,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 
-import { createEgressProxy } from './egress-proxy.mjs';
+import { createEgressProxy, splitAuthority } from './egress-proxy.mjs';
 
 const MIN_TOKEN_LENGTH = 16;
 const MAX_REPORTED_CLIENTS = 32;
@@ -198,7 +200,10 @@ async function main() {
       die('--config and PLAYWRIGHT_MCP_CONFIG cannot be used with --egress-port: ' +
           `add the settings to ${EGRESS_BROWSER_CONFIG} instead`);
     }
-    const egress = createEgressProxy();
+    const next = (process.env.MCP_EGRESS_PROXY ?? '').trim();
+    const upstream = next ? splitAuthority(next) : null;
+    if (next && !upstream) die(`MCP_EGRESS_PROXY must be <host>:<port>, got ${JSON.stringify(next)}`);
+    const egress = createEgressProxy({ upstream });
     await new Promise((resolve, reject) => {
       egress.once('error', reject);
       egress.listen(opts.egressPort, '127.0.0.1', resolve);

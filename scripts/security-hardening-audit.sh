@@ -90,7 +90,8 @@ scan_hardcoded_secrets() {
             v = tolower(v)
             return v == "" || v ~ /^</ || v ~ /^@[a-z0-9_]+@$/ || v ~ /^empty(;empty)*;?$/ \
                 || v ~ /^(replace|change[-_]this|your[-_])/ \
-                || v ~ /^(0|1|true|false|null|none|local-llm|\.\.\.|\*\*\*)$/
+                || v ~ /^(0|1|true|false|null|none|local-llm|\.\.\.|\*\*\*)$/ \
+                || v ~ /^enable_community_sharing=unset-[a-z_]+$/ # compose.webui.yml, SSO not set
         }
         # Whether a key of this name holds a secret.
         function secret_name(n) {
@@ -268,7 +269,7 @@ else
         fi
     done
 
-    # Isolation: the database networks must have no route outside.
+    # Isolation: these networks must have no route outside.
     ISOLATED=()
     for net in "${PHASE13_INTERNAL_NETWORKS[@]}"; do
         # A missing one is already reported above.
@@ -286,10 +287,21 @@ else
         fi
     done
     ISOLATED+=("${DIFY_FOUND[@]}")
+    find_mcp_network || check_warn "Network '$PHASE13_MCP_NETWORK' not checked: cannot query docker"
+    ISOLATED+=("${MCP_FOUND[@]}")
+    if [ "${#MCP_FOUND[@]}" -gt 0 ]; then
+        _rc=0
+        docker_isolates_gateway || _rc=$?
+        case $_rc in
+            0) check_pass "Docker can keep the host off '$PHASE13_MCP_NETWORK' (28 or newer)" ;;
+            1) check_fail "Docker is older than 28: the host is reachable from '$PHASE13_MCP_NETWORK'" ;;
+            *) check_warn "Docker did not give its version: not known whether '$PHASE13_MCP_NETWORK' keeps the host off" ;;
+        esac
+    fi
     for net in "${ISOLATED[@]}"; do
         case $(network_internal "$net") in
             true)  check_pass "Network '$net' is internal" ;;
-            false) check_fail "Network '$net' is not internal: its databases have a route outside" ;;
+            false) check_fail "Network '$net' is not internal: its containers have a route outside" ;;
             *)     check_warn "Network '$net' could not be inspected" ;;
         esac
     done
@@ -374,7 +386,7 @@ else
 fi
 
 # Check Authentik API responding
-if curl -sf http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
+if curl -sf --max-time 10 http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
     check_pass "Authentik API responding on :9080"
 else
     check_warn "Authentik API not responding on :9080 (might be initializing)"

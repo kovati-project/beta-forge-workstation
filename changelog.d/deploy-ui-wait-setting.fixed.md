@@ -1,0 +1,2 @@
+- `deploy-phase06.sh` no longer restarts the Loadout Manager in the middle of a loadout switch, which could leave the GPU services half switched: it waits for the switch to end, as `deploy-ui.sh` does, and stops with an error after `DEPLOY_UI_SWITCH_WAIT` seconds (default 600) (#405).
+- `deploy-ui.sh` no longer waits without a limit for a loadout switch when `DEPLOY_UI_SWITCH_WAIT` is not a number of seconds, such as `10m`: it warns before the build and uses 600. A value with a leading zero is read as a decimal number.

@@ -117,11 +117,12 @@ describe('a pending start/stop', () => {
     await click(api, button());
     await go(api, '/help');
     await go(api, '/expose');
-    expect(button().disabled).toBe(true);
+    expectBusy(button());
     await click(api, button());
     expect(posts).toEqual(['/api/services/mcp-fetch/start']);
     await finish();
     expect(button().disabled).toBe(false);
+    expect(button().getAttribute('aria-disabled')).toBeNull();
   });
 
   it('holds a restart from the Models tab, also against the Tools page', async () => {

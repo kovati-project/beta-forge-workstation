@@ -5,8 +5,8 @@ mcp-fetch egress (#272) against the running container, by the CI workflow:
 
 Runs in the mcp-proxy venv (it has the mcp client; the fetch server's venv is
 the one with the guard). Calls the real fetch tool on :3103: an internal URL
-(mcp-filesystem, up on the same network in CI) must fail, a public page must
-load. Exit code 0 when both are as expected.
+(mcp-filesystem) must fail and a public page must load, both through mcp-egress
+(#68). Exit code 0 when both are as expected.
 """
 
 import asyncio

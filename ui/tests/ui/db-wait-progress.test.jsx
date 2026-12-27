@@ -9,7 +9,7 @@ import {
   SERVICE_ACTION_TIMEOUT_MS, isPageActionRunning, pageActionsSnapshot, runPageAction, serviceProgress,
   takeOutcomes, withService,
 } from '../../src/utils/serviceActions.js';
-import { pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, pageText, renderPage, settle } from './helpers.jsx';
 import { answer } from './dialogHelpers.jsx';
 
 const FIRST = 'Waiting for postgres to be healthy (up to 180 s)…';
@@ -269,12 +269,12 @@ describe('Operations > Restart that waits for a database', () => {
     const [langfuse, caddy] = cards(container);
     expect(statuses(langfuse)).toEqual([FIRST]);
     expect(statuses(caddy)).toEqual([]);
-    expect(langfuse.querySelector('.btn-restart').disabled).toBe(true);
+    expect(buttonState(langfuse.querySelector('.btn-restart'))).toBe('busy');
     expect(langfuse.querySelector('.btn-restart').textContent).toBe('Restarting...');
     await push((s) => s.result({ status: 200, body: { service: 'langfuse', current_status: 'running' } }));
     expect(pageText(container)).toContain('langfuse restarted (running).');
     expect(statuses(cards(container)[0])).toEqual([]);
-    expect(cards(container)[0].querySelector('.btn-restart').disabled).toBe(false);
+    expect(buttonState(cards(container)[0].querySelector('.btn-restart'))).toBe('ready');
   });
 
   it('stays busy when another service is restarted meanwhile', async () => {
@@ -284,7 +284,7 @@ describe('Operations > Restart that waits for a database', () => {
     await answer(api, 'Restart');
     await act(async () => { sent[1].result({ status: 200, body: { service: 'caddy', current_status: 'running' } }); });
     await settle(api);
-    expect(cards(container)[0].querySelector('.btn-restart').disabled).toBe(true);
+    expect(buttonState(cards(container)[0].querySelector('.btn-restart'))).toBe('busy');
     expect(statuses(cards(container)[0])).toEqual([FIRST]);
     await act(async () => { sent[0].result({ status: 200, body: { service: 'langfuse', current_status: 'running' } }); });
     await settle(api);
@@ -309,12 +309,12 @@ describe('Operations > Restart that waits for a database', () => {
     await servicesTab(api, container);
     const [langfuse, caddy] = cards(container);
     expect(statuses(langfuse)).toEqual([SECOND]);
-    expect(langfuse.querySelector('.btn-restart').disabled).toBe(true);
+    expect(buttonState(langfuse.querySelector('.btn-restart'))).toBe('busy');
     expect(langfuse.querySelector('.btn-restart').textContent).toBe('Restarting...');
-    expect(caddy.querySelector('.btn-restart').disabled).toBe(false);
+    expect(buttonState(caddy.querySelector('.btn-restart'))).toBe('ready');
     await push((s) => s.result(done));
     expect(pageText(container)).toContain('langfuse restarted (running).');
-    expect(cards(container)[0].querySelector('.btn-restart').disabled).toBe(false);
+    expect(buttonState(cards(container)[0].querySelector('.btn-restart'))).toBe('ready');
     expect(statuses(cards(container)[0])).toEqual([]);
     expect(sent).toHaveLength(1);
   });
@@ -325,7 +325,7 @@ describe('Operations > Restart that waits for a database', () => {
     await leaveAndReturn(api, '/operations', () => push((s) => s.result(done)));
     expect(pageText(container)).toContain('langfuse restarted (running).');
     await servicesTab(api, container);
-    expect(cards(container)[0].querySelector('.btn-restart').disabled).toBe(false);
+    expect(buttonState(cards(container)[0].querySelector('.btn-restart'))).toBe('ready');
     await leaveAndReturn(api, '/operations');
     expect(pageText(container)).not.toContain('langfuse restarted');
   });
@@ -374,7 +374,7 @@ describe('the progress line of a restart, in its status region', () => {
       .find((b) => b.textContent.startsWith('Services ('));
     await click(view.api, tab());
     const card = () => [...view.container.querySelectorAll('.service-card')]
-      .find((c) => !c.querySelector('.btn-restart').disabled);
+      .find((c) => buttonState(c.querySelector('.btn-restart')) === 'ready');
     const target = card();
     const region = target.querySelector('[role="status"]');
     expect(region.textContent).toBe('');
@@ -456,11 +456,11 @@ describe('Settings > Stack rollback that waits for a database', () => {
     await push((s) => s.line(FIRST));
     await leaveAndReturn(api, '/settings', () => push((s) => s.line(SECOND)));
     expect(waitRow(container).textContent).toBe(SECOND);
-    expect(button(container).disabled).toBe(true);
+    expect(buttonState(button(container))).toBe('busy');
     expect(button(container).textContent).toBe('Rolling back…');
     await push((s) => s.result(done));
     expect(waitRow(container)).toBeNull();
-    expect(button(container).disabled).toBe(false);
+    expect(buttonState(button(container))).toBe('ready');
     expect(pageText(container)).toMatch(/prometheus rolled back to/);
     expect(sent).toHaveLength(1);
   });
@@ -470,7 +470,7 @@ describe('Settings > Stack rollback that waits for a database', () => {
     await push((s) => s.line(FIRST));
     await leaveAndReturn(api, '/settings', () => push((s) => s.result(done)));
     expect(pageText(container)).toMatch(/prometheus rolled back to/);
-    expect(button(container).disabled).toBe(false);
+    expect(buttonState(button(container))).toBe('ready');
     await leaveAndReturn(api, '/settings');
     expect(pageText(container)).not.toMatch(/prometheus rolled back to/);
   });

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { searchHuggingFace } from '../../utils/resourcesAPI';
 import { Btn } from '../Btn';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
@@ -30,14 +30,17 @@ export function HfBrowseSection({ dl }) {
   const [task, setTask]           = useState('text-generation');
   const [results, setResults]     = useState(null);
   const [searching, setSearching] = useState(false);
+  const searchingRef = useRef(false); // two Enters in one tick both see searching=false
   const [error, setError]         = useState(null);
   const [note, setNote]           = useState(null);
+  const [pressed, setPressed]     = useState(null);   // repo whose Download was pressed
   const failed = useDeliveredFailure(); // a failed Search is an alert, again on a repeat
 
   const canSearch = Boolean(query.trim() || task) && !searching;
 
   const handleSearch = async () => {
-    if (!canSearch) return;
+    if (!canSearch || searchingRef.current) return;
+    searchingRef.current = true;
     setSearching(true);
     setError(null);
     setNote(null);
@@ -49,11 +52,13 @@ export function HfBrowseSection({ dl }) {
       failed.deliver('search');
       setResults(null);
     } finally {
+      searchingRef.current = false;
       setSearching(false);
     }
   };
 
   const handleDownload = async (r) => {
+    setPressed(r.id);
     setNote(null);
     if (await dl.start(r.id, r.suggested_name || deriveLocalName(r.id).toLowerCase())) {
       setNote(`Downloading ${r.id} for vLLM. It appears under Installed → Ready for vLLM when done.`);
@@ -71,7 +76,7 @@ export function HfBrowseSection({ dl }) {
           value={query}
           onChange={e => setQuery(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') handleSearch(); }}
-          disabled={searching}
+          readOnly={searching}
         />
         <select
           className="slot-select"
@@ -81,7 +86,7 @@ export function HfBrowseSection({ dl }) {
         >
           {HF_TASKS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
-        <Btn size="sm" disabled={!canSearch} onClick={handleSearch}>
+        <Btn size="sm" busy={searching} disabled={!canSearch} onClick={handleSearch}>
           {searching ? 'Searching…' : 'Search'}
         </Btn>
       </div>
@@ -136,6 +141,7 @@ export function HfBrowseSection({ dl }) {
                 ) : (
                   <Btn
                     size="sm"
+                    busy={dl.busy && pressed === r.id && (!dl.running || dl.dlStatus.repo_id === r.id)}
                     disabled={dl.busy}
                     onClick={() => handleDownload(r)}
                     title={`Download into /data/models/vllm/${r.suggested_name}`}

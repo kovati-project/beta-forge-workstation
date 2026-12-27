@@ -1,6 +1,6 @@
 // The Training workflows against a training API that cannot run jobs yet (#267):
 // /api/training/start, /stop and /export answer 501, so Launch must not switch
-// loadouts first, must not fake a live job, and Stop must not trap the user.
+// loadouts first, must not fake a live job, and Stop must not claim to have stopped.
 import { act, fireEvent, render, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AppProvider } from '../../src/context/AppContext';
@@ -74,7 +74,7 @@ describe('Image LoRA launch', () => {
 });
 
 describe('Live training view', () => {
-  it('leaves the view when Stop gets 501 instead of showing an error forever', async () => {
+  it('stays and says the run was not stopped when Stop gets 501', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     const onStop = vi.fn();
     const { api, container } = await mount(
@@ -86,8 +86,8 @@ describe('Live training view', () => {
     expect(pageText(container)).toMatch(/LR:0\.0002/);
     await click(api, within(container).getByRole('button', { name: /Stop Training/ }));
     expect(api.callsTo('/api/training/stop', 'POST')).toHaveLength(1);
-    expect(onStop).toHaveBeenCalledTimes(1);
-    expect(pageText(container)).not.toMatch(/Stop failed/);
+    expect(onStop).not.toHaveBeenCalled();
+    expect(pageText(container)).toMatch(/The run was not stopped\. Cannot stop a training job from the API\./);
   });
 });
 

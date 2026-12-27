@@ -54,7 +54,12 @@ sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase03.sh" > "$REPO/scr
 # deploy-phase04 too (#406).
 sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/deploy-phase04.sh" > "$REPO/scripts/deploy-phase04.sh"
 mkdir -p "$WORK/data/models/comfyui/checkpoints" "$WORK/data/outputs/comfyui"
-echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/config.json"
+# a complete model: phase 03 looks for the weights that the index names, and these files
+for f in config.json tokenizer.json tokenizer_config.json chat_template.jinja preprocessor_config.json \
+    video_preprocessor_config.json layers-0.safetensors; do
+    echo '{}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/$f"
+done
+echo '{"weight_map": {"a": "layers-0.safetensors"}}' > "$WORK/data/models/vllm/qwen3.8-27b-fp8/model.safetensors.index.json"
 mkdir -p "$WORK/data/models/hf-cache"
 ln -s qwen3.8-27b-fp8 "$WORK/data/models/vllm/large"
 for s in setup-storage.sh healthcheck.sh; do
@@ -267,6 +272,8 @@ if [ "$method" = POST ]; then
     exit 0
   fi
 fi
+# STUB_URL_FAIL=<regex>: nothing answers at a url that matches
+if [ -n "${STUB_URL_FAIL:-}" ] && grep -Eq "$STUB_URL_FAIL" <<< "$url"; then exit 7; fi
 case "$url" in
   */status)
     # after an accepted POST /activate/<p> the switch has succeeded, unless
@@ -468,6 +475,11 @@ check "db: postgres: backup, stop, recreate"              prints_step postgres c
 check "db: qdrant: backup, stop, recreate"                prints_step qdrant compose.storage.yml qdrant
 check "db: dify-db: backup, stop, recreate"               prints_step dify-db compose.agentic.yml '--no-deps dify-db'
 check "db: authentik-postgres: backup, stop, recreate"    prints_step authentik-postgres compose.auth.yml '--no-deps postgres'
+# the stop may work and the recreate not: under the line and again in the summary
+for c in postgres qdrant dify-db authentik-postgres; do
+    check "db: $c: says how to recover, twice" \
+        bash -c '[ "$(grep -Fc "\`docker start $1\` brings the old container back. If compose had already created the new container, this starts that one: check \`docker logs $1\`. If it was the old one, the container has not been recreated yet" "$0")" = 2 ]' "$WORK/out" "$c"
+done
 run update.sh STUB_CHANGED="docker/compose.storage.yml" STUB_CONTAINERS="$EXISTING $DBS" STUB_STATUS_JSON="$NONE"
 check "db: a current database is not reported as behind"  bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
 check "db: a current database prints nothing about itself" bash -c '! grep -Eq "not recreated|could not be checked" "$0"' "$WORK/out"
@@ -518,6 +530,16 @@ check "stopped Dify: says it is left stopped"              out_has 'left stopped
 check "stopped Dify: its images are still pulled"          grep -Eq '^compose\|compose\.agentic\.yml\|pull\|.*dify-api' "$STUB_COMPOSE_LOG"
 check "stopped Dify: its database is still reported"       out_has 'Manual update needed: dify-db'
 check "stopped Dify: what a boot starts is still applied"  up_names '^compose.agentic.yml\|.*n8n'
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="n8n $DIFY" \
+    STUB_RUNNING="n8n dify-db dify-redis dify-api dify-worker" STUB_STATUS_JSON="$NONE"
+# #68: a host that had mcp-fetch before gets the relay and the egress proxy with it:
+# they are its dependencies, so it is upped without --no-deps.
+run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="n8n mcp-filesystem mcp-fetch" \
+    STUB_RUNNING="n8n mcp-filesystem mcp-fetch" STUB_STATUS_JSON="$NONE"
+check "mcp-fetch: exits 0"                                 rc_is 0
+check "mcp-fetch: upped with its relay and egress proxy"   grep -qx 'compose|compose.agentic.yml|up|-d mcp-fetch' "$STUB_COMPOSE_LOG"
+check "mcp-fetch: the others keep --no-deps"               grep -Eq '^compose\|compose.agentic.yml\|up\|-d --no-deps .*mcp-filesystem' "$STUB_COMPOSE_LOG"
+check "mcp-fetch: the two are not listed as never created" bash -c '! grep -Eq "not started here:.*mcp-(relay|egress)" "$0"' "$WORK/out"
 run update.sh STUB_CHANGED="docker/compose.agentic.yml" STUB_CONTAINERS="n8n $DIFY" \
     STUB_RUNNING="n8n dify-db dify-redis dify-api dify-worker" STUB_STATUS_JSON="$NONE"
 for svc in dify-api dify-init-permissions dify-plugin-db-init; do
@@ -743,6 +765,7 @@ for unknown in STUB_NO_LABEL=1 STUB_LATEST_IMAGE=; do
     check "db: $unknown: says it could not be checked, for both" \
         bash -c '[ "$(grep -Ec "(postgres|qdrant) was not recreated \(database\), and whether it is current could not be checked" "$0")" = 2 ]' "$WORK/out"
     check "db: $unknown: gives the command"                out_has 'could not be checked. To apply after a backup: docker stop -t 60 qdrant && docker compose --env-file docker/.env -f docker/compose.storage.yml up -d qdrant'
+    check "db: $unknown: says how to recover"              out_has '`docker start qdrant` brings the old container back'
     check "db: $unknown: claims no change"                 bash -c '! grep -q "Manual update needed" "$0"' "$WORK/out"
     check "db: $unknown: exits 0"                          rc_is 0
 done
@@ -976,7 +999,7 @@ for shape in 'FOO="a" MCP_AUTH_TOKEN=tok-hidden' 'MCP_AUTH_TOKEN: tok-hidden'; d
     done
     mcp_env "$shape\n"
     run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
-    check "start-all, $shape: the MCP servers are started"  up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-fetch mcp-browser$'
+    check "start-all, $shape: the MCP servers are started"  up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay$'
 done
 # Compose gets no token and a rewrite of the line would not do: a new last line is appended
 # (compose takes it) and everything starts, the other lines byte-identical.
@@ -994,7 +1017,7 @@ for shape in 'FOO="a" MCP_AUTH_TOKEN=' 'MCP_AUTH_TOKEN:' 'MCP_AUTH_TOKEN="" OTHE
     done
     mcp_env "$shape\n"
     run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
-    check "start-all, $shape: the MCP servers are started"  up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-fetch mcp-browser$'
+    check "start-all, $shape: the MCP servers are started"  up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay$'
 done
 # A quote that is never closed: compose cannot read the file, so nothing is started, and
 # no message blames something else or says to run a flag that would refuse again.
@@ -1137,7 +1160,7 @@ mkdir -p "$WORK/data/models/whisper" "$WORK/data/n8n-files"
 # #279: no per-start --force-recreate; `up -d` recreates only what changed.
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "recreate: no --force-recreate on any up"            bash -c '! grep -q -- "--force-recreate" "$STUB_COMPOSE_LOG"'
-check "recreate: n8n and the MCP servers: plain up -d"     grep -qx 'compose|compose.agentic.yml|up|-d n8n mcp-filesystem mcp-fetch mcp-browser' "$STUB_COMPOSE_LOG"
+check "recreate: n8n and the MCP servers: plain up -d"     grep -qx 'compose|compose.agentic.yml|up|-d n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay' "$STUB_COMPOSE_LOG"
 
 # #233/#406: a database container is created when missing and started when stopped,
 # never recreated, at a restart or a boot either.
@@ -1599,13 +1622,17 @@ for how in env dotenv; do
         run start-all.sh STUB_STATUS_JSON="$NONE"
     fi
     check "disabled ($how): none of them is named on an up" \
-        bash -c '! grep "|up|" "$STUB_COMPOSE_LOG" | grep -Eq " (langfuse|label-studio|mcp-filesystem|mcp-fetch|mcp-browser|openhands)( |$)"'
+        bash -c '! grep "|up|" "$STUB_COMPOSE_LOG" | grep -Eq " (langfuse|label-studio|mcp-filesystem|mcp-fetch|mcp-browser|mcp-egress|mcp-relay|openhands)( |$)"'
     check "disabled ($how): the codegen stack is not brought up" bash -c '! grep -q "^compose|compose.codegen.yml|up|" "$STUB_COMPOSE_LOG"'
     check "disabled ($how): n8n, storage and the web UI still start" \
         bash -c 'named_up agentic n8n && named_up storage minio && grep -q "^compose|compose.webui.yml|up|" "$STUB_COMPOSE_LOG"'
     check "disabled ($how): nothing is stopped or removed" bash -c '! grep -Eq "^docker (rm|stop|kill)|compose.* (down|stop|rm)( |$)" "$STUB_DOCKER_LOG"'
     check "disabled ($how): exits 0"                       rc_is 0
 done
+seed_env
+run start-all.sh STUB_STATUS_JSON="$NONE" DISABLED_SERVICES="mcp-fetch"
+check "only mcp-fetch disabled: the browser keeps its relay and egress proxy" \
+    up_names '^compose.agentic.yml\| n8n mcp-filesystem mcp-browser mcp-egress mcp-relay$'
 seed_env
 run start-all.sh STUB_STATUS_JSON="$NONE" DISABLED_SERVICES="langfuze n8n openhands"
 check "unknown names are reported"                         err_has 'names no optional service: langfuze n8n'
@@ -1662,7 +1689,7 @@ all_dify_upped() {
 }
 # line in compose.log of the first up in compose.<file>.yml
 first_up_line() { grep -nE "^compose\|compose\.$1\.yml\|up\|" "$STUB_COMPOSE_LOG" | head -n1 | cut -d: -f1; }
-MCP_UP='-d n8n mcp-filesystem mcp-fetch mcp-browser'
+MCP_UP='-d n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay'
 
 for value in unset false ' False ' '"FALSE"  # not here'; do
     if [ "$value" = unset ]; then dify_env; else dify_env "$value"; fi
@@ -1895,6 +1922,21 @@ seed_env
 run deploy-phase05.sh STUB_STATUS_JSON="$NONE"
 check "token present: it is not rotated"                   token_kept
 check "token present: exits 0"                             rc_is 0
+P5="PHASE05_WEBUI_TIMEOUT=0 PHASE05_SEARXNG_TIMEOUT=0"
+complete() { grep -q 'Deploy complete' "$WORK/out"; }
+# shellcheck disable=SC2086  # P5 is two words on purpose
+p5_down() { run deploy-phase05.sh STUB_STATUS_JSON="$NONE" $P5 STUB_URL_FAIL="$1"; }
+p5_down ""
+check "phase05, both answer: complete"                     complete
+p5_down ":8080/"
+check "phase05, SearXNG down: exits non-zero"              rc_nonzero
+check "phase05, SearXNG down: named, Open WebUI is not"    err_has 'Phase 05 FAILED: not responding: searxng '
+check "phase05, SearXNG down: not reported as complete"    bash -c '! grep -q "Deploy complete" "$WORK/out"'
+p5_down ":3000/"
+check "phase05, Open WebUI down: fails, names it"          bash -c '[ "$RC" != 0 ] && grep -q "not responding: open-webui (" "$WORK/err"'
+check "phase05, Open WebUI down: SearXNG is still checked" out_has 'SearXNG running'
+p5_down ":3000/|:8080/"
+check "phase05, both down: names both"                     err_has 'not responding: open-webui searxng'
 rm -f "$REPO/docker/.env"
 run deploy-phase05.sh STUB_STATUS_JSON="$NONE"
 check "no docker/.env: exits non-zero"                     rc_nonzero
