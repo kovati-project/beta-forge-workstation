@@ -86,7 +86,8 @@ container_running() {
 
 # check_container NAME CONTAINER: required, for a container without a port to ask.
 # State.Running is also true while Docker waits to restart a container that crashed,
-# so this goes by State.Status and names the crash loop.
+# so this goes by State.Status and names the crash loop. A container that stays up for
+# a while between crashes is mostly "running" and can still pass.
 check_container() {
     local status
     status=$(docker inspect -f '{{.State.Status}}' "$2" 2>/dev/null)

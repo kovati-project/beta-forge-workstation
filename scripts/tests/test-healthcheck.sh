@@ -663,8 +663,13 @@ check "Authentik worker down: named"                 said "✗.*Authentik worker
 check "Authentik worker down: no crash loop claimed" bash -c '! grep -q "keeps restarting" "$1"' _ "$WORK/out"
 
 echo "containers in a crash loop"
-for name in authentik-worker authentik-redis dcgm-exporter mcp-filesystem mcp-browser mcp-relay; do
-    run_hc STUB_RUNNING="${HUIHUI_RUN/ $name/}" STUB_RESTARTING="$name" STUB_STATUS_JSON="$HUIHUI_JSON"
+WITH_DIFY="$HUIHUI_RUN dify-db dify-api dify-web dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox"
+run_hc STUB_RUNNING="$WITH_DIFY" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "none in a crash loop, Dify up: exit 0"        test "$rc" -eq 0
+for name in authentik-worker authentik-redis dcgm-exporter mcp-filesystem mcp-browser mcp-relay mcp-egress \
+            dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox; do
+    run_hc STUB_RUNNING="${WITH_DIFY/ $name/}" STUB_RESTARTING="$name" STUB_STATUS_JSON="$HUIHUI_JSON"
     rc=$?
     check "$name: fails"                             test "$rc" -ne 0
     check "$name: says that it keeps restarting"     said "✗.*(keeps restarting, see: docker logs --tail 50 $name)"
