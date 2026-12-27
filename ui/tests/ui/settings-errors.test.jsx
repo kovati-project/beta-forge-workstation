@@ -36,23 +36,23 @@ describe('Settings > Secrets', () => {
   it('a failed rotation holds every rotate button, then says why and frees them', async () => {
     const held = gate();
     const { container, api } = await renderPage('/settings', {
-      overrides: { 'POST /api/secrets/POSTGRES_PASSWORD/rotate': held.handler },
+      overrides: { 'POST /api/secrets/LANGFUSE_DB_PASSWORD/rotate': held.handler },
     });
     const all = () => within(secrets(container)).getByRole('button', { name: /Rotat(e|ing) [Aa]ll/ });
-    await click(api, rotateButton(container, 'POSTGRES_PASSWORD'));
+    await click(api, rotateButton(container, 'LANGFUSE_DB_PASSWORD'));
     await act(async () => {
       fireEvent.click(within(within(document.body).getByRole('dialog')).getByRole('button', { name: 'Rotate' }));
     });
     await settle(api, { held: 1 });
-    expect(rotateButton(container, 'POSTGRES_PASSWORD').textContent).toMatch(/Rotating/);
+    expect(rotateButton(container, 'LANGFUSE_DB_PASSWORD').textContent).toMatch(/Rotating/);
     expect(rotateButton(container, 'MCP_AUTH_TOKEN').disabled).toBe(true);
     expect(all().disabled).toBe(true);
 
     await act(async () => { held.release(error(500, 'ALTER ROLE failed; nothing was changed')); });
     await settle(api);
     expect(within(secrets(container)).getByRole('alert').textContent)
-      .toBe('Failed to rotate POSTGRES_PASSWORD: ALTER ROLE failed; nothing was changed');
-    expect(rotateButton(container, 'POSTGRES_PASSWORD').textContent).toBe('Rotate');
+      .toBe('Failed to rotate LANGFUSE_DB_PASSWORD: ALTER ROLE failed; nothing was changed');
+    expect(rotateButton(container, 'LANGFUSE_DB_PASSWORD').textContent).toBe('Rotate');
     expect(rotateButton(container, 'MCP_AUTH_TOKEN').disabled).toBe(false);
     expect(all().disabled).toBe(false);
   });
@@ -90,7 +90,7 @@ describe('Settings > Secrets', () => {
         'POST /api/secrets/rotate-all': () => ({
           status: 'partial',
           failed: [
-            { key: 'POSTGRES_PASSWORD', detail: uncertain },
+            { key: 'LANGFUSE_DB_PASSWORD', detail: uncertain },
             { key: 'MCP_AUTH_TOKEN', detail: other },
           ],
           services: [],
@@ -101,8 +101,8 @@ describe('Settings > Secrets', () => {
     await typeInDialog('rotate all');
     await answer(api, 'Rotate All');
     expect(within(secrets(container)).getByRole('alert').textContent).toBe(
-      'Rotation incomplete (not rotated: POSTGRES_PASSWORD, MCP_AUTH_TOKEN; '
-      + `POSTGRES_PASSWORD: ${uncertain}; MCP_AUTH_TOKEN: ${other}).`);
+      'Rotation incomplete (not rotated: LANGFUSE_DB_PASSWORD, MCP_AUTH_TOKEN; '
+      + `LANGFUSE_DB_PASSWORD: ${uncertain}; MCP_AUTH_TOKEN: ${other}).`);
   });
 
   it('Rotate All says a reason that several keys share only once', async () => {
@@ -113,7 +113,7 @@ describe('Settings > Secrets', () => {
         'POST /api/secrets/rotate-all': () => ({
           status: 'partial',
           failed: [
-            { key: 'POSTGRES_PASSWORD', detail: shared },
+            { key: 'LANGFUSE_DB_PASSWORD', detail: shared },
             { key: 'MCP_AUTH_TOKEN', detail: own },
             { key: 'WEBUI_SECRET_KEY', detail: shared },
           ],
@@ -125,8 +125,8 @@ describe('Settings > Secrets', () => {
     await typeInDialog('rotate all');
     await answer(api, 'Rotate All');
     expect(within(secrets(container)).getByRole('alert').textContent).toBe(
-      'Rotation incomplete (not rotated: POSTGRES_PASSWORD, MCP_AUTH_TOKEN, WEBUI_SECRET_KEY; '
-      + `POSTGRES_PASSWORD, WEBUI_SECRET_KEY: ${shared}; MCP_AUTH_TOKEN: ${own}).`);
+      'Rotation incomplete (not rotated: LANGFUSE_DB_PASSWORD, MCP_AUTH_TOKEN, WEBUI_SECRET_KEY; '
+      + `LANGFUSE_DB_PASSWORD, WEBUI_SECRET_KEY: ${shared}; MCP_AUTH_TOKEN: ${own}).`);
   });
 });
 
