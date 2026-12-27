@@ -117,6 +117,13 @@
   color: var(--red);
 }
 
+.la-load-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .la-input {
   display: flex;
   gap: 6px;

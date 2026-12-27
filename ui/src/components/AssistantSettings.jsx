@@ -28,8 +28,9 @@ function initialFields(cfg, provider) {
 }
 
 // One config's form. `cfg` is a saved config's public form (never a key), or null
-// for a new one. Remounted (key) when another config is picked.
-function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
+// for a new one. Remounted (key) when another config is picked. `opening` is the
+// note it starts with: what the form before it, for a new config, had done.
+function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, opening }) {
   const isNew = !cfg;
   const [name, setName] = useState('');
   const [provider, setProvider] = useState(cfg?.provider ?? 'openai');
@@ -37,7 +38,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [servers, setServers] = useState(null);
-  const [note, setNote] = useState(null);  // { text, failed }
+  const [note, setNote] = useState(opening ? { text: opening } : null);  // { text, failed }
   const [busy, setBusy] = useState(null);  // 'test', 'save', 'delete' or 'forget'
   // The guard (#286): two clicks in one tick both see busy === null.
   const busyRef = useRef(false);
@@ -94,7 +95,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     try {
       const state = await (isNew ? createAssistantConfig({ name: saved, ...payload() })
         : updateAssistantConfig(saved, payload()));
-      onState(state, saved, document.activeElement === currentTarget);
+      (isNew ? onCreated : onState)(state, saved, document.activeElement === currentTarget);
     } catch (e) {
       notifyIfGone(errorNotice(`saving assistant config "${saved}"`, e), { kind: 'error' });
       throw e;
@@ -261,17 +262,19 @@ export function AssistantSettings({ config, onState }) {
   const selected = picked === NEW || config.configs.some((c) => c.name === picked) ? picked : config.name;
   const cfg = selected === NEW ? null : config.configs.find((c) => c.name === selected);
   const root = useRef(null);
+  const [created, setCreated] = useState(null);  // the config Create has just made
   // Create and Delete rebuild the form, and the pressed button goes with it (as
   // Remove stored key does with its warning). Had it still the focus, `next` gets
   // it: otherwise it falls to the top of the page.
-  const show = (state, name, hadFocus, next) => {
-    flushSync(() => { onState(state); setPicked(name); });
+  const show = (state, name, hadFocus, next, isNew = false) => {
+    flushSync(() => { onState(state); setPicked(name); setCreated(isNew ? name : null); });
     if (hadFocus) root.current?.querySelector(next)?.focus();
   };
   return (
     <div className="la-settings" ref={root}>
       <label>Saved config
-        <select aria-label="Edit config" value={selected} onChange={(e) => setPicked(e.target.value)}>
+        <select aria-label="Edit config" value={selected}
+                onChange={(e) => { setCreated(null); setPicked(e.target.value); }}>
           {config.configs.map((c) => (
             <option key={c.name} value={c.name}>{c.name}{c.active ? ' (active)' : ''}</option>
           ))}
@@ -280,7 +283,9 @@ export function AssistantSettings({ config, onState }) {
       </label>
       <ConfigForm key={selected} cfg={cfg} services={config.managed_services}
                   canDelete={cfg ? !cfg.active : false}
+                  opening={selected === created ? 'Saved' : null}
                   onState={(state, name, hadFocus, next = '[data-save]') => show(state, name, hadFocus, next)}
+                  onCreated={(state, name, hadFocus) => show(state, name, hadFocus, '[data-save]', true)}
                   onDeleted={(state, hadFocus) => show(state, state.name, hadFocus, '[aria-label="Edit config"]')} />
     </div>
   );

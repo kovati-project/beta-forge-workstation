@@ -10,7 +10,7 @@ import * as d from '../../tools/mock-api/data.js';
 const incomplete = { 'GET /api/setup/status': () => ({ complete: false, source: 'none', flag_path: '/data/.setup-complete' }) };
 const seed = (step) => {
   sessionStorage.setItem('setup_step', String(step));
-  sessionStorage.setItem('setup_data', JSON.stringify({ secrets: { POSTGRES_PASSWORD: 'plaintext-secret' }, profile: 'x' }));
+  sessionStorage.setItem('setup_data', JSON.stringify({ secrets: { LANGFUSE_DB_PASSWORD: 'plaintext-secret' }, profile: 'x' }));
 };
 
 describe('wizard state in sessionStorage', () => {
