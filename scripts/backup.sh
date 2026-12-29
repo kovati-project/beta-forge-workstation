@@ -786,7 +786,12 @@ backup_volume() {
 note_not_archived() {
     local dir="$DATA_ROOT/$1" found
     local text=${3:-"is not part of the backup; copy it yourself if you need it"}
-    local except="./${4:-}"
+    local except="./${4:-}" link
+    if link=$(broken_link "$dir"); then
+        log_warn "$dir $text ($link)"
+        SKIPPED+=("SKIPPED $2: $dir $text ($link)")
+        return 0
+    fi
     [ -d "$dir" ] || return 0
     # From inside the folder: -path takes a pattern, and $dir may hold [ or \.
     # Without a <subdir>, "./" is a path that find never prints.
@@ -805,6 +810,7 @@ backup_service_dir() {
     local name=$2
     shift 2
 
+    ! leads_nowhere "$source" "$name" || return 0
     if [ ! -d "$source" ]; then
         log_warn "Directory not found: $source (skipping)"
         SKIPPED+=("SKIPPED $name: $source not present")
@@ -814,11 +820,32 @@ backup_service_dir() {
     tar_in_container "$source" "$name" "$@"
 }
 
-# leads_nowhere <path> <name>: true for a symlink whose target is not there (a disk
-# that is not mounted, say). That is a failure, not an absent folder: there was data.
+# broken_link <path>: true when <path>, or a folder above it, is a symlink whose target
+# cannot be reached (a disk that is not mounted, say). Prints which one, and where it leads.
+broken_link() {
+    local p=$1
+    while :; do
+        while [[ "$p" == ?*/ ]]; do p=${p%/}; done     # -L follows a link with a / after it
+        if [ -L "$p" ] && [ ! -e "$p" ]; then
+            printf '%s is a symlink to %s, which is not there or not readable' "$p" "$(readlink "$p")"
+            return 0
+        fi
+        case "$p" in
+            /|.|"") return 1 ;;
+        esac
+        p=$(dirname -- "$p")
+    done
+}
+
+# leads_nowhere <path> <name>: true for a source behind a broken link. That is a
+# failure, not an absent folder: there was data. With a failure no old run is removed.
 leads_nowhere() {
-    [ -L "$1" ] && [ ! -e "$1" ] || return 1
-    log_error "Failed to backup $2: $1 is a symlink to $(readlink "$1"), which is not there"
+    local link
+    link=$(broken_link "$1") || return 1
+    log_error "Failed to backup $2: $link"
+    if [ -e /.dockerenv ]; then     # the UI's helper container, which mounts only DATA_ROOT
+        log_error "A backup started from the UI sees only what is under $DATA_ROOT: if the link leads elsewhere, run scripts/backup.sh on the host"
+    fi
     FAILED+=("$2")
 }
 
