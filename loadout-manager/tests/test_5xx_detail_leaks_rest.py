@@ -75,9 +75,10 @@ def test_admin_500s_are_fixed_and_logged(ak_admin, monkeypatch, caplog, method, 
 
 
 def test_admin_health_unreachable_message_is_fixed(ak_admin, monkeypatch, caplog):
-    monkeypatch.setattr(ak_admin.admin, "httpx", types.SimpleNamespace(
+    from api import authentik_probe
+    monkeypatch.setattr(authentik_probe, "httpx", types.SimpleNamespace(
         AsyncClient=lambda *a, **k: (_ for _ in ()).throw(httpx.ConnectError(f"refused at {SECRET}"))))
-    with caplog.at_level(logging.ERROR, logger="api.admin"):
+    with caplog.at_level(logging.WARNING, logger="api.authentik_probe"):
         r = ak_admin.client.get("/api/admin/status")
     assert r.status_code == 503
     d = r.json()["detail"]
