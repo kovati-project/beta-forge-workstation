@@ -361,9 +361,75 @@ def test_helper_name_in_use_says_an_earlier_run_is_still_going(api):
     api.exec.on(lambda a: "backup.sh" in " ".join(a), rc=125, lines=[
         'docker: Error response from daemon: Conflict. The container name "/loadout-backup" '
         'is already in use by container "abc".'])
+    api.exec.on(lambda a: a[:2] == ["docker", "rm"], rc=1, lines=[
+        "Error response from daemon: cannot remove container: container is running"])
     last = _sse(api.client.post("/api/backup/run"))[-1]
     assert last.startswith("✗ A backup started earlier is still running")
     assert "docker logs -f loadout-backup" in last
+
+
+def test_a_helper_that_never_started_is_removed_and_not_called_running(api):
+    api.exec.on(lambda a: "backup.sh" in " ".join(a), rc=125, lines=[
+        'docker: Error response from daemon: Conflict. The container name "/loadout-backup" '
+        'is already in use by container "abc".'])
+    last = _sse(api.client.post("/api/backup/run"))[-1]
+    assert "has been removed: run the backup again" in last and "still running" not in last
+    # never -f: that would end a backup that runs
+    assert [c for c in api.exec.calls if c[:2] == ["docker", "rm"]] == [["docker", "rm", "loadout-backup"]]
+
+
+class _SlowProc:
+    """`docker run` whose output waits for ``gate``, with ``before`` printed at once."""
+
+    def __init__(self, gate, before=b""):
+        self.gate, self.unread, self.stdout, self.returncode = gate, [before] if before else [], self, None
+
+    async def read(self, _n=-1):
+        if self.unread:
+            return self.unread.pop()
+        await self.gate.wait()
+        return b""
+
+    async def wait(self):
+        self.returncode = 0
+        return 0
+
+
+async def _start_slow(api, monkeypatch, before=b""):
+    gate, stopped = asyncio.Event(), []
+
+    async def fake_exec(*argv, **kwargs):
+        return _SlowProc(gate, before)
+
+    async def stop(proc):
+        stopped.append(proc)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(api.backup.secrets_api, "stop_process", stop)
+    monkeypatch.setattr(api.backup, "FIRST_LINE_TIMEOUT_SECONDS", 0.05)
+    await api.backup.run_backup_now()
+    return gate, stopped
+
+
+@pytest.mark.anyio
+async def test_a_run_that_docker_never_starts_ends_and_frees_the_next(api, monkeypatch):
+    gate, stopped = await _start_slow(api, monkeypatch)
+    await asyncio.wait_for(api.backup._job_task, 10)
+    job = (await api.backup.get_backup_job())["job"]
+    assert job["status"] == "fail" and job["result"].startswith("✗ Docker did not start the backup within")
+    assert "may still start by itself" in job["result"]
+    assert len(stopped) == 1 and not api.backup._run_lock.locked()
+    await api.backup.run_backup_now()           # not refused
+    await asyncio.wait_for(api.backup._job_task, 10)
+
+
+@pytest.mark.anyio
+async def test_a_run_that_has_started_may_stay_silent(api, monkeypatch):
+    gate, stopped = await _start_slow(api, monkeypatch, b"=== AI Workstation Backup ===\n")
+    await asyncio.sleep(0.3)
+    assert (await api.backup.get_backup_job())["job"]["status"] == "running" and api.backup._run_lock.locked()
+    gate.set()
+    await asyncio.wait_for(api.backup._job_task, 10)
+    assert (await api.backup.get_backup_job())["job"]["status"] == "success" and stopped == []
 
 
 def test_job_stream_replays_the_last_run(api):
