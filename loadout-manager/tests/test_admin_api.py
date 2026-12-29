@@ -1065,6 +1065,49 @@ def test_junk_after_a_write_is_not_shown_as_the_user(ak, answer):
     assert r.status_code == 502 and _CHECK_URL in message and "'bob' may have been created" in message
 
 
+def test_a_proxys_page_after_a_step_of_a_create_is_not_success(ak):
+    body = {"username": "bob", "email": "bob@x.test", "password": "pw-long-enough", "groups": ["User"]}
+    for suffix in ("/add_user/", "/set_password/"):
+        _answer(ak, "POST", suffix, text="<html>")
+        r = ak.client.post("/api/admin/users", json=body)
+        message = r.json()["detail"]["message"]
+        assert r.status_code == 502 and _CHECK_URL in message and message.endswith("; the user was not created")
+        assert ak.fake.users == {}
+
+
+@pytest.mark.parametrize("made", [True, False], ids=["made", "not made"])
+@pytest.mark.parametrize("method, path, body, suffix", [
+    ("PATCH", "", {"groups": ["User"]}, "/add_user/"), ("POST", "/promote", None, "/add_user/"),
+    ("DELETE", "", None, None)])
+def test_a_proxys_page_after_a_write_leaves_the_outcome_open(ak, method, path, body, suffix, made):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    pk = ak.fake.add_user("alice")
+    upstream = suffix or f"/core/users/{pk}/"
+
+    def wrapper(request, handler):
+        if request.method == ("POST" if suffix else method) and request.url.path.endswith(upstream):
+            if made:
+                handler(request)
+            return httpx.Response(200, text=f"<html>{SECRET}</html>")
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.request(method, f"/api/admin/users/{pk}{path}", json=body)
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert _CHECK_URL in detail["message"] and detail["outcome_unknown"] is True and SECRET not in r.text
+
+
+@pytest.mark.parametrize("method, status", [("GET", 503), ("PATCH", 502), ("DELETE", 502)])
+def test_a_redirect_names_the_setting_and_changed_nothing(ak, method, status):
+    pk = ak.fake.add_user("alice")
+    _wrap_handler(ak, lambda request, handler: httpx.Response(302, headers={"location": f"http://{SECRET}"})
+                  if request.method == method else handler(request))
+    r = ak.client.request(method, f"/api/admin/users/{pk}", json={"name": "A"} if method == "PATCH" else None)
+    detail = r.json()["detail"]
+    assert r.status_code == status and "HTTP 302" in detail["message"] and _CHECK_URL in detail["message"]
+    assert "outcome_unknown" not in detail and SECRET not in r.text
+
+
 def test_group_members_that_are_not_authentiks_are_not_called_the_last_admin(ak):
     ak.fake.groups[ADMIN_PK]["is_superuser"] = True
     pk = ak.fake.add_user("alice", [ADMIN_PK])

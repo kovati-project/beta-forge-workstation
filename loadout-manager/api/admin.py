@@ -99,11 +99,13 @@ def _data(resp: httpx.Response, what: str) -> Dict:
     return data
 
 
+_CHECK_URL = "check that AUTHENTIK_URL leads to Authentik itself"
+
+
 def _odd_answer(resp: httpx.Response, what: str) -> "AuthentikError":
     logger.warning("Authentik returned no usable data %s: HTTP %s, content type %r, %d bytes",
                    what, resp.status_code, resp.headers.get("content-type"), len(resp.content))
-    return AuthentikError(f"Authentik returned no usable data {what}; "
-                          "check that AUTHENTIK_URL leads to Authentik itself")
+    return AuthentikError(f"Authentik returned no usable data {what}; {_CHECK_URL}")
 
 
 def _rows(resp: httpx.Response, what: str, data: Dict, key: str = "results", needs: tuple = ()) -> List[Dict]:
@@ -134,7 +136,10 @@ def _upstream_problem(resp: httpx.Response, action: str) -> str:
     """Readable reason for an Authentik error answer to a write."""
     if resp.status_code in (401, 403):
         return f"Authentik rejected the API token {action} (HTTP {resp.status_code})"
-    return f"Authentik returned HTTP {resp.status_code} {action}"
+    if resp.is_success:      # success, but not the one Authentik answers with
+        return str(_odd_answer(resp, action))
+    return f"Authentik returned HTTP {resp.status_code} {action}" + (
+        f"; {_CHECK_URL}" if resp.is_redirect else "")
 
 
 def _rejected(resp: httpx.Response, what: str) -> HTTPException:
@@ -247,13 +252,15 @@ async def _set_user_groups(client: httpx.AsyncClient, user_id: int, current: Lis
             headers=_auth_headers(),
             json={"pk": user_id},
         )
-        if resp.status_code not in (200, 204):
+        if resp.status_code != 204:     # Authentik's only success here; a 200 is a proxy's
             failure = HTTPException(
                 status_code=502,
-                detail=f"Authentik {action} failed for group {pk}: {resp.status_code}",
+                detail=_upstream_problem(resp, f"changing the groups ({action} {pk})")
+                if resp.is_success or resp.is_redirect
+                else f"Authentik {action} failed for group {pk}: {resp.status_code}",
             )
-            # update_user tells a refusal (4xx: not applied) from a 5xx, which a
-            # proxy may send for a change Authentik went on to make.
+            # update_user tells a refusal (4xx: not applied) from a 5xx or a 200,
+            # which a proxy may send for a change Authentik went on to make.
             failure.upstream_status = resp.status_code
             raise failure
         if done is not None:
@@ -392,7 +399,7 @@ async def _finish_create(client: httpx.AsyncClient, pk: int, password: str, grou
     if pw_resp.status_code == 400:
         # Authentik 2025.2 answers 400 with an empty body when the password is refused.
         raise HTTPException(status_code=400, detail="Authentik refused the password")
-    if pw_resp.status_code not in (200, 204):
+    if pw_resp.status_code != 204:      # Authentik's only success; a 200 is a proxy's
         raise HTTPException(status_code=502, detail=_upstream_problem(pw_resp, "setting the password"))
     if group_pks:
         try:
@@ -604,13 +611,14 @@ def _failure_text(e: Exception) -> str:
 
 def _may_have_been_applied(e: Exception) -> bool:
     """Whether the write that raised ``e`` may have been made all the same. Only a
-    refusal (4xx) or a request that never left (``_NOT_SENT``, or an HTTPException
-    of our own without an ``upstream_status``) shows it was not; a timeout, a
-    dropped connection or a 5xx does not."""
+    refusal (4xx, or a redirect) or a request that never left (``_NOT_SENT``, or an
+    HTTPException of our own without an ``upstream_status``) shows it was not; a
+    timeout, a dropped connection, a 5xx or a success that is not Authentik's does not."""
     if isinstance(e, _NOT_SENT):
         return False
     if isinstance(e, HTTPException):
-        return getattr(e, "upstream_status", 0) >= 500
+        status = getattr(e, "upstream_status", None)
+        return status is not None and not 300 <= status < 500
     return True
 
 
@@ -885,7 +893,7 @@ async def demote_user(user_id: int) -> Dict:
 def _authentik_problem(resp: httpx.Response, what: str) -> str:
     if resp.status_code in (401, 403):
         return f"Authentik rejected the API token reading {what} (HTTP {resp.status_code})"
-    return f"Authentik returned HTTP {resp.status_code} reading {what}"
+    return _upstream_problem(resp, f"reading {what}")
 
 
 class AuthentikError(Exception):
