@@ -1497,7 +1497,44 @@ new_order_env
 run_order STUB_SNAPSHOT_SOURCE="$DATA/datasets" STUB_SNAPSHOT_DIR="$SNAP"
 check "exits 0" [ "$RC" -eq 0 ]
 check "the manifest has the restore steps when the datasets start" \
-    grep -q "^docker volume create <volume-name>$" "$SNAP/run/MANIFEST.txt"
+    grep -q "docker volume create <volume-name> &&.* echo restored$" "$SNAP/run/MANIFEST.txt"
+check "which never create a volume without removing the old one first" \
+    bash -c '! grep "docker volume create" "$1" | grep -v "docker volume rm.*docker volume create"' _ "$SNAP/run/MANIFEST.txt"
+# The command that deletes, run as printed with a docker that only logs: $1 = volume or
+# none (is there one), $2 = 0 or 1 (does the archive read), $3 = copy or none
+delete_step() {
+    local dir="$WORK/delete-step"
+    rm -rf "$dir"; mkdir -p "$dir/run"
+    [ "$3" = none ] || : > "$dir/before-restore-vol-20260101-000000.tar.gz"
+    sed -n 's/<volume-name>/vol/g; s/<file>/qdrant/g; /echo restored$/p' "$SNAP/run/MANIFEST.txt" > "$dir/step.sh"
+    (
+        cd "$dir/run" || exit 1
+        docker() {
+            echo "docker $*" >> "$dir/log"
+            case "$*" in
+                "volume inspect "*) [ "$HAS" = volume ] ;;
+                *" tar tzf "*) return "$READS" ;;
+            esac
+        }
+        HAS=$1 READS=$2
+        . "$dir/step.sh"
+    ) > "$dir/out" 2>&1
+    DELETE_LOG=$(cat "$dir/log" "$dir/out")
+}
+delete_step volume 0 copy
+check "the deleting command replaces the volume" \
+    bash -c 'grep -q "^docker volume rm vol" <<<"$1" && grep -q "^restored$" <<<"$1"' _ "$DELETE_LOG"
+delete_step volume 1 copy
+check "but not when the archive does not read (wrong directory or name)" \
+    bash -c 'grep -q " tar tzf /source/qdrant.tar.gz" <<<"$1" && ! grep -Eq "volume (rm|create)|^docker ps|restored" <<<"$1"' _ "$DELETE_LOG"
+delete_step volume 0 none
+check "nor when there is no copy of the volume" \
+    bash -c 'grep -q "^docker volume inspect" <<<"$1" && ! grep -Eq "volume (rm|create)|^docker ps|restored" <<<"$1"' _ "$DELETE_LOG"
+delete_step none 0 none
+check "a volume that does not exist needs no copy" \
+    bash -c '! grep -q "volume rm" <<<"$1" && grep -q "^restored$" <<<"$1"' _ "$DELETE_LOG"
+check "and name no path that is only in the repo" \
+    bash -c '! grep -E "(-f|--env-file) docker/" "$1"' _ "$SNAP/run/MANIFEST.txt"
 check "but not the heading the API reads as success" not_finished "$SNAP/run/MANIFEST.txt"
 check "and lists the core archives" grep -q "  qdrant.tar.gz$" "$SNAP/run/MANIFEST.txt"
 check "and says the datasets are not finished" \
@@ -1670,7 +1707,7 @@ check "the manifest does not read as a success" not_finished "$RUN/MANIFEST.txt"
 check "it says the datasets are not finished" \
     grep -q "^SKIPPED datasets: archived after the rest of the backup and not finished" "$RUN/MANIFEST.txt"
 check "it still has the core archives and the restore steps" \
-    bash -c 'grep -q "  qdrant.tar.gz$" "$1" && grep -q "^docker volume create <volume-name>$" "$1"' _ "$RUN/MANIFEST.txt"
+    bash -c 'grep -q "  qdrant.tar.gz$" "$1" && grep -q "docker volume create <volume-name> &&.* echo restored$" "$1"' _ "$RUN/MANIFEST.txt"
 check "no file under the archive's name" [ ! -e "$RUN/datasets.tar.gz" ]
 
 echo "backup.sh: the manifest cannot be replaced after the datasets -> the run stays unfinished"
