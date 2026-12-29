@@ -629,7 +629,7 @@ check "...600 again afterwards"                             init_mode
 check "...and no look into a volume, which would make it"   log_lacks "$PROBE"
 
 # the first start failed after the volume was made (a busy port, Ctrl-C)
-for dir in pg-empty pg-lost; do
+for dir in pg-empty; do
     db deploy-phase09.sh STUB_HAVE=postgres STUB_PGDATA="$WORK/$dir"
     check "phase09, never initialised volume ($dir): exits 0" rc_is 0
     check "...says so"                                      says 'never initialised'
@@ -639,8 +639,9 @@ for dir in pg-empty pg-lost; do
 done
 check "...looked at read-only"                              log_has "$PROBE"
 
-# files, but no PG_VERSION with content: maybe a database that lost it
-for dir in pg-files pg-cut pg-dot; do
+# files, but no PG_VERSION with content: maybe a database that lost it. initdb refuses
+# a directory with lost+found too
+for dir in pg-lost pg-files pg-cut pg-dot; do
     rm -f "$WORK/warnings09"
     db deploy-phase09.sh STUB_HAVE=postgres STUB_PGDATA="$WORK/$dir" DEPLOY_WARNINGS_FILE="$WORK/warnings09"
     check "phase09, unusable volume ($dir): init.sql stays 600" up_mode 600 644

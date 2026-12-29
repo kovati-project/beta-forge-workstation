@@ -166,9 +166,9 @@ restore_pg_init_mode() {
 # volume was made (busy port, Ctrl-C). So look into it, from a throw-away container of the
 # postgres image (the volume's directory belongs to root). Prints
 #   initialised  PG_VERSION has content: the image never runs init.sql again
-#   new          nothing in it (at most lost+found): a start that failed before initdb
+#   new          nothing in it: a start that failed before initdb
 #   unusable     files, but no PG_VERSION with content: initdb refuses a directory that is
-#                not empty, and it may be a database that lost the file
+#                not empty (lost+found counts), and it may be a database that lost the file
 # Anything else, nothing included (no answer in 60 s), is "cannot tell". Only for a volume
 # that exists: `run -v` makes one.
 pg_volume_state() {
@@ -178,7 +178,7 @@ pg_volume_state() {
     timeout --foreground -k 5 60 docker run --rm --network none -v "$PG_VOLUME:/pgdata:ro" \
         --entrypoint sh "$image" -c 'if [ -s /pgdata/PG_VERSION ]; then echo initialised; exit; fi
             found=$(ls -A /pgdata) || exit 1
-            case "$found" in ""|lost+found) echo new ;; *) echo unusable ;; esac'
+            [ -n "$found" ] && echo unusable || echo new'
 }
 trap restore_pg_init_mode EXIT
 PG_VOLUME_WAS_THERE=1
