@@ -338,6 +338,64 @@ def test_active_member_start_is_refused_while_a_switch_runs(lm, svc):
     assert lm.state["switching"] is True               # not released by the refused call
 
 
+SWITCH_BUSY = {"message": "A loadout switch or stop is in progress; retry when it finishes",
+               "code": "busy"}
+ROTATION_BUSY = {"message": "A secret rotation is in progress; retry when it finishes",
+                 "code": "busy"}
+
+
+@pytest.mark.parametrize("action", [start, stop])
+def test_a_switch_refusal_names_the_switch(lm, svc, action):
+    lm.make_active("inference-pair-a")
+    lm.state["switching"] = True
+    c = FakeContainer("vllm-pair-a", "exited" if action is start else "running")
+    svc.install(c)
+    r = action(svc.api, "vllm-pair-a")
+    assert r.status_code == 409
+    assert r.json()["detail"] == SWITCH_BUSY
+    assert (c.started, c.stopped) == (0, 0)
+
+
+@pytest.mark.parametrize("action", [start, stop])
+def test_a_gpu_service_is_refused_while_a_secret_rotation_runs(lm, svc, action):
+    """A rotation recreates containers and holds the switch slot; a GPU start
+    or stop then is refused, naming the rotation, and claims nothing."""
+    lm.make_active("inference-pair-a")
+    assert lm.main._claim_rotation()
+    try:
+        c = FakeContainer("vllm-pair-a", "exited" if action is start else "running")
+        svc.install(c)
+        r = action(svc.api, "vllm-pair-a")
+        assert r.status_code == 409
+        assert r.json()["detail"] == ROTATION_BUSY
+        assert (c.started, c.stopped) == (0, 0)
+        assert lm.main._maintenance == []
+        assert lm.state["rotating"] is True             # not released by the refused call
+    finally:
+        lm.main._release_rotation()
+    # once the rotation is done the same call goes ahead
+    assert action(svc.api, "vllm-pair-a").status_code == 200
+
+
+def test_a_rotation_does_not_hold_back_non_gpu_services(lm, svc):
+    """Only GPU services take the gate; the rotation's own recreate waits for a
+    non-GPU service's claim instead (api/service_locks.py)."""
+    lm.make_active("inference-pair-a")
+    assert lm.main._claim_rotation()
+    try:
+        for name, cname in [("postgres", "postgres"), ("rembg", "rembg")]:
+            c = FakeContainer(cname, "exited")
+            svc.install(c)
+            assert start(svc.api, name).status_code == 200, name
+            assert c.started == 1
+        c = FakeContainer("rembg", "running")
+        svc.install(c)
+        assert stop(svc.api, "rembg").status_code == 200
+        assert c.stopped == 1
+    finally:
+        lm.main._release_rotation()
+
+
 def test_gate_keeps_switches_out_during_the_call(lm, svc):
     """The call keeps a switch out (main._claim_maintenance) but is not a switch
     itself: `switching` stays false, so /status does not show one and the

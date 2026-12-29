@@ -221,7 +221,7 @@ function gpuGate(name, row, { switching, active }) {
     return error(409, `${name} uses GPUs and is only managed through loadouts`
       + (active ? ` (active profile: ${active})` : ' (no active profile)') + `. ${hint}.`);
   }
-  return switching ? busy('Profile switch in progress') : null;
+  return switching ? busy('A loadout switch or stop is in progress; retry when it finishes') : null;
 }
 
 const refuseLogOnly = (name, row) => (row.log_only_reason
