@@ -1021,6 +1021,27 @@ if [ "$(id -u)" -ne 0 ]; then
     check "manifest SKIPPED line for documents" grep -q "^SKIPPED documents:" "$RUN/MANIFEST.txt"
 fi
 
+echo "backup.sh: a source that is a symlink is archived, not just the link"
+new_env
+mkdir -p "$DATA/models/comfyui" "$DATA/big/loras/style" "$DATA/big/runs/run1"
+echo lora > "$DATA/big/loras/style/mine.safetensors"
+ln -s ./style/mine.safetensors "$DATA/big/loras/best.safetensors"
+echo step > "$DATA/big/runs/run1/step.pt"
+ln -s "$DATA/big/loras" "$DATA/models/comfyui/loras"
+ln -s "$DATA/big/runs" "$DATA/checkpoints"
+make_repo
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+mkdir -p "$DATA/out"
+tar xzf "$RUN/lora-adapters.tar.gz" -C "$DATA/out"
+check "the LoRAs restore as a folder with the same name" [ ! -L "$DATA/out/loras" ]
+check "with their files" [ "$(cat "$DATA/out/loras/style/mine.safetensors" 2>/dev/null)" = lora ]
+check "a link inside keeps its target" [ "$(readlink "$DATA/out/loras/best.safetensors")" = ./style/mine.safetensors ]
+check "nothing is beside it" [ "$(ls -A "$DATA/out")" = loras ]
+check "recent checkpoints behind a link are archived" \
+    bash -c 'tar tzf "$1" | grep -q "checkpoints/run1/step.pt$"' _ "$RUN/recent-checkpoints.tar.gz"
+check "and not called unmodified" bash -c '! grep -q "^SKIPPED recent-checkpoints" "$1"' _ "$RUN/MANIFEST.txt"
+
 echo "backup.sh: absent optional sources are SKIPPED"
 new_env
 stamp
