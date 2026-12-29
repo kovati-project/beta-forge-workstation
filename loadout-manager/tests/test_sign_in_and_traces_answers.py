@@ -8,6 +8,8 @@ answers, or which fields its traces carry.
 """
 
 import asyncio
+import gzip
+import json
 
 import httpx
 import pytest
@@ -25,17 +27,17 @@ CONFIG = {"error_reporting": {"enabled": False, "sentry_dsn": "x", "environment"
           "cache_timeout_policies": 300, "cache_timeout_reputation": 300}
 
 
-def auth_status(lm, monkeypatch, answer):
+def auth_status(lm, monkeypatch, answer, url="http://authentik.test:9000"):
     """GET /api/auth/status with Authentik played by ``answer``: the body and the URLs asked."""
-    from api import auth
+    from api import auth, authentik_probe
     seen = []
 
     def handler(request):
         seen.append(str(request.url))
         return answer(request)
 
-    monkeypatch.setattr(auth, "AUTHENTIK_URL", "http://authentik.test:9000")
-    monkeypatch.setattr(auth.httpx, "AsyncClient",
+    monkeypatch.setattr(auth, "AUTHENTIK_URL", url)
+    monkeypatch.setattr(authentik_probe.httpx, "AsyncClient",
                         lambda *a, **k: REAL_CLIENT(*a, transport=httpx.MockTransport(handler), **k))
     r = lm.client.get("/api/auth/status")
     assert r.status_code == 200, r.text
@@ -65,16 +67,41 @@ def test_auth_status_is_running_for_authentik_s_public_configuration(lm, monkeyp
     httpx.Response(200, text="[" * 50000),
     httpx.Response(200, json={**CONFIG, "padding": "x" * 70000}),
     httpx.Response(302, headers={"Location": "http://authentik.test:9000/elsewhere"}),
-    httpx.Response(503, text="Service Unavailable"),
-    httpx.Response(500, json=CONFIG),
+    httpx.Response(200, json={**CONFIG, "cache_timeout_flows": True}),
+    httpx.Response(200, json={**CONFIG, "cache_timeout_policies": False}),
 ], ids=["html", "empty", "list", "other-json", "wrong-type", "null", "deep", "huge",
-        "redirect", "plain-503", "500"])
+        "redirect", "true-for-int", "false-for-int"])
 def test_auth_status_is_not_running_for_an_answer_that_is_not_authentik_s(lm, monkeypatch, answer):
     body, seen = auth_status(lm, monkeypatch, lambda request: answer)
 
     assert body["running"] is False and body["port"] == 9080
     assert "not Authentik's" in body["reason"]
     assert len(seen) == 1                                   # no redirect followed
+
+
+@pytest.mark.parametrize("status", [500, 502, 503])
+def test_auth_status_points_a_server_error_at_authentik_s_log_first(lm, monkeypatch, status):
+    body, _ = auth_status(lm, monkeypatch, lambda request: httpx.Response(status, json=CONFIG))
+
+    assert body["running"] is False
+    assert body["reason"].index("Authentik's log") < body["reason"].index("AUTHENTIK_URL")
+
+
+def test_auth_status_refuses_a_compressed_answer_without_unpacking_it(lm, monkeypatch):
+    answer = httpx.Response(200, content=gzip.compress(json.dumps(CONFIG).encode()),
+                            headers={"Content-Encoding": "gzip"})
+
+    body, _ = auth_status(lm, monkeypatch, lambda request: answer)
+
+    assert body["running"] is False and "not Authentik's" in body["reason"]
+
+
+def test_auth_status_takes_a_url_with_a_trailing_slash(lm, monkeypatch):
+    body, seen = auth_status(lm, monkeypatch, lambda request: httpx.Response(200, json=CONFIG),
+                             url="http://authentik.test:9000/")
+
+    assert body["running"] is True
+    assert seen == ["http://authentik.test:9000/api/v3/root/config/"]
 
 
 @pytest.mark.parametrize("answer", [
@@ -96,19 +123,19 @@ def test_auth_status_says_that_nothing_answered_and_logs_it_once(lm, monkeypatch
         body, _ = auth_status(lm, monkeypatch, refuse)
 
     assert body["running"] is False and "did not answer" in body["reason"]
-    logged = [r.getMessage() for r in caplog.records if r.name == "api.auth"]
+    logged = [r.getMessage() for r in caplog.records if r.name == "api.authentik_probe"]
     assert len(logged) == 1 and "authentik.test" in logged[0]
 
 
 def test_auth_status_gives_up_on_an_answer_that_does_not_end(lm, monkeypatch):
-    from api import auth
+    from api import authentik_probe
 
     async def trickle():
         while True:                         # each read is quick, so httpx's limit never applies
             await asyncio.sleep(0.01)
             yield b" "
 
-    monkeypatch.setattr(auth, "_TIMEOUT", 0.2)
+    monkeypatch.setattr(authentik_probe, "_TIMEOUT", 0.2)
     body, _ = auth_status(lm, monkeypatch, lambda request: httpx.Response(200, content=trickle()))
 
     assert body["running"] is False and "did not answer" in body["reason"]
