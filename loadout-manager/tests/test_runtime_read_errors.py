@@ -274,8 +274,8 @@ def test_a_profiles_file_broken_again_is_logged_again(api, monkeypatch, tmp_path
     monkeypatch.setattr(runtime, "PROFILES_PATH", path)
     with caplog.at_level(logging.WARNING, logger="api.runtime"):
         assert runtime.load_profiles() == {}                 # missing
-        path.write_text("profiles:\n  idle: {}\n")
-        assert runtime.load_profiles() == {"idle": {}}
+        path.write_text("profiles:\n  idle: {services: []}\n")
+        assert runtime.load_profiles() == {"idle": {"services": []}}
         path.unlink()
         assert runtime.load_profiles() == {}                 # missing again
     assert len(_warnings(caplog)) == 2

@@ -61,8 +61,10 @@ RETIRED = {"dual-stack"}
 MAX_SERVICES = 8
 MAX_DESCRIPTION = 200
 
-# Custom loadouts the last merge() left out, name -> why (for the UI / assistant).
+# Loadouts the last merge() left out, name -> why (for the UI / assistant).
 _skipped: Dict[str, str] = {}
+# Of those, the built-in ones (api/profiles_file.py).
+_unusable: Dict[str, str] = {}
 
 # Reasons merge() gives when the cause is not the stored spec; the detail is logged.
 UNREADABLE_FILE = "the custom loadouts file cannot be read; see the loadout-manager log"
@@ -72,6 +74,18 @@ INVALID_ENTRY = "the stored entry cannot be checked; see the loadout-manager log
 
 def skipped() -> Dict[str, str]:
     return dict(_skipped)
+
+
+def unusable() -> Dict[str, str]:
+    """The entries of profiles.yaml the last merge() could not use, name -> why.
+    One of them may be the active loadout: what it holds is then unknown."""
+    return dict(_unusable)
+
+
+def _with_unusable(builtins: Dict) -> Dict:
+    """``builtins``, plus the names of its unusable entries, so that a custom
+    loadout cannot take one and may go on listing it in incompatible_with."""
+    return {**dict.fromkeys(getattr(builtins, "unusable", {}), {}), **builtins}
 
 
 # One writer at a time; reads go through the atomic replace and need no lock.
@@ -454,21 +468,24 @@ def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
 
 def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
           path: Optional[Path] = None) -> Dict:
-    """builtins plus every stored custom loadout that still validates.
+    """builtins plus every stored custom loadout that still validates. What is
+    left out, the unusable built-ins included, is in skipped().
 
     Never raises: a missing/corrupt custom file or a loadout whose services
     left compose is logged and skipped, so the built-ins always load. A
     skipped loadout that is active is then "not defined in profiles.yaml" to
     the gates, which refuse to switch past it until it is stopped."""
-    global _skipped
+    global _skipped, _unusable
     # Built locally and published in one assignment: merge() runs in several
     # request threads at once, and clearing and refilling the shared dict let
     # one request read another's half-built result (#289).
     skipped_now: Dict[str, str] = {}
+    unusable_now = dict(getattr(builtins, "unusable", {}))
     try:
         merged = _merge(builtins, compose_dir, files, path, skipped_now)
     finally:
-        _skipped = skipped_now
+        skipped_now.update(unusable_now)
+        _skipped, _unusable = skipped_now, unusable_now
     return merged
 
 
@@ -501,10 +518,11 @@ def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
         skipped["(custom loadouts)"] = (f"cannot read the compose files: {e}" if _safe(e)
                                         else UNREADABLE_COMPOSE)
         return merged
-    others = _others(specs, catalog, builtins)
+    known = _with_unusable(builtins)
+    others = _others(specs, catalog, known)
     for name, spec in specs.items():
         try:
-            merged[name], _ = normalize(name, spec, builtins, catalog, others)
+            merged[name], _ = normalize(name, spec, known, catalog, others)
         except LoadoutError as e:
             logger.warning(f"Skipping custom loadout '{_label(name)}': {_label(e)}")
             skipped[_label(name)] = _label(e)
@@ -533,6 +551,7 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
     Raises LoadoutError (invalid spec), KeyError (no such custom loadout) or
     FileExistsError (create over an existing name)."""
     path = path or CUSTOM_PATH
+    builtins = _with_unusable(builtins)
     with _write_lock:
         specs = load_specs(path)
         if op == "delete":

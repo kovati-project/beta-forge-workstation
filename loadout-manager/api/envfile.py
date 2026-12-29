@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
+from .log_limit import warn_occasionally
 
 logger = logging.getLogger(__name__)
 
@@ -597,11 +598,29 @@ class EnvLeftoverError(EnvPendingError):
         self.copies = copies
 
 
+ENV_UNCHECKED = ("docker/.env cannot be read, so nothing is changed or started; see the "
+                 "loadout-manager log")
+
+
+class EnvUncheckedError(OSError):
+    """The directory of docker/.env cannot be looked into, so whether a write of
+    it is unfinished cannot be told. The message is fixed text (a 503)."""
+
+    def __init__(self):
+        super().__init__(ENV_UNCHECKED)
+
+
 def refuse_pending(path: Path) -> None:
     """EnvPendingError while a write of ``path`` is unfinished (pending_copies):
     what is written now would be lost when the copy is restored, and what is
-    applied or started now would get a cut-short file."""
-    copies = pending_copies(path)
+    applied or started now would get a cut-short file. EnvUncheckedError when
+    that cannot be told."""
+    try:
+        copies = pending_copies(path)
+    except OSError as e:
+        warn_occasionally(logger, "Cannot look for unfinished writes of %s (%s)",
+                          path, type(e).__name__)
+        raise EnvUncheckedError() from e
     if copies:
         raise EnvPendingError(copies)
 

@@ -17,6 +17,7 @@ from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE
 from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal, read_env,
                       reference_line, set_env_values)
+from .errors import unavailable
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -65,8 +66,14 @@ async def _recreate_services(service_names: List[str]) -> List[Dict]:
 
 @router.get("/config")
 async def get_config() -> Dict:
-    """Return all user-configurable settings (sensitive values masked)."""
-    env_vars = read_env(secrets_api.ENV_FILE)
+    """Return all user-configurable settings (sensitive values masked). 503
+    when docker/.env cannot be read."""
+    try:
+        env_vars = read_env(secrets_api.ENV_FILE)
+    except (OSError, UnicodeError) as e:
+        # the type only: the text of the error can quote the file
+        logger.error("Cannot read docker/.env (%s)", type(e).__name__)
+        raise unavailable("Cannot read docker/.env; see the loadout-manager log")
     result = []
     for category, key, description, sensitive, affects in CONFIG_SCHEMA:
         raw = env_vars.get(key, "")

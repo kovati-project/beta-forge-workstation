@@ -20,7 +20,8 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   const deleting = useInFlight();        // by loadout name
   // null = closed, {} = new loadout, profile = editing that custom loadout
   const [editing, setEditing] = useState(null);
-  // Stored custom loadouts the server left out because they no longer validate.
+  // Loadouts the server left out: stored ones that no longer validate, and
+  // entries of profiles.yaml it cannot use.
   const [skipped, setSkipped] = useState({});
   const loadoutCount = profiles?.length ?? 0;
 
@@ -149,7 +150,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     {Object.keys(skipped).length > 0 && (
       <div className="profile-grid-error">
         <div className="error-message">
-          ⚠ Hidden custom loadout(s) no longer valid:{' '}
+          ⚠ Hidden loadout(s) that cannot be used:{' '}
           {Object.entries(skipped).map(([n, why]) => `${n} (${why})`).join('; ')}
         </div>
       </div>
