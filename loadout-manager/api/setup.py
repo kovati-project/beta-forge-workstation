@@ -27,7 +27,7 @@ from . import activation_gates, limits, operations, optional_services, runtime, 
 from .env_number import env_number
 from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env,
                       set_env_values)
-from .errors import read_env_or_503
+from .errors import read_env_or_503, unavailable
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from .llm_proxy import EMBED_SERVICES
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
