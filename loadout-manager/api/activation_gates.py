@@ -164,6 +164,10 @@ def _check_incompatibility(profile_name: str, profiles: Dict, state: Dict) -> Op
     if not (profiles[profile_name].get("services") or []):
         return None
     if active not in profiles:
+        broken = custom_loadouts.unusable().get(active)
+        if broken:
+            return (f"What the active loadout '{active}' holds is not known, as {broken}; "
+                    f"stop it first")
         why = custom_loadouts.skipped().get(active)
         return (f"Active profile '{active}' is not defined in profiles.yaml, so "
                 f"compatibility cannot be checked; stop it first"

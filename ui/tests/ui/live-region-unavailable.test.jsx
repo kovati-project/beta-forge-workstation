@@ -504,30 +504,38 @@ describe('a section replaced by a Refresh', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
       await quiet();
     };
+    // A refresh finds the pick's request still open only after the computer slept:
+    // the request then gets its 30 seconds once more (startDeadline).
+    const wakeAndRefresh = async () => {
+      await wait(25000);
+      vi.setSystemTime(Date.now() + 3600000);
+      await wait(35000);
+    };
     const answer = async (index, said) => {
       await act(async () => { await gates[index](said); });
       answered += 1;
       await quiet();
     };
     const said = () => announced(history).map((el) => [el.getAttribute('role'), el.textContent]);
-    return { state, history, first, other, pick, wait, answer, raised, said };
+    return { state, history, first, other, pick, wakeAndRefresh, answer, raised, said };
   };
 
   it('Resource history: a slow GPU answer leaves the pick\'s host alert owed', async () => {
-    const { state, history, other, pick, wait, answer, said } = await slowGpu();
+    const { state, history, other, pick, wakeAndRefresh, answer, said } = await slowGpu();
     await pick(other);
     expect(said()).toEqual([]); // waiting for the GPU group
     state.reason = 'another reason';
-    await wait(60000);
-    await answer(0);
+    await wakeAndRefresh();
+    expect(said()).toEqual([]);
+    await answer(1);
     expect(alerts(history).map((el) => el.textContent)).toEqual([expect.stringContaining('another reason')]);
     expect(said()).toHaveLength(1);
   });
 
   it('Resource history: a refresh that answers for the GPU before the pick does alerts', async () => {
-    const { history, other, pick, wait, answer, raised, said } = await slowGpu();
+    const { history, other, pick, wakeAndRefresh, answer, raised, said } = await slowGpu();
     await pick(other);
-    await wait(60000);
+    await wakeAndRefresh();
     await answer(1, 'gpu reason');
     expect(said()).toEqual([['alert', expect.stringContaining('gpu reason')]]);
     // the older request, answering late, changes nothing

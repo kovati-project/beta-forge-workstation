@@ -148,7 +148,7 @@ def _expected_names(profile: Dict) -> Dict[str, List[str]]:
             continue
         for svc, spec in (doc.get("services") or {}).items():
             if svc in VLLM_URLS:
-                names[svc] = served_names((spec or {}).get("command"))
+                names[svc] = served_names(spec.get("command") if isinstance(spec, dict) else None)
     _expected_cache.update(key=key, names=names)
     return names
 

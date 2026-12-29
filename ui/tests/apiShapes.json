@@ -86,6 +86,12 @@
   ],
   "roots": [
    "value"
+  ],
+  "skipped": [
+   {
+    "name": "value",
+    "reason": "value"
+   }
   ]
  },
  "GET /api/models/vllm/local": {
@@ -112,6 +118,12 @@
     "name": "value",
     "reason": "value",
     "size_gb": "value"
+   }
+  ],
+  "skipped": [
+   {
+    "name": "value",
+    "reason": "value"
    }
   ],
   "slots": {

@@ -354,7 +354,7 @@ def test_start_up_does_not_wait_long_for_docker(lm, monkeypatch):
 
 def test_the_exec_of_the_network_page_has_the_read_limit(mods, monkeypatch):
     """It follows the container state: docker can answer that and hang on exec."""
-    from api import runtime, secrets
+    from api import network, runtime, secrets
     limits = []
 
     async def run(argv, stdin=None, env=None, timeout=None):
@@ -367,7 +367,8 @@ def test_the_exec_of_the_network_page_has_the_read_limit(mods, monkeypatch):
 
     monkeypatch.setattr(secrets, "_run", run)
     monkeypatch.setattr(runtime, "container_states", states)
-    monkeypatch.setattr(runtime, "READ_TIMEOUT_S", 7)
+    assert network.READ_TIMEOUT == runtime.READ_TIMEOUT_S
+    monkeypatch.setattr(network, "READ_TIMEOUT", 7)
     body = mods.client.get("/api/network").json()
     assert limits == [7]
     assert "timed out after 7s" in body["routes_reason"]

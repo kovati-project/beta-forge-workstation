@@ -405,7 +405,9 @@ def downloads(models_api, monkeypatch):
     # space check) needs the real one.
     monkeypatch.setattr(models, "threading", types.SimpleNamespace(Thread=FakeThread))
     # The start lists the repo for its free space check: never the network here.
-    monkeypatch.setattr(models.hf_download, "list_files", lambda repo_id, token: [])
+    # One small file: a repo with none is refused (api-hf-empty-answer).
+    monkeypatch.setattr(models.hf_download, "list_files", lambda repo_id, token: [
+        models.hf_download.RemoteFile("config.json", 2, None, None)])
     models_api.started = started
     return models_api
 
