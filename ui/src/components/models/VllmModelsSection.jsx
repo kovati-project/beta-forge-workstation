@@ -7,7 +7,7 @@ import { Unavailable } from '../Unavailable';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
 import { SLOT_LABELS, distinctWarnings, preselectedSlot } from '../../utils/models';
 import { useApp } from '../../context/useApp';
-import { WarningLine, WarningNotes } from './ModelWarnings';
+import { SkippedEntries, WarningLine, WarningNotes } from './ModelWarnings';
 import { VllmSlotsTable } from './VllmSlotsTable';
 import { IncompleteDownloads } from './IncompleteDownloads';
 import { DownloadByRepoForm } from './DownloadByRepoForm';
@@ -152,6 +152,7 @@ export function VllmModelsSection({ refreshKey, dl }) {
         )}
       </LiveStatus>
       <WarningNotes warnings={warnings} idBase={noteId} />
+      <SkippedEntries skipped={vllmData.skipped} />
       {!preselected && vllmData.models?.length > 0 && (
         <div id={`${noteId}-slot`} className="local-note">
           The slot in use is not known yet. Choose a slot before you press Load.
