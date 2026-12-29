@@ -532,6 +532,38 @@ def recovery_hint(container: str) -> str:
             f"repository directory.")
 
 
+def _database_rollback_steps(container: str, compose_file: str, svc: str) -> str:
+    """Why a database is not rolled back here, and how to do it by hand. A copy of the
+    data goes in before the recreate, a PostgreSQL dump after it (into the running, empty
+    database). Until the recreate the container still runs the newer version."""
+    why, restore, or_fill, again = (
+        "Qdrant storage upgrades are one-way",
+        "then put the copy of its data in place of the current files and run the command.", "", "")
+    if container != "qdrant":
+        why = "PostgreSQL does not start on the data of a newer major version"
+        restore = ("then use one of these, never both. A copy of the data directory: put it in place "
+                   "of the current files and run the command. A dump: move all files out of the data "
+                   "directory, run the command, wait until the empty database is ready, load the dump into it (the "
+                   "commands are in docs/runbooks/restore-new-machine.md, Databases), and only then "
+                   "start what uses it.")
+        or_fill = ", or fill an empty data directory in its own format"
+        again = " A dump that failed to load needs an empty database again."
+    return (f"{container} holds a database, so it is not rolled back here: an older image on "
+            f"newer data is a downgrade, which can fail or damage the data ({why}). By hand, on the "
+            f"host: back up (bash scripts/backup.sh volumes), read the release notes and set the "
+            f"older version in docker/{compose_file} or docker/.env. If the newer version did not "
+            f"upgrade the data, run the command at the end. If it did, restore data written by the "
+            f"older version: stop what uses the database, then the database itself "
+            f"(`docker stop -t 60 {container}`), {restore} If a step fails after the stop, the "
+            f"database stays down. Once you have changed the data, do not `docker start {container}` "
+            f"until the command has recreated it: the old container runs the newer version, which may "
+            f"upgrade the restored data one-way, find it incomplete if the restore failed{or_fill}. "
+            f"Fix the error and repeat the step that failed before you go on.{again} Only if that step "
+            f"was the command and the container is already gone, run just its `docker compose` part, "
+            f"in the repository directory. The command: "
+            f"{stop_then_recreate(container, compose_file, svc)}")
+
+
 async def _container_absent(container: str) -> bool:
     """True only when docker lists its containers and this one is not among them."""
     rc, out = await secrets_api._run(["docker", "ps", "-a", "--format", "{{.Names}}"])
@@ -955,21 +987,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
     compose_file, svc, container = entry["compose_file"], entry["name"], entry["container"]
     secrets_api.refuse_if_env_pending()
     if (compose_file, svc) in REPORT_ONLY.values():
-        raise HTTPException(
-            status_code=409,
-            detail=f"{container} holds a database, so it is not rolled back here: an older image on "
-                   f"newer data is a downgrade, which can fail or damage the data (Qdrant storage "
-                   f"upgrades are one-way). By hand, on the host: back up (bash scripts/backup.sh "
-                   f"volumes), read the release notes, set the older version in "
-                   f"docker/{compose_file} or docker/.env, restore data written by that version if "
-                   f"the newer one upgraded it. If a step fails after the stop, the database stays "
-                   f"down. Once you have restored data, do not `docker start {container}`: the old "
-                   f"container runs the newer version, which may upgrade the restored data one-way, "
-                   f"or find it incomplete if the restore failed. Fix the error and repeat the step "
-                   f"that failed before you go on. Only if that step was the command below and the "
-                   f"container is already gone, run just its `docker compose` part, in the "
-                   f"repository directory. The command, after those steps: "
-                   f"{stop_then_recreate(container, compose_file, svc)}")
+        raise HTTPException(status_code=409, detail=_database_rollback_steps(container, compose_file, svc))
     owner = _lockstep_owner(compose_file, svc)
     if owner is not None:
         raise HTTPException(

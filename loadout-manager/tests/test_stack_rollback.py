@@ -827,10 +827,10 @@ def test_a_printed_database_recreate_stops_it_cleanly_first(stack, container):
     assert "If there is no such container, it was removed" in said
     # after a restore the old container, with the newer version, must not be started
     said = r.json()["detail"]["message"][:-len(command)]
-    assert f"Once you have restored data, do not `docker start {container}`" in said
+    assert f"do not `docker start {container}` until the command has recreated it" in said
     assert "repeat the step that failed before you go on" in said
     # `docker stop` fails when there is no container any more; a failed restore still comes first
-    assert ("Only if that step was the command below and the container is already gone, "
+    assert ("Only if that step was the command and the container is already gone, "
             "run just its `docker compose` part") in said
     assert "brings the old container back" not in said
     assert not [c for c in stack.exec.calls if "stop" in c]     # printed, not run
@@ -889,6 +889,23 @@ def test_a_database_is_never_rolled_back_even_with_an_old_record(stack, containe
     assert f"-f docker/{compose_file} up -d {_deps(svc)}{svc}" in detail
     assert stack.exec.calls == []
     assert f"{compose_file}:{svc}" in _stored(stack)
+
+
+@pytest.mark.parametrize("container", sorted(DATABASES))
+def test_a_database_rollback_says_when_to_restore(stack, container):
+    """A copy of the data goes in before the recreate; a PostgreSQL dump needs the
+    recreated, empty database, so it goes in after it. Qdrant has no dump."""
+    said = _rollback(stack, container).json()["detail"]["message"]
+    copy = said.index("in place of the current files and run the command")
+    assert said.index("stop what uses the database") < said.index(f"(`docker stop -t 60 {container}`)") < copy
+    if container == "qdrant":
+        assert "dump" not in said and "PostgreSQL" not in said
+        return
+    assert "Qdrant" not in said and "never both" in said
+    steps = ["A dump:", "out of the data directory, run the command", "load the dump", "only then start what uses it"]
+    assert [said.index(x) for x in steps] == sorted(said.index(x) for x in steps)
+    guide = re.search(r"docs/\S+\.md", said).group()
+    assert "\nLoad the dumps:" in (DOCKER.parent / guide).read_text().split("\n## 8. Databases\n")[1]
 
 
 def test_update_sh_keeps_the_same_database_list(stack):
