@@ -45,3 +45,48 @@ def test_another_write_error_is_not_called_a_full_disk(client, monkeypatch, url,
     _fails(monkeypatch, errno.EIO)
     r = client.post(url, json=body)
     assert (r.status_code, r.json()) == (500, {"detail": {"message": message}})
+
+
+# ── setup wizard: a message that already says what was not done gets the advice ──
+
+def _setup_fails(api, monkeypatch, code, where):
+    """Make the write behind one setup step fail with errno `code`."""
+    def fail(*_a, **_k):
+        raise OSError(code, os.strerror(code), "/data/loadout-manager/secret-name")
+    if where == "env":            # docker/.env, written by envfile with an fsync
+        monkeypatch.setattr(os, "fsync", fail)
+    else:                         # the completion flag and the reset marker
+        monkeypatch.setattr(api.setup.Path, "write_text", fail)
+    monkeypatch.setattr(api.setup, "_wireguard_keypair", lambda: ("priv", "pub"))
+
+
+SETUP_STEPS = [
+    ("post", "/api/setup/generate-secrets", None, "env", "Secret generation failed"),
+    ("post", "/api/setup/network", {"enable_caddy": True}, "env", "Network setup failed"),
+    ("post", "/api/setup/complete", None, "flag", "Could not mark setup complete"),
+    ("delete", "/api/setup/completion-flag", None, "flag", "Could not reset the setup flag"),
+]
+SETUP_IDS = ["secrets", "network", "complete", "reset"]
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT], ids=["full", "over quota"])
+@pytest.mark.parametrize("method, url, body, where, message", SETUP_STEPS, ids=SETUP_IDS)
+def test_a_setup_step_on_a_full_disk_says_so(api, monkeypatch, code, method, url, body,
+                                             where, message):
+    from api.errors import DISK_FULL_ADVICE
+    _setup_fails(api, monkeypatch, code, where)
+    kw = {"json": body} if body is not None else {}
+    r = getattr(api.client, method)(url, **kw)
+    assert (r.status_code, r.json()) == (500, {"detail": {
+        "message": f"{message}. {DISK_FULL_ADVICE}"}})
+    assert "/data" not in r.text and str(api.tmp) not in r.text and "No space" not in r.text
+
+
+@pytest.mark.parametrize("method, url, body, where, message", SETUP_STEPS, ids=SETUP_IDS)
+def test_another_setup_write_error_is_not_called_a_full_disk(api, monkeypatch, method, url,
+                                                             body, where, message):
+    _setup_fails(api, monkeypatch, errno.EIO, where)
+    kw = {"json": body} if body is not None else {}
+    r = getattr(api.client, method)(url, **kw)
+    assert (r.status_code, r.json()) == (500, {"detail": {
+        "message": f"{message}; see the loadout-manager log"}})

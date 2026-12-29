@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
@@ -7,10 +7,57 @@ import { ProfileCard } from './ProfileCard';
 import { LoadoutEditor } from './LoadoutEditor';
 import { Btn } from './Btn';
 import { LiveStatus } from './LiveStatus';
+import { RefreshButton } from './RefreshButton';
 import { deleteLoadout, getCatalog } from '../utils/loadoutAPI';
+import { LOADOUTS_POLL_MS } from '../hooks/useLoadouts';
 import './ProfileGrid.css';
 
-export function ProfileGrid({ profiles, loading, error, onChanged }) {
+// Why the list could not be read: the server's own reason (`detail.message`, or
+// "HTTP <status>" without one), or that there was no HTTP answer at all. Local
+// for now; it can move to a shared helper in utils/ once there is one.
+const loadFailureReason = (error, unreachable) => (unreachable ? 'the API is unreachable' : error);
+
+const every = (ms) => (ms % 60000 === 0
+  ? (ms === 60000 ? 'every minute' : `every ${ms / 60000} minutes`)
+  : `every ${Math.round(ms / 1000)} seconds`);
+
+// The first load failed: what went wrong, that it is tried again by itself, and
+// a Retry that tries at once. Retry stays focusable while it runs (aria-disabled,
+// see RefreshButton). When a load that works replaces this while Retry has the
+// focus, `onFocusLeaves` is called before the button goes, so that the grid can
+// give the focus to something that is still there rather than to <body>.
+function LoadFailed({ reason, onRetry, onFocusLeaves }) {
+  const [retrying, setRetrying] = useState(false);
+  const box = useRef(null);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    const el = box.current;
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (el && el.contains(document.activeElement)) onFocusLeaves?.();
+    };
+  }, [onFocusLeaves]);
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      await onRetry?.();
+    } finally {
+      if (mounted.current) setRetrying(false);
+    }
+  };
+  return (
+    <div className="profile-grid-error" ref={box}>
+      <div className="error-message">⚠ Failed to load loadouts: {reason}.</div>
+      <div className="profile-grid-error-retry">
+        <span>This is tried again automatically {every(LOADOUTS_POLL_MS)}.</span>
+        <RefreshButton retry what="loadouts" refreshing={retrying} onClick={retry} />
+      </div>
+    </div>
+  );
+}
+
+export function ProfileGrid({ profiles, loading, error, unreachable = false, onRetry, onChanged }) {
   const { state, startSwitch } = useApp();
   const { confirm, notify } = useDialogs();
   // The /activate request in flight: blocks a second click before the switch
@@ -23,6 +70,19 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   // Stored custom loadouts the server left out because they no longer validate.
   const [skipped, setSkipped] = useState({});
   const loadoutCount = profiles?.length ?? 0;
+  // Set when the Retry of a failed first load had the focus as the list arrived:
+  // the focus then goes to the toolbar (or the list) instead of being dropped.
+  const focusAfterRetry = useRef(false);
+  const toolbar = useRef(null);
+  const listBox = useRef(null);
+  const [focusLeaves] = useState(() => () => { focusAfterRetry.current = true; });
+  useLayoutEffect(() => {
+    if (!focusAfterRetry.current || !profiles) return;
+    focusAfterRetry.current = false;
+    const active = document.activeElement;
+    if (active && active !== document.body) return; // moved on meanwhile
+    (toolbar.current?.querySelector('button') ?? listBox.current)?.focus();
+  });
 
   useEffect(() => {
     getCatalog().then((c) => setSkipped(c.skipped || {})).catch(() => {});
@@ -101,9 +161,8 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
 
   if (error && !profiles) {
     return (
-      <div className="profile-grid-error">
-        <div className="error-message">⚠ Failed to load loadouts</div>
-      </div>
+      <LoadFailed reason={loadFailureReason(error, unreachable)} onRetry={onRetry}
+                  onFocusLeaves={focusLeaves} />
     );
   }
 
@@ -131,7 +190,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
     return (
       <>
       {stale}
-      <div className="profile-grid-empty">
+      <div className="profile-grid-empty" ref={listBox} tabIndex={-1}>
         No loadouts found — check profiles.yaml
       </div>
       </>
@@ -143,7 +202,7 @@ export function ProfileGrid({ profiles, loading, error, onChanged }) {
   return (
     <>
     {stale}
-    <div className="profile-grid-toolbar">
+    <div className="profile-grid-toolbar" ref={toolbar}>
       <Btn variant="gray" size="sm" onClick={() => setEditing({})}>+ New loadout</Btn>
     </div>
     {Object.keys(skipped).length > 0 && (

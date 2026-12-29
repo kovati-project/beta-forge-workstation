@@ -161,9 +161,11 @@ describe('/status polling', () => {
     expect(api.callsTo('/status')).toHaveLength(before.status + 1);
   });
 
+  // Caddy's 502 for an API that does not answer has no body (an answer of the
+  // API itself would carry its reason: signed-out-unreachable.test.jsx).
   it('the sidebar says the backend is unreachable when /status fails', async () => {
     const { container } = await renderPage('/dashboard', {
-      overrides: { 'GET /status': () => reply(502, { detail: 'Bad Gateway' }) },
+      overrides: { 'GET /status': () => reply(502) },
     });
     const footer = container.querySelector('.sidebar-footer');
     expect(pageText(footer)).toMatch(/Backend unreachable/);
