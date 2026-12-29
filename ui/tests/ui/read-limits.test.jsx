@@ -2,7 +2,7 @@
 // answers must not leave the page "loading" for ever: it says that there was no
 // answer, as for any other failure. Also: the server's reason and an empty list on
 // Operations.
-import { act, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, act, fireEvent, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakePollTimers, hangingApi, pageText, renderPage } from './helpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
@@ -13,6 +13,7 @@ import * as settingsAPI from '../../src/utils/settingsAPI';
 import * as resourcesAPI from '../../src/utils/resourcesAPI';
 import * as monitorAPI from '../../src/utils/monitorAPI';
 import { getNetworkRoutes } from '../../src/utils/exposeAPI';
+import { LocalModelsSection } from '../../src/components/models/LocalModelsSection';
 import { downloadServiceLogs } from '../../src/utils/logDownload';
 import { getBackupJob, runBackup } from '../../src/utils/backupRun';
 import { DOCKER_READ_TIMEOUT_MS, READ_TIMEOUT_MS, SCAN_TIMEOUT_MS } from '../../src/utils/readLimit';
@@ -132,17 +133,17 @@ it('a backup that has ended is not "running" for ever when its result cannot be 
   expect(ended.mock.calls[0][0].notice.text).toMatch(/^Backup finished, but the run could not be read/);
 });
 
-it('a log download whose text never ends is given up after 90 seconds', async () => {
+it('a log download whose text never ends is given up after 5 minutes', async () => {
   vi.useFakeTimers();
   globalThis.fetch = (_, { signal }) => Promise.resolve(new Response(new ReadableStream({
     start(c) { signal.addEventListener('abort', () => c.error(signal.reason)); },
   }), { headers: { 'Content-Type': 'text/plain' } }));
   const said = vi.fn();
   outcome([() => downloadServiceLogs('caddy', 500)]).then(said);
-  await vi.advanceTimersByTimeAsync(DOCKER_READ_TIMEOUT_MS - 1000);
+  await vi.advanceTimersByTimeAsync(SCAN_TIMEOUT_MS - 1000);
   expect(said).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1001);
-  expect(said).toHaveBeenCalledExactlyOnceWith('no answer within 90 seconds');
+  expect(said).toHaveBeenCalledExactlyOnceWith('no answer within 300 seconds');
 });
 
 it('traces: the caller giving up is not a failure, and leaves no timer behind', async () => {
@@ -198,8 +199,27 @@ describe('a server that never answers', () => {
     await waitFor(() => expect(pageText(container)).toMatch(loading), { timeout: 5000 });
     await advance(limit + 1000);
     expect(pageText(container)).not.toMatch(loading);
-    expect(pageText(container)).toMatch(/no answer within (30|90|300) seconds/);
+    expect(pageText(container)).toMatch(limit === SCAN_TIMEOUT_MS
+      ? /no answer within 300 seconds/ : /no answer within (30|90) seconds/);
   });
+});
+
+it('local models: a scan that is given up on does not undo a newer one', async () => {
+  fakePollTimers();
+  const server = hangingApi();
+  globalThis.fetch = server.api.fetch;
+  server.hang(['/api/models/local']);
+  const { container, rerender } = render(<LocalModelsSection refreshKey={0} />);
+  expect(server.held).toHaveLength(1);
+  server.recover();
+  rerender(<LocalModelsSection refreshKey={1} />); // a download has finished
+  await advance(1000);
+  const shown = pageText(container);
+  expect(shown).toMatch(/Rescan/);
+  expect(shown).not.toMatch(/Scanning/);
+  await advance(SCAN_TIMEOUT_MS);
+  expect(server.held[0].signal.aborted).toBe(true);
+  expect(pageText(container)).toBe(shown);
 });
 
 it('the logs on a service card say that there was no answer', async () => {

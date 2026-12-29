@@ -9,7 +9,7 @@ export const READ_TIMEOUT_MS = SLOW_POLL_TIMEOUT_MS;
 // (docker-py's own limit) and say so: that answer must still get through.
 export const DOCKER_READ_TIMEOUT_MS = 90000;
 // For routes that walk directories or buckets, or ask Qdrant about each collection:
-// on a large disk that takes minutes.
+// on a large disk that takes minutes. Also for files that can be large.
 export const SCAN_TIMEOUT_MS = 300000;
 
 // `read(signal)` sends the request and reads its answer; the limit covers both. With

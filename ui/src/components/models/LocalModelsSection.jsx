@@ -30,18 +30,30 @@ export function LocalModelsSection({ refreshKey, onScan }) {
   const failed = useDeliveredFailure();
   const { notifyIfGone } = useDialogs();
   const { deliver, forget } = failed;
+  const latest = useRef(0);                          // the newest scan
 
   // The effect's scan sets no state synchronously (#288): "Scanning…" is derived
-  // from whether the scan for the current refreshKey has finished.
-  const scan = useCallback((key, asked) => getLocalModels().then(
-    (d) => { setData(d); setScanFailed(false); setError(null); forget(); },
-    (e) => {
+  // from whether the scan for the current refreshKey has finished. Only the newest
+  // scan counts: an older one that ends later, failed or not, is dropped.
+  const scan = useCallback((key, asked) => {
+    latest.current += 1;
+    const mine = latest.current;
+    return getLocalModels().then((d) => {
+      if (mine !== latest.current) return;
+      setData(d);
+      setScanFailed(false);
+      setError(null);
+      forget();
+      setScannedFor(key);
+    }, (e) => {
+      if (mine !== latest.current) return;
       setScanFailed(true);
       setError(e.message);
       if (asked) deliver('error');
       else forget();
-    },
-  ).finally(() => setScannedFor(key)), [deliver, forget]);
+      setScannedFor(key);
+    });
+  }, [deliver, forget]);
 
   const mountKey = useRef(refreshKey);
   useEffect(() => { scan(refreshKey, refreshKey !== mountKey.current); }, [scan, refreshKey]);
