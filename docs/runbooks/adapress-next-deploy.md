@@ -348,7 +348,9 @@ the manifest. A database container that is not running still gives `exit=0`, wit
 `openhands-state`, `caddy`, `docker-env`, `qdrant`, `postgres-dump`, `dify-db-dump` or
 `authentik-db-dump` is listed. A `prometheus` line is normal, and so is a `datasets` line
 unless you turned datasets on: then the console says `Datasets:   included
-(datasets.tar.gz)`.
+(datasets.tar.gz)`. Lines for `documents`, `outputs`, `audio`, `unsloth`, `openhands-workspace`,
+`openhands-overseer`, `vllm-models`, `comfyui-models` and `invokeai-models` are normal too: they
+name folders that hold files and are not in the backup.
 
 `minio-sync` under `## FAILED` in the manifest means the run on disk is complete but has no
 copy in MinIO (#824). If `docker ps -a --filter name=minio` shows `minio` stopped, run
@@ -956,7 +958,8 @@ sudo grep '^SKIPPED' "$(sed -n 's/^Manifest: *//p' ~/step14-backup.log)"
 The `grep` lists what the backup skipped; a database container that is not running still gives
 `exit=0`. **STOP** if the two commits differ, unless `exit=0`, or if `postgres-dump`,
 `dify-db-dump`, `authentik-db-dump`, `authentik` or `qdrant` is listed. A `prometheus` line is
-normal, and a `datasets` line is unless you turned datasets on.
+normal, and a `datasets` line is unless you turned datasets on. So are lines for user folders and
+models (`documents`, `outputs`, `comfyui-models` and so on), which are not in the backup.
 
 **Qdrant snapshots** made so far are inside the old container, not in the volume or the
 backup, and are lost with it. List them (`"result":[]` means none):

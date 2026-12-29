@@ -63,6 +63,10 @@
 # audio, unsloth, openhands/workspace and openhands/overseer): modes 'all' and
 # 'volumes' list each one that holds files as skipped, so that a complete run does
 # not look as if it had them. An absent or empty one is not mentioned.
+# The same goes for models, most of which can be downloaded again, but not those you
+# merged, converted or trained: 'all' and 'models' list models/comfyui (without the
+# LoRAs, which 'all' and 'configs' archive) and models/invokeai, and 'all' lists
+# models/vllm, which only mode 'models' archives.
 #
 # Order in mode 'all' with datasets included: the core archives, the manifest,
 # the MinIO sync and the pruning of old runs all finish before the datasets are
@@ -142,7 +146,8 @@ of old runs, none of which a failed datasets archive undoes (it still exits 1).
 
 Not archived by any mode: $DATA_ROOT/documents, outputs, audio, unsloth,
 openhands/workspace and openhands/overseer. The ones that hold files are listed as
-skipped; copy them yourself if you need them.
+skipped; copy them yourself if you need them. The same goes for the models in
+$DATA_ROOT/models/comfyui (except its LoRAs) and models/invokeai.
 
 BACKUP_PROMETHEUS=1 also archives the Prometheus TSDB (skipped by default: it
 is the bulk of every nightly backup, and a tar of a live TSDB is not
@@ -774,16 +779,21 @@ backup_volume() {
     tar_in_container "$resolved" "$name"
 }
 
-# note_not_archived <dir under DATA_ROOT> <name>: list a folder that no mode archives as
-# skipped when it holds files. One that cannot be read in full is listed too.
+# note_not_archived <dir under DATA_ROOT> <name> [<text>] [<subdir>]: list a folder that
+# this run does not archive as skipped when it holds files outside <subdir> (which is
+# archived). One that cannot be read in full is listed too.
 note_not_archived() {
     local dir="$DATA_ROOT/$1" found
+    local text=${3:-"is not part of the backup; copy it yourself if you need it"}
+    local except="$dir/${4:-}"
     [ -d "$dir" ] || return 0
-    if found=$(find -H "$dir" ! -type d -print -quit 2>/dev/null) && [ -z "$found" ]; then
+    # without a <subdir>, "$dir/" is a path that find never prints
+    if found=$(find -H "$dir" -path "$except" -prune -o ! -type d -print -quit 2>/dev/null) \
+        && [ -z "$found" ]; then
         return 0
     fi
-    log_warn "$dir is not part of the backup; copy it yourself if you need it"
-    SKIPPED+=("SKIPPED $2: $dir is not part of the backup; copy it yourself if you need it")
+    log_warn "$dir $text"
+    SKIPPED+=("SKIPPED $2: $dir $text")
 }
 
 # Function to backup a bind-mounted service directory (read as root). Extra
@@ -1179,7 +1189,14 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "models" ]; then
     # subdirectory, so tar recursed into every model twice.)
     if [ "$BACKUP_MODE" = "models" ]; then
         backup_directory "$DATA_ROOT/models/vllm" "vllm-models"
+    else
+        note_not_archived "models/vllm" "vllm-models" \
+            "is not part of mode 'all'; 'bash scripts/backup.sh models' archives it"
     fi
+    note_not_archived "models/comfyui" "comfyui-models" \
+        "is not part of the backup, except its loras folder; copy the models that cannot be downloaded again" "loras"
+    note_not_archived "models/invokeai" "invokeai-models" \
+        "is not part of the backup; copy the models that cannot be downloaded again"
     echo ""
 fi
 
