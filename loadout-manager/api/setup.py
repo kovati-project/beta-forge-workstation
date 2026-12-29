@@ -845,7 +845,7 @@ def _has_profile_state() -> bool:
     """True if the loadout manager has ever activated a profile on this host."""
     try:
         saved = json.loads(STATE_PATH.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     return isinstance(saved, dict) and bool(saved.get("active_profile") or saved.get("last_switched"))
 
@@ -900,7 +900,11 @@ async def mark_setup_complete() -> Dict:
 @router.get("/setup/status")
 async def get_setup_status() -> Dict:
     """Check if setup is complete (see _setup_state for how it is decided)."""
-    complete, source = _setup_state()
+    try:
+        complete, source = _setup_state()
+    except OSError as e:    # a flag cannot be looked for: not "setup is not complete"
+        logger.error("Cannot read the setup state: %s", e)
+        raise unavailable("Whether setup is complete cannot be read; see the loadout-manager log")
     return {
         "complete": complete,
         "source": source,

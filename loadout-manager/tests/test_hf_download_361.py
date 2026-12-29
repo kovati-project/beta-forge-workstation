@@ -1769,3 +1769,8 @@ def test_deleting_the_unfinished_model_drops_what_the_status_says_of_it(dl, monk
     assert _status(dl)["status"] == ending          # another folder's: stays
     assert _delete(dl).status_code == 200
     assert _status(dl) == {}
+
+
+def test_a_record_line_nested_too_deeply_is_skipped(tmp_path):
+    (tmp_path / hf_download.RECORD_NAME).write_text("[" * 100_000 + '\n"a.safetensors"\n')
+    assert hf_download._recorded(tmp_path) == {"a.safetensors"}
