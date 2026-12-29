@@ -327,8 +327,12 @@ async def _run() -> None:
         await asyncio.sleep(WATCH_INTERVAL_SECONDS)
         try:
             await check_once()
-        except Exception:  # one bad pass must not end the watch
-            logger.exception("service probe failed")
+        except Exception as e:  # one bad pass must not end the watch
+            if services_api.docker_unreachable(e):
+                warn_occasionally(logger, "service probe: Docker unavailable (%s), nothing probed",
+                                  type(e).__name__)
+            else:
+                logger.exception("service probe failed")
 
 
 _task: Optional[asyncio.Task] = None

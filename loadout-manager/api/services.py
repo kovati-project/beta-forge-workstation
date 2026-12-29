@@ -9,6 +9,7 @@ from typing import Dict, Optional, Set
 from pathlib import Path
 import docker
 import docker.errors
+import requests
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, HTTPException, Request
 
@@ -457,6 +458,13 @@ def _get_container(name: str):
 _DOCKER_DOWN = (docker.errors.DockerException, OSError)
 
 
+def docker_unreachable(e: BaseException) -> bool:
+    """Docker did not answer: neither an error it answered with (APIError) nor a
+    fault of ours, another OSError included."""
+    return (isinstance(e, (docker.errors.DockerException, requests.exceptions.RequestException))
+            and not isinstance(e, docker.errors.APIError))
+
+
 def _docker_unavailable(what: str, e: BaseException) -> HTTPException:
     """The 503 the list answers when Docker cannot be queried. Docker's text can
     name the socket path (#364), so it goes to the log only."""
@@ -736,7 +744,8 @@ async def start_service(name: str, request: Request = None) -> Dict:
     503 when docker/.env cannot be read to check the secrets it requires, or
     when Docker cannot be queried (the answer GET /services gives).
     500 with the end of its log when it has exited or crashed 2 s after the
-    start (not checked for batch jobs).
+    start (not checked for batch jobs). A start Docker took and then did not
+    answer that check for is "starting" all the same.
 
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py)."""
@@ -761,8 +770,8 @@ async def _check_started(name: str, container, restarts_before: int) -> None:
     """500 with the end of the log when the container has exited, or crashed and
     is being restarted, shortly after a start. ``restarts_before``: the
     RestartCount the start left it with, 0 when it really started the container.
-    503 as for GET /services when Docker cannot be reached for the look; an
-    APIError is raised as it is."""
+    503 as for GET /services when Docker cannot be reached for the look, which
+    the caller takes as "not checked"; an APIError is raised as it is."""
     await asyncio.sleep(2)
     await _docker_call(f"Starting {name}", container.reload)
     # A restart policy hides a crash from "exited": it shows as "restarting", or
@@ -784,6 +793,17 @@ async def _check_started(name: str, container, restarts_before: int) -> None:
     if last:
         why += f" ({last})"
     raise HTTPException(status_code=500, detail=f"{why}.\n{logs.strip()}".strip())
+
+
+async def _check_after_start(name: str, container, restarts_before: int) -> None:
+    """_check_started once Docker has taken the start: not answering the check
+    does not make it a start that did not happen."""
+    try:
+        await _check_started(name, container, restarts_before)
+    except HTTPException as e:
+        if e.status_code != 503:        # 503: Docker went away (logged)
+            raise
+        logger.warning("Cannot check %s after its start: Docker unavailable", name)
 
 
 async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
@@ -850,7 +870,7 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
             await _docker_call(f"Starting {name}", container.start)
             # Batch jobs exit immediately by design — skip liveness check
             if name not in BATCH_SERVICES:
-                await _check_started(name, container, restarts_before)
+                await _check_after_start(name, container, restarts_before)
             return {"status": "starting", "service": name}
         except (HTTPException, EnvPendingError):    # refusals keep their own answer
             raise
@@ -891,12 +911,9 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
         try:
             created = await asyncio.to_thread(_sdk_find, docker_name)
             if created is not None:
-                await _check_started(name, created, restarts_before=0)
-        except HTTPException as e:
-            # 503: Docker went away for the check (logged); compose did start it
-            if e.status_code != 503:
-                raise
-            logger.warning("Cannot check %s after its start: Docker unavailable", name)
+                await _check_after_start(name, created, restarts_before=0)
+        except HTTPException:
+            raise
         except Exception:      # compose did start it: not a failed start
             logger.warning("Cannot check %s after its start", name, exc_info=True)
     return {"status": "starting", "service": name}

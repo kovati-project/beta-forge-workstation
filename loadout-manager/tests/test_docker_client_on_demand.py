@@ -10,10 +10,12 @@ Docker.
 
 import asyncio
 import contextlib
+import gc
 import importlib
 import importlib.machinery
 import importlib.util
 import json
+import os
 import shutil
 import socketserver
 import sys
@@ -157,9 +159,10 @@ def test_a_failure_is_answered_again_for_a_short_while(mods, host, monkeypatch):
     assert len(host.calls) == 2
 
 
-def test_the_pause_is_a_few_seconds_at_most():
+def test_the_pause_and_the_wait_are_short():
     from api import runtime
     assert 0 < runtime.CONNECT_RETRY_S <= 5
+    assert 1 <= runtime.RETRY_WAIT_S <= 2
 
 
 # ── one attempt for many requests ────────────────────────────────────────────
@@ -181,23 +184,112 @@ def test_callers_share_the_first_attempt(mods, host, monkeypatch):
     assert len(host.calls) == 1
 
 
+def _connector(mods, call):
+    return mods.services.get_client if call == "shared" else mods.runtime._client
+
+
 @pytest.mark.parametrize("call", ["shared", "own"])
-def test_while_one_tries_again_the_others_are_answered_at_once(mods, host, call):
-    connect = mods.services.get_client if call == "shared" else mods.runtime._client
+def test_those_who_wait_get_what_the_retry_finds(mods, host, monkeypatch, call):
+    connect = _connector(mods, call)
     with pytest.raises(Exception):
         connect()
+    monkeypatch.setattr(mods.runtime, "RETRY_WAIT_S", WAIT)
+    host.down = False
     host.hold = threading.Event()
     host.entered.clear()
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(8) as pool:
+        futures = [pool.submit(connect) for _ in range(8)]
+        assert host.entered.wait(WAIT)
+        time.sleep(0.2)             # the others reach the lock
+        assert len(host.calls) == 2
+        host.hold.set()
+        clients = [f.result(timeout=WAIT) for f in futures]
+    if call == "shared":
+        assert len({id(c) for c in clients}) == 1 and len(host.calls) == 2
+    else:
+        assert len(host.calls) == 9         # each then makes its own
+
+
+@pytest.mark.parametrize("call", ["shared", "own"])
+def test_while_a_retry_hangs_the_others_wait_briefly_and_not_in_turn(mods, host, monkeypatch, call):
+    connect = _connector(mods, call)
+    with pytest.raises(Exception):
+        connect()
+    monkeypatch.setattr(mods.runtime, "RETRY_WAIT_S", 0.5)
+    host.hold = threading.Event()
+    host.entered.clear()
+    with ThreadPoolExecutor(8) as pool:
         retrying = pool.submit(connect)
         assert host.entered.wait(WAIT)
-        # would wait for the hold, and fail on it, if it tried or queued too
-        with pytest.raises(Exception):
-            pool.submit(connect).result(timeout=WAIT / 2)
+        began = time.monotonic()
+        others = [pool.submit(connect) for _ in range(7)]
+        assert all(f.exception(timeout=WAIT) is not None for f in others)
+        took = time.monotonic() - began
         assert not retrying.done()
         host.hold.set()
-        assert retrying.exception(timeout=WAIT) is not None
+    assert 0.4 < took < 2.5         # one after the other: 7 x 0.5 s
     assert len(host.calls) == 2
+
+
+@pytest.mark.parametrize("call", ["shared", "own"])
+def test_an_attempt_that_works_forgets_the_failure(mods, host, monkeypatch, call):
+    connect = _connector(mods, call)
+    with pytest.raises(Exception):
+        connect()
+    host.down = False
+    connect()
+    monkeypatch.setattr(mods.runtime, "CONNECT_RETRY_S", 60)
+    mods.runtime._client()          # a failure still noted would be answered again
+    assert len(host.calls) == 3
+
+
+# ── the watches ──────────────────────────────────────────────────────────────
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fault", [False, True], ids=["docker-unavailable", "another-fault"])
+@pytest.mark.parametrize("module", ["service_probe", "whisper_watch"])
+async def test_a_watch_logs_one_line_while_docker_is_unavailable(
+        mods, host, monkeypatch, caplog, module, fault):
+    watch = importlib.import_module(f"api.{module}")
+    passes = []
+
+    async def check_once():
+        passes.append(1)
+        if fault:
+            raise OSError("a file, not Docker")
+        await asyncio.to_thread(mods.services._sdk_find, NAME)
+
+    monkeypatch.setattr(watch, "check_once", check_once)
+    monkeypatch.setattr(watch, "WATCH_INTERVAL_SECONDS", 0)
+
+    async def four_passes():
+        while len(passes) < 4:
+            await asyncio.sleep(0.01)
+
+    task = asyncio.create_task(watch._run())
+    try:
+        await asyncio.wait_for(four_passes(), WAIT)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    said = [r for r in caplog.records if r.name == f"api.{module}"]
+    if fault:
+        assert len(said) >= 3 and all(r.exc_info for r in said)
+    else:
+        assert [(r.levelname, r.exc_info) for r in said] == [("WARNING", None)]
+        assert "Docker unavailable (DockerException)" in said[0].getMessage()
+
+
+def test_what_counts_as_docker_unreachable():
+    import docker
+    import requests
+    from api import services
+    unreachable = services.docker_unreachable
+    assert unreachable(docker.errors.DockerException("x"))
+    assert unreachable(requests.ReadTimeout("x")) and unreachable(requests.ConnectionError("x"))
+    assert not unreachable(docker.errors.APIError("500 Server Error"))
+    assert not unreachable(PermissionError("x")) and not unreachable(ValueError("x"))
 
 
 # ── never on the event loop ──────────────────────────────────────────────────
@@ -293,6 +385,16 @@ class _Request(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
+    def setup(self):
+        super().setup()
+        self.server.count(+1)
+
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            self.server.count(-1)
+
     def _send(self, status, body=None):
         data = b"" if body is None else json.dumps(body).encode()
         self.send_response(status)
@@ -305,6 +407,9 @@ class _Request(BaseHTTPRequestHandler):
         daemon = self.server
         path = self.path.split("?")[0]
         daemon.requests.append((self.command, path))
+        if daemon.broken:
+            self._send(500, {"message": "boom"})
+            return
         if daemon.hung:
             daemon.release.wait(WAIT * 3)
             self.close_connection = True
@@ -342,10 +447,17 @@ class _Daemon(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     def __init__(self, path):
         super().__init__(path, _Request)
         self.requests = []
+        self.open = 0               # connections that the client has not closed
+        self._counting = threading.Lock()
+        self.broken = False         # HTTP 500 to everything
         self.hung = False
         self.release = threading.Event()
         self.delay = {}             # method -> seconds before the answer
         self.log_pause = 0
+
+    def count(self, change):
+        with self._counting:
+            self.open += change
 
     def handle_error(self, request, client_address):
         pass                        # a client that stopped waiting
@@ -461,6 +573,63 @@ def test_a_request_made_without_a_limit_keeps_none(mods, daemon):
     client = mods.services.get_client()
     daemon.delay = {"GET": 1}
     assert list(client.events(decode=True)) == [{"status": "oom"}]
+
+
+def _exceptions_alive():
+    gc.collect()
+    return sum(issubclass(type(o), BaseException) for o in gc.get_objects())
+
+
+@pytest.mark.parametrize("failure,kind", [("error", "HTTP 500"), ("no socket", "not reachable")])
+def test_failed_attempts_keep_no_socket_and_no_exception(mods, daemon, monkeypatch, failure, kind):
+    if failure == "error":
+        daemon.broken = True
+    else:
+        monkeypatch.setenv("DOCKER_HOST", os.environ["DOCKER_HOST"] + "-gone")
+    connects = [mods.services.get_client, mods.runtime._client,
+                lambda: mods.runtime._client(timeout=1)]
+
+    def fail(times):
+        for _ in range(times):
+            for connect in connects:
+                try:
+                    connect()
+                except Exception:       # dropped at once, as a route does
+                    continue
+                pytest.fail("it connected")
+
+    fail(2)
+    before = _exceptions_alive()
+    gc.disable()        # closed by the code, not whenever garbage is collected
+    try:
+        fail(20)
+        until = time.monotonic() + WAIT
+        while daemon.open and time.monotonic() < until:
+            time.sleep(0.01)
+        assert daemon.open == 0
+    finally:
+        gc.enable()
+    assert _exceptions_alive() - before < 10        # 60 more failures
+    # and what is answered again says the same as the first time
+    monkeypatch.setattr(mods.runtime, "CONNECT_RETRY_S", 60)
+    with pytest.raises(mods.runtime.DockerUnavailable) as again:
+        mods.runtime._client()
+    assert again.value.answer == f"cannot connect to Docker: {kind}"
+
+
+def test_an_answer_on_the_shared_client_ends_the_pause(mods, daemon, monkeypatch):
+    shared = mods.services.get_client()
+    daemon.broken = True
+    with pytest.raises(mods.runtime.DockerUnavailable):
+        mods.runtime._client()
+    monkeypatch.setattr(mods.runtime, "CONNECT_RETRY_S", 60)
+    with pytest.raises(daemon.docker.errors.APIError):
+        shared.containers.list()            # an error is not an answer
+    daemon.broken = False
+    with pytest.raises(mods.runtime.DockerUnavailable):
+        mods.runtime._client()
+    assert shared.containers.list()
+    mods.runtime._client().close()
 
 
 @pytest.mark.parametrize("read", [
