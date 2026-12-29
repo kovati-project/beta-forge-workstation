@@ -334,6 +334,8 @@ export function OperationsPanel() {
 
       {servicesReason ? (
         <Unavailable key={failed.key('services')} role={failed.role('services')} what="service status" reason={servicesReason} />
+      ) : services.length === 0 ? (
+        <p className="empty">No services found.</p>
       ) : (
         <div className="services-grid">
           {services.map((svc) => {
@@ -401,7 +403,8 @@ export function OperationsPanel() {
     <div className="ops-section">
       <h2>Operations Runbook</h2>
       {runbookReason && <Unavailable key={failed.key('runbook')} role={failed.role('runbook')} what="runbook" reason={runbookReason} />}
-      
+      {!runbookReason && runbook.length === 0 && <p className="empty">The runbook has no sections.</p>}
+
       <div className="runbook-sections">
         {runbook.map((section, idx) => (
           <div key={idx} className="runbook-section">

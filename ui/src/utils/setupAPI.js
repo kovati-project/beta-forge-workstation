@@ -3,6 +3,7 @@
  */
 
 import { apiError, errorDetail } from './apiErrors.js';
+import { withReadLimit } from './readLimit.js';
 
 // The wizard keeps its step, the steps it finished and what the steps returned in
 // sessionStorage so a reload resumes. All of it must be dropped when the wizard is
@@ -41,19 +42,25 @@ async function json(res, label) {
   return res.json();
 }
 
+// probeHardware and recommendProfile are POSTs that change nothing: reads, with a limit.
 export const setupAPI = {
   async probeHardware() {
-    const res = await fetch('/api/setup/probe', { method: 'POST' });
-    return json(res, 'Hardware probe');
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/setup/probe', { method: 'POST', signal });
+      return json(res, 'Hardware probe');
+    });
   },
 
   async recommendProfile(hardware) {
-    const res = await fetch('/api/setup/recommend', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(hardware),
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/setup/recommend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(hardware),
+        signal,
+      });
+      return json(res, 'Profile recommendation');
     });
-    return json(res, 'Profile recommendation');
   },
 
   async generateSecrets() {
@@ -63,8 +70,10 @@ export const setupAPI = {
 
   // The saved network choice: {caddy_enabled}.
   async getNetwork() {
-    const res = await fetch('/api/setup/network');
-    return json(res, 'Reading the network choice');
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/setup/network', { signal });
+      return json(res, 'Reading the network choice');
+    });
   },
 
   // `enableCaddy` null: not sent, and the saved choice stays.
@@ -94,22 +103,26 @@ export const setupAPI = {
   },
 
   async getStatus() {
-    const res = await fetch('/api/setup/status');
-    return json(res, 'Setup status');
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/setup/status', { signal });
+      return json(res, 'Setup status');
+    });
   },
 
   // What is really running, for the Complete screen (not an invented summary).
-  // `signal` (optional): the Complete screen's poll gives one.
+  // `signal`: the Complete screen's poll gives one. A read without it gets a limit.
   async getLoadoutStatus({ signal } = {}) {
-    const res = await fetch('/status', { signal });
-    return json(res, 'Reading the stack status');
+    const read = async (given) => json(await fetch('/status', { signal: given }), 'Reading the stack status');
+    return signal ? read(signal) : withReadLimit(read);
   },
 
   // Why the loadout's vLLM services would find no model; [] when it cannot be asked.
   async getModelWarnings(name) {
     try {
-      const res = await fetch('/loadouts');
-      return (res.ok && (await res.json())?.[name]?.model_warnings) || [];
+      return await withReadLimit(async (signal) => {
+        const res = await fetch('/loadouts', { signal });
+        return (res.ok && (await res.json())?.[name]?.model_warnings) || [];
+      });
     } catch {
       return [];
     }
