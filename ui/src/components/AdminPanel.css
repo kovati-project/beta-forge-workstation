@@ -57,6 +57,22 @@
   padding: 1.5rem;
 }
 
+/* What someone who is not an admin sees in place of the tabs. */
+.admin-only {
+  margin: 0;
+  padding: 1.5rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: var(--fs-lg);
+  overflow-wrap: anywhere;
+}
+
+.admin-only + .key-reveal {
+  margin-top: 1rem;
+}
+
 .admin-section {
   margin-bottom: 2rem;
 }

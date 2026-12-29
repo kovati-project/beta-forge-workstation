@@ -90,6 +90,10 @@ export const errorNotice = (doing, error) => {
 export const isBusyRefusal = (error) => error.code === 'busy'
   || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running|^ERROR: a profile switch is in progress;|^ERROR: A secret rotation is in progress;/.test(error.message);
 
+// The 403 of a route that needs the admin role (loadout-manager/api/access.py
+// check_admin), by its text: a settled read (utils/settle.js) has nothing else.
+export const isAdminOnly = (reason) => /^Admin only:/.test(reason ?? '');
+
 // `text` with a period if it has no closing punctuation, so that another sentence
 // can follow it. Server messages often come without one. Closing quotes and
 // brackets may follow the punctuation; a trailing colon or semicolon, which led to
