@@ -29,6 +29,16 @@ describe('Settings > Auth', () => {
     expect(userCalls(api)).toEqual([]);
   });
 
+  it('says why Authentik does not count as running', async () => {
+    const reason = 'Authentik is starting up';
+    const { container } = await renderPage('/settings', {
+      overrides: { 'GET /api/auth/status': () => ({ running: false, port: 9100, reason }) },
+    });
+    const text = pageText(container.querySelector('.auth-section'));
+    expect(text).toMatch(/not running/);
+    expect(text).toContain(reason);
+  });
+
   it('the link opens Admin on the Users tab', async () => {
     const { container, api } = await renderPage('/settings');
     await click(api, within(container.querySelector('.auth-section')).getByRole('link', { name: 'Admin › Users' }));

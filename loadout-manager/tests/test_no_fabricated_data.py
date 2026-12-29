@@ -974,7 +974,7 @@ def test_removed_auth_user_routes_are_gone_and_touch_nothing(ak, method, path):
 
 def test_auth_status_route_stays(ak):
     r = ak.client.get("/api/auth/status")
-    assert r.status_code == 200 and set(r.json()) == {"running", "port"}
+    assert r.status_code == 200 and {"running", "port"} <= set(r.json())
 
 
 # ── GET /api/admin/oauth2-apps ───────────────────────────────────────────────

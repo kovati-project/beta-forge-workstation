@@ -7,31 +7,111 @@ httpx goes to a MockTransport. Not proven here: what a real Authentik or Langfus
 answers, or which fields its traces carry.
 """
 
+import asyncio
+
 import httpx
 import pytest
 
 from test_traces_api import lf  # noqa: F401  (lf is a fixture)
 
 SECRET = "sk-not-for-the-answer"
+REAL_CLIENT = httpx.AsyncClient       # auth_status replaces it, more than once in a test
 
 
-def test_auth_status_is_running_when_authentik_answers_200(lm, monkeypatch):
+# What /api/v3/root/config/ sends (authentik/api/v3/config.py, 2025.2.4).
+CONFIG = {"error_reporting": {"enabled": False, "sentry_dsn": "x", "environment": "customer",
+                              "send_pii": False, "traces_sample_rate": 0.1},
+          "capabilities": ["can_impersonate"], "cache_timeout": 300, "cache_timeout_flows": 300,
+          "cache_timeout_policies": 300, "cache_timeout_reputation": 300}
+
+
+def auth_status(lm, monkeypatch, answer):
+    """GET /api/auth/status with Authentik played by ``answer``: the body and the URLs asked."""
     from api import auth
     seen = []
-    real = httpx.AsyncClient
 
-    def answer(request):
+    def handler(request):
         seen.append(str(request.url))
-        return httpx.Response(200, json={"version_current": "x"})
+        return answer(request)
 
     monkeypatch.setattr(auth, "AUTHENTIK_URL", "http://authentik.test:9000")
     monkeypatch.setattr(auth.httpx, "AsyncClient",
-                        lambda *a, **k: real(transport=httpx.MockTransport(answer)))
-
+                        lambda *a, **k: REAL_CLIENT(*a, transport=httpx.MockTransport(handler), **k))
     r = lm.client.get("/api/auth/status")
+    assert r.status_code == 200, r.text
+    assert "authentik.test" not in r.text
+    return r.json(), seen
 
-    assert r.json() == {"running": True, "port": auth.PORT_MAP["authentik"]}
-    assert seen == ["http://authentik.test:9000/api/v3/admin/version/"]
+
+@pytest.mark.parametrize("config", [
+    CONFIG,
+    # 2026.11 has other cache timeouts and more fields.
+    {**{k: v for k, v in CONFIG.items() if k != "cache_timeout_reputation"}, "cache_timeout_brands": 300},
+], ids=["2025.2", "2026.11"])
+def test_auth_status_is_running_for_authentik_s_public_configuration(lm, monkeypatch, config):
+    body, seen = auth_status(lm, monkeypatch, lambda request: httpx.Response(200, json=config))
+
+    assert body == {"running": True, "port": 9080}
+    assert seen == ["http://authentik.test:9000/api/v3/root/config/"]
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.Response(200, text="<html>Sign in</html>"),
+    httpx.Response(200),                                    # what /-/health/live/ sends
+    httpx.Response(200, json=["capabilities"]),
+    httpx.Response(200, json={"version_current": "x"}),
+    httpx.Response(200, json={**CONFIG, "capabilities": "none"}),
+    httpx.Response(200, json={**CONFIG, "error_reporting": None}),
+    httpx.Response(200, text="[" * 50000),
+    httpx.Response(200, json={**CONFIG, "padding": "x" * 70000}),
+    httpx.Response(302, headers={"Location": "http://authentik.test:9000/elsewhere"}),
+    httpx.Response(503, text="Service Unavailable"),
+    httpx.Response(500, json=CONFIG),
+], ids=["html", "empty", "list", "other-json", "wrong-type", "null", "deep", "huge",
+        "redirect", "plain-503", "500"])
+def test_auth_status_is_not_running_for_an_answer_that_is_not_authentik_s(lm, monkeypatch, answer):
+    body, seen = auth_status(lm, monkeypatch, lambda request: answer)
+
+    assert body["running"] is False and body["port"] == 9080
+    assert "not Authentik's" in body["reason"]
+    assert len(seen) == 1                                   # no redirect followed
+
+
+@pytest.mark.parametrize("answer", [
+    # internal/web/proxy.go: 2025.2.4, then 2026.8 and later.
+    httpx.Response(502, json={"error": "failed to connect to authentik backend: authentik starting"}),
+    httpx.Response(503, json={"error": "authentik starting"}),
+], ids=["2025.2", "2026"])
+def test_auth_status_says_that_authentik_is_starting(lm, monkeypatch, answer):
+    body, _ = auth_status(lm, monkeypatch, lambda request: answer)
+
+    assert body == {"running": False, "port": 9080, "reason": "Authentik is starting up"}
+
+
+def test_auth_status_says_that_nothing_answered_and_logs_it_once(lm, monkeypatch, caplog):
+    def refuse(request):
+        raise httpx.ConnectError("refused")
+
+    for _ in range(3):
+        body, _ = auth_status(lm, monkeypatch, refuse)
+
+    assert body["running"] is False and "did not answer" in body["reason"]
+    logged = [r.getMessage() for r in caplog.records if r.name == "api.auth"]
+    assert len(logged) == 1 and "authentik.test" in logged[0]
+
+
+def test_auth_status_gives_up_on_an_answer_that_does_not_end(lm, monkeypatch):
+    from api import auth
+
+    async def trickle():
+        while True:                         # each read is quick, so httpx's limit never applies
+            await asyncio.sleep(0.01)
+            yield b" "
+
+    monkeypatch.setattr(auth, "_TIMEOUT", 0.2)
+    body, _ = auth_status(lm, monkeypatch, lambda request: httpx.Response(200, content=trickle()))
+
+    assert body["running"] is False and "did not answer" in body["reason"]
 
 
 def test_a_date_range_is_sent_to_langfuse_as_timestamps(api, lf):
