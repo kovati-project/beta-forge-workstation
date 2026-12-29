@@ -1471,6 +1471,9 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
         raise HTTPException(409, f"A loadout named '{name}' already exists")
     except KeyError:
         raise HTTPException(404, f"No custom loadout '{name}'")
+    except custom_loadouts.Unreadable as e:
+        logger.exception(f"Custom loadout {op} '{name}' failed")
+        raise HTTPException(503, str(e))
     except Exception as e:
         logger.exception(f"Custom loadout {op} '{name}' failed")
         raise HTTPException(500, api_errors.DISK_FULL_MESSAGE if api_errors.disk_full(e)

@@ -14,7 +14,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-from . import access, limits
+from . import access, authentik_probe, limits
 from .envfile import EnvUnreadableError, read_env
 from .errors import error_body, normalize_detail, unavailable
 from .log_limit import warn_env_unreadable
@@ -306,25 +306,24 @@ async def get_admin_status():
     200 {"authentik": "ready"} only when both hold. Otherwise 503 with
     detail.authentik saying which part is missing, so "Authentik is down" and
     "AUTHENTIK_TOKEN is not set" are not confused:
-      "unreachable"          the health endpoint could not be reached
-      "not_ready"            it answered, but not 204
-      "token_not_configured" Authentik is live; there is no API token
+      "unreachable"          nothing answered
+      "not_ready"            something answered, but not as a running Authentik
+      "token_not_configured" Authentik is up; there is no API token
+
+    Up means what it means for /api/auth/status (authentik_probe).
     """
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(f"{AUTHENTIK_URL}/-/health/live/")
-    except Exception as e:
-        logger.error("Authentik health check failed: %s", e or type(e).__name__)
+    reason, status = await authentik_probe.check(AUTHENTIK_URL)
+    if reason == authentik_probe.UNREACHABLE:
         raise HTTPException(status_code=503, detail={
             "authentik": "unreachable",
             "url": AUTHENTIK_URL,
             "message": "Authentik is unreachable",
         })
-    if resp.status_code != 204:
+    if reason is not None:
         raise HTTPException(status_code=503, detail={
             "authentik": "not_ready",
             "url": AUTHENTIK_URL,
-            "message": f"Authentik is not ready (health check returned {resp.status_code})",
+            "message": f"Authentik is not ready (HTTP {status}): {reason}",
         })
     if not _token():
         raise HTTPException(status_code=503, detail={

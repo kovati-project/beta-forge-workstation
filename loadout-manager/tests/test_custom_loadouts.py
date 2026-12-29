@@ -370,7 +370,7 @@ def test_a_file_whose_loadouts_are_not_a_mapping_is_left_alone(lm, value):
     path.write_text(f"loadouts: {value}\n")
     assert "inference-4gpu" in lm.main.load_profiles()
     assert "(custom loadouts file)" in lm.client.get("/loadouts/catalog").json()["skipped"]
-    assert _create(lm).status_code == 500
+    assert _create(lm).status_code == 503
     assert path.read_text() == f"loadouts: {value}\n"
 
 

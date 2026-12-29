@@ -525,7 +525,7 @@ LOADOUT = {"name": "mine", "description": "d", "services": ["comfyui"], "vram_re
 def test_custom_loadouts_file_of_another_shape_is_not_saved_over(lm, content):
     path = lm.main.custom_loadouts.CUSTOM_PATH
     path.write_text(content)
-    assert lm.client.post("/loadouts", json=LOADOUT).status_code == 500
+    assert lm.client.post("/loadouts", json=LOADOUT).status_code == 503
     assert path.read_text() == content
     assert "(custom loadouts file)" in lm.client.get("/loadouts/catalog").json()["skipped"]
 

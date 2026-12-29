@@ -145,7 +145,12 @@ case "$1" in
     fi ;;
   inspect)
     # the health probe of lib/databases.sh: the databases and redis are healthy
-    case "$*" in *State.Restarting*) echo "healthy true false t0"; exit 0 ;; esac
+    # running: only what STUB_PS lists, when it lists anything
+    case "$*" in *State.Restarting*)
+      running=true
+      [[ -z "${STUB_PS:-}" || " $STUB_PS " == *" ${!#} "* ]] || running=false
+      echo "healthy $running false t0"; exit 0 ;;
+    esac
     case "$*" in *config-hash*) [ -z "${STUB_DRIFT:-}" ] || { echo old; exit 0; } ;; esac
     # STUB_ORPHANS="name:project:running ..." (running = true|false)
     name="" fmt=""

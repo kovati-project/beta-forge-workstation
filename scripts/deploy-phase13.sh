@@ -119,11 +119,12 @@ echo ""
 
 # Verify Authentik database
 AUTH_DOWN=0
+wait_steady_containers authentik-postgres authentik-redis authentik-worker || true
 for _c in authentik-postgres authentik-redis authentik-worker; do
-    if container_running "$_c"; then
+    if [[ " $NOT_STEADY " != *" $_c "* ]]; then
         echo "✓ $_c running"
     else
-        echo "✗ $_c not running — check: docker logs $_c"
+        echo "✗ $_c not running (or restarting) — check: docker logs $_c"
         AUTH_DOWN=1
     fi
 done

@@ -47,7 +47,7 @@ export function AuthSection() {
           <span className="label">Authentik SSO</span>
           <span className="status">
             <DotStatus status={authStatus?.running ? 'green' : 'red'} />
-            {authStatus?.running ? 'running' : 'stopped'} :
+            {authStatus?.running ? 'running' : authStatus?.reason ? 'not running' : 'stopped'} :
             {authStatus?.port || '9080'}
             {authentikUrl && (
               <a href={authentikUrl} target="_blank" rel="noopener noreferrer" className="open-link">
@@ -57,6 +57,7 @@ export function AuthSection() {
           </span>
         </div>
       )}
+      {authStatus?.reason && <p className="auth-reason">{authStatus.reason}</p>}
 
       <div className="auth-users-link">
         <span className="label">Users</span>

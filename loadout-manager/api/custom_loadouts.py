@@ -576,17 +576,28 @@ def referenced_by(name: str, path: Optional[Path] = None) -> List[str]:
                   if n != name and name in _listed(sp, "incompatible_with"))
 
 
+class Unreadable(Exception):
+    """What a change needs cannot be read, so nothing was written. str() is served."""
+
+
+def _needed(read, unreadable: str):
+    try:
+        return read()
+    except Exception as e:
+        raise Unreadable(f"Nothing was changed: {e if _safe(e) else unreadable}") from e
+
+
 def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
           compose_dir: Path, files: Sequence[str],
           path: Optional[Path] = None) -> Tuple[Optional[Dict], List[str]]:
     """op = create | update | delete. Returns (normalized profile or None, warnings).
 
-    Raises LoadoutError (invalid spec), KeyError (no such custom loadout) or
-    FileExistsError (create over an existing name)."""
+    Raises LoadoutError (invalid spec), KeyError (no such custom loadout),
+    FileExistsError (create over an existing name) or Unreadable."""
     path = path or CUSTOM_PATH
     builtins = _with_unusable(builtins)
     with _write_lock:
-        specs = load_specs(path)
+        specs = _needed(lambda: load_specs(path), UNREADABLE_FILE)
         if op == "delete":
             if name not in specs:
                 raise KeyError(name)
@@ -597,7 +608,7 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
             raise FileExistsError(name)
         if op == "update" and name not in specs:
             raise KeyError(name)
-        catalog = compose_catalog(compose_dir, files)
+        catalog = _needed(lambda: compose_catalog(compose_dir, files), UNREADABLE_COMPOSE)
         if too_deep(spec):      # before anything recurses into it
             raise LoadoutError([f"spec is {TOO_DEEP}"])
         clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}
