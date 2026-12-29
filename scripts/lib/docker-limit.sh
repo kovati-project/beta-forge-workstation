@@ -3,11 +3,12 @@
 # check instead of holding it (and the timer behind it) for ever. Sourcing this wraps
 # `docker`, also for the calls made by other libs. healthcheck.sh and predeploy-check.sh.
 #
-# Ask once first with docker_answers and stop when it says no: the limit on the later
-# calls is only a safety net, and they must not each wait for it.
+# A call that gets no answer in time ends the whole script with exit 1, so that no later
+# call waits again: from a $(...) or a <(...) too, hence the signal and the mark below.
 #
 # Usage: source "$REPO_ROOT/scripts/lib/docker-limit.sh"
-#        docker_answers || exit 1      # say "Docker does not answer" first
+#        docker_gave_up() { echo "Docker does not answer (docker $1)"; }   # the caller's words
+#        docker ps -q >/dev/null 2>&1 || true      # ask once first
 # DOCKER_CALL_TIMEOUT: seconds for one call (default 30; 0 counts as the default).
 
 # shellcheck source=wait-helpers.sh
@@ -16,13 +17,30 @@ source "$(dirname "${BASH_SOURCE[0]}")/wait-helpers.sh"   # wait_seconds
 DOCKER_LIMIT=$(wait_seconds "${DOCKER_CALL_TIMEOUT:-30}" 30 DOCKER_CALL_TIMEOUT)
 (( DOCKER_LIMIT > 0 )) || DOCKER_LIMIT=30
 
-# timeout runs the docker on PATH, not this function. -k: kill one that ignores TERM.
-docker() { timeout -k 5 "$DOCKER_LIMIT" docker "$@"; }
+exec {DOCKER_OUT}>&1     # the script's own output: a call may be redirected or captured
+# "gave up", seen by every subshell: a file that is removed at once. Without one (no
+# temporary file to be had) a subshell could wait a second time.
+DOCKER_MARK=""
+if _docker_mark=$(mktemp 2>/dev/null); then
+    exec {DOCKER_MARK}<>"$_docker_mark"
+    rm -f "$_docker_mark"
+fi
+trap 'exit 1' USR1
+# Ctrl-C ends the script also when the docker CLI catches it and exits by itself.
+trap 'exit 130' INT
 
-# docker_answers: ask the daemon once. False only when no answer came in time: a Docker
-# that is stopped or refuses answers at once, and the checks then say what fails.
-docker_answers() {
-    local rc=0
-    docker ps -q >/dev/null 2>&1 || rc=$?
-    (( rc != 124 && rc != 137 ))
+docker() {
+    local rc=0 started=$SECONDS
+    if [[ -n "$DOCKER_MARK" && -s /dev/fd/$DOCKER_MARK ]]; then exit 1; fi
+    # --foreground: docker stays in the script's process group, so Ctrl-C reaches it.
+    # timeout runs the docker on PATH, not this function. -k: kill one that ignores TERM.
+    timeout --foreground -k 5 "$DOCKER_LIMIT" docker "$@" || rc=$?
+    # 124 and 137 can also come from the command of a `docker exec`: only after the limit
+    if (( (rc == 124 || rc == 137) && SECONDS - started >= DOCKER_LIMIT )); then
+        [[ -z "$DOCKER_MARK" ]] || echo gone >&"$DOCKER_MARK"
+        docker_gave_up "$1" >&"$DOCKER_OUT"
+        kill -s USR1 $$      # the script itself, from a subshell too
+        exit 1               # this shell, or the subshell the call is in
+    fi
+    return "$rc"
 }

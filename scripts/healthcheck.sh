@@ -12,8 +12,8 @@
 # Every service listed there has to run.
 #
 # It warns when not all of the checkout is applied (the records of update.sh).
-# Docker is asked once first: when it does not answer in time the run ends with
-# exit 1, so a hung Docker does not hold the timer (lib/docker-limit.sh).
+# A docker call that gets no answer in time ends the run with exit 1, so a hung
+# Docker does not hold the timer (lib/docker-limit.sh).
 #
 # HOST STEP (not done by this script or its PR): once this version is deployed,
 # enable the timer so it runs unattended:
@@ -30,7 +30,8 @@ Usage: bash scripts/healthcheck.sh [-h|--help]
 Checks the services, the Postgres app role passwords and the backups, and prints
 the deployed version and the GPU status. Changes nothing. Which GPU services are
 required follows the active loadout (:8800/status): every service it lists has to
-run. Warns when the last update.sh did not finish or has not applied the checkout.
+run. Warns when the last update.sh did not finish, or the checkout is not what it
+last applied.
 
 Environment:
   LOADOUT_API_KEY    key for /status, when the Loadout Manager requires one
@@ -397,40 +398,106 @@ update_running() {
     [ $? -eq 1 ]
 }
 
+# What update.sh has nothing to do for, as it sorts changed paths: files that are read
+# each time they are used, tests, tools and docs. Any other path counts.
+UPDATE_NO_ACTION=(':(exclude)docs' ':(exclude)changelog.d' ':(exclude).github' ':(exclude)*.md'
+    ':(exclude)scripts' ':(exclude)configs/authentik' ':(exclude)configs/kohya' ':(exclude)configs/axolotl'
+    ':(exclude)ui/tests' ':(exclude)ui/tools' ':(exclude)loadout-manager/tests' ':(exclude)overseer/tests'
+    ':(exclude)docker/mcp/tests' ':(exclude)docker/mcp/*/tests/*' ':(exclude)configs/prometheus/tests')
+
+# update_relation APPLIED HEAD: where HEAD stands to the commit update.sh last applied:
+# same (nothing to apply) | newer | older | other (another line) | unknown
+update_relation() {
+    local applied rc=0
+    applied=$(git -C "$REPO_DIR" rev-parse --verify --quiet "$1^{commit}" 2>/dev/null) \
+        || { echo unknown; return; }
+    git -C "$REPO_DIR" diff --quiet "$applied" "$2" -- . "${UPDATE_NO_ACTION[@]}" 2>/dev/null || rc=$?
+    case "$rc" in
+        0) echo same ;;
+        1) if git -C "$REPO_DIR" merge-base --is-ancestor "$applied" "$2" 2>/dev/null; then echo newer
+           elif git -C "$REPO_DIR" merge-base --is-ancestor "$2" "$applied" 2>/dev/null; then echo older
+           else echo other
+           fi ;;
+        *) echo unknown ;;
+    esac
+}
+
 # Is all of the checkout applied? update.sh records the commit it last applied in
 # .last-applied-commit and, while a stack is not finished, what ran in it in
 # .last-applied-commit.running. A run that succeeds records HEAD and removes the
-# second. A warning only. No record (update.sh never ran here): nothing to compare.
-UPDATE_PENDING=0
+# second. Warnings only. Neither file (update.sh never ran here): nothing to say.
+# A command is given only where it cannot pull something newer or undo a rollback:
+# `update.sh --to HEAD` applies what is checked out, when HEAD is not behind the record.
+UPDATE_CAUSE=""   # the reason, for the summary
+UPDATE_CMD=""     # the command to run, when there is a safe one
 check_update_state() {
     local state_file="${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit}"
-    local run_file="$state_file.running" applied="" head="" why="" listed
+    local run_file="$state_file.running" applied="" listed="" head="" short="" why=""
+    local relation=same detail="" cmd=""
     if [ -r "$state_file" ]; then
         applied=$(head -n1 "$state_file" | tr -d '[:space:]')
     fi
-    if [ -n "$applied" ] && [ -e "$REPO_DIR/.git" ] && command -v git &>/dev/null; then
-        head=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null)
-    fi
-    # Commits that only changed docs leave nothing to apply. A record naming a
-    # commit that is not here (git diff fails) counts as not applied.
-    if [ -n "$head" ] && [ "$applied" != "$head" ] \
-            && ! git -C "$REPO_DIR" diff --quiet "$applied" "$head" -- . \
-                ':(exclude)docs' ':(exclude)changelog.d' ':(exclude).github' ':(exclude)*.md' 2>/dev/null; then
-        why="the checkout is at ${head:0:7}, update.sh last applied ${applied:0:7}"
-    fi
     if [ -s "$run_file" ]; then
         listed=$(awk 'NF > 1 { printf "%s%s", sep, $2; sep = ", " }' "$run_file" 2>/dev/null)
-        why="${why:+$why; }still to start again: ${listed:-see ${run_file##*/}}"
+        listed=${listed:-see ${run_file##*/}}
     fi
-    [ -n "$why" ] || return 0
+    [ -n "$applied$listed" ] || return 0
+
+    if ! command -v git &>/dev/null; then why="git is not installed"
+    elif [ ! -e "$REPO_DIR/.git" ]; then why="there is no .git here"
+    elif ! head=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null); then
+        why="git cannot read this checkout, see: git -C $REPO_DIR status"
+    elif [ -n "$applied" ]; then
+        relation=$(update_relation "$applied" "$head")
+        [ "$relation" != unknown ] || why="the recorded commit cannot be compared with HEAD"
+    fi
+    [ -z "$why" ] || relation=unknown
+    [ "$relation" != same ] || [ -n "$listed" ] || return 0
+
     if update_running "$run_file.lock"; then
         echo -e "  ${YELLOW}◇${NC} update.sh is running now: results may be transient"
         return 0
     fi
-    UPDATE_PENDING=1
-    echo -e "  ${YELLOW}⚠${NC} The last update did not finish, or the checkout moved since: $why"
-    echo "    fix: bash scripts/update.sh (after a --to run, with the same --to)"
+
+    [ -z "$head" ] || short=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null)
+    case "$relation" in
+        newer)
+            UPDATE_CAUSE="the checkout is not all applied"
+            detail="the checkout ($short) is ahead of what update.sh last applied (${applied:0:7})" ;;
+        older)
+            UPDATE_CAUSE="the checkout is older than what update.sh last applied"
+            detail="the checkout ($short) is older than what update.sh last applied (${applied:0:7})" ;;
+        other)
+            UPDATE_CAUSE="the checkout is on another line than what update.sh last applied"
+            detail="the checkout ($short) is on another line than what update.sh last applied (${applied:0:7})" ;;
+        unknown)
+            UPDATE_CAUSE="the checkout could not be compared"
+            detail="could not compare the checkout with what update.sh last applied: $why" ;;
+    esac
+    if [ -n "$listed" ]; then
+        UPDATE_CAUSE="the last update did not finish"
+        detail="the last update did not finish (still to start again: $listed)${detail:+; $detail}"
+    fi
+    echo -e "  ${YELLOW}⚠${NC} ${detail^}"
     WARNINGS=$(( WARNINGS + 1 ))
+
+    case "$relation" in
+        newer|same)
+            cmd="bash scripts/update.sh --to $short"
+            if git -C "$REPO_DIR" symbolic-ref -q HEAD &>/dev/null; then
+                UPDATE_CMD=$cmd
+                echo "    fix: $cmd (applies what is checked out, pulls nothing newer)"
+            else
+                echo "    fix: update.sh refuses a detached HEAD: git switch -c <new-branch>, then $cmd"
+            fi ;;
+        older|other)
+            echo "    first decide which commit this host should run: an update would change what runs" ;;
+    esac
+}
+
+# What lib/docker-limit.sh says when a docker call ($1) gets no answer in time.
+docker_gave_up() {
+    echo -e "  ${RED}✗${NC} Docker does not answer (no reply to 'docker $1' within ${DOCKER_LIMIT}s): stopped here, nothing further was checked. See: systemctl status docker"
 }
 
 # A write of docker/.env that did not finish: the scripts that start stacks refuse, which
@@ -549,11 +616,8 @@ check_env_write
 
 # 1. Docker and basic infrastructure
 echo -e "${BLUE}Infrastructure:${NC}"
-# A hung Docker would hold each of the calls below for the whole limit: ask once.
-if ! docker_answers; then
-    echo -e "  ${RED}✗${NC} Docker does not answer (no reply to 'docker ps' within ${DOCKER_LIMIT}s): nothing else was checked. See: systemctl status docker"
-    exit 1
-fi
+# Ask once first: a hung Docker ends the run here (lib/docker-limit.sh).
+docker ps -q &>/dev/null || true
 check_command "Docker daemon" "docker info &>/dev/null"
 check_command "Docker compose" "docker compose version &>/dev/null"
 
@@ -878,8 +942,8 @@ check_backups
 echo ""
 echo -e "${BLUE}Summary:${NC}"
 total=$((HEALTHY + UNHEALTHY))
-if [ $UNHEALTHY -eq 0 ] && [ "$UPDATE_PENDING" -eq 1 ]; then
-    echo -e "  ${YELLOW}⚠ No failed checks, but the checkout is not all applied${NC} ($HEALTHY/$total running)"
+if [ $UNHEALTHY -eq 0 ] && [ -n "$UPDATE_CAUSE" ]; then
+    echo -e "  ${YELLOW}⚠ No failed checks, but $UPDATE_CAUSE${NC} ($HEALTHY/$total running)"
 elif [ $UNHEALTHY -eq 0 ]; then
     echo -e "  ${GREEN}✓ All services healthy${NC} ($HEALTHY/$total running)"
 elif [ $UNHEALTHY -le 3 ]; then
@@ -895,8 +959,8 @@ fi
 if [ -n "$FIRST_OWNER_OPEN" ]; then
     echo -e "  ${YELLOW}⚠${NC} Open to anyone who reaches it: $FIRST_OWNER_OPEN (see Owner Accounts & API Access above)"
 fi
-if [ "$UPDATE_PENDING" -eq 1 ]; then
-    echo -e "  ${YELLOW}⚠${NC} Not all of the checkout is applied: bash scripts/update.sh (see Deployment above)"
+if [ -n "$UPDATE_CAUSE" ]; then
+    echo -e "  ${YELLOW}⚠${NC} ${UPDATE_CAUSE^}: ${UPDATE_CMD:+$UPDATE_CMD, }see Deployment above"
 fi
 if [ "$ENV_WRITE_PENDING" -eq 1 ]; then
     echo -e "  ${YELLOW}⚠${NC} A write of docker/.env did not finish: stacks are not started (see Configuration above)"

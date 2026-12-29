@@ -87,8 +87,12 @@ STUBEOF
 #   STUB_UNHEALTHY="a b" running containers whose Docker healthcheck says unhealthy
 #   STUB_EXITED="a:0 b:1" stopped containers with their exit code
 #   STUB_HANG="ps info"  these docker subcommands never answer (all = every one)
-#   STUB_HANG_ON=name    `docker inspect` of this container never answers
+#   STUB_HANG_ON="a b"   `docker inspect` of these containers never answers
 #   STUB_PS_FAIL=1       `docker ps` fails at once (a stopped Docker)
+#   STUB_EXEC_RC=137     `docker exec` ends at once with this status
+#   STUB_SLEEP_ON=word   the call of this subcommand or container sleeps 3 s, after
+#                        creating STUB_SLEEP_MARK; STUB_CATCHES_INT=1: Ctrl-C then ends
+#                        it with a normal exit 130, as the docker CLI does
 #   STUB_DOCKER_LOG=file every docker call is appended here
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
@@ -96,7 +100,16 @@ echo "$*" >> "${STUB_DOCKER_LOG:-/dev/null}"
 for h in ${STUB_HANG:-}; do
   if [ "$h" = all ] || [ "$h" = "$1" ]; then exec sleep 300; fi
 done
-if [ "$1" = inspect ] && [ "${!#}" = "${STUB_HANG_ON:-}" ]; then exec sleep 300; fi
+if [ "$1" = inspect ]; then
+  for h in ${STUB_HANG_ON:-}; do [ "${!#}" != "$h" ] || exec sleep 300; done
+fi
+if [ -n "${STUB_SLEEP_ON:-}" ] && { [ "$1" = "$STUB_SLEEP_ON" ] || [ "${!#}" = "$STUB_SLEEP_ON" ]; }; then
+  [ -z "${STUB_CATCHES_INT:-}" ] || trap 'exit 130' INT
+  : > "$STUB_SLEEP_MARK"
+  sleep 3
+  : > "$STUB_SLEEP_MARK.done"   # not reached when Ctrl-C gets to this call
+fi
+[ "$1" != exec ] || [ -z "${STUB_EXEC_RC:-}" ] || exit "$STUB_EXEC_RC"
 case "$1" in
   ps) [ -z "${STUB_PS_FAIL:-}" ] || exit 1 ;;
   info) echo "Server Version: stub" ;;
@@ -864,26 +877,48 @@ done
 
 echo "a Docker that does not answer"
 # hung VAR=val...: as run_hc with a 1 s limit per docker call; the outer limit only
-# keeps a script without one from holding the tests
+# keeps a script without one from holding the tests. Through a pipe, so that a subshell
+# that outlives the script is waited for too.
 hung() {
     : > "$WORK/docker.log"
     env PATH="$STUB:$PATH" STUB_DOCKER_LOG="$WORK/docker.log" DISABLED_SERVICES= DOCKER_CALL_TIMEOUT=1 \
         UPDATE_STATE_FILE="$NO_RECORD" CADDYFILE="$NO_CADDYFILE" STUB_RUNNING="$HUIHUI_RUN" \
-        STUB_STATUS_JSON="$HUIHUI_JSON" "$@" timeout 60 bash "$SCRIPT" > "$WORK/out" 2>&1
-    rc=$?
+        STUB_STATUS_JSON="$HUIHUI_JSON" "$@" timeout 60 bash "$SCRIPT" 2>&1 | cat > "$WORK/out"
+    rc=${PIPESTATUS[0]}
 }
+# gave_up COMMAND: exit 1, said once, and nothing after it
+gave_up() {
+    [ "$rc" -eq 1 ] && said "✗.*Docker does not answer (no reply to 'docker $1' within 1s)" \
+        && [ "$(grep -c "does not answer" "$WORK/out")" = 1 ] && ! said "Summary:"
+}
+# last_call PATTERN: the call that hung was the last one made
+last_call() { grep -q -- "$1" <<<"$(tail -n 1 "$WORK/docker.log")"; }
 hung STUB_HANG=all
-check "hung: exit 1" test "$rc" -eq 1
-check "hung: says so" said "✗.*Docker does not answer (no reply to 'docker ps' within 1s)"
+check "hung: exit 1, says so" gave_up ps
 check "hung: Docker is asked once, not for every check" test "$(wc -l < "$WORK/docker.log")" = 1
 check "hung: the deployment lines came first" said "Deployment:"
+# a later call hangs: a direct one, one in $(...), one in $( $(...) ), one in <(...)
+hung STUB_HANG=compose
+check "a redirected call hangs later: still said" gave_up compose
+check "...no call after it" last_call "^compose version"
 hung STUB_HANG_ON=authentik-worker
-check "one call hangs later: ends, exit 1" test "$rc" -eq 1
-check "...that check fails" said "✗.*Authentik worker"
-check "...the run goes on to the summary" said "Summary:"
+check "a call in \$(...) hangs: gives up" gave_up inspect
+check "...no call after it" last_call "^inspect .*authentik-worker"
+hung STUB_HANG_ON=postgres
+check "a call nested in a lib's \$(...) hangs: gives up" gave_up inspect
+check "...no call after it" last_call "^inspect .*postgres"
 hung STUB_HANG=exec
-check "docker exec hangs (also in a lib): ends at the summary" \
-    bash -c '[ "$1" -eq 1 ] && grep -q "Summary:" "$2" && grep -q "✗.*PostgreSQL (pg_isready)" "$2"' _ "$rc" "$WORK/out"
+check "docker exec hangs: gives up" gave_up exec
+check "...no call after it" last_call "^exec "
+hung STUB_HANG_ON=n8n STUB_RUNNING="$HUIHUI_RUN"
+check "a call in a lib's <(...) hangs: gives up, said once" gave_up inspect
+check "...no call after it, the other apps are not asked" last_call "^inspect .*n8n"
+hung STUB_HANG_ON="n8n open-webui"
+check "the subshell that gave up does not wait again" gave_up inspect
+check "...it asks for no other app" bash -c '! grep -q "^inspect .*open-webui" "$0"' "$WORK/docker.log"
+hung STUB_EXEC_RC=137
+check "137 at once from the command in docker exec: not a hang" \
+    bash -c '[ "$1" -eq 1 ] && grep -q "Summary:" "$2" && ! grep -q "does not answer" "$2"' _ "$rc" "$WORK/out"
 hung STUB_PS_FAIL=1
 check "docker ps fails at once: not taken for a hang" \
     bash -c '[ "$1" -eq 0 ] && grep -q "Summary:" "$2" && ! grep -q "does not answer" "$2"' _ "$rc" "$WORK/out"
@@ -892,38 +927,110 @@ check "the limit can be set" test "$(limit 7)" = 7
 check "0 is not \"no limit\"" test "$(limit 0)" = 30
 check "a word is not a limit" test "$(limit soon)" = 30
 
+# Ctrl-C while a docker call runs, on a terminal of its own.
+echo "Ctrl-C while docker is busy"
+cat > "$WORK/ctrlc.py" <<'PYEOF'
+"""ctrlc.py MARK CMD...: run CMD on a new terminal, press Ctrl-C once MARK exists,
+print what it said and its exit status (negative: ended by that signal)."""
+import os, pty, select, signal, sys, time
+
+mark, cmd = sys.argv[1], sys.argv[2:]
+pid, fd = pty.fork()
+if pid == 0:
+    # a test suite in the background ignores SIGINT, and a child would keep that
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.execvp(cmd[0], cmd)
+out, sent, deadline = b"", False, time.monotonic() + 60
+while time.monotonic() < deadline:
+    if not sent and os.path.exists(mark):
+        time.sleep(0.3)
+        os.write(fd, b"\x03")
+        sent = True
+    if select.select([fd], [], [], 0.1)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        out += data
+else:
+    os.kill(pid, signal.SIGKILL)
+status = os.waitpid(pid, 0)[1]
+code = -os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+sys.stdout.write(out.decode(errors="replace"))
+print(f"\nsent={int(sent)} exit={code}")
+PYEOF
+# ctrl_c VAR=val...: the health check, with a docker call that sleeps for 3 s
+ctrl_c() {
+    rm -f "$WORK/sleeping" "$WORK/sleeping.done"
+    python3 "$WORK/ctrlc.py" "$WORK/sleeping" env PATH="$STUB:$PATH" DISABLED_SERVICES= DOCKER_CALL_TIMEOUT=20 \
+        UPDATE_STATE_FILE="$NO_RECORD" CADDYFILE="$NO_CADDYFILE" STUB_RUNNING="$HUIHUI_RUN" \
+        STUB_STATUS_JSON="$HUIHUI_JSON" STUB_SLEEP_MARK="$WORK/sleeping" "$@" bash "$SCRIPT" > "$WORK/out" 2>&1
+}
+# the call is cut off and the script ends there
+stopped() { said "sent=1 exit=\(130\|-2\)\b" && ! said "Summary:" && [ ! -e "$WORK/sleeping.done" ]; }
+for how in dies catches; do
+    catch=""
+    [ "$how" = dies ] || catch=1
+    ctrl_c STUB_SLEEP_ON=ps STUB_CATCHES_INT="$catch"
+    check "Ctrl-C in a plain docker call (docker $how): the check stops" stopped
+    ctrl_c STUB_SLEEP_ON=dcgm-exporter STUB_CATCHES_INT="$catch"
+    check "Ctrl-C in a call inside \$(...) (docker $how): the check stops" stopped
+done
+
 # The last update: scripts/.last-applied-commit and .running, as update.sh leaves
-# them, in a scratch git checkout.
+# them, in a scratch git checkout. scripts/tests/test-update-target.sh runs the advice.
 echo "an update that did not finish"
 U="$WORK/upd"
-mkdir -p "$U/scripts" "$U/docker" "$U/docs" "$U/changelog.d"
+mkdir -p "$U/scripts" "$U/docker"
 cp "$SCRIPT" "$U/scripts/"
 cp -R "$HERE/../lib" "$U/scripts/"
 g() {
-    env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+    env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
         git -C "$U" -c user.name=t -c user.email=t@test.invalid "$@"
 }
-commit() { g add -A -- . ':(exclude)scripts' && g commit -qm "$1" && g rev-parse HEAD; }
+# commit MESSAGE FILE...: change each file and commit; prints the commit
+commit() {
+    local message=$1 f
+    shift
+    for f in "$@"; do mkdir -p "$U/$(dirname "$f")"; echo "$message" > "$U/$f"; g add -f "$f"; done
+    g commit -qm "$message" && g rev-parse HEAD
+}
 g init -q
-echo a > "$U/docker/compose.webui.yml"
-C1=$(commit one)
-echo b > "$U/docker/compose.webui.yml"
-C2=$(commit two)
-echo doc > "$U/docs/x.md"; echo doc > "$U/README.md"; echo doc > "$U/changelog.d/x.fixed.md"
-C3=$(commit docs)
-check "the scratch checkout has its commits" test -n "$C1" -a -n "$C2" -a -n "$C3" -a "$C2" != "$C3"
+g symbolic-ref HEAD refs/heads/main
+C1=$(commit one docker/compose.webui.yml)
+C2=$(commit two docker/compose.webui.yml)
+# nothing for update.sh to do
+C3=$(commit no-op docs/x.md README.md changelog.d/x.md .github/w.yml scripts/tool.sh \
+    configs/authentik/a configs/kohya/a configs/axolotl/a ui/tests/a ui/tools/a loadout-manager/tests/a \
+    overseer/tests/a docker/mcp/tests/a docker/mcp/srv/tests/a configs/prometheus/tests/a)
+C4=$(commit unsorted some/new/file)
+g branch -q side "$C1" && g switch -q side
+S=$(commit other-line docker/compose.voice.yml)
+g switch -q main
+check "the scratch checkout has its commits" test -n "$C1" -a -n "$C2" -a -n "$C3" -a -n "$C4" -a -n "$S"
+# at COMMIT: the branch main there
+at() { g reset -q --hard "$1"; }
 RECORD="$U/scripts/.last-applied-commit"
 SCRIPT="$U/scripts/healthcheck.sh"
 # upd [VAR=val...]: the record in its default place
 upd() { healthy UPDATE_STATE_FILE= "$@"; }
-# told: the warning, a summary that does not read as all well, and the hint at the end
-told() {
-    said "⚠.*The last update did not finish" && said "fix: bash scripts/update.sh" \
-        && said "No failed checks, but the checkout is not all applied" && ! said "All services healthy" \
-        && grep -q "bash scripts/update.sh" <<<"$(tail -n 8 "$WORK/out")"
+short() { g rev-parse --short "$1"; }
+# warned CAUSE: the summary names that cause instead of "all healthy", also at its end
+warned() {
+    [ "$rc" -eq 0 ] && said "No failed checks, but $1" && ! said "All services healthy" \
+        && grep -qi "⚠.*$1: .*see Deployment above" <<<"$(tail -n 8 "$WORK/out")"
 }
-quiet() { said "All services healthy" && ! said "did not finish\|not all applied\|update.sh"; }
+quiet() { said "All services healthy" && ! said "did not finish\|could not\|update\.sh"; }
+# advised COMMIT: the command that applies it, there and at the end
+advised() {
+    said "fix: bash scripts/update.sh --to $(short "$1") (applies what is checked out, pulls nothing newer)" \
+        && grep -q "bash scripts/update.sh --to $(short "$1"), see Deployment" <<<"$(tail -n 8 "$WORK/out")"
+}
+no_command() { ! said "bash scripts/update\.sh\|update\.sh --to"; }
 
+at "$C3"
 upd
 check "no record: nothing said" quiet
 base=$(warnings)
@@ -935,19 +1042,40 @@ upd
 check "an abbreviated record of HEAD: nothing said" quiet
 echo "$C2" > "$RECORD"
 upd
-check "only docs since the record: nothing said" quiet
-echo "$C1" > "$RECORD"
+check "only changes update.sh does nothing for: nothing said" quiet
+at "$C2"; echo "$C3" > "$RECORD"
 upd
-check "record behind: exit 0" test "$rc" -eq 0
-check "record behind: says so, also at the end" told
-check "record behind: names both commits" said "checkout is at ${C3:0:7}, update.sh last applied ${C1:0:7}"
-check "record behind: one more warning" test "$(warnings)" = "$(( ${base:-0} + 1 ))"
+check "the same, HEAD behind the record: nothing said" quiet
+at "$C4"; echo "$C3" > "$RECORD"
+upd
+check "a path update.sh does not sort: when in doubt, warns" warned "the checkout is not all applied"
+
+at "$C3"; echo "$C1" > "$RECORD"
+upd
+check "HEAD ahead: the summary names it" warned "the checkout is not all applied"
+check "HEAD ahead: names both commits" \
+    said "checkout ($(short "$C3")) is ahead of what update.sh last applied (${C1:0:7})"
+check "HEAD ahead: advises --to HEAD" advised "$C3"
+check "HEAD ahead: no claim that an update did not finish" bash -c '! grep -qi "did not finish" "$0"' "$WORK/out"
+check "HEAD ahead: one more warning" test "$(warnings)" = "$(( ${base:-0} + 1 ))"
 upd STUB_DOWN_PORTS=3000
 check "with a failure too: still at the end" \
-    bash -c '[ "$1" -ne 0 ] && tail -n 8 "$2" | grep -q "bash scripts/update.sh"' _ "$rc" "$WORK/out"
-echo 0123456789012345678901234567890123456789 > "$RECORD"
+    bash -c '[ "$1" -ne 0 ] && tail -n 8 "$2" | grep -q "update.sh --to"' _ "$rc" "$WORK/out"
+
+at "$C1"; echo "$C3" > "$RECORD"
 upd
-check "a record naming an unknown commit: warns" told
+check "HEAD older: says so" warned "the checkout is older than what update.sh last applied"
+check "HEAD older: no update command" no_command
+check "HEAD older: says why there is none" said "first decide which commit this host should run"
+at "$S"; echo "$C2" > "$RECORD"
+upd
+check "HEAD on another line: says so" warned "the checkout is on another line than what update.sh last applied"
+check "HEAD on another line: no update command" no_command
+at "$C3"; echo 0123456789012345678901234567890123456789 > "$RECORD"
+upd
+check "a record naming an unknown commit: could not compare" warned "the checkout could not be compared"
+check "...says so" said "Could not compare the checkout.*the recorded commit cannot be compared"
+check "...no update command" no_command
 : > "$RECORD"
 upd
 check "an empty record: nothing said" quiet
@@ -958,39 +1086,91 @@ upd
 check "an empty .running: nothing said" quiet
 printf 'compose.webui.yml open-webui\ncompose.webui.yml searxng off\n' > "$RECORD.running"
 upd
-check "stacks still to start: warns, exit 0" test "$rc" -eq 0
-check "stacks still to start: says so" told
+check "stacks still to start: did not finish" warned "the last update did not finish"
 check "stacks still to start: names them" said "still to start again: open-webui, searxng"
+check "stacks still to start, HEAD at the record: advises --to HEAD" advised "$C3"
+at "$C1"
+upd
+check "stacks to start and HEAD older: did not finish" warned "the last update did not finish"
+check "...and says that it is older" said "did not finish (.*); the checkout ($(short "$C1")) is older"
+check "...no update command" no_command
+rm -f "$RECORD"; at "$C3"
+upd
+check "only .running, no record: advises --to HEAD" advised "$C3"
+echo "$C1" > "$RECORD"
 
+g switch -q --detach
+upd
+check "detached HEAD: update.sh refuses it, a branch comes first" \
+    said "fix: update.sh refuses a detached HEAD: git switch -c <new-branch>, then bash scripts/update.sh --to $(short "$C3")"
+check "detached HEAD: the end line gives no command to run at once" \
+    bash -c '! tail -n 8 "$0" | grep -q "update.sh --to"' "$WORK/out"
+g switch -q main
+
+rm -f "$RECORD.running"
 # update.sh holds $RECORD.running.lock while it runs
 : > "$RECORD.running.lock"
 upd
-check "a lock file nobody holds: warns" told
+check "a lock file nobody holds: warns" warned "the checkout is not all applied"
 exec 8>>"$RECORD.running.lock"
 flock -n 8
 upd
 check "an update running now: exit 0, no warning" \
-    bash -c '[ "$1" -eq 0 ] && grep -q "All services healthy" "$2" && ! grep -q "did not finish" "$2"' _ "$rc" "$WORK/out"
+    bash -c '[ "$1" -eq 0 ] && grep -q "All services healthy" "$2" && ! grep -q "not all applied" "$2"' _ "$rc" "$WORK/out"
 check "an update running now: says so" said "update.sh is running now"
 check "an update running now: not counted" test "$(warnings)" = "$base"
 exec 8>&-
-rm -f "$RECORD.running" "$RECORD.running.lock"
+rm -f "$RECORD.running.lock"
 
 # update.sh's own override of the record's place
 echo "$C1" > "$WORK/elsewhere-record"
+echo "$C3" > "$RECORD"
 upd UPDATE_STATE_FILE="$WORK/elsewhere-record"
-check "UPDATE_STATE_FILE: that record is read" told
+check "UPDATE_STATE_FILE: that record is read" warned "the checkout is not all applied"
 
-# without git there is nothing to compare with; .running still says it
-mv "$U/.git" "$WORK/upd-git"
 echo "$C1" > "$RECORD"
+# another user's checkout: git refuses it
+upd GIT_TEST_ASSUME_DIFFERENT_OWNER=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+check "git refuses the checkout: could not compare" warned "the checkout could not be compared"
+check "...says why" said "git cannot read this checkout, see: git -C $U status"
+check "...no update command" no_command
+mv "$U/.git" "$WORK/upd-git"
 upd
-check "no .git: the record is not compared" quiet
+check "no .git: could not compare" warned "the checkout could not be compared"
+check "...says why" said "there is no .git here"
 echo 'compose.webui.yml open-webui' > "$RECORD.running"
 upd
-check "no .git, .running: warns" told
-check "no .git, .running: no commit claimed" bash -c '! grep -q "last applied" "$0"' "$WORK/out"
+check "no .git, .running: did not finish" warned "the last update did not finish"
+check "no .git, .running: no update command" no_command
+rm -f "$RECORD" "$RECORD.running"
+upd
+check "no .git, no record: nothing said" quiet
 SCRIPT="$(cd "$HERE/.." && pwd)/healthcheck.sh"
+
+# The paths the health check passes over are ones update.sh does nothing for: every
+# tracked file under them goes through update.sh's own sorting of changed paths.
+ROOT="$(cd "$HERE/../.." && pwd)"
+excluded=()
+while read -r p; do excluded+=("$p"); done < <(
+    sed -n '/^UPDATE_NO_ACTION=(/,/)$/p' "$SCRIPT" | grep -o "':(exclude)[^']*'" | sed "s/^':(exclude)//; s/'\$//")
+passed_over=$(git -C "$ROOT" ls-files -- "${excluded[@]}")
+acted_on=$(CHANGED="$passed_over" bash -c '
+    overseer_configured() { true; }
+    add_compose() { echo "add_compose $1"; }
+    MOUNT_CHANGED=()
+    eval "$(sed -n "/^while IFS= read -r f; do\$/,/^done <<< \"\$CHANGED\"\$/p" "$0")"
+    # every flag that loop can set
+    for v in $(grep -o "[A-Z_]*_CHANGED=true" "$0" | cut -d= -f1 | sort -u); do
+        [ "${!v:-}" != true ] || echo "$v"
+    done
+    [ ${#MOUNT_CHANGED[@]} -eq 0 ] || echo "${MOUNT_CHANGED[@]}"' "$ROOT/scripts/update.sh" 2>&1)
+check "the passed-over list was read" test "${#excluded[@]}" -ge 10 -a "$(wc -l <<<"$passed_over")" -ge 50
+check "update.sh does nothing for any of them" test -z "$acted_on"
+[ -z "$acted_on" ] || echo "$acted_on" | sort | uniq -c
+# the same run does see a path that update.sh acts on
+check "...and the check can tell" test -n "$(CHANGED=ui/src/x bash -c '
+    eval "$(sed -n "/^while IFS= read -r f; do\$/,/^done <<< \"\$CHANGED\"\$/p" "$0")"
+    [ "${UI_CHANGED:-}" != true ] || echo yes' "$ROOT/scripts/update.sh")"
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

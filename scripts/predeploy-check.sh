@@ -38,8 +38,8 @@
 #
 # It says when Docker is older than 28, which mcp-fetch and mcp-browser need (#68).
 #
-# It asks Docker once first. When no answer comes within DOCKER_CALL_TIMEOUT seconds
-# (default 30), it says NOT-CHECKED and stops: nothing is compared.
+# It asks Docker once first. When a docker call gets no answer within
+# DOCKER_CALL_TIMEOUT seconds (default 30), it says NOT-CHECKED and stops there.
 #
 # Exit status: 0 if no vLLM container would be recreated, nothing is in MISMATCH
 # or NOT-CHECKED, no role a service logs in with is STALE, no write is unfinished
@@ -86,10 +86,11 @@ fi
 command -v docker >/dev/null || { echo "docker not found" >&2; exit 2; }
 # shellcheck source=lib/docker-limit.sh
 source "$REPO_ROOT/scripts/lib/docker-limit.sh"    # a time limit on every docker call
-if ! docker_answers; then
-    printf "NOT-CHECKED: Docker does not answer (no reply to 'docker ps' within %ss), so nothing was compared. See: systemctl status docker\n" "$DOCKER_LIMIT"
-    exit 1
-fi
+docker_gave_up() {   # $1: the docker command that got no answer
+    printf "\nNOT-CHECKED: Docker does not answer (no reply to 'docker %s' within %ss): stopped here, the rest was not checked. See: systemctl status docker\n" "$1" "$DOCKER_LIMIT"
+}
+# Ask once first: a hung Docker ends the run here.
+docker ps -q >/dev/null 2>&1 || true
 
 dc() { docker compose --env-file "$ENV_FILE" "$@"; }
 

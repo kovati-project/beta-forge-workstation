@@ -377,8 +377,15 @@ check "hung: exit 1"           '[ "$rc" = 1 ]'
 check "hung: NOT-CHECKED"      'grep -q "^NOT-CHECKED: Docker does not answer (no reply to .docker ps. within 1s)" <<<"$out"'
 check "hung: asked only once"  '[ "$(wc -l < "$TMP/docker.log")" = 1 ]'
 check "hung: no table, nothing claimed" '! grep -qE "^STATUS |unchanged|^Database role" <<<"$out"'
+check "hung: says it stopped"  'grep -q "stopped here, the rest was not checked" <<<"$out"'
 hung STUB_HANG=compose
-check "compose hangs later: ends, NOT-CHECKED, exit 1" '[ "$rc" = 1 ] && grep -q "^NOT-CHECKED: docker/compose.auth.yml does not render" <<<"$out"'
+check "compose hangs later: exit 1, names the time limit" '[ "$rc" = 1 ] && grep -q "^NOT-CHECKED: Docker does not answer (no reply to .docker compose. within 1s)" <<<"$out"'
+check "compose hangs later: not called a file that does not render" '! grep -q "does not render" <<<"$out"'
+check "compose hangs later: the later files are not waited for" '[ "$(grep -c "^compose " "$TMP/docker.log")" = 1 ]'
+# a call inside the lib loop that reads from <(first_owner_rows)
+hung STUB_HANG=inspect
+check "a later inspect hangs: exit 1, said once" '[ "$rc" = 1 ] && [ "$(grep -c "does not answer" <<<"$out")" = 1 ]'
+check "a later inspect hangs: one inspect, not one per check" '[ "$(grep -c "^inspect " "$TMP/docker.log")" = 1 ]'
 hung STUB_PS_FAIL=1
 check "docker ps fails at once: the report goes on" '[ "$rc" = 1 ] && grep -q "^NOT-CHECKED: cannot list containers" <<<"$out" && grep -q "^Owner accounts" <<<"$out"'
 mv "$TMP/docker.keep" "$TMP/bin/docker"
