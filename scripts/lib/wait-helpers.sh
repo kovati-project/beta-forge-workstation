@@ -63,6 +63,41 @@ wait_for_containers() {
     done
 }
 
+# wait_steady_containers <name>...: for containers that were just started. Docker lists
+# one that is restarting after a crash as running, so each also has to be not restarting
+# and keep one start time for 5 s (as wait_db_healthy in databases.sh). Looked at
+# together, 10 s at most for all of them. 1 when one does not; NOT_STEADY names those.
+# A container that stays up longer than that between two crashes still passes.
+wait_steady_containers() {
+    local waited=0 c state running restarting started
+    local -a pending=("$@") still
+    local -A seen=() since=()
+    NOT_STEADY=""
+    while (( ${#pending[@]} )); do
+        still=()
+        for c in "${pending[@]}"; do
+            # the format of wait_db_healthy; the health is not looked at here
+            state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.Running}} {{.State.Restarting}} {{.State.StartedAt}}' "$c" 2>/dev/null) || state=""
+            read -r _ running restarting started <<< "$state"
+            if [[ "$running" != true || "$restarting" != false ]]; then
+                seen[$c]=""
+            elif [[ "${seen[$c]:-}" != "$started" ]]; then
+                seen[$c]=$started
+                since[$c]=$waited
+            elif (( waited - since[$c] >= 5 )); then
+                continue
+            fi
+            still+=("$c")
+        done
+        pending=(${still[@]+"${still[@]}"})
+        (( ${#pending[@]} && waited < 10 )) || break
+        sleep 1
+        waited=$(( waited + 1 ))
+    done
+    NOT_STEADY="${pending[*]-}"
+    [[ -z "$NOT_STEADY" ]]
+}
+
 # wait_for_healthy <seconds> <container>: 0 once Docker reports the container's
 # healthcheck as healthy. 1 at once when it is unhealthy or has no healthcheck,
 # and 1 when it is still starting (or not there yet) after <seconds>. Prints

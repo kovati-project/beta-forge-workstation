@@ -1,6 +1,6 @@
 // Expose API utilities
 import { apiError, formatDetail } from './apiErrors.js';
-import { DOCKER_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
+import { NETWORK_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
 import { withSaveLimit } from './saveLimit.js';
 
 // GET /api/keys answers {keys: [...], count}. Resolves to that, or
@@ -77,7 +77,7 @@ export async function getNetworkRoutes() {
       const response = await fetch('/api/network', { signal });
       if (response.ok) return response.json();
       return { routes: [], routes_available: false, routes_reason: `GET /api/network: HTTP ${response.status}` };
-    }, DOCKER_READ_TIMEOUT_MS);
+    }, NETWORK_READ_TIMEOUT_MS);
   } catch (error) {
     console.error('Failed to fetch network routes:', error);
     return { routes: [], routes_available: false, routes_reason: error.message };

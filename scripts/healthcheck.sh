@@ -9,6 +9,11 @@
 # follows whichever loadout is active. If /status is unreachable that is its
 # own failure and only the always-on services are checked. If the loadout
 # manager enforces API keys, export LOADOUT_API_KEY so /status can be read.
+# Every service listed there has to run.
+#
+# It warns when not all of the checkout is applied (the records of update.sh).
+# A docker call that gets no answer in time ends the run with exit 1, so a hung
+# Docker does not hold the timer (lib/docker-limit.sh).
 #
 # HOST STEP (not done by this script or its PR): once this version is deployed,
 # enable the timer so it runs unattended:
@@ -24,7 +29,9 @@ Usage: bash scripts/healthcheck.sh [-h|--help]
 
 Checks the services, the Postgres app role passwords and the backups, and prints
 the deployed version and the GPU status. Changes nothing. Which GPU services are
-required follows the active loadout (:8800/status).
+required follows the active loadout (:8800/status): every service it lists has to
+run. Warns when the last update.sh did not finish, or the checkout is not what it
+last applied.
 
 Environment:
   LOADOUT_API_KEY    key for /status, when the Loadout Manager requires one
@@ -32,11 +39,13 @@ Environment:
                      run (default: the value in docker/.env)
   WORKSTATION_HOST   address in the printed Authentik link (default: the value
                      in docker/.env, else a built-in one)
+  DOCKER_CALL_TIMEOUT
+                     seconds Docker has to answer one call (default 30)
 
 DIFY_AT_BOOT=true in docker/.env makes Dify required.
 
-Exit status: 0 no failure (warnings do not fail), 1 at least one failure, 2 a
-bad argument.
+Exit status: 0 no failure (warnings do not fail), 1 at least one failure or
+Docker does not answer, 2 a bad argument.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -62,6 +71,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SER
 source "$(dirname "${BASH_SOURCE[0]}")/lib/db-roles.sh"  # DB role passwords (#475)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/first-owner.sh"  # unclaimed apps, open API (#579)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/boot-services.sh"  # DIFY_AT_BOOT, overseer_configured
+source "$(dirname "${BASH_SOURCE[0]}")/lib/docker-limit.sh"  # a time limit on every docker call
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 STAMP_FILE="$SCRIPT_DIR/.deployed-commit"
 
@@ -137,6 +147,8 @@ check_container() {
 # "if curl -sf URL; then check" reported a running-but-broken service as
 # "not running", so it could never fail.) One the host opted out of
 # (DISABLED_SERVICES) and that is not running says "disabled" instead.
+# A service the active loadout lists is not optional (check_listed). Caddy and
+# Langfuse, which a boot starts, warn when deployed and not running.
 check_optional() {
     local name=$1 container=$2
     shift 2
@@ -146,6 +158,28 @@ check_optional() {
         echo -e "  ${YELLOW}◇${NC} $name (disabled)"
     else
         echo -e "  ${YELLOW}◇${NC} $name (not running)"
+    fi
+}
+
+# check_listed NAME CONTAINER URL [ALLOWED_CODES]: required while the active loadout
+# lists the service (running_services, named like its container), else optional.
+check_listed() {
+    if in_running_services "$2"; then
+        check_service "$1" "${@:3}"
+    else
+        check_optional "$@"
+    fi
+}
+
+# check_batch NAME: a listed batch job (restart: no). Once training is done its
+# container has exited with code 0 while the loadout still lists it: a warning. Every
+# other way of not running is a failure, as for any listed service.
+check_batch() {
+    if [ "$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$1" 2>/dev/null)" = "exited 0" ]; then
+        echo -e "  ${YELLOW}⚠${NC} $1 (finished with exit code 0; the loadout still lists it)"
+        WARNINGS=$(( WARNINGS + 1 ))
+    else
+        check_container "$1" "$1"
     fi
 }
 
@@ -356,6 +390,116 @@ check_deploy_stamp() {
     fi
 }
 
+# update_running LOCK: another process holds update.sh's lock. Shared and released at
+# once; only asked when there is something to warn about.
+update_running() {
+    command -v flock &>/dev/null && [ -r "$1" ] || return 1
+    ( exec 9<"$1" && flock -n -s 9 ) 2>/dev/null
+    [ $? -eq 1 ]
+}
+
+# What update.sh has nothing to do for, as it sorts changed paths: files that are read
+# each time they are used, tests, tools and docs. Any other path counts.
+UPDATE_NO_ACTION=(':(exclude)docs' ':(exclude)changelog.d' ':(exclude).github' ':(exclude)*.md'
+    ':(exclude)scripts' ':(exclude)configs/authentik' ':(exclude)configs/kohya' ':(exclude)configs/axolotl'
+    ':(exclude)ui/tests' ':(exclude)ui/tools' ':(exclude)loadout-manager/tests' ':(exclude)overseer/tests'
+    ':(exclude)docker/mcp/tests' ':(exclude)docker/mcp/*/tests/*' ':(exclude)configs/prometheus/tests')
+
+# update_relation APPLIED HEAD: where HEAD stands to the commit update.sh last applied:
+# same (nothing to apply) | newer | older | other (another line) | unknown
+update_relation() {
+    local applied rc=0
+    applied=$(git -C "$REPO_DIR" rev-parse --verify --quiet "$1^{commit}" 2>/dev/null) \
+        || { echo unknown; return; }
+    git -C "$REPO_DIR" diff --quiet "$applied" "$2" -- . "${UPDATE_NO_ACTION[@]}" 2>/dev/null || rc=$?
+    case "$rc" in
+        0) echo same ;;
+        1) if git -C "$REPO_DIR" merge-base --is-ancestor "$applied" "$2" 2>/dev/null; then echo newer
+           elif git -C "$REPO_DIR" merge-base --is-ancestor "$2" "$applied" 2>/dev/null; then echo older
+           else echo other
+           fi ;;
+        *) echo unknown ;;
+    esac
+}
+
+# Is all of the checkout applied? update.sh records the commit it last applied in
+# .last-applied-commit and, while a stack is not finished, what ran in it in
+# .last-applied-commit.running. A run that succeeds records HEAD and removes the
+# second. Warnings only. Neither file (update.sh never ran here): nothing to say.
+# A command is given only where it cannot pull something newer or undo a rollback:
+# `update.sh --to HEAD` applies what is checked out, when HEAD is not behind the record.
+UPDATE_CAUSE=""   # the reason, for the summary
+UPDATE_CMD=""     # the command to run, when there is a safe one
+check_update_state() {
+    local state_file="${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit}"
+    local run_file="$state_file.running" applied="" listed="" head="" short="" why=""
+    local relation=same detail="" cmd=""
+    if [ -r "$state_file" ]; then
+        applied=$(head -n1 "$state_file" | tr -d '[:space:]')
+    fi
+    if [ -s "$run_file" ]; then
+        listed=$(awk 'NF > 1 { printf "%s%s", sep, $2; sep = ", " }' "$run_file" 2>/dev/null)
+        listed=${listed:-see ${run_file##*/}}
+    fi
+    [ -n "$applied$listed" ] || return 0
+
+    if ! command -v git &>/dev/null; then why="git is not installed"
+    elif [ ! -e "$REPO_DIR/.git" ]; then why="there is no .git here"
+    elif ! head=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null); then
+        why="git cannot read this checkout, see: git -C $REPO_DIR status"
+    elif [ -n "$applied" ]; then
+        relation=$(update_relation "$applied" "$head")
+        [ "$relation" != unknown ] || why="the recorded commit cannot be compared with HEAD"
+    fi
+    [ -z "$why" ] || relation=unknown
+    [ "$relation" != same ] || [ -n "$listed" ] || return 0
+
+    if update_running "$run_file.lock"; then
+        echo -e "  ${YELLOW}◇${NC} update.sh is running now: results may be transient"
+        return 0
+    fi
+
+    [ -z "$head" ] || short=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null)
+    case "$relation" in
+        newer)
+            UPDATE_CAUSE="the checkout is not all applied"
+            detail="the checkout ($short) is ahead of what update.sh last applied (${applied:0:7})" ;;
+        older)
+            UPDATE_CAUSE="the checkout is older than what update.sh last applied"
+            detail="the checkout ($short) is older than what update.sh last applied (${applied:0:7})" ;;
+        other)
+            UPDATE_CAUSE="the checkout is on another line than what update.sh last applied"
+            detail="the checkout ($short) is on another line than what update.sh last applied (${applied:0:7})" ;;
+        unknown)
+            UPDATE_CAUSE="the checkout could not be compared"
+            detail="could not compare the checkout with what update.sh last applied: $why" ;;
+    esac
+    if [ -n "$listed" ]; then
+        UPDATE_CAUSE="the last update did not finish"
+        detail="the last update did not finish (still to start again: $listed)${detail:+; $detail}"
+    fi
+    echo -e "  ${YELLOW}⚠${NC} ${detail^}"
+    WARNINGS=$(( WARNINGS + 1 ))
+
+    case "$relation" in
+        newer|same)
+            cmd="bash scripts/update.sh --to $short"
+            if git -C "$REPO_DIR" symbolic-ref -q HEAD &>/dev/null; then
+                UPDATE_CMD=$cmd
+                echo "    fix: $cmd (applies what is checked out, pulls nothing newer)"
+            else
+                echo "    fix: update.sh refuses a detached HEAD: git switch -c <new-branch>, then $cmd"
+            fi ;;
+        older|other)
+            echo "    first decide which commit this host should run: an update would change what runs" ;;
+    esac
+}
+
+# What lib/docker-limit.sh says when a docker call ($1) gets no answer in time.
+docker_gave_up() {
+    echo -e "  ${RED}✗${NC} Docker does not answer (no reply to 'docker $1' within ${DOCKER_LIMIT}s): stopped here, nothing further was checked. See: systemctl status docker"
+}
+
 # A write of docker/.env that did not finish: the scripts that start stacks refuse, which
 # is why services can be down (after a reboot, say). Read-only, a warning: nothing is
 # removed or restored here.
@@ -466,11 +610,14 @@ echo ""
 # 0. Deployment stamp — is the code on this host the code in the repo?
 # Warnings only: a stale or unstamped deployment does not fail the health check.
 check_deploy_stamp
+check_update_state
 echo ""
 check_env_write
 
 # 1. Docker and basic infrastructure
 echo -e "${BLUE}Infrastructure:${NC}"
+# Ask once first: a hung Docker ends the run here (lib/docker-limit.sh).
+docker ps -q &>/dev/null || true
 check_command "Docker daemon" "docker info &>/dev/null"
 check_command "Docker compose" "docker compose version &>/dev/null"
 
@@ -510,8 +657,16 @@ check_command "Authentik PostgreSQL (pg_isready)" "docker exec authentik-postgre
 check_container "Authentik Redis" authentik-redis
 # Caddy (HTTPS gateway, phase 13; optional): /.health answers without auth. -k: the
 # certificate comes from Caddy's internal CA, which this host need not trust (#291).
+# Deployed means what it means to start-all.sh, which then starts it at boot: the
+# Caddyfile of phase 13 is there and CADDY_ENABLED is not false.
+CADDYFILE="${CADDYFILE:-/data/caddy/Caddyfile}"
 if container_running caddy; then
     check_command "Caddy (https://localhost/.health)" "curl -skf --max-time 5 -o /dev/null https://localhost:443/.health"
+elif service_disabled caddy || REPO_ROOT="$REPO_DIR" caddy_disabled; then
+    echo -e "  ${YELLOW}◇${NC} Caddy (disabled)"
+elif [ -f "$CADDYFILE" ]; then
+    echo -e "  ${YELLOW}⚠${NC} Caddy (not running, but $CADDYFILE is deployed: the https:// addresses are down. Start: docker compose -f docker/compose.caddy.yml up -d)"
+    WARNINGS=$(( WARNINGS + 1 ))
 else
     echo -e "  ${YELLOW}◇${NC} Caddy (not running)"
 fi
@@ -595,6 +750,11 @@ if [ "$LOADOUT_STATUS_OK" -eq 1 ]; then
                 else
                     check_service "$svc (:$port)" "http://localhost:$port/health" "200"
                 fi ;;
+            # checked in their own sections below
+            comfyui|rembg|kohya|whisper|label-studio|jupyterlab) ;;
+            axolotl) check_batch "$svc" ;;
+            # the rest of compose.training.yml and compose.studio.yml, and anything new
+            *) check_container "$svc" "$svc" ;;
         esac
     done
 fi
@@ -609,11 +769,7 @@ if in_running_services comfyui; then
 fi
 # rembg: required when the active loadout lists it (image-studio). Otherwise
 # optional: deploy-phase04.sh starts it too, and a loadout switch stops it.
-if in_running_services rembg; then
-    check_service "rembg" "http://localhost:8190/api" "200"
-else
-    check_optional "rembg" rembg "http://localhost:8190/api" "200"
-fi
+check_listed "rembg" rembg "http://localhost:8190/api" "200"
 check_service "Open WebUI" "http://localhost:3000" "200"
 check_service "SearXNG" "http://localhost:8080" "200"
 
@@ -630,9 +786,9 @@ else
     check_optional "Kohya" kohya "http://localhost:7860" "200"
 fi
 # Unauthenticated / redirects to the login page (302)
-check_optional "Label Studio" label-studio "http://localhost:8081" "200|302"
+check_listed "Label Studio" label-studio "http://localhost:8081" "200|302"
 # base_url=/jupyter (compose.training.yml): / is a 404; the login page is a 200
-check_optional "JupyterLab" jupyterlab "http://localhost:8888/jupyter/login" "200|302"
+check_listed "JupyterLab" jupyterlab "http://localhost:8888/jupyter/login" "200|302"
 
 # 8. Agentic services
 echo ""
@@ -678,14 +834,22 @@ fi
 # 9. Voice services
 echo ""
 echo -e "${BLUE}Voice Services:${NC}"
-check_optional "Whisper (Speech-to-Text)" whisper "http://localhost:9099/health" "200"
+check_listed "Whisper (Speech-to-Text)" whisper "http://localhost:9099/health" "200"
 # Port 5000 is piper-openai, the OpenAI TTS adapter in front of Piper (no /api/synthesize)
 check_optional "Piper (Text-to-Speech)" piper-openai "http://localhost:5000/health" "200"
 
 # 10. Observability
 echo ""
 echo -e "${BLUE}Observability:${NC}"
-check_optional "Langfuse" langfuse "http://localhost:3002" "200|307"
+# In the storage stack, which start-all.sh starts: where that stack's Postgres is
+# there, a Langfuse that does not run is worth a warning.
+if ! container_running langfuse && ! service_disabled langfuse \
+        && docker inspect -f '{{.State.Status}}' postgres &>/dev/null; then
+    echo -e "  ${YELLOW}⚠${NC} Langfuse (not running, but the storage stack is deployed. Start: docker compose -f docker/compose.storage.yml up -d --no-deps langfuse)"
+    WARNINGS=$(( WARNINGS + 1 ))
+else
+    check_optional "Langfuse" langfuse "http://localhost:3002" "200|307"
+fi
 
 # Unclaimed apps and the open API
 echo ""
@@ -778,7 +942,9 @@ check_backups
 echo ""
 echo -e "${BLUE}Summary:${NC}"
 total=$((HEALTHY + UNHEALTHY))
-if [ $UNHEALTHY -eq 0 ]; then
+if [ $UNHEALTHY -eq 0 ] && [ -n "$UPDATE_CAUSE" ]; then
+    echo -e "  ${YELLOW}⚠ No failed checks, but $UPDATE_CAUSE${NC} ($HEALTHY/$total running)"
+elif [ $UNHEALTHY -eq 0 ]; then
     echo -e "  ${GREEN}✓ All services healthy${NC} ($HEALTHY/$total running)"
 elif [ $UNHEALTHY -le 3 ]; then
     echo -e "  ${YELLOW}⚠ Minor issues detected${NC} ($HEALTHY/$total healthy, $UNHEALTHY failed)"
@@ -792,6 +958,9 @@ fi
 # repeated here: `systemctl status` shows only the end of the timer's output
 if [ -n "$FIRST_OWNER_OPEN" ]; then
     echo -e "  ${YELLOW}⚠${NC} Open to anyone who reaches it: $FIRST_OWNER_OPEN (see Owner Accounts & API Access above)"
+fi
+if [ -n "$UPDATE_CAUSE" ]; then
+    echo -e "  ${YELLOW}⚠${NC} ${UPDATE_CAUSE^}: ${UPDATE_CMD:+$UPDATE_CMD, }see Deployment above"
 fi
 if [ "$ENV_WRITE_PENDING" -eq 1 ]; then
     echo -e "  ${YELLOW}⚠${NC} A write of docker/.env did not finish: stacks are not started (see Configuration above)"

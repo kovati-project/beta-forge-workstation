@@ -16,7 +16,7 @@ import { getNetworkRoutes } from '../../src/utils/exposeAPI';
 import { LocalModelsSection } from '../../src/components/models/LocalModelsSection';
 import { downloadServiceLogs } from '../../src/utils/logDownload';
 import { getBackupJob, runBackup } from '../../src/utils/backupRun';
-import { DOCKER_READ_TIMEOUT_MS, READ_TIMEOUT_MS, SCAN_TIMEOUT_MS } from '../../src/utils/readLimit';
+import { DOCKER_READ_TIMEOUT_MS, NETWORK_READ_TIMEOUT_MS, READ_TIMEOUT_MS, SCAN_TIMEOUT_MS } from '../../src/utils/readLimit';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -65,8 +65,9 @@ const DOCKER = {
   logs: [() => operationsAPI.getLogs('caddy')],
   images: [() => settingsAPI.getStackImages(), 'error'],
   'log viewer': [() => monitorAPI.getInitialLogs('caddy'), 'error'],
-  'Caddy routes': [() => getNetworkRoutes(), 'routes_reason'],
 };
+// Docker, Caddy and `wg` one after the other.
+const NETWORK = { 'Caddy routes': [() => getNetworkRoutes(), 'routes_reason'] };
 // Whole directories, buckets or pages of traces are read.
 const SCANS = {
   'vLLM models': [300, [() => resourcesAPI.getVllmLocalModels()]],
@@ -87,7 +88,8 @@ const outcome = ([read, field]) => read().then((v) => (field ? v[field] : 'answe
 const LIMITED = [
   ...Object.entries(READS).map(([name, read]) => [name, 30, [read]]),
   ...Object.entries(TOLD).map(([name, read]) => [name, 30, read]),
-  ...Object.entries(DOCKER).map(([name, read]) => [name, 90, read]),
+  ...Object.entries(DOCKER).map(([name, read]) => [name, 35, read]),
+  ...Object.entries(NETWORK).map(([name, read]) => [name, 45, read]),
   ...Object.entries(SCANS).map(([name, [seconds, read]]) => [name, seconds, read]),
 ];
 
@@ -182,7 +184,7 @@ describe('a server that never answers', () => {
     ['/admin', /Loading admin data/],
     ['/operations', /Loading operations data/],
     ['/setup', /Checking setup status/],
-    ['/expose', /Loading routes/],
+    ['/expose', /Loading routes/, NETWORK_READ_TIMEOUT_MS],
     ['/monitor/overview', /Loading history/],
     ['/monitor/alerts', /Loading alert channels/],
     ['/monitor/traces', /Loading traces/],
@@ -200,7 +202,7 @@ describe('a server that never answers', () => {
     await advance(limit + 1000);
     expect(pageText(container)).not.toMatch(loading);
     expect(pageText(container)).toMatch(limit === SCAN_TIMEOUT_MS
-      ? /no answer within 300 seconds/ : /no answer within (30|90) seconds/);
+      ? /no answer within 300 seconds/ : /no answer within (30|35|45) seconds/);
   });
 });
 
@@ -247,13 +249,13 @@ it('the logs on a service card say that there was no answer', async () => {
   const toggle = container.querySelector('.service-card [aria-expanded="false"]');
   await act(async () => { fireEvent.click(toggle); });
   await advance(DOCKER_READ_TIMEOUT_MS + 1000);
-  expect(pageText(container)).toMatch(/Failed to load logs: no answer within 90 seconds/);
+  expect(pageText(container)).toMatch(/Failed to load logs: no answer within 35 seconds/);
 });
 
 describe('Operations', () => {
-  it('shows what the API says about a Docker that hangs, which takes it 60 seconds', async () => {
+  it('shows what the API says about a Docker that hangs, which takes it up to 22 seconds', async () => {
     fakePollTimers();
-    const late = (value) => async () => { await new Promise((r) => { setTimeout(r, 60000); }); return value; };
+    const late = (value) => async () => { await new Promise((r) => { setTimeout(r, 22000); }); return value; };
     const { container } = await renderPage('/operations', {
       wait: false,
       overrides: {
@@ -262,7 +264,7 @@ describe('Operations', () => {
       },
     });
     await waitFor(() => expect(pageText(container)).toMatch(/Loading operations data/), { timeout: 5000 });
-    await advance(61000);
+    await advance(23000);
     expect(pageText(container)).toMatch(/Docker daemon unavailable: timed out/);
     expect(pageText(container)).toMatch(/1d 0h/);
   });

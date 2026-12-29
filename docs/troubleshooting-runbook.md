@@ -113,7 +113,8 @@ sudo chown 1000:1000 /data/authentik/custom-templates
 docker logs --tail 50 loadout-manager
 
 # Look for:
-# - "Docker client not available" / "Docker unavailable" → no access to the Docker socket
+# - "Docker unavailable" → no access to the Docker socket, or the daemon does not answer
+#   (the API runs all the same, and tries Docker again on a later request)
 # - Compose refuses to create it while docker/.env is missing (scripts/init-secrets.sh)
 
 # Fix: the container runs as root and gets the socket from compose.loadout.yml
@@ -190,7 +191,9 @@ files once the services are healthy.
 docker exec -i postgres psql -U admin -d postgres -v ON_ERROR_STOP=1 < docker/postgres-roles.bak-<time>-postgres-<suffix>.sql
 ```
 
-**"has no role langfuse":** the volume was initialised without `init.sql`. Create the role and its
+**"has no role langfuse"**, or Phase 9 warns that PostgreSQL lacks the role or database of an app:
+the volume was initialised without `init.sql`, for example because its first start was cut short.
+PostgreSQL never runs that file again, and no script repairs this. Create the role and its
 database in `docker exec -it postgres psql -U admin -d postgres` (the same for `n8n` / `dify`), then
 run the sync again to give the role its password:
 
@@ -202,6 +205,19 @@ GRANT CREATE ON DATABASE langfuse TO langfuse;
 
 To replace the passwords themselves (not just re-align them), use
 [rotate-postgres-passwords.md](runbooks/rotate-postgres-passwords.md).
+
+**A first start that did not finish.** If the volume was made but is still empty (after a busy port,
+for example), run `bash scripts/deploy-phase09.sh` again: it does the first start over. If it cannot
+look into the volume, it says so and leaves `init.sql` closed. It also leaves it closed when the
+volume holds files but no `PG_VERSION`, or an empty one: PostgreSQL cannot start from that, and no
+script repairs or deletes it. It can be a half-made database, or a real one that lost the file in a
+power fault, so do not remove it on that sign alone. Only for a new install, where the volume never
+held your data: check its date with `docker volume inspect -f '{{.CreatedAt}}'
+ai-storage_postgres-data`, then run
+`docker compose --env-file docker/.env -f docker/compose.storage.yml rm -sf postgres`,
+`docker volume rm ai-storage_postgres-data` (this deletes the database) and
+`bash scripts/deploy-phase09.sh`. If it held data, keep the volume and restore from a backup
+([restore-new-machine.md](runbooks/restore-new-machine.md)).
 
 ### An App Has No Owner, or the API Needs No Key
 

@@ -145,7 +145,12 @@ case "$1" in
     fi ;;
   inspect)
     # the health probe of lib/databases.sh: the databases and redis are healthy
-    case "$*" in *State.Restarting*) echo "healthy true false t0"; exit 0 ;; esac
+    # running: only what STUB_PS lists, when it lists anything
+    case "$*" in *State.Restarting*)
+      running=true
+      [[ -z "${STUB_PS:-}" || " $STUB_PS " == *" ${!#} "* ]] || running=false
+      echo "healthy $running false t0"; exit 0 ;;
+    esac
     case "$*" in *config-hash*) [ -z "${STUB_DRIFT:-}" ] || { echo old; exit 0; } ;; esac
     # STUB_ORPHANS="name:project:running ..." (running = true|false)
     name="" fmt=""
@@ -985,6 +990,8 @@ check "generated unit: same lines as the template, filled in" bash -c 'diff <(gr
 check "healthcheck timer is enabled"                         grep -qx 'enable --now ai-workstation-healthcheck.timer' "$WORK/systemctl.log"
 check "healthcheck timer is enabled after daemon-reload"     bash -c 'grep -n . "$0" | grep -E ":(daemon-reload|enable --now ai-workstation-healthcheck.timer)$" | cut -d: -f2- | tr "\n" "," | grep -q "^daemon-reload,enable --now ai-workstation-healthcheck.timer,$"' "$WORK/systemctl.log"
 check "healthcheck service has no [Install] (the timer starts it)" bash -c '! grep -q "^\[Install\]" "$0"' "$WORK/systemd/ai-workstation-healthcheck.service"
+# a oneshot has no start limit of its own: a hung run would stop every later one
+check "healthcheck service: a time limit on its run"         bash -c 'sed -n "/^\[Service\]/,\$p" "$0" | grep -qx "TimeoutStartSec=900"' "$WORK/systemd/ai-workstation-healthcheck.service"
 check "the backup time shown is the installed timer's (not a fixed one)" bash -c 'grep -q "Backup will run daily at the installed time shown above" "$0" && ! grep -q "2 AM" "$0"' "$WORK/out"
 rm -f "$WORK/systemd"/*; : > "$WORK/systemctl.log"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$REPO/scripts/install-backup-timer.sh"

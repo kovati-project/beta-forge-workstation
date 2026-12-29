@@ -47,6 +47,16 @@ def test_another_write_error_is_not_called_a_full_disk(client, monkeypatch, url,
     assert (r.status_code, r.json()) == (500, {"detail": {"message": message}})
 
 
+@pytest.mark.parametrize("code, why", [
+    (errno.ENOSPC, ". The disk is full; free some space and try again"),
+    (errno.EDQUOT, ". The disk is full; free some space and try again"),
+    (errno.EIO, "; see the loadout-manager log")], ids=["full", "over quota", "another error"])
+def test_a_setting_that_cannot_be_saved_says_why(api, monkeypatch, code, why):
+    _fails(monkeypatch, code)
+    r = api.client.patch("/api/config/WANDB_API_KEY", json={"value": "x" * 40})
+    assert (r.status_code, r.json()) == (500, {"detail": {"message": f"Failed to update docker/.env{why}"}})
+
+
 # ── setup wizard: a message that already says what was not done gets the advice ──
 
 def _setup_fails(api, monkeypatch, code, where):

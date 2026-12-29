@@ -70,6 +70,10 @@ OVERDUE_AFTER_SECONDS = 26 * 3600
 # whose lock nobody holds, that has written nothing for this long has died; a younger
 # one may still be running.
 RUN_TIMEOUT_SECONDS = 6 * 3600
+# How long a started run may stay silent before its first line. A backup may take
+# hours, but backup.sh prints its heading at once, and `docker run` prints something
+# too when it has to pull the image or fails: silence means that Docker hangs.
+FIRST_LINE_TIMEOUT_SECONDS = 120
 # A run cannot end in the future: one whose end time is later than now was written while
 # the clock was ahead (a wrong RTC at boot before NTP stepped it back, a hand-set date),
 # or on a file system whose times come from another machine's clock. Taken as the newest
@@ -460,6 +464,16 @@ _job: Optional[Job] = None           # the last backup started from the API
 _job_task: Optional["asyncio.Task"] = None
 
 
+async def _remove_unstarted_helper() -> bool:
+    """Remove a helper that Docker created but never started (it hung in between).
+    Without -f, `docker rm` refuses a running container, so a backup is never ended."""
+    rc, out = await secrets_api._run(["docker", "rm", HELPER_NAME], timeout=30)
+    if rc != 0:
+        logger.info("Backup: the helper container was not removed (exit %s): %s",
+                    rc, secrets_api.log_tail(out))
+    return rc == 0
+
+
 async def _execute(job: Job, repo: str) -> None:
     """Run backup.sh in the helper container (jobs.launch ends the job on errors)."""
     job.add("Running scripts/backup.sh in a helper container...")
@@ -468,15 +482,30 @@ async def _execute(job: Job, repo: str) -> None:
         *_helper_command(repo), env_gate=False,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     name_in_use = False
+    silence = asyncio.timeout(FIRST_LINE_TIMEOUT_SECONDS)
     try:
-        # output_lines: a line over 64 KiB is cut, not the end of the job
-        async for line in secrets_api.output_lines(proc.stdout):
-            text = ANSI.sub("", line.decode(errors="replace")).rstrip()
-            if text:
-                name_in_use = name_in_use or (HELPER_NAME in text and "already in use" in text)
-                # the script's tools can name credentials in their errors (#480)
-                job.add(secrets_api.redact_log(text))
-        rc = await proc.wait()
+        async with silence:
+            # output_lines: a line over 64 KiB is cut, not the end of the job
+            async for line in secrets_api.output_lines(proc.stdout):
+                silence.reschedule(None)        # it runs: from here on it may take its time
+                text = ANSI.sub("", line.decode(errors="replace")).rstrip()
+                if text:
+                    name_in_use = name_in_use or (HELPER_NAME in text and "already in use" in text)
+                    # the script's tools can name credentials in their errors (#480)
+                    job.add(secrets_api.redact_log(text))
+            rc = await proc.wait()
+    except TimeoutError:
+        await secrets_api.stop_process(proc)
+        if not silence.expired():
+            raise
+        logger.error("Backup: no output from `docker run` within %s s; Docker may hang",
+                     FIRST_LINE_TIMEOUT_SECONDS)
+        # What Docker was asked for cannot be taken back while it does not answer.
+        job.finish("fail", f"✗ Docker did not start the backup within {FIRST_LINE_TIMEOUT_SECONDS} "
+                           "seconds. Check on the host whether it answers (docker ps). When it "
+                           "does again, this backup may still start by itself: look at the list "
+                           "of backups before you run another")
+        return
     except BaseException:
         # The CLI and what it started here; the backup itself runs in the helper
         # container and goes on (see _helper_command).
@@ -485,6 +514,9 @@ async def _execute(job: Job, repo: str) -> None:
     job.rc = rc
     if rc == 0:
         job.finish("success", "✓ Backup complete")
+    elif name_in_use and await _remove_unstarted_helper():
+        job.finish("fail", f"✗ The {HELPER_NAME} container of an earlier attempt, which was not "
+                           "running, was in the way. It has been removed: run the backup again")
     elif name_in_use:
         # A helper left over from before an API restart: that run is still going.
         job.finish("fail", f"✗ A backup started earlier is still running in the "
