@@ -91,6 +91,25 @@ def test_patch_alert_routing_missing_config_does_not_name_the_path(am, monkeypat
     assert am.fake.calls == []
 
 
+@pytest.mark.parametrize("method, body, which", [
+    ("GET", None, "Alertmanager config"), ("PATCH", {"route": GOOD_ROUTE}, "current Alertmanager config")])
+def test_alert_routing_without_permission_is_not_called_missing(am, monkeypatch, caplog, method, body, which):
+    import builtins
+    path, real = str(am.operations.ALERTMANAGER_CONFIG), builtins.open
+
+    def denied(file, *a, **kw):
+        if str(file) == path:
+            raise PermissionError(13, "Permission denied", path)
+        return real(file, *a, **kw)
+    monkeypatch.setattr(builtins, "open", denied)
+    monkeypatch.setattr(am.operations.os.path, "exists", lambda p: False)    # as for a folder one may not enter
+    with caplog.at_level(logging.ERROR, logger="api.operations"):
+        r = am.client.request(method, "/api/operations/alert-routing", json=body)
+    assert r.status_code == 500, r.text
+    assert r.json()["detail"]["message"] == (
+        f"Failed to read the {which}: no permission to read the file or its folder; see the loadout-manager log")
+
+
 def test_reload_rejection_text_is_logged_not_returned(am, caplog):
     am.fake.status = 400
     am.fake.body = f"failed to reload config: parsing YAML file /etc/{SECRET}/alertmanager.yml: bad"
