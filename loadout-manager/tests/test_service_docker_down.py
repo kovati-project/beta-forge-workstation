@@ -150,3 +150,41 @@ def test_an_api_error_on_stop_is_still_a_500_of_its_own(svc, caplog, monkeypatch
     assert r.status_code == 500
     assert r.json()["detail"]["message"] == "Docker could not stop minio; see the loadout-manager log"
     assert "7c1e" not in r.text
+
+
+# ── Docker goes away for the look 2 s after the start ────────────────────────
+
+def _reload_fails_after_the_start(box, monkeypatch, error):
+    """The reload before the start answers; the one after it raises ``error``."""
+    def reload():
+        if box.started:
+            raise error
+    monkeypatch.setattr(box, "reload", reload)
+
+
+@pytest.mark.parametrize("error", [_refused, _sdk_error], ids=["connection-refused", "docker-exception"])
+def test_a_check_after_the_start_docker_does_not_answer_is_503(svc, caplog, monkeypatch, error):
+    box = FakeContainer("minio", "exited")
+    svc.install(box)
+    _reload_fails_after_the_start(box, monkeypatch, error())
+
+    with caplog.at_level(logging.WARNING, logger="api.services"):
+        r = svc.api.client.post("/api/services/minio/start")
+
+    _is_docker_down(svc, r, caplog)
+    assert box.started == 1, "the start was made; only the look after it failed"
+
+
+def test_an_api_error_on_the_check_after_the_start_is_still_its_500(svc, caplog, monkeypatch):
+    """The daemon answered, with an error: not 'Docker cannot be queried'."""
+    box = FakeContainer("minio", "exited")
+    svc.install(box)
+    error = docker.errors.APIError("500 Server Error")
+    error.explanation = f"cannot inspect: {SOCKET}"
+    _reload_fails_after_the_start(box, monkeypatch, error)
+
+    r = svc.api.client.post("/api/services/minio/start")
+
+    assert r.status_code == 500
+    assert r.json()["detail"]["message"] == "Docker could not start minio; see the loadout-manager log"
+    assert "7c1e" not in r.text

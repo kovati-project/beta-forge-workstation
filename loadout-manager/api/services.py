@@ -765,9 +765,11 @@ async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
 async def _check_started(name: str, container, restarts_before: int) -> None:
     """500 with the end of the log when the container has exited, or crashed and
     is being restarted, shortly after a start. ``restarts_before``: the
-    RestartCount the start left it with, 0 when it really started the container."""
+    RestartCount the start left it with, 0 when it really started the container.
+    503 as for GET /services when Docker cannot be reached for the look; an
+    APIError is raised as it is."""
     await asyncio.sleep(2)
-    await asyncio.to_thread(container.reload)
+    await _docker_call(f"Starting {name}", container.reload)
     # A restart policy hides a crash from "exited": it shows as "restarting", or
     # as "running" again with a higher RestartCount.
     crashed = container.status == "restarting" or (
@@ -895,8 +897,11 @@ async def _start(name: str, report: Optional[progress.Report] = None) -> Dict:
             created = await asyncio.to_thread(_sdk_find, docker_name)
             if created is not None:
                 await _check_started(name, created, restarts_before=0)
-        except HTTPException:
-            raise
+        except HTTPException as e:
+            # 503: Docker went away for the check (logged); compose did start it
+            if e.status_code != 503:
+                raise
+            logger.warning("Cannot check %s after its start: Docker unavailable", name)
         except Exception:      # compose did start it: not a failed start
             logger.warning("Cannot check %s after its start", name, exc_info=True)
     return {"status": "starting", "service": name}
