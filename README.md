@@ -333,7 +333,11 @@ Its certificates and local CA are in `/data/caddy`, archived as `caddy`. Jupyter
 `models` never include it.
 No mode archives `/data/documents`, `/data/outputs` (generated images), `/data/audio`,
 `/data/unsloth`, `/data/openhands/workspace` or `/data/openhands/overseer`: `all` and `volumes`
-list each one that holds files as `SKIPPED`. Copy them yourself if you need them.
+list each one that holds files as `SKIPPED`. Copy them yourself if you need them. The same goes
+for models that cannot be downloaded again (merged, converted or trained here): `all` and
+`models` list `/data/models/comfyui` (`all` and `configs` archive its LoRAs) and
+`/data/models/invokeai`, and `all` also `/data/models/vllm` (`bash scripts/backup.sh models`
+archives it).
 
 Every run is also copied to the MinIO bucket `local/backups`. If the `mc` alias in the container is
 gone (recreating MinIO drops it), the backup saves it again from the container's own keys. Where the
