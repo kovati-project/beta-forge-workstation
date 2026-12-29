@@ -217,24 +217,28 @@ A dropped SSH session, Ctrl-C or an error. In a new shell, run the first block o
   `Another update.sh is running`: wait for it. `Already up to date`: the first run finished,
   so do the checks.
 - **Steps 5 to 7:** run the step again.
-- **Step 8:** read `curl -s localhost:8800/status` first and wait while `switching` is `true`.
-  The profile is the same before and after the switch, so it does not show whether the switch
-  ran. Look at `docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'vllm|whisper'` instead:
-  - every port shown is `127.0.0.1:`: it ran. Go on with the checks and the wait block.
-  - one shows `0.0.0.0`: it did not run. Do step 8 again, from the copy-out on.
-  - nothing is listed: see "`last_error` is set and nothing runs" in step 8.
-
-  If the Loadout Manager, Docker or the machine restarted during the switch, do not go by
-  `/status`: it can show the old profile, another one or none, with `last_error` null, whatever
-  runs. Send a Stop, wait for it, and do the switch of step 8 again:
+- **Step 8:** did the Loadout Manager, Docker or the machine restart during the switch, or can
+  you not tell? Then do not go by `/status` or by the ports: `/status` can show the old profile
+  or none, with `last_error` null, whatever runs. First list and copy out as in step 8 (a Stop
+  removes the same containers as the switch). Then send a Stop and wait for it:
 
   ```bash
   api -X POST http://localhost:8800/stop; echo
   until curl -s http://localhost:8800/status | grep -q '"switching":false'; do sleep 5; done
-  docker ps --format '{{.Names}}' | grep -E '^(vllm-|whisper$)'      # nothing
+  docker ps -a --format '{{.Names}}' | grep -E '^(vllm-|whisper$)'      # nothing
   ```
 
-  **STOP** unless the first line has `"status":"stopping"` and the last one shows nothing.
+  **STOP** unless the first line has `"status":"stopping"` and the last one shows nothing. (No
+  connection: the Loadout Manager is still starting. Run the block again after a minute.) Then
+  run the switch block of step 8, and go on from there.
+
+  If nothing restarted, read `curl -s localhost:8800/status` first and wait while `switching` is
+  `true`. The profile is the same before and after the switch, so it does not show whether the
+  switch ran. Look at `docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'vllm|whisper'`
+  instead:
+  - every port shown is `127.0.0.1:`: it ran. Go on with the checks and the wait block.
+  - one shows `0.0.0.0`: it did not run. Do step 8 again, from the copy-out on.
+  - nothing is listed: see "`last_error` is set and nothing runs" in step 8.
 - **No way forward:** [Rollback](#rollback) works at any point after step 2.
 
 ### 1. Record the old state `[SECRETS]`
