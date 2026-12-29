@@ -3,7 +3,7 @@ import { getLocalModels, registerLocalModel } from '../../utils/resourcesAPI';
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
 import { distinctWarnings } from '../../utils/models';
-import { WarningLine, WarningNotes } from './ModelWarnings';
+import { SkippedEntries, WarningLine, WarningNotes } from './ModelWarnings';
 import { errorNotice } from '../../utils/apiErrors';
 import { useDialogs } from '../../hooks/useDialogs';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
@@ -127,6 +127,7 @@ export function LocalModelsSection({ refreshKey, onScan }) {
       <LiveStatus className="warning-banner">{warning?.said}</LiveStatus>
       {/* Not twice: Register's answer above may be saying the same. */}
       <WarningNotes warnings={warnings} shown={warning?.text} />
+      <SkippedEntries skipped={data?.skipped} />
 
       <table className="models-table">
         <thead>

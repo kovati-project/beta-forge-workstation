@@ -507,6 +507,7 @@ export const vllmLocal = () => ({
   incomplete: [],
   incomplete_downloads: [],
   not_ready: [],
+  skipped: [],
 });
 
 export const localModels = () => ({
@@ -516,6 +517,7 @@ export const localModels = () => ({
     { name: 'run-6-final', path: '/data/checkpoints/run-6/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: 'run-6-final', warning: NOT_MOUNTED },
     { name: 'run-7-final', path: '/data/checkpoints/run-7/final', root: '/data/checkpoints', format: 'hf', size_gb: 3.1, registerable: true, registered_as: null, warning: NOT_MOUNTED },
   ],
+  skipped: [],
 });
 
 export const hfSearch = (q) => ({
