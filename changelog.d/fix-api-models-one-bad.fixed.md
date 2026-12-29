@@ -9,4 +9,6 @@
   instead of "Not found".
 - Models: a download for which Hugging Face lists no files (an empty answer)
   now fails with a message saying so, and leaves no empty folder. It used to
-  end as done at 100 % with nothing downloaded.
+  end as done at 100 % with nothing downloaded. A failed download now removes
+  only a folder it made itself that holds nothing else: a folder that was
+  there before, or one with other files in it, is kept.
