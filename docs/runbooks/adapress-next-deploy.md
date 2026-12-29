@@ -155,10 +155,12 @@ Each line says what changes on this page if
 
 ## C. The window
 
-Let running OpenHands tasks and n8n executions finish. Keep one shell for steps 1 to 8,
+Let running OpenHands tasks and n8n executions finish, and also any model download, image
+update or secret rotation: step 4 restarts the Loadout Manager, which cuts these off, and the
+one in `5ab203c` cannot tell the script that they run. Keep one shell for steps 1 to 8,
 and a second SSH session open. Do not use the Loadout Manager between steps 2 and 4: the
 old one would work with the new files. For the same reason, no scheduled loadout switch may
-be due then.
+be due from step 2 until the models answer in step 8; the checks below show the schedule.
 
 ```bash
 cd /home/kasemo/share/src/beta-workstation
@@ -168,6 +170,23 @@ export NBK=/data/backups/pre-deploy-$(date +%Y%m%d)
 api() { printf 'header = "Authorization: Bearer %s"\n' \
   "$(grep '^LOADOUT_API_KEY=' docker/.env | tail -1 | cut -d= -f2-)" | curl -sS -K - "$@"; }
 ```
+
+Before step 1, look at the schedule and at downloads:
+
+```bash
+api http://localhost:8800/schedule; echo                             # "schedule":[] means none
+api http://localhost:8800/api/models/vllm/download/status; echo      # not "running" or "cancelling"
+```
+
+**STOP** if a download runs, or if an entry is due during the window. Its times are in the
+`timezone` of the answer. Move the window, or remove the entry with
+`api -X DELETE http://localhost:8800/schedule/ENTRY_ID` and add it again afterwards. Two kinds of
+entry no longer work after the update (Unreleased notes, #18 and `image-studio`):
+
+- one for `dual-stack`, which is gone: remove it, or it fails each time and raises
+  `ScheduledSwitchFailed`;
+- one that switches directly between `image-studio` and `inference-pair-a` or
+  `training-unsloth`: schedule `idle` at least a minute before it.
 
 ### If a step stops half-way
 
@@ -347,19 +366,24 @@ the default `32768` out is the whole window. If your override sets limits that a
 `OPENHANDS_LLM_BASE_URL` unset.
 
 Build ahead and preview. The builds show a Node or download problem now, instead of in the
-middle of step 4:
+middle of step 4. Authentik's image is the same build under a new name (`beryju/authentik`),
+so it has to be fetched. MinIO is built from source, which takes long if the build cache was
+pruned:
 
 ```bash
 bash scripts/deploy-ui.sh --build-only                  # ends with "Deploy complete"
 docker compose -f docker/compose.loadout.yml build loadout-manager
 docker compose -f docker/compose.agentic.yml --profile code-exec build \
   mcp-filesystem mcp-fetch mcp-browser mcp-code-exec mcp-relay mcp-egress
+docker compose -f docker/compose.storage.yml build minio
+docker compose -f docker/compose.auth.yml pull authentik authentik-worker
 bash scripts/predeploy-check.sh
 ```
 
-**STOP** if a build fails. The check exits 1 here, because it also lists the vLLM
-containers as `RECREATE`: `update.sh` leaves those alone, step 8 does them. Expect the other
-`RECREATE` lines to be:
+**STOP** if a build or the pull fails. If it is the pull, look for an `AUTHENTIK_TAG` in
+`docker/.env`: the new name has no release after 2025.6. The check exits 1 here, because it
+also lists the vLLM containers as `RECREATE`: `update.sh` leaves those alone, step 8 does
+them. Expect the other `RECREATE` lines to be:
 
 - services from [What restarts](#what-restarts) and their one-shot containers
   (`minio-init-permissions` among them);
