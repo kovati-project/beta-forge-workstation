@@ -785,10 +785,11 @@ backup_volume() {
 note_not_archived() {
     local dir="$DATA_ROOT/$1" found
     local text=${3:-"is not part of the backup; copy it yourself if you need it"}
-    local except="$dir/${4:-}"
+    local except="./${4:-}"
     [ -d "$dir" ] || return 0
-    # without a <subdir>, "$dir/" is a path that find never prints
-    if found=$(find -H "$dir" -path "$except" -prune -o ! -type d -print -quit 2>/dev/null) \
+    # From inside the folder: -path takes a pattern, and $dir may hold [ or \.
+    # Without a <subdir>, "./" is a path that find never prints.
+    if found=$(cd -- "$dir" >/dev/null 2>&1 && find . -path "$except" -prune -o ! -type d -print -quit 2>/dev/null) \
         && [ -z "$found" ]; then
         return 0
     fi
@@ -1194,7 +1195,7 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "models" ]; then
             "is not part of mode 'all'; 'bash scripts/backup.sh models' archives it"
     fi
     note_not_archived "models/comfyui" "comfyui-models" \
-        "is not part of the backup, except its loras folder; copy the models that cannot be downloaded again" "loras"
+        "is not part of the backup, except its loras folder (in modes 'all' and 'configs'); copy the models that cannot be downloaded again" "loras"
     note_not_archived "models/invokeai" "invokeai-models" \
         "is not part of the backup; copy the models that cannot be downloaded again"
     echo ""

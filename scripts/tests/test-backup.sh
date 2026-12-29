@@ -988,7 +988,7 @@ ln -s mine "$DATA/models/vllm/current"
 sleep 1; stamp
 BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
 check "manifest line for ComfyUI names the exception" \
-    grep -q "^SKIPPED comfyui-models: $DATA/models/comfyui is not part of the backup, except its loras folder" "$RUN/MANIFEST.txt"
+    grep -q "^SKIPPED comfyui-models: $DATA/models/comfyui is not part of the backup, except its loras folder (in modes 'all' and 'configs')" "$RUN/MANIFEST.txt"
 check "manifest line for InvokeAI" grep -q "^SKIPPED invokeai-models: $DATA/models/invokeai is not part" "$RUN/MANIFEST.txt"
 check "manifest line for vLLM names the mode" grep -q "^SKIPPED vllm-models: .*backup.sh models" "$RUN/MANIFEST.txt"
 check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
@@ -998,6 +998,16 @@ check "mode models: exits 0" [ "$RC" -eq 0 ]
 check "mode models archives vLLM" [ -f "$RUN/vllm-models.tar.gz" ]
 check "mode models still lists ComfyUI, and not vLLM" \
     bash -c 'grep -q "^SKIPPED comfyui-models:" "$1" && ! grep -q "^SKIPPED vllm-models:" "$1"' _ "$RUN/MANIFEST.txt"
+new_env
+DATA="$DATA/a[1]"
+mkdir -p "$DATA/models/comfyui/loras" "$DATA/models/vllm" "$DATA/models/invokeai"
+echo x > "$DATA/models/comfyui/loras/mine.safetensors"
+echo x > "$DATA/models/vllm/mine.safetensors"
+echo x > "$DATA/models/invokeai/mine.safetensors"
+stamp
+STUB_VOLUMES="" run_backup models
+check "a data path with [ ]: InvokeAI is listed" grep -q "^SKIPPED invokeai-models:" "$RUN/MANIFEST.txt"
+check "a data path with [ ]: only LoRAs, no line" bash -c '! grep -q "^SKIPPED comfyui-models:" "$1"' _ "$RUN/MANIFEST.txt"
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "backup.sh: a folder that cannot be read is listed too, not a failure"
