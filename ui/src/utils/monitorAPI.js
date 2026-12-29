@@ -1,5 +1,7 @@
 // Monitor API utilities
-import { errorDetail, unavailableFrom } from './apiErrors.js';
+import {
+  NO_FOLLOW, SIGNED_OUT, errorDetail, failureText, isSignedOut, readFailure, unavailableFrom,
+} from './apiErrors.js';
 import { DOCKER_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
 
 // A request given up on says so ("no answer within 30 seconds"); any other failure to
@@ -8,14 +10,16 @@ const timeoutOr = (error, text) => (error?.name === 'TimeoutError' ? error.messa
 
 // `signal` in the polled helpers below is the poll's (utils/poll.js). An AbortError
 // is the poller going away, not a failure to log; a timeout is one.
+// A failed read is {failed: <text to show>} (failureText).
 export async function getGPUMetrics({ signal } = {}) {
+  const unreachable = 'Could not reach /api/metrics/gpu';
   try {
-    const response = await fetch('/api/metrics/gpu', { signal });
-    if (response.ok) return await response.json();
-    return {};
+    const response = await fetch('/api/metrics/gpu', { ...NO_FOLLOW, signal });
+    if (response.ok && !isSignedOut(response)) return await response.json();
+    return { failed: await failureText(response, unreachable) };
   } catch (error) {
     if (error?.name !== 'AbortError') console.error('Failed to fetch GPU metrics:', error);
-    return {};
+    return { failed: await failureText(error, unreachable) };
   }
 }
 
@@ -32,17 +36,24 @@ export async function getSystemMetrics() {
 
 // {available: true, containers: [...]}, or {available: false, reason} when the
 // request failed or the API could not query Prometheus (503, #289). A container's cpu_percent,
-// restarts and oom_killed are null when their source did not answer.
+// restarts and oom_killed are null when their source did not answer. An expired
+// sign-in is SIGNED_OUT, and no answer (also Caddy's empty 502/504) is "Could not
+// reach" (failureText).
 export async function getContainerMetrics({ signal } = {}) {
+  const unreachable = 'Could not reach /api/metrics/containers';
   try {
-    const response = await fetch('/api/metrics/containers', { signal });
-    if (response.ok) return await response.json();
+    const response = await fetch('/api/metrics/containers', { ...NO_FOLLOW, signal });
+    const signedOut = isSignedOut(response);
+    if (response.ok && !signedOut) return await response.json();
+    if (signedOut) return { available: false, reason: SIGNED_OUT };
     const down = await unavailableFrom(response);
     if (down) return down;
-    return { available: false, reason: await errorDetail(response, `Container metrics request failed (HTTP ${response.status})`) };
+    const failure = await readFailure(response);
+    if (failure.kind === 'unanswered') return { available: false, reason: unreachable };
+    return { available: false, reason: failure.reason || `Container metrics request failed (HTTP ${response.status})` };
   } catch (error) {
     if (error?.name !== 'AbortError') console.error('Failed to fetch container metrics:', error);
-    const reason = error?.name === 'TimeoutError' ? error.message : 'Could not reach /api/metrics/containers';
+    const reason = error?.name === 'TimeoutError' ? error.message : unreachable;
     return { available: false, reason };
   }
 }

@@ -707,7 +707,8 @@ describe('the backend going away', () => {
     fakePollTimers();
     const state = { down: false };
     const { container, api } = await renderPage('/', {
-      overrides: { 'GET /status': until(state, '/status') },
+      // no answer at all (an answer with an error is "Backend error: ...")
+      overrides: { 'GET /status': until(state, '/status', () => { throw new TypeError('Failed to fetch'); }) },
     });
     state.down = true;
     await later(api, 30000);

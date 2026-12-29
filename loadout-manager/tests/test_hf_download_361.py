@@ -6,8 +6,10 @@ bytes come from an ``httpx.MockTransport``.
 """
 
 import asyncio
+import errno
 import hashlib
 import json
+import os
 import shutil
 import sys
 import threading
@@ -713,15 +715,20 @@ def test_a_second_download_is_refused_while_one_is_cancelling(dl):
     assert r.status_code == 409
 
 
-def test_failed_download_reports_a_message_without_host_paths(dl, monkeypatch):
-    def full_disk(*a, **kw):
-        raise OSError(28, "No space left on device", str(dl.vllm / "qwen3" / "x"))
-    monkeypatch.setattr(hf_download, "fetch_file", full_disk)
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT, errno.EIO],
+                         ids=["full", "over quota", "another error"])
+def test_failed_download_reports_a_message_without_host_paths(dl, monkeypatch, code):
+    from api.errors import DISK_FULL_ADVICE
+
+    def fail(*a, **kw):
+        raise OSError(code, os.strerror(code), str(dl.vllm / "qwen3" / "x"))
+    monkeypatch.setattr(hf_download, "fetch_file", fail)
     _start(dl)()
     s = _status(dl)
-    assert s["status"] == "error"
-    assert "OSError" in s["error"] and str(dl.vllm) not in s["error"]
+    why = "; see the loadout-manager log" if code == errno.EIO else f". {DISK_FULL_ADVICE}"
+    assert (s["status"], s["error"]) == ("error", f"Could not write the model files (OSError){why}")
     assert str(dl.vllm) not in dl.activity.activity_log[0]["detail"]
+    assert dl.activity.activity_log[0]["detail"].endswith(s["error"])
 
 
 def test_cancel_is_admin_only(dl):

@@ -31,6 +31,12 @@ loadout-manager. loadout-manager records it, then forwards it to the enabled
 channels (`loadout-manager/api/notify.py`), so there is one notification per
 Alertmanager notification, never instead of the in-app history.
 
+When loadout-manager cannot save a notification to the alert history (a full
+disk, say), it answers 503, and Alertmanager sends the notification again until
+it is saved or Alertmanager gives up. The alert is still shown in the history
+until a restart, and the enabled channels get it on the first try, not again
+for each retry. A retry does not add a second record.
+
 Forwarding lives in loadout-manager, not in `alertmanager.yml`, because
 Alertmanager cannot read environment variables, and templating its config at
 container start would conflict with `PATCH /api/operations/alert-routing`

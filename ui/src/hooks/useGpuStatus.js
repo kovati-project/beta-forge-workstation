@@ -1,24 +1,27 @@
 import { useEffect, useRef } from 'react';
 import { useApp } from '../context/useApp';
-import { errorDetail } from '../utils/apiErrors';
+import { NO_FOLLOW, failureLine, isSignedOut, readFailure } from '../utils/apiErrors';
 import { usePoll } from './usePoll';
 
 export const STATUS_POLL_MS = 3000;
 export const STATUS_POLL_SWITCHING_MS = 1000;
+const UNREACHABLE = 'Backend unreachable';
 
 // Polls /status: every 1 s while a switch is in progress, 3 s otherwise. One
 // request at a time (the next is scheduled when the last one ends), so a slow
 // /status never stacks requests and an old answer cannot land after a newer
 // one and flip `switching` back (#287). Paused while the tab is hidden.
+// A failure is recorded with what the sidebar shows for it (utils/apiErrors.js
+// readFailure, failureLine): no answer, signed out, or the server's reason.
 export function useGpuStatus() {
   const { state, setGpuStatus, setStatusError, setSystemMode } = useApp();
   const switching = state.switching;
 
   const refresh = usePoll(async ({ active, signal }) => {
     try {
-      const response = await fetch('/status', { signal });
+      const response = await fetch('/status', { ...NO_FOLLOW, signal });
       if (!active()) return;
-      if (response.ok) {
+      if (response.ok && !isSignedOut(response)) {
         const data = await response.json();
         if (!active()) return;
         setGpuStatus(data);
@@ -28,13 +31,16 @@ export function useGpuStatus() {
           setSystemMode(data.system_mode);
         }
       } else {
-        const detail = await errorDetail(response, `GET /status answered HTTP ${response.status}`);
-        if (active()) setStatusError(detail);
+        const failure = await readFailure(response);
+        const detail = failure.reason || (response.type === 'opaqueredirect'
+          ? 'GET /status was redirected to the sign-in page'
+          : `GET /status answered HTTP ${response.status}`);
+        if (active()) setStatusError(detail, failureLine(failure, UNREACHABLE, 'Backend error: '));
       }
     } catch (error) {
       if (!active()) return;
       console.error('Failed to fetch GPU status:', error);
-      setStatusError(error.message || 'GET /status failed');
+      setStatusError(error.message || 'GET /status failed', UNREACHABLE);
     }
   }, switching ? STATUS_POLL_SWITCHING_MS : STATUS_POLL_MS);
 
