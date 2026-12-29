@@ -101,6 +101,15 @@ export function ActiveLoadoutBanner() {
     );
   }
 
+  // gpuTelemetry is null until the first /status answer: a loadout may well be running.
+  if (!state.activeProfile && !state.gpuTelemetry) {
+    return (
+      <div className="loadout-banner loadout-banner-empty">
+        <div className="loadout-empty-text">Loading the active loadout…</div>
+      </div>
+    );
+  }
+
   if (!state.activeProfile) {
     return (
       <div className="loadout-banner loadout-banner-empty">
