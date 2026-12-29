@@ -54,11 +54,14 @@ const endpoint = (c) => (c.provider === 'bedrock' ? (c.region ? `bedrock-runtime
 
 const publicConfig = (name, c, bad = []) => {
   const { api_key: key, ...rest } = c;
+  for (const f of bad) rest[f] = defaults(c.provider)[f];      // shown as its default, as the API does
   return { name, ...rest, api_key_set: !!key && sendable(key), api_key_unusable: !sendable(key), hosted: isHosted(c.provider, c.base_url), endpoint: endpoint(c), problems: bad.map(problem) };
 };
 
 // The bad settings of `name` that a save or Test of `body` leaves bad.
 const stillBad = (st, name, body, cfg) => (st.bad[name] ?? []).filter((f) => !(f in body) && f in cfg);
+const ENDPOINT_FIELDS = ['base_url', 'region', 'auth'];
+const badEndpoint = (st, name) => (st.bad[name] ?? []).some((f) => ENDPOINT_FIELDS.includes(f));
 
 function self(c) {
   if (isHosted(c.provider, c.base_url)) return { service: null, reason: `${c.provider} is a hosted provider, not a managed service` };
@@ -84,7 +87,8 @@ export function state(s, name) {
 const endpointId = (c) => (c.provider === 'bedrock' ? ['bedrock', c.region, c.auth] : [c.provider, c.base_url]).join('|');
 
 // Same rules as api/assistant.py _merge, trimmed to what the UI can get wrong.
-function merge(base, update) {
+// `badEndpoint`: a setting the stored key is bound to is invalid, so no update keeps the key.
+function merge(base, update, badEndpoint = false) {
   const provider = update.provider ?? base.provider;
   if (!FIELDS[provider]) return { error: 'provider must be one of openai, anthropic, bedrock' };
   const c = provider === base.provider ? { ...base } : { ...defaults(provider), runs_on: base.runs_on, timeout_s: base.timeout_s };
@@ -101,7 +105,7 @@ function merge(base, update) {
     if (!REGION.test(c.region || '')) return { error: 'region must be an AWS region name such as us-east-1 or eu-central-1' };
     if (c.auth === 'aws') c.api_key = '';
   }
-  if (endpointId(c) !== endpointId(base) && (update.api_key ?? null) === null) c.api_key = '';
+  if ((badEndpoint || endpointId(c) !== endpointId(base)) && (update.api_key ?? null) === null) c.api_key = '';
   // A key that cannot be sent stays until it is replaced or cleared.
   if (!sendable(base.api_key) && (update.api_key ?? null) === null) c.api_key = base.api_key;
   return { cfg: c };
@@ -122,7 +126,7 @@ export function create(s, body) {
 export function update(s, name, body) {
   const st = store(s);
   if (!st.configs[name]) return fail(404, `No saved config named '${name}'`);
-  const { cfg, error } = merge(st.configs[name], body || {});
+  const { cfg, error } = merge(st.configs[name], body || {}, badEndpoint(st, name));
   if (error) return fail(422, error);
   st.configs[name] = cfg;
   st.bad[name] = stillBad(st, name, body || {}, cfg);
@@ -169,7 +173,7 @@ export function test(s, name, body) {
   const st = store(s);
   const n = name || st.active;
   if (!st.configs[n]) return fail(404, `No saved config named '${n}'`);
-  const { cfg, error } = merge(st.configs[n], body || {});
+  const { cfg, error } = merge(st.configs[n], body || {}, badEndpoint(st, n));
   if (error) return fail(422, error);
   if (stillBad(st, n, body || {}, cfg).length) {
     return { ok: false, provider: cfg.provider, endpoint: endpoint(cfg), base_url: cfg.base_url ?? null, error: NOT_USABLE };

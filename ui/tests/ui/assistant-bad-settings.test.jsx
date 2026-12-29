@@ -73,4 +73,48 @@ describe('Assistant: a saved setting with a wrong type', () => {
     const [body] = view.api.callsTo('/api/assistant/configs/default', 'PUT').map((c) => c.body);
     expect(body).not.toHaveProperty('timeout_s');
   });
+
+  describe('of a setting the stored key belongs to', () => {
+    const AGAIN = /the stored key is not kept: saving removes it, and Test does not use it\. Enter the key again/;
+
+    it('says the key has to be entered again, and does not offer to keep it', async () => {
+      const view = await openConfig({ claude: ['base_url'] }, 'claude');
+      expect(pageText(view.container)).toMatch(/While Base URL is invalid/);
+      expect(pageText(view.container)).toMatch(AGAIN);
+      expect(pageText(view.container)).not.toMatch(/leave empty to keep/);
+      expect(within(view.container).queryByLabelText('Clear the stored key')).toBeNull();
+    });
+
+    it('a save of the untouched form removes the stored key', async () => {
+      const view = await openConfig({ claude: ['base_url'] }, 'claude');
+      await click(view.api, editor(view).getByRole('button', { name: 'Save' }));
+      const [body] = view.api.callsTo('/api/assistant/configs/claude', 'PUT').map((c) => c.body);
+      expect(body).not.toHaveProperty('api_key');
+      const saved = view.api.callsTo('/api/assistant/configs/claude', 'PUT').length;
+      expect(saved).toBe(1);
+      expect(pageText(view.container)).not.toMatch(AGAIN);
+      expect(pageText(view.container)).not.toMatch(/leave empty to keep/);
+    });
+
+    it('a save with a key entered keeps that key', async () => {
+      const view = await openConfig({ claude: ['base_url'] }, 'claude');
+      await change(view.api, field(view, 'API key'), 'sk-ant-new');
+      await click(view.api, editor(view).getByRole('button', { name: 'Save' }));
+      const [body] = view.api.callsTo('/api/assistant/configs/claude', 'PUT').map((c) => c.body);
+      expect(body.api_key).toBe('sk-ant-new');
+      expect(pageText(view.container)).toMatch(/API key \(set — leave empty to keep\)/);
+    });
+
+    it('tells a Bedrock config with an invalid authentication how to keep a key', async () => {
+      const view = await openConfig({ bedrock: ['auth'] }, 'bedrock');
+      expect(field(view, 'Authentication').value).toBe('aws');
+      expect(pageText(view.container)).toMatch(/While Authentication is invalid/);
+      expect(pageText(view.container)).toMatch(/choose it under Authentication first/);
+    });
+
+    it('says nothing about a key for another setting', async () => {
+      const view = await openConfig({ claude: ['timeout_s'] }, 'claude');
+      expect(pageText(view.container)).not.toMatch(AGAIN);
+    });
+  });
 });

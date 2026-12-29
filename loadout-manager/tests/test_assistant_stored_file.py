@@ -188,3 +188,125 @@ def test_a_config_with_a_bad_setting_sends_nothing(lm, sent):
     r = lm.client.post("/api/assistant/test", json={"base_url": GOOD_URL})
     assert r.json()["ok"] is True, r.text
     assert sent and "authorization" not in sent[0].headers
+
+
+# ── a stored key while a setting it is bound to is invalid ───────────────────
+#
+# What is shown in place of an invalid base_url, region or auth is a default,
+# not the stored value: no update keeps the stored key unless it sends one.
+
+NEW_KEY = "sk-fake-new"
+
+
+def _provider_cfg(provider):
+    return _openai(provider=provider, base_url=7)
+
+
+def _default_url(lm, provider):
+    return lm.main.assistant_api.default_config(provider)["base_url"]
+
+
+def _key_headers(request):
+    return [request.headers.get("authorization", ""), request.headers.get("x-api-key", "")]
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_save_of_the_shown_default_url_does_not_keep_the_stored_key(lm, provider):
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": _provider_cfg(provider)}})
+    shown = lm.client.get("/api/assistant/config").json()
+    assert shown["base_url"] == _default_url(lm, provider) and shown["api_key_set"] is True
+    r = lm.client.put("/api/assistant/config", json={"base_url": shown["base_url"], "model": "m"})
+    assert r.status_code == 200, r.text
+    assert r.json()["api_key_set"] is False and r.json()["problems"] == []
+    assert _stored(lm)["api_key"] == ""
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_save_with_a_key_in_the_request_keeps_that_key(lm, provider):
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": _provider_cfg(provider)}})
+    r = lm.client.put("/api/assistant/config",
+                      json={"base_url": _default_url(lm, provider), "api_key": NEW_KEY})
+    assert r.status_code == 200, r.text
+    assert r.json()["api_key_set"] is True
+    assert _stored(lm)["api_key"] == NEW_KEY
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_save_of_another_setting_does_not_keep_the_stored_key(lm, provider):
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": _provider_cfg(provider)}})
+    r = lm.client.put("/api/assistant/config", json={"model": "x"})
+    assert r.status_code == 200, r.text
+    assert _stored(lm)["api_key"] == "" and _stored(lm)["base_url"] == 7
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_key_saved_before_the_repair_does_not_survive_it_unless_sent_again(lm, provider):
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": _provider_cfg(provider)}})
+    assert lm.client.put("/api/assistant/config", json={"api_key": NEW_KEY}).status_code == 200
+    assert _stored(lm)["api_key"] == NEW_KEY and _stored(lm)["base_url"] == 7
+    r = lm.client.put("/api/assistant/config", json={"base_url": _default_url(lm, provider)})
+    assert r.status_code == 200, r.text
+    assert _stored(lm)["api_key"] == "" and r.json()["api_key_set"] is False
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_test_of_the_shown_default_url_does_not_use_the_stored_key(lm, sent, provider):
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": _provider_cfg(provider)}})
+    lm.client.post("/api/assistant/test", json={"base_url": _default_url(lm, provider)})
+    assert all(FAKE_KEY not in h for req in sent for h in _key_headers(req))
+    sent.clear()
+    r = lm.client.post("/api/assistant/test",
+                       json={"base_url": _default_url(lm, provider), "api_key": NEW_KEY})
+    assert r.json()["ok"] is True, r.text
+    assert sent and any(NEW_KEY in h for h in _key_headers(sent[0]))
+    assert all(FAKE_KEY not in h for req in sent for h in _key_headers(req))
+    assert _stored(lm)["api_key"] == FAKE_KEY          # a Test saves nothing
+
+
+BEDROCK_BAD_AUTH = {"provider": "bedrock", "region": "us-east-1", "auth": 5, "model": "m",
+                    "api_key": FAKE_KEY, "runs_on": "auto", "timeout_s": 120}
+
+
+def test_bedrock_with_an_invalid_auth_lists_it_and_keeps_no_key_unless_sent(lm):
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": BEDROCK_BAD_AUTH}})
+    shown = lm.client.get("/api/assistant/config").json()
+    assert shown["auth"] == "aws"
+    assert [p["field"] for p in shown["problems"]] == ["auth"]
+    r = lm.client.put("/api/assistant/config", json={"model": "y"})
+    assert r.status_code == 200, r.text
+    assert _stored(lm)["api_key"] == "" and _stored(lm)["auth"] == 5
+
+
+def test_bedrock_with_an_invalid_auth_is_repaired_with_a_key_in_the_request(lm):
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": BEDROCK_BAD_AUTH}})
+    r = lm.client.put("/api/assistant/config", json={"auth": "api_key", "api_key": NEW_KEY})
+    assert r.status_code == 200, r.text
+    assert r.json()["problems"] == [] and r.json()["api_key_set"] is True
+    assert _stored(lm)["auth"] == "api_key" and _stored(lm)["api_key"] == NEW_KEY
+
+
+def test_a_save_that_runs_during_another_is_not_written_over(lm, monkeypatch):
+    """Read, merge and write are one step: a second save waits for the first."""
+    import threading
+    a = lm.main.assistant_api
+    _write(lm, {"version": 2, "active": "default",
+                "configs": {"default": _openai(base_url=7)}})
+    real_check = a.check_target
+    other = {}
+
+    def save_other():
+        other["result"] = a.save_config({"model": "from-other"}, [])
+
+    def check_and_race(url):
+        t = threading.Thread(target=save_other)
+        t.start()
+        t.join(0.5)                 # without the lock it finishes here
+        other["thread"] = t
+        real_check(url)
+
+    monkeypatch.setattr(a, "check_target", check_and_race)
+    a.save_config({"base_url": GOOD_URL}, [])
+    other["thread"].join(5)
+    assert not other["thread"].is_alive()
+    stored = _stored(lm)
+    assert stored["base_url"] == GOOD_URL and stored["model"] == "from-other"

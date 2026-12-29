@@ -5,5 +5,6 @@
   `runs_on: [1]`, `timeout_s: NaN`) no longer gives a bare 500. The config is shown
   with the setting listed under `problems` (by name, never its value) and its default
   in its place, the settings form says so, and a save of that setting repairs it.
-  Until then the config is not used for chat or Test, so its key is not sent to the
-  default server.
+  Until then the config is not used for chat or Test. While a stored address, region
+  or authentication setting is invalid, a save or Test does not keep the stored key
+  unless the request sends one; the form asks for the key again.

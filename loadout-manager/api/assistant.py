@@ -353,6 +353,10 @@ _FIELD_OK = {
 }
 
 
+# The settings a stored key is bound to (_endpoint_id).
+ENDPOINT_FIELDS = ("base_url", "region", "auth")
+
+
 def _bad_fields(cfg: Dict) -> List[str]:
     """The settings of a stored config that hold a value of the wrong type."""
     return [f for f, ok in _FIELD_OK.items() if f in cfg and not ok(cfg[f])]
@@ -438,8 +442,7 @@ def _known_provider(raw: Any) -> bool:
 def _usable(cfg: Any) -> bool:
     """A config this code can send requests with: a known provider and every
     setting of the right type. A config with a bad setting is still read, shown
-    (with its `problems`) and can be repaired, but is not used: the default shown
-    in place of a bad base_url, region or auth is not where its key belongs."""
+    (with its `problems`) and can be repaired, but is not used until then."""
     return (_known_provider(cfg) and not _bad_fields(cfg)
             and not cfg.get("problems"))
 
@@ -757,7 +760,17 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
             cfg["api_key"] = ""
     if _endpoint_id(cfg) != _endpoint_id(base) and update.get("api_key") is None:
         cfg["api_key"] = ""
+    # While a setting the key is bound to is invalid, what the base shows for it
+    # is a default, not the stored value: no update carries the stored key over,
+    # whatever it holds. Only a key sent in the same request is kept.
+    if _endpoint_problem(base) and update.get("api_key") is None:
+        cfg["api_key"] = ""
     return cfg
+
+
+def _endpoint_problem(cfg: Dict) -> bool:
+    """Does a readable config list a problem with a setting its key is bound to?"""
+    return any(p["field"] in ENDPOINT_FIELDS for p in cfg.get("problems") or [])
 
 
 def build_candidate(update: Any, valid_services: List[str], name: Optional[str] = None,
@@ -784,18 +797,19 @@ def save_config(update: Dict, valid_services: List[str], path: Optional[Path] = 
                 name: Optional[str] = None) -> Dict:
     """Apply `update` to a saved config (default: the active one) and store it."""
     path = path or CONFIG_PATH
+    # Read, merge and write under one lock: a save that ran in between would be
+    # written over by a merge of what it replaced.
     with _store_lock:
-        _store_to_change(path)      # first: an unusable config is not "no such config"
-    current = load_config(path, name)
-    merged = _merge(current, update, valid_services)
-    with _store_lock:
-        store = _store_to_change(path)
-        if current["name"] not in store["configs"]:
-            raise UnknownConfig(f"No saved config named '{current['name']}'")
-        saved = _keeping_stored(merged, store["configs"][current["name"]], update)
-        store["configs"][current["name"]] = saved
+        store = _store_to_change(path)  # first: an unusable config is not "no such config"
+        name = name or store["active"]
+        if name not in store["configs"]:
+            raise UnknownConfig(f"No saved config named '{name}'")
+        stored = store["configs"][name]
+        merged = _merge({"name": name, **_readable(stored)}, update, valid_services)
+        saved = _keeping_stored(merged, stored, update)
+        store["configs"][name] = saved
         _write_store(store, path)
-    return {"name": current["name"], **_readable(saved)}
+    return {"name": name, **_readable(saved)}
 
 
 def create_config(name: Any, update: Dict, valid_services: List[str],

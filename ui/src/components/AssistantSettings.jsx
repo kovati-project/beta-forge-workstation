@@ -16,6 +16,10 @@ import { errorNotice } from '../utils/apiErrors';
 const NEW = '__new__';
 // Settings every provider has: a bad one stays when the provider changes.
 const REPLACEABLE_ANYWHERE = ['model', 'runs_on', 'timeout_s'];
+// The settings a stored key belongs to. While one of them is invalid, a save or
+// Test does not keep the stored key: only a key entered in the form is used.
+const ENDPOINT_FIELDS = ['base_url', 'region', 'auth'];
+const FIELD_LABELS = { base_url: 'Base URL', region: 'Region', auth: 'Authentication' };
 const DEFAULT_URLS = { openai: 'http://vllm-4gpu:8000/v1', anthropic: 'https://api.anthropic.com' };
 
 function initialFields(cfg, provider) {
@@ -47,6 +51,8 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
   const { confirm, notifyIfGone } = useDialogs();
   const hosted = isHosted(provider, f.baseUrl);
   const problems = cfg?.problems ?? [];
+  const keyProblems = problems.filter((p) => ENDPOINT_FIELDS.includes(p.field));
+  const storedKey = !!(cfg?.api_key_set && keyProblems.length);
   const usesKey = provider !== 'bedrock' || f.auth === 'api_key';
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }));
 
@@ -151,7 +157,7 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
     });
   };
 
-  const keySet = !isNew && cfg.provider === provider && cfg.api_key_set;
+  const keySet = !isNew && cfg.provider === provider && cfg.api_key_set && !storedKey;
   const endpointChanged = !isNew && cfg.provider === provider && (
     provider === 'bedrock' ? f.region !== cfg.region || f.auth !== cfg.auth : f.baseUrl !== cfg.base_url);
   const keyLabel = provider === 'bedrock' ? 'Bedrock API key' : 'API key';
@@ -241,6 +247,13 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
           <ul className="la-muted la-action-warn">
             {problems.map((p) => <li key={p.field}>{p.message}</li>)}
           </ul>
+          {storedKey && (
+            <div className="la-muted la-action-warn la-key-again">
+              While {keyProblems.map((p) => FIELD_LABELS[p.field]).join(' and ')} {keyProblems.length > 1 ? 'are' : 'is'} invalid,
+              the stored key is not kept: saving removes it, and Test does not use it. Enter the key again to keep using one
+              {provider === 'bedrock' ? ' (for a Bedrock API key, choose it under Authentication first)' : ''}.
+            </div>
+          )}
         </div>
       )}
       {endpointChanged && keySet && !apiKey && (
