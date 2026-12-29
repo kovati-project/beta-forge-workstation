@@ -25,16 +25,22 @@ router = APIRouter()
 CADDY_SERVERS_URL = "http://127.0.0.1:2019/config/apps/http/servers/"
 
 
+# Seconds for each command here. They only read and answer at once; the Expose page
+# waits 90 seconds for the whole answer (ui/src/utils/readLimit.js) and must still
+# get the reason when one hangs.
+READ_TIMEOUT = 15
+
+
 def _how_it_ended(rc: int) -> str:
     """How a failed command ended, for a reason: _run's time limit, or the exit code."""
-    return f"timed out after {secrets_api.COMMAND_TIMEOUT}s" if rc == 124 else f"exit {rc}"
+    return f"timed out after {READ_TIMEOUT}s" if rc == 124 else f"exit {rc}"
 
 
 async def _get_wireguard_status() -> Dict:
     """WireGuard state from `wg show`: ``connected`` is True when a peer has
     completed a handshake. Unknown (None) when `wg` cannot be run here, which is
     the case inside the loadout-manager container."""
-    rc, out = await secrets_api._run(["wg", "show"])
+    rc, out = await secrets_api._run(["wg", "show"], timeout=READ_TIMEOUT)
     if rc == 127:
         return {"connected": None, "peers": None,
                 "reason": "wg is not available in this container"}
@@ -181,7 +187,8 @@ async def _caddy_routes(caddy: Dict) -> Dict:
         return nope("caddy is not running" if caddy["running"] is False
                     else f"cannot tell whether caddy is running: {caddy['reason']}")
     rc, out = await secrets_api._run(
-        ["docker", "exec", "caddy", "wget", "-q", "-O", "-", CADDY_SERVERS_URL])
+        ["docker", "exec", "caddy", "wget", "-q", "-O", "-", CADDY_SERVERS_URL],
+        timeout=READ_TIMEOUT)
     if rc != 0:
         warn_occasionally(logger, "Network status: cannot read Caddy's admin API (exit %s): %s",
                           rc, secrets_api.log_tail(out))

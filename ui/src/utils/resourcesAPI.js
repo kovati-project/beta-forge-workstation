@@ -1,5 +1,6 @@
 // Resources API utilities
 import { errorDetail } from './apiErrors.js';
+import { SCAN_TIMEOUT_MS, withReadLimit } from './readLimit.js';
 import { withSaveLimit } from './saveLimit.js';
 
 export async function loadLoRA(path, baseModel) {
@@ -23,9 +24,11 @@ export async function loadLoRA(path, baseModel) {
 // one. Callers show the message ("Unavailable: ...").
 export async function getVllmLocalModels() {
   try {
-    const response = await fetch('/api/models/vllm/local');
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    return await withReadLimit(async (signal) => {
+      const response = await fetch('/api/models/vllm/local', { signal });
+      if (response.ok) return response.json();
+      throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    }, SCAN_TIMEOUT_MS);
   } catch (error) {
     console.error('Failed to fetch vLLM local models:', error);
     throw error;
@@ -48,19 +51,23 @@ export async function searchHuggingFace(query, task = '', limit = 20) {
   const params = new URLSearchParams({ limit: String(limit) });
   if (query) params.set('q', query);
   if (task) params.set('task', task);
-  const response = await fetch(`/api/models/hf/search?${params}`);
-  if (!response.ok) {
-    throw new Error(await errorDetail(response, 'Hugging Face search failed'));
-  }
-  return response.json();
+  return withReadLimit(async (signal) => {
+    const response = await fetch(`/api/models/hf/search?${params}`, { signal });
+    if (!response.ok) {
+      throw new Error(await errorDetail(response, 'Hugging Face search failed'));
+    }
+    return response.json();
+  });
 }
 
 export async function getLocalModels() {
-  const response = await fetch('/api/models/local');
-  if (!response.ok) {
-    throw new Error(await errorDetail(response, 'Failed to scan local models'));
-  }
-  return response.json();
+  return withReadLimit(async (signal) => {
+    const response = await fetch('/api/models/local', { signal });
+    if (!response.ok) {
+      throw new Error(await errorDetail(response, 'Failed to scan local models'));
+    }
+    return response.json();
+  }, SCAN_TIMEOUT_MS);
 }
 
 export async function registerLocalModel(path, name) {
@@ -184,9 +191,11 @@ export async function deleteVectorCollection(name) {
 
 export async function getStorageSummary() {
   try {
-    const response = await fetch('/api/storage/summary');
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    return await withReadLimit(async (signal) => {
+      const response = await fetch('/api/storage/summary', { signal });
+      if (response.ok) return response.json();
+      throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    }, SCAN_TIMEOUT_MS);
   } catch (error) {
     console.error('Failed to fetch storage summary:', error);
     throw error;
@@ -195,11 +204,11 @@ export async function getStorageSummary() {
 
 export async function getStorageDetail(type, name) {
   try {
-    const response = await fetch(
-      `/api/storage/detail?type=${encodeURIComponent(type)}&name=${encodeURIComponent(name)}`
-    );
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    return await withReadLimit(async (signal) => {
+      const response = await fetch(`/api/storage/detail?type=${encodeURIComponent(type)}&name=${encodeURIComponent(name)}`, { signal });
+      if (response.ok) return response.json();
+      throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    }, SCAN_TIMEOUT_MS);
   } catch (error) {
     console.error('Failed to fetch storage detail:', error);
     throw error;
@@ -208,9 +217,11 @@ export async function getStorageDetail(type, name) {
 
 export async function getBackupHistory() {
   try {
-    const response = await fetch('/api/backup/history');
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    return await withReadLimit(async (signal) => {
+      const response = await fetch('/api/backup/history', { signal });
+      if (response.ok) return response.json();
+      throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    });
   } catch (error) {
     console.error('Failed to fetch backup history:', error);
     throw error;

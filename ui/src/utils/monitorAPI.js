@@ -2,6 +2,11 @@
 import {
   NO_FOLLOW, SIGNED_OUT, errorDetail, failureText, isSignedOut, readFailure, unavailableFrom,
 } from './apiErrors.js';
+import { DOCKER_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
+
+// A request given up on says so ("no answer within 30 seconds"); any other failure to
+// get an answer is `text`.
+const timeoutOr = (error, text) => (error?.name === 'TimeoutError' ? error.message : text);
 
 // `signal` in the polled helpers below is the poll's (utils/poll.js). An AbortError
 // is the poller going away, not a failure to log; a timeout is one.
@@ -58,45 +63,54 @@ export async function getContainerMetrics({ signal } = {}) {
 // why there is no data instead of drawing an empty or made-up one.
 async function getHistory(path, range) {
   try {
-    const response = await fetch(`${path}?range=${encodeURIComponent(range)}`);
-    if (response.ok) return await response.json();
-    // 503: Prometheus could not answer or has no data; the message says which.
-    const down = await unavailableFrom(response);
-    if (down) return down;
-    if (response.status === 401) {
-      return { available: false, reason: 'Sign in required to read history (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
-    }
-    return { available: false, reason: await errorDetail(response, `History request failed (HTTP ${response.status})`) };
+    return await withReadLimit(async (signal) => {
+      const response = await fetch(`${path}?range=${encodeURIComponent(range)}`, { signal });
+      if (response.ok) return response.json();
+      // 503: Prometheus could not answer or has no data; the message says which.
+      const down = await unavailableFrom(response);
+      if (down) return down;
+      if (response.status === 401) {
+        return { available: false, reason: 'Sign in required to read history (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
+      }
+      return { available: false, reason: await errorDetail(response, `History request failed (HTTP ${response.status})`) };
+    });
   } catch (error) {
     console.error('Failed to fetch history:', error);
-    return { available: false, reason: 'Could not reach the Loadout Manager API' };
+    return { available: false, reason: timeoutOr(error, 'Could not reach the Loadout Manager API') };
   }
 }
 
 export const getGPUHistory = (range) => getHistory('/api/metrics/gpu/history', range);
 export const getSystemHistory = (range) => getHistory('/api/metrics/system/history', range);
 
+// With a latency filter the API reads up to 20 pages from Langfuse, one after another,
+// with 10 seconds for each (api/traces.py).
+export const TRACE_SCAN_TIMEOUT_MS = 210000;
+const byLatency = ({ min_latency: min, max_latency: max }) => Number(min) > 0 || Boolean(max);
+
 // `signal` (optional) aborts the request; an aborted request rejects with the
 // AbortError instead of resolving, so the caller can ignore it.
 export async function getTraces(params = {}, { signal } = {}) {
   try {
     const query = new URLSearchParams(params).toString();
-    const response = await fetch(`/api/traces?${query}`, signal ? { signal } : undefined);
-    if (response.ok) return await response.json();
-    // 503: no Langfuse keys, keys rejected, or Langfuse unreachable.
-    const down = await unavailableFrom(response, { traces: [] });
-    if (down) return down;
-    if (response.status === 401) {
-      return { traces: [], available: false, reason: 'Sign in required to read traces (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
-    }
-    // The status stays in front: the API's text may name another one (Langfuse's).
-    const failed = `Traces request failed (HTTP ${response.status})`;
-    const message = await errorDetail(response, '');
-    return { traces: [], available: false, reason: message ? `${failed}: ${message}` : failed };
+    return await withReadLimit(async (limited) => {
+      const response = await fetch(`/api/traces?${query}`, { signal: limited });
+      if (response.ok) return response.json();
+      // 503: no Langfuse keys, keys rejected, or Langfuse unreachable.
+      const down = await unavailableFrom(response, { traces: [] });
+      if (down) return down;
+      if (response.status === 401) {
+        return { traces: [], available: false, reason: 'Sign in required to read traces (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
+      }
+      // The status stays in front: the API's text may name another one (Langfuse's).
+      const failed = `Traces request failed (HTTP ${response.status})`;
+      const message = await errorDetail(response, '');
+      return { traces: [], available: false, reason: message ? `${failed}: ${message}` : failed };
+    }, byLatency(params) ? TRACE_SCAN_TIMEOUT_MS : undefined, { signal });
   } catch (error) {
     if (error?.name === 'AbortError') throw error;
     console.error('Failed to fetch traces:', error);
-    return { traces: [], available: false, reason: 'Traces request failed' };
+    return { traces: [], available: false, reason: timeoutOr(error, 'Traces request failed') };
   }
 }
 
@@ -105,14 +119,14 @@ export async function getTraces(params = {}, { signal } = {}) {
 // request failed, so the viewer can say why instead of showing an empty log.
 export async function getInitialLogs(serviceName, lines = 200) {
   try {
-    const response = await fetch(
-      `/api/services/${encodeURIComponent(serviceName)}/logs?n=${lines}`
-    );
-    if (response.ok) return await response.json();
-    return { logs: [], error: await errorDetail(response, `Logs request failed (HTTP ${response.status})`) };
+    return await withReadLimit(async (signal) => {
+      const response = await fetch(`/api/services/${encodeURIComponent(serviceName)}/logs?n=${lines}`, { signal });
+      if (response.ok) return response.json();
+      return { logs: [], error: await errorDetail(response, `Logs request failed (HTTP ${response.status})`) };
+    }, DOCKER_READ_TIMEOUT_MS);
   } catch (error) {
     console.error('Failed to fetch logs:', error);
-    return { logs: [], error: 'Could not reach the Loadout Manager API' };
+    return { logs: [], error: timeoutOr(error, 'Could not reach the Loadout Manager API') };
   }
 }
 
@@ -149,15 +163,17 @@ export async function getAlertHistory({ signal } = {}) {
 // {available: true, ...body} or {available: false, reason}.
 export async function getAlertChannels() {
   try {
-    const response = await fetch('/api/alerts/channels');
-    if (response.ok) return { available: true, ...(await response.json()) };
-    return {
-      available: false,
-      reason: await errorDetail(response, `Alert channels request failed (HTTP ${response.status})`),
-    };
+    return await withReadLimit(async (signal) => {
+      const response = await fetch('/api/alerts/channels', { signal });
+      if (response.ok) return { available: true, ...(await response.json()) };
+      return {
+        available: false,
+        reason: await errorDetail(response, `Alert channels request failed (HTTP ${response.status})`),
+      };
+    });
   } catch (error) {
     console.error('Failed to fetch alert channels:', error);
-    return { available: false, reason: 'Alert channels request failed' };
+    return { available: false, reason: timeoutOr(error, 'Alert channels request failed') };
   }
 }
 

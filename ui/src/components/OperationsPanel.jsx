@@ -335,7 +335,7 @@ export function OperationsPanel() {
     <div className="ops-section">
       <h2>Services Status</h2>
       {!servicesReason && unreadFiles.length > 0 && (
-        <p>⚠ The services of these compose files are missing here, because the files could not be
+        <p className="ops-unread">⚠ The services of these compose files are missing here, because the files could not be
           read: {unreadFiles.join(', ')}. The loadout-manager log says why.</p>
       )}
 

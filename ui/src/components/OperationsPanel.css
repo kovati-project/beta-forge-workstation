@@ -95,6 +95,10 @@
   margin-bottom: 2rem;
 }
 
+.ops-unread {
+  margin-bottom: 16px;
+}
+
 .ops-section h2 {
   margin: 0 0 1.5rem 0;
   color: var(--cyan);
