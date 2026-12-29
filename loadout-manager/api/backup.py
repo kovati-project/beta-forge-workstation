@@ -544,6 +544,9 @@ def _why_not_delete(backup_id: str) -> Optional[str]:
     run = BACKUP_ROOT / backup_id
     missing = HTTPException(status_code=404, detail=f"Backup {backup_id} not found")
     if not run.is_dir():
+        if not BACKUP_ROOT.is_dir():    # not "not found": nothing can be told
+            logger.warning("The backup folder %s does not exist or is not a folder", BACKUP_ROOT)
+            raise unavailable(RUNS_MISSING)
         raise missing
     if run.is_symlink():
         # rm would remove the link alone, and the checks below would be of its target
@@ -579,7 +582,11 @@ async def delete_backup(backup_id: str) -> Dict:
         raise HTTPException(status_code=400, detail="Invalid backup id")
     # Right before the rm: the nightly run is started by the host's timer, so
     # _run_lock says nothing about it.
-    why_not = await asyncio.to_thread(_why_not_delete, backup_id)
+    try:
+        why_not = await asyncio.to_thread(_why_not_delete, backup_id)
+    except OSError:
+        logger.warning("Cannot read the backup folder %s", BACKUP_ROOT, exc_info=True)
+        raise unavailable(RUNS_UNREADABLE)
     if _run_lock.locked():
         raise HTTPException(status_code=409, detail="A backup is running")
     if why_not:

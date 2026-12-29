@@ -1417,3 +1417,31 @@ def test_a_tag_that_cannot_be_put_back_is_said_to_be_on_the_previous_image(stack
     message = _rollback(stack).json()["detail"]["message"]
     assert "Rollback failed" in message and said in message and REF in message
     assert stack.exec.find("tag") == [["docker", "tag", OLD, REF]]
+
+
+@pytest.mark.parametrize("entry", ['"x"', "7", "[1]", "null"])
+def test_a_record_that_is_not_an_object_is_reported_and_kept(stack, entry):
+    text = f'{{"{_key()}": {entry}}}'
+    stack.record_path.parent.mkdir(parents=True, exist_ok=True)
+    stack.record_path.write_text(text)
+    r = _rollback(stack)
+    assert r.status_code == 500
+    assert r.json()["detail"]["message"] == (
+        "Cannot read the recorded previous images; see the loadout-manager log")
+    assert stack.record_path.read_text() == text
+
+
+def test_a_records_file_nested_too_deeply_is_reported_and_kept(stack):
+    stack.record_path.parent.mkdir(parents=True, exist_ok=True)
+    stack.record_path.write_text("[" * 100_000)
+    r = _rollback(stack)
+    assert r.status_code == 500
+    assert "Cannot read the recorded previous images" in r.json()["detail"]["message"]
+    assert stack.record_path.read_text() == "[" * 100_000
+
+
+@pytest.mark.parametrize("entry", ["x", 7, [1]])
+def test_the_image_list_survives_a_record_that_is_not_an_object(stack, monkeypatch, entry):
+    stack.record_path.parent.mkdir(parents=True, exist_ok=True)
+    stack.record_path.write_text(json.dumps({_key(): entry}))
+    assert _list_images(stack, monkeypatch, "grafana") == {"grafana": None}

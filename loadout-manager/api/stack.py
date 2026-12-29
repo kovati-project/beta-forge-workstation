@@ -88,6 +88,8 @@ def _load_previous() -> Dict[str, Dict]:
             data = json.load(f)
     except FileNotFoundError:
         return {}
+    except RecursionError:
+        raise ValueError(f"{PREVIOUS_IMAGES_PATH} is nested too deeply")
     if not isinstance(data, dict):
         raise ValueError(f"{PREVIOUS_IMAGES_PATH} is not a JSON object")
     return data
@@ -140,6 +142,8 @@ def _image_list() -> List[Dict]:
             entry = runtime.find_service(container.name)
             if entry and _rollback_offered(entry):
                 rec = previous.get(_key(entry["compose_file"], entry["name"]))
+                if not isinstance(rec, dict):
+                    rec = None      # damaged: POST /stack/rollback says so
                 if rec and "@" in (rec.get("image_ref") or ""):
                     rec = None      # pinned by digest: cannot be re-tagged
                 if rec:
@@ -1029,7 +1033,9 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
         companions.append((comp, comp_entry["container"] if comp_entry else comp))
 
     try:
-        rec = _load_previous().get(key)
+        rec = _load_previous().get(key, {})
+        if not isinstance(rec, dict):
+            raise ValueError(f"the entry of {key} is not a JSON object")
     except (OSError, ValueError) as e:
         logger.error("Cannot read the recorded previous images: %s", e)
         raise HTTPException(status_code=500, detail="Cannot read the recorded previous images; see the loadout-manager log")

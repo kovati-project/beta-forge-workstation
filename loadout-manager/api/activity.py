@@ -24,6 +24,7 @@ and recording activity must never fail the action being recorded.
 
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -136,12 +137,15 @@ def _read_events(path: Path) -> List[Dict]:
     for line in raw.splitlines():
         try:
             event = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):       # also: nested too deeply
             continue
         if (isinstance(event, dict) and isinstance(event.get("ts"), (int, float))
                 and isinstance(event.get("type"), str) and isinstance(event.get("detail"), str)):
-            events.append({"ts": event["ts"], "type": event["type"],
-                           "detail": _trimmed(event["type"], event["detail"])})
+            ts, kind = event["ts"], _clean(event["type"])
+            if isinstance(ts, float) and not math.isfinite(ts):
+                continue        # NaN, Infinity: the answer of GET /activity cannot carry them
+            events.append({"ts": ts, "type": kind,
+                           "detail": _trimmed(kind, _clean(event["detail"]))})
     return events
 
 

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Dict, Optional
 
 from api import state_files
+from api.keys import _is_text
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,8 @@ def _read() -> Dict[str, Dict]:
     return {key: {"at": entry["at"],
                   "all_services_recreated": entry.get("all_services_recreated") is True}
             for key, entry in data.items()
-            if isinstance(entry, dict) and isinstance(entry.get("at"), str)}
+            # _is_text: a time with a lone surrogate, which no answer can carry, is none
+            if isinstance(entry, dict) and _is_text(entry.get("at"))}
 
 
 def load() -> Dict[str, Dict]:
@@ -47,7 +49,7 @@ def load() -> Dict[str, Dict]:
         return _read()
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         logger.warning("Ignoring unreadable rotation times %s: %s", PATH, e)
         return {}
 
@@ -73,7 +75,7 @@ def _update(change: Callable[[Dict[str, Dict]], None]) -> bool:
         # any other OSError: leave a file that may be fine alone
         change(records)
         _write(records)
-    except OSError as e:
+    except (OSError, RecursionError) as e:     # nested too deeply: also left alone
         logger.warning("Could not record the rotation time in %s: %s", PATH, e)
         return False
     return True
