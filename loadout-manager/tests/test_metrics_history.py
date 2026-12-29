@@ -423,3 +423,37 @@ def test_system_metrics_sample_cpu_without_blocking(lm, monkeypatch):
     assert intervals == [None, None]               # start and end of one sample, neither blocking
     assert body["cpu_cores"] == [10.0, 30.0, 50.0, 90.0]
     assert body["cpu_load_pct"] == 45.0
+
+
+# ── answers with parts that cannot be charted ────────────────────────────────
+
+def test_samples_that_are_no_numbers_are_left_out(prom):
+    def spoil(query, series):
+        if "node_memory" in query:
+            series[0]["values"] = [[NOW - 90, "1"], [NOW - 60, None], [], ["NaN", "2"],
+                                   [NOW - 30, "3"]]
+    prom.mutate = spoil
+    r = prom.client.get("/api/metrics/system/history")
+    assert r.status_code == 200, r.text
+    assert r.json()["metrics"]["ram"]["series"]["host"] == [[NOW - 90, 1], [NOW - 30, 3]]
+
+
+def test_a_line_that_cannot_be_charted_does_not_take_the_others_with_it(prom):
+    def spoil(query, series):
+        if "node_filesystem" in query:
+            series[:0] = [{"metric": {}, "values": [[NOW, "1"]]},
+                          {"metric": {"mountpoint": "/empty"}, "values": []}]
+    prom.mutate = spoil
+    body = prom.client.get("/api/metrics/system/history").json()
+    assert list(body["metrics"]["storage"]["series"]) == ["/", "/data"]
+
+
+def test_the_charted_mounts_are_the_first_by_name_however_they_arrive(prom):
+    prom.mounts = ["/z", "/data", "/b", "/", "/a"]
+    body = prom.client.get("/api/metrics/system/history").json()
+    assert list(body["metrics"]["storage"]["series"]) == ["/", "/a", "/b", "/data"]
+
+
+def test_a_result_of_the_wrong_shape_is_503_not_500(prom):
+    prom.body = {"status": "success", "data": {"resultType": "matrix", "result": ["x"]}}
+    assert prom.client.get("/api/metrics/system/history").status_code == 503

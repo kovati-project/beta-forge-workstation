@@ -736,3 +736,137 @@ def test_a_malformed_later_reply_names_it_too(lm, monkeypatch):
 def test_a_failure_with_nothing_done_says_only_why(lm, monkeypatch, steps):
     _then_fail(lm, monkeypatch, steps)
     assert _failure(lm) == "Assistant backend unavailable: connection reset"
+
+
+# ── the target check, with the name lookup itself ────────────────────────────
+
+@pytest.mark.parametrize("answer, refused", [
+    ("169.254.169.254", True), ("93.184.216.34", False), (OSError, False), (UnicodeError, False),
+])
+def test_a_name_is_judged_by_what_it_resolves_to(main_module, monkeypatch, answer, refused):
+    from api import assistant
+
+    def lookup(host, port, **kwargs):
+        if isinstance(answer, type):
+            raise answer("no such name")
+        return [(2, 1, 6, "", (answer, port))]
+    monkeypatch.setattr(assistant.socket, "getaddrinfo", lookup)
+    if refused:
+        with pytest.raises(ValueError):
+            assistant.check_target("http://models.example.com:8000/v1")
+    else:
+        assistant.check_target("http://models.example.com:8000/v1")
+
+
+# ── saved settings ───────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("body", [
+    {"model": 5}, {"model": "m" * 201}, {"api_key": "k" * 4097},
+    {"timeout_s": 4}, {"timeout_s": "30"},
+], ids=["model not text", "model too long", "key too long", "timeout short",
+        "timeout not a number"])
+def test_a_setting_out_of_bounds_is_refused_and_nothing_is_saved(lm, body):
+    r = lm.client.put("/api/assistant/config", json=body)
+    assert r.status_code == 422, r.text
+    assert not lm.main.assistant_api.CONFIG_PATH.exists()
+
+
+@pytest.mark.parametrize("body", [
+    {"model": "m" * 200}, {"api_key": "k" * 4096}, {"timeout_s": 5},
+], ids=["model", "key", "shortest timeout"])
+def test_a_setting_at_its_bound_is_saved(lm, body):
+    r = lm.client.put("/api/assistant/config", json=body)
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("url", ["https://gw.example.com?key=k", "https://gw.example.com/#k"])
+def test_an_anthropic_url_takes_no_query_or_fragment(lm, url):
+    r = lm.client.put("/api/assistant/config", json={"provider": "anthropic", "base_url": url})
+    assert r.status_code == 422, r.text
+    assert not lm.main.assistant_api.CONFIG_PATH.exists()
+
+
+def test_a_store_that_lost_its_version_keeps_its_configs(lm):
+    path = lm.main.assistant_api.CONFIG_PATH
+    path.write_text(json.dumps({"active": "mine", "configs": {
+        "mine": {"provider": "openai", "base_url": "http://10.0.0.5:8000/v1", "model": "m"}}}))
+    cfg = lm.client.get("/api/assistant/config").json()
+    assert (cfg["name"], cfg["model"]) == ("mine", "m")
+
+
+@pytest.mark.parametrize("stored", [
+    {"version": 2, "active": "gone", "configs": {}},
+    {"version": 2, "active": ["default"], "configs": {"default": {"provider": "openai"}}},
+], ids=["no configs", "active is a list"])
+def test_a_store_without_a_usable_active_name_can_still_be_saved(lm, stored):
+    path = lm.main.assistant_api.CONFIG_PATH
+    path.write_text(json.dumps(stored))
+    r = lm.client.put("/api/assistant/config", json={"model": "m2"})
+    assert r.status_code == 200, r.text
+    assert lm.client.get("/api/assistant/config").json()["model"] == "m2"
+
+
+def test_the_first_save_makes_the_data_folder(lm, monkeypatch, tmp_path):
+    monkeypatch.setattr(lm.main.assistant_api, "CONFIG_PATH", tmp_path / "new" / "assistant.json")
+    r = lm.client.put("/api/assistant/config", json={"model": "m"})
+    assert r.status_code == 200, r.text
+    assert (tmp_path / "new" / "assistant.json").is_file()
+
+
+def test_a_url_read_wrongly_is_not_explained_by_its_pieces(lm):
+    """A password with a "/" in it: what reads as the host is the user name."""
+    lm.main.assistant_api.CONFIG_PATH.write_text(json.dumps({
+        "version": 2, "active": "old", "configs": {"old": {
+            "provider": "openai", "model": "m",
+            "base_url": "http://fakeuser:12345/fakepass@models.example.com/v1"}}}))
+    r = lm.client.get("/api/assistant/config")
+    assert r.status_code == 200, r.text
+    assert "fakeuser" not in r.text and "fakepass" not in r.text
+
+
+# ── the model server's answers ───────────────────────────────────────────────
+
+def _server(monkeypatch, handler):
+    import httpx
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **k: real(
+        *a, transport=httpx.MockTransport(handler), **k))
+
+
+def test_a_model_without_an_id_is_not_offered(lm, monkeypatch):
+    import httpx
+    _server(monkeypatch, lambda request: httpx.Response(
+        200, json={"data": [{"id": ""}, {"id": 7}, {"id": "real"}]}))
+    r = lm.client.post("/api/assistant/test", json={"base_url": "http://10.0.0.5:8000"})
+    assert r.json()["models"] == ["real"], r.text
+
+
+def test_discover_says_which_local_chat_servers_answer(lm, monkeypatch):
+    import httpx
+
+    def handler(request):
+        if request.url.host == "vllm-4gpu":
+            return httpx.Response(200, json={"data": [{"id": "qwen"}]})
+        if request.url.host == "vllm-pair-a":
+            return httpx.Response(503)
+        raise httpx.ConnectError("refused", request=request)
+    _server(monkeypatch, handler)
+    servers = {s["service"]: s for s in lm.client.get("/api/assistant/discover").json()["servers"]}
+    assert (servers["vllm-4gpu"]["reachable"], servers["vllm-4gpu"]["models"]) == (True, ["qwen"])
+    assert [n for n, s in servers.items() if s["reachable"]] == ["vllm-4gpu"]
+    assert "vllm-pair-a" in servers and "vllm-embed" not in servers
+
+
+def test_looking_is_not_listed_as_something_the_assistant_did(lm, model):
+    model.script += [[_call("list_loadouts"), _call("get_status", cid="c2")], "Here they are."]
+    assert _chat(lm).json()["actions"] == []
+
+
+def test_a_model_that_never_stops_calling_tools_is_stopped(lm, model):
+    model.script += [[_call("stop_loadouts")]] * 50
+    _set_backend(lm, base_url="http://10.0.0.5:8000")
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["reply"] and body["actions"] and body["proposals"]
+    assert model.script, "it gave up before the script did"
