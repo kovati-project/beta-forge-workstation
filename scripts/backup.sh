@@ -296,27 +296,32 @@ manifest_body() {
         echo "#   tar tzf <file>.tar.gz >/dev/null"
         echo "# Restore into an EMPTY volume or directory, with the containers that use it stopped:"
         echo "# tar adds files and deletes none, so files newer than the backup would stay mixed in"
-        echo "# (for a database, a corrupt mix). Never delete the current data: MOVE it aside (rename"
-        echo "# it) and keep it until the restore is checked. recent-checkpoints is the exception:"
+        echo "# (for a database, a corrupt mix). Never delete the only copy of the current data: MOVE it"
+        echo "# aside (rename it; a volume is copied, below) and keep it until the restore is checked. recent-checkpoints is the exception:"
         echo "# see its step at the end."
-        # Each command stands alone (one line, no variables), so that a new shell in
-        # between does no harm. As docs/troubleshooting-runbook.md, "Docker Volume
-        # Corruption": copy, remove, create, unpack. 'docker volume create' succeeds
-        # for a volume that exists, so on its own it would unpack over the data in it.
+        # As docs/troubleshooting-runbook.md, "Docker Volume Corruption": copy, remove,
+        # create, unpack. 'docker volume create' succeeds for a volume that exists, so on
+        # its own it would unpack over the data in it. Each command is one line without
+        # variables. The last one deletes, so it checks again for itself that the archive
+        # reads (wrong directory or name) and that there is a copy of what it deletes.
         echo "# To restore a volume (name is the real Docker volume, see 'docker volume ls'):"
-        echo "# run these four one at a time, and stop when one fails. First stop every container"
-        echo "# that uses the volume (it prints their names; note them, the last command removes them):"
-        echo "docker ps --format '{{.Names}}' --filter volume=<volume-name> | xargs -r docker stop"
+        echo "# run these five one at a time, and stop when one fails. First list the containers"
+        echo "# that use the volume, and note their names: the last command removes them:"
+        echo "docker ps -a --filter volume=<volume-name>"
+        echo "# Stop them:"
+        echo "docker ps -q --filter volume=<volume-name> | xargs -r docker stop"
         echo "# Copy what the volume holds now to a file beside this backup directory. Go on only if"
-        echo "# it says 'copied', or 'nothing to copy' (there is no such volume: check the name):"
-        echo "docker volume ls >/dev/null && if docker volume inspect <volume-name> >/dev/null; then docker run --rm -v <volume-name>:/source:ro -v \"\$(dirname \"\$(pwd)\")\":/copy alpine sh -c 'umask 077; tar czf \"/copy/before-restore-<volume-name>-\$(date +%Y%m%d-%H%M%S).tar.gz\" -C /source .' && echo copied; else echo 'nothing to copy'; fi"
+        echo "# it says 'copied'. If it says 'no such volume' and there should be one, the name is wrong:"
+        echo "docker volume ls >/dev/null && if docker volume inspect <volume-name> >/dev/null; then docker run --rm -v <volume-name>:/source:ro -v \"\$(dirname \"\$(pwd)\")\":/copy alpine sh -c 'umask 077; f=/copy/before-restore-<volume-name>-\$(date +%Y%m%d-%H%M%S).tar.gz; tar czf \"\$f.partial\" -C /source . && mv \"\$f.partial\" \"\$f\"' && echo copied; else echo 'no such volume'; fi"
         echo "# Check the archive. Go on only if it says 'readable':"
         echo "docker run --rm -v \"\$(pwd)\":/source:ro alpine tar tzf /source/<file>.tar.gz >/dev/null && echo readable"
         echo "# DANGER: this DELETES the volume and the stopped containers that use it, then fills a"
         echo "# new, empty volume from the archive. It is done only if it says 'restored':"
-        echo "docker ps -aq --filter volume=<volume-name> | xargs -r docker rm && { ! docker volume inspect <volume-name> >/dev/null 2>&1 || docker volume rm <volume-name>; } && docker volume create <volume-name> && docker run --rm -v <volume-name>:/target -v \"\$(pwd)\":/source:ro alpine tar xzf /source/<file>.tar.gz -C /target && echo restored"
+        echo "docker run --rm -v \"\$(pwd)\":/source:ro alpine tar tzf /source/<file>.tar.gz >/dev/null && { ! docker volume inspect <volume-name> >/dev/null 2>&1 || ls \"\$(dirname \"\$(pwd)\")\"/before-restore-<volume-name>-*.tar.gz; } && docker ps -aq --filter volume=<volume-name> | xargs -r docker rm && { ! docker volume inspect <volume-name> >/dev/null 2>&1 || docker volume rm <volume-name>; } && docker volume create <volume-name> && docker run --rm -v <volume-name>:/target -v \"\$(pwd)\":/source:ro alpine tar xzf /source/<file>.tar.gz -C /target && echo restored"
         echo "# Then start the services again from <repo>: 'Docker Volume Corruption' in"
-        echo "# <repo>/docs/troubleshooting-runbook.md, step 5."
+        echo "# <repo>/docs/troubleshooting-runbook.md, step 5. The before-restore file can hold"
+        echo "# credentials, and nothing deletes it: do that yourself once the restore is checked."
+        echo "# To go back to it, run these commands from its directory with its name as <file>."
         echo ""
         echo "# To restore a bind-mounted dir (n8n, authentik, minio, loadout-manager,"
         echo "# n8n-files, caddy, notebooks; stop the containers first; the minio archive excludes the backups and models buckets):"
@@ -338,7 +343,8 @@ manifest_body() {
             echo ""
         fi
         echo "# A database is restored EITHER from its dump (below) OR from its data directory (the"
-        echo "# bind-mounted dir or volume above), never both: the dump goes into a fresh, empty one."
+        echo "# bind-mounted dir or volume above), never both: the dump goes into a fresh, empty one"
+        echo "# (how to empty a volume: 'PostgreSQL volumes' in <repo>/docs/troubleshooting-runbook.md)."
         echo "# To restore a PostgreSQL dump into a fresh, running container: the first command checks"
         echo "# that the dump is complete (it prints the line; no output = cut off, do not restore it,"
         echo "# psql would restore part of it without failing):"

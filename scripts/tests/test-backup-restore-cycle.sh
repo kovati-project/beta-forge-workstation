@@ -124,7 +124,7 @@ mapfile -t STEPS < <(awk '
     on && NF==0 {exit}
     on {print}
 ' "$RUN_DIR/MANIFEST.txt")
-[ "${#STEPS[@]}" -eq 4 ] || { printf '%s\n' ${STEPS[@]+"${STEPS[@]}"} >&2; die "expected 4 restore commands in MANIFEST, got ${#STEPS[@]}"; }
+[ "${#STEPS[@]}" -eq 5 ] || { printf '%s\n' ${STEPS[@]+"${STEPS[@]}"} >&2; die "expected 5 restore commands in MANIFEST, got ${#STEPS[@]}"; }
 for step in "${STEPS[@]}"; do
     case "$step" in
         "docker ps "*|"docker volume "*|"docker run "*) ;;
