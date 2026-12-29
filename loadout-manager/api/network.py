@@ -25,10 +25,10 @@ router = APIRouter()
 CADDY_SERVERS_URL = "http://127.0.0.1:2019/config/apps/http/servers/"
 
 
-# Seconds for each command here. They only read and answer at once; the Expose page
-# waits 90 seconds for the whole answer (ui/src/utils/readLimit.js) and must still
-# get the reason when one hangs.
-READ_TIMEOUT = 15
+# Seconds for each command here: they only read, as the container state does, and get
+# its limit. The Expose page (ui/src/utils/readLimit.js) must still get the reason
+# when one hangs.
+READ_TIMEOUT = runtime.READ_TIMEOUT_S
 
 
 def _how_it_ended(rc: int) -> str:
@@ -48,7 +48,8 @@ async def _get_wireguard_status() -> Dict:
         warn_occasionally(logger, "Network status: wg show failed (exit %s): %s",
                           rc, secrets_api.log_tail(out))
         return {"connected": None, "peers": None,
-                "reason": f"wg show failed ({_how_it_ended(rc)}); see the loadout-manager log"}
+                "reason": f"wg show failed ({_how_it_ended(rc)}); "
+                          "see the loadout-manager log"}
     lines = [l.strip() for l in out.splitlines()]
     return {
         "connected": any(l.startswith("latest handshake:") for l in lines),
