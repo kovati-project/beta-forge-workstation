@@ -532,6 +532,53 @@ def recovery_hint(container: str) -> str:
             f"repository directory.")
 
 
+# The superuser of each PostgreSQL container (POSTGRES_USER in its compose file).
+_POSTGRES_USERS = {"postgres": "admin", "authentik-postgres": "authentik", "dify-db": "dify"}
+
+
+def _database_rollback_steps(container: str, compose_file: str, svc: str) -> str:
+    """Why a database is not rolled back here, and how to do it by hand. A copy of the
+    data goes in before the recreate, a PostgreSQL dump after it (into the running, empty
+    database). Until the recreate the container still runs the newer version."""
+    user = _POSTGRES_USERS.get(container)
+    if user is None:
+        why = "Qdrant storage upgrades are one-way"
+        restore = "then put the copy of its data in place of the current files and run the command."
+        risks = "upgrade the restored data one-way, or find it incomplete if the restore failed"
+        again = ""
+    else:
+        why = "PostgreSQL does not start on the data of a newer major version"
+        # Only this one runs an init script on empty data, and as a user that cannot
+        # read it at its mode 600: init would fail halfway.
+        readable = ("`chmod 644 configs/postgres/init.sql` in the repository directory (600 again "
+                    "once the database is ready), " if container == "postgres" else "")
+        # 127.0.0.1: the server that runs during init listens on the socket only.
+        restore = (f"then use one of these, never both. A copy of the data directory: put it in place "
+                   f"of the current files and run the command. A dump: move all files out of the data "
+                   f"directory, {readable}run the command, wait until `docker exec {container} "
+                   f"pg_isready -h 127.0.0.1 -U {user}` says it accepts connections, check and load "
+                   f"the dump with the commands in the MANIFEST.txt of its backup run, and only then "
+                   f"start what uses the database (if a service then rejects its password, see "
+                   f"Databases in docs/runbooks/restore-new-machine.md).")
+        risks = ("upgrade the restored data one-way, find it incomplete if the restore failed, or "
+                 "fill an empty data directory in its own format")
+        again = " A dump that failed to load needs an empty database again."
+    return (f"{container} holds a database, so it is not rolled back here: an older image on "
+            f"newer data is a downgrade, which can fail or damage the data ({why}). By hand, on the "
+            f"host: if you may need an old backup run, copy it out of the backup folder first, as a "
+            f"backup deletes runs older than 30 days. Back up (bash scripts/backup.sh volumes), read "
+            f"the release notes and set the older version in docker/{compose_file} or docker/.env. If "
+            f"the newer version did not upgrade the data, run the command at the end. If it did, "
+            f"restore data written by the older version: stop what uses the database, then the "
+            f"database itself (`docker stop -t 60 {container}`), {restore} If a step fails after the "
+            f"stop, the database stays down. Once you have changed the data, do not `docker start "
+            f"{container}` until the command has recreated it: the old container runs the newer "
+            f"version, which may {risks}. Fix the error and repeat the step that failed before you go "
+            f"on.{again} Only if that step was the command and the container is already gone, run just "
+            f"its `docker compose` part, in the repository directory. The command: "
+            f"{stop_then_recreate(container, compose_file, svc)}")
+
+
 async def _container_absent(container: str) -> bool:
     """True only when docker lists its containers and this one is not among them."""
     rc, out = await secrets_api._run(["docker", "ps", "-a", "--format", "{{.Names}}"])
@@ -955,21 +1002,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
     compose_file, svc, container = entry["compose_file"], entry["name"], entry["container"]
     secrets_api.refuse_if_env_pending()
     if (compose_file, svc) in REPORT_ONLY.values():
-        raise HTTPException(
-            status_code=409,
-            detail=f"{container} holds a database, so it is not rolled back here: an older image on "
-                   f"newer data is a downgrade, which can fail or damage the data (Qdrant storage "
-                   f"upgrades are one-way). By hand, on the host: back up (bash scripts/backup.sh "
-                   f"volumes), read the release notes, set the older version in "
-                   f"docker/{compose_file} or docker/.env, restore data written by that version if "
-                   f"the newer one upgraded it. If a step fails after the stop, the database stays "
-                   f"down. Once you have restored data, do not `docker start {container}`: the old "
-                   f"container runs the newer version, which may upgrade the restored data one-way, "
-                   f"or find it incomplete if the restore failed. Fix the error and repeat the step "
-                   f"that failed before you go on. Only if that step was the command below and the "
-                   f"container is already gone, run just its `docker compose` part, in the "
-                   f"repository directory. The command, after those steps: "
-                   f"{stop_then_recreate(container, compose_file, svc)}")
+        raise HTTPException(status_code=409, detail=_database_rollback_steps(container, compose_file, svc))
     owner = _lockstep_owner(compose_file, svc)
     if owner is not None:
         raise HTTPException(
