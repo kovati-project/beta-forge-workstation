@@ -687,10 +687,10 @@ add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
   made. Delete the entry (`DELETE /schedule/<id>`) and add one for the loadout that
   exists now.
 - `refused: …` (for example not enough free VRAM, an incompatible loadout, an
-  invalid environment, or a switch already in progress): the reason says which
-  gate. Most often something else held the GPUs or the switch slot at that minute:
-  check for a process outside the loadouts (`nvidia-smi`) or another entry at the
-  same time, and move one of them.
+  invalid environment, or another switch, a Stop or a secret rotation in progress):
+  the reason says which. Most often something else held the GPUs or the switch slot
+  at that minute: check for a process outside the loadouts (`nvidia-smi`) or another
+  entry at the same time, and move one of them.
 - `not started (…)` or a switch error: read the loadout-manager log at `last_run`,
   then the logs of the containers the loadout starts. Fix the cause and start the
   loadout by hand ([Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout))

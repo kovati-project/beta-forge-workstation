@@ -2251,6 +2251,15 @@ def _entry_due(entry: Dict, now) -> bool:
     return True
 
 
+def _skip_busy_entry(entry: Dict) -> None:
+    """Record that a due entry did not run because the switch slot is taken."""
+    # A Stop holds `switching` too, and cannot be told from a switch here.
+    why = ("another loadout switch or a Stop is in progress" if state["switching"]
+           else _busy_detail())
+    logger.warning(f"Schedule {entry['id']}: skipping {entry.get('profile')}: {why}")
+    _record_result(entry, "failed", f"refused: {why}")
+
+
 async def _run_due_entry(entry: Dict) -> None:
     """Start the switch of an entry that is due, or record why not."""
     profile = entry.get("profile")
@@ -2259,7 +2268,12 @@ async def _run_due_entry(entry: Dict) -> None:
         logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
         _record_result(entry, "failed", f"unknown profile '{profile}'")
         return
-    # Same gates as POST /activate; no await between this and the claim.
+    # Same gates as POST /activate, in the same order: during a Stop the gates
+    # below would refuse for a loadout that is on its way out.
+    if state["switching"] or state["rotating"] or _maintenance:
+        _skip_busy_entry(entry)
+        return
+    # No await between the read of the telemetry and the claim.
     telemetry = await _read_gpu_telemetry(profiles[profile])
     reason = validate_activation(profile, profiles, telemetry)
     if reason:
@@ -2267,9 +2281,7 @@ async def _run_due_entry(entry: Dict) -> None:
         _record_result(entry, "failed", f"refused: {reason}")
         return
     if not _claim_switch():
-        logger.warning(f"Schedule {entry['id']}: switch already in "
-                       f"progress, skipping {profile}")
-        _record_result(entry, "failed", "refused: switch already in progress")
+        _skip_busy_entry(entry)
         return
     try:
         logger.info(f"Schedule {entry['id']} firing: activating {profile}")

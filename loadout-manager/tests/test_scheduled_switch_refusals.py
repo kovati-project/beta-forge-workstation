@@ -81,8 +81,47 @@ async def test_nothing_is_switched_while_a_rotation_holds_the_slot(schedule):
     await schedule.run()
 
     assert schedule.lm.docker.writes == []
-    assert _listed(schedule)["sch-1"]["last_error"] == "refused: switch already in progress"
+    assert _listed(schedule)["sch-1"]["last_error"] == "refused: A secret rotation is in progress"
     assert schedule.lm.state["switching"] is False
+
+
+BUSY = "refused: another loadout switch or a Stop is in progress"
+
+
+@pytest.mark.anyio
+async def test_an_entry_due_during_a_stop_says_so_and_not_incompatible(schedule):
+    """The loadout that is being stopped is still the active one then."""
+    lm = schedule.lm
+    lm.state["active_profile"] = "inference-pair-a"
+    profiles = schedule.main.load_profiles()
+    assert "incompatible" in schedule.main.validate_activation(
+        "image-studio", profiles, await schedule.main._read_gpu_telemetry(profiles["image-studio"]))
+    schedule.main._claim_stop()
+    _load(schedule, _entry(profile="image-studio"))
+
+    await schedule.run()
+
+    assert lm.docker.writes == []
+    assert _listed(schedule)["sch-1"]["last_error"] == BUSY
+    assert lm.state["switching"] is True        # still the Stop's
+
+
+@pytest.mark.anyio
+async def test_a_stop_that_starts_during_the_gpu_read_is_named_too(schedule, monkeypatch):
+    read = schedule.main._read_gpu_telemetry
+
+    async def stop_comes_first(profile):
+        telemetry = await read(profile)
+        schedule.main._claim_stop()
+        return telemetry
+
+    monkeypatch.setattr(schedule.main, "_read_gpu_telemetry", stop_comes_first)
+    _load(schedule, _entry(profile="image-studio"))
+
+    await schedule.run()
+
+    assert schedule.lm.docker.writes == []
+    assert _listed(schedule)["sch-1"]["last_error"] == BUSY
 
 
 @pytest.mark.anyio
