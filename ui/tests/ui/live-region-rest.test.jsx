@@ -172,10 +172,10 @@ describe('changes a poll finds', () => {
     state.down = true;
     await later(api, 30000);
     expect(region.isConnected).toBe(true);
-    expect(region.textContent).toMatch(/API unreachable/);
+    expect(region.textContent).toMatch(/API error: gone away/);
     expect(region.className).toBe('error-state');
     const feed = container.querySelector('.activity-error');
-    expect(feed.textContent).toMatch(/API unreachable/);
+    expect(feed.textContent).toMatch(/API error: gone away/);
     expect(feed.closest('[role="status"], [aria-live]')).toBeNull();
   });
 

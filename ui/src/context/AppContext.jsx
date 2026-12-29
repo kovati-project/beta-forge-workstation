@@ -22,8 +22,9 @@ export function AppProvider({ children }) {
     dispatch({ type: 'SET_SERVICES_ERROR', payload: message });
   }, []);
 
-  const setStatusError = useCallback((message) => {
-    dispatch({ type: 'SET_STATUS_ERROR', payload: message });
+  // `shown`: what the sidebar says for it (useGpuStatus).
+  const setStatusError = useCallback((message, shown = null) => {
+    dispatch({ type: 'SET_STATUS_ERROR', payload: message, shown });
   }, []);
 
   const setAlertCount = useCallback((count) => {
@@ -42,8 +43,9 @@ export function AppProvider({ children }) {
     dispatch({ type: 'SET_ACTIVITY', payload: activity });
   }, []);
 
-  const activityFailed = useCallback(() => {
-    dispatch({ type: 'ACTIVITY_FAILED' });
+  // `reason`: the text the feed shows for it (useActivity).
+  const activityFailed = useCallback((reason) => {
+    dispatch({ type: 'ACTIVITY_FAILED', payload: reason });
   }, []);
 
   const startSwitch = useCallback((profileName) => {

@@ -27,7 +27,7 @@ function gpuTiles(gpu, known) {
     return [
       <Tile key="gpu" title="GPUs" tone="warn">
         <div className="mt-big">unavailable</div>
-        <div className="mt-sub">{reachable ? gpu.error || 'NVML could not be read' : 'Could not reach /api/metrics/gpu'}</div>
+        <div className="mt-sub">{reachable ? gpu.error || 'NVML could not be read' : gpu.failed || '/api/metrics/gpu reported no GPU'}</div>
       </Tile>,
     ];
   }
@@ -56,7 +56,7 @@ function systemTile(system) {
     return (
       <Tile key="sys" title="Host" tone="warn">
         <div className="mt-big">unavailable</div>
-        <div className="mt-sub">Could not reach /api/metrics/system</div>
+        <div className="mt-sub">{system.failed || '/api/metrics/system reported no figures'}</div>
       </Tile>
     );
   }

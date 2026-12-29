@@ -1,16 +1,18 @@
 // Monitor API utilities
-import { errorDetail, unavailableFrom } from './apiErrors.js';
+import { NO_FOLLOW, errorDetail, failureText, isSignedOut, unavailableFrom } from './apiErrors.js';
 
 // `signal` in the polled helpers below is the poll's (utils/poll.js). An AbortError
 // is the poller going away, not a failure to log; a timeout is one.
+// A failed read is {failed: <text to show>} (failureText).
 export async function getGPUMetrics({ signal } = {}) {
+  const unreachable = 'Could not reach /api/metrics/gpu';
   try {
-    const response = await fetch('/api/metrics/gpu', { signal });
-    if (response.ok) return await response.json();
-    return {};
+    const response = await fetch('/api/metrics/gpu', { ...NO_FOLLOW, signal });
+    if (response.ok && !isSignedOut(response)) return await response.json();
+    return { failed: await failureText(response, unreachable) };
   } catch (error) {
     if (error?.name !== 'AbortError') console.error('Failed to fetch GPU metrics:', error);
-    return {};
+    return { failed: await failureText(error, unreachable) };
   }
 }
 

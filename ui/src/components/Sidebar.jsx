@@ -54,8 +54,10 @@ export function Sidebar({ id, drawerOpen = false, onClose }) {
   // visibility:hidden, and a live region in it says nothing.
   const [wasDown, setWasDown] = useState(false);
   if (state.statusError && !wasDown) setWasDown(true);
+  // No answer, signed out, or the server's reason (useGpuStatus).
+  const down = state.statusError ? state.statusShown || 'Backend unreachable' : null;
   let backendNews = '';
-  if (state.statusError) backendNews = 'Backend unreachable';
+  if (down) backendNews = down;
   else if (wasDown) backendNews = gpuSummary;
 
   return (
@@ -125,13 +127,14 @@ export function Sidebar({ id, drawerOpen = false, onClose }) {
         </nav>
 
         <div className="sidebar-footer">
-          {/* Backend reachability from the /status poll: the dot was always green (#287). */}
+          {/* Backend reachability from the /status poll: the dot was always green (#287).
+              The title adds the request's own error to what the line says. */}
           <div
             className="sidebar-footer-item"
-            title={state.statusError ? `Backend unreachable: ${state.statusError}` : undefined}
+            title={down && !down.includes(state.statusError) ? `${down} (${state.statusError})` : down || undefined}
           >
             <DotStatus status={footerDot} />
-            <span>{state.statusError ? 'Backend unreachable' : gpuSummary}</span>
+            <span>{down || gpuSummary}</span>
           </div>
           <div className="sidebar-footer-item">
             uptime {formatUptime(metricsError ? null : metrics?.uptime_seconds)}

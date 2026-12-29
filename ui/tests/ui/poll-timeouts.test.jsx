@@ -320,11 +320,11 @@ describe('other pollers with a backend that never answers', () => {
     t.server.hang(['/api/metrics/gpu', '/api/metrics/system', '/api/metrics/containers']);
     await t.later(50000);
     expect(tiles()).toMatch(/Could not reach \/api\/metrics\/gpu/);
-    expect(tiles()).toMatch(/Could not reach \/api\/metrics\/system/);
+    expect(tiles()).toMatch(/per-core CPU load.*API unreachable/);
     expect(tiles()).toMatch(/no answer within 30 seconds/);
     t.server.recover();
     await t.later(130000);
-    expect(tiles()).not.toMatch(/Could not reach|no answer within/);
+    expect(tiles()).not.toMatch(/Could not reach|API unreachable|no answer within/);
   });
 
   it('Settings > Network: the poll and Refresh both give up', async () => {
