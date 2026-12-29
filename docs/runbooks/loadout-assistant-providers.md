@@ -23,6 +23,15 @@ read the new shape and would fall back to its defaults; to roll back, restore
 `assistant.json.v1.bak` over `assistant.json` (it holds only the config as it was
 before, so later edits are lost).
 
+A file written by a newer loadout-manager (a store `version` above the one this
+version knows) is neither read nor written over: every assistant request answers
+409 until loadout-manager is updated to that version again, or the file is moved
+aside to start over with the default config. A saved setting with a value of the
+wrong type (a hand edit, for example `"base_url": 7` or `"timeout_s": NaN`) is
+listed by name in the config's `problems` and in the settings form, shown as its
+default, and kept in the file until a save sets that setting; until then the
+config is not used for chat or Test.
+
 `LOADOUT_ASSISTANT_BASE_URL` and `LOADOUT_ASSISTANT_MODEL` change the defaults
 of the OpenAI-compatible provider, and `LOADOUT_ASSISTANT_CONFIG_PATH` the file
 ([configuration.md](../configuration.md#loadout-assistant)). A line in

@@ -1,0 +1,190 @@
+"""assistant.json as another version or a hand edit can leave it.
+
+A file from a newer version (a store version this code does not know) is never
+written over, nor read: 409, file unchanged. A stored setting of the wrong type
+(`base_url: 7`, `runs_on: [1]`, `timeout_s: NaN`) is reported by name, never by
+value, shown as its default, kept in the file until a PUT sets that field, and
+makes the config unusable (nothing is sent with it) until then."""
+
+import json
+
+import httpx
+import pytest
+
+FAKE_KEY = "sk-fake-stored"
+GOOD_URL = "http://127.0.0.1:8000/v1"
+
+
+def _file(lm):
+    return lm.main.assistant_api.CONFIG_PATH
+
+
+def _write(lm, store):
+    _file(lm).write_text(json.dumps(store))       # NaN is written as NaN
+
+
+def _stored(lm, name="default"):
+    return json.loads(_file(lm).read_text())["configs"][name]
+
+
+def _openai(**over):
+    return {"provider": "openai", "model": "m", "api_key": FAKE_KEY, "runs_on": "external",
+            "timeout_s": 30, "base_url": GOOD_URL, **over}
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    """Every request the assistant makes: none may leave this machine."""
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"data": [{"id": "m"}]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda *a, **k: real(*a, transport=httpx.MockTransport(handler), **k))
+    return requests
+
+
+# ── A6: a file from a newer version ──────────────────────────────────────────
+
+NEWER = {"version": 3, "active": "default", "future_setting": {"x": 1},
+         "configs": {"default": {**_openai(), "future_field": "kept"},
+                     "other": _openai(model="n")}}
+
+REQUESTS = [("GET", "/api/assistant/config", None),
+            ("GET", "/api/assistant/configs", None),
+            ("PUT", "/api/assistant/config", {"model": "x"}),
+            ("PUT", "/api/assistant/configs/other", {"model": "x"}),
+            ("POST", "/api/assistant/configs", {"name": "new"}),
+            ("POST", "/api/assistant/configs/other/activate", None),
+            ("DELETE", "/api/assistant/configs/other", None),
+            ("POST", "/api/assistant/test", {}),
+            ("POST", "/api/assistant/chat", {"messages": [{"role": "user", "content": "hi"}]})]
+
+
+@pytest.mark.parametrize("method,url,body", REQUESTS,
+                         ids=[f"{m} {u}" for m, u, _ in REQUESTS])
+def test_a_file_from_a_newer_version_is_409_and_left_as_it_is(lm, sent, method, url, body):
+    _write(lm, NEWER)
+    before = _file(lm).read_bytes()
+    r = lm.client.request(method, url, json=body)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["message"] == lm.main.assistant_api.NEWER_FILE
+    assert "newer version" in r.json()["detail"]["message"]
+    assert _file(lm).read_bytes() == before
+    assert not sent
+    assert not list(_file(lm).parent.glob("assistant.json.*"))   # no temp file left
+
+
+def test_the_current_version_is_still_read_and_saved(lm):
+    _write(lm, {**NEWER, "version": 2})
+    r = lm.client.put("/api/assistant/config", json={"model": "x"})
+    assert r.status_code == 200, r.text
+    assert json.loads(_file(lm).read_text())["version"] == 2
+
+
+@pytest.mark.parametrize("version", ["3", 2.5, True, None])
+def test_a_version_that_is_not_a_number_is_not_written_over(lm, version):
+    _write(lm, {**NEWER, "version": version})
+    before = _file(lm).read_bytes()
+    assert lm.client.get("/api/assistant/config").status_code == 503
+    assert lm.client.put("/api/assistant/config", json={"model": "x"}).status_code == 503
+    assert _file(lm).read_bytes() == before
+
+
+# ── A10: a stored setting of the wrong type ──────────────────────────────────
+
+BAD = [("base_url", 7, GOOD_URL),
+       ("runs_on", [1], "external"),
+       ("timeout_s", float("nan"), 60),
+       ("model", {"a": 1}, "m2")]
+
+
+def _problem(a, field):
+    return {"field": field, "message": a.field_problem(field)}
+
+
+@pytest.mark.parametrize("field,bad,good", BAD, ids=[f for f, _, _ in BAD])
+def test_a_bad_setting_is_listed_and_get_answers(lm, field, bad, good):
+    a = lm.main.assistant_api
+    _write(lm, {"version": 2, "active": "default",
+                "configs": {"default": _openai(**{field: bad})}})
+    r = lm.client.get("/api/assistant/config")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["problems"] == [_problem(a, field)]
+    assert body[field] == a.default_config("openai")[field]
+    assert repr(bad) not in json.dumps(body["problems"])
+    r = lm.client.get("/api/assistant/configs")
+    assert r.status_code == 200, r.text
+    assert r.json()["configs"][0]["problems"] == [_problem(a, field)]
+
+
+@pytest.mark.parametrize("field,bad,good", BAD, ids=[f for f, _, _ in BAD])
+def test_a_put_of_another_setting_keeps_the_bad_one_and_its_problem(lm, field, bad, good):
+    a = lm.main.assistant_api
+    _write(lm, {"version": 2, "active": "default",
+                "configs": {"default": _openai(**{field: bad})}})
+    other = {"api_key": "sk-fake-new"}
+    r = lm.client.put("/api/assistant/config", json=other)
+    assert r.status_code == 200, r.text
+    assert r.json()["problems"] == [_problem(a, field)]
+    kept = _stored(lm)[field]
+    assert kept == bad or (field == "timeout_s" and kept != kept)    # NaN != NaN
+
+
+@pytest.mark.parametrize("field,bad,good", BAD, ids=[f for f, _, _ in BAD])
+def test_a_put_of_the_field_repairs_it(lm, field, bad, good):
+    _write(lm, {"version": 2, "active": "default",
+                "configs": {"default": _openai(**{field: bad})}})
+    r = lm.client.put("/api/assistant/config", json={field: good})
+    assert r.status_code == 200, r.text
+    assert r.json()["problems"] == []
+    assert r.json()[field] == good
+    assert _stored(lm)[field] == good
+    assert lm.client.get("/api/assistant/config").json()["problems"] == []
+
+
+def test_a_put_of_the_shown_default_repairs_it_too(lm):
+    """The settings form sends back what it shows: the default in place of the bad value."""
+    _write(lm, {"version": 2, "active": "default",
+                "configs": {"default": _openai(timeout_s=float("nan"))}})
+    shown = lm.client.get("/api/assistant/config").json()["timeout_s"]
+    r = lm.client.put("/api/assistant/config", json={"timeout_s": shown})
+    assert r.status_code == 200, r.text
+    assert r.json()["problems"] == [] and _stored(lm)["timeout_s"] == shown
+
+
+def test_a_named_config_with_a_bad_setting_can_be_repaired(lm):
+    _write(lm, {"version": 2, "active": "default",
+                "configs": {"default": _openai(), "other": _openai(base_url=7)}})
+    r = lm.client.put("/api/assistant/configs/other", json={"base_url": GOOD_URL})
+    assert r.status_code == 200, r.text
+    assert _stored(lm, "other")["base_url"] == GOOD_URL
+
+
+@pytest.mark.parametrize("field,bad,good", BAD, ids=[f for f, _, _ in BAD])
+def test_usable_is_false_with_a_bad_setting(lm, field, bad, good):
+    a = lm.main.assistant_api
+    stored = _openai(**{field: bad})
+    assert a._usable(_openai()) is True
+    assert a._usable(stored) is False
+    assert a._usable(a._readable(stored)) is False        # its defaults are not used either
+
+
+def test_a_config_with_a_bad_setting_sends_nothing(lm, sent):
+    """The default shown in place of a bad base_url is not where its key belongs."""
+    _write(lm, {"version": 2, "active": "default",
+                "configs": {"default": _openai(base_url=7)}})
+    r = lm.client.post("/api/assistant/test", json={})
+    assert r.status_code == 200 and r.json()["ok"] is False, r.text
+    assert r.json()["error"] == lm.main.assistant_api.NOT_USABLE
+    r = lm.client.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 502, r.text
+    assert not sent
+    # A Test of the form with the setting fixed is tried (no stored key: the endpoint changed).
+    r = lm.client.post("/api/assistant/test", json={"base_url": GOOD_URL})
+    assert r.json()["ok"] is True, r.text
+    assert sent and "authorization" not in sent[0].headers

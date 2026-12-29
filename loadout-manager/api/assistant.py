@@ -15,7 +15,10 @@ Backend
   Several named configs are saved, one active (see "Saved configs" below).
   They persist in /data/loadout-manager/assistant.json
   (LOADOUT_ASSISTANT_CONFIG_PATH, mode 0600 because it may hold API keys). A file
-  that is there and cannot be used is never written over (503). A key
+  that is there and cannot be used is never written over (503); one from a newer
+  version (a store version above STORE_VERSION) is neither read nor written (409).
+  A setting of the wrong type is listed in `problems` and makes its config
+  unusable until a save sets it. A key
   is never returned by the API, and is only ever sent to the endpoint it was
   saved for.
 
@@ -68,6 +71,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
+from fastapi import HTTPException
 
 try:
     from config import VLLM_URLS
@@ -332,16 +336,52 @@ def _sendable_key(key: Any) -> bool:
     return isinstance(key, str) and not _UNSENDABLE_KEY.search(key)
 
 
+def _timeout_ok(t: Any) -> bool:
+    return not isinstance(t, bool) and isinstance(t, (int, float)) and 5 <= t <= 600
+
+
+# What each stored setting must be for this code to read it. A file edited by
+# hand (or damaged) can hold anything that is JSON: `base_url: 7`, `runs_on: [1]`,
+# `timeout_s: NaN`. The API key has its own check (_sendable_key).
+_FIELD_OK = {
+    "base_url": lambda v: isinstance(v, str),
+    "model": lambda v: isinstance(v, str),
+    "region": lambda v: isinstance(v, str),
+    "auth": lambda v: isinstance(v, str),
+    "runs_on": lambda v: isinstance(v, str),
+    "timeout_s": _timeout_ok,
+}
+
+
+def _bad_fields(cfg: Dict) -> List[str]:
+    """The settings of a stored config that hold a value of the wrong type."""
+    return [f for f, ok in _FIELD_OK.items() if f in cfg and not ok(cfg[f])]
+
+
+def field_problem(field: str) -> str:
+    """Fixed text for a stored setting that cannot be read: never its value."""
+    return (f"The saved {field} is not valid, so it is not used; "
+            f"enter {field} again and save")
+
+
 def _readable(cfg: Dict) -> Dict:
     """A stored config as it is shown and used. A file written before _merge
     refused unpaired surrogates can hold them, and no answer or request can be
     encoded with one: they are replaced. A stored key that cannot be sent is
     left out and marked `api_key_unusable` (with characters replaced it would be
-    a different key). A copy: the file keeps what it holds (_keeping_stored)."""
+    a different key). A setting of the wrong type (_bad_fields) is shown as its
+    default and listed in `problems` ({field, message}); while there is one the
+    config is not used (_usable). A copy: the file keeps what it holds
+    (_keeping_stored)."""
     out = dict(cfg)
+    bad = _bad_fields(cfg)
+    defaults = default_config(cfg.get("provider", "openai"))
     for field, value in cfg.items():
-        if field != "api_key" and isinstance(value, str):
+        if field in bad:
+            out[field] = defaults.get(field, "")
+        elif field != "api_key" and isinstance(value, str):
             out[field] = providers.well_formed(value)
+    out["problems"] = [{"field": f, "message": field_problem(f)} for f in bad]
     if cfg.get("api_key") and not _sendable_key(cfg["api_key"]):
         warn_occasionally(logger, "A saved assistant API key cannot be sent in an HTTP header "
                                   "and is ignored; enter the API key again")
@@ -357,8 +397,15 @@ def _keeping_stored(new: Dict, stored: Dict, update: Dict) -> Dict:
     another setting it is anything but what was shown, which the settings form
     sends back untouched."""
     shown = _readable(stored)
+    bad = {p["field"] for p in shown["problems"]}
     out = dict(new)
     for field, value in stored.items():
+        if field in bad:
+            # A value of the wrong type: kept until the update sets this field,
+            # which repairs it, even to the default that was shown in its place.
+            if field not in update and field in new:
+                out[field] = value
+            continue
         if value == shown[field]:
             continue
         if field == "api_key":
@@ -367,6 +414,7 @@ def _keeping_stored(new: Dict, stored: Dict, update: Dict) -> Dict:
         elif new.get(field) == shown[field]:
             out[field] = value
     return out
+
 
 
 UNREADABLE = ("The assistant config file cannot be read, so it is left as it is; "
@@ -381,10 +429,40 @@ def _refuse(path: Path, reason: str, message: str = UNREADABLE):
     raise unavailable(message)
 
 
-def _usable(raw: Any) -> bool:
-    """A config this code can use. An unknown provider is not read as "openai",
-    which would send its key to the default server."""
+def _known_provider(raw: Any) -> bool:
+    """A stored config this code can read. An unknown provider is not read as
+    "openai", which would send its key to the default server."""
     return isinstance(raw, dict) and raw.get("provider", "openai") in PROVIDERS
+
+
+def _usable(cfg: Any) -> bool:
+    """A config this code can send requests with: a known provider and every
+    setting of the right type. A config with a bad setting is still read, shown
+    (with its `problems`) and can be repaired, but is not used: the default shown
+    in place of a bad base_url, region or auth is not where its key belongs."""
+    return (_known_provider(cfg) and not _bad_fields(cfg)
+            and not cfg.get("problems"))
+
+
+NOT_USABLE = ("The assistant config has a setting that is not valid (see the "
+              "assistant settings); fix it and save before using this config")
+
+
+def require_usable(cfg: Dict) -> None:
+    if not _usable(cfg):
+        raise AssistantUnavailable(NOT_USABLE)
+
+
+NEWER_FILE = ("The assistant config file was written by a newer version of loadout-manager, "
+              "so this version leaves it as it is and does not use it. Update loadout-manager "
+              "to that version again, or move the file aside to start over with the default "
+              "config")
+
+
+def _refuse_newer(path: Path):
+    warn_occasionally(logger, "The assistant config %s is from a newer version and is "
+                              "left as it is", path)
+    raise HTTPException(409, NEWER_FILE)
 
 
 def _read_store(path: Path):
@@ -410,15 +488,22 @@ def _read_store(path: Path):
         _refuse(path, "not a JSON object")
     if "configs" not in saved and "version" not in saved:
         # Pre-#249 file: one flat OpenAI-compatible config.
-        if not _usable(saved):
+        if not _known_provider(saved):
             _refuse(path, "unknown provider")
         store["configs"] = {DEFAULT_NAME: _clean_stored(saved)}
         return store, True, True
+    version = saved.get("version", STORE_VERSION)
+    if isinstance(version, bool) or not isinstance(version, int):
+        _refuse(path, "a version that is not a number")
+    if version > STORE_VERSION:
+        # Written by a newer version: what its fields mean (where a key is sent)
+        # may have changed, and saving would drop what this one does not know.
+        _refuse_newer(path)
     entries = saved.get("configs")
     if not isinstance(entries, dict):
         _refuse(path, "no 'configs' object")
     configs = {n: _clean_stored(c) for n, c in entries.items()
-               if NAME_RE.fullmatch(n) and _usable(c)}
+               if NAME_RE.fullmatch(n) and _known_provider(c)}
     complete = len(configs) == len(entries)
     active = saved.get("active")
     if not isinstance(active, str) or active not in configs:
@@ -605,7 +690,8 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
         cfg = default_config(provider)
         cfg["runs_on"], cfg["timeout_s"] = base.get("runs_on", "auto"), base.get("timeout_s", 120)
     else:
-        cfg = {k: v for k, v in base.items() if k not in ("name", "api_key_unusable")}
+        cfg = {k: v for k, v in base.items()
+               if k not in ("name", "api_key_unusable", "problems")}
     unknown = set(update) - set(COMMON_FIELDS) - set(PROVIDER_FIELDS[provider])
     if unknown:
         raise ValueError(f"unknown setting(s) {sorted(unknown)} for provider '{provider}'")
@@ -682,6 +768,9 @@ def build_candidate(update: Any, valid_services: List[str], name: Optional[str] 
     cfg = _merge(current, update, valid_services)
     if current.get("api_key_unusable") and update.get("api_key") is None:
         cfg["api_key_unusable"] = True          # so a failed Test can say why
+    # A bad setting the update does not set stays bad: Test refuses it (_usable).
+    cfg["problems"] = [p for p in current.get("problems", [])
+                       if p["field"] not in update and p["field"] in cfg]
     return {"name": name or "", **cfg}
 
 
@@ -772,6 +861,7 @@ def public_config(cfg: Dict) -> Dict:
         out["base_url"] = _mask_url(out["base_url"] or "")
     out["api_key_set"] = bool(cfg.get("api_key"))
     out["api_key_unusable"] = bool(cfg.get("api_key_unusable"))
+    out["problems"] = list(cfg.get("problems") or [])
     out["hosted"] = is_hosted(cfg)
     out["endpoint"] = _mask_url(describe_endpoint(cfg))
     return out
@@ -882,6 +972,7 @@ async def probe(cfg: Dict) -> List[str]:
     """What the Test button runs. openai/anthropic list their models (no tokens
     used); Bedrock has no cheap equivalent on the runtime endpoint, so it sends
     one short message to the configured model and returns that model."""
+    require_usable(cfg)
     if cfg.get("provider") == "bedrock":
         if not cfg.get("model"):
             raise AssistantUnavailable("Enter a model or inference profile ID to test Bedrock: "
@@ -1237,6 +1328,7 @@ def _with_done(error: Exception, actions: List[Dict]) -> str:
 async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
                gpu_count: int, card_gb: float) -> Dict:
     """Run one user turn. Returns {reply, actions, proposals, model, self}."""
+    require_usable(cfg)
     history = _sanitize_history(messages)
     self_info = resolve_self(cfg, catalog)
     refusal = switch_refusal(self_info, catalog)

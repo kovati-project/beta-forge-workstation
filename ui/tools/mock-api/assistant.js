@@ -3,7 +3,9 @@
 // run sees its own creates, edits and activations, and nothing leaks between runs.
 // Like the backend, it never returns an API key: `api_key_set` and
 // `api_key_unusable` only. createMockApi's `unusableKeys` names configs whose
-// stored key cannot be sent.
+// stored key cannot be sent; `badSettings` ({name: [field, ...]}) the settings of
+// a config that the file holds with a wrong type, reported in `problems` until a
+// save sets them.
 
 import { isHosted } from '../../src/utils/assistantProviders.js';
 
@@ -27,7 +29,7 @@ const defaults = (provider) => ({
 const sendable = (key) => !/[^\x01-\x09\x0e-\x7f]|[ \t]$/.test(key);
 
 // What the real API holds after the first install plus two hosted configs.
-function init(unusableKeys) {
+function init(unusableKeys, badSettings) {
   const st = {
     active: 'default',
     configs: {
@@ -38,17 +40,25 @@ function init(unusableKeys) {
     },
   };
   for (const name of unusableKeys) st.configs[name].api_key = 'mock-unusable-k\u00e9y';
+  st.bad = Object.fromEntries(Object.entries(badSettings).map(([n, fields]) => [n, [...fields]]));
   return st;
 }
 
-const store = (s) => (s.assistant ??= init(s.unusableKeys ?? []));
+const store = (s) => (s.assistant ??= init(s.unusableKeys ?? [], s.badSettings ?? {}));
+
+// As api/assistant.py field_problem and NOT_USABLE.
+const problem = (field) => ({ field, message: `The saved ${field} is not valid, so it is not used; enter ${field} again and save` });
+const NOT_USABLE = 'The assistant config has a setting that is not valid (see the assistant settings); fix it and save before using this config';
 
 const endpoint = (c) => (c.provider === 'bedrock' ? (c.region ? `bedrock-runtime.${c.region}.amazonaws.com` : '') : c.base_url);
 
-const publicConfig = (name, c) => {
+const publicConfig = (name, c, bad = []) => {
   const { api_key: key, ...rest } = c;
-  return { name, ...rest, api_key_set: !!key && sendable(key), api_key_unusable: !sendable(key), hosted: isHosted(c.provider, c.base_url), endpoint: endpoint(c) };
+  return { name, ...rest, api_key_set: !!key && sendable(key), api_key_unusable: !sendable(key), hosted: isHosted(c.provider, c.base_url), endpoint: endpoint(c), problems: bad.map(problem) };
 };
+
+// The bad settings of `name` that a save or Test of `body` leaves bad.
+const stillBad = (st, name, body, cfg) => (st.bad[name] ?? []).filter((f) => !(f in body) && f in cfg);
 
 function self(c) {
   if (isHosted(c.provider, c.base_url)) return { service: null, reason: `${c.provider} is a hosted provider, not a managed service` };
@@ -64,10 +74,10 @@ export function state(s, name) {
   const c = st.configs[n];
   const me = self(c);
   return {
-    ...publicConfig(n, c), self: me, can_switch: !me.service, switch_refusal: me.service ? REFUSAL(me.service) : null,
+    ...publicConfig(n, c, st.bad[n]), self: me, can_switch: !me.service, switch_refusal: me.service ? REFUSAL(me.service) : null,
     managed_services: MANAGED, providers: ['openai', 'anthropic', 'bedrock'],
     configs: Object.entries(st.configs).sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([k, v]) => ({ ...publicConfig(k, v), active: k === st.active })),
+      .map(([k, v]) => ({ ...publicConfig(k, v, st.bad[k]), active: k === st.active })),
   };
 }
 
@@ -115,6 +125,7 @@ export function update(s, name, body) {
   const { cfg, error } = merge(st.configs[name], body || {});
   if (error) return fail(422, error);
   st.configs[name] = cfg;
+  st.bad[name] = stillBad(st, name, body || {}, cfg);
   return state(s);
 }
 
@@ -123,6 +134,7 @@ export function remove(s, name) {
   if (!st.configs[name]) return fail(404, `No saved config named '${name}'`);
   if (name === st.active) return fail(409, `'${name}' is the active config; activate another one first`);
   delete st.configs[name];
+  delete st.bad[name];
   return state(s);
 }
 
@@ -158,7 +170,11 @@ export function test(s, name, body) {
   const n = name || st.active;
   if (!st.configs[n]) return fail(404, `No saved config named '${n}'`);
   const { cfg, error } = merge(st.configs[n], body || {});
-  return error ? fail(422, error) : probe(cfg);
+  if (error) return fail(422, error);
+  if (stillBad(st, n, body || {}, cfg).length) {
+    return { ok: false, provider: cfg.provider, endpoint: endpoint(cfg), base_url: cfg.base_url ?? null, error: NOT_USABLE };
+  }
+  return probe(cfg);
 }
 
 // Test of a config not created yet: the form over the defaults, as create does.
