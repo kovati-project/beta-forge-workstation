@@ -1535,7 +1535,7 @@ check "but not when the archive does not read (wrong directory or name)" \
 for copy in none old other; do
     delete_step volume 0 "$copy"
     check "nor when there is no fresh copy of the volume (copy: $copy)" \
-        bash -c 'grep -q "^docker volume inspect" <<<"$1" && ! grep -Eq "volume (rm|create)|^docker ps|restored" <<<"$1"' _ "$DELETE_LOG"
+        bash -c 'grep -q "^STOP: no copy of vol " <<<"$1" && ! grep -Eq "volume (rm|create)|^docker ps|restored" <<<"$1"' _ "$DELETE_LOG"
 done
 delete_step none 0 none
 check "a volume that does not exist needs no copy" \
