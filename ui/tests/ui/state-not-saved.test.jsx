@@ -73,6 +73,20 @@ describe('the saved state that could not be read', () => {
     expect(pageText(banner())).toContain(NOT_READ);
   });
 
+  it('goes away once a loadout was saved', async () => {
+    fakePollTimers();
+    let notRead = NOT_READ;
+    const { api } = await renderPage('/dashboard', {
+      overrides: { 'GET /status': () => ({ ...status(), state_not_read: notRead }) },
+    });
+    expect(pageText(banner())).toContain(NOT_READ);
+    notRead = null;
+    await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
+    await settle(api);
+    expect(banner()).toBeNull();
+    vi.useRealTimers();
+  });
+
   it('gives way to a save that fails', async () => {
     await renderPage('/dashboard', unread({ state_not_saved: REASON }));
     expect(banner().querySelectorAll('strong')).toHaveLength(1);

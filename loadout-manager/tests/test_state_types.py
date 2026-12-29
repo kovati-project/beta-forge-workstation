@@ -39,6 +39,8 @@ def test_a_good_file_is_read_whole(lm):
     ("running_services", "null"), ("running_services", '"vllm"'), ("running_services", "[1]"),
     ("skipped_services", "5"), ("skipped_services", '[{"service": 1}]'),
     ("skipped_services", '[{"service": "whisper", "reason": NaN}]'),
+    ("skipped_services", '[{}]'),
+    ("skipped_services", r'[{"service": "whisper", "\ud800": "x"}]'),
 ])
 def test_a_wrong_value_is_left_out_and_the_rest_is_kept(lm, caplog, key, bad):
     before = lm.main.state[key]
@@ -60,6 +62,15 @@ def test_an_unreadable_file_is_said_until_a_loadout_is_saved(lm):
     # the file that was not read is kept
     assert "{ half a fi" in [p.read_text() for p in lm.main.STATE_PATH.parent.iterdir()
                              if p.is_file() and p != lm.main.STATE_PATH]
+
+
+def test_reading_it_again_does_not_fill_the_log(lm, caplog):
+    _load(lm, json.dumps({**GOOD, "last_switched": "now"}))
+    lm.main._state_save_tried = False
+    with caplog.at_level(logging.INFO):
+        for _ in range(5):
+            lm.main._retry_state_read()
+    assert caplog.text.count("Restored state") == 0
 
 
 def test_no_file_yet_is_not_reported(lm):

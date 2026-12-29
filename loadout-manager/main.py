@@ -284,7 +284,8 @@ _PERSISTED_KEYS = {
     "last_stopped": lambda v: v is None or _is_timestamp(v),
     "running_services": lambda v: isinstance(v, list) and all(map(_is_text, v)),
     "skipped_services": lambda v: isinstance(v, list) and all(
-        isinstance(e, dict) and all(map(_is_text, e.values())) and "service" in e for e in v),
+        isinstance(e, dict) and "service" in e and all(map(_is_text, (*e, *e.values())))
+        for e in v),
 }
 
 
@@ -353,7 +354,8 @@ def load_state() -> None:
         if wrong:
             warn_occasionally(logger, "The state file %s has unusable values, left out: %s",
                               STATE_PATH, ", ".join(wrong))
-        logger.info(f"Restored state: active_profile={state['active_profile']}")
+        else:
+            logger.info(f"Restored state: active_profile={state['active_profile']}")
     except FileNotFoundError:
         _state_unread = False
         logger.info(f"No persisted state at {STATE_PATH}; starting cold")
@@ -2084,7 +2086,8 @@ def _is_schedule_entry(entry) -> bool:
         return False
     for k in ("last_run", "last_missed"):
         if entry.get(k) is not None and not _is_timestamp(entry[k]):
-            logger.warning(f"Schedule {entry['id']!r}: {k} is not a time and is left out")
+            warn_occasionally(logger, "Schedule %r: %s is not a time and is left out",
+                              entry["id"], k)
             del entry[k]
     # ValueError for what GET /schedule could not send (NaN, a lone surrogate).
     json.dumps(entry, ensure_ascii=False, allow_nan=False).encode()
