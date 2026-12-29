@@ -618,7 +618,7 @@ def _get_logged(caplog, url, reason="OK", shown=None):
     f"http://models.example.com/v1#{HEAD}",
     f"http://models.example.com/v1?sig=a/{HEAD}",
 ])
-def test_a_request_nobody_named_is_still_logged_without_its_secret(api, caplog, url):
+def test_the_password_fragment_and_slashed_query_of_any_request_are_not_logged(api, caplog, url):
     text = _get_logged(caplog, url)
     assert "models.example.com" in text and HEAD not in text
 

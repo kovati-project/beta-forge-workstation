@@ -363,6 +363,5 @@ def test_nothing_is_probed_while_a_secret_is_rotated(watch):
 def test_a_compose_file_with_nothing_in_it_does_not_end_the_pass(watch, monkeypatch, tmp_path, text):
     (tmp_path / "compose.inference.yml").write_text(text)
     monkeypatch.setattr(watch.mod.secrets_api, "COMPOSE_DIR", tmp_path)
-    monkeypatch.setattr(watch.mod, "_expected_cache", {"key": None, "names": {}})
     watch.run()
     assert watch.mod.degraded()["vllm-4gpu"] == 0

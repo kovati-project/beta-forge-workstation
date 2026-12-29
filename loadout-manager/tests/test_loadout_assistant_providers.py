@@ -533,8 +533,14 @@ def test_an_error_echoing_a_signed_request_shows_no_credential(lm, http, monkeyp
     monkeypatch.setenv("AWS_SESSION_TOKEN", "FAKEsession0123456789")
     _create(lm, "bedrock", activate=True, provider="bedrock", region="us-east-1", auth="aws",
             model="m.v1:0")
-    http.script.append(lambda req: httpx.Response(403, json={"message": "bad request: " + " ".join(
-        [req.headers["authorization"], req.headers["x-amz-security-token"]])}))
+
+    def refuse(req):
+        # as for a token from a profile or an instance role: the redactor does
+        # not know it from the environment, only from the request that was sent
+        monkeypatch.delenv("AWS_SESSION_TOKEN")
+        return httpx.Response(403, json={"message": "bad request: " + " ".join(
+            [req.headers["authorization"], req.headers["x-amz-security-token"]])})
+    http.script.append(refuse)
     r = _chat(lm)
     assert r.status_code == 502, r.text
     (req,) = http.requests
