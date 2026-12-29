@@ -480,8 +480,9 @@ If `mcp-relay` or `mcp-egress` is missing all the same, run
 servers you run). If the last line fails right after the update, run it again after a minute.
 It also fails for a server this host never ran: name that one in `DISABLED_SERVICES`.
 
-The `docker ps -a` line may show one-shot containers with `Exited (0)` (`*-init-*`) and
-whatever was already stopped in `$NBK/containers.txt`. Anything else did not stay up, `caddy` and
+The `docker ps -a` line may show one-shot containers with `Exited (0)` (names ending in `-init`
+or `-init-permissions`), whatever was already stopped in `$NBK/containers.txt`, and
+`label-studio` if you stopped it in step 3. Anything else did not stay up, `caddy` and
 `langfuse` included: read `docker logs <container>`.
 
 Open WebUI and Dify can stay `starting` for up to five minutes. Langfuse should now be
@@ -528,7 +529,7 @@ directories to uid 1000 (#627). If you ever copy the file by hand, use `cp`: `in
 sudo diff /data/caddy/Caddyfile configs/caddy/Caddyfile.security    # any local edits to keep?
 sudo bash scripts/deploy-phase13.sh
 docker exec caddy cat /etc/caddy/Caddyfile | cmp - configs/caddy/Caddyfile.security && echo same
-docker ps -a --format '{{.Names}} {{.Status}}' | grep -E '^(caddy|authentik)'   # all Up; again after the sleep
+docker ps -a --format '{{.Names}} {{.Status}}' | grep -E '^(caddy|authentik)'   # again after the sleep
 r="--resolve ai.local:443:127.0.0.1"
 curl -sk $r -o /dev/null -w '%{http_code}\n' https://ai.local/.health
 curl -sk $r -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer wrong' https://ai.local/v1/models
@@ -538,8 +539,9 @@ curl -sG http://localhost:9091/api/v1/query --data-urlencode 'query=up{job=~"ale
 
 Expect `✓ Caddyfile.security validates`, `✓ Caddy configuration reloaded` and
 `=== Setup Complete ===`, then `same`, `200`, `401`, and three results (`alertmanager`,
-`caddy`, `qdrant`) whose value is `"1"`. The script prints a check mark for `authentik-worker`
-even while it keeps restarting, so look at its status in the list. The script also repeats `Manual update needed` for
+`caddy`, `qdrant`) whose value is `"1"`. In the container list all are `Up`, except
+`caddy-init-permissions`, a one-shot: `Exited (0)`. Look at `authentik-worker` there: the script
+prints a check mark for it even while it keeps restarting. It also repeats `Manual update needed` for
 `authentik-postgres` and ends with a `WARNING: not recreated` line for it (step 14). Its "Next
 steps" are for a fresh install: skip them.
 A warning that a directory `has files and is not owned by uid 1000` does not stop the
