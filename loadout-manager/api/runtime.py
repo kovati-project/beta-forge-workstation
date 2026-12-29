@@ -9,20 +9,26 @@ status strings (#124): /api/operations/{services,logs,diagnostics,runbook},
 * Container state comes from the Docker SDK (the socket loadout-manager already
   mounts). When Docker cannot be reached that is an error to report
   (``DockerUnavailable``), never a guess.
+* Clients are made when needed, never at import, and a read waits
+  READ_TIMEOUT_S for the daemon, not docker-py's 60 s.
 * A compose file or profiles.yaml that cannot be read is logged, and a name
   that is then not found is not called unknown (``CatalogIncomplete``).
 """
 
 import asyncio
+import contextlib
 import copy
 import logging
 import re
+import threading
+import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import docker
 import yaml
-from docker.errors import NotFound as _NotFound     # bound here: tests replace `docker`
+# bound here: tests replace `docker`
+from docker.errors import DockerException as _DockerException, NotFound as _NotFound
 from fastapi import HTTPException
 
 from . import secrets as secrets_api  # owns COMPOSE_DIR
@@ -35,6 +41,19 @@ logger = logging.getLogger(__name__)
 NOT_DEPLOYED = "not_deployed"
 
 CATALOG_UNREADABLE = "Could not read the compose files; see the loadout-manager log"
+
+# How long the daemon may take to answer one request that only reads.
+READ_TIMEOUT_S = 10
+# For what changes a container (stop, start, restart, remove): docker-py's own
+# default. A stop or restart adds the container's grace period to it.
+ACTION_TIMEOUT_S = 60
+# After a failed attempt to connect, the next one is at least this much later.
+CONNECT_RETRY_S = 2
+
+_shared_client = None                                   # see shared_client()
+_first_connect_lock = threading.Lock()
+_connect_failed: Optional[Tuple[float, Exception]] = None    # (when, why); None once it answers
+_reconnect_lock = threading.Lock()
 
 _VAR = re.compile(r"\$\{[^}]*\}")
 _catalog_cache: Dict = {"value": None}     # (key, services, unreadable file names)
@@ -242,9 +261,73 @@ def is_gpu_service(service: Dict) -> bool:
     return any(names & set(p.get("gpu_assignment") or {}) for p in load_profiles().values())
 
 
-def _client(**options):
+def _connect():
+    """A client whose requests each have READ_TIMEOUT_S, also the one docker-py
+    makes here (the API version). Raises what docker.from_env raises. Blocking.
+
+    While the daemon did not answer the last attempt, one caller at a time tries
+    again, CONNECT_RETRY_S after it at the soonest; the others get its failure at
+    once. A hung daemon would otherwise hold a worker thread for every request."""
+    global _connect_failed
+    failed = _connect_failed
+    if failed is not None and (time.monotonic() - failed[0] < CONNECT_RETRY_S
+                               or not _reconnect_lock.acquire(blocking=False)):
+        raise failed[1].with_traceback(None)
     try:
-        return docker.from_env(**options)
+        client = docker.from_env(timeout=READ_TIMEOUT_S)
+    except Exception as e:
+        _connect_failed = (time.monotonic(), e)
+        raise
+    else:
+        _connect_failed = None
+        return client
+    finally:
+        if failed is not None:
+            _reconnect_lock.release()
+
+
+def _set_time_limits(client) -> None:
+    """Give what changes something (POST, DELETE) ACTION_TIMEOUT_S and leave
+    reads (GET) at READ_TIMEOUT_S. On the one client, not a second one: the
+    containers it hands out are both read and stopped."""
+    api = client.api            # a requests.Session
+    request = api.request
+
+    def limited(method, url, **kwargs):
+        if method == "GET" and kwargs.get("timeout") is not None:   # None: a stream
+            kwargs["timeout"] = READ_TIMEOUT_S
+        return request(method, url, **kwargs)
+
+    api.request = limited
+    api.timeout = ACTION_TIMEOUT_S
+
+
+def shared_client():
+    """The client of the service and stack endpoints (services.get_client), made
+    on first use and kept. While Docker does not answer there is none, and a
+    later call tries again. Raises docker's DockerException. Blocking."""
+    global _shared_client
+    if _shared_client is None:
+        # The callers that arrive before the first answer share one attempt. Once
+        # it has failed none of them queues here: _connect() answers them.
+        with _first_connect_lock if _connect_failed is None else contextlib.nullcontext():
+            if _shared_client is None:
+                try:
+                    client = _connect()
+                except _DockerException:
+                    raise
+                except Exception as e:      # what the callers catch
+                    raise _DockerException(str(e) or type(e).__name__) from e
+                _set_time_limits(client)
+                _shared_client = client
+    return _shared_client
+
+
+def _client(**options):
+    """A client of the caller's own, to close after use. With ``options``, for
+    the callers that poll at their own pace and set their own limit."""
+    try:
+        return docker.from_env(**options) if options else _connect()
     except Exception as e:
         raise _unavailable("cannot connect to Docker", e)
 

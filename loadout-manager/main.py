@@ -368,7 +368,7 @@ def _running_containers() -> Optional[set]:
     None when docker cannot say. Blocking."""
     try:
         out = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
-                             capture_output=True, text=True, timeout=15)
+                             capture_output=True, text=True, timeout=runtime.READ_TIMEOUT_S)
     except Exception as e:
         logger.warning(f"docker ps failed: {e}")
         return None

@@ -654,6 +654,11 @@ def lm(main_module, monkeypatch, tmp_path):
 
     docker = FakeDocker(main)
     monkeypatch.setattr(main.subprocess, "run", docker)
+    # The SDK's side of the same host: it answers, and has no containers. A test
+    # about another host sets its own client (None: the stub, which refuses).
+    from api import services as services_api
+    no_containers = SimpleNamespace(containers=SimpleNamespace(list=lambda **_kw: []))
+    monkeypatch.setattr(services_api, "docker_client", no_containers)
     monkeypatch.setattr(main.switch_steps, "_run_in_group", docker)     # the switch's compose calls
     monkeypatch.setattr(main.runtime, "running_names", _running_via(docker))     # /status
     monkeypatch.setattr(asyncio, "create_subprocess_exec",

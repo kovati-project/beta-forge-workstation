@@ -36,7 +36,7 @@ from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
 from . import receiver_mask  # noqa: E402
 from . import yaml_load  # noqa: E402
 from . import operations as operations_api  # noqa: E402  (ALERTMANAGER_CONFIG)
-from . import runtime  # noqa: E402  (list_inspected)
+from . import runtime  # noqa: E402  (list_inspected, shared_client)
 
 router = APIRouter()
 
@@ -132,11 +132,14 @@ def _missing_secrets(service_name: str) -> list:
                           "checked; see the loadout-manager log")
     return [k for k in required if not env_vars.get(k)]
 
-try:
-    docker_client = docker.from_env()
-except Exception as e:
-    docker_client = None
-    logger.warning("Docker client not available: %s", e)
+# None: the shared client. Tests put a fake here.
+docker_client = None
+
+
+def get_client():
+    """The Docker client, connected now if it is not yet. Raises DockerException
+    while Docker does not answer: unknown, never "no containers". Blocking."""
+    return docker_client if docker_client is not None else runtime.shared_client()
 
 
 def _active_profile_env():
@@ -373,7 +376,7 @@ def _list_named(docker_name: str):
     """Containers whose name contains docker_name (the engine's name filter is
     a substring match; _find_exact picks the exact one). A plain list(all=True)
     inspects every container on the host, one API call each (#274). Blocking."""
-    return docker_client.containers.list(all=True, filters={"name": docker_name})
+    return get_client().containers.list(all=True, filters={"name": docker_name})
 
 
 # Config.Image of each managed container seen, by container ID. A container's
@@ -416,7 +419,7 @@ def _managed_containers() -> list:
         seen[entry.id] = (name, entry.status)
         return entry.status in _LIVE or entry.id not in known
 
-    inspected = runtime.list_inspected(docker_client, inspect)
+    inspected = runtime.list_inspected(get_client(), inspect)
     out = list(inspected)
     id_of = {name: cid for cid, (name, _status) in seen.items()}
     images = {id_of[_container_name(c)]: (c.attrs.get("Config") or {}).get("Image")
@@ -436,9 +439,6 @@ def _managed_containers() -> list:
 def _get_container(name: str):
     """Get Docker container by service name. Blocking (docker SDK): async
     callers use asyncio.to_thread."""
-    if not docker_client:
-        raise unavailable(DOCKER_UNAVAILABLE)
-
     docker_name = SERVICE_MAP.get(name)
     if not docker_name:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
@@ -618,12 +618,9 @@ async def list_services() -> Dict:
     (_container_status); ``status_detail`` says why for the last two. An opt-in
     service that was never set up is not listed (config.OPT_IN_SERVICES).
 
-    503 ``{"detail": {"message": ...}}`` when there is no Docker client (until
+    503 ``{"detail": {"message": ...}}`` when Docker cannot be queried (until
     #289 this answered 200 ``{}``, which read as "no services")."""
     result = {}
-
-    if not docker_client:
-        raise unavailable(DOCKER_UNAVAILABLE)
 
     # Docker API calls: off the event loop (#274).
     try:
@@ -706,10 +703,9 @@ async def get_service(name: str) -> Dict:
 
 
 def _sdk_find(docker_name: str):
-    """Return the container object for docker_name, or None. Blocking (docker
-    SDK): async callers use asyncio.to_thread."""
-    if not docker_client:
-        return None
+    """Return the container object for docker_name, or None if there is none.
+    Raises when Docker cannot be asked. Blocking (docker SDK): async callers use
+    asyncio.to_thread."""
     return _find_exact(_list_named(docker_name), docker_name)
 
 
@@ -755,8 +751,7 @@ async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
     _refuse_log_only(name)
     secrets_api.refuse_if_env_pending()     # before the opt-out list is read from it
     optional_services.refuse_if_opted_out(_ENV_FILE, _compose_service(name))
-    if not docker_client:
-        raise unavailable(DOCKER_UNAVAILABLE)
+    await _lookup(f"Starting {name}", get_client)       # before anything is claimed
     gate = _gpu_gate(name, "starting")
     return await service_locks.run("a start", SERVICE_MAP[name], lambda: _start(name, report),
                                    name=name, done=lambda: _release_gate(gate))
@@ -923,8 +918,7 @@ async def stop_service(name: str) -> Dict:
             detail=f"{name} is a system service the platform depends on, so it is not stopped "
                    f"from here. Restart it on the Operations page, or stop it on the host with "
                    f"docker compose.")
-    if not docker_client:
-        raise unavailable(DOCKER_UNAVAILABLE)
+    await _lookup(f"Stopping {name}", get_client)       # before anything is claimed
     gate = _gpu_gate(name, "stopping")
     return await service_locks.run("a stop", SERVICE_MAP[name], lambda: _stop(name),
                                    name=name, done=lambda: _release_gate(gate))

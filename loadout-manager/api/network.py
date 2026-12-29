@@ -25,9 +25,9 @@ router = APIRouter()
 CADDY_SERVERS_URL = "http://127.0.0.1:2019/config/apps/http/servers/"
 
 
-def _how_it_ended(rc: int) -> str:
+def _how_it_ended(rc: int, limit: float) -> str:
     """How a failed command ended, for a reason: _run's time limit, or the exit code."""
-    return f"timed out after {secrets_api.COMMAND_TIMEOUT}s" if rc == 124 else f"exit {rc}"
+    return f"timed out after {limit}s" if rc == 124 else f"exit {rc}"
 
 
 async def _get_wireguard_status() -> Dict:
@@ -42,7 +42,8 @@ async def _get_wireguard_status() -> Dict:
         warn_occasionally(logger, "Network status: wg show failed (exit %s): %s",
                           rc, secrets_api.log_tail(out))
         return {"connected": None, "peers": None,
-                "reason": f"wg show failed ({_how_it_ended(rc)}); see the loadout-manager log"}
+                "reason": f"wg show failed ({_how_it_ended(rc, secrets_api.COMMAND_TIMEOUT)}); "
+                          "see the loadout-manager log"}
     lines = [l.strip() for l in out.splitlines()]
     return {
         "connected": any(l.startswith("latest handshake:") for l in lines),
@@ -180,13 +181,14 @@ async def _caddy_routes(caddy: Dict) -> Dict:
     if caddy["running"] is not True:
         return nope("caddy is not running" if caddy["running"] is False
                     else f"cannot tell whether caddy is running: {caddy['reason']}")
+    limit = runtime.READ_TIMEOUT_S      # a read, as the container state before it
     rc, out = await secrets_api._run(
-        ["docker", "exec", "caddy", "wget", "-q", "-O", "-", CADDY_SERVERS_URL])
+        ["docker", "exec", "caddy", "wget", "-q", "-O", "-", CADDY_SERVERS_URL], timeout=limit)
     if rc != 0:
         warn_occasionally(logger, "Network status: cannot read Caddy's admin API (exit %s): %s",
                           rc, secrets_api.log_tail(out))
         return nope(f"could not read Caddy's admin API in the caddy container "
-                    f"({_how_it_ended(rc)}); see the loadout-manager log")
+                    f"({_how_it_ended(rc, limit)}); see the loadout-manager log")
     try:
         routes = _routes_from_servers(json.loads(out or "null"))
     except (ValueError, AttributeError, TypeError) as e:

@@ -5,18 +5,14 @@ now logged, and where they change the answer, reported to the caller.
 Nothing from ``api`` is imported at module level.
 """
 
-import importlib.util
 import logging
 import subprocess
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from test_stack_rollback import stack, _labels, _record, _rollback  # noqa: F401
 
-API_DIR = Path(__file__).resolve().parents[1] / "api"
 SECRET = "internal-host-9f3a"
 
 
@@ -30,27 +26,18 @@ def _logged(caplog, logger, level=logging.WARNING):
     return [r for r in caplog.records if r.name == logger and r.levelno >= level]
 
 
-def _copy_of(module_file, name):
-    """A fresh execution of an api module under another name, so that what it does
-    at import can be tested without reloading the one the app uses."""
-    spec = importlib.util.spec_from_file_location(name, API_DIR / module_file)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+# ── no Docker client ─────────────────────────────────────────────────────────
 
-
-# ── no Docker client at import ───────────────────────────────────────────────
-
-@pytest.mark.parametrize("module", ["stack", "services"])
-def test_missing_docker_client_is_logged(api, monkeypatch, caplog, module):
+@pytest.mark.parametrize("path", ["/api/services", "/api/stack/images"])
+def test_missing_docker_client_is_logged(api, monkeypatch, caplog, path):
     import docker
+    from api import services
+    monkeypatch.setattr(services, "docker_client", None)
     monkeypatch.setattr(docker, "from_env", _raise(RuntimeError("no socket")))
-    name = f"api.{module}_without_docker"
-    with caplog.at_level(logging.WARNING, logger=name):
-        copy = _copy_of(f"{module}.py", name)
-    assert copy.docker_client is None
-    assert "no socket" in caplog.text
-    assert name not in sys.modules
+    with caplog.at_level(logging.WARNING):
+        r = api.client.get(path)
+    assert r.status_code == 503
+    assert "no socket" in caplog.text and "no socket" not in r.text
 
 
 # ── stack.py ─────────────────────────────────────────────────────────────────
