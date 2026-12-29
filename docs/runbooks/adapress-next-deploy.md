@@ -212,6 +212,8 @@ A dropped SSH session, Ctrl-C or an error. In a new shell, run the first block o
   once: look first, and add only what is missing. A new shell needs the `addenv` line again.
 - **Step 4:** run the same `update.sh --to` line again. It starts from the recorded commit and
   brings back what was running. Do not delete `scripts/.last-applied-commit*`.
+  Do not press Ctrl-C to abort it: that ends it in the middle of a stack, without a summary or
+  an `exit=` line, and can leave the Loadout Manager stopped until the next run.
   `Another update.sh is running`: wait for it. `Already up to date`: the first run finished,
   so do the checks.
 - **Steps 5 to 7:** run the step again.
@@ -267,7 +269,9 @@ git fetch origin && git merge --ff-only "$TARGET"
 git rev-parse HEAD; cat scripts/.last-applied-commit
 ```
 
-Expect: `$TARGET`, and still `5ab203c`. Nothing has been applied yet.
+Expect: `$TARGET`, and still `5ab203c`. Nothing has been applied yet. **STOP** if the record is
+missing or shows the new commit: step 4 would say `Already up to date` and `Nothing to do` with
+`exit=0`, and apply nothing. `cp "$NBK/git-head" scripts/.last-applied-commit` puts it back.
 
 This is done by hand on purpose. The `update.sh` in `5ab203c` cannot be pinned, lacks
 later fixes and would record some changed files as applied without acting on them. After
@@ -420,7 +424,10 @@ bash scripts/update.sh --to "$TARGET" 2>&1 | tee -a "$NBK/update.log"; echo "exi
 cat scripts/.last-applied-commit
 ```
 
-Expect `exit=0`, `Update complete`, and `$TARGET` recorded. These warnings are expected:
+Expect `exit=0`, `Update complete`, and `$TARGET` recorded: all three, and then the checks
+below. `Update complete` does not show that the new containers keep running, and
+`healthcheck.sh` can be green after an update that failed: it does not read the record.
+These warnings are expected:
 
 - GPU stack files changed, and running GPU services were not restarted (so a running
   JupyterLab keeps `:8888` open to the LAN until step 8 removes it);
@@ -438,6 +445,8 @@ Expect `exit=0`, `Update complete`, and `$TARGET` recorded. These warnings are e
 - **It finished with errors:** fix what it names and run the same command again. It
   repeats the whole range: the Loadout Manager, n8n, Langfuse and Grafana restart each
   time, and `piper-openai` and OpenHands if they run. That ends running OpenHands sessions.
+- **No output for a long time:** builds and pulls can take minutes. `update.sh` has no time
+  limit, so see from a second shell whether Docker still answers: `timeout 20 docker ps`.
 - **A database under "Manual update needed":** "it does not run the pulled image" only
   means a newer build of the same tag was pulled. "its definition changed" is expected for
   those four (read-only root and longer stop times). Do not run the printed command now,
@@ -452,6 +461,7 @@ Check:
 ```bash
 api http://localhost:8800/api/version; echo
 docker ps --format '{{.Names}} {{.Status}}' | grep -iE 'unhealthy|restarting|starting'
+docker ps -a --format '{{.Names}} {{.Status}}' | grep -v ' Up '   # stopped or restarting; again after a minute
 docker port n8n; docker port langfuse                       # 127.0.0.1 only
 docker logs loadout-manager 2>&1 | grep 'LLM endpoint'      # on :8801/v1
 docker exec n8n wget -qO- http://loadout-manager:8801/v1/models | grep -o kovati-chat | head -1
@@ -469,6 +479,10 @@ If `mcp-relay` or `mcp-egress` is missing all the same, run
 `docker compose -f docker/compose.agentic.yml up -d mcp-browser mcp-fetch` (name only the
 servers you run). If the last line fails right after the update, run it again after a minute.
 It also fails for a server this host never ran: name that one in `DISABLED_SERVICES`.
+
+The `docker ps -a` line may show one-shot containers with `Exited (0)` (`*-init-*`) and
+whatever was already stopped in `$NBK/containers.txt`. Anything else did not stay up, `caddy` and
+`langfuse` included: read `docker logs <container>`.
 
 Open WebUI and Dify can stay `starting` for up to five minutes. Langfuse should now be
 healthy. Until step 6 the new Prometheus job `caddy` is down and `ServiceDown` fires for
@@ -514,6 +528,7 @@ directories to uid 1000 (#627). If you ever copy the file by hand, use `cp`: `in
 sudo diff /data/caddy/Caddyfile configs/caddy/Caddyfile.security    # any local edits to keep?
 sudo bash scripts/deploy-phase13.sh
 docker exec caddy cat /etc/caddy/Caddyfile | cmp - configs/caddy/Caddyfile.security && echo same
+docker ps -a --format '{{.Names}} {{.Status}}' | grep -E '^(caddy|authentik)'   # all Up; again after the sleep
 r="--resolve ai.local:443:127.0.0.1"
 curl -sk $r -o /dev/null -w '%{http_code}\n' https://ai.local/.health
 curl -sk $r -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer wrong' https://ai.local/v1/models
@@ -523,7 +538,8 @@ curl -sG http://localhost:9091/api/v1/query --data-urlencode 'query=up{job=~"ale
 
 Expect `✓ Caddyfile.security validates`, `✓ Caddy configuration reloaded` and
 `=== Setup Complete ===`, then `same`, `200`, `401`, and three results (`alertmanager`,
-`caddy`, `qdrant`) whose value is `"1"`. The script also repeats `Manual update needed` for
+`caddy`, `qdrant`) whose value is `"1"`. The script prints a check mark for `authentik-worker`
+even while it keeps restarting, so look at its status in the list. The script also repeats `Manual update needed` for
 `authentik-postgres` and ends with a `WARNING: not recreated` line for it (step 14). Its "Next
 steps" are for a fresh install: skip them.
 A warning that a directory `has files and is not owned by uid 1000` does not stop the
@@ -613,6 +629,7 @@ for p in 8003 8004 8005 9099; do
   curl -sf -m 5 -o /dev/null localhost:$p/health && echo "ok $p" || echo "NOT READY: $p"
 done
 docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'vllm|whisper'
+docker ps -a --format '{{.Names}} {{.Status}}' | grep -v ' Up '   # as in step 4
 nvidia-smi --query-gpu=index,memory.used,memory.free --format=csv
 ```
 
