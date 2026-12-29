@@ -36,7 +36,7 @@ You need:
 The thief has every password and key in it. Keep the new machine on a network you trust until you
 have also done [the rest](#tokens-and-keys).
 
-- At the provider, revoke the GitHub token (`GHCR_TOKEN`), any SSH key of the old machine that another host accepts, the Hugging Face, Weights & Biases and AWS Bedrock keys, the SMTP password and the alert webhook URL.
+- At the provider, revoke the GitHub token (`GHCR_TOKEN`), any SSH key of the old machine that another host accepts, the Hugging Face, Weights & Biases and AWS Bedrock keys, the SMTP password, and the alert webhook URL with its token or password.
 - Revoke every outside credential stored in n8n, Dify, Open WebUI, OpenHands or the loadout assistant.
 - If the old machine was a WireGuard peer somewhere, remove that peer on the other side. Its public key is `WIREGUARD_PUBKEY` in the run's `docker-env`.
 - Remove the old Caddy root certificate from every client: its key was on the disk. To see which one it is, in the run folder: `tar xzf caddy.tar.gz -O --wildcards '*local/root.crt' | openssl x509 -noout -subject -fingerprint`
@@ -69,6 +69,7 @@ for d in "$B"/*/; do
   m="$d/MANIFEST.txt"
   [ -f "$m" ] || { echo "$d  no manifest: unfinished run"; continue; }
   c=INCOMPLETE; grep -qx '## Restore Instructions' "$m" && c=complete
+  grep -q '^## Restore steps (run NOT finished' "$m" && c=STOPPED-AT-THE-END
   f=ok; grep -qx '## FAILED' "$m" && f=FAILED
   echo "$d  $(grep -m1 '^Mode:' "$m")  $c $f"
 done
@@ -76,7 +77,9 @@ ls -l "$B"/*/vllm-models.tar.gz "$B"/*/datasets.tar.gz
 ```
 
 A `FAILED` run can still be useful: its `## FAILED` section names what is missing (with only
-`minio-sync` there, all local files are there). `vllm-models.tar.gz` is only in a `Mode: models`
+`minio-sync` there, all local files are there). `STOPPED-AT-THE-END` means the run was killed while it
+made `datasets.tar.gz` or copied itself to MinIO: that archive may be missing or cut off, the other
+files in the folder were finished. `vllm-models.tar.gz` is only in a `Mode: models`
 run, and `datasets.tar.gz` may be in a `Mode: datasets` run. Note those run names too (the last
 line finds them): check and copy them like the main run.
 
@@ -123,7 +126,7 @@ there only if its service or folder existed: see `## Skipped` and `## Volume cop
 Download again, or lost (and everything after the time of the run):
 
 - **Models** (`/data/models`, except ComfyUI LoRAs): download again (step 10). Models you merged, converted or trained yourself are lost. Which model each slot link pointed to is not recorded (only `vllm-models.tar.gz` holds the links).
-- **Lost:** `/data/datasets` unless a run has `datasets.tar.gz`; checkpoints not changed in the 7 days before the run, and MinIO bucket `models` (`sync-checkpoints.sh`); `/data/outputs`, `/data/documents`, `/data/audio`, `/data/unsloth` (InvokeAI's gallery and Label Studio tasks will list files that are not there); `/data/openhands/workspace` and `/data/openhands/overseer`; Prometheus history unless `prometheus.tar.gz` is there; logs; Dify's Redis; changes in the checkout outside `configs/`.
+- **Lost:** `/data/datasets` unless a run has `datasets.tar.gz`; checkpoints not changed in the 7 days before the run, and MinIO bucket `models` (`sync-checkpoints.sh`); `/data/outputs`, `/data/documents`, `/data/audio`, `/data/unsloth` (InvokeAI's gallery and Label Studio tasks will list files that are not there); `/data/openhands/workspace` and `/data/openhands/overseer`; Prometheus history unless `prometheus.tar.gz` is there; logs; Dify's Redis; alert password files (`ALERT_*_FILE` in `docker/.env`) outside `/data/loadout-manager`; changes in the checkout outside `configs/`.
 - **Made or set up again:** MinIO buckets `models` and `backups` (empty), Docker images, the built UI, `/etc` (network, firewall, sudoers, systemd units), your home folder, SSH keys.
 
 ## 2. The new machine
@@ -645,10 +648,10 @@ the restore:
 - Authentik, admin interface: end all sessions. Delete every MFA device and enrol again. Give each OAuth2 provider a new client secret (and put it into the app, for example `WEBUI_OIDC_CLIENT_SECRET`) and a new signing key. Delete its tokens and app passwords.
 - Settings, Secrets section: rotate the passwords and tokens it lets you rotate.
 - By hand in the app: Grafana admin, Open WebUI admin, and all user passwords (Authentik, n8n, Dify, Label Studio, InvokeAI, Langfuse).
-- Delete and create again: Loadout Manager API keys, `AUTHENTIK_TOKEN`, Langfuse keys, Open WebUI API keys.
+- Delete and create again: Loadout Manager API keys, `AUTHENTIK_TOKEN`, Langfuse keys, and the API keys made in Open WebUI, n8n and Dify.
 - By hand in `docker/.env`, then recreate the service: `LLM_PROXY_API_KEY`, `LLM_PROXY_LAN_API_KEY`, `LOADOUT_API_KEY`, `OVERSEER_API_TOKEN`, `JUPYTER_TOKEN`, `UNSLOTH_*_PASSWORD`, `MINIO_PROMETHEUS_TOKEN`.
 - WireGuard: `/data/loadout-manager/wireguard/private.key` came back with the backup. Move it away. Only the setup wizard's network step makes a new key; give the other side its new public key.
-- `AUTHENTIK_SECRET_KEY` and `DIFY_SECRET_KEY`: the Settings page refuses to rotate them. Dify loses its stored credentials with a new key. The code does not give a safe way to change them.
+- `AUTHENTIK_SECRET_KEY`, `DIFY_SECRET_KEY` and `LANGFUSE_SALT`: the Settings page refuses to rotate them. Dify loses its stored credentials with a new key. The code does not give a safe way to change them.
 
 ## 12. Final check, boot service and backup
 
