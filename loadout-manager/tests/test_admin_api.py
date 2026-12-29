@@ -1005,8 +1005,9 @@ def test_a_list_that_is_not_authentiks_is_not_empty_nor_unreachable(ak, caplog, 
     assert "HTTP 200" in caplog.text and SECRET not in caplog.text
 
 
-@pytest.mark.parametrize("path", [p for p, _ in _LISTS])
-def test_an_error_of_our_own_is_not_called_unreachable(ak, monkeypatch, path):
+@pytest.mark.parametrize("path, upstream", _LISTS, ids=[p for p, _ in _LISTS])
+def test_an_error_of_our_own_is_not_called_unreachable(ak, monkeypatch, path, upstream):
+    _answer(ak, "GET", upstream, json={"results": []})
     def bug(*_a, **_kw):
         raise RuntimeError(SECRET)
     monkeypatch.setattr(ak.admin, "_data", bug)
