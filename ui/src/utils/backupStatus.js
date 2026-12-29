@@ -63,7 +63,10 @@ function duration(seconds, limit = Infinity) {
 // What is wrong with the backups, from GET /api/backup/config's `health` (the verdict the
 // Prometheus alerts and healthcheck.sh also go by). [] when all is well, or when the API
 // does not report it. Each item: { key, title, text }.
-export function backupProblems(health) {
+// `runsError` is the answer's `runs_error`: the backup folder could not be listed. It is
+// said in place of "No backup data", which is only what follows from it.
+export function backupProblems(health, runsError = null) {
+  if (runsError) return [{ key: 'runs_error', title: 'Backups cannot be listed', text: runsError }];
   if (!health) return [];
   if (!health.data_available) {
     return [{

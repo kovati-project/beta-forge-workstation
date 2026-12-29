@@ -139,6 +139,66 @@ def test_config_reports_the_real_schedule_and_last_run(api):
     assert cfg["last_backup"]["status"] == "success"
 
 
+# ── the backup folder cannot be listed ──────────────────────────────────────
+
+def _timer_active(api, monkeypatch):
+    async def active():
+        return {"timer": "active", "timer_enabled": "enabled", "schedule": "*-*-* 06:00:00",
+                "schedule_source": "systemd"}
+    monkeypatch.setattr(api.backup, "_timer_state", active)
+
+
+def test_config_without_a_listing_problem_has_no_runs_error(api, monkeypatch):
+    _timer_active(api, monkeypatch)
+    _make_run(api, "20261002-020000")
+    cfg = api.client.get("/api/backup/config").json()
+    assert cfg["runs_error"] is None
+    assert cfg["timer"] == "active" and cfg["last_backup"]["status"] == "success"
+    assert cfg["health"]["data_available"] is True
+
+
+def test_config_when_the_backup_folder_is_missing(api, monkeypatch, caplog):
+    _timer_active(api, monkeypatch)
+    shutil.rmtree(api.backups)
+    with caplog.at_level(logging.WARNING, logger="api.backup"):
+        r = api.client.get("/api/backup/config")
+    assert r.status_code == 200
+    cfg = r.json()
+    assert cfg["runs_error"] == api.backup.RUNS_MISSING
+    assert cfg["timer"] == "active" and cfg["schedule"] == "*-*-* 06:00:00"
+    assert cfg["last_backup"] is None and cfg["health"]["data_available"] is False
+    assert str(api.backups) in caplog.text      # the path goes to the log only
+
+
+@pytest.mark.parametrize("error", [
+    PermissionError(13, "Permission denied"),
+    OSError(5, "Input/output error"),
+])
+def test_config_when_the_backup_folder_cannot_be_listed(api, monkeypatch, caplog, error):
+    _timer_active(api, monkeypatch)
+    _make_run(api, "20261002-020000")
+    iterdir = type(api.backups).iterdir
+
+    def fails(path):
+        if path == api.backup.BACKUP_ROOT:
+            raise type(error)(error.errno, error.strerror, str(path))
+        return iterdir(path)
+
+    monkeypatch.setattr(type(api.backups), "iterdir", fails)
+    with caplog.at_level(logging.WARNING, logger="api.backup"):
+        r = api.client.get("/api/backup/config")
+    assert r.status_code == 200
+    cfg = r.json()
+    assert cfg["runs_error"] == api.backup.RUNS_UNREADABLE
+    assert cfg["timer"] == "active" and cfg["timer_enabled"] == "enabled"
+    assert cfg["schedule_editable"] is False and cfg["last_backup"] is None
+    assert cfg["health"]["data_available"] is False
+    # no host path and no exception text in the message; both are in the log
+    assert str(api.backups) not in cfg["runs_error"]
+    assert error.strerror not in cfg["runs_error"]
+    assert error.strerror in caplog.text and str(api.backups) in caplog.text
+
+
 def test_schedule_cannot_be_changed_from_the_api(api):
     r = api.client.patch("/api/backup/config", params={"schedule": "0 3 * * *"})
     assert r.status_code == 501 and "install-backup-timer.sh" in r.json()["detail"]["message"]
