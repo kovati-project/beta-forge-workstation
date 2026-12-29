@@ -84,6 +84,7 @@ export function status({ now = Date.now() } = {}) {
     last_error_at: null,
     env_write_pending: null,
     state_not_saved: null,
+    state_not_read: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: true, error: null },
     gpus: GPU_ROWS.map((g, i) => ({
