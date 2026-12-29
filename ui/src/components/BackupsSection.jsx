@@ -167,7 +167,7 @@ export function BackupsSection({ isAppliance }) {
     );
   }
 
-  const problems = backupProblems(config.health);
+  const problems = backupProblems(config.health, config.runs_error);
   const { rows, hasMore, heading } = historyView(history.runs, history.shown);
 
   return (
@@ -191,7 +191,7 @@ export function BackupsSection({ isAppliance }) {
                 <BackupStatus backup={config.last_backup} />
               </>
             ) : (
-              'Never'
+              config.runs_error ? 'Unknown' : 'Never'
             )}
           </span>
         </div>
