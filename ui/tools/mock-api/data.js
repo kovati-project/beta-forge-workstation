@@ -590,7 +590,7 @@ export const backupConfigNoTimer = () => ({
 export const secrets = () => ({
   secrets: [
     { key: 'LANGFUSE_DB_PASSWORD', last_rotated: '2026-07-14T09:30:00Z', rotation_record: 'recorded', all_services_recreated: true, affects: ['langfuse'], rotatable: true, note: null },
-    { key: 'MCP_AUTH_TOKEN', last_rotated: '2026-07-10T16:05:00Z', rotation_record: 'recorded', all_services_recreated: false, affects: ['mcp-fetch', 'mcp-code-exec', 'mcp-filesystem', 'mcp-browser', 'open-webui'], rotatable: true, note: null },
+    { key: 'MCP_AUTH_TOKEN', last_rotated: '2026-07-10T16:05:00Z', rotation_record: 'recorded', all_services_recreated: false, affects: ['mcp-fetch', 'mcp-code-exec', 'mcp-filesystem', 'mcp-browser'], rotatable: true, note: null },
     { key: 'GF_ADMIN_PASSWORD', last_rotated: null, rotation_record: 'not_recorded', all_services_recreated: null, affects: [], rotatable: false, note: 'Grafana applies this only on first start; change the password in Grafana (grafana cli admin reset-admin-password) instead.' },
   ],
 });

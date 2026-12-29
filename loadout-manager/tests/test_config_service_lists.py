@@ -20,8 +20,8 @@ _EMPTY_DEFAULT = re.compile(r"^([A-Za-z_]\w*)=\$\{([A-Za-z_]\w*):-\}$")
 
 # Referenced by the service, but it starts without them.
 NOT_REQUIRED = {
-    # Open WebUI makes its own key when this is empty, and needs no MCP token to start.
-    "open-webui": {"WEBUI_SECRET_KEY", "MCP_AUTH_TOKEN"},
+    # Open WebUI makes its own key when this is empty.
+    "open-webui": {"WEBUI_SECRET_KEY"},
     # Each takes its own MCP_<SERVER>_TOKEN, else the shared one: either will do,
     # which a list of required keys cannot say.
     **{f"mcp-{n}": {"MCP_AUTH_TOKEN"} for n in ("filesystem", "browser", "code-exec", "fetch")},

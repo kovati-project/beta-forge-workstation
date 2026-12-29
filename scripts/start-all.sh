@@ -63,8 +63,8 @@ if ! docker info &>/dev/null; then
 fi
 
 # ── Pre-flight: MCP_AUTH_TOKEN ───────────────────────────────────────────────
-# The MCP servers refuse to start without it (#138) and restart-loop; open-webui
-# also takes it. A docker/.env that predates it gets one added (nothing else is
+# The MCP servers refuse to start without it (#138) and restart-loop. A
+# docker/.env that predates it gets one added (nothing else is
 # changed, an existing token is never rotated). Fail fast, before any stack is
 # touched, if that is not possible.
 log_step "Pre-flight: ensuring MCP_AUTH_TOKEN is set..."

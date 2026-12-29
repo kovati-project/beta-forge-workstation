@@ -953,9 +953,11 @@ Only if you run MCP, and not necessarily today. Until this is done the shared
 client that still uses that token
 ([mcp-client-access.md](mcp-client-access.md), 0.3.0 upgrade notes, #215).
 
-1. In Open WebUI, paste the current `configs/open-webui/mcp-pipe.py` over the
-   installed pipe, and under **Admin Settings > External Tools** put each server's
-   own token in its connection. Give every other client its server's token.
+1. In Open WebUI, under **Admin Settings > Integrations**, put each server's own
+   token in its connection ([mcp-client-access.md](mcp-client-access.md#open-webui)),
+   and delete the old MCP pipe if you installed it
+   ([same page](mcp-client-access.md#remove-the-old-mcp-pipe)). Give every other
+   client its server's token.
 2. Each server warns only the first time it sees a client since it started, and its
    log still holds the warnings from before the move. Restart the servers, noting
    the time (leave out `mcp-code-exec` if you do not run it):

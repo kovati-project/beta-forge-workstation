@@ -3,9 +3,8 @@
 # (re)creates a container that needs it (#174).
 #
 # All four MCP servers (compose.agentic.yml) refuse to start without
-# MCP_AUTH_TOKEN, and open-webui (compose.webui.yml) sends it as the bearer
-# token. A docker/.env written before #138 has none, so a plain `up` of those
-# stacks puts the servers into a restart loop. scripts/init-secrets.sh
+# MCP_AUTH_TOKEN. A docker/.env written before #138 has none, so a plain `up` of
+# that stack puts the servers into a restart loop. scripts/init-secrets.sh
 # --ensure-mcp-token adds the token when it is missing or empty; it is
 # idempotent and never rotates an existing token. It also adds the per-server
 # tokens (#215); those are optional (the servers fall back to MCP_AUTH_TOKEN), so
@@ -15,7 +14,7 @@
 # message on stderr saying what to do, 4 when a quote in docker/.env is never closed
 # (compose cannot read the file) and 1 otherwise: no docker/.env, an unwritable file, no
 # openssl. It does not exit, so the caller decides: start-all.sh stops, update.sh skips
-# the stacks that need the token.
+# the agentic and web UI stacks, deploy-phase05.sh stops.
 #
 # Usage: source "$REPO_ROOT/scripts/lib/mcp-token.sh"
 #        ensure_mcp_token || exit 1          # needs REPO_ROOT

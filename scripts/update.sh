@@ -27,7 +27,7 @@
 #     is mounted into GPU services: treated like compose.inference.yml (below)
 #   Copies made of repo files → only reported, with what to run, also in the summary:
 #     Caddyfile.security (/data/caddy/Caddyfile), the systemd unit template,
-#     the SearXNG and init.sql templates, the Open WebUI pipe (mcp-pipe.py)
+#     the SearXNG and init.sql templates
 #   Read each time they are used → nothing to do: scripts, Authentik blueprints,
 #     kohya and axolotl configs
 #   Monitoring configs    → compose.monitoring.yml is applied, then each running
@@ -54,6 +54,7 @@
 # Before touching any stack it makes sure docker/.env holds MCP_AUTH_TOKEN
 # (init-secrets.sh --ensure-mcp-token; the MCP servers restart-loop without it,
 # #174). If that fails, compose.agentic.yml and compose.webui.yml are skipped
+# (a docker/.env it cannot be added to may be missing or unreadable for both)
 # and the run exits non-zero.
 #
 # While a write of docker/.env is unfinished (a docker/.env.bak-write-* that differs from
@@ -403,7 +404,7 @@ COMPOSE_CHANGED=""   # space-separated list of changed compose file basenames
 add_compose() { [[ " $COMPOSE_CHANGED " == *" $1 "* ]] || COMPOSE_CHANGED="$COMPOSE_CHANGED $1"; }
 MCP_CHANGED=false
 MOUNT_CHANGED=()   # "<compose file> <service>" with a changed single-file mount
-CADDY_CHANGED=false UNIT_CHANGED=false SEARXNG_CHANGED=false INITSQL_CHANGED=false PIPE_CHANGED=false
+CADDY_CHANGED=false UNIT_CHANGED=false SEARXNG_CHANGED=false INITSQL_CHANGED=false
 
 while IFS= read -r f; do
     [[ -z "$f" ]] && continue
@@ -422,7 +423,6 @@ while IFS= read -r f; do
         configs/systemd/*)                     UNIT_CHANGED=true ;;
         configs/searxng/settings.yml.template) SEARXNG_CHANGED=true ;;
         configs/postgres/init.sql.template)    INITSQL_CHANGED=true ;;
-        configs/open-webui/mcp-pipe.py)        PIPE_CHANGED=true ;;
         # single files mounted into a container (restart_changed), or into GPU services
         docker/piper-openai/piper_openai.py)   MOUNT_CHANGED+=("compose.voice.yml piper-openai") ;;
         configs/openhands/security-options.py) MOUNT_CHANGED+=("compose.codegen.yml openhands") ;;
@@ -480,9 +480,6 @@ fi
 if $INITSQL_CHANGED && [[ -e configs/postgres/init.sql ]]; then
     notice "configs/postgres/init.sql.template changed; postgres runs init.sql only on an empty data directory. Apply what is new to the running database by hand (git diff $(git rev-parse --short "$FROM") $(git rev-parse --short "$AFTER") -- configs/postgres/init.sql.template), and re-render the file: bash scripts/init-secrets.sh --render-postgres-init --force"
 fi
-if $PIPE_CHANGED; then
-    notice "configs/open-webui/mcp-pipe.py changed; Open WebUI keeps its own copy. Apply: paste the file over the installed pipe (Admin Panel -> Functions; docs/runbooks/mcp-client-access.md)"
-fi
 print_notices() {
     local n
     [[ ${#NOTICES[@]} -gt 0 ]] || return 0
@@ -524,11 +521,12 @@ ensure_advice() {
 }
 
 # ── 4b. Pre-flight: MCP_AUTH_TOKEN (#174) ────────────────────────────────────
-# The MCP servers (compose.agentic.yml) refuse to start without it and open-webui
-# (compose.webui.yml) sends it, so a docker/.env that predates it gets one added
-# (idempotent; nothing else changes and an existing token is never rotated).
-# If that is not possible, those two stacks are NOT recreated below (they would
-# restart-loop); everything else still updates and the run exits non-zero.
+# The MCP servers (compose.agentic.yml) refuse to start without it, so a
+# docker/.env that predates it gets one added (idempotent; nothing else changes and
+# an existing token is never rotated). If that is not possible, compose.agentic.yml
+# is NOT recreated below (the servers would restart-loop), and neither is
+# compose.webui.yml (docker/.env may be missing or unreadable, and Open WebUI takes
+# its secret key from it); everything else still updates and the run exits non-zero.
 MCP_TOKEN_OK=true
 mcp_rc=0
 ensure_mcp_token || mcp_rc=$?

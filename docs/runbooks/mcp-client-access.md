@@ -21,6 +21,69 @@ changing existing values (`update.sh`, `start-all.sh`, `deploy-phase05.sh` and
 shared `MCP_AUTH_TOKEN` instead, and refuses to start if neither holds at least
 16 characters.
 
+## Open WebUI
+
+Open WebUI (pinned to `v0.13.5`) is an MCP client itself, over streamable HTTP. It
+is on the `ai-workstation` network, so it reaches the servers by container name:
+nothing has to be published or opened.
+
+These steps come from the `v0.13.5` source and have not been clicked through on a
+running workstation. What was tried, outside Docker: the MCP library that release
+pins (`mcp` 2.3.0), against the four servers at the versions pinned here with their
+token check, connected, listed the tools and was refused with a wrong token.
+
+Sign in as an Open WebUI admin, open **Admin Settings > Integrations**, and next to
+**External Tool Servers** select **+** (Add Connection). Add one connection for
+each server you want to use:
+
+| Name and Connection ID | URL | Key: value from `docker/.env` |
+|---|---|---|
+| `filesystem` | `http://mcp-filesystem:3100/mcp` | `MCP_FILESYSTEM_TOKEN` |
+| `fetch` | `http://mcp-fetch:3103/mcp` | `MCP_FETCH_TOKEN` |
+| `browser` | `http://mcp-browser:3101/mcp` | `MCP_BROWSER_TOKEN` |
+| `code-exec` (only if it runs) | `http://mcp-code-exec:3102/mcp` | `MCP_CODE_EXEC_TOKEN` |
+
+- **Type:** select the word `OpenAPI` so that it changes to `MCP Streamable HTTP`.
+- **URL:** as in the table. The servers check the Host header, so an IP address or
+  another name is refused.
+- **Auth:** `Bearer`, with that server's own token, not `MCP_AUTH_TOKEN`.
+
+Use the check button next to the URL, then **Save**. In a chat, select **+** below
+the message box, then **Tools**, and switch on what this chat needs. The model has
+to support tool calling; the chat servers in `compose.inference.yml` are started
+with it on. Open WebUI opens a new session for every reply, so a page that
+`browser` opened in one reply is not open in the next.
+
+Before you use it:
+
+- **Who can use a connection.** A new one has no access rules, and then only admins
+  can use it. The access button on the connection grants it to others. Everyone
+  granted acts with the same token: through `filesystem` they read all of
+  `/data/documents`, `/data/datasets`, `/data/outputs` and `/data/notebooks`, not
+  only their own files, and through `code-exec` they run code.
+- **Web pages and documents can steer the model.** What a tool returns goes to the
+  model, and a page or a file can contain instructions. With `filesystem` switched
+  on together with anything that reaches the web, such a page can get the model to
+  read your files and send them out in a URL. That means `fetch` and `browser`,
+  which refuse private addresses but not public ones, and also Open WebUI's own
+  **Web Search**, which this stack offers in every chat. Do not combine them unless
+  you accept that.
+- **`filesystem` alone is not free of this risk.** A file with such instructions can
+  make the model put an image address with your data in it into its answer, and the
+  chat page loads images from other sites. Use it with files you trust.
+- **The token is stored in Open WebUI's database**, so it is in the backups of that
+  volume too. After rotating a token, edit its connection. The `open-webui`
+  container is not given the MCP tokens of `docker/.env`.
+
+### Remove the old MCP pipe
+
+The repository used to ship an MCP pipe (`mcp-pipe.py`), to be pasted into Open
+WebUI as a Function. It handed each request back and never called a tool, and it is
+gone. A pipe you installed is a copy in Open WebUI's database, which no update
+touches. Remove it by hand (not tried on a running workstation): as an admin, open
+**Admin Panel > Functions**, find it (under the name you gave it; its code starts
+with `MCP Tool Bridge`), open its `...` menu and select **Delete**.
+
 ## The shared token (`MCP_AUTH_TOKEN`)
 
 On a host that was set up before #215, **the shared token still opens all four
@@ -29,10 +92,8 @@ separated once that is switched off. `init-secrets.sh` writes
 `MCP_ACCEPT_LEGACY_TOKEN=0` on a fresh install; on an upgraded host, migrate:
 
 1. Give each client the token of the server it uses, one per server:
-   `grep '^MCP_FETCH_TOKEN=' docker/.env` (this prints the secret). Open WebUI
-   needs two things: paste the current `configs/open-webui/mcp-pipe.py` over the
-   installed pipe, and in Admin Settings -> External Tools put each server's token
-   in its connection.
+   `grep '^MCP_FETCH_TOKEN=' docker/.env` (this prints the secret). In Open WebUI,
+   put each server's token in its connection ([Open WebUI](#open-webui)).
 2. Check who still uses the shared token. Each server logs a line per client
    address the first time it sees it (since the server last started):
 
@@ -59,14 +120,6 @@ separated once that is switched off. `init-secrets.sh` writes
    docker compose -f docker/compose.agentic.yml --profile code-exec up -d mcp-code-exec
    ```
 
-   Open WebUI holds the tokens it was created with. If this host runs it, recreate
-   it too, so that it has the own token of each server (nothing happens if its
-   settings are already current):
-
-   ```bash
-   docker compose -f docker/compose.webui.yml up -d --no-deps open-webui
-   ```
-
 Setting it back to `1` (or removing the line) and recreating restores the old
 behaviour. `true`, `yes`, `on` and an empty value count as `1`; any other value
 counts as `0`.
@@ -78,17 +131,17 @@ Loadout Manager reports HTTP 401 for it.
 ## Rotating
 
 Rotate one server's token from the secrets page (or
-`POST /api/secrets/MCP_FETCH_TOKEN/rotate`): that server and Open WebUI are
-recreated. Rotating `MCP_AUTH_TOKEN` recreates all four and Open WebUI. Loadout
-Manager reads the tokens from `docker/.env` on each probe. External clients must
-be updated by hand.
+`POST /api/secrets/MCP_FETCH_TOKEN/rotate`): that server is recreated. Rotating
+`MCP_AUTH_TOKEN` recreates all four. Loadout Manager reads the tokens from
+`docker/.env` on each probe. Every other client must be updated by hand, a
+connection in Open WebUI included.
 
 ## Clients to re-point
 
 Before #138 the servers were reachable on the host/LAN without auth, so clients
 configured by hand outside this repo now get "connection refused". The in-repo
-clients (loadout-manager `/api/mcp/servers`, Open WebUI's MCP pipe,
-`validate-phase08.sh`) already use container names plus the right token.
+clients (loadout-manager `/api/mcp/servers`, `validate-phase08.sh`) already use
+container names plus the right token.
 
 - **OpenHands / other containers:** attach the container to the
   `ai-workstation` network and use `http://mcp-<name>:<port>/mcp` with the

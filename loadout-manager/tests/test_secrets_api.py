@@ -161,17 +161,18 @@ def test_running_consumers_are_recreated_not_restarted(seeded):
     assert up[up.index("-f") + 1].endswith("compose.storage.yml")
 
 
-def test_mcp_auth_token_rotation_recreates_its_servers_and_clients(seeded):
-    """#138, #164: the four servers and Open WebUI are recreated; loadout-manager is not (it
-    re-reads docker/.env per probe, and recreating it would kill this request)."""
+def test_mcp_auth_token_rotation_recreates_its_servers_only(seeded):
+    """#138, #164: the four servers are recreated; loadout-manager is not (it re-reads
+    docker/.env per probe, and recreating it would kill this request), and neither is
+    Open WebUI, which is given no MCP token."""
     seeded.env_file.write_text(seeded.env_file.read_text() + "MCP_AUTH_TOKEN=mcp-old-token-0123456789\n")
     _running(seeded, "mcp-fetch", "mcp-code-exec", "mcp-filesystem", "mcp-browser", "open-webui")
     body = seeded.client.post("/api/secrets/MCP_AUTH_TOKEN/rotate").json()
     assert body["status"] == "rotated"
-    assert body["affects"] == ["mcp-fetch", "mcp-code-exec", "mcp-filesystem", "mcp-browser", "open-webui"]
+    assert body["affects"] == ["mcp-fetch", "mcp-code-exec", "mcp-filesystem", "mcp-browser"]
     assert TOKEN.fullmatch(_env(seeded)["MCP_AUTH_TOKEN"])
     recreated = [up[-1] for up in seeded.exec.find("up")]
-    assert recreated == ["mcp-fetch", "mcp-code-exec", "mcp-filesystem", "mcp-browser", "open-webui"]
+    assert recreated == ["mcp-fetch", "mcp-code-exec", "mcp-filesystem", "mcp-browser"]
     assert "loadout-manager" not in recreated
 
 
@@ -180,7 +181,7 @@ MCP_SERVER_KEYS = {"MCP_FILESYSTEM_TOKEN": "mcp-filesystem", "MCP_BROWSER_TOKEN"
 
 
 @pytest.mark.parametrize("key", list(MCP_SERVER_KEYS))
-def test_per_server_mcp_rotation_recreates_only_that_server_and_open_webui(seeded, key):
+def test_per_server_mcp_rotation_recreates_only_that_server(seeded, key):
     """#215."""
     seeded.env_file.write_text(seeded.env_file.read_text() + "MCP_AUTH_TOKEN=mcp-shared-token-0123456789\n"
                                + "".join(f"{k}=old-{k}-0123456789\n" for k in MCP_SERVER_KEYS))
@@ -188,9 +189,18 @@ def test_per_server_mcp_rotation_recreates_only_that_server_and_open_webui(seede
     _running(seeded, "mcp-fetch", "mcp-code-exec", "mcp-filesystem", "mcp-browser", "open-webui")
     body = seeded.client.post(f"/api/secrets/{key}/rotate").json()
     assert body["status"] == "rotated"
-    assert [up[-1] for up in seeded.exec.find("up")] == [MCP_SERVER_KEYS[key], "open-webui"]
+    assert [up[-1] for up in seeded.exec.find("up")] == [MCP_SERVER_KEYS[key]]
     after = _env(seeded)
     assert {k for k in after if after[k] != before[k]} == {key} and TOKEN.fullmatch(after[key])
+
+
+def test_open_webui_is_given_no_mcp_token():
+    """Its tool server connections hold the token typed into its admin settings; code an
+    admin installs in it must not find the tokens in its environment."""
+    doc = yaml.safe_load((REPO / "docker" / "compose.webui.yml").read_text(encoding="utf-8"))
+    service = doc["services"]["open-webui"]
+    assert "MCP_" not in str(service)
+    assert "env_file" not in service          # docker/.env would hand it every token
 
 
 def test_every_mcp_server_takes_its_own_token_with_the_shared_one_as_fallback():

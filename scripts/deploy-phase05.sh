@@ -88,9 +88,9 @@ fi
 
 # ── 3. Start services ─────────────────────────────────────────────────────────
 echo "[3/3] Starting Open WebUI and SearXNG..."
-# open-webui sends MCP_AUTH_TOKEN as the bearer token to the MCP servers; a
-# docker/.env that predates #138 has none and would give it an empty one. Adds
-# it when missing, never rotates an existing one (#188).
+# Adds MCP_AUTH_TOKEN (the MCP servers need it) when missing, never rotates an
+# existing one (#188). Open WebUI is given no MCP token, but this also stops here on
+# a docker/.env that is missing or cannot be written, before anything is started.
 export REPO_ROOT
 ensure_mcp_token || exit 1
 # With WEBUI_ADMIN_PASSWORD, Open WebUI creates its admin at start while it has no users

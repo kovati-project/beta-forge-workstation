@@ -647,8 +647,8 @@ services:
   # a new image tag below, or hosts keep running the old image. Why: code-exec runs code, and fetch and browser make requests from
   # inside the Docker networks (an SSRF proxy to internal services), and
   # filesystem serves user data. Callers reach them by container name on
-  # ai-workstation: loadout-manager (api/mcp.py) and Open WebUI
-  # (configs/open-webui/mcp-pipe.py).
+  # ai-workstation: loadout-manager (api/mcp.py) and Open WebUI (connections
+  # added in its admin settings, docs/runbooks/mcp-client-access.md).
   # For a host-side client, add an override that publishes loopback only, e.g.
   #   ports: ["127.0.0.1:3103:3103"]
   # (for the browser and fetch on mcp-relay, see below), never 0.0.0.0, and never a docker0 address (it varies with the daemon's bip).
