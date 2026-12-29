@@ -629,14 +629,12 @@ check "...600 again afterwards"                             init_mode
 check "...and no look into a volume, which would make it"   log_lacks "$PROBE"
 
 # the first start failed after the volume was made (a busy port, Ctrl-C)
-for dir in pg-empty; do
-    db deploy-phase09.sh STUB_HAVE=postgres STUB_PGDATA="$WORK/$dir"
-    check "phase09, never initialised volume ($dir): exits 0" rc_is 0
-    check "...says so"                                      says 'never initialised'
-    check "...init.sql is readable while postgres starts"   up_mode 644 600
-    check "...the first start is waited for"                says "$FIRST_WAIT"
-    check "...and init.sql is 600 again"                    init_mode
-done
+db deploy-phase09.sh STUB_HAVE=postgres STUB_PGDATA="$WORK/pg-empty"
+check "phase09, never initialised volume: exits 0" rc_is 0
+check "...says so"                                      says 'never initialised'
+check "...init.sql is readable while postgres starts"   up_mode 644 600
+check "...the first start is waited for"                says "$FIRST_WAIT"
+check "...and init.sql is 600 again"                    init_mode
 check "...looked at read-only"                              log_has "$PROBE"
 
 # files, but no PG_VERSION with content: maybe a database that lost it. initdb refuses
