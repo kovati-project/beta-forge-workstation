@@ -573,3 +573,74 @@ def test_the_cause_is_found_under_what_httpx_really_raises(monkeypatch, cause, n
         with pytest.raises(httpx.ConnectError) as raised:
             http.get("http://cdn.example/x")
     assert _hf().describe_error(raised.value).endswith(f"(ConnectError: {named})")
+
+
+# ── what decides that an "@" may end a password ──────────────────────────────
+
+@pytest.mark.parametrize("url", [
+    f"http://john.doe/{HEAD}@localhost/v1",           # no ":" before the "@"
+    f"http://john.doe/{HEAD}@llm.example.com/v1",
+])
+def test_an_at_sign_in_the_path_with_a_host_behind_it_is_masked(api, url):
+    assert HEAD not in _url_mask().mask_url(url)
+
+
+def test_the_pieces_of_a_misread_password_are_blanked_in_an_echo(api):
+    cfg = {"base_url": f"http://john:ab/{TAIL}@models.example.com/v1"}
+    shown = _providers().scrub(f"tried {TAIL} as john:ab", cfg)
+    assert TAIL not in shown and "john:ab" not in shown
+
+
+def test_a_query_is_blanked_as_httpx_sends_it(api):
+    cfg = {"base_url": f"http://models.example.com/v1?k={HEAD} a/{TAIL}"}
+    sent = httpx.URL(cfg["base_url"]).query.decode()
+    shown = _providers().scrub(f"no such path /v1?{sent}", cfg)
+    assert HEAD not in shown and TAIL not in shown
+
+
+# ── the request lines httpx writes ───────────────────────────────────────────
+
+def _get_logged(caplog, url, reason="OK", shown=None):
+    """Send a GET that answers with ``reason``; returns what httpx logged."""
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(
+        200, extensions={"reason_phrase": reason.encode()})))
+    with caplog.at_level(logging.INFO, logger="httpx"), client:
+        if shown is None:
+            client.get(url)
+        else:
+            with _url_mask().request_logged_as(shown):
+                client.get(url)
+    return caplog.text
+
+
+@pytest.mark.parametrize("url", [
+    f"http://user:{HEAD}@models.example.com/v1",
+    f"http://models.example.com/v1#{HEAD}",
+    f"http://models.example.com/v1?sig=a/{HEAD}",
+])
+def test_a_request_nobody_named_is_still_logged_without_its_secret(api, caplog, url):
+    text = _get_logged(caplog, url)
+    assert "models.example.com" in text and HEAD not in text
+
+
+def test_the_servers_reason_is_not_logged_beside_a_replaced_url(api, caplog):
+    text = _get_logged(caplog, f"http://models.example.com/{HEAD}", reason=f"no {HEAD} here",
+                       shown="http://models.example.com/***")
+    assert "models.example.com/***" in text and HEAD not in text
+
+
+def test_an_httpx_line_of_an_unknown_shape_is_not_written_for_a_named_request(api, caplog):
+    with caplog.at_level(logging.INFO, logger="httpx"), _url_mask().request_logged_as("x"):
+        logging.getLogger("httpx").info("redirected to %s", f"http://h/{HEAD}")
+    assert HEAD not in caplog.text
+
+
+@pytest.mark.parametrize("host", ["xn--ls8h.example.com", "①.example.com"],
+                         ids=["idna label", "not idna"])
+def test_a_saved_host_httpx_cannot_read_is_an_invalid_url_not_a_crash(lm, monkeypatch, host):
+    """urlsplit takes these; httpx refuses them, each with another exception."""
+    _store_keyed(lm, "openai", f"http://{host}/v1")
+    seen = _serve(monkeypatch, _models)
+    r = lm.client.post("/api/assistant/test", json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["error"] == INVALID_URL and seen == []

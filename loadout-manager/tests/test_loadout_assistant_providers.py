@@ -527,6 +527,58 @@ def test_bedrock_error_replies_never_echo_the_key(lm, http):
     assert BEDROCK_KEY not in r.text
 
 
+def test_an_error_echoing_a_signed_request_shows_no_credential(lm, http, monkeypatch):
+    """With the AWS chain the config holds no key: what was sent is the secret."""
+    _aws_env(monkeypatch)
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "FAKEsession0123456789")
+    _create(lm, "bedrock", activate=True, provider="bedrock", region="us-east-1", auth="aws",
+            model="m.v1:0")
+    http.script.append(lambda req: httpx.Response(403, json={"message": "bad request: " + " ".join(
+        [req.headers["authorization"], req.headers["x-amz-security-token"]])}))
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    (req,) = http.requests
+    assert req.headers["authorization"] not in r.text and "Signature=" not in r.text
+    assert "FAKEsession0123456789" not in r.text
+
+
+@pytest.mark.parametrize("answer", ["<html>", "[]"], ids=["not json", "not an object"])
+def test_a_200_that_is_no_reply_is_a_502(lm, http, answer):
+    _create(lm, "claude", activate=True, **CLAUDE)
+    http.script.append(httpx.Response(200, text=answer))
+    assert _chat(lm).status_code == 502
+
+
+@pytest.mark.parametrize("config, reply", [(CLAUDE, _anthropic_reply), (BEDROCK, _converse_reply)],
+                         ids=["anthropic", "bedrock"])
+def test_a_block_that_is_no_object_does_not_end_the_reply(lm, http, config, reply):
+    _create(lm, "other", activate=True, **config)
+    http.script.append(reply("junk", {"type": "text", "text": "still here"}))
+    assert _chat(lm).json()["reply"] == "still here"
+
+
+def test_an_unusable_model_list_is_reported_not_raised(lm, http):
+    _create(lm, "claude", activate=True, **CLAUDE)
+    http.script.append(httpx.Response(200, json={"data": [1]}))
+    r = lm.client.post("/api/assistant/test", json={})
+    assert r.status_code == 200 and r.json()["ok"] is False, r.text
+
+
+def test_an_anthropic_model_without_an_id_is_not_offered(lm, http):
+    _create(lm, "claude", activate=True, **CLAUDE)
+    http.script.append(httpx.Response(200, json={"data": [{"id": ""}, {"id": "real"}]}))
+    assert lm.client.post("/api/assistant/test", json={}).json()["models"] == ["real"]
+
+
+def test_a_saved_bedrock_region_that_is_no_region_is_a_502(lm, http):
+    """A config edited by hand: nothing checked it on the way in."""
+    lm.main.assistant_api.CONFIG_PATH.write_text(json.dumps({
+        "version": 2, "active": "b", "configs": {"b": {**BEDROCK, "region": "nowhere"}}}))
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    assert http.requests == []
+
+
 # ── Test button ──────────────────────────────────────────────────────────────
 
 def test_test_anthropic_lists_models_and_returns_no_key(lm, http):

@@ -541,3 +541,27 @@ async def test_an_unreadable_schedule_leaves_the_saved_look(clock):
     await clock.run("01-05 03:10")
 
     assert clock.missed() == [ONE]
+
+
+@pytest.mark.anyio
+async def test_only_entries_that_are_enabled_count_and_one_without_the_setting_is(clock):
+    off = _entry(id="sch-0", enabled=False)
+    unsaid = _entry(id="sch-2")
+    del unsaid["enabled"]
+    clock.load(off, _entry(id="sch-1"), unsaid)
+    await clock.run("01-05 02:00")
+    await clock.restart("01-05 04:00")
+    assert len(clock.missed()) == 2
+    assert not clock.listed("sch-0").get("missed_count")
+    assert clock.listed("sch-1")["missed_count"] == clock.listed("sch-2")["missed_count"] == 1
+
+
+@pytest.mark.anyio
+async def test_a_state_file_of_the_wrong_shape_is_replaced(clock, schedule):
+    path = schedule.path.with_name(schedule.path.stem + "-checked.json")
+    path.write_text(json.dumps({"checked": _at("01-05 02:00"), "entries": []}))
+    clock.load(_entry())
+    await clock.restart("01-05 04:00")
+    assert clock.missed() == []             # nothing is known about the time before
+    await clock.restart("01-06 04:00")
+    assert len(clock.missed()) == 1

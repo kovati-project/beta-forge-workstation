@@ -1199,3 +1199,147 @@ def test_create_says_it_is_not_known_whether_a_cleanup_answered_5xx_removed_the_
     assert r.status_code == 502, r.text
     assert "it is not known whether the half-created user 7 was removed" in r.json()["detail"]["message"]
     assert ak.fake.users == {}
+
+
+# ── answers that must not read as success, or as something else ──────────────
+
+def test_a_write_refused_with_401_blames_the_token(ak):
+    ak.fake.fail[("POST", r"/api/v3/core/users/")] = 401
+    r = ak.client.post("/api/admin/users", json={
+        "username": "eve", "email": "e@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 502, r.text
+    assert "token" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("body, errors", [
+    ({"non_field_errors": ["Not like this."], "email": "Bad address.", "code": "invalid"},
+     [([], "Not like this."), (["body", "email"], "Bad address.")]),
+    ({"detail": "Not like this.", "attributes": [{"nested": ["x"]}], "name": ["", "Too long."]},
+     [([], "Not like this."), (["body", "name"], "Too long.")]),
+])
+def test_authentiks_validation_errors_are_pinned_to_their_fields(ak, body, errors):
+    def wrapper(request, handler):
+        if request.method == "POST":
+            return httpx.Response(400, json=body)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.post("/api/admin/users", json={
+        "username": "eve", "email": "e@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 400, r.text
+    assert [(e["loc"], e["msg"]) for e in r.json()["detail"]["errors"]] == errors
+
+
+def test_a_user_created_without_a_name_is_named_after_the_username(ak):
+    r = ak.client.post("/api/admin/users", json={
+        "username": "noname", "email": "n@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 200, r.text
+    assert [u["name"] for u in ak.fake.users.values()] == ["noname"]
+
+
+_NEW_USER = {"username": "new", "email": "n@x.test", "password": "pw-long-enough", "groups": ["User"]}
+_EDIT = {"name": "A", "groups": ["User"]}
+
+
+@pytest.mark.parametrize("method, path, body, groups, failure", [
+    ("POST", "/api/admin/users", _NEW_USER, [], 500),
+    ("POST", "/api/admin/users", _NEW_USER, [], httpx.ConnectError),
+    ("PATCH", "/api/admin/users/{pk}", _EDIT, [], 500),
+    ("PATCH", "/api/admin/users/{pk}", _EDIT, [], httpx.ConnectError),
+    ("DELETE", "/api/admin/users/{pk}", None, [ADMIN_PK], 500),     # an admin: the guard reads them
+    ("POST", "/api/admin/users/{pk}/promote", None, [], 500),
+], ids=["create-500", "create-unreachable", "update-500", "update-unreachable", "delete", "promote"])
+def test_a_group_list_that_cannot_be_read_stops_the_change(ak, method, path, body, groups, failure):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    ak.fake.add_user("other", [ADMIN_PK])
+    pk = ak.fake.add_user("alice", groups)
+
+    def wrapper(request, handler):
+        if request.url.path == "/api/v3/core/groups/":
+            if failure == 500:
+                return httpx.Response(500)
+            raise failure("refused")
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.request(method, path.format(pk=pk), json=body)
+    assert r.status_code == 502, r.text
+    assert ak.fake.writes() == []
+
+
+def test_create_says_what_the_cleanup_answer_means(ak):
+    """404 is as good as a delete that worked. After a 500 nobody knows whether the
+    user is gone, which is not the same as a refusal."""
+    cleanup = []
+
+    def wrapper(request, handler):
+        if request.url.path.endswith("/set_password/"):
+            return httpx.Response(500)
+        if request.method == "DELETE":
+            return httpx.Response(cleanup[-1])
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    said = {}
+    for status in (204, 404, 403, 500):
+        cleanup.append(status)
+        r = ak.client.post("/api/admin/users", json={
+            "username": f"half{status}", "email": "half@x.test", "password": "pw-long-enough"})
+        said[status] = re.sub(r"\d+", "#", r.json()["detail"]["message"])    # without the user's id
+    assert said[404] == said[204]
+    assert len({said[204], said[403], said[500]}) == 3
+
+
+@pytest.mark.parametrize("groups", [[], ["Developer"]])
+def test_the_only_admin_cannot_have_their_only_admin_group_replaced(ak, groups):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    pk = ak.fake.add_user("root", [ADMIN_PK])
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"groups": groups})
+    assert r.status_code == 409, r.text
+    assert ak.fake.users[pk]["groups"] == [ADMIN_PK]
+
+
+def test_a_failed_admin_lookup_is_not_read_as_no_other_admin(ak):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    ak.fake.add_user("other", [ADMIN_PK])
+    pk = ak.fake.add_user("alice", [ADMIN_PK])
+    ak.fake.fail[("GET", rf"/api/v3/core/groups/{ADMIN_PK}/")] = 500
+    r = ak.client.post(f"/api/admin/users/{pk}/demote")
+    assert r.status_code == 502, r.text
+    assert ak.fake.writes() == []
+
+
+def test_delete_of_a_user_that_went_meanwhile_is_404(ak):
+    pk = ak.fake.add_user("alice")
+    ak.fake.fail[("DELETE", rf"/api/v3/core/users/{pk}/")] = 404
+    r = ak.client.delete(f"/api/admin/users/{pk}")
+    assert r.status_code == 404, r.text
+
+
+def _reread_answers(response):
+    """A wrapper: once a group change was made, reading the user answers ``response``."""
+    changed = []
+
+    def wrapper(request, handler):
+        if request.url.path.endswith(("/add_user/", "/remove_user/")):
+            changed.append(1)
+        elif changed and re.fullmatch(r"/api/v3/core/users/\d+/", request.url.path):
+            return response
+        return handler(request)
+    return wrapper
+
+
+@pytest.mark.parametrize("call, answer", [
+    ("promote", httpx.Response(404)),
+    ("demote", httpx.Response(500)),
+    ("promote", httpx.Response(200, text="<html>")),
+    ("update", httpx.Response(404)),
+], ids=["promote-404", "demote-500", "promote-not-json", "update-404"])
+def test_a_change_whose_read_back_fails_still_says_it_was_made(ak, call, answer):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    ak.fake.add_user("other", [ADMIN_PK])
+    pk = ak.fake.add_user("alice", [ADMIN_PK] if call == "demote" else [])
+    _wrap_handler(ak, _reread_answers(answer))
+    if call == "update":
+        r = ak.client.patch(f"/api/admin/users/{pk}", json={"groups": ["User"]})
+    else:
+        r = ak.client.post(f"/api/admin/users/{pk}/{call}")
+    assert r.status_code == 502, r.text
+    assert "groups" in r.json()["detail"]["saved"]
