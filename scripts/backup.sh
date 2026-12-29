@@ -407,7 +407,8 @@ manifest_body() {
         echo "# checkpoints directory in place (do not move or remove it, or every older checkpoint"
         echo "# is lost) and extract over it: files with the same path are overwritten by their"
         echo "# backed-up version. Members are full paths without the leading / (${DATA_ROOT#/}/checkpoints/...):"
-        echo "tar xpzf recent-checkpoints.tar.gz -C /"
+        echo "# (P: also when that directory is a symlink; tar refuses to write through one without it)"
+        echo "tar xpPzf recent-checkpoints.tar.gz -C /"
     }
 }
 
@@ -813,6 +814,14 @@ backup_service_dir() {
     tar_in_container "$source" "$name" "$@"
 }
 
+# leads_nowhere <path> <name>: true for a symlink whose target is not there (a disk
+# that is not mounted, say). That is a failure, not an absent folder: there was data.
+leads_nowhere() {
+    [ -L "$1" ] && [ ! -e "$1" ] || return 1
+    log_error "Failed to backup $2: $1 is a symlink to $(readlink "$1"), which is not there"
+    FAILED+=("$2")
+}
+
 # Function to backup directory (extra args are passed to tar, e.g. --exclude)
 backup_directory() {
     local source=$1
@@ -823,6 +832,7 @@ backup_directory() {
     base=$(basename "$source")
     from=(-C "$(dirname "$source")" "$base")
 
+    ! leads_nowhere "$source" "$name" || return 0
     if [ ! -d "$source" ]; then
         log_warn "Directory not found: $source (skipping)"
         SKIPPED+=("SKIPPED $name: $source not present")
@@ -871,6 +881,7 @@ backup_checkpoints() {
     local list find_err tar_err find_rc=0 tar_rc=0 listed changed removed what=""
     local why=""
 
+    ! leads_nowhere "$src" "$name" || return 0
     [ -d "$src" ] || return 0
     # find -H: $src may be a symlink to another disk
     if [ -z "$(find -H "$src" -type f -mtime -7 -print -quit 2>/dev/null)" ]; then
