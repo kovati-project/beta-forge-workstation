@@ -514,13 +514,13 @@ describe('a section replaced by a Refresh', () => {
   };
 
   it('Resource history: a slow GPU answer leaves the pick\'s host alert owed', async () => {
-    const { state, history, other, pick, wait, answer, said } = await slowGpu();
+    const { history, other, pick, wait, answer, said } = await slowGpu();
     await pick(other);
     expect(said()).toEqual([]); // waiting for the GPU group
-    state.reason = 'another reason';
-    await wait(60000);
+    await wait(25000);
+    expect(said()).toEqual([]);
     await answer(0);
-    expect(alerts(history).map((el) => el.textContent)).toEqual([expect.stringContaining('another reason')]);
+    expect(alerts(history).map((el) => el.textContent)).toEqual([expect.stringContaining('host reason')]);
     expect(said()).toHaveLength(1);
   });
 
