@@ -15,7 +15,8 @@ The old machine is gone. You have a backup folder and the GitHub repo.
 
 Blocks start with `# as you` (your normal user, in the repo folder) or `# root shell` (`sudo -i`).
 This guide describes the code at its own date, your run's `MANIFEST.txt` the code that made it.
-**Do not use the volume commands in `MANIFEST.txt` on a volume that has data:** they unpack over it.
+**Do not use the volume commands in the `MANIFEST.txt` of an older run on a volume that has data:** if
+one of them is only `docker volume create <volume-name>`, they unpack over it.
 Use the steps here, or [Docker Volume Corruption](../troubleshooting-runbook.md#docker-volume-corruption).
 
 **To start over** at any point, reinstall the OS and begin at step 2. Your original backup copy is
