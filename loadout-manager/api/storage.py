@@ -20,6 +20,7 @@ from . import limits
 from .activity import log_event
 from .env_number import env_number
 from .envfile import read_env
+from .log_limit import warn_env_unreadable
 from . import services as services_api
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,11 @@ def _credential(env_key: str, dotenv_key: str, default: str = "") -> str:
     if value:
         return value
     env_file = Path(os.getenv("ENV_FILE", "/compose/.env"))
-    return read_env(env_file).get(dotenv_key) or default
+    try:
+        return read_env(env_file).get(dotenv_key) or default
+    except (OSError, UnicodeError) as e:
+        warn_env_unreadable(e)
+        return default
 
 
 try:

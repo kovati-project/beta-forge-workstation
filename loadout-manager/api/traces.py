@@ -76,7 +76,7 @@ def _langfuse_auth():
     traces); a key absent from it falls back to the start-up environment."""
     try:
         file_env = read_env(secrets_api.ENV_FILE)
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         warn_env_unreadable(e)
         file_env = {}
     public = _clean(file_env["LANGFUSE_PUBLIC_KEY"]) if "LANGFUSE_PUBLIC_KEY" in file_env \

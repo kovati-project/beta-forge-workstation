@@ -455,7 +455,7 @@ def _workstation_host() -> str:
     Empty when neither is set: the runbook then shows a placeholder."""
     try:
         value = read_env(secrets_api.ENV_FILE).get("WORKSTATION_HOST")
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         warn_env_unreadable(e)
         value = None
     return (value or os.getenv("WORKSTATION_HOST") or "").strip()

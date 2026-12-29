@@ -1086,7 +1086,7 @@ async def list_secrets() -> Dict:
     ``all_services_recreated`` whether every service using the secret was then
     recreated. Without a record both are null and ``rotation_record`` is
     "not_recorded", which does not mean never rotated (api/rotation_times.py)."""
-    env = read_env(ENV_FILE)
+    env = errors.read_env_or_503(ENV_FILE)
     rotations = rotation_times.load()
     return {"secrets": [
         {
@@ -1117,7 +1117,7 @@ async def rotate_secret(key: str) -> Dict:
     try:
         await _require_docker()
         try:
-            not_deployed = await _rotate_value(key, read_env(ENV_FILE))
+            not_deployed = await _rotate_value(key, errors.read_env_or_503(ENV_FILE))
         except RotationError as e:
             logger.exception("rotating %s failed: %s", key, e)
             raise HTTPException(status_code=e.status, detail=e.public)
@@ -1148,7 +1148,7 @@ async def rotate_all_secrets() -> Dict:
     _claim_rotation()
     try:
         await _require_docker()
-        env = read_env(ENV_FILE)
+        env = errors.read_env_or_503(ENV_FILE)
         rotated, failed, skipped, not_deployed = [], [], [], []
         recorded = {}           # key -> rotation_times.record_rotated()
         for key, spec in MANAGED_SECRETS.items():

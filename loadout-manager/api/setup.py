@@ -25,9 +25,9 @@ except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
 from . import activation_gates, limits, operations, optional_services, runtime, state_files
 from .env_number import env_number
-from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env, refuse_pending,
+from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env,
                       set_env_values)
-from .errors import unavailable
+from .errors import read_env_or_503
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from .llm_proxy import EMBED_SERVICES
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
@@ -54,20 +54,11 @@ STATE_PATH = Path(os.environ.get("LOADOUT_STATE_PATH", "/data/loadout-manager/st
 
 GIB = 1024 ** 3     # the `_gb` fields below are binary, as in api/metrics.py (#722)
 
-ENV_UNREADABLE = ("docker/.env cannot be read, so nothing was changed. Fix the file on the host "
-                  "(permissions; it must be UTF-8 text), then try again.")
-
 
 def _read_env() -> Dict[str, str]:
     """docker/.env; {} when there is none. When it cannot be read: a 503, or the
     409 that says how to restore it if an unfinished write is why."""
-    try:
-        return read_env(ENV_FILE)
-    except (OSError, UnicodeError) as e:
-        # the type only: the text of the error can quote the file
-        logger.error("Cannot read docker/.env (%s)", type(e).__name__)
-        refuse_pending(ENV_FILE)
-        raise unavailable(ENV_UNREADABLE)
+    return read_env_or_503(ENV_FILE)
 
 
 def _missing_secrets(env: Dict[str, str]) -> List[str]:

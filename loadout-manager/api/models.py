@@ -83,7 +83,7 @@ def _hf_token() -> Optional[str]:
             return os.environ[key]
     try:
         return read_env(ENV_FILE).get("HUGGINGFACE_TOKEN") or None
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         warn_env_unreadable(e)
         return None
 

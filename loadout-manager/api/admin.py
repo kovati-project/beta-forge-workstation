@@ -55,7 +55,7 @@ def _token() -> str:
     env_file = Path(os.getenv("ENV_FILE", "/compose/.env"))
     try:
         file_env = read_env(env_file)
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         warn_env_unreadable(e)
         file_env = {}
     if "AUTHENTIK_TOKEN" in file_env:
