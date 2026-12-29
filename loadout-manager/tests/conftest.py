@@ -23,6 +23,7 @@ real stack. See docs/validation/TASK-025-026-027-loadout-gating.md.
 """
 
 import asyncio
+import atexit
 import importlib
 import os
 import pickle
@@ -525,6 +526,9 @@ def _isolate_from_host() -> Path:
 
 
 _SCRATCH = _isolate_from_host()
+# Each process, xdist's workers too, removes its own dir when it ends and no
+# other: a run beside this one is using its own.
+atexit.register(shutil.rmtree, _SCRATCH, ignore_errors=True)
 
 
 @pytest.fixture(scope="session")

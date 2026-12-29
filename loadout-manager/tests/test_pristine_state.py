@@ -2,7 +2,13 @@
 If it stopped covering some kind of state, the suite would go back to depending
 on the order it runs in, so each kind is checked here."""
 
+import os
+import subprocess
+import sys
 from collections import deque
+from pathlib import Path
+
+import pytest
 
 
 def test_every_kind_of_module_state_is_put_back(main_module, _as_imported, tmp_path):
@@ -34,3 +40,18 @@ def test_every_kind_of_module_state_is_put_back(main_module, _as_imported, tmp_p
     assert alerts._loaded is False
     assert llm_proxy._host is host is main
     assert main._profiles_cache.get([profiles], lambda: "fresh") == "fresh"
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_a_test_run_removes_its_scratch_dir_and_no_other(tmp_path, workers):
+    other = tmp_path / "loadout-tests-of-another-run"
+    other.mkdir()
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-n", workers, "-p", "no:cacheprovider",
+         "--basetemp", str(tmp_path / "base"), "tests/test_ui_files.py"],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=120,
+        env={**{k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")},
+             "TMPDIR": str(tmp_path), "TEMP": str(tmp_path), "TMP": str(tmp_path)})
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert list(tmp_path.glob("loadout-tests-*")) == [other]
