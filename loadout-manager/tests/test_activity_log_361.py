@@ -163,3 +163,22 @@ def test_an_event_after_a_cut_off_write_is_not_lost_with_it(act):
     assert act.load() == 3
     assert [e["detail"] for e in act.activity_log] == ["next", "after the crash", "first"]
     assert b"\n\n" not in act.path.read_bytes()     # only the cut line gets one
+
+
+def test_a_line_nested_too_deeply_is_skipped(act):
+    """It raised RecursionError at import, so the server did not start."""
+    act.path.parent.mkdir(parents=True)
+    act.path.write_text("[" * 100_000 + "\n" + '{"ts": 1.0, "type": "t", "detail": "good"}\n')
+    assert act.load() == 1
+
+
+def test_surrogates_and_impossible_times_in_the_file_do_not_break_the_feed(act):
+    act.path.parent.mkdir(parents=True)
+    act.path.write_text(
+        '{"ts": 1.0, "type": "t\\udcff", "detail": "bad \\ud800 here"}\n'
+        + "".join(f'{{"ts": {ts}, "type": "t", "detail": "x"}}\n'
+                  for ts in ("NaN", "Infinity", "-Infinity", "1e999")))
+    assert act.load() == 1
+    r = act.client.get("/api/activity")
+    assert r.status_code == 200
+    assert r.json()["events"] == [{"ts": 1.0, "type": "t?", "detail": "bad ? here"}]
