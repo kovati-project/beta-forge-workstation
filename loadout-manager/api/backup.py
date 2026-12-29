@@ -396,6 +396,11 @@ RUNS_MISSING = ("The backup folder does not exist, so no backups can be listed. 
                 "The details are in the loadout-manager log.")
 RUNS_UNREADABLE = ("The backup folder cannot be read, so no backups can be listed. "
                    "The details are in the loadout-manager log.")
+# The same two for DELETE /api/backup/{id}'s 503.
+DELETE_MISSING = ("The backup folder does not exist, so the backup cannot be deleted. "
+                  "The details are in the loadout-manager log.")
+DELETE_UNREADABLE = ("The backup folder cannot be read, so the backup was not deleted. "
+                     "The details are in the loadout-manager log.")
 
 
 def _runs_or_error() -> Tuple[List[Dict], Optional[str]]:
@@ -546,7 +551,7 @@ def _why_not_delete(backup_id: str) -> Optional[str]:
     if not run.is_dir():
         if not BACKUP_ROOT.is_dir():    # not "not found": nothing can be told
             logger.warning("The backup folder %s does not exist or is not a folder", BACKUP_ROOT)
-            raise unavailable(RUNS_MISSING)
+            raise unavailable(DELETE_MISSING)
         raise missing
     if run.is_symlink():
         # rm would remove the link alone, and the checks below would be of its target
@@ -586,7 +591,7 @@ async def delete_backup(backup_id: str) -> Dict:
         why_not = await asyncio.to_thread(_why_not_delete, backup_id)
     except OSError:
         logger.warning("Cannot read the backup folder %s", BACKUP_ROOT, exc_info=True)
-        raise unavailable(RUNS_UNREADABLE)
+        raise unavailable(DELETE_UNREADABLE)
     if _run_lock.locked():
         raise HTTPException(status_code=409, detail="A backup is running")
     if why_not:

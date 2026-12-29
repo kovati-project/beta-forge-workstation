@@ -673,7 +673,7 @@ def test_delete_when_the_backup_folder_cannot_be_read(api, monkeypatch, caplog):
     with caplog.at_level(logging.WARNING, logger="api.backup"):
         r = api.client.delete("/api/backup/20261001-020000")
     assert r.status_code == 503
-    assert r.json() == {"detail": {"message": api.backup.RUNS_UNREADABLE}}
+    assert r.json() == {"detail": {"message": api.backup.DELETE_UNREADABLE}}
     assert str(run) in caplog.text and api.exec.calls == []
 
 
@@ -681,4 +681,4 @@ def test_delete_when_the_backup_folder_is_missing(api):
     shutil.rmtree(api.backups)
     r = api.client.delete("/api/backup/20261001-020000")
     assert r.status_code == 503     # not "not found": nothing can be told
-    assert r.json() == {"detail": {"message": api.backup.RUNS_MISSING}}
+    assert r.json() == {"detail": {"message": api.backup.DELETE_MISSING}}

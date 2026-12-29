@@ -131,28 +131,17 @@ class _StoreUnreadable(Exception):
         self.usable = usable or {}
 
 
-def _is_text(value) -> bool:
-    """A string that an answer can carry (no lone surrogate)."""
-    if not isinstance(value, str):
-        return False
-    try:
-        value.encode()
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
 def _is_entry(name: str, meta) -> bool:
     """Can every use of the store handle this entry? Only a hand edit or damage
     makes one that cannot: the API writes no other kind."""
-    if not _is_text(name) or not isinstance(meta, dict):
+    if not state_files.is_text(name) or not isinstance(meta, dict):
         return False
     # compare_digest takes ASCII only, and prefix is joined to a string
     if "hash" in meta and not (isinstance(meta["hash"], str) and meta["hash"].isascii()):
         return False
-    if "prefix" in meta and not _is_text(meta["prefix"]):
+    if "prefix" in meta and not state_files.is_text(meta["prefix"]):
         return False
-    return all(meta.get(field) is None or _is_text(meta[field])
+    return all(meta.get(field) is None or state_files.is_text(meta[field])
                for field in ("created", "last_used", "scope", "key"))
 
 
