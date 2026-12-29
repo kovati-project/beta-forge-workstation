@@ -31,11 +31,12 @@ export function LocalModelsSection({ refreshKey, onScan }) {
   const { notifyIfGone } = useDialogs();
   const { deliver, forget } = failed;
   const latest = useRef(0);                          // the newest scan
+  const current = useRef(refreshKey);                // refreshKey now, also for a Register begun earlier
 
   // The effect's scan sets no state synchronously (#288): "Scanning…" is derived
   // from whether the scan for the current refreshKey has finished. Only the newest
   // scan counts: an older one that ends later, failed or not, is dropped.
-  const scan = useCallback((key, asked) => {
+  const scan = useCallback((asked) => {
     latest.current += 1;
     const mine = latest.current;
     return getLocalModels().then((d) => {
@@ -44,25 +45,28 @@ export function LocalModelsSection({ refreshKey, onScan }) {
       setScanFailed(false);
       setError(null);
       forget();
-      setScannedFor(key);
+      setScannedFor(current.current);
     }, (e) => {
       if (mine !== latest.current) return;
       setScanFailed(true);
       setError(e.message);
       if (asked) deliver('error');
       else forget();
-      setScannedFor(key);
+      setScannedFor(current.current);
     });
   }, [deliver, forget]);
 
   const mountKey = useRef(refreshKey);
-  useEffect(() => { scan(refreshKey, refreshKey !== mountKey.current); }, [scan, refreshKey]);
+  useEffect(() => {
+    current.current = refreshKey;
+    scan(refreshKey !== mountKey.current);
+  }, [scan, refreshKey]);
 
   const rescan = async () => {
     setRescanning(true);
     setError(null);
     try {
-      await scan(refreshKey, true);
+      await scan(true);
     } finally {
       setRescanning(false);
     }

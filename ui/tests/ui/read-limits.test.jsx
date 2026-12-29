@@ -222,6 +222,23 @@ it('local models: a scan that is given up on does not undo a newer one', async (
   expect(pageText(container)).toBe(shown);
 });
 
+it('local models: a download that finishes while Register is waiting does not leave "Scanning"', async () => {
+  fakePollTimers();
+  const { api } = hangingApi();
+  let register;
+  globalThis.fetch = (input, init) => (String(input).endsWith('/register')
+    ? new Promise((resolve) => { register = () => resolve(new Response('{"status": "registered"}')); })
+    : api.fetch(input, init));
+  const { container, rerender } = render(<LocalModelsSection refreshKey={0} />);
+  await advance(1000);
+  await act(async () => { fireEvent.click(within(container).getByRole('button', { name: 'Register' })); });
+  rerender(<LocalModelsSection refreshKey={1} />);
+  await advance(1000);
+  await act(async () => { register(); });
+  await advance(1000);
+  expect(pageText(container)).not.toMatch(/Scanning/);
+});
+
 it('the logs on a service card say that there was no answer', async () => {
   fakePollTimers();
   const server = hangingApi();
