@@ -270,7 +270,10 @@ export function BackupsSection({ isAppliance }) {
             ) : rows.length === 0 ? (
               <tr>
                 <td colSpan="4" className="empty">
-                  No backups yet
+                  {/* an older API answers an empty list when the folder cannot be listed */}
+                  {config.runs_error
+                    ? <Unavailable what="backup history" reason={config.runs_error} />
+                    : 'No backups yet'}
                 </td>
               </tr>
             ) : (

@@ -157,6 +157,9 @@ function BackupSection({ backupConfig, backups, historyError, historyAlert, load
             what="backup history"
             reason={historyError}
           />
+        ) : backups.length === 0 && backupConfig?.runs_error ? (
+          // an older API answers an empty list when the folder cannot be listed
+          <Unavailable what="backup history" reason={backupConfig.runs_error} />
         ) : (
         <table className="backups-table">
           <thead>

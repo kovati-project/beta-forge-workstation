@@ -32,6 +32,7 @@ from fastapi.responses import StreamingResponse
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from . import secrets as secrets_api  # _run: subprocesses that never raise
 from .activity import log_event
+from .errors import unavailable
 
 try:
     import fcntl
@@ -388,8 +389,9 @@ async def _timer_state() -> Dict:
                                f"host with: systemctl list-timers {TIMER_UNIT}"}
 
 
-# GET /api/backup/config's `runs_error`: why no runs are listed, in words that name no
-# path and quote no exception (the cause goes to the log).
+# GET /api/backup/config's `runs_error`, and the message of GET /api/backup/history's
+# 503: why no runs are listed, in words that name no path and quote no exception (the
+# cause goes to the log).
 RUNS_MISSING = ("The backup folder does not exist, so no backups can be listed. "
                 "The details are in the loadout-manager log.")
 RUNS_UNREADABLE = ("The backup folder cannot be read, so no backups can be listed. "
@@ -440,8 +442,13 @@ MAX_HISTORY_RUNS = 1000
 
 @router.get("/backup/history")
 async def get_backup_history(n: Annotated[int, Query(ge=1, le=MAX_HISTORY_RUNS)] = 10) -> Dict:
-    """The last ``n`` runs, newest first; ``n`` is 1..MAX_HISTORY_RUNS, else 422."""
-    return {"backups": (await asyncio.to_thread(_runs))[:n]}
+    """The last ``n`` runs, newest first; ``n`` is 1..MAX_HISTORY_RUNS, else 422.
+    503 ``{"detail": {"message": RUNS_MISSING or RUNS_UNREADABLE}}`` when the backup
+    folder is missing or cannot be listed: an empty list would read as "no backups yet"."""
+    runs, runs_error = await asyncio.to_thread(_runs_or_error)
+    if runs_error:
+        raise unavailable(runs_error)
+    return {"backups": runs[:n]}
 
 
 _job: Optional[Job] = None           # the last backup started from the API
