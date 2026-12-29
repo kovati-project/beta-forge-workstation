@@ -626,7 +626,10 @@ reachable, or too little free space at the start
 maintenance): start it with
 `sudo systemctl start ai-workstation-backup.timer`; not installed:
 `sudo bash scripts/install-backup-timer.sh`. Runs that keep failing: see
-[BackupLastRunFailed](#backuplastrunfailed).
+[BackupLastRunFailed](#backuplastrunfailed). A run that ended more than 5 minutes
+in the future (written while the host clock was ahead) does not count: Settings >
+Backups lists it as "dated in the future", and the loadout-manager log names it.
+Fix the clock (`timedatectl`); such a run is kept, delete it by hand if unwanted.
 
 **Escalate:** if the timer runs and the runs still do not succeed after the fixes
 above.

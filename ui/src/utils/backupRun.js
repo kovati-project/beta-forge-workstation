@@ -8,7 +8,7 @@
 
 import { errorDetail } from './apiErrors.js';
 import { readSSE } from './sse.js';
-import { backupResultNotice } from './backupStatus.js';
+import { backupResultNotice, newestCountedRun, HISTORY_MAX, RESULT_RUNS } from './backupStatus.js';
 
 // The backup job the server knows about ({status, result, log, ...}), or null when
 // none has run since the API started or it cannot be read.
@@ -31,11 +31,19 @@ async function noticeFor(lines) {
   }
   if (last.startsWith('✓')) {
     // "Backup complete" whenever backup.sh exited 0, skips included: the run as
-    // GET /api/backup/history describes it says whether anything was skipped.
+    // GET /api/backup/history describes it says whether anything was skipped. That is
+    // the newest run not dated in the future: one written while the clock was ahead
+    // stays on top of the history, and is not the run that just ended.
     let run = null;
     try {
-      const hist = await fetch('/api/backup/history?n=1');
-      if (hist.ok) run = (await hist.json()).backups?.[0] ?? null;
+      const ask = async (n) => {
+        const hist = await fetch(`/api/backup/history?n=${n}`);
+        return hist.ok ? ((await hist.json()).backups ?? []) : null;
+      };
+      let runs = await ask(RESULT_RUNS);
+      // All of them dated in the future (rare): look through every run the API lists.
+      if (runs?.length === RESULT_RUNS && !newestCountedRun(runs)) runs = await ask(HISTORY_MAX);
+      run = runs ? newestCountedRun(runs) : null;
     } catch {
       // backupResultNotice says the run could not be read
     }

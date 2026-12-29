@@ -238,6 +238,22 @@ describe('Settings > Backups history', () => {
   });
 });
 
+describe('Settings > Backups: a run dated in the future', () => {
+  it('is listed with the note the API gives, and the other runs without one', async () => {
+    const note = 'This run is dated in the future (the clock was ahead when it was written), '
+      + 'so it is not counted as the last backup or for the overdue check.';
+    const backups = [
+      { ...runs(1)[0], id: 'ahead', date: '2027-03-01 06:00', future_dated: true, future_note: note },
+      ...runs(2).map((r) => ({ ...r, future_dated: false, future_note: null })),
+    ];
+    const t = await open(0, { 'GET /api/backup/history': () => ({ backups }) });
+    expect(t.dates()).toEqual(['2027-03-01 06:00', '2026-11-28 06:00', '2026-11-27 06:00']);
+    const notes = [...t.section.querySelectorAll('.history-table tr')]
+      .map((tr) => tr.querySelector('.future-note')?.textContent ?? null);
+    expect(notes).toEqual([null, note, null, null]); // the header row, then the runs
+  });
+});
+
 describe('Settings > Backups schedule', () => {
   it('says how to change it on the host', async () => {
     const t = await open(1);
