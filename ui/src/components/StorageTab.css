@@ -289,4 +289,5 @@
 :where(.storage-tab) .success { color: var(--green); }
 :where(.storage-tab) .failed  { color: var(--red); }
 .skipped { color: var(--amber); }
+.backups-table .future-note { color: var(--text2); font-size: var(--fs-xs); }
 

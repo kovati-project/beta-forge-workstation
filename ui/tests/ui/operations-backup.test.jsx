@@ -39,7 +39,7 @@ describe('Start Backup result (Operations)', () => {
     expect(text).toMatch(/Backup completed with 2 skipped/);
     expect(text).toMatch(/langfuse-clickhouse \(container not running\)/);
     expect(text).not.toMatch(/^Backup complete\./);
-    expect(api.callsTo('/api/backup/history')[0].query).toBe('?n=1');
+    expect(api.callsTo('/api/backup/history')[0].query).toBe('?n=10');
   });
 
   it('says "Backup complete" for a clean run', async () => {
@@ -48,6 +48,30 @@ describe('Start Backup result (Operations)', () => {
     });
     expect(banner.className).not.toMatch(/warn|fail/);
     expect(pageText(banner)).toMatch(/^Backup complete\./);
+  });
+
+  it('describes the run that just ended, not a clean run dated in the future on top', async () => {
+    const ahead = { id: '20270301-060000', status: 'success', failed: [], skipped: [], future_dated: true };
+    const now = { id: '20261129-100000', status: 'success', failed: [], skipped: ['dify volumes (not present)'], future_dated: false };
+    const { banner, api } = await startBackup({
+      'GET /api/backup/history': (r) => ({ backups: [ahead, now].slice(0, Number(r.query.get('n'))) }),
+    });
+    expect(api.callsTo('/api/backup/history')[0].query).toBe('?n=10');
+    expect(banner.className).toMatch(/\bwarn\b/);
+    expect(pageText(banner)).toMatch(/Backup completed with 1 skipped/);
+    expect(pageText(banner)).toMatch(/dify volumes \(not present\)/);
+  });
+
+  it('looks through every listed run when the first ten are all dated in the future', async () => {
+    const ahead = Array.from({ length: 10 }, (_, i) => (
+      { id: `2027030${i}-060000`, status: 'success', failed: [], skipped: [], future_dated: true }));
+    const now = { id: '20261129-100000', status: 'fail', failed: ['postgres dump'], skipped: [], future_dated: false };
+    const { banner, api } = await startBackup({
+      'GET /api/backup/history': (r) => ({ backups: [...ahead, now].slice(0, Number(r.query.get('n'))) }),
+    });
+    expect(api.callsTo('/api/backup/history').slice(0, 2).map((c) => c.query)).toEqual(['?n=10', '?n=1000']);
+    expect(banner.className).toMatch(/\bfail\b/);
+    expect(pageText(banner)).toMatch(/postgres dump/);
   });
 
   it('does not claim a clean success when the run cannot be read', async () => {

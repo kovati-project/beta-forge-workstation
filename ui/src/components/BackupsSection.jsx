@@ -10,6 +10,7 @@ import {
   historyRequest,
   historyView,
   HISTORY_PAGE,
+  FUTURE_NOTE,
 } from '../utils/backupStatus';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
@@ -28,6 +29,16 @@ function BackupStatus({ backup, short = false }) {
   const cls = st.kind === 'success' ? 'status-ok' : st.kind === 'skipped' ? 'status-warn' : 'status-fail';
   const label = short && st.kind === 'success' ? 'ok' : st.label;
   return <span className={cls} title={st.title}>{st.icon} {label}</span>;
+}
+
+// A run dated in the future (the clock was ahead when it ended): the API does not
+// count it as the last backup or for the overdue check, and says so in `future_note`.
+function FutureNote({ backup }) {
+  return (
+    <p className="future-note">
+      {backup.future_note || FUTURE_NOTE}
+    </p>
+  );
 }
 
 function SkippedList({ items }) {
@@ -270,6 +281,7 @@ export function BackupsSection({ isAppliance }) {
                   <td className={`status status-${backupState(backup).kind}`}>
                     <BackupStatus backup={backup} short />
                     {backup.skipped?.length > 0 && <SkippedList items={backup.skipped} />}
+                    {backup.future_dated && <FutureNote backup={backup} />}
                   </td>
                   <td className="actions">
                     <BusyButton

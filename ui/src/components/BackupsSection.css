@@ -90,6 +90,15 @@
   word-break: break-word;
 }
 
+.future-note {
+  margin: 4px 0 0;
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  color: var(--text2);
+  text-align: left;
+  word-break: break-word;
+}
+
 .schedule-view {
   display: flex;
   flex-wrap: wrap;
