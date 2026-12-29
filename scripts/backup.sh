@@ -1335,13 +1335,15 @@ if [ "$BACKUP_MODE" = "all" ]; then FULL_RUNS_NOW=1; fi
 
 # run_is_full <names>: is the manifest on stdin that of an 'all' run in which
 # nothing failed, apart from <names>? A run that was cut off while only the
-# datasets were still owed is one too: everything else was complete by then.
+# datasets or the MinIO copy were still owed is one too: everything else was
+# complete by then (and a manifest that owes the MinIO copy never gets there).
 run_is_full() {
     awk -v allowed=" $1 " '
         /^## / {
             section = $0
             if ($0 == "## Restore Instructions" ||
-                $0 == "## Restore steps (run NOT finished: the datasets are still owed)") complete = 1
+                $0 == "## Restore steps (run NOT finished: the datasets are still owed)" ||
+                $0 == "## Restore steps (run NOT finished: the MinIO copy is still owed)") complete = 1
             next
         }
         section == "" && $0 == "Mode: all" { all = 1 }
@@ -1368,9 +1370,9 @@ find_full_runs() {
     UNREAD=""
     for r in "$@"; do
         [ "$full" -lt "$KEEP_FULL_RUNS" ] || break
-        # Made while the clock was ahead: it must not take the place of a real one
-        # for years (its age keeps it anyway)
-        if [[ "$r" > "$DATE" ]]; then continue; fi
+        # Made while the clock was ahead: kept, but it must not take the place of a
+        # real one for years
+        if [[ "$r" > "$DATE" ]]; then KEEP[$r]=1; continue; fi
         if ! files=$("run_files_$where" "$r"); then UNREAD=$r; break; fi
         grep -qx MANIFEST.txt <<< "$files" || continue
         if ! text=$("run_manifest_$where" "$r"); then UNREAD=$r; break; fi

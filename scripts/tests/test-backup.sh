@@ -1178,14 +1178,14 @@ old_run() {
     touch -d '2020-01-01 00:00:00' "$dir"
 }
 # old_set <root>: 11 to 18 January 2020 are full backups, the newer ones are not
-# (partial, failed, killed before its MinIO copy, without a manifest)
+# (partial, failed, a half-written manifest, none)
 old_set() {
     local d
     for d in 11 12 13 14 15 16 17 18; do old_run "$1/202001$d-000000" all; done
     old_run "$1/20200119-000000" configs
     old_run "$1/20200120-000000" all postgres
     old_run "$1/20200121-000000" all
-    sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the MinIO copy is still owed)/' "$1/20200121-000000/MANIFEST.txt"
+    sed -i '/^## Restore Instructions$/,$d' "$1/20200121-000000/MANIFEST.txt"
     make_old "$1/20200122-000000"
     touch -d '2020-01-01 00:00:00' "$1/20200121-000000"
 }
@@ -1238,12 +1238,14 @@ echo "backup.sh: runs dated in the future do not take the places of real ones"
 new_env
 old_set "$ROOT"
 for d in 1 2 3 4 5 6 7; do old_run "$ROOT/2099120$d-000000" all; touch "$ROOT/2099120$d-000000"; done
+old_run "$ROOT/20991208-000000" all     # the clock was put right while it ran: an old folder
 stamp
 run_full
 check "the 6 newest real ones are kept" [ "$(runs_left "$ROOT")" = "13 14 15 16 17 18" ]
 check "the future ones too" [ -d "$ROOT/20991201-000000" ]
+check "also one whose folder is old" [ -d "$ROOT/20991208-000000" ]
 
-echo "backup.sh: a run cut off while only the datasets were owed is a full backup"
+echo "backup.sh: a run cut off while only the datasets or the MinIO copy were owed is a full backup"
 new_env
 old_run "$ROOT/20200111-000000" all
 sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the datasets are still owed)/' "$ROOT/20200111-000000/MANIFEST.txt"
@@ -1252,7 +1254,7 @@ sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the MinI
 touch -d '2020-01-01 00:00:00' "$ROOT/20200111-000000" "$ROOT/20200112-000000"
 stamp
 run_full
-check "it is kept" [ -d "$ROOT/20200111-000000" ]
+check "both are kept" [ "$(runs_left "$ROOT")" = "11 12" ]
 
 echo "backup.sh: a run on disk that cannot be read -> nothing is pruned"
 new_env

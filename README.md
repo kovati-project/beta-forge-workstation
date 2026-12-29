@@ -377,7 +377,7 @@ The newest 7 full backups are never pruned, however old they are, here and in Mi
 good run after a long pause, or after a wrong clock, does not remove every older backup. A full
 backup is a run in mode `all` in which nothing failed or was cut off but the datasets or, for the
 local run, its MinIO copy. Runs in the other modes are pruned by age alone, and a run dated in the
-future (made while the clock was wrong) does not count as one of the 7. When an older run cannot be
+future (made while the clock was wrong) is kept but does not count as one of the 7. When an older run cannot be
 read, nothing is pruned in that place, and the log says so.
 
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
