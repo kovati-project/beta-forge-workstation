@@ -69,6 +69,11 @@
 # step (or an invalid setting) still ends in exit 1 but does not stop the
 # pruning; in mode 'datasets', where it is the whole run, it does.
 #
+# Pruning removes runs older than 30 days, but never one of the newest 7 full
+# backups (mode 'all', nothing missing but the datasets or the MinIO copy), here
+# or in MinIO: after a long time without a good run, or a clock that jumped, the
+# next good run would otherwise remove every older backup.
+#
 # While files are being copied to MinIO, in any mode, the manifest reads as
 # "incomplete" too, so a run killed outright then is never a success.
 
@@ -1321,8 +1326,65 @@ fi
 
 echo ""
 
-# Cleanup old local backups (keep last 30 days). Only timestamped run
-# directories directly under BACKUP_ROOT are eligible, and nothing is pruned
+# How many of the newest full backups are kept whatever their age (this run is one
+# of them in mode 'all'). Partial runs do not count: a few 'configs' runs must not
+# take the place of the full ones.
+KEEP_FULL_RUNS=7
+FULL_RUNS_NOW=0
+if [ "$BACKUP_MODE" = "all" ]; then FULL_RUNS_NOW=1; fi
+
+# run_is_full <names>: is the manifest on stdin that of an 'all' run in which
+# nothing failed, apart from <names>? A run that was cut off while only the
+# datasets or the MinIO copy were still owed is one too: everything else was
+# complete by then (and a manifest that owes the MinIO copy never gets there).
+run_is_full() {
+    awk -v allowed=" $1 " '
+        /^## / {
+            section = $0
+            if ($0 == "## Restore Instructions" ||
+                $0 == "## Restore steps (run NOT finished: the datasets are still owed)" ||
+                $0 == "## Restore steps (run NOT finished: the MinIO copy is still owed)") complete = 1
+            next
+        }
+        section == "" && $0 == "Mode: all" { all = 1 }
+        section == "## FAILED" && NF && index(allowed, " " $0 " ") == 0 { failed = 1 }
+        END { exit !(all && complete && !failed) }'
+}
+
+# The file names, and the manifest, of a run on disk or in MinIO
+run_files_disk() { ls "$BACKUP_ROOT/$1/" 2>/dev/null; }
+run_manifest_disk() { cat "$BACKUP_ROOT/$1/MANIFEST.txt" 2>/dev/null; }
+run_files_minio() { docker exec "$MINIO_CONTAINER" mc ls "local/backups/$1/" 2>/dev/null | awk '{print $NF}'; }
+run_manifest_minio() { docker exec "$MINIO_CONTAINER" mc cat "local/backups/$1/MANIFEST.txt" 2>/dev/null; }
+
+# find_full_runs disk|minio <names> <run>...: the newest full backups among <run>...
+# (newest first), as keys of KEEP; <names> as for run_is_full. A run that cannot be
+# read ends the search and is named in UNREAD: nothing may be pruned then, as it
+# must not pass for one that is not full.
+declare -A KEEP=()
+UNREAD=""
+find_full_runs() {
+    local where=$1 allowed=$2 full=$FULL_RUNS_NOW r files text
+    shift 2
+    KEEP=()
+    UNREAD=""
+    for r in "$@"; do
+        [ "$full" -lt "$KEEP_FULL_RUNS" ] || break
+        # Made while the clock was ahead: kept, but it must not take the place of a
+        # real one for years
+        if [[ "$r" > "$DATE" ]]; then KEEP[$r]=1; continue; fi
+        if ! files=$("run_files_$where" "$r"); then UNREAD=$r; break; fi
+        grep -qx MANIFEST.txt <<< "$files" || continue
+        if ! text=$("run_manifest_$where" "$r"); then UNREAD=$r; break; fi
+        if run_is_full "$allowed" <<< "$text"; then
+            KEEP[$r]=1
+            full=$((full + 1))
+        fi
+    done
+}
+
+# Cleanup old local backups (keep last 30 days, and the newest full ones). Only
+# timestamped run directories directly under BACKUP_ROOT are eligible, and nothing is pruned
 # when this run failed to back something up (don't trade good old backups for a
 # bad new one). The optional datasets of mode 'all' are not part of that, and
 # neither is the MinIO copy (minio-sync), which leaves the local run complete:
@@ -1340,25 +1402,43 @@ elif [ "$((local_failures - DATASETS_INVALID))" -eq 0 ]; then
     log_step "Removing backups older than 30 days..."
     # -mindepth 1: never BACKUP_ROOT itself; -name: only <YYYYmmdd-HHMMSS> run
     # directories; never this run's directory.
+    all_runs=()
     old_runs=()
-    while IFS= read -r -d '' d; do
-        old_runs+=("$d")
-    done < <(find "$BACKUP_ROOT/" -mindepth 1 -maxdepth 1 -type d -name "$RUN_DIR_GLOB" \
-                 ! -name "$DATE" -mtime +30 -print0 || log_warn "Could not list $BACKUP_ROOT")
-
     removed=0
-    for d in "${old_runs[@]}"; do
-        if rm -rf -- "$d"; then
-            removed=$((removed + 1))
-        else
-            log_warn "Could not remove old backup: $d"
+    kept=0
+    if listing=$(find "$BACKUP_ROOT/" -mindepth 1 -maxdepth 1 -type d -name "$RUN_DIR_GLOB" ! -name "$DATE" \
+                      \( -mtime +30 -printf '%f old\n' -o -printf '%f recent\n' \)); then
+        while read -r r age; do
+            [ -n "$r" ] || continue
+            all_runs+=("$r")
+            if [ "$age" = "old" ]; then old_runs+=("$r"); fi
+        done < <(sort -r <<< "$listing")
+        if [ "${#old_runs[@]}" -gt 0 ]; then
+            find_full_runs disk "datasets datasets-minio-sync minio-sync" "${all_runs[@]}"
         fi
-    done
-
-    if [ "${#old_runs[@]}" -gt 0 ]; then
-        log_step "  → Removed $removed of ${#old_runs[@]} old backup(s)"
+        if [ -n "$UNREAD" ]; then
+            log_warn "Old backups are kept: could not read $BACKUP_ROOT/$UNREAD"
+        else
+            for r in "${old_runs[@]}"; do
+                if [ -n "${KEEP[$r]:-}" ]; then
+                    kept=$((kept + 1))
+                elif rm -rf -- "${BACKUP_ROOT:?}/$r"; then
+                    removed=$((removed + 1))
+                else
+                    log_warn "Could not remove old backup: $BACKUP_ROOT/$r"
+                fi
+            done
+            if [ "$kept" -gt 0 ]; then
+                log_step "  → Kept $kept older backup(s): among the newest $KEEP_FULL_RUNS full ones"
+            fi
+            if [ "${#old_runs[@]}" -gt "$kept" ]; then
+                log_step "  → Removed $removed of $((${#old_runs[@]} - kept)) old backup(s)"
+            else
+                log_step "  → No old backups to remove"
+            fi
+        fi
     else
-        log_step "  → No old backups to remove"
+        log_warn "Old backups are kept: could not list $BACKUP_ROOT"
     fi
 
     # Same retention for the MinIO copies, judged by the run name's date. Only
@@ -1367,18 +1447,39 @@ elif [ "$((local_failures - DATASETS_INVALID))" -eq 0 ]; then
         cutoff=$(date -d '30 days ago' +%Y%m%d)
         minio_removed=0
         if minio_runs=$(docker exec "$MINIO_CONTAINER" mc ls local/backups/ 2>/dev/null); then
+            all_runs=()
+            old_runs=()
             while read -r r; do
                 r=${r%/}
                 # shellcheck disable=SC2053  # RUN_DIR_GLOB is a glob on purpose
                 [[ "$r" == $RUN_DIR_GLOB ]] || continue
                 [ "$r" != "$DATE" ] || continue
-                [ "${r%%-*}" -lt "$cutoff" ] || continue
-                if docker exec "$MINIO_CONTAINER" mc rm --recursive --force "local/backups/$r/" >/dev/null; then
+                all_runs+=("$r")
+                if [ "${r%%-*}" -lt "$cutoff" ]; then old_runs+=("$r"); fi
+            done < <(printf '%s\n' "$minio_runs" | awk 'NF {print $NF}' | sort -r)
+
+            # As above. A copy whose upload failed (minio-sync) is not a full one here.
+            UNREAD=""
+            if [ "${#old_runs[@]}" -gt 0 ]; then
+                find_full_runs minio "datasets datasets-minio-sync" "${all_runs[@]}"
+            fi
+            minio_kept=0
+            if [ -n "$UNREAD" ]; then
+                log_warn "Old MinIO backups are kept: could not read local/backups/$UNREAD"
+                old_runs=()
+            fi
+            for r in "${old_runs[@]}"; do
+                if [ -n "${KEEP[$r]:-}" ]; then
+                    minio_kept=$((minio_kept + 1))
+                elif docker exec "$MINIO_CONTAINER" mc rm --recursive --force "local/backups/$r/" >/dev/null; then
                     minio_removed=$((minio_removed + 1))
                 else
                     log_warn "Could not remove old MinIO backup: $r"
                 fi
-            done < <(printf '%s\n' "$minio_runs" | awk 'NF {print $NF}')
+            done
+            if [ "$minio_kept" -gt 0 ]; then
+                log_step "  → Kept $minio_kept older MinIO backup(s): among the newest $KEEP_FULL_RUNS full ones"
+            fi
             log_step "  → Removed $minio_removed old MinIO backup(s)"
         else
             log_warn "Could not list local/backups in MinIO (skipping MinIO cleanup)"

@@ -48,6 +48,8 @@ mkdir -p "$STUB"
 #                            stop): stdin ends early and the script gets SIGTERM
 #   STUB_CUT_DEAF=1          with STUB_CUT: what the container then prints goes nowhere
 #                            either (writing it raises SIGPIPE)
+#   STUB_MC_LS_FAIL=run      `mc ls` of that run's directory fails; STUB_MC_CAT_FAIL=run:
+#                            reading its manifest does
 #   STUB_MC_NO_BUCKET=1      MinIO has no 'backups' bucket
 #   STUB_MINIO_STORE=dir     where `mc pipe` stores objects (<dir>/local/backups/...)
 #   STUB_MINIO_LOG=file      mc invocations are appended here
@@ -201,7 +203,17 @@ case "$1" in
         [ -d "$d" ] && echo "[2026-01-01 00:00:00 UTC]     0B $(basename "$d")/"
       done
     fi
+    # mc ls local/backups/<run>/: its files
+    if [[ "$2" == local/backups/?* ]]; then
+      if [ "$(basename "$2")" = "${STUB_MC_LS_FAIL:-}" ]; then echo "mc: <ERROR> Unable to list folder." >&2; exit 1; fi
+      for f in "$STUB_MINIO_STORE/$2"*; do
+        [ -f "$f" ] && echo "[2026-01-01 00:00:00 UTC]   123B STANDARD $(basename "$f")"
+      done
+    fi
     exit 0 ;;
+  cat)
+    if [ "$(basename "$(dirname "$2")")" = "${STUB_MC_CAT_FAIL:-}" ]; then echo "mc: <ERROR> Unable to read." >&2; exit 1; fi
+    cat "$STUB_MINIO_STORE/$2" ;;
   rm)
     target=${!#}
     echo "removed $target" >> "${STUB_MINIO_LOG:-/dev/null}"
@@ -1154,6 +1166,155 @@ STUB_MINIO_STORE="$STORE" STUB_MC_ALIAS=1 STUB_VOLUMES="$ALL_VOLUMES" \
 STUB_FAIL_SOURCES="ai-storage_postgres-data" STUB_PG_RUNNING="minio" run_backup volumes
 check "exits 1" [ "$RC" -eq 1 ]
 check "old MinIO run is kept" [ -d "$STORE/local/backups/20200101-000000" ]
+
+# ── the newest full backups stay, whatever their age ──────────────────────────
+# old_run <dir> <mode> [failed name]...: a finished run from 2020 with its manifest
+old_run() {
+    local dir=$1 mode=$2; shift 2
+    mkdir -p "$dir"
+    { printf '# Backup Manifest\nDate: x\nMode: %s\n\n## Files\n1K  n8n.tar.gz\n' "$mode"
+      if [ $# -gt 0 ]; then printf '\n## FAILED\n'; printf '%s\n' "$@"; fi
+      printf '\n## Secrets\n# text\n\n## Restore Instructions\n# text\n'; } > "$dir/MANIFEST.txt"
+    touch -d '2020-01-01 00:00:00' "$dir"
+}
+# old_set <root>: 11 to 18 January 2020 are full backups, the newer ones are not
+# (partial, failed, a half-written manifest, none)
+old_set() {
+    local d
+    for d in 11 12 13 14 15 16 17 18; do old_run "$1/202001$d-000000" all; done
+    old_run "$1/20200119-000000" configs
+    old_run "$1/20200120-000000" all postgres
+    old_run "$1/20200121-000000" all
+    sed -i '/^## Restore Instructions$/,$d' "$1/20200121-000000/MANIFEST.txt"
+    make_old "$1/20200122-000000"
+    touch -d '2020-01-01 00:00:00' "$1/20200121-000000"
+}
+runs_left() { find "$1" -mindepth 1 -maxdepth 1 -name '2020*' -printf '%f\n' | cut -c7-8 | sort | xargs; }
+run_full() { STUB_VOLUMES="$ALL_VOLUMES" run_backup "${1:-all}"; }
+
+echo "backup.sh: the first good run after a long pause keeps the newest 7 full backups"
+new_env
+old_set "$ROOT"
+stamp
+run_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "this run and the 6 newest full ones are kept, the others removed" [ "$(runs_left "$ROOT")" = "13 14 15 16 17 18" ]
+check "says how many were kept" grep -q "Kept 6 older backup(s): among the newest 7 full ones" <<<"$OUT"
+check "reports the removed ones" grep -q "Removed 6 of 6 old backup(s)" <<<"$OUT"
+
+echo "backup.sh: a partial run is not one of the 7"
+new_env
+old_set "$ROOT"
+stamp
+run_full configs
+check "exits 0" [ "$RC" -eq 0 ]
+check "7 full backups are kept" [ "$(runs_left "$ROOT")" = "12 13 14 15 16 17 18" ]
+
+echo "backup.sh: 7 newer full backups -> the old ones go"
+new_env
+old_set "$ROOT"
+recent=()
+for d in 1 2 3 4 5 6; do
+    r=$(date -d "$d days ago" +%Y%m%d)-000000
+    old_run "$ROOT/$r" all; touch "$ROOT/$r"; recent+=("$r")
+done
+stamp
+run_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "no old run is left" [ "$(runs_left "$ROOT")" = "" ]
+check "the recent ones are" [ -d "$ROOT/${recent[5]}" ]
+check "says nothing about kept ones" bash -c '! grep -q "Kept" <<<"$1"' _ "$OUT"
+
+echo "backup.sh: only the datasets or the MinIO copy failed -> still a full backup on disk"
+new_env
+old_run "$ROOT/20200111-000000" all datasets
+old_run "$ROOT/20200112-000000" all minio-sync datasets-minio-sync
+old_run "$ROOT/20200113-000000" all minio-sync postgres
+stamp
+run_full
+check "both are kept, the one with another failure is not" [ "$(runs_left "$ROOT")" = "11 12" ]
+
+echo "backup.sh: runs dated in the future do not take the places of real ones"
+new_env
+old_set "$ROOT"
+for d in 1 2 3 4 5 6 7; do old_run "$ROOT/2099120$d-000000" all; touch "$ROOT/2099120$d-000000"; done
+old_run "$ROOT/20991208-000000" all     # the clock was put right while it ran: an old folder
+stamp
+run_full
+check "the 6 newest real ones are kept" [ "$(runs_left "$ROOT")" = "13 14 15 16 17 18" ]
+check "the future ones too" [ -d "$ROOT/20991201-000000" ]
+check "also one whose folder is old" [ -d "$ROOT/20991208-000000" ]
+
+echo "backup.sh: a run cut off while only the datasets or the MinIO copy were owed is a full backup"
+new_env
+old_run "$ROOT/20200111-000000" all
+sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the datasets are still owed)/' "$ROOT/20200111-000000/MANIFEST.txt"
+old_run "$ROOT/20200112-000000" all
+sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the MinIO copy is still owed)/' "$ROOT/20200112-000000/MANIFEST.txt"
+touch -d '2020-01-01 00:00:00' "$ROOT/20200111-000000" "$ROOT/20200112-000000"
+stamp
+run_full
+check "both are kept" [ "$(runs_left "$ROOT")" = "11 12" ]
+
+echo "backup.sh: a run on disk that cannot be read -> nothing is pruned"
+new_env
+old_set "$ROOT"
+rm "$ROOT/20200116-000000/MANIFEST.txt"
+mkdir "$ROOT/20200116-000000/MANIFEST.txt"     # reading it fails, also for root
+touch -d '2020-01-01 00:00:00' "$ROOT/20200116-000000"
+stamp
+run_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "all old runs are kept" [ "$(runs_left "$ROOT")" = "11 12 13 14 15 16 17 18 19 20 21 22" ]
+check "says so" grep -q "Old backups are kept: could not read $ROOT/20200116-000000" <<<"$OUT"
+
+echo "backup.sh: the backup folder cannot be listed -> nothing is pruned"
+new_env
+old_set "$ROOT"
+mkdir -p "$WORK/case$N/bin"
+cat > "$WORK/case$N/bin/find" <<EOF
+#!/usr/bin/env bash
+"$(command -v find)" "\$@"; rc=\$?
+[ "\$1" != "$ROOT/" ] || exit 1      # part of the list, then an error
+exit "\$rc"
+EOF
+chmod +x "$WORK/case$N/bin/find"
+stamp
+PATH="$WORK/case$N/bin:$PATH" run_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "all old runs are kept" [ "$(runs_left "$ROOT")" = "11 12 13 14 15 16 17 18 19 20 21 22" ]
+check "says so" grep -q "Old backups are kept: could not list $ROOT" <<<"$OUT"
+
+echo "backup.sh: the newest 7 full backups stay in MinIO too"
+minio_full() { # minio_full [VAR=value]...
+    STORE="$WORK/minio$N"
+    old_set "$STORE/local/backups"
+    old_run "$STORE/local/backups/20200118-000000" all datasets
+    old_run "$STORE/local/backups/20200117-000000" all minio-sync
+    # its datasets step was stopped: only the manifest on disk was written again
+    sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the datasets are still owed)/' "$STORE/local/backups/20200116-000000/MANIFEST.txt"
+    old_run "$STORE/local/backups/20991201-000000" all
+    stamp
+    # shellcheck disable=SC2163  # NAME=value words
+    ( for v in "$@"; do export "$v"; done
+      export STUB_MINIO_STORE="$STORE" STUB_MC_ALIAS=1 STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING=minio
+      run_backup all; printf '%s\n' "$RC" "$OUT" ) > "$WORK/minio-out$N"
+    RC=$(head -1 "$WORK/minio-out$N"); OUT=$(tail -n +2 "$WORK/minio-out$N")
+}
+new_env
+minio_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "the 6 newest full copies are kept, an incomplete copy is not" [ "$(runs_left "$STORE/local/backups")" = "12 13 14 15 16 18" ]
+check "says how many were kept" grep -q "Kept 6 older MinIO backup(s)" <<<"$OUT"
+check "reports the removed ones" grep -q "Removed 6 old MinIO backup(s)" <<<"$OUT"
+for how in STUB_MC_LS_FAIL STUB_MC_CAT_FAIL; do
+    new_env
+    minio_full "$how=20200116-000000"
+    check "$how: a copy that cannot be read -> nothing is pruned there" \
+        [ "$(runs_left "$STORE/local/backups")" = "11 12 13 14 15 16 17 18 19 20 21 22" ]
+    check "$how: says so" grep -q "Old MinIO backups are kept: could not read local/backups/20200116-000000" <<<"$OUT"
+    check "$how: not a failure" [ "$RC" -eq 0 ]
+done
 
 # ── caddy-config volume, /data/notebooks; /data/datasets left out ─────────────
 echo "backup.sh: caddy-config volume and /data/notebooks are archived"
