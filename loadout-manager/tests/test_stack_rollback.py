@@ -896,16 +896,26 @@ def test_a_database_rollback_says_when_to_restore(stack, container):
     """A copy of the data goes in before the recreate; a PostgreSQL dump needs the
     recreated, empty database, so it goes in after it. Qdrant has no dump."""
     said = _rollback(stack, container).json()["detail"]["message"]
+    # the backup may delete the run that is to be restored
+    assert said.index("copy it out of the backup folder first") < said.index("scripts/backup.sh volumes")
     copy = said.index("in place of the current files and run the command")
     assert said.index("stop what uses the database") < said.index(f"(`docker stop -t 60 {container}`)") < copy
     if container == "qdrant":
         assert "dump" not in said and "PostgreSQL" not in said
         return
     assert "Qdrant" not in said and "never both" in said
-    steps = ["A dump:", "out of the data directory, run the command", "load the dump", "only then start what uses it"]
-    assert [said.index(x) for x in steps] == sorted(said.index(x) for x in steps)
-    guide = re.search(r"docs/\S+\.md", said).group()
-    assert "\nLoad the dumps:" in (DOCKER.parent / guide).read_text().split("\n## 8. Databases\n")[1]
+    compose_file, svc, _ref = DATABASES[container]
+    spec = yaml.safe_load((DOCKER / compose_file).read_text())["services"][svc]
+    (user,) = [e.split("=")[1] for e in spec["environment"] if e.startswith("POSTGRES_USER=")]
+    steps = ["A dump:", "move all files out of the data directory", "run the command, wait until",
+             f"`docker exec {container} pg_isready -h 127.0.0.1 -U {user}`", "load the dump",
+             "only then start what uses"]
+    dump = said[said.index("A dump:"):]
+    assert [dump.index(x) for x in steps] == sorted(dump.index(x) for x in steps)
+    assert "fill an empty data directory" in dump and "needs an empty database again" in dump
+    # an init script is run on empty data, by a user its mode 600 keeps out
+    init = [v for v in spec["volumes"] if "/docker-entrypoint-initdb.d" in str(v)]
+    assert ("chmod 644 configs/postgres/init.sql" in dump.split("run the command, wait")[0]) == bool(init)
 
 
 def test_update_sh_keeps_the_same_database_list(stack):
