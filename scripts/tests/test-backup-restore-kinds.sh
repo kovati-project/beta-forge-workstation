@@ -416,7 +416,7 @@ grep -q '^\.|directory|2775:1000:100$' "$WORK/notebooks.after" || fail "the top 
 
 echo "-- volume copies -> new volumes"
 mapfile -t VOL_STEPS < <(manifest_steps "$D_MAN" '^# To restore a volume')
-[ "${#VOL_STEPS[@]}" -eq 2 ] || die "expected 2 volume restore commands, got ${#VOL_STEPS[@]}"
+[ "${#VOL_STEPS[@]}" -eq 4 ] || die "expected 4 volume restore commands, got ${#VOL_STEPS[@]}"
 grep -q '^# Use the volume steps under Restore Instructions, with <file> = <name>.<volume>' "$D_MAN" \
     || fail "the Volume copies section does not say how to restore a copy"
 for i in 0 1; do

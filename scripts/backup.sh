@@ -299,9 +299,24 @@ manifest_body() {
         echo "# (for a database, a corrupt mix). Never delete the current data: MOVE it aside (rename"
         echo "# it) and keep it until the restore is checked. recent-checkpoints is the exception:"
         echo "# see its step at the end."
+        # Each command stands alone (one line, no variables), so that a new shell in
+        # between does no harm. As docs/troubleshooting-runbook.md, "Docker Volume
+        # Corruption": copy, remove, create, unpack. 'docker volume create' succeeds
+        # for a volume that exists, so on its own it would unpack over the data in it.
         echo "# To restore a volume (name is the real Docker volume, see 'docker volume ls'):"
-        echo "docker volume create <volume-name>"
-        echo "docker run --rm -v <volume-name>:/target -v \"\$(pwd)\":/source alpine tar xzf /source/<file>.tar.gz -C /target"
+        echo "# run these four one at a time, and stop when one fails. First stop every container"
+        echo "# that uses the volume (it prints their names; note them, the last command removes them):"
+        echo "docker ps --format '{{.Names}}' --filter volume=<volume-name> | xargs -r docker stop"
+        echo "# Copy what the volume holds now to a file beside this backup directory. Go on only if"
+        echo "# it says 'copied', or 'nothing to copy' (there is no such volume: check the name):"
+        echo "docker volume ls >/dev/null && if docker volume inspect <volume-name> >/dev/null; then docker run --rm -v <volume-name>:/source:ro -v \"\$(dirname \"\$(pwd)\")\":/copy alpine sh -c 'umask 077; tar czf \"/copy/before-restore-<volume-name>-\$(date +%Y%m%d-%H%M%S).tar.gz\" -C /source .' && echo copied; else echo 'nothing to copy'; fi"
+        echo "# Check the archive. Go on only if it says 'readable':"
+        echo "docker run --rm -v \"\$(pwd)\":/source:ro alpine tar tzf /source/<file>.tar.gz >/dev/null && echo readable"
+        echo "# DANGER: this DELETES the volume and the stopped containers that use it, then fills a"
+        echo "# new, empty volume from the archive. It is done only if it says 'restored':"
+        echo "docker ps -aq --filter volume=<volume-name> | xargs -r docker rm && { ! docker volume inspect <volume-name> >/dev/null 2>&1 || docker volume rm <volume-name>; } && docker volume create <volume-name> && docker run --rm -v <volume-name>:/target -v \"\$(pwd)\":/source:ro alpine tar xzf /source/<file>.tar.gz -C /target && echo restored"
+        echo "# Then start the services again from <repo>: 'Docker Volume Corruption' in"
+        echo "# <repo>/docs/troubleshooting-runbook.md, step 5."
         echo ""
         echo "# To restore a bind-mounted dir (n8n, authentik, minio, loadout-manager,"
         echo "# n8n-files, caddy, notebooks; stop the containers first; the minio archive excludes the backups and models buckets):"
@@ -313,8 +328,8 @@ manifest_body() {
         echo "# caddy, caddy-config, minio and the qdrant-data volume belong to non-root users (#68); an archive from"
         echo "# before that restores root-owned files. Start those three again WITHOUT --no-deps, so"
         echo "# their <service>-init-permissions container hands the files back first:"
-        echo "#   docker compose --env-file docker/.env -f docker/compose.caddy.yml up -d caddy"
-        echo "#   docker compose --env-file docker/.env -f docker/compose.storage.yml up -d minio qdrant"
+        echo "#   docker compose --env-file <repo>/docker/.env -f <repo>/docker/compose.caddy.yml up -d caddy"
+        echo "#   docker compose --env-file <repo>/docker/.env -f <repo>/docker/compose.storage.yml up -d minio qdrant"
         echo ""
         if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
             echo "# To restore the datasets (first stop the containers that mount them: label-studio,"

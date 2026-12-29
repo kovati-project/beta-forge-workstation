@@ -6,7 +6,8 @@
 # 2. runs scripts/backup.sh on just that volume (BACKUP_ONLY_VOLUMES) into a
 #    temp dir
 # 3. executes the restore steps printed in that run's MANIFEST.txt, literally,
-#    with <volume-name> swapped for a second throwaway volume
+#    with <volume-name> swapped for a second throwaway volume, which is in use and
+#    holds other data: that has to be copied aside and must not stay mixed in
 # 4. diffs content and metadata of both volumes
 #
 # Scope: this proves that tar-volume archives and the MANIFEST restore commands
@@ -17,7 +18,7 @@
 # restores the other archive kinds (service dirs, volume copies, a dump, host
 # directories, docker-env) with their MANIFEST steps.
 #
-# Only resources this script creates (brc-test-<random> volumes, one mktemp dir)
+# Only resources this script creates (brc-test-<random> volumes and container, one mktemp dir)
 # are ever touched; everything is removed by an EXIT trap. Needs docker + alpine.
 # Usage: bash scripts/tests/test-backup-restore-cycle.sh
 set -Eeuo pipefail
@@ -32,6 +33,7 @@ docker info >/dev/null 2>&1 || { echo "ERROR: docker daemon not reachable" >&2; 
 RAND="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 SRC_VOL="brc-test-src-$RAND"
 DST_VOL="brc-test-dst-$RAND"
+USER_CTR="brc-test-user-$RAND"   # uses $DST_VOL when the restore starts
 WORK=""
 CREATED_VOLS=()
 FAIL=0
@@ -41,6 +43,9 @@ cleanup() {
     trap - EXIT
     local v
     # Safety: only ever remove names this run generated
+    if docker container inspect "$USER_CTR" >/dev/null 2>&1; then
+        docker rm -f "$USER_CTR" >/dev/null 2>&1 || echo "WARN: could not remove $USER_CTR" >&2
+    fi
     for v in ${CREATED_VOLS[@]+"${CREATED_VOLS[@]}"}; do
         case "$v" in
             "$SRC_VOL"|"$DST_VOL") docker volume rm -f "$v" >/dev/null 2>&1 || echo "WARN: could not remove $v" >&2 ;;
@@ -119,14 +124,17 @@ mapfile -t STEPS < <(awk '
     on && NF==0 {exit}
     on {print}
 ' "$RUN_DIR/MANIFEST.txt")
-[ "${#STEPS[@]}" -eq 2 ] || { printf '%s\n' ${STEPS[@]+"${STEPS[@]}"} >&2; die "expected 2 restore commands in MANIFEST, got ${#STEPS[@]}"; }
+[ "${#STEPS[@]}" -eq 4 ] || { printf '%s\n' ${STEPS[@]+"${STEPS[@]}"} >&2; die "expected 4 restore commands in MANIFEST, got ${#STEPS[@]}"; }
 for step in "${STEPS[@]}"; do
     case "$step" in
-        "docker volume create "*|"docker run "*) ;;
+        "docker ps "*|"docker volume "*|"docker run "*) ;;
         *) die "unexpected MANIFEST restore command: $step" ;;
     esac
 done
-CREATED_VOLS+=("$DST_VOL")   # registered before the manifest step creates it
+CREATED_VOLS+=("$DST_VOL")
+docker volume create "$DST_VOL" >/dev/null
+docker run --rm -v "$DST_VOL":/v "$IMAGE" sh -ec 'echo newer > /v/newer.txt; echo other > /v/marker.txt'
+docker run -d --name "$USER_CTR" --stop-timeout 1 -v "$DST_VOL":/v "$IMAGE" sleep 600 >/dev/null
 (
     # The steps mount "$(pwd)" as /source, so they run from the run directory.
     # This subshell is on the left of `||`, so errexit is OFF inside it: every
@@ -141,6 +149,13 @@ CREATED_VOLS+=("$DST_VOL")   # registered before the manifest step creates it
         eval "$cmd" || die "MANIFEST restore step failed: $cmd"
     done
 ) || die "MANIFEST restore steps failed"
+if docker container inspect "$USER_CTR" >/dev/null 2>&1; then fail "the container that used the volume is still there"; fi
+# The data it held is beside the run directories, readable by its owner only
+COPY=$(find "$WORK/backups" -maxdepth 1 -type f -name "before-restore-$DST_VOL-*.tar.gz")
+[ -f "$COPY" ] || die "no copy of the data the volume held before the restore"
+[ "$(stat -c %a "$COPY")" = 600 ] || fail "the copy is not mode 600"
+[ "$(docker run --rm -v "$WORK/backups":/b:ro "$IMAGE" tar xzOf "/b/${COPY##*/}" ./newer.txt)" = newer ] \
+    || fail "the copy does not hold what was in the volume"
 
 echo "== 4. compare $SRC_VOL and $DST_VOL"
 # One listing per volume: type, mode, uid:gid, size, mtime, link target, sha256

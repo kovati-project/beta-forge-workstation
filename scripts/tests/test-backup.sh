@@ -1497,7 +1497,11 @@ new_order_env
 run_order STUB_SNAPSHOT_SOURCE="$DATA/datasets" STUB_SNAPSHOT_DIR="$SNAP"
 check "exits 0" [ "$RC" -eq 0 ]
 check "the manifest has the restore steps when the datasets start" \
-    grep -q "^docker volume create <volume-name>$" "$SNAP/run/MANIFEST.txt"
+    grep -q "docker volume create <volume-name> &&.* echo restored$" "$SNAP/run/MANIFEST.txt"
+check "which never create a volume without removing the old one first" \
+    bash -c '! grep "docker volume create" "$1" | grep -v "docker volume rm.*docker volume create"' _ "$SNAP/run/MANIFEST.txt"
+check "and name no path that is only in the repo" \
+    bash -c '! grep -E "(-f|--env-file) docker/" "$1"' _ "$SNAP/run/MANIFEST.txt"
 check "but not the heading the API reads as success" not_finished "$SNAP/run/MANIFEST.txt"
 check "and lists the core archives" grep -q "  qdrant.tar.gz$" "$SNAP/run/MANIFEST.txt"
 check "and says the datasets are not finished" \
@@ -1670,7 +1674,7 @@ check "the manifest does not read as a success" not_finished "$RUN/MANIFEST.txt"
 check "it says the datasets are not finished" \
     grep -q "^SKIPPED datasets: archived after the rest of the backup and not finished" "$RUN/MANIFEST.txt"
 check "it still has the core archives and the restore steps" \
-    bash -c 'grep -q "  qdrant.tar.gz$" "$1" && grep -q "^docker volume create <volume-name>$" "$1"' _ "$RUN/MANIFEST.txt"
+    bash -c 'grep -q "  qdrant.tar.gz$" "$1" && grep -q "docker volume create <volume-name> &&.* echo restored$" "$1"' _ "$RUN/MANIFEST.txt"
 check "no file under the archive's name" [ ! -e "$RUN/datasets.tar.gz" ]
 
 echo "backup.sh: the manifest cannot be replaced after the datasets -> the run stays unfinished"
