@@ -391,7 +391,8 @@ async def _execute(job: Job, repo: str) -> None:
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     name_in_use = False
     try:
-        async for line in proc.stdout:
+        # output_lines: a line over 64 KiB is cut, not the end of the job
+        async for line in secrets_api.output_lines(proc.stdout):
             text = ANSI.sub("", line.decode(errors="replace")).rstrip()
             if text:
                 name_in_use = name_in_use or (HELPER_NAME in text and "already in use" in text)
