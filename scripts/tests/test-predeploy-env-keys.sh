@@ -29,7 +29,7 @@ EOF
 chmod +x "$TMP/bin/docker" "$TMP/bin/sort"
 # The script runs with PATH set to the stub dir alone: the tools it needs are linked
 # there, and anything that would reach the host is a stub that fails.
-for c in bash sh env cat cmp dirname basename sed grep find head mktemp mv rm tr wc printenv comm awk python3 id stat; do
+for c in bash sh env cat cmp dirname basename sed grep find head mktemp mv rm tr wc printenv comm awk python3 id stat timeout sleep; do
     ln -s "$(command -v "$c")" "$TMP/bin/$c"
 done
 guard() { printf '#!/bin/sh\nexit 127\n' > "$TMP/bin/$1"; chmod +x "$TMP/bin/$1"; }
@@ -353,6 +353,35 @@ ls_run --env-file
 check "--env-file: says what it needs" 'grep -q "^--env-file needs a file" <<<"$out"'
 ls_run --env-file ""
 check "--env-file \"\": exit 2, the same message" '[ "$rc" = 2 ] && grep -q "^--env-file needs a file" <<<"$out"'
+
+# A Docker that does not answer: asked once, NOT-CHECKED, exit 1. The outer limit only
+# keeps a script without one from holding the test.
+cp "$TMP/bin/docker" "$TMP/docker.keep"
+cat > "$TMP/bin/docker" <<STUB
+#!/bin/sh
+echo "\$*" >> "$TMP/docker.log"
+[ -z "\${STUB_PS_FAIL:-}" ] || { [ "\$1" != ps ] || exit 1; }
+[ "\${STUB_HANG:-}" != "\$1" ] && [ "\${STUB_HANG:-}" != all ] || exec sleep 300
+[ "\$1" != version ] || echo 28.0.1
+[ "\$1" != compose ] || echo "{}"
+exit 0
+STUB
+printf 'ZED=1\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
+hung() {
+    : > "$TMP/docker.log"
+    out="$(env -u LC_ALL PATH="$TMP/bin" DOCKER_CALL_TIMEOUT=1 "$@" \
+        "$(command -v timeout)" 60 bash "$TMP/repo/scripts/predeploy-check.sh" 2>&1)"; rc=$?
+}
+hung STUB_HANG=all
+check "hung: exit 1"           '[ "$rc" = 1 ]'
+check "hung: NOT-CHECKED"      'grep -q "^NOT-CHECKED: Docker does not answer (no reply to .docker ps. within 1s)" <<<"$out"'
+check "hung: asked only once"  '[ "$(wc -l < "$TMP/docker.log")" = 1 ]'
+check "hung: no table, nothing claimed" '! grep -qE "^STATUS |unchanged|^Database role" <<<"$out"'
+hung STUB_HANG=compose
+check "compose hangs later: ends, NOT-CHECKED, exit 1" '[ "$rc" = 1 ] && grep -q "^NOT-CHECKED: docker/compose.auth.yml does not render" <<<"$out"'
+hung STUB_PS_FAIL=1
+check "docker ps fails at once: the report goes on" '[ "$rc" = 1 ] && grep -q "^NOT-CHECKED: cannot list containers" <<<"$out" && grep -q "^Owner accounts" <<<"$out"'
+mv "$TMP/docker.keep" "$TMP/bin/docker"
 
 out="$(PATH="$TMP/bin" bash "$TMP/repo/scripts/predeploy-check.sh" --help 2>&1)"
 check "--help: the whole header" 'grep -q "also list unchanged containers" <<<"$out" && ! grep -q "set -euo" <<<"$out"'

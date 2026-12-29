@@ -67,6 +67,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/lib/container-helpers.sh": T + "test-script-defects.sh",
     "scripts/lib/databases.sh": T + "test-script-defects.sh",
     "scripts/lib/db-roles.sh": T + "test-db-role-passwords.sh",
+    "scripts/lib/docker-limit.sh": T + "test-healthcheck.sh",
     "scripts/lib/docker-logs.sh": T + "test-docker-logs.sh",
     "scripts/lib/env-file.sh": T + "test-env-file.sh",
     "scripts/lib/first-owner.sh": T + "test-healthcheck.sh",

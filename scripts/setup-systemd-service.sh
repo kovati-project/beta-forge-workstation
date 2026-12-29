@@ -141,6 +141,8 @@ Type=oneshot
 User=$USER_NAME
 WorkingDirectory=$PROJECT_DIR
 ExecStart=$PROJECT_DIR/scripts/healthcheck.sh
+# oneshot has no start limit by default: a run that never ends would stop the later ones
+TimeoutStartSec=900
 StandardOutput=journal
 StandardError=journal
 EOF

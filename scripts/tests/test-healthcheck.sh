@@ -85,13 +85,34 @@ STUBEOF
 #   STUB_PG_DOWN="a b"   `docker exec <name> pg_isready` fails for these containers
 #   STUB_RESTARTING="a b" containers in a crash loop: State.Running is true for them too
 #   STUB_UNHEALTHY="a b" running containers whose Docker healthcheck says unhealthy
+#   STUB_EXITED="a:0 b:1" stopped containers with their exit code
+#   STUB_HANG="ps info"  these docker subcommands never answer (all = every one)
+#   STUB_HANG_ON=name    `docker inspect` of this container never answers
+#   STUB_PS_FAIL=1       `docker ps` fails at once (a stopped Docker)
+#   STUB_DOCKER_LOG=file every docker call is appended here
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
+echo "$*" >> "${STUB_DOCKER_LOG:-/dev/null}"
+for h in ${STUB_HANG:-}; do
+  if [ "$h" = all ] || [ "$h" = "$1" ]; then exec sleep 300; fi
+done
+if [ "$1" = inspect ] && [ "${!#}" = "${STUB_HANG_ON:-}" ]; then exec sleep 300; fi
 case "$1" in
+  ps) [ -z "${STUB_PS_FAIL:-}" ] || exit 1 ;;
   info) echo "Server Version: stub" ;;
   compose) echo "Docker Compose version stub" ;;
   inspect)
     c=${!#}
+    for e in ${STUB_EXITED:-}; do
+      if [ "${e%:*}" = "$c" ]; then
+        case "$*" in
+          *State.ExitCode*) echo "exited ${e#*:}" ;;
+          *State.Status*) echo exited ;;
+          *) echo false ;;
+        esac
+        exit 0
+      fi
+    done
     case "$*" in
       *Health*)
         for r in ${STUB_UNHEALTHY:-}; do [ "$r" = "$c" ] && { echo unhealthy; exit 0; }; done
@@ -169,12 +190,15 @@ ALWAYS_ON="authentik-postgres authentik-redis authentik-worker dcgm-exporter mcp
 HUIHUI_RUN="$ALWAYS_ON vllm-huihui-fp8 vllm-huihui-coder-fp8 vllm-embed"
 HUIHUI_JSON='{"active_profile":"inference-huihui-fp8-dual","switching":false,"running_services":["vllm-huihui-fp8","vllm-huihui-coder-fp8","vllm-embed"],"last_error":null}'
 
+# Never this host's own update record or deployed Caddyfile.
+NO_RECORD="$WORK/no-record"
+NO_CADDYFILE="$WORK/no-Caddyfile"
 # run_hc VAR=val...: run the real script in a clean env; output in $WORK/out, URLs in $WORK/curl.log
 run_hc() {
     : > "$WORK/curl.log"
     # DISABLED_SERVICES= : never the repo's own docker/.env
     env PATH="$STUB:$PATH" STUB_CURL_LOG="$WORK/curl.log" WORKSTATION_HOST=test.invalid DISABLED_SERVICES= \
-        "$@" bash "$SCRIPT" > "$WORK/out" 2>&1
+        UPDATE_STATE_FILE="$NO_RECORD" CADDYFILE="$NO_CADDYFILE" "$@" bash "$SCRIPT" > "$WORK/out" 2>&1
     return $?
 }
 probed() { grep -q "$1" "$WORK/curl.log"; }
@@ -648,7 +672,11 @@ check "overseer token empty: not configured, skipped, exit 0" bash -c '[ "$1" -e
 # Still in the scratch repo $R.
 echo "set -u: a bare environment"
 # bare VAR=val...: output in $WORK/out, exit status in rc
-bare() { env -i PATH="$STUB:/usr/bin:/bin" "$@" bash "$SCRIPT" > "$WORK/out" 2>&1; rc=$?; }
+bare() {
+    env -i PATH="$STUB:/usr/bin:/bin" UPDATE_STATE_FILE="$NO_RECORD" CADDYFILE="$NO_CADDYFILE" "$@" \
+        bash "$SCRIPT" > "$WORK/out" 2>&1
+    rc=$?
+}
 # ran EXIT: that status, the summary reached, and no unbound variable on the way
 ran() {
     [ "$rc" -eq "$1" ] && said "Summary:" && said "Check Grafana dashboards" && ! said "unbound variable" \
@@ -734,6 +762,235 @@ check "over 85 %: a warning only, exit 0"            test "$rc" -eq 0
 healthy STUB_DF="100000000 80000000 15000000"
 check "exactly 85 %: shown"                          said "(85.0%)"
 check "exactly 85 %: no warning"                     bash -c '! grep -q "Storage >85" "$0"' "$WORK/out"
+
+# Every service a loadout can hold (the compose files the manager switches) has to run
+# while /status lists it. Each missing one is one failure.
+echo "services of the active loadout"
+DOCKER_DIR="$HERE/../../docker"
+# "service container_name" of every service of those files
+managed=$(awk '
+    /^[a-z]/ { in_services = /^services:/ }
+    in_services && /^  [a-z0-9_-]+:[[:space:]]*$/ { svc = $1; sub(/:$/, "", svc) }
+    in_services && /^    container_name:/ { print svc, $2 }
+    ' "$DOCKER_DIR"/compose.{inference,training,studio}.yml)
+names=$(awk '{ print $1 }' <<<"$managed")
+count=$(wc -w <<<"$names")
+check "the compose files were read" test "$count" -ge 15
+check "a service is named like its container" awk '$1 != $2 { bad = 1 } END { exit bad }' <<<"$managed"
+ALL_JSON="{\"active_profile\":\"all\",\"running_services\":[$(printf '"%s",' $names | sed 's/,$//')],\"last_error\":null}"
+ALL_PORTS="8000 8001 8002 8003 8004 8005 8014 8015 8188 8190 7860 8081 8888 9099"
+# the name a service is reported under
+label() {
+    case "$1" in
+        comfyui) echo ComfyUI ;;  kohya) echo Kohya ;;  whisper) echo "Whisper (Speech-to-Text)" ;;
+        label-studio) echo "Label Studio" ;;  jupyterlab) echo JupyterLab ;;  *) echo "$1" ;;
+    esac
+}
+run_hc STUB_RUNNING="$ALWAYS_ON" STUB_STATUS_JSON="$ALL_JSON" STUB_DOWN_PORTS="$ALL_PORTS"
+rc=$?
+check "none of them runs: exit non-zero" test "$rc" -ne 0
+for svc in $names; do
+    check "$svc listed, not running: a failure" \
+        bash -c 'grep "✗" "$0" | grep -qE -- "✗[^ ]* $(printf %s "$1" | sed "s/[()]/\\\\&/g")( |\$)"' "$WORK/out" "$(label "$svc")"
+done
+check "none of them is counted twice" test "$(sed '/Summary:/,$d' "$WORK/out" | grep -c '✗')" = "$count"
+run_hc STUB_RUNNING="$ALWAYS_ON $names" STUB_STATUS_JSON="$ALL_JSON"
+rc=$?
+check "all of them run: exit 0" test "$rc" -eq 0
+
+healthy
+check "whisper not listed, not running: optional as before" \
+    bash -c '[ "$1" -eq 0 ] && grep -q "Whisper (Speech-to-Text) (not running)" "$2"' _ "$rc" "$WORK/out"
+UNSLOTH_JSON='{"active_profile":"training-unsloth","running_services":["unsloth"],"last_error":null}'
+run_hc STUB_RUNNING="$ALWAYS_ON" STUB_RESTARTING=unsloth STUB_STATUS_JSON="$UNSLOTH_JSON"
+rc=$?
+check "a listed service in a crash loop: fails" test "$rc" -ne 0
+check "...and says so" said "✗.*unsloth (keeps restarting"
+run_hc STUB_RUNNING="$ALWAYS_ON" STUB_EXITED="unsloth:0" STUB_STATUS_JSON="$UNSLOTH_JSON"
+rc=$?
+check "a listed server that exited with 0: still a failure" test "$rc" -ne 0
+TRAIN_JSON='{"active_profile":"training-lora-text","running_services":["axolotl"],"last_error":null}'
+run_hc STUB_RUNNING="$ALWAYS_ON" STUB_EXITED="axolotl:0" STUB_STATUS_JSON="$TRAIN_JSON"
+rc=$?
+check "axolotl finished (exit code 0): exit 0" test "$rc" -eq 0
+check "axolotl finished: warns" said "⚠.*axolotl (finished with exit code 0"
+run_hc STUB_RUNNING="$ALWAYS_ON" STUB_EXITED="axolotl:1" STUB_STATUS_JSON="$TRAIN_JSON"
+rc=$?
+check "axolotl exited with an error: fails" test "$rc" -ne 0
+check "axolotl exited with an error: named" said "✗.*axolotl"
+
+echo "Caddy and Langfuse deployed but not running"
+healthy
+base=$(warnings)
+printf 'fake\n' > "$WORK/Caddyfile"
+healthy CADDYFILE="$WORK/Caddyfile"
+check "Caddyfile deployed, caddy not running: exit 0" test "$rc" -eq 0
+check "...warns" said "⚠.*Caddy (not running, but .* is deployed"
+check "...one more warning" test "$(warnings)" = "$(( ${base:-0} + 1 ))"
+run_hc STUB_RUNNING="$HUIHUI_RUN caddy" STUB_STATUS_JSON="$HUIHUI_JSON" CADDYFILE="$WORK/Caddyfile"
+check "Caddyfile deployed, caddy running: no warning" test "$(warnings)" = "$base"
+healthy CADDYFILE="$WORK/Caddyfile" DISABLED_SERVICES=caddy
+check "caddy in DISABLED_SERVICES: says disabled" said "Caddy (disabled)"
+check "...no warning" test "$(warnings)" = "$base"
+# CADDY_ENABLED is read from docker/.env: the scratch repo's
+printf 'CADDY_ENABLED=false\n' > "$R/docker/.env"
+SCRIPT="$R/scripts/healthcheck.sh"
+healthy CADDYFILE="$WORK/Caddyfile"
+check "CADDY_ENABLED=false: says disabled" said "Caddy (disabled)"
+check "...no warning" bash -c '! grep -q "Caddy (not running" "$0"' "$WORK/out"
+SCRIPT="$(cd "$HERE/.." && pwd)/healthcheck.sh"
+
+healthy
+check "no storage stack here: Langfuse not running is not a warning" said "Langfuse (not running)"
+for state in STUB_RUNNING STUB_EXITED; do
+    # a running Postgres also brings its role checks: compare with the same one and Langfuse up
+    if [ "$state" = STUB_RUNNING ]; then
+        pg=(STUB_RUNNING="$HUIHUI_RUN postgres")
+        healthy STUB_RUNNING="$HUIHUI_RUN postgres langfuse"
+    else
+        pg=(STUB_EXITED="postgres:0")
+        healthy "${pg[@]}" STUB_RUNNING="$HUIHUI_RUN langfuse"
+    fi
+    with_langfuse=$(warnings)
+    check "langfuse running: checked ($state)" said "✓.*Langfuse"
+    healthy "${pg[@]}"
+    check "storage deployed ($state), langfuse not running: exit 0" test "$rc" -eq 0
+    check "...warns ($state)" said "⚠.*Langfuse (not running, but the storage stack is deployed"
+    check "...one more warning ($state)" test "$(warnings)" = "$(( ${with_langfuse:-0} + 1 ))"
+    healthy "${pg[@]}" DISABLED_SERVICES=langfuse
+    check "langfuse disabled: says so ($state)" said "Langfuse (disabled)"
+    check "...not about Langfuse ($state)" bash -c '! grep -q "Langfuse (not running" "$0"' "$WORK/out"
+done
+
+echo "a Docker that does not answer"
+# hung VAR=val...: as run_hc with a 1 s limit per docker call; the outer limit only
+# keeps a script without one from holding the tests
+hung() {
+    : > "$WORK/docker.log"
+    env PATH="$STUB:$PATH" STUB_DOCKER_LOG="$WORK/docker.log" DISABLED_SERVICES= DOCKER_CALL_TIMEOUT=1 \
+        UPDATE_STATE_FILE="$NO_RECORD" CADDYFILE="$NO_CADDYFILE" STUB_RUNNING="$HUIHUI_RUN" \
+        STUB_STATUS_JSON="$HUIHUI_JSON" "$@" timeout 60 bash "$SCRIPT" > "$WORK/out" 2>&1
+    rc=$?
+}
+hung STUB_HANG=all
+check "hung: exit 1" test "$rc" -eq 1
+check "hung: says so" said "✗.*Docker does not answer (no reply to 'docker ps' within 1s)"
+check "hung: Docker is asked once, not for every check" test "$(wc -l < "$WORK/docker.log")" = 1
+check "hung: the deployment lines came first" said "Deployment:"
+hung STUB_HANG_ON=authentik-worker
+check "one call hangs later: ends, exit 1" test "$rc" -eq 1
+check "...that check fails" said "✗.*Authentik worker"
+check "...the run goes on to the summary" said "Summary:"
+hung STUB_HANG=exec
+check "docker exec hangs (also in a lib): ends at the summary" \
+    bash -c '[ "$1" -eq 1 ] && grep -q "Summary:" "$2" && grep -q "✗.*PostgreSQL (pg_isready)" "$2"' _ "$rc" "$WORK/out"
+hung STUB_PS_FAIL=1
+check "docker ps fails at once: not taken for a hang" \
+    bash -c '[ "$1" -eq 0 ] && grep -q "Summary:" "$2" && ! grep -q "does not answer" "$2"' _ "$rc" "$WORK/out"
+limit() { env DOCKER_CALL_TIMEOUT="$1" bash -c 'source "$0" 2>/dev/null; echo "$DOCKER_LIMIT"' "$HERE/../lib/docker-limit.sh"; }
+check "the limit can be set" test "$(limit 7)" = 7
+check "0 is not \"no limit\"" test "$(limit 0)" = 30
+check "a word is not a limit" test "$(limit soon)" = 30
+
+# The last update: scripts/.last-applied-commit and .running, as update.sh leaves
+# them, in a scratch git checkout.
+echo "an update that did not finish"
+U="$WORK/upd"
+mkdir -p "$U/scripts" "$U/docker" "$U/docs" "$U/changelog.d"
+cp "$SCRIPT" "$U/scripts/"
+cp -R "$HERE/../lib" "$U/scripts/"
+g() {
+    env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+        git -C "$U" -c user.name=t -c user.email=t@test.invalid "$@"
+}
+commit() { g add -A -- . ':(exclude)scripts' && g commit -qm "$1" && g rev-parse HEAD; }
+g init -q
+echo a > "$U/docker/compose.webui.yml"
+C1=$(commit one)
+echo b > "$U/docker/compose.webui.yml"
+C2=$(commit two)
+echo doc > "$U/docs/x.md"; echo doc > "$U/README.md"; echo doc > "$U/changelog.d/x.fixed.md"
+C3=$(commit docs)
+check "the scratch checkout has its commits" test -n "$C1" -a -n "$C2" -a -n "$C3" -a "$C2" != "$C3"
+RECORD="$U/scripts/.last-applied-commit"
+SCRIPT="$U/scripts/healthcheck.sh"
+# upd [VAR=val...]: the record in its default place
+upd() { healthy UPDATE_STATE_FILE= "$@"; }
+# told: the warning, a summary that does not read as all well, and the hint at the end
+told() {
+    said "⚠.*The last update did not finish" && said "fix: bash scripts/update.sh" \
+        && said "No failed checks, but the checkout is not all applied" && ! said "All services healthy" \
+        && grep -q "bash scripts/update.sh" <<<"$(tail -n 8 "$WORK/out")"
+}
+quiet() { said "All services healthy" && ! said "did not finish\|not all applied\|update.sh"; }
+
+upd
+check "no record: nothing said" quiet
+base=$(warnings)
+echo "$C3" > "$RECORD"
+upd
+check "record at HEAD (a finished update): nothing said" quiet
+echo "${C3:0:12}" > "$RECORD"
+upd
+check "an abbreviated record of HEAD: nothing said" quiet
+echo "$C2" > "$RECORD"
+upd
+check "only docs since the record: nothing said" quiet
+echo "$C1" > "$RECORD"
+upd
+check "record behind: exit 0" test "$rc" -eq 0
+check "record behind: says so, also at the end" told
+check "record behind: names both commits" said "checkout is at ${C3:0:7}, update.sh last applied ${C1:0:7}"
+check "record behind: one more warning" test "$(warnings)" = "$(( ${base:-0} + 1 ))"
+upd STUB_DOWN_PORTS=3000
+check "with a failure too: still at the end" \
+    bash -c '[ "$1" -ne 0 ] && tail -n 8 "$2" | grep -q "bash scripts/update.sh"' _ "$rc" "$WORK/out"
+echo 0123456789012345678901234567890123456789 > "$RECORD"
+upd
+check "a record naming an unknown commit: warns" told
+: > "$RECORD"
+upd
+check "an empty record: nothing said" quiet
+
+echo "$C3" > "$RECORD"
+: > "$RECORD.running"
+upd
+check "an empty .running: nothing said" quiet
+printf 'compose.webui.yml open-webui\ncompose.webui.yml searxng off\n' > "$RECORD.running"
+upd
+check "stacks still to start: warns, exit 0" test "$rc" -eq 0
+check "stacks still to start: says so" told
+check "stacks still to start: names them" said "still to start again: open-webui, searxng"
+
+# update.sh holds $RECORD.running.lock while it runs
+: > "$RECORD.running.lock"
+upd
+check "a lock file nobody holds: warns" told
+exec 8>>"$RECORD.running.lock"
+flock -n 8
+upd
+check "an update running now: exit 0, no warning" \
+    bash -c '[ "$1" -eq 0 ] && grep -q "All services healthy" "$2" && ! grep -q "did not finish" "$2"' _ "$rc" "$WORK/out"
+check "an update running now: says so" said "update.sh is running now"
+check "an update running now: not counted" test "$(warnings)" = "$base"
+exec 8>&-
+rm -f "$RECORD.running" "$RECORD.running.lock"
+
+# update.sh's own override of the record's place
+echo "$C1" > "$WORK/elsewhere-record"
+upd UPDATE_STATE_FILE="$WORK/elsewhere-record"
+check "UPDATE_STATE_FILE: that record is read" told
+
+# without git there is nothing to compare with; .running still says it
+mv "$U/.git" "$WORK/upd-git"
+echo "$C1" > "$RECORD"
+upd
+check "no .git: the record is not compared" quiet
+echo 'compose.webui.yml open-webui' > "$RECORD.running"
+upd
+check "no .git, .running: warns" told
+check "no .git, .running: no commit claimed" bash -c '! grep -q "last applied" "$0"' "$WORK/out"
+SCRIPT="$(cd "$HERE/.." && pwd)/healthcheck.sh"
 
 echo ""
 echo "$PASSES passed, $FAILS failed"
