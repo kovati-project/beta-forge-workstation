@@ -76,16 +76,17 @@ FIRING_STALE_AFTER = timedelta(hours=env_number("ALERT_FIRING_STALE_HOURS", 8,
 _history: Dict[str, Dict] = {}
 _loaded = False     # the file has been read, or there is none: only then is it written
 # Digests of notifications passed on to the off-box channels (api/notify.py) whose
-# write to the file failed, with when (time.monotonic()) each was first passed on:
-# Alertmanager's retry of one is not passed on again.
+# write to the file failed, with when (time.monotonic()) each was last passed on.
 _notified_unsaved: "OrderedDict[str, float]" = OrderedDict()
 _NOTIFIED_UNSAVED_MAX = 1000
-# How long a digest above counts a delivery as a retry. Alertmanager retries a
-# failed notification only until its next flush of the group, group_interval
-# later (5m in configs/alertmanager/alertmanager.yml); the same unresolved alert
-# sent again after that is a reminder (repeat_interval, 30m at the least there),
-# which is passed on again. Above the first and below the second.
-_RETRY_WINDOW_SECONDS = 15 * 60
+# A rate limit for repeats while saving fails: the same notification is passed
+# on at most once in this time while it cannot be saved. Time cannot tell a retry
+# from a reminder. Alertmanager logs no failed send, so every group_interval (5m
+# in configs/alertmanager/alertmanager.yml) it sends the same payload again for
+# as long as we answer 503, and a reminder (repeat_interval) carries the same
+# payload too. With an hour, the 30-minute training route gets half its
+# reminders through during such an outage, the others all of theirs.
+_UNSAVED_REPEAT_SECONDS = 60 * 60
 _clock = time.monotonic     # the tests set the time
 
 
@@ -307,7 +308,7 @@ def _record(alert: WebhookAlert, receiver: str, now: datetime) -> None:
             and alert.status != "resolved":
         # It fires again after it was resolved: another occurrence, as a start
         # that can be read would say. The old record keeps its end, under its own id.
-        old = f"{key}@{rec['resolved_at']}"
+        old = f"{key}@{rec.get('resolved_at')}"
         _history[old] = {**_history.pop(key), "id": old}
         rec = None
     started = parsed or (_parse_ts(rec["fired_at"]) if rec else None) or now
@@ -491,22 +492,22 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
 
 
 def _notify_once(payload: WebhookPayload, saved: bool) -> None:
-    """notify.schedule(), unless this notification was passed on before, less than
-    _RETRY_WINDOW_SECONDS ago, and could not be saved then (Alertmanager's retry
-    of it). The same one later is a reminder, and is passed on again."""
+    """notify.schedule(), unless this notification was passed on less than
+    _UNSAVED_REPEAT_SECONDS ago and could not be saved then (Alertmanager's retry
+    of it, or a reminder while saving still fails)."""
     body = payload.model_dump()
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     now = _clock()
-    first = _notified_unsaved.get(digest)
-    retry = first is not None and now - first < _RETRY_WINDOW_SECONDS
+    last = _notified_unsaved.get(digest)
+    repeat = last is not None and now - last < _UNSAVED_REPEAT_SECONDS
     if saved:
         _notified_unsaved.pop(digest, None)
     else:
-        # Kept from when it was passed on, not moved by each retry: a disk that
-        # stays full must not make every later reminder a retry.
-        _notified_unsaved[digest] = first if retry else now
+        # From when it was passed on, not moved by each repeat: while the disk
+        # stays full, one goes out every _UNSAVED_REPEAT_SECONDS.
+        _notified_unsaved[digest] = last if repeat else now
         _notified_unsaved.move_to_end(digest)
         while len(_notified_unsaved) > _NOTIFIED_UNSAVED_MAX:
             _notified_unsaved.popitem(last=False)
-    if not retry:
+    if not repeat:
         notify.schedule(body)

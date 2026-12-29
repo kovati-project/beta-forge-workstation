@@ -499,45 +499,29 @@ def test_a_notification_whose_save_failed_is_passed_on_once(alerts, monkeypatch)
 
 
 
-def test_the_same_notification_after_the_retry_window_is_passed_on_again(alerts, monkeypatch):
-    """A reminder of an alert whose save failed is not taken for a retry of it."""
+def test_while_saving_fails_the_same_notification_goes_out_about_once_an_hour(
+        alerts, monkeypatch):
+    """Alertmanager sends a payload it could not deliver again at every
+    group_interval (5m) for as long as the answer is 503; with the disk full
+    for 6 hours that is 72 deliveries, passed on about once an hour."""
     sent, now = [], [1000.0]
     monkeypatch.setattr(alerts.mod.notify, "schedule", sent.append)
     monkeypatch.setattr(alerts.mod, "_clock", lambda: now[0])
-    window = alerts.mod._RETRY_WINDOW_SECONDS
-    _fail_writes(alerts, monkeypatch, OSError(errno.ENOSPC, "No space left on device"))
+    restore = _fail_writes(alerts, monkeypatch, OSError(errno.ENOSPC, "No space left on device"))
     body = _payload("firing", [_alert("firing")])
 
-    def post(after):
-        now[0] += after
+    hours, every = 6, 5 * 60
+    for i in range(hours * 3600 // every):
+        now[0] += every if i else 0
         assert alerts.client.post("/api/alerts/webhook", json=body).status_code == 503
-        return len(sent)
+    assert len(sent) == hours
 
-    assert post(0) == 1
-    assert post(window - 60) == 1           # Alertmanager's retry
-    assert post(120) == 2                   # the disk stays full: a reminder, counted from
-    assert post(60) == 2                    # when the first was passed on, not the retry
-    assert post(window) == 3                # another reminder
-
-
-def _route_intervals(route, inherited):
-    mine = {k: route.get(k, inherited[k]) for k in ("group_interval", "repeat_interval")}
-    yield mine
-    for child in route.get("routes", []):
-        yield from _route_intervals(child, mine)
-
-
-def _seconds(text):
-    return int(text[:-1]) * {"s": 1, "m": 60, "h": 3600}[text[-1]]
-
-
-def test_the_retry_window_lies_between_alertmanagers_retries_and_its_reminders(alerts):
-    config = yaml.safe_load((REPO / "configs/alertmanager/alertmanager.yml").read_text())
-    routes = list(_route_intervals(config["route"], {"group_interval": "5m",
-                                                     "repeat_interval": "4h"}))
-    window = alerts.mod._RETRY_WINDOW_SECONDS
-    assert max(_seconds(r["group_interval"]) for r in routes) < window
-    assert window < min(_seconds(r["repeat_interval"]) for r in routes)
+    restore()       # saved at last, by a retry at once: not passed on again...
+    assert alerts.client.post("/api/alerts/webhook", json=body).status_code == 200
+    assert len(sent) == hours
+    now[0] += every  # ...and the next repeat is passed on as before
+    assert alerts.client.post("/api/alerts/webhook", json=body).status_code == 200
+    assert len(sent) == hours + 1
 
 
 @pytest.mark.parametrize("code, name", [(errno.ENOSPC, "ENOSPC"), (errno.EACCES, "EACCES")])
@@ -615,6 +599,18 @@ def test_the_damaged_record_log_does_not_carry_its_content(alerts, caplog):
 
 
 # ── an alert without a readable start that fires again (alerts-deep-record) ──
+
+def test_a_stored_record_without_an_end_that_fires_again_is_recorded(alerts):
+    """A hand-edited record that says "resolved" but has no resolved_at."""
+    rec = _stored("GPUHighTemp", "resolved", id="fp-gpu0:not a time", fingerprint="fp-gpu0")
+    del rec["resolved_at"]
+    _write_history(alerts, rec)
+    odd = {**_alert("firing"), "startsAt": "not a time"}
+    for _ in range(2):
+        r = alerts.client.post("/api/alerts/webhook", json=_payload("firing", [odd]))
+        assert r.status_code == 200, r.text
+    assert sorted(r["status"] for r in _history(alerts)) == ["firing", "resolved"]
+
 
 def test_an_alert_without_a_readable_start_that_fires_again_gets_a_new_record(alerts, monkeypatch):
     def post(status, ends="0001-01-01T00:00:00Z"):
