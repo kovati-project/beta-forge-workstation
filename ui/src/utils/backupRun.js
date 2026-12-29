@@ -7,6 +7,7 @@
 // GET /api/backup/job[/stream] shows it again.
 
 import { errorDetail } from './apiErrors.js';
+import { withReadLimit } from './readLimit.js';
 import { readSSE } from './sse.js';
 import { backupResultNotice, newestCountedRun, HISTORY_MAX, RESULT_RUNS } from './backupStatus.js';
 
@@ -14,9 +15,11 @@ import { backupResultNotice, newestCountedRun, HISTORY_MAX, RESULT_RUNS } from '
 // none has run since the API started or it cannot be read.
 export async function getBackupJob() {
   try {
-    const res = await fetch('/api/backup/job?n=0');
-    if (!res.ok) return null;
-    return (await res.json()).job ?? null;
+    return await withReadLimit(async (signal) => {
+      const res = await fetch('/api/backup/job?n=0', { signal });
+      if (!res.ok) return null;
+      return (await res.json()).job ?? null;
+    });
   } catch {
     return null;
   }
@@ -36,10 +39,10 @@ async function noticeFor(lines) {
     // stays on top of the history, and is not the run that just ended.
     let run = null;
     try {
-      const ask = async (n) => {
-        const hist = await fetch(`/api/backup/history?n=${n}`);
+      const ask = (n) => withReadLimit(async (signal) => {
+        const hist = await fetch(`/api/backup/history?n=${n}`, { signal });
         return hist.ok ? ((await hist.json()).backups ?? []) : null;
-      };
+      });
       let runs = await ask(RESULT_RUNS);
       // All of them dated in the future (rare): look through every run the API lists.
       if (runs?.length === RESULT_RUNS && !newestCountedRun(runs)) runs = await ask(HISTORY_MAX);
