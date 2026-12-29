@@ -199,6 +199,48 @@ def test_config_when_the_backup_folder_cannot_be_listed(api, monkeypatch, caplog
     assert error.strerror in caplog.text and str(api.backups) in caplog.text
 
 
+def test_history_lists_the_runs_when_the_folder_can_be_listed(api):
+    _make_run(api, "20261002-020000")
+    r = api.client.get("/api/backup/history")
+    assert r.status_code == 200
+    assert [b["id"] for b in r.json()["backups"]] == ["20261002-020000"]
+
+
+def test_history_when_the_backup_folder_is_missing(api, caplog):
+    shutil.rmtree(api.backups)
+    with caplog.at_level(logging.WARNING, logger="api.backup"):
+        r = api.client.get("/api/backup/history")
+    # not an empty list, which the UI would show as "No backups yet"
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": api.backup.RUNS_MISSING}}
+    assert str(api.backups) in caplog.text      # the path goes to the log only
+
+
+@pytest.mark.parametrize("error", [
+    PermissionError(13, "Permission denied"),
+    OSError(5, "Input/output error"),
+])
+def test_history_when_the_backup_folder_cannot_be_listed(api, monkeypatch, caplog, error):
+    _make_run(api, "20261002-020000")
+    iterdir = type(api.backups).iterdir
+
+    def fails(path):
+        if path == api.backup.BACKUP_ROOT:
+            raise type(error)(error.errno, error.strerror, str(path))
+        return iterdir(path)
+
+    monkeypatch.setattr(type(api.backups), "iterdir", fails)
+    with caplog.at_level(logging.WARNING, logger="api.backup"):
+        r = api.client.get("/api/backup/history", params={"n": 10})
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": api.backup.RUNS_UNREADABLE}}
+    # the same message as GET /api/backup/config's runs_error, with no path or
+    # exception text; both are in the log
+    assert api.client.get("/api/backup/config").json()["runs_error"] == api.backup.RUNS_UNREADABLE
+    assert str(api.backups) not in r.text and error.strerror not in r.text
+    assert error.strerror in caplog.text and str(api.backups) in caplog.text
+
+
 def test_schedule_cannot_be_changed_from_the_api(api):
     r = api.client.patch("/api/backup/config", params={"schedule": "0 3 * * *"})
     assert r.status_code == 501 and "install-backup-timer.sh" in r.json()["detail"]["message"]
