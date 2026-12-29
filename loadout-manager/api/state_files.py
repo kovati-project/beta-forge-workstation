@@ -5,12 +5,29 @@ import contextlib
 import os
 import stat
 import tempfile
+import threading
 from pathlib import Path
 from typing import Callable, Optional
 
 # <name>.damaged, .damaged-2, .damaged-3: bounded, so a fault that repeats cannot
 # fill the disk.
 MAX_COPIES = 3
+
+# create_durably() names its temp file after the target, so that the next call
+# removes one left by a crash. The lock keeps two calls from sharing it.
+_create_lock = threading.Lock()
+
+
+def is_text(value) -> bool:
+    """A string that an answer can carry (no lone surrogate). For what is read
+    from a state file: damage or a hand edit can put anything there."""
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def set_aside(path: Path) -> Optional[Path]:
@@ -91,10 +108,9 @@ def copy_durably(source: Path, copy: Path) -> None:
                         before_replace=lambda t: os.chmod(t, mode))
 
 
-def create_durably(path, data, mode: int = 0o600) -> None:
-    """Write ``data`` to a file that is not there yet (FileExistsError when it is),
-    created with ``mode`` less the umask and on disk when this returns. When the
-    write fails, the file is removed again."""
+def _create_synced(path, data, mode: int) -> None:
+    """Create ``path`` (FileExistsError when it is there) and write ``data`` to it.
+    When the write fails, the file is removed again."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), mode)
     try:
         _write_synced(fd, data)
@@ -102,4 +118,26 @@ def create_durably(path, data, mode: int = 0o600) -> None:
         with contextlib.suppress(OSError):
             os.unlink(path)
         raise
+
+
+def create_durably(path, data, mode: int = 0o600) -> None:
+    """Write ``data`` to a file that is not there yet (FileExistsError when it is),
+    created with ``mode`` less the umask and on disk when this returns. It gets
+    its name only when complete (written as <name>.tmp, then hard-linked), so a
+    power cut leaves the whole file or none. Where it cannot be linked, it is
+    written under its name."""
+    tmp = f"{path}.tmp"
+    with _create_lock:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        _create_synced(tmp, data, mode)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            raise
+        except OSError:             # no hard links on this file system
+            _create_synced(path, data, mode)
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
     _sync_directory(os.path.dirname(path) or ".")

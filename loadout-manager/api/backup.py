@@ -32,6 +32,7 @@ from fastapi.responses import StreamingResponse
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from . import secrets as secrets_api  # _run: subprocesses that never raise
 from .activity import log_event
+from .errors import unavailable
 
 try:
     import fcntl
@@ -69,6 +70,17 @@ OVERDUE_AFTER_SECONDS = 26 * 3600
 # whose lock nobody holds, that has written nothing for this long has died; a younger
 # one may still be running.
 RUN_TIMEOUT_SECONDS = 6 * 3600
+# A run cannot end in the future: one whose end time is later than now was written while
+# the clock was ahead (a wrong RTC at boot before NTP stepped it back, a hand-set date),
+# or on a file system whose times come from another machine's clock. Taken as the newest
+# run it would count as a fresh success until real time caught up, and keep the backup
+# from reading as overdue (BackupOverdue) all that while. So it does not count; it is
+# listed, flagged. Five minutes is room for ordinary skew (NTP slewing, an NFS server's
+# clock a little off) so a real run is not flagged for that; counting a run up to five
+# minutes ahead delays the overdue verdict by at most that, nothing next to its 26 hours.
+FUTURE_TOLERANCE_SECONDS = 5 * 60
+FUTURE_NOTE = ("This run is dated in the future (the clock was ahead when it was written), "
+               "so it is not counted as the last backup or for the overdue check.")
 
 _run_lock = asyncio.Lock()
 
@@ -160,9 +172,16 @@ def _unreadable(run: Path) -> Dict:
     }
 
 
-def _runs() -> List[Dict]:
+def _future_dated(at: float, now: float) -> bool:
+    """Whether a run that ended at ``at`` is dated in the future (FUTURE_TOLERANCE_SECONDS)."""
+    return at > now + FUTURE_TOLERANCE_SECONDS
+
+
+def _runs(now: Optional[float] = None) -> List[Dict]:
     """Every run, the one that ran last first: by _ended_at, as health() judges, not by
-    name (which mixes the host's local time and UTC)."""
+    name (which mixes the host's local time and UTC). A run dated in the future is
+    listed with ``future_dated`` and ``future_note``; health() does not count it."""
+    now = time.time() if now is None else now
     runs = []       # (time it ended, run)
     for path in _run_dirs():
         try:
@@ -180,6 +199,9 @@ def _runs() -> List[Dict]:
                     at = 0.0
         except (FileNotFoundError, ValueError):
             continue    # deleted while being read, or a name that is no date
+        future = _future_dated(at, now)
+        run["future_dated"] = future
+        run["future_note"] = FUTURE_NOTE if future else None
         runs.append((at, run))
     return [run for _, run in sorted(runs, key=lambda r: r[0], reverse=True)]
 
@@ -232,6 +254,22 @@ def _still_running(run: Path, status: str, last_write: float, now: float) -> boo
             and (_locked(run) or now - last_write < RUN_TIMEOUT_SECONDS))
 
 
+_future_logged: frozenset = frozenset()   # the runs dated in the future, as last logged
+
+
+def _log_future_dated(names: List[str]) -> None:
+    """Log the runs dated in the future when that set changes: health() runs on every
+    read of /metrics, and one line per scrape would bury the rest of the log."""
+    global _future_logged
+    if frozenset(names) == _future_logged:
+        return
+    _future_logged = frozenset(names)
+    if names:
+        logger.warning("Backup runs dated in the future, not counted: %s", ", ".join(names))
+    else:
+        logger.info("No backup run is dated in the future any more")
+
+
 def health(now: Optional[float] = None) -> Dict:
     """Whether the backups are all right: the last finished run and the last successful
     one. GET /api/backup/config, GET /metrics (the alerts) and, through /metrics,
@@ -239,11 +277,13 @@ def health(now: Optional[float] = None) -> Dict:
 
     A run still in progress does not count, so the previous result stands until it ends.
     With no finished run to read, ``data_available`` is False: that is not a pass.
-    A run that cannot be read is left out and counted in ``unreadable_runs``.
+    A run that cannot be read is left out and counted in ``unreadable_runs``; one dated
+    in the future (FUTURE_TOLERANCE_SECONDS) is left out and counted in ``future_dated_runs``.
     """
     now = time.time() if now is None else now
     ended = []      # (time it ended, status)
     unreadable, error = 0, None
+    future = []     # names of the runs dated in the future
     try:
         dirs = _run_dirs()
     except OSError:
@@ -258,12 +298,16 @@ def health(now: Optional[float] = None) -> Dict:
         except OSError as e:
             unreadable, error = unreadable + 1, e
             continue    # the other runs still count
+        if _future_dated(at, now):
+            future.append(run.name)
+            continue    # before _still_running, which would take it for a run in progress
         if _still_running(run, status, at, now):
             continue
         ended.append((at, status))
     if unreadable:
         logger.warning("Cannot read the backup runs under %s: %d skipped", BACKUP_ROOT,
                        unreadable, exc_info=error)
+    _log_future_dated(future)
 
     def age(at: float) -> int:
         return max(int(now - at), 0)
@@ -281,6 +325,7 @@ def health(now: Optional[float] = None) -> Dict:
                    and (success_age is None or success_age > OVERDUE_AFTER_SECONDS),
         "overdue_after_seconds": OVERDUE_AFTER_SECONDS,
         "unreadable_runs": unreadable,
+        "future_dated_runs": len(future),
     }
 
 
@@ -344,10 +389,37 @@ async def _timer_state() -> Dict:
                                f"host with: systemctl list-timers {TIMER_UNIT}"}
 
 
+# GET /api/backup/config's `runs_error`, and the message of GET /api/backup/history's
+# 503: why no runs are listed, in words that name no path and quote no exception (the
+# cause goes to the log).
+RUNS_MISSING = ("The backup folder does not exist, so no backups can be listed. "
+                "The details are in the loadout-manager log.")
+RUNS_UNREADABLE = ("The backup folder cannot be read, so no backups can be listed. "
+                   "The details are in the loadout-manager log.")
+# The same two for DELETE /api/backup/{id}'s 503.
+DELETE_MISSING = ("The backup folder does not exist, so the backup cannot be deleted. "
+                  "The details are in the loadout-manager log.")
+DELETE_UNREADABLE = ("The backup folder cannot be read, so the backup was not deleted. "
+                     "The details are in the loadout-manager log.")
+
+
+def _runs_or_error() -> Tuple[List[Dict], Optional[str]]:
+    """The runs, or none and why when the backup folder cannot be listed."""
+    try:
+        if not BACKUP_ROOT.is_dir():
+            logger.warning("The backup folder %s does not exist or is not a folder", BACKUP_ROOT)
+            return [], RUNS_MISSING
+        return _runs(), None
+    except OSError:
+        logger.warning("Cannot list the backup folder %s", BACKUP_ROOT, exc_info=True)
+        return [], RUNS_UNREADABLE
+
+
 @router.get("/backup/config")
 async def get_backup_config() -> Dict:
-    runs = await asyncio.to_thread(_runs)
-    last = runs[0] if runs else None
+    runs, runs_error = await asyncio.to_thread(_runs_or_error)
+    # The newest run that is not dated in the future, as health() judges.
+    last = next((r for r in runs if not r["future_dated"]), None)
     return {
         **await _timer_state(),
         "schedule_editable": False,
@@ -356,6 +428,7 @@ async def get_backup_config() -> Dict:
                          "failed": last["failed"], "skipped": last["skipped"]}
                         if last else None),
         "health": await asyncio.to_thread(health),
+        "runs_error": runs_error,
     }
 
 
@@ -374,8 +447,13 @@ MAX_HISTORY_RUNS = 1000
 
 @router.get("/backup/history")
 async def get_backup_history(n: Annotated[int, Query(ge=1, le=MAX_HISTORY_RUNS)] = 10) -> Dict:
-    """The last ``n`` runs, newest first; ``n`` is 1..MAX_HISTORY_RUNS, else 422."""
-    return {"backups": (await asyncio.to_thread(_runs))[:n]}
+    """The last ``n`` runs, newest first; ``n`` is 1..MAX_HISTORY_RUNS, else 422.
+    503 ``{"detail": {"message": RUNS_MISSING or RUNS_UNREADABLE}}`` when the backup
+    folder is missing or cannot be listed: an empty list would read as "no backups yet"."""
+    runs, runs_error = await asyncio.to_thread(_runs_or_error)
+    if runs_error:
+        raise unavailable(runs_error)
+    return {"backups": runs[:n]}
 
 
 _job: Optional[Job] = None           # the last backup started from the API
@@ -391,7 +469,8 @@ async def _execute(job: Job, repo: str) -> None:
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     name_in_use = False
     try:
-        async for line in proc.stdout:
+        # output_lines: a line over 64 KiB is cut, not the end of the job
+        async for line in secrets_api.output_lines(proc.stdout):
             text = ANSI.sub("", line.decode(errors="replace")).rstrip()
             if text:
                 name_in_use = name_in_use or (HELPER_NAME in text and "already in use" in text)
@@ -470,6 +549,9 @@ def _why_not_delete(backup_id: str) -> Optional[str]:
     run = BACKUP_ROOT / backup_id
     missing = HTTPException(status_code=404, detail=f"Backup {backup_id} not found")
     if not run.is_dir():
+        if not BACKUP_ROOT.is_dir():    # not "not found": nothing can be told
+            logger.warning("The backup folder %s does not exist or is not a folder", BACKUP_ROOT)
+            raise unavailable(DELETE_MISSING)
         raise missing
     if run.is_symlink():
         # rm would remove the link alone, and the checks below would be of its target
@@ -505,7 +587,11 @@ async def delete_backup(backup_id: str) -> Dict:
         raise HTTPException(status_code=400, detail="Invalid backup id")
     # Right before the rm: the nightly run is started by the host's timer, so
     # _run_lock says nothing about it.
-    why_not = await asyncio.to_thread(_why_not_delete, backup_id)
+    try:
+        why_not = await asyncio.to_thread(_why_not_delete, backup_id)
+    except OSError:
+        logger.warning("Cannot read the backup folder %s", BACKUP_ROOT, exc_info=True)
+        raise unavailable(DELETE_UNREADABLE)
     if _run_lock.locked():
         raise HTTPException(status_code=409, detail="A backup is running")
     if why_not:

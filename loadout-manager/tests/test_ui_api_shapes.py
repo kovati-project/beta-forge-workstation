@@ -191,6 +191,7 @@ def status(w):
         m.setattr(w.lm.main, "_maintenance", ["a stack update"])            # busy
         m.setattr(models, "_download_state", {"status": "running"})         # restart_stops
         m.setattr(w.lm.main, "_state_not_saved", "r")                      # state_not_saved
+        m.setattr(w.lm.main, "_state_unread", True)                        # state_not_read
         annotated = _ok(w.client.get("/status"))
     w.lm.telemetry_down()
     blind = _ok(w.client.get("/status"))

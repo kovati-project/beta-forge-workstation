@@ -16,6 +16,12 @@ the last HISTORY_DAYS days, capped at HISTORY_MAX entries.
 The file is never written before it has been read. While it cannot be, alerts
 are kept in memory and every use tries again; one with damaged content is kept
 as <name>.damaged (api/state_files.py) and a new one started.
+
+When the file is read but a notification cannot be written to it (a full disk),
+the webhook answers 503 so that Alertmanager sends it again (it retries a 5xx,
+never a 4xx). What was received stays in memory: a record is keyed by the
+alert's fingerprint and start, so the retry updates the same record, and the
+next write that succeeds saves it.
 """
 
 import hashlib
@@ -23,6 +29,7 @@ import json
 import logging
 import os
 import re
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Dict, List, Optional, Tuple
@@ -36,7 +43,8 @@ from . import notify
 from . import state_files
 from .activity import log_event
 from .env_number import env_number
-from .errors import unavailable
+from .errors import DISK_FULL_ADVICE, disk_full, unavailable
+from .json_depth import well_formed
 from .limits import MAX_ALERT_LABELS, MAX_ALERTS, AlertText
 from .log_limit import warn_occasionally
 
@@ -65,6 +73,10 @@ FIRING_STALE_AFTER = timedelta(hours=env_number("ALERT_FIRING_STALE_HOURS", 8,
 # same record instead of adding a new one.
 _history: Dict[str, Dict] = {}
 _loaded = False     # the file has been read, or there is none: only then is it written
+# Digests of notifications passed on to the off-box channels (api/notify.py) whose
+# write to the file failed: Alertmanager's retry of one is not passed on again.
+_notified_unsaved: "OrderedDict[str, None]" = OrderedDict()
+_NOTIFIED_UNSAVED_MAX = 1000
 
 
 # ── Alertmanager webhook payload (version 4) ─────────────────────────────────
@@ -187,7 +199,8 @@ def _read_file() -> Tuple[List[Dict], bool]:
     entries = data.get("alerts", None if data else []) if isinstance(data, dict) else None
     if not isinstance(entries, list):
         return [], True
-    records = [r for r in entries if _is_record(r)]
+    # A lone surrogate written before intake replaced them would fail every answer.
+    records = [well_formed(r) for r in entries if _is_record(r)]
     return records, len(records) < len(entries)
 
 
@@ -224,16 +237,25 @@ def _load() -> None:
         _save()
 
 
-def _save() -> None:
+def _write() -> None:
+    """Write the history to the file, once it has been read. OSError when it
+    cannot be; the file is then as it was."""
     if not _loaded:
         return
+    ALERT_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    state_files.replace_durably(ALERT_HISTORY_PATH,
+                                json.dumps({"alerts": list(_history.values())}),
+                                ALERT_HISTORY_PATH.with_suffix(".tmp"))
+
+
+def _save() -> None:
+    """_write(), for a caller that has nothing to answer about it: a failure is
+    logged, and the next write tries again."""
     try:
-        ALERT_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        state_files.replace_durably(ALERT_HISTORY_PATH,
-                                    json.dumps({"alerts": list(_history.values())}),
-                                    ALERT_HISTORY_PATH.with_suffix(".tmp"))
+        _write()
     except Exception as e:
-        logger.warning("Could not write alert history %s: %s", ALERT_HISTORY_PATH, e)
+        logger.warning("Could not write alert history %s: %s", ALERT_HISTORY_PATH,
+                       type(e).__name__)
 
 
 def _prune(now: datetime) -> None:
@@ -254,10 +276,13 @@ def _prune(now: datetime) -> None:
 
 def _record(alert: WebhookAlert, receiver: str, now: datetime) -> None:
     name = alert.labels.get("alertname", "unknown")
-    started = _parse_ts(alert.startsAt) or now
+    parsed = _parse_ts(alert.startsAt)
     fp = _fingerprint(alert)
-    key = f"{fp}:{_iso(started)}"
+    # Not keyed on the time of receipt when the start cannot be read, or every
+    # delivery of the alert (a retry, a repeat) would be another record.
+    key = f"{fp}:{_iso(parsed)}" if parsed else f"{fp}:{alert.startsAt}"
     rec = _history.get(key)
+    started = parsed or (_parse_ts(rec["fired_at"]) if rec else None) or now
     previous = rec["status"] if rec else None
     if rec is None:
         rec = _history[key] = {
@@ -296,13 +321,16 @@ def _record(alert: WebhookAlert, receiver: str, now: datetime) -> None:
 
 
 def record_webhook(payload: WebhookPayload) -> int:
-    """Record every alert in an Alertmanager notification. Returns the count."""
+    """Record every alert in an Alertmanager notification. Returns the count.
+
+    OSError when the file cannot be written; the alerts are then in memory only
+    (see the module docstring)."""
     _load()
     now = datetime.now(timezone.utc)
     for alert in payload.alerts:
         _record(alert, payload.receiver, now)
     _prune(now)
-    _save()
+    _write()
     return len(payload.alerts)
 
 
@@ -411,12 +439,41 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     """Alertmanager webhook receiver (payload version 4).
 
     Needs ``Authorization: Bearer $ALERTMANAGER_WEBHOOK_TOKEN`` once that is set
-    (api/access.py webhook_authorized); open until then."""
+    (api/access.py webhook_authorized); open until then. 503 when the alert
+    history cannot be written, so that Alertmanager sends the notification again."""
     if payload.version != "4":
         logger.warning("Alertmanager webhook payload version %s (expected 4)", payload.version)
-    recorded = record_webhook(payload)
+    try:
+        recorded = record_webhook(payload)
+        failure = None
+    except OSError as e:
+        logger.error("Could not save an Alertmanager notification to the alert history %s (%s); "
+                     "answering 503 so that Alertmanager sends it again",
+                     ALERT_HISTORY_PATH, type(e).__name__)
+        failure = e
     # Off-box channels (email / webhook, api/notify.py): off unless configured,
-    # and never able to fail this call, so Alertmanager does not retry a
-    # notification that was already recorded.
-    notify.schedule(payload.model_dump())
+    # and never able to fail this call. Passed on even when the save failed (a
+    # full disk is when an alert matters), and then not again for the retry.
+    _notify_once(payload, saved=failure is None)
+    if failure is not None:
+        why = DISK_FULL_ADVICE if disk_full(failure) else "See the loadout-manager log"
+        raise unavailable("The alert could not be saved to the alert history; Alertmanager "
+                          f"will send it again. {why}")
     return {"status": "ok", "recorded": recorded}
+
+
+def _notify_once(payload: WebhookPayload, saved: bool) -> None:
+    """notify.schedule(), unless this notification was passed on before and could
+    not be saved then (Alertmanager's retry of it)."""
+    body = payload.model_dump()
+    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    seen = digest in _notified_unsaved
+    if saved:
+        _notified_unsaved.pop(digest, None)
+    else:
+        _notified_unsaved[digest] = None
+        _notified_unsaved.move_to_end(digest)
+        while len(_notified_unsaved) > _NOTIFIED_UNSAVED_MAX:
+            _notified_unsaved.popitem(last=False)
+    if not seen:
+        notify.schedule(body)

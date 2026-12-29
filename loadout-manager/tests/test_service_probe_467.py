@@ -300,3 +300,68 @@ def test_nothing_is_ever_restarted(watch):
     watch.routes[("piper.test", "/v1/audio/speech")] = httpx.ConnectError("refused")
     watch.run(10)
     assert watch.mod.degraded()["vllm-4gpu"] == 1
+
+
+# -- settings and answers the watch must take as they come --------------------
+
+def test_a_served_name_left_to_compose_is_not_expected():
+    from api import service_probe
+    command = "--served-model-name qwen $MODEL ${OTHER} --port 8000"
+    assert service_probe.served_names(command) == ["qwen"]
+
+
+@pytest.mark.parametrize("value", ["1", "yes", "on"])
+def test_each_way_of_saying_yes_turns_the_completion_probe_on(watch, api, value):
+    api.env_file.write_text(f"{watch.mod.COMPLETION_SETTING}={value}\n")
+    watch.run()
+    assert len(watch.hits("vllm-4gpu.test", "/v1/completions")) == 1
+
+
+def test_a_vllm_that_answers_again_is_cleared_before_the_next_completion(watch, api):
+    api.env_file.write_text(f"{watch.mod.COMPLETION_SETTING}=true\n")
+    models = ("vllm-4gpu.test", "/v1/models")
+    good = watch.routes[models]
+    watch.run()
+    watch.routes[models] = httpx.Response(503)
+    watch.run(2)
+    assert watch.mod.degraded()["vllm-4gpu"] == 1
+    watch.routes[models] = good
+    watch.run()
+    assert watch.mod.degraded()["vllm-4gpu"] == 0
+
+
+def test_a_piper_that_is_not_running_is_not_asked(watch):
+    watch.containers["piper"].status = "exited"
+    watch.run()
+    assert watch.hits("piper.test", "/v1/audio/speech") == []
+    assert "piper" not in watch.mod.degraded()
+
+
+@pytest.mark.parametrize("where, answer, service", [
+    (("piper.test", "/v1/audio/speech"), httpx.Response(200, content=b"RIFF"), "piper"),
+    (("vllm-4gpu.test", "/v1/models"), httpx.Response(200, json=["x"]), "vllm-4gpu"),
+], ids=["audio cut short", "model list is a list"])
+def test_an_answer_of_the_wrong_shape_degrades(watch, where, answer, service):
+    watch.routes[where] = answer
+    watch.run()
+    watch.clock["t"] += watch.mod.PROBE_TTL_SECONDS    # past piper's retry time too
+    watch.run()
+    assert watch.mod.degraded()[service] == 1
+
+
+def test_nothing_is_probed_while_a_secret_is_rotated(watch):
+    watch.run()
+    sent, before = len(watch.calls), watch.mod.degraded()
+    watch.lm.main.state["rotating"] = True
+    watch.routes[("vllm-4gpu.test", "/v1/models")] = httpx.Response(503)
+    watch.run(2)
+    assert len(watch.calls) == sent and watch.mod.degraded() == before
+
+
+@pytest.mark.parametrize("text", ["", "services:\n  vllm-4gpu:\n", "services:\n"],
+                         ids=["empty file", "empty service", "no services"])
+def test_a_compose_file_with_nothing_in_it_does_not_end_the_pass(watch, monkeypatch, tmp_path, text):
+    (tmp_path / "compose.inference.yml").write_text(text)
+    monkeypatch.setattr(watch.mod.secrets_api, "COMPOSE_DIR", tmp_path)
+    watch.run()
+    assert watch.mod.degraded()["vllm-4gpu"] == 0

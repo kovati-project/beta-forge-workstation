@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# Test harness for the vLLM checks of scripts/validate-phase11.sh: vllm-4gpu and
+# vllm-embed are checked when the active loadout has them, or when nothing says
+# what should run. The overseer checks: test-deploy-phase11-overseer.sh.
+#
+# The script runs as a copy in a throwaway repo with /data/ rewritten to a
+# scratch directory, against stub `docker` and `curl` first on PATH. Nothing
+# touches Docker, the network or the GPUs.
+#
+# Usage: bash scripts/tests/test-validate-phase11.sh      (exit 0 = all passed)
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+WORK="$(mktemp -d)" || exit 1
+[[ -n "$WORK" && -d "$WORK" ]] || { echo "mktemp -d gave no directory" >&2; exit 1; }
+trap 'rm -rf "$WORK"' EXIT
+
+PASSES=0
+FAILS=0
+pass() { PASSES=$((PASSES + 1)); echo "  ok   $1"; }
+fail() { FAILS=$((FAILS + 1)); echo "  FAIL $1"; }
+check() { # check <description> <command...>
+    local desc=$1
+    shift
+    if "$@"; then pass "$desc"; else fail "$desc"; sed 's/^/       /' <<<"${OUT:-}" | grep -E '[✓✗⊘]|-  |Phase 11 '; fi
+}
+says()    { grep -qF -- "$1" <<<"$OUT"; }
+lacks()   { ! grep -qF -- "$1" <<<"$OUT"; }
+rc_is()   { [[ "$RC" -eq "$1" ]]; }
+crosses() { [[ "$(grep -c '✗' <<<"$OUT")" -eq "$1" ]]; }
+asked()   { grep -qF -- "$1" "$LOG"; }
+never_asked() { ! asked "$1"; }
+
+# ── throwaway repo ────────────────────────────────────────────────────────────
+REPO="$WORK/repo"
+DATA="$WORK/data"
+mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$REPO/configs/continue" "$REPO/configs/vscode" \
+    "$DATA/openhands" "$DATA/code-cache"
+sed "s#/data/#$DATA/#g" "$ROOT/scripts/validate-phase11.sh" > "$REPO/scripts/validate-phase11.sh"
+grep -q "$DATA/openhands" "$REPO/scripts/validate-phase11.sh" || { echo "FAIL: /data/ was not rewritten"; exit 1; }
+cp "$ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+touch "$REPO/configs/continue/config.yaml" "$REPO/configs/continue/config.json" \
+    "$REPO/configs/vscode/chatLanguageModels.json"
+
+# ── stubs ─────────────────────────────────────────────────────────────────────
+# Knobs:
+#   STUB_RUNNING    space-separated running container names
+#   STUB_CURL_DOWN  space-separated ports that refuse connections
+#   STUB_METRICS    loadout-manager's /metrics; unset: it answers 401
+BIN="$WORK/bin"
+LOG="$WORK/calls.log"
+export LOG
+mkdir -p "$BIN"
+cat > "$BIN/docker" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  "ps --format {{.Names}}") for n in ${STUB_RUNNING:-}; do echo "$n"; done ;;
+  "ps -q") echo 0123456789ab ;;
+  "compose version" | "compose -f docker/compose.codegen.yml config") ;;
+  *) echo "stub docker: unhandled: $*" >&2; exit 99 ;;
+esac
+EOF
+cat > "$BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+url=""
+for a in "$@"; do case "$a" in http*) url=$a ;; esac; done
+echo "curl $url" >> "$LOG"
+port=${url#http://localhost:}; port=${port%%/*}
+[[ " ${STUB_CURL_DOWN:-} " != *" $port "* ]] || exit 7
+case "$url" in
+  *:8002/v1/completions) echo '{"choices":[{"text":"return a + b"}]}' ;;
+  *:8002/v1/models) echo '{"data":[{"id":"qwen3.8-27b","max_model_len":1000}]}' ;;
+  *:8003/v1/models) echo '{"data":[{"id":"nomic-embed-text","max_model_len":2048}]}' ;;
+  *:8800/metrics) [ -n "${STUB_METRICS:-}" ] || exit 22; echo "$STUB_METRICS" ;;
+  *:3003) ;;
+  *) exit 7 ;;
+esac
+EOF
+chmod +x "$BIN"/*
+
+run() { # run [VAR=value ...]: sets OUT and RC
+    : > "$LOG"
+    OUT=$(env -u DISABLED_SERVICES -u LOADOUT_API PATH="$BIN:$PATH" \
+        STUB_RUNNING="openhands vllm-4gpu vllm-embed" "$@" \
+        timeout 60 bash "$REPO/scripts/validate-phase11.sh" 2>&1 </dev/null)
+    RC=$?
+}
+metrics() { # metrics <loadout or ""> [service...]: /metrics, as the manager writes it
+    local p=$1 s
+    shift
+    echo 'loadout_switching 0'
+    [[ -z "$p" ]] || echo "loadout_active_profile_info{profile=\"$p\"} 1"
+    for s in "$@"; do echo "loadout_service_expected{profile=\"$p\",service=\"$s\"} 1"; done
+}
+VLLM_DOWN=(STUB_RUNNING=openhands STUB_CURL_DOWN="8002 8003")
+DEFAULT="$(metrics inference-4gpu vllm-4gpu vllm-embed)"
+
+echo "validate-phase11.sh: a loadout with vllm-4gpu and vllm-embed"
+run STUB_METRICS="$DEFAULT"
+check "both serving: exits 0"                  rc_is 0
+check "  READY"                                says "Phase 11 READY"
+check "  vllm-4gpu checked"                    says "✓ vllm-4gpu serving qwen3.8-27b on :8002"
+check "  vllm-embed checked"                   says "✓ vllm-embed serving nomic-embed-text on :8003"
+check "  completion checked"                   says "✓ vllm-4gpu completes fill-in-the-middle requests"
+check "  both models listed"                   says ":8003 nomic-embed-text (max_model_len 2048)"
+run "${VLLM_DOWN[@]}" STUB_METRICS="$DEFAULT"
+check "both down: exits 1"                     rc_is 1
+check "  vllm-4gpu fails"                      says "✗ vllm-4gpu not serving qwen3.8-27b on :8002"
+check "  vllm-embed fails"                     says "✗ vllm-embed not serving nomic-embed-text on :8003"
+check "  only these two"                       crosses 2
+check "  the model list says so"               says "Could not query vLLM models on :8002"
+
+run STUB_RUNNING="openhands vllm-pair-a vllm-embed" STUB_CURL_DOWN=8002 STUB_METRICS="$DEFAULT"
+check "vllm-4gpu down, a leftover pair A runs" says "✗ vllm-4gpu not serving qwen3.8-27b on :8002"
+check "  exits 1"                              rc_is 1
+
+echo "validate-phase11.sh: a loadout without one of them, or both"
+run STUB_RUNNING="openhands vllm-huihui vllm-embed" STUB_CURL_DOWN=8002 \
+    STUB_METRICS="$(metrics inference-huihui-4gpu vllm-huihui vllm-embed)"
+check "no vllm-4gpu in the loadout: exits 0"   rc_is 0
+check "  says it is not checked"               says "vllm-4gpu not checked: not expected by the active loadout 'inference-huihui-4gpu'"
+check "  vllm-embed still is"                  says "✓ vllm-embed serving nomic-embed-text"
+check "  no warning about :8002"               lacks "vLLM models on :8002"
+check "  nor about a completion"               lacks "FIM completion"
+check "  :8002 is not asked at all"            never_asked ":8002/"
+check "  :8003 is listed"                      says ":8003 nomic-embed-text"
+run STUB_RUNNING="openhands vllm-huihui" STUB_CURL_DOWN="8002 8003" \
+    STUB_METRICS="$(metrics inference-huihui-4gpu vllm-huihui vllm-embed)"
+check "  vllm-embed down: exits 1"             rc_is 1
+check "  only that"                            crosses 1
+run STUB_RUNNING="openhands vllm-4gpu" STUB_CURL_DOWN=8003 STUB_METRICS="$(metrics my-custom vllm-4gpu)"
+check "no vllm-embed in the loadout: exits 0"  rc_is 0
+check "  says it is not checked"               says "vllm-embed not checked: not expected by the active loadout 'my-custom'"
+check "  vllm-4gpu still is"                   says "✓ vllm-4gpu serving"
+check "  no warning about :8003"               lacks ":8003"
+run "${VLLM_DOWN[@]}" STUB_METRICS="$(metrics idle)"
+check "idle, nothing up: exits 0"              rc_is 0
+check "  no model list"                        lacks "vLLM served models"
+
+echo "validate-phase11.sh: nothing says what should run"
+run "${VLLM_DOWN[@]}" STUB_METRICS="$(metrics "")"
+check "no loadout active: both checked"        crosses 2
+check "  says why"                             says "no loadout is active: checking vllm-4gpu and vllm-embed"
+check "  exits 1"                              rc_is 1
+run "${VLLM_DOWN[@]}" STUB_METRICS="$(metrics gone-loadout)"
+check "unknown loadout: both checked"          crosses 2
+check "  says why"                             says "lists no service for loadout 'gone-loadout': checking vllm-4gpu and vllm-embed"
+run "${VLLM_DOWN[@]}"
+check "manager does not answer: both checked"  crosses 2
+check "  says why"                             says "the Loadout Manager did not answer: checking vllm-4gpu and vllm-embed"
+check "  exits 1"                              rc_is 1
+run
+check "manager does not answer, both serving: exits 0" rc_is 0
+run STUB_RUNNING="openhands vllm-pair-a vllm-embed" STUB_CURL_DOWN=8002
+check "  with pair A running: exits 0"         rc_is 0
+check "  vllm-4gpu skipped, with the reason"   says "vllm-4gpu not checked: vLLM pair A is using its GPUs"
+run STUB_RUNNING="openhands vllm-pair-a vllm-4gpu vllm-embed" STUB_CURL_DOWN=8002
+check "  pair A and vllm-4gpu both running: checked" says "✗ vllm-4gpu not serving qwen3.8-27b on :8002"
+
+echo "validate-phase11.sh: a loadout switch in progress"
+run STUB_METRICS="loadout_switching 1"
+check "fails"                                  says "✗ vLLM not checked: a loadout switch is in progress, run this again"
+check "  only that"                            crosses 1
+check "  exits 1"                              rc_is 1
+check "  :8002 is not asked"                   never_asked ":8002/"
+check "  nor :8003"                            never_asked ":8003/"
+check "  the other checks still run"           says "✓ OpenHands responding on :3003"
+
+echo ""
+echo "$PASSES passed, $FAILS failed"
+[[ "$FAILS" -eq 0 ]]

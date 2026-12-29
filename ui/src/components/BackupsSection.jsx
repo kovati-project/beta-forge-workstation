@@ -10,6 +10,7 @@ import {
   historyRequest,
   historyView,
   HISTORY_PAGE,
+  FUTURE_NOTE,
 } from '../utils/backupStatus';
 import { settle, reasonOf } from '../utils/settle';
 import { useBackupRun } from '../hooks/useBackupRun';
@@ -28,6 +29,16 @@ function BackupStatus({ backup, short = false }) {
   const cls = st.kind === 'success' ? 'status-ok' : st.kind === 'skipped' ? 'status-warn' : 'status-fail';
   const label = short && st.kind === 'success' ? 'ok' : st.label;
   return <span className={cls} title={st.title}>{st.icon} {label}</span>;
+}
+
+// A run dated in the future (the clock was ahead when it ended): the API does not
+// count it as the last backup or for the overdue check, and says so in `future_note`.
+function FutureNote({ backup }) {
+  return (
+    <p className="future-note">
+      {backup.future_note || FUTURE_NOTE}
+    </p>
+  );
 }
 
 function SkippedList({ items }) {
@@ -167,7 +178,7 @@ export function BackupsSection({ isAppliance }) {
     );
   }
 
-  const problems = backupProblems(config.health);
+  const problems = backupProblems(config.health, config.runs_error);
   const { rows, hasMore, heading } = historyView(history.runs, history.shown);
 
   return (
@@ -191,7 +202,7 @@ export function BackupsSection({ isAppliance }) {
                 <BackupStatus backup={config.last_backup} />
               </>
             ) : (
-              'Never'
+              config.runs_error ? 'Unknown' : 'Never'
             )}
           </span>
         </div>
@@ -213,7 +224,7 @@ export function BackupsSection({ isAppliance }) {
               <span className="value"> · {config.schedule_source}</span>
             )}
             <span className="schedule-change">
-              To change the time, run this in the repo on the host with the time you want: <code>sudo BACKUP_ONCALENDAR=&apos;*-*-* 03:30:00&apos; bash scripts/install-backup-timer.sh</code>. If the timer was installed with <code>BACKUP_MODE</code>, add it again: without it, every run backs up everything.
+              To change the time, run this in the repo on the host with the time you want: <code>sudo BACKUP_ONCALENDAR=&apos;*-*-* 03:30:00&apos; bash scripts/install-backup-timer.sh</code>. What the timer backs up (<code>BACKUP_MODE</code>) stays as installed.
             </span>
           </div>
         </div>
@@ -259,7 +270,10 @@ export function BackupsSection({ isAppliance }) {
             ) : rows.length === 0 ? (
               <tr>
                 <td colSpan="4" className="empty">
-                  No backups yet
+                  {/* an older API answers an empty list when the folder cannot be listed */}
+                  {config.runs_error
+                    ? <Unavailable what="backup history" reason={config.runs_error} />
+                    : 'No backups yet'}
                 </td>
               </tr>
             ) : (
@@ -270,6 +284,7 @@ export function BackupsSection({ isAppliance }) {
                   <td className={`status status-${backupState(backup).kind}`}>
                     <BackupStatus backup={backup} short />
                     {backup.skipped?.length > 0 && <SkippedList items={backup.skipped} />}
+                    {backup.future_dated && <FutureNote backup={backup} />}
                   </td>
                   <td className="actions">
                     <BusyButton

@@ -76,6 +76,24 @@ describe('/status fails', () => {
     expect(pageText(main)).not.toMatch(/No active loadout/);
   });
 
+  it('the banner does not say "No active loadout" before /status has answered', async () => {
+    let answer;
+    const first = new Promise((resolve) => { answer = resolve; });
+    const api = createMockApi({
+      overrides: { 'GET /status': async (req) => { await first; return { ...d.status({ now: req.now }), active_profile: null }; } },
+    });
+    const { container } = await renderPage('/dashboard', { api, wait: false });
+    await settle(api, { held: 1 });
+    const banner = () => container.querySelector('.loadout-banner');
+    expect(pageText(banner())).toBe('Loading the active loadout…');
+    expect(banner().querySelector('button')).toBeNull();
+
+    await act(async () => { answer(); });
+    await settle(api);
+    expect(pageText(banner())).toMatch(/No active loadout/);
+    expect(banner().querySelector('button').textContent).toMatch(/Go to Loadout/);
+  });
+
   it('the GPU cards come back when /status answers again', async () => {
     fakePollTimers();
     let failing = true;

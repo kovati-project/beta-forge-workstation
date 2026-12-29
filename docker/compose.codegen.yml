@@ -51,9 +51,12 @@ services:
       # output); a loadout with a smaller window rejects prompts above it. Change
       # any of these with OPENHANDS_LLM_* in docker/.env, not with an override file,
       # which update.sh, start-all.sh and the Loadout Manager do not pass (#383).
-      # Model and base URL seed OpenHands' saved settings only on first start, then
-      # deploy-phase11.sh syncs them; the others are read from here. An empty
-      # LLM_NATIVE_TOOL_CALLING leaves OpenHands to decide from the model name.
+      # Model and base URL do not fill in OpenHands' saved settings: until settings
+      # are saved once in its UI (Settings > LLM, base URL under Advanced) it starts
+      # no conversation. After that, deploy-phase11.sh syncs model and base URL into
+      # them (docs/runbooks/stable-llm-endpoint.md). The others are read from here.
+      # An empty LLM_NATIVE_TOOL_CALLING leaves OpenHands to decide from the model
+      # name.
       - LLM_MODEL=${OPENHANDS_LLM_MODEL:-openai/kovati-chat}
       - LLM_BASE_URL=${OPENHANDS_LLM_BASE_URL:-http://loadout-manager:8801/v1}
       - LLM_MAX_INPUT_TOKENS=${OPENHANDS_LLM_MAX_INPUT_TOKENS:-229376}

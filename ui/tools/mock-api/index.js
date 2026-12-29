@@ -43,7 +43,7 @@ import { error, reply } from './refusals.js';
 
 export const MODES = ['normal', 'unavailable', 'network', '401', '500'];
 
-export { busy, error, reply } from './refusals.js';
+export { busy, error, reply, signInRedirect } from './refusals.js';
 export const sse = (lines) => ({
   __reply: true, status: 200, contentType: 'text/event-stream',
   text: lines.map((l) => `data: ${l}\n\n`).join(''),
@@ -449,6 +449,7 @@ export function createMockApi({
       if (result && result.__reply) {
         return {
           status: result.status,
+          location: result.location,
           contentType: result.contentType || 'application/json',
           text: result.text ?? JSON.stringify(result.body),
         };
@@ -465,7 +466,11 @@ export function createMockApi({
     const url = request ? request.url : input instanceof URL ? input.href : String(input);
     const method = String(init.method || request?.method || 'GET').toUpperCase();
     const bodyText = typeof init.body === 'string' ? init.body : undefined;
-    const { status, contentType, text } = await handle(method, url, bodyText);
+    const { status, contentType, text, location } = await handle(method, url, bodyText);
+    if (location) {
+      if ((init.redirect || request?.redirect) !== 'manual') throw new TypeError('Failed to fetch');
+      return opaqueRedirect();
+    }
     return new Response(text, { status, headers: { 'Content-Type': contentType } });
   };
 
@@ -486,13 +491,23 @@ export function createMockApi({
     async playwright(route) {
       const request = route.request();
       try {
-        const { status, contentType, text } = await handle(request.method(), request.url(), request.postData() || undefined);
-        await route.fulfill({ status, contentType, body: text });
+        const { status, contentType, text, location } = await handle(request.method(), request.url(), request.postData() || undefined);
+        await route.fulfill(location ? { status, headers: { Location: location } } : { status, contentType, body: text });
       } catch {
         await route.abort('connectionrefused');
       }
     },
   };
+}
+
+// What a browser's fetch gives for a redirect it was told not to follow. A Response
+// cannot be built with status 0, so the fields are laid over one.
+function opaqueRedirect() {
+  return Object.defineProperties(new Response(null), {
+    type: { value: 'opaqueredirect' },
+    status: { value: 0 },
+    ok: { value: false },
+  });
 }
 
 // The URLs the UI sends to the backend (the same list vite.config.js proxies).

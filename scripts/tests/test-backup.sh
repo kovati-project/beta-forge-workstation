@@ -48,6 +48,8 @@ mkdir -p "$STUB"
 #                            stop): stdin ends early and the script gets SIGTERM
 #   STUB_CUT_DEAF=1          with STUB_CUT: what the container then prints goes nowhere
 #                            either (writing it raises SIGPIPE)
+#   STUB_MC_LS_FAIL=run      `mc ls` of that run's directory fails; STUB_MC_CAT_FAIL=run:
+#                            reading its manifest does
 #   STUB_MC_NO_BUCKET=1      MinIO has no 'backups' bucket
 #   STUB_MINIO_STORE=dir     where `mc pipe` stores objects (<dir>/local/backups/...)
 #   STUB_MINIO_LOG=file      mc invocations are appended here
@@ -201,7 +203,17 @@ case "$1" in
         [ -d "$d" ] && echo "[2026-01-01 00:00:00 UTC]     0B $(basename "$d")/"
       done
     fi
+    # mc ls local/backups/<run>/: its files
+    if [[ "$2" == local/backups/?* ]]; then
+      if [ "$(basename "$2")" = "${STUB_MC_LS_FAIL:-}" ]; then echo "mc: <ERROR> Unable to list folder." >&2; exit 1; fi
+      for f in "$STUB_MINIO_STORE/$2"*; do
+        [ -f "$f" ] && echo "[2026-01-01 00:00:00 UTC]   123B STANDARD $(basename "$f")"
+      done
+    fi
     exit 0 ;;
+  cat)
+    if [ "$(basename "$(dirname "$2")")" = "${STUB_MC_CAT_FAIL:-}" ]; then echo "mc: <ERROR> Unable to read." >&2; exit 1; fi
+    cat "$STUB_MINIO_STORE/$2" ;;
   rm)
     target=${!#}
     echo "removed $target" >> "${STUB_MINIO_LOG:-/dev/null}"
@@ -942,6 +954,37 @@ check "dify-storage (absent) is SKIPPED, not FAILED" \
     grep -q "^SKIPPED dify-storage: volume not found" "$RUN/MANIFEST.txt"
 check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
 
+echo "backup.sh: folders that no mode archives are listed when they hold files"
+new_env
+mkdir -p "$DATA/documents/inbox" "$DATA/outputs/comfyui" "$DATA/audio" "$DATA/unsloth/workspace" \
+    "$DATA/openhands/workspace" "$DATA/openhands/overseer"
+echo x > "$DATA/documents/inbox/a.txt"
+echo x > "$DATA/outputs/comfyui/a.png"
+echo x > "$DATA/openhands/overseer/overseer.db"
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "says it in the output" grep -q "$DATA/documents is not part of the backup" <<<"$OUT"
+for n in documents outputs openhands-overseer; do
+    check "manifest SKIPPED line for $n" grep -q "^SKIPPED $n: $DATA/.* is not part of the backup; copy it yourself" "$RUN/MANIFEST.txt"
+done
+for n in audio unsloth openhands-workspace; do
+    check "$n (only empty folders) is not mentioned" bash -c '! grep -q "^SKIPPED $1:" "$2"' _ "$n" "$RUN/MANIFEST.txt"
+done
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "backup.sh: a folder that cannot be read is listed too, not a failure"
+    new_env
+    mkdir -p "$DATA/documents/private"
+    chmod 000 "$DATA/documents/private"
+    stamp
+    STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+    chmod 700 "$DATA/documents/private"
+    check "exits 0" [ "$RC" -eq 0 ]
+    check "manifest SKIPPED line for documents" grep -q "^SKIPPED documents:" "$RUN/MANIFEST.txt"
+fi
+
 echo "backup.sh: absent optional sources are SKIPPED"
 new_env
 stamp
@@ -950,6 +993,8 @@ check "exits 0" [ "$RC" -eq 0 ]
 for n in dify-db dify-storage minio loadout-manager openhands-state n8n-files caddy; do
     check "manifest SKIPPED line for $n" grep -q "^SKIPPED $n:" "$RUN/MANIFEST.txt"
 done
+check "absent folders that no mode archives are not mentioned" \
+    bash -c '! grep -q "is not part of the backup" "$1"' _ "$RUN/MANIFEST.txt"
 check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
 
 echo "backup.sh: docker/.env is included, mode 600, in a private run directory"
@@ -1155,6 +1200,155 @@ STUB_FAIL_SOURCES="ai-storage_postgres-data" STUB_PG_RUNNING="minio" run_backup 
 check "exits 1" [ "$RC" -eq 1 ]
 check "old MinIO run is kept" [ -d "$STORE/local/backups/20200101-000000" ]
 
+# ── the newest full backups stay, whatever their age ──────────────────────────
+# old_run <dir> <mode> [failed name]...: a finished run from 2020 with its manifest
+old_run() {
+    local dir=$1 mode=$2; shift 2
+    mkdir -p "$dir"
+    { printf '# Backup Manifest\nDate: x\nMode: %s\n\n## Files\n1K  n8n.tar.gz\n' "$mode"
+      if [ $# -gt 0 ]; then printf '\n## FAILED\n'; printf '%s\n' "$@"; fi
+      printf '\n## Secrets\n# text\n\n## Restore Instructions\n# text\n'; } > "$dir/MANIFEST.txt"
+    touch -d '2020-01-01 00:00:00' "$dir"
+}
+# old_set <root>: 11 to 18 January 2020 are full backups, the newer ones are not
+# (partial, failed, a half-written manifest, none)
+old_set() {
+    local d
+    for d in 11 12 13 14 15 16 17 18; do old_run "$1/202001$d-000000" all; done
+    old_run "$1/20200119-000000" configs
+    old_run "$1/20200120-000000" all postgres
+    old_run "$1/20200121-000000" all
+    sed -i '/^## Restore Instructions$/,$d' "$1/20200121-000000/MANIFEST.txt"
+    make_old "$1/20200122-000000"
+    touch -d '2020-01-01 00:00:00' "$1/20200121-000000"
+}
+runs_left() { find "$1" -mindepth 1 -maxdepth 1 -name '2020*' -printf '%f\n' | cut -c7-8 | sort | xargs; }
+run_full() { STUB_VOLUMES="$ALL_VOLUMES" run_backup "${1:-all}"; }
+
+echo "backup.sh: the first good run after a long pause keeps the newest 7 full backups"
+new_env
+old_set "$ROOT"
+stamp
+run_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "this run and the 6 newest full ones are kept, the others removed" [ "$(runs_left "$ROOT")" = "13 14 15 16 17 18" ]
+check "says how many were kept" grep -q "Kept 6 older backup(s): among the newest 7 full ones" <<<"$OUT"
+check "reports the removed ones" grep -q "Removed 6 of 6 old backup(s)" <<<"$OUT"
+
+echo "backup.sh: a partial run is not one of the 7"
+new_env
+old_set "$ROOT"
+stamp
+run_full configs
+check "exits 0" [ "$RC" -eq 0 ]
+check "7 full backups are kept" [ "$(runs_left "$ROOT")" = "12 13 14 15 16 17 18" ]
+
+echo "backup.sh: 7 newer full backups -> the old ones go"
+new_env
+old_set "$ROOT"
+recent=()
+for d in 1 2 3 4 5 6; do
+    r=$(date -d "$d days ago" +%Y%m%d)-000000
+    old_run "$ROOT/$r" all; touch "$ROOT/$r"; recent+=("$r")
+done
+stamp
+run_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "no old run is left" [ "$(runs_left "$ROOT")" = "" ]
+check "the recent ones are" [ -d "$ROOT/${recent[5]}" ]
+check "says nothing about kept ones" bash -c '! grep -q "Kept" <<<"$1"' _ "$OUT"
+
+echo "backup.sh: only the datasets or the MinIO copy failed -> still a full backup on disk"
+new_env
+old_run "$ROOT/20200111-000000" all datasets
+old_run "$ROOT/20200112-000000" all minio-sync datasets-minio-sync
+old_run "$ROOT/20200113-000000" all minio-sync postgres
+stamp
+run_full
+check "both are kept, the one with another failure is not" [ "$(runs_left "$ROOT")" = "11 12" ]
+
+echo "backup.sh: runs dated in the future do not take the places of real ones"
+new_env
+old_set "$ROOT"
+for d in 1 2 3 4 5 6 7; do old_run "$ROOT/2099120$d-000000" all; touch "$ROOT/2099120$d-000000"; done
+old_run "$ROOT/20991208-000000" all     # the clock was put right while it ran: an old folder
+stamp
+run_full
+check "the 6 newest real ones are kept" [ "$(runs_left "$ROOT")" = "13 14 15 16 17 18" ]
+check "the future ones too" [ -d "$ROOT/20991201-000000" ]
+check "also one whose folder is old" [ -d "$ROOT/20991208-000000" ]
+
+echo "backup.sh: a run cut off while only the datasets or the MinIO copy were owed is a full backup"
+new_env
+old_run "$ROOT/20200111-000000" all
+sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the datasets are still owed)/' "$ROOT/20200111-000000/MANIFEST.txt"
+old_run "$ROOT/20200112-000000" all
+sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the MinIO copy is still owed)/' "$ROOT/20200112-000000/MANIFEST.txt"
+touch -d '2020-01-01 00:00:00' "$ROOT/20200111-000000" "$ROOT/20200112-000000"
+stamp
+run_full
+check "both are kept" [ "$(runs_left "$ROOT")" = "11 12" ]
+
+echo "backup.sh: a run on disk that cannot be read -> nothing is pruned"
+new_env
+old_set "$ROOT"
+rm "$ROOT/20200116-000000/MANIFEST.txt"
+mkdir "$ROOT/20200116-000000/MANIFEST.txt"     # reading it fails, also for root
+touch -d '2020-01-01 00:00:00' "$ROOT/20200116-000000"
+stamp
+run_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "all old runs are kept" [ "$(runs_left "$ROOT")" = "11 12 13 14 15 16 17 18 19 20 21 22" ]
+check "says so" grep -q "Old backups are kept: could not read $ROOT/20200116-000000" <<<"$OUT"
+
+echo "backup.sh: the backup folder cannot be listed -> nothing is pruned"
+new_env
+old_set "$ROOT"
+mkdir -p "$WORK/case$N/bin"
+cat > "$WORK/case$N/bin/find" <<EOF
+#!/usr/bin/env bash
+"$(command -v find)" "\$@"; rc=\$?
+[ "\$1" != "$ROOT/" ] || exit 1      # part of the list, then an error
+exit "\$rc"
+EOF
+chmod +x "$WORK/case$N/bin/find"
+stamp
+PATH="$WORK/case$N/bin:$PATH" run_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "all old runs are kept" [ "$(runs_left "$ROOT")" = "11 12 13 14 15 16 17 18 19 20 21 22" ]
+check "says so" grep -q "Old backups are kept: could not list $ROOT" <<<"$OUT"
+
+echo "backup.sh: the newest 7 full backups stay in MinIO too"
+minio_full() { # minio_full [VAR=value]...
+    STORE="$WORK/minio$N"
+    old_set "$STORE/local/backups"
+    old_run "$STORE/local/backups/20200118-000000" all datasets
+    old_run "$STORE/local/backups/20200117-000000" all minio-sync
+    # its datasets step was stopped: only the manifest on disk was written again
+    sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the datasets are still owed)/' "$STORE/local/backups/20200116-000000/MANIFEST.txt"
+    old_run "$STORE/local/backups/20991201-000000" all
+    stamp
+    # shellcheck disable=SC2163  # NAME=value words
+    ( for v in "$@"; do export "$v"; done
+      export STUB_MINIO_STORE="$STORE" STUB_MC_ALIAS=1 STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING=minio
+      run_backup all; printf '%s\n' "$RC" "$OUT" ) > "$WORK/minio-out$N"
+    RC=$(head -1 "$WORK/minio-out$N"); OUT=$(tail -n +2 "$WORK/minio-out$N")
+}
+new_env
+minio_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "the 6 newest full copies are kept, an incomplete copy is not" [ "$(runs_left "$STORE/local/backups")" = "12 13 14 15 16 18" ]
+check "says how many were kept" grep -q "Kept 6 older MinIO backup(s)" <<<"$OUT"
+check "reports the removed ones" grep -q "Removed 6 old MinIO backup(s)" <<<"$OUT"
+for how in STUB_MC_LS_FAIL STUB_MC_CAT_FAIL; do
+    new_env
+    minio_full "$how=20200116-000000"
+    check "$how: a copy that cannot be read -> nothing is pruned there" \
+        [ "$(runs_left "$STORE/local/backups")" = "11 12 13 14 15 16 17 18 19 20 21 22" ]
+    check "$how: says so" grep -q "Old MinIO backups are kept: could not read local/backups/20200116-000000" <<<"$OUT"
+    check "$how: not a failure" [ "$RC" -eq 0 ]
+done
+
 # ── caddy-config volume, /data/notebooks; /data/datasets left out ─────────────
 echo "backup.sh: caddy-config volume and /data/notebooks are archived"
 new_env
@@ -1336,7 +1530,54 @@ new_order_env
 run_order STUB_SNAPSHOT_SOURCE="$DATA/datasets" STUB_SNAPSHOT_DIR="$SNAP"
 check "exits 0" [ "$RC" -eq 0 ]
 check "the manifest has the restore steps when the datasets start" \
-    grep -q "^docker volume create <volume-name>$" "$SNAP/run/MANIFEST.txt"
+    grep -q "docker volume create <volume-name> &&.* echo restored$" "$SNAP/run/MANIFEST.txt"
+check "which never create a volume without removing the old one first" \
+    bash -c '! grep "docker volume create" "$1" | grep -v "docker volume rm.*docker volume create"' _ "$SNAP/run/MANIFEST.txt"
+# The command that deletes, run as printed with a docker that only logs: $1 = volume or
+# none (is there one), $2 = 0 or 1 (does the archive read), $3 = copy, old (a copy from days
+# ago), other (one of volume vol-other) or none
+delete_step() {
+    local dir="$WORK/delete-step"
+    rm -rf "$dir"; mkdir -p "$dir/run"
+    case "$3" in
+        copy) : > "$dir/before-restore-vol-20260101-000000.tar.gz" ;;
+        old) touch -d '2 days ago' "$dir/before-restore-vol-20260101-000000.tar.gz" ;;
+        other) : > "$dir/before-restore-vol-other-20260101-000000.tar.gz" ;;
+    esac
+    sed -n 's/<volume-name>/vol/g; s/<file>/qdrant/g; /echo restored$/p' "$SNAP/run/MANIFEST.txt" > "$dir/step.sh"
+    (
+        cd "$dir/run" || exit 1
+        docker() {
+            echo "docker $*" >> "$dir/log"
+            case "$*" in
+                "volume inspect "*) [ "$HAS" = volume ] ;;
+                *" tar tzf "*) return "$READS" ;;
+            esac
+        }
+        HAS=$1 READS=$2
+        . "$dir/step.sh"
+    ) > "$dir/out" 2>&1
+    DELETE_LOG=$(cat "$dir/log" "$dir/out")
+}
+delete_step volume 0 copy
+check "the deleting command replaces the volume" \
+    bash -c 'grep -q "^docker volume rm vol" <<<"$1" && grep -q "^restored$" <<<"$1"' _ "$DELETE_LOG"
+delete_step volume 1 copy
+check "but not when the archive does not read (wrong directory or name)" \
+    bash -c 'grep -q " tar tzf /source/qdrant.tar.gz" <<<"$1" && ! grep -Eq "volume (rm|create)|^docker ps|restored" <<<"$1"' _ "$DELETE_LOG"
+for copy in none old other; do
+    delete_step volume 0 "$copy"
+    check "nor when there is no fresh copy of the volume (copy: $copy)" \
+        bash -c 'grep -q "^STOP: no copy of vol " <<<"$1" && ! grep -Eq "volume (rm|create)|^docker ps|restored" <<<"$1"' _ "$DELETE_LOG"
+done
+delete_step none 0 none
+check "a volume that does not exist needs no copy" \
+    bash -c '! grep -q "volume rm" <<<"$1" && grep -q "^restored$" <<<"$1"' _ "$DELETE_LOG"
+check "and name no path that is only in the repo" \
+    bash -c '! grep -E "(-f|--env-file) docker/" "$1"' _ "$SNAP/run/MANIFEST.txt"
+check "with the order first: docker-env, stop, volumes, directories, databases, services" \
+    bash -c '[ "$(sed -n "/^## Restore/,/^docker /s/^#   \([1-6]\)\. \([^ .,]* [^ .,]*\).*/\1 \2/p" "$1" | tr "\n" ";")" = \
+        "1 docker-env (see;2 Stop all;3 The volumes;4 The directories;5 Start only;6 Start the;" ]' _ "$SNAP/run/MANIFEST.txt"
 check "but not the heading the API reads as success" not_finished "$SNAP/run/MANIFEST.txt"
 check "and lists the core archives" grep -q "  qdrant.tar.gz$" "$SNAP/run/MANIFEST.txt"
 check "and says the datasets are not finished" \
@@ -1509,7 +1750,7 @@ check "the manifest does not read as a success" not_finished "$RUN/MANIFEST.txt"
 check "it says the datasets are not finished" \
     grep -q "^SKIPPED datasets: archived after the rest of the backup and not finished" "$RUN/MANIFEST.txt"
 check "it still has the core archives and the restore steps" \
-    bash -c 'grep -q "  qdrant.tar.gz$" "$1" && grep -q "^docker volume create <volume-name>$" "$1"' _ "$RUN/MANIFEST.txt"
+    bash -c 'grep -q "  qdrant.tar.gz$" "$1" && grep -q "docker volume create <volume-name> &&.* echo restored$" "$1"' _ "$RUN/MANIFEST.txt"
 check "no file under the archive's name" [ ! -e "$RUN/datasets.tar.gz" ]
 
 echo "backup.sh: the manifest cannot be replaced after the datasets -> the run stays unfinished"
@@ -1595,14 +1836,221 @@ check "exits 0" [ "$RC" -eq 0 ]
 check "says so" grep -q "Could not lock $RUN" <<<"$OUT"
 check "writes the manifest" grep -q "## Restore Instructions" "$RUN/MANIFEST.txt"
 
+# Checkpoints a training job writes or rotates away while they are archived.
+# make_ckpt_tar: a host tar and find for the recent-checkpoints archive only
+# (tar called with --null -T, find with -print0). STUB_CKPT_TAR picks what tar does:
+#   changed  archive for real, then report "file changed as we read it", exit 1
+#   fatal    archive for real, then report a read error, exit 2
+#   silent2  archive for real, print nothing, exit 2 (messages lost: full TMPDIR)
+#   vanish   remove $STUB_CKPT_VANISH (one or more paths) first, then the real tar
+#            (Cannot stat, exit 2)
+#   after    the real tar, then remove $STUB_CKPT_VANISH (archived, then rotated)
+# STUB_CKPT_FIND picks what find does:
+#   silent1  list for real, print nothing, exit 1
+#   gone1    list for real, report a directory that vanished, exit 1
+# STUB_MKTEMP_FAIL=1 makes the first `mktemp -d` fail.
+REAL_TAR="$(command -v tar)"
+REAL_FIND="$(command -v find)"
+REAL_MKTEMP="$(command -v mktemp)"
+make_ckpt_tar() {
+    mkdir -p "$WORK/case$N/bin"
+    cat > "$WORK/case$N/bin/tar" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" --null "*) ;; *) exec "$REAL_TAR" "\$@" ;; esac
+case "\${STUB_CKPT_TAR:-}" in
+  changed) "$REAL_TAR" "\$@" || exit \$?
+           echo "tar: \$STUB_CKPT_FILE: file changed as we read it" >&2; exit 1 ;;
+  fatal)   "$REAL_TAR" "\$@" || exit \$?
+           echo "tar: \$STUB_CKPT_FILE: Read error at byte 0: Input/output error" >&2
+           echo "tar: Exiting with failure status due to previous errors" >&2; exit 2 ;;
+  silent2) "$REAL_TAR" "\$@" 2>/dev/null; exit 2 ;;
+  vanish)  for f in \$STUB_CKPT_VANISH; do rm -f "\$f"; done ;;
+  after)   "$REAL_TAR" "\$@" || exit \$?
+           for f in \$STUB_CKPT_VANISH; do rm -f "\$f"; done; exit 0 ;;
+esac
+exec "$REAL_TAR" "\$@"
+EOF
+    cat > "$WORK/case$N/bin/find" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" -print0 "*) ;; *) exec "$REAL_FIND" "\$@" ;; esac
+case "\${STUB_CKPT_FIND:-}" in
+  silent1) "$REAL_FIND" "\$@" 2>/dev/null; exit 1 ;;
+  gone1)   "$REAL_FIND" "\$@" || exit \$?
+           echo "find: '\$1/run0': No such file or directory" >&2; exit 1 ;;
+esac
+exec "$REAL_FIND" "\$@"
+EOF
+    cat > "$WORK/case$N/bin/mktemp" <<EOF
+#!/usr/bin/env bash
+if [ -n "\${STUB_MKTEMP_FAIL:-}" ] && [ "\$1" = -d ] && [ ! -e "$WORK/case$N/mktemp-failed" ]; then
+  touch "$WORK/case$N/mktemp-failed"
+  echo "mktemp: failed to create directory via template: No space left on device" >&2; exit 1
+fi
+exec "$REAL_MKTEMP" "\$@"
+EOF
+    chmod +x "$WORK/case$N/bin/tar" "$WORK/case$N/bin/find" "$WORK/case$N/bin/mktemp"
+    mkdir -p "$DATA/checkpoints/run1"
+    echo "step 100" > "$DATA/checkpoints/run1/step-100.pt"
+    echo "step 200" > "$DATA/checkpoints/run1/step-200.pt"
+    CKPT_100="$DATA/checkpoints/run1/step-100.pt"
+    CKPT_200="$DATA/checkpoints/run1/step-200.pt"
+}
+manifest_warnings() { # lines under "## Warnings" in the manifest
+    awk '/^## Warnings/{f=1; next} /^##/{f=0} f && NF' "$RUN/MANIFEST.txt"
+}
+# ckpt_run <VAR=value...>: a configs run with the case's stubs first on PATH and
+# these variables set (a PATH among them replaces the default)
+ckpt_run() {
+    stamp
+    (
+        export PATH="$WORK/case$N/bin:$PATH" BACKUP_SH="$REPO/scripts/backup.sh"
+        local a
+        for a in "$@"; do export "${a?}"; done
+        run_backup configs
+        declare -p RC RUN OUT | sed "s/^declare /declare -g /" > "$WORK/case$N/res"
+    )
+    # shellcheck disable=SC1090,SC1091
+    source "$WORK/case$N/res"
+}
+# expect_ckpt_failed: the source is FAILED, the run exits 1 and keeps old runs
+expect_ckpt_failed() {
+    check "exits 1" [ "$RC" -eq 1 ]
+    check "manifest FAILED lists recent-checkpoints" [ "$(manifest_failed)" = "recent-checkpoints" ]
+    check "manifest has no Warnings section" bash -c '! grep -q "^## Warnings" "$1"' _ "$RUN/MANIFEST.txt"
+    check "removes the archive" [ ! -e "$RUN/recent-checkpoints.tar.gz" ]
+    check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
+}
+
+echo "backup.sh: recent checkpoints archived cleanly -> no Warnings section"
+new_env
+make_repo
+make_ckpt_tar
+ckpt_run
+check "exits 0" [ "$RC" -eq 0 ]
+check "archives both checkpoints" bash -c '[ "$(tar tzf "$1" | grep -c "step-.*\.pt$")" -eq 2 ]' _ "$RUN/recent-checkpoints.tar.gz"
+check "manifest has no Warnings section" bash -c '! grep -q "^## Warnings" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest has no FAILED section" bash -c '! grep -q "^## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+
+echo "backup.sh: a checkpoint changes while it is read (tar exit 1) -> warning, not a failure"
+new_env
+make_repo
+make_ckpt_tar
+make_old "$ROOT/20200101-000000"
+ckpt_run STUB_CKPT_TAR=changed STUB_CKPT_FILE="${CKPT_200#/}"
+check "exits 0" [ "$RC" -eq 0 ]
+check "says Backup Complete" grep -q "Backup Complete" <<<"$OUT"
+check "keeps the archive" gzip -t "$RUN/recent-checkpoints.tar.gz"
+check "manifest has no FAILED section" bash -c '! grep -q "^## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest warns about the changed file" \
+    [ "$(manifest_warnings)" = "WARNING recent-checkpoints: 1 file(s) changed while being read, their archived copy may be inconsistent" ]
+check "manifest still reads as a success" grep -q "^## Restore Instructions" "$RUN/MANIFEST.txt"
+check "shows tar's message in the log" grep -q "file changed as we read it" <<<"$OUT"
+check "retention still runs" [ ! -e "$ROOT/20200101-000000" ]
+
+echo "backup.sh: a checkpoint is rotated away between find and tar -> warning, not a failure"
+new_env
+make_repo
+make_ckpt_tar
+ckpt_run STUB_CKPT_TAR=vanish STUB_CKPT_VANISH="$CKPT_100"
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no FAILED section" bash -c '! grep -q "^## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+check "manifest warns about the removed file" \
+    [ "$(manifest_warnings)" = "WARNING recent-checkpoints: 1 file(s) removed or renamed after they were listed, not in the archive" ]
+check "archives the remaining checkpoint" bash -c 'tar tzf "$1" | grep -q "step-200\.pt$"' _ "$RUN/recent-checkpoints.tar.gz"
+check "the removed one is not in the archive" bash -c '! tar tzf "$1" | grep -q "step-100\.pt$"' _ "$RUN/recent-checkpoints.tar.gz"
+check "shows tar's message in the log" grep -q "Cannot stat: No such file or directory" <<<"$OUT"
+
+echo "backup.sh: a checkpoint archived, then rotated away before the check -> no warning"
+new_env
+make_repo
+make_ckpt_tar
+ckpt_run STUB_CKPT_TAR=after STUB_CKPT_VANISH="$CKPT_100"
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest has no Warnings section" bash -c '! grep -q "^## Warnings" "$1"' _ "$RUN/MANIFEST.txt"
+check "both checkpoints are in the archive" bash -c '[ "$(tar tzf "$1" | grep -c "step-.*\.pt$")" -eq 2 ]' _ "$RUN/recent-checkpoints.tar.gz"
+
+echo "backup.sh: a directory rotated away while find lists it (find exit 1) -> warning"
+new_env
+make_repo
+make_ckpt_tar
+ckpt_run STUB_CKPT_FIND=gone1
+check "exits 0" [ "$RC" -eq 0 ]
+check "manifest warns about the directory" \
+    [ "$(manifest_warnings)" = "WARNING recent-checkpoints: a directory was removed or renamed while being listed, its files are not in the archive" ]
+check "archives both checkpoints" bash -c '[ "$(tar tzf "$1" | grep -c "step-.*\.pt$")" -eq 2 ]' _ "$RUN/recent-checkpoints.tar.gz"
+
+echo "backup.sh: a fatal tar error on the checkpoints (exit 2) still fails"
+new_env
+make_repo
+make_ckpt_tar
+make_old "$ROOT/20200101-000000"
+ckpt_run STUB_CKPT_TAR=fatal STUB_CKPT_FILE="${CKPT_200#/}"
+expect_ckpt_failed
+check "says Backup FAILED" grep -q "Backup FAILED" <<<"$OUT"
+check "shows tar's error in the log" grep -q "Input/output error" <<<"$OUT"
+
+echo "backup.sh: tar exit 2 with no message (lost on a full TMPDIR) -> FAILED"
+new_env
+make_repo
+make_ckpt_tar
+make_old "$ROOT/20200101-000000"
+ckpt_run STUB_CKPT_TAR=silent2
+expect_ckpt_failed
+
+echo "backup.sh: find exit 1 with no message (lost on a full TMPDIR) -> FAILED"
+new_env
+make_repo
+make_ckpt_tar
+make_old "$ROOT/20200101-000000"
+ckpt_run STUB_CKPT_FIND=silent1
+expect_ckpt_failed
+
+echo "backup.sh: every listed checkpoint gone before tar (folder moved) -> FAILED"
+new_env
+make_repo
+make_ckpt_tar
+make_old "$ROOT/20200101-000000"
+ckpt_run STUB_CKPT_TAR=vanish STUB_CKPT_VANISH="$CKPT_100 $CKPT_200"
+expect_ckpt_failed
+check "says none was archived" grep -q "none of the 2 listed files was archived" <<<"$OUT"
+
+echo "backup.sh: no temporary directory for the checkpoints -> only that source FAILED"
+new_env
+make_repo
+make_ckpt_tar
+make_old "$ROOT/20200101-000000"
+ckpt_run STUB_MKTEMP_FAIL=1
+expect_ckpt_failed
+check "the run still ends with a manifest" grep -q "^## Secrets" "$RUN/MANIFEST.txt"
+check "says why" grep -q "could not create a temporary directory" <<<"$OUT"
+
+echo "backup.sh: a rotated checkpoint next to a fatal error still fails"
+new_env
+make_repo
+make_ckpt_tar
+make_old "$ROOT/20200101-000000"
+mkdir -p "$WORK/case$N/bin2"
+cat > "$WORK/case$N/bin2/tar" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" --null "*) ;; *) exec "$REAL_TAR" "\$@" ;; esac
+"$WORK/case$N/bin/tar" "\$@"
+echo "tar: \$STUB_CKPT_FILE: Read error at byte 0: Input/output error" >&2
+exit 2
+EOF
+chmod +x "$WORK/case$N/bin2/tar"
+ckpt_run PATH="$WORK/case$N/bin2:$WORK/case$N/bin:$PATH" STUB_CKPT_TAR=vanish STUB_CKPT_VANISH="$CKPT_100" \
+    STUB_CKPT_FILE="${CKPT_200#/}"
+expect_ckpt_failed
+check "leaves no temporary file in the run directory" bash -c '[ -z "$(find "$1" -name list -o -name "*.err")" ]' _ "$RUN"
+
 echo "backup.sh: no upload left anything in the minio container's /tmp"
 check "it is empty after all the runs above" [ -z "$(ls -A "$STUB_CONTAINER_TMP")" ]
 
-echo "backup.sh: footer matches the timer (03:30)"
+echo "backup.sh: footer names the timer, not a fixed time for it"
 new_env
 stamp
 STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
-check "mentions 03:30" grep -q "03:30" <<<"$OUT"
+check "names the timer and how to see its time" grep -q "^Nightly runs: .*list-timers ai-workstation-backup.timer" <<<"$OUT"
 check "no longer says 2 AM or 0 2 * * *" bash -c '! grep -qE "2 AM|0 2 \* \* \*" <<<"$1"' _ "$OUT"
 
 echo "== the .env copy the restore steps save is ignored by git"

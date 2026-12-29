@@ -9,7 +9,7 @@ import { PageHeader } from '../components/PageHeader';
 import './Loadout.css';
 
 export function Loadout() {
-  const { profiles, error, refresh } = useLoadouts();
+  const { profiles, error, unreachable, refresh } = useLoadouts();
 
   return (
     <div className="loadout-page">
@@ -19,7 +19,7 @@ export function Loadout() {
       <LoadoutError />
       <LoadoutAssistant onChanged={refresh} />
       <ProfileGrid profiles={profiles} loading={profiles === null && !error} error={error}
-                   onChanged={refresh} />
+                   unreachable={unreachable} onRetry={refresh} onChanged={refresh} />
       {/* A list that could not be refreshed says nothing about which loadouts exist. */}
       <ScheduledSwitches loadouts={error ? null : profiles} />
     </div>

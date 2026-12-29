@@ -8,7 +8,7 @@ import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { RefreshButton } from './RefreshButton';
 import { VBar } from './VBar';
-import { backupState } from '../utils/backupStatus';
+import { backupState, FUTURE_NOTE } from '../utils/backupStatus';
 import { Btn } from './Btn';
 import { StorageDetail } from './StorageDetail';
 import { BackupRunOutput } from './BackupRunOutput';
@@ -157,6 +157,9 @@ function BackupSection({ backupConfig, backups, historyError, historyAlert, load
             what="backup history"
             reason={historyError}
           />
+        ) : backups.length === 0 && backupConfig?.runs_error ? (
+          // an older API answers an empty list when the folder cannot be listed
+          <Unavailable what="backup history" reason={backupConfig.runs_error} />
         ) : (
         <table className="backups-table">
           <thead>
@@ -181,6 +184,9 @@ function BackupSection({ backupConfig, backups, historyError, historyAlert, load
                     <td className={st.kind === 'success' ? 'success' : st.kind === 'skipped' ? 'skipped' : 'failed'}
                         title={st.title}>
                       {st.icon} {st.label}
+                      {backup.future_dated && (
+                        <div className="future-note">{backup.future_note || FUTURE_NOTE}</div>
+                      )}
                     </td>
                   </tr>
                 );

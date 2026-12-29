@@ -47,6 +47,20 @@ class OpenHands:
                                 json={k: v for k, v in body.items() if v is not None})
         return data["conversation_id"]
 
+    async def conversations(self) -> list[dict]:
+        """The newest conversations (id, status, ...), newest first."""
+        data = await self._json("GET", "/api/conversations", params={"limit": EVENT_PAGE})
+        return data["results"]
+
+    async def first_message(self, cid: str) -> str | None:
+        """The message a conversation was started with; None while it has none."""
+        data = await self._json("GET", f"/api/conversations/{cid}/events",
+                                params={"start_id": 0, "limit": EVENT_PAGE})
+        for e in data.get("events", []):
+            if e.get("source") == "user" and e.get("action") == "message":
+                return (e.get("args") or {}).get("content") or ""
+        return None
+
     async def conversation(self, cid: str) -> dict | None:
         return await self._json("GET", f"/api/conversations/{cid}")
 

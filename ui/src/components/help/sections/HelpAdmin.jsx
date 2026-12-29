@@ -7,7 +7,7 @@ export function HelpAdmin() {
       <div className="help-section-header">
         <h2 className="help-section-title">Admin</h2>
         <p className="help-section-subtitle">
-          The Admin &amp; Security page manages users and API keys, and shows the OAuth2 applications, the access policy of the Loadout Manager API and recent sign-in events. All user identity is backed by Authentik: changes here are made in Authentik at once. Each tab has its own address (for example <Link to="/admin/users">#/admin/users</Link>), and <strong>Refresh</strong> reads every tab again.
+          The Admin &amp; Security page manages users and API keys, and shows the OAuth2 applications, the access policy of the Loadout Manager API and recent sign-in events. All user identity is backed by Authentik: changes here are made in Authentik at once. Each tab has its own address (for example <Link to="/admin/users">#/admin/users</Link>), and <strong>Refresh</strong> reads every tab again. When the API requires credentials (see Security Policies below), only admins can use this page, and anyone else sees a note in place of the tabs that says who can; when it does not, everyone who can open the page can use it.
         </p>
       </div>
 

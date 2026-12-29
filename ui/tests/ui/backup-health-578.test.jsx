@@ -57,4 +57,19 @@ describe('Settings > Backups: failed or overdue (#578)', () => {
     expect(t.region()).toBe(before);
     expect(before.textContent).toBe('');
   });
+
+  it('a backup folder that cannot be listed is said, with the timer still shown', async () => {
+    const message = 'The backup folder cannot be read, so no backups can be listed. '
+      + 'The details are in the loadout-manager log.';
+    const t = await open({
+      'GET /api/backup/config': () => ({
+        ...d.backupConfigNoTimer(), timer: 'active', timer_enabled: 'enabled', runs_error: message,
+      }),
+    });
+    expect(t.region().textContent).toBe(`Backups cannot be listed. ${message}`);
+    expect(t.region().textContent).not.toMatch(/No backup data/);
+    expect(t.section.textContent).toMatch(/Last backup:\s*Unknown/);
+    expect(t.section.textContent).toMatch(/timer active \(enabled\)/);
+    expect(within(t.section).queryByRole('alert')).toBeNull();
+  });
 });

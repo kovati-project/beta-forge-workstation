@@ -59,6 +59,11 @@
 #                        variable wins. Any other value than true/false/1/0 marks
 #                        the run FAILED. Mode 'datasets' archives it regardless.
 #
+# Folders with user data that no mode archives ($DATA_ROOT/documents, outputs,
+# audio, unsloth, openhands/workspace and openhands/overseer): modes 'all' and
+# 'volumes' list each one that holds files as skipped, so that a complete run does
+# not look as if it had them. An absent or empty one is not mentioned.
+#
 # Order in mode 'all' with datasets included: the core archives, the manifest,
 # the MinIO sync and the pruning of old runs all finish before the datasets are
 # archived, so a slow or failed datasets archive (it can take hours; the timer
@@ -68,6 +73,11 @@
 # datasets archive and the new manifest are copied to MinIO. A failed datasets
 # step (or an invalid setting) still ends in exit 1 but does not stop the
 # pruning; in mode 'datasets', where it is the whole run, it does.
+#
+# Pruning removes runs older than 30 days, but never one of the newest 7 full
+# backups (mode 'all', nothing missing but the datasets or the MinIO copy), here
+# or in MinIO: after a long time without a good run, or a clock that jumped, the
+# next good run would otherwise remove every older backup.
 #
 # While files are being copied to MinIO, in any mode, the manifest reads as
 # "incomplete" too, so a run killed outright then is never a success.
@@ -96,6 +106,7 @@ source "$SCRIPT_DIR/lib/optional-services.sh"   # service_disabled (DISABLED_SER
 # Results, reported in the summary and reflected in the exit code
 FAILED=()
 SKIPPED=()
+WARNINGS=() # "WARNING <name>: <what>": archived, but not exactly as on disk (not a failure)
 COPIES=()   # "<archive> <- volume <name>" where one source has several volumes
 CREATED=0
 # The datasets step of mode 'all', which runs after everything else (see below)
@@ -128,6 +139,10 @@ Usage: bash scripts/backup.sh [all|volumes|configs|models|datasets]   (default: 
 BACKUP_INCLUDE_DATASETS=true (in docker/.env; default false) makes 'all' archive
 $DATA_ROOT/datasets too, last: after the manifest, the MinIO sync and the pruning
 of old runs, none of which a failed datasets archive undoes (it still exits 1).
+
+Not archived by any mode: $DATA_ROOT/documents, outputs, audio, unsloth,
+openhands/workspace and openhands/overseer. The ones that hold files are listed as
+skipped; copy them yourself if you need them.
 
 BACKUP_PROMETHEUS=1 also archives the Prometheus TSDB (skipped by default: it
 is the bulk of every nightly backup, and a tar of a live TSDB is not
@@ -242,6 +257,11 @@ manifest_body() {
             if [ "${#SKIPPED[@]}" -gt 0 ]; then printf '%s\n' "${SKIPPED[@]}"; fi
             if [ -n "$DATASETS_PENDING" ]; then echo "$DATASETS_PENDING"; fi
         fi
+        if [ "${#WARNINGS[@]}" -gt 0 ]; then
+            echo ""
+            echo "## Warnings (not a failure)"
+            printf '%s\n' "${WARNINGS[@]}"
+        fi
         if [ "${#FAILED[@]}" -gt 0 ]; then
             echo ""
             echo "## FAILED"
@@ -276,6 +296,29 @@ manifest_body() {
         else
             echo "## Restore Instructions"
         fi
+        # The order of docs/runbooks/restore-new-machine.md, for more than one archive
+        echo "# To restore one volume or directory, go to its step below. This is the order for"
+        echo "# restoring EVERYTHING in this run; <repo>/docs/runbooks/restore-new-machine.md (the guide)"
+        echo "# has it in detail. To restore only some parts, keep the order, but do only what is"
+        echo "# about those parts: leave the rest as it is, docker/.env and the other databases too."
+        echo "#   1. docker-env (see Secrets above), before any container starts: the data was made"
+        echo "#      with the passwords in it."
+        echo "#   2. Stop all containers."
+        echo "#   3. The volumes, but not postgres and dify-db if this run has their dumps."
+        echo "#   4. The directories under $DATA_ROOT: bind-mounted dirs, datasets, models, checkpoints."
+        echo "#      Then, before anything starts, rename what came back with them and must not be used:"
+        echo "#      with authentik: authentik/redis (old sessions), and authentik/postgres if you load"
+        echo "#      authentik-db-dump (it needs an empty one); with loadout-manager: its state.json and"
+        echo "#      schedule.json (else the old loadout starts on the GPUs)."
+        echo "#   5. Start only the databases whose dump you load (postgres, authentik-postgres, dify-db),"
+        echo "#      each with an empty volume or directory, and load the dumps with the commands below."
+        echo "#      Step 8 of the guide has the start commands, and the ones for a password that does"
+        echo "#      not match docker/.env afterwards (also after restoring a database's volume or"
+        echo "#      directory while keeping a newer docker/.env)."
+        echo "#   6. Start the other services. When the models are there, put schedule.json back and"
+        echo "#      restart loadout-manager. Compare project-configs with <repo>/configs last, and copy"
+        echo "#      back only what you need: it can be older than the code."
+        echo "#"
         echo "# Work from a root shell (sudo -i): the run directory of a nightly backup is root-owned"
         echo "# (mode 700), and tar -p restores the archived owners and modes. Run every restore"
         echo "# command below from inside this backup directory (the one that holds MANIFEST.txt):"
@@ -285,12 +328,35 @@ manifest_body() {
         echo "#   tar tzf <file>.tar.gz >/dev/null"
         echo "# Restore into an EMPTY volume or directory, with the containers that use it stopped:"
         echo "# tar adds files and deletes none, so files newer than the backup would stay mixed in"
-        echo "# (for a database, a corrupt mix). Never delete the current data: MOVE it aside (rename"
-        echo "# it) and keep it until the restore is checked. recent-checkpoints is the exception:"
-        echo "# see its step at the end."
+        echo "# (for a database, a corrupt mix). Never delete the only copy of the current data: MOVE it"
+        echo "# aside (rename it; a volume is copied, below) and keep it until the restore is checked."
+        echo "# recent-checkpoints is the exception: see its step at the end."
+        # As docs/troubleshooting-runbook.md, "Docker Volume Corruption": copy, remove,
+        # create, unpack. 'docker volume create' succeeds for a volume that exists, so on
+        # its own it would unpack over the data in it. Each command is one line without
+        # variables. The last one deletes, so it checks again for itself that the archive
+        # reads (wrong directory or name) and that there is a copy of what it deletes.
         echo "# To restore a volume (name is the real Docker volume, see 'docker volume ls'):"
-        echo "docker volume create <volume-name>"
-        echo "docker run --rm -v <volume-name>:/target -v \"\$(pwd)\":/source alpine tar xzf /source/<file>.tar.gz -C /target"
+        echo "# run these five one at a time, and stop when one fails. First list the containers"
+        echo "# that use the volume, and note their names: the last command removes them:"
+        echo "docker ps -a --filter volume=<volume-name>"
+        echo "# Stop them:"
+        echo "docker ps -q --filter volume=<volume-name> | xargs -r docker stop"
+        echo "# Copy what the volume holds now to a file beside this backup directory. Go on only if"
+        echo "# it says 'copied'. If it says 'no such volume', go on only if there should be none"
+        echo "# (a new machine): else the name is wrong. A .partial file left there is a failed copy:"
+        echo "docker volume ls >/dev/null && if docker volume inspect <volume-name> >/dev/null; then docker run --rm -v <volume-name>:/source:ro -v \"\$(dirname \"\$(pwd)\")\":/copy alpine sh -c 'umask 077; f=/copy/before-restore-<volume-name>-\$(date +%Y%m%d-%H%M%S).tar.gz; tar czf \"\$f.partial\" -C /source . && mv \"\$f.partial\" \"\$f\"' && echo copied; else echo 'no such volume'; fi"
+        echo "# Check the archive. Go on only if it says 'readable':"
+        echo "docker run --rm -v \"\$(pwd)\":/source:ro alpine tar tzf /source/<file>.tar.gz >/dev/null && echo readable"
+        echo "# DANGER: this DELETES the volume and the stopped containers that use it, then fills a"
+        echo "# new, empty volume from the archive. It stops before that if there is no copy from the"
+        echo "# last 24 hours. It is done only if it says 'restored':"
+        echo "docker run --rm -v \"\$(pwd)\":/source:ro alpine tar tzf /source/<file>.tar.gz >/dev/null && { ! docker volume inspect <volume-name> >/dev/null 2>&1 || find \"\$(dirname \"\$(pwd)\")\" -maxdepth 1 -name 'before-restore-<volume-name>-[0-9]*.tar.gz' -mmin -1440 | grep . || { echo 'STOP: no copy of <volume-name> from the last 24 hours. Nothing was changed'; false; }; } && docker ps -aq --filter volume=<volume-name> | xargs -r docker rm && { ! docker volume inspect <volume-name> >/dev/null 2>&1 || docker volume rm <volume-name>; } && docker volume create <volume-name> && docker run --rm -v <volume-name>:/target -v \"\$(pwd)\":/source:ro alpine tar xzf /source/<file>.tar.gz -C /target && echo restored"
+        echo "# Then start the services again from <repo>: 'Docker Volume Corruption' in"
+        echo "# <repo>/docs/troubleshooting-runbook.md, step 5. The before-restore file can hold"
+        echo "# credentials, and nothing deletes it: do that yourself once the restore is checked."
+        echo "# To go back to it, run these commands from its directory, with its name"
+        echo "# without .tar.gz as <file>."
         echo ""
         echo "# To restore a bind-mounted dir (n8n, authentik, minio, loadout-manager,"
         echo "# n8n-files, caddy, notebooks; stop the containers first; the minio archive excludes the backups and models buckets):"
@@ -302,8 +368,8 @@ manifest_body() {
         echo "# caddy, caddy-config, minio and the qdrant-data volume belong to non-root users (#68); an archive from"
         echo "# before that restores root-owned files. Start those three again WITHOUT --no-deps, so"
         echo "# their <service>-init-permissions container hands the files back first:"
-        echo "#   docker compose --env-file docker/.env -f docker/compose.caddy.yml up -d caddy"
-        echo "#   docker compose --env-file docker/.env -f docker/compose.storage.yml up -d minio qdrant"
+        echo "#   docker compose --env-file <repo>/docker/.env -f <repo>/docker/compose.caddy.yml up -d caddy"
+        echo "#   docker compose --env-file <repo>/docker/.env -f <repo>/docker/compose.storage.yml up -d minio qdrant"
         echo ""
         if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
             echo "# To restore the datasets (first stop the containers that mount them: label-studio,"
@@ -312,7 +378,8 @@ manifest_body() {
             echo ""
         fi
         echo "# A database is restored EITHER from its dump (below) OR from its data directory (the"
-        echo "# bind-mounted dir or volume above), never both: the dump goes into a fresh, empty one."
+        echo "# bind-mounted dir or volume above), never both: the dump goes into a fresh, empty one"
+        echo "# (how to empty a volume: 'PostgreSQL volumes' in <repo>/docs/troubleshooting-runbook.md)."
         echo "# To restore a PostgreSQL dump into a fresh, running container: the first command checks"
         echo "# that the dump is complete (it prints the line; no output = cut off, do not restore it,"
         echo "# psql would restore part of it without failing):"
@@ -392,10 +459,16 @@ abort_unfinished_run() {
 # looks like a good backup and retention never runs. Once the manifest is written,
 # only the MinIO copy and the datasets of mode 'all' can still be left undone.
 IN_PROGRESS=""
+CHECKPOINTS_TMP=""
 ERR_LINE=""
 on_exit() {
     local rc=$?
     trap - EXIT
+    if [ -n "$CHECKPOINTS_TMP" ]; then
+        # stopped while archiving the checkpoints: show what find and tar said
+        cat "$CHECKPOINTS_TMP/find.err" "$CHECKPOINTS_TMP/tar.err" >&2 2>/dev/null || true
+        rm -rf "${CHECKPOINTS_TMP:?}"
+    fi
     if [ "$MANIFEST_WRITTEN" -eq 0 ]; then
         [ "$rc" -eq 0 ] && rc=1
         log_error "backup.sh aborted (exit $rc${ERR_LINE:+, near line $ERR_LINE}); marking this run FAILED"
@@ -701,6 +774,18 @@ backup_volume() {
     tar_in_container "$resolved" "$name"
 }
 
+# note_not_archived <dir under DATA_ROOT> <name>: list a folder that no mode archives as
+# skipped when it holds files. One that cannot be read in full is listed too.
+note_not_archived() {
+    local dir="$DATA_ROOT/$1" found
+    [ -d "$dir" ] || return 0
+    if found=$(find -H "$dir" ! -type d -print -quit 2>/dev/null) && [ -z "$found" ]; then
+        return 0
+    fi
+    log_warn "$dir is not part of the backup; copy it yourself if you need it"
+    SKIPPED+=("SKIPPED $2: $dir is not part of the backup; copy it yourself if you need it")
+}
+
 # Function to backup a bind-mounted service directory (read as root). Extra
 # args are passed to tar inside the container (e.g. --exclude).
 backup_service_dir() {
@@ -737,11 +822,126 @@ backup_directory() {
     # tar exit 1 = "file changed as we read it": archive is usable
     if [ "$rc" -eq 1 ]; then
         log_warn "Files changed while archiving $name"
+        WARNINGS+=("WARNING $name: files changed while being read (tar exit 1); their archived copy may be inconsistent")
     elif [ "$rc" -ne 0 ]; then
         log_error "Failed to backup directory: $name"
         rm -f "$file"
         FAILED+=("$name")
         return 0
+    fi
+
+    finish_archive "$file" "$name"
+}
+
+# Recent training checkpoints: the files under $DATA_ROOT/checkpoints changed in
+# the last 7 days. A training job may write them, or rotate (remove or rename)
+# old ones, while this runs. Neither fails the backup; both go to "## Warnings"
+# in the manifest:
+#   tar exit 1 ("file changed as we read it"): the archive is usable, as in
+#     backup_directory, but that file's copy may be inconsistent.
+#   a file find listed that tar no longer finds ("Cannot stat: No such file or
+#     directory", tar exit 2; "File removed before we read it", exit 1): it is
+#     not in the archive (it was removed, or renamed after it was listed).
+# An exit other than 0 is accepted only with the messages that prove it was
+# one of those (an exit with no messages, e.g. because the temporary
+# filesystem was full, fails). Any other error, tar's "File shrank ...; padding
+# with zeros" included, fails the source, and so does an archive that holds
+# none of the listed files.
+backup_checkpoints() {
+    local src="$DATA_ROOT/checkpoints" name=recent-checkpoints
+    local file="$BACKUP_DIR/recent-checkpoints.tar.gz"
+    local list find_err tar_err find_rc=0 tar_rc=0 listed changed removed what=""
+    local why=""
+
+    [ -d "$src" ] || return 0
+    if [ -z "$(find "$src" -type f -mtime -7 -print -quit 2>/dev/null)" ]; then
+        log_warn "No checkpoints modified in the last 7 days (skipping)"
+        SKIPPED+=("SKIPPED $name: none modified in the last 7 days")
+        return 0
+    fi
+
+    log_step "Backing up recent training checkpoints..."
+    if ! CHECKPOINTS_TMP=$(mktemp -d); then
+        CHECKPOINTS_TMP=""
+        log_error "Failed to backup checkpoints: could not create a temporary directory"
+        FAILED+=("$name")
+        return 0
+    fi
+    list="$CHECKPOINTS_TMP/list"
+    find_err="$CHECKPOINTS_TMP/find.err"
+    tar_err="$CHECKPOINTS_TMP/tar.err"
+    IN_PROGRESS=$file
+    # C locale: the messages below are matched as text
+    LC_ALL=C find "$src" -type f -mtime -7 -print0 > "$list" 2> "$find_err" || find_rc=$?
+    LC_ALL=C tar czf "$file" --null -T "$list" 2> "$tar_err" || tar_rc=$?
+    cat "$find_err" "$tar_err" >&2
+
+    # tar and find may print themselves with their path (e.g. /usr/bin/tar:)
+    local re_gone=': Cannot stat: No such file or directory$'
+    local re_removed=': File removed before we read it$'
+    local re_changed=': file changed as we read it$'
+    local re_find_gone='^[^ ]*find: .*: No such file or directory$'
+    local re_leading='^[^ ]*tar: Removing leading .* from [a-z ]*$'
+    local re_exiting='^[^ ]*tar: Exiting with failure status due to previous errors$'
+    changed=$(grep -c -e "$re_changed" "$tar_err" || true)
+    removed=$(grep -c -e "$re_gone" -e "$re_removed" "$tar_err" || true)
+    listed=$(($(tr -cd '\0' < "$list" | wc -c)))
+
+    if [ "$find_rc" -eq 1 ]; then
+        # only "No such file or directory" (a directory rotated away while listed)
+        if ! grep -q -e "$re_find_gone" "$find_err" ||
+           grep -q -v -e "$re_find_gone" "$find_err"; then
+            why="find exit 1 without only 'No such file or directory' messages"
+        fi
+    elif [ "$find_rc" -ne 0 ]; then
+        why="find exit $find_rc"
+    fi
+    # The list is whole only if it ends with a NUL (a full disk cuts it off)
+    if [ -z "$why" ] && [ -s "$list" ] && [ "$(tail -c 1 "$list" | tr '\0' 'z')" != z ]; then
+        why="the file list was cut off"
+    fi
+    if [ -z "$why" ]; then
+        case "$tar_rc" in
+            0|1) ;;
+            2)
+                if [ "$(grep -c -e "$re_gone" "$tar_err" || true)" -eq 0 ] ||
+                   grep -q -v -e "$re_gone" -e "$re_removed" -e "$re_changed" \
+                           -e "$re_leading" -e "$re_exiting" "$tar_err" ||
+                   ! grep -q -e "$re_exiting" <<<"$(tail -n 1 "$tar_err")"; then
+                    why="tar exit 2 not explained by files removed while it ran"
+                fi ;;
+            *) why="tar exit $tar_rc" ;;
+        esac
+    fi
+    if [ -z "$why" ] && [ "$removed" -ge "$listed" ]; then
+        why="none of the $listed listed files was archived (moved or removed during the backup)"
+    fi
+
+    rm -rf "${CHECKPOINTS_TMP:?}"
+    CHECKPOINTS_TMP=""
+
+    if [ -n "$why" ]; then
+        log_error "Failed to backup checkpoints: $why"
+        rm -f "$file"
+        IN_PROGRESS=""
+        FAILED+=("$name")
+        return 0
+    fi
+
+    if [ "$changed" -gt 0 ]; then
+        what="$changed file(s) changed while being read, their archived copy may be inconsistent"
+    elif [ "$tar_rc" -eq 1 ] && [ "$removed" -eq 0 ]; then
+        what="files changed while being read (tar exit 1), their archived copy may be inconsistent"
+    fi
+    if [ "$removed" -gt 0 ]; then
+        what="${what:+$what; }$removed file(s) removed or renamed after they were listed, not in the archive"
+    fi
+    if [ "$find_rc" -eq 1 ]; then
+        what="${what:+$what; }a directory was removed or renamed while being listed, its files are not in the archive"
+    fi
+    if [ -n "$what" ]; then
+        log_warn "Checkpoints changed during the backup: $what"
+        WARNINGS+=("WARNING $name: $what")
     fi
 
     finish_archive "$file" "$name"
@@ -858,6 +1058,13 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         # made fails the run like any other service directory.
         backup_service_dir "$DATA_ROOT/notebooks" "notebooks"
         # /data/datasets is not part of 'volumes': see "Datasets" below.
+        # User data that no mode archives: said in the manifest, never a failure.
+        note_not_archived "documents" "documents"
+        note_not_archived "outputs" "outputs"
+        note_not_archived "audio" "audio"
+        note_not_archived "unsloth" "unsloth"
+        note_not_archived "openhands/workspace" "openhands-workspace"
+        note_not_archived "openhands/overseer" "openhands-overseer"
         # MinIO object data. Two top-level buckets are skipped:
         #   backups - holds the MinIO copies of these very runs (mc pipe ->
         #             local/backups/<run>/), so including it would nest every run
@@ -957,22 +1164,7 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "configs" ]; then
     backup_directory "$DATA_ROOT/models/comfyui/loras" "lora-adapters"
 
     # Training checkpoints (selective — last 7 days only)
-    if [ -d "$DATA_ROOT/checkpoints" ]; then
-        if [ -n "$(find "$DATA_ROOT/checkpoints" -type f -mtime -7 -print -quit 2>/dev/null)" ]; then
-            log_step "Backing up recent training checkpoints..."
-            IN_PROGRESS="$BACKUP_DIR/recent-checkpoints.tar.gz"
-            if find "$DATA_ROOT/checkpoints" -type f -mtime -7 -print0 | tar czf "$BACKUP_DIR/recent-checkpoints.tar.gz" --null -T -; then
-                finish_archive "$BACKUP_DIR/recent-checkpoints.tar.gz" "recent-checkpoints"
-            else
-                log_error "Failed to backup checkpoints (they may be large)"
-                rm -f "$BACKUP_DIR/recent-checkpoints.tar.gz"
-                FAILED+=("recent-checkpoints")
-            fi
-        else
-            log_warn "No checkpoints modified in the last 7 days (skipping)"
-            SKIPPED+=("SKIPPED recent-checkpoints: none modified in the last 7 days")
-        fi
-    fi
+    backup_checkpoints
 
     echo ""
 fi
@@ -1209,8 +1401,65 @@ fi
 
 echo ""
 
-# Cleanup old local backups (keep last 30 days). Only timestamped run
-# directories directly under BACKUP_ROOT are eligible, and nothing is pruned
+# How many of the newest full backups are kept whatever their age (this run is one
+# of them in mode 'all'). Partial runs do not count: a few 'configs' runs must not
+# take the place of the full ones.
+KEEP_FULL_RUNS=7
+FULL_RUNS_NOW=0
+if [ "$BACKUP_MODE" = "all" ]; then FULL_RUNS_NOW=1; fi
+
+# run_is_full <names>: is the manifest on stdin that of an 'all' run in which
+# nothing failed, apart from <names>? A run that was cut off while only the
+# datasets or the MinIO copy were still owed is one too: everything else was
+# complete by then (and a manifest that owes the MinIO copy never gets there).
+run_is_full() {
+    awk -v allowed=" $1 " '
+        /^## / {
+            section = $0
+            if ($0 == "## Restore Instructions" ||
+                $0 == "## Restore steps (run NOT finished: the datasets are still owed)" ||
+                $0 == "## Restore steps (run NOT finished: the MinIO copy is still owed)") complete = 1
+            next
+        }
+        section == "" && $0 == "Mode: all" { all = 1 }
+        section == "## FAILED" && NF && index(allowed, " " $0 " ") == 0 { failed = 1 }
+        END { exit !(all && complete && !failed) }'
+}
+
+# The file names, and the manifest, of a run on disk or in MinIO
+run_files_disk() { ls "$BACKUP_ROOT/$1/" 2>/dev/null; }
+run_manifest_disk() { cat "$BACKUP_ROOT/$1/MANIFEST.txt" 2>/dev/null; }
+run_files_minio() { docker exec "$MINIO_CONTAINER" mc ls "local/backups/$1/" 2>/dev/null | awk '{print $NF}'; }
+run_manifest_minio() { docker exec "$MINIO_CONTAINER" mc cat "local/backups/$1/MANIFEST.txt" 2>/dev/null; }
+
+# find_full_runs disk|minio <names> <run>...: the newest full backups among <run>...
+# (newest first), as keys of KEEP; <names> as for run_is_full. A run that cannot be
+# read ends the search and is named in UNREAD: nothing may be pruned then, as it
+# must not pass for one that is not full.
+declare -A KEEP=()
+UNREAD=""
+find_full_runs() {
+    local where=$1 allowed=$2 full=$FULL_RUNS_NOW r files text
+    shift 2
+    KEEP=()
+    UNREAD=""
+    for r in "$@"; do
+        [ "$full" -lt "$KEEP_FULL_RUNS" ] || break
+        # Made while the clock was ahead: kept, but it must not take the place of a
+        # real one for years
+        if [[ "$r" > "$DATE" ]]; then KEEP[$r]=1; continue; fi
+        if ! files=$("run_files_$where" "$r"); then UNREAD=$r; break; fi
+        grep -qx MANIFEST.txt <<< "$files" || continue
+        if ! text=$("run_manifest_$where" "$r"); then UNREAD=$r; break; fi
+        if run_is_full "$allowed" <<< "$text"; then
+            KEEP[$r]=1
+            full=$((full + 1))
+        fi
+    done
+}
+
+# Cleanup old local backups (keep last 30 days, and the newest full ones). Only
+# timestamped run directories directly under BACKUP_ROOT are eligible, and nothing is pruned
 # when this run failed to back something up (don't trade good old backups for a
 # bad new one). The optional datasets of mode 'all' are not part of that, and
 # neither is the MinIO copy (minio-sync), which leaves the local run complete:
@@ -1228,25 +1477,43 @@ elif [ "$((local_failures - DATASETS_INVALID))" -eq 0 ]; then
     log_step "Removing backups older than 30 days..."
     # -mindepth 1: never BACKUP_ROOT itself; -name: only <YYYYmmdd-HHMMSS> run
     # directories; never this run's directory.
+    all_runs=()
     old_runs=()
-    while IFS= read -r -d '' d; do
-        old_runs+=("$d")
-    done < <(find "$BACKUP_ROOT/" -mindepth 1 -maxdepth 1 -type d -name "$RUN_DIR_GLOB" \
-                 ! -name "$DATE" -mtime +30 -print0 || log_warn "Could not list $BACKUP_ROOT")
-
     removed=0
-    for d in "${old_runs[@]}"; do
-        if rm -rf -- "$d"; then
-            removed=$((removed + 1))
-        else
-            log_warn "Could not remove old backup: $d"
+    kept=0
+    if listing=$(find "$BACKUP_ROOT/" -mindepth 1 -maxdepth 1 -type d -name "$RUN_DIR_GLOB" ! -name "$DATE" \
+                      \( -mtime +30 -printf '%f old\n' -o -printf '%f recent\n' \)); then
+        while read -r r age; do
+            [ -n "$r" ] || continue
+            all_runs+=("$r")
+            if [ "$age" = "old" ]; then old_runs+=("$r"); fi
+        done < <(sort -r <<< "$listing")
+        if [ "${#old_runs[@]}" -gt 0 ]; then
+            find_full_runs disk "datasets datasets-minio-sync minio-sync" "${all_runs[@]}"
         fi
-    done
-
-    if [ "${#old_runs[@]}" -gt 0 ]; then
-        log_step "  → Removed $removed of ${#old_runs[@]} old backup(s)"
+        if [ -n "$UNREAD" ]; then
+            log_warn "Old backups are kept: could not read $BACKUP_ROOT/$UNREAD"
+        else
+            for r in "${old_runs[@]}"; do
+                if [ -n "${KEEP[$r]:-}" ]; then
+                    kept=$((kept + 1))
+                elif rm -rf -- "${BACKUP_ROOT:?}/$r"; then
+                    removed=$((removed + 1))
+                else
+                    log_warn "Could not remove old backup: $BACKUP_ROOT/$r"
+                fi
+            done
+            if [ "$kept" -gt 0 ]; then
+                log_step "  → Kept $kept older backup(s): among the newest $KEEP_FULL_RUNS full ones"
+            fi
+            if [ "${#old_runs[@]}" -gt "$kept" ]; then
+                log_step "  → Removed $removed of $((${#old_runs[@]} - kept)) old backup(s)"
+            else
+                log_step "  → No old backups to remove"
+            fi
+        fi
     else
-        log_step "  → No old backups to remove"
+        log_warn "Old backups are kept: could not list $BACKUP_ROOT"
     fi
 
     # Same retention for the MinIO copies, judged by the run name's date. Only
@@ -1255,18 +1522,39 @@ elif [ "$((local_failures - DATASETS_INVALID))" -eq 0 ]; then
         cutoff=$(date -d '30 days ago' +%Y%m%d)
         minio_removed=0
         if minio_runs=$(docker exec "$MINIO_CONTAINER" mc ls local/backups/ 2>/dev/null); then
+            all_runs=()
+            old_runs=()
             while read -r r; do
                 r=${r%/}
                 # shellcheck disable=SC2053  # RUN_DIR_GLOB is a glob on purpose
                 [[ "$r" == $RUN_DIR_GLOB ]] || continue
                 [ "$r" != "$DATE" ] || continue
-                [ "${r%%-*}" -lt "$cutoff" ] || continue
-                if docker exec "$MINIO_CONTAINER" mc rm --recursive --force "local/backups/$r/" >/dev/null; then
+                all_runs+=("$r")
+                if [ "${r%%-*}" -lt "$cutoff" ]; then old_runs+=("$r"); fi
+            done < <(printf '%s\n' "$minio_runs" | awk 'NF {print $NF}' | sort -r)
+
+            # As above. A copy whose upload failed (minio-sync) is not a full one here.
+            UNREAD=""
+            if [ "${#old_runs[@]}" -gt 0 ]; then
+                find_full_runs minio "datasets datasets-minio-sync" "${all_runs[@]}"
+            fi
+            minio_kept=0
+            if [ -n "$UNREAD" ]; then
+                log_warn "Old MinIO backups are kept: could not read local/backups/$UNREAD"
+                old_runs=()
+            fi
+            for r in "${old_runs[@]}"; do
+                if [ -n "${KEEP[$r]:-}" ]; then
+                    minio_kept=$((minio_kept + 1))
+                elif docker exec "$MINIO_CONTAINER" mc rm --recursive --force "local/backups/$r/" >/dev/null; then
                     minio_removed=$((minio_removed + 1))
                 else
                     log_warn "Could not remove old MinIO backup: $r"
                 fi
-            done < <(printf '%s\n' "$minio_runs" | awk 'NF {print $NF}')
+            done
+            if [ "$minio_kept" -gt 0 ]; then
+                log_step "  → Kept $minio_kept older MinIO backup(s): among the newest $KEEP_FULL_RUNS full ones"
+            fi
             log_step "  → Removed $minio_removed old MinIO backup(s)"
         else
             log_warn "Could not list local/backups in MinIO (skipping MinIO cleanup)"
@@ -1336,7 +1624,7 @@ echo "Skipped:    ${#SKIPPED[@]}"
 if [ -n "$DATASETS_STATUS" ]; then echo "Datasets:   $DATASETS_STATUS"; fi
 echo "Manifest:   $manifest"
 echo ""
-echo "Scheduled nightly at 03:30 by ai-workstation-backup.timer (scripts/install-backup-timer.sh)."
+echo "Nightly runs: ai-workstation-backup.timer (scripts/install-backup-timer.sh; its time: systemctl list-timers ai-workstation-backup.timer)."
 echo "Without systemd, cron equivalent:"
 echo "  30 3 * * * $SCRIPT_DIR/backup.sh >> /var/log/ai-backup.log 2>&1"
 

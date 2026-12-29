@@ -331,6 +331,9 @@ Its certificates and local CA are in `/data/caddy`, archived as `caddy`. Jupyter
 (`true`/`false`; any other value marks the run FAILED) and `all` also writes `datasets.tar.gz`;
 `bash scripts/backup.sh datasets` archives it alone whatever the setting. `volumes`, `configs` and
 `models` never include it.
+No mode archives `/data/documents`, `/data/outputs` (generated images), `/data/audio`,
+`/data/unsloth`, `/data/openhands/workspace` or `/data/openhands/overseer`: `all` and `volumes`
+list each one that holds files as `SKIPPED`. Copy them yourself if you need them.
 
 Every run is also copied to the MinIO bucket `local/backups`. If the `mc` alias in the container is
 gone (recreating MinIO drops it), the backup saves it again from the container's own keys. Where the
@@ -354,8 +357,9 @@ pruned: only a failure to back up one of the other sources stops that. So if the
 in its directory, which is not a usable archive. In mode `datasets`, where they are the whole run,
 a failure prunes nothing.
 
-The archive is a full gzip copy with nothing excluded, pruned after 30 days like every run and
-copied to MinIO like the other archives, so plan for up to 30 copies under `/data/backups` plus as
+The archive is a full gzip copy with nothing excluded, pruned after 30 days like every run (the newest 7 full backups stay) and
+copied to MinIO like the other archives, so plan for up to 30 copies (after a long pause
+up to 7 older ones as well) under `/data/backups` plus as
 many in MinIO; `BACKUP_MIN_FREE_GB` (default 20) is only checked before the run starts and does not
 estimate the dataset size. Its restore command is in the run's `MANIFEST.txt`.
 `/data/configs` is no longer read:
@@ -372,9 +376,20 @@ ticket or a chat. Restore `docker-env` to `docker/.env` with mode 600. MinIO cop
 `local/backups/` are pruned with the same 30-day retention as local runs, by a run whose own copy
 is complete.
 
+The newest 7 full backups are never pruned, however old they are, here and in MinIO. So the first
+good run after a long pause, or after a wrong clock, does not remove every older backup. A full
+backup is a run in mode `all` in which nothing failed or was cut off but the datasets or, for the
+local run, its MinIO copy. Runs in the other modes are pruned by age alone, and a run dated in the
+future (made while the clock was wrong) is kept but does not count as one of the 7. When an older run cannot be
+read, nothing is pruned in that place, and the log says so.
+
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
 manual: follow the steps in the run's `MANIFEST.txt`, stopping the affected services first.
+
+A run kept only on this machine is lost with it: the MinIO copy is on the same machine. Copy runs
+off the host yourself. If the machine is gone, follow
+[Restore onto a new machine](docs/runbooks/restore-new-machine.md).
 
 Delete (Settings → Backups) removes the local run, not its MinIO copy. It is refused, with the
 reason, while the run may still be in use, also when the nightly timer started it: as long as

@@ -95,8 +95,8 @@ def test_public_key_is_x25519_of_the_stored_key(api, private, public):
 
 
 @pytest.mark.parametrize("stored", [
-    "", "not base64 at all!", _b64(b"k" * 31), _b64(b"k" * 33), "é" * 44,
-], ids=["empty", "junk", "31 bytes", "33 bytes", "not ascii"])
+    "not base64 at all!", _b64(b"k" * 31), _b64(b"k" * 33), "é" * 44,
+], ids=["junk", "31 bytes", "33 bytes", "not ascii"])
 def test_a_stored_key_that_is_no_key_fails_without_showing_it(api, caplog, stored):
     _without_wg(api)
     api.env_file.write_text(ENV_SAMPLE)
@@ -109,8 +109,7 @@ def test_a_stored_key_that_is_no_key_fails_without_showing_it(api, caplog, store
     assert api.env_file.read_text() == ENV_SAMPLE
     assert key.read_text() == stored                    # never replaced
     assert str(key) in caplog.text
-    if stored:
-        assert stored not in caplog.text + r.text
+    assert stored not in caplog.text + r.text
 
 
 def test_an_unstorable_new_key_fails_without_writing_env(api):

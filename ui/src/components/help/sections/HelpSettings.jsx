@@ -17,6 +17,7 @@ export function HelpSettings() {
           <ul>
             <li><strong>Rotate</strong> — writes a new value and recreates the running services that use it. Some secrets cannot be rotated here.</li>
             <li><strong>Rotate All Secrets</strong> — rotates every secret that can be, after you type a confirmation</li>
+            <li>Both are refused as "Busy", with nothing changed, during a loadout switch or stop (the message calls both a profile switch), another rotation, an image or config update, a rollback, a restart from Operations or Tools, or a start, stop or automatic restart of a GPU service. The message says which: wait until it has finished, then try again.</li>
             <li><strong>Last Rotated</strong> — rotations made on this page or through the API. "Not recorded" does not mean never rotated.</li>
           </ul>
           <div className="help-warn">
@@ -70,14 +71,14 @@ export function HelpSettings() {
 
       <Panel title="Backups">
         <div className="help-body">
-          <p>Backups are made by <span className="help-code">scripts/backup.sh</span>: named volumes, service data, database dumps and configs, but not model weights. Datasets (<span className="help-code">/data/datasets</span>) are included only with <span className="help-code">BACKUP_INCLUDE_DATASETS=true</span> in <span className="help-code">docker/.env</span>; otherwise each run lists them as skipped. On the host, a systemd timer runs it nightly once <span className="help-code">scripts/install-backup-timer.sh</span> has installed it. This page shows:</p>
+          <p>Backups are made by <span className="help-code">scripts/backup.sh</span>: named volumes, service data, database dumps and configs, but not model weights. Datasets (<span className="help-code">/data/datasets</span>) are included only with <span className="help-code">BACKUP_INCLUDE_DATASETS=true</span> in <span className="help-code">docker/.env</span>; otherwise each run lists them as skipped. Documents, generated images and audio, and the Unsloth and OpenHands work folders are never included; a run lists those that hold files as skipped. On the host, a systemd timer runs it nightly once <span className="help-code">scripts/install-backup-timer.sh</span> has installed it. This page shows:</p>
           <ul>
             <li><strong>Warnings</strong> — at the top of the section: the last finished run failed, no run has succeeded for more than 26 hours, or there is no finished run that can be read (no data is not a pass)</li>
-            <li><strong>Last backup, schedule and destination</strong> — the schedule and timer state are shown where they can be read. They are not editable here: on the host, re-run <span className="help-code">scripts/install-backup-timer.sh</span> with <span className="help-code">BACKUP_ONCALENDAR</span> set, and with <span className="help-code">BACKUP_MODE</span> too if the timer was installed with it</li>
+            <li><strong>Last backup, schedule and destination</strong> — the schedule and timer state are shown where they can be read. They are not editable here: on the host, re-run <span className="help-code">scripts/install-backup-timer.sh</span> with <span className="help-code">BACKUP_ONCALENDAR</span> set. A setting you leave out stays as installed</li>
             <li><strong>Run Backup Now</strong> — starts a full backup (not offered in appliance mode). It carries on if you leave the page</li>
             <li><strong>History</strong> — the last 10 runs with size, status and anything skipped; <strong>Show more</strong> lists older ones. A run can be deleted, and a failed one retried</li>
           </ul>
-          <p>There is no restore button: each run&apos;s <span className="help-code">MANIFEST.txt</span> has the manual restore steps. Retention is not a setting: a run that succeeds removes runs older than 30 days.</p>
+          <p>There is no restore button: each run&apos;s <span className="help-code">MANIFEST.txt</span> has the manual restore steps. Retention is not a setting: a run that succeeds removes runs older than 30 days, but always keeps the newest 7 full backups.</p>
           <div className="help-tip">
             <strong>Best practice:</strong> Run a backup before a major change (loadout switch, system update, new user setup), and check that it succeeded.
           </div>

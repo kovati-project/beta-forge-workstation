@@ -53,6 +53,7 @@ export function OperationsPanel() {
   const [health, setHealth] = useState(null);
   const [healthReason, setHealthReason] = useState(null);
   const [services, setServices] = useState([]);
+  const [unreadFiles, setUnreadFiles] = useState([]); // compose files whose services are not in the list
   const [servicesReason, setServicesReason] = useState(null);
   const [diagnostics, setDiagnostics] = useState(null);
   const [diagnosticsReason, setDiagnosticsReason] = useState(null);
@@ -115,6 +116,7 @@ export function OperationsPanel() {
     setHealth(he.value ?? null);
     setHealthReason(he.reason ?? null);
     setServices(sv.value?.services || []);
+    setUnreadFiles(sv.value?.unreadable_compose_files || []);
     setServicesReason(reasonOf(sv));
     setDiagnostics(di.value ?? null);
     setDiagnosticsReason(di.reason ?? null);
@@ -217,6 +219,7 @@ export function OperationsPanel() {
       const serviceData = await operationsAPI.getServices();
       if (!mounted.current) return;
       setServices(serviceData.services || []);
+      setUnreadFiles(serviceData.unreadable_compose_files || []);
       setServicesReason(serviceData.available === false ? serviceData.reason : null);
       if (serviceData.available === false) failed.deliver('services');
     } catch {
@@ -331,9 +334,15 @@ export function OperationsPanel() {
   const renderServices = () => (
     <div className="ops-section">
       <h2>Services Status</h2>
+      {!servicesReason && unreadFiles.length > 0 && (
+        <p>⚠ The services of these compose files are missing here, because the files could not be
+          read: {unreadFiles.join(', ')}. The loadout-manager log says why.</p>
+      )}
 
       {servicesReason ? (
         <Unavailable key={failed.key('services')} role={failed.role('services')} what="service status" reason={servicesReason} />
+      ) : services.length === 0 ? (
+        unreadFiles.length === 0 && <p className="empty">No services found.</p>
       ) : (
         <div className="services-grid">
           {services.map((svc) => {
@@ -401,7 +410,8 @@ export function OperationsPanel() {
     <div className="ops-section">
       <h2>Operations Runbook</h2>
       {runbookReason && <Unavailable key={failed.key('runbook')} role={failed.role('runbook')} what="runbook" reason={runbookReason} />}
-      
+      {!runbookReason && runbook.length === 0 && <p className="empty">The runbook has no sections.</p>}
+
       <div className="runbook-sections">
         {runbook.map((section, idx) => (
           <div key={idx} className="runbook-section">

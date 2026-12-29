@@ -1,5 +1,6 @@
 import { useSystemMetrics } from '../hooks/useSystemMetrics';
 import { LiveStatus } from './LiveStatus';
+import { retryNote } from '../utils/apiErrors';
 import './SystemMetrics.css';
 
 function MetricCard({ value, label, color = '--text' }) {
@@ -19,7 +20,7 @@ export function SystemMetrics() {
   // One tree for every state, so the status region is there before its text.
   const frame = (content) => (
     <div className="system-metrics">
-      <LiveStatus className="error-state">{error && '⚠ API unreachable — retrying…'}</LiveStatus>
+      <LiveStatus className="error-state">{error && retryNote(error)}</LiveStatus>
       {content}
     </div>
   );

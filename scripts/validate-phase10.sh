@@ -1,7 +1,7 @@
 #!/bin/bash
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 10 validation: Verify monitoring stack deployment
-# Checks: Prometheus, Grafana, exporters, targets, alerts
+# Checks: Prometheus, Alertmanager, Grafana, exporters, targets, alerts
 
 set -euo pipefail
 
@@ -9,8 +9,8 @@ usage() {
     cat <<'USAGE'
 Usage: bash scripts/validate-phase10.sh [-h|--help]
 
-Checks Phase 10, monitoring: Prometheus, Grafana and the exporters, the
-monitoring compose file and configs, the Prometheus targets and alert rules.
+Checks Phase 10, monitoring: Prometheus, Alertmanager, Grafana and the exporters,
+the monitoring compose file and configs, the Prometheus targets and alert rules.
 Changes nothing. Run it from the repository root.
 Exit status: 1 if a check failed.
 
@@ -78,28 +78,35 @@ else
     check_fail "Prometheus /metrics endpoint not responding"
 fi
 
-# 3. Grafana responding
+# 3. Alertmanager responding
+if curl -sf --max-time 10 http://localhost:9093/-/healthy > /dev/null 2>&1; then
+    check_pass "Alertmanager health check passing on :9093"
+else
+    check_fail "Alertmanager not responding on :9093: no alert is delivered (check: docker logs alertmanager)"
+fi
+
+# 4. Grafana responding
 if curl -sf --max-time 10 http://localhost:3001/api/health > /dev/null 2>&1; then
     check_pass "Grafana API responding on :3001"
 else
     check_fail "Grafana not responding on :3001"
 fi
 
-# 4. DCGM exporter responding
+# 5. DCGM exporter responding
 if curl -sf --max-time 10 http://localhost:9400/metrics > /dev/null 2>&1; then
     check_pass "DCGM Exporter metrics on :9400"
 else
     check_fail "DCGM Exporter not responding on :9400"
 fi
 
-# 5. Node exporter responding
+# 6. Node exporter responding
 if curl -sf --max-time 10 http://localhost:9100/metrics > /dev/null 2>&1; then
     check_pass "Node Exporter metrics on :9100"
 else
     check_fail "Node Exporter not responding on :9100"
 fi
 
-# 6. cAdvisor responding (slow to start: waited for, like the deploy scripts do)
+# 7. cAdvisor responding (slow to start: waited for, like the deploy scripts do)
 CADVISOR_UP=0
 if wait_for_url http://localhost:8989/api/v1.3/machine "$MONITORING_TIMEOUT" 5; then
     CADVISOR_UP=1
@@ -108,15 +115,15 @@ else
     check_warn "cAdvisor not responding on :8989 after ${MONITORING_TIMEOUT}s (check: docker logs cadvisor)"
 fi
 
-# 7. Docker compose file valid
+# 8. Docker compose file valid
 if docker compose -f docker/compose.monitoring.yml config > /dev/null 2>&1; then
     check_pass "docker/compose.monitoring.yml is valid"
 else
     check_fail "docker/compose.monitoring.yml syntax error"
 fi
 
-# 8. All services defined in compose
-for service in prometheus grafana dcgm-exporter node-exporter cadvisor; do
+# 9. All services defined in compose
+for service in prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor; do
     # not `| grep -q`: under pipefail that fails when grep stops reading early
     if output_has "^$service\$" docker compose -f docker/compose.monitoring.yml config --services 2>/dev/null; then
         check_pass "Service defined: $service"
@@ -125,7 +132,7 @@ for service in prometheus grafana dcgm-exporter node-exporter cadvisor; do
     fi
 done
 
-# 9. Config files exist
+# 10. Config files exist
 for file in configs/prometheus/prometheus.yml configs/prometheus/alerts.yml configs/grafana/provisioning/datasources/prometheus.yml; do
     if [ -f "$file" ]; then
         check_pass "File exists: $file"
@@ -134,7 +141,7 @@ for file in configs/prometheus/prometheus.yml configs/prometheus/alerts.yml conf
     fi
 done
 
-# 10. Prometheus config and alert rules valid: promtool of the running container,
+# 11. Prometheus config and alert rules valid: promtool of the running container,
 # which mounts configs/prometheus (as update.sh)
 if ! container_running prometheus; then
     check_warn "Prometheus configuration not checked: the prometheus container is not running"

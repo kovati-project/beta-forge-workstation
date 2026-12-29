@@ -26,13 +26,15 @@ export const initialState = {
   serverServices: null,      // the last GET /api/services answer, before pendingServices is laid over it
   pendingServices: {},       // { [name]: 'starting' | 'stopping' } — a start/stop this UI has in flight
   statusError: null,         // string | null — why the last GET /status failed (cleared by the next good poll)
+  statusShown: null,         // string | null — what the sidebar says for that failure (utils/apiErrors.js failureText)
   envWritePending: null,     // {message, copies, command} | null — /status: an unfinished docker/.env write
+  stateNotRead: null,        // string | null — /status: why the saved state is not (all) shown
   stateNotSaved: null,       // string | null — /status: why the running loadout could not be saved
   alertCount: 0,             // int — drives Monitor badge
   alerts: null,              // { active: [...], available } — firing alerts from /api/alerts; null until the first poll
   systemMode: 'workstation', // 'workstation' | 'appliance'
   activity: null,            // the last good GET /api/activity answer; null until the first
-  activityFailed: false,     // whether the latest GET /api/activity failed
+  activityFailed: false,     // false, or why the latest GET /api/activity failed (the text the feed shows)
 };
 
 // How long an activation this UI just started counts as "switching" before
@@ -70,6 +72,7 @@ export function appReducer(state, action) {
       const lastError = pick('last_error', 'lastError');
       const lastErrorAt = pick('last_error_at', 'lastErrorAt');
       const envWritePending = pick('env_write_pending', 'envWritePending');
+      const stateNotRead = pick('state_not_read', 'stateNotRead');
       const stateNotSaved = pick('state_not_saved', 'stateNotSaved');
       const phase = p.phase;
       const serverSwitching = p.switching !== undefined ? Boolean(p.switching) : state.switching;
@@ -90,6 +93,7 @@ export function appReducer(state, action) {
       return keepUnchanged(state, {
         ...state,
         statusError: null,
+        statusShown: null,
         activeProfile: activeProfile !== undefined ? activeProfile : state.activeProfile,
         switching,
         phase: phase !== undefined ? phase : state.phase,
@@ -100,6 +104,7 @@ export function appReducer(state, action) {
         // A failure the first answer carries was there when the app was opened.
         shownErrorAt: state.shownErrorAt !== undefined ? state.shownErrorAt : lastErrorAt ?? null,
         envWritePending: envWritePending !== undefined ? envWritePending : state.envWritePending,
+        stateNotRead: stateNotRead !== undefined ? stateNotRead : state.stateNotRead,
         stateNotSaved: stateNotSaved !== undefined ? stateNotSaved : state.stateNotSaved,
         gpus: Array.isArray(p.gpus) ? p.gpus : state.gpus,
         // Only ever grows: a GPU that drops out of `gpus` is then shown as missing.
@@ -170,7 +175,9 @@ export function appReducer(state, action) {
       return state.servicesError === action.payload ? state : { ...state, servicesError: action.payload };
     }
     case 'SET_STATUS_ERROR': {
-      return state.statusError === action.payload ? state : { ...state, statusError: action.payload };
+      const shown = action.shown ?? null;
+      if (state.statusError === action.payload && state.statusShown === shown) return state;
+      return { ...state, statusError: action.payload, statusShown: shown };
     }
     case 'SET_ALERT_COUNT': {
       if (state.alertCount === action.payload) return state;
@@ -193,7 +200,7 @@ export function appReducer(state, action) {
       });
     }
     case 'ACTIVITY_FAILED': {
-      return keepUnchanged(state, { ...state, activityFailed: true });
+      return keepUnchanged(state, { ...state, activityFailed: action.payload || true });
     }
     case 'SET_SYSTEM_MODE': {
       // Dispatched on every /status poll: keep the same state when nothing changed.

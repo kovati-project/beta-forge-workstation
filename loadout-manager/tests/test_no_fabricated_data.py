@@ -1162,6 +1162,40 @@ def test_auth_logs_unavailable_when_authentik_errors(ak):
     assert r.status_code == 503 and "403" in r.json()["detail"]["message"]
 
 
+@pytest.mark.parametrize("path", ["/api/admin/oauth2-apps", "/api/admin/auth-logs"])
+def test_these_views_are_503_when_authentik_is_unreachable(ak, monkeypatch, path):
+    async def refused(self, request):
+        raise httpx.ConnectError("refused", request=request)
+    monkeypatch.setattr(httpx.MockTransport, "handle_async_request", refused)
+    r = ak.client.get(path)
+    assert r.status_code == 503, r.text
+
+
+def test_auth_logs_take_events_with_parts_missing(ak):
+    """A failed login has no user object, only the name that was tried."""
+    ak.fake.events = [
+        {"action": "login_failed", "created": "2026-11-28T10:00:00Z", "user": None,
+         "context": {"username": "mallory"}},
+        {"action": "login", "created": None, "user": {"username": "alice"}, "context": None,
+         "app": "authentik.events"},
+    ]
+    r = ak.client.get("/api/admin/auth-logs")
+    assert r.status_code == 200, r.text
+    assert [(l["user"], l["application"]) for l in r.json()["logs"]] == [
+        ("mallory", None), ("alice", "authentik.events")]
+
+
+def test_oauth2_redirect_uris_are_only_the_uris(ak):
+    ak.fake.providers = [
+        {"name": "a", "client_id": "a", "redirect_uris": None},
+        {"name": "b", "client_id": "b", "redirect_uris": "http://lab/cb\n\n  \n"},
+        {"name": "c", "client_id": "c", "redirect_uris": [None, {"url": "http://lab/c"}]},
+    ]
+    body = ak.client.get("/api/admin/oauth2-apps").json()
+    assert [a["redirect_uris"] for a in body["applications"]] == [
+        [], ["http://lab/cb"], ["http://lab/c"]]
+
+
 # ── access control covers the data that is now real ──────────────────────────
 
 def test_real_user_and_log_reads_need_credentials_when_enforcement_is_on():

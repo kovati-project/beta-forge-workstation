@@ -353,8 +353,8 @@ run . validate-phase09.sh
 expect "phase 09" fail '✗ MinIO API not responding' '✗ Qdrant REST API not responding' \
     '⊘ Langfuse not responding' 'Phase 09 has '
 run . validate-phase10.sh PHASE10_TIMEOUT=1
-expect "phase 10" fail '✗ Prometheus not responding' '✗ Node Exporter not responding' \
-    '✗ Prometheus targets could not be read' '⊘ No alert rules loaded' 'Phase 10 has '
+expect "phase 10" fail '✗ Prometheus not responding' '✗ Alertmanager not responding' \
+    '✗ Node Exporter not responding' '✗ Prometheus targets could not be read' '⊘ No alert rules loaded' 'Phase 10 has '
 run . validate-phase11.sh STUB_PS="openhands"
 expect "phase 11" fail '✗ vllm-4gpu not serving' '✗ vllm-embed not serving' '✗ OpenHands not responding' \
     '⊘ FIM completion test failed' '⊘ Could not query vLLM models on :8003' 'Phase 11 has '
@@ -392,7 +392,7 @@ run ':(9000|9001|6333|3002)' deploy-phase09.sh PHASE09_TIMEOUT=1
 expect "phase 09: stores hung" fail '✗ MinIO not responding' '✗ Qdrant not responding' 'Some services failed to start'
 run . deploy-phase10.sh PHASE10_TIMEOUT=1
 expect "phase 10" fail 'WARNING: Loadout Manager not answering' '✗ Prometheus not responding' \
-    '✗ Node Exporter not responding' '✗ Grafana not healthy'
+    '✗ Alertmanager not healthy' '✗ Node Exporter not responding' '✗ Grafana not healthy'
 run . deploy-phase11.sh
 expect "phase 11: everything hung" 0 'WARNING: Loadout Manager not running' 'WARNING: vllm-4gpu is not serving' \
     'WARNING: OpenHands still initializing' "could not read OpenHands' saved settings" 'Setup Complete'

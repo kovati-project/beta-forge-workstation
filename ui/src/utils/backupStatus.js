@@ -47,6 +47,21 @@ export function backupState(backup) {
   };
 }
 
+// Shown for a run the API flags `future_dated` when it gives no `future_note` (FUTURE_NOTE
+// in loadout-manager/api/backup.py says the same).
+export const FUTURE_NOTE = 'This run is dated in the future (the clock was ahead when it was written), '
+  + 'so it is not counted as the last backup or for the overdue check.';
+
+// The newest run that counts, of a history list (newest first): the first one not
+// flagged `future_dated`, as GET /api/backup/config's `last_backup`; null if none.
+export function newestCountedRun(runs) {
+  return (Array.isArray(runs) ? runs : []).find((r) => r && !r.future_dated) ?? null;
+}
+
+// How many runs the result of "Run Backup" is looked for among first (runs dated in
+// the future, which newestCountedRun passes over, are few).
+export const RESULT_RUNS = 10;
+
 const HOUR = 3600;
 
 const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
@@ -63,7 +78,10 @@ function duration(seconds, limit = Infinity) {
 // What is wrong with the backups, from GET /api/backup/config's `health` (the verdict the
 // Prometheus alerts and healthcheck.sh also go by). [] when all is well, or when the API
 // does not report it. Each item: { key, title, text }.
-export function backupProblems(health) {
+// `runsError` is the answer's `runs_error`: the backup folder could not be listed. It is
+// said in place of "No backup data", which is only what follows from it.
+export function backupProblems(health, runsError = null) {
+  if (runsError) return [{ key: 'runs_error', title: 'Backups cannot be listed', text: runsError }];
   if (!health) return [];
   if (!health.data_available) {
     return [{

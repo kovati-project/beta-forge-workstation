@@ -139,6 +139,108 @@ def test_config_reports_the_real_schedule_and_last_run(api):
     assert cfg["last_backup"]["status"] == "success"
 
 
+# ── the backup folder cannot be listed ──────────────────────────────────────
+
+def _timer_active(api, monkeypatch):
+    async def active():
+        return {"timer": "active", "timer_enabled": "enabled", "schedule": "*-*-* 06:00:00",
+                "schedule_source": "systemd"}
+    monkeypatch.setattr(api.backup, "_timer_state", active)
+
+
+def test_config_without_a_listing_problem_has_no_runs_error(api, monkeypatch):
+    _timer_active(api, monkeypatch)
+    _make_run(api, "20261002-020000")
+    cfg = api.client.get("/api/backup/config").json()
+    assert cfg["runs_error"] is None
+    assert cfg["timer"] == "active" and cfg["last_backup"]["status"] == "success"
+    assert cfg["health"]["data_available"] is True
+
+
+def test_config_when_the_backup_folder_is_missing(api, monkeypatch, caplog):
+    _timer_active(api, monkeypatch)
+    shutil.rmtree(api.backups)
+    with caplog.at_level(logging.WARNING, logger="api.backup"):
+        r = api.client.get("/api/backup/config")
+    assert r.status_code == 200
+    cfg = r.json()
+    assert cfg["runs_error"] == api.backup.RUNS_MISSING
+    assert cfg["timer"] == "active" and cfg["schedule"] == "*-*-* 06:00:00"
+    assert cfg["last_backup"] is None and cfg["health"]["data_available"] is False
+    assert str(api.backups) in caplog.text      # the path goes to the log only
+
+
+@pytest.mark.parametrize("error", [
+    PermissionError(13, "Permission denied"),
+    OSError(5, "Input/output error"),
+])
+def test_config_when_the_backup_folder_cannot_be_listed(api, monkeypatch, caplog, error):
+    _timer_active(api, monkeypatch)
+    _make_run(api, "20261002-020000")
+    iterdir = type(api.backups).iterdir
+
+    def fails(path):
+        if path == api.backup.BACKUP_ROOT:
+            raise type(error)(error.errno, error.strerror, str(path))
+        return iterdir(path)
+
+    monkeypatch.setattr(type(api.backups), "iterdir", fails)
+    with caplog.at_level(logging.WARNING, logger="api.backup"):
+        r = api.client.get("/api/backup/config")
+    assert r.status_code == 200
+    cfg = r.json()
+    assert cfg["runs_error"] == api.backup.RUNS_UNREADABLE
+    assert cfg["timer"] == "active" and cfg["timer_enabled"] == "enabled"
+    assert cfg["schedule_editable"] is False and cfg["last_backup"] is None
+    assert cfg["health"]["data_available"] is False
+    # no host path and no exception text in the message; both are in the log
+    assert str(api.backups) not in cfg["runs_error"]
+    assert error.strerror not in cfg["runs_error"]
+    assert error.strerror in caplog.text and str(api.backups) in caplog.text
+
+
+def test_history_lists_the_runs_when_the_folder_can_be_listed(api):
+    _make_run(api, "20261002-020000")
+    r = api.client.get("/api/backup/history")
+    assert r.status_code == 200
+    assert [b["id"] for b in r.json()["backups"]] == ["20261002-020000"]
+
+
+def test_history_when_the_backup_folder_is_missing(api, caplog):
+    shutil.rmtree(api.backups)
+    with caplog.at_level(logging.WARNING, logger="api.backup"):
+        r = api.client.get("/api/backup/history")
+    # not an empty list, which the UI would show as "No backups yet"
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": api.backup.RUNS_MISSING}}
+    assert str(api.backups) in caplog.text      # the path goes to the log only
+
+
+@pytest.mark.parametrize("error", [
+    PermissionError(13, "Permission denied"),
+    OSError(5, "Input/output error"),
+])
+def test_history_when_the_backup_folder_cannot_be_listed(api, monkeypatch, caplog, error):
+    _make_run(api, "20261002-020000")
+    iterdir = type(api.backups).iterdir
+
+    def fails(path):
+        if path == api.backup.BACKUP_ROOT:
+            raise type(error)(error.errno, error.strerror, str(path))
+        return iterdir(path)
+
+    monkeypatch.setattr(type(api.backups), "iterdir", fails)
+    with caplog.at_level(logging.WARNING, logger="api.backup"):
+        r = api.client.get("/api/backup/history", params={"n": 10})
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": api.backup.RUNS_UNREADABLE}}
+    # the same message as GET /api/backup/config's runs_error, with no path or
+    # exception text; both are in the log
+    assert api.client.get("/api/backup/config").json()["runs_error"] == api.backup.RUNS_UNREADABLE
+    assert str(api.backups) not in r.text and error.strerror not in r.text
+    assert error.strerror in caplog.text and str(api.backups) in caplog.text
+
+
 def test_schedule_cannot_be_changed_from_the_api(api):
     r = api.client.patch("/api/backup/config", params={"schedule": "0 3 * * *"})
     assert r.status_code == 501 and "install-backup-timer.sh" in r.json()["detail"]["message"]
@@ -167,6 +269,19 @@ def test_run_streams_script_output_without_colour_codes(api):
                 lines=["\x1b[0;32m[02:00:01]\x1b[0m Backing up: open-webui..."])
     lines = _sse(api.client.post("/api/backup/run"))
     assert "[02:00:01] Backing up: open-webui..." in lines
+
+
+def test_run_goes_on_past_an_over_long_line(api):
+    """A line over the 64 KiB asyncio reads as one is cut and marked, and the run
+    goes on to its end (a real shell in test_long_output_line.py)."""
+    api.exec.on(lambda a: "backup.sh" in " ".join(a), lines=[
+        "before", "x" * (api.secrets.LINE_BYTES + 1), "after"])
+    lines = _sse(api.client.post("/api/backup/run"))
+    assert api.secrets.CUT_MARK + "x" * api.secrets.LOG_CHARS in lines
+    assert lines.index("before") < lines.index("after")
+    assert lines[-1] == "✓ Backup complete"
+    job = api.client.get("/api/backup/job").json()["job"]
+    assert job["status"] == "success" and job["rc"] == 0
 
 
 def test_failed_run_is_reported(api):
@@ -204,8 +319,10 @@ class _GatedProc:
         self.gate, self._rc, self.returncode = gate, rc, None
         self.stdout = self
 
-    def __aiter__(self):
-        return self._iter()
+        self._chunks = self._iter()
+
+    async def read(self, n):
+        return await anext(self._chunks, b"")
 
     async def _iter(self):
         yield b"Backing up: open-webui...\n"
@@ -541,3 +658,27 @@ def test_deployed_container_can_read_the_backup_root():
     mounts = {(v["source"], v["target"]) if isinstance(v, dict) else tuple(v.split(":")[:2])
               for v in vols}
     assert ("/data/backups", "/data/backups") in mounts
+
+
+def test_delete_when_the_backup_folder_cannot_be_read(api, monkeypatch, caplog):
+    run = _make_run(api, "20261001-020000")
+    is_dir = type(api.backups).is_dir
+
+    def fails(path):
+        if path == run:
+            raise PermissionError(13, "Permission denied", str(path))
+        return is_dir(path)
+
+    monkeypatch.setattr(type(api.backups), "is_dir", fails)
+    with caplog.at_level(logging.WARNING, logger="api.backup"):
+        r = api.client.delete("/api/backup/20261001-020000")
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": api.backup.DELETE_UNREADABLE}}
+    assert str(run) in caplog.text and api.exec.calls == []
+
+
+def test_delete_when_the_backup_folder_is_missing(api):
+    shutil.rmtree(api.backups)
+    r = api.client.delete("/api/backup/20261001-020000")
+    assert r.status_code == 503     # not "not found": nothing can be told
+    assert r.json() == {"detail": {"message": api.backup.DELETE_MISSING}}

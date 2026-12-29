@@ -10,6 +10,8 @@ Usage:
 Needs requests and qdrant-client, plus pypdf for PDF files (see INSTALL_HINT).
 Point IDs come from the file's path and the chunk number, so a re-run replaces a
 file's chunks instead of adding copies of them.
+Of HTML only the visible text is taken, and base64 data: URIs are cut out of
+Markdown. A chunk too long for the model is cut into overlapping pieces.
 
 Exit: 0 ok, 1 a service or package is missing, a file was not ingested, or none of
       the directories exists, 2 usage
@@ -17,10 +19,15 @@ Without FILEs, empty directories and files without text are ok, and so is a miss
 directory while another one exists.
 """
 import argparse
+import bisect
+import itertools
 import os
+import re
 import sys
 import hashlib
+import unicodedata
 import uuid
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import List, Tuple
 
@@ -48,6 +55,15 @@ QDRANT_URL = "http://localhost:6333"
 EMBED_MODEL = "nomic-embed-text"
 CHUNK_SIZE = 512
 CHUNK_OVERLAP = 64
+# Words can be any length (minified code, base64, Chinese), and vllm-embed answers
+# HTTP 400 to more than --max-model-len 8192 tokens. Its BERT tokenizer makes at
+# most one token per character of the NFD form, plus 2 of its own, so this many
+# always fit. NFD, because it splits a Korean syllable into up to three.
+MAX_CHUNK_CHARS = 8000
+# The same share of a piece as CHUNK_OVERLAP is of a chunk.
+CHAR_OVERLAP = MAX_CHUNK_CHARS * CHUNK_OVERLAP // CHUNK_SIZE
+# A pasted image: no text, only chunk after chunk of noise.
+DATA_URI = re.compile(r"(data:[-\w.+/;=]*;base64,)[A-Za-z0-9+/=]{256,}")
 # Ingested when no FILE is named: (directory, collection, extensions).
 # deploy-phase09.sh creates the directories.
 DIRECTORIES = [
@@ -55,6 +71,27 @@ DIRECTORIES = [
     ("/data/documents/code", "code", [".py", ".js", ".ts", ".go", ".md"]),
     ("/data/documents/security", "security", [".md", ".txt"]),
 ]
+
+class EmbedError(Exception):
+    """No embedding; refused: the server will not take the same request later either."""
+
+    def __init__(self, message: str, refused: bool = False):
+        super().__init__(message)
+        self.refused = refused
+
+def one_line(text) -> str:
+    """A message from outside as one printable line of limited length."""
+    line = "".join(c if c.isprintable() else " " for c in str(text))
+    line = " ".join(line.split())
+    return line if len(line) <= 300 else line[:297] + "..."
+
+def server_message(resp) -> str:
+    """What the embedding server said about an error."""
+    try:
+        body = resp.json()
+        return body.get("error", body)["message"]
+    except Exception:
+        return resp.text
 
 def get_embedding(text: str) -> List[float]:
     """Get embedding from vllm-embed."""
@@ -67,8 +104,14 @@ def get_embedding(text: str) -> List[float]:
         resp.raise_for_status()
         return resp.json()["data"][0]["embedding"]
     except Exception as e:
-        print(f"  ERROR getting embedding: {e}")
-        return None
+        answer = getattr(e, "response", None)
+        if answer is None:  # not reached, timed out, or an answer without a vector
+            raise EmbedError(one_line(e))
+        status = answer.status_code
+        raise EmbedError(
+            f"HTTP {status}: {one_line(server_message(answer))}",
+            refused=status in (400, 413, 422),  # this text; 401 or 404 is the setup, which can be fixed
+        )
 
 def chunk_text(text: str) -> List[str]:
     """Split text into overlapping chunks."""
@@ -77,16 +120,87 @@ def chunk_text(text: str) -> List[str]:
     for i in range(0, len(words), CHUNK_SIZE - CHUNK_OVERLAP):
         chunk = " ".join(words[i:i + CHUNK_SIZE])
         if chunk.strip():
-            chunks.append(chunk)
+            chunks.extend(cap_chunk(chunk))
     return chunks
+
+def cap_chunk(chunk: str) -> List[str]:
+    """Cut a chunk longer than MAX_CHUNK_CHARS into overlapping pieces, at spaces if it can."""
+    if len(unicodedata.normalize("NFD", chunk)) <= MAX_CHUNK_CHARS:
+        return [chunk]
+    # sizes[i]: length of chunk[:i] in NFD
+    sizes = [0, *itertools.accumulate(len(unicodedata.normalize("NFD", c)) for c in chunk)]
+    pieces = []
+    start = 0
+    while sizes[-1] - sizes[start] > MAX_CHUNK_CHARS:
+        end = bisect.bisect_right(sizes, sizes[start] + MAX_CHUNK_CHARS) - 1
+        # A space in the first half would make a short piece, or one that the overlap
+        # starts again from the same place: cut the long word instead.
+        half = bisect.bisect_left(sizes, sizes[start] + MAX_CHUNK_CHARS // 2)
+        space = chunk.rfind(" ", half, end + 1)
+        if space != -1:
+            end = space
+        pieces.append(chunk[start:end].strip())
+        start = bisect.bisect_left(sizes, sizes[end] - CHAR_OVERLAP)
+        space = chunk.find(" ", start - 1, end)  # begin the overlap with a whole word
+        if space != -1:
+            start = space + 1
+    pieces.append(chunk[start:].strip())
+    return pieces
+
+class VisibleText(HTMLParser):
+    """Collects the text of a page without tags, scripts, styles and templates."""
+
+    HIDDEN = {"script", "style", "template"}
+    # Their text does not run into the text next to them, unlike that of <b> or <a>.
+    BLOCKS = {
+        "address", "article", "aside", "blockquote", "body", "br", "caption", "dd",
+        "details", "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure",
+        "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr",
+        "li", "main", "nav", "ol", "option", "p", "pre", "section", "summary", "table",
+        "tbody", "td", "tfoot", "th", "thead", "title", "tr", "ul",
+    }
+
+    def __init__(self):
+        super().__init__()  # entities arrive decoded
+        self.parts = []
+        self.hidden = 0  # how many HIDDEN elements are open
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.HIDDEN:
+            self.hidden += 1
+        elif tag in self.BLOCKS:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.HIDDEN:
+            self.hidden = max(self.hidden - 1, 0)
+        elif tag in self.BLOCKS:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+def html_text(markup: str) -> str:
+    """The visible text of an HTML page."""
+    parser = VisibleText()
+    parser.feed(markup.lstrip("\ufeff"))
+    parser.close()
+    return "".join(parser.parts)
 
 class IngestError(Exception):
     """A file that could not be ingested (completely)."""
 
 def read_text(filepath: Path) -> str:
     """Text of a file; PDFs are extracted with pypdf (optional dependency)."""
-    if filepath.suffix.lower() != ".pdf":
-        return filepath.read_text(encoding="utf-8", errors="ignore")
+    suffix = filepath.suffix.lower()
+    if suffix != ".pdf":
+        text = filepath.read_text(encoding="utf-8", errors="ignore")
+        if suffix in (".html", ".htm", ".xhtml"):
+            return html_text(text)
+        if suffix in (".md", ".markdown"):
+            return DATA_URI.sub(r"\1", text)
+        return text
     try:
         from pypdf import PdfReader
     except ImportError:
@@ -130,10 +244,14 @@ def ingest_file(filepath: Path, collection: str) -> int:
 
     chunks = chunk_text(text)
     points = []
+    refused = 0
 
     for i, chunk in enumerate(chunks):
-        embedding = get_embedding(chunk)
-        if embedding is None:
+        try:
+            embedding = get_embedding(chunk)
+        except EmbedError as e:
+            print(f"  ERROR embedding {filepath}, chunk {i + 1} of {len(chunks)}: {e}")
+            refused += e.refused
             continue
 
         doc_hash = hashlib.md5(chunk.encode()).hexdigest()
@@ -158,9 +276,13 @@ def ingest_file(filepath: Path, collection: str) -> int:
         except Exception as e:
             raise IngestError(f"writing to Qdrant: {e}")
 
-    if len(points) < len(chunks):
+    missing = len(chunks) - len(points)
+    if missing:
+        advice = "run again"
+        if refused == missing:
+            advice = "the embedding server refused the others, so running again will not help"
         raise IngestError(
-            f"{filepath}: only {len(points)} of {len(chunks)} chunks embedded; run again"
+            f"{filepath}: only {len(points)} of {len(chunks)} chunks embedded; {advice}"
         )
 
     print(f"  ✓ {filepath.name}: {len(chunks)} chunks")

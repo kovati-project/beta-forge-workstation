@@ -985,7 +985,13 @@ check "generated unit: same lines as the template, filled in" bash -c 'diff <(gr
 check "healthcheck timer is enabled"                         grep -qx 'enable --now ai-workstation-healthcheck.timer' "$WORK/systemctl.log"
 check "healthcheck timer is enabled after daemon-reload"     bash -c 'grep -n . "$0" | grep -E ":(daemon-reload|enable --now ai-workstation-healthcheck.timer)$" | cut -d: -f2- | tr "\n" "," | grep -q "^daemon-reload,enable --now ai-workstation-healthcheck.timer,$"' "$WORK/systemctl.log"
 check "healthcheck service has no [Install] (the timer starts it)" bash -c '! grep -q "^\[Install\]" "$0"' "$WORK/systemd/ai-workstation-healthcheck.service"
-check "the backup time shown is the timer's (03:30, not 2 AM)" bash -c 'grep -q "Backup will run daily at .*03:30" "$0" && ! grep -q "2 AM" "$0"' "$WORK/out"
+check "the backup time shown is the installed timer's (not a fixed one)" bash -c 'grep -q "Backup will run daily at the installed time shown above" "$0" && ! grep -q "2 AM" "$0"' "$WORK/out"
+rm -f "$WORK/systemd"/*; : > "$WORK/systemctl.log"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$REPO/scripts/install-backup-timer.sh"
+run_in "$WORK/elsewhere" '' setup-systemd-service.sh SUDO_USER=opsuser
+check "the backup timer is refused: the setup fails"         bash -c '[ "$RC" != 0 ]'
+check "...and has written and enabled nothing"               bash -c '[ -z "$(ls -A "$0")" ] && [ ! -s "$1" ]' "$WORK/systemd" "$WORK/systemctl.log"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/install-backup-timer.sh"
 cp "$REPO/configs/systemd/ai-workstation.service.in" "$WORK/template.bak"
 printf 'Environment=X=@UNKNOWN@\n' >> "$REPO/configs/systemd/ai-workstation.service.in"
 run_in "$WORK/elsewhere" '' setup-systemd-service.sh SUDO_USER=opsuser
@@ -2173,9 +2179,17 @@ check "phase10: all answer: exits 0"                         rc_is 0
 check "phase10: all answer: complete"                        out_has 'Setup Complete'
 check "phase10: all answer: no list of failed services"      bash -c '! grep -q "Failed services" "$0"' "$WORK/out"
 check "phase10: all answer: no logs shown"                   log_lacks 'logs --tail'
-ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9100 3001" STUB_PS=
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN=9093 STUB_PS="prometheus alertmanager grafana node-exporter"
+check "phase10: Alertmanager does not answer: fails"         rc_nonzero
+check "phase10: ...says so"                                  out_has 'Alertmanager not healthy after 1s'
+check "phase10: ...names it under Failed services"           out_has 'alertmanager \(running, but its check failed\) logs'
+check "phase10: ...with its log"                             log_has 'logs --tail 20 alertmanager'
+check "phase10: ...and is not reported as complete"          no_complete
+ph deploy-phase10.sh PHASE10_TIMEOUT=12 STUB_SLOW=2
+check "phase10: Alertmanager slow to start: waited for"      out_has 'Alertmanager running on :9093'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9093 9100 3001" STUB_PS=
 check "phase10: no container at all: fails"                  rc_nonzero
-for svc in prometheus node-exporter grafana; do
+for svc in prometheus alertmanager node-exporter grafana; do
     check "phase10: no container at all: names $svc"         out_has "$svc \\(not running\\) logs"
 done
 

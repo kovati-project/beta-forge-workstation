@@ -47,14 +47,16 @@ def test_a_gpu_service_is_left_alone_without_the_loadout_state(lm, svc, monkeypa
 
 @pytest.mark.parametrize("method,path", [("get", "/api/services/minio"),
                                          ("post", "/api/services/minio/start"),
-                                         ("post", "/api/services/minio/stop")])
+                                         ("post", "/api/services/minio/stop"),
+                                         ("get", "/api/services/minio/logs"),
+                                         ("get", "/api/services/minio/logs/stream")])
 def test_without_a_docker_client_it_is_503_not_missing(svc, monkeypatch, method, path):
     monkeypatch.setattr(svc.mod, "docker_client", None)
 
     r = getattr(svc.api.client, method)(path)
 
     assert r.status_code == 503, r.text
-    assert "Docker not available" in r.json()["detail"]["message"]
+    assert r.json() == {"detail": {"message": svc.mod.DOCKER_UNAVAILABLE}}
 
 
 def test_missing_registry_credentials_are_named_with_how_to_get_them(svc, monkeypatch):
@@ -81,7 +83,8 @@ def _api_error():
 
 @pytest.mark.parametrize("error,answer", [
     (_api_error, "Docker could not start minio"),
-    (lambda: OSError(SECRET_TEXT), "Could not start minio"),
+    # not an OSError: that is Docker not answering (test_service_docker_down.py)
+    (lambda: RuntimeError(SECRET_TEXT), "Could not start minio"),
 ], ids=["api-error", "other"])
 def test_a_failed_start_answers_fixed_text_and_logs_the_cause(svc, caplog, error, answer):
     box = FakeContainer("minio", "exited")

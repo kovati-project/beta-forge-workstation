@@ -27,7 +27,7 @@ from . import activation_gates, limits, operations, optional_services, runtime, 
 from .env_number import env_number
 from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env, refuse_pending,
                       set_env_values)
-from .errors import unavailable
+from .errors import DISK_FULL_ADVICE, disk_full, unavailable
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from .llm_proxy import EMBED_SERVICES
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
@@ -394,9 +394,10 @@ async def generate_secrets() -> Dict:
     except EnvFileError as e:              # names keys and lines only, never a value
         logger.error("Secret generation refused: %s", e)
         raise HTTPException(status_code=409, detail=str(e))
-    except OSError:
+    except OSError as e:
         logger.exception("Secret generation failed")
-        raise HTTPException(status_code=500, detail="Secret generation failed; see the loadout-manager log")
+        why = f". {DISK_FULL_ADVICE}" if disk_full(e) else "; see the loadout-manager log"
+        raise HTTPException(status_code=500, detail=f"Secret generation failed{why}")
 
 
 # Under /data/loadout-manager, the one data path compose.loadout.yml persists
@@ -419,10 +420,18 @@ def _legacy_wg_key_file() -> Path:
     return LEGACY_WIREGUARD_DIR / "private.key"
 
 
+def _holds_a_key(key_file: Path) -> bool:
+    """False for no file and for an empty or blank one, which a power cut could
+    leave when the key was written under its final name."""
+    return key_file.exists() and bool(key_file.read_bytes().strip())
+
+
 def _write_private_key(key_file: Path, privkey: str) -> None:
-    """Create ``key_file`` (0600, in a 0700 directory); never overwrites."""
+    """Create ``key_file`` (0600, in a 0700 directory); never overwrites a key."""
     key_file.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(key_file.parent, 0o700)
+    if key_file.exists() and not _holds_a_key(key_file):
+        key_file.unlink()
     state_files.create_durably(key_file, privkey + "\n")      # no half-written key is left
 
 
@@ -453,7 +462,7 @@ def migrate_wireguard_key() -> bool:
     """
     key_file = _wg_key_file()
     try:
-        if key_file.exists():
+        if _holds_a_key(key_file):
             return False
         privkey = _legacy_wg_key_file().read_text().strip()
         if not privkey:
@@ -479,7 +488,7 @@ def _wireguard_keypair() -> tuple:
     key_file = _wg_key_file()
     migrate_wireguard_key()
     try:
-        if key_file.exists():
+        if _holds_a_key(key_file):
             privkey = key_file.read_text().strip()
         else:
             try:
@@ -572,9 +581,10 @@ async def setup_network(request: Request) -> Dict:
     except EnvFileError as e:              # names keys and lines only, never a value
         logger.error("Network setup refused: %s", e)
         raise HTTPException(status_code=409, detail=str(e))
-    except OSError:
+    except OSError as e:
         logger.exception("Network setup failed")
-        raise HTTPException(status_code=500, detail="Network setup failed; see the loadout-manager log")
+        why = f". {DISK_FULL_ADVICE}" if disk_full(e) else "; see the loadout-manager log"
+        raise HTTPException(status_code=500, detail=f"Network setup failed{why}")
     result = {"wireguard_pubkey": pubkey, "caddy_enabled": enable_caddy}
     if "jumpbox_ip" in params:
         result["note"] = "jumpbox_ip is no longer a setting: it was ignored and not saved."
@@ -846,7 +856,7 @@ def _has_profile_state() -> bool:
     """True if the loadout manager has ever activated a profile on this host."""
     try:
         saved = json.loads(STATE_PATH.read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     return isinstance(saved, dict) and bool(saved.get("active_profile") or saved.get("last_switched"))
 
@@ -893,15 +903,20 @@ async def mark_setup_complete() -> Dict:
         SETUP_COMPLETE_FLAG.write_text("")
         _reset_flag().unlink(missing_ok=True)
         return {"status": "complete"}
-    except Exception:
+    except Exception as e:
         logger.exception("Could not mark setup complete")
-        raise HTTPException(status_code=500, detail="Could not mark setup complete; see the loadout-manager log")
+        why = f". {DISK_FULL_ADVICE}" if disk_full(e) else "; see the loadout-manager log"
+        raise HTTPException(status_code=500, detail=f"Could not mark setup complete{why}")
 
 
 @router.get("/setup/status")
 async def get_setup_status() -> Dict:
     """Check if setup is complete (see _setup_state for how it is decided)."""
-    complete, source = _setup_state()
+    try:
+        complete, source = _setup_state()
+    except OSError as e:    # a flag cannot be looked for: not "setup is not complete"
+        logger.error("Cannot read the setup state: %s", e)
+        raise unavailable("Whether setup is complete cannot be read; see the loadout-manager log")
     return {
         "complete": complete,
         "source": source,
@@ -920,6 +935,7 @@ async def delete_completion_flag() -> Dict:
         _reset_flag().parent.mkdir(parents=True, exist_ok=True)
         _reset_flag().write_text("")
         return {"status": "deleted"}
-    except Exception:
+    except Exception as e:
         logger.exception("Could not delete the setup completion flag")
-        raise HTTPException(status_code=500, detail="Could not reset the setup flag; see the loadout-manager log")
+        why = f". {DISK_FULL_ADVICE}" if disk_full(e) else "; see the loadout-manager log"
+        raise HTTPException(status_code=500, detail=f"Could not reset the setup flag{why}")

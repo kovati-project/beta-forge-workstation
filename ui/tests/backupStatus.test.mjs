@@ -82,6 +82,12 @@ test('backup health: no data is a problem of its own, not a pass', () => {
   assert.deepEqual(rest, []);
 });
 
+test('backup health: a folder that cannot be listed is said in place of no data', () => {
+  const p = backupProblems(health({ data_available: false }), 'The backup folder cannot be read.');
+  assert.deepEqual(p, [{ key: 'runs_error', title: 'Backups cannot be listed', text: 'The backup folder cannot be read.' }]);
+  assert.deepEqual(backupProblems(health(), null), []);
+});
+
 test('backup health: failed and overdue are both said', () => {
   const p = backupProblems(health({
     failed: true, overdue: true, last_run_age_seconds: HOUR, last_success_age_seconds: 75 * HOUR,

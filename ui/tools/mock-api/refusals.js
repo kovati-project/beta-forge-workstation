@@ -16,6 +16,13 @@ import * as d from './data.js';
 export const reply = (status, body) => ({ __reply: true, status, body });
 // An error answer in the API's shape: {"detail": {"message": ..., ...extra}}.
 export const error = (status, message, extra = {}) => reply(status, { detail: { message, ...extra } });
+// Caddy's forward_auth once the Authentik sign-in has expired: Authentik's 302 to
+// its authorize endpoint on another origin (configs/caddy/Caddyfile.security). The
+// mock's fetch gives a request sent with redirect: 'manual' an opaque redirect, and
+// rejects any other like a browser does (that origin sends no CORS headers).
+export const signInRedirect = () => ({
+  __reply: true, status: 302, location: 'https://auth.ai.local/application/o/authorize/?client_id=mock',
+});
 // api/errors.py busy(): 409 for an action refused because one is already running.
 export const busy = (message) => error(409, message, { code: 'busy' });
 
@@ -221,7 +228,7 @@ function gpuGate(name, row, { switching, active }) {
     return error(409, `${name} uses GPUs and is only managed through loadouts`
       + (active ? ` (active profile: ${active})` : ' (no active profile)') + `. ${hint}.`);
   }
-  return switching ? busy('Profile switch in progress') : null;
+  return switching ? busy('A loadout switch or stop is in progress; retry when it finishes') : null;
 }
 
 const refuseLogOnly = (name, row) => (row.log_only_reason

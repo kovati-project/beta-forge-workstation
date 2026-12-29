@@ -67,7 +67,7 @@ function GpuRows({ gpu, known }) {
     return (
       <Unavailable
         what="GPU telemetry"
-        reason={reachable ? gpu.error || 'NVML could not be read' : 'Could not reach /api/metrics/gpu'}
+        reason={reachable ? gpu.error || 'NVML could not be read' : gpu.failed || '/api/metrics/gpu reported no GPU'}
       />
     );
   }
@@ -113,8 +113,8 @@ function GpuRows({ gpu, known }) {
 
 function CpuHeatmap({ system }) {
   if (!system) return <div className="hs-note">Loading CPU load...</div>;
-  if (Object.keys(system).length === 0) {
-    return <Unavailable what="per-core CPU load" reason="Could not reach /api/metrics/system" />;
+  if (system.failed || Object.keys(system).length === 0) {
+    return <Unavailable what="per-core CPU load" reason={system.failed || '/api/metrics/system returned nothing'} />;
   }
   const cores = Array.isArray(system.cpu_cores) ? system.cpu_cores : [];
   if (!cores.length) return <Unavailable what="per-core CPU load" reason="/api/metrics/system returned no per-core data" />;

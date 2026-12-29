@@ -52,6 +52,12 @@ SWAP_KEY = "settings_swap"
 # Conversations of ended tasks that could not be stopped. They still work in the
 # shared /workspace, so none is started until each of these is stopped.
 UNSTOPPED_KEY = "unstopped_conversations"
+# A request to start a conversation that has no answer yet. Without one (a timeout, a
+# dropped connection, a 5xx, a crash of the overseer) OpenHands may have started the
+# conversation all the same, and its ID is unknown. Nothing new starts until that is
+# settled: see settle_start.
+START_KEY = "unanswered_start"
+START_APPEARS = 60  # seconds after the request in which such a conversation gets listed
 
 
 class StopRequested(Exception):
@@ -62,9 +68,14 @@ class StaleDecision(Exception):
     """A decision that does not match what its reviewer can have seen."""
 
 
+class StartUnsettled(httpx.HTTPError):
+    """Not known yet whether an unanswered start request started a conversation. Handled
+    like OpenHands being unavailable: try again later."""
+
+
 def is_transient(e: BaseException) -> bool:
     """An OpenHands error worth retrying: no connection, a timeout, a 5xx or a 429."""
-    if isinstance(e, httpx.TransportError):
+    if isinstance(e, (httpx.TransportError, StartUnsettled)):
         return True
     if isinstance(e, httpx.HTTPStatusError):
         code = e.response.status_code
@@ -98,7 +109,7 @@ class Overseer:
         in place, then keep watching tasks that were running and queue the rest."""
         if self.store.get_meta(SWAP_KEY):
             self.recover_settings_later()
-        if self.store.get_meta(UNSTOPPED_KEY):
+        if self.store.get_meta(UNSTOPPED_KEY) or self.store.get_meta(START_KEY):
             self.stop_leftovers_later()
         tasks = self.store.tasks_with_status("queued", "running")
         # Running tasks (they own a live conversation) go to the front of the queue.
@@ -199,6 +210,7 @@ class Overseer:
     async def stop_leftovers(self) -> None:
         """Stop every remembered conversation; raises if one cannot be stopped.
         Call it with `lock` held."""
+        await self.settle_start()
         for cid in self.store.get_meta(UNSTOPPED_KEY) or []:
             try:
                 await self.oh.stop(cid)
@@ -212,6 +224,57 @@ class Overseer:
                 self.store.delete_meta(UNSTOPPED_KEY)
             log.info("stopped leftover conversation %s", cid)
 
+    async def start_conversation(self, message: str, repository: str | None = None,
+                                 branch: str | None = None) -> str:
+        """Start a conversation. The request is recorded first, so one that gets no
+        answer can be settled. Call it with `lock` held, after stop_leftovers."""
+        known = [c["conversation_id"] for c in await self.oh.conversations()]
+        start = {"message": message, "known": known, "sent": self.clock(), "appears": START_APPEARS}
+        self.store.set_meta(START_KEY, start)
+        try:
+            cid = await self.oh.create_conversation(message, AGENT_INSTRUCTIONS, repository, branch)
+        except (httpx.ConnectError, httpx.ConnectTimeout):  # never reached OpenHands
+            self.store.delete_meta(START_KEY)
+            raise
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code < 500:  # refused
+                self.store.delete_meta(START_KEY)
+            else:  # OpenHands is done with the request: what it started is listed by now
+                self.store.set_meta(START_KEY, {**start, "appears": 0})
+                self.stop_leftovers_later()
+            raise
+        except Exception:
+            self.stop_leftovers_later()  # also when nothing else is started after this
+            raise
+        self.store.delete_meta(START_KEY)
+        return cid
+
+    async def settle_start(self) -> None:
+        """Find the conversation of a start request that got no answer, and have it
+        stopped. It is new since the request and begins with the same message; others,
+        such as one a person opened meanwhile, are left alone. Raises StartUnsettled
+        while that cannot be told. Call it with `lock` held."""
+        start = self.store.get_meta(START_KEY)
+        if not start:
+            return
+        age = self.clock() - start["sent"]
+        unclear = age < start["appears"]
+        for c in await self.oh.conversations():
+            cid = c["conversation_id"]
+            if cid in start["known"] or c.get("status") not in ("STARTING", "RUNNING"):
+                continue
+            first = await self.oh.first_message(cid)
+            if first is None:  # OpenHands adds the message once the sandbox is up
+                unclear = unclear or age < START_TIMEOUT
+            elif first.strip() == start["message"].strip():
+                log.warning("conversation %s was started by a request that got no answer; stopping it", cid)
+                self.remember_unstopped(cid)
+                unclear = False
+                break
+        if unclear:
+            raise StartUnsettled("waiting to see whether an unanswered request started a conversation")
+        self.store.delete_meta(START_KEY)
+
     def stop_leftovers_later(self) -> None:
         if self._cleanup is None or self._cleanup.done():
             self._cleanup = asyncio.create_task(self._stop_leftovers_loop(), name="stop-leftovers")
@@ -224,8 +287,13 @@ class Overseer:
                     await self.stop_leftovers()
                 return
             except Exception as e:  # noqa: BLE001
-                log.error("conversation of an ended task still running (%s); next attempt in %ss: %s",
-                          ", ".join(self.store.get_meta(UNSTOPPED_KEY) or []), delay, redact(repr(e)))
+                left = self.store.get_meta(UNSTOPPED_KEY)
+                if left:
+                    log.error("conversation of an ended task still running (%s); next attempt in %ss: %s",
+                              ", ".join(left), delay, redact(repr(e)))
+                else:
+                    log.warning("a start request got no answer; looking for its conversation again in %ss: %s",
+                                delay, redact(repr(e)))
             await self.sleep(delay)
             delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
 
@@ -263,6 +331,7 @@ class Overseer:
             except asyncio.TimeoutError:
                 pass
         if not run or run.ended:
+            t = self.store.task(tid)  # the run may have ended during the wait
             return {"id": tid, "status": t["status"], "task": redact(t["task"]), "review_due": False,
                     "due_reasons": [], "outcome": t["outcome"] and redact(t["outcome"]), "notes": redact(t["notes"])}
         return await run.digest()
@@ -390,7 +459,7 @@ class TaskRun:
                 self.ov.remember_unstopped(leftover)
                 self.store.update(self.tid, conversation=None)
             await self.ov.stop_leftovers()
-            cid = await self.oh.create_conversation(message, AGENT_INSTRUCTIONS, repository, branch)
+            cid = await self.ov.start_conversation(message, repository, branch)
             # Recorded before it runs, so a crash from here on does not leak it.
             self.store.update(self.tid, conversation=cid)
             try:
@@ -770,6 +839,7 @@ class TaskRun:
             if self.stop_reason:
                 raise StopRequested()
             await self.ov.recover_swap()  # an earlier swap: else its settings would be lost
+            await self.ov.stop_leftovers()  # of an earlier attempt to escalate
             original = await self.oh.settings()
             # Record the swap before making it: if the overseer dies before the
             # restore below, resume() restores these settings.
@@ -785,7 +855,7 @@ class TaskRun:
                     "llm_model": self.cfg.escalation_llm_model,
                     "llm_base_url": f"https://bedrock-runtime.{self.cfg.aws_region}.amazonaws.com",
                     "llm_api_key": token})
-                new = await self.oh.create_conversation(handoff, AGENT_INSTRUCTIONS)
+                new = await self.ov.start_conversation(handoff)
                 self.store.set_meta(SWAP_KEY, {**swap, "conversation": new})
                 await self._wait_running(new)
                 started = True

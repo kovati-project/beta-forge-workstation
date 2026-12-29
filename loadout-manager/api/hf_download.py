@@ -39,6 +39,7 @@ from urllib.parse import quote
 
 import httpx
 
+from .errors import DISK_FULL_ADVICE, disk_full
 from .url_mask import mask_url, request_logged_as
 
 IGNORE_PATTERNS = ("*.gguf",)
@@ -183,7 +184,7 @@ def _recorded(dest: Path) -> Set[str]:
     for line in lines:
         try:
             path = json.loads(line)
-        except ValueError:          # cut off by a crash
+        except (ValueError, RecursionError):    # cut off by a crash, or damaged
             continue
         if isinstance(path, str) and _safe_repo_path(path):
             paths.add(path)
@@ -538,5 +539,6 @@ def describe_error(e: BaseException) -> str:
         return (f"Network error talking to Hugging Face ({type(e).__name__}"
                 f"{f': {cause}' if cause else ''})")
     if isinstance(e, OSError):
-        return f"Could not write the model files ({type(e).__name__}); see the loadout-manager log"
+        why = f". {DISK_FULL_ADVICE}" if disk_full(e) else "; see the loadout-manager log"
+        return f"Could not write the model files ({type(e).__name__}){why}"
     return f"Download failed ({type(e).__name__}); see the loadout-manager log"

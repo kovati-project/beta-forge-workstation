@@ -90,6 +90,10 @@ export const errorNotice = (doing, error) => {
 export const isBusyRefusal = (error) => error.code === 'busy'
   || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running|^ERROR: a profile switch is in progress;|^ERROR: A secret rotation is in progress;/.test(error.message);
 
+// The 403 of a route that needs the admin role (loadout-manager/api/access.py
+// check_admin), by its text: a settled read (utils/settle.js) has nothing else.
+export const isAdminOnly = (reason) => /^Admin only:/.test(reason ?? '');
+
 // `text` with a period if it has no closing punctuation, so that another sentence
 // can follow it. Server messages often come without one. Closing quotes and
 // brackets may follow the punctuation; a trailing colon or semicolon, which led to
@@ -105,3 +109,58 @@ export function busyText(error, name = '') {
   if (!isBusyRefusal(error)) return null;
   return `Busy: ${namingService(name, error.message.replace(/^ERROR: /, ''))}`;
 }
+
+// ── A background read that failed: no answer, signed out, or the server's reason ──
+//
+// Behind Caddy's forward_auth (configs/caddy/Caddyfile.security), a request whose
+// Authentik sign-in has expired is answered with Authentik's 302 to its authorize
+// endpoint on auth.ai.local. fetch() would follow it to that other origin, which
+// sends no CORS headers, and reject with the same TypeError as a network error. A
+// read sent with NO_FOLLOW gets the redirect back instead, as an 'opaqueredirect'
+// response. The API's own 401 (no identity, api/access.py) means the same. A 403
+// is a signed-in user without the role (Admin only): the server's reason says so.
+export const SIGNED_OUT = 'You may be signed out. Reload the page to sign in.';
+export const NO_FOLLOW = { redirect: 'manual' };
+
+const isJson = (response) => /\bjson\b/i.test(response.headers?.get?.('content-type') || '');
+
+// Whether `response` is the sign-in instead of the API's answer: the redirect not
+// followed, a 401, or a redirect that was followed to a page that is not JSON.
+export function isSignedOut(response) {
+  if (response.type === 'opaqueredirect' || response.status === 401) return true;
+  return Boolean(response.redirected) && !isJson(response);
+}
+
+// What a failed read means. `failure` is the Response that was not the answer
+// (not ok, or isSignedOut), or what fetch or the body read threw. Resolves to
+// {kind, reason, status}: `reason` is the server's message (detail.message) or null.
+// - 'unanswered': no answer. That is also a gateway's 502/504 without the API's
+//   error body: Caddy's own, when it got no answer from the API.
+// - 'signed-out': isSignedOut.
+// - 'answered': any other answer.
+export async function readFailure(failure) {
+  if (typeof failure?.ok !== 'boolean') return { kind: 'unanswered', reason: null, status: null };
+  const { status } = failure;
+  if (failure.type === 'opaqueredirect') return { kind: 'signed-out', reason: null, status };
+  const reason = await errorDetail(failure, null);
+  if (isSignedOut(failure)) return { kind: 'signed-out', reason, status };
+  if (!reason && (status === 502 || status === 504)) return { kind: 'unanswered', reason, status };
+  return { kind: 'answered', reason, status };
+}
+
+// The line to show for readFailure()'s result: `unreachable` (the caller's words)
+// for no answer, SIGNED_OUT, or `answered` followed by the server's reason, or by
+// "HTTP <status>" when there is none.
+export function failureLine({ kind, reason, status }, unreachable, answered = '') {
+  if (kind === 'unanswered') return unreachable;
+  if (kind === 'signed-out') return SIGNED_OUT;
+  return `${answered}${reason || `HTTP ${status}`}`;
+}
+
+export const failureText = async (failure, unreachable, answered = '') => (
+  failureLine(await readFailure(failure), unreachable, answered)
+);
+
+// A poll's failure as one line: it is tried again, except that signing in again
+// is up to the user.
+export const retryNote = (text) => (text === SIGNED_OUT ? `⚠ ${text}` : `⚠ ${text} — retrying…`);

@@ -90,20 +90,20 @@ describe('Tools > service card logs', () => {
 });
 
 describe('a poll that fails and then works', () => {
-  it('Dashboard activity: unreachable is not "No recent activity", and the events come back', async () => {
+  it('Dashboard activity: a failed read is not "No recent activity", and the events come back', async () => {
     fakePollTimers();
     let failing = true;
     const { container, api } = await renderPage('/dashboard', {
       overrides: { 'GET /api/activity': () => (failing ? error(500, 'boom') : d.activity()) },
     });
     const feed = () => container.querySelector('.activity-feed').textContent;
-    expect(feed()).toMatch(/API unreachable/);
+    expect(feed()).toMatch(/API error: boom — retrying…/);
     expect(feed()).not.toMatch(/No recent activity/);
 
     failing = false;
     await nextPoll(api, 30000);
     expect(feed()).toMatch(/switch to 'inference-4gpu'/);
-    expect(feed()).not.toMatch(/API unreachable/);
+    expect(feed()).not.toMatch(/API error|retrying/);
   });
 
   it('Loadout: the list comes back on the next poll', async () => {

@@ -426,3 +426,26 @@ def test_without_a_local_filter_langfuse_pages_and_counts(api, lf, params):
     assert [t["id"] for t in body["traces"]] == [f"t{i}" for i in range(20, 30)]
     (req,) = lf.seen
     assert (req.url.params["page"], req.url.params["limit"]) == ("3", "10")
+
+
+def _pages(lf, *pages):
+    """Serve these lists of traces as Langfuse's pages."""
+    def handler(request):
+        number = int(request.url.params["page"])
+        return httpx.Response(200, json={"data": pages[number - 1],
+                                         "meta": {"totalPages": len(pages)}})
+    lf.state["handler"] = handler
+
+
+def test_a_trace_seen_on_the_page_before_does_not_end_the_next_page(api, lf):
+    """A trace logged during the scan pushes older ones to the next page."""
+    a, b, c = ({"id": i, "latency": 2} for i in "abc")
+    _pages(lf, [a, b], [b, c])
+    body = api.client.get("/api/traces?min_latency=1").json()
+    assert [t["id"] for t in body["traces"]] == ["a", "b", "c"]
+
+
+def test_the_latency_bounds_include_the_value_itself(api, lf):
+    _pages(lf, [{"id": str(n), "latency": n} for n in (1, 2, 3)])
+    body = api.client.get("/api/traces?min_latency=2&max_latency=2").json()
+    assert [t["id"] for t in body["traces"]] == ["2"]

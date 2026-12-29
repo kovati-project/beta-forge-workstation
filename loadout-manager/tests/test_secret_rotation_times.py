@@ -364,3 +364,22 @@ def test_a_rotation_that_could_not_be_recorded_is_not_marked_and_does_not_fail(r
     _seed_record(rot, "MINIO_ROOT_PASSWORD", record=INCOMPLETE)
     rot.rotation_times.record_recreated({"MINIO_ROOT_PASSWORD": None})
     assert _stored(rot) == {"MINIO_ROOT_PASSWORD": INCOMPLETE}
+
+
+@pytest.mark.parametrize("at", ["\ud800", "2026-01-02T03:04:05Z\udcff"])
+def test_a_time_no_answer_can_carry_is_not_recorded(rot, at):
+    rot.times.parent.mkdir(parents=True, exist_ok=True)
+    rot.times.write_text(json.dumps({"MINIO_ROOT_PASSWORD": {**OLD, "at": at},
+                                     "LANGFUSE_NEXTAUTH_SECRET": OLD}))
+    listed = _listed(rot)
+    assert listed["MINIO_ROOT_PASSWORD"]["last_rotated"] is None
+    assert listed["MINIO_ROOT_PASSWORD"]["rotation_record"] == "not_recorded"
+    assert listed["LANGFUSE_NEXTAUTH_SECRET"]["last_rotated"] == OLD["at"]
+
+
+def test_a_file_nested_too_deeply_records_nothing_and_is_left_alone(rot):
+    rot.times.parent.mkdir(parents=True, exist_ok=True)
+    rot.times.write_text("[" * 100_000)
+    assert _shown(rot, "MINIO_ROOT_PASSWORD") == (None, "not_recorded", None)
+    assert rot.rotation_times.record_rotated("MINIO_ROOT_PASSWORD") is None
+    assert rot.times.read_text() == "[" * 100_000

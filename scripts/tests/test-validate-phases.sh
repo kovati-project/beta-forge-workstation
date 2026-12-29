@@ -119,7 +119,7 @@ case "$1" in
   compose)
     [[ -z "${STUB_COMPOSE_RC:-}" ]] || exit "$STUB_COMPOSE_RC"
     [[ " $* " == *" config"* ]] || exit 0
-    services="prometheus grafana dcgm-exporter node-exporter cadvisor"
+    services="prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor"
     [[ " $* " == *compose.storage.yml* ]] && services="minio qdrant postgres langfuse"
     services=${STUB_SERVICES-$services}
     if [[ " $* " == *" --services "* ]]; then
@@ -488,15 +488,15 @@ echo "validate-phase10.sh"
 healthy; run 10
 check "healthy: exits 0"                                  rc_is 0
 check "healthy: says READY"                               says 'Phase 10 READY'
-check "healthy: all five services are found"              says '✓ Service defined: cadvisor'
-check "healthy: 16 checks"                                says 'Automated checks: 16 passed, 0 failed'
+check "healthy: all six services are found"               says '✓ Service defined: cadvisor'
+check "healthy: 18 checks"                                says 'Automated checks: 18 passed, 0 failed'
 check "healthy: target health is listed"                  says 'node: up'
 check "healthy: alert rules are counted"                  says 'Alert rules loaded: 3 rules'
 check "it only reads compose"                             log_lacks 'compose .* (up|down|pull|restart)'
 ARGS="--no-such-option" run 10
 check "an unknown argument: exits 2"                      rc_is 2
 check "...before any check"                               test ! -s "$LOG"
-for p in 9091:'Prometheus not responding' 3001:'Grafana not responding' \
+for p in 9091:'Prometheus not responding' 9093:'Alertmanager not responding' 3001:'Grafana not responding' \
          9400:'DCGM Exporter not responding' 9100:'Node Exporter not responding'; do
     run 10 STUB_DOWN="${p%%:*}"
     check "port ${p%%:*} down: '${p#*:}'"                 says "✗ ${p#*:}"
@@ -509,8 +509,8 @@ run 10 PHASE10_TIMEOUT=soon
 check "a timeout that is a word: warned about"            says 'PHASE10_TIMEOUT is not a whole number of seconds; using 120'
 check "a timeout that is a word: the checks still run"    says 'Phase 10 READY'
 # more than a pipe holds: `config --services | grep -q` would fail under pipefail
-run 10 STUB_SERVICES="prometheus grafana dcgm-exporter node-exporter cadvisor $(seq -s ' ' 1 20000)"
-check "a long service list: every service is found"       says 'Automated checks: 16 passed, 0 failed'
+run 10 STUB_SERVICES="prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor $(seq -s ' ' 1 20000)"
+check "a long service list: every service is found"       says 'Automated checks: 18 passed, 0 failed'
 run 10 STUB_DOWN=8989 PHASE10_TIMEOUT=20
 check "cAdvisor down: a warning only"                     says '⊘ cAdvisor not responding on :8989 after 20s'
 check "cAdvisor down: exits 0"                            rc_is 0
@@ -539,12 +539,12 @@ check "invalid Prometheus config: exits 1"                rc_is 1
 run 10 STUB_PS=grafana
 check "Prometheus not running: config not checked"        says '⊘ Prometheus configuration not checked'
 check "Prometheus not running: promtool is not run"       log_lacks 'promtool'
-run 10 STUB_SERVICES="prometheus grafana dcgm-exporter node-exporter"
+run 10 STUB_SERVICES="prometheus alertmanager grafana dcgm-exporter node-exporter"
 check "a service gone from compose: named"                says '✗ Service not defined: cadvisor'
 check "a service gone from compose: exits 1"              rc_is 1
 run 10 STUB_COMPOSE_RC=1
 check "compose file invalid: fails"                       says 'compose.monitoring.yml syntax error'
-check "compose file invalid: all five services fail"      says 'Phase 10 has 6 issue(s)'
+check "compose file invalid: all six services fail"       says 'Phase 10 has 7 issue(s)'
 rm "$REPO/configs/prometheus/alerts.yml"
 run 10
 check "a config file missing: named"                      says '✗ File missing: configs/prometheus/alerts.yml'

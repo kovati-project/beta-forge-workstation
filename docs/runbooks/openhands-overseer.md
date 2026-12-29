@@ -160,6 +160,14 @@ covers exactly that digest: anything the agent did since stays in the next one, 
 `--notes` replaces the task's running notes (they end up in the report); leave
 it out to keep them.
 
+`list` shows each task's creation date and time, in the client's local time.
+`show <id> --follow` (and `submit --follow`) prints the task once and then each
+new decision until the run ends. If the overseer stops answering, it says so once
+and keeps trying, and gives up after 5 minutes without an answer; a permanent
+error such as 401 or 404 ends it at once, and Ctrl-C stops following (the run
+goes on). A command that changes something is never sent a second time: if its
+answer is lost, check with `list` or `show` before repeating it.
+
 **Having Claude Code supervise:** ask it to "submit this task to the overseer
 and supervise it". It loops on `next` and `decide` with the same CLI, reading
 each digest and checking the work in `/data/openhands/workspace` before
@@ -195,7 +203,7 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   events, so the next digest holds everything since the last decision.
 - The database holds task texts, notes, decisions and reports with their diffs.
   It is created readable by the overseer's user (uid 10001) only, and
-  `backup.sh` does not copy it.
+  `backup.sh` does not copy it (the manifest lists it as `SKIPPED openhands-overseer`).
 - Digests, reports and what `GET /tasks` and `GET /tasks/{id}` answer have values
   that look like credentials replaced by `[redacted]`, diffs included, so a
   harmless line such as `token = get_token()` can lose its value there too. The
@@ -214,6 +222,11 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   in the queue; each retry shows as a `start_retry` decision. A 4xx answer fails
   the task at once. A stop during the wait takes effect within 3 s. Once
   OpenHands is back, the next task gets its own attempts.
+- If a start request gets no answer (a timeout, a dropped connection, a 5xx),
+  OpenHands may have started the conversation all the same. The overseer then looks
+  for a new conversation that begins with the same message and stops it before it
+  starts another one. It waits up to 3 minutes for that. Other conversations, such as
+  one you opened yourself meanwhile, are left alone.
 - If a run ends but its conversation cannot be stopped, or OpenHands' local model
   settings cannot be restored after an escalation, the overseer keeps retrying. No new
   conversation starts meanwhile: a waiting task retries as above and then fails with

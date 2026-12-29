@@ -180,3 +180,12 @@ def test_a_second_run_leaves_the_release_alone(tmp_path, exists):
     assert done.returncode == 0, done
     calls = (tmp_path / "calls").read_text().splitlines()
     assert calls == ["view v1.2.3"] + ([] if exists else ["create v1.2.3"])
+
+
+def test_a_version_file_that_is_not_utf8_is_unknown(lm, monkeypatch, tmp_path):
+    from api import version as version_api
+    f = tmp_path / "VERSION"
+    f.write_bytes(b"\xff\xfe1.2.3")
+    monkeypatch.setattr(version_api, "VERSION_FILE", f)
+    r = lm.client.get("/api/version")
+    assert r.status_code == 200 and r.json()["version"] == "unknown"

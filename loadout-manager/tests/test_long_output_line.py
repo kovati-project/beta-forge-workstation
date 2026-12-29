@@ -77,6 +77,64 @@ async def test_setup_pull_goes_on_past_an_over_long_line(api, monkeypatch, tmp_p
         assert job.lines[1] == "✓ compose.core.yml" and job.status == "success"
 
 
+def _backup_of(api, monkeypatch, tmp_path, output, rc=0):
+    """backup.sh's helper container is a real shell that prints ``output`` (shell
+    commands), writes the returned marker and exits ``rc``."""
+    marker = tmp_path / "backup-ran-to-its-end"
+    fake, real = api.exec, api.exec._real
+
+    async def create(*argv, **kwargs):
+        if any(str(a).endswith("scripts/backup.sh") for a in argv):
+            fake.calls.append([str(a) for a in argv])
+            return await real("/bin/sh", "-c", f"{output}; : > {shlex.quote(str(marker))}; exit {rc}",
+                              **kwargs)
+        return await fake(*argv, **kwargs)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    return marker
+
+
+def _backup_run(api):
+    r = api.client.post("/api/backup/run")
+    assert r.status_code == 200
+    lines = [l.removeprefix("data: ") for l in r.text.split("\n\n") if l]
+    return lines, api.client.get("/api/backup/job").json()["job"]
+
+
+def test_backup_run_shows_its_lines(api, monkeypatch, tmp_path):
+    marker = _backup_of(api, monkeypatch, tmp_path, "echo one; echo; echo two")
+    lines, job = _backup_run(api)
+    assert lines[1:] == ["one", "two", "✓ Backup complete"]
+    assert marker.exists() and job["status"] == "success" and job["rc"] == 0
+
+
+def test_backup_run_goes_on_past_an_over_long_line(api, monkeypatch, tmp_path):
+    marker = _backup_of(api, monkeypatch, tmp_path, f"{LONG}; echo; echo after-the-long-line")
+    lines, job = _backup_run(api)
+    assert lines[1:] == [api.secrets.CUT_MARK + "x" * api.secrets.LOG_CHARS,
+                         "after-the-long-line", "✓ Backup complete"]
+    assert marker.exists()                                  # the backup was not stopped
+    assert job["status"] == "success" and job["rc"] == 0
+    assert not api.backup._run_lock.locked()
+
+
+def test_backup_failure_after_an_over_long_line_is_its_exit_code(api, monkeypatch, tmp_path):
+    marker = _backup_of(api, monkeypatch, tmp_path, LONG, rc=3)
+    lines, job = _backup_run(api)
+    assert lines[1] == api.secrets.CUT_MARK + "x" * api.secrets.LOG_CHARS
+    assert marker.exists() and job["rc"] == 3
+    assert lines[-1].startswith("✗ Backup failed (exit 3)")
+
+
+def test_backup_over_long_line_shows_no_secret(api, monkeypatch, tmp_path):
+    api.env_file.write_text(f"ADMIN_PASSWORD={SECRET}\n")
+    dots = "head -c {} /dev/zero | tr '\\0' ."
+    _backup_of(api, monkeypatch, tmp_path, f"{dots.format(api.secrets.LOG_CHARS - 10)}; "
+               f"printf %s {SECRET}; {dots.format(100_000)}; echo")
+    lines, job = _backup_run(api)
+    assert "S3cret" not in "\n".join(lines) and "S3cret" not in "\n".join(job["log"])
+    assert lines[1].startswith(api.secrets.CUT_MARK) and lines[1].endswith("...***.......")
+
+
 # ── secrets.output_lines ─────────────────────────────────────────────────────
 
 class _Chunks:

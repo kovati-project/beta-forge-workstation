@@ -5,10 +5,10 @@ to 20 of the [catch-up runbook](adapress-catchup-2026-12.md) ("catch-up" below) 
 same go. It replaces the order of those steps and of the unreleased upgrade notes
 (`CHANGELOG.md` and `changelog.d/`); those still hold the details.
 
-Checked on paper against `main` at `e0a158a7` (2026-12-26). The host facts are from the
+Checked on paper against `main` at `2cb0420c` (2026-12-27). The host facts are from the
 read-only host check of 2026-12-25 16:30 UTC
 ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75)). **None of it
-has been run on the host.** The commit you deploy must contain `e0a158a7`: the expected
+has been run on the host.** The commit you deploy must contain `2cb0420c`: the expected
 outputs below assume it (part B). Run everything by hand as `kasemo`, from the checkout,
 without `sudo` unless shown. Read this page on GitHub: the checkout does not have it until
 step 2.
@@ -39,7 +39,8 @@ These work on `5ab203c` and close the most urgent gaps.
    systemctl list-timers ai-workstation-backup.timer --no-pager
    ```
 
-   On `5ab203c` the run still reports `label-studio` as failed; the update fixes that.
+   On `5ab203c` the run still reports `label-studio` as failed; the update fixes that. A
+   failed run deletes no old one; step 3 is where that starts.
 
 2. **n8n owner** (catch-up 15) `[SECRETS]`: open `https://ai.local/n8n/`, create the owner
    account, check that your workflows are there. Then
@@ -67,7 +68,10 @@ These work on `5ab203c` and close the most urgent gaps.
   (`:3001`), Label Studio (`:8081`), JupyterLab (`:8888`) or the MinIO console (`:9001`)
   directly. After the deploy those ports answer on the host only (step 9). An outside
   system that calls an n8n webhook has **no replacement route**: do not deploy until that
-  is settled.
+  is settled. A program that needs the port of Grafana, Label Studio, JupyterLab or the
+  console can use an SSH tunnel; S3 on `:9000` is not affected.
+- Whether a page under another name (a dashboard, a wiki) shows an `ai.local` app in a frame:
+  after step 6 that frame stays blank ([Response headers](caddy-subpaths.md#response-headers)).
 - Whether backups include `/data/datasets` (#707). They do not unless you set it in step 3,
   and they never did on this host. Each run then keeps a full copy for 30 days under
   `/data/backups`, and a second one in MinIO.
@@ -75,7 +79,10 @@ These work on `5ab203c` and close the most urgent gaps.
   It restarts Docker and every container, so it is not part of the window.
 
 **Check from your own machine:** `https://ai.local/n8n/`, `https://ai.local/loadout/` and
-`https://langfuse.ai.local` load and let you sign in. From step 4 on they are the only way in.
+`https://langfuse.ai.local` load and let you sign in. So do `https://ai.local/grafana/`,
+`https://ai.local/minio/` and, while JupyterLab runs, `https://ai.local/jupyter/` (Label Studio
+stays off, step 3). The deploy closes the direct ports of these apps to the LAN, except the
+Loadout Manager's.
 
 **Check on the host:**
 
@@ -121,8 +128,8 @@ sudo du -sh /data/datasets                                       # only for the 
 ```bash
 git fetch origin
 git log --oneline -5 origin/main
-git merge-base --is-ancestor e0a158a7 origin/main && echo ok            # ok
-git diff e0a158a7 origin/main -- CHANGELOG.md changelog.d docker configs scripts \
+git merge-base --is-ancestor 2cb0420c origin/main && echo ok            # ok
+git diff 2cb0420c origin/main -- CHANGELOG.md changelog.d docker configs scripts \
   loadout-manager/main.py loadout-manager/api loadout-manager/profiles.yaml ui/package.json
 ```
 
@@ -131,34 +138,29 @@ checked: read any new upgrade note in it, and add its step before you start. Not
 unreleased changes are files in `changelog.d/` (`*.upgrade-notes.md`), not yet lines in
 `CHANGELOG.md`.
 
-**If these merge first.** These pull requests were open, not decided, on 2026-12-26. Each
-line says what changes on this page if `git log --first-parent --oneline e0a158a7..origin/main`
-shows one:
+**If these merge first.** These pull requests were not decided, and are not in `2cb0420c`.
+Each line says what changes on this page if
+`git log --first-parent --oneline 2cb0420c..origin/main` shows one:
 
 - #759 (ComfyUI, InvokeAI, JupyterLab state): a new step **before step 2** copies that state
   out of the old containers, with the Loadout Manager stopped; follow its upgrade note.
 - #372 (non-root vLLM): before step 8, check that `sudo find /data/models/vllm ! -perm -o+r`
   prints nothing; step 8's `up -d` fallback then runs without `--no-deps`.
-- #659 (MCP browser and fetch isolated): needs Docker 28 or newer; step 3 also builds
-  `mcp-relay` and `mcp-egress`, and the rollback removes both first. On an older Docker the
-  `update.sh` of step 4 stops before it changes anything while either server has a container
-  or an unfinished run lists it, unless both are in `DISABLED_SERVICES` and stopped.
 - #750 (memory limits): before step 4, compare `docker stats --no-stream` with its limits and
   set the ones that are too low; step 4 also recreates more than
   [What restarts](#what-restarts) lists.
-- #864 (four UIs only through Caddy): ports 3001, 8081, 8888 and 9001 also stop answering
-  the LAN; add them to the client decision above and to the check in step 9, and try the
-  sign-ins its upgrade note asks for before you start.
 - #861 (backup): checkpoint files that change during the backup only warn (steps 3, 13, 14).
-- #760 (Caddy response headers): after step 6, try the apps listed in the PR in a browser.
 - #370 (Authentik upgrade): this deploy stays on 2025.2.4; run its upgrade script later, in
   a window of its own.
 
 ## C. The window
 
-Let running OpenHands tasks and n8n executions finish. Keep one shell for steps 1 to 8,
+Let running OpenHands tasks and n8n executions finish, and also any model download, image
+update or secret rotation: step 4 restarts the Loadout Manager, which cuts these off, and the
+one in `5ab203c` cannot tell the script that they run. Keep one shell for steps 1 to 8,
 and a second SSH session open. Do not use the Loadout Manager between steps 2 and 4: the
-old one would work with the new files.
+old one would work with the new files. For the same reason, no scheduled loadout switch may
+be due from step 2 until the models answer in step 8; the checks below show the schedule.
 
 ```bash
 cd /home/kasemo/share/src/beta-workstation
@@ -168,6 +170,58 @@ export NBK=/data/backups/pre-deploy-$(date +%Y%m%d)
 api() { printf 'header = "Authorization: Bearer %s"\n' \
   "$(grep '^LOADOUT_API_KEY=' docker/.env | tail -1 | cut -d= -f2-)" | curl -sS -K - "$@"; }
 ```
+
+Before step 1, look at the schedule and at downloads:
+
+```bash
+api http://localhost:8800/schedule; echo                             # "schedule":[] means none
+api http://localhost:8800/api/models/vllm/download/status; echo      # not "running" or "cancelling"
+```
+
+**STOP** if a download runs, or if an entry is due during the window. Its times are in the
+`timezone` of the answer; in `days`, 0 is Monday and `null` is every day. Move the window, or
+write the entry down and remove it:
+
+```bash
+api -X DELETE http://localhost:8800/schedule/ENTRY_ID; echo
+```
+
+After the window, add it again (leave out `days` for every day):
+
+```bash
+api -X POST http://localhost:8800/schedule -H 'Content-Type: application/json' \
+  -d '{"profile": "LOADOUT", "time": "HH:MM", "days": [0, 1]}'; echo
+```
+
+Two kinds of entry no longer work after the update (Unreleased notes, #18 and `image-studio`):
+
+- one for `dual-stack`, which is gone: remove it, or it fails each time and raises
+  `ScheduledSwitchFailed`. The replacement is `inference-huihui-fp8-dual`;
+- one that switches directly between `image-studio` and `inference-pair-a` or
+  `training-unsloth`: schedule `idle` at least a minute before it.
+
+### If a step stops half-way
+
+A dropped SSH session, Ctrl-C or an error. In a new shell, run the first block of part C again (`cd`,
+`TARGET`, `NBK`, `api`) with the same `TARGET`, then `export NBK=<the path you wrote down>`. Do not reboot before step 5.
+
+- **Step 1:** run it again only while step 2 has not run. Later it would record the new commit
+  as the old one, and the rollback would be lost.
+- **Step 2:** `git rev-parse HEAD` shows whether the merge happened. If not, run it again.
+- **Step 3:** the backup and the builds can run again. Each line for `docker/.env` goes in
+  once: look first, and add only what is missing. A new shell needs the `addenv` line again.
+- **Step 4:** run the same `update.sh --to` line again. It starts from the recorded commit and
+  brings back what was running. Do not delete `scripts/.last-applied-commit*`.
+  `Another update.sh is running`: wait for it. `Already up to date`: the first run finished,
+  so do the checks.
+- **Steps 5 to 7:** run the step again.
+- **Step 8:** read `curl -s localhost:8800/status` first and wait while `switching` is `true`.
+  The profile is the same before and after the switch, so it does not show whether the switch
+  ran. Look at `docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'vllm|whisper'` instead:
+  - every port shown is `127.0.0.1:`: it ran. Go on with the checks and the wait block.
+  - one shows `0.0.0.0`: it did not run. Do step 8 again, from the copy-out on.
+  - nothing is listed: see "`last_error` is set and nothing runs" in step 8.
+- **No way forward:** [Rollback](#rollback) works at any point after step 2.
 
 ### 1. Record the old state `[SECRETS]`
 
@@ -189,6 +243,21 @@ otherwise: the rollback needs all of them.
 Write that path down: a new shell, or one opened after midnight, needs exactly this `NBK`.
 
 **Do not prune images** until you are sure you will not roll back.
+
+`[IRREVERSIBLE]` **Old backups.** From step 2 on, `backup.sh` (also the nightly run) deletes
+runs older than 30 days: in `/data/backups` once its own copy on disk is complete (also if it
+then exits 1 for MinIO), and in MinIO once the copy there is complete too. To keep an old run,
+link it now into a folder that is not pruned:
+
+```bash
+sudo ls /data/backups                        # a run is named YYYYmmdd-HHMMSS
+RUN=NAME_OF_THE_RUN
+sudo install -d -m 700 /data/backups-keep
+sudo cp -al "/data/backups/${RUN:?}" /data/backups-keep/    # hard links, takes hardly any space
+```
+
+If `cp` says `Invalid cross-device link`, remove what it left of that run in
+`/data/backups-keep` and use `cp -a` instead.
 
 ### 2. Move the code
 
@@ -265,6 +334,9 @@ echo 'BACKUP_INCLUDE_DATASETS=true' >> docker/.env
 The new `backup.sh` handles Label Studio's stale volumes and covers the volumes the old
 one missed. It stops nothing.
 
+`[IRREVERSIBLE]` It deletes runs older than 30 days: what you want to keep was set aside in
+step 1.
+
 ```bash
 sudo bash scripts/backup.sh 2>&1 | tee "$NBK/backup.log"; echo "exit=${PIPESTATUS[0]}"
 sudo grep '^SKIPPED' "$(sed -n 's/^Manifest: *//p' "$NBK/backup.log")"
@@ -277,6 +349,11 @@ the manifest. A database container that is not running still gives `exit=0`, wit
 `authentik-db-dump` is listed. A `prometheus` line is normal, and so is a `datasets` line
 unless you turned datasets on: then the console says `Datasets:   included
 (datasets.tar.gz)`.
+
+`minio-sync` under `## FAILED` in the manifest means the run on disk is complete but has no
+copy in MinIO (#824). If `docker ps -a --filter name=minio` shows `minio` stopped, run
+`docker start minio`. If the console says the bucket `backups` is missing, see the MinIO
+paragraph of step 4. Then back up again.
 
 Now the settings the new files read, in `docker/.env`. The OpenHands lines replace the
 override file (catch-up 13b); this keeps the coder model through the stable address:
@@ -301,26 +378,32 @@ the default `32768` out is the whole window. If your override sets limits that a
 `OPENHANDS_LLM_BASE_URL` unset.
 
 Build ahead and preview. The builds show a Node or download problem now, instead of in the
-middle of step 4:
+middle of step 4. Authentik's image is the same build under a new name (`beryju/authentik`),
+so it has to be fetched. MinIO is built from source, which takes long if the build cache was
+pruned:
 
 ```bash
 bash scripts/deploy-ui.sh --build-only                  # ends with "Deploy complete"
 docker compose -f docker/compose.loadout.yml build loadout-manager
 docker compose -f docker/compose.agentic.yml --profile code-exec build \
   mcp-filesystem mcp-fetch mcp-browser mcp-code-exec mcp-relay mcp-egress
+docker compose -f docker/compose.storage.yml build minio
+docker compose -f docker/compose.auth.yml pull authentik authentik-worker
 bash scripts/predeploy-check.sh
 ```
 
-**STOP** if a build fails. The check exits 1 here, because it also lists the vLLM
-containers as `RECREATE`: `update.sh` leaves those alone, step 8 does them. Expect the other
-`RECREATE` lines to be:
+**STOP** if a build or the pull fails. If it is the pull, look for an `AUTHENTIK_TAG` in
+`docker/.env`: the new name has no release after 2025.6, so a newer tag needs the old image name
+again (comment in `docker/compose.auth.yml`). The check exits 1 here, because it
+also lists the vLLM containers as `RECREATE`: `update.sh` leaves those alone, step 8 does
+them. Expect the other `RECREATE` lines to be:
 
 - services from [What restarts](#what-restarts) and their one-shot containers
   (`minio-init-permissions` among them);
 - `postgres`, `authentik-postgres`, `dify-db`, `qdrant` and `qdrant-init-permissions`:
   `update.sh` does not recreate databases,
   [step 14](#14-recreate-the-databases-and-qdrant-another-day-data-irreversible) does;
-- any `jupyterlab`, `kohya` or `unsloth` container: GPU services, left alone.
+- any `jupyterlab`, `kohya`, `axolotl` or `unsloth` container: GPU services, left alone.
 
 Its list of keys missing from `docker/.env` and its owner accounts section are for
 information. **STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE`, `DOCKER TOO OLD` or `NOT-CHECKED`
@@ -333,13 +416,14 @@ the words. For `UNFINISHED WRITE`, follow
 ### 4. Update `[DATA]`
 
 ```bash
-bash scripts/update.sh --to "$TARGET" 2>&1 | tee "$NBK/update.log"; echo "exit=${PIPESTATUS[0]}"
+bash scripts/update.sh --to "$TARGET" 2>&1 | tee -a "$NBK/update.log"; echo "exit=${PIPESTATUS[0]}"
 cat scripts/.last-applied-commit
 ```
 
 Expect `exit=0`, `Update complete`, and `$TARGET` recorded. These warnings are expected:
 
-- GPU stack files changed, and running GPU services were not restarted;
+- GPU stack files changed, and running GPU services were not restarted (so a running
+  JupyterLab keeps `:8888` open to the LAN until step 8 removes it);
 - near the start, `The last run did not finish cleanly; retrying everything since 5ab203c`,
   which shows that the whole range is being applied;
 - `Manual update needed` for `postgres`, `authentik-postgres`, `dify-db` and `qdrant`
@@ -374,7 +458,17 @@ docker exec n8n wget -qO- http://loadout-manager:8801/v1/models | grep -o kovati
 docker logs alertmanager-init-permissions       # created the live config from configs/alertmanager/...
 curl -s localhost:8800/status | grep -oE '"env_write_pending":[^,}]*'    # null
 bash scripts/setup-minio-buckets.sh --check                  # [SECRETS] MinIO buckets: OK
+docker ps --format '{{.Names}} {{.Status}}' | grep '^mcp-'   # mcp-relay, mcp-egress: healthy
+bash scripts/validate-phase08.sh                             # "0 failed", "Phase 08 READY"
 ```
+
+`mcp-fetch` and `mcp-browser` now sit on an internal network (#68): clients reach them
+through `mcp-relay`, and they reach the internet through `mcp-egress`. This `update.sh`
+creates both with the two servers, so the extra `up -d` of their upgrade note is not needed.
+If `mcp-relay` or `mcp-egress` is missing all the same, run
+`docker compose -f docker/compose.agentic.yml up -d mcp-browser mcp-fetch` (name only the
+servers you run). If the last line fails right after the update, run it again after a minute.
+It also fails for a server this host never ran: name that one in `DISABLED_SERVICES`.
 
 Open WebUI and Dify can stay `starting` for up to five minutes. Langfuse should now be
 healthy. Until step 6 the new Prometheus job `caddy` is down and `ServiceDown` fires for
@@ -430,11 +524,16 @@ curl -sG http://localhost:9091/api/v1/query --data-urlencode 'query=up{job=~"ale
 Expect `✓ Caddyfile.security validates`, `✓ Caddy configuration reloaded` and
 `=== Setup Complete ===`, then `same`, `200`, `401`, and three results (`alertmanager`,
 `caddy`, `qdrant`) whose value is `"1"`. The script also repeats `Manual update needed` for
-`authentik-postgres` (step 14), and its "Next steps" are for a fresh install: skip them.
+`authentik-postgres` and ends with a `WARNING: not recreated` line for it (step 14). Its "Next
+steps" are for a fresh install: skip them.
 A warning that a directory `has files and is not owned by uid 1000` does not stop the
 deploy; see "Authentik cannot save uploads or read custom templates" in the
 [troubleshooting runbook](../troubleshooting-runbook.md) later. **STOP** on `ERROR`, or if
 the script says Caddy was not started, failed to start or failed to reload.
+
+The new file also sends response headers (#760) and adds `overseer.ai.local`, which answers
+`502` after sign-in while there is no overseer. Open the apps you use in a browser; if one
+breaks, see [Response headers](caddy-subpaths.md#response-headers).
 
 ### 7. OpenHands `[SECRETS]`
 
@@ -448,7 +547,10 @@ docker port openhands
 
 Expect `http://loadout-manager:8801/v1`, the coder model, `true`, `98304` and `32768` (or
 the limits you carried over), the same model and address in the saved settings, and
-`127.0.0.1:3003` only. The script's warnings about `vllm-4gpu` do not apply to this loadout.
+`127.0.0.1:3003` only. The script's warnings about `vllm-4gpu` do not apply to this loadout:
+**do not** activate `inference-4gpu` as it suggests, that would stop your models.
+`Overseer skipped: no OVERSEER_API_TOKEN` is expected: the overseer is opt-in (if a container
+`openhands-overseer` exists from its old branch, see its upgrade note in `changelog.d/`).
 If it says that OpenHands has no saved settings yet, do what it prints, then look again; if
 it could not read them, run it again after a minute.
 **STOP** if anything differs: OpenHands would not reach the model, would have long
@@ -542,7 +644,8 @@ answer.
   `ai.local` hosts entry and Caddy's root CA. Details: Unreleased note #213, step 4.
 - **n8n credentials and Dify models** that name a `vllm-*` container or a host port:
   `http://loadout-manager:8801/v1`, model `kovati-chat` (note #290, step 4).
-- **Open WebUI:** Admin Settings > Connections lists the models you expect.
+- **Open WebUI:** Admin Settings > Connections lists the models you expect. If you
+  use the MCP tools, fetch a public web page and open one in the browser.
 
 Check from another machine: `curl https://ai.local/v1/models -H "Authorization: Bearer <key>"`
 lists the models, and `curl -m 5 http://<workstation>:<port>/` fails to connect for 8003,
@@ -572,6 +675,14 @@ not a deploy fault. Without the tunnel the check is skipped.
   and `http://localhost:9091/alerts` shows none of these five pending or firing (#583).
   `NetworkInterfaceDown` now watches every network port (wired, Wi-Fi, bonded and others)
   that was up in the last 7 days: for one you unplugged on purpose, silence it or wait.
+- The rules page also lists `ContainerRestartLoop`, `ContainerOOMKilled`, `HostOOMKill`,
+  `ContainerStateNoData` and `ScheduledSwitchFailed`. After 20 minutes none should be pending
+  or firing; the first two name a container, so read its `docker logs`. `FilesystemCritical`
+  now counts root's reserved blocks as used, so it can fire when `df` shows about 85 %.
+- GPU error alert (#927):
+  `curl -s http://localhost:9400/metrics | grep '^DCGM_FI_DEV_XID_ERRORS{'` prints one line per
+  GPU (`nvidia-smi -L` lists them). A value other than `0` is the last XID code: read
+  `sudo dmesg -T | grep -i xid`. No line at all means the alert cannot fire: note it.
 - `[DATA]` If `AUTHENTIK_TOKEN` is set, check Admin > Users against the real Authentik (#573,
   [#60](https://github.com/kovati-project/beta-forge-workstation/issues/60)): create a
   throwaway user and see it under Directory > Users in Authentik. Create it again with the same
@@ -650,7 +761,9 @@ systemctl list-timers 'ai-workstation-*' --no-pager
 ```
 
 Expect no failures and `exit=0` twice. The three PostgreSQL containers, `qdrant` and
-`qdrant-init-permissions` stay `RECREATE` until step 14; no other line says `RECREATE`. The
+`qdrant-init-permissions` stay `RECREATE` until step 14; no other line says `RECREATE`, apart
+from services step 4 listed as left stopped. The health check now also requires the MCP
+browser server, `mcp-relay`, `mcp-egress`, Alertmanager and the Authentik worker. The
 backup prints `Synced to MinIO: local/backups/<run>/`. It saves a lost alias `local` again by
 itself; if it says there is `NO MinIO copy`, run `bash scripts/setup-minio-buckets.sh --check`
 and back up again.
@@ -683,7 +796,8 @@ Then:
 - The rotation of the three Postgres role passwords is still unproven
   ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75),
   [how](rotate-postgres-passwords.md)). Do it on another day, not in this window.
-- After some days without trouble, delete `$NBK` and the catch-up's `$BK`: both hold secrets.
+- After some days without trouble, delete `$NBK` and the catch-up's `$BK`: both
+  hold secrets. So do the runs in `/data/backups-keep`, which nothing deletes for you.
 
 ### 13b. Optional: container log limit (Kasem's choice) `[DATA]` `[IRREVERSIBLE]`
 
@@ -912,7 +1026,8 @@ docker stop -t 60 qdrant &&
   healthy qdrant
 ```
 
-Then check the whole stack. Expect no failures, no `RECREATE` line and `exit=0`:
+Then check the whole stack. Expect no failures, no `RECREATE` line (services left stopped
+aside) and `exit=0`:
 
 ```bash
 LOADOUT_API_KEY=$(grep '^LOADOUT_API_KEY=' docker/.env | tail -1 | cut -d= -f2-) bash scripts/healthcheck.sh
@@ -926,7 +1041,7 @@ bash scripts/predeploy-check.sh; echo "exit=$?"
 | Step 4 | `loadout-manager` | UI and API away briefly; models keep serving |
 | Step 4 | `n8n`, `langfuse` | short outage; ports become loopback |
 | Step 4 | Dify (at least the web, sandbox and plugin containers) | short outage, up to 5 minutes until healthy |
-| Step 4 | the MCP servers | clients reconnect |
+| Step 4 | the MCP servers; `mcp-relay` and `mcp-egress` are new | clients reconnect |
 | Step 4 | `authentik`, `authentik-worker` | no sign-in through Caddy until it is back |
 | Step 4 | `prometheus`, `alertmanager`, `grafana` | short gap in graphs and alerts; Grafana's port becomes loopback |
 | Step 4 | `openhands` | settings and history are kept |
@@ -997,8 +1112,9 @@ bash scripts/predeploy-check.sh
 ```
 
 Expect `back on 5ab203c...`. The check then still shows `RECREATE` for `authentik` and
-`authentik-worker` (next point), `openhands` (override file) and the vLLM
-containers (with or without step 8), which makes it exit 1; and `alertmanager-init-permissions` as `NOT-IN-REPO`.
+`authentik-worker` (next point), `openhands` (override file), after step 8 `whisper`, and the
+vLLM containers (with or without step 8), which make it exit 1. It shows
+`alertmanager-init-permissions` as `NOT-IN-REPO`.
 This is the `5ab203c` script, which does not fail on what it cannot check, so look: there must
 be no `warning: ... does not render` line, and the table must list the containers you expect
 (an empty or cut-off table means `docker ps` or a render failed).
@@ -1028,5 +1144,8 @@ be no `warning: ... does not render` line, and the table must list the container
 - If step 4 restarted `piper-openai`, restart it again: it runs a file from the checkout.
 - Keep the new systemd units, the API key and the firewall. They work with the old code.
 - Do not run `update.sh` afterwards: the old one goes straight to the newest `main`.
-- Damaged data: restore that one archive from the step 3 run. Its `MANIFEST.txt` has the
-  commands.
+- Damaged data: restore that one archive from the step 3 run. For a Docker volume follow
+  [Docker Volume Corruption](../troubleshooting-runbook.md#docker-volume-corruption), not the
+  `docker volume` lines of its `MANIFEST.txt`, which unpack over what is there. For a
+  directory under `/data` or a database dump, use the manifest, and move the directory aside
+  first.

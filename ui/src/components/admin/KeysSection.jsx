@@ -3,6 +3,7 @@ import { localTime } from '../../utils/localTime';
 import { Btn } from '../Btn';
 import { Unavailable } from '../Unavailable';
 import { StaleList } from '../StaleList';
+import { KeyReveal } from './KeyReveal';
 
 export function KeysSection({ apiKeys, keysReason, keysStale, failed, deleting, actions }) {
   const {
@@ -17,12 +18,7 @@ export function KeysSection({ apiKeys, keysReason, keysStale, failed, deleting, 
       <form className="create-form" onSubmit={handleGenerateKey}>
         <h3>Generate New Key</h3>
         {keyFormError && <div key={failed.key('keyForm')} role={failed.role('keyForm')} className={keyFormUnsure ? 'form-error form-unconfirmed' : 'form-error'}>{keyFormError}</div>}
-        {createdKey && (
-          <div className="key-reveal">
-            <p>Key generated — copy it now, it will not be shown again:</p>
-            <code className="key-value">{createdKey.key}</code>
-          </div>
-        )}
+        <KeyReveal createdKey={createdKey} />
         <div className="inline-form">
           <input
             type="text" placeholder="Key name (e.g. ci-runner)" aria-label="Key name"

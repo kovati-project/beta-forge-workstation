@@ -115,7 +115,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/validate-phase08.sh": T + "test-phase08-mounts.sh",
     "scripts/validate-phase09.sh": T + "test-validate-phases.sh",
     "scripts/validate-phase10.sh": T + "test-validate-phases.sh",
-    "scripts/validate-phase11.sh": T + "test-phase-leftovers.sh",
+    "scripts/validate-phase11.sh": T + "test-validate-phase11.sh",
     "scripts/validate-phase12.sh": T + "test-phase-leftovers.sh",
     "scripts/validate-phase13.sh": T + "test-phase13-networks.sh",
     "sync-and-deploy.ps1": LM + "test_sync_and_deploy_ps1.py",

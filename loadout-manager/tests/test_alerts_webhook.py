@@ -10,7 +10,9 @@ Not proven here: that a real Alertmanager container reaches loadout-manager over
 the ai-workstation network (host check; see the PR).
 """
 
+import errno
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -63,6 +65,7 @@ def alerts(lm, monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "ALERT_HISTORY_PATH", tmp_path / "alert-history.json")
     monkeypatch.setattr(mod, "_history", {})
     monkeypatch.setattr(mod, "_loaded", False)
+    monkeypatch.setattr(mod, "_notified_unsaved", type(mod._notified_unsaved)())
     activity.activity_log.clear()
 
     async def unreachable():
@@ -398,8 +401,125 @@ def test_the_history_is_saved_where_its_directory_does_not_exist_yet(alerts, mon
     assert _names(json.loads(path.read_text())["alerts"]) == ["GPUHighTemp"]
 
 
-def test_a_history_that_cannot_be_written_does_not_fail_the_webhook(alerts):
+# ── a notification that cannot be saved (A1) ────────────────────────────────
+
+def _fail_writes(alerts, monkeypatch, error):
+    """Every write of the history file raises ``error`` until the returned
+    function is called."""
+    real = alerts.mod.state_files.replace_durably
+
+    def refuse(*args, **kwargs):
+        raise error
+    monkeypatch.setattr(alerts.mod.state_files, "replace_durably", refuse)
+    return lambda: monkeypatch.setattr(alerts.mod.state_files, "replace_durably", real)
+
+
+def _stored_names(alerts):
+    path = alerts.mod.ALERT_HISTORY_PATH
+    return _names(json.loads(path.read_text())["alerts"]) if path.exists() else []
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT])
+def test_a_full_disk_answers_503_with_the_advice_and_claims_nothing(alerts, monkeypatch, code):
+    from api.errors import DISK_FULL_ADVICE
+    _fail_writes(alerts, monkeypatch, OSError(code, os.strerror(code), "/secret/place"))
+    r = alerts.client.post("/api/alerts/webhook", json=_payload("firing", [_alert("firing")]))
+    # Alertmanager retries a 5xx and gives up on a 4xx.
+    assert r.status_code == 503, r.text
+    message = r.json()["detail"]["message"]
+    assert DISK_FULL_ADVICE in message
+    assert "recorded" not in r.json() and "status" not in r.json()
+    assert "/secret/place" not in r.text and os.strerror(code) not in r.text
+    assert _stored_names(alerts) == []
+
+
+def test_another_failed_write_answers_503_without_the_disk_advice(alerts, monkeypatch):
+    from api.errors import DISK_FULL_ADVICE
     alerts.mod.ALERT_HISTORY_PATH.with_suffix(".tmp").mkdir()      # in the way of the write
     r = alerts.client.post("/api/alerts/webhook", json=_payload("firing", [_alert("firing")]))
+    assert r.status_code == 503, r.text
+    message = r.json()["detail"]["message"]
+    assert "loadout-manager log" in message and DISK_FULL_ADVICE not in message
+    assert str(alerts.mod.ALERT_HISTORY_PATH.parent) not in r.text
+    assert _stored_names(alerts) == []
+
+
+def test_a_retry_after_a_failed_save_is_recorded_once(alerts, monkeypatch):
+    restore = _fail_writes(alerts, monkeypatch, OSError(errno.ENOSPC, "No space left on device"))
+    body = _payload("firing", [_alert("firing", gpu="0"), _alert("firing", gpu="1")])
+    assert alerts.client.post("/api/alerts/webhook", json=body).status_code == 503
+    assert alerts.client.post("/api/alerts/webhook", json=body).status_code == 503
+    restore()
+    r = alerts.client.post("/api/alerts/webhook", json=body)       # Alertmanager's retry
+    assert r.status_code == 200 and r.json() == {"status": "ok", "recorded": 2}
+
+    assert sorted(r["fingerprint"] for r in _history(alerts)) == ["fp-gpu0", "fp-gpu1"]
+    assert _stored_names(alerts) == ["GPUHighTemp", "GPUHighTemp"]
+    assert len(alerts.activity.activity_log) == 2                  # one "firing" per alert
+
+    # and after a restart, read back from the file
+    monkeypatch.setattr(alerts.mod, "_history", {})
+    monkeypatch.setattr(alerts.mod, "_loaded", False)
+    assert len(_history(alerts)) == 2
+
+
+def test_a_duplicate_delivery_after_a_saved_one_is_recorded_once(alerts):
+    body = _payload("firing", [_alert("firing")])
+    for _ in range(2):
+        r = alerts.client.post("/api/alerts/webhook", json=body)
+        assert r.status_code == 200 and r.json()["recorded"] == 1
+    assert len(_history(alerts)) == 1 and _stored_names(alerts) == ["GPUHighTemp"]
+    assert len(alerts.activity.activity_log) == 1
+
+
+def test_a_retry_of_an_alert_without_a_readable_start_is_recorded_once(alerts, monkeypatch):
+    odd = {**_alert("firing"), "startsAt": "not a time"}
+    restore = _fail_writes(alerts, monkeypatch, OSError(errno.ENOSPC, "No space left on device"))
+    assert alerts.client.post("/api/alerts/webhook",
+                              json=_payload("firing", [odd])).status_code == 503
+    restore()
+    assert alerts.client.post("/api/alerts/webhook",
+                              json=_payload("firing", [odd])).status_code == 200
+    assert _stored_names(alerts) == ["GPUHighTemp"]
+
+
+def test_a_notification_whose_save_failed_is_passed_on_once(alerts, monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts.mod.notify, "schedule", sent.append)
+    restore = _fail_writes(alerts, monkeypatch, OSError(errno.ENOSPC, "No space left on device"))
+    body = _payload("firing", [_alert("firing")])
+    assert alerts.client.post("/api/alerts/webhook", json=body).status_code == 503
+    assert len(sent) == 1               # a full disk is when an alert matters
+    assert alerts.client.post("/api/alerts/webhook", json=body).status_code == 503
+    restore()
+    assert alerts.client.post("/api/alerts/webhook", json=body).status_code == 200
+    assert len(sent) == 1               # not again for Alertmanager's retries
+    assert alerts.client.post("/api/alerts/webhook", json=body).status_code == 200
+    assert len(sent) == 2               # a later repeat is passed on as before
+
+
+# ── half a surrogate pair (A11) ──────────────────────────────────────────────
+
+def test_a_lone_surrogate_in_an_alert_does_not_take_the_pages_down(alerts):
+    alert = _alert("firing")
+    alert["labels"] = {**alert["labels"], "alertname": "Bad\ud800Name", "x\udc00": "y"}
+    alert["annotations"] = {"summary": "\udfff"}
+    body = json.dumps(_payload("firing", [alert]))     # ASCII: the escape survives as text
+    assert "\\ud800" in body
+    r = alerts.client.post("/api/alerts/webhook", content=body,
+                           headers={"Content-Type": "application/json"})
     assert r.status_code == 200, r.text
-    assert _names(_history(alerts)) == ["GPUHighTemp"]
+
+    [rec] = _history(alerts)
+    assert rec["name"] == "Bad\ufffdName" and rec["summary"] == "\ufffd"
+    r = alerts.client.get("/api/alerts")
+    assert r.status_code == 200 and _names(r.json()) == ["Bad\ufffdName"]
+    assert _stored_names(alerts) == ["Bad\ufffdName"]
+
+
+def test_a_lone_surrogate_already_in_the_file_is_served(alerts):
+    alerts.mod.ALERT_HISTORY_PATH.write_text(
+        json.dumps({"alerts": [_stored("Old\ud800")]}))    # escaped, as json.dumps writes it
+    assert _names(_history(alerts)) == ["Old\ufffd"]
+    r = alerts.client.get("/api/alerts")
+    assert r.status_code == 200 and _names(r.json()) == ["Old\ufffd"]

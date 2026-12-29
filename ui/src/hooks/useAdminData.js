@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
 import { settle, reasonOf } from '../utils/settle';
-import { POLL_TIMEOUT_MS, startDeadline } from '../utils/poll';
+import { POLL_TIMEOUT_MS } from '../utils/poll';
 import { useRefreshable } from './useRefreshable';
 
 // What the Admin page shows, loaded on mount and on reload().
@@ -71,10 +71,8 @@ export function useAdminData() {
   const reloadKeys = async () => {
     keyReads.current += 1;
     const read = keyReads.current;
-    const request = new AbortController();
-    const callOff = startDeadline(request, POLL_TIMEOUT_MS);
     try {
-      const data = await adminAPI.listKeys({ signal: request.signal });
+      const data = await adminAPI.listKeys(POLL_TIMEOUT_MS);
       if (read !== keyReads.current) return true;
       setApiKeys(data.keys || []);
       setKeysReason(null);
@@ -84,8 +82,6 @@ export function useAdminData() {
       if (read !== keyReads.current) return true;
       setKeysStale(err.message);
       return false;
-    } finally {
-      callOff();
     }
   };
 
