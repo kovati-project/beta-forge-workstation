@@ -1,6 +1,6 @@
 // Monitor API utilities
 import {
-  NO_FOLLOW, SIGNED_OUT, errorDetail, failureText, isSignedOut, readFailure, unavailableFrom,
+  NO_FOLLOW, errorDetail, failureLine, failureText, isSignedOut, readFailure, unavailableFrom,
 } from './apiErrors.js';
 import { DOCKER_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
 
@@ -11,6 +11,14 @@ const timeoutOr = (error, text) => (error?.name === 'TimeoutError' ? error.messa
 // `signal` in the polled helpers below is the poll's (utils/poll.js). An AbortError
 // is the poller going away, not a failure to log; a timeout is one.
 // A failed read is {failed: <text to show>} (failureText).
+//
+// The reads below that have their own words for an answer without a reason use
+// failedText: `unreachable` for no answer, the sign-in texts, NOT_JSON, or the
+// server's reason, else `noReason`.
+const failedText = (failure, unreachable, noReason) => (
+  failure.kind === 'answered' ? failure.reason || noReason : failureLine(failure, unreachable)
+);
+
 export async function getGPUMetrics({ signal } = {}) {
   const unreachable = 'Could not reach /api/metrics/gpu';
   try {
@@ -43,40 +51,36 @@ export async function getContainerMetrics({ signal } = {}) {
   const unreachable = 'Could not reach /api/metrics/containers';
   try {
     const response = await fetch('/api/metrics/containers', { ...NO_FOLLOW, signal });
-    const signedOut = isSignedOut(response);
-    if (response.ok && !signedOut) return await response.json();
-    if (signedOut) return { available: false, reason: SIGNED_OUT };
+    if (response.ok && !isSignedOut(response)) return await response.json();
     const down = await unavailableFrom(response);
     if (down) return down;
     const failure = await readFailure(response);
-    if (failure.kind === 'unanswered') return { available: false, reason: unreachable };
-    return { available: false, reason: failure.reason || `Container metrics request failed (HTTP ${response.status})` };
+    return { available: false, reason: failedText(failure, unreachable, `Container metrics request failed (HTTP ${response.status})`) };
   } catch (error) {
     if (error?.name !== 'AbortError') console.error('Failed to fetch container metrics:', error);
-    const reason = error?.name === 'TimeoutError' ? error.message : unreachable;
-    return { available: false, reason };
+    return { available: false, reason: timeoutOr(error, await failureText(error, unreachable)) };
   }
 }
 
 // History comes from Prometheus through the Loadout Manager (never directly).
 // Every failure is returned as {available: false, reason} so the charts can say
-// why there is no data instead of drawing an empty or made-up one.
+// why there is no data instead of drawing an empty or made-up one: no answer, the
+// sign-in texts (utils/apiErrors.js), or the server's reason.
+const API_UNREACHABLE = 'Could not reach the Loadout Manager API';
 async function getHistory(path, range) {
   try {
     return await withReadLimit(async (signal) => {
-      const response = await fetch(`${path}?range=${encodeURIComponent(range)}`, { signal });
-      if (response.ok) return response.json();
+      const response = await fetch(`${path}?range=${encodeURIComponent(range)}`, { ...NO_FOLLOW, signal });
+      if (response.ok && !isSignedOut(response)) return response.json();
       // 503: Prometheus could not answer or has no data; the message says which.
       const down = await unavailableFrom(response);
       if (down) return down;
-      if (response.status === 401) {
-        return { available: false, reason: 'Sign in required to read history (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
-      }
-      return { available: false, reason: await errorDetail(response, `History request failed (HTTP ${response.status})`) };
+      const failure = await readFailure(response);
+      return { available: false, reason: failedText(failure, API_UNREACHABLE, `History request failed (HTTP ${response.status})`) };
     });
   } catch (error) {
     console.error('Failed to fetch history:', error);
-    return { available: false, reason: timeoutOr(error, 'Could not reach the Loadout Manager API') };
+    return { available: false, reason: timeoutOr(error, await failureText(error, API_UNREACHABLE)) };
   }
 }
 
@@ -146,15 +150,17 @@ export async function getAlerts() {
 }
 
 // {alerts: [...]}, or {alerts: [], error} when the history could not be read (an
-// empty list would read as "no alerts").
+// empty list would read as "no alerts"). `error` is no answer, the sign-in texts
+// (utils/apiErrors.js), or the server's reason.
 export async function getAlertHistory({ signal } = {}) {
   try {
-    const response = await fetch('/api/alerts/history', { signal });
-    if (response.ok) return await response.json();
-    return { alerts: [], error: await errorDetail(response, `Alert history request failed (HTTP ${response.status})`) };
+    const response = await fetch('/api/alerts/history', { ...NO_FOLLOW, signal });
+    if (response.ok && !isSignedOut(response)) return await response.json();
+    const failure = await readFailure(response);
+    return { alerts: [], error: failedText(failure, API_UNREACHABLE, `Alert history request failed (HTTP ${response.status})`) };
   } catch (error) {
     if (error?.name !== 'AbortError') console.error('Failed to fetch alert history:', error);
-    return { alerts: [], error: 'Could not reach the Loadout Manager API' };
+    return { alerts: [], error: await failureText(error, API_UNREACHABLE) };
   }
 }
 
