@@ -25,7 +25,9 @@ class FakeMCP:
     def __init__(self, json_response=False, down=()):
         self.tokens = dict.fromkeys(AUTH_PORTS, TOKEN)   # port -> the token it accepts
         self.json_response = json_response
+        self.init_fields = {}        # replaces fields of the initialize result
         self.down = set(down)
+        self.dropped = set()       # ports whose connection is closed without an answer
         self.calls = []
         self.hosts = {}            # port -> Host name the request was addressed to
         self.authorization = {}    # port -> every Authorization header seen (None if absent)
@@ -34,6 +36,8 @@ class FakeMCP:
         port = request.url.port
         if port in self.down:
             raise httpx.ConnectError("refused", request=request)
+        if port in self.dropped:
+            raise httpx.ReadError("reset", request=request)
         self.hosts[port] = request.url.host
         self.authorization.setdefault(port, []).append(request.headers.get("authorization"))
         if port in AUTH_PORTS and request.headers.get("authorization") != f"Bearer {self.tokens[port]}":
@@ -56,7 +60,8 @@ class FakeMCP:
 
         if method == "initialize":
             result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
-                      "serverInfo": {"name": f"fake-{port}", "version": "9.9"}}
+                      "serverInfo": {"name": f"fake-{port}", "version": "9.9"},
+                      **self.init_fields}
         elif method == "tools/list":
             result = {"tools": [{"name": "t1"}, {"name": "t2"}]}
         else:
@@ -118,6 +123,15 @@ def test_server_down_is_reported(lm, mcp):
     assert body["summary"]["down"] == 1
 
 
+def test_a_stopped_server_behind_the_relay_is_reported_as_down(lm, mcp):
+    # mcp-relay answers for mcp-browser and mcp-fetch and drops the connection (#68)
+    mcp.dropped.add(3103)
+    body = lm.client.get("/api/mcp/servers").json()
+    fetch = next(s for s in body["servers"] if s["name"] == "fetch")
+    assert fetch["status"] == "down" and "not running" in fetch["error"]
+    assert body["summary"] == {"total": 4, "up": 3, "down": 1}
+
+
 @pytest.mark.parametrize("name", ["fetch", "mcp-fetch"])
 def test_ui_test_route_accepts_container_name(lm, mcp, name):
     r = lm.client.post(f"/api/mcp/{name}/test")
@@ -174,9 +188,15 @@ def _break_tools_list(mcp, monkeypatch, reply):
 
 @pytest.mark.parametrize("reply,reason", [
     (_reply(error={"code": -32000, "message": UPSTREAM}), "JSON-RPC error -32000"),
+    # a code that is not a number is the server's own text too
+    (_reply(error={"code": UPSTREAM, "message": UPSTREAM}), "JSON-RPC error"),
+    (_reply(error={"message": UPSTREAM}), "JSON-RPC error"),
+    (_reply(error={"code": True, "message": UPSTREAM}), "failed: JSON-RPC error\n"),
+    (_reply(error={"code": 10 ** 400, "message": UPSTREAM}), "failed: JSON-RPC error\n"),
+    (_reply(error=UPSTREAM), "JSON-RPC error"),
     (_raise(httpx.ReadTimeout), "Timeout after 5.0s"),
-    (_raise(httpx.ConnectError), "Connection refused"),
-    (_raise(httpx.ReadError), "Could not probe the MCP server"),
+    (_raise(httpx.ConnectError), "it no longer accepts connections"),
+    (_raise(httpx.ReadError), "it closed the connection without an answer"),
     (lambda request, msg: httpx.Response(500, text=UPSTREAM), "HTTP 500 on tools/list"),
     (lambda request, msg: httpx.Response(200, text=UPSTREAM), "unreadable response"),
     (lambda request, msg: httpx.Response(200, text=f"data: {{{UPSTREAM}\n\n",
@@ -197,7 +217,7 @@ def test_failed_tool_listing_is_not_reported_as_zero_tools(lm, mcp, monkeypatch,
               lm.client.get("/api/mcp/servers/fetch/tools")):
         assert r.status_code == 502
         detail = r.json()["detail"]["message"]
-        assert detail.startswith(FAILED) and reason in detail
+        assert detail.startswith(FAILED) and reason in detail + "\n"
         assert UPSTREAM not in r.text and TOKEN not in r.text
     assert (3103, "DELETE") in mcp.calls      # the session is still closed
 
@@ -210,6 +230,54 @@ def test_empty_tool_list_is_a_success(lm, mcp, monkeypatch):
     assert lm.client.get("/api/mcp/servers/fetch/tools").json()["count"] == 0
 
 
+@pytest.mark.parametrize("info,label", [
+    (None, "fetch"), ("fake", "fetch"), ([], "fetch"), ({}, "fetch"),
+    ({"name": None, "version": None}, "fetch"), ({"name": "fake"}, "fake"),
+])
+@pytest.mark.parametrize("capabilities", [None, "tools", {"tools": {}}])
+def test_odd_server_info_does_not_break_the_test(lm, mcp, info, label, capabilities):
+    mcp.init_fields = {"serverInfo": info, "capabilities": capabilities}
+    r = lm.client.post("/api/mcp/mcp-fetch/test")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["message"] == f"{label}: 2 tools"
+    assert body["server_info"] == (info if isinstance(info, dict) else {})
+    assert body["capabilities"] == (["tools"] if isinstance(capabilities, dict) else [])
+
+
+@pytest.mark.parametrize("name,version,label", [
+    ("n" * 500, "v" * 500, "n" * 80 + " " + "v" * 80),
+    ({"a": 1}, ["x"], "fetch"),
+    ("\ud800x", "\udfff", "\ufffdx \ufffd"),        # half a pair cannot be encoded
+])
+def test_the_label_is_short_text_that_can_be_sent(lm, mcp, name, version, label):
+    mcp.init_fields = {"serverInfo": {"name": name, "version": version},
+                       "capabilities": {"\ud800": 1}}
+    r = lm.client.post("/api/mcp/mcp-fetch/test")
+    assert r.status_code == 200
+    assert r.json()["message"] == f"{label}: 2 tools"
+    assert lm.client.get("/api/mcp/servers").status_code == 200
+
+
+def test_an_error_that_is_plain_text_is_logged(lm, mcp, monkeypatch, caplog):
+    _break_tools_list(mcp, monkeypatch, _reply(error=UPSTREAM))
+    r = lm.client.post("/api/mcp/mcp-fetch/test")
+    assert r.status_code == 502 and UPSTREAM not in r.text
+    assert UPSTREAM in caplog.text
+
+
+def test_an_unexpected_failure_says_where_to_look(lm, mcp, monkeypatch):
+    from api import mcp as mod
+
+    async def broken(self):
+        raise RuntimeError(UPSTREAM)
+
+    monkeypatch.setattr(mod.MCPSession, "initialize", broken)
+    r = lm.client.post("/api/mcp/mcp-fetch/test")
+    assert r.status_code == 503 and UPSTREAM not in r.text
+    assert "Could not probe the MCP server" in r.json()["detail"]["message"]
+
+
 def test_unusable_initialize_result_is_not_reported_as_up(lm, mcp, monkeypatch):
     from api import mcp as mod
 
@@ -219,7 +287,7 @@ def test_unusable_initialize_result_is_not_reported_as_up(lm, mcp, monkeypatch):
     monkeypatch.setattr(mod.MCPSession, "initialize", odd)
     r = lm.client.post("/api/mcp/mcp-fetch/test")
     assert r.status_code == 502
-    assert "Could not probe" in r.json()["detail"]["message"]
+    assert "the reply to initialize holds no result" in r.json()["detail"]["message"]
     servers = lm.client.get("/api/mcp/servers").json()["servers"]
     assert {s["status"] for s in servers} == {"error"}
 

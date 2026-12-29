@@ -52,7 +52,8 @@ export async function unavailableFrom(response, empty = {}) {
   return { ...empty, available: false, reason };
 }
 
-// errorDetail() as an Error that also carries the body's `code`, when it has one.
+// errorDetail() as an Error that also carries the response's `status`, and the
+// body's `code` when it has one.
 export async function apiError(response, fallback) {
   let detail;
   try {
@@ -61,6 +62,7 @@ export async function apiError(response, fallback) {
     // body was not JSON
   }
   const error = new Error(formatDetail(detail) || fallback);
+  error.status = response.status;
   if (detail?.code) error.code = detail.code;
   return error;
 }
@@ -86,7 +88,7 @@ export const errorNotice = (doing, error) => {
 // An older server sends no `code`, so the text of the first two is matched too.
 // An update that lost the race for a lock says so as a line of its stream.
 export const isBusyRefusal = (error) => error.code === 'busy'
-  || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running|^ERROR: a profile switch is in progress;/.test(error.message);
+  || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running|^ERROR: a profile switch is in progress;|^ERROR: A secret rotation is in progress;/.test(error.message);
 
 // `text` with a period if it has no closing punctuation, so that another sentence
 // can follow it. Server messages often come without one. Closing quotes and

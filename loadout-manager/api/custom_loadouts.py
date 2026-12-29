@@ -10,7 +10,8 @@ optional exclusive GPUs / incompatibilities / accent. What the switch actually
 depends on is derived from the managed compose files every time:
 
   compose_files   the managed files that define the services, in teardown order
-  gpu_assignment  each service's deploy.resources.reservations.devices device_ids
+  gpu_assignment  each service's deploy.resources.reservations.devices (device_ids,
+                  else count)
   exclusive_gpus  defaults to every GPU the services reserve
 
 do_switch starts services with `docker compose up` and never applies
@@ -35,9 +36,10 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
-from . import limits, yaml_load
+from . import limits, state_files, yaml_load
 from .env_number import env_number
 from .json_depth import TOO_DEEP, too_deep
+from .log_limit import warn_occasionally
 
 logger = logging.getLogger(__name__)
 
@@ -89,11 +91,25 @@ class LoadoutError(ValueError):
 _catalog_cache: Dict[Tuple, Dict] = {}
 
 
-def _service_gpus(svc: Dict) -> List[str]:
-    """GPU indices a compose service reserves (device_ids, or count: all/N)."""
+def _gpu_count(value) -> Optional[int]:
+    """A reservation's ``count`` as a number. None stands for every GPU: not set,
+    "all" or -1, and anything not readable here (a ${VAR}, which compose fills in)."""
+    if isinstance(value, str):
+        try:
+            value = int(value)          # compose takes "2" as 2
+        except ValueError:
+            return None
+    return value if type(value) is int and value >= 0 else None
+
+
+def _service_gpus(svc: Dict) -> Tuple[List[str], bool]:
+    """(GPU indices a compose service reserves, whether it reserves some number of
+    them instead of naming them in device_ids)."""
     devices = (((svc.get("deploy") or {}).get("resources") or {})
                .get("reservations") or {}).get("devices") or []
+    every = {str(i) for i in range(GPU_COUNT)}
     gpus: Set[str] = set()
+    counted = False
     for dev in devices:
         if not isinstance(dev, dict):
             continue
@@ -105,12 +121,15 @@ def _service_gpus(svc: Dict) -> List[str]:
         if ids:
             gpus.update(str(i) for i in ids)
             continue
-        count = dev.get("count")
-        if count == "all":
-            gpus.update(str(i) for i in range(GPU_COUNT))
-        elif isinstance(count, int):
-            gpus.update(str(i) for i in range(min(count, GPU_COUNT)))
-    return sorted(gpus, key=int)
+        count = _gpu_count(dev.get("count"))
+        if count is None or count >= GPU_COUNT:
+            gpus.update(every)
+        elif count:
+            # The first ``count``, as Docker's nvidia runtime hands them out. The
+            # compose file does not promise that: see _conflict_gpus.
+            gpus.update(str(i) for i in range(count))
+            counted = True
+    return sorted(gpus, key=int), counted
 
 
 def _host_ports(svc: Dict) -> List[int]:
@@ -132,7 +151,7 @@ def _host_ports(svc: Dict) -> List[int]:
 
 
 def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
-    """service -> {compose_file, gpus, host_ports, container_name} over the
+    """service -> {compose_file, gpus, counted, host_ports, container_name} over the
     managed compose files. Cached on the files' mtimes. Raises if a file is
     missing or unparsable: callers fail closed."""
     paths = [Path(compose_dir) / f for f in files]
@@ -145,9 +164,11 @@ def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
         doc = yaml_load.load(path) or {}
         for name, svc in (doc.get("services") or {}).items():
             svc = svc or {}
+            gpus, counted = _service_gpus(svc)
             catalog.setdefault(name, {
                 "compose_file": f,
-                "gpus": _service_gpus(svc),
+                "gpus": gpus,
+                "counted": counted,
                 "host_ports": _host_ports(svc),
                 "container_name": svc.get("container_name") or name,
             })
@@ -160,6 +181,14 @@ def _gpu_union(services: Sequence[str], catalog: Dict[str, Dict]) -> Set[str]:
     return {g for s in services for g in (catalog.get(s) or {}).get("gpus", [])}
 
 
+def _conflict_gpus(services: Sequence[str], catalog: Dict[str, Dict]) -> Set[str]:
+    """The GPUs that decide what a loadout is incompatible with: those reserved,
+    or every one when a service only says how many."""
+    if any((catalog.get(s) or {}).get("counted") for s in services):
+        return {str(i) for i in range(GPU_COUNT)}
+    return _gpu_union(services, catalog)
+
+
 def _listed(spec, key: str) -> List[str]:
     """The strings under ``key`` of a stored spec; [] for a hand-edited entry
     that is not a mapping or whose value is not a list."""
@@ -168,9 +197,9 @@ def _listed(spec, key: str) -> List[str]:
 
 
 def _others(specs: Dict, catalog: Dict[str, Dict], skip) -> Dict[str, Set[str]]:
-    """GPU sets of the stored loadouts other than the names in ``skip``. An entry
+    """Conflict GPUs of the stored loadouts other than the names in ``skip``. An entry
     whose name is not text is left out: nothing could sort or serve its name."""
-    return {n: _gpu_union(_listed(sp, "services"), catalog)
+    return {n: _conflict_gpus(_listed(sp, "services"), catalog)
             for n, sp in specs.items()
             if isinstance(n, str) and _encodable(n) and n not in skip}
 
@@ -222,7 +251,7 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
               others: Optional[Dict[str, Set[str]]] = None) -> Tuple[Dict, List[str]]:
     """Validate a spec and return (profile as load_profiles() serves it, warnings).
 
-    `others`: GPU sets of the other custom loadouts, for automatic
+    `others`: conflict GPUs of the other custom loadouts, for automatic
     incompatibility. Raises LoadoutError listing every problem."""
     errors: List[str] = []
     warnings: List[str] = []
@@ -342,8 +371,9 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
                 seen[g] = s
 
     # Incompatible with anything that touches the same GPUs, like the built-ins.
-    auto = {n for n, p in builtins.items() if union & _profile_gpus(p)}
-    auto |= {n for n, g in others.items() if n != name and union & g}
+    taken = _conflict_gpus(known, catalog)
+    auto = {n for n, p in builtins.items() if taken & _profile_gpus(p)}
+    auto |= {n for n, g in others.items() if n != name and taken & g}
     incompatible = sorted(set(declared) | auto)
 
     profile = {
@@ -370,6 +400,9 @@ def load_specs(path: Optional[Path] = None) -> Dict[str, Dict]:
         return {}
     doc = yaml_load.load(path)
     if doc is None:
+        if path.stat().st_size == 0:
+            warn_occasionally(logger, "The custom loadouts file %s is empty: it is read as "
+                              "holding no loadouts", path)
         return {}
     # Anything else must not read as "no loadouts": the next save would replace it.
     if not isinstance(doc, dict) or (doc and "loadouts" not in doc):
@@ -411,12 +444,12 @@ def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
     body = ("# Custom loadouts written by Loadout Manager (GUI / assistant).\n"
             "# Built-in loadouts are in loadout-manager/profiles.yaml.\n"
             + dumped)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(body)
-    if path.exists():
-        bak = path.with_suffix(path.suffix + ".bak")
-        bak.write_bytes(path.read_bytes())
-    os.replace(tmp, path)
+    def keep_backup(_tmp) -> None:
+        if path.exists():
+            state_files.copy_durably(path, path.with_suffix(path.suffix + ".bak"))
+
+    state_files.replace_durably(path, body, path.with_suffix(path.suffix + ".tmp"),
+                                before_replace=keep_backup)
 
 
 def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
@@ -516,6 +549,12 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
         if too_deep(spec):      # before anything recurses into it
             raise LoadoutError([f"spec is {TOO_DEEP}"])
         clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}
+        # The editor does not send this field, so that entries written by hand
+        # survive: left out (or null) keeps the stored list, [] empties it.
+        stored = specs.get(name)
+        if op == "update" and "incompatible_with" not in clean and isinstance(stored, dict) \
+                and stored.get("incompatible_with") is not None:
+            clean["incompatible_with"] = stored["incompatible_with"]
         others = _others(specs, catalog, {name})
         profile, warnings = normalize(name, clean, builtins, catalog, others)
         specs[name] = clean

@@ -11,11 +11,13 @@ Deploys Phase 06, the loadout manager: builds the UI (needs node and npm) and th
 loadout-manager image, then starts it (docker/compose.loadout.yml). Creates
 /data/loadout-manager with sudo.
 
-A manager that is switching loadouts is not restarted: the script waits for the
-switch to end, and stops with an error if it takes too long.
+A manager that is switching loadouts, or doing other work a restart would cut off
+(an image update, a secret rotation, ...), is not restarted: the script waits for
+it to end, and stops with an error if it takes too long.
 
 Environment:
-  DEPLOY_UI_SWITCH_WAIT  how many seconds to wait for a loadout switch (default 600)
+  DEPLOY_UI_SWITCH_WAIT  how many seconds to wait, before the restart, for a loadout
+                         switch or other work of the manager (default 600)
   WORKSTATION_HOST       address printed for the UI (default: docker/.env)
   LOADOUT_NET_SUBNET     subnet the ai-loadout network must have
                          (default: docker/.env, else the compose default)
@@ -29,6 +31,8 @@ no_args "$@"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 export REPO_ROOT
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
@@ -87,10 +91,11 @@ docker build -f "$LM_DIR/Dockerfile" -t loadout-manager:latest "$LM_DIR"
 echo "  ✓ Image built"
 
 echo "[5/5] Starting loadout manager..."
-# Before anything is removed or recreated: never in the middle of a loadout switch (#405).
+# Before anything is removed or recreated: never in the middle of a loadout switch (#405)
+# or of the manager's other work.
 if ! loadout_wait_idle; then
-    echo "  ✗ A loadout switch is still in progress after ${LOADOUT_IDLE_WAIT}s; not restarting loadout-manager."
-    echo "    The image is built: run this script again once the switch is done."
+    echo "  ✗ ${LOADOUT_IDLE_WHAT^} is still in progress after ${LOADOUT_IDLE_WAIT}s; not restarting loadout-manager."
+    echo "    The image is built: run this script again once it is done."
     exit 1
 fi
 remove_orphan loadout-manager ai-loadout-mgr
@@ -115,7 +120,7 @@ fi
 if grep -q '<div id="root">' <<< "$(curl -sf --max-time 10 http://localhost:8800/ 2>/dev/null || true)"; then
     echo "  ✓ UI served at http://${WORKSTATION_HOST}:8800/"
 else
-    echo "  ⚠ /health answers but / does not serve the UI — check: docker logs loadout-manager"
+    phase_warning "  ⚠ /health answers but / does not serve the UI — check: docker logs loadout-manager"
 fi
 
 echo ""

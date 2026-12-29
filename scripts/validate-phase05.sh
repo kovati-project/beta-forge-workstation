@@ -8,8 +8,13 @@ usage() {
     cat <<'USAGE'
 Usage: bash scripts/validate-phase05.sh [-h|--help]
 
-Checks Phase 05: Open WebUI, SearXNG, the model backends, ComfyUI (only while
-it runs) and the settings.
+Checks Phase 05: Open WebUI, SearXNG, the model backends, ComfyUI and the
+settings. ComfyUI is checked while it runs, and fails when the active loadout has
+it and it is not running.
+vllm-4gpu and vllm-embed are checked when the active loadout has them, and also
+when the Loadout Manager does not say what should run. The loadout's other vllm-*
+services must have a healthy container. During a loadout switch the check fails:
+run it again.
 Changes nothing. Exit status: the number of failed checks.
 
 Environment:
@@ -21,6 +26,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
+# shellcheck source=lib/wait-helpers.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"  # wait_for_healthy
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -53,14 +60,40 @@ check "SearXNG API responding"        "curl -sf --max-time 30 'http://localhost:
 
 # Backends reachable from Open WebUI's perspective
 echo ""
-check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
-check "vllm-embed has nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
+LOADOUT_RC=0
+loadout_read_scope || LOADOUT_RC=$?
+# Is <service> to be checked? Also when no loadout says what should run.
+wanted() { (( LOADOUT_RC == 1 )) || loadout_expects "$1"; }
+VLLM4=0
+if (( LOADOUT_RC == 2 )); then
+    check "vLLM backends not checked: a loadout switch is in progress, run this again" false
+else
+    (( LOADOUT_RC == 0 )) || echo -e "${YELLOW}—${NC} $LOADOUT_WHY: checking the default backends"
+    if wanted vllm-4gpu; then
+        VLLM4=1
+        check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
+    else
+        warn "SKIP vllm-4gpu check: not expected by the active loadout '$LOADOUT_PROFILE'"
+    fi
+    if wanted vllm-embed; then
+        check "vllm-embed has nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
+    else
+        warn "SKIP vllm-embed check: not expected by the active loadout '$LOADOUT_PROFILE'"
+    fi
+    (( LOADOUT_RC != 0 )) || loadout_check_other_vllm vllm-4gpu vllm-embed
+fi
 # ComfyUI is a loadout member (image-studio), not part of the phase deploy
-# (#406): it is checked only while it runs.
+# (#406): missing only fails when the active loadout has it.
 COMFYUI=0
 container_running comfyui && COMFYUI=1
 if (( COMFYUI )); then
     check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
+elif (( LOADOUT_RC == 0 )) && loadout_expects comfyui; then
+    check "ComfyUI container running (the active loadout '$LOADOUT_PROFILE' has it)" false
+elif (( LOADOUT_RC == 0 )); then
+    warn "SKIP ComfyUI checks: not expected by the active loadout '$LOADOUT_PROFILE' and not running"
+elif (( LOADOUT_RC == 2 )); then
+    warn "SKIP ComfyUI checks: not running, and a loadout switch is in progress"
 else
     warn "SKIP ComfyUI checks: ComfyUI is not running (activate the image-studio loadout, then run this again)"
 fi
@@ -78,8 +111,10 @@ check "SearXNG secret_key not placeholder" '[[ -f "$SEARXNG_CFG" && -s "$SEARXNG
 # Manual checks
 echo ""
 warn "Admin account created and signup disabled — verify in browser"
-warn "qwen3.8-27b visible in model selector — check http://${WORKSTATION_HOST}:3000"
-warn "Chat response from qwen3.8-27b works end-to-end"
+if (( VLLM4 )); then
+    warn "qwen3.8-27b visible in model selector — check http://${WORKSTATION_HOST}:3000"
+    warn "Chat response from qwen3.8-27b works end-to-end"
+fi
 if (( COMFYUI )); then
     warn "/image command produces output via ComfyUI (requires checkpoint downloaded)"
 fi

@@ -3,10 +3,36 @@
 # Phase 11 validation: Verify code generation stack deployment
 # Checks: OpenHands, vLLM (Qwen3.8-27B + embeddings), configuration
 
-set -e
-source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
-source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"     # container_running
-source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh" # DISABLED_SERVICES (#385)
+set -eu
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase11.sh [-h|--help]
+
+Checks Phase 11: the coding model (vllm-4gpu) and the embeddings (vllm-embed),
+OpenHands, the OpenHands overseer when docker/.env has OVERSEER_API_TOKEN, the
+compose and editor config files and the directories. Sends the model one
+completion request and changes nothing.
+
+Environment:
+  DISABLED_SERVICES  with openhands in it, the overseer is not checked, nor is
+                     OpenHands unless its container is running (default: the
+                     value in docker/.env)
+
+Exit status: 0 no check failed (warnings and skipped checks do not fail), 1 a
+check failed, 2 a bad argument.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running
+source "$REPO_ROOT/scripts/lib/optional-services.sh" # DISABLED_SERVICES (#385)
+# The compose and config files below are the repo's, wherever this is run from.
+cd "$REPO_ROOT"
 
 echo "=== Phase 11 Validation ==="
 echo ""
@@ -47,6 +73,11 @@ else
     check_fail "vllm-embed not serving nomic-embed-text on :8003"
 fi
 
+# A docker that does not answer says nothing about a container: still a failed
+# check, but not one that reports it down.
+DOCKER_ANSWERS=1
+docker ps -q >/dev/null 2>&1 || DOCKER_ANSWERS=0
+
 # Opted out and not there: nothing to check (as healthcheck.sh).
 OPENHANDS_SKIP=0
 if service_disabled openhands && ! container_running openhands; then
@@ -64,7 +95,9 @@ if (( ! OPENHANDS_SKIP )); then
 fi
 
 # 4. Docker compose file valid
-if docker compose -f docker/compose.codegen.yml config > /dev/null 2>&1; then
+if ! docker compose version > /dev/null 2>&1; then
+    check_fail "docker/compose.codegen.yml not checked: docker compose does not answer"
+elif docker compose -f docker/compose.codegen.yml config > /dev/null 2>&1; then
     check_pass "docker/compose.codegen.yml is valid"
 else
     check_fail "docker/compose.codegen.yml syntax error"
@@ -72,7 +105,9 @@ fi
 
 # 5. OpenHands container running
 if (( ! OPENHANDS_SKIP )); then
-    if container_running openhands; then
+    if (( ! DOCKER_ANSWERS )); then
+        check_fail "OpenHands container not checked: cannot query docker"
+    elif container_running openhands; then
         check_pass "OpenHands container running"
     else
         check_fail "OpenHands container not running"
@@ -104,6 +139,35 @@ if curl -sf --max-time 60 -X POST http://localhost:8002/v1/completions \
     check_pass "vllm-4gpu completes fill-in-the-middle requests"
 else
     check_warn "FIM completion test failed (might be loading model)"
+fi
+
+# 9. OpenHands overseer (opt-in, #291): checked only when docker/.env has its token,
+#    which is when deploy-phase11.sh starts it (not with openhands in DISABLED_SERVICES).
+OVERSEER_ENV="$REPO_ROOT/docker/.env"
+# shellcheck source=lib/boot-services.sh
+source "$REPO_ROOT/scripts/lib/boot-services.sh"   # overseer_configured
+if service_disabled openhands; then
+    check_warn "Overseer not checked: openhands is in DISABLED_SERVICES"
+elif [ -f "$OVERSEER_ENV" ] && [ ! -r "$OVERSEER_ENV" ]; then
+    check_warn "Overseer not checked: docker/.env is not readable by $(id -un)"
+elif [ -n "$(env_file_value "$OVERSEER_ENV" OVERSEER_API_TOKEN 2>/dev/null)" ] \
+        && ! overseer_configured; then
+    check_warn "Overseer not started: OVERSEER_SUPERVISOR=bedrock needs both BEDROCK_AWS_* keys in docker/.env"
+elif [ -n "$(env_file_value "$OVERSEER_ENV" OVERSEER_API_TOKEN 2>/dev/null)" ]; then
+    if (( ! DOCKER_ANSWERS )); then
+        check_fail "openhands-overseer container not checked: cannot query docker"
+    elif [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' openhands-overseer 2>/dev/null)" = healthy ]; then
+        check_pass "openhands-overseer container healthy"
+    else
+        check_fail "openhands-overseer container not healthy (OVERSEER_API_TOKEN is set; run: bash scripts/deploy-phase11.sh)"
+    fi
+    if curl -sf --max-time 5 http://localhost:3004/health > /dev/null 2>&1; then
+        check_pass "Overseer API answering on :3004 (/health)"
+    else
+        check_fail "Overseer API not answering on :3004 (/health)"
+    fi
+else
+    check_warn "Overseer not configured (opt-in: bash scripts/init-secrets.sh --ensure-overseer-token)"
 fi
 
 echo ""

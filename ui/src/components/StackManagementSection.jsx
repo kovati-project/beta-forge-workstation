@@ -14,6 +14,7 @@ import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils
 import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
 import { ManualUpdates } from './ManualUpdates';
 import './StackManagementSection.css';
+import './StackedAlerts.css';
 
 export function StackManagementSection({ isAppliance }) {
   const [images, setImages] = useState([]);
@@ -50,9 +51,10 @@ export function StackManagementSection({ isAppliance }) {
     failed.deliver('images');
   };
 
-  const failureText = ({ failed: message, line }) => {
+  const failureText = ({ failed: message, line, unknown }) => {
+    if (unknown) return message;
     if (!line) return `Update failed: ${message}`;
-    return message.startsWith('Update finished with') ? message : `Update did not finish: ${message}`;
+    return message.startsWith('Update finished with') ? message : `Update did not finish: ${message.replace(/^✗\s*/, '')}`;
   };
   const imageUpdate = useImageUpdate(async (result, outcome, late) => {
     if (!result.noticed) {
@@ -89,8 +91,14 @@ export function StackManagementSection({ isAppliance }) {
     const { id, name, value: result, error: failure } = outcome;
     let tone = 'success';
     let text;
-    if (!failure) {
-      text = `${result.service} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`;
+    if (!failure && result.status === 'not confirmed') {
+      tone = 'warning';
+      text = namingService(result.service, result.message);
+      // First: the message ends with a command to copy.
+      if (result.also_rolled_back) text = `${result.also_rolled_back.join(' and ')} was recreated with ${result.service}. ${text}`;
+    } else if (!failure) {
+      const names = [result.service, ...(result.also_rolled_back ?? [])].join(' and ');
+      text = `${names} rolled back to ${result.image} (${result.image_id.slice(0, 19)})${result.verified ? ', verified running' : ''}.`;
     } else if (isBusyRefusal(failure)) {
       tone = 'warning';
       text = busyText(failure, name);
@@ -103,11 +111,12 @@ export function StackManagementSection({ isAppliance }) {
   });
   const rollingBack = (serviceName) => isPageActionRunning(rollbacks, 'rollback', serviceName);
 
-  const handleRollback = async (serviceName) => {
+  const handleRollback = async ({ service: serviceName, rolls_back_with: others }) => {
     if (rollingBack(serviceName)) return;
     if (!(await confirm({
       title: `Roll back ${serviceName}?`,
-      message: 'It is recreated from its previous image.',
+      message: 'It is recreated from its previous image.'
+        + (others ? ` ${others.join(' and ')} uses the same image and is rolled back too, if it is running.` : ''),
       confirmLabel: 'Roll back',
       danger: true,
     }))) return;
@@ -138,7 +147,7 @@ export function StackManagementSection({ isAppliance }) {
   }
 
   return (
-    <div className="stack-section">
+    <div className="stack-section" role="group" aria-label="Stack management" tabIndex={-1}>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <LiveStatus className="success-banner">{notice}</LiveStatus>
       <LiveStatus className="warning-banner">{busy}</LiveStatus>
@@ -152,7 +161,7 @@ export function StackManagementSection({ isAppliance }) {
           <div key={id} className={`${tone}-banner`}>{text}</div>
         ))}
       </div>
-      <ManualUpdates lines={imageUpdate.manual} />
+      <ManualUpdates {...imageUpdate.manual} />
 
       <BusyButton
         className="update-all-btn"
@@ -173,36 +182,36 @@ export function StackManagementSection({ isAppliance }) {
       {imagesError && <Unavailable key={failed.key('images')} role={failed.role('images')} what="image list" reason={imagesError} />}
 
       {!imagesError && (
-      <table className="stack-table">
-        <thead>
-          <tr>
-            <th>Service</th>
-            <th>Image</th>
-            <th>Digest</th>
-            <th>Actions</th>
+      <table className="stack-table stacked-alerts" role="table">
+        <thead role="rowgroup">
+          <tr role="row">
+            <th role="columnheader">Service</th>
+            <th role="columnheader">Image</th>
+            <th role="columnheader">Digest</th>
+            <th role="columnheader">Actions</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {images.length === 0 ? (
-            <tr>
-              <td colSpan="4" className="empty">
+            <tr role="row">
+              <td role="cell" colSpan="4" className="empty">
                 No images
               </td>
             </tr>
           ) : (
             images.map((image) => (
               <Fragment key={image.service}>
-                <tr>
-                  <td className="service-name">{image.service}</td>
-                  <td className="image-name">{image.image}</td>
-                  <td className="digest" title={image.digest}>
+                <tr role="row">
+                  <td role="cell" className="service-name stacked-title">{image.service}</td>
+                  <td role="cell" className="image-name" data-label="Image">{image.image}</td>
+                  <td role="cell" className="digest" data-label="Digest" title={image.digest}>
                     {truncateDigest(image.digest)}
                   </td>
-                  <td className="actions">
+                  <td role="cell" className="actions">
                     {image.previous_digest && (
                       <BusyButton
                         className="rollback-btn"
-                        onClick={() => handleRollback(image.service)}
+                        onClick={() => handleRollback(image)}
                         busy={rollingBack(image.service)}
                         title="Roll back to the previous image"
                         aria-label={`Roll back ${image.service}`}
@@ -213,8 +222,8 @@ export function StackManagementSection({ isAppliance }) {
                   </td>
                 </tr>
                 {pageActionProgress(rollbacks, 'rollback', image.service) && (
-                  <tr className="rollback-progress">
-                    <td colSpan="4">
+                  <tr role="row" className="rollback-progress">
+                    <td role="cell" colSpan="4">
                       {pageActionProgress(rollbacks, 'rollback', image.service)}
                     </td>
                   </tr>

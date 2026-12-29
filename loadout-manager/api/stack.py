@@ -6,10 +6,9 @@ import json
 import logging
 import os
 import re
-import tempfile
 from datetime import datetime
-from typing import AsyncIterator, Callable, Dict, List, Optional, Tuple
-from fastapi import APIRouter, HTTPException, Request
+from typing import Annotated, AsyncIterator, Callable, Dict, List, Optional, Tuple
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 import docker
 import yaml
@@ -24,12 +23,15 @@ except ImportError:
 from . import db_gate
 from . import errors
 from . import service_locks
+from . import state_files
 from . import yaml_load
 from . import optional_services  # DISABLED_SERVICES
 from . import progress
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
+from .env_number import env_number
 from .envfile import EnvPendingError
+from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from .db_gate import REPORT_ONLY  # the database containers, never recreated (#233)
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,23 @@ PREVIOUS_IMAGES_PATH = os.getenv(
 # One lock for everything that recreates stack services (update and rollback), so
 # a rollback cannot interleave with an update that is re-applying the same service.
 _stack_lock = asyncio.Lock()
+
+# The last image update (POST /stack/update), kept in this process only: a restart
+# of loadout-manager ends a running one and forgets it, whatever it had done.
+_job: Optional[Job] = None
+_job_task: Optional["asyncio.Task"] = None
+# Compose prints lines for every layer it pulls; the pulls come first, so what an
+# update drops is the start of them. Its errors are repeated in its last line.
+MAX_JOB_LINES = 2000
+# On the streams of an update: which run it is (the job's "started").
+JOB_HEADER = "X-Job-Started"
+# Seconds a pull of the update may print nothing at all before it is stopped: nothing
+# else ends a stalled one, and it holds the stack lock and keeps switches out. Not a
+# limit on the whole pull. Compose without a terminal may be silent while one large
+# layer downloads: an hour is a 9 GB layer at 20 Mbit/s, and is what the setup
+# wizard allows for a whole stack's pull.
+PULL_IDLE_TIMEOUT_S = env_number("KOVATI_UPDATE_PULL_IDLE_TIMEOUT", 3600, minimum=1,
+                                 maximum=1_000_000, integer=True)
 
 
 def _key(compose_file: str, service: str) -> str:
@@ -78,19 +97,8 @@ def _write_previous(data: Dict[str, Dict]) -> None:
     """Atomic: write a temp file in the same directory, then rename over the old one."""
     directory = os.path.dirname(PREVIOUS_IMAGES_PATH) or "."
     os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".stack-previous-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2, sort_keys=True)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, PREVIOUS_IMAGES_PATH)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    state_files.replace_durably(PREVIOUS_IMAGES_PATH, json.dumps(data, indent=2, sort_keys=True),
+                                prefix=".stack-previous-", suffix=".tmp")
 
 
 def _record_previous(service: str, image_id: str, image_ref: str) -> None:
@@ -127,20 +135,29 @@ def _image_list() -> List[Dict]:
         image_id = container.attrs.get("Image")
 
         rec = None
+        companions = []
         try:
             entry = runtime.find_service(container.name)
             if entry and _rollback_offered(entry):
                 rec = previous.get(_key(entry["compose_file"], entry["name"]))
                 if rec and "@" in (rec.get("image_ref") or ""):
                     rec = None      # pinned by digest: cannot be re-tagged
+                if rec:
+                    owner = _update_name(entry["compose_file"], entry["name"])
+                    for comp in LOCKSTEP.get(owner, []):
+                        comp_entry = runtime.find_service(comp)
+                        companions.append(comp_entry["container"] if comp_entry else comp)
         except Exception as e:      # the list is still worth showing without it
             catalog_error = e
-        images.append({
+        row = {
             "service": container.name,
             "image": ref,
             "digest": image_id,
             "previous_digest": (rec or {}).get("image_id"),
-        })
+        }
+        if companions:
+            row["rolls_back_with"] = companions
+        images.append(row)
     # docker lists the newest container first, so a recreate would move its row
     images.sort(key=lambda image: image["service"])
     if catalog_error is not None:
@@ -157,6 +174,8 @@ async def list_stack_images() -> Dict:
     is null when there is nothing to roll the container back to on its own: no
     record, one pinned by digest, or a database, a GPU/loadout service, a service
     the update does not apply, or a LOCKSTEP companion (rolled back with its owner).
+    rolls_back_with, only where there is one, names the containers a rollback of
+    this one also recreates, those of them that are running then.
 
     503 when there is no Docker client, as GET /api/services (until now this
     answered 200 with no images, which read as "nothing is deployed")."""
@@ -210,11 +229,25 @@ def _is_gpu_service(name: str) -> bool:
     return name in GPU_ASSIGNMENT or name in SERVICE_PROFILES
 
 
-async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
+class _NotSilent:
+    """A child's output for secrets.output_lines: read() raises asyncio.TimeoutError
+    once nothing at all, not even part of a line, has come for ``idle`` seconds."""
+
+    def __init__(self, stream, idle: Optional[float]):
+        self.stream, self.idle = stream, idle
+
+    async def read(self, n: int) -> bytes:
+        return await asyncio.wait_for(self.stream.read(n), self.idle)
+
+
+async def _stream_cmd(argv: List[str], result: Dict,
+                      idle: Optional[float] = None) -> AsyncIterator[str]:
     """Run argv, yield its output lines as they arrive, put the exit code in
-    result["rc"]. If the consumer goes away mid-run (client disconnect), the
-    process is stopped. Close it (aclosing) so that happens before the stack
-    lock is released: a pull still running moves image tags."""
+    result["rc"]. After ``idle`` seconds without output it is stopped, with rc 124
+    and the reason in result["why"]. If the consumer is cancelled or closed mid-run
+    (the manager stopping), the process is stopped too. Close it (aclosing) so that
+    happens before the stack lock is released: a pull still running moves image
+    tags."""
     try:
         proc = await secrets_api.start_process(
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
@@ -225,12 +258,16 @@ async def _stream_cmd(argv: List[str], result: Dict) -> AsyncIterator[str]:
         yield "Could not run docker compose; see the loadout-manager log"
         return
     try:
-        async for line in secrets_api.output_lines(proc.stdout):
+        async for line in secrets_api.output_lines(_NotSilent(proc.stdout, idle)):
             text = line.decode("utf-8", errors="ignore").strip()
             if text:
                 # compose can quote docker/.env in an error (#480)
                 yield secrets_api.redact_log(text)
-        result["rc"] = await proc.wait()
+        result["rc"] = await asyncio.wait_for(proc.wait(), idle)
+    except asyncio.TimeoutError:
+        await secrets_api.stop_process(proc)    # the compose plugin too
+        result["rc"], result["why"] = 124, f"no output for {idle}s, so it was stopped"
+        logger.error("%s: %s", " ".join(argv), result["why"])
     finally:
         if proc.returncode is None:
             await secrets_api.stop_process(proc)
@@ -267,12 +304,9 @@ async def _remember_previous(key: str, name: str, before: Optional[Tuple[str, st
     return None
 
 
-def _sse(text: str) -> str:
-    return f"data: {text}\n\n"
-
-
 # Edge services are applied after everything else. SELF_CUTTING ones also break
-# the connection the update stream is delivered on, so they go last and detached.
+# the connection the update stream is delivered on, so they go last; the page
+# then follows the job again (GET /stack/update/job/stream).
 APPLY_LAST = ("authentik", "caddy")
 SELF_CUTTING = {"caddy"}
 _DETACHED: set = set()   # strong refs so detached apply tasks are not garbage collected
@@ -385,11 +419,12 @@ async def _apply_claimed(name: str, compose_file: str,
 async def _apply_reporting(name: str, compose_file: str, result: Dict,
                            changing: Optional[asyncio.Event] = None) -> AsyncIterator[str]:
     """_apply_service, yielding its progress lines while it runs; what it returns
-    goes to result["msgs"] and result["err"]. The apply is a task of its own. A
-    client that goes away ends it only while nothing has been changed (``changing``
-    not set, e.g. during a database wait). After that it runs to its end with its
-    claims, and _release_stack_lock keeps the stack lock until then. Close this
-    (aclosing) so that happens before the lock is released."""
+    goes to result["msgs"] and result["err"]. The apply is a task of its own. When
+    this is cancelled or closed (the manager stopping; a client that goes away does
+    neither) it ends only while nothing has been changed (``changing`` not set,
+    e.g. during a database wait). After that it runs to its end with its claims,
+    and _release_stack_lock keeps the stack lock until then. Close this (aclosing)
+    so that happens before the lock is released."""
     changing = changing or asyncio.Event()
     lines: asyncio.Queue = asyncio.Queue()
     task = asyncio.ensure_future(_apply_service(name, compose_file, lines.put_nowait, changing))
@@ -403,7 +438,7 @@ async def _apply_reporting(name: str, compose_file: str, result: Dict,
     finally:
         if not task.done():
             if changing.is_set():
-                logger.warning("client went away while %s was being applied; "
+                logger.warning("stack update cancelled while %s was being applied; "
                                "the apply continues detached", name)
                 task.add_done_callback(lambda t: _log_detached(name, t))
             else:
@@ -413,19 +448,19 @@ async def _apply_reporting(name: str, compose_file: str, result: Dict,
 
 
 def _log_detached(name: str, task: "asyncio.Task") -> None:
-    """How an apply ended that no client is left to tell."""
+    """How an apply ended that the cancelled update can no longer report."""
     if task.cancelled():
         return
     if task.exception() is not None:
         # the type only: the text can quote compose or docker/.env
-        logger.error("applying %s failed after the client went away: %s",
+        logger.error("applying %s failed after the update was cancelled: %s",
                      name, type(task.exception()).__name__)
         return
     msgs, err = task.result()
     if err:
-        logger.error("stack update, client gone: %s: %s", err, secrets_api.log_tail("\n".join(msgs)))
+        logger.error("stack update, cancelled: %s: %s", err, secrets_api.log_tail("\n".join(msgs)))
     else:
-        logger.info("stack update, client gone: %s was applied", name)
+        logger.info("stack update, cancelled: %s was applied", name)
 
 
 async def _configured_image(compose_file: str, svc: str) -> Optional[str]:
@@ -565,16 +600,109 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
             f"connection for a moment): {command}")
 
 
+async def _update_lines(errors: List[str]) -> AsyncIterator[str]:
+    """The update's steps: yields its output lines and adds what failed to
+    ``errors``."""
+    pulled: List[str] = []
+    try:
+        for compose_file in sorted(set(UPDATE_FILES.values())):
+            if not (secrets_api.COMPOSE_DIR / compose_file).exists():
+                logger.error("stack update: %s not found in %s",
+                             compose_file, secrets_api.COMPOSE_DIR)
+                errors.append(f"{compose_file}: not found")
+                yield f"ERROR: {compose_file} not found; see the loadout-manager log"
+                continue
+            yield f"Pulling images from {compose_file}..."
+            result: Dict = {}
+            # --ignore-buildable: locally built images (minio) have nothing to pull
+            argv = secrets_api._compose(compose_file) + ["pull", "--ignore-buildable"]
+            async with contextlib.aclosing(
+                    _stream_cmd(argv, result, PULL_IDLE_TIMEOUT_S)) as output:
+                async for line in output:
+                    yield line
+            if result.get("rc") != 0:
+                why = result.get("why") or f"exit {result.get('rc')}"
+                errors.append(f"{compose_file}: pull failed ({why})")
+                yield f"ERROR: pull failed for {compose_file} ({why}); not applying it"
+                continue
+            pulled.append(compose_file)
+            yield f"✓ Pulled images from {compose_file}"
+
+        skipped = [n for n, f in UPDATE_FILES.items() if f in pulled and _is_gpu_service(n)]
+        if skipped:
+            yield ("Skipped GPU/loadout services (the loadout brings them up; stop the current "
+                   "loadout and activate it again to run them on the new images): "
+                   + ", ".join(sorted(skipped)))
+
+        databases = set(REPORT_ONLY.values())
+        todo = [(n, f) for n, f in UPDATE_FILES.items()
+                if f in pulled and not _is_gpu_service(n) and (f, _compose_service(n)) not in databases]
+        todo.sort(key=lambda nf: (_apply_rank(nf[0]), nf[1], nf[0]))
+        # The database notes go out before Caddy cuts the stream, but not sooner:
+        # their commands stop a database that the other services are waiting for.
+        before_cut = sum(n not in SELF_CUTTING for n, _f in todo)
+        for name, compose_file in [*todo[:before_cut], (None, None), *todo[before_cut:]]:
+            if name is None:
+                for container, (db_file, svc) in REPORT_ONLY.items():
+                    note = await _report_only_note(container, db_file, svc) if db_file in pulled else None
+                    if note:
+                        yield note
+                continue
+            changing = asyncio.Event()
+            if name in SELF_CUTTING:
+                # Recreating Caddy drops the very connection this stream
+                # travels over (the UI reaches the API through Caddy), so
+                # never cancel its apply, and say so before it happens.
+                yield (f"Applying {name} last: this connection may drop while it restarts; "
+                       f"the update continues on the server.")
+                changing.set()
+            result: Dict = {}
+            async with contextlib.aclosing(
+                    _apply_reporting(name, compose_file, result, changing)) as progress:
+                async for line in progress:
+                    yield line
+            for m in result["msgs"]:
+                yield m
+            if result["err"]:
+                errors.append(result["err"])
+    except EnvPendingError as e:
+        # a host write failed while this ran: nothing further is pulled or applied
+        logger.error("stack update stopped: %s", e)
+        errors.append("docker/.env has an unfinished write")
+        yield f"ERROR: {e}"
+    except Exception:
+        logger.exception("stack update failed")
+        errors.append("the update stopped unexpectedly")
+        yield "ERROR: the update stopped unexpectedly; see the loadout-manager log"
+
+
+async def _run_update(job: Job) -> None:
+    """The job of POST /stack/update (jobs.launch ends it on anything raised past
+    _update_lines). Its last line says how it went."""
+    errors: List[str] = []
+    try:
+        async with contextlib.aclosing(_update_lines(errors)) as output:
+            async for line in output:
+                job.add(line)
+    except asyncio.CancelledError:
+        logger.warning("stack update interrupted: loadout-manager is stopping")
+        raise
+    if errors:
+        job.finish("fail", f"Update finished with {len(errors)} error(s): " + "; ".join(errors))
+    else:
+        job.finish("success", "Update complete")
+
+
 @router.post("/stack/update")
 async def update_all_services():
-    """Pull the latest images, then apply them (SSE stream).
+    """Pull the latest images, then apply them, and stream the output (SSE).
 
     1. `docker compose pull` for every stack, with the same compose dir,
        --env-file and --project-directory the rest of the API uses.
     2. For each service that is RUNNING and is not a GPU/profile service,
        `up -d --no-deps <service>`: compose recreates it only if its image
-       changed. Authentik and then Caddy are applied last, Caddy detached from
-       the client connection, because recreating Caddy drops this stream. Stopped services are left stopped.
+       changed. Authentik and then Caddy are applied last, because recreating
+       Caddy drops this stream. Stopped services are left stopped.
        Authentik's worker (LOCKSTEP) is recreated right after the server so both run
        the same image. Database containers (REPORT_ONLY) are never recreated by
        the update, only reported when their image or definition is behind, just
@@ -586,130 +714,82 @@ async def update_all_services():
        skipped with a message: the loadout brings them up, so stop the current
        loadout and activate it again to move them onto the new images.
 
-    A client that goes away ends the update. A service that is already being
-    applied (from its `up` on, with its lock-step companion) is finished first,
-    and stays busy, as does the update itself, until then; no further service is
-    applied.
+    The run is a job of its own (api/jobs.py), not part of the request: a client
+    that goes away stops its stream only. The update goes on to the end, stays
+    busy until then, and GET /stack/update/job[/stream] shows it. It is kept in
+    memory: a restart of loadout-manager ends it and nothing remembers it.
 
-    The response is a stream, so it is HTTP 200 once it starts; the last line
-    says whether anything failed ("Update finished with N error(s)").
+    409 while an update or rollback runs. The response is a stream, so it is
+    HTTP 200 once it starts; the last line says whether anything failed ("Update
+    finished with N error(s)"). Refused during a profile switch or a secret
+    rotation with a stream of that one line, and no job.
     """
+    global _job, _job_task
     if not docker_client:
         raise HTTPException(status_code=503, detail="Docker not available")
     if _stack_lock.locked():
         raise errors.busy("A stack update or rollback is already running; try again when it finishes")
     secrets_api.refuse_if_env_pending()     # nothing pulled either, as in update.sh
 
-    async def update_events():
-        errors: List[str] = []
-        pulled: List[str] = []
-        try:
-            for compose_file in sorted(set(UPDATE_FILES.values())):
-                if not (secrets_api.COMPOSE_DIR / compose_file).exists():
-                    logger.error("stack update: %s not found in %s",
-                                 compose_file, secrets_api.COMPOSE_DIR)
-                    errors.append(f"{compose_file}: not found")
-                    yield _sse(f"ERROR: {compose_file} not found; see the loadout-manager log")
-                    continue
-                yield _sse(f"Pulling images from {compose_file}...")
-                result: Dict = {}
-                # --ignore-buildable: locally built images (minio) have nothing to pull
-                argv = secrets_api._compose(compose_file) + ["pull", "--ignore-buildable"]
-                async with contextlib.aclosing(_stream_cmd(argv, result)) as output:
-                    async for line in output:
-                        yield _sse(line)
-                if result.get("rc") != 0:
-                    errors.append(f"{compose_file}: pull failed (exit {result.get('rc')})")
-                    yield _sse(f"ERROR: pull failed for {compose_file} (exit {result.get('rc')}); not applying it")
-                    continue
-                pulled.append(compose_file)
-                yield _sse(f"✓ Pulled images from {compose_file}")
+    # Not locked and nothing awaited since the check: acquire() returns at once.
+    await _stack_lock.acquire()
+    # Keep profile switches and secret rotations out while containers are recreated
+    # (and be kept out by one): both change the stacks being updated.
+    hold = secrets_api.outside_switch("a stack update")
+    try:
+        hold.__enter__()
+    except HTTPException as e:
+        _stack_lock.release()
+        # the UI reads these lines as busy (ui/src/utils/apiErrors.js)
+        refusal = "ERROR: " + e.detail["message"].replace("; retry ", "; try again ")
+        return StreamingResponse(iter([f"data: {refusal}\n\n"]), media_type="text/event-stream")
 
-            skipped = [n for n, f in UPDATE_FILES.items() if f in pulled and _is_gpu_service(n)]
-            if skipped:
-                yield _sse("Skipped GPU/loadout services (the loadout brings them up; stop the current "
-                           "loadout and activate it again to run them on the new images): "
-                           + ", ".join(sorted(skipped)))
+    released = False
 
-            databases = set(REPORT_ONLY.values())
-            todo = [(n, f) for n, f in UPDATE_FILES.items()
-                    if f in pulled and not _is_gpu_service(n) and (f, _compose_service(n)) not in databases]
-            todo.sort(key=lambda nf: (_apply_rank(nf[0]), nf[1], nf[0]))
-            # The database notes go out before Caddy cuts the stream, but not sooner:
-            # their commands stop a database that the other services are waiting for.
-            before_cut = sum(n not in SELF_CUTTING for n, _f in todo)
-            for name, compose_file in [*todo[:before_cut], (None, None), *todo[before_cut:]]:
-                if name is None:
-                    for container, (db_file, svc) in REPORT_ONLY.items():
-                        note = await _report_only_note(container, db_file, svc) if db_file in pulled else None
-                        if note:
-                            yield _sse(note)
-                    continue
-                changing = asyncio.Event()
-                if name in SELF_CUTTING:
-                    # Recreating Caddy drops the very connection this stream
-                    # travels over (the UI reaches the API through Caddy), so
-                    # never cancel its apply, and say so before it happens.
-                    yield _sse(f"Applying {name} last: this connection may drop while it restarts; "
-                               f"the update continues on the server.")
-                    changing.set()
-                result: Dict = {}
-                async with contextlib.aclosing(
-                        _apply_reporting(name, compose_file, result, changing)) as progress:
-                    async for line in progress:
-                        yield _sse(line)
-                for m in result["msgs"]:
-                    yield _sse(m)
-                if result["err"]:
-                    errors.append(result["err"])
-        except EnvPendingError as e:
-            # a host write failed while this ran: nothing further is pulled or applied
-            logger.error("stack update stopped: %s", e)
-            errors.append("docker/.env has an unfinished write")
-            yield _sse(f"ERROR: {e}")
-        except Exception:
-            logger.exception("stack update failed")
-            errors.append("the update stopped unexpectedly")
-            yield _sse("ERROR: the update stopped unexpectedly; see the loadout-manager log")
-
-        if errors:
-            yield _sse(f"Update finished with {len(errors)} error(s): " + "; ".join(errors))
-        else:
-            yield _sse("Update complete")
-
-    async def event_generator():
-        # The lock is taken here, when the stream starts (not in the endpoint, where
-        # a client that never reads the stream would leave it held). Another
-        # request that slipped in between gets a line instead of a second update.
-        if _stack_lock.locked():
-            yield _sse("ERROR: a stack update or rollback is already running; "
-                       "try again when it finishes")
-            return
-        await _stack_lock.acquire()
-        # Keep profile switches out while containers are recreated (and be
-        # kept out by one): a switch tears down the stacks being updated.
-        hold = secrets_api.outside_switch("a stack update")
-        try:
-            hold.__enter__()
-        except HTTPException:
-            _stack_lock.release()
-            yield _sse("ERROR: a profile switch is in progress; try again when it finishes")
-            return
-        inner = update_events()
-        try:
-            async for chunk in inner:
-                yield chunk
-        finally:
-            await inner.aclose()
+    def release() -> None:
+        nonlocal released
+        if not released:
+            released = True
             _release_stack_lock(lambda: hold.__exit__(None, None, None))
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    job = Job(max_lines=MAX_JOB_LINES)
+    try:
+        _job_task = launch(job, _run_update, on_exit=release)
+    except BaseException:
+        release()
+        raise
+    # A task cancelled before its first step never reaches on_exit.
+    _job_task.add_done_callback(lambda _: release())
+    _job = job
+    return _follow(job)
+
+
+def _follow(job: Job) -> StreamingResponse:
+    return StreamingResponse(job.follow(), media_type="text/event-stream",
+                             headers={JOB_HEADER: job.started})
+
+
+@router.get("/stack/update/job")
+async def get_update_job(n: Annotated[int, Query(ge=0, le=MAX_DESCRIBE_LINES)] = 200) -> Dict:
+    """The last image update started since loadout-manager started: status, result
+    and the last ``n`` log lines (0..MAX_DESCRIBE_LINES, else 422; 0: none).
+    ``{"job": null}`` when there is none, also after a restart during a run."""
+    return {"job": _job.describe(n) if _job else None}
+
+
+@router.get("/stack/update/job/stream")
+async def follow_update_job():
+    """The last update's output (SSE) from the first line still kept, live while it
+    runs. 404 when there is none."""
+    if _job is None:
+        raise HTTPException(status_code=404, detail="No image update has been started")
+    return _follow(_job)
 
 
 @contextlib.asynccontextmanager
 async def _rollback_hold(label: str, containers: List[str]):
-    """The update/rollback lock, then the hold that keeps profile switches out
-    (409 while one runs), then the services it recreates (409 while one is busy):
+    """The update/rollback lock, then the hold that keeps profile switches and secret
+    rotations out (409 while one runs), then the services it recreates (409 while one is busy):
     the order in api/service_locks.py."""
     async with _stack_lock:
         with secrets_api.outside_switch(label):
@@ -719,7 +799,7 @@ async def _rollback_hold(label: str, containers: List[str]):
 
 def _release_stack_lock(also=None) -> None:
     """Release the update/rollback lock (and run `also`, which releases the
-    switch hold), but not while an apply that outlives a dropped client is still
+    switch hold), but not while an apply that outlives a cancelled update is still
     running (at most one, see _apply_reporting): it releases when that ends."""
     def release(_t=None):
         _stack_lock.release()
@@ -760,6 +840,51 @@ _LABELS_FORMAT = ('{{index .Config.Labels "com.docker.compose.project"}}|'
                   '{{index .Config.Labels "com.docker.compose.service"}}')
 
 
+# The look at what a rollback recreated (db_gate.wait_healthy). It holds the stack
+# lock and keeps switches out, so the healthcheck cannot extend it without end;
+# the longest one shipped here (dify-api) adds up to 650 s.
+ROLLBACK_MAX_WAIT = 900
+ROLLBACK_STEADY_SECONDS = 30    # for a container without a healthcheck
+ROLLBACK_MISSES = 3             # failed `docker inspect`s in a row
+
+
+async def _health_verdict_seconds(container: str) -> int:
+    """How long the container's own healthcheck can take to call it healthy or
+    unhealthy: start period + retries x (interval + timeout), with docker's
+    defaults for what it does not set. 0 without one, or when docker cannot say."""
+    rc, out = await secrets_api._run(
+        ["docker", "inspect", "--format", "{{json .Config.Healthcheck}}", container])
+    try:
+        check = json.loads(out) if rc == 0 else None
+    except ValueError:
+        check = None
+    if not isinstance(check, dict):
+        return 0
+    second = 10 ** 9    # docker says nanoseconds
+    each = (check.get("Interval") or 30 * second) + (check.get("Timeout") or 30 * second)
+    return ((check.get("StartPeriod") or 0) + (check.get("Retries") or 3) * each) // second
+
+
+async def _not_passed(container: str) -> str:
+    """How a container that did not pass that look stands now: "failed", "starting"
+    (nothing wrong seen, but not healthy yet), "up", or "unknown" when docker
+    cannot say."""
+    rc, out = await secrets_api._run(
+        ["docker", "inspect", "--format", "{{.RestartCount}} " + db_gate.STATE_FORMAT, container])
+    fields = out.split()
+    if rc != 0 or len(fields) != 5:
+        return "failed" if await _container_absent(container) else "unknown"
+    restarts, health, running, restarting, _started = fields
+    if running != "true" or restarting != "false" or restarts != "0" or health == "unhealthy":
+        return "failed"
+    return "up" if health == "healthy" else "starting"
+
+
+async def _container_id(container: str) -> Optional[str]:
+    rc, out = await secrets_api._run(["docker", "inspect", "--format", "{{.Id}}", container])
+    return out.strip() or None if rc == 0 else None
+
+
 @router.post("/stack/rollback/{service}")
 async def rollback_service(service: str, request: Request = None) -> Dict:
     """Put a service back on the image it ran before the last update that changed it.
@@ -775,13 +900,20 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
     service ran before it changed. Rollback tags the recorded id back onto the
     reference, recreates the service from it (`up -d --no-deps --force-recreate`;
     nothing is pulled) and then VERIFIES that the container is running that image
-    id. If the recreate fails, or the new container is on a different image (the
-    image reference changed since the update, for example a pin edited in
-    docker/.env), the response is an error and the tag is put back as it was.
-    If the new container is not running, or its image cannot be read back, the
+    id and stays up: healthy or, without a healthcheck, one start time for 30
+    seconds (DB_STABLE_INTERVAL when that is longer). It waits DB_WAIT_TIMEOUT
+    seconds and at least 180, up to 900 when the container's healthcheck can take
+    that long. If the new container is on a different image (the image reference
+    changed since the update, for example a pin edited in docker/.env), the
+    response is an error and the tag is put back as it was. If the new container
+    is not running, does not stay up, or its image cannot be read back, the
     response is an error too but the reference stays on the previous image, which
     the container was created from: putting it back would move the service to the
     newer image at its next `up`. The message then gives the command for that.
+    When nothing is wrong but it is not healthy at the end of the wait, or docker
+    stops answering, the answer is a 200 with status "not confirmed", verified
+    false and a message; the record stays. After a failed recreate the tag is put
+    back unless that attempt made the service's container from the previous image.
 
     404 unknown service, or not updated by /api/stack/update, or no previous
     image recorded; 500 when looking the service up in the compose files raises
@@ -931,8 +1063,11 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
         tag_was = out.strip() if rc == 0 and out.strip().startswith("sha256:") else None
 
         async def restore_tag() -> str:
-            if tag_was is None or tag_was == image_id:
-                return ""
+            if tag_was == image_id:
+                return f" {image_ref} still points at the previous image, as it did before."
+            if tag_was is None:
+                return (f" {image_ref} stays on the previous image: what it pointed at before could "
+                        f"not be read.")
             rc_, out_ = await secrets_api._run(["docker", "tag", tag_was, image_ref])
             if rc_ != 0:
                 logger.error("docker tag %s (restore) failed (exit %s): %s", image_ref, rc_,
@@ -947,13 +1082,56 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             logger.error("docker tag %s failed (exit %s): %s", image_ref, rc, secrets_api.log_tail(out))
             raise HTTPException(status_code=502,
                                 detail=f"docker tag {image_ref} failed (exit {rc}); see the loadout-manager log")
-        # A companion that is not running stays stopped (it starts on the re-tagged image).
+        # A stopped companion stays stopped (it starts on the re-tagged image). A
+        # crash-looping one is not stopped.
         follow: List[Tuple[str, str]] = []
         for c_svc, c_container in companions:
             rc, out = await secrets_api._run(
-                secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", c_svc])
+                secrets_api._compose(compose_file)
+                + ["ps", "-q", "--status", "running", "--status", "restarting", c_svc])
             if rc == 0 and out:
                 follow.append((c_svc, c_container))
+
+        def newer_image() -> str:
+            command = _newer_image_command(compose_file, svc, [c for c, _ in follow])
+            return f"to get the newer one back, on the host, in the repository directory: {command}"
+
+        before = {name: await _container_id(name)
+                  for name in [container] + [c for _s, c in follow]}
+
+        async def recreated(name: str) -> str:
+            """What this attempt's `up` did to ``name``: made it from the "previous"
+            image or an "other" one, "kept" the container, left it "gone", or
+            "unknown" when docker cannot say."""
+            now = await _container_id(name)
+            if now is None:
+                return "gone" if await _container_absent(name) else "unknown"
+            if now == before[name]:
+                return "kept"
+            made_from = await _running_image(name)
+            if made_from is None:
+                return "unknown"
+            return "previous" if made_from[0] == image_id else "other"
+
+        async def after_failed_up() -> str:
+            """`up` can fail after it has replaced a container (which then does not
+            start, say). The tag stays on the previous image only if this attempt
+            made the service's container from it: one that was there before must
+            not be moved by a tag left behind."""
+            server = await recreated(container)
+            if server in ("previous", "unknown"):
+                state = (f"{container} was already recreated from the previous image"
+                         if server == "previous"
+                         else f"Docker did not say which image {container} has now")
+                return (f" {state}, so {image_ref} stays on it. Run the rollback again once the "
+                        f"cause is fixed. Instead, {newer_image()}")
+            notes = f" There is no {container} container now." if server == "gone" else ""
+            for _s, name in follow:
+                if await recreated(name) == "previous":
+                    notes += (f" {name} was recreated from the previous image and {container} was "
+                              f"not: run the rollback again once the cause is fixed.")
+            return notes + await restore_tag()
+
         try:
             rc, out = await secrets_api._run(
                 secrets_api._compose(compose_file)
@@ -969,7 +1147,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             raise HTTPException(
                 status_code=502,
                 detail=f"{image_ref} was re-tagged but recreating {container} failed (exit {rc}); "
-                       f"see the loadout-manager log." + await restore_tag())
+                       f"see the loadout-manager log." + await after_failed_up())
         rc, out = await secrets_api._run(
             secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
         is_running = rc == 0 and bool(out)
@@ -986,7 +1164,6 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                        f"(was a pin changed in docker/.env?)." + await restore_tag())
         if not is_running or created is None:
             # the tag stays (see the docstring of rollback_service)
-            command = _newer_image_command(compose_file, svc, [c for c, _ in follow])
             if is_running:
                 problem = (f"{container} is running after the recreate, but its image could not be read "
                            f"back, so the rollback is NOT verified.")
@@ -1000,8 +1177,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                            f"see its logs (GET /api/operations/logs?service={container}).")
             raise HTTPException(
                 status_code=502,
-                detail=f"{problem} {image_ref} now points at the previous image; to get the newer one "
-                       f"back, on the host, in the repository directory: {command}")
+                detail=f"{problem} {image_ref} now points at the previous image; {newer_image()}")
         for c_svc, c_container in follow:
             c_running = await _running_image(c_container)
             if c_running is None or c_running[0] != image_id:
@@ -1014,18 +1190,59 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                            + ("could not be read back" if c_running is None
                               else f"runs {c_running[0][:19]}, not {image_id[:19]}")
                            + ". The two now differ; run the rollback again.")
-        for c_svc, _c in companions:
+        # Running right after `up` proves little: a crash loop is "running" between
+        # its restarts. So each gets the look a database gets before an `up`, for
+        # as long as its own healthcheck may need.
+        watched = [container] + [c for _s, c in follow]
+        health_needs = max([await _health_verdict_seconds(c) for c in watched])
+        passed = await db_gate.wait_healthy(
+            watched, report,
+            at_least=max(db_gate.DEFAULT_WAIT_TIMEOUT, min(health_needs, ROLLBACK_MAX_WAIT)),
+            steady=ROLLBACK_STEADY_SECONDS, misses=ROLLBACK_MISSES)
+        stands = {name: await _not_passed(name)
+                  for name, ok in zip(watched, passed) if not ok}
+        # In every outcome but success the record stays, and the tag on the previous
+        # image, which the containers were made from.
+        down = [name for name, how in stands.items() if how == "failed"]
+        if down:
+            logger.error("rollback of %s failed: %s did not stay up", container, " and ".join(down))
+            raise HTTPException(
+                status_code=502,
+                detail=f"{' and '.join(down)} did not stay running and healthy after being recreated "
+                       f"from the previous image, so the rollback did not succeed; see the logs "
+                       f"(GET /api/operations/logs?service={down[0]}). {image_ref} now points at the "
+                       f"previous image; {newer_image()}")
+        starting = [name for name, how in stands.items() if how == "starting"]
+        unknown = [name for name, how in stands.items() if how == "unknown"]
+        if not starting + unknown:
+            for c_svc, _c in companions:
+                try:
+                    _clear_previous(_key(compose_file, c_svc))
+                except (OSError, ValueError) as e:
+                    logger.warning("rolled back %s but could not clear the record of %s: %s",
+                                   key, c_svc, e)
             try:
-                _clear_previous(_key(compose_file, c_svc))
+                _clear_previous(key)
             except (OSError, ValueError) as e:
-                logger.warning("rolled back %s but could not clear the record of %s: %s", key, c_svc, e)
-        try:
-            _clear_previous(key)
-        except (OSError, ValueError) as e:
-            logger.warning("rolled back %s but could not clear its record: %s", key, e)
+                logger.warning("rolled back %s but could not clear its record: %s", key, e)
 
     result = {"status": "rolled back", "service": container, "compose_file": compose_file,
               "compose_service": svc, "image": image_ref, "image_id": image_id, "verified": True}
     if follow:
         result["also_rolled_back"] = [c for _s, c in follow]
+    if starting + unknown:
+        why = []
+        if starting:
+            why.append(f"{' and '.join(starting)} {'is' if len(starting) == 1 else 'are'} still "
+                       f"starting on the previous image")
+        if unknown:
+            why.append(f"Docker did not answer about {' and '.join(unknown)}")
+        logger.warning("rollback of %s not confirmed: %s", container, "; ".join(why))
+        # not an error answer: nothing is known to have failed
+        result.update(
+            status="not confirmed", verified=False,
+            message=f"{'; '.join(why)}, so the rollback is not confirmed yet. Look at it before "
+                    f"rolling back again, which recreates it and starts the wait anew: GET "
+                    f"/api/operations/logs?service={(starting + unknown)[0]}. {image_ref} now "
+                    f"points at the previous image; {newer_image()}")
     return result

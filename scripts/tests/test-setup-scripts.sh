@@ -243,14 +243,8 @@ echo "set -u: every script that is run"
 # Still without it. Add it, then take the name off this list; a new script gets
 # no entry: give it `set -u`.
 ALLOWED='
-deploy-phase11.sh
 deploy-phase13.sh
-healthcheck.sh
-security-hardening-audit.sh
 start-all.sh
-validate-phase10.sh
-validate-phase11.sh
-validate-phase13.sh
 '
 nounset() { # the first `set` line of the file turns nounset on
     local line
@@ -339,6 +333,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         -o) out=$2; shift ;;
         -w) code=1; shift ;;
+        -d) echo "curl-data $2" >> "$STUB_LOG"; shift ;;
         http*) url=$1 ;;
     esac
     shift
@@ -457,7 +452,9 @@ printf 'x\n' > "$T/requirements.txt"
 printf '#!/usr/bin/env bash\necho 595.00\n' > "$S/nvidia-smi"
 urun update-system -- check;                 check "check: os-release without ID" ran 0 "Current: 595.00"
 printf 'ID=ubuntu\n' > "$WORK/os-release"
-urun update-system -- check;                 check "check: ubuntu, nothing to upgrade" ran 0 "Up to date"
+mkdir -p "$WORK/apt/periodic"; touch "$WORK/apt/periodic/update-success-stamp"   # not the age of this machine's list
+urun update-system APT_STATE_DIR="$WORK/apt" -- check
+check "check: ubuntu, nothing to upgrade" ran 0 "Up to date"
 rm "$T/requirements.txt" "$T/docker/compose.voice.yml"
 urun update-system -- check;                 check "check: a compose file is missing" ran 0 "compose.voice.yml not found"
 urun update-system STUB_SWITCHING=true -- images
@@ -481,7 +478,7 @@ check "no alias, empty docker/.env" ran 1 "MINIO_ROOT_PASSWORD is not set"
 urun sync-checkpoints STUB_ALIAS_RC=1 MINIO_ROOT_PASSWORD=fake-test-value
 check "no alias, the password from the environment" ran 0 "Configuring MinIO alias"
 mkdir -p "$D/checkpoints/"{axolotl,unsloth,kohya}/run "$D/models/comfyui/loras/x"
-urun sync-checkpoints -- some-profile
+urun sync-checkpoints
 check "every source is mirrored" ran 0 "Kohya training outputs synced"
 check "...all four" [ "$(grep -c '^mc mirror' "$WORK/log")" -eq 4 ]
 
@@ -579,6 +576,8 @@ mkdir -p "$D/models/whisper/hub/models--Systran--faster-whisper-large-v3/snapsho
 urun validate-phase12 STUB_PS="whisper piper piper-openai"
 check "12 with everything passing, no docker/.env" ran 0 "Phase 12 READY"
 check "...the round trip too" has "Round trip transcribed: The quick brown fox"
+check "12: the TTS tests name no voice, so Piper uses the configured one" eval \
+    'grep -q "curl-data .*\"input\":\"Test\"" "$WORK/log" && ! grep -q "curl-data .*\"voice\"" "$WORK/log"'
 # Folders stand in for another user's files of an earlier run: neither can be written.
 rm -rf "$WORK/tmp"; mkdir -p "$WORK"/tmp/test_{tone,tts,roundtrip}.wav
 urun validate-phase12 STUB_PS="whisper piper piper-openai"

@@ -4,6 +4,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
+import { useStepFocus } from '../../hooks/useStepFocus';
 
 // The generated secrets live in this step's state only: they are not handed to the
 // wizard (which stored them in sessionStorage and spread them into steps 4-7).
@@ -33,6 +34,8 @@ export default function Step3Secrets({
   const [revealed, setRevealed] = useState(false);
   const [error, setError] = useState(null);
   const [attempt, setAttempt] = useState(0);
+  // Retry goes with the error it was under: the heading takes the focus.
+  const stepRef = useStepFocus(attempt);
 
   // The request, kept across StrictMode's second run of the effect: a second
   // POST would answer "nothing new" and the values of the first would be lost.
@@ -100,8 +103,8 @@ export default function Step3Secrets({
   };
 
   return (
-    <div className="setup-step">
-      <h2>Step 3: Secret Generation</h2>
+    <div className="setup-step" ref={stepRef}>
+      <h2 tabIndex={-1}>Step 3: Secret Generation</h2>
 
       {loading ? (
         <p>Generating secrets...</p>

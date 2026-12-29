@@ -10,6 +10,7 @@ commands are built, in which order, and that every return code is checked; they
 cannot prove that a live docker accepts them (see the PR for the host check).
 """
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -32,6 +33,10 @@ def stack(api, monkeypatch):
                         str(api.tmp / "data" / "loadout-manager" / "previous.json"))
     monkeypatch.setattr(api.secrets, "COMPOSE_DIR", DOCKER)
     monkeypatch.setattr(api.secrets, "HOST_COMPOSE_DIR", "/srv/beta-workstation/docker")
+
+    async def no_pause(_seconds):
+        pass
+    monkeypatch.setattr(stack_mod.db_gate, "_sleep", no_pause)
     api.env_file.write_text("X=1\n")
     api.stack = stack_mod
     api.record_path = Path(stack_mod.PREVIOUS_IMAGES_PATH)
@@ -522,6 +527,18 @@ def test_images_list_has_the_server_and_the_worker_and_offers_rollback_on_the_se
         {"authentik": OLD, "authentik-worker": None}
 
 
+def test_images_list_names_what_is_rolled_back_with_the_server(stack, monkeypatch):
+    from types import SimpleNamespace
+    _ak_records(stack)
+    containers = [SimpleNamespace(name=n, attrs={"Config": {"Image": AK_REF}, "Image": NEW})
+                  for n in ("authentik", "authentik-worker")]
+    monkeypatch.setattr(stack.stack, "docker_client",
+                        SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: containers)))
+    images = stack.client.get("/api/stack/images").json()["images"]
+    assert {i["service"]: i.get("rolls_back_with") for i in images} == \
+        {"authentik": ["authentik-worker"], "authentik-worker": None}
+
+
 @pytest.mark.parametrize("container,key", [
     ("searxng", "compose.webui.yml:searxng"),          # not applied by the update
     ("vllm-embed", "compose.inference.yml:vllm-embed"),  # loadout-owned
@@ -761,7 +778,7 @@ def _db_fake(api, latest=NEW, configured=None, want_hash="h1", have_hash="h1"):
 
 # Services that only wait for a one-shot <svc>-init-permissions (#68): `up` runs
 # without --no-deps for them, so compose runs the init first.
-INIT_BACKED = {"caddy", "minio", "qdrant"}
+INIT_BACKED = {"caddy", "minio", "qdrant", "mcp-browser", "mcp-fetch"}   # the last two: their relay and egress proxy
 
 
 def _deps(svc):
@@ -1012,3 +1029,362 @@ def test_rollback_of_caddy_recreates_it_with_its_init(stack):
     assert r.status_code == 200, r.text
     (up,) = [c for c in stack.exec.calls if "up" in c]
     assert up[-4:] == ["up", "-d", "--force-recreate", "caddy"] and "--no-deps" not in up
+
+
+# ── a rollback succeeded only if what it recreated stays up ──────────────────
+
+def _looks(api, container, look, restarts=0):
+    """What the n-th look at whether ``container`` stays up finds, as
+    "<health> <running> <restarting> <start time>"; None for an inspect that fails.
+    ``restarts`` is its RestartCount."""
+    seen = []
+
+    def rule(argv):
+        if argv[:2] == ["docker", "inspect"] and "State.Health" in argv[-2] and argv[-1] == container:
+            seen.append(argv)
+            found = look(len(seen) - 1)
+            if found is None:
+                return 1, ["Error: cannot connect"]
+            return 0, [(f"{restarts} " if "RestartCount" in argv[-2] else "") + found]
+    api.exec.rules.append(rule)
+    return seen
+
+
+def _healthcheck(api, container, **config):
+    """The container's own healthcheck; times in seconds here, nanoseconds in docker."""
+    value = {"Test": ["CMD", "true"],
+             **{k: v if k == "Retries" else v * 10**9 for k, v in config.items()}}
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "Config.Healthcheck" in a[-2]
+                and a[-1] == container, lines=[json.dumps(value)])
+
+
+def _healthy_after(looks):
+    return lambda n: "healthy true false t1" if n >= looks else "starting true false t1"
+
+
+def _started_anew_every(looks):
+    return lambda n: f"none true false t{n // looks}"
+
+
+# (what the looks find, the RestartCount); `ps` sees each running right after the `up`
+NOT_STAYING_UP = {
+    "restarting between tries": (lambda n: f"none true {'true' if n % 2 else 'false'} t{n // 2}", 7),
+    "a new start at every look": (_started_anew_every(1), 7),
+    "restarting with a healthcheck": (lambda n: "starting true true t1", 0),
+    "starting again after restarts": (lambda n: "starting true false t1", 2),
+    "unhealthy": (lambda n: "unhealthy true false t1", 0),
+    "stopped for good": (lambda n: "none false false t1", 0),
+}
+
+
+@pytest.mark.parametrize("look,restarts", list(NOT_STAYING_UP.values()), ids=list(NOT_STAYING_UP))
+def test_a_container_that_does_not_stay_up_is_a_failed_rollback(stack, look, restarts):
+    _record(stack)
+    _healthy_rollback(stack)
+    _tag_was_newer(stack)
+    _looks(stack, "grafana", look, restarts)
+    message = _assert_left_on_previous(stack, _rollback(stack), _newer_command("grafana"))
+    assert "grafana did not stay running and healthy" in message
+    assert "the rollback did not succeed" in message
+    assert _key() in _stored(stack)
+
+
+@pytest.mark.parametrize("found,said", [
+    ("starting true false t1", "grafana is still starting"),
+    (None, "Docker did not answer about grafana"),
+], ids=["still starting", "docker does not answer"])
+def test_a_container_that_is_not_confirmed_yet_is_not_a_failed_rollback(stack, found, said):
+    _record(stack)
+    stack.exec.on(lambda a: a[:3] == ["docker", "ps", "-a"], lines=["grafana"])     # before the rule for `ps`
+    _healthy_rollback(stack)
+    _tag_was_newer(stack)
+    _looks(stack, "grafana", lambda n: found)
+    r = _rollback(stack)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "not confirmed" and body["verified"] is False
+    assert body["service"] == "grafana" and said in body["message"]
+    assert "Look at it before rolling back again" in body["message"]
+    assert f"{REF} now points at the previous image" in body["message"]
+    assert body["message"].endswith(_newer_command("grafana"))
+    assert _key() in _stored(stack)
+    assert stack.exec.find("tag") == [["docker", "tag", OLD, REF]]
+
+
+def test_a_failed_worker_fails_the_rollback_although_the_server_is_only_starting(stack):
+    _ak_records(stack)
+    _ak_rollback_ready(stack)
+    _looks(stack, "authentik", lambda n: "starting true false t1")
+    _looks(stack, "authentik-worker", _started_anew_every(1), 7)
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 502
+    message = r.json()["detail"]["message"]
+    assert message.startswith("authentik-worker did not stay running and healthy")
+    assert message.endswith("up -d --no-deps authentik authentik-worker")
+    assert len(_stored(stack)) == 2
+
+
+def test_a_healthcheck_with_a_long_start_period_is_waited_for(stack):
+    """open-webui has one of 300 s: a wait of 180 s called its good rollback failed,
+    and rolling back again started the wait anew."""
+    _record(stack)
+    _healthy_rollback(stack)
+    _healthcheck(stack, "grafana", Interval=30, Timeout=10, StartPeriod=300, Retries=3)
+    _looks(stack, "grafana", _healthy_after(150))     # 300 s of 2 s pauses
+    r = _rollback(stack)
+    assert r.status_code == 200 and r.json()["status"] == "rolled back", r.text
+    assert _stored(stack) == {}
+
+
+@pytest.mark.parametrize("healthcheck,setting,waited", [
+    ({"Interval": 30, "Timeout": 10, "StartPeriod": 300, "Retries": 3}, None, 420),
+    ({"Retries": 10}, None, 600),                       # docker's 30 s interval and timeout
+    ({"StartPeriod": 5000}, None, 900),
+    ({"Interval": 5, "Timeout": 5}, None, 180),
+    ({"Retries": 10}, "1200", 1200),
+    (None, None, 180),
+], ids=["sum", "docker defaults", "upper bound", "floor", "longer setting", "none"])
+def test_how_long_a_rollback_waits(stack, monkeypatch, healthcheck, setting, waited):
+    if setting:
+        monkeypatch.setenv("DB_WAIT_TIMEOUT", setting)
+    _record(stack)
+    _healthy_rollback(stack)
+    if healthcheck:
+        _healthcheck(stack, "grafana", **healthcheck)
+    _looks(stack, "grafana", _healthy_after(1))
+    r = stack.client.post("/api/stack/rollback/grafana", headers={"Accept": "text/event-stream"})
+    assert f"data: Waiting for grafana to be healthy (up to {waited} s)…" in r.text
+    assert '"status": "rolled back"' in r.text.split("event: result")[1]
+
+
+@pytest.mark.parametrize("look", [
+    lambda n: "none true false t1",
+    _healthy_after(4),
+], ids=["keeps its start time", "gets healthy"])
+def test_a_rollback_is_reported_once_the_container_has_stayed_up(stack, look):
+    _record(stack)
+    _healthy_rollback(stack)
+    seen = _looks(stack, "grafana", look)
+    r = _rollback(stack)
+    assert r.status_code == 200, r.text
+    assert len(seen) > 1
+    assert _stored(stack) == {}
+
+
+def test_a_service_without_a_healthcheck_has_to_run_for_half_a_minute(stack):
+    _record(stack)
+    _healthy_rollback(stack)
+    seen = _looks(stack, "grafana", lambda n: "none true false t1")
+    assert _rollback(stack).status_code == 200
+    assert len(seen) == 16      # a look every 2 s, from 0 to 30
+
+
+@pytest.mark.parametrize("every,setting", [(10, None), (40, "100")],
+                         ids=["every 20 s", "DB_STABLE_INTERVAL longer"])
+def test_one_that_keeps_restarting_sooner_is_a_failed_rollback(stack, monkeypatch, every, setting):
+    if setting:
+        monkeypatch.setenv("DB_STABLE_INTERVAL", setting)
+    _record(stack)
+    _healthy_rollback(stack)
+    _looks(stack, "grafana", _started_anew_every(every), 3)
+    assert _rollback(stack).status_code == 502
+
+
+@pytest.mark.parametrize("setting", ["0", "10"])
+def test_a_short_database_wait_does_not_fail_a_rollback_that_is_still_starting(
+        stack, monkeypatch, setting):
+    """DB_WAIT_TIMEOUT=0 means "check once" for a database; a container just created
+    cannot pass that."""
+    monkeypatch.setenv("DB_WAIT_TIMEOUT", setting)
+    _record(stack)
+    _healthy_rollback(stack)
+    _looks(stack, "grafana", _healthy_after(20))
+    assert _rollback(stack).json()["status"] == "rolled back"
+
+
+@pytest.mark.parametrize("missed", [
+    lambda n: n in (1, 2, 3),
+    lambda n: n % 4 != 0,
+], ids=["three in a row", "three in a row, again and again"])
+def test_a_few_failed_inspects_do_not_end_the_check(stack, missed):
+    _record(stack)
+    _healthy_rollback(stack)
+    _looks(stack, "grafana", lambda n: None if missed(n) else _healthy_after(20)(n))
+    assert _rollback(stack).json()["status"] == "rolled back"
+
+
+def test_an_inspect_that_keeps_failing_ends_the_check(stack):
+    _record(stack)
+    stack.exec.on(lambda a: a[:3] == ["docker", "ps", "-a"], lines=["grafana"])     # before the rule for `ps`
+    _healthy_rollback(stack)
+    seen = _looks(stack, "grafana", lambda n: None)
+    assert _rollback(stack).json()["status"] == "not confirmed"
+    assert len(seen) == 5       # four looks, and the one that words the answer
+
+
+def test_a_database_is_still_given_up_at_the_first_failed_inspect(stack):
+    from api import db_gate
+    seen = _looks(stack, "postgres", lambda n: None if n == 0 else "healthy true false t1")
+    assert asyncio.run(db_gate.wait_healthy(["postgres"])) == [False]
+    assert len(seen) == 1
+
+
+def test_the_check_after_a_rollback_is_shown_to_a_client_that_streams(stack):
+    _record(stack)
+    _healthy_rollback(stack)
+    _looks(stack, "grafana", lambda n: "starting true false t1")
+    r = stack.client.post("/api/stack/rollback/grafana", headers={"Accept": "text/event-stream"})
+    assert "data: Still waiting for grafana to be healthy (16 s of up to 180 s)…" in r.text
+    result = json.loads(r.text.split("event: result\ndata: ")[1])
+    assert result["status"] == 200 and result["body"]["status"] == "not confirmed"
+
+
+def test_a_worker_that_is_crash_looping_is_rolled_back_with_its_server(stack):
+    """The usual state after a bad update; it was taken for stopped and left alone."""
+    _ak_records(stack)
+    stack.exec.on(lambda a: "ps" in a and a[-1] == "authentik-worker" and "restarting" in a,
+                  lines=["c0ffee"])
+    _ak_rollback_ready(stack, worker_running=False)
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 200, r.text
+    assert r.json()["also_rolled_back"] == ["authentik-worker"]
+
+
+def test_a_worker_that_does_not_stay_up_fails_the_rollback_of_its_server(stack):
+    _ak_records(stack)
+    _ak_rollback_ready(stack)
+    _looks(stack, "authentik-worker", _started_anew_every(1), 7)
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 502
+    message = r.json()["detail"]["message"]
+    assert message.startswith("authentik-worker did not stay running and healthy")
+    assert message.endswith("up -d --no-deps authentik authentik-worker")
+    assert len(_stored(stack)) == 2
+
+
+# ── after a failed recreate the tag follows what was recreated ───────────────
+
+def _failed_up(api):
+    api.exec.on(_is("up"), rc=1, lines=["Error: port is already allocated"])
+
+
+def _ids(api, container, before, after):
+    """The container's id before the `up` and after it; None: there is none to read."""
+    left = [before, after]
+
+    def rule(argv):
+        if argv[:2] == ["docker", "inspect"] and argv[-2] == "{{.Id}}" and argv[-1] == container:
+            found = left.pop(0) if len(left) > 1 else left[0]
+            return (0, [found]) if found else (1, ["Error: No such object"])
+    api.exec.rules.append(rule)
+
+
+def _failed_rollback_of_grafana(stack, before="c1", after="c2"):
+    _record(stack)
+    _labels(stack)
+    _tag_was_newer(stack)
+    _failed_up(stack)
+    _ids(stack, "grafana", before, after)
+
+
+def _image_unreadable(api):
+    api.exec.on(lambda a: a[:2] == ["docker", "inspect"] and "{{.Image}}" in " ".join(a), rc=1)
+
+
+def test_a_recreated_container_that_did_not_start_keeps_the_tag_on_the_previous_image(stack):
+    """`up` creates the new container before it starts it: a failed start leaves one
+    made from the previous image, so the tag stays with it."""
+    _failed_rollback_of_grafana(stack)
+    _runs(stack)
+    r = _rollback(stack)
+    assert r.status_code == 502
+    message = r.json()["detail"]["message"]
+    assert "grafana was already recreated from the previous image" in message
+    assert f"{REF} stays on it" in message and "pointed back" not in message
+    assert message.endswith(_newer_command("grafana"))
+    assert "allocated" not in message
+    assert stack.exec.find("tag") == [["docker", "tag", OLD, REF]]
+    assert _key() in _stored(stack)
+
+
+@pytest.mark.parametrize("after,image", [("c1", NEW), ("c1", OLD), ("c2", NEW)],
+                         ids=["not recreated", "was on the previous image before",
+                              "recreated from another image"])
+def test_the_tag_is_put_back_unless_this_attempt_used_the_previous_image(stack, after, image):
+    _failed_rollback_of_grafana(stack, after=after)
+    _runs(stack, image_id=image)
+    message = _rollback(stack).json()["detail"]["message"]
+    assert "pointed back" in message and "recreated from the previous image" not in message
+    assert "There is no grafana container" not in message
+    assert stack.exec.find("tag")[-1] == ["docker", "tag", NEW, REF]
+
+
+def test_a_container_that_is_gone_after_a_failed_recreate_is_said_to_be_gone(stack):
+    _failed_rollback_of_grafana(stack, after=None)
+    stack.exec.on(lambda a: a[:3] == ["docker", "ps", "-a"], lines=["prometheus"])
+    message = _rollback(stack).json()["detail"]["message"]
+    assert "There is no grafana container now" in message and "pointed back" in message
+    assert stack.exec.find("tag")[-1] == ["docker", "tag", NEW, REF]
+
+
+@pytest.mark.parametrize("after", [None, "c2"], ids=["no id", "no image"])
+def test_a_tag_is_not_moved_when_docker_cannot_say_what_the_container_was_made_from(stack, after):
+    _failed_rollback_of_grafana(stack, after=after)
+    _image_unreadable(stack)
+    stack.exec.on(lambda a: a[:3] == ["docker", "ps", "-a"], lines=["grafana"])
+    message = _rollback(stack).json()["detail"]["message"]
+    assert "Docker did not say which image grafana has now" in message
+    assert f"{REF} stays on" in message and "pointed back" not in message
+    assert stack.exec.find("tag") == [["docker", "tag", OLD, REF]]
+
+
+def _failed_rollback_of_authentik(stack, server, worker):
+    """``server`` and ``worker``: (id before the `up`, id after it, image)."""
+    _ak_records(stack)
+    _ak_labels(stack)
+    _tag_was_newer(stack, AK_REF)
+    _failed_up(stack)
+    stack.exec.on(lambda a: "ps" in a and a[-1] == "authentik-worker", lines=["c0ffee"])
+    for container, (before, after, image) in (("authentik", server), ("authentik-worker", worker)):
+        _ids(stack, container, before, after)
+        stack.exec.on(lambda a, c=container: a[:2] == ["docker", "inspect"]
+                      and "{{.Image}}" in " ".join(a) and a[-1] == c, lines=[f"{image} {AK_REF}"])
+    return _rollback(stack, "authentik").json()["detail"]["message"]
+
+
+def test_a_worker_already_on_the_previous_image_does_not_hold_the_tag_there(stack):
+    """The server runs the newer image: a tag left on the old one would downgrade
+    it at the next `up`."""
+    message = _failed_rollback_of_authentik(stack, ("s1", "s1", NEW), ("w1", "w1", OLD))
+    assert "pointed back" in message and "authentik-worker was recreated" not in message
+    assert stack.exec.find("tag")[-1] == ["docker", "tag", NEW, AK_REF]
+
+
+def test_the_tag_goes_by_the_server_and_a_worker_recreated_alone_is_named(stack):
+    message = _failed_rollback_of_authentik(stack, ("s1", "s1", NEW), ("w1", "w2", OLD))
+    assert "authentik-worker was recreated from the previous image and authentik was not" in message
+    assert "pointed back" in message
+    assert stack.exec.find("tag")[-1] == ["docker", "tag", NEW, AK_REF]
+
+
+def test_a_recreated_server_keeps_the_tag_and_the_command_covers_the_worker(stack):
+    message = _failed_rollback_of_authentik(stack, ("s1", "s2", OLD), ("w1", "w1", NEW))
+    assert "authentik was already recreated from the previous image" in message
+    assert message.endswith("up -d --no-deps authentik authentik-worker")
+    assert stack.exec.find("tag") == [["docker", "tag", OLD, AK_REF]]
+
+
+@pytest.mark.parametrize("before,said", [
+    ([OLD], "still points at the previous image"),
+    ([], "what it pointed at before could not be read"),
+], ids=["was there already", "unreadable"])
+def test_a_tag_that_cannot_be_put_back_is_said_to_be_on_the_previous_image(stack, before, said):
+    """A rollback on another image than the previous one, with no newer image to
+    point the reference back at."""
+    _record(stack)
+    _healthy_rollback(stack, image_id=NEW, ref="grafana/grafana:12.0")
+    stack.exec.on(lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == REF,
+                  rc=0 if before else 1, lines=before)
+    message = _rollback(stack).json()["detail"]["message"]
+    assert "Rollback failed" in message and said in message and REF in message
+    assert stack.exec.find("tag") == [["docker", "tag", OLD, REF]]

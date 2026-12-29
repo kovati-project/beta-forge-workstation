@@ -155,11 +155,14 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
       if (editForm.isCurrent(form)) closeEditUser();
     } catch (err) {
       unsureFields.current.set(pk, Object.keys(payload));
-      if (editForm.isCurrent(form)) setEditError(err.message);
+      // Not known whether it was saved: an amber notice, which stays when the
+      // reload below cannot read the users and takes the form away.
+      if (err.unanswered) notify(errorNotice(`saving user ${username}`, err), { kind: 'warning' });
+      else if (editForm.isCurrent(form)) setEditError(err.message);
       else notify(`Could not save user ${username}: ${err.message}`, { kind: 'error' });
-      // Part of it was stored: read the users back, or the form opened again
-      // shows the old values and its next save would undo what was stored.
-      if (err.partlySaved) await reloadAndTell();
+      // Part of it was, or may have been, stored: read the users back, or the form
+      // opened again shows the old values and its next save would undo it.
+      if (err.partlySaved || err.unanswered) await reloadAndTell();
     } finally {
       savingUsers.current.delete(pk);
       setSavingForm(cur => (cur === form ? null : cur));
@@ -178,8 +181,14 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
         await adminAPI.deleteUser(userId);
         setUsers(prev => prev.filter(u => (u.pk || u.id) !== userId));
       } catch (err) {
-        setError(`Delete failed: ${err.message}`);
-        notifyIfGone(errorNotice(`deleting user ${username}`, err), { kind: 'error' });
+        const said = errorNotice(`deleting user ${username}`, err);
+        if (err.unanswered) {
+          notify(said, { kind: 'warning' });
+          await reloadAndTell();
+        } else {
+          setError(`Delete failed: ${err.message}`);
+          notifyIfGone(said, { kind: 'error' });
+        }
       }
     });
   };
@@ -198,8 +207,14 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
         // The role comes from Authentik's superuser groups: read the users back.
         await reloadAndTell();
       } catch (err) {
-        setError(`Could not ${action} ${user.username}: ${err.message}`);
-        notifyIfGone(errorNotice(`${doing} ${user.username}`, err), { kind: 'error' });
+        const said = errorNotice(`${doing} ${user.username}`, err);
+        if (err.unanswered) {
+          notify(said, { kind: 'warning' });
+          await reloadAndTell();
+        } else {
+          setError(`Could not ${action} ${user.username}: ${err.message}`);
+          notifyIfGone(said, { kind: 'error' });
+        }
       }
     });
   };

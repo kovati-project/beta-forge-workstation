@@ -132,6 +132,19 @@ const UPDATE = () => sse(['Update complete']);
 const BOOM = () => error(500, 'boom');
 const rotated = () => ({ status: 'rotated', services: [] });
 
+// A download's start that the status then reports, as the backend's does.
+function startsDownload() {
+  let status = {};
+  return {
+    answer: (req) => {
+      const { repo_id, local_name } = req.body;
+      status = { status: 'running', repo_id, local_name, phase: 'listing', files: [] };
+      return { status: 'started', new_folder: true };
+    },
+    overrides: { 'GET /api/models/vllm/download/status': () => status },
+  };
+}
+
 // `confirm`: the label of the confirm dialog's button. `after`: what the button is
 // once the request is answered ('ready' unless said).
 const CASES = [
@@ -148,8 +161,8 @@ const CASES = [
   { name: 'Settings > Stack: Roll back', route: '/settings', endpoint: 'POST /api/stack/rollback/prometheus',
     answer: () => ({ service: 'prometheus', image: 'prom/prometheus:v3', image_id: 'sha256:cccc', verified: true }),
     button: named('Roll back prometheus'), confirm: 'Roll back', busy: 'Rolling back…' },
-  { name: 'Secrets: Rotate', route: '/settings', endpoint: 'POST /api/secrets/POSTGRES_PASSWORD/rotate', answer: rotated,
-    button: (t) => within(t.q.getByText('POSTGRES_PASSWORD').closest('tr')).getByRole('button'),
+  { name: 'Secrets: Rotate', route: '/settings', endpoint: 'POST /api/secrets/LANGFUSE_DB_PASSWORD/rotate', answer: rotated,
+    button: (t) => within(t.q.getByText('LANGFUSE_DB_PASSWORD').closest('tr')).getByRole('button'),
     confirm: 'Rotate', busy: '⟳ Rotating...' },
   { name: 'Secrets: Rotate All', route: '/settings', endpoint: 'POST /api/secrets/rotate-all', answer: rotated,
     button: named('Rotate All Secrets'), confirm: 'Rotate All', phrase: 'rotate all', busy: '⟳ Rotating all...' },
@@ -170,13 +183,13 @@ const CASES = [
     overrides: { 'GET /api/models/vllm/local': withIncomplete },
     button: named('Delete half'), confirm: 'Delete', busy: 'Deleting…' },
   { name: 'Models: Download by repo id', route: '/resources?tab=models', endpoint: 'POST /api/models/vllm/download',
-    answer: () => ({ status: 'started' }),
+    ...startsDownload(),
     prepare: async (t) => {
       await act(async () => { fireEvent.change(t.q.getByLabelText('Repo ID'), { target: { value: 'org/new' } }); });
     },
     button: named('Download'), busy: 'Starting…', after: 'busy' },
   { name: 'Browse: Download for vLLM', route: '/resources?tab=models', endpoint: 'POST /api/models/vllm/download',
-    answer: () => ({ status: 'started' }),
+    ...startsDownload(),
     prepare: async (t) => {
       await tab('Browse Hugging Face')(t);
       await go(t, t.q.getByRole('button', { name: 'Search' }));
@@ -196,6 +209,9 @@ const CASES = [
     button: named('Stop All'), confirm: 'Stop all', busy: 'Stopping…' },
   { name: 'Tools: Export logs', route: '/tools?focus=searxng', endpoint: 'GET /api/services/searxng/logs',
     answer: () => reply(500, { detail: 'boom' }), button: named('Export'), busy: 'Exporting…' },
+  { name: 'Monitor > Logs: Download', route: '/monitor/logs', endpoint: 'GET /api/services/loadout-manager/logs',
+    answer: (r) => (r.query.get('download') ? error(500, 'boom') : { logs: [] }),
+    button: named('Download'), busy: 'Downloading…' },
   { name: 'Loadout editor: Save', route: '/loadout', endpoint: 'PUT /loadouts/my-coder-pair', answer: BOOM,
     prepare: (t) => go(t, t.q.getByRole('button', { name: 'Edit' })),
     button: () => within(openDialog()).getByRole('button', { name: 'Save' }), busy: 'Saving…' },
@@ -238,9 +254,12 @@ describe('the button that started an action', () => {
     button.focus();
     t.hold();
     await twice(button);
+    await go(t, within(openDialog('Cancel the download of org/new?')).getByRole('button', { name: 'Cancel download' }));
     await press(button);
     await settle(t.api, { held: 1 });
+    expect(openDialog()).toBeNull();
     expect(t.sent()).toBe(1);
+    expectBusy(button);                 // before the backend has answered
 
     await t.release();
     expect(button.textContent).toBe('Cancelling…');

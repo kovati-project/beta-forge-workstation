@@ -29,7 +29,7 @@ Not built:
 
 > **Design spec, not the current API** (checked 2026-12-25):
 > GPU history is `/api/metrics/gpu/history` and the trace filters are
-> `start_date` and `min_latency`.
+> `name`, `start_date` and `min_latency`.
 > See [Routes as built](10-backend-api.md#routes-as-built).
 
 ## 1. Purpose
@@ -217,7 +217,7 @@ Source: `GET /api/traces` (Langfuse API proxied, paginated).
 │ [Load More]                                 Showing 4 of 248    │
 └──────────────────────────────────────────────────────────────────┘
 ```
-**[Built]** Traces tab, `ui/src/components/LLMTracesSection.jsx`: time, model, prompt and completion tokens, latency, score.
+**[Built]** Traces tab, `ui/src/components/LLMTracesSection.jsx`: time, name, latency, number of scores. **[Changed]** Langfuse's list of traces has no model, score value or token counts: the name takes the model's place, and there are no token columns.
 
 **[Not built]** "Load More": the list shows one page and "Showing N traces". No issue.
 
@@ -241,12 +241,12 @@ Source: `GET /api/traces` (Langfuse API proxied, paginated).
 Prompt/completion redacted by default (privacy-sensitive). "Reveal" button shows full content. "Redact" button re-hides. **[Built]** row expands with prompt, completion and metadata; one Reveal/Redact button covers both
 
 **Filter panel (dropdown):**
-- Model: select from list of models seen in traces **[Changed]** free-text model filter
+- Model: select from list of models seen in traces **[Changed]** a filter by exact trace name (a Langfuse trace has no model)
 - Date range: start/end date pickers **[Not built]** no issue (the route takes `start_date`)
 - Latency threshold: slider (only show traces above N seconds) **[Changed]** a number input, not a slider
 - Tag: text input **[Not built]** no issue
 
-Filters sent as query params to `GET /api/traces?model=&date_from=&latency_min=`. **[Changed]** The route reads `model`, `start_date` and `min_latency`. The UI sent `latency_min` until #641 fixed it to `min_latency`.
+Filters sent as query params to `GET /api/traces?model=&date_from=&latency_min=`. **[Changed]** The route reads `name` (exact match), `start_date` and `min_latency`, and answers 400 to `model` and `status`. The UI sent `latency_min` until #641 fixed it to `min_latency`.
 
 ---
 

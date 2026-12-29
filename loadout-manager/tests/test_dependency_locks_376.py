@@ -1,5 +1,6 @@
 """
-#376: the MCP images and the CI-only Python installs use hashed locks.
+#376: the MCP images, the overseer image (#276) and the CI-only Python installs use
+hashed locks.
 
 Same recipe as loadout-manager's locks (#374, test_docker_guard_361.py): a lock
 script that refuses any uv but the pinned one, a fixed --exclude-newer, the sha256
@@ -19,9 +20,10 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 MCP = REPO / "docker" / "mcp"
 CI_REQ = REPO / ".github" / "requirements"
+OVERSEER = REPO / "overseer"
 WORKFLOWS = REPO / ".github" / "workflows"
 
-# (lock script dir, .in, lock) for every lock of #376
+# (lock script dir, .in, lock) for every lock of #376, and the overseer's
 LOCKS = [
     (MCP, "code-exec/requirements.in", "code-exec/requirements.txt"),
     (MCP, "filesystem/requirements.in", "filesystem/requirements.txt"),
@@ -31,8 +33,10 @@ LOCKS = [
     (CI_REQ, "caddy.in", "caddy.txt"),
     (CI_REQ, "ci-scripts.in", "ci-scripts.txt"),
     (CI_REQ, "fp8-convert.in", "fp8-convert.txt"),
+    (OVERSEER, "requirements.in", "requirements.txt"),
+    (OVERSEER, "requirements-dev.in", "requirements-dev.txt"),
 ]
-LOCK_IDS = [lock for _, _, lock in LOCKS]
+LOCK_IDS = [f"{base.name}/{lock}" if base == OVERSEER else lock for base, _, lock in LOCKS]
 
 
 def _norm(name):
@@ -73,17 +77,18 @@ def test_lock_is_hashed_exact_pins_from_lock_sh(base, source, lock):
     direct = set()
     for line in (base / source).read_text(encoding="utf-8").splitlines():
         spec = line.split("#", 1)[0].strip()
-        if spec:
+        if spec and not spec.startswith("-r "):
             direct.add(_norm(re.split(r"[\[<>=!~;\s]", spec, maxsplit=1)[0]))
     assert direct and direct - set(entries) == set(), f"{lock} is out of date with {source}"
 
 
-@pytest.mark.parametrize("script", [MCP / "lock.sh", CI_REQ / "lock.sh"], ids=["docker/mcp", ".github/requirements"])
+@pytest.mark.parametrize("script", [MCP / "lock.sh", CI_REQ / "lock.sh", OVERSEER / "lock.sh"],
+                         ids=["docker/mcp", ".github/requirements", "overseer"])
 def test_lock_sh_pins_uv_and_the_resolution_date(script):
     text = script.read_text(encoding="utf-8")
     assert re.search(r"^EXCLUDE_NEWER=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$", text, re.M)
     for flag in ("--generate-hashes", "--upgrade", '--exclude-newer "$EXCLUDE_NEWER"',
-                 "--custom-compile-command ./lock.sh", "../../loadout-manager/requirements-uv.txt"):
+                 "--custom-compile-command ./lock.sh", "loadout-manager/requirements-uv.txt"):
         assert flag in text, flag
     assert 'if [ -z "$want" ] || [ "$have" != "$want" ]' in text
 
@@ -122,6 +127,17 @@ def test_image_installs_its_lock_resolved_for_its_own_python(dockerfile, base, p
         assert flag in cmd, (dockerfile, flag)
 
 
+def test_overseer_image_installs_its_lock_for_its_own_python():
+    text = (OVERSEER / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"^FROM python:3\.12\.16-slim$", text, re.M), "base changed; re-check lock.sh's --python-version"
+    installs = [l.strip() for l in text.splitlines() if "pip install" in l]
+    assert installs == ["RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r requirements.txt"]
+    assert "COPY requirements.txt ." in text
+    assert "--python-version 3.12" in (OVERSEER / "lock.sh").read_text(encoding="utf-8")
+    runtime, dev = (_entries(OVERSEER / f) for f in ("requirements.txt", "requirements-dev.txt"))
+    assert {p: dev[p][0] for p in runtime} == {p: req for p, (req, _) in runtime.items()}
+
+
 def test_test_client_pins_the_same_mcp_releases_as_the_images():
     ci = MCP / "requirements-ci.txt"
     assert _version(ci, "mcp") == _version(MCP / "code-exec/requirements.txt", "mcp")
@@ -157,7 +173,9 @@ def _job(workflow, start, end=None):
      ".github/requirements/ci-scripts.txt", "-r .github/requirements/ci-scripts.txt"),
     ("tests.yml", "fp8-convert", "psscriptanalyzer", ".github/requirements/lock.sh fp8-convert",
      ".github/requirements/fp8-convert.txt", "-r .github/requirements/fp8-convert.txt"),
-], ids=["mcp-code-exec", "caddy", "ci-scripts", "fp8-convert"])
+    ("tests.yml", "overseer", "promtool", "./lock.sh", "requirements.txt requirements-dev.txt",
+     "pip install --require-hashes -r overseer/requirements-dev.txt"),
+], ids=["mcp-code-exec", "caddy", "ci-scripts", "fp8-convert", "overseer"])
 def test_ci_checks_drift_then_installs_with_require_hashes(workflow, start, end, lock_sh, lock, install):
     job = _job(workflow, start, end).replace(">-\n", "")
     drift = job.index(lock_sh)
@@ -166,7 +184,8 @@ def test_ci_checks_drift_then_installs_with_require_hashes(workflow, start, end,
     for line in job.splitlines():
         if "pip install" in line:
             assert "--require-hashes" in line, line
-    assert "pip install --require-hashes -r loadout-manager/requirements-uv.txt" in job
+    # the overseer job runs its drift check inside overseer/
+    assert re.search(r"pip install --require-hashes -r (loadout-manager|\.\./loadout-manager)/requirements-uv\.txt", job)
 
 
 def test_ci_checks_each_image_venv_against_its_lock():

@@ -152,6 +152,50 @@ describe('Settings > Stack', () => {
   });
 });
 
+describe('Settings > Stack, a service rolled back with another', () => {
+  const SERVER = {
+    service: 'authentik', image: 'goauthentik/server:2025.2', digest: 'sha256:aaaaaaaaaaaa1111',
+    previous_digest: 'sha256:cccccccccccc3333', rolls_back_with: ['authentik-worker'],
+  };
+  const RESULT = {
+    status: 'rolled back', service: 'authentik', image: SERVER.image, image_id: SERVER.previous_digest,
+    verified: true, also_rolled_back: ['authentik-worker'],
+  };
+  const rollBack = async (result) => {
+    const view = await renderPage('/settings', {
+      overrides: {
+        'GET /api/stack/images': () => ({ images: [SERVER] }),
+        'POST /api/stack/rollback/authentik': () => result,
+      },
+    });
+    await click(view.api, view.container.querySelector('button[aria-label="Roll back authentik"]'));
+    const question = openDialog('Roll back authentik?').textContent;
+    await confirmIfAsked(view.api);
+    return { ...view, question, shown: view.container.querySelector('.stack-results').textContent };
+  };
+
+  it('names both in the question and in the result', async () => {
+    const { question, shown } = await rollBack(RESULT);
+    expect(question).toContain('authentik-worker uses the same image and is rolled back too, if it is running.');
+    expect(shown).toContain('authentik and authentik-worker rolled back to goauthentik/server:2025.2');
+  });
+
+  it('names only the one rolled back when the other was not running', async () => {
+    const alone = { ...RESULT, also_rolled_back: undefined };
+    const { shown } = await rollBack(alone);
+    expect(shown).toContain('authentik rolled back to');
+    expect(shown).not.toContain('authentik-worker');
+  });
+
+  it('names both when the rollback is not confirmed yet', async () => {
+    const { shown } = await rollBack({
+      ...RESULT, status: 'not confirmed', verified: false,
+      message: 'authentik is still starting. To get the newer one back: docker compose up -d authentik authentik-worker',
+    });
+    expect(shown).toContain('authentik-worker was recreated with authentik. authentik is still starting.');
+  });
+});
+
 describe('Resources > Models', () => {
   it('asks before replacing the model a slot is serving, and loads nothing when declined', async () => {
     const { container, api } = await renderPage('/resources');
@@ -190,6 +234,46 @@ describe('Top bar', () => {
     const tags = [...container.querySelectorAll('.topbar .tag')].map((t) => t.textContent);
     expect(tags).toEqual(expect.arrayContaining(['1 running', '1 error', '2 idle']));
     expect(document.title).toBe('Settings · Kovati OS');
+  });
+
+  it('says how many services are degraded, apart from idle ones', async () => {
+    const services = {
+      a: { status: 'running' }, b: { status: 'degraded' }, c: { status: 'degraded' }, e: { status: 'stopped' },
+    };
+    const { container } = await renderPage('/settings', { overrides: { 'GET /api/services': () => services } });
+    const tags = [...container.querySelectorAll('.topbar .tag')];
+    expect(tags.map((t) => t.textContent)).toEqual(expect.arrayContaining(['1 running', '2 degraded', '1 idle']));
+    expect(tags.find((t) => t.textContent === '2 degraded').className).toContain('tag-amber');
+  });
+
+  // The count tags of the top bar for services with these statuses.
+  const countTags = async (...statuses) => {
+    const services = Object.fromEntries(statuses.map((status, i) => [`s${i}`, { status }]));
+    const { container } = await renderPage('/settings', { overrides: { 'GET /api/services': () => services } });
+    return [...container.querySelectorAll('.topbar .tag')].map((t) => t.textContent).filter((t) => /^\d/.test(t));
+  };
+
+  it('counts starting, restarting and stopping services in one tag, apart from idle ones', async () => {
+    expect(await countTags('starting', 'restarting', 'restarting', 'stopping', 'stopped'))
+      .toEqual(['4 starting/restarting/stopping', '1 idle']);
+  });
+
+  it('names only the transitional statuses that are there', async () => {
+    expect(await countTags('restarting', 'restarting')).toEqual(['2 restarting']);
+  });
+
+  it('counts paused services apart from idle ones', async () => {
+    expect(await countTags('paused', 'stopped')).toEqual(['1 paused', '1 idle']);
+  });
+
+  it('counts a status it does not know, or none, as unknown', async () => {
+    expect(await countTags('hibernating', undefined, 'toString', 'stopped')).toEqual(['3 unknown', '1 idle']);
+  });
+
+  it('counts every service in exactly one tag', async () => {
+    expect(await countTags('running', 'error', 'crash_loop', 'degraded', 'starting', 'paused',
+      'new-state', 'stopped', 'exited', 'created', 'not_deployed'))
+      .toEqual(['1 running', '2 errors', '1 degraded', '1 starting', '1 paused', '1 unknown', '4 idle']);
   });
 });
 

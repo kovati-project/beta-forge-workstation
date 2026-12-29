@@ -642,7 +642,7 @@ def lm(main_module, monkeypatch, tmp_path):
     main.assistant_api.clear_proposals()
     monkeypatch.setattr(main, "schedule", [])
     main.state.update(active_profile=None, switching=False, rotating=False,
-                      last_switched=None, last_stopped=None, running_services=[], last_error=None, phase=None,
+                      last_switched=None, last_stopped=None, running_services=[], last_error=None, last_error_at=None, phase=None,
                       skipped_services=[])
     main._maintenance.clear()
     main._ws_clients.clear()
@@ -678,7 +678,7 @@ def lm(main_module, monkeypatch, tmp_path):
     main._maintenance.clear()
     NVML.reset()
     main.state.update(active_profile=None, switching=False,
-                      last_switched=None, last_stopped=None, running_services=[], last_error=None, phase=None)
+                      last_switched=None, last_stopped=None, running_services=[], last_error=None, last_error_at=None, phase=None)
 
 
 # ── api/* router harness ─────────────────────────────────────────────────────

@@ -111,6 +111,9 @@ async def test_a_longer_line_is_cut_marked_and_followed_by_the_next(api):
     assert out == [mark + b"a" * api.secrets.LOG_CHARS, b"next"]
     # one the process ended in the middle of
     assert await _lines(api, b"a" * 200_000) == [mark + b"a" * api.secrets.LOG_CHARS]
+    # not UTF-8
+    (out,) = await _lines(api, b"\xff" * 200_000)
+    assert out.startswith(mark + "\ufffd".encode())
 
 
 async def test_a_line_without_an_end_is_not_kept(api):

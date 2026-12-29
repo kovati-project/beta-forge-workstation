@@ -1,16 +1,6 @@
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
-import { ACTIVE_DL } from '../../utils/models';
-
-// Steps by 1024, so the units are binary: KiB, MiB, GiB, TiB.
-function formatBytes(n) {
-  if (n == null) return '?';
-  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-  let v = n;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
-  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
-}
+import { ACTIVE_DL, GO_ON, KEPT_FILES, formatBytes } from '../../utils/models';
 
 function DownloadProgress({ s }) {
   const known = s.bytes_total != null;
@@ -54,10 +44,27 @@ function DownloadProgress({ s }) {
   );
 }
 
+// What the cancel left (see cancelQuestion in utils/models.js).
+function cancelledText(s) {
+  const cancelled = `Download of ${s.repo_id} cancelled`;
+  if (s.unfinished === true) {
+    const size = s.kept_bytes != null ? ` (${formatBytes(s.kept_bytes)})` : '';
+    const older = s.new_folder === false ? ` ${KEPT_FILES}` : '';
+    return `${cancelled}. The folder ${s.local_name}${size} is kept as an unfinished model.${older} `
+      + `It is listed under ${GO_ON}`;
+  }
+  if (s.unfinished === false) {
+    return s.new_folder
+      ? `${cancelled} before anything was downloaded, so no folder was kept.`
+      : `${cancelled} before anything was written; the folder ${s.local_name} is as it was.`;
+  }
+  return `${cancelled}.`;
+}
+
 // How a download ended, as shown and as announced; null for any other status.
 function endText(s) {
-  if (s.status === 'done') return `Download complete: ${s.local_name}`;
-  if (s.status === 'cancelled') return `Download of ${s.repo_id} cancelled; its partial files were removed.`;
+  if (s.status === 'done') return [`Download complete: ${s.local_name}`, ...(s.notes || [])].join('. ');
+  if (s.status === 'cancelled') return cancelledText(s);
   if (s.status === 'error') return `Download failed: ${s.error}`;
   return null;
 }
@@ -72,6 +79,7 @@ export function DownloadAnnouncement({ dl }) {
 export function DownloadStatus({ dl }) {
   const { dlStatus, dlError, stale } = dl;
   const status = dlStatus?.status;
+  const cancelling = status === 'cancelling' || dl.cancelSent;
   return (
     <>
       {dlError && <div className="error-message" role="alert">{dlError}</div>}
@@ -82,8 +90,8 @@ export function DownloadStatus({ dl }) {
               {status === 'cancelling' ? 'Cancelling' : 'Downloading'}{' '}
               <strong>{dlStatus.repo_id}</strong> → {dlStatus.local_name}…
             </span>
-            <Btn size="sm" onClick={dl.cancel} busy={status === 'cancelling'}>
-              {status === 'cancelling' ? 'Cancelling…' : 'Cancel'}
+            <Btn size="sm" onClick={dl.cancel} busy={cancelling}>
+              {cancelling ? 'Cancelling…' : 'Cancel'}
             </Btn>
           </div>
           <DownloadProgress s={dlStatus} />

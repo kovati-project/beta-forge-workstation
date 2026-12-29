@@ -27,7 +27,7 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: `Use ${PRODUCT_NAME} as an MCP server`,
-      desc: 'Start an MCP server and export the config of the running servers for claude_desktop_config.json.',
+      desc: 'Start an MCP server, publish its port and add it to Claude Code with the server’s token.',
       section: 'expose',
       tags: [{ label: '/#/expose', color: 'green' }],
     },

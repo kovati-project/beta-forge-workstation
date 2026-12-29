@@ -31,6 +31,7 @@ from fastapi.responses import StreamingResponse
 
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from . import secrets as secrets_api  # _run: subprocesses that never raise
+from .activity import log_event
 
 try:
     import fcntl
@@ -95,7 +96,7 @@ def _read_manifest(run: Path) -> Tuple[str, List[str], str]:
     # write_manifest ends with the restore steps: without them the manifest is
     # half written (now, or for good on a full disk) and "## FAILED" may be missing.
     # backup.sh also words their heading differently while it still owes the
-    # datasets archive, so a run killed then is not read as a success.
+    # datasets archive or a MinIO copy, so a run killed then is not read as a success.
     status = ("fail" if failed else
               "success" if "## Restore Instructions" in text else "incomplete")
     return status, failed, text
@@ -473,7 +474,7 @@ def _why_not_delete(backup_id: str) -> Optional[str]:
     if run.is_symlink():
         # rm would remove the link alone, and the checks below would be of its target
         return "is a link, not a directory, so it was not deleted. Check it on the host."
-    if _locked(run):    # a complete manifest too: the MinIO sync follows it
+    if _locked(run):    # a complete manifest too: backup.sh uploads and prunes after it
         return ("is still running: backup.sh has not finished with it. "
                 "It can be deleted once that run has ended.")
     try:
@@ -512,10 +513,14 @@ async def delete_backup(backup_id: str) -> Dict:
     # Run files are root-owned mode 600 and BACKUP_ROOT is read-only here, so
     # the delete runs as root in a throwaway container.
     root = BACKUP_ROOT.as_posix()
-    proc = await secrets_api.start_process(
-        "docker", "run", "--rm", "-v", f"{root}:{root}", "alpine",
-        "rm", "-rf", f"{root}/{backup_id}", env_gate=False,     # applies no stack
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    try:
+        proc = await secrets_api.start_process(
+            "docker", "run", "--rm", "-v", f"{root}:{root}", "alpine",
+            "rm", "-rf", f"{root}/{backup_id}", env_gate=False,     # applies no stack
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    except OSError:
+        log_event("backup", "delete of a backup failed: docker could not be started")
+        raise
     try:
         out, _ = await proc.communicate()
     except BaseException:
@@ -525,6 +530,15 @@ async def delete_backup(backup_id: str) -> Dict:
         # The helper's output names host paths (#364): log it, do not return it.
         logger.error("Deleting backup %s failed (exit %s): %s", backup_id, proc.returncode,
                      secrets_api.log_tail((out or b"").decode(errors="replace")))
+        if proc.returncode in (125, 126, 127):
+            # docker run itself failed (or could not start the helper's
+            # command): rm did not run, so nothing was deleted.
+            log_event("backup", f"delete of a backup failed (exit {proc.returncode})")
+        else:
+            # rm -rf goes on past an error, so part of the run may be gone.
+            log_event("backup", f"delete of a backup failed (exit {proc.returncode}); "
+                                "part of it may be gone")
         raise HTTPException(status_code=500, detail=f"Deleting backup {backup_id} failed; "
                                                     "see the loadout-manager log")
+    log_event("backup", "deleted a backup")
     return {"status": "deleted", "backup_id": backup_id}

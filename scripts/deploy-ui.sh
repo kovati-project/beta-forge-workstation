@@ -7,7 +7,8 @@
 #   ./scripts/deploy-ui.sh --build-only # build UI only, skip docker
 #   ./scripts/deploy-ui.sh --docker-only # skip UI build, just rebuild + restart
 #
-# The container is not restarted while the loadout-manager is switching loadouts:
+# The container is not restarted while the loadout-manager is switching loadouts or
+# doing other work a restart would cut off (an image update, a secret rotation, ...):
 # the script waits up to DEPLOY_UI_SWITCH_WAIT seconds (default 600, also used when
 # the value is not a whole number), then refuses.
 #
@@ -148,9 +149,9 @@ if $BUILD_DOCKER; then
   source "$REPO_ROOT/scripts/lib/loadout-network.sh"
   check_loadout_network || fail "ai-loadout network needs a one-time recreate (see above)"
 
-  # Never restart the manager in the middle of a loadout switch (#405).
+  # Never restart the manager in the middle of a loadout switch (#405) or of its other work.
   loadout_wait_idle \
-    || fail "a loadout switch is still in progress after ${LOADOUT_IDLE_WAIT}s; not restarting $SERVICE_NAME (the image is built: rerun with --docker-only once the switch is done)"
+    || fail "$LOADOUT_IDLE_WHAT is still in progress after ${LOADOUT_IDLE_WAIT}s; not restarting $SERVICE_NAME (the image is built: rerun with --docker-only once it is done)"
 
   # Bring down existing container (graceful)
   if output_has . docker compose -f "$COMPOSE_FILE" ps --quiet "$SERVICE_NAME" 2>/dev/null; then

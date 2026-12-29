@@ -94,6 +94,9 @@ mkdir -p "$STUB"
 #                           compose file basenames
 #   STUB_DOCKER_LOG=file    every call appended as "docker <args>"
 #   STUB_PS="a b"           running containers (`docker ps --format '{{.Names}}'`)
+#   STUB_FAIL_UP="f ..."    like STUB_FAIL_DOWN, for `up`
+#   STUB_FAIL_RELOAD=1      `caddy reload` inside the container exits 1
+#   STUB_DRIFT=1            containers were created from another compose config
 cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_DOCKER_LOG"
@@ -106,6 +109,13 @@ case "$1" in
       case "$a" in down|up|pull|config) verb=$a ;; esac
       prev=$a
     done
+    if [ "$verb" = config ] && [[ " $* " == *" --hash "* ]]; then
+      [ -z "${STUB_DRIFT:-}" ] || echo "${!#} new"
+      exit 0
+    fi
+    if [ "$verb" = up ] && [[ " ${STUB_FAIL_UP:-} " == *" $file "* ]]; then
+      echo "stub: compose up failed for $file" >&2; exit 1
+    fi
     if [ "$verb" = config ]; then
       # `config --services`: services of the file; those behind `profiles:` only
       # when --profile '*' was given.
@@ -136,6 +146,7 @@ case "$1" in
   inspect)
     # the health probe of lib/databases.sh: the databases and redis are healthy
     case "$*" in *State.Restarting*) echo "healthy true false t0"; exit 0 ;; esac
+    case "$*" in *config-hash*) [ -z "${STUB_DRIFT:-}" ] || { echo old; exit 0; } ;; esac
     # STUB_ORPHANS="name:project:running ..." (running = true|false)
     name="" fmt=""
     for a in "${@:2}"; do case "$a" in --format|-*) ;; *Labels*|*State.Running*|*Config.Image*) ;; *) name=$a ;; esac; done
@@ -149,6 +160,8 @@ case "$1" in
     done
     exit 1 ;;
   ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
+  exec) [[ -z "${STUB_FAIL_RELOAD:-}" || "$*" != "exec caddy caddy reload"* ]] || exit 1 ;;
+  images) for i in ${STUB_DANGLING:-}; do echo "$i"; done ;;
   *) exit 0 ;;
 esac
 EOF
@@ -206,8 +219,9 @@ exit 0
 SMIEOF
 printf '#!/usr/bin/env bash\necho "sudo $*" >> "$STUB_DOCKER_LOG"\nexit 0\n' > "$STUB/sudo"
 # `update-system.sh check` / `driver latest` ask apt: keep it off the host's.
-# STUB_APT_LIST = what `apt list --upgradable` prints (default nothing).
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${STUB_APT_LIST:-}"\n' > "$STUB/apt"
+# STUB_APT_LIST = what `apt list --upgradable` prints (default nothing);
+# STUB_APT_FAIL=1: apt fails.
+printf '#!/usr/bin/env bash\n[ -z "${STUB_APT_FAIL:-}" ] || { echo "E: stub apt error" >&2; exit 100; }\nprintf "%%s\\n" "${STUB_APT_LIST:-}"\n' > "$STUB/apt"
 # systemctl: a no-op that records its arguments in $WORK/systemctl.log.
 printf '#!/usr/bin/env bash\necho "$*" >> "%s/systemctl.log"\nexit 0\n' "$WORK" > "$STUB/systemctl"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
@@ -243,6 +257,8 @@ run_in() {
     for a in "$@"; do
         if [[ "$a" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then envs+=("$a"); else args+=("$a"); fi
     done
+    # without the stub, reset-secrets.sh would take down the real stacks
+    [ -x "$STUB/docker" ] || { echo "no docker stub in $STUB"; exit 1; }
     : > "$STUB_DOCKER_LOG"
     RC=0
     (cd "$cwd" && printf '%b' "$input" \
@@ -374,6 +390,22 @@ seed_secret_files
 run_in "$WORK/elsewhere" 'n\n' reset-secrets.sh
 check "answering n stops nothing"                            bash -c '! grep -q "compose" "$0"' "$STUB_DOCKER_LOG"
 check "answering n keeps docker/.env"                        bash -c '[ -f "$0/docker/.env" ]' "$REPO"
+
+# A y is waiting on stdin: an argument that got past the check would reset.
+seed_secret_files
+cp "$REPO/docker/.env" "$REPO/docker/.env.bak-write-abc123"
+tree() { (cd "$REPO" && find docker configs -printf '%p %y %m %s %T@\n' | sort); }
+for arg in --help -h --yes -y y ""; do
+    before=$(tree)
+    run_in "$WORK/elsewhere" 'y\ny\n' reset-secrets.sh "$arg"
+    want=2
+    [[ "$arg" != --help && "$arg" != -h ]] || want=0
+    check "'$arg': exits $want"                              rc_is "$want"
+    check "'$arg': docker is not called"                     test ! -s "$STUB_DOCKER_LOG"
+    check "'$arg': no file is changed, added or removed"     test "$before" = "$(tree)"
+    check "'$arg': nothing is asked"                         bash -c '! grep -q "This will stop" "$0" "$1"' "$WORK/out" "$WORK/err"
+done
+rm "$REPO/docker/.env.bak-write-abc123"
 
 # ══ init-secrets.sh ═══════════════════════════════════════════════════════════
 echo "init-secrets.sh"
@@ -690,6 +722,45 @@ check "full run: generates LANGFUSE_SALT"                    grep -Eq '^LANGFUSE
 check "full run: LANGFUSE_SALT is written once"              bash -c '[ "$(grep -c "^LANGFUSE_SALT=" "$0")" = 1 ]' "$REPO/docker/.env"
 fresh_init_repo
 
+# --ensure-overseer-token (#291): adds OVERSEER_API_TOKEN when missing or empty,
+# never replaces one, never prints it, keeps docker/.env's inode and mode.
+fresh_init_repo
+printf 'FOO=1\nBAR=2' > "$REPO/docker/.env"          # no trailing newline, on purpose
+chmod 600 "$REPO/docker/.env"
+inode_before=$(ls -i "$REPO/docker/.env" | awk '{print $1}')
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: no token: exits 0"                   rc_is 0
+check "ensure-overseer: a 64-hex token is added, once"       bash -c '[ "$(grep -c "^OVERSEER_API_TOKEN=" "$0")" = 1 ] && grep -Eq "^OVERSEER_API_TOKEN=[0-9a-f]{64}$" "$0"' "$REPO/docker/.env"
+check "ensure-overseer: other lines are untouched"           bash -c 'grep -qx FOO=1 "$0" && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
+TOKEN=$(sed -n 's/^OVERSEER_API_TOKEN=//p' "$REPO/docker/.env")
+check "ensure-overseer: the token is not printed"            bash -c '! grep -q "$1" "$0/out" "$0/err" && ! grep -Eq "[0-9a-f]{64}" "$0/out" "$0/err"' "$WORK" "$TOKEN"
+check "ensure-overseer: says how to start the overseer"      out_has 'deploy-phase11.sh'
+check "ensure-overseer: same inode (bind-mounted file)"      bash -c '[ "$(ls -i "$0" | awk "{print \$1}")" = "$1" ]' "$REPO/docker/.env" "$inode_before"
+check "ensure-overseer: docker/.env stays mode 600"          bash -c '[ "$(stat -c %a "$0" 2>/dev/null || stat -f %Lp "$0")" = 600 ]' "$REPO/docker/.env"
+cp "$REPO/docker/.env" "$WORK/env.before"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: present: exits 0, changes nothing"   bash -c '[ "$2" = 0 ] && cmp -s "$0" "$1"/docker/.env' "$WORK/env.before" "$REPO" "$RC"
+check "ensure-overseer: present: says it is already set"     out_has 'OVERSEER_API_TOKEN already set'
+check "ensure-overseer: present: the token is not printed"   bash -c '! grep -q "$1" "$0/out" "$0/err"' "$WORK" "$TOKEN"
+printf 'OVERSEER_API_TOKEN=my-own-token\nX=1\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: an existing token is never replaced" grep -qx 'OVERSEER_API_TOKEN=my-own-token' "$REPO/docker/.env"
+printf 'FOO=1\nOVERSEER_API_TOKEN=\nBAR=2\n' > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: empty value: filled, one line"       bash -c '[ "$(grep -c "^OVERSEER_API_TOKEN=" "$0")" = 1 ] && grep -Eq "^OVERSEER_API_TOKEN=[0-9a-f]{64}$" "$0" && grep -qx BAR=2 "$0"' "$REPO/docker/.env"
+rm -f "$REPO/docker/.env"
+run_in "$WORK/elsewhere" '' init-secrets-notty.sh --ensure-overseer-token
+check "ensure-overseer: no docker/.env: fails, creates none" bash -c '[ "$1" != 0 ] && [ ! -e "$0/docker/.env" ]' "$REPO" "$RC"
+# The overseer is opt-in: a full run does not turn it on, and a regenerate keeps a token.
+fresh_init_repo
+run_in "$WORK/elsewhere" '\n\n' init-secrets-notty.sh
+check "full run: does not generate OVERSEER_API_TOKEN (opt-in)" bash -c '! grep -q "^OVERSEER_API_TOKEN=" "$0"' "$REPO/docker/.env"
+fresh_init_repo
+printf '%sOVERSEER_API_TOKEN=keep-this-overseer-token\n' "$OLD_ENV" > "$REPO/docker/.env"
+run_in "$WORK/elsewhere" 'y\n\n\n' init-secrets-notty.sh
+check "full run over an existing .env: keeps OVERSEER_API_TOKEN" bash -c '[ "$(grep -c "^OVERSEER_API_TOKEN=" "$0")" = 1 ] && grep -qx "OVERSEER_API_TOKEN=keep-this-overseer-token" "$0"' "$REPO/docker/.env"
+fresh_init_repo
+
 # --render-postgres-init appends a missing N8N_DB_PASSWORD. One compose already reads from a
 # second assignment is used as it is; an empty one there does not stop the append.
 pw='LANGFUSE_DB_PASSWORD=aaaaaaaaaaaaaaaaaaaa\nDIFY_DB_PASSWORD=bbbbbbbbbbbbbbbbbbbb\n'
@@ -983,13 +1054,27 @@ check "caddy is started with an absolute compose path"       log_has "compose -f
 check "no cwd-relative compose path remains"                 bash -c '! grep -Eq "compose -f docker/" "$0"' "$STUB_DOCKER_LOG"
 # A running caddy from another compose project is reported, not fatal (the step is
 # documented as non-fatal), and is not removed.
-run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_ORPHANS="caddy:other-project:true"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_ORPHANS="caddy:other-project:true" DEPLOY_WARNINGS_FILE="$WORK/warnings13"
+check "a Caddy that was not started is noted for deploy-all.sh" grep -q "Caddy not (re)started" "$WORK/warnings13"
 check "foreign running caddy: the phase still exits 0"       rc_is 0
 check "foreign running caddy: it is not removed"             bash -c '! grep -q "docker rm" "$STUB_DOCKER_LOG"'
 check "foreign running caddy: the refusal is shown"          err_has 'REFUSING to remove running container caddy'
 check "foreign running caddy: the phase says Caddy was not started" out_has 'Caddy not \(re\)started'
 check "foreign running caddy: caddy is not brought up"       bash -c '! grep -q "compose.caddy.yml up" "$STUB_DOCKER_LOG"'
 check "foreign running caddy: Authentik was already started" log_has 'compose.auth.yml up -d'
+w13="$WORK/warnings13b"
+rm -f "$w13"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_FAIL_UP=compose.caddy.yml DEPLOY_WARNINGS_FILE="$w13"
+check "Caddy does not start: the phase still exits 0"        rc_is 0
+check "Caddy does not start: noted for deploy-all.sh"        grep -q "Caddy failed to start" "$w13"
+rm -f "$w13"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_PS="$STUB_PS caddy" STUB_FAIL_RELOAD=1 DEPLOY_WARNINGS_FILE="$w13"
+check "Caddy reload fails: the phase still exits 0"          rc_is 0
+check "Caddy reload fails: noted for deploy-all.sh"          grep -q "Caddy reload failed" "$w13"
+rm -f "$w13"
+run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_DRIFT=1 STUB_ORPHANS="authentik-postgres:ai-auth-stack:true" DEPLOY_WARNINGS_FILE="$w13"
+check "a database left as it was: exits 0"                   rc_is 0
+check "a database left as it was: noted for deploy-all.sh"   grep -q "update by hand.*: authentik-postgres$" "$w13"
 run_in "$WORK/elsewhere" '' deploy-phase13.sh STUB_PS="authentik authentik-postgres authentik-redis"
 check "authentik-worker not running: the phase fails (#291)" rc_nonzero
 check "authentik-worker not running: it is named"            out_has 'authentik-worker not running'
@@ -1552,7 +1637,10 @@ elif args[:2] == ["ilm", "rule"]:
         json.dump(rules, f)
 EOF
 chmod +x "$MSTUB"/*
-cp "$REAL_ROOT"/scripts/{setup-minio-buckets,sync-checkpoints}.sh "$REPO/scripts/"
+cp "$REAL_ROOT"/scripts/setup-minio-buckets.sh "$REPO/scripts/"
+# /data pointed away: sync-checkpoints.sh checks what it uploaded against the local
+# files, and the stub mc below uploads nothing
+sed "s|/data/|$WORK/no-data/|g" "$REAL_ROOT/scripts/sync-checkpoints.sh" > "$REPO/scripts/sync-checkpoints.sh"
 rm -f "$WORK/rules.json"
 PW='p@ss:w0rd/ "q" $x `y` \n %20'
 for s in setup-minio-buckets.sh sync-checkpoints.sh; do
@@ -1819,7 +1907,7 @@ check "deploy-phase09: no recursive chmod of documents"      bash -c '! grep -q 
 echo "update-system.sh images"
 NOSTATE="LOADOUT_STATE_FILE=$WORK/no-such-state.json"
 STATUS_4GPU='{"active_profile": "4gpu", "switching": false, "running_services": ["vllm-4gpu", "vllm-embed"]}'
-pulled() { log_has "compose -f $REPO/docker/$1 pull $2( |\$)"; }
+pulled() { log_has "compose -f $REPO/docker/$1 pull --ignore-buildable $2( |\$)"; }
 run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS="$STATUS_4GPU"
 check "images: exits 0 from another cwd"                     rc_is 0
 check "images: names the active loadout"                     out_has 'Active loadout: 4gpu \(from api\)'
@@ -1833,7 +1921,7 @@ check "images: pulls openhands from the codegen file"        pulled compose.code
 for f in $COMPOSE_FILES; do
     check "images: the default run pulls from $f"            log_has "compose -f $REPO/docker/$f pull"
 done
-check "images: no bare pull (every pull names services)"     bash -c '! grep -Eq "pull( --dry-run)?$" "$0"' "$STUB_DOCKER_LOG"
+check "images: no bare pull (every pull names services)"     bash -c '! grep -Eq "pull( --[a-z-]+)*$" "$0"' "$STUB_DOCKER_LOG"
 check "images: paths are absolute (no ./docker)"             bash -c '! grep -q -- "-f \./docker" "$0"' "$STUB_DOCKER_LOG"
 
 run_in "$WORK/elsewhere" '' update-system.sh images $NOSTATE STUB_STATUS='{"active_profile": "kohya", "switching": false, "running_services": ["kohya"]}'
@@ -1853,7 +1941,7 @@ check "images: loadout unreadable still pulls non-GPU ones"  pulled compose.stud
 run_in "$WORK/elsewhere" '' update-system.sh images --all-profiles $NOSTATE STUB_CURL_FAIL=1
 check "--all-profiles: exits 0"                              rc_is 0
 for f in $COMPOSE_FILES; do
-    check "--all-profiles: pulls $f with --profile '*'"      log_has "compose -f $REPO/docker/$f --profile \\* pull"
+    check "--all-profiles: pulls $f with --profile '*'"      log_has "compose -f $REPO/docker/$f --profile \\* pull --ignore-buildable\$"
 done
 
 run_in "$WORK/elsewhere" '' update-system.sh images compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"
@@ -1872,6 +1960,19 @@ check "images: ...but the run still pulls the rest and exits 0" bash -c '[ "$RC"
 run_in "$WORK/elsewhere" '' update-system.sh images compose.webui.yml $NOSTATE STUB_STATUS='{"active_profile": "x", "switching": false, "running_services": ["vllm-4gpu"]}'
 check "images FILE: no 'not defined' warning for a service in another file" bash -c '! grep -q "is not defined in any compose file" "$WORK/out"'
 
+run_in "$WORK/elsewhere" '' update-system.sh images compose.webiu.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"
+check "images FILE that does not exist: fails"               rc_nonzero
+check "images FILE that does not exist: says so, lists the files" bash -c 'grep -q "No compose file docker/compose.webiu.yml" "$0" && grep -q "^  compose.webui.yml$" "$0"' "$WORK/err"
+check "images FILE that does not exist: does not say images were pulled" bash -c '! grep -q "Images pulled" "$WORK/out"'
+run_in "$WORK/elsewhere" '' update-system.sh images compose.webiu.yml compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"
+check "images with two FILEs: refused, nothing pulled"       bash -c '[ "$RC" != 0 ] && ! grep -q " pull" "$0"' "$STUB_DOCKER_LOG"
+run_in "$WORK/elsewhere" '' update-system.sh images docker/compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU"
+check "images FILE: the docker/ prefix is accepted"          bash -c '[ "$RC" = 0 ] && grep -q "compose.webui.yml pull" "$0"' "$STUB_DOCKER_LOG"
+# Roll back in the UI starts the image an update left without a tag (api/stack.py).
+check "images: removes no image"                             bash -c '! grep -Eq "docker (image (prune|rm)|rmi|system prune)" "$0"' "$STUB_DOCKER_LOG"
+run_in "$WORK/elsewhere" '' update-system.sh images compose.webui.yml $NOSTATE STUB_STATUS="$STATUS_4GPU" STUB_DANGLING="aaa bbb aaa"
+check "images: says how many old ones are kept, and why"     out_has 'kept because Roll back in the UI may need them: 2$'
+
 run_in "$WORK/elsewhere" '' update-system.sh images --bogus
 check "images: unknown option is rejected"                   rc_nonzero
 
@@ -1887,6 +1988,36 @@ for f in $COMPOSE_FILES; do
 done
 check "check: the inference file is no longer the only one"  bash -c '[ "$(grep -c "pull --dry-run" "$0")" -gt 1 ]' "$STUB_DOCKER_LOG"
 check "check: no stderr redirect hides a compose error"      bash -c '! grep -E "pull --dry-run.*2>/dev/null" "$0"' "$REPO/scripts/update-system.sh"
+
+# The driver line: "up to date" only with a working apt and a list from this week.
+if grep -q '^ID=ubuntu$' /etc/os-release 2>/dev/null; then
+    A="$WORK/apt-state"; mkdir -p "$A/periodic" "$A/lists"
+    chk() { run_in "$WORK/elsewhere" '' update-system.sh check APT_STATE_DIR="$A" "$@"; }
+    not_current() { ! grep -q 'Up to date' "$WORK/out"; }
+    touch "$A/periodic/update-success-stamp"
+    chk
+    check "check driver: fresh list, nothing newer: up to date" out_has "Status: .*Up to date.* .apt's list is 0 days old"
+    chk STUB_APT_LIST='nvidia-driver-595-open/noble 595.1 amd64 [upgradable from: 590.1]'
+    check "check driver: a newer one is shown"               out_has 'Available: nvidia-driver-595-open'
+    chk STUB_APT_FAIL=1
+    check "check driver: apt fails: exits non-zero"          rc_nonzero
+    check "check driver: apt fails: shows apt's message"     err_has 'E: stub apt error'
+    check "check driver: apt fails: not called up to date"   not_current
+    touch -d '30 days ago' "$A/periodic/update-success-stamp"
+    chk
+    check "check driver: old list: says how old"             out_has 'that list is 30 days old. Run: sudo apt update'
+    check "check driver: old list: not called up to date"    not_current
+    rm "$A/periodic/update-success-stamp"; touch -d '9 days ago' "$A/lists"
+    chk
+    check "check driver: no stamp: the list folder's time"   out_has 'that list is 9 days old'
+    chk APT_STATE_DIR="$WORK/none"
+    check "check driver: age unknown: says so"               bash -c 'grep -q "its age is unknown" "$0" && ! grep -q "Up to date" "$0"' "$WORK/out"
+    chk STUB_SMI_FAIL=1
+    check "check driver: nvidia-smi fails: version unknown"  out_has 'Current: .*unknown, nvidia-smi gives an error'
+fi
+run_in "$REPO" '' update-system.sh driver latest STUB_APT_FAIL=1 STUB_DPKG='ii nvidia-driver-590'
+check "driver latest, apt fails: stops"                      rc_nonzero
+check "driver latest, apt fails: not called the latest"      bash -c '! grep -q "Already on latest" "$0" && grep -q "Cannot tell the latest driver" "$1"' "$WORK/out" "$WORK/err"
 
 run_in "$WORK/elsewhere" '' update-system.sh check STUB_FAIL_PULL="compose.inference.yml"
 check "check: a failing pull exits non-zero"                 rc_nonzero
@@ -2018,16 +2149,59 @@ ph deploy-phase12.sh STUB_SLOW=2
 check "phase12: Piper slow to start: waits, exits 0"         rc_is 0
 ph deploy-phase12.sh STUB_DOWN=9099
 check "phase12: Whisper absent: still exits 0"               rc_is 0
+rm -f "$WORK/warnings12"
+ph deploy-phase12.sh STUB_DOWN="8002 3000 9099" DEPLOY_WARNINGS_FILE="$WORK/warnings12"
+check "phase12: prerequisites missing: exits 0"              rc_is 0
+for w in 'vllm-4gpu not answering' 'Open WebUI not answering' 'Whisper model not found'; do
+    check "phase12: noted for deploy-all.sh: $w"             grep -q "$w" "$WORK/warnings12"
+done
+check "phase12: Whisper STT not running is not noted"        bash -c '! grep -q "Whisper STT" "$0"' "$WORK/warnings12"
 ph deploy-phase12.sh STUB_DOWN=5000
 check "phase12: Piper down: fails"                           rc_nonzero
 check "phase12: Piper down: names it"                        err_has 'Phase 12 FAILED: Piper is not serving'
 check "phase12: Piper down: no 'Setup Complete'"             no_complete
+
+# phase 10: a container that runs but fails its check is named too
+cp "$REAL_ROOT"/scripts/deploy-phase10.sh "$REPO/scripts/"
+mkdir -p "$REPO/configs/prometheus"
+cp "$REAL_ROOT"/configs/prometheus/{prometheus,alerts}.yml "$REPO/configs/prometheus/"
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN=3001 STUB_PS="prometheus grafana node-exporter"
+check "phase10: Grafana runs, does not answer: fails"        rc_nonzero
+check "phase10: ...and is named under Failed services"       out_has 'grafana \(running, but its check failed\) logs'
+check "phase10: ...with its log"                             log_has 'logs --tail 20 grafana'
+check "phase10: ...and no log of those that answer"          log_lacks 'logs --tail 20 (prometheus|node-exporter)'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9100" STUB_PS="grafana node-exporter"
+check "phase10: a stopped one is named as not running"       out_has 'prometheus \(not running\) logs'
+check "phase10: ...beside a running one that fails"          out_has 'node-exporter \(running, but its check failed\) logs'
+check "phase10: ...and Grafana, which answers, is not"       log_lacks 'logs --tail 20 grafana'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_PS="prometheus grafana node-exporter"
+check "phase10: all answer: exits 0"                         rc_is 0
+check "phase10: all answer: complete"                        out_has 'Setup Complete'
+check "phase10: all answer: no list of failed services"      bash -c '! grep -q "Failed services" "$0"' "$WORK/out"
+check "phase10: all answer: no logs shown"                   log_lacks 'logs --tail'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN=9093 STUB_PS="prometheus alertmanager grafana node-exporter"
+check "phase10: Alertmanager does not answer: fails"         rc_nonzero
+check "phase10: ...says so"                                  out_has 'Alertmanager not healthy after 1s'
+check "phase10: ...names it under Failed services"           out_has 'alertmanager \(running, but its check failed\) logs'
+check "phase10: ...with its log"                             log_has 'logs --tail 20 alertmanager'
+check "phase10: ...and is not reported as complete"          no_complete
+ph deploy-phase10.sh PHASE10_TIMEOUT=12 STUB_SLOW=2
+check "phase10: Alertmanager slow to start: waited for"      out_has 'Alertmanager running on :9093'
+ph deploy-phase10.sh PHASE10_TIMEOUT=1 STUB_DOWN="9091 9093 9100 3001" STUB_PS=
+check "phase10: no container at all: fails"                  rc_nonzero
+for svc in prometheus alertmanager node-exporter grafana; do
+    check "phase10: no container at all: names $svc"         out_has "$svc \\(not running\\) logs"
+done
 
 ph deploy-phase03.sh
 check "phase03: exits 0"                                     rc_is 0
 check "phase03: no pip3 into the system Python"              bash -c '! grep -q "pip3 install" "$WORK/out"'
 check "phase03: points pair A at the model it downloaded"    out_has 'ln -sfn qwen3.8-27b-fp8 .*/models/vllm/current'
 check "phase03: no manual download (it needs the venv)"      bash -c '! grep -q "huggingface-cli" "$WORK/out"'
+rm -f "$WORK/warnings03"
+ph deploy-phase03.sh STUB_PS=vllm-4gpu STUB_DRIFT=1 DEPLOY_WARNINGS_FILE="$WORK/warnings03"
+check "phase03: older config still running: exits 0"         rc_is 0
+check "phase03: older config still running: noted for deploy-all.sh" grep -q "vllm-4gpu was created from an older compose config" "$WORK/warnings03"
 
 # Which model phase 03 uses, and whether it is complete. huggingface-cli stub: logs the
 # call, then puts the files of $HF_GIVES in the model folder.
@@ -2089,6 +2263,7 @@ touch "$D/.downloading"
 p3
 check "phase03 model: the UI is downloading it: stops"        rc_nonzero
 check "phase03 model: the UI is downloading it: no second download" downloads 0
+check "phase03 model: unfinished download: says resume or delete" eval 'err_has "cancelled or failed, resume it on" && err_has "the Models page, or delete the unfinished model there. Then run this script again"'
 rm -rf "$D"
 
 model my-model layers-0.safetensors layers-1.safetensors

@@ -81,7 +81,7 @@
   border: none;
   padding: 8px;
   display: grid;
-  grid-template-columns: 24px 60px 100px 60px 60px 80px 1fr;
+  grid-template-columns: 24px 60px minmax(100px, 1fr) 80px 72px;
   gap: 8px;
   align-items: center;
   font-size: var(--fs-xs);
@@ -113,15 +113,15 @@
   font-size: var(--fs-2xs);
 }
 
-.model {
+/* The whole name, spaces kept, wrapped and selectable (the row is a button, whose
+   text is not by itself): the filter needs it exact. */
+.trace-name {
+  min-width: 0;
+  white-space: pre-wrap;
+  user-select: text;
+  overflow-wrap: anywhere;
   color: var(--cyan);
   font-weight: 500;
-}
-
-.tokens {
-  text-align: right;
-  color: var(--text2);
-  font-size: var(--fs-2xs);
 }
 
 .latency {
@@ -141,7 +141,7 @@
   color: var(--red);
 }
 
-.score {
+.trace-scores {
   text-align: right;
 }
 
@@ -258,7 +258,7 @@
   opacity: 0.5;
 }
 
-/* Phones: the seven fixed columns do not fit, so a row's values wrap. */
+/* Phones: the columns leave too little for the name, so a row's values wrap. */
 @media (max-width: 600px) {
   .trace-row {
     display: flex;
@@ -267,7 +267,7 @@
     row-gap: 4px;
   }
 
-  .trace-row .score {
+  .trace-row .trace-scores {
     margin-left: auto;
   }
 }

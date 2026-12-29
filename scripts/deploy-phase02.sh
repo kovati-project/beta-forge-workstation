@@ -12,6 +12,9 @@
 # and newer). DRIVER_FLAVOUR=open|proprietary overrides, DRIVER_VERSION=<n> picks
 # the branch; without it, an installed branch newer than 595 is kept.
 #
+# Docker is restarted (which stops running containers) only when daemon.json was
+# written since Docker started, Docker is not running, or it has no nvidia runtime.
+#
 # Steps:
 #   1. Base OS hardening + packages (including nodejs, npm)
 #   2. Blacklist nouveau + NVIDIA driver install  → REBOOT
@@ -243,9 +246,18 @@ if ! dpkg -l nvidia-container-toolkit &>/dev/null; then
   sudo chmod 0644 "$PARTIAL"   # mktemp makes it 0600, and apt reads it as _apt
   sudo mv -f "$PARTIAL" "$TOOLKIT_KEYRING"
   PARTIAL=""
-  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-    | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
-    | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list > /dev/null
+  # The same for the package list, which must name a repository: an answer without
+  # a "deb" line is no list. apt reads only *.list, so not the temporary file.
+  TOOLKIT_LIST=/etc/apt/sources.list.d/nvidia-container-toolkit.list
+  LIST=$(curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list) \
+    && [[ $'\n'$LIST == *$'\ndeb https://'* ]] \
+    || fail "Could not download the NVIDIA Container Toolkit package list. Run this again"
+  PARTIAL=$(sudo mktemp "$TOOLKIT_LIST.XXXXXX")
+  sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' <<< "$LIST" \
+    | sudo tee "$PARTIAL" > /dev/null
+  sudo chmod 0644 "$PARTIAL"
+  sudo mv -f "$PARTIAL" "$TOOLKIT_LIST"
+  PARTIAL=""
   sudo apt-get update -q
   sudo apt-get install -y -q nvidia-container-toolkit
   ok "nvidia-container-toolkit installed"
@@ -253,9 +265,87 @@ else
   ok "nvidia-container-toolkit already installed"
 fi
 
+# Docker loads daemon.json when it starts, and a restart stops every running
+# container. Whether it has what is in the file is told from the times: a file
+# written in or after the second Docker started counts as not loaded, whoever wrote
+# it, so an edit by hand or a run that was interrupted is not taken for loaded.
+DAEMON_JSON=/etc/docker/daemon.json
+
+# Why the running Docker may not have what is in daemon.json; nothing when it has.
+daemon_json_pending() {
+  local started written
+  started=$(sudo systemctl show docker --property=ExecMainStartTimestamp --value --timestamp=unix) || started=""
+  started=${started#@}
+  written=$(sudo stat -L -c %Y "$DAEMON_JSON") || written=""
+  if [[ ! $started =~ ^[0-9]+$ || ! $written =~ ^[0-9]+$ ]]; then
+    echo "cannot tell whether it has loaded $DAEMON_JSON"
+  elif (( written >= started )); then
+    echo "$DAEMON_JSON was written since it started"
+  fi
+}
+# The runtimes of the running Docker, as JSON. Retried: a busy daemon can fail to
+# answer once, and that says nothing about its runtimes.
+docker_runtimes() {
+  local attempt runtimes
+  for attempt in 1 2 3 4 5; do
+    if runtimes=$(sudo docker info --format '{{json .Runtimes}}' 2>/dev/null) && [[ $runtimes == '{"'* ]]; then
+      echo "$runtimes"
+      return 0
+    fi
+    (( attempt == 5 )) || sleep 2
+  done
+  return 1
+}
+same_settings() {   # same_settings <text of daemon.json> <text of daemon.json>
+  python3 - "$1" "$2" <<'PYEOF'
+import json, sys
+
+def settings(text):
+    try:
+        return json.loads(text) if text.strip() else {}
+    except ValueError:
+        return text
+
+sys.exit(settings(sys.argv[1]) != settings(sys.argv[2]))
+PYEOF
+}
+restart_docker() {   # restart_docker <why>
+  warn "Restarting Docker: $1. Running containers are stopped (loaded models, training jobs)"
+  sleep 1   # so that Docker starts in a later second than the file was written in
+  sudo systemctl restart docker
+}
+
+# nvidia-ctk writes the file again, in its own format, even when it changes
+# nothing. Then the file gets its old time back.
+CTK_OLD="" CTK_WRITTEN=""
+if sudo test -f "$DAEMON_JSON"; then
+  CTK_WRITTEN=$(sudo stat -L -c %Y "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
+  CTK_OLD=$(sudo cat "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
+fi
 sudo nvidia-ctk runtime configure --runtime=docker
-sudo systemctl restart docker
-ok "Docker NVIDIA runtime configured"
+if [[ -n "$CTK_WRITTEN" ]]; then
+  CTK_NEW=$(sudo cat "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
+  if same_settings "$CTK_OLD" "$CTK_NEW"; then
+    sudo touch -m -d "@$CTK_WRITTEN" "$DAEMON_JSON"
+  fi
+fi
+
+if ! sudo systemctl is-active --quiet docker; then
+  RESTART_WHY="it is not running"
+else
+  RESTART_WHY=$(daemon_json_pending)
+  if [[ -z "$RESTART_WHY" ]]; then
+    RUNTIMES=$(docker_runtimes) \
+      || fail "Docker is running but 'sudo docker info' gives no answer, so it was not restarted. See: journalctl -u docker. Then run this again"
+    [[ $RUNTIMES == *'"nvidia":'* ]] || RESTART_WHY="it has no nvidia runtime loaded"
+  fi
+fi
+if [[ -n "$RESTART_WHY" ]]; then
+  restart_docker "$RESTART_WHY"
+  ok "Docker NVIDIA runtime configured"
+else
+  ok "Docker NVIDIA runtime already configured and loaded (Docker not restarted)"
+fi
 
 # Smoke test
 docker run --rm --gpus all nvidia/cuda:12.4.0-base-ubuntu22.04 nvidia-smi \
@@ -276,7 +366,6 @@ ok "NCCL config written to /etc/nccl/nccl.conf"
 # Docker daemon.json: add the nvidia default runtime and the log size limit. The
 # toolkit setup above has already created the file, and the owner may have settings
 # of their own in it, so missing keys are added and nothing else is changed.
-DAEMON_JSON=/etc/docker/daemon.json
 DAEMON_OLD=""
 if sudo test -f "$DAEMON_JSON"; then
   DAEMON_OLD=$(sudo cat "$DAEMON_JSON") || fail "Could not read $DAEMON_JSON"
@@ -295,7 +384,8 @@ else
     sudo cp -p "$DAEMON_JSON" "$DAEMON_BACKUP"
   fi
   sudo tee "$DAEMON_JSON" > /dev/null <<< "$DAEMON_NEW"
-  if ! sudo systemctl restart docker; then
+  if ! restart_docker "$DAEMON_JSON changed"; then
+    # cp -p puts the old time back with the old text.
     if [[ -n "$DAEMON_BACKUP" ]]; then sudo cp -p "$DAEMON_BACKUP" "$DAEMON_JSON"
     else sudo rm -f "$DAEMON_JSON"; fi
     # systemd refuses more starts after several quick failures.

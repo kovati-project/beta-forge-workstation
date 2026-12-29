@@ -10,6 +10,7 @@ material here is public (RFC 7748) or made up.
 import base64
 import json
 import logging
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -94,8 +95,8 @@ def test_public_key_is_x25519_of_the_stored_key(api, private, public):
 
 
 @pytest.mark.parametrize("stored", [
-    "", "not base64 at all!", _b64(b"k" * 31), _b64(b"k" * 33), "é" * 44,
-], ids=["empty", "junk", "31 bytes", "33 bytes", "not ascii"])
+    "not base64 at all!", _b64(b"k" * 31), _b64(b"k" * 33), "é" * 44,
+], ids=["junk", "31 bytes", "33 bytes", "not ascii"])
 def test_a_stored_key_that_is_no_key_fails_without_showing_it(api, caplog, stored):
     _without_wg(api)
     api.env_file.write_text(ENV_SAMPLE)
@@ -108,8 +109,7 @@ def test_a_stored_key_that_is_no_key_fails_without_showing_it(api, caplog, store
     assert api.env_file.read_text() == ENV_SAMPLE
     assert key.read_text() == stored                    # never replaced
     assert str(key) in caplog.text
-    if stored:
-        assert stored not in caplog.text + r.text
+    assert stored not in caplog.text + r.text
 
 
 def test_an_unstorable_new_key_fails_without_writing_env(api):
@@ -361,7 +361,7 @@ def test_an_unfinished_write_that_cut_env_short_still_says_how_to_restore_it(api
 def test_probe_reports_sizes_in_gib(api, monkeypatch):
     monkeypatch.setattr(api.setup.psutil, "virtual_memory",
                         lambda: SimpleNamespace(total=256 * GIB))
-    monkeypatch.setattr(api.setup.shutil, "disk_usage",
+    monkeypatch.setattr(shutil, "disk_usage",
                         lambda path: SimpleNamespace(total=8192 * GIB, free=2048 * GIB, used=0))
     r = api.client.post("/api/setup/probe")
     assert r.status_code == 200, r.text
@@ -370,3 +370,114 @@ def test_probe_reports_sizes_in_gib(api, monkeypatch):
     assert body["total_vram_gb"] == 24.0 * len(NVML.devices)
     assert body["cpu"]["ram_gb"] == 256.0
     assert (body["storage"]["total_gb"], body["storage"]["free_gb"]) == (8192.0, 2048.0)
+
+
+def test_probe_measures_the_data_disk_and_names_none_when_it_cannot(api, monkeypatch, tmp_path):
+    from api import operations
+    monkeypatch.setattr(operations, "DATA_PROBE_PATHS", (str(tmp_path),))
+
+    def disk_usage(path):
+        if str(path) != str(tmp_path):      # the container's own filesystem
+            return SimpleNamespace(total=GIB, free=GIB, used=0)
+        return SimpleNamespace(total=8192 * GIB, free=2048 * GIB, used=0)
+    monkeypatch.setattr(shutil, "disk_usage", disk_usage)
+    storage = api.client.post("/api/setup/probe").json()["storage"]
+    assert (storage["total_gb"], storage["free_gb"]) == (8192.0, 2048.0)
+
+    def broken(path):
+        raise OSError(5, "I/O error")
+    monkeypatch.setattr(shutil, "disk_usage", broken)
+    r = api.client.post("/api/setup/probe")
+    assert r.status_code == 200, r.text
+    assert (r.json()["storage"]["total_gb"], r.json()["storage"]["free_gb"]) == (None, None)
+
+
+# ── services the host opted out of, in the validation ───────────────────────
+
+OPTED_OUT = "opted out in DISABLED_SERVICES, not checked"
+
+
+def _opt_out(api, *names):
+    with api.env_file.open("a") as env:
+        env.write(f"DISABLED_SERVICES={' '.join(names)}\n")
+
+
+@pytest.mark.parametrize("state", [None, "exited", "created"])
+def test_an_opted_out_service_that_is_not_running_is_listed_outside_the_count(api, monkeypatch, state):
+    rows = [MINIO] + ([{"Service": "langfuse", "State": state, "Health": "", "ExitCode": 1}]
+                      if state else [])
+    _stack(api, monkeypatch, rows, ["minio", "langfuse"])
+    _opt_out(api, "langfuse")
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert f"◇ langfuse: {OPTED_OUT}" in lines, lines
+    assert "Progress: 2/2" in lines
+    assert lines[-1] == "✓ Validation complete"
+
+
+def test_a_stack_with_every_service_opted_out_counts_nothing(api, monkeypatch):
+    _stack(api, monkeypatch, [], ["langfuse", "label-studio"])
+    _opt_out(api, "langfuse", "label-studio")
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert [l for l in lines if l.startswith("◇")] == [
+        f"◇ langfuse: {OPTED_OUT}", f"◇ label-studio: {OPTED_OUT}"], lines
+    assert "Progress: 1/1" in lines     # the secrets
+    assert lines[-1] == "✓ Validation complete"
+
+
+def test_a_service_that_cannot_be_opted_out_still_fails_when_listed(api, monkeypatch):
+    _stack(api, monkeypatch, [], ["minio", "langfuse"])
+    _opt_out(api, "minio", "langfuse")
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert "✗ minio: not created" in lines, lines
+    assert f"◇ langfuse: {OPTED_OUT}" in lines
+    assert lines[-1].startswith("✗ Validation failed: 1 of 2")
+
+
+def test_nothing_counts_as_opted_out_when_docker_env_cannot_be_read(api, monkeypatch):
+    _stack(api, monkeypatch, [MINIO], ["minio", "langfuse"])
+    _opt_out(api, "langfuse")
+
+    def unreadable(*_):
+        raise OSError("Permission denied")
+
+    monkeypatch.setattr(api.setup.optional_services, "shell_value", unreadable)
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert "✗ langfuse: not created" in lines, lines
+    assert lines[-1].startswith("✗ Validation failed: 1 of 3")
+
+
+@pytest.mark.parametrize("listed, opted_out", [
+    (("mcp-fetch", "mcp-browser"), True),
+    (("mcp-fetch",), False),
+    (("mcp-relay", "mcp-egress"), False),   # not names a host can list
+])
+def test_the_mcp_gateway_is_opted_out_with_both_servers_behind_it(api, monkeypatch, listed, opted_out):
+    _stack(api, monkeypatch, [], ["mcp-relay", "mcp-egress"])
+    _opt_out(api, *listed)
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    for name in ("mcp-relay", "mcp-egress"):
+        assert (f"◇ {name}: {OPTED_OUT}" if opted_out else f"✗ {name}: not created") in lines, lines
+
+
+def test_an_opted_out_service_that_runs_and_is_healthy_counts_and_says_so(api, monkeypatch):
+    _stack(api, monkeypatch, [MINIO, {"Service": "langfuse", "State": "running", "Health": ""}],
+           ["minio", "langfuse"])
+    _opt_out(api, "langfuse")
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert "✓ langfuse (opted out in DISABLED_SERVICES, but running)" in lines, lines
+    assert "Progress: 3/3" in lines
+
+
+@pytest.mark.parametrize("state, health, why", [
+    ("running", "unhealthy", "unhealthy"),
+    ("restarting", "", "restarting"),
+    ("paused", "", "paused"),
+])
+def test_an_opted_out_service_that_runs_badly_still_fails(api, monkeypatch, state, health, why):
+    _stack(api, monkeypatch, [MINIO, {"Service": "langfuse", "State": state, "Health": health}],
+           ["minio", "langfuse"])
+    _opt_out(api, "langfuse")
+    lines = _sse_lines(api.client.post("/api/setup/validate").text)
+    assert (f"✗ langfuse: {why} (opted out in DISABLED_SERVICES but still running: stop it, "
+            "or remove it from that list)") in lines, lines
+    assert lines[-1].startswith("✗ Validation failed: 1 of 3")

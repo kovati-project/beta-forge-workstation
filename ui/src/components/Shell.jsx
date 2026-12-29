@@ -4,6 +4,7 @@ import '../shell.css';
 import { Sidebar } from './Sidebar';
 import { Topbar } from './Topbar';
 import { EnvWriteBanner } from './EnvWriteBanner';
+import { StateNotSavedBanner } from './StateNotSavedBanner';
 import { useGpuStatus } from '../hooks/useGpuStatus';
 import { useServices } from '../hooks/useServices';
 import { useAlerts } from '../hooks/useAlerts';
@@ -129,6 +130,7 @@ export function Shell({ children }) {
         <main id="main-content" className="main-content" tabIndex={-1}>
           {/* Here, so that every page an action is started from shows it. */}
           <EnvWriteBanner />
+          <StateNotSavedBanner />
           {children}
         </main>
       </div>

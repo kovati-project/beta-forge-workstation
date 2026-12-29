@@ -27,7 +27,6 @@ import logging
 import os
 import re
 import secrets
-import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -35,6 +34,7 @@ from typing import Dict, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from . import state_files
 from .errors import unavailable
 from .filecache import FileCache
 from .log_limit import warn_occasionally
@@ -174,6 +174,8 @@ def _open_store() -> Dict:
     # RecursionError: nested too deeply to read or copy.
     except (ValueError, RecursionError, OSError) as e:
         if os.path.isfile(path) and os.path.getsize(path) == 0:
+            warn_occasionally(logger, "The API key file %s is empty: it is read as holding "
+                              "no keys", path)
             return {}
         raise _StoreUnreadable(type(e).__name__)
     if not isinstance(store, dict):
@@ -245,20 +247,9 @@ def _save_keys(store: Dict) -> None:
     """Write atomically with mode 0600: the file is a credential store.
 
     The caller holds _STORE_LOCK."""
-    directory = os.path.dirname(KEYS_FILE) or "."
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".api_keys.", dir=directory)
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(store, f, indent=2)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, KEYS_FILE)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    os.makedirs(os.path.dirname(KEYS_FILE) or ".", exist_ok=True)
+    state_files.replace_durably(KEYS_FILE, json.dumps(store, indent=2), prefix=".api_keys.",
+                                before_replace=lambda tmp: os.chmod(tmp, 0o600))
 
 
 def _now_iso() -> str:

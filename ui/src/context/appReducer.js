@@ -13,6 +13,8 @@ export const initialState = {
   settledServices: null,     // runningServices as /status last had them with no switch under way; null until then
   skippedServices: [],       // [{service, reason}] the active loadout was started without
   lastError: null,           // string | null — /status last_error (failed switch/stop)
+  lastErrorAt: null,         // epoch float — /status last_error_at: tells one failure from the next
+  shownErrorAt: undefined,   // the lastErrorAt that is not news; undefined until /status first answers
   gpus: [],                  // GPU status array from /status
   knownGpus: [],             // indices of every GPU /status has listed since the page was loaded
   gpuBridges: {},            // { [index]: nvlink_bridge } as each of those GPUs was last listed
@@ -25,9 +27,12 @@ export const initialState = {
   pendingServices: {},       // { [name]: 'starting' | 'stopping' } — a start/stop this UI has in flight
   statusError: null,         // string | null — why the last GET /status failed (cleared by the next good poll)
   envWritePending: null,     // {message, copies, command} | null — /status: an unfinished docker/.env write
+  stateNotSaved: null,       // string | null — /status: why the running loadout could not be saved
   alertCount: 0,             // int — drives Monitor badge
   alerts: null,              // { active: [...], available } — firing alerts from /api/alerts; null until the first poll
   systemMode: 'workstation', // 'workstation' | 'appliance'
+  activity: null,            // the last good GET /api/activity answer; null until the first
+  activityFailed: false,     // whether the latest GET /api/activity failed
 };
 
 // How long an activation this UI just started counts as "switching" before
@@ -63,7 +68,9 @@ export function appReducer(state, action) {
       const skippedServices = pick('skipped_services', 'skippedServices');
       const gpuTelemetry = pick('gpu_telemetry', 'gpuTelemetry');
       const lastError = pick('last_error', 'lastError');
+      const lastErrorAt = pick('last_error_at', 'lastErrorAt');
       const envWritePending = pick('env_write_pending', 'envWritePending');
+      const stateNotSaved = pick('state_not_saved', 'stateNotSaved');
       const phase = p.phase;
       const serverSwitching = p.switching !== undefined ? Boolean(p.switching) : state.switching;
 
@@ -89,7 +96,11 @@ export function appReducer(state, action) {
         switchTarget,
         lastSwitched: lastSwitched !== undefined ? lastSwitched : state.lastSwitched,
         lastError: lastError !== undefined ? lastError : state.lastError,
+        lastErrorAt: lastErrorAt !== undefined ? lastErrorAt : state.lastErrorAt,
+        // A failure the first answer carries was there when the app was opened.
+        shownErrorAt: state.shownErrorAt !== undefined ? state.shownErrorAt : lastErrorAt ?? null,
         envWritePending: envWritePending !== undefined ? envWritePending : state.envWritePending,
+        stateNotSaved: stateNotSaved !== undefined ? stateNotSaved : state.stateNotSaved,
         gpus: Array.isArray(p.gpus) ? p.gpus : state.gpus,
         // Only ever grows: a GPU that drops out of `gpus` is then shown as missing.
         knownGpus: Array.isArray(p.gpus)
@@ -104,6 +115,10 @@ export function appReducer(state, action) {
         settledServices: !switching && Array.isArray(runningServices) ? runningServices : state.settledServices,
         skippedServices: Array.isArray(skippedServices) ? skippedServices : state.skippedServices,
       });
+    }
+    // LoadoutError has announced this failure.
+    case 'ERROR_SHOWN': {
+      return state.shownErrorAt === action.payload ? state : { ...state, shownErrorAt: action.payload };
     }
     case 'SWITCH_STARTED': {
       // POST /activate was accepted; the backend has already raised its
@@ -169,6 +184,16 @@ export function appReducer(state, action) {
         ...state,
         alerts: action.payload,
       });
+    }
+    case 'SET_ACTIVITY': {
+      return keepUnchanged(state, {
+        ...state,
+        activity: action.payload,
+        activityFailed: false,
+      });
+    }
+    case 'ACTIVITY_FAILED': {
+      return keepUnchanged(state, { ...state, activityFailed: true });
     }
     case 'SET_SYSTEM_MODE': {
       // Dispatched on every /status poll: keep the same state when nothing changed.

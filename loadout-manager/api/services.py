@@ -18,14 +18,14 @@ try:
     from config import (SERVICE_MAP, PORT_MAP, COMPOSE_FILES, SERVICE_PROFILES,
                         COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
                         BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES,
-                        SYSTEM_SERVICES)
+                        SYSTEM_SERVICES, OPT_IN_SERVICES)
 except ImportError:
     from ..config import (SERVICE_MAP, PORT_MAP, COMPOSE_FILES, SERVICE_PROFILES,
                           COMPOSE_SERVICE_NAME, GPU_ASSIGNMENT,
                           BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES,
-                          SYSTEM_SERVICES)
+                          SYSTEM_SERVICES, OPT_IN_SERVICES)
 
-from .envfile import EnvPendingError, read_env  # noqa: E402
+from .envfile import EnvPendingError, read_env, shell_value  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
 from . import db_gate  # noqa: E402
@@ -72,22 +72,48 @@ def _timeout_seconds(name: str, default: int) -> int:
 COMPOSE_TIMEOUT_S = _timeout_seconds("LOADOUT_UP_TIMEOUT", 300)
 
 
-# Missing keys that must not send the user to a full init-secrets.sh: over an
-# existing docker/.env it offers to replace every secret.
-_SECRET_HINTS = {
-    "LANGFUSE_SALT": "For LANGFUSE_SALT run: bash scripts/init-secrets.sh --ensure-langfuse-salt",
-    "AUTHENTIK_REDIS_PASSWORD": "Add AUTHENTIK_REDIS_PASSWORD to docker/.env by hand "
-                                "(see docker/.env.example)",
+# The scripts/init-secrets.sh modes that add one of these keys and change nothing else.
+_ENSURE_FLAGS = {
+    "JUPYTER_TOKEN": "--ensure-jupyter-token",
+    "LANGFUSE_SALT": "--ensure-langfuse-salt",
 }
+# Keys whose value the service's own data holds from its setup: a different one
+# written into docker/.env does not change what is stored there.
+_SET_UP_WITH = frozenset({
+    "AUTHENTIK_PG_PASSWORD", "AUTHENTIK_SECRET_KEY", "LANGFUSE_DB_PASSWORD",
+    "POSTGRES_ADMIN_PASSWORD",
+})
+# Keys read only when the service creates its admin account: any value lets an
+# existing one start, and its login stays as it is.
+_FIRST_LOGIN = frozenset({"GF_ADMIN_PASSWORD", "LABEL_STUDIO_PASSWORD"})
 
 
 def _secrets_hint(missing: list) -> str:
-    """How to set the ``missing`` keys of docker/.env."""
-    hints = [_SECRET_HINTS[k] for k in missing if k in _SECRET_HINTS]
-    rest = [k for k in missing if k not in _SECRET_HINTS]
-    if rest:
-        which = f"For {', '.join(rest)} run" if hints else "Run"
-        hints.append(f"{which}: bash scripts/init-secrets.sh")
+    """How to set the ``missing`` keys of docker/.env. The full init-secrets.sh
+    only where there is no docker/.env: over one it offers to replace every
+    secret."""
+    if not _ENV_FILE.exists():
+        return "Run: bash scripts/init-secrets.sh"
+    hints = []
+    by_hand = [k for k in missing if k not in _ENSURE_FLAGS]
+    if by_hand:
+        hints.append(f"Add {', '.join(by_hand)} to docker/.env by hand (see docker/.env.example)")
+    kept = [k for k in by_hand if k in _SET_UP_WITH]
+    if kept:
+        hints.append(f"If the service was set up before, do not make up a new value for "
+                     f"{', '.join(kept)}: its data still holds the old one (an older "
+                     f"docker/.env.bak-* or a backup's docker-env may have it)")
+    login = [k for k in by_hand if k in _FIRST_LOGIN]
+    if login:
+        hints.append(f"If the service was set up before, a new value for {', '.join(login)} "
+                     f"lets it start but does not change its login")
+    # the one of these whose stored copy a script can set to a new value
+    if "LANGFUSE_DB_PASSWORD" in kept:
+        hints.append("If the old LANGFUSE_DB_PASSWORD is lost, add a new one of 16 or more "
+                     "letters and digits, then use bash scripts/init-secrets.sh "
+                     "--sync-db-role-passwords to give it to the Postgres role")
+    hints += [f"For {k} run: bash scripts/init-secrets.sh {_ENSURE_FLAGS[k]}"
+              for k in missing if k in _ENSURE_FLAGS]
     return ". ".join(hints)
 
 
@@ -526,13 +552,27 @@ def _opted_out() -> frozenset:
         return frozenset()
 
 
+def _not_set_up(name: str) -> bool:
+    """``name`` is an opt-in service (config.OPT_IN_SERVICES) whose docker/.env key has
+    no value, or cannot be read. Only asked of one without a container."""
+    key = OPT_IN_SERVICES.get(name)
+    if not key:
+        return False
+    try:
+        return not shell_value(_ENV_FILE, key)    # as the host scripts read it
+    except OSError as e:
+        logger.warning("Cannot read %s: %s", key, e)
+        return True
+
+
 @router.get("/services")
 async def list_services() -> Dict:
     """List all managed services with their status.
 
     ``status`` is Docker's container state (_STATUS_MAP), "stopped" with no
     container, "degraded" (a functional probe fails) or "crash_loop"
-    (_container_status); ``status_detail`` says why for the last two.
+    (_container_status); ``status_detail`` says why for the last two. An opt-in
+    service that was never set up is not listed (config.OPT_IN_SERVICES).
 
     503 ``{"detail": {"message": ...}}`` when there is no Docker client (until
     #289 this answered 200 ``{}``, which read as "no services")."""
@@ -556,6 +596,8 @@ async def list_services() -> Dict:
 
     for svc_name, docker_name in SERVICE_MAP.items():
         container = by_name.get(docker_name)
+        if container is None and _not_set_up(svc_name):
+            continue
         uptime = _get_uptime(container) if container else 0
         status, detail = _container_status(container, uptime) if container else ("stopped", None)
         if detail is None:

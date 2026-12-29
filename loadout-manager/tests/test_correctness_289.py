@@ -190,6 +190,13 @@ async def test_hung_command_is_killed_reaped_and_reported(main_module, monkeypat
 
 
 @pytest.mark.anyio
+async def test_command_output_that_is_not_utf8_is_still_returned(main_module):
+    from api import secrets
+    code = "import sys; sys.stdout.buffer.write(b'bad \\xff byte')"
+    assert await secrets._run([sys.executable, "-c", code]) == (0, "bad \ufffd byte")
+
+
+@pytest.mark.anyio
 async def test_recreate_timeout_says_it_may_still_complete(main_module, monkeypatch):
     from api import secrets
     results = iter([(0, "abc123"), (124, "timed out")])
@@ -435,6 +442,7 @@ def test_cut_off_download_is_not_listed_or_activatable(dl):
 def test_finished_download_drops_the_marker(dl):
     def complete(http, repo_id, rf, dest, cancel, on_progress):
         (Path(dest) / "config.json").write_text("{}")
+        (Path(dest) / "model.safetensors").write_text("w")
         on_progress(2)
 
     _start_download(dl, complete)

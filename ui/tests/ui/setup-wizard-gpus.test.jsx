@@ -61,6 +61,12 @@ describe('training wizard step bar', () => {
 });
 
 describe('hardware step', () => {
+  it('shows dashes for a data disk the probe could not read', () => {
+    const hardware = { ...d.setupProbe(), storage: { data_path: '/data', total_gb: null, free_gb: null } };
+    const { container } = render(<Step1Hardware hardware={hardware} onData={() => {}} onComplete={() => {}} />);
+    expect(container.textContent).toContain('— GiB total · — GiB free');
+  });
+
   it('names the NVLink pairs without a speed the probe did not measure', () => {
     const { container } = render(<Step1Hardware hardware={d.setupProbe()} onData={() => {}} onComplete={() => {}} />);
     expect([...container.querySelectorAll('.nvlink-item')].map((p) => p.textContent))

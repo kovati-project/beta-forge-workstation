@@ -8,6 +8,7 @@ import {
 import { viewerLevel } from '../utils/logLevel';
 import { Unavailable } from './Unavailable';
 import { LiveStatus } from './LiveStatus';
+import { BusyButton } from './BusyButton';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { STREAMING, useStreamAnnouncement } from '../hooks/useStreamAnnouncement';
 import './LogViewerSection.css';
@@ -240,15 +241,19 @@ export function LogViewerSection() {
           <span>Auto-scroll</span>
         </label>
 
-        <button
+        {/* Busy, not disabled, so it keeps the focus. A button per service: another
+            service can be saved while this one still is. */}
+        <BusyButton
+          key={serviceName}
           type="button"
           className="log-download"
           onClick={handleDownload}
-          disabled={isDownloading || serviceName === null}
+          busy={isDownloading}
+          disabled={serviceName === null}
           title={`Save the last ${MAX_LINES} log lines of this service as a .log file`}
         >
           {isDownloading ? 'Downloading…' : 'Download'}
-        </button>
+        </BusyButton>
       </div>
 
       {downloadErrors[serviceName] && (

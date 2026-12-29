@@ -11,6 +11,7 @@ Current pages first; [historical](#historical) ones, whose commands you should n
 ## Day-to-day operations
 
 - [Troubleshooting](troubleshooting-runbook.md): diagnose and fix service, GPU and backup problems.
+- [Restore onto a new machine](runbooks/restore-new-machine.md): the old machine is lost; rebuild it from a backup run and this repo.
 - [What to do when an alert fires](runbooks/alerts.md): one section per alert.
 - [Alert notifications](runbooks/alert-notifications.md): send alerts by webhook or email, or read them from the API.
 - [What Prometheus collects](runbooks/metrics.md): scrape jobs, and what is not collected.
@@ -32,6 +33,7 @@ Current pages first; [historical](#historical) ones, whose commands you should n
 - [Loadout assistant providers](runbooks/loadout-assistant-providers.md): OpenAI-compatible, Anthropic and Bedrock configs.
 - [MCP server client access](runbooks/mcp-client-access.md): tokens and client setup for the MCP servers.
 - [Convert a model to FP8](runbooks/fp8-block-conversion.md): make a BF16 model load on the A5500s.
+- [OpenHands overseer](runbooks/openhands-overseer.md): supervised OpenHands task runs; opt-in, off by default.
 
 ## Reference
 

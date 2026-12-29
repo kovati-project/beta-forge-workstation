@@ -27,6 +27,8 @@ NO_ACTION = {
     "loadout-manager/requirements-uv.txt": "the lock tool's pin",
     "loadout-manager/requirements.in": "lock source; the image installs requirements.txt",
     "loadout-manager/lock.sh": "writes the lock",
+    "overseer/requirements.in": "lock source; the image installs requirements.txt",
+    "overseer/lock.sh": "writes the locks",
     "docker/mcp/requirements-ci.txt": "CI requirements",
     "docker/mcp/*.in": "lock sources; the images install the .txt locks",
     "docker/mcp/lock.sh": "writes the locks",

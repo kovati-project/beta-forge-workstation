@@ -90,3 +90,22 @@ def test_delete_inside_data_works(api, data):
 def test_filesystem_detail_outside_data_is_refused(api, data):
     r = api.client.get("/api/storage/detail", params={"type": "filesystem", "name": "../"})
     assert r.status_code == 400
+
+
+def test_a_link_out_of_the_data_directory_says_nothing_about_its_target(api, data, symlinks):
+    outside = data.parent / "elsewhere"
+    outside.mkdir()
+    (outside / "big.bin").write_text("x" * 100)
+    os.symlink(outside, data / "datasets" / "folder-link")
+    os.symlink(data.parent / "outside.env", data / "datasets" / "file-link")
+
+    listed = api.client.get("/api/storage/list", params={"path": "datasets"}).json()["files"]
+    detail = api.client.get("/api/storage/detail",
+                            params={"type": "filesystem", "name": "datasets"}).json()["items"]
+    for name in ("folder-link", "file-link"):
+        row = next(f for f in listed if f["name"] == name)
+        item = next(i for i in detail if i["name"] == name)
+        size_of_link = os.lstat(data / "datasets" / name).st_size
+        assert row["is_dir"] is False and row["size"] == 0, row
+        assert item["is_dir"] is False and item["size_bytes"] == 0, item
+        assert size_of_link > 0       # it is described as the link it is, not left out

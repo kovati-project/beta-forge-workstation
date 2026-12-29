@@ -14,8 +14,10 @@
 #   LOADOUT_API         default http://localhost:8800
 #   LOADOUT_STATE_FILE  default /data/loadout-manager/state.json
 #   LOADOUT_API_KEY     optional; sent as a Bearer token on POSTs (needed when
-#                       LOADOUT_REQUIRE_AUTH is on). loadout_load_api_key reads
-#                       it from docker/.env when it is not in the environment.
+#                       LOADOUT_REQUIRE_AUTH or appliance mode is on) and on
+#                       GET /status (needed in appliance mode, KOVATI_OS_MODE).
+#                       loadout_load_api_key reads it from docker/.env when it is
+#                       not in the environment.
 #                       It is handed to curl on stdin, never on its command
 #                       line, where `ps` would show it to every local user.
 #
@@ -34,9 +36,66 @@ LOADOUT_STATE_FILE="${LOADOUT_STATE_FILE:-/data/loadout-manager/state.json}"
 LOADOUT_ACTIVE_PROFILE=""    # "" when none is set
 LOADOUT_RUNNING_SERVICES=""  # space-separated, from the same source
 LOADOUT_SWITCHING="false"    # "true" while the manager is mid-switch
+LOADOUT_BUSY=""              # other work of the manager that a restart would cut off
+LOADOUT_RESTART_STOPS=""     # what a restart stops but is not waited for
 LOADOUT_SOURCE=""            # "api", "state-file" or "" (neither readable)
 LOADOUT_LAST_SWITCHED=""     # time of the last successful activation, "" if none
 LOADOUT_LAST_STOPPED=""      # time of the last operator Stop, "" if none
+LOADOUT_API_EXIT=0           # curl's exit status of the last GET /status
+
+# Set by loadout_wait_idle: what it last saw running and waited for.
+LOADOUT_IDLE_WHAT=""
+
+# loadout_read_metrics: GET /metrics, which needs no API key, into LOADOUT_METRICS.
+# Returns 0, 1 when the manager did not answer, 2 while a switch is in progress.
+loadout_read_metrics() {
+    LOADOUT_METRICS=$(curl -sf --max-time 5 "$LOADOUT_API/metrics") \
+        && grep -q '^loadout_switching ' <<< "$LOADOUT_METRICS" || return 1
+    ! grep -Eq '^loadout_switching 1(\.0)?$' <<< "$LOADOUT_METRICS" || return 2
+}
+
+# loadout_expects <service>: should the active loadout be running it?
+loadout_expects() {
+    grep -Eq "^loadout_service_expected\{.*service=\"$1\"" <<< "$LOADOUT_METRICS"
+}
+
+# loadout_check_other_vllm <service the caller checks itself>...: one `check` of the
+# caller for every other vllm-* service the active loadout should be running, passed
+# only while its container runs and is healthy (they all have a compose healthcheck).
+# Needs lib/wait-helpers.sh.
+loadout_check_other_vllm() {
+    local services service state
+    services=$(sed -n 's/^loadout_service_expected{.*service="\(vllm-[^"]*\)".*/\1/p' <<< "$LOADOUT_METRICS")
+    [[ -n "$services" ]] || echo -e "${YELLOW:-}—${NC:-} the active loadout '$LOADOUT_PROFILE' has no vllm service"
+    for service in $services; do
+        [[ " $* " != *" $service "* ]] || continue
+        if container_running "$service"; then
+            state=$(wait_for_healthy 0 "$service") || true    # 0: one look, no waiting
+        elif container_exists "$service"; then
+            state="stopped"
+        else
+            state="missing"
+        fi
+        check "$service container healthy (state: $state)" "[[ '$state' == healthy ]]"
+    done
+}
+
+# loadout_read_scope: loadout_read_metrics for a validator with services of its
+# own to fall back on: 1 also when no loadout says what should run, with the
+# reason in LOADOUT_WHY. With 0, LOADOUT_PROFILE names the loadout.
+loadout_read_scope() {
+    local rc=0
+    LOADOUT_PROFILE=""
+    LOADOUT_WHY="the Loadout Manager did not answer"
+    loadout_read_metrics || rc=$?
+    (( rc == 0 )) || return "$rc"
+    LOADOUT_PROFILE=$(sed -n 's/^loadout_active_profile_info{profile="\([^"]*\)"}.*/\1/p' <<< "$LOADOUT_METRICS")
+    LOADOUT_WHY="no loadout is active"
+    [[ -n "$LOADOUT_PROFILE" ]] || return 1
+    # idle runs nothing; any other loadout without a service is one the manager no longer knows
+    LOADOUT_WHY="the Loadout Manager lists no service for loadout '$LOADOUT_PROFILE'"
+    [[ "$LOADOUT_PROFILE" == idle ]] || grep -q '^loadout_service_expected{' <<< "$LOADOUT_METRICS"
+}
 
 # _json_string <key>  (JSON on stdin) -> the string value as one line of terminal
 # output, or nothing for null. Escapes are decoded; a newline, tab or any other
@@ -86,11 +145,15 @@ loadout_read_state() {
     LOADOUT_ACTIVE_PROFILE=""
     LOADOUT_RUNNING_SERVICES=""
     LOADOUT_SWITCHING="false"
+    LOADOUT_BUSY=""
+    LOADOUT_RESTART_STOPS=""
     LOADOUT_SOURCE=""
     LOADOUT_LAST_SWITCHED=""
     LOADOUT_LAST_STOPPED=""
-    local body
-    if body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) && [[ -n "$body" ]]; then
+    local body rc=0
+    body=$(_loadout_curl 5 -sf "$LOADOUT_API/status" 2>/dev/null) || rc=$?
+    LOADOUT_API_EXIT=$rc
+    if (( rc == 0 )) && [[ -n "$body" ]]; then
         LOADOUT_SOURCE="api"
     elif [[ -r "$LOADOUT_STATE_FILE" ]]; then
         body=$(cat "$LOADOUT_STATE_FILE")
@@ -102,6 +165,8 @@ loadout_read_state() {
     LOADOUT_RUNNING_SERVICES=$(printf '%s' "$body" | _json_list running_services)
     LOADOUT_LAST_SWITCHED=$(printf '%s' "$body" | _json_number last_switched)
     LOADOUT_LAST_STOPPED=$(printf '%s' "$body" | _json_number last_stopped)
+    LOADOUT_BUSY=$(printf '%s' "$body" | _json_string busy)
+    LOADOUT_RESTART_STOPS=$(printf '%s' "$body" | _json_string restart_stops)
     if printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
         LOADOUT_SWITCHING="true"
     fi
@@ -122,22 +187,59 @@ loadout_idle_wait() {
 }
 
 # loadout_wait_idle: before the manager is restarted, wait for a running loadout switch
-# to end (#405). A restart kills its background `down`/`up`, leaves the GPU stacks half
-# switched and the manager reporting the old profile. GET /status needs no API key. A
-# manager that cannot be reached is not switching anything. Returns
-#   0  no switch is running
-#   1  still switching after LOADOUT_IDLE_WAIT seconds: do not restart it
+# to end (#405), and for its other work that a restart cuts off: `busy` of GET /status
+# (an image update, a secret rotation, ...; a manager that does not report it is only
+# asked about switches). A restart during a switch kills its background `down`/`up`,
+# leaves the GPU stacks half switched and the manager reporting the old profile.
+# GET /status needs no API key, except in appliance mode: the key is loaded for that,
+# and without a usable one nothing can be seen, which is warned about and does not hold
+# the restart up. Once a switch or other work has been seen, only the manager saying it
+# is neither switching nor busy ends the wait: a slow or failed read says nothing, and
+# state.json records neither. With none seen, a manager that cannot be reached is not
+# doing anything; one that takes the call and does not answer in time (curl 28) is
+# asked three times. The limit is LOADOUT_IDLE_WAIT seconds for everything together,
+# slept or elapsed, whichever comes first. LOADOUT_IDLE_WHAT names what was waited
+# for. What a restart stops without being waited for (`restart_stops`) is said when
+# the wait ends. Returns
+#   0  nothing to wait for is running
+#   1  a switch or other work is not known to have ended: do not restart it
 loadout_wait_idle() {
-    local waited=0
-    while loadout_read_state && [[ "$LOADOUT_SWITCHING" == "true" ]]; do
-        (( waited < LOADOUT_IDLE_WAIT )) || return 1
-        if (( waited % 30 == 0 )); then
-            echo "  A loadout switch is in progress; waiting for it to finish before restarting loadout-manager (${waited}/${LOADOUT_IDLE_WAIT}s)..."
+    local waited=0 began=$SECONDS seen=0 slow=0 said=""
+    LOADOUT_IDLE_WHAT=""
+    loadout_load_api_key
+    while :; do
+        loadout_read_state || true
+        if [[ "$LOADOUT_SWITCHING" == "true" ]]; then
+            seen=1
+            LOADOUT_IDLE_WHAT="a loadout switch"
+        elif [[ "$LOADOUT_SOURCE" == "api" ]]; then
+            if [[ -z "$LOADOUT_BUSY" ]]; then
+                [[ -z "$LOADOUT_RESTART_STOPS" ]] \
+                    || echo "  NOTE: $LOADOUT_RESTART_STOPS is running, and a restart of loadout-manager stops it: if it has stopped, start it again afterwards (what was downloaded is kept)."
+                return 0
+            fi
+            seen=1
+            LOADOUT_IDLE_WHAT=$LOADOUT_BUSY
+        elif (( ! seen )); then
+            (( LOADOUT_API_EXIT != 22 )) || _loadout_warn_if_refused
+            (( LOADOUT_API_EXIT == 28 && ++slow < 3 )) || return 0
+            continue
+        fi
+        if (( waited >= LOADOUT_IDLE_WAIT || SECONDS - began >= LOADOUT_IDLE_WAIT )); then
+            [[ "$LOADOUT_SOURCE" == "api" ]] \
+                || echo "  The Loadout Manager stopped answering during $LOADOUT_IDLE_WHAT, which is therefore not known to have ended." >&2
+            # an image download can hang for up to an hour; what else is running must not be cut off
+            [[ "$LOADOUT_SOURCE" != "api" || ! "$LOADOUT_IDLE_WHAT" =~ ^an\ image\ (update|pull\ of\ the\ setup\ wizard)$ ]] \
+                || echo "  If a download hangs (nothing new in the UI for an hour): 'docker restart loadout-manager' ends it unfinished, then run this again. Not while an update is applying services: one could stay stopped." >&2
+            return 1
+        fi
+        if (( waited % 30 == 0 )) || [[ "$LOADOUT_IDLE_WHAT" != "$said" ]]; then
+            said=$LOADOUT_IDLE_WHAT
+            echo "  ${said^} is in progress; waiting for it to finish before restarting loadout-manager (${waited}/${LOADOUT_IDLE_WAIT}s)..."
         fi
         sleep 5
         waited=$((waited + 5))
     done
-    return 0
 }
 
 # container_running <name>: is a container with exactly this name running?
@@ -180,21 +282,39 @@ compose_config_drifted() {
     [[ -n "$running" && -n "$want" && "$running" != "$want" ]]
 }
 
-# _loadout_post <max-time> <body-file> <url>: POST to the manager, answer body
-# to <body-file>, HTTP code on stdout; curl's exit status. LOADOUT_API_KEY, when
-# set, goes as "Authorization: Bearer" in a curl config read from stdin (-K -):
+# _loadout_curl <max-time> <curl argument>...: curl's exit status. LOADOUT_API_KEY,
+# when set, goes as "Authorization: Bearer" in a curl config read from stdin (-K -):
 # printf is a builtin, so the key is never in any process's argv (`ps`). Inside
 # the quoted config value, backslash and double quote are escaped.
-_loadout_post() {
-    local max_time="$1" body_file="$2" url="$3" key
+_loadout_curl() {
+    local max_time="$1" key
+    shift
     if [[ -z "${LOADOUT_API_KEY:-}" ]]; then
-        curl -sS --max-time "$max_time" -o "$body_file" -w '%{http_code}' -X POST "$url"
+        curl --max-time "$max_time" "$@"
         return
     fi
     key=${LOADOUT_API_KEY//\\/\\\\}
     key=${key//\"/\\\"}
     printf 'header = "Authorization: Bearer %s"\n' "$key" \
-        | curl -sS --max-time "$max_time" -o "$body_file" -w '%{http_code}' -X POST -K - "$url"
+        | curl --max-time "$max_time" -K - "$@"
+}
+
+# _loadout_warn_if_refused: after a GET /status that curl -f failed (exit 22), say
+# so when it was for want of a key the manager takes (401, 403).
+_loadout_warn_if_refused() {
+    local code why="no LOADOUT_API_KEY in the environment or docker/.env"
+    code=$(_loadout_curl 5 -s -o /dev/null -w '%{http_code}' "$LOADOUT_API/status" 2>/dev/null) || return 0
+    [[ "$code" == 401 || "$code" == 403 ]] || return 0
+    [[ -z "${LOADOUT_API_KEY:-}" ]] || why="it does not accept LOADOUT_API_KEY"
+    echo "  WARNING: the Loadout Manager refuses GET /status (HTTP $code; $why): a running loadout switch or other work of the manager cannot be seen, so it is not waited for." >&2
+}
+
+# _loadout_post <max-time> <body-file> <url>: POST to the manager, answer body
+# to <body-file>, HTTP code on stdout; curl's exit status. The key goes along as
+# in _loadout_curl.
+_loadout_post() {
+    local max_time="$1" body_file="$2" url="$3"
+    _loadout_curl "$max_time" -sS -o "$body_file" -w '%{http_code}' -X POST "$url"
 }
 
 # loadout_activate <profile>: POST /activate/<profile>. The manager answers 409
@@ -258,7 +378,7 @@ _loadout_wait_stopped() {
     fi
     wait=$((10#$wait))
     while :; do
-        body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) || body=""
+        body=$(_loadout_curl 5 -sf "$LOADOUT_API/status" 2>/dev/null) || body=""
         if [[ -n "$body" ]] && ! printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
             err=$(printf '%s' "$body" | _json_string last_error)
             if [[ -n "$err" ]]; then
@@ -277,8 +397,8 @@ _loadout_wait_stopped() {
 }
 
 # loadout_wait_switched <profile>: after POST /activate was accepted, wait (up to
-# LOADOUT_SWITCH_WAIT seconds of elapsed time, default 120, also used when the
-# value is not a whole number) for the background switch. Returns
+# LOADOUT_SWITCH_WAIT seconds of elapsed time, default 120, also used when the value
+# is not a whole number of up to six digits) for the background switch. Returns
 #   0  <profile> is active
 #   1  the switch ended without it (last_error on stderr)
 #   2  not known: still switching, or /status did not answer
@@ -286,13 +406,13 @@ loadout_wait_switched() {
     local profile="$1" deadline body err wait="${LOADOUT_SWITCH_WAIT:-120}"
     # checked here for the environment and docker/.env alike: "2m" or "09" in
     # $(( )) is an error, and the caller must not take that for success
-    if [[ ! "$wait" =~ ^[0-9]+$ ]]; then
+    if [[ ! "$wait" =~ ^[0123456789]{1,6}$ ]]; then
         echo "  WARNING: LOADOUT_SWITCH_WAIT='$wait' is not a number of seconds; using 120" >&2
         wait=120
     fi
     deadline=$((SECONDS + 10#$wait))
     while :; do
-        body=$(curl -sf --max-time 5 "$LOADOUT_API/status" 2>/dev/null) || body=""
+        body=$(_loadout_curl 5 -sf "$LOADOUT_API/status" 2>/dev/null) || body=""
         if [[ -n "$body" ]] && ! printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
             err=$(printf '%s' "$body" | _json_string last_error)
             [[ -z "$err" && "$(printf '%s' "$body" | _json_string active_profile)" == "$profile" ]] && return 0

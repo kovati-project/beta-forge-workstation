@@ -120,6 +120,8 @@
   margin: 0;
   color: var(--text2);
   font-size: var(--fs-lg);
+  /* An address is one long word: in a narrow card it ran out of it. */
+  overflow-wrap: anywhere;
 }
 
 /* Quick Links */

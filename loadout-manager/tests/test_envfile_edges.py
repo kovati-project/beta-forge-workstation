@@ -172,6 +172,8 @@ def test_appending_after_a_second_assignment_takes_effect(tmp_path):
     b'N_NOTE="x\nK="\nZ=1\n',
     b'N_NOTE="x\nK=fake-pw\nend"\n',
     b'N_NOTE="x\n  export\tK=fake-pw"\n',
+    # a bare `export` with a line break after it, also just before the last line
+    b"export\nA=fake-pw",
 ])
 def test_refuses_without_writing_or_naming_a_value(tmp_path, before):
     from api import envfile
@@ -249,6 +251,12 @@ def _rotate(api, content: bytes):
     return api.client.post("/api/secrets/LANGFUSE_DB_PASSWORD/rotate")
 
 
+def _ran(api):
+    """The commands a rotation ran, but for the read-only question whether the
+    daemon answers, which it asks before it looks at any key."""
+    return [argv for argv, _ in api.exec.procs if argv[:2] != ["docker", "version"]]
+
+
 @pytest.mark.parametrize("content", [
     b'LANGFUSE_DB_PASSWORD=stale\nA="x" LANGFUSE_DB_PASSWORD=live\n',
     b'LANGFUSE_DB_PASSWORD="live" B=2\n',
@@ -267,7 +275,7 @@ def test_rotation_refuses_before_any_role_changes(api, content):
     assert r.status_code == 409
     assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_UNSAFE
     assert api.env_file.read_bytes() == content
-    assert api.exec.procs == []            # no psql, no compose
+    assert _ran(api) == []            # no psql, no compose
 
 
 def test_rotation_of_an_export_tab_line_can_be_rolled_back(api, monkeypatch):
@@ -398,7 +406,7 @@ def test_rotation_and_config_refuse_a_file_with_such_a_line(api, line):
     r = _rotate(api, content)
     assert r.status_code == 409
     assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_UNSAFE
-    assert api.exec.procs == []
+    assert _ran(api) == []
     r = api.client.patch("/api/config/WANDB_API_KEY", json={"value": "c"})
     assert r.status_code == 409 and "line 3" in r.json()["detail"]["message"]
     assert "fake-pw" not in r.text and api.env_file.read_bytes() == content
@@ -416,7 +424,7 @@ def test_rotation_refuses_a_database_password_it_could_not_put_back(api, value):
     assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_REFERENCE
     assert "fake" not in r.text
     assert api.env_file.read_bytes() == content
-    assert api.exec.procs == []            # no psql, no compose
+    assert _ran(api) == []            # no psql, no compose
 
 
 @pytest.mark.parametrize("value, password", [
@@ -466,10 +474,42 @@ def test_rotation_refuses_a_database_password_with_such_an_escape(api, value):
     assert r.json()["detail"]["message"] == api.secrets.ROTATION_ENV_ESCAPE
     assert "fake" not in r.text
     assert api.env_file.read_bytes() == content
-    assert api.exec.procs == []
+    assert _ran(api) == []
 
 
 @pytest.mark.parametrize("value", [
     rb"fake\apw", rb"'fake\apw'", rb'"fake\\apw"', rb'"fake\tpw"', rb'"fake\xpw"'])
 def test_an_escape_read_as_compose_reads_it_is_rotated(api, value):
     assert _rotate(api, b"LANGFUSE_DB_PASSWORD=" + value + b"\n").status_code == 200
+
+
+@pytest.mark.parametrize("value", ["$OTHER", "${OTHER}", "${OTHER:-x}/y"])
+def test_a_reference_compose_can_read_is_written(tmp_path, value):
+    assert _set(tmp_path, b"K=old\n", {"K": value}) == f"K={value}\n".encode()
+
+
+def test_a_value_over_several_lines_is_found_after_a_quoted_one(tmp_path):
+    """For redaction (#454): a quoted value on one line must not hide the next one
+    that runs over several."""
+    from api import envfile
+    path = _file(tmp_path, b'A="x"\nCERT="\nfake-key-line\n"\n')
+    assert ("CERT", "fake-key-line") in envfile.multiline_values(path)
+    assert {key for key, _ in envfile.multiline_values(path)} == {"CERT"}
+
+
+def test_a_reference_is_named_by_its_line_not_its_text(tmp_path):
+    """The answer goes into refusals, which must not quote the line."""
+    from api import envfile
+    path = _file(tmp_path, b"# one\nK=fake-pw-$OTHER\n")
+    assert envfile.reference_line(path, "K") == 2
+    assert envfile.reference_line(path, "OTHER") is None
+
+
+@pytest.mark.parametrize("name", ["PATH", "HOME", "DOCKER_HOST", "COMPOSE_PROJECT_NAME"])
+def test_compose_keeps_the_docker_clients_own_variables(tmp_path, monkeypatch, name):
+    from api import envfile
+    monkeypatch.setenv(name, "/from/the/process")
+    monkeypatch.setenv("KOVATI_EDGE_SETTING", "old")
+    path = _file(tmp_path, f"{name}=/from/the/file\nKOVATI_EDGE_SETTING=new\n".encode())
+    env = envfile.compose_environment(path)
+    assert env[name] == "/from/the/process" and "KOVATI_EDGE_SETTING" not in env

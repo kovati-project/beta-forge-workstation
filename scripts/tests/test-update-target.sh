@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Test harness for #384: update.sh --to <tag|commit>.
+# Test harness for #384: update.sh --to <tag|commit>. Also, with the same real git: the
+# Docker 28 check of mcp-fetch and mcp-browser (#68) stops before the checkout moves.
 #
 # Real git (an "origin" repository and a clone of it, both temporary) with stub
 # `docker` and `curl`: the ref handling is what is under test, so git is not
@@ -33,11 +34,16 @@ export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 STUB="$WORK/bin"
 mkdir -p "$STUB"
 # docker: one existing service (piper) in compose.voice.yml; STUB_UP_FAIL=1 makes `up` fail.
+# STUB_MCP / STUB_MCP_RUNNING: MCP containers that exist / run; STUB_DOCKER_VERSION: the
+# server's version (set but empty: it cannot be read).
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_DOCKER_LOG"
 case "$*" in
+  version*) echo "${STUB_DOCKER_VERSION-29.1.3}" ;;
+  "inspect --type container "*) [[ " ${STUB_MCP:-} " == *" ${!#} "* ]] || exit 1 ;;
   "ps -a "*) echo piper ;;
+  "ps "*) for c in ${STUB_MCP_RUNNING:-}; do echo "$c"; done ;;
   compose*" config --services") echo piper ;;
   compose*" up "*) [ -z "${STUB_UP_FAIL:-}" ] || exit 1 ;;
 esac
@@ -149,6 +155,47 @@ check "plain run: recorded"                      state_is "$C3"
 git -C "$HOST" reset -q --hard "$C1"; rm -f "$STATE"
 run STUB_UP_FAIL=1
 check "plain failed run: advice names no target" out_has 'run scripts/update.sh again'
+
+echo "update.sh and a Docker older than 28 (#68)"
+reset_host() { git -C "$HOST" reset -q --hard "$C1"; rm -f "$STATE" "$STATE.running"; }
+# nothing pulled, applied or recorded
+stopped() { [ "$RC" != 0 ] && head_is "$C1" && ! grep -q '^docker compose' "$STUB_DOCKER_LOG" && [ ! -e "$STATE" ]; }
+went_on() { [ "$RC" = 0 ] && head_is "$C3" && applied; }
+reset_host
+run STUB_DOCKER_VERSION=27.5.1 STUB_MCP=mcp-fetch
+check "Docker 27, a container: stops before the pull"       stopped
+check "...says which services need 28, and why"             err_has 'mcp-fetch and mcp-browser: Docker 28 or newer is needed, as older ones cannot isolate'
+check "...says what to do"                                  err_has 'DISABLED_SERVICES \(docker/.env\) and stop them'
+check "...says nothing changed"                             err_has 'Update stopped: nothing was pulled or changed'
+reset_host
+run STUB_DOCKER_VERSION=26.1.4 STUB_MCP=mcp-browser -- --to v0.2
+check "Docker 26, --to: stops, HEAD not moved"              stopped
+check "...the advice keeps the pin"                         err_has "scripts/update.sh --to ${C2:0:7} again"
+reset_host
+run STUB_DOCKER_VERSION= STUB_MCP=mcp-fetch
+check "version unreadable, a container: stops"              stopped
+check "...says it could not be read"                        err_has 'could not be read'
+# pulled by hand earlier: the stacks are not recreated either
+git -C "$HOST" reset -q --hard "$C3"; echo "$C1" > "$STATE"
+run STUB_DOCKER_VERSION=27.5.1 STUB_MCP=mcp-fetch
+check "already pulled: applies nothing"                     bash -c '[ "$0" != 0 ] && ! grep -q "^docker compose" "$1"' "$RC" "$STUB_DOCKER_LOG"
+check "already pulled: the record is kept as it was"        state_is "$C1"
+reset_host
+run STUB_DOCKER_VERSION=27.5.1
+check "Docker 27, no container: the update goes on"         went_on
+check "...and says so"                                      out_has 'Docker 28 or newer is needed'
+reset_host
+run STUB_DOCKER_VERSION=27.5.1 STUB_MCP="mcp-fetch mcp-browser" DISABLED_SERVICES=mcp-fetch,mcp-browser
+check "Docker 27, both off and stopped: the update goes on" went_on
+check "...without a word about Docker"                      bash -c '! grep -q "Docker 28" "$0" "$1"' "$WORK/out" "$WORK/err"
+reset_host
+run STUB_DOCKER_VERSION=27.5.1 STUB_MCP=mcp-browser STUB_MCP_RUNNING=mcp-browser DISABLED_SERVICES=mcp-fetch,mcp-browser
+check "Docker 27, one off but running: stops"               stopped
+check "...and names that one only"                          bash -c 'grep -q "mcp-browser: Docker 28" "$0" && ! grep -q mcp-fetch "$0"' "$WORK/err"
+reset_host
+run STUB_DOCKER_VERSION=28.0.0 STUB_MCP="mcp-fetch mcp-browser"
+check "Docker 28: the update goes on"                       went_on
+check "...without a word about Docker"                      bash -c '! grep -q "Docker 28" "$0" "$1"' "$WORK/out" "$WORK/err"
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

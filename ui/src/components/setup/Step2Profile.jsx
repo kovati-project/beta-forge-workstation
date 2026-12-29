@@ -68,7 +68,7 @@ export default function Step2Profile({ onComplete, onData, hardware, profile }) 
 
   return (
     <div className="setup-step">
-      <h2>Step 2: Recommended Loadout</h2>
+      <h2 tabIndex={-1}>Step 2: Recommended Loadout</h2>
 
       {loading ? (
         <p>Analyzing hardware...</p>

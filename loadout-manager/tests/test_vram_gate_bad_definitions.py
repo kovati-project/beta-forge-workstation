@@ -24,6 +24,9 @@ def _define(lm, monkeypatch, **profile):
     ("exclusive_gpus", ["first"], "malformed exclusive_gpus"),
     ("gpu_assignment", {"comfyui": ["first"]}, "malformed gpu_assignment"),
     ("gpu_assignment", ["comfyui"], "malformed gpu_assignment"),
+    ("vram_required_gb", [20], "invalid vram_required_gb"),
+    ("exclusive_gpus", 1, "malformed exclusive_gpus"),
+    ("gpu_assignment", {"comfyui": 1}, "malformed gpu_assignment"),
 ])
 def test_a_definition_the_gate_cannot_read_is_refused(lm, monkeypatch, field, value, said):
     lm.make_active("image-studio")
@@ -55,6 +58,25 @@ def test_whisper_on_a_card_outside_the_exclusive_ones_needs_room(lm, monkeypatch
     assert r.status_code == status, r.text
     if status == 409:
         assert "GPU2" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("assignment", [None, {"comfyui": None}], ids=["empty", "no cards"])
+def test_an_empty_gpu_assignment_still_gets_the_vram_check(lm, monkeypatch, assignment):
+    """A key left empty in the yaml."""
+    lm.set_free([3, 24, 24, 24])
+
+    r = _define(lm, monkeypatch, gpu_assignment=assignment)
+
+    assert r.status_code == 409, r.text
+    assert "GPU0 3.0GiB free" in r.json()["detail"]["message"]
+
+
+def test_an_assigned_card_that_is_not_there_is_refused_without_exclusive_ones(lm, monkeypatch):
+    r = _define(lm, monkeypatch, exclusive_gpus=[], gpu_assignment={"comfyui": ["7"]})
+
+    assert r.status_code == 409, r.text
+    assert "GPU(s) [7]" in r.json()["detail"]["message"]
+    assert lm.docker.writes == []
 
 
 def test_a_driver_reserve_that_is_no_number_falls_back_to_half_a_gib(lm, monkeypatch):

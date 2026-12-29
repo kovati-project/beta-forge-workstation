@@ -43,7 +43,39 @@ _warned: Dict[str, Tuple] = {}
 
 
 class DockerUnavailable(Exception):
-    """Docker could not be queried; str(exc) says why."""
+    """Docker could not be queried. str(exc) says why and can name the socket,
+    so it is for the log; ``answer`` is what a response says, in fixed words."""
+
+    def __init__(self, detail: str, answer: str = "Docker cannot be queried") -> None:
+        super().__init__(detail)
+        self.answer = answer
+
+
+def _failure_kind(error: Optional[BaseException]) -> str:
+    """How a Docker call failed, in fixed words. docker-py wraps what requests
+    and the socket raised, so the whole chain is looked at."""
+    chain: List[BaseException] = []
+    while error is not None and error not in chain:
+        chain.append(error)
+        error = error.__cause__ or error.__context__
+    names = {type(e).__name__ for e in chain}
+    if names & {"ReadTimeout", "ConnectTimeout"} or any(isinstance(e, TimeoutError) for e in chain):
+        return "timed out"
+    if any(isinstance(e, PermissionError) for e in chain):
+        return "permission denied"
+    for e in chain:     # the daemon answered, with an error
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if isinstance(status, int):
+            return f"HTTP {status}"
+    if "ConnectionError" in names or any(isinstance(e, (ConnectionError, FileNotFoundError))
+                                         for e in chain):
+        return "not reachable"
+    return type(chain[0]).__name__
+
+
+def _unavailable(what: str, error: Exception) -> DockerUnavailable:
+    return DockerUnavailable(f"{what}: {str(error) or type(error).__name__}",
+                             f"{what}: {_failure_kind(error)}")
 
 
 class CatalogIncomplete(HTTPException):
@@ -214,7 +246,7 @@ def _client(**options):
     try:
         return docker.from_env(**options)
     except Exception as e:
-        raise DockerUnavailable(f"cannot connect to Docker: {e or type(e).__name__}")
+        raise _unavailable("cannot connect to Docker", e)
 
 
 def listed_name(c) -> str:
@@ -257,12 +289,53 @@ def running_names(timeout: float) -> Set[str]:
         return {listed_name(c) for c in
                 client.containers.list(sparse=True, filters={"status": "running"})}
     except Exception as e:
+        raise _unavailable("cannot list containers", e)
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def restart_counts(timeout: float) -> Dict[str, Optional[int]]:
+    """{container name: Docker's RestartCount, None if Docker did not say} for
+    every container on the host. ``timeout``: seconds Docker may take to answer
+    each request. Raises DockerUnavailable. Blocking.
+
+    One removed between the list and its inspect is left out, not an error:
+    loadout switches remove containers while this is read."""
+    client = _client(timeout=timeout)
+    try:
+        counts: Dict[str, Optional[int]] = {}
+        for c in list_inspected(client, lambda _name, _entry: True):
+            restarts = (getattr(c, "attrs", None) or {}).get("RestartCount")
+            counts[listed_name(c)] = restarts if isinstance(restarts, int) else None
+        return counts
+    except Exception as e:
         raise DockerUnavailable(f"cannot list containers: {e or type(e).__name__}")
     finally:
         try:
             client.close()
         except Exception:
             pass
+
+
+def oom_event_stream(since: Optional[int], timeout: float) -> Tuple:
+    """(client, stream) of the daemon's container ``oom`` events: a blocking
+    iterator of event dicts, silent until something is killed (no read timeout).
+    ``stream.close()`` ends it, also from another thread; then close the client.
+    ``since`` (epoch seconds) first replays what the daemon still has from then
+    on. ``timeout`` is for the other requests. Raises DockerUnavailable."""
+    client = _client(timeout=timeout)
+    try:
+        return client, client.events(since=since, decode=True,
+                                     filters={"type": "container", "event": "oom"})
+    except Exception as e:
+        try:
+            client.close()
+        except Exception:
+            pass
+        raise DockerUnavailable(f"cannot follow Docker events: {e or type(e).__name__}")
 
 
 def _container_states_sync(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
@@ -287,7 +360,7 @@ def _container_states_sync(names: Optional[Set[str]] = None) -> Dict[str, Dict]:
     except DockerUnavailable:
         raise
     except Exception as e:
-        raise DockerUnavailable(f"cannot list containers: {e or type(e).__name__}")
+        raise _unavailable("cannot list containers", e)
     finally:
         try:
             client.close()
@@ -326,7 +399,7 @@ def _container_logs_sync(container: str, tail: int) -> Optional[bytes]:
     except DockerUnavailable:
         raise
     except Exception as e:
-        raise DockerUnavailable(f"cannot read logs of {container}: {e or type(e).__name__}")
+        raise _unavailable(f"cannot read logs of {container}", e)
     finally:
         try:
             client.close()
@@ -343,7 +416,7 @@ def _docker_version_sync() -> str:
     try:
         return str(client.version().get("Version") or "unknown version")
     except Exception as e:
-        raise DockerUnavailable(f"Docker did not answer: {e or type(e).__name__}")
+        raise _unavailable("Docker did not answer", e)
     finally:
         try:
             client.close()

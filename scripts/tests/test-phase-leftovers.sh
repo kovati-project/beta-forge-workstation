@@ -9,7 +9,8 @@
 #   phase 07      validate does not require a JupyterLab that deploy does not
 #                 start; a pre-/jupyter container is named at once, by deploy
 #                 and validate, with the command that recreates it
-#   wait-helpers  a hanging probe counts towards the limit
+#   wait-helpers  a hanging probe counts towards the limit; a limit that is not a
+#                 whole number still ends
 #
 # The scripts run in a throwaway repo against stub `docker`, `curl`, `sudo`, `ip`
 # and `sleep`. Nothing touches Docker, the network or the firewall.
@@ -47,6 +48,7 @@ for s in deploy-phase07 deploy-phase08 deploy-phase11 validate-phase07 validate-
 done
 sed -i "s#/data/#$WORK/data/#g" "$REPO"/scripts/deploy-phase0*.sh
 cp "$ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+sed -i "s#/data/#$WORK/data/#g" "$REPO"/scripts/lib/caddy-ca.sh   # never the host's Caddy
 cp "$ROOT"/docker/compose.*.yml "$REPO/docker/"
 cp "$ROOT/loadout-manager/profiles.yaml" "$REPO/loadout-manager/"
 for s in setup-storage-phase07 init-secrets; do
@@ -65,6 +67,7 @@ cat > "$STUB/docker" <<'STUBEOF'
 echo "docker $*" >> "$LOG"
 case "$1" in
   ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
+  version) echo "${STUB_DOCKER_VERSION-29.10.2}" ;;
   inspect)
     # only `.State.Running` is answered; no labels, so remove_orphan finds nothing
     [[ "$*" == *State.Running* && " ${STUB_PS:-} " == *" ${!#} "* ]] || exit 1
@@ -141,12 +144,21 @@ check "deploy: they are not started"                        log_lacks 'compose .
 check "deploy: the others are"                              log_has 'up -d --build n8n mcp-filesystem$'
 check "deploy: the summary leaves them out"                 lacks 'MCP fetch '
 check "deploy: ...and leaves out mcp-code-exec, not started"  lacks 'MCP code-exec'
-run deploy-phase08.sh ENABLE_MCP_CODE_EXEC=1 STUB_PS="n8n mcp-filesystem mcp-fetch mcp-browser mcp-code-exec"
+run deploy-phase08.sh ENABLE_MCP_CODE_EXEC=1 STUB_PS="n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay mcp-code-exec"
 check "deploy: ENABLE_MCP_CODE_EXEC=1: exits 0"             rc_is 0
 check "deploy: ...starts mcp-code-exec"                     log_has 'up -d --build .*mcp-code-exec$'
 check "deploy: ...and lists it in the summary"              says 'MCP code-exec    → mcp-code-exec:3102/mcp'
 run deploy-phase08.sh STUB_PS="n8n mcp-filesystem"
 check "deploy: nothing opted out: a missing server fails"   rc_is 1
+# mcp-fetch and mcp-browser need the isolated gateway mode of Docker 28 (#68)
+for version in 27.5.1 ""; do
+    run deploy-phase08.sh STUB_DOCKER_VERSION="$version" STUB_PS="n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay"
+    check "deploy: Docker '$version': refused"                  rc_is 1
+    check "deploy: ...and says why"                             says 'mcp-fetch and mcp-browser need Docker 28 or newer'
+    check "deploy: ...before anything is started"               log_lacks 'compose .* up '
+done
+run deploy-phase08.sh STUB_DOCKER_VERSION=27.5.1 DISABLED_SERVICES="mcp-fetch mcp-browser" STUB_PS="n8n mcp-filesystem"
+check "deploy: Docker 27 is fine with both opted out"       rc_is 0
 run validate-phase08.sh DISABLED_SERVICES="mcp-fetch,mcp-browser" STUB_PS="n8n mcp-filesystem"
 check "validate: an opted-out server that is not there is not checked" lacks 'MCP fetch: initialize'
 check "validate: ...and says so"                            says 'mcp-browser is in DISABLED_SERVICES; not checked'
@@ -805,6 +817,57 @@ check "wait_for_url: near its 4 s limit"           test "$TOOK" -le 9
 timed wait_for_containers 6 nothing
 check "wait_for_containers: gives up"              rc_is 1
 check "wait_for_containers: near its 6 s limit"    test "$TOOK" -le 12
+
+# A limit from the environment that (( )) cannot compare ("60s", "1.5", "08") never
+# became true: the wait went on for ever, or ended at once under set -u.
+QUICK="$WORK/quick"   # nothing answers, and `sleep` only notes how long was asked for
+mkdir -p "$QUICK"
+printf '#!/bin/sh\nexit 7\n' > "$QUICK/curl"
+printf '#!/bin/sh\necho "$1" >> "$SLEEPS"\n' > "$QUICK/sleep"
+printf '#!/bin/sh\ncase "$*" in *Health*) echo starting ;; *) echo false ;; esac\n' > "$QUICK/docker"
+chmod +x "$QUICK"/*
+limited() { # limited <function> <args...>: sets RC, OUT (stdout), ERR and SLEPT (seconds)
+    : > "$WORK/sleeps"
+    SLEEPS="$WORK/sleeps" PATH="$QUICK:$PATH" timeout 20 bash -c 'set -euo pipefail; source "$0"; "$@"' \
+        "$ROOT/scripts/lib/wait-helpers.sh" "$@" > "$WORK/limited.out" 2> "$WORK/limited.err"
+    RC=$?
+    OUT=$(head -c 500 "$WORK/limited.out")
+    ERR=$(head -c 500 "$WORK/limited.err")
+    SLEPT=$(awk '{ s += $1 } END { print s + 0 }' "$WORK/sleeps")
+}
+# the probes' own seconds count too, so a little less than the limit is slept
+slept() { [[ "$SLEPT" -gt "$1" && "$SLEPT" -le "$2" ]] || { echo "       slept ${SLEPT}s, exit $RC: $ERR"; return 1; }; }
+warned() { [[ "$ERR" == *"$1"* ]]; }
+quiet()  { [[ -z "$ERR" ]]; }
+for bad in 60s 1.5 soon ''; do
+    limited wait_for_url http://localhost:1/ "$bad"
+    check "wait_for_url '$bad': gives up"                   rc_is 1
+    check "wait_for_url '$bad': waits the default"          slept 150 300
+    check "wait_for_url '$bad': names the value"            warned "wait limit '$bad' is not a whole number of seconds; using 300"
+done
+# value|more than this is slept|the limit; read as octal, ' 060 ' would be 48
+for good in '08|2|8' ' 060 |50|60'; do
+    IFS='|' read -r value low limit <<< "$good"   # keeps the blanks of the value
+    limited wait_for_url http://localhost:1/ "$value"
+    check "wait_for_url '$value': gives up"                 rc_is 1
+    check "wait_for_url '$value': decimal, $limit s"        slept "$low" "$limit"
+    check "wait_for_url '$value': no warning"               quiet
+done
+limited wait_for_url http://localhost:1/ 8 2s
+check "wait_for_url, interval '2s': gives up"               rc_is 1
+check "wait_for_url, interval '2s': pauses 2 s"             eval 'grep -qx 2 "$WORK/sleeps" && ! grep -qvx 2 "$WORK/sleeps"'
+check "wait_for_url, interval '2s': names it"               warned "wait interval '2s' is not a whole number"
+limited wait_for_containers 60s nothing
+check "wait_for_containers '60s': gives up"                 rc_is 1
+check "wait_for_containers '60s': waits the default"        slept 150 300
+check "wait_for_containers '60s': names the value"          warned "'60s'"
+limited wait_for_healthy 60s nothing
+check "wait_for_healthy '60s': gives up"                    rc_is 1
+check "wait_for_healthy '60s': waits the default"           slept 150 300
+check "wait_for_healthy '60s': stdout is the status only"   test "$OUT" = starting
+check "wait_for_healthy '60s': warns on stderr"             warned "'60s'"
+limited wait_for_healthy ' 08' nothing
+check "wait_for_healthy ' 08': gives up after 8 s"          slept 4 8
 
 # ── a write of docker/.env that did not finish: no phase applies it (#555) ───
 echo "an unfinished write of docker/.env"

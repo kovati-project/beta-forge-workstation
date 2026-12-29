@@ -9,8 +9,10 @@ usage() {
 Usage: bash scripts/deploy-phase04.sh [-h|--help]
 
 Deploys Phase 04, image inference: starts rembg. When ComfyUI is running (the
-image-studio loadout) without ComfyUI-Manager, installs that and restarts it. Runs
-setup-storage-phase04.sh if the /data directories are missing, and removes a
+image-studio loadout) without a complete ComfyUI-Manager (its files and, in the
+container, its Python requirements), installs what is missing and restarts it; an
+unfinished clone is kept as custom_nodes/ComfyUI-Manager.incomplete-*.disabled.
+Runs setup-storage-phase04.sh if the /data directories are missing, and removes a
 stopped comfyui or rembg container left by another compose project. A failed
 Manager install still exits 0, and ends with "completed with warnings".
 
@@ -26,14 +28,18 @@ no_args "$@"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # container_running
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
-COMFYUI_TIMEOUT="${PHASE04_COMFYUI_TIMEOUT:-300}"
-REMBG_TIMEOUT="${PHASE04_REMBG_TIMEOUT:-180}"
+# shellcheck source=lib/comfyui-manager.sh
+source "$REPO_ROOT/scripts/lib/comfyui-manager.sh"  # manager_complete, MANAGER_UNFINISHED
+COMFYUI_TIMEOUT=$(wait_seconds "${PHASE04_COMFYUI_TIMEOUT:-300}" 300 PHASE04_COMFYUI_TIMEOUT)
+REMBG_TIMEOUT=$(wait_seconds "${PHASE04_REMBG_TIMEOUT:-180}" 180 PHASE04_REMBG_TIMEOUT)
 
 echo "=== Phase 04: Image Inference Deploy ==="
 echo ""
@@ -83,15 +89,27 @@ echo "[3/3] Installing ComfyUI Manager..."
 if ! container_running comfyui; then
     echo "  -  Skipped: ComfyUI is not running. It starts with the image-studio loadout; activate it"
     echo "     (UI, or: curl -X POST http://localhost:8800/activate/image-studio) and run this script again."
-elif docker exec comfyui test -d /opt/ComfyUI/custom_nodes/ComfyUI-Manager 2>/dev/null; then
+elif manager_complete; then
     echo "  ✓ ComfyUI Manager already installed"
 else
-    # The clone is removed when pip fails: custom_nodes is a volume, and the next
-    # run would report the Manager as already installed.
+    # An unfinished folder is moved aside, never deleted: it may hold settings or
+    # snapshots (ComfyUI loads no folder named *.disabled). Only a clone made by
+    # this run is removed when pip fails.
     docker exec comfyui bash -c "
-        cd /opt/ComfyUI/custom_nodes && \
-        git clone https://github.com/ltdrdata/ComfyUI-Manager && \
-        { pip install -q -r ComfyUI-Manager/requirements.txt || { rm -rf ComfyUI-Manager; exit 1; }; }
+        cd /opt/ComfyUI/custom_nodes || exit 1
+        unfinished() { $MANAGER_UNFINISHED; }
+        if [ -e ComfyUI-Manager ] && unfinished; then
+            aside=ComfyUI-Manager.incomplete-\$(date +%Y%m%d-%H%M%S).disabled
+            mv ComfyUI-Manager \$aside || exit 1
+            echo \"  Unfinished install kept as custom_nodes/\$aside\"
+        fi
+        cloned=false
+        if [ ! -e ComfyUI-Manager ]; then
+            git clone https://github.com/ltdrdata/ComfyUI-Manager || exit 1
+            cloned=true
+        fi
+        pip install -q -r ComfyUI-Manager/requirements.txt \
+            || { \$cloned && rm -rf ComfyUI-Manager; exit 1; }
     " && docker restart comfyui \
         && wait_for_url http://localhost:8188/system_stats "$COMFYUI_TIMEOUT" 5 \
         && echo "  ✓ ComfyUI Manager installed" \
@@ -143,5 +161,5 @@ echo "    Recommended: Impact Pack, Efficiency Nodes, ControlNet Aux, WAS Node S
 if $MANAGER_FAILED; then
     echo ""
     echo "=== Completed with warnings ==="
-    echo "$MANAGER_WARNING"
+    phase_warning "$MANAGER_WARNING"
 fi

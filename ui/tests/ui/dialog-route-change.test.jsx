@@ -188,9 +188,9 @@ describe('under StrictMode, which runs every effect twice', () => {
     await settle(api);
 
     await click(api, screen.getAllByRole('button', { name: 'Rotate' })[0]);
-    await answer(api, 'Rotate', 'Rotate POSTGRES_PASSWORD?');
+    await answer(api, 'Rotate', 'Rotate LANGFUSE_DB_PASSWORD?');
 
-    expect(writes(api)).toEqual(['POST /api/secrets/POSTGRES_PASSWORD/rotate']);
+    expect(writes(api)).toEqual(['POST /api/secrets/LANGFUSE_DB_PASSWORD/rotate']);
   });
 
   it('a question a component asks once, as it appears, is not taken back', async () => {
@@ -261,11 +261,11 @@ const ACTIONS = [
   {
     what: 'rotating one secret',
     route: '/settings',
-    key: 'POST /api/secrets/POSTGRES_PASSWORD/rotate',
-    result: error(500, 'compose failed'),
+    key: 'POST /api/secrets/LANGFUSE_DB_PASSWORD/rotate',
+    result: error(502, 'compose failed'),
     start: (api) => confirmed(api, screen.getAllByRole('button', { name: 'Rotate' })[0], 'Rotate'),
-    error: ['Failed to rotate POSTGRES_PASSWORD: compose failed'],
-    here: 'Failed to rotate POSTGRES_PASSWORD: compose failed',
+    error: ['Failed to rotate LANGFUSE_DB_PASSWORD: compose failed'],
+    here: 'Failed to rotate LANGFUSE_DB_PASSWORD: compose failed',
   },
   {
     what: 'an incomplete Rotate All with a database left to do by hand',
@@ -289,7 +289,7 @@ const ACTIONS = [
     what: 'a failed Rotate All',
     route: '/settings',
     key: 'POST /api/secrets/rotate-all',
-    result: error(500, 'compose failed'),
+    result: error(502, 'compose failed'),
     start: async (api) => {
       await click(api, button('Rotate All Secrets'));
       await typeInDialog('rotate all');
@@ -335,8 +335,8 @@ const ACTIONS = [
     key: 'PATCH /api/config/HF_TOKEN',
     result: error(500, 'recreate failed'),
     start: startSaving,
-    error: ['Failed to save HF_TOKEN: recreate failed'],
-    here: 'Failed to save HF_TOKEN: recreate failed',
+    error: ['HF_TOKEN may not have been saved: recreate failed'],
+    here: 'HF_TOKEN may not have been saved: recreate failed',
   },
   {
     what: 'saving a setting, refused while something runs',

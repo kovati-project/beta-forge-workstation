@@ -1,8 +1,8 @@
 #!/bin/bash
 # deploy-phase11.sh writes the model and base URL the openhands container was
 # started with into OpenHands' saved settings, so a choice made in docker/.env is
-# synced, not reverted (#383). docker, curl and sudo are stubs: nothing on this
-# machine is touched.
+# synced, not reverted (#383). What is left for the user is noted for deploy-all.sh's
+# summary. docker, curl, sudo and sleep are stubs: nothing on this machine is touched.
 set -u
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -48,7 +48,11 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+# MODELS_DOWN=1: neither vLLM answers. UI_RC: the exit status for the OpenHands page.
 case "$url" in
+    */v1/models)
+        [ -n "${MODELS_DOWN:-}" ] || echo '{"data":[{"id":"qwen3.8-27b"},{"id":"nomic-embed-text"}]}' ;;
+    *:3003) exit "${UI_RC:-0}" ;;
     */api/settings)
         if [ "$post" = 1 ]; then
             printf '%s' "$body" > "$POSTED"; echo "$limit" > "$POSTED.limit"
@@ -60,13 +64,22 @@ case "$url" in
 esac
 exit 0
 STUB
+printf '#!/bin/bash\nexit 0\n' > "$WORK/bin/sleep"
 chmod +x "$WORK/bin/"*
+export DEPLOY_WARNINGS_FILE="$WORK/warnings"
+noted() { grep -qF -- "$1" "$DEPLOY_WARNINGS_FILE"; }
+nothing_noted() { [ ! -s "$DEPLOY_WARNINGS_FILE" ]; }
+expect() { # expect <description> <command...>
+    local desc=$1
+    shift
+    if "$@"; then pass "$desc"; else fail "$desc: $(cat "$DEPLOY_WARNINGS_FILE" 2>/dev/null)"; fi
+}
 
 export POSTED="$WORK/posted.json"
 export SAVED_SETTINGS='{"llm_model":"openai/kovati-chat","llm_base_url":"http://loadout-manager:8801/v1","llm_api_key_set":true,"agent":"CodeActAgent"}'
 
 run_phase11() { # <container model> <container base url>
-    rm -f "$POSTED" "$POSTED.limit"
+    rm -f "$POSTED" "$POSTED.limit" "$DEPLOY_WARNINGS_FILE"
     OUT=$(CONTAINER_LLM_MODEL="$1" CONTAINER_LLM_BASE_URL="$2" WORKSTATION_HOST=host.test \
         PATH="$WORK/bin:$PATH" bash "$REPO_ROOT/scripts/deploy-phase11.sh" 2>&1)
     RC=$?
@@ -96,6 +109,8 @@ else
     fail "limit of the POST: $(cat "$POSTED.limit" 2>/dev/null)"
 fi
 
+expect "a clean sync: nothing is noted for deploy-all.sh" nothing_noted
+
 export POST_RC=28
 run_phase11 openai/qwen3-coder http://vllm-coder:8000/v1
 if [ "$RC" = 0 ] && grep -q "WARNING: could not update OpenHands settings" <<< "$OUT" \
@@ -104,6 +119,7 @@ if [ "$RC" = 0 ] && grep -q "WARNING: could not update OpenHands settings" <<< "
 else
     fail "POST timed out (rc=$RC): $OUT"
 fi
+expect "...and noted for deploy-all.sh" noted "could not update OpenHands settings"
 unset POST_RC
 
 # OpenHands answers 404 until settings are saved for the first time.
@@ -116,6 +132,7 @@ if [ "$RC" = 0 ] && [ ! -f "$POSTED" ] && grep -q "has no saved settings yet.*sa
 else
     fail "no saved settings (rc=$RC): $OUT"
 fi
+expect "...but saving them is noted as left to do" noted "OpenHands has no saved settings yet"
 # a refused or cut-off answer (000 or 200, but curl failed) and a server error are warnings
 for case in "7 000" "28 200" "22 500"; do
     export GET_RC=${case% *} GET_STATUS=${case#* }
@@ -126,6 +143,7 @@ for case in "7 000" "28 200" "22 500"; do
     else
         fail "settings not readable, curl $GET_RC (rc=$RC): $OUT"
     fi
+    expect "...noted for deploy-all.sh" noted "could not read OpenHands' saved settings"
 done
 unset GET_RC GET_STATUS
 
@@ -143,6 +161,52 @@ if [ "$RC" = 0 ] && [ ! -f "$POSTED" ] && grep -q "saved settings were not synce
 else
     fail "unreadable container (rc=$RC): $OUT"
 fi
+expect "...noted for deploy-all.sh" noted "could not read LLM_MODEL"
+
+export MODELS_DOWN=1 UI_RC=7
+run_phase11 openai/kovati-chat http://loadout-manager:8801/v1
+expect "no coding model: noted" noted "vllm-4gpu is not serving"
+expect "...it points to the loadout" grep -qF "curl -X POST http://localhost:8800/activate/inference-4gpu" <<< "$OUT"
+if grep -qF "docker compose -f docker/compose.inference.yml" <<< "$OUT"; then
+    fail "raw compose for vLLM is still suggested: $OUT"
+else
+    pass "no raw compose command for vLLM"
+fi
+if grep -qF "started, but not answering on :3003 yet" <<< "$OUT" && ! grep -qF "https://openhands.ai.local (http" <<< "$OUT"; then
+    pass "OpenHands not answering: the closing text does not list it as ready"
+else
+    fail "closing text with OpenHands not answering: $OUT"
+fi
+expect "no embedding model: noted" noted "vllm-embed is not serving"
+expect "OpenHands not answering: noted" noted "OpenHands initializing"
+expect "...once each, not for every wait" test "$(wc -l < "$DEPLOY_WARNINGS_FILE")" = 3
+unset MODELS_DOWN UI_RC
+
+# set -u: every way through the settings step with nothing but PATH and what the stubs
+# read (no DEPLOY_WARNINGS_FILE, WORKSTATION_HOST, HOME or USER).
+bare_phase11() { # bare_phase11 <text> [VAR=value...]
+    local text=$1
+    shift
+    rm -f "$POSTED" "$POSTED.limit"
+    OUT=$(env -i PATH="$WORK/bin:/usr/bin:/bin" POSTED="$POSTED" SAVED_SETTINGS="$SAVED_SETTINGS" "$@" \
+        bash "$REPO_ROOT/scripts/deploy-phase11.sh" 2>&1)
+    RC=$?
+    if [ "$RC" = 0 ] && grep -qF -- "$text" <<< "$OUT" && grep -q "Setup Complete" <<< "$OUT" \
+        && ! grep -q "unbound variable" <<< "$OUT"; then
+        pass "bare environment: $text"
+    else
+        fail "bare environment, $text (rc=$RC): $(tail -5 <<< "$OUT")"
+    fi
+}
+MODEL=(CONTAINER_LLM_MODEL=openai/a CONTAINER_LLM_BASE_URL=http://a:8000/v1)
+bare_phase11 "saved settings now use openai/a" "${MODEL[@]}"
+bare_phase11 "already use openai/kovati-chat" CONTAINER_LLM_MODEL=openai/kovati-chat \
+    CONTAINER_LLM_BASE_URL=http://loadout-manager:8801/v1
+bare_phase11 "could not update OpenHands settings" "${MODEL[@]}" POST_RC=28
+bare_phase11 "has no saved settings yet" "${MODEL[@]}" GET_RC=22 GET_STATUS=404
+bare_phase11 "could not read OpenHands' saved settings" "${MODEL[@]}" GET_RC=7 GET_STATUS=000
+bare_phase11 "saved settings were not synced"
+bare_phase11 "vllm-4gpu is not serving" MODELS_DOWN=1 UI_RC=7
 
 echo
 echo "$PASS passed, $FAIL failed"

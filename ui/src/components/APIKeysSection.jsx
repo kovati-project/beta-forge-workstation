@@ -1,4 +1,4 @@
-import { useState, useId, useRef } from 'react';
+import { useState, useEffect, useId, useRef } from 'react';
 import { getAPIKeys, createAPIKey, revokeAPIKey } from '../utils/exposeAPI';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { RefreshButton } from './RefreshButton';
@@ -24,7 +24,9 @@ export function APIKeysSection() {
   const [newKeyName, setNewKeyName] = useState('');
   const [newKeyScope, setNewKeyScope] = useState('read-only');
   const [generatedToken, setGeneratedToken] = useState(null);
-  const [copied, setCopied] = useState(false);
+  // A new object for each copy, so each one gets its own two seconds (as on the
+  // endpoints above, OpenAIEndpointsSection).
+  const [copied, setCopied] = useState(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [creating, setCreating] = useState(false);
   const [revoking, setRevoking] = useState(null);
@@ -41,6 +43,12 @@ export function APIKeysSection() {
   const { confirm, notify, notifyIfGone } = useDialogs();
   const nameId = useId();
   const scopeId = useId();
+
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = setTimeout(() => setCopied(null), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
 
   const showKeys = (data) => {
     setLoading(false);
@@ -88,7 +96,7 @@ export function APIKeysSection() {
       const result = await createAPIKey(name, newKeyScope);
       setGeneratedToken(result.key);
       notifyIfGone(keyNotShown(result.name ?? name), { kind: 'warning' });
-      setCopied(false);
+      setCopied(null);
       setCopyFailed(false);
       setShowModal(false);
       unconfirmed.current = false; // the list is read again below
@@ -117,8 +125,7 @@ export function APIKeysSection() {
     // it could not copy, so "Copied" is never claimed for a token that was not.
     if (await copyText(generatedToken)) {
       setCopyFailed(false);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopied({});
     } else {
       setCopyFailed(true);
     }

@@ -347,6 +347,7 @@ def test_register_and_both_lists_warn_about_a_model_outside_the_vllm_dir(models_
     src, registered = _register_outside(models_api)
     vllm = models_api.models.VLLM_MODEL_DIR
     _touch(vllm / "qwen" / "config.json")
+    _touch(vllm / "qwen" / "model.safetensors")
     _touch(models_api.root / "models" / "gguf" / "tiny" / "tiny.gguf")
     mounted = f"the vLLM containers mount only {vllm.as_posix()}"
 
@@ -418,7 +419,7 @@ def test_download_starts_for_a_valid_request(downloads):
     r = _download(downloads, "Qwen/Qwen3-8B", "qwen3.8b_v2")
     assert r.status_code == 200, r.text
     assert r.json() == {"status": "started", "repo_id": "Qwen/Qwen3-8B",
-                        "local_name": "qwen3.8b_v2", "warnings": []}
+                        "local_name": "qwen3.8b_v2", "new_folder": True, "warnings": []}
     assert len(downloads.started) == 1
     status = downloads.client.get("/api/models/vllm/download/status").json()
     assert status["status"] == "running" and status["local_name"] == "qwen3.8b_v2"
@@ -585,3 +586,101 @@ def test_vllm_models_explicit_endpoint_still_works_and_unknown_is_400(models_api
     assert seen == ["vllm-4gpu"]
     assert models_api.client.get("/api/models/vllm/models",
                                  params={"endpoint": "nope"}).status_code == 400
+
+
+# ── names, answers and settings the above do not try ─────────────────────────
+
+def _found(api):
+    r = api.client.get("/api/models/local")
+    assert r.status_code == 200, r.text
+    return {m["name"]: m for m in r.json()["models"]}
+
+
+def test_the_scan_looks_so_deep_and_skips_caches_and_hidden_folders(models_api, symlinks):
+    m, c = models_api.root / "models", models_api.root / "checkpoints"
+    _touch(m / "config.json")                   # a stray file does not make the root a model
+    _touch(m / "a" / "b" / "c" / "four" / "config.json")
+    _touch(m / "a" / "b" / "c" / "d" / "five" / "config.json")
+    _touch(m / "ollama" / "blob" / "x.gguf")
+    _touch(m / ".cache" / "snapshot" / "config.json")
+    _touch(c / "ollama" / "config.json")        # the caches are those under models/ only
+    (m / "again").symlink_to(c / "ollama", target_is_directory=True)
+
+    assert sorted(_found(models_api)) == ["a-b-c-four", "ollama"]
+
+
+def _vllm_local(api):
+    r = api.client.get("/api/models/vllm/local")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_a_host_without_a_model_directory_lists_nothing(models_api):
+    body = _vllm_local(models_api)
+    assert body["models"] == [] and set(body["slots"].values()) == {None}
+
+
+def test_the_vllm_list_holds_model_folders_only(models_api, symlinks):
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    _touch(vllm / "qwen" / "model.safetensors")
+    _touch(vllm / ".hidden" / "config.json")
+    _touch(vllm / ".hidden" / "model.safetensors")
+    _touch(vllm / "notes.txt")
+    (vllm / "current").symlink_to("qwen", target_is_directory=True)
+    (vllm / "large").symlink_to("removed", target_is_directory=True)
+
+    body = _vllm_local(models_api)
+
+    assert [(m["name"], m["registered_from"]) for m in body["models"]] == [("qwen", None)]
+    assert body["slots"] == {"pair-a": "qwen", "pair-b": None, "4gpu": None}
+
+
+@pytest.mark.parametrize("make", [
+    lambda marker: marker.write_bytes(b"\xff\xfe"),
+    lambda marker: marker.mkdir(),
+], ids=["not text", "not readable"])
+def test_a_marker_that_cannot_be_read_does_not_break_the_list(models_api, make):
+    half = models_api.models.VLLM_MODEL_DIR / "half"
+    half.mkdir(parents=True)
+    make(half / models_api.models.DOWNLOADING_MARKER)
+
+    [download] = _vllm_local(models_api)["incomplete_downloads"]
+
+    assert (download["name"], download["repo_id"]) == ("half", None)
+
+
+@pytest.mark.parametrize("slot, model, status", [
+    ("no-such-slot", "qwen", 400),
+    ("pair-a", "not-there", 404),
+    ("pair-a", "current", 404),             # a slot link is not a model to load
+], ids=["unknown slot", "unknown model", "a slot name"])
+def test_a_refused_activation_leaves_the_slot_as_it_was(models_api, symlinks, slot, model, status):
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    assert _activate(models_api, "qwen").status_code == 200
+
+    assert _activate(models_api, model, slot).status_code == status
+
+    assert os.readlink(vllm / "current") == "qwen"
+
+
+def test_activation_gets_past_what_an_interrupted_one_left(models_api, symlinks):
+    vllm = models_api.models.VLLM_MODEL_DIR
+    _touch(vllm / "qwen" / "config.json")
+    (vllm / ".current.tmp").symlink_to("removed-long-ago")
+
+    r = _activate(models_api, "qwen")
+
+    assert r.status_code == 200, r.text
+    assert os.readlink(vllm / "current") == "qwen"
+
+
+def test_an_endpoint_that_answers_with_an_error_is_not_an_empty_one(models_api, monkeypatch):
+    real = httpx.AsyncClient
+    monkeypatch.setattr(models_api.models.httpx, "AsyncClient", lambda **kw: real(
+        transport=httpx.MockTransport(lambda req: httpx.Response(500, json={"data": []})), **kw))
+
+    r = models_api.client.get("/api/models/vllm/models", params={"endpoint": "vllm-4gpu"})
+
+    assert r.status_code == 503, r.text

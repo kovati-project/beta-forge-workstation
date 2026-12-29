@@ -1,0 +1,11 @@
+.manual-dismiss {
+  min-height: 24px;
+  margin-top: 4px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--cyan);
+  cursor: pointer;
+  text-decoration: underline;
+  font-size: var(--fs-xs);
+}

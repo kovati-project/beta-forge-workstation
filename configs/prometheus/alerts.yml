@@ -95,22 +95,27 @@ groups:
 
       # GPU XID error (the driver reported a fault: Xid 79 "fallen off the bus",
       # 48 double-bit ECC, 74 NVLink, 31/43 application fault, ...).
-      # DCGM_FI_DEV_XID_ERRORS is in the default counters CSV and holds the code
-      # of the LAST XID error (0 = none). It does not clear on its own, so
-      # alerting on `> 0` would stay on until the GPU is reset; instead fire when
-      # the value changes in the last 15 minutes, i.e. a new XID of a different
-      # code. An identical repeat code is not seen by this rule. The exact code
-      # is in the description; look up the meaning in NVIDIA's XID catalog and
-      # `dmesg | grep -i xid` on the host.
+      # DCGM_FI_DEV_XID_ERRORS is in the default counters CSV. Its value is the
+      # code of the LAST XID error (0 = none), and dcgm-exporter repeats the code
+      # in the err_code label, so each new code is a new series: changes() on the
+      # raw metric never sees one (hence `max by`). The exporter keeps the last
+      # code until dcgm-exporter restarts, so alerting on `> 0` would stay on long
+      # after the error; instead fire when a GPU's code changed in the last 15
+      # minutes and is not 0. An identical repeat code is not seen by this rule.
+      # Look the code up in NVIDIA's XID catalog and `dmesg | grep -i xid` on the
+      # host.
       - alert: GPUXidError
-        expr: changes(DCGM_FI_DEV_XID_ERRORS[15m]) > 0
+        expr: |
+          DCGM_FI_DEV_XID_ERRORS > 0
+          and on (instance, gpu)
+          changes(max by (instance, gpu) (DCGM_FI_DEV_XID_ERRORS)[15m:]) > 0
         for: 0m
         labels:
           severity: warning
           component: gpu
         annotations:
-          summary: "GPU {{ $labels.gpu }} reported an XID error"
-          description: "GPU {{ $labels.gpu }} reported a new XID error in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
+          summary: "GPU {{ $labels.gpu }} reported XID error {{ $labels.err_code }}"
+          description: "GPU {{ $labels.gpu }} reported a new XID error, code {{ $labels.err_code }}, in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuxiderror"
 
       # GPU ECC Double-Bit Errors (hardware fault)
@@ -235,9 +240,11 @@ groups:
       # (and the prometheus-data volume) was never checked. This is also the
       # alert for Prometheus's own storage: it keeps 90 days with no size limit,
       # so there is no limit to measure its use against.
+      # avail, not free, as on the Monitor storage chart: the blocks reserved for
+      # root count as used.
       - alert: FilesystemCritical
         expr: |
-          ((node_filesystem_size_bytes{fstype=~"ext4|xfs"} - node_filesystem_free_bytes)
+          ((node_filesystem_size_bytes{fstype=~"ext4|xfs"} - node_filesystem_avail_bytes)
            / node_filesystem_size_bytes) > 0.9
         for: 2m
         labels:
@@ -310,7 +317,7 @@ groups:
       # service=<container name>, so the two join on `service`. A gated target
       # that is configured always has an `up` series (0 on any scrape failure,
       # DNS errors included), so "absent" cannot happen for it; expected
-      # services with no scrape job at all (ollama, comfyui, kohya, ...) are
+      # services with no scrape job at all (comfyui, kohya, whisper, ...) are
       # deliberately not matched, since there is nothing to scrape.
       # `for: 10m` covers vLLM loading weights after a switch: its /metrics is
       # not served until the engine is up, which takes minutes for large models.
@@ -448,6 +455,89 @@ groups:
           description: "{{ $labels.service }} has been degraded for 5 minutes (no answer, failed or wrong model, no audio, or GPU memory held with no model). See its status on the Dashboard and docker logs {{ $labels.service }}."
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#loadoutservicedegraded"
 
+  # Containers that keep restarting or run out of memory. No scraped exporter counts
+  # restarts, so loadout-manager exports Docker's RestartCount of every container and
+  # counts its oom events (api/container_watch.py). OOM kills also come from cAdvisor
+  # and, for every one on the host, from node-exporter.
+  - name: container_alerts
+    interval: 30s
+    rules:
+      # 3 or more restarts in an hour (> 2.5: increase() extrapolates, so it is
+      # not a whole number), which also catches a slow loop such as a model load
+      # that dies every 15 minutes. The second clause ends the alert 20 minutes
+      # after the last restart instead of an hour after. The count is the
+      # debounce, so there is no `for:`.
+      - alert: ContainerRestartLoop
+        expr: |
+          max by (name) (
+            increase(loadout_container_restarts_total[1h]) > 2.5
+              and increase(loadout_container_restarts_total[20m]) > 0
+          )
+        for: 0m
+        labels:
+          severity: warning
+          component: containers
+        annotations:
+          summary: "Container {{ $labels.name }} keeps restarting"
+          description: "Docker restarted {{ $labels.name }} {{ $value | printf \"%.0f\" }} times in the last hour, the last time less than 20 minutes ago"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerrestartloop"
+
+      # Docker's oom events, counted by loadout-manager, outlive the restart that
+      # clears State.OOMKilled. The second clause is for a series that is new and
+      # already above 0 (a container killed before its first scrape): increase()
+      # sees no step there. It looks back a day, so that a gap in the data is not
+      # taken for a new series. cAdvisor's counter is lost with the cgroup of a
+      # container that died; it may see a kill in one that lives on. `max by
+      # (name)` makes one alert when both see it.
+      - alert: ContainerOOMKilled
+        expr: |
+          max by (name) (
+            (increase(loadout_container_oom_events_total[15m]) > 0)
+            or
+            (loadout_container_oom_events_total > 0
+              unless count_over_time(loadout_container_oom_events_total[1d] offset 15m))
+            or
+            (increase(container_oom_events_total{name!=""}[15m]) > 0)
+          )
+        for: 0m
+        labels:
+          severity: warning
+          component: containers
+        annotations:
+          summary: "Container {{ $labels.name }} ran out of memory"
+          description: "The kernel killed a process of {{ $labels.name }} for lack of memory in the last 15 minutes"
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
+
+      # The kernel's own count, containers included: the one that cannot miss a
+      # kill, but it does not say what was killed.
+      - alert: HostOOMKill
+        expr: increase(node_vmstat_oom_kill[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          component: system
+        annotations:
+          summary: "The kernel OOM-killed a process"
+          description: "OOM kills on the host in the last 15 minutes: {{ $value | printf \"%.0f\" }} (containers included). `journalctl -k` names the processes."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#hostoomkill"
+
+      # As BackupNoData: Docker not read, its events not followed, or a scraped
+      # loadout-manager without the series (an older build still running), must
+      # not read as "nothing restarts and nothing is killed".
+      - alert: ContainerStateNoData
+        expr: |
+          loadout_container_state_available == 0
+            or loadout_container_oom_events_available == 0
+            or (up{job="loadout-manager"} == 1 unless on(job, instance) loadout_container_state_available)
+        for: 15m
+        labels:
+          severity: warning
+          component: containers
+        annotations:
+          summary: "No container restart or OOM data"
+          description: "loadout-manager cannot read the containers or follow their events from Docker, or reports no container metrics at all, so restart loops or out-of-memory containers go unreported. Check its log, or restart loadout-manager if it is an older build."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerstatenodata"
+
   # The nightly backup (#578). loadout-manager reads the manifests of the runs under
   # /data/backups (api/backup.py health()) and exports the verdict on /metrics. A run
   # in progress does not change it. While loadout-manager is down there are no series:
@@ -497,6 +587,30 @@ groups:
           summary: "No backup data to read"
           description: "loadout-manager found no finished backup run under /data/backups, or reports no backup metrics at all, so nothing shows that the data is backed up. Install the timer (scripts/install-backup-timer.sh), check the loadout-manager log, or recreate loadout-manager if it is an older build."
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#backupnodata"
+
+  # Scheduled loadout switches (POST /schedule). loadout-manager counts every
+  # scheduled run when it ends, by result (success or failure: refused, not started,
+  # the switch failed, or a restart interrupted it); GET /schedule keeps the reason.
+  # A failure is one event, not a state: the 12h window keeps the alert up for 12
+  # hours after the last failure, so a failure in the night still shows in the
+  # morning, even if a later scheduled switch succeeded. Both series exist from the
+  # start, and a restart is a counter reset, which increase() handles; a run a
+  # restart interrupted (clean stop or hard kill) is counted by the next start,
+  # after its /metrics has been scraped (main.py). A
+  # failure in the first seconds after a start, before the first scrape, can be
+  # missed.
+  - name: schedule_alerts
+    interval: 30s
+    rules:
+      - alert: ScheduledSwitchFailed
+        expr: increase(loadout_scheduled_switches_total{result="failure"}[12h]) > 0
+        labels:
+          severity: warning
+          component: schedule
+        annotations:
+          summary: "A scheduled loadout switch failed"
+          description: "A scheduled loadout switch failed, was refused or was interrupted in the last 12 hours, so the loadout it should have started may not be running. The alert stays up for 12 hours after the last failure, even if a later switch succeeded. GET /schedule on loadout-manager says which entry and why."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#scheduledswitchfailed"
 
   # Alertmanager itself (job alertmanager). These alerts go out through
   # Alertmanager too, so while every channel fails they show only in Prometheus

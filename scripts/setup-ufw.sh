@@ -79,22 +79,24 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 read -r -d '' PORT_TABLE <<'EOF' || true
 # --- web UIs operators open in a browser -------------------------------------
-# Langfuse (3002) and n8n (5678) are loopback only since #474, so their lines are
-# commented out: the LAN reaches them through Caddy (port 443).
+# Langfuse (3002) and n8n (5678) are loopback only since #474, Grafana, Label Studio,
+# JupyterLab and the MinIO console since #68, so their lines are commented out: the LAN
+# reaches them through Caddy (port 443).
 ui      3000   tcp  mgmt  Open WebUI
-ui      3001   tcp  mgmt  Grafana
+# ui      3001   tcp  mgmt  Grafana
 # ui      3002   tcp  mgmt  Langfuse
 # ui      3003   tcp  mgmt  OpenHands
+# ui      3004   tcp  mgmt  OpenHands overseer API (bearer token)
 # ui      3010   tcp  mgmt  Dify Web
 # ui      5678   tcp  mgmt  n8n
 # ui      7860   tcp  mgmt  Kohya_ss
-ui      8081   tcp  mgmt  Label Studio
+# ui      8081   tcp  mgmt  Label Studio
 # ui      8188   tcp  mgmt  ComfyUI
 # ui      8501   tcp  mgmt  Unsloth Studio
 # ui      8889   tcp  mgmt  Unsloth JupyterLab
 ui      8800   tcp  mgmt  Loadout Manager
-ui      8888   tcp  mgmt  JupyterLab
-ui      9001   tcp  mgmt  MinIO Console
+# ui      8888   tcp  mgmt  JupyterLab
+# ui      9001   tcp  mgmt  MinIO Console
 # ui      9090   tcp  mgmt  InvokeAI
 
 # --- reverse proxy / identity ------------------------------------------------
@@ -129,7 +131,8 @@ data    9000   tcp  mgmt  MinIO S3 API
 # reached through Caddy (https://<name>.ai.local) or from the host itself.
 # The "# ui/api/data/mon" lines above with those names are kept only as a record.
 # Dify API (5001) too since #329, and Dify Web (3010) since #369: reached through
-# Caddy at https://dify.ai.local.
+# Caddy at https://dify.ai.local. The OpenHands overseer API (3004) since #291:
+# reached through Caddy at https://overseer.ai.local.
 # vLLM (8000-8005, 8014, 8015) and Whisper (9099) too since #213: LAN clients use
 # https://ai.local/v1 (Caddy -> loadout-manager's LLM endpoint, an API key or Authentik).
 # agent   5001   tcp  mgmt  Dify API

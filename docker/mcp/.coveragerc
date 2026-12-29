@@ -2,9 +2,10 @@
 # .github/workflows/mcp-code-exec.yml. From the repository root, with
 # requirements-ci.txt installed (the workflow lists the test paths):
 #   python -m pytest --cov --cov-config=docker/mcp/.coveragerc <test paths>
-# Not counted: the tests against the built containers and the browser server's
-# JavaScript. The unit tests of sandbox.py fake seccomp, so their coverage of it
-# says nothing about what the kernel refuses; the container tests do that.
+# Not counted: the tests against the built containers, and the JavaScript of the
+# browser server and the gateway (coverage.py measures Python). The unit tests of
+# sandbox.py fake seccomp, so their coverage of it says nothing about what the
+# kernel refuses; the container tests do that.
 [run]
 branch = True
 source = docker/mcp

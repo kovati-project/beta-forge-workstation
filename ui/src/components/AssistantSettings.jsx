@@ -28,8 +28,9 @@ function initialFields(cfg, provider) {
 }
 
 // One config's form. `cfg` is a saved config's public form (never a key), or null
-// for a new one. Remounted (key) when another config is picked.
-function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
+// for a new one. Remounted (key) when another config is picked. `opening` is the
+// note it starts with: what the form before it, for a new config, had done.
+function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, opening }) {
   const isNew = !cfg;
   const [name, setName] = useState('');
   const [provider, setProvider] = useState(cfg?.provider ?? 'openai');
@@ -37,12 +38,13 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
   const [apiKey, setApiKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [servers, setServers] = useState(null);
-  const [note, setNote] = useState(null);  // { text, failed }
-  const [busy, setBusy] = useState(null);  // 'test', 'save' or 'delete'
+  const [note, setNote] = useState(opening ? { text: opening } : null);  // { text, failed }
+  const [busy, setBusy] = useState(null);  // 'test', 'save', 'delete' or 'forget'
   // The guard (#286): two clicks in one tick both see busy === null.
   const busyRef = useRef(false);
   const { confirm, notifyIfGone } = useDialogs();
   const hosted = isHosted(provider, f.baseUrl);
+  const usesKey = provider !== 'bedrock' || f.auth === 'api_key';
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e.target.value }));
 
   useEffect(() => {
@@ -68,7 +70,6 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
       body.base_url = f.baseUrl;
     }
     if (provider !== 'bedrock' && !hosted) body.runs_on = f.runsOn;
-    const usesKey = provider !== 'bedrock' || f.auth === 'api_key';
     if (usesKey && apiKey) body.api_key = apiKey;
     else if (usesKey && clearKey) body.api_key = '';
     return body;
@@ -94,7 +95,7 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     try {
       const state = await (isNew ? createAssistantConfig({ name: saved, ...payload() })
         : updateAssistantConfig(saved, payload()));
-      onState(state, saved, document.activeElement === currentTarget);
+      (isNew ? onCreated : onState)(state, saved, document.activeElement === currentTarget);
     } catch (e) {
       notifyIfGone(errorNotice(`saving assistant config "${saved}"`, e), { kind: 'error' });
       throw e;
@@ -104,11 +105,29 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
     setNote({ text: 'Saved' });
   });
 
+  // A stored key that the server cannot send. Only the key goes: nothing else is
+  // sent, so the saved settings and unsaved edits in the form both stay.
+  const removeKey = ({ currentTarget }) => run('forget', async () => {
+    setNote(null);
+    let state;
+    try {
+      state = await updateAssistantConfig(cfg.name, { api_key: '' });
+    } catch (e) {
+      notifyIfGone(errorNotice(`removing the stored key of assistant config "${cfg.name}"`, e), { kind: 'error' });
+      throw e;
+    }
+    setNote({ text: 'Stored key removed' });
+    // The button goes with the warning. The next step is a new key, or, for AWS
+    // credentials, none.
+    onState(state, cfg.name, document.activeElement === currentTarget,
+            usesKey ? 'input[type="password"]' : '[aria-label="Authentication"]');
+  });
+
   const remove = async ({ currentTarget }) => {
     if (busyRef.current) return;
     if (!(await confirm({
       title: `Delete assistant config "${cfg.name}"?`,
-      message: `Its saved provider, model and connection settings${cfg.api_key_set ? ', and its stored API key,' : ''} are removed. This cannot be undone.`,
+      message: `Its saved provider, model and connection settings${cfg.api_key_set || cfg.api_key_unusable ? ', and its stored API key,' : ''} are removed. This cannot be undone.`,
       confirmLabel: 'Delete',
       danger: true,
     }))) return;
@@ -182,18 +201,27 @@ function ConfigForm({ cfg, services, onState, onDeleted, canDelete }) {
                  : provider === 'bedrock' ? 'e.g. us.anthropic.<model>-v1:0 (required, no default)' : ''} />
       </label>
 
-      {(provider !== 'bedrock' || f.auth === 'api_key') && (
+      {usesKey && (
         <label>
           {keyLabel} {keySet ? '(set \u2014 leave empty to keep)' : provider === 'openai' ? '(optional)' : ''}
           <input type="password" aria-label={keyLabel} autoComplete="off" value={apiKey}
                  onChange={(e) => setApiKey(e.target.value)} />
         </label>
       )}
-      {keySet && (provider !== 'bedrock' || f.auth === 'api_key') && (
+      {keySet && usesKey && (
         <label className="la-check">
           <input type="checkbox" checked={clearKey} onChange={(e) => setClearKey(e.target.checked)} />
           Clear the stored key
         </label>
+      )}
+      {cfg?.api_key_unusable && (
+        <div className="la-bad-key">
+          <div className="la-muted la-action-warn">
+            The stored API key cannot be used and is not sent: it holds a character that an HTTP request cannot carry.{' '}
+            {usesKey ? 'Enter a new key and save, or remove the stored one.' : 'You can remove it.'}
+          </div>
+          <Btn variant="gray" size="sm" onClick={removeKey} busy={busy === 'forget'} disabled={busy !== null}>Remove stored key</Btn>
+        </div>
       )}
       {endpointChanged && keySet && !apiKey && (
         <div className="la-muted la-warn">
@@ -234,16 +262,19 @@ export function AssistantSettings({ config, onState }) {
   const selected = picked === NEW || config.configs.some((c) => c.name === picked) ? picked : config.name;
   const cfg = selected === NEW ? null : config.configs.find((c) => c.name === selected);
   const root = useRef(null);
-  // Create and Delete rebuild the form, and the pressed button goes with it. Had it
-  // still the focus, `next` gets it: otherwise it falls to the top of the page.
-  const show = (state, name, hadFocus, next) => {
-    flushSync(() => { onState(state); setPicked(name); });
+  const [created, setCreated] = useState(null);  // the config Create has just made
+  // Create and Delete rebuild the form, and the pressed button goes with it (as
+  // Remove stored key does with its warning). Had it still the focus, `next` gets
+  // it: otherwise it falls to the top of the page.
+  const show = (state, name, hadFocus, next, isNew = false) => {
+    flushSync(() => { onState(state); setPicked(name); setCreated(isNew ? name : null); });
     if (hadFocus) root.current?.querySelector(next)?.focus();
   };
   return (
     <div className="la-settings" ref={root}>
       <label>Saved config
-        <select aria-label="Edit config" value={selected} onChange={(e) => setPicked(e.target.value)}>
+        <select aria-label="Edit config" value={selected}
+                onChange={(e) => { setCreated(null); setPicked(e.target.value); }}>
           {config.configs.map((c) => (
             <option key={c.name} value={c.name}>{c.name}{c.active ? ' (active)' : ''}</option>
           ))}
@@ -252,7 +283,9 @@ export function AssistantSettings({ config, onState }) {
       </label>
       <ConfigForm key={selected} cfg={cfg} services={config.managed_services}
                   canDelete={cfg ? !cfg.active : false}
-                  onState={(state, name, hadFocus) => show(state, name, hadFocus, '[data-save]')}
+                  opening={selected === created ? 'Saved' : null}
+                  onState={(state, name, hadFocus, next = '[data-save]') => show(state, name, hadFocus, next)}
+                  onCreated={(state, name, hadFocus) => show(state, name, hadFocus, '[data-save]', true)}
                   onDeleted={(state, hadFocus) => show(state, state.name, hadFocus, '[aria-label="Edit config"]')} />
     </div>
   );

@@ -25,7 +25,7 @@ Self-hosted AI stack running on a Threadripper Pro 5955WX / 512GB RAM / 4× RTX 
 | Voice | Whisper STT (9099, only in loadouts that include it), Piper TTS (5000) |
 | Code | OpenHands (`https://openhands.ai.local`; port 3003 is loopback only), Continue.dev |
 
-Host ports on all interfaces: 80, 443, 3000, 3001, 8081, 8800, 8888, 9000, 9001, 9080, 9443.
+Host ports on all interfaces: 80, 443, 3000, 8800, 9000, 9080, 9443.
 (80/443 are Caddy, 9443 is Authentik's HTTPS port.) Every other port above is published on `127.0.0.1` only (#213); from another machine use the
 Caddy names (`ai.local/...`, `*.ai.local`) or an SSH tunnel. A host can leave out the optional
 services `langfuse`, `label-studio`, `mcp-filesystem`, `mcp-fetch`, `mcp-browser` and `openhands`
@@ -182,7 +182,7 @@ Other stacks: `docker compose -f docker/compose.<stack>.yml up -d <service>`.
 
 Models are Hugging Face checkpoints under `/data/models/vllm/`; a vLLM service
 serves whichever one its slot symlink (`current`, `current-b`, `large`) points at.
-The loadout manager's Models page does the same as:
+The loadout manager's Resources page (Models tab) does the same as:
 
 ```bash
 bash scripts/update-system.sh model-add <org>/<repo> <name>
@@ -238,7 +238,7 @@ Limits:
 To act on a finding:
 
 1. Note the package, the advisory ID and the fixed version from the summary.
-2. Python: the lock scripts (`loadout-manager/lock.sh`, `docker/mcp/lock.sh`, `.github/requirements/lock.sh`) ignore releases newer than their `EXCLUDE_NEWER` date, so move that date past the fixed release, raise the version in the `.in` file if it is pinned there, run the script and commit the result. Never edit a lock by hand. `loadout-manager/requirements-uv.txt` is regenerated as its header describes.
+2. Python: the lock scripts (`loadout-manager/lock.sh`, `overseer/lock.sh`, `docker/mcp/lock.sh`, `.github/requirements/lock.sh`) ignore releases newer than their `EXCLUDE_NEWER` date, so move that date past the fixed release, raise the version in the `.in` file if it is pinned there, run the script and commit the result. Never edit a lock by hand. `loadout-manager/requirements-uv.txt` is regenerated as its header describes.
 3. npm: in `ui/`, run `npm update <package>` (or `npm audit fix`) and commit `package-lock.json`.
 4. No fixed version, or the flaw cannot be reached from this code: record that in an issue. The weekly run stays red until it is fixed.
 
@@ -332,6 +332,15 @@ Its certificates and local CA are in `/data/caddy`, archived as `caddy`. Jupyter
 `bash scripts/backup.sh datasets` archives it alone whatever the setting. `volumes`, `configs` and
 `models` never include it.
 
+Every run is also copied to the MinIO bucket `local/backups`. If the `mc` alias in the container is
+gone (recreating MinIO drops it), the backup saves it again from the container's own keys. Where the
+`minio` container exists, running or not, a copy that cannot be made marks the run FAILED
+(`minio-sync`); a host that never created it lists the copy as `SKIPPED`. While files are being
+copied the run reads as incomplete, so one that is killed outright then is never a success.
+A failed MinIO copy does not stop the pruning of old local runs, as the local run is complete;
+the MinIO copies are pruned only after a complete copy. If it says the bucket `backups` is
+missing, run `bash scripts/setup-minio-buckets.sh`.
+
 In an `all` run the datasets come last, after the other archives, `MANIFEST.txt`, the MinIO sync and
 the pruning of old runs, so an archive that takes hours or fills the disk costs none of those.
 Until the archive is made and verified, `MANIFEST.txt` lists the datasets as not finished and the
@@ -340,7 +349,7 @@ power loss or `SIGKILL`); then it is written again and copied to MinIO with `dat
 
 A datasets step that fails (including the timer's 6 h timeout, or a setting that is neither `true`
 nor `false`) marks the run FAILED and leaves no partial `datasets.tar.gz`, but old runs are still
-pruned: only a failure in the rest of the backup stops that. So if the datasets keep failing, after
+pruned: only a failure to back up one of the other sources stops that. So if the datasets keep failing, after
 30 days no copy of them is left. A run that is killed outright can leave `datasets.tar.gz.partial`
 in its directory, which is not a usable archive. In mode `datasets`, where they are the whole run,
 a failure prunes nothing.
@@ -360,11 +369,16 @@ inside mode 600 (whatever the umask or the mode of `/data/backups`); `docker-env
 uploaded to MinIO, the other archives are. Keep `/data/backups` on a disk only the owner can
 read, encrypt any copy that leaves the host, and do not put a run in a shared location, a
 ticket or a chat. Restore `docker-env` to `docker/.env` with mode 600. MinIO copies under
-`local/backups/` are pruned with the same 30-day retention as local runs.
+`local/backups/` are pruned with the same 30-day retention as local runs, by a run whose own copy
+is complete.
 
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
 manual: follow the steps in the run's `MANIFEST.txt`, stopping the affected services first.
+
+A run kept only on this machine is lost with it: the MinIO copy is on the same machine. Copy runs
+off the host yourself. If the machine is gone, follow
+[Restore onto a new machine](docs/runbooks/restore-new-machine.md).
 
 Delete (Settings → Backups) removes the local run, not its MinIO copy. It is refused, with the
 reason, while the run may still be in use, also when the nightly timer started it: as long as
@@ -383,7 +397,7 @@ These cannot be automated — visit after `deploy-all.sh` finishes:
 | Authentik | `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` | Create admin account |
 | n8n | `https://ai.local/n8n/` | Complete owner setup at once (needs the hosts entry below) |
 | Langfuse | `https://langfuse.ai.local` | Create the first account: sign-up is off by default, [open it first](docs/runbooks/caddy-subpaths.md#langfuse-accounts) (needs the hosts entry below) |
-| Grafana | `https://ai.local/grafana/` (port 3001 redirects there; needs the hosts entry below) | The GPU (12239), Node Exporter Full (1860) and [vLLM](docs/runbooks/metrics.md#vllm-dashboard) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
+| Grafana | `https://ai.local/grafana/` (port 3001 is loopback only; needs the hosts entry below) | The GPU (12239), Node Exporter Full (1860) and [vLLM](docs/runbooks/metrics.md#vllm-dashboard) dashboards are provisioned in the Kovati folder; import 893 (Docker container stats) if you want it |
 | Authentik | `https://auth.ai.local/if/admin/` | Set the embedded outpost's `authentik_host` to `https://auth.ai.local/` so the SSO login stays on HTTPS ([runbook](docs/runbooks/authentik-https.md)) |
 
 Clients reach the proxied services through Caddy by name. Add the names to the
@@ -391,10 +405,11 @@ client's hosts file (`/etc/hosts`, or `C:\Windows\System32\drivers\etc\hosts`).
 `webui.ai.local` (Open WebUI), `dify.ai.local` (Dify), `openhands.ai.local` (OpenHands)
 `langfuse.ai.local` (Langfuse), and `comfyui.ai.local`, `invokeai.ai.local`, `kohya.ai.local`
 and `unsloth.ai.local` (their host ports are loopback only, #213) cannot live under a path prefix and need the Authentik
-step in [docs/runbooks/caddy-subpaths.md](docs/runbooks/caddy-subpaths.md):
+step in [docs/runbooks/caddy-subpaths.md](docs/runbooks/caddy-subpaths.md). `overseer.ai.local` is the OpenHands
+overseer API (loopback-only port 3004, #291; [runbook](docs/runbooks/openhands-overseer.md)):
 
 ```text
-<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local
+<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local overseer.ai.local
 ```
 
 ---

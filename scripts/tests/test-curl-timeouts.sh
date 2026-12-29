@@ -353,8 +353,8 @@ run . validate-phase09.sh
 expect "phase 09" fail '✗ MinIO API not responding' '✗ Qdrant REST API not responding' \
     '⊘ Langfuse not responding' 'Phase 09 has '
 run . validate-phase10.sh PHASE10_TIMEOUT=1
-expect "phase 10" fail '✗ Prometheus not responding' '✗ Node Exporter not responding' \
-    '✗ Prometheus targets could not be read' '⊘ No alert rules loaded' 'Phase 10 has '
+expect "phase 10" fail '✗ Prometheus not responding' '✗ Alertmanager not responding' \
+    '✗ Node Exporter not responding' '✗ Prometheus targets could not be read' '⊘ No alert rules loaded' 'Phase 10 has '
 run . validate-phase11.sh STUB_PS="openhands"
 expect "phase 11" fail '✗ vllm-4gpu not serving' '✗ vllm-embed not serving' '✗ OpenHands not responding' \
     '⊘ FIM completion test failed' '⊘ Could not query vLLM models on :8003' 'Phase 11 has '
@@ -392,7 +392,7 @@ run ':(9000|9001|6333|3002)' deploy-phase09.sh PHASE09_TIMEOUT=1
 expect "phase 09: stores hung" fail '✗ MinIO not responding' '✗ Qdrant not responding' 'Some services failed to start'
 run . deploy-phase10.sh PHASE10_TIMEOUT=1
 expect "phase 10" fail 'WARNING: Loadout Manager not answering' '✗ Prometheus not responding' \
-    '✗ Node Exporter not responding' '✗ Grafana not healthy'
+    '✗ Alertmanager not healthy' '✗ Node Exporter not responding' '✗ Grafana not healthy'
 run . deploy-phase11.sh
 expect "phase 11: everything hung" 0 'WARNING: Loadout Manager not running' 'WARNING: vllm-4gpu is not serving' \
     'WARNING: OpenHands still initializing' "could not read OpenHands' saved settings" 'Setup Complete'
@@ -400,6 +400,25 @@ run '/api/settings$' deploy-phase11.sh
 expect "phase 11: only its settings hang" 0 '✓ OpenHands responding' "could not read OpenHands' saved settings"
 run . deploy-phase12.sh PHASE12_TIMEOUT=1
 expect "phase 12" fail 'WARNING: vllm-4gpu not answering' '⊘ Whisper STT not answering' 'Phase 12 FAILED'
+
+# what a phase left for the user is noted for deploy-all.sh. init-secrets.sh fails
+# for everything but the MCP token; nothing hangs in the phase 05 run.
+noted() { # noted <file> <text>...
+    local file=$1 n
+    shift
+    for n in "$@"; do
+        if grep -qF -- "$n" "$file"; then pass "  noted: $n"; else fail "  not noted: $n"; fi
+    done
+}
+cp "$REPO/scripts/init-secrets.sh" "$WORK/init-secrets.kept"
+printf '#!/usr/bin/env bash\n[ "$1" = --ensure-mcp-token ]\n' > "$REPO/scripts/init-secrets.sh"
+echo 'secret_key: "change-this-to-a-random-32-char-string"' > "$REPO/configs/searxng/settings.yml"
+run nothing-hangs deploy-phase05.sh DEPLOY_WARNINGS_FILE="$WORK/warnings05"
+expect "phase 05: warnings, deploy succeeds" 0 'Deploy complete'
+noted "$WORK/warnings05" 'could not re-render' 'secret_key is still a placeholder' 'WEBUI_ADMIN_PASSWORD is not set'
+run . deploy-phase10.sh PHASE10_TIMEOUT=1 DEPLOY_WARNINGS_FILE="$WORK/warnings10"
+noted "$WORK/warnings10" 'Loadout Manager not answering' 'ALERTMANAGER_WEBHOOK_TOKEN not set' 'DCGM Exporter not responding'
+cp "$WORK/init-secrets.kept" "$REPO/scripts/init-secrets.sh"
 
 echo "start-all.sh and the security audit"
 run ':8800/' start-all.sh

@@ -5,8 +5,9 @@ name silently trains with something else. The key lists below were checked in th
 of the pinned versions; when a pin moves, check them again and update PINS.
 """
 import re
+import shlex
 import tomllib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import yaml
@@ -97,15 +98,39 @@ def test_packed_samples_do_not_attend_to_each_other(path):
 def test_axolotl_paths_are_mounted(path):
     config = _axolotl(path)
     paths = [config["base_model"], config["output_dir"], *(d["path"] for d in config["datasets"])]
-    if path.name != "smoke_test.yml":
-        paths.append(config["dataset_prepared_path"])
     assert all(_mounted("axolotl", p) for p in paths), paths
 
 
-def test_smoke_test_leaves_no_prepared_data():
-    # axolotl d356740f names prepared data after the settings and the dataset path, not the
-    # content: kept on a mount, a later run would train on the smoke test's made-up examples.
+def test_a_training_start_reads_no_kept_prepared_data():
+    # axolotl d356740f names prepared data after settings and each dataset's `path`, not its
+    # files or content, and loads it only when dataset_prepared_path is set
+    # (utils/data/sft.py). The empty one on the command line overrides what a config says,
+    # also in a copy someone made of an older config.
+    command = shlex.split(SERVICES["axolotl"]["command"])
+    assert command[command.index("-m") + 1] == "axolotl.cli.train"
+    assert command[-1] == "--dataset_prepared_path="
+
+
+@pytest.mark.parametrize("path", AXOLOTL, ids=lambda p: p.name)
+def test_axolotl_datasets_are_files_under_the_dataset_mount(path):
+    # axolotl d356740f hands data_files to `datasets` as written, which looks a relative
+    # one up in the working directory, not in `path` (utils/data/sft.py).
+    mount = next(v.split(":")[1] for v in SERVICES["axolotl"]["volumes"]
+                 if v.startswith("/data/datasets/text:"))
+    for dataset in _axolotl(path)["datasets"]:
+        files = dataset.get("data_files") or []
+        locations = [dataset["path"], *([files] if isinstance(files, str) else files)]
+        assert all(p.startswith(mount + "/") for p in locations), locations
+        # A folder without data_files would be read as a saved Arrow dataset.
+        assert files or PurePosixPath(dataset["path"]).suffix == ".jsonl", dataset["path"]
+
+
+@pytest.mark.parametrize("path", AXOLOTL, ids=lambda p: p.name)
+def test_axolotl_configs_name_no_prepared_data_folder(path):
+    assert "dataset_prepared_path" not in _axolotl(path)
+
+
+def test_smoke_test_has_no_evaluation():
     config = _axolotl(next(p for p in AXOLOTL if p.name == "smoke_test.yml"))
-    assert not _mounted("axolotl", config["dataset_prepared_path"])
     # A small evaluation split makes sample_packing fail ("split is too small").
     assert config["val_set_size"] == 0

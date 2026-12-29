@@ -7,6 +7,8 @@
 #   --dry-run                needs no Docker daemon
 #   a missing phase script   the other phases run, then exit 1
 #   --validate               a missing validate script, or a failing one: exit 1
+#   phase warnings           a phase that carried on after a failed step is listed
+#                            in the summary (lib/phase-warnings.sh), still exit 0
 #
 # The argument checks run the real script in --dry-run mode with a `docker` stub
 # on PATH that fails if called. The exit status checks run a copy in a temporary
@@ -99,7 +101,7 @@ echo "deploy-all.sh exit status"
 REPO="$WORK/repo"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$WORK/data/models/vllm" "$WORK/run-bin"
 sed "s#/data/models/vllm#$WORK/data/models/vllm#g" "$ROOT/scripts/deploy-all.sh" > "$REPO/scripts/deploy-all.sh"
-cp "$ROOT"/scripts/lib/{workstation-host,env-file}.sh "$REPO/scripts/lib/"
+cp "$ROOT"/scripts/lib/{workstation-host,env-file,phase-warnings,optional-services}.sh "$REPO/scripts/lib/"
 : > "$REPO/docker/.env"
 # docker: the daemon answers, the network is there, nothing is on docker_default
 printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/run-bin/docker"
@@ -177,6 +179,85 @@ deploy --validate --from 5 --to 6
 expect_run "...and a failed validation next to it is reported too" 1 "5 6" 'Validation failed: phase 6'
 deploy --validate --dry-run --from 13
 expect_run "--validate --dry-run: names the script, or that there is none" 0 "" 'No validation script for this phase'
+
+# the addresses in the summary: only of what is meant to run
+listed() { sed -n 's/^  \([A-Za-z0-9 ]*\):  *http.*/\1/p' <<<"$OUT" | tr '\n' ',' | sed 's/,$//'; }
+expect_urls() { # expect_urls <name> <names listed>
+    if [[ "$(listed)" == "$2" ]]; then pass "$1"; else fail "$1: expected '$2', listed '$(listed)'"; fi
+}
+ALL_URLS="Open WebUI,Grafana,n8n,Authentik,Loadout Status,OpenHands"
+NO_OPENHANDS="Open WebUI,Grafana,n8n,Authentik,Loadout Status"
+fresh
+deploy
+expect_urls "nothing disabled or skipped: every address" "$ALL_URLS"
+printf 'DISABLED_SERVICES="langfuse, openhands"\n' > "$REPO/docker/.env"
+deploy
+expect_urls "openhands in DISABLED_SERVICES (docker/.env): its address is left out" "$NO_OPENHANDS"
+DISABLED_SERVICES='' deploy
+expect_urls "...an exported value wins over the file" "$ALL_URLS"
+: > "$REPO/docker/.env"
+DISABLED_SERVICES=openhands deploy --phase 3
+expect_urls "...also when it is only exported" "$NO_OPENHANDS"
+for n in 5 6 8 10 11 13; do rm "$(phase_script "$n")"; done
+deploy
+expect_urls "skipped phases: none of their addresses" ""
+fresh
+rm "$(phase_script 11)"
+deploy
+expect_urls "phase 11 skipped: no OpenHands address" "$NO_OPENHANDS"
+fresh
+
+# a phase that carried on after a failed step says so through lib/phase-warnings.sh
+fresh
+warning_phase() { # warning_phase <phase number> <exit status> <warning>...
+    local n=$1 rc=$2 w
+    shift 2
+    {
+        echo '#!/usr/bin/env bash'
+        echo "echo $n >> \"$WORK/ran\""
+        echo "echo \"\${DEPLOY_WARNINGS_FILE:-}\" > \"$WORK/warnings-path\""
+        echo "source \"$REPO/scripts/lib/phase-warnings.sh\""
+        for w in "$@"; do echo "phase_warning '$w'"; done
+        echo "exit $rc"
+    } > "$(phase_script "$n")"
+}
+lacks() { ! grep -Eq -- "$1" <<<"$OUT"; }
+check_lacks() { if lacks "$2"; then pass "$1"; else fail "$1: the output has '$2'"; fi; }
+
+warning_phase 4 0 '  ⚠ WARNING: one thing did not start' '⚠ and another'
+deploy --from 3 --to 6
+expect_run "a phase that warned: exit 0, listed" 0 "3 4 5 6" '^  Phase 4: ⚠ WARNING: one thing did not start$'
+expect_run "...every warning" 0 "3 4 5 6" '^  Phase 4: ⚠ and another$'
+expect_run "...the summary says so" 0 "3 4 5 6" 'All phases completed, some with warnings'
+check_lacks "...and does not claim success" 'All phases completed successfully'
+check_lacks "...the phases after it are not listed" '^  Phase [356]:'
+path=$(cat "$WORK/warnings-path")
+if [[ -n "$path" && ! -e "$path" ]]; then
+    pass "...the temporary file is removed"
+else
+    fail "...the temporary file is removed: '$(cat "$WORK/warnings-path")'"
+fi
+warning_phase 6 7 '⚠ said before it failed'
+deploy --from 4 --to 6 --keep-going
+expect_run "...next to a failed phase: both are reported" 1 "4 5 6" 'Failed: Phase 6'
+expect_run "...the warning too" 1 "4 5 6" '^  Phase 4: ⚠ and another$'
+expect_run "...and that of the phase that failed" 1 "4 5 6" '^  Phase 6: ⚠ said before it failed$'
+# no temporary file for the warnings: the phases run all the same, and the summary
+# does not claim there were none
+printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/run-bin/mktemp"
+chmod +x "$WORK/run-bin/mktemp"
+warning_phase 6 0
+deploy --from 4 --to 6
+expect_run "mktemp fails: the phases still run, exit 0" 0 "4 5 6" 'their warnings were not collected'
+expect_run "...the warning is still in the output" 0 "4 5 6" '^⚠ and another$'
+check_lacks "...and no success is claimed" 'All phases completed successfully'
+rm "$WORK/run-bin/mktemp"
+# run on its own, a phase script prints the warning and keeps its exit status
+if OUT=$(env -u DEPLOY_WARNINGS_FILE bash "$(phase_script 4)" 2>&1) && grep -q 'did not start' <<<"$OUT"; then
+    pass "a phase run directly prints its warning and exits 0"
+else
+    fail "a phase run directly: '$OUT'"
+fi
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

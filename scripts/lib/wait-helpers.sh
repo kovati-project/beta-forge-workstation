@@ -7,11 +7,27 @@
 # port that hangs costs `curl --max-time` per probe. Time is measured around the
 # probe only, so a test that stubs `sleep` still ends.
 
+# wait_seconds <value> <default> [what]: <value> as a decimal number of seconds, with
+# blanks around it or leading zeros. Anything else warns on stderr and gives <default>.
+# In (( )) a value like "60s" or "08" is an error that reads as "limit not reached".
+# A script checks its setting here, with its name and default, where it reads it; the
+# functions below check again (300) for a caller that did not.
+wait_seconds() {
+    if [[ "$1" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
+        echo "$(( 10#${BASH_REMATCH[1]} ))"
+    else
+        echo "WARNING: ${3:-wait limit} '$1' is not a whole number of seconds; using $2" >&2
+        echo "$2"
+    fi
+}
+
 # wait_for_url <url> <seconds> [interval]: 0 once `curl -sf <url>` succeeds,
 # 1 when it still fails after <seconds> (0: one probe). Extra curl options (e.g.
 # -k) can be given in WAIT_CURL_OPTS.
 wait_for_url() {
-    local url=$1 limit=$2 step=${3:-2} waited=0 max started
+    local url=$1 limit step waited=0 max started
+    limit=$(wait_seconds "$2" 300)
+    step=$(wait_seconds "${3:-2}" 2 "wait interval")
     while :; do
         max=5    # not past the limit, but at least 1 s for the last probe
         if (( limit > 0 && limit - waited < max )); then
@@ -30,7 +46,8 @@ wait_for_url() {
 # wait_for_containers <seconds> <name>...: 0 once every named container is
 # running, 1 when one still is not after <seconds>. Exact names only.
 wait_for_containers() {
-    local limit=$1 waited=0 c all started
+    local limit waited=0 c all started
+    limit=$(wait_seconds "$1" 300)
     shift
     while :; do
         all=1
@@ -41,6 +58,27 @@ wait_for_containers() {
         if (( all )); then return 0; fi
         waited=$(( waited + SECONDS - started ))
         if (( waited >= limit )); then return 1; fi
+        sleep 2
+        waited=$(( waited + 2 ))
+    done
+}
+
+# wait_for_healthy <seconds> <container>: 0 once Docker reports the container's
+# healthcheck as healthy. 1 at once when it is unhealthy or has no healthcheck,
+# and 1 when it is still starting (or not there yet) after <seconds>. Prints
+# the last status it saw on stdout, so a caller can say why.
+wait_for_healthy() {
+    local limit c=$2 waited=0 status started
+    limit=$(wait_seconds "$1" 300)
+    while :; do
+        started=$SECONDS
+        status=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$c" 2>/dev/null)
+        case "$status" in
+            healthy) echo "$status"; return 0 ;;
+            unhealthy|none) echo "$status"; return 1 ;;
+        esac
+        waited=$(( waited + SECONDS - started ))
+        if (( waited >= limit )); then echo "${status:-missing}"; return 1; fi
         sleep 2
         waited=$(( waited + 2 ))
     done

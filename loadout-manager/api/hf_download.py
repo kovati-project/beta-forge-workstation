@@ -8,9 +8,13 @@ be stopped from another thread, so the files are fetched here instead:
 * Each file is streamed from ``<endpoint>/<repo>/resolve/<revision>/<path>``
   into ``<path>.incomplete`` and renamed to ``<path>`` only after its size (and
   sha256, for LFS files) matched. A file under its real name is always whole.
-* An ``.incomplete`` file left by a failed run is resumed with a Range request.
+* An ``.incomplete`` file left by a failed or cancelled run is resumed with a
+  Range request.
 * Between chunks the cancel event is checked; a cancelled run raises
-  :class:`Cancelled` and the caller removes what it wrote.
+  :class:`Cancelled` and leaves its files, as a failed one does.
+* Each file this code gives its real name is written down in RECORD_NAME, so
+  that :func:`tidy` can remove one an earlier run fetched and the repo has
+  dropped since, when a later run completes.
 
 Error messages raised here name repo paths and HTTP statuses only, never a
 path on the host.
@@ -23,13 +27,14 @@ replaced before they reach the caller, which logs the traceback.
 import errno
 import fnmatch
 import hashlib
+import json
 import os
 import shutil
 import socket
 import ssl
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Callable, Iterable, List, Optional
+from typing import Callable, Iterable, List, Optional, Set, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -38,8 +43,22 @@ from .url_mask import mask_url, request_logged_as
 
 IGNORE_PATTERNS = ("*.gguf",)
 PART_SUFFIX = ".incomplete"
+# In the download's directory until it completes: the repo paths written so far,
+# one JSON string per line.
+RECORD_NAME = ".downloading-files"
 CHUNK_SIZE = 1 << 20
 REVISION = "main"
+# Largest weight index that is read; those of models with thousands of shards are a few MB.
+INDEX_MAX = 64 << 20
+
+# File names that hold model weights, GGUF aside (it is not downloaded).
+WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pt2", ".pth", ".ckpt", ".sft", ".onnx", ".h5",
+                   ".pb", ".msgpack", ".npz", ".pkl", ".ot", ".tflite", ".nemo", ".tensors",
+                   ".pdparams", ".mlmodel")
+# Trainer settings, not weights, despite the suffix.
+NOT_WEIGHTS = ("training_args.bin",)
+# A weight index, by the suffix of the shards it names.
+INDEX_SUFFIXES = {".safetensors": ".safetensors.index.json", ".bin": ".bin.index.json"}
 
 
 class Cancelled(Exception):
@@ -48,6 +67,17 @@ class Cancelled(Exception):
 
 class DownloadError(Exception):
     """A failure whose message is safe to show to the user."""
+
+
+class OnlyGguf(DownloadError):
+    """The repo's weights are all GGUF files: a download would bring no model."""
+
+    MESSAGE = ("This repo has its model only as GGUF files, which are not downloaded because "
+               "vLLM here does not serve them. Nothing was downloaded. Look for the safetensors "
+               "repo of the same model under Browse Hugging Face.")
+
+    def __init__(self):
+        super().__init__(self.MESSAGE)
 
 
 @dataclass
@@ -70,21 +100,32 @@ def _safe_repo_path(path: str) -> bool:
 
 
 def _ignored(path: str, patterns: Iterable[str]) -> bool:
-    return any(fnmatch.fnmatch(path, p) for p in patterns)
+    # In any case: model-Q4.GGUF is a GGUF file too.
+    return any(fnmatch.fnmatchcase(path.lower(), p.lower()) for p in patterns)
+
+
+def is_weights(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1].lower()
+    return name.endswith(WEIGHT_SUFFIXES) and name not in NOT_WEIGHTS
 
 
 def list_files(repo_id: str, token: Optional[str],
                ignore_patterns: Iterable[str] = IGNORE_PATTERNS) -> List[RemoteFile]:
-    """Files of ``repo_id`` at REVISION to download, with sizes and LFS hashes."""
+    """Files of ``repo_id`` at REVISION to download, with sizes and LFS hashes.
+    Raises :class:`OnlyGguf` when leaving out the GGUF files leaves no weights.
+    A repo without GGUF files is never refused: adapters, tokenizers and
+    diffusion models have no model config of their own."""
     from huggingface_hub import HfApi
 
     files = []
+    skipped_gguf = False
     for entry in HfApi(token=token).list_repo_tree(repo_id, recursive=True, revision=REVISION):
         size = getattr(entry, "size", None)
         if size is None:            # a folder
             continue
         path = entry.path
         if _ignored(path, ignore_patterns):
+            skipped_gguf = skipped_gguf or path.lower().endswith(".gguf")
             continue
         if not _safe_repo_path(path):
             raise DownloadError(f"The repo lists a file name that is not safe to write: {path!r}")
@@ -92,6 +133,8 @@ def list_files(repo_id: str, token: Optional[str],
         sha = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
         files.append(RemoteFile(path=path, size=int(size), sha256=sha,
                                 blob_id=getattr(entry, "blob_id", None)))
+    if skipped_gguf and not any(is_weights(f.path) for f in files):
+        raise OnlyGguf()
     return files
 
 
@@ -118,15 +161,171 @@ def part_path(target: Path) -> Path:
     return target.with_name(target.name + PART_SUFFIX)
 
 
-def remove_partials(dest: Path) -> None:
-    """Delete every ``*.incomplete`` file under ``dest`` (not following links)."""
-    for root, _dirs, names in os.walk(dest):
+def _record(dest: Path, path: str) -> None:
+    with open(dest / RECORD_NAME, "a+b") as f:       # opens at the end
+        if f.tell():
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":          # a crash cut the last line short
+                f.write(b"\n")
+        f.write(json.dumps(path).encode("ascii") + b"\n")
+
+
+def forget_record(dest: Path) -> None:
+    (dest / RECORD_NAME).unlink(missing_ok=True)
+
+
+def _recorded(dest: Path) -> Set[str]:
+    try:
+        lines = (dest / RECORD_NAME).read_text(encoding="ascii", errors="replace").splitlines()
+    except FileNotFoundError:
+        return set()
+    paths = set()
+    for line in lines:
+        try:
+            path = json.loads(line)
+        except ValueError:          # cut off by a crash
+            continue
+        if isinstance(path, str) and _safe_repo_path(path):
+            paths.add(path)
+    return paths
+
+
+def _place(dest: Path, path: str) -> Path:
+    """Where ``path`` of the repo really is in ``dest``: links in the folders on
+    the way followed, a link under the file name itself not."""
+    target = dest.joinpath(*PurePosixPath(path).parts)
+    return target.parent.resolve() / target.name
+
+
+def _unlisted_weight_bytes(dest: Path, listed: Set[str]) -> Tuple[int, int]:
+    """The size of the weights in ``dest``, whole or partly downloaded, that
+    ``listed`` does not name: of all of them, and of those a download wrote,
+    which :func:`tidy` would remove."""
+    total = written = 0
+    recorded = {_place(dest, path) for path in _recorded(dest)}
+    kept = {_place(dest, path) for path in listed}
+    for root, dirs, names in os.walk(dest):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
         for name in names:
+            found = Path(root, name)
+            partial = name.endswith(PART_SUFFIX)
+            if partial:
+                name = name[:-len(PART_SUFFIX)]
+            place = found.parent.resolve() / name
+            if is_weights(name) and place not in kept:
+                size = found.lstat().st_size
+                total += size
+                if partial or place in recorded:
+                    written += size
+    return total, written
+
+
+def _fetch_bytes(http: httpx.Client, repo_id: str, path: str, cancel) -> bytes:
+    """A small file of the repo. Raises :class:`Cancelled` once ``cancel`` is set."""
+    body = bytearray()
+    try:
+        with request_logged_as(mask_url), http.stream("GET", file_url(repo_id, path)) as r:
+            if r.status_code != 200:
+                raise DownloadError(_status_text(r.status_code))
+            for chunk in r.iter_bytes(CHUNK_SIZE):
+                if cancel.is_set():
+                    raise Cancelled()
+                body += chunk
+                if len(body) > INDEX_MAX:
+                    raise DownloadError(f"{path} is too large for a weight index")
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        raise DownloadError(describe_error(e)) from None
+    return bytes(body)
+
+
+def _index_is_whole(raw: bytes, path: str, listed: Set[str]) -> bool:
+    """Whether every shard the weight index at ``path`` names is in ``listed``.
+    False for one that cannot be read, too."""
+    try:
+        shards = set(json.loads(raw)["weight_map"].values())
+        folder = PurePosixPath(path).parent
+        return all((folder / shard).as_posix() in listed for shard in shards)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def check_resume(http: httpx.Client, repo_id: str, files: Iterable[RemoteFile],
+                 dest: Path, cancel) -> None:
+    """Before an unfinished download is carried on: raise :class:`DownloadError`
+    when ``dest`` holds weights the repo no longer lists and the repo has
+    nothing whole to put in their place (none at all, less than half the size of
+    what was downloaded, or an index that names shards it does not list, as
+    during an upload). Carrying on would delete or mix what is there for no
+    usable model."""
+    sizes = {rf.path: rf.size for rf in files}
+    listed = set(sizes)
+    unlisted, downloaded = _unlisted_weight_bytes(dest, listed)
+    if not unlisted:
+        return
+    kept = "so the download was not carried on. What was downloaded is kept. "
+    delete = "the unfinished model under Incomplete downloads to free the space."
+    later = f"{kept}Try Resume again later, or delete {delete}"
+    weights = [p for p in listed if is_weights(p)]
+    if not weights:
+        raise DownloadError(f"{repo_id} has no weight files any more, {kept}Delete {delete}")
+    # The index of the format that is loaded: a repo that dropped its .bin files
+    # often leaves their index behind.
+    suffix = ".safetensors" if any(p.endswith(".safetensors") for p in weights) else ".bin"
+    for path in sorted(listed):
+        if (path.endswith(INDEX_SUFFIXES[suffix])
+                and not _index_is_whole(_fetch_bytes(http, repo_id, path, cancel), path, listed)):
+            raise DownloadError(
+                f"{path} in {repo_id} names weight files the repo does not have, or cannot be "
+                "read (an upload may be under way), " + later)
+    # An unknown size (None) is no reason to refuse, nor are larger weights no
+    # download on record wrote: those of a model being replaced, say. They stay.
+    if None not in (found := [sizes[p] for p in weights]) and sum(found) < downloaded / 2:
+        raise DownloadError(
+            f"The weight files {repo_id} has now are less than half the size of downloaded ones "
+            "it no longer has (an upload may be under way), " + later)
+
+
+def tidy(dest: Path, files: Iterable[RemoteFile]) -> Tuple[List[str], List[str]]:
+    """Once all of ``files`` are in ``dest``: remove what earlier runs of this
+    download wrote and the repo no longer lists, so that two revisions are not
+    mixed, and partial files nothing will resume. Returns (removed, unlisted);
+    ``unlisted`` are weight and index files the repo does not list which no run
+    on record wrote (copied in by hand, or there before): they are kept.
+    Raises OSError when a file that has to go cannot be removed."""
+    listed = {rf.path for rf in files}
+    kept = {_place(dest, path) for path in listed}
+    inside = dest.resolve()
+    removed = []
+    for path in sorted(_recorded(dest) - listed):
+        target = _place(dest, path)
+        # A folder on the way may have become a link since: nothing outside goes,
+        # and no listed file under its other name.
+        if not target.parent.is_relative_to(inside) or target in kept:
+            continue
+        if target.is_dir() and not target.is_symlink():
+            continue
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            continue
+        removed.append(path)
+
+    unlisted = []
+    for root, dirs, names in os.walk(dest):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]      # tool caches
+        for name in names:
+            path = Path(root, name).relative_to(dest).as_posix()
+            if Path(root).resolve() / name in kept:
+                continue
             if name.endswith(PART_SUFFIX):
                 try:
                     os.unlink(os.path.join(root, name))
                 except OSError:
-                    pass
+                    pass                    # takes space, but is no model file
+            elif is_weights(name) or name.lower().endswith(".index.json"):
+                unlisted.append(path)
+    forget_record(dest)
+    return removed, sorted(unlisted)
 
 
 # Free space a download must leave on the disk: the larger of 2 GiB and 5% of
@@ -230,6 +429,7 @@ def fetch_file(http: httpx.Client, repo_id: str, rf: RemoteFile, dest: Path,
         _download(http, repo_id, rf, part, cancel, on_progress)
         if not _verify(part, rf, cancel):
             raise DownloadError(f"{rf.path}: checksum mismatch, the partial file was removed")
+    _record(dest, rf.path)          # first: a file under its real name is on record
     os.replace(part, target)
 
 
