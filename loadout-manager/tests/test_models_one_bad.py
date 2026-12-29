@@ -307,3 +307,82 @@ def test_a_failed_download_keeps_a_folder_it_made_that_is_not_empty(m, monkeypat
     m.started[-1]()
     assert _status(m)["status"] == "error"
     assert (m.vllm / "qwen3" / "copied-in.txt").exists()
+
+
+# ── a failed download keeps what was there before (review of #997) ───────────
+
+def _fails_late(m, monkeypatch, how):
+    """The start's listing times out; in the worker the download then fails:
+    ``empty`` lists no files, ``error`` cannot list the repo."""
+    def list_files(repo_id, token):
+        if m.started and how == "empty":
+            return []
+        if m.started:
+            raise OSError("the Hub could not be reached")
+        raise TimeoutError()
+    monkeypatch.setattr(m.models.hf_download, "list_files", list_files)
+
+
+@pytest.mark.parametrize("how", ["empty", "error"])
+@pytest.mark.parametrize("before", [{}, {"notes.txt": "mine"},
+                                    {".downloading": "Qwen/Qwen3-8B\n"}],
+                         ids=["empty-folder", "user-file", "marker-only"])
+def test_a_failed_download_keeps_a_folder_that_was_there_before(m, monkeypatch, how, before):
+    d = m.vllm / "qwen3"
+    d.mkdir()
+    for name, text in before.items():
+        (d / name).write_text(text)
+    _fails_late(m, monkeypatch, how)
+    r = m.client.post("/api/models/vllm/download",
+                      json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3", "overwrite": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["new_folder"] is False
+    m.started[-1]()
+    assert _status(m)["status"] == "error"
+    assert d.is_dir()
+    assert {p.name: p.read_text() for p in d.iterdir()} == before
+
+
+def test_a_download_that_fails_after_the_listing_keeps_its_folder_as_incomplete(m, monkeypatch):
+    """Once the repo is listed the folder is a partial download, kept so that
+    the same download carries on from it: only a failure before that removes it."""
+    def fetch_file(*args, **kwargs):
+        raise m.models.hf_download.DownloadError("the file could not be fetched")
+    monkeypatch.setattr(m.models.hf_download, "fetch_file", fetch_file)
+    r = m.client.post("/api/models/vllm/download",
+                      json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3"})
+    assert r.status_code == 200, r.text
+    m.started[-1]()
+    assert _status(m)["status"] == "error"
+    assert (m.vllm / "qwen3" / m.models.DOWNLOADING_MARKER).exists()
+    local = m.client.get("/api/models/vllm/local").json()
+    assert local["incomplete"] == ["qwen3"]
+
+
+def test_a_folder_that_could_not_be_made_is_not_logged_as_left_behind(m, monkeypatch, caplog):
+    real = Path.mkdir
+
+    def mkdir(self, *args, **kwargs):
+        if self == m.vllm / "qwen3":
+            raise PermissionError(13, "denied")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    assert m.client.post("/api/models/vllm/download",
+                         json={"repo_id": "Qwen/Qwen3-8B",
+                               "local_name": "qwen3"}).status_code == 200
+    with caplog.at_level("WARNING", logger="api.models"):
+        m.started[-1]()
+    assert _status(m)["status"] == "error"
+    assert not (m.vllm / "qwen3").exists()
+    assert "could not be removed" not in caplog.text
+
+
+def test_register_of_a_path_that_is_too_long_is_404(m, monkeypatch):
+    import errno
+
+    def resolve(self, strict=False):
+        raise OSError(errno.ENAMETOOLONG, "File name too long")
+    monkeypatch.setattr(Path, "resolve", resolve)
+    r = m.client.post("/api/models/local/register",
+                      json={"path": str(m.models_root / "x"), "name": "x"})
+    assert r.status_code == 404, r.text

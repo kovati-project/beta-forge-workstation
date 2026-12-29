@@ -113,7 +113,8 @@ sudo chown 1000:1000 /data/authentik/custom-templates
 docker logs --tail 50 loadout-manager
 
 # Look for:
-# - "Docker client not available" / "Docker unavailable" → no access to the Docker socket
+# - "Docker unavailable" → no access to the Docker socket, or the daemon does not answer
+#   (the API runs all the same, and tries Docker again on a later request)
 # - Compose refuses to create it while docker/.env is missing (scripts/init-secrets.sh)
 
 # Fix: the container runs as root and gets the socket from compose.loadout.yml

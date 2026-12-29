@@ -58,7 +58,7 @@ def cm(lm, monkeypatch):
     docker = SimpleNamespace(error=None, lists=[], gets=[], containers=[
         FakeContainer("vllm-4gpu", 3, True), FakeContainer("grafana", 0, False)])
 
-    def from_env():
+    def from_env(**options):
         if docker.error:
             raise docker.error
         def listed(all=False, sparse=False):

@@ -163,7 +163,7 @@ def _reload_fails_after_the_start(box, monkeypatch, error):
 
 
 @pytest.mark.parametrize("error", [_refused, _sdk_error], ids=["connection-refused", "docker-exception"])
-def test_a_check_after_the_start_docker_does_not_answer_is_503(svc, caplog, monkeypatch, error):
+def test_a_check_after_the_start_docker_does_not_answer_leaves_it_starting(svc, caplog, monkeypatch, error):
     box = FakeContainer("minio", "exited")
     svc.install(box)
     _reload_fails_after_the_start(box, monkeypatch, error())
@@ -171,8 +171,12 @@ def test_a_check_after_the_start_docker_does_not_answer_is_503(svc, caplog, monk
     with caplog.at_level(logging.WARNING, logger="api.services"):
         r = svc.api.client.post("/api/services/minio/start")
 
-    _is_docker_down(svc, r, caplog)
-    assert box.started == 1, "the start was made; only the look after it failed"
+    # Docker took the start: a 503 would read as if nothing had been started
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": "starting", "service": "minio"}
+    assert box.started == 1
+    assert "Cannot check minio after its start: Docker unavailable" in caplog.text
+    assert "7c1e" not in r.text
 
 
 def test_an_api_error_on_the_check_after_the_start_is_still_its_500(svc, caplog, monkeypatch):

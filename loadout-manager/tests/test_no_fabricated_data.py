@@ -57,7 +57,7 @@ class FakeDockerHost:
         return self.containers[name]
 
     # what runtime.py calls
-    def from_env(self):
+    def from_env(self, **options):
         if self.error:
             raise self.error
         host = self

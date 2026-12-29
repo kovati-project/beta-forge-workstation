@@ -881,12 +881,9 @@ def _running_mount_sources() -> List[tuple]:
     Docker reports host paths. /data is bind-mounted at the same path here
     (compose.loadout.yml), so they compare directly against DATA_DIR.
     Raises when Docker cannot be asked, and the caller refuses the delete: no
-    client (Docker was unreachable when the manager started) means unknown,
-    not "no containers" (#440).
+    answer means unknown, not "no containers" (#440).
     """
-    client = services_api.docker_client
-    if client is None:
-        raise RuntimeError("Docker client not available")
+    client = services_api.get_client()
     own_id = os.getenv("HOSTNAME", "")
     out = []
     for c in client.containers.list():           # running only

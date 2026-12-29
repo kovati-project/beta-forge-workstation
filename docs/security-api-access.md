@@ -657,7 +657,8 @@ that service cannot be read. Until #289 they answered 200
 
 | Route | 503 when |
 |---|---|
-| `GET /api/services` | there is no Docker client or Docker does not answer (was 200 `{}`) |
+| `GET /api/services` | Docker cannot be queried (was 200 `{}`) |
+| `GET /api/stack/images` | Docker cannot be queried |
 | `GET /api/operations/services` | Docker cannot be queried |
 | `GET /api/operations/logs` | Docker cannot be queried, or the service's container does not exist |
 | `GET /api/metrics/containers` | Prometheus cannot be queried |
