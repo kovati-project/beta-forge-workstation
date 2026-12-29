@@ -319,11 +319,24 @@ def test_unknown_key_and_multiline_values_are_refused(cfg):
     assert cfg.exec.calls == []
 
 
-def test_env_write_failure_is_500_and_nothing_is_recreated(cfg):
+def test_env_write_failure_is_500_and_nothing_is_recreated(cfg, monkeypatch):
+    from api import config as config_api
+
+    def fails(*_a, **_kw):
+        raise OSError(errno.EROFS, "Read-only file system")
+
+    monkeypatch.setattr(config_api, "set_env_values", fails)
+    r = _patch_config(cfg, "HUGGINGFACE_TOKEN", "hf_new")
+    assert r.status_code == 500
+    assert cfg.exec.calls == []
+
+
+def test_env_that_cannot_be_read_is_503_and_nothing_is_recreated(cfg):
     cfg.env_file.unlink()
     cfg.env_file.mkdir()     # open() on a directory raises OSError
     r = _patch_config(cfg, "HUGGINGFACE_TOKEN", "hf_new")
-    assert r.status_code == 500
+    assert r.status_code == 503     # refused before the write, as setup does
+    assert "cannot be read, so nothing was changed" in r.json()["detail"]["message"]
     assert cfg.exec.calls == []
 
 
