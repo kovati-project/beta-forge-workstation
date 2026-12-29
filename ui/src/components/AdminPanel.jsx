@@ -15,6 +15,7 @@ import { PoliciesSection } from './admin/PoliciesSection';
 import { LogsSection } from './admin/LogsSection';
 import { KeysSection } from './admin/KeysSection';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
+import { isAdminOnly } from '../utils/apiErrors';
 import { RefreshButton } from './RefreshButton';
 import { PageHeader } from './PageHeader';
 import { TabList, TabPanel } from './TabList';
@@ -66,12 +67,31 @@ export function AdminPanel() {
     );
   }
 
+  const header = (
+    <PageHeader title="Admin & Security" className="admin-header">
+      <RefreshButton onClick={reloadAndTell} refreshing={refreshing} what="admin data" />
+      {error && <div role="alert" className="error-banner">{error}</div>}
+    </PageHeader>
+  );
+
+  // Not an admin: every read here is refused with the same sentence, and so would
+  // every action be. Nothing is broken, so it is said once and in no warning colour.
+  const adminOnly = [statusReason, usersReason, groupsReason, appsReason, policiesReason, logsReason, keysReason]
+    .find(isAdminOnly);
+  if (adminOnly) {
+    return (
+      <div className="admin-container">
+        {header}
+        <div className="admin-content">
+          <p key={failed.key(tab)} role={failed.role(tab)} className="admin-only">{adminOnly}</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="admin-container">
-      <PageHeader title="Admin & Security" className="admin-header">
-        <RefreshButton onClick={reloadAndTell} refreshing={refreshing} what="admin data" />
-        {error && <div role="alert" className="error-banner">{error}</div>}
-      </PageHeader>
+      {header}
 
       <TabList
         idBase="admin"
