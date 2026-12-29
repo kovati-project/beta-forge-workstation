@@ -69,6 +69,17 @@ OVERDUE_AFTER_SECONDS = 26 * 3600
 # whose lock nobody holds, that has written nothing for this long has died; a younger
 # one may still be running.
 RUN_TIMEOUT_SECONDS = 6 * 3600
+# A run cannot end in the future: one whose end time is later than now was written while
+# the clock was ahead (a wrong RTC at boot before NTP stepped it back, a hand-set date),
+# or on a file system whose times come from another machine's clock. Taken as the newest
+# run it would count as a fresh success until real time caught up, and keep the backup
+# from reading as overdue (BackupOverdue) all that while. So it does not count; it is
+# listed, flagged. Five minutes is room for ordinary skew (NTP slewing, an NFS server's
+# clock a little off) so a real run is not flagged for that; counting a run up to five
+# minutes ahead delays the overdue verdict by at most that, nothing next to its 26 hours.
+FUTURE_TOLERANCE_SECONDS = 5 * 60
+FUTURE_NOTE = ("This run is dated in the future (the clock was ahead when it was written), "
+               "so it is not counted as the last backup or for the overdue check.")
 
 _run_lock = asyncio.Lock()
 
@@ -160,9 +171,16 @@ def _unreadable(run: Path) -> Dict:
     }
 
 
-def _runs() -> List[Dict]:
+def _future_dated(at: float, now: float) -> bool:
+    """Whether a run that ended at ``at`` is dated in the future (FUTURE_TOLERANCE_SECONDS)."""
+    return at > now + FUTURE_TOLERANCE_SECONDS
+
+
+def _runs(now: Optional[float] = None) -> List[Dict]:
     """Every run, the one that ran last first: by _ended_at, as health() judges, not by
-    name (which mixes the host's local time and UTC)."""
+    name (which mixes the host's local time and UTC). A run dated in the future is
+    listed with ``future_dated`` and ``future_note``; health() does not count it."""
+    now = time.time() if now is None else now
     runs = []       # (time it ended, run)
     for path in _run_dirs():
         try:
@@ -180,6 +198,9 @@ def _runs() -> List[Dict]:
                     at = 0.0
         except (FileNotFoundError, ValueError):
             continue    # deleted while being read, or a name that is no date
+        future = _future_dated(at, now)
+        run["future_dated"] = future
+        run["future_note"] = FUTURE_NOTE if future else None
         runs.append((at, run))
     return [run for _, run in sorted(runs, key=lambda r: r[0], reverse=True)]
 
@@ -239,11 +260,13 @@ def health(now: Optional[float] = None) -> Dict:
 
     A run still in progress does not count, so the previous result stands until it ends.
     With no finished run to read, ``data_available`` is False: that is not a pass.
-    A run that cannot be read is left out and counted in ``unreadable_runs``.
+    A run that cannot be read is left out and counted in ``unreadable_runs``; one dated
+    in the future (FUTURE_TOLERANCE_SECONDS) is left out and counted in ``future_dated_runs``.
     """
     now = time.time() if now is None else now
     ended = []      # (time it ended, status)
     unreadable, error = 0, None
+    future = []     # names of the runs dated in the future
     try:
         dirs = _run_dirs()
     except OSError:
@@ -258,12 +281,17 @@ def health(now: Optional[float] = None) -> Dict:
         except OSError as e:
             unreadable, error = unreadable + 1, e
             continue    # the other runs still count
+        if _future_dated(at, now):
+            future.append(run.name)
+            continue    # before _still_running, which would take it for a run in progress
         if _still_running(run, status, at, now):
             continue
         ended.append((at, status))
     if unreadable:
         logger.warning("Cannot read the backup runs under %s: %d skipped", BACKUP_ROOT,
                        unreadable, exc_info=error)
+    if future:
+        logger.warning("Backup runs dated in the future, not counted: %s", ", ".join(future))
 
     def age(at: float) -> int:
         return max(int(now - at), 0)
@@ -281,6 +309,7 @@ def health(now: Optional[float] = None) -> Dict:
                    and (success_age is None or success_age > OVERDUE_AFTER_SECONDS),
         "overdue_after_seconds": OVERDUE_AFTER_SECONDS,
         "unreadable_runs": unreadable,
+        "future_dated_runs": len(future),
     }
 
 
@@ -367,7 +396,8 @@ def _runs_or_error() -> Tuple[List[Dict], Optional[str]]:
 @router.get("/backup/config")
 async def get_backup_config() -> Dict:
     runs, runs_error = await asyncio.to_thread(_runs_or_error)
-    last = runs[0] if runs else None
+    # The newest run that is not dated in the future, as health() judges.
+    last = next((r for r in runs if not r["future_dated"]), None)
     return {
         **await _timer_state(),
         "schedule_editable": False,

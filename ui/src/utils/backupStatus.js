@@ -47,6 +47,11 @@ export function backupState(backup) {
   };
 }
 
+// Shown for a run the API flags `future_dated` when it gives no `future_note` (FUTURE_NOTE
+// in loadout-manager/api/backup.py says the same).
+export const FUTURE_NOTE = 'This run is dated in the future (the clock was ahead when it was written), '
+  + 'so it is not counted as the last backup or for the overdue check.';
+
 const HOUR = 3600;
 
 const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
