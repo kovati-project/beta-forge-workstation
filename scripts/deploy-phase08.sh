@@ -30,10 +30,8 @@ no_args "$@"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
-# shellcheck source=lib/loadout-state.sh
-source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
 # shellcheck source=lib/wait-helpers.sh
-source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url, wait_for_containers (#291)
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url, wait_for_containers (#291), wait_steady_containers
 # shellcheck source=lib/optional-services.sh
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 # shellcheck source=lib/phase13-networks.sh
@@ -112,12 +110,13 @@ wait_for_url http://localhost:5678/healthz "$AGENTIC_TIMEOUT" 3 || true
 echo "[4/4] Verifying services..."
 
 READY=0
+wait_steady_containers "${SERVICES[@]}" || true   # a crash loop is not running
 for svc in "${SERVICES[@]}"; do
-    if container_running "$svc"; then
+    if [[ " $NOT_STEADY " != *" $svc "* ]]; then
         echo "  ✓ $svc running"
         READY=$(( READY + 1 ))
     else
-        echo "  ✗ $svc not running — check: docker logs $svc"
+        echo "  ✗ $svc not running (or restarting) — check: docker logs $svc"
     fi
 done
 if curl -sf --max-time 5 -o /dev/null http://localhost:5678/healthz; then
