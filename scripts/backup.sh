@@ -96,6 +96,7 @@ source "$SCRIPT_DIR/lib/optional-services.sh"   # service_disabled (DISABLED_SER
 # Results, reported in the summary and reflected in the exit code
 FAILED=()
 SKIPPED=()
+WARNINGS=() # "WARNING <name>: <what>": archived, but not exactly as on disk (not a failure)
 COPIES=()   # "<archive> <- volume <name>" where one source has several volumes
 CREATED=0
 # The datasets step of mode 'all', which runs after everything else (see below)
@@ -241,6 +242,11 @@ manifest_body() {
             echo "## Skipped (not a failure)"
             if [ "${#SKIPPED[@]}" -gt 0 ]; then printf '%s\n' "${SKIPPED[@]}"; fi
             if [ -n "$DATASETS_PENDING" ]; then echo "$DATASETS_PENDING"; fi
+        fi
+        if [ "${#WARNINGS[@]}" -gt 0 ]; then
+            echo ""
+            echo "## Warnings (not a failure)"
+            printf '%s\n' "${WARNINGS[@]}"
         fi
         if [ "${#FAILED[@]}" -gt 0 ]; then
             echo ""
@@ -392,10 +398,16 @@ abort_unfinished_run() {
 # looks like a good backup and retention never runs. Once the manifest is written,
 # only the MinIO copy and the datasets of mode 'all' can still be left undone.
 IN_PROGRESS=""
+CHECKPOINTS_TMP=""
 ERR_LINE=""
 on_exit() {
     local rc=$?
     trap - EXIT
+    if [ -n "$CHECKPOINTS_TMP" ]; then
+        # stopped while archiving the checkpoints: show what find and tar said
+        cat "$CHECKPOINTS_TMP/find.err" "$CHECKPOINTS_TMP/tar.err" >&2 2>/dev/null || true
+        rm -rf "${CHECKPOINTS_TMP:?}"
+    fi
     if [ "$MANIFEST_WRITTEN" -eq 0 ]; then
         [ "$rc" -eq 0 ] && rc=1
         log_error "backup.sh aborted (exit $rc${ERR_LINE:+, near line $ERR_LINE}); marking this run FAILED"
@@ -737,11 +749,126 @@ backup_directory() {
     # tar exit 1 = "file changed as we read it": archive is usable
     if [ "$rc" -eq 1 ]; then
         log_warn "Files changed while archiving $name"
+        WARNINGS+=("WARNING $name: files changed while being read (tar exit 1); their archived copy may be inconsistent")
     elif [ "$rc" -ne 0 ]; then
         log_error "Failed to backup directory: $name"
         rm -f "$file"
         FAILED+=("$name")
         return 0
+    fi
+
+    finish_archive "$file" "$name"
+}
+
+# Recent training checkpoints: the files under $DATA_ROOT/checkpoints changed in
+# the last 7 days. A training job may write them, or rotate (remove or rename)
+# old ones, while this runs. Neither fails the backup; both go to "## Warnings"
+# in the manifest:
+#   tar exit 1 ("file changed as we read it"): the archive is usable, as in
+#     backup_directory, but that file's copy may be inconsistent.
+#   a file find listed that tar no longer finds ("Cannot stat: No such file or
+#     directory", tar exit 2; "File removed before we read it", exit 1): it is
+#     not in the archive (it was removed, or renamed after it was listed).
+# An exit other than 0 is accepted only with the messages that prove it was
+# one of those (an exit with no messages, e.g. because the temporary
+# filesystem was full, fails). Any other error, tar's "File shrank ...; padding
+# with zeros" included, fails the source, and so does an archive that holds
+# none of the listed files.
+backup_checkpoints() {
+    local src="$DATA_ROOT/checkpoints" name=recent-checkpoints
+    local file="$BACKUP_DIR/recent-checkpoints.tar.gz"
+    local list find_err tar_err find_rc=0 tar_rc=0 listed changed removed what=""
+    local why=""
+
+    [ -d "$src" ] || return 0
+    if [ -z "$(find "$src" -type f -mtime -7 -print -quit 2>/dev/null)" ]; then
+        log_warn "No checkpoints modified in the last 7 days (skipping)"
+        SKIPPED+=("SKIPPED $name: none modified in the last 7 days")
+        return 0
+    fi
+
+    log_step "Backing up recent training checkpoints..."
+    if ! CHECKPOINTS_TMP=$(mktemp -d); then
+        CHECKPOINTS_TMP=""
+        log_error "Failed to backup checkpoints: could not create a temporary directory"
+        FAILED+=("$name")
+        return 0
+    fi
+    list="$CHECKPOINTS_TMP/list"
+    find_err="$CHECKPOINTS_TMP/find.err"
+    tar_err="$CHECKPOINTS_TMP/tar.err"
+    IN_PROGRESS=$file
+    # C locale: the messages below are matched as text
+    LC_ALL=C find "$src" -type f -mtime -7 -print0 > "$list" 2> "$find_err" || find_rc=$?
+    LC_ALL=C tar czf "$file" --null -T "$list" 2> "$tar_err" || tar_rc=$?
+    cat "$find_err" "$tar_err" >&2
+
+    # tar and find may print themselves with their path (e.g. /usr/bin/tar:)
+    local re_gone=': Cannot stat: No such file or directory$'
+    local re_removed=': File removed before we read it$'
+    local re_changed=': file changed as we read it$'
+    local re_find_gone='^[^ ]*find: .*: No such file or directory$'
+    local re_leading='^[^ ]*tar: Removing leading .* from [a-z ]*$'
+    local re_exiting='^[^ ]*tar: Exiting with failure status due to previous errors$'
+    changed=$(grep -c -e "$re_changed" "$tar_err" || true)
+    removed=$(grep -c -e "$re_gone" -e "$re_removed" "$tar_err" || true)
+    listed=$(($(tr -cd '\0' < "$list" | wc -c)))
+
+    if [ "$find_rc" -eq 1 ]; then
+        # only "No such file or directory" (a directory rotated away while listed)
+        if ! grep -q -e "$re_find_gone" "$find_err" ||
+           grep -q -v -e "$re_find_gone" "$find_err"; then
+            why="find exit 1 without only 'No such file or directory' messages"
+        fi
+    elif [ "$find_rc" -ne 0 ]; then
+        why="find exit $find_rc"
+    fi
+    # The list is whole only if it ends with a NUL (a full disk cuts it off)
+    if [ -z "$why" ] && [ -s "$list" ] && [ "$(tail -c 1 "$list" | tr '\0' 'z')" != z ]; then
+        why="the file list was cut off"
+    fi
+    if [ -z "$why" ]; then
+        case "$tar_rc" in
+            0|1) ;;
+            2)
+                if [ "$(grep -c -e "$re_gone" "$tar_err" || true)" -eq 0 ] ||
+                   grep -q -v -e "$re_gone" -e "$re_removed" -e "$re_changed" \
+                           -e "$re_leading" -e "$re_exiting" "$tar_err" ||
+                   ! grep -q -e "$re_exiting" <<<"$(tail -n 1 "$tar_err")"; then
+                    why="tar exit 2 not explained by files removed while it ran"
+                fi ;;
+            *) why="tar exit $tar_rc" ;;
+        esac
+    fi
+    if [ -z "$why" ] && [ "$removed" -ge "$listed" ]; then
+        why="none of the $listed listed files was archived (moved or removed during the backup)"
+    fi
+
+    rm -rf "${CHECKPOINTS_TMP:?}"
+    CHECKPOINTS_TMP=""
+
+    if [ -n "$why" ]; then
+        log_error "Failed to backup checkpoints: $why"
+        rm -f "$file"
+        IN_PROGRESS=""
+        FAILED+=("$name")
+        return 0
+    fi
+
+    if [ "$changed" -gt 0 ]; then
+        what="$changed file(s) changed while being read, their archived copy may be inconsistent"
+    elif [ "$tar_rc" -eq 1 ] && [ "$removed" -eq 0 ]; then
+        what="files changed while being read (tar exit 1), their archived copy may be inconsistent"
+    fi
+    if [ "$removed" -gt 0 ]; then
+        what="${what:+$what; }$removed file(s) removed or renamed after they were listed, not in the archive"
+    fi
+    if [ "$find_rc" -eq 1 ]; then
+        what="${what:+$what; }a directory was removed or renamed while being listed, its files are not in the archive"
+    fi
+    if [ -n "$what" ]; then
+        log_warn "Checkpoints changed during the backup: $what"
+        WARNINGS+=("WARNING $name: $what")
     fi
 
     finish_archive "$file" "$name"
@@ -957,22 +1084,7 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "configs" ]; then
     backup_directory "$DATA_ROOT/models/comfyui/loras" "lora-adapters"
 
     # Training checkpoints (selective — last 7 days only)
-    if [ -d "$DATA_ROOT/checkpoints" ]; then
-        if [ -n "$(find "$DATA_ROOT/checkpoints" -type f -mtime -7 -print -quit 2>/dev/null)" ]; then
-            log_step "Backing up recent training checkpoints..."
-            IN_PROGRESS="$BACKUP_DIR/recent-checkpoints.tar.gz"
-            if find "$DATA_ROOT/checkpoints" -type f -mtime -7 -print0 | tar czf "$BACKUP_DIR/recent-checkpoints.tar.gz" --null -T -; then
-                finish_archive "$BACKUP_DIR/recent-checkpoints.tar.gz" "recent-checkpoints"
-            else
-                log_error "Failed to backup checkpoints (they may be large)"
-                rm -f "$BACKUP_DIR/recent-checkpoints.tar.gz"
-                FAILED+=("recent-checkpoints")
-            fi
-        else
-            log_warn "No checkpoints modified in the last 7 days (skipping)"
-            SKIPPED+=("SKIPPED recent-checkpoints: none modified in the last 7 days")
-        fi
-    fi
+    backup_checkpoints
 
     echo ""
 fi
