@@ -38,7 +38,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .envfile import PENDING_COMMAND, EnvPendingError
+from .envfile import PENDING_COMMAND, EnvPendingError, EnvUncheckedError
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +153,10 @@ async def _env_pending(request: Request, exc: EnvPendingError) -> JSONResponse:
     return await _http_exception(request, env_write_pending(exc))
 
 
+async def _env_unchecked(request: Request, exc: EnvUncheckedError) -> JSONResponse:
+    return await _http_exception(request, unavailable(str(exc)))
+
+
 async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     errors = jsonable_encoder([{k: e[k] for k in _VALIDATION_KEYS if k in e}
                                for e in exc.errors()])
@@ -179,5 +183,6 @@ def install(app: FastAPI) -> None:
     """Register the handlers that give every error response the one shape."""
     app.add_exception_handler(StarletteHTTPException, _http_exception)
     app.add_exception_handler(EnvPendingError, _env_pending)
+    app.add_exception_handler(EnvUncheckedError, _env_unchecked)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(Exception, _unhandled)

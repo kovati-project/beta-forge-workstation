@@ -34,6 +34,7 @@ except ImportError:
     from ..config import SERVICE_MAP, LOG_ONLY_SERVICES
 
 from . import backup as backup_api
+from . import custom_loadouts
 from . import db_gate
 from . import limits
 from . import progress
@@ -290,7 +291,10 @@ async def _restart_request(body: Optional[RestartRequest], service: Optional[str
         loadouts = [n for n, p in profiles.items()
                     if names & set(p.get("gpu_assignment") or {})]
         active = host.state["active_profile"]
-        if active in loadouts:
+        broken = custom_loadouts.unusable().get(active) if active else None
+        if broken:
+            hint = f"The active loadout {active} cannot be checked, as {broken}: stop it first."
+        elif active in loadouts:
             # the UI's Activate button is disabled for the active loadout
             hint = f"The loadout {active} is active: stop it and activate it again."
         elif loadouts:
@@ -487,6 +491,7 @@ def build_runbook() -> List[Dict]:
         vram = p.get("vram_required_gb")
         vram_text = f", needs {vram} GiB free VRAM" if vram else ""
         loadout_lines.append(f"{name}: {p.get('description', '')} ({services}; {gpu_text}{vram_text})")
+    loadout_lines += [f"{name}: {why}" for name, why in getattr(profiles, "unusable", {}).items()]
 
     by_file: Dict[str, List[str]] = {}
     for s in catalog:

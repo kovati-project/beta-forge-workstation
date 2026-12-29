@@ -25,8 +25,8 @@ except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
 from . import activation_gates, limits, operations, optional_services, runtime, state_files
 from .env_number import env_number
-from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env, refuse_pending,
-                      set_env_values)
+from .envfile import (EnvFileError, EnvPendingError, EnvUncheckedError, compose_value, read_env,
+                      refuse_pending, set_env_values)
 from .errors import DISK_FULL_ADVICE, disk_full, unavailable
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from .llm_proxy import EMBED_SERVICES
@@ -66,7 +66,10 @@ def _read_env() -> Dict[str, str]:
     except (OSError, UnicodeError) as e:
         # the type only: the text of the error can quote the file
         logger.error("Cannot read docker/.env (%s)", type(e).__name__)
-        refuse_pending(ENV_FILE)
+        try:
+            refuse_pending(ENV_FILE)
+        except EnvUncheckedError:
+            pass
         raise unavailable(ENV_UNREADABLE)
 
 

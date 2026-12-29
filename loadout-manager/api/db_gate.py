@@ -106,7 +106,14 @@ def _services(compose_dir: Path, compose_file: str) -> Dict:
                           "checked", compose_file,
                           type(e).__name__ if isinstance(e, OSError) else str(e))
         return {}
-    return doc.get("services") or {}
+    services = doc.get("services") if isinstance(doc, dict) else None
+    if not isinstance(services, dict):
+        return {}
+    odd = sorted(str(n) for n, s in services.items() if not isinstance(s, (dict, type(None))))
+    if odd:
+        warn_occasionally(logger, "%s: %s not a mapping: what it depends on is not checked",
+                          compose_file, ", ".join(odd))
+    return {n: s for n, s in services.items() if isinstance(s, dict)}
 
 
 def dependencies(compose_dir: Path, compose_file: str, service: str) -> List[str]:
