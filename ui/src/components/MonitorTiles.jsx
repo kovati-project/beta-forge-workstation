@@ -98,7 +98,7 @@ function alertTile(alerts) {
     return (
       <Tile key="alerts" title="Alerts" tone="warn">
         <div className="mt-big">unknown</div>
-        <div className="mt-sub">alert status could not be read · {link}</div>
+        <div className="mt-sub">{alerts.reason || 'alert status could not be read'} · {link}</div>
       </Tile>
     );
   }

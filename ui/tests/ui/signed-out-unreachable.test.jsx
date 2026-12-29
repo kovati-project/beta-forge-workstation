@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { pageText, renderPage } from './helpers.jsx';
 import { error, reply, signInRedirect } from '../../tools/mock-api/index.js';
+import { appReducer, initialState } from '../../src/context/appReducer';
 import {
   SIGNED_OUT, failureLine, failureText, isSignedOut, readFailure, retryNote,
 } from '../../src/utils/apiErrors.js';
@@ -73,10 +74,26 @@ describe('Monitor overview: Hotspots and the tiles', () => {
     expect(pageText(container.querySelector('.mt-tiles'))).toMatch(shown);
   });
 
+  // the Containers tile, the container section under the tiles, and "Top containers"
+  it.each(cases(/Could not reach \/api\/metrics\/containers/, ''))('container metrics: %s', async (_, fail, shown) => {
+    const { container } = await renderPage('/monitor', { overrides: { 'GET /api/metrics/containers': fail } });
+    expect(pageText(container.querySelector('.hs'))).toMatch(new RegExp(`Unavailable: container metrics.*${shown.source}`));
+    const tiles = pageText(container.querySelector('.mt'));
+    expect(tiles).toMatch(new RegExp(`Containers ?unavailable ?[^·]*${shown.source}`));
+    expect(tiles).toMatch(new RegExp(`Unavailable: container metrics ?[^·]*${shown.source}`));
+  });
+
   it('a GPU answer that lists no GPU is not called unreachable', async () => {
     const { container } = await renderPage('/monitor', { overrides: { 'GET /api/metrics/gpu': () => ({}) } });
     expect(pageText(container.querySelector('.hs'))).toMatch(/\/api\/metrics\/gpu reported no GPU/);
     expect(pageText(container.querySelector('.mt-tiles'))).not.toMatch(/Could not reach/);
+  });
+});
+
+describe('Monitor overview: the Alerts tile', () => {
+  it.each(cases(/Could not reach \/api\/alerts/, ''))('%s', async (_, fail, shown) => {
+    const { container } = await renderPage('/monitor', { overrides: { 'GET /api/alerts': fail } });
+    expect(pageText(container.querySelector('.mt-tiles'))).toMatch(new RegExp(`Alerts ?unknown ?${shown.source}`));
   });
 });
 
@@ -133,5 +150,25 @@ describe('utils/apiErrors: the failure of a read', () => {
     expect(failureLine({ kind: 'answered', reason: null, status: 418 }, 'gone', 'x: ')).toBe('x: HTTP 418');
     expect(retryNote('API unreachable')).toBe('⚠ API unreachable — retrying…');
     expect(retryNote(SIGNED_OUT)).toBe(`⚠ ${SIGNED_OUT}`);
+  });
+});
+
+describe('appReducer: what the sidebar shows for a failed /status', () => {
+  const failed = (state, message, shown) => appReducer(state, { type: 'SET_STATUS_ERROR', payload: message, shown });
+
+  it('is cleared by the next good poll', () => {
+    const down = failed(initialState, 'Failed to fetch', 'Backend unreachable');
+    expect(down.statusShown).toBe('Backend unreachable');
+    const back = appReducer(down, { type: 'SET_GPU_STATUS', payload: { switching: false }, now: 0 });
+    expect(back.statusError).toBeNull();
+    expect(back.statusShown).toBeNull();
+  });
+
+  it('changes when only the words change, for the same error', () => {
+    const answered = failed(initialState, 'Authentication required', 'Backend error: Authentication required');
+    const signedOut = failed(answered, 'Authentication required', SIGNED_OUT);
+    expect(signedOut).not.toBe(answered);
+    expect(signedOut.statusShown).toBe(SIGNED_OUT);
+    expect(failed(signedOut, 'Authentication required', SIGNED_OUT)).toBe(signedOut);
   });
 });
