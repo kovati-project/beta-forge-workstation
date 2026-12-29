@@ -272,6 +272,7 @@ async def _restart_request(body: Optional[RestartRequest], service: Optional[str
         raise HTTPException(status_code=404, detail=f"{name!r} is not a service in the compose files")
     label = entry["name"]
     secrets_api.refuse_if_env_pending()
+    secrets_api.refuse_if_env_unreadable()
     if label == SELF_SERVICE or entry["container"] == SELF_SERVICE:
         raise HTTPException(
             status_code=409,

@@ -17,7 +17,7 @@ from . import errors as api_errors
 from . import secrets as secrets_api
 from . import services as services_api
 from . import yaml_load
-from .envfile import EnvPendingError, EnvUncheckedError
+from .envfile import EnvPendingError, EnvUncheckedError, EnvUnreadableError
 
 try:
     import config
@@ -178,6 +178,8 @@ def _error_kind(e: BaseException) -> str:
     """What last_error may say about an exception."""
     if isinstance(e, EnvPendingError):
         return _pending_text(e)
+    if isinstance(e, EnvUnreadableError):     # fixed text, nothing from the file
+        return str(e)
     return "timed out" if isinstance(e, subprocess.TimeoutExpired) else type(e).__name__
 
 

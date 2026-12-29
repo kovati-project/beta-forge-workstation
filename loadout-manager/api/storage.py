@@ -19,7 +19,7 @@ except ImportError:
 from . import limits
 from .activity import log_event
 from .env_number import env_number
-from .envfile import read_env
+from .envfile import EnvUnreadableError, read_env
 from .log_limit import warn_env_unreadable
 from . import services as services_api
 
@@ -41,8 +41,9 @@ def _credential(env_key: str, dotenv_key: str, default: str = "") -> str:
     try:
         return read_env(env_file).get(dotenv_key) or default
     except (OSError, UnicodeError) as e:
+        # not the default: a wrong password would be reported as the backend's fault
         warn_env_unreadable(e)
-        return default
+        raise EnvUnreadableError() from None
 
 
 try:
@@ -397,12 +398,13 @@ def _get_postgres_collections(partitions: List[Dict]) -> List[Dict]:
     if not _have_psycopg2:
         logger.warning("psycopg2 not installed: no Postgres databases to list")
         raise _SourceDown("psycopg2 not installed")
+    password = _credential("POSTGRES_PASSWORD", "POSTGRES_ADMIN_PASSWORD")
     try:
         conn = psycopg2.connect(
             host=POSTGRES_HOST,
             port=_postgres_port(),
             user=os.getenv("POSTGRES_USER", "admin"),
-            password=_credential("POSTGRES_PASSWORD", "POSTGRES_ADMIN_PASSWORD"),
+            password=password,
             database="postgres",
             connect_timeout=2,
         )
@@ -550,7 +552,7 @@ async def get_storage_summary() -> Dict:
     )
     collections: Dict[str, List[Dict]] = {}
     for source, res in zip(sources, results):
-        if isinstance(res, _SourceDown):
+        if isinstance(res, (_SourceDown, EnvUnreadableError)):     # fixed texts
             collections[source] = []
             errors[source] = str(res)
         elif isinstance(res, Exception):
@@ -617,12 +619,13 @@ def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:
     elif type == "postgres":
         if not _have_psycopg2:
             raise HTTPException(status_code=503, detail="psycopg2 not installed")
+        password = _credential("POSTGRES_PASSWORD", "POSTGRES_ADMIN_PASSWORD")
         try:
             conn = psycopg2.connect(
                 host=POSTGRES_HOST,
                 port=_postgres_port(),
                 user=os.getenv("POSTGRES_USER", "admin"),
-                password=_credential("POSTGRES_PASSWORD", "POSTGRES_ADMIN_PASSWORD"),
+                password=password,
                 database=name,
                 connect_timeout=2,
             )

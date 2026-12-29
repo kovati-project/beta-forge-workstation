@@ -1372,6 +1372,7 @@ async def activate_profile(profile_name: str, background_tasks: BackgroundTasks)
     """Activate a profile (background task). Services in DISABLED_SERVICES are
     not started; `skipped_services` names them. `model_warnings` says which vLLM
     services have no model to load; the switch goes on."""
+    secrets_api.refuse_if_env_unreadable()      # before anything is claimed or stopped
     skipped = await _claim_activation(profile_name)
     background_tasks.add_task(do_switch, profile_name)
     return _switch_accepted(profile_name, skipped)
@@ -1422,7 +1423,9 @@ async def stop_all(background_tasks: BackgroundTasks, keep_resume: bool = False)
     down three stacks can take minutes). Progress and the outcome are in
     /status and /ws: `switching` with phase "stopping", then `last_error`.
     `keep_resume`: a script stopping the GPUs around a reboot, which must not
-    cancel the loadout it recorded to resume afterwards (#406)."""
+    cancel the loadout it recorded to resume afterwards (#406). 503 with
+    nothing stopped while docker/.env cannot be read (compose needs it)."""
+    secrets_api.refuse_if_env_unreadable()
     _claim_stop(keep_resume)
     background_tasks.add_task(do_stop)
     return {"message": "Stopping all services", "status": "stopping"}

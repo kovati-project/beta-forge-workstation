@@ -31,7 +31,8 @@ from . import compose_deps
 from . import errors
 from . import rotation_times
 from . import service_locks
-from .envfile import (EnvFileError, EnvPendingError, check_env_values, compose_environment,
+from .envfile import (EnvFileError, EnvPendingError, EnvUnreadableError, check_env_values,
+                      compose_environment,
                       escape_line, every_assignment, multiline_values, read_env, read_text,
                       reference_line, refuse_pending, restore, set_env_values)
 from .filecache import FileCache
@@ -205,6 +206,16 @@ def refuse_if_env_pending(argv=None) -> None:
     it for a caller about to do such a thing."""
     if argv is None or starts_containers(argv):
         refuse_pending(ENV_FILE)
+
+
+def refuse_if_env_unreadable() -> None:
+    """The 503 of api/errors.py (env_unreadable) while docker/.env cannot be
+    read for compose_env: for a route that runs compose, before it claims,
+    stops or starts anything."""
+    try:
+        compose_environment(ENV_FILE)
+    except EnvUnreadableError as e:
+        raise errors.env_unreadable(ENV_FILE, e) from None
 
 
 async def start_process(*argv: str, env_gate: bool = True, **kwargs):
@@ -743,6 +754,13 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
                           "detail": f"not recreated, because a write of docker/.env did not "
                                     f"finish. Its container still has the old value; resolve "
                                     f"that write first, then {hint}"}
+            except EnvUnreadableError:     # the file went bad after it was written
+                logger.warning("%s not recreated: docker/.env cannot be read", service)
+                hint = await _host_hint(compose_file, service, [])
+                result = {"service": service, "status": HELD_BACK,
+                          "detail": f"not recreated, because docker/.env cannot be read (it "
+                                    f"must be UTF-8 text). Its container still has the old "
+                                    f"value; fix the file first, then {hint}"}
             finally:
                 release()
         if result["status"] in ("error", HELD_BACK):
@@ -903,6 +921,9 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
     except EnvFileError as e:
         # 409 like a config or setup write refused for the same reason
         raise RotationError(str(e), public=ROTATION_ENV_UNSAFE, status=409)
+    except UnicodeError:    # not UTF-8 (now): its text quotes the file
+        raise RotationError("docker/.env is not UTF-8", public=errors.ENV_UNREADABLE,
+                            status=503) from None
     # read_env() returns `${OTHER}` as written, compose expands it: rolling a role
     # back to that text would give it a password no service has.
     if spec["db_roles"] and (line := reference_line(ENV_FILE, key)):
@@ -952,7 +973,9 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
         if read_env(ENV_FILE).get(key) != new:
             raise RuntimeError(f"{key} does not read back with the new value")
     except Exception as e:
-        logger.error("writing %s failed: %s", ENV_FILE, e)
+        # the text of a UnicodeError quotes the file
+        logger.error("writing %s failed: %s", ENV_FILE,
+                     type(e).__name__ if isinstance(e, UnicodeError) else e)
         # strerror is the OS reason ("Read-only file system"): actionable, no addresses
         msg = f"writing {ENV_FILE} failed: {getattr(e, 'strerror', None) or type(e).__name__}"
         intact = before is not None and restore(ENV_FILE, before)
@@ -964,7 +987,8 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
         failed = await _restore_roles(changed, old)
         if failed:
             public = ROTATION_NOT_ROLLED_BACK
-        raise RotationError(msg + failed, public=public)
+        raise RotationError(msg + failed, public=public) from (
+            None if isinstance(e, UnicodeError) else e)
     return skipped
 
 

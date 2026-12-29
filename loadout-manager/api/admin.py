@@ -15,7 +15,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 from . import access, limits
-from .envfile import read_env
+from .envfile import EnvUnreadableError, read_env
 from .errors import error_body, normalize_detail, unavailable
 from .log_limit import warn_env_unreadable
 
@@ -50,13 +50,17 @@ def _token() -> str:
     docker/.env is read on every call and wins when it has the key (even
     empty), as in traces.py: a token changed or cleared on the Settings page
     applies without recreating loadout-manager, whose start-up environment
-    still holds the old value (#289).
+    still holds the old value (#289). While the file cannot be read: the
+    start-up value, else EnvUnreadableError (a 503 that says so, not "not
+    configured").
     """
     env_file = Path(os.getenv("ENV_FILE", "/compose/.env"))
     try:
         file_env = read_env(env_file)
     except (OSError, UnicodeError) as e:
         warn_env_unreadable(e)
+        if not AUTHENTIK_TOKEN:
+            raise EnvUnreadableError() from None
         file_env = {}
     if "AUTHENTIK_TOKEN" in file_env:
         return file_env["AUTHENTIK_TOKEN"].strip()   # read_env unquotes (#408, #429)

@@ -41,8 +41,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .envfile import (PENDING_COMMAND, EnvPendingError, EnvUncheckedError, read_env,
-                      refuse_pending)
+from .envfile import (ENV_UNREADABLE, PENDING_COMMAND, EnvPendingError, EnvUncheckedError,
+                      EnvUnreadableError, read_env, refuse_pending)
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +59,6 @@ _VALIDATION_KEYS = ("loc", "msg", "type")
 # 503 message when the Docker daemon cannot be queried. Docker's own error can
 # name the socket path, so it goes to the log, not the response (#364).
 DOCKER_UNAVAILABLE = "Docker cannot be queried; see the loadout-manager log"
-# 503 message when docker/.env cannot be read: fixed text, nothing from the file.
-ENV_UNREADABLE = ("docker/.env cannot be read, so nothing was changed. Fix the file on the host "
-                  "(permissions; it must be UTF-8 text), then try again.")
 
 
 def _phrase(status: int) -> str:
@@ -212,5 +209,6 @@ def install(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _http_exception)
     app.add_exception_handler(EnvPendingError, _env_pending)
     app.add_exception_handler(EnvUncheckedError, _env_unchecked)
+    app.add_exception_handler(EnvUnreadableError, _env_unchecked)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(Exception, _unhandled)

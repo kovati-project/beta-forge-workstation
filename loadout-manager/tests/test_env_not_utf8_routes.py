@@ -44,13 +44,13 @@ def broken(api, monkeypatch, request):
     return api
 
 
-def _refused(api, r, caplog):
+def _refused(api, r, caplog, logged="UnicodeDecodeError"):
     assert r.status_code == 503, r.text[:300]
     assert r.json() == {"detail": {"message": UNREADABLE}}
     for leak in LEAKS:
         assert leak not in r.text
         assert leak not in caplog.text
-    assert "Cannot read docker/.env (UnicodeDecodeError)" in caplog.text
+    assert f"Cannot read docker/.env ({logged})" in caplog.text
     assert api.env_file.read_bytes() == api.content
 
 
@@ -89,33 +89,165 @@ def test_a_rotation_is_a_503_and_changes_nothing(lm, broken, caplog, url):
     assert lm.main.state["rotating"] is False      # the claim was given back
 
 
-# ── readers of one setting go on without the file ───────────────────────────
+# ── routes that run compose refuse before anything is claimed or stopped ────
 
-def _fallbacks(monkeypatch, env_file: Path):
+def _nothing_ran(lm, broken):
+    assert lm.state["switching"] is False and lm.state["phase"] is None
+    assert lm.docker.calls == [] and broken.exec.calls == []
+
+
+@pytest.mark.parametrize("method, url, body", [
+    ("post", "/stop", None),
+    ("post", "/activate/inference-4gpu", None),
+    ("post", "/api/services/n8n/start", None),
+    ("post", "/api/operations/restart-service", {"service": "grafana"}),
+    ("post", "/api/stack/update", None),
+])
+def test_a_route_that_runs_compose_is_a_503_before_it_starts(lm, broken, monkeypatch, caplog,
+                                                             method, url, body):
+    from api import stack
+    monkeypatch.setattr(stack, "get_client", lambda: object())     # Docker answers
+    lm.state["active_profile"] = "inference-4gpu"
+    lm.state["last_stopped"] = None
+    with caplog.at_level(logging.DEBUG):
+        r = getattr(broken.client, method)(url, **({"json": body} if body else {}))
+    _refused(broken, r, caplog, logged="EnvUnreadableError")
+    _nothing_ran(lm, broken)
+    assert lm.state["active_profile"] == "inference-4gpu" and lm.state["last_stopped"] is None
+
+
+def test_a_stop_that_finds_the_file_bad_fails_with_the_fixed_text(lm, broken, caplog):
+    """The file can go bad after the request was accepted (or a scheduled switch)."""
+    import asyncio
+    lm.state.update(active_profile="inference-4gpu", switching=True, phase="stopping")
+    with caplog.at_level(logging.DEBUG):
+        asyncio.run(lm.main.do_stop())
+    error = lm.state["last_error"]
+    assert error.startswith("Stop failed: ") and UNREADABLE in error
+    assert lm.state["active_profile"] == "inference-4gpu"       # not claimed to be stopped
+    assert lm.docker.calls == []                                # no compose ran
+    for leak in LEAKS:
+        assert leak not in error and leak not in caplog.text
+    assert "UnicodeDecodeError" not in caplog.text and "Traceback" not in caplog.text
+
+
+# ── readers of one setting ──────────────────────────────────────────────────
+
+def _readers(monkeypatch, env_file: Path, start_up: bool):
     from api import admin, models, operations, storage, traces
     monkeypatch.setenv("ENV_FILE", str(env_file))       # admin and storage read it per call
     monkeypatch.setattr(models, "ENV_FILE", env_file)
     for var in ("HF_TOKEN", "HUGGINGFACE_TOKEN", "WORKSTATION_HOST", "MINIO_SECRET_KEY"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(admin, "AUTHENTIK_TOKEN", "from-start-up")
-    monkeypatch.setattr(traces, "LANGFUSE_PUBLIC_KEY", "")
+    monkeypatch.setattr(admin, "AUTHENTIK_TOKEN", "from-start-up" if start_up else "")
+    monkeypatch.setattr(traces, "LANGFUSE_PUBLIC_KEY", "pk" if start_up else "")
+    monkeypatch.setattr(traces, "LANGFUSE_SECRET_KEY", "sk" if start_up else "")
     return {
-        "admin": (admin._token, "from-start-up"),
-        "models": (models._hf_token, None),
-        "operations": (operations._workstation_host, ""),
-        "traces": (traces._langfuse_auth, None),
-        "storage": (lambda: storage._credential("MINIO_SECRET_KEY", "MINIO_ROOT_PASSWORD", "dflt"),
-                    "dflt"),
+        "admin": admin._token,
+        "traces": traces._langfuse_auth,
+        "models": models._hf_token,
+        "models, download": lambda: models._hf_token(strict=True),
+        "operations": operations._workstation_host,
+        "storage": lambda: storage._credential("MINIO_SECRET_KEY", "MINIO_ROOT_PASSWORD", "dflt"),
     }
 
 
-@pytest.mark.parametrize("reader", ["admin", "models", "operations", "traces", "storage"])
-def test_a_reader_of_one_setting_falls_back_and_quotes_nothing(broken, monkeypatch, caplog, reader):
+# What each reader gives while the file cannot be read: the start-up value it
+# falls back to, or "unreadable" (EnvUnreadableError, whose text is the fixed one).
+FALLBACKS = {
+    "admin": ("from-start-up", "unreadable"),
+    "traces": (("pk", "sk"), "unreadable"),
+    "models": (None, None),                    # a search works without a token
+    "models, download": ("unreadable", "unreadable"),
+    "operations": ("", ""),                    # the runbook shows a placeholder
+    "storage": ("unreadable", "unreadable"),   # a default password would blame the backend
+}
+
+
+@pytest.mark.parametrize("start_up", [True, False], ids=["start-up value", "none"])
+@pytest.mark.parametrize("reader", list(FALLBACKS))
+def test_a_reader_of_one_setting_never_says_not_configured(broken, monkeypatch, caplog,
+                                                           reader, start_up):
     from api import log_limit
+    from api.envfile import EnvUnreadableError
     monkeypatch.setattr(log_limit, "_warned", {})
-    read, fallback = _fallbacks(monkeypatch, broken.env_file)[reader]
+    read = _readers(monkeypatch, broken.env_file, start_up)[reader]
+    want = FALLBACKS[reader][0 if start_up else 1]
     with caplog.at_level(logging.DEBUG):
-        assert read() == fallback
+        if want == "unreadable":
+            with pytest.raises(EnvUnreadableError) as e:
+                read()
+            assert str(e.value) == UNREADABLE and e.value.__suppress_context__
+        else:
+            assert read() == want
     assert "Cannot read docker/.env (UnicodeDecodeError)" in caplog.text
     for leak in LEAKS:
         assert leak not in caplog.text
+
+
+@pytest.mark.parametrize("url", ["/api/admin/users", "/api/traces", "/api/storage/buckets"])
+def test_a_route_needing_a_credential_from_the_file_says_it_cannot_be_read(
+        broken, monkeypatch, caplog, url):
+    _readers(monkeypatch, broken.env_file, start_up=False)
+    with caplog.at_level(logging.DEBUG):
+        r = broken.client.get(url)
+    assert r.status_code == 503, r.text[:300]
+    assert r.json() == {"detail": {"message": UNREADABLE}}
+    for leak in LEAKS:
+        assert leak not in r.text and leak not in caplog.text
+
+
+# ── rotate-all when the file goes bad half way ──────────────────────────────
+
+def test_rotate_all_reports_what_was_written_when_the_file_goes_bad(api, monkeypatch, caplog):
+    from conftest import ENV_SAMPLE
+    from api import access, rotation_times
+    monkeypatch.setattr(access, "_env_file_values", lambda: {})
+    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
+    api.exec.on(lambda a: "ps" in a, lines=["c0ffee"])          # every consumer runs
+    api.env_file.write_text(ENV_SAMPLE)
+    real = rotation_times.record_rotated
+
+    def then_damaged(key):
+        # once MINIO_ROOT_PASSWORD is written: a byte that is not UTF-8 appears
+        if key == "MINIO_ROOT_PASSWORD":
+            api.env_file.write_bytes(b"# " + MARKER + b" \xff\n" + api.env_file.read_bytes())
+        return real(key)
+
+    monkeypatch.setattr(rotation_times, "record_rotated", then_damaged)
+    with caplog.at_level(logging.DEBUG):
+        r = api.client.post("/api/secrets/rotate-all")
+    assert r.status_code == 200, r.text[:300]
+    body = r.json()
+    assert body["status"] == "partial" and "MINIO_ROOT_PASSWORD" in body["rotated"]
+    assert body["failed"] and all(f["detail"] == UNREADABLE for f in body["failed"])
+    # the consumers of the written key are named, not silently left on the old value
+    assert body["services"] and all(
+        s["status"] == "held back" and "docker/.env cannot be read" in s["detail"]
+        for s in body["services"])
+    for leak in LEAKS:
+        assert leak not in r.text and leak not in caplog.text
+
+
+def test_a_job_that_finds_the_file_bad_ends_with_the_fixed_text(caplog):
+    import asyncio
+    from api import jobs
+    from api.envfile import EnvUnreadableError
+
+    async def work(job):
+        try:
+            b"\xff".decode("utf-8")
+        except UnicodeError:
+            raise EnvUnreadableError() from None
+
+    async def run():
+        job = jobs.Job()
+        await jobs.launch(job, work)
+        return job
+
+    with caplog.at_level(logging.DEBUG):
+        job = asyncio.run(run())
+    assert job.status == "fail" and job.lines[-1] == f"✗ {UNREADABLE}"
+    for leak in LEAKS:
+        assert leak not in caplog.text
+    assert "UnicodeDecodeError" not in caplog.text
