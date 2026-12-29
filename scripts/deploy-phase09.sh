@@ -163,26 +163,36 @@ restore_pg_init_mode() {
     fi
 }
 # "The volume is there" is not "PostgreSQL is initialised": a first start can fail after the
-# volume was made (busy port, Ctrl-C). The image runs init.sql while the volume has no
-# PG_VERSION, so look for that file, from a throw-away container of the postgres image
-# (the volume's directory belongs to root). Prints "new" or "initialised"; anything else,
-# nothing included, is "cannot tell". Only for a volume that exists: `run -v` makes one.
+# volume was made (busy port, Ctrl-C). So look into it, from a throw-away container of the
+# postgres image (the volume's directory belongs to root). Prints
+#   initialised  PG_VERSION has content: the image never runs init.sql again
+#   new          nothing in it (at most lost+found): a start that failed before initdb
+#   unusable     files, but no PG_VERSION with content: initdb refuses a directory that is
+#                not empty, and it may be a database that lost the file
+# Anything else, nothing included (no answer in 60 s), is "cannot tell". Only for a volume
+# that exists: `run -v` makes one.
 pg_volume_state() {
     local image
     image=$(configured_image docker/compose.storage.yml postgres) || return 1
     [ -n "$image" ] || return 1
-    docker run --rm --network none -v "$PG_VOLUME:/pgdata:ro" --entrypoint sh "$image" \
-        -c 'if [ -s /pgdata/PG_VERSION ]; then echo initialised; else echo new; fi'
+    timeout --foreground -k 5 60 docker run --rm --network none -v "$PG_VOLUME:/pgdata:ro" \
+        --entrypoint sh "$image" -c 'if [ -s /pgdata/PG_VERSION ]; then echo initialised; exit; fi
+            found=$(ls -A /pgdata) || exit 1
+            case "$found" in ""|lost+found) echo new ;; *) echo unusable ;; esac'
 }
 trap restore_pg_init_mode EXIT
+PG_VOLUME_WAS_THERE=1
 if ! docker volume inspect "$PG_VOLUME" > /dev/null 2>&1; then
+    PG_VOLUME_WAS_THERE=0
     PG_FIRST_INIT=1
 else
     case "$(pg_volume_state)" in
         new)
             PG_FIRST_INIT=1
-            echo "The PostgreSQL volume was never initialised (an earlier first start failed)." ;;
+            echo "The PostgreSQL volume is empty: it was never initialised (an earlier first start failed)." ;;
         initialised) ;;
+        unusable)
+            phase_warning "WARNING: the PostgreSQL volume holds files but no usable PG_VERSION, so PostgreSQL cannot start from it. Nothing is removed and $PG_INIT stays as it is. See docs/troubleshooting-runbook.md, \"has no role langfuse\"" ;;
         # not opened on a guess: it holds passwords. Missing roles are looked for below.
         *) phase_warning "WARNING: could not look into the PostgreSQL volume; taking it as initialised, so $PG_INIT stays as it is" ;;
     esac
@@ -228,9 +238,15 @@ if [ "$PG_FIRST_INIT" -eq 1 ]; then
         echo "✓ PostgreSQL initialised; $PG_INIT restored to mode 600"
     else
         echo "ERROR: PostgreSQL not ready after ${PG_TIMEOUT}s on its first start; $PG_INIT is back to mode 600."
-        echo "       Check: docker logs postgres. If init.sql was not applied (roles missing), remove the"
-        echo "       new volume and re-run: docker compose -f docker/compose.storage.yml rm -sf postgres;"
-        echo "       docker volume rm ai-storage_postgres-data; bash scripts/deploy-phase09.sh"
+        echo "       Check: docker logs postgres."
+        # removing is advised only for a volume this run made: an older one may hold data
+        if [ "$PG_VOLUME_WAS_THERE" -eq 0 ]; then
+            echo "       If init.sql was not applied (roles missing), remove the new volume and re-run:"
+            echo "       docker compose -f docker/compose.storage.yml rm -sf postgres;"
+            echo "       docker volume rm ai-storage_postgres-data; bash scripts/deploy-phase09.sh"
+        else
+            echo "       The volume was there before this run and may hold data: do not remove it on a guess."
+        fi
         echo "       See docs/troubleshooting-runbook.md, \"has no role langfuse\"."
         exit 1
     fi
@@ -306,11 +322,12 @@ else
 fi
 
 # A first start cut short after initdb leaves the data directory without (some of) what
-# init.sql creates, and no later start runs it. Only said, not repaired.
+# init.sql creates, and no later start runs it. Only said, not repaired. Not n8n: it runs
+# on SQLite and an owner may have dropped that role.
 PG_MISSING=""
 if [ "$PG_UP" -eq 1 ]; then
     PG_MISSING=$(docker exec postgres psql -U admin -d postgres -tAc "SELECT string_agg(n, ' ')
-        FROM unnest(ARRAY['langfuse','n8n','dify']) AS n
+        FROM unnest(ARRAY['langfuse','dify']) AS n
         WHERE n NOT IN (SELECT rolname FROM pg_roles) OR n NOT IN (SELECT datname FROM pg_database)" \
         2>/dev/null) || PG_MISSING=""
 fi

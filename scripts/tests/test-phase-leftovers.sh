@@ -392,7 +392,8 @@ env_token tok-not-a-real-secret
 # STUB_RESTARTING = restarting after a crash. The postgres volume is there with
 # STUB_HAVE or STUB_VOLUME; its directory is STUB_PGDATA (default: one with a
 # PG_VERSION), and the script's look into it runs there. STUB_PROBE_FAIL=1: that
-# look fails. STUB_PG_MISSING: what postgres says it lacks.
+# look fails; STUB_PROBE_HANG=1: it answers only after 5 s. STUB_PG_ABSENT: the
+# roles postgres lacks, of which it names those the query asks about.
 # The mode of init.sql at each `up` of postgres goes to the log.
 cat > "$WORK/dbbin/docker" <<'STUBEOF'
 #!/usr/bin/env bash
@@ -414,9 +415,15 @@ case "$1" in
     esac ;;
   volume) [[ -n "${STUB_HAVE:-}${STUB_VOLUME:-}" ]] || exit 1 ;;
   exec) [[ -z "${STUB_PG_DOWN:-}" ]] || exit 1
-        [[ "$*" != *psql* || -z "${STUB_PG_MISSING:-}" ]] || echo "$STUB_PG_MISSING" ;;
+        if [[ "$*" == *psql* ]]; then
+          missing=""
+          for r in ${STUB_PG_ABSENT:-}; do [[ "$*" != *"'$r'"* ]] || missing="${missing:+$missing }$r"; done
+          echo "$missing"
+        fi ;;
   run) if [[ "$*" == *PG_VERSION* ]]; then
          [[ -z "${STUB_PROBE_FAIL:-}" ]] || exit 125
+         # output closed: a sleep left behind by a kill must not hold the script's pipe
+         [[ -z "${STUB_PROBE_HANG:-}" ]] || command -p sleep 5 > /dev/null 2>&1
          script=$last
          sh -c "${script//\/pgdata/${STUB_PGDATA:-$PGDATA_DEFAULT}}"
        fi ;;
@@ -439,6 +446,17 @@ esac
 exit 0
 STUBEOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/dbbin/caddy"   # never the host's `caddy trust`
+# timeout: the real one, with the 60 s limit of a docker call cut to 1 s
+cat > "$WORK/dbbin/timeout" <<'STUBEOF'
+#!/usr/bin/env bash
+a=("$@")
+for i in "${!a[@]}"; do
+  [[ "${a[i]}" != 60 || "${a[i+1]:-}" != docker ]] || { echo "timeout $*" >> "$LOG"; a[i]=1; }
+done
+exec "$REAL_TIMEOUT" "${a[@]}"
+STUBEOF
+REAL_TIMEOUT=$(command -v timeout)
+export REAL_TIMEOUT
 chmod +x "$WORK"/dbbin/*
 export PG_INIT_FILE="$REPO/configs/postgres/init.sql" PGDATA_DEFAULT="$WORK/pgdata"
 mkdir -p "$PGDATA_DEFAULT"
@@ -600,8 +618,10 @@ check "...redis is not protected from a recreate"           has_up auth '-d --no
 up_mode() { log_has "^init.sql at up: $1\$" && log_lacks "^init.sql at up: $2\$"; }
 FIRST_WAIT='First PostgreSQL initialisation'
 PROBE='^docker run .* -v ai-storage_postgres-data:/pgdata:ro '
-mkdir -p "$WORK/pg-empty" "$WORK/pg-cut"
-: > "$WORK/pg-cut/PG_VERSION"   # the image takes an empty one for none, too
+mkdir -p "$WORK/pg-empty" "$WORK/pg-lost/lost+found" "$WORK/pg-files/base" "$WORK/pg-cut/base" \
+    "$WORK/pg-dot"
+: > "$WORK/pg-cut/PG_VERSION"   # the image takes an empty one for none
+: > "$WORK/pg-dot/.hidden"      # initdb counts it
 
 db deploy-phase09.sh
 check "phase09, no volume yet: init.sql readable at up"     up_mode 644 600
@@ -609,7 +629,7 @@ check "...600 again afterwards"                             init_mode
 check "...and no look into a volume, which would make it"   log_lacks "$PROBE"
 
 # the first start failed after the volume was made (a busy port, Ctrl-C)
-for dir in pg-empty pg-cut; do
+for dir in pg-empty pg-lost; do
     db deploy-phase09.sh STUB_HAVE=postgres STUB_PGDATA="$WORK/$dir"
     check "phase09, never initialised volume ($dir): exits 0" rc_is 0
     check "...says so"                                      says 'never initialised'
@@ -618,11 +638,34 @@ for dir in pg-empty pg-cut; do
     check "...and init.sql is 600 again"                    init_mode
 done
 check "...looked at read-only"                              log_has "$PROBE"
+
+# files, but no PG_VERSION with content: maybe a database that lost it
+for dir in pg-files pg-cut pg-dot; do
+    rm -f "$WORK/warnings09"
+    db deploy-phase09.sh STUB_HAVE=postgres STUB_PGDATA="$WORK/$dir" DEPLOY_WARNINGS_FILE="$WORK/warnings09"
+    check "phase09, unusable volume ($dir): init.sql stays 600" up_mode 600 644
+    check "...no first start is waited for"                 lacks "$FIRST_WAIT"
+    check "...not called never initialised"                 lacks 'never initialised'
+    check "...the warning is collected"                     grep -q 'files but no usable PG_VERSION.*has no role langfuse' "$WORK/warnings09"
+    check "...and nothing is removed"                       log_lacks '^docker (volume rm|rm|.* down)'
+done
+
+# the look into the volume has a limit
+db deploy-phase09.sh STUB_HAVE=postgres STUB_PGDATA="$WORK/pg-empty" STUB_PROBE_HANG=1
+check "phase09, the look hangs: exits 0"                    rc_is 0
+check "...it has 60 s"                                      log_has '^timeout --foreground -k 5 60 docker run '
+check "...taken as cannot tell"                             says 'could not look into the PostgreSQL volume'
+check "...so init.sql is not opened"                        up_mode 600 644
 db deploy-phase09.sh STUB_VOLUME=1 STUB_PGDATA="$WORK/pg-empty" STUB_PG_DOWN=1
 check "phase09, never initialised, and it fails again: rc 1" rc_is 1
 check "...points to the runbook"                            says 'has no role langfuse'
+check "...the volume was there before: no rm is advised"    lacks 'volume rm'
+check "...and it is said why"                               says 'may hold data: do not remove it'
 check "...init.sql is 600 again"                            init_mode
 check "...and the volume is not removed"                    log_lacks '^docker (volume rm|.* down)'
+db deploy-phase09.sh STUB_PG_DOWN=1
+check "phase09, a new volume that never gets ready: rc 1"   rc_is 1
+check "...rm is advised for the volume this run made"       says 'docker volume rm ai-storage_postgres-data'
 
 # an install from before this check: no marker of any kind, left alone
 db deploy-phase09.sh STUB_HAVE="postgres qdrant"
@@ -640,13 +683,15 @@ check "...and the warning is collected"                     grep -q 'could not l
 
 # initdb done but init.sql not: nothing runs it again, so it is said
 rm -f "$WORK/warnings09"
-db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_PG_MISSING="n8n dify" DEPLOY_WARNINGS_FILE="$WORK/warnings09"
+db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_PG_ABSENT="langfuse n8n dify" DEPLOY_WARNINGS_FILE="$WORK/warnings09"
 check "phase09, roles are missing: a warning, exit 0"       rc_is 0
-check "...which names them and the runbook"                 grep -q 'database of: n8n dify\. See docs/troubleshooting-runbook.md' "$WORK/warnings09"
+check "...which names them and the runbook"                 grep -q 'database of: langfuse dify\. See docs/troubleshooting-runbook.md' "$WORK/warnings09"
 check "...the runbook has that entry"                       grep -qF '"has no role langfuse"' "$ROOT/docs/troubleshooting-runbook.md"
 check "...and no volume is removed"                         log_lacks '^docker volume rm'
 db deploy-phase09.sh STUB_HAVE="postgres qdrant"
 check "phase09, all roles there: no warning"                lacks 'database of:'
+db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_PG_ABSENT=n8n
+check "phase09, no n8n role (n8n runs on SQLite): no warning" lacks 'database of:'
 db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_UNHEALTHY=postgres DB_WAIT_TIMEOUT=4
 check "phase09, unhealthy postgres: points to the runbook"  says 'has no role langfuse'
 db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_UNHEALTHY=qdrant DB_WAIT_TIMEOUT=4

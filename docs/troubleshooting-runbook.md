@@ -205,15 +205,17 @@ GRANT CREATE ON DATABASE langfuse TO langfuse;
 To replace the passwords themselves (not just re-align them), use
 [rotate-postgres-passwords.md](runbooks/rotate-postgres-passwords.md).
 
-**A first start that did not finish.** If the volume was made but never initialised (no `PG_VERSION`
-in it, after a busy port for example), run `bash scripts/deploy-phase09.sh` again: it does the first
-start over. If it cannot look into the volume, it says so and leaves `init.sql` closed. If
-`postgres` does not start at all after an interrupted first start, the volume holds a half-made
-database, which no script repairs or deletes. Only for a new install, where the volume never held
-your data: check its date with `docker volume inspect -f '{{.CreatedAt}}' ai-storage_postgres-data`,
-then run `docker compose --env-file docker/.env -f docker/compose.storage.yml rm -sf postgres`,
+**A first start that did not finish.** If the volume was made but is still empty (after a busy port,
+for example), run `bash scripts/deploy-phase09.sh` again: it does the first start over. If it cannot
+look into the volume, it says so and leaves `init.sql` closed. It also leaves it closed when the
+volume holds files but no `PG_VERSION`, or an empty one: PostgreSQL cannot start from that, and no
+script repairs or deletes it. It can be a half-made database, or a real one that lost the file in a
+power fault, so do not remove it on that sign alone. Only for a new install, where the volume never
+held your data: check its date with `docker volume inspect -f '{{.CreatedAt}}'
+ai-storage_postgres-data`, then run
+`docker compose --env-file docker/.env -f docker/compose.storage.yml rm -sf postgres`,
 `docker volume rm ai-storage_postgres-data` (this deletes the database) and
-`bash scripts/deploy-phase09.sh`. If it held data, restore it from a backup instead
+`bash scripts/deploy-phase09.sh`. If it held data, keep the volume and restore from a backup
 ([restore-new-machine.md](runbooks/restore-new-machine.md)).
 
 ### An App Has No Owner, or the API Needs No Key
