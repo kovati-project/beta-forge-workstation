@@ -49,9 +49,10 @@ describe('Dashboard > activity', () => {
     expect(feed(container)).not.toMatch(/Loading/);
   });
 
-  it.each(FAILURES)('does not stay loading after %s', async (_, fail) => {
+  it.each(FAILURES)('does not stay loading after %s', async (_, fail, reason) => {
     const { container } = await open('/dashboard', { 'GET /api/activity': fail });
-    expect(feed(container)).toMatch(/API unreachable/);
+    // the server's reason, or "API unreachable" for no answer
+    expect(feed(container)).toMatch(reason.source === 'Failed to fetch' ? /API unreachable/ : reason);
     expect(feed(container)).not.toMatch(/Loading|No recent activity/);
   });
 });

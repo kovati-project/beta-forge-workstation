@@ -1237,3 +1237,27 @@ def test_a_stack_that_cannot_be_checked_does_not_pass_validation(api, monkeypatc
     api.client.post("/api/setup/generate-secrets")
     monkeypatch.setattr(api.setup.secrets_api, "_compose", _raise_on_secret_text)
     assert _validate(api)[-1].startswith("✗ Validation failed")
+
+
+def test_status_when_the_flag_folder_cannot_be_read(api, monkeypatch, caplog):
+    flag = api.setup.SETUP_COMPLETE_FLAG
+    exists = type(flag).exists
+
+    def fails(path):
+        if path == flag:
+            raise PermissionError(13, "Permission denied", str(path))
+        return exists(path)
+
+    monkeypatch.setattr(type(flag), "exists", fails)
+    r = api.client.get("/api/setup/status")
+    assert r.status_code == 503     # not "setup is not complete"
+    assert r.json() == {"detail": {"message": "Whether setup is complete cannot be read; "
+                                              "see the loadout-manager log"}}
+    assert str(flag) in caplog.text
+
+
+def test_status_with_a_state_file_nested_too_deeply(api, monkeypatch):
+    _script_configured(api, monkeypatch)
+    api.setup.STATE_PATH.write_text("[" * 100_000)
+    r = api.client.get("/api/setup/status")
+    assert r.status_code == 200 and r.json()["complete"] is False

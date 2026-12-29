@@ -4,6 +4,8 @@ Endpoints for diagnostics, backups, service control, and operations
 """
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from datetime import datetime, timezone
 from typing import Annotated, Any, Dict, List, Optional, Tuple
@@ -833,7 +835,15 @@ def _read_routing() -> Optional[Dict]:
         return None
     with open(ALERTMANAGER_CONFIG, "r") as f:
         config = receiver_mask.load_config(f) or {}
-    return {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
+    view = {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
+    try:
+        JSONResponse(jsonable_encoder(view))    # as the answer will be encoded
+    except (TypeError, ValueError) as e:        # the type only: the text quotes the value
+        logger.error("The Alertmanager config %s cannot be shown (%s)",
+                     ALERTMANAGER_CONFIG, type(e).__name__)
+        raise unavailable("The Alertmanager config holds a value that cannot be shown (such as "
+                          ".nan or .inf); see the loadout-manager log")
+    return view
 
 
 @router.get("/operations/alert-routing")
@@ -855,6 +865,8 @@ async def get_alert_routing():
         warn_occasionally(logger, "The Alertmanager config %s was not read within %s s",
                           ALERTMANAGER_CONFIG, ROUTING_READ_TIMEOUT_S)
         raise unavailable("Reading the Alertmanager config timed out; see the loadout-manager log")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
         raise HTTPException(status_code=500, detail="Failed to read the Alertmanager config; see the loadout-manager log")

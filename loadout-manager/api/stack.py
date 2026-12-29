@@ -88,9 +88,21 @@ def _load_previous() -> Dict[str, Dict]:
             data = json.load(f)
     except FileNotFoundError:
         return {}
+    except RecursionError:
+        raise ValueError(f"{PREVIOUS_IMAGES_PATH} is nested too deeply")
     if not isinstance(data, dict):
         raise ValueError(f"{PREVIOUS_IMAGES_PATH} is not a JSON object")
     return data
+
+
+def _checked_record(rec) -> Optional[Dict]:
+    """An entry of the previous-images file, to roll back to or show; None when a
+    field is absent or empty, so nothing is recorded. ValueError when it is damaged:
+    not an object, or a field that is not a string an answer can carry."""
+    fields = ("image_id", "image_ref")
+    if not isinstance(rec, dict) or not all(state_files.is_text(rec.get(f, "")) for f in fields):
+        raise ValueError("an entry of the recorded previous images is damaged")
+    return rec if all(rec.get(f) for f in fields) else None
 
 
 def _write_previous(data: Dict[str, Dict]) -> None:
@@ -139,8 +151,11 @@ def _image_list() -> List[Dict]:
         try:
             entry = runtime.find_service(container.name)
             if entry and _rollback_offered(entry):
-                rec = previous.get(_key(entry["compose_file"], entry["name"]))
-                if rec and "@" in (rec.get("image_ref") or ""):
+                try:
+                    rec = _checked_record(previous.get(_key(entry["compose_file"], entry["name"]), {}))
+                except ValueError:
+                    rec = None      # damaged: POST /stack/rollback says so
+                if rec and "@" in rec["image_ref"]:
                     rec = None      # pinned by digest: cannot be re-tagged
                 if rec:
                     owner = _update_name(entry["compose_file"], entry["name"])
@@ -1029,11 +1044,11 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
         companions.append((comp, comp_entry["container"] if comp_entry else comp))
 
     try:
-        rec = _load_previous().get(key)
+        rec = _checked_record(_load_previous().get(key, {}))
     except (OSError, ValueError) as e:
         logger.error("Cannot read the recorded previous images: %s", e)
         raise HTTPException(status_code=500, detail="Cannot read the recorded previous images; see the loadout-manager log")
-    if not rec or not rec.get("image_id") or not rec.get("image_ref"):
+    if rec is None:
         raise HTTPException(
             status_code=404,
             detail=f"No previous image is recorded for {container} ({key}): POST /api/stack/update "
