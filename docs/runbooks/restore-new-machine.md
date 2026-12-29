@@ -60,7 +60,9 @@ A run holds passwords and keys. Do not put it on a shared place.
 
 ### Pick a run
 
-Take the newest run that says `complete ok` and `Mode: all`.
+Take the newest run that says `complete ok` and `Mode: all`, and that has `postgres-dump.sql.gz` and
+`authentik-db-dump.sql.gz` (with Dify also `dify-db-dump.sql.gz`). A database that was not running is
+only listed under `## Skipped`, and the run still says `ok`.
 
 ```bash
 # root shell. B = the folder that holds the run folders (old disk: from the ls above)
@@ -73,13 +75,15 @@ for d in "$B"/*/; do
   f=ok; grep -qx '## FAILED' "$m" && f=FAILED
   echo "$d  $(grep -m1 '^Mode:' "$m")  $c $f"
 done
+ls -l "$B"/*/*-dump.sql.gz
 ls -l "$B"/*/vllm-models.tar.gz "$B"/*/datasets.tar.gz
 ```
 
 A `FAILED` run can still be useful: its `## FAILED` section names what is missing (with only
-`minio-sync` there, all local files are there). `STOPPED-AT-THE-END` means the run was killed while it
-made `datasets.tar.gz` or copied itself to MinIO: that archive may be missing or cut off, the other
-files in the folder were finished. `vllm-models.tar.gz` is only in a `Mode: models`
+`minio-sync` there, all local files are there). `STOPPED-AT-THE-END` means the run did not get past the
+datasets archive or its copy to MinIO: `datasets.tar.gz` may be missing (a `datasets.tar.gz.partial`
+is unfinished, do not use it), the other files in the folder were finished. `INCOMPLETE` means the
+manifest itself is cut off: take another run. `vllm-models.tar.gz` is only in a `Mode: models`
 run, and `datasets.tar.gz` may be in a `Mode: datasets` run. Note those run names too (the last
 line finds them): check and copy them like the main run.
 
@@ -132,7 +136,7 @@ Download again, or lost (and everything after the time of the run):
 ## 2. The new machine
 
 1. Install **Ubuntu 26.04 LTS Server** (the version the scripts are written for). While you install, attach only the target disk (and the `/data` disk, if separate). Create your user as the first user, so its uid is 1000: restored files keep their numeric owners, and n8n runs as uid 1000.
-2. If `/data` is to be a separate disk, mount it at `/data` now. The code does not set this up.
+2. If `/data` is to be a separate disk, mount it at `/data` now, with a line in `/etc/fstab`: without one it is not mounted after the reboot below, and everything you restore goes onto the system disk. The code does not set this up.
 3. Set your time zone: `sudo timedatectl set-timezone Area/City`.
 4. Give your user passwordless sudo, which phase 02 requires. **DANGER:** this is full root without a password. You remove it in step 12.
 
@@ -180,6 +184,14 @@ Docker must be **28 or newer**. The script also sets the host name to `adapress`
 # as you
 bash scripts/deploy-phase02.sh
 sudo reboot
+```
+
+If `/data` is a separate disk, check after the reboot that it is there. **No output: stop** and
+mount it first.
+
+```bash
+# as you
+findmnt /data
 ```
 
 ```bash
@@ -651,7 +663,8 @@ the restore:
 - Delete and create again: Loadout Manager API keys, `AUTHENTIK_TOKEN`, Langfuse keys, and the API keys made in Open WebUI, n8n and Dify.
 - By hand in `docker/.env`, then recreate the service: `LLM_PROXY_API_KEY`, `LLM_PROXY_LAN_API_KEY`, `LOADOUT_API_KEY`, `OVERSEER_API_TOKEN`, `JUPYTER_TOKEN`, `UNSLOTH_*_PASSWORD`, `MINIO_PROMETHEUS_TOKEN`.
 - WireGuard: `/data/loadout-manager/wireguard/private.key` came back with the backup. Move it away. Only the setup wizard's network step makes a new key; give the other side its new public key.
-- `AUTHENTIK_SECRET_KEY`, `DIFY_SECRET_KEY` and `LANGFUSE_SALT`: the Settings page refuses to rotate them. Dify loses its stored credentials with a new key. The code does not give a safe way to change them.
+- `AUTHENTIK_SECRET_KEY` and `DIFY_SECRET_KEY`: the Settings page refuses to rotate them. Dify loses its stored credentials with a new key. The code does not give a safe way to change them.
+- `LANGFUSE_SALT`: the Settings page refuses this one too, but you can change it by hand in `docker/.env` and recreate Langfuse. Existing keys are hashed again on their next use.
 
 ## 12. Final check, boot service and backup
 
