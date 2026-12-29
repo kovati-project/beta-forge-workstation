@@ -52,6 +52,16 @@ export function backupState(backup) {
 export const FUTURE_NOTE = 'This run is dated in the future (the clock was ahead when it was written), '
   + 'so it is not counted as the last backup or for the overdue check.';
 
+// The newest run that counts, of a history list (newest first): the first one not
+// flagged `future_dated`, as GET /api/backup/config's `last_backup`; null if none.
+export function newestCountedRun(runs) {
+  return (Array.isArray(runs) ? runs : []).find((r) => r && !r.future_dated) ?? null;
+}
+
+// How many runs the result of "Run Backup" is looked for among first (runs dated in
+// the future, which newestCountedRun passes over, are few).
+export const RESULT_RUNS = 10;
+
 const HOUR = 3600;
 
 const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;

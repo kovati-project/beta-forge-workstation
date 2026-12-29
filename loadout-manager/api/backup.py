@@ -253,6 +253,22 @@ def _still_running(run: Path, status: str, last_write: float, now: float) -> boo
             and (_locked(run) or now - last_write < RUN_TIMEOUT_SECONDS))
 
 
+_future_logged: frozenset = frozenset()   # the runs dated in the future, as last logged
+
+
+def _log_future_dated(names: List[str]) -> None:
+    """Log the runs dated in the future when that set changes: health() runs on every
+    read of /metrics, and one line per scrape would bury the rest of the log."""
+    global _future_logged
+    if frozenset(names) == _future_logged:
+        return
+    _future_logged = frozenset(names)
+    if names:
+        logger.warning("Backup runs dated in the future, not counted: %s", ", ".join(names))
+    else:
+        logger.info("No backup run is dated in the future any more")
+
+
 def health(now: Optional[float] = None) -> Dict:
     """Whether the backups are all right: the last finished run and the last successful
     one. GET /api/backup/config, GET /metrics (the alerts) and, through /metrics,
@@ -290,8 +306,7 @@ def health(now: Optional[float] = None) -> Dict:
     if unreadable:
         logger.warning("Cannot read the backup runs under %s: %d skipped", BACKUP_ROOT,
                        unreadable, exc_info=error)
-    if future:
-        logger.warning("Backup runs dated in the future, not counted: %s", ", ".join(future))
+    _log_future_dated(future)
 
     def age(at: float) -> int:
         return max(int(now - at), 0)

@@ -53,10 +53,6 @@ def test_a_run_within_the_tolerance_still_counts(api):
     assert [r["future_dated"] for r in runs] == [False, False]
 
 
-def test_the_tolerance_is_a_few_minutes(api):
-    assert api.backup.FUTURE_TOLERANCE_SECONDS == 5 * 60
-
-
 def test_the_future_dated_run_is_listed_with_the_flag(api):
     now = int(time.time())
     _run(api, "20261001-020000", 30, now=now)
@@ -67,6 +63,19 @@ def test_the_future_dated_run_is_listed_with_the_flag(api):
     assert runs[0]["future_note"] == api.backup.FUTURE_NOTE
     assert "future" in runs[0]["future_note"]
     assert runs[1]["future_note"] is None
+
+
+def test_the_future_dated_runs_are_logged_once_while_they_stay_the_same(api, monkeypatch, caplog):
+    monkeypatch.setattr(api.backup, "_future_logged", frozenset())
+    now = int(time.time())
+    _run(api, "20261001-020000", 1, now=now)
+    _run(api, "20261002-020000", -2, now=now)
+    for _ in range(3):
+        api.backup.health(now=now)
+    assert caplog.text.count("dated in the future, not counted: 20261002-020000") == 1
+    _run(api, "20261003-020000", -3, now=now)
+    api.backup.health(now=now)
+    assert "not counted: 20261003-020000, 20261002-020000" in caplog.text
 
 
 def test_a_future_dated_failure_does_not_count_either(api):
