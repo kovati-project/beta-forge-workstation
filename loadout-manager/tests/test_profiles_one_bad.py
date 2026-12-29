@@ -140,7 +140,7 @@ def test_the_shipped_file_has_no_unusable_entry(lm):
 
 
 @pytest.mark.parametrize("key,value", [
-    ("services", None), ("compose_files", None), ("gpu_assignment", None),
+    ("compose_files", None), ("gpu_assignment", None),
     ("gpu_assignment", {"unsloth": None}), ("exclusive_gpus", None),
     ("incompatible_with", None), ("compatible_with", None),
 ])
@@ -152,6 +152,19 @@ def test_a_blank_key_reads_as_empty(lm, edit_profiles, key, value):
     assert listed.status_code == 200 and "training-unsloth" in listed.json()
     assert lm.client.get("/loadouts/catalog").json()["skipped"] == {}
     assert lm.activate("training-unsloth").status_code == 200
+
+
+def test_blank_services_of_a_loadout_without_gpus_read_as_empty(lm, edit_profiles):
+    edit_profiles(_field("idle", "services", None))
+    assert "idle" in lm.client.get("/loadouts").json()
+    assert lm.activate("idle").status_code == 200
+
+
+def test_a_gpu_loadout_without_services_is_left_out(lm, edit_profiles):
+    # its items commented out: a running service of it must not look unowned
+    edit_profiles(lambda p: p["inference-4gpu"].update(services=None))
+    assert "inference-4gpu" not in lm.client.get("/loadouts").json()
+    assert "no 'services'" in lm.main.load_builtin_profiles().unusable["inference-4gpu"]
 
 
 def test_a_blank_incompatible_with_leaves_the_other_side_s_word(lm, edit_profiles):

@@ -96,6 +96,9 @@ def _problem(name, entry) -> Optional[str]:
     for key, (ok, wanted) in _FIELDS.items():
         if key in entry and not ok(entry[key]):
             return f"'{key}' is not {wanted}"
+    # As good as missing: what it left running would belong to no loadout.
+    if not entry["services"] and (entry.get("gpu_assignment") or entry.get("exclusive_gpus")):
+        return "it has GPUs and no 'services'"
     if not custom_loadouts._all_encodable(name, entry):
         return "its text is not valid UTF-8"
     return None
