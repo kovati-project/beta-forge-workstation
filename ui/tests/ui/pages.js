@@ -5,7 +5,7 @@ export const PAGES = [
     id: 'Dashboard', route: '/dashboard', title: 'Dashboard',
     normal: [/GPU 0/, /GPU 3/, /ACTIVITY/i, /inference-4gpu/],
     unavailable: [/Telemetry unavailable/, /No active loadout/],
-    failed: [/API unreachable/, /Unavailable: services/, /Telemetry unavailable/, /Unavailable: active loadout/],
+    failed: [/⚠ (API unreachable|API error: |You may be signed out)/, /Unavailable: services/, /Telemetry unavailable/, /Unavailable: active loadout/],
   },
   {
     id: 'Loadout', route: '/loadout', title: 'Loadout',
@@ -80,7 +80,7 @@ export const PAGES = [
     id: 'Monitor (alerts)', route: '/monitor/alerts', title: 'Monitor',
     normal: [/Active alerts/, /GPUHighTemperature/, /FilesystemCritical/, /Alert history/, /Alert channels/, /Webhook/, /Send test/],
     unavailable: [/Alert channels/, /Nothing to test: no channel is configured/],
-    failed: [/could not read \/api\/alerts/i, /Unavailable: alert channels/, /Unavailable: alert history/],
+    failed: [/Unavailable: active alerts/, /Unavailable: alert channels/, /Unavailable: alert history/],
   },
   {
     id: 'Monitor (logs)', route: '/monitor/logs', title: 'Monitor',

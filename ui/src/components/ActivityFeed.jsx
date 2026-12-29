@@ -1,6 +1,7 @@
 import { useActivity } from '../hooks/useActivity';
 import { Tag } from './Tag';
 import { Panel } from './Panel';
+import { retryNote } from '../utils/apiErrors';
 import './ActivityFeed.css';
 
 function formatTimestamp(ts) {
@@ -53,7 +54,7 @@ export function ActivityFeed() {
     <Panel title="ACTIVITY">
       <div className="activity-feed">
         {error && (
-          <div className="activity-error">⚠ API unreachable — retrying…</div>
+          <div className="activity-error">{retryNote(error)}</div>
         )}
         {events.length === 0 ? (
           // `activity` is null until the first answer: nothing is known yet.
