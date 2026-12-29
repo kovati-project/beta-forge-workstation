@@ -557,8 +557,12 @@ async def _run() -> None:
         await asyncio.sleep(WATCH_INTERVAL_SECONDS)
         try:
             await check_once()
-        except Exception:  # one bad pass must not end the watch
-            logger.exception("whisper watch failed")
+        except Exception as e:  # one bad pass must not end the watch
+            if services_api.docker_unreachable(e):
+                warn_occasionally(logger, "whisper watch: Docker unavailable (%s), whisper not watched",
+                                  type(e).__name__)
+            else:
+                logger.exception("whisper watch failed")
 
 
 _task: Optional[asyncio.Task] = None

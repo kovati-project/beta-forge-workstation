@@ -30,7 +30,7 @@ def broken(dk, monkeypatch):
         host = host or dk.host
         connect = FakeDockerHost.from_env
 
-        def from_env():
+        def from_env(**options):
             client = connect(host)
 
             def close():

@@ -37,11 +37,15 @@ from .db_gate import REPORT_ONLY  # the database containers, never recreated (#2
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-try:
-    docker_client = docker.from_env()
-except Exception as e:
-    docker_client = None
-    logger.warning("Docker client not available: %s", e)
+# None: the shared client. Tests put a fake here.
+docker_client = None
+
+
+def get_client():
+    """The Docker client, connected now if it is not yet. Raises DockerException
+    while Docker does not answer. Blocking."""
+    return docker_client if docker_client is not None else runtime.shared_client()
+
 
 # The image each service ran before its last update that changed it, for rollback:
 # {service: {"image_id", "image_ref", "recorded_at"}}. /data/loadout-manager is the
@@ -137,7 +141,7 @@ def _image_list() -> List[Dict]:
         previous = {}
     images = []
     catalog_error = None    # logged once, not for every container
-    for container in docker_client.containers.list(all=True):
+    for container in get_client().containers.list(all=True):
         # The reference the container was started with (e.g. v0.23.0), not
         # tags[0], which is arbitrary when one image id carries many tags (#135)
         ref = container.attrs.get("Config", {}).get("Image") or "unknown"
@@ -192,13 +196,14 @@ async def list_stack_images() -> Dict:
     rolls_back_with, only where there is one, names the containers a rollback of
     this one also recreates, those of them that are running then.
 
-    503 when there is no Docker client, as GET /api/services (until now this
-    answered 200 with no images, which read as "nothing is deployed")."""
-    if not docker_client:
-        raise errors.unavailable(errors.DOCKER_UNAVAILABLE)
+    503 when Docker cannot be queried, as GET /api/services (never 200 with no
+    images, which reads as "nothing is deployed")."""
     try:
         # One inspect per container: off the event loop (#274).
         return {"images": await asyncio.to_thread(_image_list)}
+    except (docker.errors.DockerException, OSError) as e:   # requests errors are OSErrors
+        logger.warning("Listing images: Docker unavailable: %s", e)
+        raise errors.unavailable(errors.DOCKER_UNAVAILABLE)
     except Exception:
         logger.exception("Listing images failed")
         raise HTTPException(status_code=500, detail="Could not list images; see the loadout-manager log")
@@ -787,7 +792,10 @@ async def update_all_services():
     rotation with a stream of that one line, and no job.
     """
     global _job, _job_task
-    if not docker_client:
+    try:
+        await asyncio.to_thread(get_client)
+    except (docker.errors.DockerException, OSError) as e:
+        logger.warning("Stack update: Docker unavailable: %s", e)
         raise HTTPException(status_code=503, detail="Docker not available")
     if _stack_lock.locked():
         raise errors.busy("A stack update or rollback is already running; try again when it finishes")

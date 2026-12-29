@@ -393,6 +393,8 @@ async def register_local_model(req: RegisterRequest) -> Dict:
     except OSError as e:
         if e.errno == errno.ELOOP:
             raise HTTPException(status_code=400, detail=f"The path {SKIP_LOOP}")
+        if e.errno == errno.ENAMETOOLONG:   # no such path can exist
+            raise HTTPException(status_code=404, detail=f"Not found: {req.path}")
         logger.warning("Register: cannot read %s (%s: %s)", req.path, type(e).__name__, e)
         raise unavailable(MODEL_FOLDER_UNREADABLE)
     roots = [r.resolve() for r in (MODELS_ROOT, CHECKPOINTS_ROOT) if r.exists()]
@@ -821,9 +823,7 @@ def _container_serving(name: str) -> Optional[str]:
     """Name of a running container whose command serves /models/<name> (the
     huihui vLLM services name a model directory instead of a slot link), or None.
     Raises when Docker cannot be asked."""
-    client = services_api.docker_client
-    if client is None:  # unreachable when the manager started: unknown, not "nothing"
-        raise RuntimeError("Docker client not available")
+    client = services_api.get_client()
     path = f"/models/{name}"
     for c in client.containers.list():           # running only
         for arg in (c.attrs or {}).get("Args") or []:
@@ -1121,6 +1121,8 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
                 try:
                     if _holds_nothing(dest):
                         _delete_partial(dest)
+                except FileNotFoundError:
+                    pass                # never made (mkdir failed), or gone already
                 except OSError as error:
                     logger.warning("Download of %s failed, and the empty folder %s could "
                                    "not be removed: %s", repo_id, dest, error)

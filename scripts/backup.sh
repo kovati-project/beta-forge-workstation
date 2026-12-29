@@ -407,7 +407,8 @@ manifest_body() {
         echo "# checkpoints directory in place (do not move or remove it, or every older checkpoint"
         echo "# is lost) and extract over it: files with the same path are overwritten by their"
         echo "# backed-up version. Members are full paths without the leading / (${DATA_ROOT#/}/checkpoints/...):"
-        echo "tar xpzf recent-checkpoints.tar.gz -C /"
+        echo "# (P: also when that directory is a symlink; tar refuses to write through one without it)"
+        echo "tar xpPzf recent-checkpoints.tar.gz -C /"
     }
 }
 
@@ -813,23 +814,39 @@ backup_service_dir() {
     tar_in_container "$source" "$name" "$@"
 }
 
+# leads_nowhere <path> <name>: true for a symlink whose target is not there (a disk
+# that is not mounted, say). That is a failure, not an absent folder: there was data.
+leads_nowhere() {
+    [ -L "$1" ] && [ ! -e "$1" ] || return 1
+    log_error "Failed to backup $2: $1 is a symlink to $(readlink "$1"), which is not there"
+    FAILED+=("$2")
+}
+
 # Function to backup directory (extra args are passed to tar, e.g. --exclude)
 backup_directory() {
     local source=$1
     local name=$2
     shift 2
     local file="$BACKUP_DIR/${name}.tar.gz"
-    local rc=0
+    local rc=0 base from
+    base=$(basename "$source")
+    from=(-C "$(dirname "$source")" "$base")
 
+    ! leads_nowhere "$source" "$name" || return 0
     if [ ! -d "$source" ]; then
         log_warn "Directory not found: $source (skipping)"
         SKIPPED+=("SKIPPED $name: $source not present")
         return 0
     fi
+    # Of a symlink tar would store only the link: archive what it leads to, under
+    # the same names (S: not in the targets of symlinks).
+    if [ -L "$source" ]; then
+        from=(--transform "s,^\\.,$base,S" -C "$source" .)
+    fi
 
     log_step "Backing up directory: $name..."
     IN_PROGRESS=$file
-    tar czf "$file" "$@" -C "$(dirname "$source")" "$(basename "$source")" || rc=$?
+    tar czf "$file" "$@" "${from[@]}" || rc=$?
     # tar exit 1 = "file changed as we read it": archive is usable
     if [ "$rc" -eq 1 ]; then
         log_warn "Files changed while archiving $name"
@@ -864,8 +881,10 @@ backup_checkpoints() {
     local list find_err tar_err find_rc=0 tar_rc=0 listed changed removed what=""
     local why=""
 
+    ! leads_nowhere "$src" "$name" || return 0
     [ -d "$src" ] || return 0
-    if [ -z "$(find "$src" -type f -mtime -7 -print -quit 2>/dev/null)" ]; then
+    # find -H: $src may be a symlink to another disk
+    if [ -z "$(find -H "$src" -type f -mtime -7 -print -quit 2>/dev/null)" ]; then
         log_warn "No checkpoints modified in the last 7 days (skipping)"
         SKIPPED+=("SKIPPED $name: none modified in the last 7 days")
         return 0
@@ -883,7 +902,7 @@ backup_checkpoints() {
     tar_err="$CHECKPOINTS_TMP/tar.err"
     IN_PROGRESS=$file
     # C locale: the messages below are matched as text
-    LC_ALL=C find "$src" -type f -mtime -7 -print0 > "$list" 2> "$find_err" || find_rc=$?
+    LC_ALL=C find -H "$src" -type f -mtime -7 -print0 > "$list" 2> "$find_err" || find_rc=$?
     LC_ALL=C tar czf "$file" --null -T "$list" 2> "$tar_err" || tar_rc=$?
     cat "$find_err" "$tar_err" >&2
 

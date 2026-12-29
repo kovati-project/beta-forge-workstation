@@ -86,7 +86,7 @@ def test_docker_fails_after_connecting(dk, monkeypatch, caplog):
     """The words say which call failed: the version call, or the container list."""
     connect = dk.runtime.docker.from_env
 
-    def from_env():
+    def from_env(**options):
         client = connect()
 
         def version():
@@ -162,7 +162,7 @@ def _network_twice(dk, caplog):
     return first.json()
 
 
-ENDS = [(1, "exit 1"), (124, "timed out after 15s")]
+ENDS = [(1, "exit 1"), (124, "timed out after 10s")]
 
 
 @pytest.mark.parametrize("rc,end", ENDS)
@@ -172,7 +172,8 @@ def test_a_failed_wg_show_says_how_it_ended(dk, caplog, rc, end):
     assert body["wireguard_reason"] == f"wg show failed ({end}); {SEE_LOG}"
 
 
-@pytest.mark.parametrize("rc,end", ENDS)
+# the exec is a Docker read: its limit is the reads', not _run's default
+@pytest.mark.parametrize("rc,end", [(1, "exit 1"), (124, "timed out after 10s")])
 def test_a_failed_admin_api_read_says_how_it_ended(dk, caplog, rc, end):
     dk.host.add("caddy", "running")
     dk.exec.on(lambda a: "wget" in a, rc=rc, lines=[f"wget: {MARKER}"])
