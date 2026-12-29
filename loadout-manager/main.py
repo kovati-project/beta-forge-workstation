@@ -1333,9 +1333,11 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
     # Incompatibility and VRAM gates (shared with the scheduler). idle
     # (requirement 0) needs no telemetry, so it stays reachable with NVML down.
     # The NVML read is the only await; the gate runs on its result and claims
-    # the slot with no await in between. A second request that got through the
-    # `switching` test during that read is still refused by _claim_switch().
+    # the slot with no await in between. What took the slot during that read is
+    # the reason to give, not a gate that sees the loadout it is stopping.
     telemetry = await _read_gpu_telemetry(profiles[profile_name])
+    if state["switching"] or state["rotating"] or _maintenance:
+        raise api_errors.busy(_busy_detail())
     reason = validate_activation(profile_name, profiles, telemetry)
     if reason:
         raise HTTPException(409, reason)
@@ -2268,13 +2270,13 @@ async def _run_due_entry(entry: Dict) -> None:
         logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
         _record_result(entry, "failed", f"unknown profile '{profile}'")
         return
-    # Same gates as POST /activate, in the same order: during a Stop the gates
-    # below would refuse for a loadout that is on its way out.
+    # Same gates as POST /activate; no await between this and the claim.
+    telemetry = await _read_gpu_telemetry(profiles[profile])
+    # Before the gates: during a Stop they would refuse because of a loadout
+    # that is on its way out.
     if state["switching"] or state["rotating"] or _maintenance:
         _skip_busy_entry(entry)
         return
-    # No await between the read of the telemetry and the claim.
-    telemetry = await _read_gpu_telemetry(profiles[profile])
     reason = validate_activation(profile, profiles, telemetry)
     if reason:
         logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")

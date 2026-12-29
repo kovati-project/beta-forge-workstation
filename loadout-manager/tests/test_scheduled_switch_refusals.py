@@ -108,6 +108,7 @@ async def test_an_entry_due_during_a_stop_says_so_and_not_incompatible(schedule)
 
 @pytest.mark.anyio
 async def test_a_stop_that_starts_during_the_gpu_read_is_named_too(schedule, monkeypatch):
+    schedule.lm.state["active_profile"] = "inference-pair-a"
     read = schedule.main._read_gpu_telemetry
 
     async def stop_comes_first(profile):
@@ -122,6 +123,25 @@ async def test_a_stop_that_starts_during_the_gpu_read_is_named_too(schedule, mon
 
     assert schedule.lm.docker.writes == []
     assert _listed(schedule)["sch-1"]["last_error"] == BUSY
+
+
+@pytest.mark.anyio
+async def test_activate_names_a_stop_that_starts_during_the_gpu_read(schedule, monkeypatch):
+    schedule.lm.state["active_profile"] = "inference-pair-a"
+    read = schedule.main._read_gpu_telemetry
+
+    async def stop_comes_first(profile):
+        telemetry = await read(profile)
+        schedule.main._claim_stop()
+        return telemetry
+
+    monkeypatch.setattr(schedule.main, "_read_gpu_telemetry", stop_comes_first)
+
+    with pytest.raises(schedule.main.HTTPException) as refused:
+        await schedule.main._claim_activation("image-studio")
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail["code"] == "busy"
 
 
 @pytest.mark.anyio
