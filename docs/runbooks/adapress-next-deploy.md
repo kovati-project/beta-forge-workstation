@@ -228,9 +228,9 @@ A dropped SSH session, Ctrl-C or an error. In a new shell, run the first block o
   docker ps -a --format '{{.Names}}' | grep -E '^(vllm-|whisper$)'      # nothing
   ```
 
-  **STOP** unless the first line has `"status":"stopping"` and the last one shows nothing. (No
-  connection: the Loadout Manager is still starting. Run the block again after a minute.) Then
-  run the switch block of step 8, and go on from there.
+  **STOP** unless the first line has `"status":"stopping"` and the last one shows nothing. A
+  `curl:` error means that the Loadout Manager is still starting, `409` that a switch was still
+  running: run the block again. Then run the switch block of step 8, and go on from there.
 
   If nothing restarted, read `curl -s localhost:8800/status` first and wait while `switching` is
   `true`. The profile is the same before and after the switch, so it does not show whether the
