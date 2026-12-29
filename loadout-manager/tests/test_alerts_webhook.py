@@ -498,6 +498,151 @@ def test_a_notification_whose_save_failed_is_passed_on_once(alerts, monkeypatch)
     assert len(sent) == 2               # a later repeat is passed on as before
 
 
+
+def test_the_same_notification_after_the_retry_window_is_passed_on_again(alerts, monkeypatch):
+    """A reminder of an alert whose save failed is not taken for a retry of it."""
+    sent, now = [], [1000.0]
+    monkeypatch.setattr(alerts.mod.notify, "schedule", sent.append)
+    monkeypatch.setattr(alerts.mod, "_clock", lambda: now[0])
+    window = alerts.mod._RETRY_WINDOW_SECONDS
+    _fail_writes(alerts, monkeypatch, OSError(errno.ENOSPC, "No space left on device"))
+    body = _payload("firing", [_alert("firing")])
+
+    def post(after):
+        now[0] += after
+        assert alerts.client.post("/api/alerts/webhook", json=body).status_code == 503
+        return len(sent)
+
+    assert post(0) == 1
+    assert post(window - 60) == 1           # Alertmanager's retry
+    assert post(120) == 2                   # the disk stays full: a reminder, counted from
+    assert post(60) == 2                    # when the first was passed on, not the retry
+    assert post(window) == 3                # another reminder
+
+
+def _route_intervals(route, inherited):
+    mine = {k: route.get(k, inherited[k]) for k in ("group_interval", "repeat_interval")}
+    yield mine
+    for child in route.get("routes", []):
+        yield from _route_intervals(child, mine)
+
+
+def _seconds(text):
+    return int(text[:-1]) * {"s": 1, "m": 60, "h": 3600}[text[-1]]
+
+
+def test_the_retry_window_lies_between_alertmanagers_retries_and_its_reminders(alerts):
+    config = yaml.safe_load((REPO / "configs/alertmanager/alertmanager.yml").read_text())
+    routes = list(_route_intervals(config["route"], {"group_interval": "5m",
+                                                     "repeat_interval": "4h"}))
+    window = alerts.mod._RETRY_WINDOW_SECONDS
+    assert max(_seconds(r["group_interval"]) for r in routes) < window
+    assert window < min(_seconds(r["repeat_interval"]) for r in routes)
+
+
+@pytest.mark.parametrize("code, name", [(errno.ENOSPC, "ENOSPC"), (errno.EACCES, "EACCES")])
+def test_the_log_of_a_failed_write_names_the_errno_and_the_answer_does_not(
+        alerts, monkeypatch, caplog, code, name):
+    _fail_writes(alerts, monkeypatch, OSError(code, os.strerror(code), "/secret/place"))
+    with caplog.at_level("WARNING", logger=alerts.mod.logger.name):
+        r = alerts.client.post("/api/alerts/webhook", json=_payload("firing", [_alert("firing")]))
+    assert r.status_code == 503
+    assert f"Error {name})" in caplog.text        # PermissionError for EACCES
+    assert name not in r.text and "/secret/place" not in r.text
+
+
+def test_a_failed_save_after_a_damaged_file_logs_the_errno(alerts, monkeypatch, caplog):
+    alerts.mod.ALERT_HISTORY_PATH.write_text("{not json")
+    _fail_writes(alerts, monkeypatch, OSError(errno.EROFS, "Read-only file system"))
+    with caplog.at_level("WARNING", logger=alerts.mod.logger.name):
+        assert alerts.client.get("/api/alerts/history").status_code == 200
+    assert "Could not write alert history" in caplog.text and "OSError EROFS" in caplog.text
+
+
+def test_an_error_without_an_errno_is_logged_by_its_type(alerts):
+    assert alerts.mod._os_error(ValueError("x")) == "ValueError"
+    assert alerts.mod._os_error(OSError("no errno")) == "OSError"
+
+
+# ── a stored record nested too deep (alerts-deep-record) ─────────────────────
+
+# Deeper than Python's recursion limit (1000), which well_formed() and the
+# encoders run into, and shallow enough for the C JSON parser of every 3.12
+# release (1500 in 3.12.0), so that the file itself parses.
+DEEP = 1200
+
+
+@pytest.mark.parametrize("first", ["webhook", "history", "alerts"])
+def test_a_stored_record_nested_too_deep_is_set_aside_not_served(alerts, first):
+    deep = json.dumps(_stored("deep", id="deep:x"))[:-1] + \
+        ', "labels": ' + "[" * DEEP + "]" * DEEP + "}"
+    alerts.mod.ALERT_HISTORY_PATH.write_text(
+        '{"alerts": [' + json.dumps(_stored("whole")) + ", " + deep + "]}")
+    json.loads(alerts.mod.ALERT_HISTORY_PATH.read_text())       # the file itself parses
+
+    def webhook():
+        r = alerts.client.post("/api/alerts/webhook", json=_payload("firing", [_alert("firing")]))
+        assert r.status_code == 200 and r.json() == {"status": "ok", "recorded": 1}, r.text
+
+    def history():
+        r = alerts.client.get("/api/alerts/history")
+        assert r.status_code == 200, r.text
+        return _names(r.json()["alerts"])
+
+    def active():
+        r = alerts.client.get("/api/alerts")
+        assert r.status_code == 200, r.text
+        return _names(r.json())
+
+    {"webhook": webhook, "history": history, "alerts": active}[first]()
+    webhook()                                       # and every delivery after it
+    assert sorted(history()) == ["GPUHighTemp", "whole"]
+    assert sorted(active()) == ["GPUHighTemp", "whole"]
+    assert sorted(_stored_names(alerts)) == ["GPUHighTemp", "whole"]
+    assert any("damaged" in e["detail"] for e in alerts.activity.activity_log)
+    [kept] = alerts.mod.ALERT_HISTORY_PATH.parent.glob("*.damaged*")
+    assert "[" * DEEP in kept.read_text()           # kept aside as it was
+
+
+def test_the_damaged_record_log_does_not_carry_its_content(alerts, caplog):
+    secret = "secret-host-name"
+    deep = {**_stored("deep", id="deep:x"), "summary": secret}
+    text = json.dumps(deep)[:-1] + ', "labels": ' + "[" * DEEP + "]" * DEEP + "}"
+    alerts.mod.ALERT_HISTORY_PATH.write_text('{"alerts": [' + text + "]}")
+    with caplog.at_level("DEBUG"):
+        assert alerts.client.get("/api/alerts/history").status_code == 200
+    assert "damaged" in caplog.text and secret not in caplog.text
+
+
+# ── an alert without a readable start that fires again (alerts-deep-record) ──
+
+def test_an_alert_without_a_readable_start_that_fires_again_gets_a_new_record(alerts, monkeypatch):
+    def post(status, ends="0001-01-01T00:00:00Z"):
+        odd = {**_alert(status, ends=ends), "startsAt": "not a time"}
+        r = alerts.client.post("/api/alerts/webhook", json=_payload(status, [odd]))
+        assert r.status_code == 200, r.text
+
+    post("firing")
+    post("resolved", ends=ENDS)
+    post("firing")
+    post("firing")                                  # a repeat of the new one
+    records = _history(alerts)
+    by_status = {r["status"]: r for r in records}
+    assert len(records) == 2 and set(by_status) == {"firing", "resolved"}
+    assert by_status["firing"]["resolved_at"] is None and by_status["firing"]["duration"] is None
+    assert by_status["resolved"]["resolved_at"] and by_status["resolved"]["duration"] is not None
+    assert by_status["firing"]["id"] != by_status["resolved"]["id"]
+    details = [e["detail"] for e in alerts.activity.activity_log]
+    assert sum("firing" in d for d in details) == 2 and sum("resolved" in d for d in details) == 1
+
+    # both read back from the file after a restart, under their own ids
+    monkeypatch.setattr(alerts.mod, "_history", {})
+    monkeypatch.setattr(alerts.mod, "_loaded", False)
+    assert sorted(r["status"] for r in _history(alerts)) == ["firing", "resolved"]
+    post("resolved", ends=ENDS)                     # the new one ends; the old one stays
+    assert [r["status"] for r in _history(alerts)] == ["resolved", "resolved"]
+
+
 # ── half a surrogate pair (A11) ──────────────────────────────────────────────
 
 def test_a_lone_surrogate_in_an_alert_does_not_take_the_pages_down(alerts):
