@@ -132,7 +132,8 @@ test('a second switch while one runs is busy (409, code busy)', async () => {
   refused(await send(api, 'POST', '/activate/image-studio'), 409, 'Profile switch already in progress', { code: 'busy' });
   refused(await send(api, 'POST', '/stop'), 409, 'Profile switch in progress', { code: 'busy' });
   // a GPU service of the active loadout waits for the switch too
-  refused(await send(api, 'POST', '/api/services/vllm-4gpu/stop'), 409, 'Profile switch in progress', { code: 'busy' });
+  refused(await send(api, 'POST', '/api/services/vllm-4gpu/stop'), 409,
+    'A loadout switch or stop is in progress; retry when it finishes', { code: 'busy' });
   // still 404 for a name no loadout has
   refused(await send(api, 'POST', '/activate/nosuch'), 404, "Profile 'nosuch' not found");
   api.setSwitching(false);

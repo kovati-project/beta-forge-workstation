@@ -301,9 +301,15 @@ def _active_loadout_members(profiles: Dict):
         return None
 
 
+# Why _gpu_gate refuses a GPU service of the active loadout (409, code busy).
+GPU_SWITCH_BUSY = "A loadout switch or stop is in progress; retry when it finishes"
+GPU_ROTATION_BUSY = "A secret rotation is in progress; retry when it finishes"
+
+
 def _gpu_gate(name: str, action: str):
-    """Refuse (409) a GPU service outside the active profile, or while a switch
-    is running. Returns (main module, label) when the operation was registered
+    """Refuse (409) a GPU service outside the active profile, or while a
+    loadout switch or stop (GPU_SWITCH_BUSY) or a secret rotation
+    (GPU_ROTATION_BUSY) runs. Returns (main module, label) when the operation was registered
     with main._claim_maintenance (the caller must release it with
     _release_gate), None for a non-GPU service."""
     lm = _loadout_main()
@@ -331,8 +337,12 @@ def _gpu_gate(name: str, action: str):
                     + (f" (active profile: {active})" if active else " (no active profile)")
                     + f". {hint}."))
     label = f"{action} {name}"
+    # A rotation recreates containers and takes the switch slot, which
+    # _claim_maintenance does not check; no await between this and the claim.
+    if lm.state["rotating"]:
+        raise busy(GPU_ROTATION_BUSY)
     if not lm._claim_maintenance(label):
-        raise busy("Profile switch in progress")
+        raise busy(GPU_SWITCH_BUSY)
     return lm, label
 
 
