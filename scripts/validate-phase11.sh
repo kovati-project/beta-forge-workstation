@@ -13,6 +13,9 @@ Checks Phase 11: the coding model (vllm-4gpu) and the embeddings (vllm-embed),
 OpenHands, the OpenHands overseer when docker/.env has OVERSEER_API_TOKEN, the
 compose and editor config files and the directories. Sends the model one
 completion request and changes nothing.
+vllm-4gpu and vllm-embed are checked when the active loadout has them; also when
+the Loadout Manager does not say what should run (vllm-4gpu then not while pair A
+runs). During a loadout switch the check fails: run it again.
 
 Environment:
   DISABLED_SERVICES  with openhands in it, the overseer is not checked, nor is
@@ -29,7 +32,7 @@ no_args "$@"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
-source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running, loadout_read_scope
 source "$REPO_ROOT/scripts/lib/optional-services.sh" # DISABLED_SERVICES (#385)
 # The compose and config files below are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
@@ -59,18 +62,46 @@ check_warn() {
 echo "Automated checks:"
 echo ""
 
-# 1. Coding model (vllm-4gpu) serving qwen3.8-27b
-if curl -sf --max-time 10 http://localhost:8002/v1/models 2>/dev/null | grep -q '"qwen3.8-27b"'; then
-    check_pass "vllm-4gpu serving qwen3.8-27b on :8002"
+# Which of the two vLLM services to check: those the active loadout has, or both
+# when no loadout says what should run (as validate-phase03.sh).
+LOADOUT_RC=0
+loadout_read_scope || LOADOUT_RC=$?
+CHECK_4GPU=0
+CHECK_EMBED=0
+if (( LOADOUT_RC == 2 )); then
+    check_fail "vLLM not checked: a loadout switch is in progress, run this again"
 else
-    check_fail "vllm-4gpu not serving qwen3.8-27b on :8002"
+    (( LOADOUT_RC == 0 )) || echo "-  $LOADOUT_WHY: checking vllm-4gpu and vllm-embed"
+    if (( LOADOUT_RC == 0 )) && ! loadout_expects vllm-4gpu; then
+        echo "-  vllm-4gpu not checked: not expected by the active loadout '$LOADOUT_PROFILE'"
+    elif (( LOADOUT_RC == 1 )) && container_running vllm-pair-a && ! container_running vllm-4gpu; then
+        echo "-  vllm-4gpu not checked: vLLM pair A is using its GPUs"
+    else
+        CHECK_4GPU=1
+    fi
+    if (( LOADOUT_RC == 0 )) && ! loadout_expects vllm-embed; then
+        echo "-  vllm-embed not checked: not expected by the active loadout '$LOADOUT_PROFILE'"
+    else
+        CHECK_EMBED=1
+    fi
+fi
+
+# 1. Coding model (vllm-4gpu) serving qwen3.8-27b
+if (( CHECK_4GPU )); then
+    if curl -sf --max-time 10 http://localhost:8002/v1/models 2>/dev/null | grep -q '"qwen3.8-27b"'; then
+        check_pass "vllm-4gpu serving qwen3.8-27b on :8002"
+    else
+        check_fail "vllm-4gpu not serving qwen3.8-27b on :8002"
+    fi
 fi
 
 # 2. Embeddings (vllm-embed) serving nomic-embed-text
-if curl -sf --max-time 10 http://localhost:8003/v1/models 2>/dev/null | grep -q '"nomic-embed-text"'; then
-    check_pass "vllm-embed serving nomic-embed-text on :8003"
-else
-    check_fail "vllm-embed not serving nomic-embed-text on :8003"
+if (( CHECK_EMBED )); then
+    if curl -sf --max-time 10 http://localhost:8003/v1/models 2>/dev/null | grep -q '"nomic-embed-text"'; then
+        check_pass "vllm-embed serving nomic-embed-text on :8003"
+    else
+        check_fail "vllm-embed not serving nomic-embed-text on :8003"
+    fi
 fi
 
 # A docker that does not answer says nothing about a container: still a failed
@@ -133,12 +164,14 @@ for dir in /data/openhands /data/code-cache; do
 done
 
 # 8. Fill-in-the-middle completion (Continue tab autocomplete path)
-FIM_BODY='{"model": "qwen3.8-27b", "prompt": "<|fim_prefix|>def add(a, b):\n    <|fim_suffix|>\n<|fim_middle|>", "max_tokens": 16, "temperature": 0}'
-if curl -sf --max-time 60 -X POST http://localhost:8002/v1/completions \
-    -H "Content-Type: application/json" -d "$FIM_BODY" 2>/dev/null | grep -q "return"; then
-    check_pass "vllm-4gpu completes fill-in-the-middle requests"
-else
-    check_warn "FIM completion test failed (might be loading model)"
+if (( CHECK_4GPU )); then
+    FIM_BODY='{"model": "qwen3.8-27b", "prompt": "<|fim_prefix|>def add(a, b):\n    <|fim_suffix|>\n<|fim_middle|>", "max_tokens": 16, "temperature": 0}'
+    if curl -sf --max-time 60 -X POST http://localhost:8002/v1/completions \
+        -H "Content-Type: application/json" -d "$FIM_BODY" 2>/dev/null | grep -q "return"; then
+        check_pass "vllm-4gpu completes fill-in-the-middle requests"
+    else
+        check_warn "FIM completion test failed (might be loading model)"
+    fi
 fi
 
 # 9. OpenHands overseer (opt-in, #291): checked only when docker/.env has its token,
@@ -219,13 +252,18 @@ echo "    Test: /cuda-review on a CUDA kernel file"
 echo ""
 
 # ========== VLLM MODEL CHECK ==========
-echo ""
-echo "vLLM served models:"
-for port in 8002 8003; do
-    curl -s --max-time 10 "http://localhost:$port/v1/models" 2>/dev/null \
-        | jq -er --arg p "$port" '.data[] | "  :\($p) \(.id) (max_model_len \(.max_model_len))"' 2>/dev/null \
-        || check_warn "Could not query vLLM models on :$port"
-done
+PORTS=""
+(( ! CHECK_4GPU )) || PORTS="8002"
+(( ! CHECK_EMBED )) || PORTS="$PORTS 8003"
+if [ -n "$PORTS" ]; then
+    echo ""
+    echo "vLLM served models:"
+    for port in $PORTS; do
+        curl -s --max-time 10 "http://localhost:$port/v1/models" 2>/dev/null \
+            | jq -er --arg p "$port" '.data[] | "  :\($p) \(.id) (max_model_len \(.max_model_len))"' 2>/dev/null \
+            || check_warn "Could not query vLLM models on :$port"
+    done
+fi
 
 # ========== RESULT ==========
 echo ""
