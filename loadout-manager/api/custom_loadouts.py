@@ -116,16 +116,28 @@ def _gpu_count(value) -> Optional[int]:
     return value if type(value) is int and value >= 0 else None
 
 
+def _part(node: Dict, key: str, kind: type):
+    """``node[key]``, empty when absent or blank; TypeError for another type."""
+    value = node.get(key)
+    if value is None:
+        return kind()
+    if not isinstance(value, kind):
+        raise TypeError(f"'{key}' is not a {kind.__name__}")
+    return value
+
+
 def _service_gpus(svc: Dict) -> Tuple[List[str], bool]:
     """(GPU indices a compose service reserves, whether it reserves some number of
-    them instead of naming them in device_ids)."""
-    devices = (((svc.get("deploy") or {}).get("resources") or {})
-               .get("reservations") or {}).get("devices") or []
+    them instead of naming them in device_ids). Raises for what cannot be read:
+    that must not come out as "no GPU"."""
+    devices = _part(_part(_part(svc, "deploy", dict), "resources", dict),
+                    "reservations", dict)
     every = {str(i) for i in range(GPU_COUNT)}
     gpus: Set[str] = set()
-    counted = False
-    for dev in devices:
+    counted = unread = False
+    for dev in _part(devices, "devices", list):
         if not isinstance(dev, dict):
+            unread = True
             continue
         caps = {c for group in dev.get("capabilities") or []
                 for c in (group if isinstance(group, list) else [group])}
@@ -143,6 +155,8 @@ def _service_gpus(svc: Dict) -> Tuple[List[str], bool]:
             # compose file does not promise that: see _conflict_gpus.
             gpus.update(str(i) for i in range(count))
             counted = True
+    if unread and not gpus:
+        raise TypeError("a device is not a mapping")
     return sorted(gpus, key=int), counted
 
 
@@ -164,10 +178,31 @@ def _host_ports(svc: Dict) -> List[int]:
     return out
 
 
+def _catalog_entry(name, svc, compose_file: str) -> Dict:
+    """The catalog entry of one service. One whose definition cannot be read has
+    ``unusable`` (why) and counts as using every GPU; what can still be read of
+    its name and ports is kept, for the assistant to recognise itself by."""
+    entry = {"compose_file": compose_file, "gpus": [str(i) for i in range(GPU_COUNT)],
+             "counted": False, "host_ports": [], "container_name": name}
+    try:
+        svc = {} if svc is None else svc        # a blank definition is an empty one
+        if not isinstance(svc, dict):
+            raise TypeError("it is not a mapping")
+        entry["container_name"] = _part(svc, "container_name", str) or name
+        entry["host_ports"] = _host_ports(svc)
+        entry["gpus"], entry["counted"] = _service_gpus(svc)
+    except Exception as e:
+        # the type only: the text of the error can quote the file
+        warn_occasionally(logger, "The definition of service %s in %s cannot be read (%s): no "
+                          "custom loadout can use it", name, compose_file, type(e).__name__)
+        entry["unusable"] = f"its definition in {compose_file} cannot be read"
+    return entry
+
+
 def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
     """service -> {compose_file, gpus, counted, host_ports, container_name} over the
-    managed compose files. Cached on the files' mtimes. Raises if a file is
-    missing or unparsable: callers fail closed."""
+    managed compose files (and ``unusable``, see _catalog_entry). Cached on the
+    files' mtimes. Raises if a file is missing or unparsable: callers fail closed."""
     paths = [Path(compose_dir) / f for f in files]
     key = tuple((str(p), p.stat().st_mtime_ns) for p in paths)
     cached = _catalog_cache.get(key)
@@ -177,15 +212,8 @@ def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
     for f, path in zip(files, paths):
         doc = yaml_load.load(path) or {}
         for name, svc in (doc.get("services") or {}).items():
-            svc = svc or {}
-            gpus, counted = _service_gpus(svc)
-            catalog.setdefault(name, {
-                "compose_file": f,
-                "gpus": gpus,
-                "counted": counted,
-                "host_ports": _host_ports(svc),
-                "container_name": svc.get("container_name") or name,
-            })
+            name = _label(name)     # a name that is not text would break sorting
+            catalog.setdefault(name, _catalog_entry(name, svc, f))
     _catalog_cache.clear()
     _catalog_cache[key] = catalog
     return catalog
@@ -304,8 +332,13 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
             errors.append("services contains duplicates")
         missing = [s for s in services if s not in catalog]
         if missing:
+            usable = sorted(n for n, e in catalog.items() if "unusable" not in e)
             errors.append(f"service(s) {missing} are not defined in the managed compose "
-                          f"files; available: {sorted(catalog)}")
+                          f"files; available: {usable}")
+        broken = [f"service '{s}' cannot be used: {catalog[s]['unusable']}"
+                  for s in dict.fromkeys(services) if "unusable" in catalog.get(s, {})]
+        if broken:      # nothing below can be judged: what it reserves is not known
+            raise LoadoutError(errors + broken)
 
     known = [s for s in dict.fromkeys(services) if s in catalog]
     union = _gpu_union(known, catalog)

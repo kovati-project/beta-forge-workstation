@@ -52,6 +52,10 @@ def _text(value) -> bool:
     return value is None or isinstance(value, str)
 
 
+# Keys that may be left blank, and what that stands for.
+_BLANK = {"services": list, "compose_files": list, "gpu_assignment": dict,
+          "exclusive_gpus": list, "incompatible_with": list, "compatible_with": list}
+
 # key -> (check, what it has to be). Only `services` has to be there.
 _FIELDS = {
     "services": (_names, "a list of service names"),
@@ -69,6 +73,16 @@ _FIELDS = {
     "description": (_text, "text"),
     "accent": (_text, "text"),
 }
+
+
+def _filled(entry: Dict) -> Dict:
+    """``entry`` with a blank key (``services:`` with nothing after it) as the
+    empty list or mapping, so that no reader meets None."""
+    filled = {k: _BLANK[k]() if v is None and k in _BLANK else v for k, v in entry.items()}
+    assigned = filled.get("gpu_assignment")
+    if isinstance(assigned, dict):
+        filled["gpu_assignment"] = {s: [] if g is None else g for s, g in assigned.items()}
+    return filled
 
 
 def _problem(name, entry) -> Optional[str]:
@@ -91,6 +105,8 @@ def check(entries: Dict) -> Builtins:
     """``entries`` split into the usable ones and the rest, which are logged."""
     found = Builtins()
     for name, entry in entries.items():
+        if isinstance(entry, dict):
+            entry = _filled(entry)
         problem = _problem(name, entry)
         if problem is None:
             found[name] = entry

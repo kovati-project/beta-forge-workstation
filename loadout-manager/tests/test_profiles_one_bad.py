@@ -76,9 +76,9 @@ BAD_ENTRIES = {
     "exclusive_gpus text": ("training-unsloth",
                             _field("training-unsloth", "exclusive_gpus", [MARKER]),
                             "'exclusive_gpus' is not"),
-    "incompatible_with empty": ("training-unsloth",
-                                _field("training-unsloth", "incompatible_with", None),
-                                "'incompatible_with' is not"),
+    "incompatible_with a name": ("training-unsloth",
+                                 _field("training-unsloth", "incompatible_with", MARKER),
+                                 "'incompatible_with' is not"),
     "vram not a number": ("training-unsloth",
                           _field("training-unsloth", "vram_required_gb", float("nan")),
                           "'vram_required_gb' is not"),
@@ -137,6 +137,39 @@ def test_the_service_listings_survive_a_bad_entry(lm, edit_profiles, monkeypatch
 
 def test_the_shipped_file_has_no_unusable_entry(lm):
     assert lm.client.get("/loadouts/catalog").json()["skipped"] == {}
+
+
+@pytest.mark.parametrize("key,value", [
+    ("services", None), ("compose_files", None), ("gpu_assignment", None),
+    ("gpu_assignment", {"unsloth": None}), ("exclusive_gpus", None),
+    ("incompatible_with", None), ("compatible_with", None),
+])
+def test_a_blank_key_reads_as_empty(lm, edit_profiles, key, value):
+    edit_profiles(_field("training-unsloth", key, value))
+
+    listed = lm.client.get("/loadouts")
+
+    assert listed.status_code == 200 and "training-unsloth" in listed.json()
+    assert lm.client.get("/loadouts/catalog").json()["skipped"] == {}
+    assert lm.activate("training-unsloth").status_code == 200
+
+
+def test_a_blank_incompatible_with_leaves_the_other_side_s_word(lm, edit_profiles):
+    edit_profiles(_field("training-unsloth", "incompatible_with", None))
+    lm.make_active("inference-4gpu")
+
+    r = lm.activate("training-unsloth")
+
+    assert r.status_code == 409 and "incompatible" in _message(r), r.text
+
+
+def test_the_gpu_annotation_warns_once_not_on_every_poll(lm, edit_profiles, caplog):
+    edit_profiles("5\n")
+
+    with caplog.at_level(logging.WARNING):
+        assert [lm.client.get("/status").status_code for _ in range(3)] == [200] * 3
+
+    assert caplog.text.count("Could not load profiles for GPU annotation") == 1
 
 
 def test_a_loadout_left_out_cannot_be_activated(lm, edit_profiles):
@@ -301,10 +334,13 @@ class _Container:
         self.name, self.id, self.status = name, name.encode().hex().ljust(64, "0"), status
         self.attrs = {"State": {"StartedAt": "2026-01-01T00:00:00Z"},
                       "Config": {"Image": f"img/{name}:1"}}
-        self.started = 0
+        self.started = self.stopped = 0
 
     def start(self):
         self.started += 1
+
+    def stop(self, timeout=None):
+        self.stopped += 1
 
     def reload(self):
         pass
@@ -391,6 +427,88 @@ def test_a_bad_neighbour_in_the_same_file_does_not_stop_a_start(lm, compose, n8n
     r = lm.client.post("/api/services/n8n/start")
 
     assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("spec", [
+    5, 0, "text", {"deploy": 5}, {"ports": 5}, {"container_name": ["a"]},
+    {"deploy": {"resources": {"reservations": {"devices": [5]}}}},
+])
+def test_a_bad_compose_service_leaves_the_other_custom_loadouts(lm, compose, spec, caplog):
+    from api import assistant
+
+    def stored(service):
+        return {"description": "d", "services": [service], "vram_required_gb": 10}
+    lm.main.custom_loadouts.CUSTOM_PATH.write_text(yaml.safe_dump(
+        {"loadouts": {"trainer": stored("kohya"), "painter": stored("comfyui")}}))
+    compose("compose.studio.yml", "comfyui", spec)
+
+    with caplog.at_level(logging.WARNING):
+        listed = lm.client.get("/loadouts")
+        catalog = lm.client.get("/loadouts/catalog")
+    created = lm.client.post("/loadouts", json={"name": "new-one", **stored("comfyui")})
+
+    assert listed.status_code == catalog.status_code == 200, catalog.text
+    assert "trainer" in listed.json() and "painter" not in listed.json()
+    # what painter reserves is not known, so it counts as every GPU
+    assert "painter" in listed.json()["trainer"]["incompatible_with"]
+    offered, skipped = catalog.json()["services"], catalog.json()["skipped"]
+    assert "comfyui" not in offered and "kohya" in offered
+    assert "compose.studio.yml cannot be read" in skipped["service comfyui"]
+    prompt = assistant._system_prompt(lm.main._loadout_catalog(), {"service": None}, None, 4, 24)
+    assert "comfyui:" not in prompt and "kohya:" in prompt
+    assert "service 'comfyui' cannot be used" in skipped["painter"]
+    assert "definition of service comfyui in compose.studio.yml" in caplog.text
+    assert created.status_code == 422, created.text
+    assert "service 'comfyui' cannot be used" in str(created.json()["detail"]["errors"])
+    assert "new-one" not in lm.main.custom_loadouts.load_specs()
+    assert lm.activate("trainer").status_code == 200
+
+
+def test_a_service_with_a_bad_definition_can_still_be_stopped(lm, compose, monkeypatch):
+    from api import services
+    rembg = _Container("rembg")
+    monkeypatch.setattr(services, "docker_client", _Client(rembg))
+    monkeypatch.setitem(services.SERVICE_MAP, "rembg", "rembg")
+    compose("compose.studio.yml", "rembg", 5)
+
+    r = lm.client.post("/api/services/rembg/stop")
+
+    assert r.status_code == 200, r.text
+    assert rembg.stopped == 1
+
+
+def test_the_restart_refusal_says_the_active_loadout_cannot_be_checked(active_is_broken):
+    r = active_is_broken.client.post("/api/operations/restart-service",
+                                     json={"service": "vllm-4gpu"})
+
+    assert r.status_code == 409, r.text
+    assert "inference-4gpu cannot be checked" in _message(r)
+    assert "stop it first" in _message(r)
+
+
+def test_the_probe_reads_past_a_bad_definition(compose):
+    from api import service_probe
+    compose("compose.inference.yml", "vllm-4gpu", 5)
+
+    names = service_probe._expected_names({"compose_files": ["compose.inference.yml"]})
+
+    assert names["vllm-4gpu"] == [] and names["vllm-embed"]
+
+
+@pytest.mark.parametrize("spec", [5, "text", ["a"]])
+def test_a_bad_definition_keeps_no_deps(compose, spec):
+    from api import compose_deps
+    compose("compose.agentic.yml", "odd", spec)
+
+    assert compose_deps.deps_flag(compose.dir, "compose.agentic.yml", "odd") == ["--no-deps"]
+
+
+def test_the_database_gate_reads_past_a_bad_definition(compose):
+    from api import db_gate
+    compose("compose.agentic.yml", "odd", 5)
+
+    assert db_gate.container_of(compose.dir, "compose.agentic.yml", "odd") == "odd"
+    assert db_gate.dependencies(compose.dir, "compose.agentic.yml", "odd") == []
 
 
 @pytest.fixture

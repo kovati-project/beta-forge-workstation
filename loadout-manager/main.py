@@ -665,7 +665,7 @@ def _annotate_gpus(gpus: List[Dict]) -> None:
     try:
         profiles = load_profiles()
     except Exception as e:
-        logger.warning(f"Could not load profiles for GPU annotation: {e}")
+        warn_occasionally(logger, "Could not load profiles for GPU annotation: %s", e)
         return
 
     bridges = _nvlink_bridge_labels(profiles)
@@ -1453,14 +1453,16 @@ def loadout_catalog():
     load_profiles()          # refreshes custom_loadouts.skipped()
     return {
         "services": {n: {"compose_file": e["compose_file"], "gpus": e["gpus"]}
-                     for n, e in catalog.items()},
+                     for n, e in catalog.items() if "unusable" not in e},
         "gpu_count": custom_loadouts.GPU_COUNT,
         "card_vram_gb": custom_loadouts.CARD_VRAM_GB,
         "accents": sorted(custom_loadouts.ACCENTS),
         # Stored custom loadouts that no longer validate (e.g. a compose service
-        # was renamed) and unusable entries of profiles.yaml. They are left out
-        # of /loadouts; this says why.
-        "skipped": custom_loadouts.skipped(),
+        # was renamed) and unusable entries of profiles.yaml, which are left out
+        # of /loadouts, and compose services left out of `services`: why.
+        "skipped": {**custom_loadouts.skipped(),
+                    **{f"service {n}": e["unusable"]
+                       for n, e in catalog.items() if "unusable" in e}},
     }
 
 
