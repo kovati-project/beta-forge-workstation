@@ -273,6 +273,78 @@ def test_memory_left_by_a_failed_load_restarts_after_a_while(watch):
     assert not watch.lm.main._maintenance      # claim released
 
 
+def test_a_malformed_ps_answer_neither_clears_a_failure_nor_restarts(watch):
+    _broken(watch)
+    watch.run(90)
+    assert watch.metric() == DEGRADED
+    _ps(watch, httpx.Response(200, json={"models": "abc"}))
+    watch.run(3600)
+    assert watch.metric() == DEGRADED and watch.container.restarts == 0
+    assert len(watch.probe.posts()) == 1       # no transcription on such an answer
+
+
+def test_malformed_ps_answers_never_read_healthy(watch):
+    _ps(watch, httpx.Response(200, json=["abc"]))
+    watch.run(1800)
+    assert watch.metric() == [] and watch.probe.posts() == [] and watch.queries() == []
+
+
+MALFORMED = httpx.Response(200, json={"models": "abc"})
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.ReadTimeout("hung")],
+                         ids=["unreachable", "hung"])
+def test_a_malformed_ps_answer_is_no_recovery_from_an_outage(watch, error):
+    watch.run()
+    assert watch.metric() == HEALTHY
+    _ps(watch, error)
+    watch.run(watch.module.HANG_SECONDS + 30)
+    assert watch.metric() == DEGRADED
+    _ps(watch, MALFORMED)
+    watch.run(600)
+    assert watch.metric() == DEGRADED
+    _ps(watch, error)                                   # and gone again: no gap
+    watch.later(30)
+    assert watch.metric() == DEGRADED
+    _ps(watch)
+    watch.later(30)
+    assert watch.metric() == HEALTHY
+
+
+def test_a_malformed_ps_answer_ends_the_silence(watch, caplog):
+    """It is no recovery, but whisper did answer: the next hang is counted and
+    logged anew."""
+    hang = watch.module.HANG_SECONDS
+    watch.run()
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            _ps(watch, httpx.ReadTimeout("hung"))
+            watch.later(30)
+            watch.run(hang - 60)                        # short of HANG_SECONDS
+            _ps(watch, MALFORMED)
+            watch.later(30)
+        assert watch.metric() == HEALTHY
+        assert _lines(caplog, "has not answered /api/ps") == []
+        for _ in range(2):
+            _ps(watch, httpx.ReadTimeout("hung"))
+            watch.later(30)
+            watch.run(hang)
+            _ps(watch, MALFORMED)
+            watch.later(30)
+    assert len(_lines(caplog, "has not answered /api/ps")) == 2
+
+
+@pytest.mark.parametrize("status", [404, 405])
+def test_a_whisper_without_ps_that_answers_again_clears_the_outage(watch, status):
+    watch.run()
+    _ps(watch, httpx.ConnectError("refused"))
+    watch.run(600)
+    assert watch.metric() == DEGRADED
+    _ps(watch, httpx.Response(status))
+    watch.later(30)
+    assert watch.metric() == HEALTHY
+
+
 @pytest.mark.parametrize("configured,sent", [(None, 10), (60, 60)])
 def test_the_restart_keeps_the_containers_stop_grace_period(watch, configured, sent):
     if configured is not None:
@@ -307,6 +379,9 @@ def test_restarts_are_rate_limited_and_capped_per_day(watch):
     watch.run(6 * 3600)
     assert watch.container.restarts == watch.module.RESTARTS_PER_DAY == 3
     assert watch.metric() == DEGRADED
+    watch.later(24 * 3600)                     # a day later they count no more
+    watch.run(150)
+    assert watch.container.restarts == 4
 
 
 @pytest.mark.parametrize("out,rc", [
@@ -343,6 +418,7 @@ def test_a_passing_hold_resets_the_clock(watch):
 
 
 @pytest.mark.parametrize("setting", ["LOADOUT_WHISPER_AUTORESTART=false", "LOADOUT_WHISPER_LEAK_GB=2",
+                                     "LOADOUT_WHISPER_AUTORESTART=Off",
                                      "LOADOUT_WHISPER_LEAK_GB=0"])
 def test_settings_in_env_file_turn_the_restart_off(watch, setting):
     watch.api.env_file.write_text(setting + "\n")
@@ -604,7 +680,10 @@ def _during_the_last_check(watch, monkeypatch, act):
     lambda w: _new_start(w),                                      # or recreates it
     lambda w: w.lm.main._maintenance.append("stopping whisper-stt"),
     lambda w: w.lm.state.update(rotating=True),
-], ids=["stopped", "recreated", "maintenance", "rotation"])
+    lambda w: w.probe.voice.record_transcription(True),           # a client's one worked
+    lambda w: (setattr(w.server, "load", "hang"),                 # one is loading the model
+               asyncio.get_running_loop().create_task(w.probe.voice.transcription_probe(1.0))),
+], ids=["stopped", "recreated", "maintenance", "rotation", "worked", "loading"])
 def test_what_changes_right_before_the_restart_stops_it(watch, monkeypatch, act):
     _during_the_last_check(watch, monkeypatch, lambda: act(watch))
     _broken(watch)
@@ -1237,7 +1316,7 @@ def test_the_wait_for_another_service_is_limited(watch, monkeypatch, states):
 
 
 @pytest.mark.parametrize("status,health", [("running", "unhealthy"), ("exited", None),
-                                           ("running", None)])
+                                           ("running", None), ("exited", "starting")])
 def test_a_service_that_is_not_starting_does_not_hold_the_restart(watch, monkeypatch,
                                                                   status, health):
     _leak_while_vllm_loads(watch, monkeypatch, status, health)
@@ -1307,3 +1386,130 @@ def test_an_unreadable_memory_query_does_not_extend_the_wait(watch, monkeypatch)
     watch.later(30)
     watch.run(150)
     assert watch.container.restarts == 1
+
+
+# -- what one container start leaves to the next, and to /metrics ----------------
+
+def test_a_crash_loop_stays_degraded_until_the_new_start_is_checked(watch):
+    watch.container.status = "restarting"
+    watch.run()
+    watch.container.status = "running"
+    watch.container.attrs = {"State": {"StartedAt": datetime.now(timezone.utc).isoformat()}}
+    watch.run()                                # in its grace time, nothing checked yet
+    assert watch.metric() == DEGRADED
+
+
+def test_memory_of_an_earlier_start_is_not_held_against_the_new_one(watch):
+    watch.api.env_file.write_text("LOADOUT_WHISPER_AUTORESTART=false\n")
+    _broken(watch)
+    watch.run(300)
+    assert watch.probe.voice.fault("memory")
+    _new_start(watch, datetime.now(timezone.utc).isoformat())
+    watch.run()
+    assert watch.probe.voice.fault("memory") is None
+
+
+def test_a_stopped_whisper_loses_its_verdict(watch):
+    _broken(watch)
+    watch.run()
+    assert watch.metric() == DEGRADED
+    watch.container.status = "exited"
+    watch.run()
+    assert watch.metric() == [] and watch.probe.voice.fault("load") is None
+
+
+def test_nothing_is_reported_once_a_switch_runs(watch):
+    """/metrics does not wait for the next pass."""
+    _broken(watch)
+    watch.run()
+    watch.lm.state["switching"] = True
+    assert watch.metric() == []
+
+
+def test_profiles_that_cannot_be_read_stop_the_watch_from_acting(watch, monkeypatch):
+    _broken(watch)
+    watch.run()
+
+    def unreadable():
+        raise OSError("profiles.yaml")
+    monkeypatch.setattr(watch.lm.main, "load_profiles", unreadable)
+    watch.run(600)
+    assert watch.module.degraded() == {} and watch.container.restarts == 0
+
+
+# -- what counts as left-over memory ---------------------------------------------
+
+def test_memory_at_the_threshold_counts_once_it_has_stayed(watch):
+    _broken(watch)
+    watch.memory["out"] = ["1024"]             # exactly the default 1 GiB
+    watch.run(60)
+    assert watch.probe.voice.fault("memory") is None and watch.container.restarts == 0
+    watch.run(150)
+    assert watch.container.restarts == 1
+
+
+def test_memory_released_just_before_the_restart_calls_it_off(watch, monkeypatch):
+    _broken(watch)
+    watch.run(120)                             # held, not yet long enough
+    real = watch.module._check_memory
+
+    async def then():
+        await real()
+        watch.memory["out"] = [CONTEXT_ONLY]
+    monkeypatch.setattr(watch.module, "_check_memory", then)
+    watch.later(30)
+    assert watch.container.restarts == 0 and watch.module._restarts == []
+
+
+def test_memory_a_load_under_way_holds_is_not_left_over(watch):
+    """Also while /api/ps does not list the model yet."""
+    watch.server.load = "hang"
+    watch.run()
+    watch.server.listed = False
+    watch.memory["out"] = [LEAKED]
+    watch.run(600)
+    assert watch.probe.voice.fault("memory") is None and watch.module._restarts == []
+
+
+# -- the other services, and the loop itself -------------------------------------
+
+@pytest.mark.parametrize("others", ["no container", "stopped"])
+def test_only_a_running_other_service_holds_the_first_check_back(watch, monkeypatch, others):
+    """Nor does whisper's own health."""
+    from api import services
+    exited = Whisper()
+    exited.status = "exited"
+    exited.attrs = {"State": {"Health": {"Status": "unhealthy"}}}     # left from its last run
+    other = {"no container": None, "stopped": exited}[others]
+    watch.container.attrs["State"]["Health"] = {"Status": "unhealthy"}
+    monkeypatch.setattr(services, "_sdk_find",
+                        lambda name: watch.container if name == "whisper" else other)
+    watch.run()
+    assert len(watch.probe.posts()) == 1
+
+
+def test_the_watch_outlives_a_failing_pass_and_ends_when_stopped(watch, monkeypatch):
+    passes = []
+
+    async def check_once():
+        passes.append(1)
+        if len(passes) > 1000:          # no wait between passes: end the loop, do not hang
+            raise asyncio.CancelledError
+        if len(passes) == 1:
+            raise RuntimeError("one bad pass")
+    monkeypatch.setattr(watch.module, "check_once", check_once)
+    monkeypatch.setattr(watch.module, "WATCH_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(watch.module, "_task", None)
+
+    async def turns():
+        for _ in range(50):
+            await asyncio.sleep(0)
+
+    async def run_and_stop():
+        watch.module.start()
+        await turns()
+        stopping = asyncio.ensure_future(watch.module.stop())
+        await turns()
+        assert stopping.done() and watch.module._task.done()
+    watch.loop.run_until_complete(run_and_stop())
+    assert 1 < len(passes) <= 1000

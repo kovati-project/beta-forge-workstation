@@ -131,8 +131,11 @@ capping is not this alert (230 W at full load is normal for the A5500).
 ## GPUXidError
 
 **Means:** the NVIDIA driver reported a new XID error on a GPU in the last 15
-minutes. A repeat of the same code does not fire it again, so read `dmesg` for
-repeats. XIDs range from an application fault (13, 31, 43) to a card that fell off
+minutes. The alert names the GPU's index and the code. It does not fire for the
+same code twice in a row, or for an error that is already there at the first
+sample after a long gap in the metrics, so read `dmesg` for those. A second,
+different code resolves the first alert and raises its own, although nothing was
+fixed. XIDs range from an application fault (13, 31, 43) to a card that fell off
 the bus (79) or a memory fault (48, 63, 64, 94, 95).
 
 **Check:**
@@ -289,7 +292,9 @@ Docker itself, or memory grows again after every restart.
 ## FilesystemCritical
 
 **Means:** an ext4/xfs filesystem has been more than 90 % full for 2 minutes. At 100 %
-databases, Prometheus and Docker stop writing, and backups fail.
+databases, Prometheus and Docker stop writing, and backups fail. Full is what is not
+available: the blocks reserved for root count as used, so the `Use%` of `df` reads a
+little lower (about 89.5 % at the threshold with ext4's default 5 % reserve).
 
 **Check:**
 ```bash
@@ -472,6 +477,107 @@ A load failure needs its cause fixed first.
 **Escalate:** if the model loads and works by hand but the service still reports
 degraded.
 
+## ContainerRestartLoop
+
+**Means:** Docker's restart policy has restarted a container (`name` label) 3 or more
+times in the last hour, the last time less than 20 minutes ago. A manual start,
+`docker restart` or a recreate does not count.
+
+**Check:**
+```bash
+docker ps -a --filter name=<name>
+docker inspect -f 'restarts={{.RestartCount}} status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' <name>
+docker logs --since 1h <name> 2>&1 | tail -50
+```
+
+**Causes and fix:** the log usually names the cause: a bad setting or secret, a missing
+model or file, a port already taken, a database it cannot reach, or out of memory (see
+[ContainerOOMKilled](#containeroomkilled)). Fix it, then start the service again. To
+stop the loop meanwhile, `docker stop <name>`; for a GPU service of the active loadout,
+stop the loadout instead
+([Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout)).
+Right after a boot, a service can restart many times while its database comes up: if
+it is healthy now and its log shows only that, there is nothing to do, and the alert
+clears 20 minutes after the last restart.
+
+**Limits:** a loop that restarts every 20 to 30 minutes makes the alert come and go,
+and one slower than that never raises it. Restarts from before Prometheus first saw the
+container are not counted.
+
+**Escalate:** if it keeps restarting and the log shows no cause.
+
+## ContainerOOMKilled
+
+**Means:** in the last 15 minutes Docker sent an `oom` event for a container (`name`
+label), or cAdvisor counted a kill in it: the kernel killed one of its processes for
+lack of memory. That may have been the main process, and the container is then usually
+running again already, or a child, and it ran on. The alert clears by itself after 15
+minutes; that does not mean the service recovered. This is host memory, not GPU memory
+(for that see [GPUVRAMCritical](#gpuvramcritical)).
+
+It does not catch every kill: not one while loadout-manager was down, nor one that
+neither Docker nor cAdvisor reports. [HostOOMKill](#hostoomkill) counts them all.
+
+**Check:**
+```bash
+docker inspect -f 'status={{.State.Status}} oom={{.State.OOMKilled}} limit={{.HostConfig.Memory}} restarts={{.RestartCount}}' <name>
+journalctl -k --since '1 hour ago' | grep -iE 'out of memory|oom-kill'
+free -h
+```
+`oom=false` proves nothing: Docker clears it when the container starts again.
+
+**Causes and fix:** a `limit` above 0 is the container's own `mem_limit` in its compose
+file: it was reached, so reduce the work (a smaller page, batch or input) or raise the
+limit. With no limit the host itself ran out: see [SystemMemoryLow](#systemmemorylow).
+Then start the container again if it did not come back.
+
+**Escalate:** if it is killed again with memory free on the host and no limit set.
+
+## HostOOMKill
+
+**Means:** the kernel's OOM killer killed at least one process on the host in the last
+15 minutes, in a container or outside one. When Docker or cAdvisor reports a
+container's kill, [ContainerOOMKilled](#containeroomkilled) fires too and names it.
+Neither is certain to, so this alert alone does not mean that no container was hit:
+check the log.
+
+**Check:**
+```bash
+journalctl -k --since '1 hour ago' | grep -iE 'killed process|oom-kill'
+free -h
+ps -eo pid,rss,comm --sort=-rss | head
+```
+The `oom-kill:` line names the cgroup (`task_memcg`); `docker-<id>.scope` there is a
+container (`docker ps --no-trunc | grep <id>`).
+
+**Causes and fix:** the host ran out of memory (stop what is using it: training,
+converting or downloading a model, a stray process), or one container or systemd unit
+hit its own memory limit.
+
+**Escalate:** if kills continue with memory free.
+
+## ContainerStateNoData
+
+**Means:** for 15 minutes loadout-manager has not been able to read the containers or
+follow their `oom` events from Docker, or it is up but exports no container metrics at
+all. Restart loops or out-of-memory containers go unreported meanwhile.
+
+**Check:**
+```bash
+curl -s http://localhost:8800/metrics | grep -E '^loadout_container_(state|oom_events)_available'
+docker logs --since 1h loadout-manager 2>&1 | grep -i 'container' | tail
+```
+
+**Causes and fix:** `0` means Docker did not answer (`state`: restart counts,
+`oom_events`: the event stream): check
+`systemctl status docker` and the log line. No line at all means loadout-manager is an
+older build. Its code is a bind mount, so a plain `up -d` keeps the old process
+running: check that `/status` shows `switching: false`, then
+`docker compose -f docker/compose.loadout.yml up -d --force-recreate loadout-manager`.
+
+**Escalate:** if Docker answers on the host and the log still shows that it cannot be
+read.
+
 ## BackupLastRunFailed
 
 **Means:** the last finished backup run failed or stopped before the end (for 5
@@ -490,6 +596,15 @@ that filled up during the run ([FilesystemCritical](#filesystemcritical)). Fix
 the cause named under `## FAILED` in the run's `MANIFEST.txt`, then start a run:
 `sudo systemctl start ai-workstation-backup.service`. "Backup alerts" in the
 troubleshooting runbook has more.
+
+If `minio-sync` is the only name under `## FAILED`, the local backup is complete and
+only its copy in MinIO is missing or incomplete. The run's log says why:
+- MinIO is not running: `docker compose -f docker/compose.storage.yml up -d minio`.
+- The login to MinIO failed: `bash scripts/setup-minio-buckets.sh --check` shows why.
+- The `backups` bucket is missing: `bash scripts/setup-minio-buckets.sh` creates it (and
+  the 90-day expiry on `outputs`, if that bucket has no expiry rule).
+- Uploads failed: look for a full disk ([FilesystemCritical](#filesystemcritical)) and at
+  `docker logs --since 24h minio`.
 
 **Escalate:** if two runs in a row fail for a reason you cannot fix.
 
@@ -538,6 +653,62 @@ running: check that `/status` shows `switching: false`, then
 
 **Escalate:** if runs exist under `/data/backups` and loadout-manager still reports
 none.
+
+## ScheduledSwitchFailed
+
+**Means:** in the last 12 hours a scheduled loadout switch ended without its
+loadout coming up: it was refused (unknown loadout, the VRAM or compatibility gate,
+or a switch or rotation already running), could not be started because of an error,
+started and failed, or was interrupted because loadout-manager restarted during the
+switch. The alert stays up for 12 hours after the last failure, even if a later
+scheduled switch succeeded, and then resolves on its own; check `/status` for what
+runs now. The entry is not retried and runs again at its next scheduled time, so
+until you act the loadout that should be running may not be.
+
+A second failure while the alert is up sends no message of its own: it shows in the
+alert's repeat notification, up to 4 hours later (`repeat_interval`), and in
+`GET /schedule`.
+
+**Check:**
+```bash
+curl -s http://localhost:8800/schedule | jq '.schedule[] | select(.last_status == "failed") | {id, profile, time, last_error, last_run}'
+curl -s http://localhost:8800/status | jq '{active_profile, switching, last_error}'
+curl -s http://localhost:8800/metrics | grep '^loadout_scheduled_switch'
+docker logs --since 13h loadout-manager 2>&1 | grep -E 'Schedule |switch' | tail -30
+```
+`last_error` says why; `last_run` is a Unix time. With `LOADOUT_REQUIRE_AUTH=true`
+add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
+
+**Causes and fix:**
+- `unknown profile '…'`: the loadout was renamed or deleted after the entry was
+  made. Delete the entry (`DELETE /schedule/<id>`) and add one for the loadout that
+  exists now.
+- `refused: …` (for example not enough free VRAM, an incompatible loadout, an
+  invalid environment, or a switch already in progress): the reason says which
+  gate. Most often something else held the GPUs or the switch slot at that minute:
+  check for a process outside the loadouts (`nvidia-smi`) or another entry at the
+  same time, and move one of them.
+- `not started (…)` or a switch error: read the loadout-manager log at `last_run`,
+  then the logs of the containers the loadout starts. Fix the cause and start the
+  loadout by hand ([Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout))
+  if it should be running now.
+- `interrupted: loadout-manager restarted during the switch`: the container was
+  restarted or recreated (a deploy, a crash, a host reboot) while the switch ran.
+  Find out why in `docker ps -a` and the log, then start the loadout by hand if it
+  should be running. A clean stop and a hard kill are counted the same way: by the
+  new loadout-manager, about 30 seconds after it is back, once Prometheus has
+  scraped it, so the alert comes after the restart, not before it. The Activity
+  feed names the entry's loadout and time, and the run is
+  [not started again](../security-api-access.md#a-scheduled-switch-is-not-started-twice).
+
+**Not seen by this alert:** a failure in the seconds between a start of
+loadout-manager and its first scrape, or just before it stops; and a switch whose
+minute passed while loadout-manager was down, which is not run and not counted.
+`GET /schedule` shows both: `last_run` for the first kind, `last_missed` for the
+second, which the Activity feed also reports
+([missed runs](../security-api-access.md#a-missed-scheduled-switch-is-reported-not-run-late)).
+
+**Escalate:** if the same entry fails on consecutive runs for a reason you cannot fix.
 
 ## AlertmanagerNotificationsFailing
 

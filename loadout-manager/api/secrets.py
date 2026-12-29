@@ -17,7 +17,7 @@ import re
 import secrets
 import signal
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
 import anyio
@@ -50,6 +50,8 @@ HOST_COMPOSE_DIR = os.getenv("HOST_COMPOSE_DIR", "")
 
 COMMAND_TIMEOUT = 180  # seconds; `up --force-recreate` of one service
 STOP_GRACE = 10  # seconds a command being stopped gets after SIGTERM, and after SIGKILL
+# seconds `docker version` gets before a rotation; a busy daemon can be slow to answer
+DAEMON_CHECK_TIMEOUT = 30
 
 
 # What a failed rotation returns (#356). The RotationError text names
@@ -60,6 +62,10 @@ ROTATION_ROLLED_BACK = ("Secret rotation failed and was rolled back, nothing was
                         "see the loadout-manager log for the reason")
 ROTATION_DB_STOPPED = ("A database container that holds this secret is stopped; start it, "
                        "then rotate again (the loadout-manager log names it)")
+ROTATION_NO_DOCKER = f"{errors.DOCKER_UNAVAILABLE}. Nothing was changed"
+ROTATION_DB_UNKNOWN = ("Docker could not say whether a database container that holds this secret "
+                       "is running, so nothing was changed; check that Docker answers, then rotate "
+                       "again (the loadout-manager log says why)")
 ROTATION_ENV_UNSAFE = ("docker/.env cannot be rewritten safely, so nothing was changed; "
                        "the loadout-manager log names the line to fix")
 ROTATION_ENV_REFERENCE = ("The current value in docker/.env refers to a variable ($NAME or ${...}), so it "
@@ -228,12 +234,13 @@ async def start_process(*argv: str, env_gate: bool = True, **kwargs):
 
 
 async def _run(argv: List[str], stdin: Optional[str] = None,
-               env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
+               env: Optional[Dict[str, str]] = None,
+               timeout: Optional[float] = None) -> Tuple[int, str]:
     """Run a command, return (exit code, combined output). Raises only when
     cancelled, after the command has been stopped (stop_process), and
     EnvPendingError for one start_process refuses.
     ``env`` replaces the process environment when given (None inherits, except
-    for `docker compose`: see compose_env)."""
+    for `docker compose`: see compose_env). ``timeout``: None is COMMAND_TIMEOUT."""
     if env is None and argv[:2] == ["docker", "compose"]:
         env = compose_env()
     try:
@@ -246,15 +253,16 @@ async def _run(argv: List[str], stdin: Optional[str] = None,
         )
     except OSError as e:
         return 127, str(e)
+    limit = COMMAND_TIMEOUT if timeout is None else timeout
     try:
         out, _ = await asyncio.wait_for(
-            proc.communicate(stdin.encode() if stdin is not None else None), COMMAND_TIMEOUT)
+            proc.communicate(stdin.encode() if stdin is not None else None), limit)
     except asyncio.TimeoutError:
         # Also reaps it: else the killed CLI stays a zombie and its transport is
         # left for the event loop to clean up (#289).
         await stop_process(proc)
         # Killing the CLI does not stop what it asked the Docker daemon to do.
-        return 124, (f"timed out after {COMMAND_TIMEOUT}s; the docker operation "
+        return 124, (f"timed out after {limit}s; the docker operation "
                      f"may still complete")
     except asyncio.CancelledError:
         # The caller releases its claims and locks as this goes up: not while the
@@ -562,6 +570,38 @@ def log_tail(output: Optional[str]) -> str:
     return "[...] " + tail
 
 
+LINE_BYTES = 64 * 1024              # asyncio's own limit for a line
+CUT_MARK = "[line too long, cut] "   # in front, so that a later cut keeps it
+CUT_MARGIN = 16 * 1024              # longer than any secret
+
+
+async def output_lines(stream) -> AsyncIterator[bytes]:
+    """The lines of a child process's output, without their newline. For
+    ``async for line in stream``, which raises for a line over 64 KiB: such a
+    line is cut to its start, marked and redacted, and the rest of it is read
+    and dropped."""
+    line = bytearray()
+    while chunk := await stream.read(LINE_BYTES):
+        *ended, rest = chunk.split(b"\n")
+        for end in ended:
+            line += end
+            yield _cut_line(bytes(line))
+            line.clear()
+        line += rest
+        del line[LINE_BYTES + 1:]           # one more than fits says it was cut
+    if line:
+        yield _cut_line(bytes(line))
+
+
+def _cut_line(line: bytes) -> bytes:
+    if len(line) <= LINE_BYTES:
+        return line
+    # Redacted before the cut, so that no half a secret is shown (#480). The read
+    # itself can have cut one in two at the end: that end is dropped as well.
+    text = redact_log(line[:LINE_BYTES].decode(errors="replace"))
+    return (CUT_MARK + text[:-CUT_MARGIN][:LOG_CHARS]).encode()
+
+
 _PASSWORD_LITERAL = re.compile(r"(PASSWORD\s+)'.*", re.IGNORECASE)
 _PSQL_CONTEXT = re.compile(r"^(LINE \d+:|\s*\^\s*$)")
 
@@ -811,12 +851,36 @@ async def _host_hint(compose_file: str, service: str, first: List[str],
     return db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, looked)
 
 
-async def _db_container_state(container: str) -> str:
-    """'running', 'stopped', or 'absent' (never created on this host)."""
-    rc, out = await _run(["docker", "container", "inspect", "-f", "{{.State.Running}}", container])
+async def _require_docker() -> None:
+    """503 unless the Docker daemon answers, asked before a rotation writes
+    anything. Without it the recreates fail, and a secret with no database role
+    would be changed in docker/.env while its containers keep the old value."""
+    rc, out = await _run(["docker", "version", "--format", "{{.Server.Version}}"],
+                         timeout=DAEMON_CHECK_TIMEOUT)
     if rc != 0:
+        logger.error("Secret rotation refused, `docker version` failed (exit %s): %s",
+                     rc, log_tail(out))
+        raise errors.unavailable(ROTATION_NO_DOCKER)
+
+
+async def _db_container_state(container: str) -> str:
+    """'running', 'stopped', or 'absent' (never created on this host).
+
+    Absent only where Docker says there is no such container. Any other failure
+    (a timeout, no daemon, permission denied) does not show that there is no copy
+    of the password: RotationError then, saying that nothing was changed, so ask
+    before changing anything."""
+    rc, out = await _run(["docker", "container", "inspect", "-f", "{{.State.Running}}", container])
+    if rc == 0 and out in ("true", "false"):
+        return "running" if out == "true" else "stopped"
+    # its own line: the CLI may print a warning too. Without "response from
+    # daemon" it is the wording of older CLIs.
+    missing = rf"^Error(?: response from daemon)?: No such container: {re.escape(container)}$"
+    if rc == 1 and re.search(missing, out, re.MULTILINE):
         return "absent"
-    return "running" if out.strip() == "true" else "stopped"
+    raise RotationError(f"could not tell the state of {container}: docker container inspect "
+                        f"gave no usable answer (exit {rc}): {log_tail(out)}",
+                        public=ROTATION_DB_UNKNOWN)
 
 
 async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
@@ -826,7 +890,8 @@ async def _rotate_value(key: str, env: Dict[str, str]) -> List[str]:
 
     A database container that does not exist holds no copy of the password and
     is skipped (it is created from docker/.env when first deployed). A stopped
-    one does hold a copy, so rotation refuses rather than leave it behind.
+    one does hold a copy, so rotation refuses rather than leave it behind, as
+    it does where Docker cannot say which of these it is.
     Returns the skipped containers."""
     spec = MANAGED_SECRETS[key]
     # Before any role changes: a line the writer refuses may also be one the
@@ -972,24 +1037,31 @@ def _claim_rotation():
     overlap in either direction. The claim is atomic (no await between check and
     set) and main._claim_switch() refuses while it is held, so a switch arriving
     mid-rotation is rejected too. A second rotation is also refused rather than
-    queued: a queued one could otherwise start in the middle of a switch.
+    queued: a queued one could otherwise start in the middle of a switch. So is
+    one during an image update or another maintenance hold (main._claim_maintenance).
     """
     m = _main()
     if m.state["switching"]:
         raise errors.busy("a profile switch is in progress; retry when it finishes")
     if not m._claim_rotation():
-        raise errors.busy("a secret rotation is already in progress; retry when it finishes")
+        what = ("a secret rotation is already in progress" if m.state["rotating"]
+                else m._busy_detail())
+        raise errors.busy(f"{what}; retry when it finishes")
 
 
 @contextlib.contextmanager
 def outside_switch(label: str):
-    """Hold off profile switches and stops while `label` (e.g. "a config
-    update") recreates or starts containers, or refuse with 409 while one runs.
+    """Hold off profile switches, stops and secret rotations while `label` (e.g.
+    "a config update") recreates or starts containers, or refuse with 409 while a
+    switch, stop or rotation runs. A rotation's own recreate must not come here.
     A switch tears down every managed stack; a recreate that interleaves with
     it can bring a container back up behind the switch or be torn down half
     way. See main._claim_maintenance. The claim is atomic: enter it with no
     await between any check of the state and the `with`."""
     m = _main()
+    # no await between this check and the claim
+    if m.state["rotating"]:
+        raise errors.busy("A secret rotation is in progress; retry when it finishes")
     if not m._claim_maintenance(label):
         raise errors.busy("a profile switch is in progress; retry when it finishes")
     try:
@@ -1032,7 +1104,8 @@ async def list_secrets() -> Dict:
 
 @router.post("/secrets/{key}/rotate")
 async def rotate_secret(key: str) -> Dict:
-    """Rotate one platform-managed secret and recreate its running consumers."""
+    """Rotate one platform-managed secret and recreate its running consumers.
+    503, with nothing written, when Docker does not answer."""
     spec = MANAGED_SECRETS.get(key)
     if spec is None:
         raise HTTPException(status_code=400, detail=f"{key} is not a platform-managed secret")
@@ -1042,6 +1115,7 @@ async def rotate_secret(key: str) -> Dict:
     _require_env_file()
     _claim_rotation()
     try:
+        await _require_docker()
         try:
             not_deployed = await _rotate_value(key, read_env(ENV_FILE))
         except RotationError as e:
@@ -1067,11 +1141,13 @@ async def rotate_secret(key: str) -> Dict:
 
 @router.post("/secrets/rotate-all")
 async def rotate_all_secrets() -> Dict:
-    """Rotate every rotatable platform-managed secret present in docker/.env."""
+    """Rotate every rotatable platform-managed secret present in docker/.env.
+    503, with nothing written, when Docker does not answer."""
     refuse_if_env_pending()
     _require_env_file()
     _claim_rotation()
     try:
+        await _require_docker()
         env = read_env(ENV_FILE)
         rotated, failed, skipped, not_deployed = [], [], [], []
         recorded = {}           # key -> rotation_times.record_rotated()

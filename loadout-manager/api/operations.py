@@ -13,8 +13,9 @@ import httpx
 import re
 import shutil
 import os
-import tempfile
+import stat
 import json
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
@@ -38,12 +39,14 @@ from . import optional_services  # DISABLED_SERVICES
 from . import receiver_mask
 from . import runtime
 from . import service_locks
+from . import state_files
 from . import yaml_load
+from .activity import log_event
 from . import secrets as secrets_api  # ENV_FILE, COMPOSE_DIR
 from .envfile import read_env
-from .errors import DOCKER_UNAVAILABLE, unavailable
+from .errors import DISK_FULL_ADVICE, DOCKER_UNAVAILABLE, disk_full, unavailable
 from .gpu import read_gpu_telemetry
-from .log_limit import warn_env_unreadable
+from .log_limit import warn_env_unreadable, warn_occasionally
 # _mask_url is not used here; the tests call it as operations._mask_url
 from .receiver_mask import mask_url as _mask_url  # noqa: F401
 from .receiver_mask import (RECEIVER_SECRET_MASK, mask_secrets as _mask_secrets,
@@ -70,17 +73,44 @@ def _read_uptime() -> Optional[int]:
         return None
 
 
-def _read_disk() -> Optional[Dict]:
-    """Capacity of the data disk, None if it cannot be read. Uses statvfs
-    directly, not a `df` subprocess, so it cannot block or hang the event loop."""
-    data_dir = next((p for p in DATA_PROBE_PATHS if os.path.isdir(p)), DATA_PROBE_PATHS[-1])
+def _disk_unreadable(path: str, why: str) -> None:
+    warn_occasionally(logger, "Cannot read the data disk at %s (%s)", path, why)
+
+
+def _data_dir() -> Tuple[str, Optional[OSError]]:
+    """The DATA_PROBE_PATHS entry to measure; with an error, the one that could
+    not be looked at."""
+    for path in DATA_PROBE_PATHS:
+        try:
+            if stat.S_ISDIR(os.stat(path).st_mode):
+                return path, None
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError as e:
+            # not on to the next path: /data is the container's own filesystem
+            return path, e
+    return DATA_PROBE_PATHS[-1], None
+
+
+def read_disk() -> Optional[Dict]:
+    """Capacity of the data disk, None if it cannot be read (the log says why).
+    Operations, the Monitor page and the setup wizard all report this one.
+    Uses statvfs directly, not a `df` subprocess, so it cannot block or hang the
+    event loop."""
+    data_dir, error = _data_dir()
     try:
+        if error:
+            raise error
         usage = shutil.disk_usage(data_dir)
-    except OSError:
+    except OSError as e:
+        _disk_unreadable(data_dir, e.strerror or type(e).__name__)
         return None
     if not usage.total:
+        _disk_unreadable(data_dir, "its size is 0")
         return None
-    return {"path": data_dir, "total": usage.total, "used": usage.used}
+    # used is all that is not available, root's reserved blocks included, as the
+    # FilesystemCritical alert counts it
+    return {"path": data_dir, "total": usage.total, "used": usage.total - usage.free}
 
 
 def _utc_now() -> str:
@@ -99,14 +129,15 @@ async def system_health():
     0.
     """
     uptime_sec, disk = await asyncio.gather(
-        asyncio.to_thread(_read_uptime), asyncio.to_thread(_read_disk))
+        asyncio.to_thread(_read_uptime), asyncio.to_thread(read_disk))
 
     reasons: List[str] = []
     unknown: List[str] = []
     try:
         await runtime.docker_version()
     except runtime.DockerUnavailable as e:
-        reasons.append(f"Docker daemon unavailable: {e}")
+        warn_occasionally(logger, "Health: Docker unavailable: %s", e)
+        reasons.append(f"Docker daemon unavailable: {e.answer} (see the loadout-manager log)")
     if disk is None:
         unknown.append("data disk could not be read")
         disk_percent = None
@@ -324,6 +355,11 @@ async def _recreate_and_verify(entry: Dict, previous_status: str,
     doing, done = ("Restarting", "restarted") if database else ("Recreating", "recreated")
     if rc != 0:
         logger.error("%s %s failed (exit %s): %s", doing, label, rc, secrets_api.log_tail(out))
+        if rc == 124:
+            # _run stopped the CLI, but docker may still finish the operation.
+            log_event("service", f"{doing.lower()} {label} timed out and may still complete")
+        else:
+            log_event("service", f"{doing.lower()} {label} failed (exit {rc})")
         raise HTTPException(status_code=502,
                             detail=f"{doing} {label} failed (exit {rc}); see the loadout-manager log")
     try:
@@ -331,11 +367,13 @@ async def _recreate_and_verify(entry: Dict, previous_status: str,
     except runtime.DockerUnavailable:
         after = None
     if after is not None and after != "running":
+        log_event("service", f"{label} was {done} but is {after}")
         raise HTTPException(status_code=502,
                             detail=f"{label} was {done} but is {after}; see its logs "
                                    f"(GET /api/operations/logs?service={label})")
     result = {"status": "restarted", "service": label, "container": entry["container"],
               "previous_status": previous_status, "current_status": after or "unknown"}
+    log_event("service", f"{label} {done} (was {previous_status})")
     if database:
         result["note"] = ("It holds a database, so it was not recreated: a new image or "
                           "definition is not applied by a restart.")
@@ -357,7 +395,7 @@ async def system_update():
         detail="System updates are not run from the API. OS packages, the NVIDIA driver and "
                "images are updated on the host with: bash scripts/update-system.sh "
                "[driver|images|model-add]. To update the container images of the running "
-               "services use POST /api/stack/update (Settings, Stack update).")
+               "services use POST /api/stack/update (Settings > Stack Management, Update Images).")
 
 
 def _check(name: str, status: str, detail: str) -> Dict:
@@ -387,17 +425,24 @@ async def run_diagnostics():
     try:
         checks.append(_check("Docker Daemon", "pass", f"Version {await runtime.docker_version()}"))
     except runtime.DockerUnavailable as e:
-        checks.append(_check("Docker Daemon", "fail", str(e)))
+        warn_occasionally(logger, "Diagnostics: Docker unavailable: %s", e)
+        checks.append(_check("Docker Daemon", "fail", f"{e.answer} (see the loadout-manager log)"))
 
-    data_dir = next((p for p in DATA_PROBE_PATHS if os.path.isdir(p)), DATA_PROBE_PATHS[-1])
+    data_dir, error = _data_dir()
     try:
+        if error:
+            raise error
         usage = shutil.disk_usage(data_dir)
-        pct = usage.used / usage.total * 100 if usage.total else 0
+        used = usage.total - usage.free   # as in read_disk
+        pct = used / usage.total * 100 if usage.total else 0
         checks.append(_check("Storage Capacity", "pass" if pct < 90 else "fail",
-                             f"{usage.used / 1e12:.2f} TB used / {usage.total / 1e12:.2f} TB total "
+                             f"{used / 1e12:.2f} TB used / {usage.total / 1e12:.2f} TB total "
                              f"({pct:.0f}%) on {data_dir}"))
     except OSError as e:
-        checks.append(_check("Storage Capacity", "unknown", f"cannot read {data_dir}: {e}"))
+        warn_occasionally(logger, "Diagnostics: cannot read %s: %s", data_dir, e)
+        # data_dir is one of DATA_PROBE_PATHS, our own text, as in the passing check.
+        checks.append(_check("Storage Capacity", "unknown",
+                             f"cannot read {data_dir}: {type(e).__name__} (see the loadout-manager log)"))
 
     statuses = {c["status"] for c in checks}
     overall = "fail" if "fail" in statuses else ("unknown" if "unknown" in statuses else "pass")
@@ -428,6 +473,8 @@ def build_runbook() -> List[Dict]:
     by_name = {s["name"]: s for s in catalog}
     lm_port = (by_name.get("loadout-manager") or {}).get("port")
     api = f"http://localhost:{lm_port}" if lm_port else "http://localhost:<loadout-manager port>"
+    # A shell variable, filled in by whoever runs the line: the runbook never carries a key.
+    auth = '-H "Authorization: Bearer $LOADOUT_API_KEY"'
     profiles = runtime.load_profiles()
 
     loadout_lines = []
@@ -455,7 +502,9 @@ def build_runbook() -> List[Dict]:
         "Run the health check: bash scripts/healthcheck.sh",
         f"Open the Loadout Manager: http://{host}:{lm_port}" if lm_port
         else "Open the Loadout Manager from its published port (see Services and ports)",
-        f"Activate a loadout: curl -X POST {api}/activate/<loadout> "
+        "For the curl lines, when LOADOUT_REQUIRE_AUTH is on: run read -rs LOADOUT_API_KEY "
+        "and paste an API key of scope admin (Admin > API Keys)",
+        f"Activate a loadout: curl -X POST {api}/activate/<loadout> {auth} "
         f"(loadouts are listed below{f', e.g. {first}' if first else ''})",
         "Verify inference: curl http://localhost:<port>/v1/models for each vLLM service "
         "of the active loadout (ports are listed below)",
@@ -468,19 +517,20 @@ def build_runbook() -> List[Dict]:
         {"section": "Services and ports (from docker/compose.*.yml)",
          "steps": service_lines or [f"no compose files found in {secrets_api.COMPOSE_DIR}"]},
         {"section": "Common Tasks", "steps": [
-            "Download a model: Models page (Hugging Face) or "
+            "Download a model: Resources > Models, 'Browse Hugging Face', or "
             "huggingface-cli download <repo> --local-dir /data/models/vllm/<name>",
             "View GPU status: nvidia-smi (watch -n 1 for continuous)",
             "Check service logs: docker logs -f <container_name>, or the Logs tab here",
-            f"Switch loadout: curl -X POST {api}/activate/<loadout>",
-            "Update images: Settings, Stack update (GPU and loadout services are not "
+            f"Switch loadout: curl -X POST {api}/activate/<loadout> {auth}",
+            "Update images: Settings > Stack Management, 'Update Images' (GPU and loadout services are not "
             "recreated by it; stop the loadout and activate it again)",
         ]},
         {"section": "Maintenance", "steps": [
             "Backups: scripts/install-backup-timer.sh installs ai-workstation-backup.timer "
             "(nightly; check with: systemctl list-timers ai-workstation-backup.timer). "
             "It runs scripts/backup.sh into /data/backups: volumes, service data, Postgres "
-            "dumps and configs, not model weights. 'Run now' is on the Backups page.",
+            "dumps and configs, not model weights. To run one now: Settings > Backups, "
+            "'Run Backup Now'.",
             "Update code and compose changes: bash scripts/update.sh",
             "Update the NVIDIA driver or images, or add a model: bash scripts/update-system.sh "
             "[driver|images|model-add]",
@@ -766,6 +816,21 @@ def _routing_view(config: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+ROUTING_READ_TIMEOUT_S = 5.0    # as for the reload
+# A thread stuck on a hanging file system cannot be stopped, so these reads have
+# their own two and leave asyncio's pool to everything else.
+_routing_reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alert-routing")
+
+
+def _read_routing() -> Optional[Dict]:
+    """The body of GET /operations/alert-routing, None when there is no config file."""
+    if not os.path.exists(ALERTMANAGER_CONFIG):
+        return None
+    with open(ALERTMANAGER_CONFIG, "r") as f:
+        config = receiver_mask.load_config(f) or {}
+    return {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
+
+
 @router.get("/operations/alert-routing")
 async def get_alert_routing():
     """Read the current AlertManager routing configuration.
@@ -773,19 +838,25 @@ async def get_alert_routing():
     ``{route, receivers, inhibit_rules, config_path}``: the same shape PATCH
     accepts (``config_path`` is informational and ignored by PATCH). Receivers
     are full objects with credentials masked (see RECEIVER_SECRET_MASK); until
-    #289 they were a list of names."""
+    #289 they were a list of names. 503 when the file is not read within
+    ROUTING_READ_TIMEOUT_S."""
     if not _YAML_AVAILABLE:
         raise HTTPException(status_code=501, detail="PyYAML not installed — run: pip install pyyaml")
-    if not os.path.exists(ALERTMANAGER_CONFIG):
-        logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
-        raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
     try:
-        with open(ALERTMANAGER_CONFIG, "r") as f:
-            config = receiver_mask.load_config(f) or {}
-        return {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
+        view = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(_routing_reads, _read_routing),
+            ROUTING_READ_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        warn_occasionally(logger, "The Alertmanager config %s was not read within %s s",
+                          ALERTMANAGER_CONFIG, ROUTING_READ_TIMEOUT_S)
+        raise unavailable("Reading the Alertmanager config timed out; see the loadout-manager log")
     except Exception as e:
         logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
         raise HTTPException(status_code=500, detail="Failed to read the Alertmanager config; see the loadout-manager log")
+    if view is None:
+        logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
+        raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
+    return view
 
 
 def _validate_alertmanager_config(config: Any) -> List[str]:
@@ -848,29 +919,19 @@ def _validate_alertmanager_config(config: Any) -> List[str]:
 
 def _write_atomic(path: str, text: str) -> None:
     """Replace ``path`` with ``text`` so a reader sees the old file or the new
-    one, never a partial write: temp file in the same directory, fsync, rename.
+    one, never a partial write.
     Mode and owner of the existing file are kept (the temp file is 0600 root,
     which Alertmanager could not read)."""
-    directory = os.path.dirname(path) or "."
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".alertmanager-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
+    def keep_mode_and_owner(tmp: str) -> None:
         st = os.stat(path)
         os.chmod(tmp, st.st_mode & 0o7777)
         try:
             os.chown(tmp, st.st_uid, st.st_gid)
         except PermissionError:
             pass  # not root; keep the mode, the owner stays whoever we are
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+
+    state_files.replace_durably(path, text, prefix=".alertmanager-", suffix=".tmp",
+                                before_replace=keep_mode_and_owner)
 
 
 _alert_routing_lock = asyncio.Lock()
@@ -940,9 +1001,10 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
 
         try:
             _write_atomic(ALERTMANAGER_CONFIG, new_text)
-        except OSError:
+        except OSError as e:
             logger.exception("Failed to write the Alertmanager config")
-            raise HTTPException(status_code=500, detail="Failed to write the Alertmanager config; see the loadout-manager log")
+            why = f". {DISK_FULL_ADVICE}" if disk_full(e) else "; see the loadout-manager log"
+            raise HTTPException(status_code=500, detail=f"Failed to write the Alertmanager config{why}")
 
         failure = None
         try:

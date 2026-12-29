@@ -45,7 +45,7 @@ An issue with two section labels is listed once.
 - #131 GPU headroom and thermals (also loadout, voice): Whisper moved to GPU 2; host measurements left
 
 ### section:agentic
-- #276 Overseer fixes: done on the overseer branch, not on `main` (draft #567)
+- #276 Overseer fixes: merged in #567, off by default and not set up on the host; the container image, a real OpenHands run and Bedrock mode are untried
 - #244 Dify: runs on the host; the owner creates the admin and adds a model provider
 - #245 Open WebUI admin and models (also security): one sign-in and a chat answer left
 - #58 TASK-103: MCP browser, code-exec and fetch servers: host parts met; one call to each through Open WebUI left, which the owner may waive
@@ -81,11 +81,11 @@ An issue with two section labels is listed once.
 - #8 TASK-013: Switching state display: needs a loadout switch
 
 ### section:env-setup
-- #291 Scripts and docs cleanup: done on `main` except the overseer parts, which are in draft #567
+- #291 Scripts and docs cleanup: done on `main`, the overseer parts with #567
 
 ### No section label
 - #290 Compose healthchecks, image pins and monitoring rules: the Authentik upgrade (draft #370) and a host check after the next deploy
-- #452 Open WebUI single sign-on: the owner chose OIDC, off by default (draft #539, not merged); then a sign-in on the host
+- #452 Open WebUI single sign-on: the owner chose OIDC, off by default (#539); what is left is turning it on and a sign-in on the host
 - #682 Test coverage: every suite is above 90% of lines and CI enforces a floor for each; tests for the UI's untested branches and the search for flaky tests are still open
 - #723 Security Policies shows `require_auth: No` in appliance mode, where auth is enforced: fix in review (#726)
 

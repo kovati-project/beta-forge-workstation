@@ -33,12 +33,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # Same image as docker/compose.caddy.yml. `caddy validate` adapts the
+      # The image docker/compose.caddy.yml names. `caddy validate` adapts the
       # Caddyfile and provisions every module (unknown directives, bad matchers
       # and snippet errors fail) without binding ports or issuing certificates.
       - name: caddy validate
         run: |
-          docker run --rm -v "$PWD/configs/caddy:/work:ro" caddy:2.11.9-alpine \
+          image=$(grep -m1 -oE 'caddy:[0-9][^ ]*' docker/compose.caddy.yml)
+          docker run --rm -v "$PWD/configs/caddy:/work:ro" "$image" \
             caddy validate --adapter caddyfile --config /work/Caddyfile.security
 
   routes:
@@ -63,7 +64,8 @@ jobs:
       # on loopback with stand-in upstreams (loadout-manager/tests/caddy_harness.py).
       - name: extract caddy
         run: |
-          id=$(docker create caddy:2.11.9-alpine)
+          image=$(grep -m1 -oE 'caddy:[0-9][^ ]*' docker/compose.caddy.yml)
+          id=$(docker create "$image")
           docker cp "$id":/usr/bin/caddy "$RUNNER_TEMP/caddy"
           docker rm "$id"
           "$RUNNER_TEMP/caddy" version
@@ -72,7 +74,11 @@ jobs:
         run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_llm_routes.py
         working-directory: loadout-manager
       - name: route tests
-        run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_dify_routes.py tests/test_caddy_langfuse_routes.py
+        run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_dify_routes.py tests/test_caddy_langfuse_routes.py tests/test_caddy_overseer_routes.py
+        working-directory: loadout-manager
+      # Every HTTPS site of the Caddyfile at once: a new site without the headers fails.
+      - name: response header tests
+        run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_security_headers.py
         working-directory: loadout-manager
 
   non-root:

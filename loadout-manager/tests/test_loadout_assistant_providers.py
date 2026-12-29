@@ -184,10 +184,11 @@ def test_converse_reply_is_translated_to_a_canonical_message(lm):
         p.from_converse({"output": {}})
 
 
-def test_a_tool_call_without_an_id_gets_one(lm):
+def test_a_tool_call_without_an_id_is_left_for_the_tool_loop_to_name(lm):
+    # test_assistant_input_shapes.py: the ids it gets there differ from step to step
     p = lm.main.assistant_api.providers
     msg = p.from_anthropic({"content": [{"type": "tool_use", "name": "get_status", "input": {}}]})
-    assert msg["tool_calls"][0]["id"] == "call_0"
+    assert msg["tool_calls"][0]["id"] is None
 
 
 # ── Bedrock endpoint: derived from a validated region, never a URL ───────────
@@ -1034,8 +1035,363 @@ def test_a_truncated_bedrock_tool_call_is_not_run(lm, http):
     assert len(http.requests) == 1
 
 
-def test_a_text_reply_cut_by_max_tokens_is_still_returned(lm, http):
+CUT_NOTE = "\n\n(The reply was cut off here: it reached the token limit.)"
+
+
+@pytest.mark.parametrize("stop,note", [
+    ("max_tokens", CUT_NOTE), ("model_context_window_exceeded", CUT_NOTE), ("end_turn", ""), (["odd"], "")])
+def test_a_text_reply_cut_by_max_tokens_is_returned_and_says_so(lm, http, stop, note):
     _create(lm, "claude", activate=True, **CLAUDE)
+    _create(lm, "bedrock", provider="bedrock", region="us-east-1", auth="api_key",
+            api_key="k" * 20, model="m.v1:0")
     http.script.append(httpx.Response(200, json={"content": [_text("Part of an answ")],
-                                                 "stop_reason": "max_tokens"}))
-    assert _chat(lm).json()["reply"] == "Part of an answ"
+                                                 "stop_reason": stop}))
+    assert _chat(lm).json()["reply"] == "Part of an answ" + note
+    assert lm.client.post("/api/assistant/configs/bedrock/activate").status_code == 200
+    http.script.append(httpx.Response(200, json={
+        "output": {"message": {"content": [{"text": "Part of an answ"}]}}, "stopReason": stop}))
+    assert _chat(lm).json()["reply"] == "Part of an answ" + note
+
+
+def test_an_empty_reply_cut_by_max_tokens_says_so(lm, http):
+    _create(lm, "claude", activate=True, **CLAUDE)
+    http.script.append(httpx.Response(200, json={"content": [], "stop_reason": "max_tokens"}))
+    assert CUT_OFF in _chat(lm).json()["reply"]
+
+
+# ── unpaired surrogates in what a model server sends ─────────────────────────
+# JSON may escape half a surrogate pair ("\ud800"), which no UTF-8 answer or
+# request can carry.
+
+# Valid text that must arrive as it was sent: accents, CJK, and characters
+# outside the BMP (a surrogate pair on the wire).
+UNICODE = "\u00e9 \u6f22 \U0001F600 \ufffd \ud7ff\ue000"
+
+
+def _wire(body, status=200):
+    """A reply with every non-ASCII character escaped, as a server may send it.
+    (httpx.Response(json=...) cannot encode a lone surrogate.)"""
+    return httpx.Response(status, content=json.dumps(body).encode(),
+                          headers={"content-type": "application/json"})
+
+
+def _openai_wire(content, calls=None):
+    message = {"role": "assistant", "content": content}
+    if calls:
+        message["tool_calls"] = [{"id": i, "type": "function",
+                                  "function": {"name": n, "arguments": a}} for i, n, a in calls]
+    return _wire({"choices": [{"message": message}]})
+
+
+def _anthropic_wire(content, calls=None):
+    blocks = [_text(content)] if content else []
+    blocks += [_tool_use(n, json.loads(a), i) for i, n, a in calls or []]
+    return _wire({"content": blocks, "stop_reason": "end_turn"})
+
+
+def _converse_wire(content, calls=None):
+    blocks = [{"text": content}] if content else []
+    blocks += [{"toolUse": {"toolUseId": i, "name": n, "input": json.loads(a)}}
+               for i, n, a in calls or []]
+    return _wire({"output": {"message": {"role": "assistant", "content": blocks}},
+                  "stopReason": "end_turn"})
+
+
+def _use(lm, provider):
+    if provider == "openai":
+        _put(lm, model="local-model")
+    else:
+        _create(lm, provider, activate=True, **(CLAUDE if provider == "anthropic" else BEDROCK))
+    return {"openai": _openai_wire, "anthropic": _anthropic_wire,
+            "bedrock": _converse_wire}[provider]
+
+
+WIRE_PROVIDERS = ["openai", "anthropic", "bedrock"]
+
+
+@pytest.mark.parametrize("provider", WIRE_PROVIDERS)
+def test_a_lone_surrogate_in_the_reply_text_is_replaced(lm, http, provider):
+    wire = _use(lm, provider)
+    http.script.append(wire(f"a\ud800b\udfffc {UNICODE}"))
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == f"a\ufffdb\ufffdc {UNICODE}"
+
+
+@pytest.mark.parametrize("provider", WIRE_PROVIDERS)
+def test_a_lone_surrogate_in_a_tool_turn_does_not_fail_the_other_calls(lm, http, provider):
+    wire = _use(lm, provider)
+    spec = {**PAIR_B, "description": UNICODE}
+    http.script += [
+        wire("Working \ud800", [("good", "create_loadout", json.dumps(spec)),
+                                ("id\udc00", "get\ud800_status", "{}")]),
+        wire(f"Done. {UNICODE}")]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["reply"] == f"Done. {UNICODE}"
+    good, bad = body["actions"]
+    assert good["ok"] and good["args"] == spec
+    assert bad["tool"] == "get\ufffd_status" and not bad["ok"]
+    assert bad["result"] == {"error": "Unknown tool 'get\ufffd_status'"}
+    # what went back to the model server
+    sent = json.dumps(_body(http.requests[1]), ensure_ascii=False)
+    sent.encode()
+    assert "Working \ufffd" in sent and "id\ufffd" in sent and "get\ufffd_status" in sent
+
+
+def test_a_lone_surrogate_in_tool_args_still_fails_only_that_call(lm, http):
+    """Arguments are not patched up: the model is told instead (#806)."""
+    wire = _use(lm, "openai")
+    http.script += [wire("", [("c1", "create_loadout",
+                               json.dumps({**PAIR_B, "description": "\ud800"},
+                                          ensure_ascii=False))]),
+                    wire("Done.")]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    [action] = r.json()["actions"]
+    assert not action["ok"] and "unpaired surrogate" in action["result"]["error"]
+    assert "solo-pair-b" not in lm.main.load_profiles()
+
+
+@pytest.mark.parametrize("provider", WIRE_PROVIDERS)
+def test_a_lone_surrogate_in_an_upstream_error_is_replaced(lm, http, provider):
+    _use(lm, provider)
+    body = {"error": {"message": f"bad \ud800 request {UNICODE}"}}
+    http.script.append(_wire(body, status=400))
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    assert "HTTP 400" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("cfg", [{"provider": "openai"}, CLAUDE], ids=["openai", "anthropic"])
+def test_a_lone_surrogate_in_a_model_id_is_replaced(lm, http, cfg):
+    _create(lm, "other", activate=True, **{**cfg, "model": ""})
+    models = _wire({"data": [{"id": f"m\ud800 {UNICODE}"}]})
+    reply = _anthropic_wire("Hi") if cfg["provider"] == "anthropic" else _openai_wire("Hi")
+    http.script += [models, reply, models]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["model"] == f"m\ufffd {UNICODE}"
+    r = lm.client.post("/api/assistant/test")
+    assert r.status_code == 200, r.text
+    assert r.json()["models"] == [f"m\ufffd {UNICODE}"]
+
+
+def test_a_lone_surrogate_in_a_discovered_model_id_is_replaced(lm, http):
+    http.script += [_wire({"data": [{"id": "m\ud800"}]})] * (
+        sum(n != "vllm-embed" for n in lm.main.assistant_api.VLLM_URLS))
+    r = lm.client.get("/api/assistant/discover")
+    assert r.status_code == 200, r.text
+    assert {m for s in r.json()["servers"] for m in s["models"]} == {"m\ufffd"}
+
+
+# ── reply parts of the wrong shape ───────────────────────────────────────────
+
+NOT_TEXT = [7, 1.5, True, ["hello"], {"text": "hello"}]
+NOT_TEXT_IDS = ["int", "float", "bool", "list", "object"]
+
+
+def _block(provider, text):
+    return _text(text) if provider == "anthropic" else {"text": text}
+
+
+def _reply(provider, *blocks):
+    return (_anthropic_reply if provider == "anthropic" else _converse_reply)(*blocks)
+
+
+@pytest.mark.parametrize("text", NOT_TEXT, ids=NOT_TEXT_IDS)
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
+def test_an_answer_with_text_that_is_not_a_string_is_502(lm, http, provider, text):
+    _use(lm, provider)
+    # Beside good text too: the rest would pass for the whole answer.
+    http.script.append(_reply(provider, _block(provider, "Part."), _block(provider, text)))
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    assert "content that is not text" in r.json()["detail"]["message"]
+
+
+@pytest.mark.parametrize("text", NOT_TEXT, ids=NOT_TEXT_IDS)
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
+def test_text_that_is_not_a_string_is_left_out_of_a_tool_turn(lm, http, provider, text):
+    _use(lm, provider)
+    tool = (_tool_use("get_status", {}) if provider == "anthropic" else
+            {"toolUse": {"toolUseId": "toolu_1", "name": "get_status", "input": {}}})
+    http.script += [_reply(provider, _block(provider, text), _block(provider, "Looking."), tool),
+                    _reply(provider, _block(provider, "Done."))]
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == "Done."
+    turn = _body(http.requests[1])["messages"][1]["content"]
+    assert [b["text"] for b in turn if "text" in b] == ["Looking."]
+    assert len(turn) == 2       # the text and the call
+
+
+@pytest.mark.parametrize("text", [None, "", 0, False, [], {}],
+                         ids=["null", "empty", "zero", "false", "empty-list", "empty-object"])
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
+def test_an_empty_text_of_any_shape_is_no_reply(lm, http, provider, text):
+    _use(lm, provider)
+    http.script.append(_reply(provider, _block(provider, text)))
+    r = _chat(lm)
+    assert r.status_code == 200, r.text
+    assert r.json()["reply"] == "(no reply)"
+
+
+@pytest.mark.parametrize("body", [
+    {"output": "hello"}, {"output": ["hello"]}, {"output": 7}, {"output": True},
+    {"output": {"message": "hello"}}, {"output": {"message": ["hello"]}},
+    {"output": {"message": 7}}],
+    ids=["output-string", "output-list", "output-number", "output-bool",
+         "message-string", "message-list", "message-number"])
+def test_a_converse_output_that_is_not_an_object_is_502(lm, http, body):
+    _use(lm, "bedrock")
+    http.script += [httpx.Response(200, json=body)] * 2
+    r = _chat(lm)
+    assert r.status_code == 502, r.text
+    assert "converse returned an unexpected body" in r.json()["detail"]["message"]
+    r = lm.client.post("/api/assistant/test")
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is False and "unexpected body" in r.json()["error"]
+
+
+# ── OpenAI-compatible replies cut off at the token limit ─────────────────────
+
+def _completion(finish_reason, content=None, **message):
+    return httpx.Response(200, json={"choices": [{
+        "index": 0, "finish_reason": finish_reason,
+        "message": {"role": "assistant", "content": content, **message}}]})
+
+
+def _openai_call(name, arguments, cid="c1"):
+    return {"id": cid, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+def test_a_truncated_openai_tool_call_is_not_run(lm, http):
+    _put(lm, model="qwen")
+    http.script.append(_completion("length", tool_calls=[
+        _openai_call("create_loadout", '{"name": "solo-pair-b", "descr')]))
+    r = _chat(lm)
+    assert r.status_code == 502
+    message = r.json()["detail"]["message"]
+    assert "max_tokens" in message and "not run" in message and "invalid arguments" not in message
+    assert "solo-pair-b" not in lm.main.load_profiles() and len(http.requests) == 1
+
+
+CUT_OFF = "cut off before it reached an answer"
+
+
+@pytest.mark.parametrize("content,reply", [
+    ("<think>the user wants", CUT_OFF),
+    ("  \n<think>the user wants", CUT_OFF),
+    ("<think>a</think>\n<think>and then", CUT_OFF),
+    ("Done.\n<think>should I also", "Done." + CUT_NOTE),
+    ("<think>a</think>Done.", "Done." + CUT_NOTE),
+    ("The <think> tag holds the reasoning.", "The <think> tag holds the reasoning." + CUT_NOTE),
+])
+def test_a_think_block_without_an_end_is_not_shown(lm, http, content, reply):
+    _put(lm, model="qwen")
+    http.script.append(_completion("length", content))
+    got = _chat(lm).json()["reply"]
+    assert got == reply or (reply == CUT_OFF and CUT_OFF in got and "<think>" not in got)
+
+
+def test_a_reply_cut_off_in_separate_reasoning_says_so(lm, http):
+    """With a reasoning parser (compose.inference.yml) the thinking is not in the
+    content, which is then empty."""
+    _put(lm, model="qwen")
+    http.script.append(_completion("length", None, reasoning_content="the user wants"))
+    assert CUT_OFF in _chat(lm).json()["reply"]
+
+
+@pytest.mark.parametrize("finish_reason,content,reply", [
+    ("stop", None, "(no reply)"),
+    ("stop", "<think></think>", "(no reply)"),
+    ("stop", "All of an answer", "All of an answer"),
+    ("length", "Part of an answ", "Part of an answ" + CUT_NOTE),
+])
+def test_other_replies(lm, http, finish_reason, content, reply):
+    _put(lm, model="qwen")
+    http.script.append(_completion(finish_reason, content))
+    assert _chat(lm).json()["reply"] == reply
+
+
+def test_a_cut_off_last_answer_keeps_what_was_already_done(lm, http):
+    _put(lm, model="qwen")
+    http.script += [_completion("tool_calls", tool_calls=[
+        _openai_call("create_loadout", json.dumps(PAIR_B))]), _completion("length", "<think>now")]
+    body = _chat(lm).json()
+    assert [a["ok"] for a in body["actions"]] == [True]
+    assert CUT_OFF in body["reply"]
+
+
+# ── AWS credentials that cannot be loaded ────────────────────────────────────
+
+SSO_CONFIG = """[default]
+sso_start_url = https://example.awsapps.com/start
+sso_region = us-east-1
+sso_account_id = 123456789012
+sso_role_name = Developer
+"""
+
+
+def _aws_config(lm, monkeypatch, tmp_path):
+    _aws_env(monkeypatch, keys=False)
+    _create(lm, "bedrock", activate=True, provider="bedrock", region="us-east-1", auth="aws",
+            model="m.v1:0")
+
+
+def test_an_expired_aws_login_is_a_readable_502(lm, http, monkeypatch, tmp_path, caplog):
+    """Real botocore: an SSO profile with no cached token, as after it expired."""
+    _aws_config(lm, monkeypatch, tmp_path)
+    config = tmp_path / "config"
+    config.write_text(SSO_CONFIG)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    r = _chat(lm)
+    assert r.status_code == 502
+    message = r.json()["detail"]["message"]
+    assert "AWS credentials could not be loaded" in message and "expired" in message
+    assert "loadout-manager log" in message and "123456789012" not in message
+    assert http.requests == []
+    assert "AWS credentials could not be loaded" in caplog.text
+
+
+@pytest.mark.parametrize("failing", ["get_credentials", "get_frozen_credentials"])
+def test_the_aws_error_text_stays_out_of_the_answer(lm, http, monkeypatch, tmp_path, caplog, failing):
+    """botocore's text quotes what a credential process printed."""
+    import boto3
+    from botocore.exceptions import CredentialRetrievalError
+
+    def fail():
+        raise CredentialRetrievalError(provider="custom-process",
+                                       error_msg="token printed-by-the-helper-42 rejected")
+
+    class Session:
+        def get_credentials(self):
+            if failing == "get_credentials":
+                fail()
+            return type("Creds", (), {"get_frozen_credentials": staticmethod(fail)})()
+
+    monkeypatch.setattr(boto3, "Session", Session)
+    _aws_config(lm, monkeypatch, tmp_path)
+    chat = _chat(lm)
+    test = lm.client.post("/api/assistant/configs/bedrock/test", json={})
+    assert chat.status_code == 502 and test.json()["ok"] is False
+    for text in (chat.text, test.text):
+        assert "CredentialRetrievalError" in text and "printed-by-the-helper" not in text
+    assert "custom-process" in caplog.text          # the reason is for the log
+
+
+def test_the_logged_aws_reason_is_scrubbed(lm, http, monkeypatch, tmp_path, caplog):
+    """A credential helper can print an assignment; the log line is redacted too."""
+    import boto3
+
+    class Session:
+        def get_credentials(self):
+            raise RuntimeError("helper failed: AWS_SECRET_ACCESS_KEY=printed-by-the-helper-42")
+
+    monkeypatch.setattr(boto3, "Session", Session)
+    _aws_config(lm, monkeypatch, tmp_path)
+    assert _chat(lm).status_code == 502
+    assert "helper failed" in caplog.text and "printed-by-the-helper" not in caplog.text

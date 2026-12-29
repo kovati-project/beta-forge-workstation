@@ -1,9 +1,10 @@
 """
 A claim or lock is not given up while the command it covers is still running.
 
-The stack update's apply outlives a client that goes away (api/stack.py), and a
-cancelled command is stopped, with its child processes, before the cancellation
-goes on (secrets.stop_process). Real /bin/sh processes stand in for `docker` and
+The stack update is a job that a client going away does not touch, and its apply
+outlives a cancellation of that job (api/stack.py). A cancelled command is
+stopped, with its child processes, before the cancellation goes on
+(secrets.stop_process). Real /bin/sh processes stand in for `docker` and
 for the compose plugin it runs as a child; nothing talks to Docker.
 """
 
@@ -329,18 +330,24 @@ async def test_a_cancelled_setup_pull_stops_its_plugin_and_stays_cancelled(
 @linux
 async def test_a_setup_pull_whose_output_cannot_be_read_takes_its_plugin_with_it(
         api, child, monkeypatch):
-    """A line over the stream's 64 KiB limit ends the reading with a ValueError:
-    neither a timeout nor a cancel, and the job goes on to the next stack."""
+    """Neither a timeout nor a cancel, and the job goes on to the next stack."""
     from api import setup
     from api.jobs import Job
     monkeypatch.setattr(setup, "_stack_files",
                         lambda: ["compose.core.yml", "compose.agentic.yml"])
     c = child()
-    c.script = (f"{c.script.removesuffix(' wait')} "
-                f"while [ ! -s {shlex.quote(str(c.pid_file))} ]; do sleep 0.02; done; "
-                "head -c 200000 /dev/zero | tr '\\0' x; wait")
     runs(monkeypatch, api, c,
          lambda a: "pull" in a and any(str(x).endswith("compose.core.yml") for x in a))
+
+    lines = api.secrets.output_lines
+
+    async def broken(stream):
+        if isinstance(stream, asyncio.StreamReader):    # the real command's
+            await until(c.started, "the plugin")
+            raise OSError("read failed")
+        async for line in lines(stream):
+            yield line
+    monkeypatch.setattr(api.secrets, "output_lines", broken)
     job = Job()
     await asyncio.wait_for(setup._provision(job), 30)
     assert job.status == "fail" and c.started()
@@ -413,12 +420,14 @@ async def test_the_claim_is_held_until_up_exits_after_a_disconnect(stack, child,
     await until(lambda: not stack.stack._stack_lock.locked(), "the release")
     assert c.done.exists()                                  # up ran to its end
     assert service_locks.current("n8n") is None and lm.main._maintenance == []
-    # nothing more is applied for a client that has gone
-    assert ups(stack)[-1] == "n8n" and "Update complete" not in "".join(sent)
+    # the update goes on without the client, to its end
+    assert ups(stack)[-1] == "open-webui" and stack.stack._job.lines[-1] == "Update complete"
+    assert "Update complete" not in "".join(sent)
 
 
 async def test_the_lockstep_companion_follows_after_a_disconnect(stack, monkeypatch):
-    """Leaving while the server is applied must not leave the worker on the old image."""
+    """Cancelling the update while the server is applied must not leave the worker on
+    the old image."""
     from api import service_locks
     only_running(stack, "authentik", "authentik-worker")
     up, release = asyncio.Event(), asyncio.Event()
@@ -434,7 +443,7 @@ async def test_the_lockstep_companion_follows_after_a_disconnect(stack, monkeypa
     reading = asyncio.ensure_future(
         stack.stack._apply_reporting("authentik", "compose.auth.yml", {}).__anext__())
     await up.wait()
-    reading.cancel()                                        # the client went away
+    reading.cancel()                                        # the update is cancelled
     with pytest.raises(asyncio.CancelledError):
         await reading
     assert service_locks.current("authentik") == "a stack update"
@@ -486,7 +495,7 @@ async def test_a_busy_server_or_worker_holds_back_both(stack, busy):
 
 
 @linux
-async def test_leaving_during_a_pull_stops_it_before_the_lock_is_released(
+async def test_cancelling_the_update_during_a_pull_stops_it_before_the_lock_is_released(
         stack, child, monkeypatch, lm):
     """A pull that goes on moves image tags under the next rollback."""
     c = child()
@@ -494,31 +503,68 @@ async def test_leaving_during_a_pull_stops_it_before_the_lock_is_released(
     leave = asyncio.Event()
     request = asyncio.ensure_future(post_update(lm.main.app, leave, []))
     await until(c.started, "the pull")
-    leave.set()
+    leave.set()                                             # the tab is closed
     await asyncio.wait_for(request, 5)
+    await asyncio.sleep(0.1)
+    assert c.alive() and stack.stack._stack_lock.locked()   # that stops nothing
+
+    alive_at_release = []
+    release = stack.stack._release_stack_lock
+
+    def note(also=None):
+        alive_at_release.append(c.alive())
+        release(also)
+    monkeypatch.setattr(stack.stack, "_release_stack_lock", note)
+    # on_exit was bound before the patch: it looks the name up when it runs
+    stack.stack._job_task.cancel()                          # the manager stops
     await until(lambda: not stack.stack._stack_lock.locked(), "the release")
-    assert not c.alive() and not c.done.exists()
+    assert alive_at_release == [False] and not c.done.exists()
+    assert lm.main._maintenance == []
 
 
 @linux
-async def test_leaving_while_a_pull_is_starting_stops_it_before_the_lock_is_released(
+async def test_cancelling_while_a_pull_is_starting_stops_it_before_the_lock_is_released(
         stack, child, monkeypatch, lm):
-    """The same, before the pull's process has been handed back. The response's
-    anyio cancel scope cancels again at every await, unlike task.cancel()."""
+    """The same, before the pull's process has been handed back."""
     c = child()
     runs(monkeypatch, stack, c, lambda a: "pull" in a)
     loop = asyncio.get_running_loop()
-    connect, leave = loop.connect_read_pipe, asyncio.Event()
+    connect = loop.connect_read_pipe
 
-    async def left_meanwhile(*args, **kwargs):
+    async def cancelled_meanwhile(*args, **kwargs):
         pipe = await connect(*args, **kwargs)
         await until(c.started, "the pull")
-        leave.set()
-        await asyncio.sleep(0.1)        # the disconnect is acted on before this ends
+        stack.stack._job_task.cancel()
+        await asyncio.sleep(0.1)        # the cancellation is acted on before this ends
         return pipe
-    monkeypatch.setattr(loop, "connect_read_pipe", left_meanwhile)
-    request = asyncio.ensure_future(post_update(lm.main.app, leave, []))
+    monkeypatch.setattr(loop, "connect_read_pipe", cancelled_meanwhile)
+    request = asyncio.ensure_future(post_update(lm.main.app, asyncio.Event(), []))
     done, _ = await asyncio.wait([request], timeout=10)
     assert done, "the request did not end"
     await until(lambda: not stack.stack._stack_lock.locked(), "the release")
     assert not c.alive() and not c.done.exists()
+
+
+async def test_a_cancellation_during_a_stop_is_raised_once_the_child_is_gone(main_module):
+    from api import secrets
+    gone = asyncio.Event()
+
+    class Child:
+        pid = returncode = None
+
+        def kill(self):
+            pass
+
+        async def wait(self):
+            await gone.wait()
+
+    stopping = asyncio.ensure_future(secrets.stop_process(Child()))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    stopping.cancel()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not stopping.done()                  # the child is still there
+    gone.set()
+    with pytest.raises(asyncio.CancelledError):
+        await stopping

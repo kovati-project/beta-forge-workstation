@@ -688,8 +688,9 @@ new_env
 mkdir -p "$DATA/configs"
 echo "lr: 1e-4" > "$DATA/configs/train.yaml"
 stamp
-STUB_DOCKER_DOWN=1 run_backup configs
+STUB_DOCKER_DOWN=1 STUB_PS_FAIL=1 run_backup configs
 check "exits 0" [ "$RC" -eq 0 ]
+check "says MinIO was not looked for" grep -q "docker cannot be reached, so MinIO was not looked for" <<<"$OUT"
 check "no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
 check "no longer reads /data/configs (nothing writes there)" \
     bash -c '[ ! -e "$1/training-configs.tar.gz" ] && ! grep -q "training-configs" "$1/MANIFEST.txt"' _ "$RUN"

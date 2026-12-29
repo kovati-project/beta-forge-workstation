@@ -52,7 +52,8 @@ export async function unavailableFrom(response, empty = {}) {
   return { ...empty, available: false, reason };
 }
 
-// errorDetail() as an Error that also carries the body's `code`, when it has one.
+// errorDetail() as an Error that also carries the response's `status`, and the
+// body's `code` when it has one.
 export async function apiError(response, fallback) {
   let detail;
   try {
@@ -61,6 +62,7 @@ export async function apiError(response, fallback) {
     // body was not JSON
   }
   const error = new Error(formatDetail(detail) || fallback);
+  error.status = response.status;
   if (detail?.code) error.code = detail.code;
   return error;
 }
@@ -70,10 +72,14 @@ export const namingService = (name, message) => (message.includes(name) ? messag
 
 // The notice for an action that failed after the user had left; `doing` is
 // "deleting user ana". It does not say the action was not done: with no answer
-// (fetch rejects with a TypeError) it may have been.
-export const errorNotice = (doing, error) => (error instanceof TypeError
-  ? `Error ${doing}: ${asSentence(error.message)} It may or may not have been done.`
-  : `Error ${doing}: ${error.message}`);
+// (fetch rejects with a TypeError) it may have been. A save given up on
+// (`unanswered`, utils/saveLimit.js) is not called an error.
+export const errorNotice = (doing, error) => {
+  if (error.unanswered) return `Not confirmed, ${doing}: ${error.message}`;
+  return error instanceof TypeError
+    ? `Error ${doing}: ${asSentence(error.message)} It may or may not have been done.`
+    : `Error ${doing}: ${error.message}`;
+};
 
 // The 409 of an action that is refused because one is already running: the claim
 // of a service (loadout-manager/api/service_locks.py), the stack lock
@@ -82,7 +88,7 @@ export const errorNotice = (doing, error) => (error instanceof TypeError
 // An older server sends no `code`, so the text of the first two is matched too.
 // An update that lost the race for a lock says so as a line of its stream.
 export const isBusyRefusal = (error) => error.code === 'busy'
-  || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running|^ERROR: a profile switch is in progress;/.test(error.message);
+  || /\bis busy: .+ is in progress|^(ERROR: )?[Aa] stack update or rollback is already running|^ERROR: a profile switch is in progress;|^ERROR: A secret rotation is in progress;/.test(error.message);
 
 // `text` with a period if it has no closing punctuation, so that another sentence
 // can follow it. Server messages often come without one. Closing quotes and

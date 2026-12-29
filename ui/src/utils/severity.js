@@ -1,7 +1,7 @@
 // Tag colour of an alert's severity label. One that is not known is gray: green
 // would read as healthy.
 export function severityVariant(severity) {
-  switch (String(severity || '').toLowerCase()) {
+  switch (String(severity || '').trim().toLowerCase()) {
     case 'critical':
     case 'crit':
       return 'red';

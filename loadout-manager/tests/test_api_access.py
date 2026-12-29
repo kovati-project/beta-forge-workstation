@@ -71,6 +71,12 @@ def test_off_everything_as_before(lm, access):
     assert _client(lm, LAN_IP).post("/stop").status_code == 200
 
 
+def test_on_values_however_typed(access, monkeypatch):
+    for value in ("true", "TRUE", "1", "yes", "on", " true \n"):
+        monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", value)
+        assert access.require_auth_enabled() is True, repr(value)
+
+
 @pytest.mark.parametrize("value", ["false", "0", "no", "", "off"])
 def test_off_values(access, monkeypatch, value):
     monkeypatch.setenv("LOADOUT_REQUIRE_AUTH", value)
@@ -167,10 +173,15 @@ def test_on_trusted_proxy_without_identity_401(lm, enforce):
 def test_on_non_ip_client_is_untrusted(lm, enforce):
     # TestClient's default host is "testclient", which is not an address.
     assert lm.client.post("/stop", headers={"X-Authentik-Username": "alice"}).status_code == 401
+    # nor is a peer with no address at all
+    from starlette.requests import HTTPConnection
+    scope = {"type": "http", "headers": [(b"x-authentik-username", b"alice")], "client": None}
+    assert enforce.authenticate(HTTPConnection(scope)) is None
 
 
 def test_on_custom_trusted_proxies(lm, enforce, monkeypatch):
-    monkeypatch.setenv("LOADOUT_TRUSTED_PROXIES", "10.9.0.0/24, not-a-cidr, fd00::/8")
+    # a range written with host bits set (10.9.0.1/24) means the whole range
+    monkeypatch.setenv("LOADOUT_TRUSTED_PROXIES", "10.9.0.1/24, not-a-cidr, fd00::/8")
     h = {"X-Authentik-Username": "alice", "X-Authentik-Groups": "authentik Admins"}
     assert _client(lm, "10.9.0.7").post("/stop", headers=h).status_code == 200
     assert _client(lm, "fd00::5").post("/stop", headers=h).status_code == 200

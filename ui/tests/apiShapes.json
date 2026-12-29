@@ -107,6 +107,13 @@
     "warning": "value"
    }
   ],
+  "not_ready": [
+   {
+    "name": "value",
+    "reason": "value",
+    "size_gb": "value"
+   }
+  ],
   "slots": {
    "4gpu": "value",
    "pair-a": "value",
@@ -207,7 +214,9 @@
   "total_is_lower_bound": "value",
   "traces": [
    {
+    "bookmarked": "value",
     "createdAt": "value",
+    "externalId": "value",
     "htmlPath": "value",
     "id": "value",
     "input": "value",
@@ -269,6 +278,7 @@
  },
  "GET /status": {
   "active_profile": "value",
+  "busy": "value",
   "env_write_pending": {
    "command": "value",
    "copies": [
@@ -306,9 +316,11 @@
    }
   ],
   "last_error": "value",
+  "last_error_at": "value",
   "last_stopped": "value",
   "last_switched": "value",
   "phase": "value",
+  "restart_stops": "value",
   "running_services": [
    "value"
   ],
@@ -318,6 +330,7 @@
     "service": "value"
    }
   ],
+  "state_not_saved": "value",
   "switching": "value",
   "system_mode": "value"
  },

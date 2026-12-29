@@ -76,6 +76,7 @@ except ImportError:
 
 from . import assistant_providers as providers
 from . import limits
+from . import state_files
 from .assistant_providers import AssistantUnavailable  # noqa: F401  (re-exported)
 from .errors import unavailable
 from .json_depth import TOO_DEEP, too_deep
@@ -319,6 +320,55 @@ def _clean_stored(raw: Dict) -> Dict:
     return cfg
 
 
+# What no HTTP header can carry: httpx encodes a value as ASCII, and the client
+# refuses NUL, line breaks, vertical tab, form feed, and a space or tab at the
+# end. The same for every provider: a key that is left out stays on disk when the
+# endpoint changes (_keeping_stored), and must not become one that is sent to the
+# new endpoint.
+_UNSENDABLE_KEY = re.compile(r"[^\x01-\x09\x0e-\x7f]|[ \t]\Z")
+
+
+def _sendable_key(key: Any) -> bool:
+    return isinstance(key, str) and not _UNSENDABLE_KEY.search(key)
+
+
+def _readable(cfg: Dict) -> Dict:
+    """A stored config as it is shown and used. A file written before _merge
+    refused unpaired surrogates can hold them, and no answer or request can be
+    encoded with one: they are replaced. A stored key that cannot be sent is
+    left out and marked `api_key_unusable` (with characters replaced it would be
+    a different key). A copy: the file keeps what it holds (_keeping_stored)."""
+    out = dict(cfg)
+    for field, value in cfg.items():
+        if field != "api_key" and isinstance(value, str):
+            out[field] = providers.well_formed(value)
+    if cfg.get("api_key") and not _sendable_key(cfg["api_key"]):
+        warn_occasionally(logger, "A saved assistant API key cannot be sent in an HTTP header "
+                                  "and is ignored; enter the API key again")
+        out["api_key"] = ""
+        out["api_key_unusable"] = True
+    return out
+
+
+def _keeping_stored(new: Dict, stored: Dict, update: Dict) -> Dict:
+    """``new``, what `update` made of the readable form of ``stored``, as it is
+    to be written: a value _readable changed stays as the file has it unless the
+    update changed it. For the key that is a new one, or "" to clear it. For
+    another setting it is anything but what was shown, which the settings form
+    sends back untouched."""
+    shown = _readable(stored)
+    out = dict(new)
+    for field, value in stored.items():
+        if value == shown[field]:
+            continue
+        if field == "api_key":
+            if update.get("api_key") is None:
+                out[field] = value
+        elif new.get(field) == shown[field]:
+            out[field] = value
+    return out
+
+
 UNREADABLE = ("The assistant config file cannot be read, so it is left as it is; "
               "see the loadout-manager log")
 NOT_SAVED = ("The assistant config file holds a config that cannot be used, so nothing is "
@@ -348,6 +398,8 @@ def _read_store(path: Path):
     try:
         raw = path.read_bytes()
         if not raw.strip():
+            warn_occasionally(logger, "The assistant config file %s is empty: the default "
+                              "config is used", path)
             return store, False, True
         saved = json.loads(raw)
     except FileNotFoundError:
@@ -381,11 +433,8 @@ def _read_store(path: Path):
 
 def _write_store(store: Dict, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(store, f, indent=2)
-    os.replace(tmp, path)
+    state_files.replace_durably(path, json.dumps(store, indent=2),
+                                path.with_suffix(".json.tmp"), mode=0o600)
 
 
 def _keep_v1_backup(path: Path) -> None:
@@ -401,11 +450,9 @@ def _keep_v1_backup(path: Path) -> None:
             stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
             bak = path.with_name(f"{path.name}.v1.{stamp}{'' if attempt == 1 else f'-{attempt}'}.bak")
         try:
-            fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            state_files.create_durably(bak, data)
         except FileExistsError:
             continue
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
         return
     raise OSError(f"could not find a free backup name for {path}")
 
@@ -425,13 +472,16 @@ def _open_store(path: Path):
 
 
 def load_store(path: Optional[Path] = None) -> Dict:
-    """{"active": name, "configs": {name: cfg}}. 503 when the file cannot be used."""
-    return _open_store(path or CONFIG_PATH)[0]
+    """{"active": name, "configs": {name: cfg}}, to read: each cfg is as _readable
+    gives it. 503 when the file cannot be used."""
+    store = _open_store(path or CONFIG_PATH)[0]
+    return {**store, "configs": {n: _readable(c) for n, c in store["configs"].items()}}
 
 
 def _store_to_change(path: Path) -> Dict:
-    """load_store for a change that is saved: also 503 when saving would drop
-    something the file holds. The caller holds _store_lock."""
+    """The store for a change that is saved, with its values as the file has them:
+    also 503 when saving would drop something it holds. The caller holds
+    _store_lock."""
     store, complete = _open_store(path)
     if not complete:
         _refuse(path, "a config in it cannot be used", NOT_SAVED)
@@ -555,10 +605,16 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
         cfg = default_config(provider)
         cfg["runs_on"], cfg["timeout_s"] = base.get("runs_on", "auto"), base.get("timeout_s", 120)
     else:
-        cfg = {k: v for k, v in base.items() if k != "name"}
+        cfg = {k: v for k, v in base.items() if k not in ("name", "api_key_unusable")}
     unknown = set(update) - set(COMMON_FIELDS) - set(PROVIDER_FIELDS[provider])
     if unknown:
         raise ValueError(f"unknown setting(s) {sorted(unknown)} for provider '{provider}'")
+    # Half a surrogate pair parses from JSON but cannot be encoded again, so a
+    # saved one would fail every later read. The value is not repeated back.
+    for field, value in update.items():
+        if isinstance(value, str) and providers.well_formed(value) != value:
+            raise ValueError(f"{field} holds an unpaired surrogate (half of a character); "
+                             "enter it again")
     cfg["provider"] = provider
 
     if "base_url" in update:
@@ -590,7 +646,11 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
         key = update["api_key"]
         if not isinstance(key, str) or len(key) > 4096 or re.search(r"[\x00-\x1f\x7f]", key):
             raise ValueError("api_key must be a single-line string")
-        cfg["api_key"] = key.strip()
+        key = key.strip()
+        if not _sendable_key(key):          # here: a character outside ASCII
+            raise ValueError("api_key holds a character that cannot be sent in an HTTP header, "
+                             "such as an accented letter or a curly quote; enter it again")
+        cfg["api_key"] = key
     if "runs_on" in update:
         if update["runs_on"] not in ["auto", "external", *valid_services]:
             raise ValueError("runs_on must be 'auto', 'external' or a managed service name")
@@ -618,7 +678,11 @@ def build_candidate(update: Any, valid_services: List[str], name: Optional[str] 
                     path: Optional[Path] = None) -> Dict:
     """What save_config would store for the named (default: active) config,
     unsaved: what Test tries for an edited form."""
-    return {"name": name or "", **_merge(load_config(path, name), update, valid_services)}
+    current = load_config(path, name)
+    cfg = _merge(current, update, valid_services)
+    if current.get("api_key_unusable") and update.get("api_key") is None:
+        cfg["api_key_unusable"] = True          # so a failed Test can say why
+    return {"name": name or "", **cfg}
 
 
 def new_config(update: Any, valid_services: List[str]) -> Dict:
@@ -639,9 +703,10 @@ def save_config(update: Dict, valid_services: List[str], path: Optional[Path] = 
         store = _store_to_change(path)
         if current["name"] not in store["configs"]:
             raise UnknownConfig(f"No saved config named '{current['name']}'")
-        store["configs"][current["name"]] = merged
+        saved = _keeping_stored(merged, store["configs"][current["name"]], update)
+        store["configs"][current["name"]] = saved
         _write_store(store, path)
-    return {"name": current["name"], **merged}
+    return {"name": current["name"], **_readable(saved)}
 
 
 def create_config(name: Any, update: Dict, valid_services: List[str],
@@ -672,7 +737,7 @@ def activate_config(name: str, path: Optional[Path] = None) -> Dict:
             raise UnknownConfig(f"No saved config named '{name}'")
         store["active"] = name
         _write_store(store, path)
-        return {"name": name, **store["configs"][name]}
+        return {"name": name, **_readable(store["configs"][name])}
 
 
 def delete_config(name: str, path: Optional[Path] = None) -> None:
@@ -700,11 +765,13 @@ def _is_shown_mask(url: Any, stored: Optional[str]) -> bool:
 
 def public_config(cfg: Dict) -> Dict:
     """For the UI and any caller who may read: never the key, and no credential
-    that is part of the URL."""
+    that is part of the URL. `api_key_unusable`: a key is stored that is not
+    used (_readable)."""
     out = {k: v for k, v in cfg.items() if k != "api_key"}
     if "base_url" in out:
         out["base_url"] = _mask_url(out["base_url"] or "")
     out["api_key_set"] = bool(cfg.get("api_key"))
+    out["api_key_unusable"] = bool(cfg.get("api_key_unusable"))
     out["hosted"] = is_hosted(cfg)
     out["endpoint"] = _mask_url(describe_endpoint(cfg))
     return out
@@ -805,7 +872,7 @@ async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
         raise AssistantUnavailable(f"{shown} returned HTTP {r.status_code}")
     try:
         # only text: anything else would be walked again when it is returned
-        return [m["id"] for m in r.json().get("data", [])
+        return [providers.well_formed(m["id"]) for m in r.json().get("data", [])
                 if isinstance(m.get("id"), str) and m["id"]]
     except Exception:
         raise AssistantUnavailable(f"{shown} returned an unexpected body")
@@ -836,7 +903,8 @@ async def discover_local(timeout: float = 2.0) -> List[Dict]:
                 r = await c.get(url + "/v1/models")
                 if r.status_code == 200:
                     entry["reachable"] = True
-                    entry["models"] = [m["id"] for m in r.json().get("data", [])
+                    entry["models"] = [providers.well_formed(m["id"])
+                                       for m in r.json().get("data", [])
                                        if isinstance(m.get("id"), str)]
             except Exception:
                 pass
@@ -845,7 +913,8 @@ async def discover_local(timeout: float = 2.0) -> List[Dict]:
 
 
 async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
-    """One model turn: the canonical messages in, one canonical assistant message out."""
+    """One model turn: the canonical messages in, one canonical assistant message out.
+    "cut_off" on it: the token limit ended a reply that calls no tool."""
     provider = cfg.get("provider", "openai")
     if provider == "anthropic":
         return await providers.anthropic_complete(cfg, messages, tools)
@@ -866,16 +935,38 @@ async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
         raise AssistantUnavailable(f"chat/completions returned HTTP {r.status_code}: "
                                    f"{providers.scrub(r.text, cfg)}")
     try:
-        return r.json()["choices"][0]["message"]
+        choice = r.json()["choices"][0]
+        msg = choice["message"]
     except Exception:
+        msg = None
+    if not isinstance(msg, dict):
         raise AssistantUnavailable("chat/completions returned an unexpected body")
+    if choice.get("finish_reason") == "length":
+        if msg.get("tool_calls"):
+            raise providers.truncated()
+        msg = {**msg, "cut_off": True}
+    return msg
 
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
+# A block with no end: the reply was cut inside it. Only one that opens a line,
+# as reasoning does; inside a sentence it is the tag being written about.
+_OPEN_THINK_RE = re.compile(r"^[ \t]*<think>.*", re.M | re.S)
+# Shown when a reply was cut before anything but reasoning. A reply and not an
+# error: what the tools already did, and any proposal, is returned with it.
+NO_ANSWER = ("The model's reply was cut off before it reached an answer. Ask again, "
+             "or ask for a smaller change.")
+CUT_NOTE = "(The reply was cut off here: it reached the token limit.)"
 
 
-def _clean(text: Optional[str]) -> str:
-    return _THINK_RE.sub("", text or "").strip()
+def _reply_text(content: Optional[str], cut_off: Any) -> str:
+    """What the user is shown of a reply without tool calls."""
+    text = _THINK_RE.sub("", content or "")
+    text, unfinished = _OPEN_THINK_RE.subn("", text)
+    text = text.strip()
+    if not text:
+        return NO_ANSWER if unfinished or cut_off else "(no reply)"
+    return f"{text}\n\n{CUT_NOTE}" if cut_off else text
 
 
 # ── Tools ────────────────────────────────────────────────────────────────────
@@ -890,8 +981,14 @@ _SPEC_PROPS = {
                        "description": "Optional. GPUs the loadout owns outright; default: "
                                       "every GPU its services reserve"},
     "incompatible_with": {"type": "array", "items": {"type": "string"},
-                          "description": "Optional extra loadouts it cannot run beside; GPU "
-                                         "overlaps are added automatically"},
+                          "description": "Optional. Leave it out unless the user asks to "
+                                         "change it: GPU overlaps are added automatically, "
+                                         "and an update without it keeps the stored entries. "
+                                         "Do not copy back the names list_loadouts shows, "
+                                         "which include the GPU overlaps. A list sent here "
+                                         "replaces the stored entries; [] removes them. No tool "
+                                         "shows the stored entries, so before you send a "
+                                         "list, tell the user it replaces any they had."},
     "accent": {"type": "string", "enum": ["cyan", "amber", "purple"]},
 }
 
@@ -915,8 +1012,9 @@ TOOLS = [
                                       **_SPEC_PROPS}}}},
     {"type": "function", "function": {
         "name": "update_loadout",
-        "description": "Replace a custom loadout's definition (send every field you want "
-                       "to keep). Built-in loadouts cannot be changed; create a new one.",
+        "description": "Replace a custom loadout's definition: send every field you want "
+                       "to keep, except incompatible_with, which is kept when left out. "
+                       "Built-in loadouts cannot be changed; create a new one.",
         "parameters": {"type": "object", "required": ["name", "description", "services"],
                        "properties": {"name": {"type": "string"}, **_SPEC_PROPS}}}},
     {"type": "function", "function": {
@@ -1017,27 +1115,123 @@ def _tool_args(raw: Any) -> Tuple[Dict, Optional[str]]:
 def _replayable(call: Dict, args: Dict, problem: Optional[str]) -> Dict:
     """The call as it goes back to the model server, which accepts only a JSON
     object in a string as arguments and would otherwise fail the next request."""
-    fn = call.get("function") or {}
+    fn = call["function"]
     raw = fn.get("arguments")
     if problem is None and isinstance(raw, str) and raw:
         return call
     return {**call, "function": {**fn, "arguments": json.dumps(args)}}
 
 
+def _read_call(call: Any, step: int, index: int) -> Tuple[Dict, Dict, Optional[str]]:
+    """One tool call as the server sent it: (the call to send back, its
+    arguments, None), or (..., {}, why it is not run). The call sent back always
+    has a non-empty string `id`, `type` "function" and a `function` object with
+    a non-empty string `name`: hosted APIs and proxies refuse anything less."""
+    shape = None
+    if not isinstance(call, dict):
+        call, shape = {}, "it must be a JSON object"
+    fn = call.get("function")
+    if not isinstance(fn, dict):
+        fn, shape = {}, shape or "its function must be a JSON object"
+    if not isinstance(fn.get("name"), str) or not fn["name"]:
+        shape = shape or "its function name must be a non-empty string"
+        fn = {**fn, "name": "invalid_tool_call"}
+    call_id = call.get("id")
+    if not isinstance(call_id, str) or not call_id:
+        call_id = f"call_{step}_{index}"        # not repeated by a later step
+    call = {**call, "id": call_id, "type": "function", "function": fn}
+    if shape:
+        args, error = {}, f"invalid tool call: {shape}"
+    else:
+        args, problem = _tool_args(fn.get("arguments"))
+        error = problem and f"invalid arguments: {problem}"
+    return _replayable(call, args, error), args, error
+
+
+def _joined(parts: List[str]) -> str:
+    """The messages of one turn as one text. The last one, which for the newest
+    turn is the new message, up to MAX_MESSAGE_CHARS; of what came before it at
+    most as much again, the latest, so that failed sends cannot pile up."""
+    *earlier, last = [p[:MAX_MESSAGE_CHARS] for p in parts]
+    before = "\n\n".join(earlier)[-MAX_MESSAGE_CHARS:]
+    return f"{before}\n\n{last}" if before else last
+
+
 def _sanitize_history(messages: Any) -> List[Dict]:
-    """Only user/assistant text turns from the client; tool results come from us."""
+    """Only user/assistant text turns from the client; tool results come from us.
+    Messages of one role in a row (the UI keeps one whose send failed) are one
+    turn. Of the turns the last MAX_HISTORY, from the first of the user's:
+    Bedrock refuses a conversation that starts otherwise, and may require that
+    the roles alternate."""
     if not isinstance(messages, list):
         raise ValueError("messages must be a list")
-    out = []
-    for m in messages[-MAX_HISTORY:]:
+    turns: List[Tuple[str, List[str]]] = []
+    for m in messages:
         if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
             continue
         content = m.get("content")
         if isinstance(content, str) and content.strip():
-            out.append({"role": m["role"], "content": content[:MAX_MESSAGE_CHARS]})
-    if not out or out[-1]["role"] != "user":
+            if not turns or turns[-1][0] != m["role"]:
+                turns.append((m["role"], []))
+            turns[-1][1].append(content)
+    turns = turns[-MAX_HISTORY:]
+    while turns and turns[0][0] == "assistant":
+        del turns[0]
+    if not turns or turns[-1][0] != "user":
         raise ValueError("the last message must be from the user")
-    return out
+    # The new message is refused, so its sender knows; older ones are cut, as the
+    # UI sends them again each time and one would fail every later turn.
+    length = len(turns[-1][1][-1])
+    if length > MAX_MESSAGE_CHARS:
+        raise ValueError(f"The message is {length} characters long; the limit is "
+                         f"{MAX_MESSAGE_CHARS}. Shorten it and send it again.")
+    # An unpaired surrogate cannot be sent on. Replaced, not refused, likewise.
+    return [{"role": role, "content": providers.well_formed(_joined(parts))}
+            for role, parts in turns]
+
+
+async def _model_turn(cfg: Dict, convo: List[Dict], step: int):
+    """The model's next message, fit to be sent on: (its text or None, its tool
+    calls, _read_call of each, whether the token limit cut it)."""
+    msg = await _complete(cfg, convo, TOOLS)
+    sent_calls = msg.get("tool_calls") or []
+    if not isinstance(sent_calls, list):
+        raise AssistantUnavailable("the model's reply has tool_calls that are not a list")
+    read = [_read_call(c, step, i) for i, c in enumerate(sent_calls)]
+    calls = [call for call, _, _ in read]
+    content = msg.get("content")
+    # Both go back to the model server as JSON. Arguments are strings by
+    # now; what was wrong with a call is told to the model by chat().
+    if too_deep([content, calls]):
+        raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
+    if not isinstance(content, str):
+        # Beside tool calls it can be left out; on its own it was the answer.
+        if content and not calls:
+            raise AssistantUnavailable("the model's reply has content that is not text")
+        content = None
+    try:        # fields beside the arguments are sent back too, as strict JSON
+        json.dumps(calls, allow_nan=False)
+    except ValueError:
+        raise AssistantUnavailable(
+            "the model's reply has a tool call holding NaN or an infinite number")
+    # The text, tool names and ids are echoed to the client and the model
+    # server. Arguments were judged above, as the model sent them.
+    content, calls = providers.well_formed([content, calls])
+    return content, calls, read, msg.get("cut_off")
+
+
+_WRITES = {"create_loadout": "created", "update_loadout": "updated"}
+
+
+def _with_done(error: Exception, actions: List[Dict]) -> str:
+    """``error``'s text, followed by the loadouts already written in this turn: a
+    failed request returns no `actions`. Switches and stops are only proposals.
+    The names are ones the write accepted, never the server's text."""
+    done = dict.fromkeys(f'{_WRITES[a["tool"]]} loadout "{a["args"].get("name")}"'
+                         for a in actions if a["ok"] and a["tool"] in _WRITES)
+    if not done:
+        return str(error)
+    return f"{str(error).rstrip(' .')}. Already done before that: {', '.join(done)}."
 
 
 async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
@@ -1060,26 +1254,22 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
              *history]
     actions: List[Dict] = []
     proposals: List[Dict] = []
-    for _ in range(MAX_STEPS):
-        msg = await _complete(cfg, convo, TOOLS)
-        calls = msg.get("tool_calls") or []
-        parsed = [_tool_args((c.get("function") or {}).get("arguments")) for c in calls]
-        calls = [_replayable(c, *p) for c, p in zip(calls, parsed)]
-        # Both go back to the model server as JSON. Arguments are strings by
-        # now; what was wrong with them is told to the model below.
-        if too_deep([msg.get("content"), calls]):
-            raise AssistantUnavailable(f"the model's reply is {TOO_DEEP}")
+    for step in range(MAX_STEPS):
+        try:
+            content, calls, read, cut_off = await _model_turn(cfg, convo, step)
+        except AssistantUnavailable as e:
+            raise AssistantUnavailable(_with_done(e, actions)) from e
         if not calls:
-            return {"reply": _clean(msg.get("content")) or "(no reply)",
+            return {"reply": _reply_text(content, cut_off),
                     "actions": actions, "proposals": proposals,
                     "model": cfg["model"], "provider": cfg.get("provider", "openai"),
                     "self": self_info}
-        convo.append({"role": "assistant", "content": msg.get("content") or "",
+        convo.append({"role": "assistant", "content": content or "",
                       "tool_calls": calls})
-        for call, (args, problem) in zip(calls, parsed):
-            tname = (call.get("function") or {}).get("name", "")
-            if problem:
-                result = {"error": f"invalid arguments: {problem}"}
+        for call, (_, args, error) in zip(calls, read):
+            tname = call["function"]["name"]
+            if error:
+                result = {"error": error}
             else:
                 try:
                     result = await _run_tool(tname, args, ops, refusal)
@@ -1093,7 +1283,7 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
             if tname not in ("list_loadouts", "get_status"):
                 actions.append({"tool": tname, "args": args, "ok": "error" not in result,
                                 "result": result})
-            convo.append({"role": "tool", "tool_call_id": call.get("id", ""),
+            convo.append({"role": "tool", "tool_call_id": call["id"],
                           "content": json.dumps(result, default=str)[:12000]})
     return {"reply": "Stopped after too many steps; check the actions below.",
             "actions": actions, "proposals": proposals,

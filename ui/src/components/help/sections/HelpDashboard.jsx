@@ -53,7 +53,7 @@ export function HelpDashboard() {
           <ul>
             <li><strong style={{color: 'var(--green)'}}>Green dot</strong> — service is running</li>
             <li><strong style={{color: 'var(--amber)'}}>Amber dot</strong> — service is starting, stopping, restarting, paused or degraded (a degraded tile says why)</li>
-            <li><strong style={{color: 'var(--red)'}}>Red dot</strong> — service is in error, dead or unhealthy</li>
+            <li><strong style={{color: 'var(--red)'}}>Red dot</strong> — service is in error, dead, unhealthy or in a crash loop (the tile says how often Docker has restarted it)</li>
             <li><strong>Gray dot</strong> — service is stopped or not deployed, or <strong>opted out</strong> (listed in <span className="help-code">DISABLED_SERVICES</span>)</li>
           </ul>
           <p>Click any service to jump to its card on the Tools page for detailed controls.</p>
@@ -62,13 +62,13 @@ export function HelpDashboard() {
 
       <Panel title="Activity Feed">
         <div className="help-body">
-          <p>A chronological log of recent events the Loadout Manager records: alerts firing and resolving, failed or test alert notifications, model downloads and deletions, changes to custom loadouts and assistant settings, switches confirmed through the loadout assistant, and automatic Whisper restarts. It is not a full audit log: an ordinary loadout switch and a training run do not appear in it.</p>
+          <p>A chronological log of recent events the Loadout Manager records: alerts firing and resolving, failed or test alert notifications, model downloads and deleted incomplete downloads, changes to custom loadouts and assistant settings, switches and stops confirmed through the loadout assistant, loadout starts that left a service out or raised a warning, scheduled switches that were missed or cut short by a restart of the Loadout Manager, deletions of dataset and output files, Qdrant collections and backups (also ones that failed), service restarts from the Tools or Operations pages, and automatic Whisper restarts. It is not a full audit log: an ordinary loadout switch and a training run do not appear in it.</p>
         </div>
       </Panel>
 
       <Panel title="Topbar Alert Indicator">
         <div className="help-body">
-          <p>When active alerts are present, the Monitor link in the sidebar shows a red badge with the count. The topbar also shows a service status summary (running, error and idle counts); on a narrow screen the alert count is on the menu button. Go to Monitor → Alerts to review them. An alert cannot be dismissed there: it goes away when its condition clears.</p>
+          <p>When active alerts are present, the Monitor link in the sidebar shows a red badge with the count. The topbar also shows a service status summary: counts of running, error (including crash loops), degraded, paused, unknown and idle (stopped, not deployed or opted out) services, and one count for those starting, restarting or stopping. A count appears only when it is above zero; on a narrow screen the alert count is on the menu button. Go to Monitor → Alerts to review them. An alert cannot be dismissed there: it goes away when its condition clears.</p>
         </div>
       </Panel>
     </div>

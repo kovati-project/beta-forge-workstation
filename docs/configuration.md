@@ -96,12 +96,13 @@ anything is saved and for a new config that leaves the field out. See
 | `HF_TOKEN` | Hugging Face token of loadout-manager; wins over `HUGGINGFACE_TOKEN` in `docker/.env`, which needs no compose change | empty | a token |
 | `KOVATI_CORE_STACKS` | Stacks the setup wizard brings up and checks | `compose.storage.yml,compose.auth.yml,compose.monitoring.yml,compose.webui.yml` | comma-separated compose file names in `docker/` |
 | `KOVATI_SETUP_PULL_TIMEOUT` | Seconds the setup wizard waits for each stack's image pull | `3600` | whole number from 1 to 1000000 |
+| `KOVATI_UPDATE_PULL_IDLE_TIMEOUT` | Seconds a pull of **Update Images** may print nothing at all before it is stopped and counted as failed. It does not limit a pull that goes on printing. Raise it if one large image layer takes longer than this to download | `3600` | whole number from 1 to 1000000 |
 
 ## MCP code execution (`mcp-code-exec`)
 
 | Name | What it does | Default | Valid values |
 |---|---|---|---|
-| `CODE_EXEC_MAX_TIMEOUT` | Longest run time, in seconds, a tool call may ask for | `30` | whole number from 1 to 3600 |
+| `CODE_EXEC_MAX_TIMEOUT` | Longest run time, in seconds, a tool call may ask for. The tool's description names it; a call that asks for more is cut to it and its result says so (`timeout_limit_seconds`) | `30` | whole number from 1 to 3600 |
 | `CODE_EXEC_MAX_OUTPUT_BYTES` | Bytes kept of each of stdout and stderr | `65536` | whole number from 1 to 16777216 (16 MiB) |
 
 ## Service addresses
@@ -138,7 +139,7 @@ when the container is recreated. Changing one does not move the existing file.
 | Name | Holds | Default |
 |---|---|---|
 | `LOADOUT_STATE_PATH` | active loadout | `/data/loadout-manager/state.json` |
-| `LOADOUT_SCHEDULE_PATH` | loadout schedule | `schedule.json` next to the state file |
+| `LOADOUT_SCHEDULE_PATH` | loadout schedule, with the time each entry last came due ([not started twice](security-api-access.md#a-scheduled-switch-is-not-started-twice)); `schedule-checked.json` next to it holds when the scheduler last looked ([missed runs](security-api-access.md#a-missed-scheduled-switch-is-reported-not-run-late)) | `schedule.json` next to the state file |
 | `LOADOUT_CUSTOM_PROFILES_PATH` | custom loadouts | `/data/loadout-manager/custom-profiles.yaml` |
 | `LOADOUT_ASSISTANT_CONFIG_PATH` | assistant configs and their keys | `/data/loadout-manager/assistant.json` |
 | `API_KEYS_FILE` | API keys (hashed) | `/data/loadout-manager/api_keys.json` |
@@ -174,6 +175,50 @@ If you move the file, change both.
 
 `LOADOUT_API_KEY` and `LOADOUT_SWITCH_WAIT` are described in
 [`docker/.env.example`](../docker/.env.example).
+
+`scripts/overseer.py`, the client of the OpenHands overseer, runs on any machine
+and also takes its settings from the environment:
+
+| Name | What it does | Default | Valid values |
+|---|---|---|---|
+| `OVERSEER_TOKEN` | Bearer token of the overseer API: the value of `OVERSEER_API_TOKEN` on the workstation | none; required | the token |
+| `OVERSEER_URL` | Address of the overseer API | `https://overseer.ai.local` | base URL |
+| `OVERSEER_CA_FILE` | Certificate to verify it with, when Caddy's internal root is not in the system trust store | the system trust store | a path to a PEM file |
+
+See [the overseer runbook](runbooks/openhands-overseer.md).
+
+### Waiting times of the scripts
+
+How long a script waits, in seconds, for a service before it warns or fails.
+Raise one when a first start takes longer on your machine. Like the settings
+above they come from the environment, for example
+`PHASE08_TIMEOUT=300 bash scripts/deploy-phase08.sh`. Give a whole number of up
+to six digits, unless the row gives a range. For anything else the script warns,
+naming the setting, and uses the default in the last column.
+
+| Name | Script | What it waits for | Default |
+|---|---|---|---|
+| `PHASE03_MODEL_TIMEOUT` | `deploy-phase03.sh` | vllm-4gpu to list its models on :8002 | `900` |
+| `PHASE03_EMBED_TIMEOUT` | `deploy-phase03.sh` | vllm-embed to list its models on :8003, after vllm-4gpu | `300` |
+| `PHASE04_REMBG_TIMEOUT` | `deploy-phase04.sh` | Rembg on :8190 | `180` |
+| `PHASE04_COMFYUI_TIMEOUT` | `deploy-phase04.sh` | ComfyUI on :8188 after the restart that follows installing ComfyUI Manager | `300` |
+| `PHASE05_WEBUI_TIMEOUT` | `deploy-phase05.sh` | Open WebUI on :3000 | `180` |
+| `PHASE05_SEARXNG_TIMEOUT` | `deploy-phase05.sh` | SearXNG on :8080, after Open WebUI | `60` |
+| `PHASE07_TIMEOUT` | `deploy-phase07.sh` | Label Studio on :8081 and JupyterLab on :8888, this long for each | `300` |
+| `PHASE08_TIMEOUT` | `deploy-phase08.sh` | the started containers to run, then n8n on :5678, this long for each | `120` |
+| `PHASE09_TIMEOUT` | `deploy-phase09.sh` | MinIO, Qdrant and PostgreSQL to answer, this long for each | `120` |
+| `PHASE09_PG_TIMEOUT` | `deploy-phase09.sh` | PostgreSQL on its first start, while `init.sql` is applied; also this script's default for `DB_WAIT_TIMEOUT`. From 0 to 3600: more is cut to 3600, anything else gives a warning and `180` | `180` |
+| `PHASE10_TIMEOUT` | `deploy-phase10.sh`, `validate-phase10.sh` | Prometheus, Alertmanager and Grafana (deploy), cAdvisor (validate), this long for each | `120` |
+| `PHASE10_SCRAPE_WAIT` | `validate-phase10.sh` | the next Prometheus scrape, before it looks again at a target that reads as down although its service is healthy | the scrape interval in `configs/prometheus/prometheus.yml` (`15` when that cannot be read) |
+| `PHASE11_OVERSEER_TIMEOUT` | `deploy-phase11.sh` | the OpenHands overseer to be healthy, when it is switched on | `180` |
+| `PHASE12_TIMEOUT` | `deploy-phase12.sh` | Piper on :5000 (the first start downloads the voice) | `300` |
+| `PHASE13_AUTHENTIK_TIMEOUT` | `deploy-phase13.sh` | Authentik on :9080 (the first start runs its database migrations) | `300` |
+| `AUTHENTIK_WAIT_TIMEOUT` | `start-all.sh` | the Authentik server to be healthy | `180` |
+| `DB_WAIT_TIMEOUT` | `start-all.sh`, `update.sh`, `deploy-phase09.sh`, `deploy-phase13.sh` | databases and Redis to be healthy, before what needs them. From 0 (look once) to 3600, else a warning and the default. The Loadout Manager has a setting of the same name, set in [`docker/.env`](../docker/.env.example) | `180` (`deploy-phase09.sh`: `PHASE09_PG_TIMEOUT`) |
+| `DB_STABLE_INTERVAL` | the same scripts | how long a database without a healthcheck has to stay up to count as healthy. From 1 to 300, else a warning and the default | `5` |
+| `DEPLOY_UI_SWITCH_WAIT` | `deploy-ui.sh`, `deploy-phase06.sh`, `start-all.sh` | a running loadout switch to end, and other work of the Loadout Manager that a restart would cut off (`busy` of `GET /status`: a secret rotation, an image update or rollback, a config update, a service start, stop or restart, the setup wizard's image pull), before loadout-manager is restarted or recreated; the limit is for all of it together. Not waited for: a model download, which the script says has to be started again (what it has fetched is kept), and a backup, which runs in a container of its own and goes on. A whole number of up to six digits, else a warning and the default. `start-all.sh` also stops at what the boot unit's time limit leaves (never more than 360); it then leaves the running manager in place and exits non-zero | `600` |
+
+`LOADOUT_STOP_WAIT` and `DIFY_START_TIMEOUT` are in the table above.
 
 ## Internal
 

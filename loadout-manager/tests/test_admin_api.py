@@ -818,3 +818,384 @@ def test_update_reports_what_authentik_answered(ak, answer, status, needle):
     r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "n"})
     assert r.status_code == status, r.text
     assert needle in r.json()["detail"]["message"]
+
+
+# ── update: a group change that fails after the fields were saved ────────────
+
+def test_update_group_failure_says_the_fields_were_saved(ak):
+    pk = ak.fake.add_user("alice")
+    ak.fake.fail[("POST", r"/api/v3/core/groups/.+/add_user/")] = 403
+    r = ak.client.patch(f"/api/admin/users/{pk}",
+                        json={"email": "new@x.test", "is_active": False, "groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("Saved the email and active state, but changing the groups failed: ")
+    assert "add_user failed" in detail["message"]
+    assert detail["message"].endswith("; the groups were not changed; reload the users to see the saved values")
+    assert detail["saved"] == ["email", "is_active"]
+    assert detail["group_changes_made"] == 0 and detail["last_change_unknown"] is False
+    # The fields really were saved; the groups really were not.
+    assert ak.fake.users[pk]["email"] == "new@x.test"
+    assert ak.fake.users[pk]["groups"] == []
+
+
+def test_update_groups_only_refused_says_nothing_changed(ak):
+    pk = ak.fake.add_user("alice")
+    ak.fake.fail[("POST", r"/api/v3/core/groups/.+/add_user/")] = 403
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("Changing the groups failed: ")
+    assert detail["message"].endswith("; the groups were not changed")
+    assert detail["saved"] == [] and detail["last_change_unknown"] is False
+
+
+def test_update_groups_refusal_counts_the_changes_made(ak):
+    pk = ak.fake.add_user("alice", [DEV_PK])
+    ak.fake.fail[("POST", r"/api/v3/core/groups/.+/remove_user/")] = 403
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("Changing the groups failed: ")
+    assert detail["message"].endswith(
+        "; 1 group change(s) were made before it; reload the users to see their groups now")
+    assert detail["saved"] == [] and detail["group_changes_made"] == 1
+    assert detail["last_change_unknown"] is False
+    assert sorted(ak.fake.users[pk]["groups"]) == sorted([DEV_PK, USER_PK])
+
+
+def test_update_group_call_unreachable_says_the_fields_were_saved(ak, caplog):
+    def wrapper(request, handler):
+        if request.url.path.endswith("/add_user/"):
+            raise httpx.ConnectError(f"refused at http://{SECRET}")
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    pk = ak.fake.add_user("alice")
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
+        r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "Alice", "groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("Saved the name, but changing the groups failed: Authentik is unreachable")
+    assert "the groups were not changed" in detail["message"]
+    assert detail["saved"] == ["name"] and detail["last_change_unknown"] is False
+    assert ak.fake.users[pk]["name"] == "Alice"
+    assert SECRET not in r.text and SECRET in caplog.text
+
+
+def _applied_then(answer):
+    """A wrapper that lets add_user change the fake, then loses its answer."""
+    def wrapper(request, handler):
+        if request.url.path.endswith("/add_user/"):
+            handler(request)
+            if answer == "timeout":
+                raise httpx.ReadTimeout(f"read timed out at http://{SECRET}", request=request)
+            return httpx.Response(answer)
+        return handler(request)
+    return wrapper
+
+
+@pytest.mark.parametrize("answer", ["timeout", 504])
+def test_update_group_change_applied_but_unanswered_may_have_been_made(ak, caplog, answer):
+    _wrap_handler(ak, _applied_then(answer))
+    pk = ak.fake.add_user("alice")
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
+        r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "A", "groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("Saved the name, but changing the groups failed: ")
+    assert detail["message"].endswith(
+        "; the group change that failed may have been made anyway; reload the users to see their groups now")
+    assert "not changed" not in detail["message"]
+    assert detail["last_change_unknown"] is True and detail["group_changes_made"] == 0
+    # It was made: the answer said "may", not "not changed".
+    assert ak.fake.users[pk]["groups"] == [USER_PK]
+    assert SECRET not in r.text
+    if answer == "timeout":
+        assert "Authentik did not answer" in detail["message"] and SECRET in caplog.text
+
+
+def test_update_unanswered_change_after_others_says_it_may_count_too(ak):
+    def wrapper(request, handler):
+        if request.url.path.endswith("/remove_user/"):
+            handler(request)
+            raise httpx.ReadTimeout("read timed out", request=request)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    pk = ak.fake.add_user("alice", [DEV_PK])
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].endswith("; 1 group change(s) were made, and the one that failed "
+                                      "may have been made too; reload the users to see their groups now")
+    assert detail["group_changes_made"] == 1 and detail["last_change_unknown"] is True
+    assert ak.fake.users[pk]["groups"] == [USER_PK]      # both changes were made
+
+
+def test_update_reread_failure_says_everything_was_saved(ak):
+    pk = ak.fake.add_user("alice")
+    group_calls = []
+
+    def wrapper(request, handler):
+        if request.url.path.endswith("/add_user/"):
+            group_calls.append(request.url.path)
+        elif group_calls and request.method == "GET" and request.url.path == f"/api/v3/core/users/{pk}/":
+            return httpx.Response(500, json={"detail": "injected"})
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"email": "new@x.test", "groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("Saved the email and the groups, but could not read the user back: ")
+    assert detail["saved"] == ["email", "groups"]
+    assert ak.fake.users[pk]["groups"] == [USER_PK]
+
+
+def test_update_reread_that_is_not_json_says_everything_was_saved(ak):
+    pk = ak.fake.add_user("alice")
+    group_calls = []
+
+    def wrapper(request, handler):
+        if request.url.path.endswith("/add_user/"):
+            group_calls.append(request.url.path)
+        elif group_calls and request.method == "GET" and request.url.path == f"/api/v3/core/users/{pk}/":
+            return httpx.Response(200, text="<html>proxy page</html>")
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "A", "groups": ["User"]})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"] == ("Saved the name and the groups, but could not read the user back: "
+                                 "Authentik's answer was not JSON; reload the users")
+    assert detail["saved"] == ["name", "groups"]
+
+
+# ── A write that gets no answer: the change may have been made ───────────────
+
+_UNKNOWN = "It is not known whether the change was made"
+
+
+def _lose_answer(method, suffix, error=httpx.ReadTimeout, apply=True):
+    """A wrapper that fails the matching request with ``error``, after the fake
+    has acted on it when ``apply``."""
+    def wrapper(request, handler):
+        if request.method == method and request.url.path.endswith(suffix):
+            if apply:
+                handler(request)
+            raise error(f"failed at http://{SECRET}", request=request)
+        return handler(request)
+    return wrapper
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.WriteTimeout, httpx.RemoteProtocolError])
+def test_update_fields_sent_but_unanswered_is_not_called_unreachable(ak, caplog, error):
+    pk = ak.fake.add_user("alice")
+    _wrap_handler(ak, _lose_answer("PATCH", f"/users/{pk}/", error))
+    with caplog.at_level(logging.ERROR, logger="api.admin"):
+        r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "Alice"})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"] == (f"Authentik did not answer; see the loadout-manager log. {_UNKNOWN}; "
+                                 "reload the users to see how they are now")
+    assert detail["outcome_unknown"] is True
+    assert ak.fake.users[pk]["name"] == "Alice"      # it was saved
+    assert SECRET not in r.text and SECRET in caplog.text
+
+
+def test_update_unanswered_fields_say_the_groups_were_not_changed(ak):
+    pk = ak.fake.add_user("alice")
+    _wrap_handler(ak, _lose_answer("PATCH", f"/users/{pk}/"))
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "Alice", "groups": ["User"]})
+    assert r.status_code == 502, r.text
+    assert r.json()["detail"]["message"].endswith(
+        f"{_UNKNOWN}; the groups were not changed; reload the users to see how they are now")
+    assert ak.fake.users[pk]["groups"] == []
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_update_that_never_connected_stays_unreachable(ak, error):
+    pk = ak.fake.add_user("alice")
+    _wrap_handler(ak, _lose_answer("PATCH", f"/users/{pk}/", error, apply=False))
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "Alice"})
+    assert r.status_code == 502, r.text
+    assert r.json() == {"detail": {"message": "Authentik is unreachable; see the loadout-manager log"}}
+
+
+def test_delete_sent_but_unanswered_says_it_is_not_known(ak):
+    pk = ak.fake.add_user("alice")
+    _wrap_handler(ak, _lose_answer("DELETE", f"/users/{pk}/"))
+    r = ak.client.delete(f"/api/admin/users/{pk}")
+    assert r.status_code == 502, r.text
+    assert _UNKNOWN in r.json()["detail"]["message"]
+    assert r.json()["detail"]["outcome_unknown"] is True
+    assert pk not in ak.fake.users
+
+
+@pytest.mark.parametrize("action, start", [("promote", []), ("demote", [ADMIN_PK])])
+def test_role_change_sent_but_unanswered_says_it_is_not_known(ak, action, start):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    ak.fake.add_user("other", [ADMIN_PK])
+    pk = ak.fake.add_user("alice", start)
+    _wrap_handler(ak, _lose_answer("POST", "_user/"))
+    r = ak.client.post(f"/api/admin/users/{pk}/{action}")
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert _UNKNOWN in detail["message"] and "unreachable" not in detail["message"]
+    assert detail["outcome_unknown"] is True
+    assert ak.fake.users[pk]["groups"] == ([ADMIN_PK] if action == "promote" else [])
+
+
+def test_demote_that_loses_the_connection_part_way_counts_the_changes_made(ak):
+    for pk in (ADMIN_PK, DEV_PK):
+        ak.fake.groups[pk]["is_superuser"] = True
+    ak.fake.add_user("other", [ADMIN_PK])
+    pk = ak.fake.add_user("alice", [ADMIN_PK, DEV_PK])
+    removals = []
+
+    def wrapper(request, handler):
+        if request.url.path.endswith("/remove_user/"):
+            removals.append(request.url.path)
+            if len(removals) == 2:
+                raise httpx.ConnectError("refused", request=request)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.post(f"/api/admin/users/{pk}/demote")
+    assert r.status_code == 502, r.text
+    assert r.json()["detail"]["message"] == (
+        "Authentik is unreachable; see the loadout-manager log; 1 group change(s) were made before it, "
+        "so the change may be partial; reload the users to see how they are now")
+
+
+@pytest.mark.parametrize("action, start", [("promote", []), ("demote", [ADMIN_PK])])
+def test_role_change_whose_read_back_fails_says_the_groups_were_changed(ak, action, start):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    ak.fake.add_user("other", [ADMIN_PK])
+    pk = ak.fake.add_user("alice", start)
+    changed = []
+
+    def wrapper(request, handler):
+        if request.url.path.endswith("_user/"):
+            changed.append(request.url.path)
+        elif changed and request.url.path == f"/api/v3/core/users/{pk}/":
+            raise httpx.ReadTimeout("read timed out", request=request)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.post(f"/api/admin/users/{pk}/{action}")
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].startswith("The groups were changed, but the user could not be read back")
+    assert detail["saved"] == ["groups"] and detail["outcome_unknown"] is True
+
+
+@pytest.mark.parametrize("suffix, body", [("/set_password/", {}), ("/add_user/", {"groups": ["User"]})])
+def test_create_does_not_call_an_unanswered_step_unreachable(ak, suffix, body):
+    _wrap_handler(ak, _lose_answer("POST", suffix))
+    r = ak.client.post("/api/admin/users", json={
+        "username": "slow", "email": "slow@x.test", "password": "pw-long-enough", **body})
+    assert r.status_code == 502, r.text
+    msg = r.json()["detail"]["message"]
+    assert "Authentik did not answer" in msg and "unreachable" not in msg
+    assert msg.endswith("; the user was not created")
+    assert ak.fake.users == {}
+
+
+def test_create_says_it_is_not_known_whether_an_unanswered_cleanup_removed_the_user(ak):
+    lose = _lose_answer("DELETE", "/")
+
+    def wrapper(request, handler):
+        if request.url.path.endswith("/set_password/"):
+            return httpx.Response(500)
+        return lose(request, handler)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.post("/api/admin/users", json={
+        "username": "half", "email": "half@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 502, r.text
+    assert "it is not known whether the half-created user 7 was removed" in r.json()["detail"]["message"]
+    assert ak.fake.users == {}
+
+
+@pytest.mark.parametrize("method, call", [
+    ("PATCH", lambda ak, pk: ak.client.patch(f"/api/admin/users/{pk}", json={"name": "A"})),
+    ("DELETE", lambda ak, pk: ak.client.delete(f"/api/admin/users/{pk}")),
+])
+@pytest.mark.parametrize("status, unknown", [(500, True), (504, True), (403, False)])
+def test_a_5xx_on_a_write_may_have_been_applied_a_4xx_was_not(ak, method, call, status, unknown):
+    pk = ak.fake.add_user("alice")
+
+    def wrapper(request, handler):
+        if request.method == method:
+            if status >= 500:
+                handler(request)            # applied, then a proxy answers
+            return httpx.Response(status)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = call(ak, pk)
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert f"HTTP {status}" in detail["message"]
+    assert (_UNKNOWN in detail["message"]) is unknown
+    assert detail.get("outcome_unknown", False) is unknown
+
+
+@pytest.mark.parametrize("action, start", [("promote", []), ("demote", [ADMIN_PK])])
+@pytest.mark.parametrize("status, unknown", [(502, True), (403, False)])
+def test_a_5xx_on_a_role_change_may_have_been_applied_a_4xx_was_not(ak, action, start, status, unknown):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    ak.fake.add_user("other", [ADMIN_PK])
+    pk = ak.fake.add_user("alice", start)
+    ak.fake.fail[("POST", r"/api/v3/core/groups/.+_user/")] = status
+    r = ak.client.post(f"/api/admin/users/{pk}/{action}")
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert f": {status}" in detail["message"]
+    assert (_UNKNOWN in detail["message"]) is unknown
+    assert detail.get("outcome_unknown", False) is unknown
+
+
+@pytest.mark.parametrize("status", [403, 500])
+def test_a_demote_that_fails_after_one_removal_says_it_may_be_partial(ak, status):
+    for group in (ADMIN_PK, DEV_PK):
+        ak.fake.groups[group]["is_superuser"] = True
+    ak.fake.add_user("other", [ADMIN_PK])
+    pk = ak.fake.add_user("alice", [ADMIN_PK, DEV_PK])
+    removals = []
+
+    def wrapper(request, handler):
+        if request.url.path.endswith("/remove_user/"):
+            removals.append(request.url.path)
+            if len(removals) == 2:
+                return httpx.Response(status)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.post(f"/api/admin/users/{pk}/demote")
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["message"].endswith("; 1 group change(s) were made before it, so the change may be "
+                                      "partial; reload the users to see how they are now")
+    assert detail["outcome_unknown"] is True
+
+
+@pytest.mark.parametrize("answer, unknown", [("timeout", True), (504, True), (403, False)])
+def test_a_group_change_of_a_save_is_marked_when_it_may_have_been_made(ak, answer, unknown):
+    if answer == 403:
+        ak.fake.fail[("POST", r"/api/v3/core/groups/.+/add_user/")] = 403
+    else:
+        _wrap_handler(ak, _applied_then(answer))
+    pk = ak.fake.add_user("alice")
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"groups": ["User"]})
+    assert r.json()["detail"]["outcome_unknown"] is unknown
+
+
+def test_create_says_it_is_not_known_whether_a_cleanup_answered_5xx_removed_the_user(ak):
+    def wrapper(request, handler):
+        if request.url.path.endswith("/set_password/"):
+            return httpx.Response(500)
+        if request.method == "DELETE":
+            handler(request)
+            return httpx.Response(504)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+    r = ak.client.post("/api/admin/users", json={
+        "username": "half", "email": "half@x.test", "password": "pw-long-enough"})
+    assert r.status_code == 502, r.text
+    assert "it is not known whether the half-created user 7 was removed" in r.json()["detail"]["message"]
+    assert ak.fake.users == {}

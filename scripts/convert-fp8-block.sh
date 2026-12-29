@@ -13,7 +13,8 @@
 # Env:
 #   MODELS_DIR       host model root            (default /data/models/vllm)
 #   REFERENCE        working FP8 model dir name (default qwen3.8-27b-fp8)
-#   VLLM_IMAGE       image providing torch      (default vllm/vllm-openai:${VLLM_TAG:-v0.23.0})
+#   VLLM_IMAGE       image providing torch      (default vllm/vllm-openai:VLLM_TAG)
+#   VLLM_TAG         tag for the default image  (else VLLM_TAG in docker/.env, else v0.23.0)
 #   CONVERT_THREADS  torch CPU threads          (default: half the cores)
 #   CONVERT_CPUS     docker --cpus limit        (default: same as threads)
 set -euo pipefail
@@ -25,7 +26,9 @@ usage() { awk 'NR>1 && !/^#/ {exit} NR>1 {sub(/^# ?/, ""); print}' "$0"; exit "$
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODELS_DIR="${MODELS_DIR:-/data/models/vllm}"
 REFERENCE="${REFERENCE:-qwen3.8-27b-fp8}"
-VLLM_IMAGE="${VLLM_IMAGE:-vllm/vllm-openai:${VLLM_TAG:-v0.23.0}}"
+# shellcheck source=lib/vllm-image.sh
+source "$REPO/scripts/lib/vllm-image.sh"   # vllm_image
+VLLM_IMAGE="${VLLM_IMAGE:-$(vllm_image "$REPO")}"
 THREADS="${CONVERT_THREADS:-$(( $(nproc) / 2 ))}"
 CPUS="${CONVERT_CPUS:-$THREADS}"
 
@@ -43,9 +46,12 @@ done
 [[ -d "$MODELS_DIR/$REFERENCE" ]] || { echo "ERROR: reference $MODELS_DIR/$REFERENCE not found" >&2; exit 1; }
 
 # Need roughly half the source size free (FP8 weights + BF16 embeddings/lm_head).
-need_kb=$(( $(du -sk "$MODELS_DIR/$SRC" | cut -f1) * 6 / 10 ))
-free_kb=$(df -Pk "$MODELS_DIR" | awk 'NR==2 {print $4}')
-(( free_kb > need_kb )) || { echo "ERROR: need ~$((need_kb/1048576)) GB free in $MODELS_DIR, have $((free_kb/1048576)) GB" >&2; exit 1; }
+# --check writes nothing, so a full disk doesn't matter to it.
+if [[ $MOUNT_MODE == rw ]]; then
+  need_kb=$(( $(du -sk "$MODELS_DIR/$SRC" | cut -f1) * 6 / 10 ))
+  free_kb=$(df -Pk "$MODELS_DIR" | awk 'NR==2 {print $4}')
+  (( free_kb > need_kb )) || { echo "ERROR: need ~$((need_kb/1048576)) GB free in $MODELS_DIR, have $((free_kb/1048576)) GB" >&2; exit 1; }
+fi
 
 echo "convert: $MODELS_DIR/$SRC -> $MODELS_DIR/$DST"
 echo "         reference $REFERENCE, image $VLLM_IMAGE, $THREADS threads, --cpus $CPUS"

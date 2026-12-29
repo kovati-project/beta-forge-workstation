@@ -41,6 +41,7 @@ running it answers 503. Errors are OpenAI-shaped
 | 503 | `no_active_model` | no loadout active, or the loadout has no running vLLM chat server (training, image studio) |
 | 503 | `model_not_ready` | the server does not answer yet; vLLM takes minutes to load a model after a switch |
 | 404 | `model_not_found` | a model name the active loadout does not serve; the message lists what it does serve |
+| 404 | `not_found` | not a plain /v1 path: every segment must be letters, digits, `-` or `_`, with single dots only between them; no percent-encoding. `GET /v1/models/<id>` takes any id |
 | 413 | `request_too_large` | body over `LLM_PROXY_MAX_BODY_BYTES` (default 16 MiB) |
 | 504 | `upstream_timeout` | no byte from vLLM for `LLM_PROXY_READ_TIMEOUT` seconds (default 600) |
 | 401 | `invalid_api_key` | `LLM_PROXY_API_KEY` is set and the request does not carry it; through Caddy: no valid `LLM_PROXY_LAN_API_KEY` / `LLM_PROXY_API_KEY`, or neither is set |
@@ -121,9 +122,12 @@ reads it from the repository. Add the custom endpoint under Manage Models, then 
 `Workstation vLLM` entry into your own `chatLanguageModels.json` in VS Code.
 
 **OpenHands.** `docker/compose.codegen.yml` defaults to `LLM_MODEL=openai/kovati-chat` and
-`LLM_BASE_URL=http://loadout-manager:8801/v1`. OpenHands keeps its own saved settings
-after the first start; `bash scripts/deploy-phase11.sh` syncs model and base URL into
-them. With a key, set it once in OpenHands' settings (LLM → API key).
+`LLM_BASE_URL=http://loadout-manager:8801/v1`, but OpenHands (0.59) uses its own saved
+settings and does not fill them in from these. On a new install it has none and starts
+no conversation: open it and save the settings once (Settings → LLM, base URL under
+Advanced), or save anything and run `bash scripts/deploy-phase11.sh`. From then on
+the script syncs model and base URL into them. With a key, set it once in OpenHands'
+settings (LLM → API key).
 The default `LLM_MAX_INPUT_TOKENS` (229,376) fits the default loadout's 262,144-token
 window; a loadout with a smaller window rejects longer prompts.
 

@@ -7,6 +7,21 @@ import { isErrorStatus } from '../utils/statusColor';
 import { isOptedOut } from '../utils/serviceRegistry';
 import { PRODUCT_NAME, documentTitle } from '../utils/productName';
 
+// Statuses on their way to another one share a tag, named after those present.
+const TRANSITIONAL = ['starting', 'restarting', 'stopping'];
+// Only these are "idle"; a status not named here or above is "unknown".
+const IDLE = new Set(['stopped', 'exited', 'created', 'not_deployed']);
+
+// The one tag a service is counted in. A service in error or degraded is not "idle"
+// (#288); one the host opted out of (DISABLED_SERVICES) and not in use is, not an error.
+function countedAs(service) {
+  const { status } = service;
+  if (isOptedOut(service) || IDLE.has(status)) return 'idle';
+  if (isErrorStatus(status)) return 'error';
+  if (TRANSITIONAL.includes(status)) return 'transitional';
+  return ['running', 'degraded', 'paused'].includes(status) ? status : 'unknown';
+}
+
 export function Topbar({ menuOpen = false, onMenuClick, menuButtonRef, menuControls }) {
   const { state } = useApp();
   const location = useLocation();
@@ -27,12 +42,15 @@ export function Topbar({ menuOpen = false, onMenuClick, menuButtonRef, menuContr
     return () => clearInterval(interval);
   }, []);
 
-  // Running, failed and the rest. A service in error is not "idle" (#288); one the
-  // host opted out of (DISABLED_SERVICES) is idle, whatever its container's state.
   const services = Object.values(state.services || {});
-  const runningCount = services.filter(s => s.status === 'running').length;
-  const errorCount = services.filter(s => isErrorStatus(s.status) && !isOptedOut(s)).length;
-  const idleCount = services.length - runningCount - errorCount;
+  const counts = {};
+  for (const service of services) {
+    const key = countedAs(service);
+    counts[key] = (counts[key] || 0) + 1;
+  }
+  const transitionalWords = TRANSITIONAL
+    .filter(word => services.some(s => s.status === word))
+    .join('/');
 
   return (
     <div className="topbar">
@@ -61,14 +79,26 @@ export function Topbar({ menuOpen = false, onMenuClick, menuButtonRef, menuContr
         {state.activeProfile && (
           <Tag variant="cyan">{state.activeProfile}</Tag>
         )}
-        {runningCount > 0 && (
-          <Tag variant="green">{runningCount} running</Tag>
+        {counts.running > 0 && (
+          <Tag variant="green">{counts.running} running</Tag>
         )}
-        {errorCount > 0 && (
-          <Tag variant="red">{errorCount} error{errorCount === 1 ? '' : 's'}</Tag>
+        {counts.error > 0 && (
+          <Tag variant="red">{counts.error} error{counts.error === 1 ? '' : 's'}</Tag>
         )}
-        {idleCount > 0 && (
-          <Tag variant="amber">{idleCount} idle</Tag>
+        {counts.degraded > 0 && (
+          <Tag variant="amber">{counts.degraded} degraded</Tag>
+        )}
+        {counts.transitional > 0 && (
+          <Tag variant="amber">{counts.transitional} {transitionalWords}</Tag>
+        )}
+        {counts.paused > 0 && (
+          <Tag variant="amber">{counts.paused} paused</Tag>
+        )}
+        {counts.unknown > 0 && (
+          <Tag variant="gray">{counts.unknown} unknown</Tag>
+        )}
+        {counts.idle > 0 && (
+          <Tag variant="amber">{counts.idle} idle</Tag>
         )}
         {/* The counts are from the last good /api/services answer. */}
         {state.servicesError && services.length > 0 && (

@@ -3,6 +3,30 @@
 # Deploy Phase 08: Agentic Workflows & MCP
 set -euo pipefail
 
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/deploy-phase08.sh [-h|--help]
+
+Deploys Phase 08, agentic workflows: creates /data/n8n-files, documents,
+datasets, outputs and notebooks with sudo, adds missing MCP tokens and Dify
+keys to docker/.env, then builds and starts n8n and the MCP servers. Phase 06
+must be running. mcp-fetch and mcp-browser need Docker 28 or newer. Dify is not
+started. A stopped container of the same name from another compose project is
+removed.
+Exit status: 1 if it did not finish or a service is not up.
+
+Environment:
+  PHASE08_TIMEOUT          seconds to wait for the services (default 120)
+  ENABLE_MCP_CODE_EXEC=1   also start mcp-code-exec
+  DISABLED_SERVICES        mcp-filesystem, mcp-fetch or mcp-browser in it: not
+                           started (default: docker/.env)
+  REMOVE_ORPHAN_FORCE=1    remove such a container even while it runs
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
@@ -12,7 +36,9 @@ source "$REPO_ROOT/scripts/lib/loadout-state.sh"   # container_running
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"    # wait_for_url, wait_for_containers (#291)
 # shellcheck source=lib/optional-services.sh
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
-AGENTIC_TIMEOUT="${PHASE08_TIMEOUT:-120}"
+# shellcheck source=lib/phase13-networks.sh
+source "$REPO_ROOT/scripts/lib/phase13-networks.sh"    # docker_isolates_gateway (#68)
+AGENTIC_TIMEOUT=$(wait_seconds "${PHASE08_TIMEOUT:-120}" 120 PHASE08_TIMEOUT)
 
 echo "=== Phase 08: Agentic Workflows & MCP Deploy ==="
 echo ""
@@ -24,6 +50,17 @@ if ! curl -sf --max-time 10 http://localhost:8800/health &>/dev/null; then
     exit 1
 fi
 echo "  ✓ Loadout Manager available"
+
+if ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
+    _rc=0
+    docker_isolates_gateway || _rc=$?
+    if [ "$_rc" -ne 0 ]; then
+        echo "  ✗ mcp-fetch and mcp-browser need Docker 28 or newer: older ones cannot isolate their network (#68)" >&2
+        [ "$_rc" -ne 2 ] || echo "    The version could not be read: docker version --format '{{.Server.Version}}'" >&2
+        echo "    Upgrade Docker, or put both in DISABLED_SERVICES (docker/.env)" >&2
+        exit 1
+    fi
+fi
 
 # ── 2. Create n8n files directory ─────────────────────────────────────────────
 echo "[2/4] Setting up directories..."
@@ -50,6 +87,10 @@ for _c in mcp-filesystem mcp-fetch mcp-browser; do
         SERVICES+=("$_c")
     fi
 done
+# The way in and out of those two (#68).
+if ! service_disabled mcp-fetch || ! service_disabled mcp-browser; then
+    SERVICES+=(mcp-egress mcp-relay)
+fi
 if [ "${ENABLE_MCP_CODE_EXEC:-0}" = 1 ]; then
     SERVICES+=(mcp-code-exec)
     PROFILE_ARGS=(--profile code-exec)

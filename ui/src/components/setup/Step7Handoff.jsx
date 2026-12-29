@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useDialogs } from '../../hooks/useDialogs';
+import { useStepFocus } from '../../hooks/useStepFocus';
 import { usePoll } from '../../hooks/usePoll';
 import { STATUS_POLL_MS, STATUS_POLL_SWITCHING_MS } from '../../hooks/useGpuStatus';
 import { setupAPI, clearWizardState } from '../../utils/setupAPI';
@@ -25,6 +26,8 @@ function LoadoutHandoff({ profile }) {
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState(null);
   const startingRef = useRef(false);   // two clicks in one tick both see old state
+  const heading = useRef(null);
+  const pressed = useRef(false);       // Start was, on this visit
   const { confirm, notifyIfGone } = useDialogs();
 
   const refresh = usePoll(async ({ active, signal }) => {
@@ -41,6 +44,7 @@ function LoadoutHandoff({ profile }) {
   const startProfile = async () => {
     if (startingRef.current) return;
     startingRef.current = true;
+    pressed.current = true;
     setStarting(true);
     setStartError(null);
     try {
@@ -66,6 +70,8 @@ function LoadoutHandoff({ profile }) {
       setStartError({ message: err.message, busy });
       notifyIfGone(busy ? `"${profile}" was not started. ${busy}` : errorNotice(`starting "${profile}"`, err),
         { kind: busy ? 'warning' : 'error' });
+      // Refused for something else that is running: read the status now, to say so.
+      if (busy) refresh();
     } finally {
       startingRef.current = false;
       setStarting(false);
@@ -76,10 +82,27 @@ function LoadoutHandoff({ profile }) {
   const running = status?.running_services || [];
   const skipped = status?.skipped_services || [];
   const canStart = profile && profile !== 'idle' && profile !== active;
+  const switching = Boolean(status?.switching); // also while the stack is being stopped
+  // Not while /status can't be read: `switching` is then the last known value.
+  const whyNot = canStart && switching && !statusError
+    ? 'Start is unavailable while a loadout is being switched or stopped.' : null;
+
+  // A "Busy:" refusal from before or during a switch is old news once it has
+  // ended: left there, it would say something is still running.
+  useEffect(() => {
+    if (!switching) return undefined;
+    return () => setStartError((e) => (e?.busy ? null : e));
+  }, [switching]);
+
+  // Once the chosen loadout is active its Start button goes: if the focus went
+  // with it, the section's heading takes it.
+  useEffect(() => {
+    if (!canStart && pressed.current && document.activeElement === document.body) heading.current.focus();
+  }, [canStart]);
 
   return (
     <div className="handoff-section">
-      <h3>Loadout</h3>
+      <h3 ref={heading} tabIndex={-1}>Loadout</h3>
       <p>Chosen: {profile || 'none'}</p>
       {statusError ? (
         <p className="detail" role="alert">Could not read the stack status: {statusError}</p>
@@ -95,11 +118,14 @@ function LoadoutHandoff({ profile }) {
       )}
       {!statusError && skipped.map((s) => <p className="detail" key={s.service}>{s.reason}</p>)}
       {canStart && (
-        <BusyButton className="btn-secondary" onClick={startProfile} busy={starting || Boolean(status?.switching)}>
+        <BusyButton className="btn-secondary" onClick={startProfile} busy={starting || switching}
+          aria-describedby={whyNot ? 'handoff-start-reason' : undefined}>
           {starting ? 'Starting…' : `Start ${profile}`}
         </BusyButton>
       )}
-      <LiveStatus className="step-busy">{startError?.busy}</LiveStatus>
+      <div id="handoff-start-reason">
+        <LiveStatus className="step-busy">{whyNot || (canStart ? startError?.busy : null)}</LiveStatus>
+      </div>
       {startError && !startError.busy && (
         <div className="step-error" role="alert">Could not start {profile}: {startError.message}</div>
       )}
@@ -111,6 +137,8 @@ export default function Step7Handoff({ profile }) {
   const [phase, setPhase] = useState('completing'); // completing | failed | done
   const [error, setError] = useState(null);
   const [attempt, setAttempt] = useState(0);
+  // Retry goes with the error it was under: the heading takes the focus.
+  const stepRef = useStepFocus(attempt);
 
   useEffect(() => {
     let cancelled = false;
@@ -137,10 +165,12 @@ export default function Step7Handoff({ profile }) {
     return () => { cancelled = true; };
   }, [attempt]);
 
+  // The <div> around the heading is there as in the finished step, so that it
+  // stays the same element and keeps the focus Next gave it.
   if (phase === 'completing') {
     return (
-      <div className="setup-step handoff">
-        <h2>Step 7: Finishing setup</h2>
+      <div className="setup-step handoff" ref={stepRef}>
+        <div><h2 tabIndex={-1}>Step 7: Finishing setup</h2></div>
         <p>Marking setup complete…</p>
       </div>
     );
@@ -148,8 +178,8 @@ export default function Step7Handoff({ profile }) {
 
   if (phase === 'failed') {
     return (
-      <div className="setup-step handoff">
-        <h2>Step 7: Finishing setup</h2>
+      <div className="setup-step handoff" ref={stepRef}>
+        <div><h2 tabIndex={-1}>Step 7: Finishing setup</h2></div>
         <div className="step-error" role="alert">Could not mark setup complete: {error}</div>
         <div className="step-actions">
           <button className="btn-primary" onClick={() => setAttempt((n) => n + 1)}>Retry</button>
@@ -164,9 +194,9 @@ export default function Step7Handoff({ profile }) {
   ].filter((l) => l.url);
 
   return (
-    <div className="setup-step handoff">
+    <div className="setup-step handoff" ref={stepRef}>
       <div className="completion-banner">
-        <h2>✓ Setup is complete.</h2>
+        <h2 tabIndex={-1}>✓ Setup is complete.</h2>
       </div>
 
       <div className="handoff-content">

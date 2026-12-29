@@ -44,11 +44,26 @@ export function Modal({
     trapTab(e, ref.current);
   };
 
+  // Focus can fall to <body>: a notice over the dialog is dismissed, or the focused
+  // button is disabled or removed. Keys then miss the dialog, so take them here.
+  const keyHandler = useRef(onKeyDown);
+  useEffect(() => { keyHandler.current = onKeyDown; });
+  useEffect(() => {
+    const onLostKey = (e) => {
+      const onTop = [...document.querySelectorAll('.modal-box')].pop() === ref.current;
+      if (e.target === document.body && onTop) keyHandler.current(e);
+    };
+    document.addEventListener('keydown', onLostKey);
+    return () => document.removeEventListener('keydown', onLostKey);
+  }, []);
+
   return (
     <div
       className={`modal-backdrop ${overlayClassName}`.trim()}
       onMouseDown={(e) => {
-        if (closeOnBackdrop && e.target === e.currentTarget) onClose?.();
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault(); // else the press takes the focus out of the dialog
+        if (closeOnBackdrop) onClose?.();
       }}
     >
       <div

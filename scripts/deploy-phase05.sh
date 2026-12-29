@@ -10,10 +10,13 @@ Usage: bash scripts/deploy-phase05.sh [-h|--help]
 
 Deploys Phase 05, Open WebUI and SearXNG (docker/compose.webui.yml). Phase 03
 must be serving. Re-renders configs/searxng/settings.yml and adds MCP_AUTH_TOKEN
-and WEBUI_ADMIN_PASSWORD to docker/.env when they are missing.
+and WEBUI_ADMIN_PASSWORD to docker/.env when they are missing. Fails when Open
+WebUI or SearXNG does not answer in time.
 
 Environment:
   PHASE05_WEBUI_TIMEOUT  seconds to wait for Open WebUI (default 180)
+  PHASE05_SEARXNG_TIMEOUT
+                         seconds to wait for SearXNG after that (default 60)
   WORKSTATION_HOST       address clients use for this host (default: docker/.env)
   REMOVE_ORPHAN_FORCE=1  remove a running open-webui or searxng container that
                          belongs to another compose project
@@ -31,7 +34,10 @@ source "$REPO_ROOT/scripts/lib/webui-admin.sh"        # WEBUI_ADMIN_PASSWORD (#2
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"     # wait_for_url (#291)
-WEBUI_TIMEOUT="${PHASE05_WEBUI_TIMEOUT:-180}"
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
+WEBUI_TIMEOUT=$(wait_seconds "${PHASE05_WEBUI_TIMEOUT:-180}" 180 PHASE05_WEBUI_TIMEOUT)
+SEARXNG_TIMEOUT=$(wait_seconds "${PHASE05_SEARXNG_TIMEOUT:-60}" 60 PHASE05_SEARXNG_TIMEOUT)
 
 echo "=== Phase 05: Open WebUI Deploy ==="
 echo ""
@@ -66,7 +72,7 @@ if [[ -f "$SEARXNG_CFG.template" ]]; then
     # WORKSTATION_HOST, so a host change reaches SearXNG on redeploy (#51).
     if ! (cd "$REPO_ROOT" && bash scripts/init-secrets.sh --render-searxng); then
         if [[ -f "$SEARXNG_CFG" ]]; then
-            echo "  ⚠  could not re-render configs/searxng/settings.yml - keeping the existing file"
+            phase_warning "  ⚠  could not re-render configs/searxng/settings.yml - keeping the existing file"
         else
             echo "  ✗ could not render configs/searxng/settings.yml"; exit 1
         fi
@@ -76,7 +82,7 @@ elif [[ ! -f "$SEARXNG_CFG" ]]; then
     exit 1
 fi
 if grep -qE "change-this-to-a-random-32-char-string|@SEARXNG_SECRET_KEY@" "$SEARXNG_CFG"; then
-    echo "  ⚠  SearXNG secret_key is still a placeholder."
+    phase_warning "  ⚠  SearXNG secret_key is still a placeholder."
     echo "     Run: bash scripts/init-secrets.sh --render-searxng --force"
 fi
 
@@ -89,18 +95,32 @@ export REPO_ROOT
 ensure_mcp_token || exit 1
 # With WEBUI_ADMIN_PASSWORD, Open WebUI creates its admin at start while it has no users
 # (#245); without it the first visitor becomes admin. Compose does not need it: carry on.
-ensure_webui_admin || echo "  WARNING: WEBUI_ADMIN_PASSWORD is not set; the first visitor to Open WebUI becomes admin"
+ensure_webui_admin || phase_warning "  WARNING: WEBUI_ADMIN_PASSWORD is not set; the first visitor to Open WebUI becomes admin"
 # a write above that did not finish: apply nothing from a cut-short docker/.env
 env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 remove_orphan open-webui ai-webui
 remove_orphan searxng ai-webui
 ensure_workstation_network
 docker compose -f "$REPO_ROOT/docker/compose.webui.yml" up -d
+down=()
 echo "  Waiting for Open WebUI (up to ${WEBUI_TIMEOUT}s)..."
 if wait_for_url http://localhost:3000/ "$WEBUI_TIMEOUT" 3; then
     echo "  ✓ Open WebUI running at http://${WORKSTATION_HOST}:3000"
 else
     echo "  ✗ Open WebUI not responding after ${WEBUI_TIMEOUT}s — check: docker logs open-webui"
+    down+=(open-webui)
+fi
+# Without it chat works, but every web search in Open WebUI fails.
+echo "  Waiting for SearXNG (up to ${SEARXNG_TIMEOUT}s)..."
+if wait_for_url http://localhost:8080/healthz "$SEARXNG_TIMEOUT" 3; then
+    echo "  ✓ SearXNG running (web search for Open WebUI)"
+else
+    echo "  ✗ SearXNG not responding after ${SEARXNG_TIMEOUT}s — check: docker logs searxng"
+    down+=(searxng)
+fi
+if (( ${#down[@]} )); then
+    echo "" >&2
+    echo "=== Phase 05 FAILED: not responding: ${down[*]} (the containers are left running) ===" >&2
     exit 1
 fi
 

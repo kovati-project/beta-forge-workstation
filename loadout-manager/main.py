@@ -44,12 +44,15 @@ from api import errors as api_errors
 from api import hostpath
 from api import whisper_watch
 from api import service_probe
+from api import container_watch
 from api import llm_proxy
 from api import models as models_api
 from api import optional_services
 from api import state_files
+from api import schedule_missed
 from api import yaml_load
 from api import runtime
+from api import restart_busy
 from api.log_limit import warn_occasionally
 from api.activity import log_event
 
@@ -234,6 +237,9 @@ state = {
     # it describes this process's last attempt, not the stack's state. /status
     # returns it without credentials, so it holds fixed text only (#434, _SEE_LOG).
     "last_error": None,
+    # When last_error was set, None without one: tells a new failure from one
+    # already seen, also with the same text. Set with it, by _set_last_error().
+    "last_error_at": None,
     # Step of the switch or stop in progress (SWITCH_PHASES), None when idle.
     # Broadcast on every change so a client can tell a long pull from a hung
     # teardown. Not persisted.
@@ -263,11 +269,14 @@ _PERSISTED_KEYS = ("active_profile", "last_switched", "last_stopped", "running_s
 # been tried, working or not, memory is the newer record and it is not read again.
 _state_unread = False
 _state_save_tried = False
+# Why the last save failed, for /status (fixed text only), None after one that
+# worked. scheduler_loop saves again while it is set.
+_state_not_saved: Optional[str] = None
 
 
 def save_state() -> None:
     """Persist state to disk. Never fatal — a failed write must not break a switch."""
-    global _state_unread, _state_save_tried
+    global _state_unread, _state_save_tried, _state_not_saved
     _state_save_tried = True
     try:
         STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -283,12 +292,15 @@ def save_state() -> None:
         payload = {k: state[k] for k in _PERSISTED_KEYS}
         # Write via a temp file in the same directory so a crash mid-write
         # cannot leave a truncated state.json behind.
-        tmp = STATE_PATH.with_suffix(".json.tmp")
-        with open(tmp, "w") as f:
-            json.dump(payload, f)
-        os.replace(tmp, STATE_PATH)
+        state_files.replace_durably(STATE_PATH, json.dumps(payload),
+                                    STATE_PATH.with_suffix(".json.tmp"))
+        _state_not_saved = None
     except Exception as e:
-        logger.warning(f"Could not persist state to {STATE_PATH}: {e}")
+        _state_not_saved = ("The disk is full; free some space on the host"
+                            if api_errors.disk_full(e) else
+                            "The state file could not be written; see the loadout-manager log "
+                            "on the host")
+        warn_occasionally(logger, "Could not persist state to %s: %s", STATE_PATH, e)
 
 
 def load_state() -> None:
@@ -297,6 +309,8 @@ def load_state() -> None:
     try:
         with open(STATE_PATH, "rb") as f:
             raw = f.read()
+        if not raw.strip():
+            logger.warning("The state file %s is empty: nothing is restored from it", STATE_PATH)
         saved = json.loads(raw) if raw.strip() else {}
         if not isinstance(saved, dict):
             raise ValueError("state file is not an object")
@@ -722,8 +736,9 @@ def _release_maintenance(label: str) -> None:
 
 def _claim_rotation() -> bool:
     """Atomically take the slot for a secret rotation (no await between the
-    check and the claim). Refused while a switch/stop or another rotation runs."""
-    if state["switching"] or state["rotating"]:
+    check and the claim). Refused while a switch/stop, another rotation or a
+    maintenance operation (_claim_maintenance) runs."""
+    if state["switching"] or state["rotating"] or _maintenance:
         return False
     state["rotating"] = True
     return True
@@ -807,6 +822,12 @@ async def _read_gpu_telemetry(profile: Optional[Dict] = None) -> Dict:
 _SEE_LOG = "see the loadout-manager log"
 
 _ROLLBACK_PENDING = "as a write of docker/.env did not finish"
+
+
+def _set_last_error(error: Optional[str]) -> None:
+    """Set or clear last_error. One update, so that a /status that copies the
+    state meanwhile (in its thread) has both or neither."""
+    state.update(last_error=error, last_error_at=time.time() if error else None)
 
 
 def _supersede_pending_error() -> None:
@@ -952,7 +973,7 @@ async def do_switch(profile_name: str):
     (_roll_back) and last_error says both what failed and how the rollback
     went."""
     state["switching"] = True
-    state["last_error"] = None  # a new switch starts clean; failures re-set it
+    _set_last_error(None)  # a new switch starts clean; failures re-set it
     state["phase"] = None
     await broadcast_state()
     # The profile to go back to if the new one cannot start. A profile with
@@ -1064,22 +1085,25 @@ async def do_switch(profile_name: str):
 
         _record_running(profile_name, profile, skipped)
         state["last_switched"] = time.time()
-        state["last_error"] = None
+        _set_last_error(None)
         save_state()
         _log_skipped(profile_name, skipped)
         logger.info(f"Successfully activated profile: {profile_name}")
 
     except switch_steps._SwitchAborted as e:
         logger.error(f"Profile switch aborted: {e}")
-        state["last_error"] = f"{e}; {_SEE_LOG}"
+        # e can quote the GPU telemetry error, twice with a rollback, and that
+        # text points to the log too: once, at the end, is enough.
+        said = str(e).replace(f"; {_SEE_LOG}", "").replace(f" ({_SEE_LOG})", "")
+        _set_last_error(f"{said}; {_SEE_LOG}")
     except Exception as e:
         logger.exception("Profile switch failed")
         state["active_profile"] = None
         state["running_services"] = []
         state["skipped_services"] = []
-        state["last_error"] = (f"Switch to '{profile_name}' failed during "
-                               f"{state['phase'] or 'preparation'} "
-                               f"({switch_steps._error_kind(e)}); {_SEE_LOG}")
+        _set_last_error(f"Switch to '{profile_name}' failed during "
+                        f"{state['phase'] or 'preparation'} "
+                        f"({switch_steps._error_kind(e)}); {_SEE_LOG}")
         save_state()
     finally:
         state["switching"] = False
@@ -1106,6 +1130,7 @@ def _state_event(running: Optional[set] = None) -> Dict:
         "running_services": state["running_services"],
         "skipped_services": skipped_now(running),
         "last_error": state["last_error"],
+        "last_error_at": state["last_error_at"],
     }
 
 
@@ -1208,11 +1233,17 @@ def get_status():
         # are still not running.
         "skipped_services": skipped_now(running, now["skipped_services"]),
         "last_error": now["last_error"],
+        "last_error_at": now["last_error_at"],
+        # busy, restart_stops: what else a restart of the manager would cut off.
+        **restart_busy.fields(now["rotating"], _maintenance),
         "gpus": telemetry["gpus"],
         "gpu_telemetry": _telemetry_summary(telemetry),
         # An unfinished docker/.env write ({message, copies, command}), else null:
         # nothing is applied or started until it is resolved on the host.
         "env_write_pending": switch_steps._env_write_pending_state(),
+        # Why the state file could not be saved, else null: a restart then brings
+        # back what was saved before.
+        "state_not_saved": _state_not_saved,
         # KOVATI_OS_MODE as the API applies it (environment, else docker/.env);
         # the UI switches between workstation and appliance views on it.
         "system_mode": api_access.system_mode(),
@@ -1298,7 +1329,7 @@ def _claim_stop(keep_resume: bool = False) -> None:
     if not keep_resume:
         state["last_stopped"] = time.time()
         save_state()
-    state["last_error"] = None
+    _set_last_error(None)
     state["phase"] = "stopping"
 
 
@@ -1311,16 +1342,16 @@ async def do_stop() -> None:
         failures = await switch_steps.stop_all_services()
         if failures:
             # Something may still be running: do not claim otherwise.
-            state["last_error"] = f"Stop failed: {'; '.join(failures)}; {_SEE_LOG}"
+            _set_last_error(f"Stop failed: {'; '.join(failures)}; {_SEE_LOG}")
         else:
             state["active_profile"] = None
             state["running_services"] = []
             state["skipped_services"] = []
-            state["last_error"] = None
+            _set_last_error(None)
             save_state()
     except Exception as e:
         logger.exception("Stop failed")
-        state["last_error"] = f"Stop failed: {switch_steps._error_kind(e)}; {_SEE_LOG}"
+        _set_last_error(f"Stop failed: {switch_steps._error_kind(e)}; {_SEE_LOG}")
     finally:
         state["switching"] = False
         state["phase"] = None
@@ -1367,7 +1398,7 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
         refs = custom_loadouts.referenced_by(name)
         if refs:
             raise HTTPException(409, f"'{name}' is listed in incompatible_with by {refs}; "
-                                     f"update those first, or they would become invalid and disappear")
+                                     f"remove it there first (custom-profiles.yaml), or they become invalid and disappear")
     try:
         profile, warnings = custom_loadouts.write(
             op, name, spec, builtins, secrets_api.COMPOSE_DIR,
@@ -1378,9 +1409,10 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
         raise HTTPException(409, f"A loadout named '{name}' already exists")
     except KeyError:
         raise HTTPException(404, f"No custom loadout '{name}'")
-    except Exception:
+    except Exception as e:
         logger.exception(f"Custom loadout {op} '{name}' failed")
-        raise HTTPException(500, "Could not save custom loadouts; see the loadout-manager log")
+        raise HTTPException(500, api_errors.DISK_FULL_MESSAGE if api_errors.disk_full(e)
+                            else "Could not save custom loadouts; see the loadout-manager log")
     log_event("loadout", f"{actor} {op}d custom loadout '{name}'")
     logger.info(f"{actor} {op}d custom loadout '{name}'")
     return {"name": name, "profile": profile, "warnings": warnings}
@@ -1721,6 +1753,8 @@ def health():
 #
 # loadout_service_degraded (LoadoutServiceDegraded) is api/whisper_watch.py's verdict
 # for whisper and api/service_probe.py's for the vLLM services and piper (#467).
+# loadout_container_* (ContainerRestartLoop, ContainerOOMKilled) come from
+# api/container_watch.py: every container on the host, whatever the loadout.
 # loadout_service_expected is what the ProfileServiceDown alert joins against:
 # one series per service (= container name) the active profile runs, so a
 # profile-gated scrape target alerts only while its profile is active. It is
@@ -1759,10 +1793,11 @@ def expected_services() -> List[str]:
 
 def render_metrics() -> str:
     out: List[str] = []
+    _release_interrupted_runs()
 
-    def metric(name: str, help_: str, samples) -> None:
+    def metric(name: str, help_: str, samples, type_: str = "gauge") -> None:
         out.append(f"# HELP {name} {help_}")
-        out.append(f"# TYPE {name} gauge")
+        out.append(f"# TYPE {name} {type_}")
         for labels, value in samples:
             out.append(f"{name}{_labels(**labels)} {value}")
 
@@ -1783,6 +1818,40 @@ def render_metrics() -> str:
            "0 while it can.",
            [({"service": svc}, value)
             for svc, value in {**service_probe.degraded(), **whisper_watch.degraded()}.items()])
+
+    # Docker's restart counts and OOM events (api/container_watch.py).
+    restarts = container_watch.restarts()
+    metric("loadout_container_state_available",
+           "1 if the containers' restart counts were read from Docker recently, 0 if "
+           "not (no restart series then).",
+           [({}, 0 if restarts is None else 1)])
+    metric("loadout_container_restarts_total",
+           "Docker's RestartCount: restarts by the restart policy since the container "
+           "was created or last started by hand.",
+           [({"name": name}, count) for name, count in (restarts or {}).items()
+            if count is not None], "counter")
+    metric("loadout_container_oom_events_available",
+           "1 while Docker's oom events are being followed.",
+           [({}, int(container_watch.following_oom_events()))])
+    # 0 for every other container, so that a first event shows as an increase.
+    metric("loadout_container_oom_events_total",
+           "oom events Docker reported for the container since loadout-manager started.",
+           [({"name": name}, count) for name, count in
+            {**dict.fromkeys(restarts or {}, 0), **container_watch.oom_events()}.items()],
+           "counter")
+
+    # Scheduled switches (alert ScheduledSwitchFailed). Both series exist from the
+    # start, so the first failure after a restart is an increase Prometheus sees.
+    metric("loadout_scheduled_switches_total",
+           "Scheduled loadout switches that ended since loadout-manager started, by "
+           "result: success (the profile came up) or failure (refused, not started, "
+           "the switch failed, or a restart interrupted it; GET /schedule says why).",
+           [({"result": r}, n) for r, n in dict(_scheduled_switch_results).items()], "counter")
+    metric("loadout_scheduled_switch_last_failure_timestamp_seconds",
+           "Unix time of the last failed scheduled switch since loadout-manager "
+           "started (no series when none has failed).",
+           [] if _scheduled_switch_last_failure is None
+           else [({}, _scheduled_switch_last_failure)])
 
     # The nightly backup (#578), from the runs' manifests (api/backup.py).
     backups = backup_api.health()
@@ -1834,6 +1903,55 @@ _last_fired: Dict[str, str] = {}
 # Strong references to in-flight switch tasks: the event loop only keeps weak
 # ones, so an unreferenced task can be garbage-collected mid-switch.
 _switch_tasks: set = set()
+# Finished scheduled runs since this process started, by result, for /metrics
+# (loadout_scheduled_switches_total, alert ScheduledSwitchFailed). A run counts
+# once, when it ends: "success" when the profile came up, "failure" when it was
+# refused, could not be started, the switch failed, or a restart of this process
+# interrupted it (counted after the restart). Only these two labels:
+# the reason is in GET /schedule and the log, never in a label.
+_scheduled_switch_results: Dict[str, int] = {"success": 0, "failure": 0}
+_scheduled_switch_last_failure: Optional[float] = None
+_scheduled_switch_lock = threading.Lock()
+# Runs a restart interrupted (found "running" by load_schedule), not yet in the
+# counter. A counter that already starts at 1 is no increase() to Prometheus, so
+# they are added only once /metrics has served the value without them for
+# _INTERRUPTED_COUNT_DELAY seconds: three scrapes of the loadout-manager job
+# (scrape_interval 10s in configs/prometheus/prometheus.yml).
+_scheduled_switch_interrupted = 0
+_INTERRUPTED_COUNT_DELAY = 30.0
+_metrics_first_served: Optional[float] = None
+
+
+def _count_scheduled_result(status: str) -> None:
+    global _scheduled_switch_last_failure
+    with _scheduled_switch_lock:
+        if status == "fired":
+            _scheduled_switch_results["success"] += 1
+        elif status == "failed":
+            _scheduled_switch_results["failure"] += 1
+            _scheduled_switch_last_failure = time.time()
+
+
+def _count_interrupted_runs(n: int) -> None:
+    """n scheduled runs were interrupted by a restart: failures, counted later
+    (see _release_interrupted_runs)."""
+    global _scheduled_switch_interrupted, _scheduled_switch_last_failure
+    with _scheduled_switch_lock:
+        _scheduled_switch_interrupted += n
+        _scheduled_switch_last_failure = time.time()
+
+
+def _release_interrupted_runs() -> None:
+    """Called by each /metrics render: the first one only notes the time."""
+    global _scheduled_switch_interrupted, _metrics_first_served
+    now = time.monotonic()
+    with _scheduled_switch_lock:
+        if _metrics_first_served is None:
+            _metrics_first_served = now
+        elif (_scheduled_switch_interrupted
+              and now - _metrics_first_served >= _INTERRUPTED_COUNT_DELAY):
+            _scheduled_switch_results["failure"] += _scheduled_switch_interrupted
+            _scheduled_switch_interrupted = 0
 
 
 def _record_result(entry: Dict, status: str, reason: str = None) -> None:
@@ -1844,10 +1962,16 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
 
     status: "running" while the switch it started is in progress, then
     "fired" (the profile came up) or "failed" (refused, or the switch itself
-    failed; last_error says why). See _record_switch_outcome."""
+    failed; last_error says why). See _record_switch_outcome.
+
+    last_due, saved in the same write, is the minute that run was for: it is
+    there before a switch is started, so a restart does not start it again."""
+    _count_scheduled_result(status)
     entry["last_status"] = status
     entry["last_error"] = reason
     entry["last_run"] = time.time()
+    if entry["id"] in _last_fired:
+        entry["last_due"] = _last_fired[entry["id"]]
     try:
         save_schedule(schedule)
     except Exception as e:
@@ -1855,10 +1979,19 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
         logger.warning(f"Could not persist schedule: {e}")
 
 
-def _record_switch_outcome(entry: Dict, profile: str) -> None:
+def _record_switch_outcome(entry: Dict, profile: str, task=None) -> None:
     """Done-callback of a scheduled switch: record what the switch did, not
     just that it was started (#289). do_switch never raises; its outcome is
-    in state."""
+    in state.
+
+    A cancelled switch (the process is shutting down: docker restart, a deploy,
+    a reboot) records nothing: a failure saved and counted here would be lost
+    with the process. The entry stays "running" in the schedule file, and the
+    next start records and counts it as interrupted (load_schedule)."""
+    if task is not None and task.cancelled():
+        logger.warning(f"Schedule {entry['id']}: switch to {profile} cancelled; "
+                       "the next start records it as interrupted")
+        return
     if state["active_profile"] == profile and not state.get("last_error"):
         _record_result(entry, "fired")
     else:
@@ -1926,6 +2059,8 @@ def load_schedule() -> None:
     global schedule, _schedule_unreadable
     try:
         raw = SCHEDULE_PATH.read_bytes()
+        if not raw.strip():
+            logger.warning("The schedule file %s is empty: no switch is scheduled", SCHEDULE_PATH)
         loaded = json.loads(raw) if raw.strip() else []
         if not isinstance(loaded, list) or not all(map(_is_schedule_entry, loaded)):
             raise ValueError("not a list of schedule entries")
@@ -1938,6 +2073,7 @@ def load_schedule() -> None:
         warn_occasionally(logger, "The schedule file %s cannot be read (%s): no scheduled "
                           "switch runs, and it is not changed", SCHEDULE_PATH, type(e).__name__)
         return
+    interrupted = 0
     for entry in loaded:
         # Entries saved before times were normalized ("7:00") never matched.
         if _normalize_time(entry["time"]):
@@ -1946,6 +2082,21 @@ def load_schedule() -> None:
         if entry.get("last_status") == "running":
             entry["last_status"] = "failed"
             entry["last_error"] = "interrupted: loadout-manager restarted during the switch"
+            interrupted += 1
+            due = entry.get("last_due")
+            text = (f"scheduled switch to loadout '{entry['profile']}'"
+                    f"{f' due {due}' if due else ''} did not finish before loadout-manager "
+                    "restarted, or its result could not be saved; it is not run again, so "
+                    "check what is running")
+            logger.warning(f"Schedule {entry['id']}: {text}")
+            log_event("loadout", text)
+    if interrupted:
+        # Saved, so the next start does not count these runs again.
+        try:
+            save_schedule(loaded)
+        except Exception as e:
+            logger.warning(f"Could not persist schedule: {e}")
+        _count_interrupted_runs(interrupted)
     schedule = loaded
     _schedule_unreadable = False
     logger.info(f"Loaded {len(schedule)} schedule entries")
@@ -1972,15 +2123,8 @@ def save_schedule(entries: List[Dict]) -> None:
     """Replace the schedule file with `entries`. Raises when it cannot, leaving
     the file as it was."""
     SCHEDULE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = SCHEDULE_PATH.with_suffix(".json.tmp")
-    try:
-        with open(tmp, "w") as f:
-            json.dump(entries, f)
-        os.replace(tmp, SCHEDULE_PATH)
-    except Exception:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
-        raise
+    state_files.replace_durably(SCHEDULE_PATH, json.dumps(entries),
+                                SCHEDULE_PATH.with_suffix(".json.tmp"))
 
 
 def _save_schedule_change(entries: List[Dict], not_done: str) -> None:
@@ -1992,7 +2136,8 @@ def _save_schedule_change(entries: List[Dict], not_done: str) -> None:
         save_schedule(entries)
     except Exception as e:
         logger.error(f"Could not persist schedule: {e}")
-        raise HTTPException(500, f"Could not save the switch schedule, so {not_done}; {_SEE_LOG}")
+        why = f". {api_errors.DISK_FULL_ADVICE}" if api_errors.disk_full(e) else f"; {_SEE_LOG}"
+        raise HTTPException(500, f"Could not save the switch schedule, so {not_done}{why}")
 
 
 def _entry_due(entry: Dict, now) -> bool:
@@ -2004,9 +2149,16 @@ def _entry_due(entry: Dict, now) -> bool:
     days = entry.get("days")
     if days and now.weekday() not in days:
         return False
-    # Guard against firing twice inside the same minute if the loop runs fast.
+    # Once per minute: _last_fired covers this process, the saved last_due a
+    # restart within the minute. Both are the wall clock, so a time that
+    # daylight saving repeats runs once.
     stamp = now.strftime("%Y-%m-%d %H:%M")
-    if _last_fired.get(entry["id"]) == stamp:
+    if stamp in (_last_fired.get(entry["id"]), entry.get("last_due")):
+        return False
+    # An entry saved before last_due existed has only last_run to show for it.
+    ran = entry.get("last_run")
+    if ("last_due" not in entry and isinstance(ran, (int, float))
+            and ran // 60 == now.timestamp() // 60):
         return False
     _last_fired[entry["id"]] = stamp
     return True
@@ -2042,7 +2194,7 @@ async def _run_due_entry(entry: Dict) -> None:
     _switch_tasks.add(task)
     task.add_done_callback(_switch_tasks.discard)
     task.add_done_callback(
-        lambda _t, e=entry, p=profile: _record_switch_outcome(e, p))
+        lambda t, e=entry, p=profile: _record_switch_outcome(e, p, t))
 
 
 async def scheduler_loop() -> None:
@@ -2050,8 +2202,12 @@ async def scheduler_loop() -> None:
     while True:
         try:
             _retry_state_read()
-            _schedule_readable()        # `schedule` is empty until a read succeeds
+            if _state_not_saved:        # until it works, and never on a poll
+                save_state()
+            readable = _schedule_readable()     # `schedule` is empty until a read succeeds
             now = _schedule_now()
+            if readable:    # reports runs missed since the last pass or process
+                schedule_missed.check(schedule, now, SCHEDULE_PATH, save_schedule)
             for entry in list(schedule):
                 if not _entry_due(entry, now):
                     continue
@@ -2077,14 +2233,19 @@ async def list_schedule():
     return {"schedule": schedule, "timezone": _schedule_tz_label()}
 
 
-@app.post("/schedule")
-async def add_schedule(entry: Dict):
+def _schedule_fields(entry: Dict) -> Dict:
+    """profile, time, days and enabled of a POST /schedule body. 422 for a
+    missing or wrongly typed field and for an unknown loadout, 400 for a time
+    or day list of the right type with an unusable value. Nothing is coerced:
+    bool("false") is True."""
     profile = entry.get("profile")
-    at = entry.get("time")
-    if not profile or not at:
-        raise HTTPException(400, "profile and time are required")
+    if not isinstance(profile, str) or not profile:
+        raise HTTPException(422, "profile is required and must be a string (a loadout name)")
     if profile not in load_profiles():
-        raise HTTPException(404, f"Unknown profile '{profile}'")
+        raise HTTPException(422, f"Unknown profile '{profile}'")
+    at = entry.get("time")
+    if not isinstance(at, str):
+        raise HTTPException(422, "time is required and must be a string, HH:MM (24h)")
     at = _normalize_time(at)
     if at is None:
         raise HTTPException(400, "time must be HH:MM (24h)")
@@ -2092,22 +2253,25 @@ async def add_schedule(entry: Dict):
     if days is not None:
         # bool is an int subclass: True/False would pass as 1/0.
         if not isinstance(days, list) or any(
-                isinstance(d, bool) or not isinstance(d, int) or d < 0 or d > 6
-                for d in days):
+                isinstance(d, bool) or not isinstance(d, int) for d in days):
+            raise HTTPException(422, "days must be a list of ints 0-6 (Mon=0)")
+        if any(d < 0 or d > 6 for d in days):
             raise HTTPException(400, "days must be a list of ints 0-6 (Mon=0)")
         # The scheduler reads an empty list as "no restriction": it fired daily.
         if not days:
             raise HTTPException(400, "days must name at least one day; omit it to run daily")
         days = sorted(set(days))
+    enabled = entry.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise HTTPException(422, "enabled must be true or false (a JSON boolean)")
+    return {"profile": profile, "time": at, "days": days, "enabled": enabled}
 
+
+@app.post("/schedule")
+async def add_schedule(entry: Dict):
+    fields = _schedule_fields(entry)
     _require_schedule()
-    new = {
-        "id": f"sch-{int(time.time() * 1000)}",
-        "profile": profile,
-        "time": at,
-        "days": days,
-        "enabled": bool(entry.get("enabled", True)),
-    }
+    new = {"id": f"sch-{int(time.time() * 1000)}", **fields}
     _save_schedule_change(schedule + [new], "the entry was not added")
     schedule.append(new)
     return new
@@ -2177,6 +2341,17 @@ async def _start_service_probe():
 @app.on_event("shutdown")
 async def _stop_service_probe():
     await service_probe.stop()
+
+
+@app.on_event("startup")
+async def _start_container_watch():
+    """Restart counts and OOM events for /metrics; detection only."""
+    container_watch.start()
+
+
+@app.on_event("shutdown")
+async def _stop_container_watch():
+    await container_watch.stop()
 
 
 _llm_proxy_server = None

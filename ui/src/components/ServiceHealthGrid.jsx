@@ -24,6 +24,9 @@ const SERVICE_CATEGORIES = {
   'label-studio': 'training',
   'jupyterlab': 'training',
   'openhands': 'agentic',
+  'openhands-overseer': 'agentic',
+  'mcp-relay': 'agentic',
+  'mcp-egress': 'agentic',
   'dify-web': 'agentic',
   'dify-api': 'agentic',
   'dify-worker': 'agentic',
@@ -92,7 +95,7 @@ export function ServiceHealthGrid() {
           // Off on purpose (DISABLED_SERVICES): gray and "opted out", whatever its container's state.
           const optedOut = isOptedOut(service);
           const detail = optedOut ? 'opted out' : statusDetail(service);
-          const status = optedOut ? 'opted out' : (service.status || 'unknown');
+          const status = optedOut ? 'opted out' : (service.status || 'unknown').replace(/_/g, ' ');
           return (
             <button
               type="button"

@@ -24,18 +24,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # No --help yet: never run. Take a script off when it gets one.
 NOT_DONE="
-deploy-phase08.sh deploy-phase11.sh deploy-phase13.sh
-validate-phase03.sh validate-phase08.sh validate-phase10.sh validate-phase11.sh
-validate-phase13.sh
-healthcheck.sh start-all.sh reset-secrets.sh security-hardening-audit.sh
+deploy-phase13.sh start-all.sh
 "
 # Scripts with an argument parser of their own, read and found to act on -h/--help
 # before changing anything. Their messages and exit codes for a bad argument differ.
 OWN_PARSER="
 backup.sh check-nvlink.sh convert-fp8-block.sh deploy-all.sh deploy-phase02.sh
 deploy-ui.sh enable-gpu-persistence.sh host-consolidate-checkouts.sh init-secrets.sh
-predeploy-check.sh release.sh setup-minio-buckets.sh setup-ufw.sh update-system.sh
-update.sh
+predeploy-check.sh release.sh setup-minio-buckets.sh setup-ufw.sh sync-checkpoints.sh
+update-system.sh update.sh
 "
 # Of those: the help is the header comment and has no "Usage" line.
 NO_USAGE_WORD="check-nvlink.sh convert-fp8-block.sh enable-gpu-persistence.sh host-consolidate-checkouts.sh"
@@ -195,7 +192,7 @@ done
 
 # checked <script>: may this one be run with arguments it should refuse?
 checked() {
-    if [ "$1" = release.sh ]; then has_help "$ROOT/scripts/$1"
+    if [[ "$1" == release.sh || "$1" == sync-checkpoints.sh ]]; then has_help "$ROOT/scripts/$1"
     else [ "$ARGS_LIB_OK" -eq 1 ] && [ -n "$(preamble "$ROOT/scripts/$1")" ]; fi
 }
 
@@ -255,7 +252,8 @@ surplus install-backup-timer.sh --remove extra
 surplus install-backup-timer.sh extra --remove
 surplus migrate-network.sh --check extra
 surplus migrate-network.sh --check --check
-surplus sync-checkpoints.sh a-profile extra
+surplus sync-checkpoints.sh a-profile
+surplus sync-checkpoints.sh dry-run
 surplus stage-hf-upload.sh model org/repo card.md
 surplus stage-hf-upload.sh model org/repo card.md org/src@rev extra
 surplus stage-hf-upload.sh model org/repo card.md --no-such-option
@@ -275,17 +273,6 @@ if checked release.sh; then
         expect_help release.sh Usage "$WORK/elsewhere" "$TREE/scripts/release.sh" $cmd
         unchanged "$before" "release.sh $cmd"
     done
-fi
-
-# The one argument sync-checkpoints.sh takes and ignores still gets past the check:
-# the script goes on to look for mc, which the PATH here does not have.
-if checked sync-checkpoints.sh; then
-    run "$WORK/elsewhere" "$TREE/scripts/sync-checkpoints.sh" a-profile
-    if [ "$RC" -eq 1 ] && [[ "$OUT" == *"mc (MinIO client) not found"* && "$ERR" == *"'a-profile' is ignored"* ]]; then
-        pass
-    else
-        fail "sync-checkpoints.sh a-profile: accepted, and said to be ignored" "$(report)"
-    fi
 fi
 
 echo ""

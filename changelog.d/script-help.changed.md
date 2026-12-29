@@ -6,6 +6,5 @@
   argument with exit 2 before doing anything; most of them used to ignore it.
   `deploy-phase02.sh` refuses it too: a mistyped `--post-reboot` used to start the
   first half of the host setup.
-  `sync-checkpoints.sh` still accepts one profile name, and says that it is ignored.
   `stage-hf-upload.sh` exits 2 (was 1) on a wrong number of arguments.
   `release.sh tag --help` and `release.sh changelog --help` used to run the command.

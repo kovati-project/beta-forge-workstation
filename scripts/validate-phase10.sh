@@ -1,15 +1,43 @@
 #!/bin/bash
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 10 validation: Verify monitoring stack deployment
-# Checks: Prometheus, Grafana, exporters, targets, alerts
+# Checks: Prometheus, Alertmanager, Grafana, exporters, targets, alerts
 
-set -e
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase10.sh [-h|--help]
+
+Checks Phase 10, monitoring: Prometheus, Alertmanager, Grafana and the exporters,
+the monitoring compose file and configs, the Prometheus targets and alert rules.
+Changes nothing. Run it from the repository root.
+Exit status: 1 if a check failed.
+
+Environment:
+  PHASE10_TIMEOUT      seconds to wait for cAdvisor (default 120)
+  PHASE10_SCRAPE_WAIT  seconds to wait before a second look at a model that is
+                       healthy but still down (default: the scrape interval)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/wait-helpers.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"      # wait_for_url (#291)
 # shellcheck source=lib/loadout-state.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"     # container_running
 MONITORING_TIMEOUT="${PHASE10_TIMEOUT:-120}"                      # as deploy-phase10.sh
+# set -u takes a word in an arithmetic context for a variable name and ends the script
+# ([0-9] would match more than ASCII digits in some locales)
+if [[ "$MONITORING_TIMEOUT" =~ ^[[:space:]]*([0123456789]{1,6})[[:space:]]*$ ]]; then
+    MONITORING_TIMEOUT=$((10#${BASH_REMATCH[1]}))
+else
+    echo "WARNING: PHASE10_TIMEOUT is not a whole number of seconds; using 120"
+    MONITORING_TIMEOUT=120
+fi
 
 echo "=== Phase 10 Validation ==="
 echo ""
@@ -50,28 +78,35 @@ else
     check_fail "Prometheus /metrics endpoint not responding"
 fi
 
-# 3. Grafana responding
+# 3. Alertmanager responding
+if curl -sf --max-time 10 http://localhost:9093/-/healthy > /dev/null 2>&1; then
+    check_pass "Alertmanager health check passing on :9093"
+else
+    check_fail "Alertmanager not responding on :9093: no alert is delivered (check: docker logs alertmanager)"
+fi
+
+# 4. Grafana responding
 if curl -sf --max-time 10 http://localhost:3001/api/health > /dev/null 2>&1; then
     check_pass "Grafana API responding on :3001"
 else
     check_fail "Grafana not responding on :3001"
 fi
 
-# 4. DCGM exporter responding
+# 5. DCGM exporter responding
 if curl -sf --max-time 10 http://localhost:9400/metrics > /dev/null 2>&1; then
     check_pass "DCGM Exporter metrics on :9400"
 else
     check_fail "DCGM Exporter not responding on :9400"
 fi
 
-# 5. Node exporter responding
+# 6. Node exporter responding
 if curl -sf --max-time 10 http://localhost:9100/metrics > /dev/null 2>&1; then
     check_pass "Node Exporter metrics on :9100"
 else
     check_fail "Node Exporter not responding on :9100"
 fi
 
-# 6. cAdvisor responding (slow to start: waited for, like the deploy scripts do)
+# 7. cAdvisor responding (slow to start: waited for, like the deploy scripts do)
 CADVISOR_UP=0
 if wait_for_url http://localhost:8989/api/v1.3/machine "$MONITORING_TIMEOUT" 5; then
     CADVISOR_UP=1
@@ -80,23 +115,24 @@ else
     check_warn "cAdvisor not responding on :8989 after ${MONITORING_TIMEOUT}s (check: docker logs cadvisor)"
 fi
 
-# 7. Docker compose file valid
+# 8. Docker compose file valid
 if docker compose -f docker/compose.monitoring.yml config > /dev/null 2>&1; then
     check_pass "docker/compose.monitoring.yml is valid"
 else
     check_fail "docker/compose.monitoring.yml syntax error"
 fi
 
-# 8. All services defined in compose
-for service in prometheus grafana dcgm-exporter node-exporter cadvisor; do
-    if docker compose -f docker/compose.monitoring.yml config --services 2>/dev/null | grep -qx "$service"; then
+# 9. All services defined in compose
+for service in prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor; do
+    # not `| grep -q`: under pipefail that fails when grep stops reading early
+    if output_has "^$service\$" docker compose -f docker/compose.monitoring.yml config --services 2>/dev/null; then
         check_pass "Service defined: $service"
     else
         check_fail "Service not defined: $service"
     fi
 done
 
-# 9. Config files exist
+# 10. Config files exist
 for file in configs/prometheus/prometheus.yml configs/prometheus/alerts.yml configs/grafana/provisioning/datasources/prometheus.yml; do
     if [ -f "$file" ]; then
         check_pass "File exists: $file"
@@ -105,7 +141,7 @@ for file in configs/prometheus/prometheus.yml configs/prometheus/alerts.yml conf
     fi
 done
 
-# 10. Prometheus config and alert rules valid: promtool of the running container,
+# 11. Prometheus config and alert rules valid: promtool of the running container,
 # which mounts configs/prometheus (as update.sh)
 if ! container_running prometheus; then
     check_warn "Prometheus configuration not checked: the prometheus container is not running"
@@ -181,16 +217,17 @@ if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<
     # the ProfileServiceDown alert joins against.
     GATED=$(jq -r '.data.activeTargets[] | select(.health != "up" and .labels.profile_gated == "true") | [.labels.job, .labels.service // .labels.job, .health] | @tsv' <<< "$TARGETS")
     if [ -n "$GATED" ]; then
-        if ! METRICS=$(curl -sf --max-time 5 http://localhost:8800/metrics) \
-                || ! grep -q '^loadout_switching ' <<< "$METRICS"; then
+        METRICS_RC=0
+        loadout_read_metrics || METRICS_RC=$?
+        if (( METRICS_RC == 1 )); then
             check_warn "Gated targets not up: $(cut -f1 <<< "$GATED" | paste -sd' ') (loadout-manager did not answer on :8800, so whether the active loadout needs them is unknown)"
-        elif grep -Eq '^loadout_switching 1(\.0)?$' <<< "$METRICS"; then
+        elif (( METRICS_RC == 2 )); then
             check_warn "Gated targets not up: $(cut -f1 <<< "$GATED" | paste -sd' ') (a loadout switch is in progress; run this again)"
         else
             EXPECTED_DOWN=""; EXPECTED_LOADING=""; EXPECTED_UNSCRAPED=""; NOT_EXPECTED=""
             CRASH_LOOPS=""; HEALTHY_DOWN=""
             while IFS=$'\t' read -r job service health; do
-                if ! grep -Eq "^loadout_service_expected\{.*service=\"$service\"" <<< "$METRICS"; then
+                if ! loadout_expects "$service"; then
                     NOT_EXPECTED+=" $job"
                 elif [ "$health" = down ]; then
                     # The switch is over once the containers are up; a model
@@ -223,7 +260,7 @@ if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<
                 interval=$(awk '$1 == "scrape_interval:" { sub(/s$/, "", $2); print $2; exit }' \
                     "$(dirname "${BASH_SOURCE[0]}")/../configs/prometheus/prometheus.yml" 2>/dev/null) || interval=""
                 [[ "$interval" =~ ^[0-9]+$ ]] || interval=15
-                sleep "${PHASE10_SCRAPE_WAIT:-$interval}"
+                sleep "$(wait_seconds "${PHASE10_SCRAPE_WAIT:-$interval}" "$interval" PHASE10_SCRAPE_WAIT)"
                 read_targets
                 for job in $HEALTHY_DOWN; do
                     if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e --arg job "$job" '.data.activeTargets[]? | select(.labels.job == $job and .health == "up")' \
@@ -264,7 +301,8 @@ echo ""
 echo "Alert rules:"
 echo ""
 
-ALERTS=$(curl -s --max-time 10 http://localhost:9091/api/v1/rules | jq '.data.groups[].rules | length' | awk '{sum+=$1} END {print sum}')
+# || true: an unreachable Prometheus is a warning below, not the end of the script
+ALERTS=$(curl -s --max-time 10 http://localhost:9091/api/v1/rules | jq '.data.groups[].rules | length' | awk '{sum+=$1} END {print sum}') || true
 if [ -n "$ALERTS" ] && [ "$ALERTS" -gt 0 ]; then
     check_pass "Alert rules loaded: $ALERTS rules"
 else

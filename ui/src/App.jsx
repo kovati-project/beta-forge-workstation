@@ -6,6 +6,7 @@ import { Dashboard } from './pages/Dashboard';
 import { CloseQuestionOnLeave, DialogProvider } from './components/Dialogs';
 import { FirstRunGate } from './components/FirstRunGate';
 import { LiveStatus } from './components/LiveStatus';
+import { RouteFocus } from './components/RouteFocus';
 import { PageLoadError } from './utils/pageLoadError';
 
 // Every page but the Dashboard (where the app opens) is its own chunk, loaded
@@ -87,6 +88,7 @@ export function App() {
               }
             />
           </Routes>
+          <RouteFocus />
         </HashRouter>
       </DialogProvider>
     </ErrorBoundary>

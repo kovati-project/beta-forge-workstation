@@ -449,10 +449,37 @@ nvidia-smi --query-gpu=index,fan.speed --format=csv,noheader
 
 **Fixes:**
 
-1. **Stop heavy workloads**
-   ```bash
-   curl -X POST http://localhost:8800/stop
-   ```
+1. **Ease the load, least disruptive step first**
+
+   a. If the temperature holds below 90 °C, improve airflow and room temperature
+      (step 3) and let a planned job finish.
+
+   b. Stop only the service on the hot card. `/status` names it per GPU:
+      ```bash
+      curl -s http://localhost:8800/status | jq '.gpus[] | {index, temp_c, active_service}'
+      # Stop that one service: Tools page → its card's on/off switch, or
+      curl -X POST http://localhost:8800/api/services/<service>/stop
+      ```
+      This stops only that container; whatever else the loadout runs keeps running.
+      It helps when the hot card has a service of its own (for example
+      `comfyui` on GPU 0 in `image-studio`, `vllm-embed` on GPU 1). In the 4-GPU
+      loadouts one vLLM server spans all four cards, so stopping it idles them all.
+      If that service is the training engine (`axolotl`, `unsloth`, `kohya`),
+      stopping it ends the training run as well. Start it again later with the same
+      switch or `POST /api/services/<service>/start`.
+
+   c. Only if the card keeps heating, stop the whole loadout.
+
+      > **Warning:** `/stop` (Dashboard → Stop All) takes down **every** GPU
+      > stack on all cards: inference, training and studio. **A training run
+      > ends**, and the containers are removed together with their logs. First
+      > note the active loadout and save the logs you need, as in
+      > [Before you stop or re-activate a loadout](runbooks/alerts.md#before-you-stop-or-re-activate-a-loadout).
+
+      ```bash
+      curl -s http://localhost:8800/status | jq -r .active_profile   # note it: /stop clears it
+      curl -X POST http://localhost:8800/stop
+      ```
 
 2. **Clean GPU heatsinks** (A5500 has passive/active cooling)
    ```bash
@@ -471,7 +498,8 @@ nvidia-smi --query-gpu=index,fan.speed --format=csv,noheader
    # Wait 30 minutes with system off (step 2 shut it down)
    # Power on manually and verify temps <70°C idle
    bash scripts/start-all.sh
-   # Step 1 stopped the loadout, so the GPUs stay idle until you activate one
+   # A stopped loadout (1c) stays stopped until you activate it again: use the
+   # profile you noted. A single service stopped in 1b: start it from its Tools card.
    curl -X POST http://localhost:8800/activate/<profile>
    ```
 
@@ -579,7 +607,8 @@ docker run --rm -v <volume-name>:/data:ro alpine ls -la /data | head -20
 sudo dmesg | grep -iE "i/o error|ext4-fs error|xfs.*corrupt|nvme"
 ```
 
-**Fix (if corrupted):** restore it from a backup. This block only looks and copies:
+**Fix (if corrupted):** restore it from a backup (onto a new machine:
+[Restore onto a new machine](runbooks/restore-new-machine.md)). This block only looks and copies:
 
 ```bash
 # The volume, with the full name that docker volume ls shows
@@ -777,7 +806,7 @@ curl -k https://webui.ai.local/   # Open WebUI has its own hostname (runbooks/ca
    ```bash
    # Add to /etc/hosts on the client (auth.ai.local serves the Authentik login,
    # see docs/runbooks/authentik-https.md)
-   echo "<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local" | sudo tee -a /etc/hosts
+   echo "<workstation-ip>  ai.local auth.ai.local webui.ai.local dify.ai.local openhands.ai.local langfuse.ai.local comfyui.ai.local invokeai.ai.local kohya.ai.local unsloth.ai.local overseer.ai.local" | sudo tee -a /etc/hosts
 
    # Or configure DNS server if available
    nslookup ai.local <dns-server>
@@ -1183,6 +1212,9 @@ curl 'http://localhost:9091/api/v1/query?query=node_cpu_seconds_total' | jq '.st
 ## Quick Recovery Playbook
 
 **When everything breaks:**
+
+If the machine or its disk is lost, use
+[Restore onto a new machine](runbooks/restore-new-machine.md) instead.
 
 ```bash
 # 1. Don't panic, backup current state

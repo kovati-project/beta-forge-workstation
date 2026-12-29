@@ -119,7 +119,7 @@ case "$1" in
   compose)
     [[ -z "${STUB_COMPOSE_RC:-}" ]] || exit "$STUB_COMPOSE_RC"
     [[ " $* " == *" config"* ]] || exit 0
-    services="prometheus grafana dcgm-exporter node-exporter cadvisor"
+    services="prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor"
     [[ " $* " == *compose.storage.yml* ]] && services="minio qdrant postgres langfuse"
     services=${STUB_SERVICES-$services}
     if [[ " $* " == *" --services "* ]]; then
@@ -319,6 +319,90 @@ check "no docker: the four docker checks fail"            rc_is 4
 run_without "$NO_CURL" 05 STUB_PS="$UP05"
 check "no curl: the five HTTP checks fail"                rc_is 5
 
+metrics() { # metrics <loadout or ""> [service...]: /metrics, as the manager writes it
+    local p=$1 s
+    shift
+    echo 'loadout_switching 0'
+    [[ -z "$p" ]] || echo "loadout_active_profile_info{profile=\"$p\"} 1"
+    for s in "$@"; do echo "loadout_service_expected{profile=\"$p\",service=\"$s\"} 1"; done
+}
+healthy; metrics inference-4gpu vllm-4gpu vllm-embed > "$WWW/metrics"
+run 05 STUB_PS="$UP05"
+check "default loadout: 10 checks, 6 manual"              says 'Result: 10 passed, 0 failed, 6 manual checks'
+run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+check "default loadout, backends down: two failures"      rc_is 2
+metrics inference-pair-a vllm-pair-a vllm-embed > "$WWW/metrics"
+echo healthy > "$WWW/inspect.vllm-pair-a"
+run 05 STUB_PS="$UP05 vllm-pair-a" STUB_DOWN=8002
+check "a loadout without vllm-4gpu: exits 0"              rc_is 0
+check "...says so"                                        says "SKIP vllm-4gpu check: not expected by the active loadout 'inference-pair-a'"
+check "...its API is not asked"                           log_lacks 'curl .*:8002'
+check "...no qwen manual checks"                          lacks 'qwen3.8-27b'
+check "...its own vllm service is healthy"                says '✓ vllm-pair-a container healthy (state: healthy)'
+check "...vllm-embed is not reported twice"               lacks 'vllm-embed container healthy'
+for state in starting unhealthy; do
+    echo "$state" > "$WWW/inspect.vllm-pair-a"
+    run 05 STUB_PS="$UP05 vllm-pair-a"
+    check "pair A $state: fails"                          says "✗ vllm-pair-a container healthy (state: $state)"
+    check "...only that"                                  rc_is 1
+done
+run 05 STUB_PS="$UP05"
+check "pair A stopped: fails"                             says '✗ vllm-pair-a container healthy (state: stopped)'
+rm "$WWW/inspect.vllm-pair-a"
+run 05 STUB_PS="$UP05"
+check "pair A missing: fails"                             says '✗ vllm-pair-a container healthy (state: missing)'
+metrics my-custom vllm-custom vllm-embed > "$WWW/metrics"
+run 05 STUB_PS="$UP05"
+check "a custom loadout's vllm service down: fails"       says '✗ vllm-custom container healthy (state: missing)'
+check "...only that"                                      rc_is 1
+metrics my-custom vllm-4gpu > "$WWW/metrics"
+run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+check "a custom loadout with vllm-4gpu down: fails"       says '✗ vllm-4gpu reachable'
+check "...vllm-embed is not in it"                        says "SKIP vllm-embed check: not expected by the active loadout 'my-custom'"
+check "...only that"                                      rc_is 1
+metrics idle > "$WWW/metrics"
+run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+check "idle: backends skipped, exits 0"                   rc_is 0
+check "...and said to have no vllm service"               says "the active loadout 'idle' has no vllm service"
+for name in "" gone-loadout; do
+    metrics "$name" > "$WWW/metrics"
+    run 05 STUB_PS="$UP05" STUB_DOWN="8002 8003"
+    check "loadout '$name', backends down: two failures"  rc_is 2
+    check "...says the default is checked"                says 'checking the default backends'
+done
+run 05 STUB_PS="$UP05" STUB_DOWN="8800 8002"
+check "manager not answering: vllm-4gpu still checked"    says '✗ vllm-4gpu reachable'
+check "...and says why"                                   says 'the Loadout Manager did not answer: checking the default backends'
+echo 'loadout_switching 1' > "$WWW/metrics"
+run 05 STUB_PS="$UP05"
+check "switch in progress: fails"                         says '✗ vLLM backends not checked: a loadout switch is in progress, run this again'
+check "...only that"                                      rc_is 1
+check "...no backend asked"                               log_lacks 'curl .*:800[23]'
+run 05 STUB_PS="open-webui searxng"
+check "switch in progress, ComfyUI stopped: one failure"  rc_is 1
+check "...says why it is skipped"                         says 'SKIP ComfyUI checks: not running, and a loadout switch is in progress'
+
+metrics image-studio comfyui > "$WWW/metrics"
+run 05 STUB_PS="open-webui searxng"
+check "ComfyUI expected but stopped: fails"               says "✗ ComfyUI container running (the active loadout 'image-studio' has it)"
+check "...only that"                                      rc_is 1
+check "...not skipped as well"                            lacks 'SKIP ComfyUI'
+check "...no /image check"                                lacks '/image command'
+run 05 STUB_PS="$UP05"
+check "ComfyUI expected and running: checked"             says '✓ ComfyUI reachable at :8188'
+check "...exits 0"                                        rc_is 0
+metrics inference-4gpu vllm-4gpu vllm-embed > "$WWW/metrics"
+run 05 STUB_PS="open-webui searxng"
+check "ComfyUI not expected and stopped: exits 0"         rc_is 0
+check "...says why it is skipped"                         says "SKIP ComfyUI checks: not expected by the active loadout 'inference-4gpu' and not running"
+run 05 STUB_PS="$UP05" STUB_DOWN=8188
+check "ComfyUI not expected but running: still checked"   says '✗ ComfyUI reachable at :8188'
+check "...only that"                                      rc_is 1
+metrics "" > "$WWW/metrics"
+run 05 STUB_PS="open-webui searxng" STUB_DOWN=8800
+check "manager not answering, ComfyUI stopped: skipped"   says 'SKIP ComfyUI checks: ComfyUI is not running (activate'
+check "...exits 0"                                        rc_is 0
+
 # ── phase 06 ──────────────────────────────────────────────────────────────────
 echo "validate-phase06.sh"
 UP06="loadout-manager"
@@ -404,14 +488,15 @@ echo "validate-phase10.sh"
 healthy; run 10
 check "healthy: exits 0"                                  rc_is 0
 check "healthy: says READY"                               says 'Phase 10 READY'
-check "healthy: all five services are found"              says '✓ Service defined: cadvisor'
-check "healthy: 16 checks"                                says 'Automated checks: 16 passed, 0 failed'
+check "healthy: all six services are found"               says '✓ Service defined: cadvisor'
+check "healthy: 18 checks"                                says 'Automated checks: 18 passed, 0 failed'
 check "healthy: target health is listed"                  says 'node: up'
 check "healthy: alert rules are counted"                  says 'Alert rules loaded: 3 rules'
 check "it only reads compose"                             log_lacks 'compose .* (up|down|pull|restart)'
 ARGS="--no-such-option" run 10
-check "arguments are ignored"                             rc_is 0
-for p in 9091:'Prometheus not responding' 3001:'Grafana not responding' \
+check "an unknown argument: exits 2"                      rc_is 2
+check "...before any check"                               test ! -s "$LOG"
+for p in 9091:'Prometheus not responding' 9093:'Alertmanager not responding' 3001:'Grafana not responding' \
          9400:'DCGM Exporter not responding' 9100:'Node Exporter not responding'; do
     run 10 STUB_DOWN="${p%%:*}"
     check "port ${p%%:*} down: '${p#*:}'"                 says "✗ ${p#*:}"
@@ -419,6 +504,13 @@ for p in 9091:'Prometheus not responding' 3001:'Grafana not responding' \
 done
 run 10 STUB_DOWN=9091
 check "Prometheus down: the summary still prints"         says 'issue(s)'
+check "...after the alert rules, which curl cannot read"  says '⊘ No alert rules loaded'
+run 10 PHASE10_TIMEOUT=soon
+check "a timeout that is a word: warned about"            says 'PHASE10_TIMEOUT is not a whole number of seconds; using 120'
+check "a timeout that is a word: the checks still run"    says 'Phase 10 READY'
+# more than a pipe holds: `config --services | grep -q` would fail under pipefail
+run 10 STUB_SERVICES="prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor $(seq -s ' ' 1 20000)"
+check "a long service list: every service is found"       says 'Automated checks: 18 passed, 0 failed'
 run 10 STUB_DOWN=8989 PHASE10_TIMEOUT=20
 check "cAdvisor down: a warning only"                     says '⊘ cAdvisor not responding on :8989 after 20s'
 check "cAdvisor down: exits 0"                            rc_is 0
@@ -447,12 +539,12 @@ check "invalid Prometheus config: exits 1"                rc_is 1
 run 10 STUB_PS=grafana
 check "Prometheus not running: config not checked"        says '⊘ Prometheus configuration not checked'
 check "Prometheus not running: promtool is not run"       log_lacks 'promtool'
-run 10 STUB_SERVICES="prometheus grafana dcgm-exporter node-exporter"
+run 10 STUB_SERVICES="prometheus alertmanager grafana dcgm-exporter node-exporter"
 check "a service gone from compose: named"                says '✗ Service not defined: cadvisor'
 check "a service gone from compose: exits 1"              rc_is 1
 run 10 STUB_COMPOSE_RC=1
 check "compose file invalid: fails"                       says 'compose.monitoring.yml syntax error'
-check "compose file invalid: all five services fail"      says 'Phase 10 has 6 issue(s)'
+check "compose file invalid: all six services fail"       says 'Phase 10 has 7 issue(s)'
 rm "$REPO/configs/prometheus/alerts.yml"
 run 10
 check "a config file missing: named"                      says '✗ File missing: configs/prometheus/alerts.yml'
@@ -550,6 +642,9 @@ check "...looked twice, no more"                          test "$(grep -c 'api/v
 check "...with the wait overridden"                       log_has '^sleep 0$'
 run 10
 check "the wait is prometheus.yml's scrape_interval"      log_has '^sleep 15$'
+run 10 PHASE10_SCRAPE_WAIT=1.5
+check "PHASE10_SCRAPE_WAIT=1.5: named in a warning"       says "PHASE10_SCRAPE_WAIT '1.5' is not a whole number of seconds; using 15"
+check "...and the scrape interval is waited"              log_has '^sleep 15$'
 targets node:up vllm-4gpu:down:gated vllm-pair-a:down:gated
 sed 's/"health":"down"/"health":"up"/g' "$WWW/targets" > "$WWW/targets.later"
 run 10 PHASE10_SCRAPE_WAIT=0

@@ -1,0 +1,1 @@
+- `validate-phase10.sh` checks Alertmanager: that it answers on :9093 and is defined in the compose file.

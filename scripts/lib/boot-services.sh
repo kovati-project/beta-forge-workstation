@@ -38,9 +38,27 @@ dify_at_boot_problem() {
 }
 
 # opted_out <compose file> <service>: the host switched it off in docker/.env.
+# mcp-relay and mcp-egress only serve mcp-fetch and mcp-browser (#68): without both
+# of those they are not wanted either.
 opted_out() {
+    if [[ "$2" == mcp-relay || "$2" == mcp-egress ]]; then
+        service_disabled mcp-fetch && service_disabled mcp-browser
+        return
+    fi
     if [[ " $OPTIONAL_SERVICES " == *" $2 "* ]] && service_disabled "$2"; then return 0; fi
     [[ "$1" == compose.caddy.yml ]] && caddy_disabled
+}
+
+# overseer_configured: should the OpenHands overseer run on this host? It is opt-in:
+# it needs its token in docker/.env, OpenHands, and in Bedrock mode the AWS keys.
+# deploy-phase11.sh, which sets it up, has the same conditions and says which failed.
+overseer_configured() {
+    local env="${REPO_ROOT:-.}/docker/.env"
+    [[ -n "$(env_file_value "$env" OVERSEER_API_TOKEN)" ]] || return 1
+    if service_disabled openhands; then return 1; fi
+    [[ "$(env_file_value "$env" OVERSEER_SUPERVISOR)" != bedrock ]] && return 0
+    [[ -n "$(env_file_value "$env" BEDROCK_AWS_ACCESS_KEY_ID)" \
+        && -n "$(env_file_value "$env" BEDROCK_AWS_SECRET_ACCESS_KEY)" ]]
 }
 
 # boot_starts <compose file> <service>. Keep in step with the `up` calls in
@@ -50,9 +68,10 @@ boot_starts() {
     case "$1" in
         compose.agentic.yml)
             if [[ "$2" == dify-* ]]; then dify_at_boot
-            else [[ " n8n mcp-filesystem mcp-fetch mcp-browser " == *" $2 "* ]]; fi ;;
+            else [[ " n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay " == *" $2 "* ]]; fi ;;
         compose.training.yml) [[ "$2" == label-studio ]] ;;
         compose.voice.yml)    [[ "$2" == piper || "$2" == piper-openai ]] ;;
+        compose.codegen.yml)  [[ "$2" == openhands ]] || { [[ "$2" == openhands-overseer ]] && overseer_configured; } ;;
         compose.studio.yml)   return 1 ;;
         *)                    return 0 ;;
     esac

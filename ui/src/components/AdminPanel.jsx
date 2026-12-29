@@ -38,8 +38,8 @@ export function AdminPanel() {
     groups, groupsReason,
     apps, appsReason,
     policies, policiesReason,
-    logs, logsReason,
-    apiKeys, setApiKeys, keysReason,
+    logs, logsTotal, logsReason,
+    apiKeys, setApiKeys, keysReason, keysStale, reloadKeys,
     loading, reload, refreshing,
   } = useAdminData();
   const [error, setError] = useState(null);
@@ -52,7 +52,7 @@ export function AdminPanel() {
 
   // Called here, above the tabs: form input and a new key outlast a tab change.
   const userActions = useAdminUsers({ users, setUsers, deleting, setError, reloadAndTell });
-  const keyActions = useAdminKeys({ setApiKeys, deleting, setError, failed });
+  const keyActions = useAdminKeys({ setApiKeys, deleting, setError, failed, reloadKeys });
 
   if (loading) {
     return (
@@ -96,7 +96,7 @@ export function AdminPanel() {
             status={status} statusReason={statusReason}
             users={users} usersReason={usersReason}
             apps={apps} appsReason={appsReason}
-            logs={logs} logsReason={logsReason}
+            logs={logs} logsTotal={logsTotal} logsReason={logsReason}
             failed={failed}
           />
         )}
@@ -112,7 +112,7 @@ export function AdminPanel() {
         {tab === 'logs' && <LogsSection logs={logs} logsReason={logsReason} failed={failed} />}
         {tab === 'keys' && (
           <KeysSection
-            apiKeys={apiKeys} keysReason={keysReason}
+            apiKeys={apiKeys} keysReason={keysReason} keysStale={keysStale}
             failed={failed} deleting={deleting} actions={keyActions}
           />
         )}

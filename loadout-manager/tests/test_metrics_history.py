@@ -361,6 +361,17 @@ def test_thresholds_match_the_alert_rules(prom):
     assert not any("POWER" in e for e in rules.values())
 
 
+def test_storage_chart_and_alert_count_the_same_space(prom):
+    import yaml
+    rule = next(r["expr"]
+                for g in yaml.safe_load((REPO / "configs/prometheus/alerts.yml").read_text())["groups"]
+                for r in g["rules"] if r.get("alert") == "FilesystemCritical")
+    counted = lambda expr: set(re.findall(r"node_filesystem_\w+_bytes", expr))
+    # avail, not free: otherwise the chart passes its line without an alert
+    assert counted(rule) == counted(prom.module.SYSTEM_METRICS["storage"]["query"]) == {
+        "node_filesystem_avail_bytes", "node_filesystem_size_bytes"}
+
+
 def test_every_range_keeps_series_within_a_few_hundred_points(prom):
     for name, (span, step) in prom.module.RANGES.items():
         assert span // step + 1 <= 300, name
@@ -397,9 +408,9 @@ def test_system_metrics_carry_per_core_load(lm, monkeypatch):
 
 
 def test_system_metrics_sample_cpu_without_blocking(lm, monkeypatch):
-    # interval=None is what keeps the async handler off a 200 ms sleep; the
-    # counters were primed at import, so the first request still gets a real
-    # value.
+    # interval=None is what keeps the async handler off a blocking sleep; the
+    # first request starts its own sample and awaits it, so it still gets a
+    # real value (test_cpu_load_shared.py).
     from api import metrics
     intervals = []
 
@@ -409,6 +420,6 @@ def test_system_metrics_sample_cpu_without_blocking(lm, monkeypatch):
 
     monkeypatch.setattr(metrics.psutil, "cpu_percent", fake_cpu_percent)
     body = lm.client.get("/api/metrics/system").json()
-    assert intervals == [None]                     # sampled once, never with a blocking interval
+    assert intervals == [None, None]               # start and end of one sample, neither blocking
     assert body["cpu_cores"] == [10.0, 30.0, 50.0, 90.0]
     assert body["cpu_load_pct"] == 45.0

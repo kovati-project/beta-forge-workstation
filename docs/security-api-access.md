@@ -43,7 +43,13 @@ Everything is protected except:
 
 `/api/activity` is open because the dashboard polls it without credentials, so
 its events carry no alert text (name and severity only; the rest is in
-`/api/alerts/history`) and no assistant backend URL (#409).
+`/api/alerts/history`) and no assistant backend URL (#409). A line for a
+deleted storage item, vector collection or backup uses fixed wording without the
+item's name ("deleted a file under datasets", "deleted a collection", "deleted a
+backup"); a service restart names the service, and a missed scheduled switch
+names the loadout and its time. These delete and restart lines
+carry no error text, command output or host path; those are in the
+loadout-manager log.
 
 So `/api/storage/*` (including `preview`), `/api/services/*/logs`, `/api/network`,
 `/api/stack/images`, `/api/operations/*`, `/api/traces`, `/api/metrics/*/history`
@@ -290,6 +296,12 @@ taken from the environment or, when it is not exported, from `docker/.env`. The
 key is passed to curl on stdin, never on its command line, so `ps` does not show
 it. Without a key they get 401 once enforcement is on (#394).
 
+In appliance mode `GET /status` needs a key too. `start-all.sh`, `deploy-ui.sh`
+and `deploy-phase06.sh` send the same one to see a running loadout switch, or
+other work of the manager that a restart would cut off, before they restart
+loadout-manager. Without a key the manager accepts, they warn that they cannot
+see either and restart it.
+
 Direct `http://<host>:8800` in a browser: reads on the allowlist and the UI
 files load, but every other page gets 401, because browsers cannot send a key.
 Use `https://ai.local/loadout/`.
@@ -327,9 +339,10 @@ what they say and fails closed:
   endpoint on `:8801` (it cannot tell whether a key is set). If it was read,
   `:8801` keeps asking for the keys as last read.
 * Security Policies (`GET /api/admin/security-policies`) is refused with the same
-  503, so the Admin page shows that message in place of the values. Its
-  `require_auth_source` is `unreadable`, never a setting's name, whenever sign-in
-  is enforced while the file cannot be read.
+  503, so the Admin page shows that message in place of the values and no
+  `require_auth_source` is returned. (The API's value for this state,
+  `unreadable`, can appear in a response only if the file stops being readable
+  while that request is already being handled.)
 * "Sign-in was off" is what was last *read*. If you turn sign-in on with an edit
   that also makes the file unreadable, it is not on: check for the 401 below.
 * A missing file does not happen to a running container: compose will not start
@@ -428,7 +441,8 @@ bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'
 same file, apply at the next request. loadout-manager mounts the file itself,
 so a tool that saves by writing a new file and renaming it over the old one
 (`sed -i`, `mv`, some editors) leaves the container with the old one. Run
-`docker restart loadout-manager` (not during a loadout switch) if it still
+`docker restart loadout-manager` (not during a loadout switch, nor while
+`GET /status` names work under `busy`) if it still
 answers 503, and also if it was started while the file was unreadable: the CORS
 origins are built at start.
 
@@ -669,6 +683,58 @@ when the schedule file cannot be written. Nothing is changed: a new entry is not
 added, and a deleted one stays scheduled. A scheduled switch that cannot be
 started because of an error is listed by `GET /schedule` with `last_status`
 `failed`.
+
+### A missed scheduled switch is reported, not run late
+
+The scheduler starts an entry only in its own minute. When loadout-manager was
+down then (restart, reboot, deploy) or the scheduler did not get to it (the
+machine slept), the run does not happen, and the next one is at its next
+scheduled time. It is reported once (twice if the manager dies while saving the
+report), in the log and the Activity feed, and
+`GET /schedule` adds two fields to the entry:
+
+| Field | Holds |
+|---|---|
+| `last_missed` | the latest scheduled time that was missed (Unix time) |
+| `missed_count` | how many of the entry's runs that one gap covered |
+
+Both are absent until a run has been missed, and stay after later runs: compare
+`last_missed` with `last_run`. `last_status` and `last_error` still describe the
+last run that was started or refused; a missed run changes neither, is not
+counted in `loadout_scheduled_switches_total` and raises no alert.
+
+Nothing is reported for an entry added, changed or enabled since the scheduler
+last looked, for a disabled or deleted one, on the first start, for a time that
+daylight saving skips, for a gap of more than a year, or, after a clock that ran
+ahead was set back, until it reaches the time it had shown. The last look is kept
+in `schedule-checked.json` next to the schedule file; without a usable one,
+nothing before the start is reported. Restoring an older copy of both files from
+a backup can report runs as missed that did happen.
+
+### A scheduled switch is not started twice
+
+When a scheduled time comes due, the entry keeps it as `last_due` (for example
+`2026-01-05 03:00`, in the schedule's time zone, shown by `GET /schedule`). It is
+saved with the run's first result, so before a switch is started. A restart of
+loadout-manager within that minute therefore does not run the entry again, whether
+the switch succeeded, was refused or did not finish, and a loadout activated by
+hand in between stays. The same holds for the hour that daylight saving repeats.
+The entry runs at its next scheduled time.
+
+A run that a restart stopped, before the switch began or during it, is not run
+again either. It gets `last_status` `failed` with `last_error` `interrupted: …`,
+is reported in the log and the Activity feed, and counts as a failed scheduled
+switch ([ScheduledSwitchFailed](runbooks/alerts.md#scheduledswitchfailed)). It is
+not reported as missed.
+
+- If the schedule file cannot be written (a full disk, for example), scheduled
+  switches still run, but a restart within the same minute can start one again.
+- A stop before `last_due` was saved means nothing was started: the entry runs if
+  loadout-manager is back within the minute, and is otherwise reported as missed.
+- Each entry keeps only its latest time. One edited by hand in the file keeps
+  it; one deleted and added again starts without it. After the clock is set back
+  by a day or more, the earlier days run again.
+- For an entry saved before `last_due` existed, `last_run` is used instead.
 
 ### Alert routing: one shape, secrets masked
 

@@ -150,7 +150,7 @@ run_script() {
         STUB_UID="${STUB_UID:-1000}" STUB_UFW_STATUS="${STUB_UFW_STATUS:-}" \
         STUB_SUDO_FAIL="${STUB_SUDO_FAIL:-}" STUB_IPT_OUT="${STUB_IPT_OUT:-}" \
         UFW_ETC_DIR="${T_ETC:-$WORK/etc-ufw}" SSHD_CONFIG="$WORK/no-sshd-config" \
-        UFW_COMPOSE_DIR="${T_COMPOSE:-$FX}" UFW_CADDYFILE="$WORK/Caddyfile" \
+        UFW_COMPOSE_DIR="${T_COMPOSE:-$FX}" UFW_CADDYFILE="${T_CADDY:-$WORK/Caddyfile}" \
         bash -c 'd=$UFW_PROC_DIR/$$; mkdir -p "$d"; echo bash > "$d/comm"; : > "$d/environ"
                  printf "Name:\tbash\nPPid:\t9000000\n" > "$d/status"
                  bash "$0" "$@"; exit $?' "$SCRIPT" "$@" > "$out" 2>&1
@@ -202,8 +202,8 @@ check "apply sets default allow outgoing" has "$STUB_UFW_LOG" "default allow out
 check "apply enables ufw" has "$STUB_UFW_LOG" "--force enable"
 check "apply never opens a rule to anywhere" hasnt "$STUB_UFW_LOG" "allow from any"
 check "apply does not open the internal-only Postgres port" hasnt "$STUB_UFW_LOG" "port 5432"
-for p in 3003 7860 8188 8501 8889 9090 5000 8190 6333 6334 9091 5001 3010 8000 8001 8002 8003 8004 8005 8014 8015 9099; do
-  check "apply does not open loopback-only port $p (#257, #304, #329, #369, #213)" hasnt "$STUB_UFW_LOG" "port $p proto"
+for p in 3003 7860 8188 8501 8889 9090 5000 8190 6333 6334 9091 5001 3010 8000 8001 8002 8003 8004 8005 8014 8015 9099 3004; do
+  check "apply does not open loopback-only port $p (#257, #304, #329, #369, #213, #291)" hasnt "$STUB_UFW_LOG" "port $p proto"
 done
 # lockout protection: SSH allow is issued before default policy and enable
 ssh_line=$(grep -n "port 22 proto tcp" "$STUB_UFW_LOG" | head -1 | cut -d: -f1)
@@ -269,6 +269,62 @@ check "check as root does not use sudo" test ! -s "$STUB_SUDO_LOG"
 
 STUB_UID=0 STUB_UFW_STATUS="$GOOD" run_script "$WORK/check-nocidr.out" --check; rc=$?
 check "check without a CIDR still runs and notes rules are unverified" has "$WORK/check-nocidr.out" "per-port allow rules not verified"
+
+# Caddy may use another name of a service than its compose key.
+NAMES="$WORK/docker-names"; mkdir -p "$NAMES"
+cat > "$NAMES/compose.names.yml" <<'EOF'
+services:
+  loadout-manager:
+    ports:
+      - "8800:8800"
+    networks:
+      ai-loadout:
+        # comment between the key and its list
+        aliases:
+          # and here
+          - other-name
+          - "loadout-manager-caddy"   # trailing comment
+      ai-workstation:
+  open-webui:
+    container_name: webui-1
+    ports:
+      - "3000:8080"
+  grafana:
+    ports:
+      - "9000:3000"
+    networks:
+      n:
+        aliases: [graphs, dash.board]
+  minio:
+    ports:
+      - "443:9001"
+    command:
+      - prometheus-alias
+networks:
+  n:
+    name: n
+EOF
+cat > "$WORK/Caddyfile-names" <<'EOF'
+	reverse_proxy loadout-manager-caddy:8800
+	reverse_proxy webui-1:8080 {
+	reverse_proxy dash.board:3000
+	reverse_proxy prometheus-alias:9001
+EOF
+T_COMPOSE="$NAMES" T_CADDY="$WORK/Caddyfile-names" STUB_UID=0 STUB_UFW_STATUS="$GOOD" \
+    run_script "$WORK/check-names.out" --check --allow-from "$CIDR"
+check "check finds a port Caddy fronts by a network alias" has "$WORK/check-names.out" "Caddy fronts loadout-manager-caddy:8800"
+check "...by container_name" has "$WORK/check-names.out" "Caddy fronts webui-1:8080"
+check "...by an alias in [a, b] form" has "$WORK/check-names.out" "Caddy fronts dash.board:3000"
+check "...and takes no other list for aliases" hasnt "$WORK/check-names.out" "EXPOSED  443/tcp"
+sed 's/dash\.board/dashXboard/; s/:8800/:8801/' "$WORK/Caddyfile-names" > "$WORK/Caddyfile-other"
+T_COMPOSE="$NAMES" T_CADDY="$WORK/Caddyfile-other" STUB_UID=0 STUB_UFW_STATUS="$GOOD" \
+    run_script "$WORK/check-other.out" --check --allow-from "$CIDR"
+check "check wants the whole name" hasnt "$WORK/check-other.out" "EXPOSED  9000/tcp"
+check "check wants the same port" hasnt "$WORK/check-other.out" "EXPOSED  8800/tcp"
+# the repo's own files: the Loadout Manager is behind Caddy and published
+T_COMPOSE="$HERE/../../docker" T_CADDY="$HERE/../../configs/caddy/Caddyfile.security" STUB_UID=0 STUB_UFW_STATUS="$GOOD" \
+    run_script "$WORK/check-repo.out" --check --allow-from "$CIDR"
+check "check reports 8800 in this repo as fronted by Caddy" has "$WORK/check-repo.out" "EXPOSED  8800/tcp"
 
 run_script "$WORK/check-apply.out" --check --apply; rc=$?
 check "--check combined with --apply is a usage error" test $rc -eq 2
@@ -384,6 +440,7 @@ done
 check "real compose: every published port parses (no UNPARSED)" hasnt "$WORK/real.out" "UNPARSED"
 check "real compose: dify-api 5001 is loopback only (#329)" grep -Eq "ok +5001/tcp +dify-api .*loopback only" "$WORK/real.out"
 check "real compose: dify-web 3010 is loopback only (#369)" grep -Eq "ok +3010/tcp +dify-web .*loopback only" "$WORK/real.out"
+check "real compose: openhands-overseer 3004 is loopback only (#291)" grep -Eq "ok +3004/tcp +openhands-overseer .*loopback only" "$WORK/real.out"
 check "real compose: n8n 5678 is loopback only (#474)" grep -Eq "ok +5678/tcp +n8n .*loopback only" "$WORK/real.out"
 check "real compose: langfuse 3002 is loopback only (#474)" grep -Eq "ok +3002/tcp +langfuse .*loopback only" "$WORK/real.out"
 

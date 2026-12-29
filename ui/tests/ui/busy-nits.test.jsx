@@ -112,13 +112,13 @@ describe('a switch, stop, rotation or save refused as busy', () => {
 
   it('is amber for a secret rotation', async () => {
     const { container, api } = await renderPage('/settings', {
-      overrides: { 'POST /api/secrets/POSTGRES_PASSWORD/rotate': refuse(ROTATING) },
+      overrides: { 'POST /api/secrets/LANGFUSE_DB_PASSWORD/rotate': refuse(ROTATING) },
     });
     const rotate = within(container).getAllByRole('button', { name: 'Rotate' }).find((b) => !b.disabled);
     await click(api, rotate);
     await confirmIfAsked(api);
     const section = container.querySelector('.secrets-section');
-    expect(section.querySelector('.warning-banner[role="status"]').textContent).toBe(`Busy: ${ROTATING}`);
+    expect(section.querySelector('[role="status"] .warning-banner').textContent).toBe(`Busy: ${ROTATING}`);
     expect(section.querySelector('.error-banner')).toBeNull();
   });
 
@@ -147,8 +147,51 @@ describe('a switch, stop, rotation or save refused as busy', () => {
     expect(section().querySelector('.error-banner')).toBeNull();
   });
 
-  it('is amber for an Update Images that a switch keeps out', async () => {
-    const line = 'ERROR: a profile switch is in progress; try again when it finishes';
+  it('is amber for a config save that a secret rotation keeps out', async () => {
+    const message = 'A secret rotation is in progress; retry when it finishes';
+    const { container, api } = await renderPage('/settings', {
+      overrides: { 'PATCH /api/config/HF_TOKEN': refuse(message) },
+    });
+    const section = () => container.querySelector('.config-section');
+    await click(api, within(section()).getAllByRole('button', { name: /edit|set/i })[0]);
+    fireEvent.change(section().querySelector('input'), { target: { value: 'fake-value' } });
+    await click(api, within(section()).getByRole('button', { name: /save/i }));
+    await confirmIfAsked(api);
+    expect(section().querySelector('.warning-banner[role="status"]').textContent).toBe(`Busy: ${message}`);
+    expect(section().querySelector('.error-banner')).toBeNull();
+  });
+
+  it('is amber for a rollback that a secret rotation keeps out', async () => {
+    const message = 'A secret rotation is in progress; retry when it finishes';
+    const { container, api } = await renderPage('/settings', {
+      overrides: { 'POST /api/stack/rollback/prometheus': refuse(message) },
+    });
+    await click(api, within(container).getByRole('button', { name: 'Roll back prometheus' }));
+    await answer(api, 'Roll back');
+    const section = container.querySelector('.stack-section');
+    expect(section.querySelector('.warning-banner').textContent).toContain('Busy: ');
+    expect(section.querySelector('.warning-banner').textContent).toContain(message);
+    expect(section.querySelector('.error-banner')).toBeNull();
+  });
+
+  it('is amber for an Operations restart that a secret rotation keeps out', async () => {
+    const message = 'A secret rotation is in progress; retry when it finishes';
+    const { container, api } = await renderPage('/operations', {
+      overrides: { 'POST /api/operations/restart-service': refuse(message) },
+    });
+    await click(api, within(container).getByRole('tab', { name: /^Services/ }));
+    await click(api, [...container.querySelectorAll('.btn-restart')].find((b) => !b.disabled));
+    await answer(api, 'Restart');
+    const banner = container.querySelector('.notice-banner.warn').textContent;
+    expect(banner).toContain('Busy: ');
+    expect(banner).toContain(message);
+    expect(container.querySelector('.notice-banner.fail, .error-banner')).toBeNull();
+  });
+
+  it.each([
+    ['a switch', 'ERROR: a profile switch is in progress; try again when it finishes'],
+    ['a secret rotation', 'ERROR: A secret rotation is in progress; try again when it finishes'],
+  ])('is amber for an Update Images that %s keeps out', async (_, line) => {
     const mock = createMockApi();
     const api = {
       get calls() { return mock.calls; },

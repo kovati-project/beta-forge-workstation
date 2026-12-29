@@ -27,6 +27,8 @@ IMPORT_TIME = {
                                  ["8h", "-1", "0", "inf", "nan", "1e300"]),
     "KOVATI_SETUP_PULL_TIMEOUT": ("setup.PULL_TIMEOUT_S", 3600, "90", 90,
                                   ["1h", "1.5", "-1", "0", "9" * 400]),
+    "KOVATI_UPDATE_PULL_IDLE_TIMEOUT": ("stack.PULL_IDLE_TIMEOUT_S", 3600, "90", 90,
+                                        ["1h", "1.5", "-1", "0", "9" * 400]),
     "LOADOUT_GPU_COUNT": ("custom_loadouts.GPU_COUNT", 4, "2", 2,
                           ["two", "-1", "0", "inf", "nan", "1000000000"]),
     "LOADOUT_GPU_VRAM_GB": ("custom_loadouts.CARD_VRAM_GB", 24, "16", 16,
@@ -36,7 +38,7 @@ IMPORT_TIME = {
 READ = """
 import json, sys
 sys.path.insert(0, sys.argv[1])
-from api import alerts, custom_loadouts, setup, voice
+from api import alerts, custom_loadouts, setup, stack, voice
 print(json.dumps([{}]))
 """.format(", ".join(expr for expr, *_ in IMPORT_TIME.values()))
 
@@ -113,6 +115,14 @@ def test_the_warning_does_not_repeat_the_value(main_module, monkeypatch, caplog)
     with caplog.at_level(logging.WARNING):
         assert env_number("SOME_SETTING", 7, minimum=1, maximum=9) == 7
     assert "SOME_SETTING" in caplog.text and "pasted-by-mistake" not in caplog.text
+
+
+def test_the_switch_timeouts_survive_a_bad_value(main_module, monkeypatch):
+    """LOADOUT_UP_TIMEOUT and its neighbours, read when the manager starts."""
+    from api import switch_steps
+    for text, seconds in (("900", 900), ("0", 1), ("-5", 1), ("5m", 300), ("", 300)):
+        monkeypatch.setenv("LOADOUT_UP_TIMEOUT", text)
+        assert switch_steps._env_seconds("LOADOUT_UP_TIMEOUT", 300) == seconds, text
 
 
 # ── compose ──────────────────────────────────────────────────────────────────

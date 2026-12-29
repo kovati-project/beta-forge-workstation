@@ -15,6 +15,34 @@
 #   sudo systemctl enable --now ai-workstation-healthcheck.timer
 # The timer and service are installed by scripts/setup-systemd-service.sh.
 
+# No -e: a failed check is counted and the others still run.
+set -u
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/healthcheck.sh [-h|--help]
+
+Checks the services, the Postgres app role passwords and the backups, and prints
+the deployed version and the GPU status. Changes nothing. Which GPU services are
+required follows the active loadout (:8800/status).
+
+Environment:
+  LOADOUT_API_KEY    key for /status, when the Loadout Manager requires one
+  DISABLED_SERVICES  optional services that are not required while they do not
+                     run (default: the value in docker/.env)
+  WORKSTATION_HOST   address in the printed Authentik link (default: the value
+                     in docker/.env, else a built-in one)
+
+DIFY_AT_BOOT=true in docker/.env makes Dify required.
+
+Exit status: 0 no failure (warnings do not fail), 1 at least one failure, 2 a
+bad argument.
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -33,7 +61,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_H
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/db-roles.sh"  # DB role passwords (#475)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/first-owner.sh"  # unclaimed apps, open API (#579)
-source "$(dirname "${BASH_SOURCE[0]}")/lib/boot-services.sh"  # DIFY_AT_BOOT
+source "$(dirname "${BASH_SOURCE[0]}")/lib/boot-services.sh"  # DIFY_AT_BOOT, overseer_configured
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 STAMP_FILE="$SCRIPT_DIR/.deployed-commit"
 
@@ -84,6 +112,25 @@ container_running() {
     [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = "true" ]
 }
 
+# check_container NAME CONTAINER: required, for a container without a port to ask.
+# State.Running is also true while Docker waits to restart a container that crashed,
+# so this goes by State.Status and names the crash loop. A container that stays up for
+# a while between crashes is mostly "running" and can still pass.
+check_container() {
+    local status
+    status=$(docker inspect -f '{{.State.Status}}' "$2" 2>/dev/null)
+    case "$status" in
+        running)
+            echo -e "  ${GREEN}✓${NC} $1"
+            HEALTHY=$(( HEALTHY + 1 ))
+            return 0 ;;
+        restarting) echo -e "  ${RED}✗${NC} $1 (keeps restarting, see: docker logs --tail 50 $2)" ;;
+        *) echo -e "  ${RED}✗${NC} $1" ;;
+    esac
+    UNHEALTHY=$(( UNHEALTHY + 1 ))
+    return 1
+}
+
 # check_optional NAME CONTAINER URL [ALLOWED_CODES] [METHOD]
 # Optional service: skipped only when its container is not running. If the
 # container IS running, an unhealthy answer is a failure. (The old pattern
@@ -118,7 +165,7 @@ check_wanted() {
     if service_disabled "$2" && ! container_running "$2"; then
         echo -e "  ${YELLOW}◇${NC} $1 (disabled)"
     else
-        check_command "$1" "container_running $2"
+        check_container "$1" "$2"
     fi
 }
 
@@ -183,6 +230,52 @@ in_running_services() {
     local s
     for s in $RUNNING_SERVICES; do [ "$s" = "$1" ] && return 0; done
     return 1
+}
+
+# OpenHands overseer (compose.codegen.yml, opt-in; #291). It is meant to run
+# when docker/.env has OVERSEER_API_TOKEN (deploy-phase11.sh starts it then):
+#   running      -> GET :3004/health must answer 200 (no token needed), and
+#                   Docker's healthcheck must not say unhealthy; a body with
+#                   "openhands": false is a warning (the overseer is up, but
+#                   cannot reach OpenHands, so no task can start)
+#   not running  -> a failure when the token is set, otherwise skipped; also
+#                   skipped when OpenHands, which it needs, is in DISABLED_SERVICES
+# The token itself is only tested for presence, never printed.
+check_overseer() {
+    local name="OpenHands overseer (:3004)" body health
+    if ! container_running openhands-overseer; then
+        if service_disabled openhands; then   # deploy-phase11.sh does not start it then
+            echo -e "  ${YELLOW}◇${NC} $name (needs openhands, which is disabled)"
+        elif [ -n "$(env_file_value "$REPO_DIR/docker/.env" OVERSEER_API_TOKEN 2>/dev/null)" ] \
+                && ! REPO_ROOT="$REPO_DIR" overseer_configured; then   # nor then
+            echo -e "  ${YELLOW}⚠${NC} $name (not started: OVERSEER_SUPERVISOR=bedrock needs both BEDROCK_AWS_* keys in docker/.env)"
+            WARNINGS=$(( WARNINGS + 1 ))
+        elif [ -n "$(env_file_value "$REPO_DIR/docker/.env" OVERSEER_API_TOKEN 2>/dev/null)" ]; then
+            echo -e "  ${RED}✗${NC} $name (not running, but OVERSEER_API_TOKEN is set in docker/.env; start it: bash scripts/deploy-phase11.sh)"
+            UNHEALTHY=$(( UNHEALTHY + 1 ))
+        else
+            echo -e "  ${YELLOW}◇${NC} $name (not running; opt-in)"
+        fi
+        return 0
+    fi
+    health=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' openhands-overseer 2>/dev/null)
+    if ! body=$(curl -sf --max-time 5 http://localhost:3004/health 2>/dev/null); then
+        echo -e "  ${RED}✗${NC} $name (/health does not answer)"
+        UNHEALTHY=$(( UNHEALTHY + 1 ))
+    elif [ "$health" = unhealthy ]; then
+        echo -e "  ${RED}✗${NC} $name (Docker healthcheck: unhealthy; docker logs openhands-overseer)"
+        UNHEALTHY=$(( UNHEALTHY + 1 ))
+    else
+        echo -e "  ${GREEN}✓${NC} $name"
+        HEALTHY=$(( HEALTHY + 1 ))
+        if grep -Eq '"openhands": ?false' <<<"$body"; then
+            echo -e "  ${YELLOW}⚠${NC} The overseer cannot reach OpenHands: no task can start until it can"
+            WARNINGS=$(( WARNINGS + 1 ))
+        elif grep -Eq '"problems": ?\["' <<<"$body"; then
+            echo -e "  ${YELLOW}⚠${NC} The overseer cannot start new tasks: it is still cleaning up after an earlier one (docker logs openhands-overseer)"
+            WARNINGS=$(( WARNINGS + 1 ))
+        fi
+    fi
 }
 
 check_command() {
@@ -398,20 +491,23 @@ check_db_role_passwords
 echo ""
 echo -e "${BLUE}Monitoring Services:${NC}"
 check_service "Prometheus" "http://localhost:9091/-/healthy" "200"
+check_service "Alertmanager" "http://localhost:9093/-/healthy" "200"
 check_service "Grafana" "http://localhost:3001/api/health" "200"
 check_service "Node Exporter" "http://localhost:9100/metrics" "200"
 # cAdvisor redirects / to /containers/ (307), so 307 is healthy; 200 kept in case that changes
 check_service "cAdvisor" "http://localhost:8989/" "200|307"
-check_command "DCGM Exporter" "container_running dcgm-exporter"
+check_container "DCGM Exporter" dcgm-exporter
 
 # 4. Authentication & Gateway
 echo ""
 echo -e "${BLUE}Authentication & Gateway:${NC}"
 # Unauthenticated IdP redirects / to its login/flow page (302), which is correct behaviour
 check_service "Authentik" "http://localhost:9080" "200|302"
+# No published port. Its background tasks (e-mail, blueprints, outposts) run here.
+check_container "Authentik worker" authentik-worker
 # A running container is not a serving database: ask Postgres itself.
 check_command "Authentik PostgreSQL (pg_isready)" "docker exec authentik-postgres pg_isready"
-check_command "Authentik Redis" "docker inspect -f '{{.State.Running}}' authentik-redis 2>/dev/null | grep -q true"
+check_container "Authentik Redis" authentik-redis
 # Caddy (HTTPS gateway, phase 13; optional): /.health answers without auth. -k: the
 # certificate comes from Caddy's internal CA, which this host need not trust (#291).
 if container_running caddy; then
@@ -511,6 +607,13 @@ fi
 if in_running_services comfyui; then
     check_service "ComfyUI" "http://localhost:8188/system_stats" "200"
 fi
+# rembg: required when the active loadout lists it (image-studio). Otherwise
+# optional: deploy-phase04.sh starts it too, and a loadout switch stops it.
+if in_running_services rembg; then
+    check_service "rembg" "http://localhost:8190/api" "200"
+else
+    check_optional "rembg" rembg "http://localhost:8190/api" "200"
+fi
 check_service "Open WebUI" "http://localhost:3000" "200"
 check_service "SearXNG" "http://localhost:8080" "200"
 
@@ -536,6 +639,7 @@ echo ""
 echo -e "${BLUE}Agentic Services:${NC}"
 check_service "n8n" "http://localhost:5678" "200"
 check_optional "OpenHands" openhands "http://localhost:3003" "200"
+check_overseer
 DIFY_WANTED=0
 dify_at_boot "$REPO_DIR/docker/.env" && DIFY_WANTED=1
 dify_problem=$(dify_at_boot_problem "$REPO_DIR/docker/.env")
@@ -548,11 +652,13 @@ check_dify "Dify API" dify-api "http://localhost:5001/health" "200"
 check_dify "Dify console API (/console/api/setup)" dify-api "http://localhost:5001/console/api/setup" "200"
 check_dify "Dify Web" dify-web "http://localhost:3010" "200|307"
 if [ "$DIFY_WANTED" -eq 1 ] || container_running dify-api; then
-    check_command "Dify worker" "container_running dify-worker"
-    check_command "Dify beat" "container_running dify-beat"
-    check_command "Dify plugin daemon" "container_running dify-plugin-daemon"
+    check_container "Dify worker" dify-worker
+    check_container "Dify beat" dify-beat
+    check_container "Dify plugin daemon" dify-plugin-daemon
     # Dify's outbound requests and code nodes go through it (#305)
-    check_command "Dify SSRF proxy" "container_running dify-ssrf-proxy"
+    check_container "Dify SSRF proxy" dify-ssrf-proxy
+    check_container "Dify Redis" dify-redis
+    check_container "Dify code sandbox" dify-sandbox
 fi
 # Dify has its own Postgres (not the storage one); checked when it is deployed
 if [ "$DIFY_WANTED" -eq 1 ] || container_running dify-db; then
@@ -562,6 +668,12 @@ else
 fi
 check_wanted "MCP Filesystem Server" mcp-filesystem
 check_wanted "MCP Fetch Server" mcp-fetch
+check_wanted "MCP Browser Server" mcp-browser
+# The only way in and out of mcp-fetch and mcp-browser (#68).
+if container_running mcp-fetch || container_running mcp-browser; then
+    check_container "MCP relay (in front of fetch and browser)" mcp-relay
+    check_container "MCP egress proxy" mcp-egress
+fi
 
 # 9. Voice services
 echo ""
@@ -585,10 +697,10 @@ echo ""
 echo -e "${BLUE}GPU Status:${NC}"
 if command -v nvidia-smi &>/dev/null; then
     echo "  GPU Summary:"
-    nvidia-smi --query-gpu=index,name,temperature.gpu,utilization.gpu,memory.used,memory.free \
+    nvidia-smi --query-gpu=index,name,temperature.gpu,utilization.gpu,memory.used,memory.total \
         --format=csv,noheader,nounits 2>/dev/null | \
         while read -r line; do
-            echo "    $line" | awk -F', ' '{printf "    GPU%s: %.2f°C | %s%% util | %s/%sM\n", $1,$3,$4,$5,$6}'
+            echo "$line" | awk -F', ' '{printf "    GPU%s: %.2f°C | %s%% util | %s/%sM\n", $1,$3,$4,$5,$6}'
         done || echo -e "    ${YELLOW}(nvidia-smi not available)${NC}"
     
     # Persistence mode keeps the driver loaded between CUDA processes. The packaged
@@ -628,21 +740,34 @@ fi
 echo ""
 echo -e "${BLUE}Storage & Resources:${NC}"
 if df /data &>/dev/null; then
-    df_output=$(df -h /data | awk 'NR==2 {printf "  Data volume: %s used of %s (%s)\n", $3, $2, $5}')
-    echo "$df_output"
-    
-    # Check if usage is high
-    usage_pct=$(df /data | awk 'NR==2 {print $5}' | sed 's/%//')
-    if [ "$usage_pct" -gt 85 ]; then
-        echo -e "  ${YELLOW}⚠ Storage >85% full${NC}"
-        WARNINGS=$(( WARNINGS + 1 ))
+    # Counted as on the dashboard and by the FilesystemCritical alert: used is all
+    # that is not available, root's reserved blocks included (df's Use% leaves
+    # them out, and reads lower).
+    read -r disk_used disk_total disk_pct disk_high < <(df -Pk /data | awk '
+        function human(k,    i) {
+            for (i = 1; k >= 1024 && i < 5; i++) k /= 1024
+            return sprintf(k < 10 ? "%.1f%s" : "%.0f%s", k, substr("KMGTP", i, 1))
+        }
+        NR == 2 && $2 > 0 {
+            used = $2 - $4
+            print human(used), human($2), sprintf("%.1f", 100 * used / $2), (100 * used > 85 * $2)
+        }')
+    if [ -n "$disk_pct" ]; then
+        echo "  Data volume: $disk_used used of $disk_total ($disk_pct%)"
+
+        # Check if usage is high
+        if [ "$disk_high" -eq 1 ]; then
+            echo -e "  ${YELLOW}⚠ Storage >85% full${NC}"
+            WARNINGS=$(( WARNINGS + 1 ))
+        fi
     fi
 fi
 
 # System RAM
 if command -v free &>/dev/null; then
-    ram_output=$(free -h | awk 'NR==2 {printf "  System RAM: %s used of %s (%.0f%%)\n", $3, $2, ($3/$2)*100}')
-    echo "$ram_output"
+    # The share from bytes: `free -h` may give the two in different units.
+    ram_pct=$(free -b | awk 'NR==2 && $2 > 0 {printf "%.0f", 100 * $3 / $2}')
+    free -h | awk -v pct="$ram_pct" 'NR==2 {printf "  System RAM: %s used of %s (%s%%)\n", $3, $2, pct}'
 fi
 
 # 14. Backups
@@ -673,7 +798,7 @@ if [ "$ENV_WRITE_PENDING" -eq 1 ]; then
 fi
 
 echo ""
-echo -e "Check Grafana dashboards at ${BLUE}http://${WORKSTATION_HOST}:3001${NC}"
+echo -e "Check Grafana dashboards at ${BLUE}https://ai.local/grafana/${NC}"
 echo -e "View Authentik admin at ${BLUE}http://${WORKSTATION_HOST}:9080/if/admin/${NC}"
 
 # Exit with appropriate code

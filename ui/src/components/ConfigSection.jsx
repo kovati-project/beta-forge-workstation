@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { flushSync } from 'react-dom';
 import { getConfig, updateConfig } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
 import { BusyButton } from './BusyButton';
@@ -12,7 +13,7 @@ import './ConfigSection.css';
 
 // Batch jobs (BATCH_SERVICES in loadout-manager/config.py): a stopped one is not
 // recreated, so that its log is kept.
-const TRAINING_JOBS = ['axolotl', 'unsloth'];
+const TRAINING_JOBS = ['axolotl'];
 const trainingJobs = (affects) => affects.filter((s) => TRAINING_JOBS.includes(s)).join(', ');
 
 export function ConfigSection({ isAppliance }) {
@@ -24,7 +25,7 @@ export function ConfigSection({ isAppliance }) {
   const [draft, setDraft] = useState('');
   const [showValue, setShowValue] = useState(false);
   const [saving, setSaving] = useState(null);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(null);  // { text, mayBeSaved }
   const [busy, setBusy] = useState(null);  // a save refused because a switch runs
   const [saved, setSaved] = useState(null);
 
@@ -46,17 +47,32 @@ export function ConfigSection({ isAppliance }) {
     <RefreshButton row onClick={reloadAndTell} refreshing={refreshing} disabled={saving !== null} what="configuration" />
   );
 
+  // A refused save's message goes with its edit. One about a save that may have
+  // taken effect stays until the next save.
+  const dropRefusal = () => {
+    setError((e) => (e?.mayBeSaved ? e : null));
+    setBusy(null);
+  };
+
   function startEdit(entry) {
     setEditing(entry.key);
     setDraft(entry.sensitive ? '' : entry.current_value);
     setShowValue(false);
-    setError(null);
+    dropRefusal();
   }
 
-  function cancelEdit() {
-    setEditing(null);
-    setDraft('');
-    setShowValue(false);
+  // Closing the editor takes its field and Cancel off the page, and the keyboard
+  // focus with them: it goes to the row's Edit button. Focus moved out of the row
+  // while a save ran is left alone.
+  function closeEditor() {
+    dropRefusal();
+    const row = document.activeElement?.closest('.config-entry.editing');
+    flushSync(() => {
+      setEditing(null);
+      setDraft('');
+      setShowValue(false);
+    });
+    row?.querySelector('.edit-btn')?.focus();
   }
 
   // A sensitive value is never sent to the browser, so the draft starts empty:
@@ -85,9 +101,9 @@ export function ConfigSection({ isAppliance }) {
     try {
       await updateConfig(key, draft);
       setSaved(key);
-      setTimeout(() => setSaved(null), 2000);
-      setEditing(null);
-      setDraft('');
+      // Not the "Saved" of a row saved since.
+      setTimeout(() => setSaved((k) => (k === key ? null : k)), 2000);
+      closeEditor();
       // Refresh to update value_set indicator
       await reloadAndTell();
     } catch (err) {
@@ -96,8 +112,15 @@ export function ConfigSection({ isAppliance }) {
         setBusy(refused);
         notifyIfGone(`${key} was not saved. ${refused}`, { kind: 'warning' });
       } else {
-        setError(`Failed to save ${key}: ${err.message}`);
-        notifyIfGone(`Failed to save ${key}: ${err.message}`, { kind: 'error' });
+        // A 500, 502 or 504, or no answer at all, can come after docker/.env
+        // was written. The API's 502 for "saved but not applied" says so itself.
+        const mayBeSaved = !err.status || [500, 502, 504].includes(err.status);
+        const saidSaved = err.status === 502 && err.message.startsWith(`${key} was saved`);
+        const text = saidSaved ? err.message
+          : mayBeSaved ? `${key} may not have been saved: ${err.message}`
+            : `Failed to save ${key}: ${err.message}`;
+        setError({ text, mayBeSaved });
+        notifyIfGone(text, { kind: 'error' });
       }
     } finally {
       setSaving(null);
@@ -135,7 +158,7 @@ export function ConfigSection({ isAppliance }) {
   return (
     <div className="config-section">
       {refresh}
-      {error && <div role="alert" className="error-banner">{error}</div>}
+      {error && <div role="alert" className="error-banner">{error.text}</div>}
       <LiveStatus className="warning-banner">{busy}</LiveStatus>
 
       {Object.entries(grouped).map(([category, items]) => (
@@ -181,8 +204,13 @@ export function ConfigSection({ isAppliance }) {
                               placeholder={entry.sensitive ? 'Enter new value...' : 'Enter value...'}
                               autoFocus
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter') handleSave(entry);
-                                if (e.key === 'Escape' && !isSaving) cancelEdit();
+                                if (e.key === 'Enter') {
+                                  // Or the same key press reaches the Cancel button of the
+                                  // question handleSave asks, and answers it "no".
+                                  e.preventDefault();
+                                  handleSave(entry);
+                                }
+                                if (e.key === 'Escape' && !isSaving) closeEditor();
                               }}
                             />
                             {entry.sensitive && (
@@ -227,7 +255,7 @@ export function ConfigSection({ isAppliance }) {
                           </BusyButton>
                           <button
                             className="cancel-btn"
-                            onClick={cancelEdit}
+                            onClick={closeEditor}
                             disabled={isSaving}
                           >
                             Cancel

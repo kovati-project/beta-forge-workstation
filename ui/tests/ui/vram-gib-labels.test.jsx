@@ -158,6 +158,12 @@ describe('RAM, storage and container memory labels say GiB, TiB and MiB', () => 
     expect(text).not.toMatch(DECIMAL_MEMORY);
   });
 
+  it('on the Monitor Host tile, a dash for a data disk that could not be read', () => {
+    const { container } = render(<MemoryRouter><MonitorTiles gpu={null}
+      system={{ ...system, storage_used_pct: null }} containers={containers} alerts={null} /></MemoryRouter>);
+    expect(pageText(container)).toMatch(/disk —%/);
+  });
+
   it('in the container table', () => {
     const text = pageText(render(<ContainerHealthSection containers={containers} />).container);
     expect(text).toMatch(/8192 MiB/);

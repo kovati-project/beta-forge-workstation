@@ -237,6 +237,20 @@ def test_which_commands_the_gate_refuses(main_module, argv, starts):
     assert secrets.starts_containers(argv) is starts
 
 
+def test_every_command_that_only_reads_or_stops_stays_possible(main_module):
+    """The others named here start a container."""
+    from api import secrets
+    for sub in ("config", "down", "events", "images", "kill", "logs", "ls", "port", "ps",
+                "stop", "top", "version"):
+        assert not secrets.starts_containers(["docker", "compose", sub]), sub
+    for flag in ("--ansi", "--env-file", "--file", "--parallel", "--profile", "--progress",
+                 "--project-directory", "--project-name", "-f", "-p"):
+        # the flag's value is not the subcommand, whatever it looks like
+        assert not secrets.starts_containers(["docker", "compose", flag, "up", "ps"]), flag
+    for verb in ("create", "run", "unpause"):
+        assert secrets.starts_containers(["docker", verb, "c"]), verb
+
+
 # ── the paths ────────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -350,6 +364,9 @@ def test_a_write_that_fails_during_the_teardown_starts_nothing(host):
     assert main.state["active_profile"] is None
     assert "did not finish" in main.state["last_error"]
     assert "'inference-pair-a' was not restarted" in main.state["last_error"]
+    # why the `up` failed: the copy to deal with, not the name of an exception
+    assert f"docker/{COPY}" in main.state["last_error"]
+    assert "EnvPendingError" not in main.state["last_error"]
 
 
 def test_the_compose_runner_of_the_switch_refuses_on_its_own(pending):
@@ -584,6 +601,24 @@ def test_a_recreate_after_rotation_is_held_back(host, state, verb):
     assert _started(host) == [] and not [c for c in host.exec.calls if verb in c]
 
 
+def test_a_write_that_fails_during_rotate_all_stops_there_and_says_so(host, monkeypatch):
+    """The answer still names what was rotated, and why each of the rest was not."""
+    host.env_file.write_text(WHOLE)
+    from api import rotation_times
+    record = rotation_times.record_rotated
+
+    def then_fail(key):
+        host.fail_write()
+        return record(key)
+
+    monkeypatch.setattr(rotation_times, "record_rotated", then_fail)
+    r = host.client.post("/api/secrets/rotate-all")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert len(body["rotated"]) == 1
+    assert body["failed"] and all("did not finish" in f["detail"] for f in body["failed"])
+
+
 def test_a_settings_change_is_refused_and_not_saved(pending):
     r = pending.client.patch("/api/config/HUGGINGFACE_TOKEN", json={"value": "hf_fake_new"})
     _refused(r)
@@ -739,6 +774,8 @@ LAUNCHES = {
     ("api/secrets.py", "start_process", "asyncio.create_subprocess_exec"): (1, _GATE),
     ("api/switch_steps.py", "_run_in_group", "subprocess.Popen"):
         (1, "the runner of _run_blocking, which asks first (checked below)"),
+    ("api/container_watch.py", "start", "_thread.start"):
+        (1, "a thread in this process that reads Docker's oom events"),
     ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
     ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
         (1, "SDK restart: asks first"),
@@ -746,6 +783,8 @@ LAUNCHES = {
     ("api/setup.py", "_detect_nvlink_pairs", "subprocess.run"): (1, "nvidia-smi: reads"),
     ("main.py", "_running_containers", "subprocess.run"): (1, "docker ps: reads"),
     ("main.py", "", "uvicorn.run"): (1, "serves this API"),
+    ("main.py", "_start_container_watch", "container_watch.start"):
+        (1, "a polling task in this process; it only reads from Docker"),
     ("main.py", "_start_service_probe", "service_probe.start"): (1, "a polling task in this process"),
     ("main.py", "_start_whisper_watch", "whisper_watch.start"):
         (1, "a polling task in this process; its restart is listed above"),

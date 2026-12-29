@@ -83,17 +83,22 @@ def test_workstation_host_read_from_env_file(lm, web, access):
 
 
 def test_extra_allowed_origins(lm, web, monkeypatch):
-    monkeypatch.setenv("LOADOUT_ALLOWED_ORIGINS", "http://localhost:5173, https://ops.example/ , *")
-    for o in ("http://localhost:5173", "https://ops.example"):
-        assert web.post("/stop", headers={"Origin": o, **XRW}).status_code == 200
+    monkeypatch.setenv("LOADOUT_ALLOWED_ORIGINS",
+                       "http://localhost:5173, https://ops.example/ , *, HTTP://Dev.Example:8443")
+    for o in ("http://localhost:5173", "https://ops.example", "http://dev.example:8443"):
+        assert web.post("/stop", headers={"Origin": o, **XRW}).status_code == 200, o
     # a "*" entry is ignored rather than turning the check off
     assert web.post("/stop", headers={"Origin": EVIL, **XRW}).status_code == 403
+    from api.access import allowed_origins
+    assert "*" not in allowed_origins()     # the list CORS is built from
 
 
 def test_ui_on_the_lan_ip_not_listed_anywhere(lm, access):
     """The box is browsed at its LAN IP, which need not be WORKSTATION_HOST."""
     c = _client(lm, LAN_IP)
     h = {"Origin": "http://192.168.1.102:8800", "Host": "192.168.1.102:8800", **XRW}
+    assert c.post("/stop", headers=h).status_code == 200
+    h = {"Origin": "https://192.168.1.102", "Host": "192.168.1.102", **XRW}
     assert c.post("/stop", headers=h).status_code == 200
 
 
@@ -198,6 +203,12 @@ def test_policy_helpers(access, monkeypatch):
     assert not any(re.search(r":(3000|3001|5678|9090)$", o) for o in origins)
     assert not access.origin_allowed("null") and not access.origin_allowed("")
     assert not access.origin_allowed("file://")
+    # an IPv6 WORKSTATION_HOST is bracketed once, whether typed with brackets or not
+    for typed in ("FD00::5", "[fd00::5]"):
+        monkeypatch.setenv("WORKSTATION_HOST", typed)
+        assert "http://[fd00::5]:8800" in access.allowed_origins(), typed
+    monkeypatch.setenv("WORKSTATION_HOST", "Box.Example.org")
+    assert access.origin_allowed("https://box.example.org")
 
 
 # ── UI source ────────────────────────────────────────────────────────────────

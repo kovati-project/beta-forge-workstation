@@ -2,6 +2,25 @@
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Validate Phase 08: Agentic Workflows & MCP
 set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: bash scripts/validate-phase08.sh [-h|--help]
+
+Checks Phase 08: n8n, the MCP servers (an initialize request with and without
+the token, sent from inside each container), the agentic compose file and the
+n8n directories. Changes nothing. Run it from the repository root.
+Exit status: the number of failed checks.
+
+Environment:
+  DISABLED_SERVICES  an MCP server in it: skipped while it has no container
+                     running (default: docker/.env)
+USAGE
+}
+# shellcheck source=lib/args.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
+no_args "$@"
+
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 
@@ -83,6 +102,11 @@ check "n8n HTTP responding" "curl -sf --max-time 10 http://localhost:5678/"
 opted_out mcp-filesystem || check "MCP filesystem: initialize with the token works, without it 401 (3100, not published)" "mcp_auth_init mcp-filesystem 3100"
 opted_out mcp-fetch || check "MCP fetch: initialize with the token works, without it 401 (3103, not published)" "mcp_auth_init mcp-fetch 3103"
 opted_out mcp-browser || check "MCP browser: initialize with the token works, without it 401 (3101, not published)" "mcp_auth_init mcp-browser 3101 node"
+# Both sit on an internal network (#68): in through mcp-relay, out through mcp-egress.
+if container_running mcp-fetch || container_running mcp-browser; then
+    check "mcp-relay healthy (the way in to MCP fetch and browser)" "output_has '^healthy$' docker inspect -f '{{.State.Health.Status}}' mcp-relay"
+    check "mcp-egress healthy (their way out)" "output_has '^healthy$' docker inspect -f '{{.State.Health.Status}}' mcp-egress"
+fi
 if container_running mcp-code-exec; then
     check "MCP code-exec: initialize with the token works, without it 401 (3102, not published)" "mcp_auth_init mcp-code-exec 3102"
 else

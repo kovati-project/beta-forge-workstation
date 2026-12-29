@@ -49,8 +49,10 @@ import smtplib
 import socket
 import ssl
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.message import EmailMessage
+from functools import partial
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -58,6 +60,8 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from .activity import log_event
+from .errors import unavailable
+from .log_limit import warn_occasionally
 from .url_mask import request_logged_as, requestable
 
 logger = logging.getLogger(__name__)
@@ -69,6 +73,10 @@ _TRUE = {"1", "true", "yes", "on"}
 
 HTTP_TIMEOUT_S = 10.0
 SMTP_TIMEOUT_S = 15.0
+CONFIG_READ_TIMEOUT_S = HTTP_TIMEOUT_S     # for GET /api/alerts/channels
+# A thread stuck on a hanging file system cannot be stopped, so these reads have
+# their own two and leave asyncio's pool to everything else.
+_config_reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alert-channels")
 # Delivery attempts per notification and the pause before attempts 2 and 3.
 ATTEMPTS = 3
 BACKOFF_S = (2.0, 10.0)
@@ -182,7 +190,8 @@ def webhook_config() -> Optional[Dict[str, Any]]:
 
 
 def email_config() -> Optional[Dict[str, Any]]:
-    to = [a.strip() for a in _env("ALERT_EMAIL_TO").split(",") if a.strip()]
+    # Each address once: smtplib reports refusals by address.
+    to = list(dict.fromkeys(a.strip() for a in _env("ALERT_EMAIL_TO").split(",") if a.strip()))
     host = _env("ALERT_SMTP_HOST")
     if not to and not host:
         return None
@@ -240,6 +249,25 @@ def _clean(text: str, limit: int = 200) -> str:
     return " ".join(out.split())[:limit]
 
 
+# Short spellings, coloured as these by the UI too (ui/src/utils/severity.js).
+_SEVERITY_ALIASES = {"warn": "warning", "crit": "critical"}
+
+
+def severity_of(labels: Dict[str, Any]) -> str:
+    """The severity label without its case and surrounding spaces, a short spelling
+    written out. No label (or an empty one) is a warning: every rule in
+    configs/prometheus/alerts.yml has one, so such an alert was added by hand, and it
+    must not be lost under the default floor."""
+    severity = str(labels.get("severity") or "").strip().lower() or "warning"
+    return _SEVERITY_ALIASES.get(severity, severity)
+
+
+def _rank(severity: str) -> int:
+    """One that is not known (``page``) ranks as critical: someone set it on purpose,
+    what they meant by it cannot be told, and so no floor may drop it."""
+    return SEVERITY_RANK.get(severity, SEVERITY_RANK["critical"])
+
+
 def select_alerts(payload: Dict[str, Any], *, force: bool = False) -> List[Dict[str, Any]]:
     """Alerts in a notification that should leave the box, per the severity floor
     and the resolved switch. ``force`` (the test message) skips both."""
@@ -250,8 +278,7 @@ def select_alerts(payload: Dict[str, Any], *, force: bool = False) -> List[Dict[
         if force:
             keep.append(alert)
             continue
-        severity = (alert.get("labels") or {}).get("severity", "info")
-        if SEVERITY_RANK.get(severity, 0) < floor:
+        if _rank(severity_of(alert.get("labels") or {})) < floor:
             continue
         if alert.get("status") == "resolved" and not resolved_ok:
             continue
@@ -260,8 +287,8 @@ def select_alerts(payload: Dict[str, Any], *, force: bool = False) -> List[Dict[
 
 
 def _top_severity(alerts: List[Dict[str, Any]]) -> str:
-    return max(((a.get("labels") or {}).get("severity", "info") for a in alerts),
-               key=lambda s: SEVERITY_RANK.get(s, 0), default="info")
+    return max((severity_of(a.get("labels") or {}) for a in alerts),
+               key=_rank, default="info")
 
 
 def build_title(alerts: List[Dict[str, Any]]) -> str:
@@ -276,7 +303,7 @@ def build_text(alerts: List[Dict[str, Any]]) -> str:
     for a in alerts:
         labels, ann = a.get("labels") or {}, a.get("annotations") or {}
         head = f"{'RESOLVED' if a.get('status') == 'resolved' else 'FIRING'} " \
-               f"{labels.get('severity', 'info')}: {labels.get('alertname', 'alert')}"
+               f"{severity_of(labels)}: {labels.get('alertname', 'alert')}"
         where = labels.get("gpu") and f" (gpu {labels['gpu']})" or labels.get("instance") and f" ({labels['instance']})" or ""
         lines.append(_clean(head + where, 300))
         detail = ann.get("description") or ann.get("summary")
@@ -310,7 +337,7 @@ def build_json(payload: Dict[str, Any], alerts: List[Dict[str, Any]]) -> Dict[st
 
 class _Retryable(Exception):
     """Transient failure (5xx, 429, connection trouble). The text is only a class
-    name or a status code, so it is safe to log and return."""
+    name, a status code or a number of recipients, so it is safe to log and return."""
 
 
 class _Permanent(Exception):
@@ -321,7 +348,7 @@ async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: Li
     headers: Dict[str, str] = {}
     kwargs: Dict[str, Any]
     if cfg["format"] == "text":
-        priority = {"critical": "5", "warning": "3"}.get(_top_severity(alerts), "2")
+        priority = {2: "5", 1: "3"}.get(_rank(_top_severity(alerts)), "2")
         headers.update({"Title": build_title(alerts).encode("ascii", "replace").decode(),
                         "Priority": priority, "Content-Type": "text/plain; charset=utf-8"})
         kwargs = {"content": build_text(alerts).encode("utf-8")}
@@ -343,7 +370,9 @@ async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: Li
         raise _Permanent(f"HTTP {resp.status_code}")
 
 
-def _send_email_blocking(cfg: Dict[str, Any], subject: str, body: str) -> None:
+def _send_email_blocking(cfg: Dict[str, Any], subject: str, body: str, to: List[str]) -> Dict[str, Any]:
+    """Send to the addresses in ``to``. Returns smtplib's answer for the refused ones,
+    ``{address: (code, text)}``; the server took the mail for the others."""
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = cfg["from"]
@@ -354,27 +383,71 @@ def _send_email_blocking(cfg: Dict[str, Any], subject: str, body: str) -> None:
         smtp: smtplib.SMTP = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT_S, context=ctx)
     else:
         smtp = smtplib.SMTP(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT_S)
-    with smtp:
+    try:
         if cfg["security"] == "starttls":
             smtp.starttls(context=ctx)
         if cfg["user"]:
             smtp.login(cfg["user"], cfg["password"])
-        smtp.send_message(msg)
+        return smtp.send_message(msg, to_addrs=to)
+    finally:
+        # Not `with smtp:`, which raises on an odd answer to QUIT: a mail that was
+        # accepted would count as failed and be sent again.
+        try:
+            smtp.quit()
+        except (smtplib.SMTPException, OSError):
+            smtp.close()
 
 
-async def _send_email(cfg: Dict[str, Any], alerts: List[Dict[str, Any]]) -> None:
+class _Recipients:
+    """Who still has to get one notification. Kept over the attempts, so that a retry goes
+    only to those who don't have it yet."""
+
+    def __init__(self, to: List[str]):
+        self.total = len(to)
+        self.pending = list(to)
+        self.refused: List[int] = []    # one code for each address refused for good (5xx)
+
+    def update(self, answers: Dict[str, Any], sent: bool) -> None:
+        """Take in smtplib's refusals; raise when somebody was not reached. ``sent`` is
+        False when smtplib gave up: then nobody got the mail, listed in ``answers`` or not."""
+        codes = {addr: answer[0] for addr, answer in answers.items()}
+        permanent = [a for a in self.pending if codes.get(a, 0) >= 500]
+        self.refused += [codes[a] for a in permanent]
+        self.pending = [a for a in self.pending
+                        if a not in permanent and (a in codes or not sent)]
+        if self.pending or self.refused:
+            shown = ", ".join(f"SMTP {code}" for code in sorted({*codes.values(), *self.refused}))
+            kind = _Retryable if self.pending else _Permanent
+            raise kind(self.describe(shown))
+
+    def describe(self, detail: str) -> str:
+        """The number, never an address: this text is logged and returned by the API."""
+        return f"{len(self.pending) + len(self.refused)} of {self.total} recipients not reached ({detail})"
+
+    def failed(self, detail: str) -> str:
+        """Text for a failure that isn't about recipients. The number matters only when
+        an earlier attempt reached some of them or was refused for some."""
+        return detail if len(self.pending) == self.total else self.describe(detail)
+
+
+async def _send_email(cfg: Dict[str, Any], alerts: List[Dict[str, Any]], who: _Recipients) -> None:
     try:
-        await asyncio.to_thread(_send_email_blocking, cfg, build_title(alerts), build_text(alerts))
+        refused = await asyncio.to_thread(
+            _send_email_blocking, cfg, build_title(alerts), build_text(alerts), list(who.pending))
     except smtplib.SMTPServerDisconnected as e:
-        raise _Retryable(type(e).__name__)
+        raise _Retryable(who.failed(type(e).__name__))
+    except smtplib.SMTPRecipientsRefused as e:     # nobody accepted, or a 421 on the way
+        who.update(e.recipients, sent=False)
+        return                                     # not reached: update() raises
     except smtplib.SMTPResponseException as e:     # before OSError: SMTPException is an OSError
         if 400 <= e.smtp_code < 500:
-            raise _Retryable(f"SMTP {e.smtp_code}")
-        raise _Permanent(f"SMTP {e.smtp_code}")
-    except smtplib.SMTPException as e:            # e.g. every recipient refused
-        raise _Permanent(type(e).__name__)
+            raise _Retryable(who.failed(f"SMTP {e.smtp_code}"))
+        raise _Permanent(who.failed(f"SMTP {e.smtp_code}"))
+    except smtplib.SMTPException as e:
+        raise _Permanent(who.failed(type(e).__name__))
     except (OSError, TimeoutError) as e:          # connection refused, DNS, timeout, TLS
-        raise _Retryable(type(e).__name__)
+        raise _Retryable(who.failed(type(e).__name__))
+    who.update(refused, sent=True)
 
 
 async def _deliver_one(send, attempts: int) -> Dict[str, Any]:
@@ -418,7 +491,7 @@ async def deliver(payload: Dict[str, Any], *, force: bool = False,
         jobs = []
         for name, loader, make in (
             ("webhook", webhook_config, lambda cfg: (lambda: _post_webhook(cfg, payload, alerts))),
-            ("email", email_config, lambda cfg: (lambda: _send_email(cfg, alerts))),
+            ("email", email_config, lambda cfg: partial(_send_email, cfg, alerts, _Recipients(cfg["to"]))),
         ):
             try:
                 cfg = loader()
@@ -466,12 +539,25 @@ def schedule(payload: Dict[str, Any]) -> None:
 
 # ── routes ───────────────────────────────────────────────────────────────────
 
+def _channels_view() -> Dict[str, Any]:
+    return {"min_severity": min_severity(), "send_resolved": send_resolved(),
+            "channels": channel_states()}
+
+
 @router.get("/alerts/channels")
 async def get_channels() -> Dict[str, Any]:
     """Which off-box notification channels are enabled, and how the last delivery
-    went. Settings only; no URL path, token or password is returned."""
-    return {"min_severity": min_severity(), "send_resolved": send_resolved(),
-            "channels": channel_states()}
+    went. Settings only; no URL path, token or password is returned. 503 when the
+    ``*_FILE`` settings are not read within CONFIG_READ_TIMEOUT_S."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(_config_reads, _channels_view),
+            CONFIG_READ_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        warn_occasionally(logger, "The alert channel settings were not read within %s s; is a "
+                          "*_FILE setting on a file system that hangs?", CONFIG_READ_TIMEOUT_S)
+        raise unavailable("The alert channel settings could not be read in time; "
+                          "see the loadout-manager log")
 
 
 @router.post("/alerts/channels/test")

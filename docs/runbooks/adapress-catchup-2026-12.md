@@ -58,8 +58,8 @@ settings from `OPENHANDS_LLM_*` in `docker/.env` (#383); step 13 covers both.
   `LLM_*` values, step 13 applies them from the main checkout.
 - **Drop it**: skip step 13's `.env` keys or override file.
 
-The overseer checkout's extra code (the `openhands-overseer` service) is not on
-`main`. If you use it, this upgrade does not carry it over.
+The overseer checkout's extra code (the `openhands-overseer` service) is not in
+the target commit of this runbook (it came to `main` later, with #276). If you use it, this upgrade does not carry it over.
 
 **D3. Optional services.** Choose which should run. This runbook removes the old
 containers in step 5 and creates only the ones you choose in step 14.
@@ -516,10 +516,12 @@ Expect:
   recorded directory no longer exists). Nothing restarts them until step 16;
 - `RECREATE` on most other containers;
 - **no** `MISMATCH` line;
-- `NOT-IN-REPO` only for an `openhands-overseer` container, if you have one;
+- `NOT-IN-REPO` only for an `openhands-overseer` container, if you have one. Rows that say
+  `not ours` are other apps' containers that only share a service name with ours: leave them;
 - missing keys only for optional settings.
 
-**Stop** on any `MISMATCH`, or an unexpected `NOT-IN-REPO`. A `MISMATCH` is fixed
+**Stop** on any `MISMATCH`, `NOT-CHECKED` (an older script prints
+`warning: ... does not render` instead) or unexpected `NOT-IN-REPO`. A `MISMATCH` is fixed
 by `docker rm -f <container>` if you know what it is; then run the check again.
 Otherwise [abort](#if-you-stop-between-steps-3-and-9).
 
@@ -694,7 +696,7 @@ old containers have only 10 s.
 If a recreate fails after its `docker stop` (wrong directory, a missing variable, a failed
 pull), that service stays down. `docker start <container>` brings the old container back, or
 starts the new one if compose had already made it (check `docker logs <container>`). If it
-was the old one, the update is still not applied: fix the error and run the line again. If
+was the old one, the container has not been recreated yet: fix the error and run the line again. If
 there is no such container, it was removed, or `docker ps -a` shows it as `<hash>_<container>`;
 its data is kept outside it. Fix the error, then run only the part of the line after `&&`,
 with any variable set there (`QDRANT_TAG=...` below). **Not after the Qdrant rollback at the

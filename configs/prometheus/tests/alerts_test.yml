@@ -162,7 +162,7 @@ tests:
     input_series:
       - series: 'node_filesystem_size_bytes{device="/dev/nvme0n1p2", fstype="ext4", mountpoint="/"}'
         values: '1000+0x10'
-      - series: 'node_filesystem_free_bytes{device="/dev/nvme0n1p2", fstype="ext4", mountpoint="/"}'
+      - series: 'node_filesystem_avail_bytes{device="/dev/nvme0n1p2", fstype="ext4", mountpoint="/"}'
         values: '50+0x10'
     alert_rule_test:
       - eval_time: 5m
@@ -477,7 +477,7 @@ tests:
         values: '100+0x40'
       - series: 'DCGM_FI_DEV_GPU_TEMP{gpu="0"}'
         values: '70+0x40'
-      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0"}'
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0", err_code="0", err_msg="No Error"}'
         values: '0+0x40'
       - series: 'DCGM_FI_DEV_FB_FREE{gpu="0"}'
         values: '1900+0x40'
@@ -548,17 +548,33 @@ tests:
         alertname: GPUThermalThrottling
         exp_alerts: []
 
-  # A new XID code fires once and resolves after 15 minutes; a stable value
-  # (including a stale non-zero one from earlier) does not keep paging.
+  # A new XID code fires once, names the code and resolves after 15 minutes.
+  # dcgm-exporter puts the code in the err_code label as well as the value, so a
+  # new code ends one series and starts another. A stable code (also across a
+  # recreated exporter, which changes Hostname) and a reset to 0 stay quiet.
   - name: gpu_xid_error_fires_on_new_code_only
     interval: 1m
     input_series:
-      # gpu 0: 0 then Xid 79 appears at minute 10 and stays
-      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0"}'
-        values: '0x9 79+0x40'
-      # gpu 1: stale XID 43 from before the window, never changes
-      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="1"}'
-        values: '43+0x50'
+      # gpu 0: no error, then Xid 79 from minute 10
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0", err_code="0", err_msg="No Error"}'
+        values: '0x9 stale'
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="0", err_code="79", err_msg="GPU has fallen off the bus"}'
+        values: '_x10 79+0x40'
+      # gpu 1: old XID 43, exporter recreated at minute 10
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="1", err_code="43", Hostname="aaa"}'
+        values: '43x9 stale'
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="1", err_code="43", Hostname="bbb"}'
+        values: '_x10 43+0x40'
+      # gpu 2: XID 31, then XID 79 from minute 10
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="2", err_code="31"}'
+        values: '31x9 stale'
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="2", err_code="79"}'
+        values: '_x10 79+0x40'
+      # gpu 3: old XID 43, back to 0 at minute 10
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="3", err_code="43"}'
+        values: '43x9 stale'
+      - series: 'DCGM_FI_DEV_XID_ERRORS{gpu="3", err_code="0", err_msg="No Error"}'
+        values: '_x10 0+0x40'
     alert_rule_test:
       - eval_time: 5m
         alertname: GPUXidError
@@ -570,9 +586,20 @@ tests:
               severity: warning
               component: gpu
               gpu: "0"
+              err_code: "79"
+              err_msg: "GPU has fallen off the bus"
             exp_annotations:
-              summary: "GPU 0 reported an XID error"
-              description: "GPU 0 reported a new XID error in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
+              summary: "GPU 0 reported XID error 79"
+              description: "GPU 0 reported a new XID error, code 79, in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuxiderror"
+          - exp_labels:
+              severity: warning
+              component: gpu
+              gpu: "2"
+              err_code: "79"
+            exp_annotations:
+              summary: "GPU 2 reported XID error 79"
+              description: "GPU 2 reported a new XID error, code 79, in the last 15 minutes (see `dmesg | grep -i xid` on the host)"
               runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#gpuxiderror"
       - eval_time: 40m
         alertname: GPUXidError
@@ -1233,20 +1260,46 @@ tests:
     input_series:
       - series: 'node_filesystem_size_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
         values: '100+0x10'
-      - series: 'node_filesystem_free_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+      - series: 'node_filesystem_avail_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
         values: '9+0x10'
       - series: 'node_filesystem_size_bytes{device="/dev/sdb1", fstype="xfs", mountpoint="/data"}'
         values: '100+0x10'
-      - series: 'node_filesystem_free_bytes{device="/dev/sdb1", fstype="xfs", mountpoint="/data"}'
+      - series: 'node_filesystem_avail_bytes{device="/dev/sdb1", fstype="xfs", mountpoint="/data"}'
         values: '11+0x10'
       - series: 'node_filesystem_size_bytes{device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
         values: '100+0x10'
-      - series: 'node_filesystem_free_bytes{device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
+      - series: 'node_filesystem_avail_bytes{device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
         values: '1+0x10'
     alert_rule_test:
       - eval_time: 1m
         alertname: FilesystemCritical
         exp_alerts: []
+      - eval_time: 2m
+        alertname: FilesystemCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              component: "system"
+              device: "/dev/sda1"
+              fstype: "ext4"
+              mountpoint: "/"
+            exp_annotations:
+              summary: "Filesystem /dev/sda1 nearly full"
+              description: "Filesystem / is 91% full"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#filesystemcritical"
+
+  # 91% full counting the blocks reserved for root (86% without them), as the
+  # Monitor storage chart shows it.
+  - name: filesystem_critical_counts_reserved_blocks
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_size_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '100+0x10'
+      - series: 'node_filesystem_free_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '14+0x10'
+      - series: 'node_filesystem_avail_bytes{device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '9+0x10'
+    alert_rule_test:
       - eval_time: 2m
         alertname: FilesystemCritical
         exp_alerts:
@@ -1452,6 +1505,98 @@ tests:
         alertname: BackupNoData
         exp_alerts: []
 
+  # ── Scheduled switches ───────────────────────────────────────────────────────
+  # One failed scheduled run at minute 5: the counter steps 0 -> 1. The alert
+  # fires at once (no `for`), is still up 11 hours later although a scheduled
+  # switch succeeded since, and resolves when the step leaves the 12h window.
+  - name: scheduled_switch_failure_fires_then_resolves
+    interval: 1m
+    input_series:
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="failure"}'
+        values: '0+0x4 1+0x780'
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="success"}'
+        values: '0+0x60 1+0x724'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ScheduledSwitchFailed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ScheduledSwitchFailed
+        exp_alerts:
+          - exp_labels: &scheduled_switch_labels
+              severity: warning
+              component: schedule
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+              result: failure
+            exp_annotations: &scheduled_switch_annotations
+              summary: "A scheduled loadout switch failed"
+              description: "A scheduled loadout switch failed, was refused or was interrupted in the last 12 hours, so the loadout it should have started may not be running. The alert stays up for 12 hours after the last failure, even if a later switch succeeded. GET /schedule on loadout-manager says which entry and why."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#scheduledswitchfailed"
+      - eval_time: 11h
+        alertname: ScheduledSwitchFailed
+        exp_alerts:
+          - exp_labels: *scheduled_switch_labels
+            exp_annotations: *scheduled_switch_annotations
+      - eval_time: 12h10m
+        alertname: ScheduledSwitchFailed
+        exp_alerts: []
+
+  - name: scheduled_switch_success_and_restart_are_quiet
+    interval: 1m
+    input_series:
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="failure"}'
+        values: '2+0x10 0+0x20'
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="success"}'
+        values: '0+0x5 1+0x5 0+0x10 1+0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ScheduledSwitchFailed
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ScheduledSwitchFailed
+        exp_alerts: []
+
+  # A failure right after a restart, before the first scrape: the counter goes
+  # from 2 (old process) to 1 (new one). increase() reads the reset as +1.
+  - name: scheduled_switch_failure_across_a_restart_fires
+    interval: 1m
+    input_series:
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="failure"}'
+        values: '2+0x10 1+0x10'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ScheduledSwitchFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: schedule
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+              result: failure
+            exp_annotations:
+              summary: "A scheduled loadout switch failed"
+              description: "A scheduled loadout switch failed, was refused or was interrupted in the last 12 hours, so the loadout it should have started may not be running. The alert stays up for 12 hours after the last failure, even if a later switch succeeded. GET /schedule on loadout-manager says which entry and why."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#scheduledswitchfailed"
+
+  # A restart interrupted a scheduled switch: the new process starts at 0 and
+  # counts the interrupted run only after it has been scraped (minute 14), so
+  # Prometheus sees 3 (old process) -> 0 -> 1 and the alert fires.
+  - name: scheduled_switch_interrupted_by_a_restart_fires
+    interval: 1m
+    input_series:
+      - series: 'loadout_scheduled_switches_total{instance="loadout-manager:8800", job="loadout-manager", result="failure"}'
+        values: '3+0x10 0+0x3 1+0x10'
+    alert_rule_test:
+      - eval_time: 12m      # the restart alone
+        alertname: ScheduledSwitchFailed
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ScheduledSwitchFailed
+        exp_alerts:
+          - exp_labels: *scheduled_switch_labels
+            exp_annotations: *scheduled_switch_annotations
+
   # A notification given up on every 5 minutes (group_interval) from 5m on.
   - name: alertmanager_notifications_failing
     interval: 1m
@@ -1520,4 +1665,441 @@ tests:
     alert_rule_test:
       - eval_time: 8m
         alertname: AlertmanagerConfigReloadFailed
+        exp_alerts: []
+
+  # ── Restart loops and out of memory ──────────────────────────────────────────
+  # The third restart fires; two do not; an old count that no longer grows does
+  # not; the alert ends 20 minutes after the last restart.
+  - name: container_restart_loop
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_restarts_total{name="vllm-pair-a", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0 0 0 1 2 3+0x30'
+      - series: 'loadout_container_restarts_total{name="grafana", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0 0 1 1 2+0x30'
+      - series: 'loadout_container_restarts_total{name="n8n", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '40+0x35'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ContainerRestartLoop
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ContainerRestartLoop
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: vllm-pair-a
+            exp_annotations:
+              summary: "Container vllm-pair-a keeps restarting"
+              description: "Docker restarted vllm-pair-a 3 times in the last hour, the last time less than 20 minutes ago"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerrestartloop"
+      - eval_time: 23m
+        alertname: ContainerRestartLoop
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: vllm-pair-a
+            exp_annotations:
+              summary: "Container vllm-pair-a keeps restarting"
+              description: "Docker restarted vllm-pair-a 3 times in the last hour, the last time less than 20 minutes ago"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerrestartloop"
+      - eval_time: 25m
+        alertname: ContainerRestartLoop
+        exp_alerts: []
+
+  # One restart every 15 minutes, as a model load that dies late does.
+  - name: container_slow_restart_loop
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_restarts_total{name="vllm-4gpu", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x14 1+0x14 2+0x14 3+0x14'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: ContainerRestartLoop
+        exp_alerts: []
+      - eval_time: 46m
+        alertname: ContainerRestartLoop
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: vllm-4gpu
+            exp_annotations:
+              summary: "Container vllm-4gpu keeps restarting"
+              description: "Docker restarted vllm-4gpu 3 times in the last hour, the last time less than 20 minutes ago"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerrestartloop"
+
+  # A recreate, a manual restart or a reboot sets Docker's count back: the old
+  # count is not restarts, what the new one has reached is.
+  - name: container_restart_count_reset
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_restarts_total{name="dify-api", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '7+0x10 0+0x20'
+      - series: 'loadout_container_restarts_total{name="dify-web", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '7+0x10 2+0x20'
+      - series: 'loadout_container_restarts_total{name="dify-worker", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '7+0x10 4+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ContainerRestartLoop
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: dify-worker
+            exp_annotations:
+              summary: "Container dify-worker keeps restarting"
+              description: "Docker restarted dify-worker 4 times in the last hour, the last time less than 20 minutes ago"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerrestartloop"
+
+  # A series that starts above 0 (new to Prometheus) counts only from there, and
+  # a gap in the data is not restarts.
+  - name: container_restart_count_before_the_first_sample
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_restarts_total{name="searxng", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '_x10 9+0x30'
+      - series: 'loadout_container_restarts_total{name="n8n", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '9+0x5 _x20 9+0x20'
+      - series: 'loadout_container_restarts_total{name="qdrant", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '_x10 9 10 11 12+0x30'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: ContainerRestartLoop
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ContainerRestartLoop
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: qdrant
+            exp_annotations:
+              summary: "Container qdrant keeps restarting"
+              description: "Docker restarted qdrant 3 times in the last hour, the last time less than 20 minutes ago"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerrestartloop"
+
+  # A removed container's alert ends once its last restart is 20 minutes old.
+  - name: container_restart_loop_of_a_removed_container
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_restarts_total{name="comfyui", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x20 1 2 3 stale'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ContainerRestartLoop
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: comfyui
+            exp_annotations:
+              summary: "Container comfyui keeps restarting"
+              description: "Docker restarted comfyui 3 times in the last hour, the last time less than 20 minutes ago"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerrestartloop"
+      - eval_time: 45m
+        alertname: ContainerRestartLoop
+        exp_alerts: []
+
+  # One Docker oom event: it alerts for 15 minutes, though the count stays.
+  - name: container_oom_from_docker_events
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_oom_events_total{name="axolotl", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x10 1+0x30'
+      - series: 'loadout_container_oom_events_total{name="grafana", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x41'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ContainerOOMKilled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: axolotl
+            exp_annotations:
+              summary: "Container axolotl ran out of memory"
+              description: "The kernel killed a process of axolotl for lack of memory in the last 15 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
+      - eval_time: 24m
+        alertname: ContainerOOMKilled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: axolotl
+            exp_annotations:
+              summary: "Container axolotl ran out of memory"
+              description: "The kernel killed a process of axolotl for lack of memory in the last 15 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
+      - eval_time: 25m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+
+  # A gap (loadout-manager or Prometheus down) with the count already above 0 is
+  # not a new kill, at the gap or 15 minutes after it.
+  - name: container_oom_count_kept_over_a_data_gap
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_oom_events_total{name="axolotl", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0 1+0x5 _x40 1+0x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ContainerOOMKilled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: axolotl
+            exp_annotations:
+              summary: "Container axolotl ran out of memory"
+              description: "The kernel killed a process of axolotl for lack of memory in the last 15 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
+      - eval_time: 30m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+      - eval_time: 48m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+
+  # Killed before its first scrape: the series starts above 0, once.
+  - name: container_oom_series_starts_above_zero
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_oom_events_total{name="kohya", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '_x10 2+0x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ContainerOOMKilled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: kohya
+            exp_annotations:
+              summary: "Container kohya ran out of memory"
+              description: "The kernel killed a process of kohya for lack of memory in the last 15 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
+      - eval_time: 26m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+
+  # One scrape sees the count, then loadout-manager restarts and it is 0 again.
+  - name: container_oom_count_seen_by_one_scrape
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_oom_events_total{name="ollama", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x5 1 0+0x30'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: ContainerOOMKilled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: ollama
+            exp_annotations:
+              summary: "Container ollama ran out of memory"
+              description: "The kernel killed a process of ollama for lack of memory in the last 15 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
+      - eval_time: 22m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+
+  # loadout-manager restarted (the counts start again) and a kill since then.
+  - name: container_oom_count_above_zero_after_a_reset
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_oom_events_total{name="comfyui", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '3+0x20 1+0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: ContainerOOMKilled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: comfyui
+            exp_annotations:
+              summary: "Container comfyui ran out of memory"
+              description: "The kernel killed a process of comfyui for lack of memory in the last 15 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
+      - eval_time: 40m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+
+  - name: container_oom_of_a_removed_container
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_oom_events_total{name="rembg", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x20 1 stale'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ContainerOOMKilled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: rembg
+            exp_annotations:
+              summary: "Container rembg ran out of memory"
+              description: "The kernel killed a process of rembg for lack of memory in the last 15 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
+      - eval_time: 40m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+
+  # cAdvisor's counter and Docker's event for one kill make one alert; a cgroup
+  # without a container name (the root) is not a container.
+  - name: container_oom_from_cadvisor_is_one_alert
+    interval: 1m
+    input_series:
+      - series: 'container_oom_events_total{name="mcp-code-exec", id="/system.slice/docker-fake.scope", instance="cadvisor:8080", job="docker-containers"}'
+        values: '0+0x5 1+0x30'
+      - series: 'container_oom_events_total{id="/", instance="cadvisor:8080", job="docker-containers"}'
+        values: '0+0x5 4+0x30'
+      - series: 'loadout_container_oom_events_total{name="mcp-code-exec", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x5 1+0x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ContainerOOMKilled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              name: mcp-code-exec
+            exp_annotations:
+              summary: "Container mcp-code-exec ran out of memory"
+              description: "The kernel killed a process of mcp-code-exec for lack of memory in the last 15 minutes"
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containeroomkilled"
+      - eval_time: 22m
+        alertname: ContainerOOMKilled
+        exp_alerts: []
+
+  - name: host_oom_kill
+    interval: 1m
+    input_series:
+      - series: 'node_vmstat_oom_kill{instance="node-exporter:9100", job="node-metrics", service="node"}'
+        values: '0+0x5 2+0x30'
+      # kills from before the window are not news
+      - series: 'node_vmstat_oom_kill{instance="other:9100", job="node-metrics", service="node"}'
+        values: '7+0x36'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HostOOMKill
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: HostOOMKill
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: system
+              instance: "node-exporter:9100"
+              job: node-metrics
+              service: node
+            exp_annotations:
+              summary: "The kernel OOM-killed a process"
+              description: "OOM kills on the host in the last 15 minutes: 2 (containers included). `journalctl -k` names the processes."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#hostoomkill"
+      - eval_time: 22m
+        alertname: HostOOMKill
+        exp_alerts: []
+
+  # Both halves down: one alert.
+  - name: container_state_unreadable_is_not_a_pass
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_state_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x30'
+      - series: 'loadout_container_oom_events_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ContainerStateNoData
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ContainerStateNoData
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+            exp_annotations:
+              summary: "No container restart or OOM data"
+              description: "loadout-manager cannot read the containers or follow their events from Docker, or reports no container metrics at all, so restart loops or out-of-memory containers go unreported. Check its log, or restart loadout-manager if it is an older build."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerstatenodata"
+
+  # The restart counts are read but the oom events are not followed.
+  - name: container_oom_events_not_followed_is_not_a_pass
+    interval: 1m
+    input_series:
+      - series: 'loadout_container_state_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x30'
+      - series: 'loadout_container_oom_events_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ContainerStateNoData
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+            exp_annotations:
+              summary: "No container restart or OOM data"
+              description: "loadout-manager cannot read the containers or follow their events from Docker, or reports no container metrics at all, so restart loops or out-of-memory containers go unreported. Check its log, or restart loadout-manager if it is an older build."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerstatenodata"
+
+  # loadout-manager is scraped but has no loadout_container_* series (an older build).
+  - name: container_state_absent_series_is_not_a_pass
+    interval: 1m
+    input_series:
+      - series: 'up{component="gpu-orchestrator", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ContainerStateNoData
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: containers
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+            exp_annotations:
+              summary: "No container restart or OOM data"
+              description: "loadout-manager cannot read the containers or follow their events from Docker, or reports no container metrics at all, so restart loops or out-of-memory containers go unreported. Check its log, or restart loadout-manager if it is an older build."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#containerstatenodata"
+
+  - name: container_state_read_is_quiet
+    interval: 1m
+    input_series:
+      - series: 'up{component="gpu-orchestrator", instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x30'
+      - series: 'loadout_container_state_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x30'
+      - series: 'loadout_container_oom_events_available{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1+0x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: ContainerStateNoData
         exp_alerts: []

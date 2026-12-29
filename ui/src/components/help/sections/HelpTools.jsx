@@ -16,7 +16,7 @@ export function HelpTools() {
     {
       name: 'Training',
       services: ['Axolotl', 'Kohya SS', 'Unsloth', 'JupyterLab', 'Label Studio'],
-      desc: 'Model fine-tuning and dataset tooling. Axolotl handles text LoRA; Kohya handles image LoRA. JupyterLab provides interactive notebook access; it uses a GPU and is in no built-in loadout, so it needs a custom one. Axolotl and Unsloth are marked BATCH and have no toggle: their training loadout starts them; Axolotl&apos;s run starts at once, Unsloth Studio is where you train (Help → Training).',
+      desc: "Model fine-tuning and dataset tooling. Axolotl handles text LoRA; Kohya handles image LoRA. JupyterLab provides interactive notebook access; it uses a GPU and is in no built-in loadout, so it needs a custom one. Axolotl and Unsloth are marked BATCH and have no toggle: their training loadout starts them; Axolotl's run starts at once, Unsloth Studio is where you train (Help → Training).",
     },
     {
       name: 'Agentic & Workflow',
@@ -84,7 +84,7 @@ export function HelpTools() {
             <span className="help-step-number">3</span>
             <div className="help-step-body">
               <strong className="help-step-title">Wait for status confirmation</strong>
-              The status dot changes: amber = starting/stopping, green = running, gray = stopped. If it stays amber for more than 30 seconds, open the card&apos;s details (▸) and read its log.
+              The status dot changes: amber = starting/stopping, green = running, gray = stopped, red = error or crash loop. If it stays amber for more than 30 seconds, open the card&apos;s details (▸) and read its log.
             </div>
           </li>
         </ol>
@@ -121,14 +121,14 @@ export function HelpTools() {
         <div className="help-body">
           <p>Each service card shows:</p>
           <ul>
-            <li><strong>Status dot and tag</strong> — green (running), amber (starting, stopping, restarting, degraded), red (error), gray (stopped, not deployed or opted out)</li>
+            <li><strong>Status dot and tag</strong> — green (running), amber (starting, stopping, restarting, degraded), red (error, or a crash loop: Docker keeps restarting the service, and the card says how often; its switch is on and stops it), gray (stopped, not deployed or opted out)</li>
             <li><strong>Port</strong> — the host port this service is published on</li>
             <li><strong>GPU tags</strong> — the GPUs a GPU service uses</li>
             <li><strong>Open ↗</strong> — opens the app&apos;s web page, where it has one</li>
             <li><strong>BATCH</strong> — Axolotl and Unsloth: no switch; their training loadout starts them. Axolotl&apos;s run starts at once; with Unsloth you train in Unsloth Studio.</li>
           </ul>
           <p>Starting a GPU service outside a loadout that includes it is refused, and the message names the loadouts that do, if any.</p>
-          <p>The details button (▸) shows the image, the uptime, CPU and memory where they are known (a dash otherwise), and the recent log, live while the service runs. <strong>Export</strong> saves the last lines of the log as a file; choose how many beside it.</p>
+          <p>The details button (▸) shows the image and the uptime (a dash where not known) and the recent log, live while the service runs. <strong>Export</strong> saves the last lines of the log as a file; choose how many beside it.</p>
           <div className="help-tip">
             <strong>Tip:</strong> If a service fails to start, go to Monitor → Logs, select the failing service, and look for error messages near the bottom of the log.
           </div>

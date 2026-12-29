@@ -32,9 +32,13 @@ LM = "loadout-manager/tests/"
 # Script -> the test that runs or sources it. A library the test reaches only
 # through a script it runs is (test, that script).
 TESTED: dict[str, str | tuple[str, str]] = {
+    ".github/requirements/lock.sh": T + "test-lock-scripts.sh",
     "configs/alertmanager/init.sh": LM + "test_alertmanager_config_401.py",
     "configs/drivers/install-nvidia.sh": T + "test-script-defects.sh",
     "configs/drivers/verify-drivers.sh": T + "test-verify-drivers.sh",
+    "docker/mcp/lock.sh": T + "test-lock-scripts.sh",
+    "loadout-manager/lock.sh": T + "test-lock-scripts.sh",
+    "overseer/lock.sh": T + "test-lock-scripts.sh",
     "scripts/backup.sh": T + "test-backup.sh",
     "scripts/check-nvlink.sh": T + "test-check-nvlink.sh",
     "scripts/convert-fp8-block.sh": T + "test-convert-fp8-block.sh",
@@ -59,6 +63,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/install-backup-timer.sh": T + "test-install-backup-timer.sh",
     "scripts/lib/args.sh": (T + "test-gpu-safe-start.sh", "scripts/deploy-phase03.sh"),
     "scripts/lib/boot-services.sh": T + "test-env-file.sh",
+    "scripts/lib/caddy-ca.sh": T + "test-phase13-checks.sh",
     "scripts/lib/container-helpers.sh": T + "test-script-defects.sh",
     "scripts/lib/databases.sh": T + "test-script-defects.sh",
     "scripts/lib/db-roles.sh": T + "test-db-role-passwords.sh",
@@ -75,8 +80,11 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/lib/n8n-key.sh": T + "test-env-file.sh",
     "scripts/lib/nvidia-driver.sh": T + "test-script-defects.sh",
     "scripts/lib/optional-services.sh": T + "test-env-file.sh",
+    "scripts/lib/phase-warnings.sh": T + "test-deploy-all-args.sh",
+    "scripts/lib/comfyui-manager.sh": T + "test-deploy-partial-installs.sh",
     "scripts/lib/phase13-networks.sh": T + "test-phase13-networks.sh",
     "scripts/lib/ssh-access.sh": T + "test-phase-leftovers.sh",
+    "scripts/lib/vllm-image.sh": (T + "test-convert-fp8-block.sh", "scripts/convert-fp8-block.sh"),
     "scripts/lib/wait-helpers.sh": T + "test-phase-leftovers.sh",
     "scripts/lib/webui-admin.sh": T + "test-env-file.sh",
     "scripts/lib/workstation-host.sh": T + "test-env-file.sh",
@@ -95,7 +103,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/setup-ufw.sh": T + "test-setup-ufw.sh",
     "scripts/stage-hf-upload.sh": T + "test-stage-hf-upload.sh",
     "scripts/start-all.sh": T + "test-gpu-safe-start.sh",
-    "scripts/sync-checkpoints.sh": T + "test-script-defects.sh",
+    "scripts/sync-checkpoints.sh": T + "test-sync-checkpoints.sh",
     "scripts/test-coding-agent.ps1": LM + "test_coding_agent_ps1.py",
     "scripts/update-system.sh": T + "test-update-system-model-remove.sh",
     "scripts/update.sh": T + "test-update-target.sh",
@@ -115,9 +123,6 @@ TESTED: dict[str, str | tuple[str, str]] = {
 
 # Script -> why it has no test. This list only gets shorter.
 UNTESTED: dict[str, str] = {
-    ".github/requirements/lock.sh": "CI runs it to check three locks, but no test does",
-    "docker/mcp/lock.sh": "regenerates the MCP dependency locks; tests only read lock files",
-    "loadout-manager/lock.sh": "CI runs it to check the locks, but no test does",
     "scripts/archive/deploy-integration-2026-11.sh": "archived one-off deploy; a test only reads its text",
 }
 

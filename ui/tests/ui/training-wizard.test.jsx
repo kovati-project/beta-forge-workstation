@@ -3,6 +3,8 @@
 // a number field can be emptied, and an unusable value blocks the step; and no
 // step states something the page cannot know.
 import { act, fireEvent, within } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
@@ -64,10 +66,8 @@ const EXPECTED_YAML = [
   '# base model: Qwen/Qwen2.5-7B-Instruct (Hugging Face)',
   'base_model: /workspace/models/qwen2.5-7b-instruct',
   'datasets:',
-  '  - path: /workspace/datasets/formatted',
+  '  - path: /workspace/datasets/formatted/train.jsonl',
   '    type: alpaca',
-  '    data_files:',
-  '      - train.jsonl',
   'lora_r: 32',
   'lora_alpha: 48',
   'learning_rate: 5e-5',
@@ -146,7 +146,8 @@ describe('Text LoRA wizard: what is chosen reaches the last step', () => {
     await w.act(() => fireEvent.click(w.field(ACK)));
     await w.next();
     const yaml = w.code(AXOLOTL);
-    expect(yaml).toContain('      - "support chats: v2.jsonl"'); // quoted, or YAML reads a key
+    // quoted, or YAML reads a key
+    expect(yaml).toContain('  - path: "/workspace/datasets/formatted/support chats: v2.jsonl"');
     expect(yaml).toContain('base_model: /workspace/models/llama-2-70b-hf');
     expect(yaml).toContain('num_epochs: 9');
     expect(yaml).toContain('lora_r: 16');
@@ -182,6 +183,25 @@ describe('Text LoRA wizard: what is chosen reaches the last step', () => {
     gone = true;
     await w.back();
     expect(w.text()).toContain('Failed to load preview: File not found');
+  });
+});
+
+describe('Text LoRA wizard: the dataset in the settings to copy', () => {
+  // Where compose.training.yml puts the host's datasets in the axolotl container.
+  const compose = readFileSync(resolve(__dirname, '../../../docker/compose.training.yml'), 'utf-8');
+  const [, mount] = compose.match(/- \/data\/datasets\/text:(\S+)\n\s+- \/data\/checkpoints\/axolotl:/);
+
+  it.each(['train.jsonl', 'support chats: v2.jsonl'])('names %s by its full path in the container', async (name) => {
+    const w = await open('text');
+    await w.click(name);
+    for (let i = 0; i < 3; i += 1) await w.next();
+    await w.act(() => fireEvent.click(w.field(ACK)));
+    await w.next();
+    const block = w.code(AXOLOTL).split('\ndatasets:\n')[1].split('\nlora_r:')[0];
+    // A data_files entry would not be looked up in path's folder.
+    expect(block).not.toContain('data_files');
+    const [, location] = block.match(/^ {2}- path: (.*)$/m);
+    expect(location.replace(/^"|"$/g, '')).toBe(`${mount}/formatted/${name}`);
   });
 });
 
@@ -352,7 +372,6 @@ describe('Text LoRA wizard: GPU facts come from this host', () => {
 describe('Text LoRA wizard: checking a local file', () => {
   const check = async (w, content) => {
     const local = new File([content], 'mine.jsonl');
-    local.text = async () => content; // jsdom's Blob has no text()
     await w.click(/Check a local/);
     await w.act(() => fireEvent.change(w.container.querySelector('input[type="file"]'), { target: { files: [local] } }));
   };
@@ -361,7 +380,7 @@ describe('Text LoRA wizard: checking a local file', () => {
     const w = await open('text');
     let finish;
     const slow = new File(['x'], 'slow.jsonl');
-    slow.text = () => new Promise((resolve) => { finish = resolve; });
+    slow.slice = () => ({ text: () => new Promise((resolve) => { finish = resolve; }) });
     await w.click('train.jsonl');
     await w.click(/Check a local/);
     await w.act(() => fireEvent.change(w.container.querySelector('input[type="file"]'), { target: { files: [slow] } }));
@@ -498,5 +517,60 @@ describe('Image LoRA wizard', () => {
     expect(w.text()).toContain('Model: SD 3.5 Medium');
     expect(w.screen.queryByRole('region', { name: KOHYA })).toBeNull();
     expect(w.text()).not.toContain('sdxl_train_network.py');
+  });
+});
+
+// Continue and Back take the button that was pressed off the page, and the
+// keyboard focus with it: it goes to the new step's heading instead.
+describe('keyboard focus follows the step', () => {
+  // Presses a button the way a keyboard does: from the focused button.
+  const press = async (w, button) => {
+    button.focus();
+    await w.act(() => fireEvent.click(button));
+  };
+  const focused = () => {
+    const el = document.activeElement;
+    return `${el.tagName} ${el.textContent}`;
+  };
+
+  it('Text LoRA: forward and back through every step', async () => {
+    const w = await open('text');
+    expect(focused()).toBe('H2 DATASET SOURCE'); // opening the wizard
+    await w.click('train.jsonl');
+    const forward = ['BASE MODEL', 'LoRA CONFIG', 'GPU ASSIGNMENT', 'READY TO LAUNCH'];
+    for (const heading of forward) {
+      if (heading === 'READY TO LAUNCH') await w.act(() => fireEvent.click(w.field(ACK)));
+      await press(w, w.nextButton());
+      expect(focused()).toBe(`H2 ${heading}`);
+    }
+    for (const heading of ['GPU ASSIGNMENT', 'LoRA CONFIG', 'BASE MODEL', 'DATASET SOURCE']) {
+      await press(w, w.button(/^← Back$/));
+      expect(focused()).toBe(`H2 ${heading}`);
+    }
+  });
+
+  it('Image LoRA: forward and back through every step', async () => {
+    const w = await open('image');
+    expect(focused()).toBe('H2 DATASET');
+    const forward = ['ANNOTATION (OPTIONAL)', 'TRAINING CONFIG', 'GPU ASSIGNMENT', 'LAUNCH'];
+    for (const heading of forward) {
+      await press(w, w.nextButton());
+      expect(focused()).toBe(`H2 ${heading}`);
+    }
+    for (const heading of ['GPU ASSIGNMENT', 'TRAINING CONFIG', 'ANNOTATION (OPTIONAL)', 'DATASET']) {
+      await press(w, w.button(/^← Back$/));
+      expect(focused()).toBe(`H2 ${heading}`);
+    }
+  });
+
+  it.each(['text', 'image'])('%s: a re-render of the same step leaves the focus alone', async (mode) => {
+    const w = await open(mode);
+    if (mode === 'text') await w.click('train.jsonl');
+    await press(w, w.nextButton());
+    if (mode === 'image') await press(w, w.nextButton());
+    const field = w.field(mode === 'text' ? 'Base model' : 'LoRA Rank:');
+    field.focus();
+    await w.type(mode === 'text' ? 'Base model' : 'LoRA Rank:', mode === 'text' ? 'qwen2.5-7b-instruct' : '16');
+    expect(document.activeElement).toBe(field);
   });
 });

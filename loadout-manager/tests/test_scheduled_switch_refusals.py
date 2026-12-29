@@ -219,16 +219,16 @@ CHANGES = [
 ]
 
 
-def _not_saved(not_done):
-    return {"detail": {"message": f"Could not save the switch schedule, so {not_done}; "
-                                  "see the loadout-manager log"}}
+def _not_saved(not_done, disk_full):
+    from api.errors import DISK_FULL_ADVICE
+    why = f". {DISK_FULL_ADVICE}" if disk_full else "; see the loadout-manager log"
+    return {"detail": {"message": f"Could not save the switch schedule, so {not_done}{why}"}}
 
 
 def _fail_half_way(monkeypatch, schedule):
-    def dump(obj, f):
-        f.write('[{"id": "sc')
+    def fsync(fd):                                      # written, not on disk
         raise OSError(28, "No space left on device")
-    monkeypatch.setattr(schedule.main.json, "dump", dump)
+    monkeypatch.setattr(schedule.main.state_files.os, "fsync", fsync)
 
 
 def _fail_open(monkeypatch, schedule):
@@ -249,7 +249,8 @@ def test_a_change_that_cannot_be_saved_is_refused_and_not_made(schedule, monkeyp
 
         r = schedule.client.request(method.upper(), url, json=body)
 
-    assert (r.status_code, r.json()) == (500, _not_saved(not_done)), r.text
+    full = broken is not _fail_open
+    assert (r.status_code, r.json()) == (500, _not_saved(not_done, full)), r.text
     assert json.dumps(main.schedule) == listed
     assert main._last_fired == {"sch-1": "2026-01-05 03:00"}
     assert schedule.path.read_bytes() == before

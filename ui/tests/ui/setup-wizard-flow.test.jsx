@@ -32,6 +32,38 @@ describe('Step 2: profile choice', () => {
   });
 });
 
+describe('Step 2: no recommendation', () => {
+  const none = /No loadout recommendation could be made/;
+  const open = async (answer) => {
+    atStep(1, { hardware: { total_vram_gb: 96, gpus: [{}, {}, {}, {}] } });
+    const page = await renderPage('/setup', {
+      overrides: { ...incomplete, 'POST /api/setup/recommend': answer },
+    });
+    return { ...page, q: within(page.container) };
+  };
+
+  it.each([
+    ['the request fails', () => reply(500, { detail: 'probe data unusable' }), /made: probe data unusable/],
+    ['the answer has none', () => ({ reason: 'unknown hardware' }), /made\./],
+    ['it names a loadout with no card', () => ({ recommended: 'inference-small' }), /made\./],
+  ])('says so when %s, and lets the user pick', async (_name, answer, said) => {
+    const { container, api, q } = await open(answer);
+    expect(q.getByRole('alert').textContent).toMatch(none);
+    expect(q.getByRole('alert').textContent).toMatch(said);
+    expect(pageText(container)).not.toMatch(/we recommend|★/);
+    const next = () => q.getByRole('button', { name: /Next: Secrets/ });
+    expect(next().disabled).toBe(true);
+    await click(api, q.getByRole('radio', { name: 'Idle' }));
+    expect(next().disabled).toBe(false);
+  });
+
+  it('says nothing of the kind when there is one', async () => {
+    const { container } = await open(() => d.setupRecommend());
+    expect(pageText(container)).not.toMatch(none);
+    expect(pageText(container)).toMatch(/we recommend the starred loadout/);
+  });
+});
+
 describe('Step 3: secrets', () => {
   it('are never written to sessionStorage', async () => {
     atStep(2, { profile: 'inference-huihui-fp8-dual' });
@@ -41,7 +73,7 @@ describe('Step 3: secrets', () => {
   });
 
   it('a tab that stored them before is cleaned on load', async () => {
-    atStep(3, { profile: 'inference-huihui-fp8-dual', secrets: { POSTGRES_PASSWORD: 'plaintext-secret' } });
+    atStep(3, { profile: 'inference-huihui-fp8-dual', secrets: { LANGFUSE_DB_PASSWORD: 'plaintext-secret' } });
     await renderPage('/setup', { overrides: incomplete });
     expect(sessionStorage.getItem('setup_data')).not.toMatch(/plaintext-secret/);
     expect(JSON.parse(sessionStorage.getItem('setup_data')).profile).toBe('inference-huihui-fp8-dual');
@@ -63,7 +95,7 @@ describe('Back and resume', () => {
     sessionStorage.setItem('setup_completed', JSON.stringify([0, 1]));
     const { container } = await renderPage('/setup', { overrides: incomplete });
     const text = pageText(container);
-    expect(text).toMatch(/✓Hardware✓Loadout/);
+    expect(text).toMatch(/✓Hardwarecompleted✓Loadoutcompleted/);
   });
 });
 
@@ -82,6 +114,19 @@ describe('Steps 5/6 resume', () => {
     });
     expect(api.callsTo('/api/setup/provision')).toHaveLength(1);
     expect(JSON.parse(sessionStorage.getItem('setup_data')).provisioned).toBe(true);
+  });
+
+  it('lists a service the host opted out of, not as passed, and lets the step pass', async () => {
+    atStep(5, { profile: 'inference-huihui-fp8-dual', provisioned: true });
+    const line = '◇ langfuse: opted out in DISABLED_SERVICES, not checked';
+    const { container } = await renderPage('/setup', {
+      overrides: { ...incomplete, 'POST /api/setup/validate': () => sse(
+        ['✓ Secrets', line, 'Progress: 1/1', '✓ Validation complete']) },
+    });
+    const item = [...container.querySelectorAll('.check-item')].find((el) => el.textContent === line);
+    expect(item.classList.contains('passed')).toBe(false);
+    expect(pageText(container)).toMatch(/1 \/ 1 checks passing/);
+    expect(within(container).getByRole('button', { name: /Next: Complete/ })).toBeTruthy();
   });
 
   it('a passed validation is not run again on resume', async () => {

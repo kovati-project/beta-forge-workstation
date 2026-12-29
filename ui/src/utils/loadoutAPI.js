@@ -1,6 +1,7 @@
 // Custom loadouts (/loadouts) and the loadout assistant (/api/assistant).
 // Errors throw with the backend's reason: 422s carry {message, errors[]}.
 import { formatDetail } from './apiErrors.js';
+import { withSaveLimit } from './saveLimit.js';
 
 async function call(url, options = {}) {
   const response = await fetch(url, {
@@ -26,11 +27,14 @@ async function call(url, options = {}) {
 
 export const getCatalog = () => call('/loadouts/catalog');
 
+// call() for a save that must not keep its dialog locked (utils/saveLimit.js).
+const save = (url, options) => withSaveLimit((signal) => call(url, { ...options, signal }));
+
 export const createLoadout = (name, spec) =>
-  call('/loadouts', { method: 'POST', body: JSON.stringify({ name, ...spec }) });
+  save('/loadouts', { method: 'POST', body: JSON.stringify({ name, ...spec }) });
 
 export const updateLoadout = (name, spec) =>
-  call(`/loadouts/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(spec) });
+  save(`/loadouts/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(spec) });
 
 export const deleteLoadout = (name) =>
   call(`/loadouts/${encodeURIComponent(name)}`, { method: 'DELETE' });
@@ -64,6 +68,9 @@ export const discoverAssistantServers = () => call('/api/assistant/discover');
 
 export const testAssistantBackend = (cfg) =>
   call('/api/assistant/test', { method: 'POST', body: JSON.stringify(cfg || {}) });
+
+// api/assistant.py MAX_MESSAGE_CHARS: a longer new message is refused.
+export const MAX_MESSAGE_CHARS = 8000;
 
 export const assistantChat = (messages) =>
   call('/api/assistant/chat', { method: 'POST', body: JSON.stringify({ messages }) });

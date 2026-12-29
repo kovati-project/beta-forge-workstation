@@ -173,6 +173,52 @@ def test_overlapping_operations_do_not_lose_updates(lm, keys, monkeypatch, other
         assert "victim" not in stored
 
 
+@pytest.mark.parametrize("reader", ["verify", "list", "count"])
+def test_a_read_that_writes_cannot_bring_a_deleted_key_back(lm, keys, monkeypatch, reader):
+    """Verifying a key records last_used, and listing or counting upgrades old
+    entries: all three save the store. A delete in that window must survive."""
+    raw = _generate(lm, "a").json()["key"]
+    assert _generate(lm, "victim").status_code == 200
+    if reader != "verify":          # an entry to upgrade makes the read save
+        stored = json.loads(keys.path.read_text())
+        stored["a"]["scope"] = "vllm-embed"
+        keys.path.write_text(json.dumps(stored))
+
+    real_save = keys._save_keys
+    in_save, release = threading.Event(), threading.Event()
+
+    def pausing_save(store):
+        if threading.current_thread().name == "reader":
+            in_save.set()
+            assert release.wait(10), "test bug: the reader was never released"
+        real_save(store)
+
+    monkeypatch.setattr(keys, "_save_keys", pausing_save)
+    read = {"verify": lambda: keys.verify_api_key(raw),
+            "list": lambda: asyncio.run(keys.list_api_keys()),
+            "count": keys.key_count}[reader]
+    first = threading.Thread(name="reader", target=read)
+    delete = threading.Thread(name="delete",
+                              target=lambda: asyncio.run(keys.delete_api_key("victim")))
+    first.start()
+    assert in_save.wait(10)
+    delete.start()
+    delete.join(0.3)        # it has to wait until the reader has saved
+    release.set()
+    first.join(10)
+    delete.join(10)
+    assert not first.is_alive() and not delete.is_alive()
+    assert set(json.loads(keys.path.read_text())) == {"a"}
+
+
+def test_every_key_in_use_gets_its_own_last_used(lm, keys):
+    first, second = (_generate(lm, name).json()["key"] for name in ("first", "second"))
+    assert keys.verify_api_key(first) == "first"
+    assert keys.verify_api_key(second) == "second"
+    stored = json.loads(keys.path.read_text())
+    assert stored["first"]["last_used"] and stored["second"]["last_used"]
+
+
 # ── scope (FR-02): the UI's API Keys page sends one ──────────────────────────
 
 def test_scope_is_stored_and_listed_via_query(lm, keys):

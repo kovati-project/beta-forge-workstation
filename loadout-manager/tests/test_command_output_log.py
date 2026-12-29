@@ -124,6 +124,9 @@ def test_long_output_is_cut_at_the_front_on_a_line(env):
     assert out.endswith("(auth ***)")
     one_line = env.secrets.log_tail("x" * 10_000 + " the reason")
     assert one_line.endswith(" the reason") and len(one_line) <= env.secrets.LOG_CHARS + 6
+    # a long line and a short one after it: not only the short one
+    two = env.secrets.log_tail("x" * 10_000 + " the reason\nexit status 1")
+    assert two.endswith(" the reason\nexit status 1")
 
 
 def test_a_secret_across_the_cut_leaves_no_half(env):
@@ -147,6 +150,8 @@ def test_a_secret_across_the_cut_leaves_no_half(env):
     # not from docker/.env at all
     ("", "env: API_TOKEN=deadbeef99 rejected", "deadbeef"),
     ("", "dial postgres://admin:hunter22@postgres:5432/db", "hunter22"),
+    # quoted back URL-encoded, the slash included
+    ("DIFY_REDIS_PASSWORD=ab/cd-wxyz", "no such key ab%2Fcd-wxyz", "wxyz"),
 ])
 def test_secret_values_are_blanked(env, line, shown, leak):
     env.env_file.write_text(line + "\n")
@@ -178,6 +183,9 @@ def test_unreadable_env_file_still_blanks_what_it_can(env, monkeypatch):
         raise PermissionError("no")
 
     monkeypatch.setattr(env.secrets, "read_env", deny)
+    assert env.secrets.log_tail("x POSTGRES_PASSWORD=abcdef") == "x POSTGRES_PASSWORD=***"
+    monkeypatch.undo()
+    env.env_file.write_bytes(b"\xff\n")                         # no UTF-8
     assert env.secrets.log_tail("x POSTGRES_PASSWORD=abcdef") == "x POSTGRES_PASSWORD=***"
 
 

@@ -3,7 +3,7 @@ export function HelpCommonTasks({ onNavigate }) {
   const tasks = [
     {
       title: 'Run a large language model',
-      desc: 'Activate the GPU loadout for your model size; its vLLM server starts with it.',
+      desc: 'Activate the GPU loadout for your model size; its vLLM server starts with it. The model can need a few more minutes to load after the switching banner has gone before it answers.',
       section: 'loadout',
       tags: [{ label: '/#/loadout', color: 'cyan' }],
     },
@@ -27,7 +27,7 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: `Use ${PRODUCT_NAME} as an MCP server`,
-      desc: 'Start an MCP server and export the config of the running servers for claude_desktop_config.json.',
+      desc: 'Start an MCP server, publish its port and add it to Claude Code with the server’s token.',
       section: 'expose',
       tags: [{ label: '/#/expose', color: 'green' }],
     },
@@ -81,7 +81,7 @@ export function HelpCommonTasks({ onNavigate }) {
     },
     {
       title: 'Use voice transcription (speech-to-text)',
-      desc: 'Activate a loadout that includes Whisper (inference-4gpu or a Huihui loadout), then record audio from your browser microphone.',
+      desc: 'Activate a loadout that includes Whisper (inference-4gpu, inference-4gpu-large or a Huihui loadout), then record audio from your browser microphone.',
       section: 'voice',
       tags: [{ label: '/#/voice', color: 'purple' }],
     },

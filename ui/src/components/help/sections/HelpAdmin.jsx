@@ -16,11 +16,11 @@ export function HelpAdmin() {
           <p>A status dashboard for the identity and access system:</p>
           <ul>
             <li><strong>Authentication Service</strong> — <strong>Ready</strong> (green) when Authentik answers; otherwise red, with the reason: <strong>Token not configured</strong> (no <span className="help-code">AUTHENTIK_TOKEN</span>), <strong>Unreachable</strong> or <strong>Not ready</strong>. If Authentik is down, nobody can sign in to the services behind it.</li>
-            <li><strong>Active Users</strong> — the number of accounts in Authentik that are not deactivated</li>
+            <li><strong>Active Users</strong> — the number of accounts in Authentik that are not deactivated. Service accounts are not counted</li>
             <li><strong>OAuth2 Applications</strong> — the number of OAuth2 providers configured in Authentik</li>
-            <li><strong>Recent Auth Events</strong> — how many of the latest sign-in events were read (the Auth Logs tab lists them)</li>
+            <li><strong>Auth Events</strong> — how many sign-ins, failed sign-ins, sign-outs and app authorizations Authentik’s event log holds (the Auth Logs tab lists the latest of them)</li>
           </ul>
-          <p>A tile that could not be read shows a dash and the reason; the others are not affected. The <strong>Open Authentik Admin Panel</strong> link opens the Authentik web console, for what this page does not offer (flows, policies, MFA, new applications).</p>
+          <p>A tile that could not be read shows a dash and the reason; the others are not affected. The <strong>Open Authentik Admin Panel</strong> link opens the Authentik web console at <span className="help-code">https://auth.ai.local</span>, for what this page does not offer (flows, policies, MFA, new applications).</p>
         </div>
       </Panel>
 
@@ -50,7 +50,7 @@ export function HelpAdmin() {
           <p>Click <strong>Delete</strong> in the user&apos;s row and confirm. The account is removed from Authentik, so it can no longer sign in to the services behind it.</p>
           <p>Accounts marked <strong>service account</strong> are used by apps, not people. They have no Delete button, because deleting one can break an app&apos;s sign-in; delete them in Authentik if you are sure. The same applies to an account marked <strong>unknown type</strong>.</p>
           <div className="help-warn" style={{marginTop: 8}}>
-            <strong>Note:</strong> Deleting a user deletes no files. Models, datasets and checkpoints are shared by everyone, not kept per user, and this UI deletes no finished files (only incomplete model downloads, under Resources → Models). Apps with accounts of their own, such as Open WebUI, keep theirs.
+            <strong>Note:</strong> Deleting a user deletes no files. Models, datasets and checkpoints are shared by everyone, not kept per user, and this UI deletes no finished models (only incomplete model downloads, under Resources → Models). Apps with accounts of their own, such as Open WebUI, keep theirs.
           </div>
         </div>
       </Panel>

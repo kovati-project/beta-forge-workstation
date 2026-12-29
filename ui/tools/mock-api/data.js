@@ -81,7 +81,9 @@ export function status({ now = Date.now() } = {}) {
     running_services: ['vllm-4gpu', 'vllm-embed'],
     skipped_services: [],
     last_error: null,
+    last_error_at: null,
     env_write_pending: null,
+    state_not_saved: null,
     system_mode: 'workstation',
     gpu_telemetry: { available: true, error: null },
     gpus: GPU_ROWS.map((g, i) => ({
@@ -111,8 +113,9 @@ export function statusNoTelemetry() {
     running_services: [],
     skipped_services: [],
     last_error: null,
+    last_error_at: null,
     system_mode: 'workstation',
-    gpu_telemetry: { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' },
+    gpu_telemetry: { available: false, error: 'nvmlInit: the NVIDIA driver and library versions do not match (NVMLError_LibRmVersionMismatch, NVML code 18); see the loadout-manager log' },
     gpus: [],
   };
 }
@@ -148,6 +151,8 @@ const SERVICE_ROWS = {
   'whisper-stt': ['running', 9099, 'fedirz/faster-whisper-server:0.5.0-cuda', 3600, 'compose.inference.yml', ['2']],
   'piper-tts': ['running', 5000, 'kovati/piper-openai:1.0', 3600, 'compose.voice.yml', []],
   'mcp-filesystem': ['running', 3100, 'kovati/mcp-filesystem:1.0', 3600, 'compose.agentic.yml', []],
+  'mcp-relay': ['running', null, 'kovati/mcp-relay:1', 3600, 'compose.agentic.yml', []],
+  'mcp-egress': ['running', null, 'kovati/mcp-egress:2', 3600, 'compose.agentic.yml', []],
   qdrant: ['running', 6333, 'qdrant/qdrant:v1.13.4', 86400, 'compose.storage.yml', []],
   minio: ['running', 9000, 'minio/minio:RELEASE.2025-01-20', 86400, 'compose.storage.yml', []],
   postgres: ['running', 5432, 'postgres:16', 86400, 'compose.storage.yml', []],
@@ -180,12 +185,14 @@ const SERVICE_ROWS = {
 
 // config.LOG_ONLY_SERVICES: status and logs, no start/stop (log_only_reason).
 const DIFY = 'one container of Dify; starting or stopping it alone leaves Dify half up';
+const MCP_GATEWAY = 'mcp-browser and mcp-fetch cannot be reached or load pages without it';
 const MONITORING = 'monitoring and alerting depend on it';
 const SIGN_IN = 'part of the sign-in every app is behind';
 const LOG_ONLY = {
   'dify-web': DIFY, 'dify-api': DIFY, 'dify-worker': DIFY, 'dify-beat': DIFY,
   'dify-plugin-daemon': DIFY, 'dify-sandbox': DIFY, 'dify-ssrf-proxy': DIFY,
   'dify-db': DIFY, 'dify-redis': DIFY,
+  'mcp-relay': MCP_GATEWAY, 'mcp-egress': MCP_GATEWAY,
   alertmanager: MONITORING, 'dcgm-exporter': MONITORING, 'node-exporter': MONITORING, cadvisor: MONITORING,
   'authentik-worker': SIGN_IN, 'authentik-postgres': SIGN_IN,
   'loadout-manager': 'it is the Loadout Manager, which serves this page',
@@ -240,7 +247,7 @@ export function metricsGpu() {
 }
 
 export function metricsGpuNvmlDown() {
-  const out = { available: false, error: 'NVML could not be initialised: Driver/library version mismatch' };
+  const out = { available: false, error: 'nvmlInit: the NVIDIA driver and library versions do not match (NVMLError_LibRmVersionMismatch, NVML code 18); see the loadout-manager log' };
   for (let i = 0; i < 4; i++) {
     out[`GPU${i}`] = { vram_used_gb: null, vram_total_gb: null, utilization: null, temp: null, power_w: null, power_limit_w: null, active: false };
   }
@@ -369,23 +376,56 @@ export const alertChannelsTest = () => ({
   results: { webhook: { ok: true, at: '2026-11-29T11:00:00Z', error: null } },
 });
 
-export const traces = () => ({
-  available: true,
-  traces: Array.from({ length: 4 }, (_, i) => ({
-    id: `tr-${1000 + i}`,
-    timestamp: `2026-11-29T10:${10 + i}:00Z`,
-    name: 'chat-completion',
-    latency: 1.2 + i * 0.7,
-    totalCost: 0,
-    input: 'Summarise the attached changelog in three bullet points.',
-    output: 'Here are the three main points: ...',
-    metadata: { user: 'kasem', session: `s-${i}` },
-  })),
-  count: 4,
-  total: 4,
-  page: 1,
-  filters: {},
-});
+// GET /api/traces pages its answer: `page` and `limit` (1-500, default 50; out of
+// range is a 422 from refusals.js), `total` the count of every page.
+// Each trace with the fields GET /api/public/traces of Langfuse 2.95.11 sends
+// (its API definition and query), which GET /api/traces passes on: no model or
+// status, `name` may be null, `scores` are score ids. Check them on a Langfuse
+// upgrade (loadout-manager/tests/test_ui_api_shapes.py fails until then).
+const TRACE_LIST = [
+  { name: 'chat-completion', scores: ['sc-1'] },
+  { name: 'chat-completion', scores: [] },
+  { name: null, scores: [] },
+  { name: 'rag-answer', scores: ['sc-2', 'sc-3', 'sc-4'] },
+].map(({ name, scores }, i) => ({
+  id: `tr-${1000 + i}`,
+  externalId: null,
+  timestamp: `2026-11-29T10:${10 + i}:00Z`,
+  name,
+  input: 'Summarise the attached changelog in three bullet points.',
+  output: 'Here are the three main points: ...',
+  metadata: { user: 'kasem', session: `s-${i}` },
+  sessionId: `s-${i}`,
+  userId: 'kasem',
+  release: null,
+  version: null,
+  tags: [],
+  public: false,
+  bookmarked: false,
+  projectId: 'workstation',
+  createdAt: `2026-11-29T10:${10 + i}:00Z`,
+  updatedAt: `2026-11-29T10:${10 + i}:00Z`,
+  htmlPath: `/project/workstation/traces/tr-${1000 + i}`,
+  latency: 1.2 + i * 0.7,
+  totalCost: 0,
+  observations: [`obs-${i}`],
+  scores,
+}));
+
+export const traces = (query = new URLSearchParams()) => {
+  const page = Number(query.get('page') || 1);
+  const limit = Number(query.get('limit') || 50);
+  const shown = TRACE_LIST.slice((page - 1) * limit, page * limit);
+  return {
+    available: true,
+    traces: shown,
+    count: shown.length,
+    total: TRACE_LIST.length,
+    total_is_lower_bound: false,
+    page,
+    filters: {},
+  };
+};
 
 export const logLines = () => ({
   logs: Array.from({ length: 20 }, (_, i) =>
@@ -465,6 +505,7 @@ export const vllmLocal = () => ({
   slots: { 'pair-a': 'qwen3.8-27b', 'pair-b': null, '4gpu': 'qwen3.8-27b' },
   incomplete: [],
   incomplete_downloads: [],
+  not_ready: [],
 });
 
 export const localModels = () => ({
@@ -498,7 +539,7 @@ export const storageDetail = (type, name) => ({
   type, name,
   hardware: { device: '/dev/sda1', mountpoint: '/data', fstype: 'ext4', total_human: '7.3 TiB', used_human: '5.2 TiB', free_human: '2.1 TiB', percent: 71.4 },
   items: [{ name: 'train.jsonl', size_human: '1.2 GiB', size_bytes: 1288490188, last_modified: '2026-11-20T10:00:00+00:00' }],
-  meta: { object_count: 1 },
+  meta: { object_count: 1, total_size_bytes: 1288490188, total_size_human: '1.2 GiB' },
 });
 
 // api/vectors.py normalises Qdrant's answer: count (points) and dimension (vector size)
@@ -548,9 +589,9 @@ export const backupConfigNoTimer = () => ({
 
 export const secrets = () => ({
   secrets: [
-    { key: 'POSTGRES_PASSWORD', last_rotated: '2026-07-14T09:30:00Z', rotation_record: 'recorded', all_services_recreated: true, affects: ['postgres', 'langfuse'], rotatable: true, note: null },
-    { key: 'MCP_AUTH_TOKEN', last_rotated: '2026-07-10T16:05:00Z', rotation_record: 'recorded', all_services_recreated: false, affects: ['mcp-filesystem', 'mcp-fetch'], rotatable: true, note: null },
-    { key: 'MINIO_ROOT_PASSWORD', last_rotated: null, rotation_record: 'not_recorded', all_services_recreated: null, affects: ['minio'], rotatable: false, note: 'rotate it in the MinIO console first' },
+    { key: 'LANGFUSE_DB_PASSWORD', last_rotated: '2026-07-14T09:30:00Z', rotation_record: 'recorded', all_services_recreated: true, affects: ['langfuse'], rotatable: true, note: null },
+    { key: 'MCP_AUTH_TOKEN', last_rotated: '2026-07-10T16:05:00Z', rotation_record: 'recorded', all_services_recreated: false, affects: ['mcp-fetch', 'mcp-code-exec', 'mcp-filesystem', 'mcp-browser', 'open-webui'], rotatable: true, note: null },
+    { key: 'GF_ADMIN_PASSWORD', last_rotated: null, rotation_record: 'not_recorded', all_services_recreated: null, affects: [], rotatable: false, note: 'Grafana applies this only on first start; change the password in Grafana (grafana cli admin reset-admin-password) instead.' },
   ],
 });
 
@@ -618,7 +659,7 @@ export const opsHealth = () => ({
   disk_path: '/data', disk_total_gb: 7300, disk_used_gb: 5200, disk_percent: 71.2,
 });
 export const opsHealthDegraded = () => ({
-  status: 'degraded', reasons: ['Docker daemon unavailable: permission denied'], timestamp: '2026-11-29T11:00:00Z',
+  status: 'degraded', reasons: ['Docker daemon unavailable: cannot connect to Docker: permission denied (see the loadout-manager log)'], timestamp: '2026-11-29T11:00:00Z',
   uptime_seconds: null, disk_path: null, disk_total_gb: null, disk_used_gb: null, disk_percent: null,
 });
 export const opsServices = () => ({
@@ -636,7 +677,7 @@ export const opsDiagnostics = () => ({
   diagnostics: [
     { check: 'GPU Memory', status: 'pass', detail: '4 GPU(s) visible, 96.0 GB VRAM total, 61.2 GB in use' },
     { check: 'Docker Daemon', status: 'pass', detail: 'Version 27.3.1' },
-    { check: 'Storage Capacity', status: 'unknown', detail: 'cannot read /data: permission denied' },
+    { check: 'Storage Capacity', status: 'unknown', detail: 'cannot read /data: PermissionError (see the loadout-manager log)' },
   ],
 });
 export const opsRunbook = () => ({
@@ -697,9 +738,9 @@ export const setupProbe = () => ({
   total_vram_gb: 96,
   storage: { data_path: '/data', total_gb: 6800, free_gb: 1950 },
 });
-export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM' });
+export const setupRecommend = () => ({ recommended: 'inference-4gpu', reason: '4 GPU(s), NVLink, 96GiB VRAM', missing_gpus: {}, short_memory: {} });
 export const setupSecrets = () => ({
-  keys: ['POSTGRES_PASSWORD'], secrets: { POSTGRES_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
+  keys: ['LANGFUSE_DB_PASSWORD'], secrets: { LANGFUSE_DB_PASSWORD: 'mock-generated-secret' }, kept: ['MINIO_ROOT_PASSWORD'], file: '/compose/.env',
 });
 
 export const version = () => ({ version: '0.2.0', build: 'mock', commit: 'abc1234' });

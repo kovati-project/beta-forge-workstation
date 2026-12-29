@@ -9,9 +9,8 @@ import re
 import subprocess
 import secrets as pysecrets
 import psutil
-import shutil
 from pathlib import Path
-from typing import Annotated, Dict, List, Optional
+from typing import Annotated, Dict, List, NamedTuple, Optional, Set
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import StreamingResponse
@@ -21,15 +20,16 @@ from pydantic import BaseModel, Field, ValidationError
 import asyncio
 
 try:
-    from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
+    from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
 except ImportError:
-    from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES
-from . import limits
+    from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
+from . import activation_gates, limits, operations, optional_services, runtime, state_files
 from .env_number import env_number
 from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env, refuse_pending,
                       set_env_values)
 from .errors import unavailable
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
+from .llm_proxy import EMBED_SERVICES
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
 
 router = APIRouter()
@@ -169,7 +169,7 @@ def _probe_blocking() -> Dict:
     cores = psutil.cpu_count(logical=False) or threads
     ram_gb = psutil.virtual_memory().total / GIB
 
-    storage_stat = shutil.disk_usage(DATA_DIR if DATA_DIR.exists() else "/")
+    disk = operations.read_disk()   # not DATA_DIR: see operations.DATA_PROBE_PATHS
 
     return {
         "cpu": {
@@ -183,8 +183,8 @@ def _probe_blocking() -> Dict:
         "total_vram_gb": round(total_vram, 1),
         "storage": {
             "data_path": str(DATA_DIR),
-            "total_gb": round(storage_stat.total / GIB, 1),
-            "free_gb": round(storage_stat.free / GIB, 1),
+            "total_gb": round(disk["total"] / GIB, 1) if disk else None,
+            "free_gb": round((disk["total"] - disk["used"]) / GIB, 1) if disk else None,
         }
     }
 
@@ -210,28 +210,147 @@ class HardwareReport(BaseModel):
     total_vram_gb: float = Field(0, ge=0, allow_inf_nan=False)
 
 
+# The loadouts the wizard recommends, best first: inference-4gpu is the default
+# stack (Qwen3.8-27B for every LLM client), then one NVLink pair.
+RECOMMENDED_IN_ORDER = ("inference-4gpu", "inference-pair-a", "inference-pair-b")
+
+
+class _Needs(NamedTuple):
+    gpus: Set[int]              # every GPU that has to be visible
+    exclusive: List[int]        # the GPUs vram_gb is spread over
+    vram_gb: Optional[float]    # vram_required_gb; None when not declared
+    no_model: List[str]         # its model servers, when DISABLED_SERVICES leaves none
+
+
+def _loadout_needs() -> Dict[str, _Needs]:
+    """What each built-in loadout needs, from profiles.yaml, as a switch would
+    start it here: without the DISABLED_SERVICES ones, as activation checks it
+    (main.validate_activation). A loadout whose entry cannot be read is left out."""
+    disabled = optional_services.disabled_services_or_none(secrets_api.ENV_FILE)
+    needs = {}
+    for name, profile in runtime.load_profiles().items():
+        try:
+            skipped = optional_services.left_out(profile.get("services") or [], disabled)
+            started = optional_services.without(profile, skipped)
+            # As llm_proxy tells them apart: a vLLM server that is not the embedder.
+            models = [s for s in profile.get("services") or []
+                      if s in VLLM_URLS and s not in EMBED_SERVICES]
+            left = models and {e["service"] for e in skipped}.issuperset(models)
+            raw = started.get("vram_required_gb")
+            needs[name] = _Needs(activation_gates.required_gpus(started),
+                                 sorted({int(i) for i in started.get("exclusive_gpus") or []}),
+                                 None if raw is None else float(raw),
+                                 models if left else [])
+        except (TypeError, ValueError, AttributeError, OverflowError) as e:
+            logger.warning("Cannot tell what loadout %s needs: %s", name, e)
+    return needs
+
+
+def _reported_memory(gpus: List[Dict]) -> Dict[int, float]:
+    """GPU index -> memory in GiB (`vram_gb`, as the probe sends it). The report
+    comes from the client: an entry without a positive, finite number is left
+    out, which means unknown."""
+    memory = {}
+    for gpu in gpus:
+        index, vram = gpu.get("index"), gpu.get("vram_gb")
+        if type(index) is int and type(vram) in (int, float) and 0 < vram < float("inf"):
+            memory[index] = vram
+    return memory
+
+
+def _short_of_memory(needs: _Needs, memory: Dict[int, float]) -> Optional[Dict]:
+    """The exclusive GPUs too small for the loadout, or None.
+
+    profiles.yaml states vram_required_gb as a whole-card figure: an even share
+    per exclusive GPU, less the driver reserve (activation_gates._gpu_needs).
+    Here each card's total has to cover that share. It is per card because a
+    tensor-parallel group needs its share on every one, so a large card does not
+    make up for a small one.
+
+    Stricter on purpose than the activation gate, which asks a vLLM card only
+    for a share of its own size (utilization x card, plus whisper's fixed share
+    where it runs), so it can pass cards too small for the model; vLLM then fails
+    while loading it. A card of unknown size is not refused: nothing says it is
+    too small."""
+    if needs.vram_gb is None or needs.vram_gb <= 0 or not needs.exclusive:
+        return None
+    minimum = needs.vram_gb / len(needs.exclusive) - activation_gates.VRAM_RESERVE_GB_PER_GPU
+    short = [{"gpu": i, "vram_gb": memory[i]}
+             for i in needs.exclusive if i in memory and memory[i] < minimum]
+    if not short:
+        return None
+    return {"required_gb": needs.vram_gb, "gpus": needs.exclusive,
+            "min_per_gpu_gb": round(minimum, 2), "short": short}
+
+
+def _memory_reason(name: str, entry: Dict) -> str:
+    found = ", ".join(f"GPU {s['gpu']} has {s['vram_gb']:g}GiB" for s in entry["short"])
+    return (f"{name} needs at least {entry['min_per_gpu_gb']:g}GiB on each of GPUs "
+            f"{' '.join(map(str, entry['gpus']))} ({found})")
+
+
+def _no_model_reason(name: str, servers: List[str]) -> str:
+    return (f"{name} would start without its model ({', '.join(servers)} is listed in "
+            f"DISABLED_SERVICES)")
+
+
 @router.post("/setup/recommend")
 async def recommend_profile(hardware: HardwareReport) -> Dict:
-    """Recommend profile based on hardware."""
+    """Recommend a loadout the found GPUs can start and are large enough for,
+    and whose model server DISABLED_SERVICES does not list, else idle.
+
+    `missing_gpus` names, for each built-in loadout that cannot start here, the
+    GPU indices it needs that the report does not have. `short_memory` names the
+    loadouts of RECOMMENDED_IN_ORDER that have their GPUs here but not the memory
+    (see _short_of_memory)."""
     n_gpus = len(hardware.gpus)
     has_nvlink = len(hardware.nvlink_pairs) > 0
     total_vram = hardware.total_vram_gb
+    # an entry without a whole-number index names no GPU (the probe sends one)
+    found = {g["index"] for g in hardware.gpus if type(g.get("index")) is int}
+    memory = _reported_memory(hardware.gpus)
 
-    # inference-4gpu is the default stack (Qwen3.8-27B for every LLM client);
-    # inference-huihui-fp8-dual runs two models instead. Below two GPUs there is no
-    # LLM profile: every vLLM service needs a GPU pair or all four.
-    if n_gpus == 4:
-        profile = "inference-4gpu"
-    elif n_gpus == 2 and has_nvlink:
-        profile = "inference-pair-a"
-    elif n_gpus == 2:
-        profile = "inference-pair-b"
+    needs = _loadout_needs()
+    missing = {name: sorted(n.gpus - found) for name, n in needs.items() if n.gpus - found}
+    candidates = [name for name in RECOMMENDED_IN_ORDER if name in needs]
+    short = {}
+    for name in candidates:
+        entry = None if name in missing else _short_of_memory(needs[name], memory)
+        if entry:
+            short[name] = entry
+    no_model = {name: _no_model_reason(name, needs[name].no_model)
+                for name in candidates if needs[name].no_model}
+    profile = next((name for name in candidates
+                    if name not in missing and name not in short and name not in no_model),
+                   "idle")
+
+    reason = f"{n_gpus} GPU(s), {'NVLink' if has_nvlink else 'no NVLink'}, {total_vram:g}GiB VRAM"
+    if profile != "idle":
+        for name in candidates[:candidates.index(profile)]:
+            if name in no_model:
+                reason += f"; {no_model[name]}"
+            elif name in short:
+                reason += f"; {_memory_reason(name, short[name])}"
+        unknown = [i for i in needs[profile].exclusive if i not in memory]
+        if unknown and needs[profile].vram_gb:
+            reason += (f"; memory not checked for GPU(s) {' '.join(map(str, unknown))}: "
+                       f"the report has no usable vram_gb")
+    elif not candidates:
+        reason += "; the loadouts in profiles.yaml could not be read"
     else:
-        profile = "idle"
-    
+        wanted = ", ".join(
+            no_model[name] if name in no_model
+            else _memory_reason(name, short[name]) if name in short
+            else f"{name} needs GPUs {' '.join(map(str, sorted(needs[name].gpus)))}"
+            for name in candidates)
+        why = ("can run here" if short or no_model else "has all of its GPUs here")
+        reason += f"; no loadout with a language model {why} ({wanted})"
+
     return {
         "recommended": profile,
-        "reason": f"{n_gpus} GPU(s), {'NVLink' if has_nvlink else 'no NVLink'}, {total_vram:g}GiB VRAM"
+        "reason": reason,
+        "missing_gpus": missing,
+        "short_memory": short,
     }
 
 
@@ -300,17 +419,19 @@ def _legacy_wg_key_file() -> Path:
     return LEGACY_WIREGUARD_DIR / "private.key"
 
 
+def _holds_a_key(key_file: Path) -> bool:
+    """False for no file and for an empty or blank one, which a power cut could
+    leave when the key was written under its final name."""
+    return key_file.exists() and bool(key_file.read_bytes().strip())
+
+
 def _write_private_key(key_file: Path, privkey: str) -> None:
-    """Create ``key_file`` (0600, in a 0700 directory); never overwrites."""
+    """Create ``key_file`` (0600, in a 0700 directory); never overwrites a key."""
     key_file.parent.mkdir(parents=True, exist_ok=True)
     os.chmod(key_file.parent, 0o700)
-    fd = os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(privkey + "\n")
-    except OSError:
-        key_file.unlink(missing_ok=True)   # no half-written key to be read later
-        raise
+    if key_file.exists() and not _holds_a_key(key_file):
+        key_file.unlink()
+    state_files.create_durably(key_file, privkey + "\n")      # no half-written key is left
 
 
 # The image has no `wg`: what `wg genkey` and `wg pubkey` do is done here.
@@ -340,7 +461,7 @@ def migrate_wireguard_key() -> bool:
     """
     key_file = _wg_key_file()
     try:
-        if key_file.exists():
+        if _holds_a_key(key_file):
             return False
         privkey = _legacy_wg_key_file().read_text().strip()
         if not privkey:
@@ -366,7 +487,7 @@ def _wireguard_keypair() -> tuple:
     key_file = _wg_key_file()
     migrate_wireguard_key()
     try:
-        if key_file.exists():
+        if _holds_a_key(key_file):
             privkey = key_file.read_text().strip()
         else:
             try:
@@ -509,7 +630,7 @@ async def _provision(job: Job) -> None:
 
             async def drain(proc=proc):
                 nonlocal tail
-                async for raw in proc.stdout:
+                async for raw in secrets_api.output_lines(proc.stdout):
                     line = raw.decode(errors="replace").strip()
                     if line:
                         tail = line
@@ -519,7 +640,7 @@ async def _provision(job: Job) -> None:
             except asyncio.TimeoutError:
                 await secrets_api.stop_process(proc)    # the compose plugin too
                 rc, tail = -1, f"timed out after {PULL_TIMEOUT_S}s"
-            except BaseException:       # a cancel, or a line too long to read
+            except BaseException:       # a cancel, or output that cannot be read
                 await secrets_api.stop_process(proc)
                 raise
         except EnvPendingError as e:
@@ -618,8 +739,17 @@ def _is_one_shot(service: str) -> bool:
     return service.endswith(("-init", "-init-permissions"))
 
 
+# What `docker ps` without -a lists, as update.sh and healthcheck.sh count "running".
+_IN_USE = ("running", "restarting", "paused")
+
+
 async def _check_stack(cf: str) -> List[tuple]:
-    """[(label, ok, detail)] for each default (non-profiled) service of cf."""
+    """[(label, ok, detail)] for each default (non-profiled) service of cf.
+
+    ok is None for a service the host opted out of (DISABLED_SERVICES) that is
+    not running: nothing to check. One that runs anyway is checked like any
+    other, as healthcheck.sh does, and its detail says it is opted out. Only an
+    optional service (and the MCP gateway behind two of them) can be opted out."""
     try:
         rc, out, err = await _compose_output(cf, ["config", "--services"])
         if rc != 0:
@@ -634,24 +764,40 @@ async def _check_stack(cf: str) -> List[tuple]:
     except Exception as e:
         logger.exception("Checking %s failed", cf)
         return [(cf, False, f"could not be checked ({type(e).__name__}); see the loadout-manager log")]
+    # Other names do not count, as for boot-services.sh: start-all.sh reports them as
+    # an error. Unreadable: nothing counts as opted out, so everything is checked.
+    listed = optional_services.disabled_services_or_none(secrets_api.ENV_FILE) or frozenset()
+    disabled = listed & optional_services.OPTIONAL_SERVICES
     results = []
     for svc in expected:
         row = running.get(svc)
-        if not row:
-            results.append((svc, False, "not created"))
+        opted_out = optional_services.opt_out_reason(svc, disabled) is not None
+        if opted_out and (row or {}).get("State") not in _IN_USE:
+            results.append((svc, None, "opted out in DISABLED_SERVICES, not checked"))
             continue
-        st, health = row.get("State", ""), row.get("Health", "")
-        if st == "exited" and _is_one_shot(svc):    # done, if it succeeded
-            code = row.get("ExitCode")
-            results.append((svc, True, "") if code == 0 else
-                           (svc, False, f"exited with code {'unknown' if code is None else code}"))
-        elif st != "running":
-            results.append((svc, False, st or "unknown state"))
-        elif health and health != "healthy":
-            results.append((svc, False, health))
-        else:
-            results.append((svc, True, ""))
+        ok, detail = _check_row(svc, row)
+        if opted_out:
+            detail = (f"{detail} (opted out in DISABLED_SERVICES but still running: stop it, "
+                      "or remove it from that list)" if detail else
+                      "opted out in DISABLED_SERVICES, but running")
+        results.append((svc, ok, detail))
     return results
+
+
+def _check_row(svc: str, row: Optional[Dict]) -> tuple:
+    """(ok, why not) of one service, from its `docker compose ps` row."""
+    if not row:
+        return False, "not created"
+    st, health = row.get("State", ""), row.get("Health", "")
+    if st == "exited" and _is_one_shot(svc):    # done, if it succeeded
+        code = row.get("ExitCode")
+        return (True, "") if code == 0 else (
+            False, f"exited with code {'unknown' if code is None else code}")
+    if st != "running":
+        return False, st or "unknown state"
+    if health and health != "healthy":
+        return False, health
+    return True, ""
 
 
 @router.post("/setup/validate")
@@ -661,8 +807,11 @@ async def validate_stack():
     Every generated secret must be set in docker/.env (OPTIONAL_SECRETS aside), and every default
     service of the core stacks must be running (and healthy, where it has a
     healthcheck); a one-shot init container must have exited with code 0.
-    Lines: "Checking ...", "✓ <name>" or "✗ <name>: <why>",
-    "Progress: passed/total", then "✓ Validation complete" or a "✗" summary.
+    A service the host opted out of (DISABLED_SERVICES) that is not running is
+    listed and left out of the count.
+    Lines: "Checking ...", "✓ <name>", "✗ <name>: <why>" or "◇ <name>: <why not
+    checked>", "Progress: passed/total", then "✓ Validation complete" or a "✗"
+    summary.
     """
     env = _read_env()       # before the stream starts: a 503, not a broken stream
 
@@ -679,10 +828,13 @@ async def validate_stack():
         for cf in CORE_STACKS:
             yield _sse(f"Checking {cf}...")
             for name, ok, detail in await _check_stack(cf):
+                if ok is None:
+                    yield _sse(f"◇ {name}: {detail}")
+                    continue
                 total += 1
                 if ok:
                     passed += 1
-                    yield _sse(f"✓ {name}")
+                    yield _sse(f"✓ {name}" + (f" ({detail})" if detail else ""))
                 else:
                     yield _sse(f"✗ {name}: {detail}")
         yield _sse(f"Progress: {passed}/{total}")

@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { act, fireEvent, render, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Modal } from '../../src/components/Modal';
-import { buttonState, pageText, renderPage, settle } from './helpers.jsx';
+import { buttonState, fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { notices } from './dialogHelpers.jsx';
 import { reply } from '../../tools/mock-api/index.js';
 
@@ -69,24 +69,89 @@ describe('Modal', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(getByRole('dialog')).toBeTruthy();
   });
+
+  // A press in jsdom moves no focus, so this looks at what keeps it: the default is prevented.
+  it('keeps the focus on a backdrop press, and leaves presses inside alone', () => {
+    const { getByRole } = render(<Harness />);
+    fireEvent.click(getByRole('button', { name: 'Open' }));
+    const dialog = getByRole('dialog');
+    expect(fireEvent.mouseDown(dialog.parentElement)).toBe(false);
+    expect(fireEvent.mouseDown(dialog)).toBe(true);
+    expect(fireEvent.mouseDown(within(dialog).getByLabelText('Name'))).toBe(true);
+  });
+
+  it('still takes Tab and Escape once the focus fell to the page', () => {
+    const onClose = vi.fn();
+    const { getByRole, queryByRole } = render(<Harness onClose={onClose} />);
+    fireEvent.click(getByRole('button', { name: 'Open' }));
+    const name = within(getByRole('dialog')).getByLabelText('Name');
+    name.blur();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    expect(document.activeElement).toBe(name);
+    name.blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(queryByRole('dialog')).toBeNull();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives such an Escape to the top dialog only, and handles a key once', () => {
+    const [outer, inner] = [vi.fn(), vi.fn()];
+    const { getByRole } = render(
+      <>
+        <Modal title="Outer" onClose={outer}><button>A</button></Modal>
+        <Modal title="Inner" onClose={inner}><button>B</button></Modal>
+      </>,
+    );
+    document.activeElement.blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(inner).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(getByRole('button', { name: 'B' }), { key: 'Escape' });
+    expect(inner).toHaveBeenCalledTimes(2);
+    expect(outer).not.toHaveBeenCalled();
+  });
+
+  it('asks the current onClose, not the first one, once the focus fell to the page', () => {
+    const [first, now] = [vi.fn(), vi.fn()];
+    const { rerender } = render(<Modal title="Edit" onClose={first}><button>A</button></Modal>);
+    rerender(<Modal title="Edit" onClose={now}><button>A</button></Modal>);
+    document.activeElement.blur();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(first).not.toHaveBeenCalled();
+    expect(now).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves keys pressed on another control alone', () => {
+    const onClose = vi.fn();
+    const { getByRole } = render(
+      <>
+        <button>Dismiss notice</button>
+        <Modal title="Edit" onClose={onClose}><button>A</button></Modal>
+      </>,
+    );
+    fireEvent.keyDown(getByRole('button', { name: 'Dismiss notice' }), { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });
 
 describe('confirm dialog in place of window.confirm', () => {
   it('asks in the page, naming the secret, and does nothing on Cancel', async () => {
     const native = vi.spyOn(window, 'confirm');
     const { container, api } = await renderPage('/settings');
-    const row = [...container.querySelectorAll('tr')].find((tr) => tr.textContent.includes('POSTGRES_PASSWORD'));
+    const row = [...container.querySelectorAll('tr')].find((tr) => tr.textContent.includes('LANGFUSE_DB_PASSWORD'));
     await click(api, within(row).getByRole('button', { name: 'Rotate' }));
-    const dialog = within(document.body).getByRole('dialog', { name: 'Rotate POSTGRES_PASSWORD?' });
+    const dialog = within(document.body).getByRole('dialog', { name: 'Rotate LANGFUSE_DB_PASSWORD?' });
     expect(dialog.textContent).toMatch(/recreated/);
     await click(api, button(dialog, 'Cancel'));
     expect(within(document.body).queryByRole('dialog')).toBeNull();
-    expect(api.callsTo('/api/secrets/POSTGRES_PASSWORD/rotate', 'POST')).toHaveLength(0);
+    expect(api.callsTo('/api/secrets/LANGFUSE_DB_PASSWORD/rotate', 'POST')).toHaveLength(0);
     expect(native).not.toHaveBeenCalled();
 
     await click(api, within(row).getByRole('button', { name: 'Rotate' }));
     await click(api, button(within(document.body).getByRole('dialog'), 'Rotate'));
-    expect(api.callsTo('/api/secrets/POSTGRES_PASSWORD/rotate', 'POST')).toHaveLength(1);
+    expect(api.callsTo('/api/secrets/LANGFUSE_DB_PASSWORD/rotate', 'POST')).toHaveLength(1);
   });
 });
 
@@ -137,6 +202,61 @@ describe('copy on plain HTTP', () => {
     await click(api, button(container, 'Copy LAN base URL'));
     expect(pageText(container)).not.toMatch(/✓ copied/);
     expect(pageText(document.body)).toMatch(/Could not copy https:\/\/ai\.local\/v1/);
+  });
+});
+
+// The "copied" mark is up for two seconds from the last copy.
+describe('the "copied" mark on Expose', () => {
+  const COPIED_MS = 2000;
+  const wait = async (ms) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+  const open = async () => {
+    fakePollTimers();
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    document.execCommand = vi.fn(() => true);
+    const view = await renderPage('/expose');
+    const lan = button(view.container, 'Copy LAN base URL');
+    const embed = button(view.container, 'Copy vllm-embed URL');
+    const marked = () => [...view.container.querySelectorAll('.copy-btn')]
+      .filter((b) => b.textContent === '✓ copied').map((b) => b.getAttribute('aria-label'));
+    return { ...view, lan, embed, marked };
+  };
+  // Spies first: restoring one of a fake timer after useRealTimers() would put the fake back.
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+  it('is not cleared by the timer of an earlier copy', async () => {
+    const { api, lan, embed, marked } = await open();
+    await click(api, lan);
+    await wait(1500);
+    await click(api, embed);
+    await wait(1000); // past the end of the first copy's two seconds
+    expect(marked()).toEqual(['Copy vllm-embed URL']);
+    await wait(COPIED_MS);
+    expect(marked()).toEqual([]);
+  });
+
+  it('starts over when the same URL is copied again', async () => {
+    const { api, lan, marked } = await open();
+    await click(api, lan);
+    await wait(1500);
+    await click(api, lan);
+    await wait(1000);
+    expect(marked()).toEqual(['Copy LAN base URL']);
+    await wait(COPIED_MS);
+    expect(marked()).toEqual([]);
+  });
+
+  it('leaves no timer behind when the page is left', async () => {
+    const { api, lan } = await open();
+    const set = vi.spyOn(globalThis, 'setTimeout');
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    await click(api, lan);
+    const at = set.mock.calls.findIndex(([, ms]) => ms === COPIED_MS);
+    expect(at).toBeGreaterThanOrEqual(0);
+    const timer = set.mock.results[at].value;
+    expect(clear.mock.calls.map(([id]) => id)).not.toContain(timer);
+    await act(async () => { window.location.hash = '#/help'; });
+    await settle(api);
+    expect(clear.mock.calls.map(([id]) => id)).toContain(timer);
   });
 });
 

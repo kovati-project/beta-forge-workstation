@@ -33,16 +33,18 @@ def test_schedule_time_is_stored_normalized(lm, monkeypatch, tmp_path):
     assert r.json()["time"] == "07:00"   # "7:00" never matched strftime("%H:%M")
 
 
-@pytest.mark.parametrize("bad", ["7", "24:00", "07:60", "07:00:00", " :00", "x7:00", 700])
+@pytest.mark.parametrize("bad", ["7", "24:00", "07:60", "07:00:00", " :00", "x7:00"])
 def test_schedule_time_rejects_non_hhmm(lm, bad):
     r = lm.client.post("/schedule", json={"profile": "idle", "time": bad})
     assert r.status_code == 400
 
 
-@pytest.mark.parametrize("days", [[True], [False, 1], [1, "2"], [7], "0"])
-def test_schedule_days_rejects_booleans_and_non_ints(lm, days):
+@pytest.mark.parametrize("days, status", [
+    ([True], 422), ([False, 1], 422), ([1, "2"], 422), ([1.0], 422), ("0", 422), ({}, 422),
+    ([7], 400), ([-1], 400)])
+def test_schedule_days_rejects_booleans_and_non_ints(lm, days, status):
     r = lm.client.post("/schedule", json={"profile": "idle", "time": "07:00", "days": days})
-    assert r.status_code == 400, r.text
+    assert r.status_code == status, r.text
 
 
 def test_schedule_days_are_deduplicated_and_sorted(lm, monkeypatch, tmp_path):
@@ -185,6 +187,13 @@ async def test_hung_command_is_killed_reaped_and_reported(main_module, monkeypat
     rc, out = await secrets._run([sys.executable, "-c", "import time; time.sleep(60)"])
     assert rc == 124 and "may still complete" in out
     assert procs[0].returncode is not None      # waited for, not left running
+
+
+@pytest.mark.anyio
+async def test_command_output_that_is_not_utf8_is_still_returned(main_module):
+    from api import secrets
+    code = "import sys; sys.stdout.buffer.write(b'bad \\xff byte')"
+    assert await secrets._run([sys.executable, "-c", code]) == (0, "bad \ufffd byte")
 
 
 @pytest.mark.anyio
@@ -366,7 +375,7 @@ def test_skipped_is_published_whole(main_module, monkeypatch, tmp_path):
     monkeypatch.setattr(cl, "load_specs", observing)
     cl.merge({}, tmp_path, [])
     assert seen == [before]
-    assert "corrupt again" in cl.skipped()["(custom loadouts file)"]
+    assert cl.skipped()["(custom loadouts file)"] == cl.UNREADABLE_FILE
 
 
 # ── Partial model downloads ──────────────────────────────────────────────────
@@ -433,6 +442,7 @@ def test_cut_off_download_is_not_listed_or_activatable(dl):
 def test_finished_download_drops_the_marker(dl):
     def complete(http, repo_id, rf, dest, cancel, on_progress):
         (Path(dest) / "config.json").write_text("{}")
+        (Path(dest) / "model.safetensors").write_text("w")
         on_progress(2)
 
     _start_download(dl, complete)

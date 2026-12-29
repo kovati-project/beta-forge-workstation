@@ -192,7 +192,7 @@ def _recovery(container):
     return ("If the recreate fails after the stop, the database stays down: "
             f"`docker start {container}` brings the old container back. If compose had already "
             f"created the new container, this starts that one: check `docker logs {container}`. "
-            "If it was the old one, the update is still not applied: fix the error and run the "
+            "If it was the old one, the container has not been recreated yet: fix the error and run the "
             "command again. If there is no such container, it was removed (its data is kept "
             f"outside it), or `docker ps -a` shows it under a name like `<hash>_{container}`: fix "
             "the error, then run the `docker compose` part of the command again, in the "
@@ -249,7 +249,7 @@ def test_rotation_names_the_databases_left_to_recreate(seeded, key, expected):
 
 
 def test_a_database_that_was_never_created_needs_no_recreate(seeded):
-    seeded.exec.rules.insert(0, lambda a: (1, ["No such container"])
+    seeded.exec.rules.insert(0, lambda a: (1, ["Error response from daemon: No such container: dify-db"])
                              if a[:3] == ["docker", "container", "inspect"] and a[-1] == "dify-db"
                              else None)
     body = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate").json()

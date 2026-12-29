@@ -53,7 +53,7 @@ export function HelpVoice() {
       <Panel title="Text-to-Speech">
         <div className="help-body">
           <p>Each transcribed entry in the History has a <strong>🔊 Speak</strong> button. Clicking it sends the text to Piper TTS and plays the audio through your browser.</p>
-          <p>Use the <strong>Voice</strong> dropdown next to the record button to change the TTS voice before playback. Available voices depend on which Piper voice models are installed; the list leaves out the <span className="help-code">en_US-</span> prefix (e.g., <span className="help-code">lessac-high</span> for <span className="help-code">en_US-lessac-high</span>), and shows <strong>Default</strong> when Piper reports none.</p>
+          <p>Use the <strong>Voice</strong> dropdown next to the record button to change the TTS voice before playback; until you pick one, or when the one you picked is no longer listed, Speak uses the first in the list, which is the configured voice (<span className="help-code">PIPER_VOICE</span>) when Piper lists it. Available voices depend on which Piper voice models are installed; the list leaves out the <span className="help-code">en_US-</span> prefix (e.g., <span className="help-code">lessac-high</span> for <span className="help-code">en_US-lessac-high</span>), and shows <strong>Default</strong>, meaning the configured voice, while there is no list to choose from.</p>
         </div>
       </Panel>
 

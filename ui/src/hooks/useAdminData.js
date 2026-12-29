@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
 import { settle, reasonOf } from '../utils/settle';
+import { POLL_TIMEOUT_MS, startDeadline } from '../utils/poll';
 import { useRefreshable } from './useRefreshable';
 
 // What the Admin page shows, loaded on mount and on reload().
@@ -19,13 +20,17 @@ export function useAdminData() {
   const [policiesReason, setPoliciesReason] = useState(null);
   const [logs, setLogs] = useState([]);
   const [logsReason, setLogsReason] = useState(null);
+  const [logsTotal, setLogsTotal] = useState(null);
   const [apiKeys, setApiKeys] = useState([]);
   const [keysReason, setKeysReason] = useState(null);
+  const [keysStale, setKeysStale] = useState(null);
+  const keyReads = useRef(0); // the newest read of the key list wins
   const [loading, setLoading] = useState(true);
 
   // On mount and on Refresh; an answer that arrives after the page was left,
   // or after a newer load started, is dropped (#287).
   const { reload, refreshing } = useRefreshable(async (isCurrent) => {
+    const keyReadsBefore = keyReads.current;
     const [st, us, gr, ap, po, lo, ke] = await Promise.all([
       settle(adminAPI.getStatus()),
       settle(adminAPI.listUsers()),
@@ -49,10 +54,40 @@ export function useAdminData() {
     setPoliciesReason(reasonOf(po));
     setLogs(lo.value?.logs || []);
     setLogsReason(reasonOf(lo));
-    setApiKeys(ke.value?.keys || []);
-    setKeysReason(reasonOf(ke));
+    setLogsTotal(lo.value?.total ?? null);
+    // Not the keys when reloadKeys() started meanwhile: what it reads is newer.
+    if (keyReads.current === keyReadsBefore) {
+      keyReads.current += 1; // and one still under way is older than these
+      setApiKeys(ke.value?.keys || []);
+      setKeysReason(reasonOf(ke));
+      setKeysStale(null);
+    }
     setLoading(false);
   });
+
+  // The key list alone, after a generate or revoke that got no answer. It has a
+  // deadline; when it fails the old rows stay and `keysStale` says why. Resolves
+  // false then.
+  const reloadKeys = async () => {
+    keyReads.current += 1;
+    const read = keyReads.current;
+    const request = new AbortController();
+    const callOff = startDeadline(request, POLL_TIMEOUT_MS);
+    try {
+      const data = await adminAPI.listKeys({ signal: request.signal });
+      if (read !== keyReads.current) return true;
+      setApiKeys(data.keys || []);
+      setKeysReason(null);
+      setKeysStale(null);
+      return true;
+    } catch (err) {
+      if (read !== keyReads.current) return true;
+      setKeysStale(err.message);
+      return false;
+    } finally {
+      callOff();
+    }
+  };
 
   return {
     status, statusReason,
@@ -60,8 +95,8 @@ export function useAdminData() {
     groups, groupsReason,
     apps, appsReason,
     policies, policiesReason,
-    logs, logsReason,
-    apiKeys, setApiKeys, keysReason,
+    logs, logsTotal, logsReason,
+    apiKeys, setApiKeys, keysReason, keysStale, reloadKeys,
     loading, reload, refreshing,
   };
 }

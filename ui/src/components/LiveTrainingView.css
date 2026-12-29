@@ -145,6 +145,18 @@
   letter-spacing: 0.3px;
 }
 
+/* The log stream's state, when it is not live. */
+.logs-stream-lost,
+.logs-stream-ended {
+  margin-left: 8px;
+  font-weight: 400;
+  text-transform: none;
+}
+
+.logs-stream-lost {
+  color: var(--amber);
+}
+
 .live-training-logs {
   background-color: var(--bg-deep);
   border: 1px solid var(--border);

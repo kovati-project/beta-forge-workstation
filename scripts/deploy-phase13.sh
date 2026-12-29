@@ -7,6 +7,8 @@ set -e
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# shellcheck source=lib/phase-warnings.sh
+source "$REPO_ROOT/scripts/lib/phase-warnings.sh"    # phase_warning
 # shellcheck source=lib/container-helpers.sh
 source "$REPO_ROOT/scripts/lib/container-helpers.sh"
 # shellcheck source=lib/loadout-state.sh
@@ -22,7 +24,19 @@ log_step()  { echo "$1"; }
 log_error() { echo "ERROR: $1" >&2; }
 warn()      { echo "WARNING: $1"; }
 MANUAL=()
-AUTHENTIK_TIMEOUT="${PHASE13_AUTHENTIK_TIMEOUT:-300}"
+# What `caddy` itself said, indented. The Caddyfile holds no password, key or
+# environment placeholder, so its messages cannot quote one.
+show_output() { [[ -z "$1" ]] || printf '%s\n' "$1" | tail -n 20 | sed 's/^/    /'; }
+# caddy_stays_up: false when the container just started has stopped or restarted
+# within 5 seconds, as it does when Caddy rejects its Caddyfile or cannot take a port.
+caddy_stays_up() {
+    local before after
+    before=$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}}' caddy 2>/dev/null) || return 0
+    sleep 5
+    after=$(docker inspect -f '{{.State.Status}} {{.State.StartedAt}}' caddy 2>/dev/null) || return 0
+    [[ "$after" == "$before" && ( -z "$after" || "$after" == "running "* ) ]]
+}
+AUTHENTIK_TIMEOUT=$(wait_seconds "${PHASE13_AUTHENTIK_TIMEOUT:-300}" 300 PHASE13_AUTHENTIK_TIMEOUT)
 
 # Paths are built from REPO_ROOT, not the caller's cwd: this script is run from
 # deploy-all.sh, systemd and by hand from anywhere (#134).
@@ -61,7 +75,7 @@ for _dir in /data/authentik/media /data/authentik/custom-templates; do
     if [ -z "$_entry" ]; then
         sudo chown 1000:1000 "$_dir"
     elif [ "$(sudo stat -L -c %u "$_dir")" != 1000 ]; then
-        warn "$_dir has files and is not owned by uid 1000 (Authentik); owner left as is. See docs/troubleshooting-runbook.md, \"Authentik cannot save uploads or read custom templates\"."
+        phase_warning "WARNING: $_dir has files and is not owned by uid 1000 (Authentik); owner left as is. See docs/troubleshooting-runbook.md, \"Authentik cannot save uploads or read custom templates\"."
     fi
 done
 echo "✓ Authentik directories created"
@@ -124,7 +138,6 @@ echo ""
 # path docker/compose.caddy.yml bind-mounts (see issue #62).
 CADDY_SRC="$REPO_ROOT/configs/caddy/Caddyfile.security"
 CADDY_DEST="/data/caddy/Caddyfile"
-CADDY_CHANGED=0
 if [ -f "$CADDY_SRC" ]; then
     echo "✓ Caddy security configuration present"
 
@@ -145,15 +158,18 @@ if [ -f "$CADDY_SRC" ]; then
     fi
 
     # Refuse to deploy a config Caddy would reject (only when the image is already local)
-    if docker image inspect caddy:2.11.9-alpine &> /dev/null; then
-        if docker run --rm -v "$CADDY_SRC:/etc/caddy/Caddyfile:ro" caddy:2.11.9-alpine             caddy validate --config /etc/caddy/Caddyfile > /dev/null 2>&1; then
+    CADDY_IMAGE=$(grep -m1 -oE 'caddy:[0-9][^ ]*' "$REPO_ROOT/docker/compose.caddy.yml") || true
+    if docker image inspect "$CADDY_IMAGE" &> /dev/null; then
+        if CADDY_OUT=$(docker run --rm -v "$CADDY_SRC:/etc/caddy/Caddyfile:ro" "$CADDY_IMAGE" \
+                caddy validate --config /etc/caddy/Caddyfile 2>&1); then
             echo "✓ Caddyfile.security validates"
         else
-            echo "ERROR: Caddyfile.security failed 'caddy validate' — not deploying"
+            echo "ERROR: Caddyfile.security failed 'caddy validate' — not deploying. It said:"
+            show_output "$CADDY_OUT"
             exit 1
         fi
     else
-        echo "NOTE: caddy:2.11.9-alpine image not present locally — skipping Caddyfile validation"
+        echo "NOTE: the ${CADDY_IMAGE:-Caddy} image not present locally — skipping Caddyfile validation"
     fi
 
     if [ -f "$CADDY_DEST" ] && sudo cmp -s "$CADDY_SRC" "$CADDY_DEST"; then
@@ -168,7 +184,6 @@ if [ -f "$CADDY_SRC" ]; then
         # single-file bind mount keeps pointing at the same inode.
         sudo cp "$CADDY_SRC" "$CADDY_DEST"
         sudo chmod 644 "$CADDY_DEST"
-        CADDY_CHANGED=1
         echo "✓ Caddyfile deployed to $CADDY_DEST"
     fi
 
@@ -177,29 +192,42 @@ if [ -f "$CADDY_SRC" ]; then
     # this phase and a 80/443 port clash should not abort the deploy.
     if [ -f "$CADDY_COMPOSE" ]; then
         CADDY_WAS_RUNNING=""
+        CADDY_OLD_ID=""
         if container_running caddy; then
             CADDY_WAS_RUNNING=1
+            CADDY_OLD_ID=$(docker inspect -f '{{.Id}}' caddy 2>/dev/null) || CADDY_OLD_ID=""
         fi
         # Non-fatal like the rest of this step: a running `caddy` from another
         # compose project is reported (remove_orphan explains it) and left alone,
         # instead of aborting the phase under `set -e` after Authentik started.
         if remove_orphan caddy ai-caddy; then
             if ! ensure_workstation_network; then
-                echo "⚠ Caddy not started: the ai-workstation network is missing — fix that and re-run"
+                phase_warning "⚠ Caddy not started: the ai-workstation network is missing — fix that and re-run"
             elif docker compose -f "$CADDY_COMPOSE" up -d; then
-                echo "✓ Caddy started"
-                if [ -n "$CADDY_WAS_RUNNING" ] && [ "$CADDY_CHANGED" -eq 1 ]; then
-                    if docker exec caddy caddy reload --config /etc/caddy/Caddyfile > /dev/null 2>&1; then
-                        echo "✓ Caddy configuration reloaded"
+                CADDY_NEW_ID=$(docker inspect -f '{{.Id}}' caddy 2>/dev/null) || CADDY_NEW_ID=""
+                # A new container reads the file as it starts, and may not take a reload yet.
+                if [ -z "$CADDY_WAS_RUNNING" ] ||
+                   { [ -n "$CADDY_OLD_ID" ] && [ -n "$CADDY_NEW_ID" ] && [ "$CADDY_OLD_ID" != "$CADDY_NEW_ID" ]; }; then
+                    if ! caddy_stays_up; then
+                        phase_warning "⚠ Caddy was started but does not stay up — check: docker logs caddy"
+                    elif [ -n "$CADDY_WAS_RUNNING" ]; then
+                        echo "✓ Caddy was recreated: it reads the Caddyfile as it starts, no reload needed"
                     else
-                        echo "⚠ Caddy reload failed — run: docker restart caddy"
+                        echo "✓ Caddy started"
                     fi
+                # Reload also when the file was already up to date: an earlier run may have
+                # copied it and stopped before Caddy took it. An unchanged config is a no-op.
+                elif CADDY_OUT=$(docker exec caddy caddy reload --config /etc/caddy/Caddyfile 2>&1); then
+                    echo "✓ Caddy configuration reloaded"
+                else
+                    show_output "$CADDY_OUT"
+                    phase_warning "⚠ Caddy reload failed (reason above) — fix it and re-run this script, or: docker restart caddy"
                 fi
             else
-                echo "⚠ Caddy failed to start — check: docker logs caddy"
+                phase_warning "⚠ Caddy failed to start — check: docker logs caddy"
             fi
         else
-            echo "⚠ Caddy not (re)started: a running container named caddy belongs to another compose project (see above)."
+            phase_warning "⚠ Caddy not (re)started: a running container named caddy belongs to another compose project (see above)."
             echo "  Stop it yourself and re-run, or REMOVE_ORPHAN_FORCE=1 bash scripts/deploy-phase13.sh to replace it."
         fi
     else
@@ -210,14 +238,20 @@ else
 fi
 echo ""
 
-# Generate Caddy CA for internal TLS
-echo "Generating internal TLS certificates..."
+# The Caddy container makes its own CA for `tls internal`. A `caddy` installed on the
+# host can only add the CA of a Caddy running on the host to the host's trust store.
+echo "Internal TLS certificates..."
 if command -v caddy &> /dev/null; then
-    caddy trust 2>/dev/null || true
-    echo "✓ Local Caddy CA certificate generated"
+    if CADDY_OUT=$(caddy trust 2>&1); then
+        echo "✓ caddy trust succeeded (for a Caddy running on this host, not for the container's CA):"
+    else
+        echo "⚠ caddy trust failed:"
+    fi
+    show_output "$CADDY_OUT"
 else
-    echo "⚠ Caddy not in PATH (will be available in Docker)"
+    echo "NOTE: no caddy command on this host: nothing was added to its trust store"
 fi
+echo "  The CA of the Caddy container, made on its first start: /data/caddy/certs/caddy/pki/authorities/local/root.crt"
 echo ""
 
 # Secrets live in docker/.env (mode 600), written by scripts/init-secrets.sh.
@@ -309,3 +343,5 @@ echo "    Services that need elevated privileges (Loadout, OpenHands, cAdvisor)"
 echo "    should have explicit comments in compose files explaining why."
 echo ""
 print_database_notes
+[[ ${#MANUAL[@]} -eq 0 ]] \
+    || phase_warning "WARNING: not recreated, update by hand (see the phase's output): ${MANUAL[*]%%:*}"

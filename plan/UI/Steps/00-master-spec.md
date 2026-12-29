@@ -414,7 +414,7 @@ The UI requires a lightweight aggregation backend extending the existing Loadout
 | State management | React Context + useReducer | No Redux overhead needed for single-operator tool **[Built]** `ui/src/context/appReducer.js` |
 | Routing | React Router v7, hash-mode | Works without server-side route config **[Built]** `ui/src/App.jsx` |
 | Build output | Static files served by FastAPI `/static` | Single deployment unit, no separate static server **[Changed]** served at `/`, not `/static` (`loadout-manager/api/ui_files.py`) |
-| MCP connection string format | `{"type":"streamable_http","url":"http://host:{port}/mcp"}` | Confirmed 2025-03 MCP spec **[Built]** `ui/src/components/MCPServersSection.jsx` |
+| MCP connection string format | `{"type":"streamable_http","url":"http://host:{port}/mcp"}` | Confirmed 2025-03 MCP spec **[Built]** `ui/src/components/MCPServersSection.jsx`. **[Changed]** the type written is `http`, as Claude Code's `.mcp.json` names it |
 | External service links | New tab (not iframe) for v1 | Avoids CSP issues with ComfyUI, Grafana, etc. **[Built]** `ui/src/components/ServiceCard.jsx` |
 | Port | `:8800` (no change) | Replaces inline HTML, not the FastAPI backend **[Built]** |
 

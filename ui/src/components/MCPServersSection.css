@@ -4,6 +4,11 @@
   gap: 12px;
 }
 
+.mcp-export-note {
+  font-size: var(--fs-2xs);
+  color: var(--text2);
+}
+
 .mcp-header {
   font-size: var(--fs-xs);
   color: var(--text3);
@@ -54,9 +59,6 @@
   color: var(--text3);
   word-break: break-all;
   white-space: pre-wrap;
-  max-height: 40px;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .card-role {
@@ -119,7 +121,7 @@
   transition: all 0.15s ease;
 }
 
-.toggle-btn:hover:not(:disabled) {
+.toggle-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   border-color: var(--cyan);
   color: var(--cyan);
 }
@@ -129,7 +131,9 @@
   color: var(--green);
 }
 
-.toggle-btn:disabled {
+/* aria-disabled: busy (a confirm, start or stop runs); it keeps the focus (BusyButton). */
+.toggle-btn:disabled,
+.toggle-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: not-allowed;
 }

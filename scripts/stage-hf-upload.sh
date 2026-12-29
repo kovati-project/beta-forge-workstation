@@ -28,7 +28,7 @@ Environment:
                 this script before, or named hf-upload
   LICENSE_FROM  model in MODELS_DIR whose LICENSE is copied (default qwen3.8-27b-fp8)
   IMAGE         container image used (default vllm/vllm-openai:VLLM_TAG)
-  VLLM_TAG      tag for the default image (default v0.23.0)
+  VLLM_TAG      tag for the default image (else VLLM_TAG in docker/.env, else v0.23.0)
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -41,7 +41,9 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODELS_DIR="${MODELS_DIR:-/data/models/vllm}"
 STAGE_DIR="${STAGE_DIR:-/data/models/hf-upload}"
 LICENSE_FROM="${LICENSE_FROM:-qwen3.8-27b-fp8}"
-IMAGE="${IMAGE:-vllm/vllm-openai:${VLLM_TAG:-v0.23.0}}"
+# shellcheck source=lib/vllm-image.sh
+source "$REPO/scripts/lib/vllm-image.sh"   # vllm_image
+IMAGE="${IMAGE:-$(vllm_image "$REPO")}"
 
 MODEL="${1%/}" REPO_ID="$2" CARD="$3" SOURCE="$4"
 NAME="${REPO_ID#*/}"

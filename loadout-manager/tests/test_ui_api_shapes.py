@@ -19,22 +19,26 @@ A shape is an object {field: shape}, a list [shape of its elements] or "value"
 (anything without fields). "*" is the key of a map keyed by names (MAPS).
 
 Not proven: GET /api/traces passes Langfuse's trace objects through, so their
-fields are only as true as LANGFUSE_TRACE below.
+fields are only as true as LANGFUSE_TRACE below, which is copied from one
+Langfuse version's source (LANGFUSE_VERSION), not recorded from a running one.
 """
 
 import json
 import os
 import re
+import shutil
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
+import yaml
 
 from test_service_gates_and_storage_delete import FakeContainer, svc  # noqa: F401  (fixture)
 
-SHAPES_FILE = Path(__file__).resolve().parents[2] / "ui" / "tests" / "apiShapes.json"
+REPO = Path(__file__).resolve().parents[2]
+SHAPES_FILE = REPO / "ui" / "tests" / "apiShapes.json"
 GIB = 1024 ** 3
 
 # Where the keys of an object are names, not fields: {route: {path: key regex}}.
@@ -46,7 +50,16 @@ MAPS = {
     "GET /api/traces": {"filters": ".*", "traces[].metadata": ".*"},
 }
 
-# GET /api/public/traces of Langfuse, as its public API documents a trace.
+# GET /api/public/traces of Langfuse: a trace with the fields of its API
+# definition and of its query (web/src/pages/api/public/traces/index.ts) in
+# Langfuse 2.95.11. There is no model or status, and scores are ids. These files
+# copy it; on an upgrade, check them against the new version's definition.
+LANGFUSE_VERSION = "2.95.11"
+LANGFUSE_COPIES = (
+    "loadout-manager/tests/test_ui_api_shapes.py",
+    "ui/tools/mock-api/data.js",
+    "ui/tests/ui/llm-traces.test.jsx",
+)
 LANGFUSE_TRACE = {
     "id": "t1", "timestamp": "2026-01-01T00:00:00.000Z", "name": "chat", "latency": 1.5,
     "totalCost": 0.0, "input": "question", "output": "answer", "metadata": {"user": "u"},
@@ -54,6 +67,7 @@ LANGFUSE_TRACE = {
     "public": False, "htmlPath": "/project/p/traces/t1",
     "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
     "projectId": "p", "observations": ["o1"], "scores": ["s1"],
+    "externalId": "e1", "bookmarked": False,
 }
 
 ALERTMANAGER_ALERT = {
@@ -126,6 +140,7 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
     for module in (metrics, setup, storage):
         monkeypatch.setattr(module, "psutil", host, raising=False)
     monkeypatch.setattr(storage, "_have_psutil", True)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage)   # the data disk
 
     # storage sources
     bucket = SimpleNamespace(name="datasets", creation_date=datetime(2026, 1, 1))
@@ -138,9 +153,12 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
         connect=lambda **kw: SimpleNamespace(cursor=lambda: cursor, close=lambda: None)),
         raising=False)
 
-    # models on disk: one for vLLM, one outside it (registered by a link), a partial download
+    # models on disk: one for vLLM, one outside it (registered by a link), a partial download,
+    # a folder without weights
     vllm, checkpoints = tmp_path / "models" / "vllm", tmp_path / "checkpoints"
     _write(vllm / "model-a" / "config.json", "{}")
+    _write(vllm / "model-a" / "model.safetensors", "w")
+    _write(vllm / "no-weights" / "config.json", "{}")
     _write(vllm / "partial" / models.DOWNLOADING_MARKER, "org/repo")
     _write(checkpoints / "run" / "config.json", "{}")
     (vllm / "run").symlink_to(checkpoints / "run", target_is_directory=True)
@@ -165,9 +183,14 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
 def status(w):
     w.lm.make_active("inference-4gpu")
     w.lm.main.state.update(phase="pulling", last_stopped="idle", last_error="boom",
+                           last_error_at=1.0,
                            skipped_services=[{"service": "nothing-of-that-name", "reason": "r"}])
+    from api import models
     with w.monkeypatch.context() as m:
         m.setattr(w.switch_steps.secrets_api, "refuse_if_env_pending", w.env_pending)
+        m.setattr(w.lm.main, "_maintenance", ["a stack update"])            # busy
+        m.setattr(models, "_download_state", {"status": "running"})         # restart_stops
+        m.setattr(w.lm.main, "_state_not_saved", "r")                      # state_not_saved
         annotated = _ok(w.client.get("/status"))
     w.lm.telemetry_down()
     blind = _ok(w.client.get("/status"))
@@ -243,7 +266,7 @@ def storage_summary(w):
 
 
 def traces(w):
-    return [_ok(w.client.get("/api/traces", params={"model": "m"}))]
+    return [_ok(w.client.get("/api/traces", params={"name": "chat"}))]
 
 
 def keys(w):
@@ -356,6 +379,19 @@ def test_every_field_of_these_answers_is_in_the_shape_file(world):
     assert not wrong, ("ui/tests/apiShapes.json is out of date:\n  " + "\n  ".join(wrong)
                        + "\nRun: UPDATE_UI_SHAPES=1 python -m pytest tests/test_ui_api_shapes.py, "
                          "then npm run test:node in ui/")
+
+
+def test_the_trace_fields_are_those_of_the_deployed_langfuse():
+    compose = yaml.safe_load((REPO / "docker/compose.storage.yml").read_text(encoding="utf-8"))
+    image = compose["services"]["langfuse"]["image"].split("@")[0]
+    assert image == f"langfuse/langfuse:{LANGFUSE_VERSION}", (
+        f"docker/compose.storage.yml runs {image}, but the trace fields and filters were taken "
+        f"from Langfuse {LANGFUSE_VERSION}. Check GET /api/public/traces of the new version "
+        f"(its fields and query parameters) against api/traces.py and {', '.join(LANGFUSE_COPIES)}, "
+        "then change LANGFUSE_VERSION and the version noted in those files.")
+    stale = [f for f in LANGFUSE_COPIES
+             if f"Langfuse {LANGFUSE_VERSION}" not in (REPO / f).read_text(encoding="utf-8")]
+    assert not stale, f"these do not say they are from Langfuse {LANGFUSE_VERSION}: {stale}"
 
 
 def test_a_change_of_a_field_is_seen():

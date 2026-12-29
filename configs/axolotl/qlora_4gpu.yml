@@ -37,12 +37,13 @@ datasets:
   # /data/datasets/text is mounted at /workspace/datasets, so the host path
   # is /data/datasets/text/formatted/train.jsonl
   # (scripts/convert_labelstudio_to_alpaca.py writes it).
-  - path: /workspace/datasets/formatted
+  # path names the file itself: axolotl does not look for a data_files entry in the
+  # folder path names, but in its own working directory.
+  - path: /workspace/datasets/formatted/train.jsonl
     type: alpaca
-    data_files:
-      - train.jsonl
 
-dataset_prepared_path: /workspace/datasets/.cache
+# No dataset_prepared_path: data kept there is reused by settings, not by content, so
+# compose.training.yml switches it off for every config.
 val_set_size: 0.02
 
 output_dir: /workspace/outputs/qlora-run-001
