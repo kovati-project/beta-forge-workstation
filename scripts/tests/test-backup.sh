@@ -1178,13 +1178,14 @@ old_run() {
     touch -d '2020-01-01 00:00:00' "$dir"
 }
 # old_set <root>: 11 to 18 January 2020 are full backups, the newer ones are not
+# (partial, failed, killed before its MinIO copy, without a manifest)
 old_set() {
     local d
     for d in 11 12 13 14 15 16 17 18; do old_run "$1/202001$d-000000" all; done
     old_run "$1/20200119-000000" configs
     old_run "$1/20200120-000000" all postgres
     old_run "$1/20200121-000000" all
-    sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the datasets are still owed)/' "$1/20200121-000000/MANIFEST.txt"
+    sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the MinIO copy is still owed)/' "$1/20200121-000000/MANIFEST.txt"
     make_old "$1/20200122-000000"
     touch -d '2020-01-01 00:00:00' "$1/20200121-000000"
 }
@@ -1212,12 +1213,16 @@ check "7 full backups are kept" [ "$(runs_left "$ROOT")" = "12 13 14 15 16 17 18
 echo "backup.sh: 7 newer full backups -> the old ones go"
 new_env
 old_set "$ROOT"
-for d in 1 2 3 4 5 6; do old_run "$ROOT/2099120$d-000000" all; touch "$ROOT/2099120$d-000000"; done
+recent=()
+for d in 1 2 3 4 5 6; do
+    r=$(date -d "$d days ago" +%Y%m%d)-000000
+    old_run "$ROOT/$r" all; touch "$ROOT/$r"; recent+=("$r")
+done
 stamp
 run_full
 check "exits 0" [ "$RC" -eq 0 ]
 check "no old run is left" [ "$(runs_left "$ROOT")" = "" ]
-check "the recent ones are" [ -d "$ROOT/20991201-000000" ]
+check "the recent ones are" [ -d "$ROOT/${recent[5]}" ]
 check "says nothing about kept ones" bash -c '! grep -q "Kept" <<<"$1"' _ "$OUT"
 
 echo "backup.sh: only the datasets or the MinIO copy failed -> still a full backup on disk"
@@ -1229,12 +1234,64 @@ stamp
 run_full
 check "both are kept, the one with another failure is not" [ "$(runs_left "$ROOT")" = "11 12" ]
 
+echo "backup.sh: runs dated in the future do not take the places of real ones"
+new_env
+old_set "$ROOT"
+for d in 1 2 3 4 5 6 7; do old_run "$ROOT/2099120$d-000000" all; touch "$ROOT/2099120$d-000000"; done
+stamp
+run_full
+check "the 6 newest real ones are kept" [ "$(runs_left "$ROOT")" = "13 14 15 16 17 18" ]
+check "the future ones too" [ -d "$ROOT/20991201-000000" ]
+
+echo "backup.sh: a run cut off while only the datasets were owed is a full backup"
+new_env
+old_run "$ROOT/20200111-000000" all
+sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the datasets are still owed)/' "$ROOT/20200111-000000/MANIFEST.txt"
+old_run "$ROOT/20200112-000000" all
+sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the MinIO copy is still owed)/' "$ROOT/20200112-000000/MANIFEST.txt"
+touch -d '2020-01-01 00:00:00' "$ROOT/20200111-000000" "$ROOT/20200112-000000"
+stamp
+run_full
+check "it is kept" [ -d "$ROOT/20200111-000000" ]
+
+echo "backup.sh: a run on disk that cannot be read -> nothing is pruned"
+new_env
+old_set "$ROOT"
+rm "$ROOT/20200116-000000/MANIFEST.txt"
+mkdir "$ROOT/20200116-000000/MANIFEST.txt"     # reading it fails, also for root
+touch -d '2020-01-01 00:00:00' "$ROOT/20200116-000000"
+stamp
+run_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "all old runs are kept" [ "$(runs_left "$ROOT")" = "11 12 13 14 15 16 17 18 19 20 21 22" ]
+check "says so" grep -q "Old backups are kept: could not read $ROOT/20200116-000000" <<<"$OUT"
+
+echo "backup.sh: the backup folder cannot be listed -> nothing is pruned"
+new_env
+old_set "$ROOT"
+mkdir -p "$WORK/case$N/bin"
+cat > "$WORK/case$N/bin/find" <<EOF
+#!/usr/bin/env bash
+"$(command -v find)" "\$@"; rc=\$?
+[ "\$1" != "$ROOT/" ] || exit 1      # part of the list, then an error
+exit "\$rc"
+EOF
+chmod +x "$WORK/case$N/bin/find"
+stamp
+PATH="$WORK/case$N/bin:$PATH" run_full
+check "exits 0" [ "$RC" -eq 0 ]
+check "all old runs are kept" [ "$(runs_left "$ROOT")" = "11 12 13 14 15 16 17 18 19 20 21 22" ]
+check "says so" grep -q "Old backups are kept: could not list $ROOT" <<<"$OUT"
+
 echo "backup.sh: the newest 7 full backups stay in MinIO too"
 minio_full() { # minio_full [VAR=value]...
     STORE="$WORK/minio$N"
     old_set "$STORE/local/backups"
     old_run "$STORE/local/backups/20200118-000000" all datasets
     old_run "$STORE/local/backups/20200117-000000" all minio-sync
+    # its datasets step was stopped: only the manifest on disk was written again
+    sed -i 's/^## Restore Instructions$/## Restore steps (run NOT finished: the datasets are still owed)/' "$STORE/local/backups/20200116-000000/MANIFEST.txt"
+    old_run "$STORE/local/backups/20991201-000000" all
     stamp
     # shellcheck disable=SC2163  # NAME=value words
     ( for v in "$@"; do export "$v"; done

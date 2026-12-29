@@ -355,7 +355,8 @@ in its directory, which is not a usable archive. In mode `datasets`, where they 
 a failure prunes nothing.
 
 The archive is a full gzip copy with nothing excluded, pruned after 30 days like every run (the newest 7 full backups stay) and
-copied to MinIO like the other archives, so plan for up to 30 copies under `/data/backups` plus as
+copied to MinIO like the other archives, so plan for up to 30 copies (after a long pause
+up to 7 older ones as well) under `/data/backups` plus as
 many in MinIO; `BACKUP_MIN_FREE_GB` (default 20) is only checked before the run starts and does not
 estimate the dataset size. Its restore command is in the run's `MANIFEST.txt`.
 `/data/configs` is no longer read:
@@ -374,8 +375,10 @@ is complete.
 
 The newest 7 full backups are never pruned, however old they are, here and in MinIO. So the first
 good run after a long pause, or after a wrong clock, does not remove every older backup. A full
-backup is a finished run in mode `all` in which nothing failed but the datasets or, for the local
-run, its MinIO copy. Runs in the other modes are pruned by age alone.
+backup is a run in mode `all` in which nothing failed or was cut off but the datasets or, for the
+local run, its MinIO copy. Runs in the other modes are pruned by age alone, and a run dated in the
+future (made while the clock was wrong) does not count as one of the 7. When an older run cannot be
+read, nothing is pruned in that place, and the log says so.
 
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is
