@@ -179,19 +179,31 @@ api http://localhost:8800/api/models/vllm/download/status; echo      # not "runn
 ```
 
 **STOP** if a download runs, or if an entry is due during the window. Its times are in the
-`timezone` of the answer. Move the window, or remove the entry with
-`api -X DELETE http://localhost:8800/schedule/ENTRY_ID` and add it again afterwards. Two kinds of
-entry no longer work after the update (Unreleased notes, #18 and `image-studio`):
+`timezone` of the answer; in `days`, 0 is Monday and `null` is every day. Move the window, or
+write the entry down and remove it:
+
+```bash
+api -X DELETE http://localhost:8800/schedule/ENTRY_ID; echo
+```
+
+After the window, add it again (leave out `days` for every day):
+
+```bash
+api -X POST http://localhost:8800/schedule -H 'Content-Type: application/json' \
+  -d '{"profile": "LOADOUT", "time": "HH:MM", "days": [0, 1]}'; echo
+```
+
+Two kinds of entry no longer work after the update (Unreleased notes, #18 and `image-studio`):
 
 - one for `dual-stack`, which is gone: remove it, or it fails each time and raises
-  `ScheduledSwitchFailed`;
+  `ScheduledSwitchFailed`. The replacement is `inference-huihui-fp8-dual`;
 - one that switches directly between `image-studio` and `inference-pair-a` or
   `training-unsloth`: schedule `idle` at least a minute before it.
 
 ### If a step stops half-way
 
-A dropped SSH session, Ctrl-C or an error. In a new shell, run the block above again with the
-same `TARGET`, then `export NBK=<the path you wrote down>`. Do not reboot before step 5.
+A dropped SSH session, Ctrl-C or an error. In a new shell, run the first block of part C again (`cd`,
+`TARGET`, `NBK`, `api`) with the same `TARGET`, then `export NBK=<the path you wrote down>`. Do not reboot before step 5.
 
 - **Step 1:** run it again only while step 2 has not run. Later it would record the new commit
   as the old one, and the rollback would be lost.
@@ -381,7 +393,8 @@ bash scripts/predeploy-check.sh
 ```
 
 **STOP** if a build or the pull fails. If it is the pull, look for an `AUTHENTIK_TAG` in
-`docker/.env`: the new name has no release after 2025.6. The check exits 1 here, because it
+`docker/.env`: the new name has no release after 2025.6, so a newer tag needs the old image name
+again (comment in `docker/compose.auth.yml`). The check exits 1 here, because it
 also lists the vLLM containers as `RECREATE`: `update.sh` leaves those alone, step 8 does
 them. Expect the other `RECREATE` lines to be:
 
