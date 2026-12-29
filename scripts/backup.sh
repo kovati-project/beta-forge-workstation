@@ -59,6 +59,11 @@
 #                        variable wins. Any other value than true/false/1/0 marks
 #                        the run FAILED. Mode 'datasets' archives it regardless.
 #
+# Folders with user data that no mode archives ($DATA_ROOT/documents, outputs,
+# audio, unsloth, openhands/workspace and openhands/overseer): modes 'all' and
+# 'volumes' list each one that holds files as skipped, so that a complete run does
+# not look as if it had them. An absent or empty one is not mentioned.
+#
 # Order in mode 'all' with datasets included: the core archives, the manifest,
 # the MinIO sync and the pruning of old runs all finish before the datasets are
 # archived, so a slow or failed datasets archive (it can take hours; the timer
@@ -134,6 +139,10 @@ Usage: bash scripts/backup.sh [all|volumes|configs|models|datasets]   (default: 
 BACKUP_INCLUDE_DATASETS=true (in docker/.env; default false) makes 'all' archive
 $DATA_ROOT/datasets too, last: after the manifest, the MinIO sync and the pruning
 of old runs, none of which a failed datasets archive undoes (it still exits 1).
+
+Not archived by any mode: $DATA_ROOT/documents, outputs, audio, unsloth,
+openhands/workspace and openhands/overseer. The ones that hold files are listed as
+skipped; copy them yourself if you need them.
 
 BACKUP_PROMETHEUS=1 also archives the Prometheus TSDB (skipped by default: it
 is the bulk of every nightly backup, and a tar of a live TSDB is not
@@ -302,8 +311,10 @@ manifest_body() {
         echo "#      authentik-db-dump (it needs an empty one); with loadout-manager: its state.json and"
         echo "#      schedule.json (else the old loadout starts on the GPUs)."
         echo "#   5. Start only the databases whose dump you load (postgres, authentik-postgres, dify-db),"
-        echo "#      each with an empty volume or directory, and load the dumps. Step 8 of the guide has"
-        echo "#      the commands, also for passwords that do not match docker/.env afterwards."
+        echo "#      each with an empty volume or directory, and load the dumps with the commands below."
+        echo "#      Step 8 of the guide has the start commands, and the ones for a password that does"
+        echo "#      not match docker/.env afterwards (also after restoring a database's volume or"
+        echo "#      directory while keeping a newer docker/.env)."
         echo "#   6. Start the other services. When the models are there, put schedule.json back and"
         echo "#      restart loadout-manager. Compare project-configs with <repo>/configs last, and copy"
         echo "#      back only what you need: it can be older than the code."
@@ -763,6 +774,18 @@ backup_volume() {
     tar_in_container "$resolved" "$name"
 }
 
+# note_not_archived <dir under DATA_ROOT> <name>: list a folder that no mode archives as
+# skipped when it holds files. One that cannot be read in full is listed too.
+note_not_archived() {
+    local dir="$DATA_ROOT/$1" found
+    [ -d "$dir" ] || return 0
+    if found=$(find -H "$dir" ! -type d -print -quit 2>/dev/null) && [ -z "$found" ]; then
+        return 0
+    fi
+    log_warn "$dir is not part of the backup; copy it yourself if you need it"
+    SKIPPED+=("SKIPPED $2: $dir is not part of the backup; copy it yourself if you need it")
+}
+
 # Function to backup a bind-mounted service directory (read as root). Extra
 # args are passed to tar inside the container (e.g. --exclude).
 backup_service_dir() {
@@ -1035,6 +1058,13 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         # made fails the run like any other service directory.
         backup_service_dir "$DATA_ROOT/notebooks" "notebooks"
         # /data/datasets is not part of 'volumes': see "Datasets" below.
+        # User data that no mode archives: said in the manifest, never a failure.
+        note_not_archived "documents" "documents"
+        note_not_archived "outputs" "outputs"
+        note_not_archived "audio" "audio"
+        note_not_archived "unsloth" "unsloth"
+        note_not_archived "openhands/workspace" "openhands-workspace"
+        note_not_archived "openhands/overseer" "openhands-overseer"
         # MinIO object data. Two top-level buckets are skipped:
         #   backups - holds the MinIO copies of these very runs (mc pipe ->
         #             local/backups/<run>/), so including it would nest every run

@@ -331,6 +331,9 @@ Its certificates and local CA are in `/data/caddy`, archived as `caddy`. Jupyter
 (`true`/`false`; any other value marks the run FAILED) and `all` also writes `datasets.tar.gz`;
 `bash scripts/backup.sh datasets` archives it alone whatever the setting. `volumes`, `configs` and
 `models` never include it.
+No mode archives `/data/documents`, `/data/outputs` (generated images), `/data/audio`,
+`/data/unsloth`, `/data/openhands/workspace` or `/data/openhands/overseer`: `all` and `volumes`
+list each one that holds files as `SKIPPED`. Copy them yourself if you need them.
 
 Every run is also copied to the MinIO bucket `local/backups`. If the `mc` alias in the container is
 gone (recreating MinIO drops it), the backup saves it again from the container's own keys. Where the

@@ -954,6 +954,37 @@ check "dify-storage (absent) is SKIPPED, not FAILED" \
     grep -q "^SKIPPED dify-storage: volume not found" "$RUN/MANIFEST.txt"
 check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
 
+echo "backup.sh: folders that no mode archives are listed when they hold files"
+new_env
+mkdir -p "$DATA/documents/inbox" "$DATA/outputs/comfyui" "$DATA/audio" "$DATA/unsloth/workspace" \
+    "$DATA/openhands/workspace" "$DATA/openhands/overseer"
+echo x > "$DATA/documents/inbox/a.txt"
+echo x > "$DATA/outputs/comfyui/a.png"
+echo x > "$DATA/openhands/overseer/overseer.db"
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "says it in the output" grep -q "$DATA/documents is not part of the backup" <<<"$OUT"
+for n in documents outputs openhands-overseer; do
+    check "manifest SKIPPED line for $n" grep -q "^SKIPPED $n: $DATA/.* is not part of the backup; copy it yourself" "$RUN/MANIFEST.txt"
+done
+for n in audio unsloth openhands-workspace; do
+    check "$n (only empty folders) is not mentioned" bash -c '! grep -q "^SKIPPED $1:" "$2"' _ "$n" "$RUN/MANIFEST.txt"
+done
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "backup.sh: a folder that cannot be read is listed too, not a failure"
+    new_env
+    mkdir -p "$DATA/documents/private"
+    chmod 000 "$DATA/documents/private"
+    stamp
+    STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+    chmod 700 "$DATA/documents/private"
+    check "exits 0" [ "$RC" -eq 0 ]
+    check "manifest SKIPPED line for documents" grep -q "^SKIPPED documents:" "$RUN/MANIFEST.txt"
+fi
+
 echo "backup.sh: absent optional sources are SKIPPED"
 new_env
 stamp
@@ -962,6 +993,8 @@ check "exits 0" [ "$RC" -eq 0 ]
 for n in dify-db dify-storage minio loadout-manager openhands-state n8n-files caddy; do
     check "manifest SKIPPED line for $n" grep -q "^SKIPPED $n:" "$RUN/MANIFEST.txt"
 done
+check "absent folders that no mode archives are not mentioned" \
+    bash -c '! grep -q "is not part of the backup" "$1"' _ "$RUN/MANIFEST.txt"
 check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
 
 echo "backup.sh: docker/.env is included, mode 600, in a private run directory"

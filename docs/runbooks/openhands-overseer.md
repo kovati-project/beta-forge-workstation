@@ -203,7 +203,7 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   events, so the next digest holds everything since the last decision.
 - The database holds task texts, notes, decisions and reports with their diffs.
   It is created readable by the overseer's user (uid 10001) only, and
-  `backup.sh` does not copy it.
+  `backup.sh` does not copy it (the manifest lists it as `SKIPPED openhands-overseer`).
 - Digests, reports and what `GET /tasks` and `GET /tasks/{id}` answer have values
   that look like credentials replaced by `[redacted]`, diffs included, so a
   harmless line such as `token = get_token()` can lose its value there too. The
