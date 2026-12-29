@@ -62,3 +62,21 @@ describe('the unsaved loadout banner', () => {
     vi.useRealTimers();
   });
 });
+
+describe('the saved state that could not be read', () => {
+  const NOT_READ = 'The state file could not be read; see the loadout-manager log on the host';
+  const unread = (more) => ({ overrides: { 'GET /status': () => ({ ...status(), state_not_read: NOT_READ, ...more }) } });
+
+  it('is said in the same place', async () => {
+    await renderPage('/dashboard', unread());
+    expect(banner().querySelector('strong').textContent).toBe('The saved loadout state could not be read.');
+    expect(pageText(banner())).toContain(NOT_READ);
+  });
+
+  it('gives way to a save that fails', async () => {
+    await renderPage('/dashboard', unread({ state_not_saved: REASON }));
+    expect(banner().querySelectorAll('strong')).toHaveLength(1);
+    expect(pageText(banner())).toContain(REASON);
+    expect(pageText(banner())).not.toContain(NOT_READ);
+  });
+});
