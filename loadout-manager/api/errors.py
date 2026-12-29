@@ -41,7 +41,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .envfile import PENDING_COMMAND, EnvPendingError, read_env, refuse_pending
+from .envfile import (PENDING_COMMAND, EnvPendingError, EnvUncheckedError, read_env,
+                      refuse_pending)
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +156,10 @@ def env_unreadable(path: Path, error: Exception) -> HTTPException:
     write is why. Only the type is logged: the text of a UnicodeDecodeError
     quotes bytes of the file, and an OSError's can name the path."""
     logger.error("Cannot read docker/.env (%s)", type(error).__name__)
-    refuse_pending(path)
+    try:
+        refuse_pending(path)
+    except EnvUncheckedError:   # its directory cannot be read either: the same 503
+        pass
     return unavailable(ENV_UNREADABLE)
 
 
@@ -175,6 +179,10 @@ async def _http_exception(request: Request, exc: StarletteHTTPException) -> JSON
 
 async def _env_pending(request: Request, exc: EnvPendingError) -> JSONResponse:
     return await _http_exception(request, env_write_pending(exc))
+
+
+async def _env_unchecked(request: Request, exc: EnvUncheckedError) -> JSONResponse:
+    return await _http_exception(request, unavailable(str(exc)))
 
 
 async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -203,5 +211,6 @@ def install(app: FastAPI) -> None:
     """Register the handlers that give every error response the one shape."""
     app.add_exception_handler(StarletteHTTPException, _http_exception)
     app.add_exception_handler(EnvPendingError, _env_pending)
+    app.add_exception_handler(EnvUncheckedError, _env_unchecked)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(Exception, _unhandled)

@@ -25,6 +25,7 @@ import yaml
 from docker.errors import NotFound as _NotFound     # bound here: tests replace `docker`
 from fastapi import HTTPException
 
+from . import profiles_file
 from . import secrets as secrets_api  # owns COMPOSE_DIR
 from .filecache import FileCache
 
@@ -441,13 +442,14 @@ def _read_profiles() -> Dict[str, Dict]:
         profiles = _mapping(data.get("profiles"))
     except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as e:
         _warn_unreadable(PROFILES_PATH, "no loadouts are read from it", e)
-        return {}
+        return profiles_file.Builtins()
     _warned.pop(str(PROFILES_PATH), None)
-    return profiles
+    return profiles_file.check(profiles)
 
 
 def load_profiles() -> Dict[str, Dict]:
-    """The loadouts defined in profiles.yaml; {} if the file cannot be read.
+    """The usable loadouts of profiles.yaml (``.unusable`` names the others);
+    none if the file cannot be read.
 
     Parsed again only when the file changes: is_gpu_service() calls this once
     per catalog entry (#274). Returns a copy the caller may modify."""

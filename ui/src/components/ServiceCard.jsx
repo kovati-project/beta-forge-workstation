@@ -12,6 +12,7 @@ import { Tag } from './Tag';
 import { getServiceUrl, isOptedOut, ALWAYS_ON_SERVICES, BATCH_SERVICES, BATCH_HINTS } from '../utils/serviceRegistry';
 import { appendLines, followLogStream } from '../utils/logTail';
 import { downloadServiceLogs } from '../utils/logDownload';
+import { DOCKER_READ_TIMEOUT_MS, withReadLimit } from '../utils/readLimit';
 import { errorDetail } from '../utils/apiErrors';
 import { STREAMING, useConfirmedStreamNews, useStreamAnnouncement } from '../hooks/useStreamAnnouncement';
 import { useApp } from '../context/useApp';
@@ -83,19 +84,21 @@ function ServiceCardExpanded({ service, serviceName }) {
       // the ones the backfill already showed are dropped by timestamp.
       let backfilled = [];
       try {
-        const response = await fetch(`/api/services/${encodeURIComponent(serviceName)}/logs?n=100`);
-        if (response.ok) {
-          const data = await response.json();
-          backfilled = data.logs || [];
+        const { lines, status, reason } = await withReadLimit(async (signal) => {
+          const response = await fetch(`/api/services/${encodeURIComponent(serviceName)}/logs?n=100`, { signal });
+          if (response.ok) return { lines: (await response.json()).logs || [] };
+          return { status: response.status, reason: await errorDetail(response, `HTTP ${response.status}`) };
+        }, DOCKER_READ_TIMEOUT_MS);
+        if (lines) {
+          backfilled = lines;
           if (!cancelled) {
             setLogsError(null);
             setLogs(appendLines([], backfilled, MAX_LOG_LINES));
           }
         } else {
-          const reason = await errorDetail(response, `HTTP ${response.status}`);
           // Never started is a normal state, not a failure.
           if (!cancelled) {
-            setLogsError(response.status === 404 && !hasContainer
+            setLogsError(status === 404 && !hasContainer
               ? 'No logs yet: the service has no container.'
               : `Failed to load logs: ${reason}`);
           }

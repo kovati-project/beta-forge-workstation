@@ -64,7 +64,8 @@ def whisper_unavailable_reason() -> Optional[str]:
         profiles = main.load_profiles()
     except Exception:
         return None
-    if main.state.get("switching"):
+    # An unusable entry of the active loadout cannot say whether whisper is in it.
+    if main.state.get("switching") or active in main.custom_loadouts.unusable():
         return None
     if (main.left_out_now([WHISPER_SERVICE])
             and WHISPER_SERVICE not in main.state["running_services"]):

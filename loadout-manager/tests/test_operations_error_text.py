@@ -162,7 +162,7 @@ def _network_twice(dk, caplog):
     return first.json()
 
 
-ENDS = [(1, "exit 1"), (124, "timed out after 180s")]
+ENDS = [(1, "exit 1"), (124, "timed out after 15s")]
 
 
 @pytest.mark.parametrize("rc,end", ENDS)

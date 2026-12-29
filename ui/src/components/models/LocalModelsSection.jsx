@@ -3,7 +3,7 @@ import { getLocalModels, registerLocalModel } from '../../utils/resourcesAPI';
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
 import { distinctWarnings } from '../../utils/models';
-import { WarningLine, WarningNotes } from './ModelWarnings';
+import { SkippedEntries, WarningLine, WarningNotes } from './ModelWarnings';
 import { errorNotice } from '../../utils/apiErrors';
 import { useDialogs } from '../../hooks/useDialogs';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
@@ -30,27 +30,43 @@ export function LocalModelsSection({ refreshKey, onScan }) {
   const failed = useDeliveredFailure();
   const { notifyIfGone } = useDialogs();
   const { deliver, forget } = failed;
+  const latest = useRef(0);                          // the newest scan
+  const current = useRef(refreshKey);                // refreshKey now, also for a Register begun earlier
 
   // The effect's scan sets no state synchronously (#288): "Scanning…" is derived
-  // from whether the scan for the current refreshKey has finished.
-  const scan = useCallback((key, asked) => getLocalModels().then(
-    (d) => { setData(d); setScanFailed(false); setError(null); forget(); },
-    (e) => {
+  // from whether the scan for the current refreshKey has finished. Only the newest
+  // scan counts: an older one that ends later, failed or not, is dropped.
+  const scan = useCallback((asked) => {
+    latest.current += 1;
+    const mine = latest.current;
+    return getLocalModels().then((d) => {
+      if (mine !== latest.current) return;
+      setData(d);
+      setScanFailed(false);
+      setError(null);
+      forget();
+      setScannedFor(current.current);
+    }, (e) => {
+      if (mine !== latest.current) return;
       setScanFailed(true);
       setError(e.message);
       if (asked) deliver('error');
       else forget();
-    },
-  ).finally(() => setScannedFor(key)), [deliver, forget]);
+      setScannedFor(current.current);
+    });
+  }, [deliver, forget]);
 
   const mountKey = useRef(refreshKey);
-  useEffect(() => { scan(refreshKey, refreshKey !== mountKey.current); }, [scan, refreshKey]);
+  useEffect(() => {
+    current.current = refreshKey;
+    scan(refreshKey !== mountKey.current);
+  }, [scan, refreshKey]);
 
   const rescan = async () => {
     setRescanning(true);
     setError(null);
     try {
-      await scan(refreshKey, true);
+      await scan(true);
     } finally {
       setRescanning(false);
     }
@@ -111,6 +127,7 @@ export function LocalModelsSection({ refreshKey, onScan }) {
       <LiveStatus className="warning-banner">{warning?.said}</LiveStatus>
       {/* Not twice: Register's answer above may be saying the same. */}
       <WarningNotes warnings={warnings} shown={warning?.text} />
+      <SkippedEntries skipped={data?.skipped} />
 
       <table className="models-table">
         <thead>

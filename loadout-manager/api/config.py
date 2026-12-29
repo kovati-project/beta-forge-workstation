@@ -15,9 +15,9 @@ except ImportError:
 from . import access as api_access
 from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE
-from .errors import read_env_or_503
 from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal,
                       reference_line, set_env_values)
+from .errors import read_env_or_503
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -66,7 +66,8 @@ async def _recreate_services(service_names: List[str]) -> List[Dict]:
 
 @router.get("/config")
 async def get_config() -> Dict:
-    """Return all user-configurable settings (sensitive values masked)."""
+    """Return all user-configurable settings (sensitive values masked). 503
+    when docker/.env cannot be read."""
     env_vars = read_env_or_503(secrets_api.ENV_FILE)
     result = []
     for category, key, description, sensitive, affects in CONFIG_SCHEMA:

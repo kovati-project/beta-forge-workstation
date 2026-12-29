@@ -25,6 +25,7 @@ except ImportError:
                           BATCH_SERVICES, SECRETS_REQUIRED, LOG_ONLY_SERVICES,
                           SYSTEM_SERVICES, OPT_IN_SERVICES)
 
+from . import custom_loadouts  # noqa: E402
 from .envfile import EnvPendingError, read_env, shell_value  # noqa: E402
 from . import secrets as secrets_api  # noqa: E402  (compose_env)
 from .compose_deps import deps_flag  # noqa: E402
@@ -32,6 +33,7 @@ from . import db_gate  # noqa: E402
 from . import progress  # noqa: E402
 from . import service_locks  # noqa: E402
 from .errors import DOCKER_UNAVAILABLE, busy, unavailable  # noqa: E402
+from .log_limit import warn_occasionally  # noqa: E402
 from . import optional_services  # noqa: E402  (DISABLED_SERVICES)
 from . import receiver_mask  # noqa: E402
 from . import yaml_load  # noqa: E402
@@ -206,7 +208,7 @@ async def _compose(compose_file: str, subcommand: str, *args: str, profile: str 
 # the loadouts that include it (profiles.yaml) and is gated like the vLLM
 # services. In a loadout without it, a start is refused with the loadout list.
 
-_compose_gpu_cache: tuple = (None, frozenset())
+_compose_gpu_cache: tuple = (None, frozenset(), frozenset())
 
 
 def _compose_service(name: str) -> str:
@@ -214,11 +216,12 @@ def _compose_service(name: str) -> str:
     return COMPOSE_SERVICE_NAME.get(name, SERVICE_MAP.get(name, name))
 
 
-def _compose_gpu_services() -> Set[str]:
+def _compose_gpu_services(unknown: Optional[Set[str]] = None) -> Set[str]:
     """Compose services that reserve specific GPUs (``device_ids`` under
     deploy.resources.reservations.devices) in any docker/compose.*.yml.
     ``count: all`` monitoring/exporter entries are deliberately not included:
-    they do not hold VRAM."""
+    they do not hold VRAM. A service whose definition cannot be read for that is
+    logged and added to ``unknown``."""
     found: Set[str] = set()
     for path in sorted(_COMPOSE_DIR.glob("compose.*.yml")):
         try:
@@ -226,11 +229,24 @@ def _compose_gpu_services() -> Set[str]:
         except Exception as e:
             logger.warning("GPU gate: cannot read %s: %s", path, e)
             continue
-        for svc, spec in (doc.get("services") or {}).items():
-            devices = ((((spec or {}).get("deploy") or {}).get("resources") or {})
-                       .get("reservations") or {}).get("devices") or []
-            if any(d.get("device_ids") for d in devices if isinstance(d, dict)):
-                found.add(svc)
+        services = doc.get("services") if isinstance(doc, dict) else None
+        if not isinstance(services, dict):
+            if services is not None or not isinstance(doc, dict):
+                warn_occasionally(logger, "GPU gate: %s has no mapping of services", path.name)
+            continue
+        for svc, spec in services.items():
+            try:
+                if not isinstance(spec, dict):
+                    raise TypeError
+                devices = (((spec.get("deploy") or {}).get("resources") or {})
+                           .get("reservations") or {}).get("devices") or []
+                if any(d.get("device_ids") for d in devices if isinstance(d, dict)):
+                    found.add(svc)
+            except (AttributeError, TypeError):
+                warn_occasionally(logger, "GPU gate: the definition of %s in %s cannot be "
+                                  "read", svc, path.name)
+                if unknown is not None:
+                    unknown.add(svc)
     return found
 
 
@@ -249,7 +265,9 @@ def _gpu_services(profiles: Dict) -> Set[str]:
     files = sorted(_COMPOSE_DIR.glob("compose.*.yml"))
     sig = tuple((str(f), f.stat().st_mtime_ns) for f in files)
     if _compose_gpu_cache[0] != sig:
-        _compose_gpu_cache = (sig, frozenset(_compose_gpu_services()))
+        unknown: Set[str] = set()
+        found = _compose_gpu_services(unknown)
+        _compose_gpu_cache = (sig, frozenset(found), frozenset(unknown))
     return (_profile_gpu_services(profiles) | set(_compose_gpu_cache[1])
             | set(GPU_ASSIGNMENT) | {_compose_service(n) for n in GPU_ASSIGNMENT})
 
@@ -323,11 +341,24 @@ def _gpu_gate(name: str, action: str):
     svc = _compose_service(name)
     gpu = _gpu_services(profiles)
     if svc not in gpu and name not in gpu:
+        # Not known to use a GPU, and its definition cannot say: stopping it is
+        # harmless, starting it might not be.
+        if action != "stopping" and {svc, name} & _compose_gpu_cache[2]:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{name}: its definition in the compose files cannot be read, so whether "
+                       f"it uses GPUs cannot be told; see the loadout-manager log")
         return None
 
     active = lm.state["active_profile"]
     members = set(((profiles.get(active) or {}).get("services")) or []) if active else set()
     if svc not in members:
+        broken = custom_loadouts.unusable().get(active) if active else None
+        if broken:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{name} uses GPUs, and whether the active loadout '{active}' includes "
+                       f"it is not known: {broken}. Stop it first (POST /stop).")
         owners = sorted(n for n, p in profiles.items() if svc in ((p or {}).get("services") or []))
         hint = (f"Activate a loadout that includes it with POST /activate/<profile> "
                 f"({', '.join(owners)})" if owners else "Use POST /activate/<profile>")
