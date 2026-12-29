@@ -50,7 +50,7 @@ describe('secret rotation that leaves a database to recreate', () => {
     await vi.waitFor(() => expect(byHand()?.textContent).toContain(COMMAND));
     globalThis.fetch.mockClear();
     fireEvent.click((await screen.findAllByRole('button', { name: 'Rotate' }))[1]);
-    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/secrets'));
+    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalledWith('/api/secrets', expect.anything()));
     expect(byHand().textContent).toContain(COMMAND);
     expect(byHand().textContent).toContain(RECOVERY);
     // the command stays on its own, so that selecting it copies nothing else

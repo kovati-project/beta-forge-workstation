@@ -260,11 +260,36 @@ SWITCH_PHASES = ("pulling", "stopping", "checking_vram", "starting", "cleaning_u
 # Not persisted. See _claim_maintenance().
 _maintenance: List[str] = []
 
-_PERSISTED_KEYS = ("active_profile", "last_switched", "last_stopped", "running_services",
-                   "skipped_services")
+def _is_text(value) -> bool:
+    """A string an answer can carry: json.loads accepts a lone surrogate, UTF-8 does not."""
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
-# The state file is there and has not been read: save_state keeps a copy of it
+def _is_timestamp(value) -> bool:
+    """A time as time.time() gives it: no NaN or Infinity, which json.loads accepts too."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and 0 <= value < 1e11)
+
+
+# What is saved, and what a value read back has to be.
+_PERSISTED_KEYS = {
+    "active_profile": lambda v: v is None or _is_text(v),
+    "last_switched": lambda v: v is None or _is_timestamp(v),
+    "last_stopped": lambda v: v is None or _is_timestamp(v),
+    "running_services": lambda v: isinstance(v, list) and all(map(_is_text, v)),
+    "skipped_services": lambda v: isinstance(v, list) and all(
+        isinstance(e, dict) and "service" in e and all(map(_is_text, (*e, *e.values())))
+        for e in v),
+}
+
+
+# The state file is there and has not been read, or not all of it: save_state keeps a copy of it
 # before replacing it, and scheduler_loop tries to read it again. Once a save has
 # been tried, working or not, memory is the newer record and it is not read again.
 _state_unread = False
@@ -304,7 +329,8 @@ def save_state() -> None:
 
 
 def load_state() -> None:
-    """Restore state from disk at startup. Absent or corrupt file is not an error."""
+    """Restore state from disk at startup. Absent or corrupt file is not an error.
+    A value of the wrong type is left out; the file then counts as not read."""
     global _state_unread
     try:
         with open(STATE_PATH, "rb") as f:
@@ -314,21 +340,22 @@ def load_state() -> None:
         saved = json.loads(raw) if raw.strip() else {}
         if not isinstance(saved, dict):
             raise ValueError("state file is not an object")
+        wrong = [k for k, usable in _PERSISTED_KEYS.items() if k in saved and not usable(saved[k])]
         for k in _PERSISTED_KEYS:
-            if k in saved:
+            if k in saved and k not in wrong:
                 state[k] = saved[k]
-        skipped = state["skipped_services"]
-        state["skipped_services"] = [
-            e for e in (skipped if isinstance(skipped, list) else [])
-            if isinstance(e, dict) and isinstance(e.get("service"), str)]
         # "switching" is deliberately not restored. A switch that was in flight
         # when the process died is not in flight now, and persisting True would
         # wedge every subsequent activate/stop behind the 409 guard.
         state["switching"] = False
         state["rotating"] = False
         state["phase"] = None
-        _state_unread = False
-        logger.info(f"Restored state: active_profile={state['active_profile']}")
+        _state_unread = bool(wrong)
+        if wrong:
+            warn_occasionally(logger, "The state file %s has unusable values, left out: %s",
+                              STATE_PATH, ", ".join(wrong))
+        else:
+            logger.info(f"Restored state: active_profile={state['active_profile']}")
     except FileNotFoundError:
         _state_unread = False
         logger.info(f"No persisted state at {STATE_PATH}; starting cold")
@@ -1268,6 +1295,10 @@ def get_status():
         # Why the state file could not be saved, else null: a restart then brings
         # back what was saved before.
         "state_not_saved": _state_not_saved,
+        # Why the saved state is not (all) shown here, else null: the active
+        # loadout may then be unknown. Ends with the next save.
+        "state_not_read": ("The state file could not be read; see the loadout-manager log on "
+                           "the host" if _state_unread else None),
         # KOVATI_OS_MODE as the API applies it (environment, else docker/.env);
         # the UI switches between workstation and appliance views on it.
         "system_mode": api_access.system_mode(),
@@ -2083,10 +2114,20 @@ def _normalize_time(at) -> Optional[str]:
 
 
 def _is_schedule_entry(entry) -> bool:
-    """Can the scheduler and the routes handle this entry?"""
-    return (isinstance(entry, dict)
+    """Can the scheduler and the routes handle this entry? The times of its last
+    run are only a record: one that is not a time is dropped."""
+    if not (isinstance(entry, dict)
             and all(isinstance(entry.get(k), str) for k in ("id", "profile", "time"))
-            and isinstance(entry.get("days"), (list, type(None))))
+            and isinstance(entry.get("days"), (list, type(None)))):
+        return False
+    for k in ("last_run", "last_missed"):
+        if entry.get(k) is not None and not _is_timestamp(entry[k]):
+            warn_occasionally(logger, "Schedule %r: %s is not a time and is left out",
+                              entry["id"], k)
+            del entry[k]
+    # ValueError for what GET /schedule could not send (NaN, a lone surrogate).
+    json.dumps(entry, ensure_ascii=False, allow_nan=False).encode()
+    return True
 
 
 def load_schedule() -> None:
@@ -2111,6 +2152,13 @@ def load_schedule() -> None:
         return
     interrupted = 0
     for entry in loaded:
+        # Not guessed at: "false" would count as true.
+        if not isinstance(entry.get("enabled", True), bool):
+            entry["enabled"] = False
+            text = (f"scheduled switch to loadout '{entry['profile']}' is off: \"enabled\" in "
+                    "the schedule file is not true or false")
+            logger.warning(f"Schedule {entry['id']}: {text}")
+            log_event("loadout", text)
         # Entries saved before times were normalized ("7:00") never matched.
         if _normalize_time(entry["time"]):
             entry["time"] = _normalize_time(entry["time"])

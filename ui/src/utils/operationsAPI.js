@@ -6,23 +6,28 @@
 import { withBase } from './basePath.js';
 import { apiError, errorDetail, unavailableFrom } from './apiErrors';
 import { fetchWithProgress } from './progress.js';
+import { DOCKER_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
 
 export const operationsAPI = {
   async getHealth() {
-    const res = await fetch('/api/operations/health');
-    if (!res.ok) throw new Error(await errorDetail(res, `Health: ${res.status}`));
-    return res.json();
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/operations/health', { signal });
+      if (!res.ok) throw new Error(await errorDetail(res, `Health: ${res.status}`));
+      return res.json();
+    }, DOCKER_READ_TIMEOUT_MS);
   },
 
   async getServices() {
-    const res = await fetch('/api/operations/services');
-    if (!res.ok) {
-      // 503 when Docker cannot be queried (#289; was 200 {available: false}).
-      const down = await unavailableFrom(res, { services: [] });
-      if (down) return down;
-      throw new Error(`Services: ${res.status}`);
-    }
-    return res.json();
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/operations/services', { signal });
+      if (!res.ok) {
+        // 503 when Docker cannot be queried (#289; was 200 {available: false}).
+        const down = await unavailableFrom(res, { services: [] });
+        if (down) return down;
+        throw new Error(await errorDetail(res, `Services: ${res.status}`));
+      }
+      return res.json();
+    }, DOCKER_READ_TIMEOUT_MS);
   },
 
   // `service` is a compose service or container name; the container name is
@@ -40,29 +45,35 @@ export const operationsAPI = {
   },
 
   async runDiagnostics() {
-    const res = await fetch('/api/operations/diagnostics');
-    if (!res.ok) throw new Error(await errorDetail(res, `Diagnostics: ${res.status}`));
-    return res.json();
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/operations/diagnostics', { signal });
+      if (!res.ok) throw new Error(await errorDetail(res, `Diagnostics: ${res.status}`));
+      return res.json();
+    }, DOCKER_READ_TIMEOUT_MS);
   },
 
   async getRunbook() {
-    const res = await fetch('/api/operations/runbook');
-    if (!res.ok) throw new Error(`Runbook: ${res.status}`);
-    return res.json();
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/operations/runbook', { signal });
+      if (!res.ok) throw new Error(await errorDetail(res, `Runbook: ${res.status}`));
+      return res.json();
+    });
   },
 
   async getLogs(service = null, limit = 50) {
-    const url = new URL(withBase('/api/operations/logs'), window.location.origin);
-    if (service) url.searchParams.set('service', service);
-    url.searchParams.set('limit', limit);
+    return withReadLimit(async (signal) => {
+      const url = new URL(withBase('/api/operations/logs'), window.location.origin);
+      if (service) url.searchParams.set('service', service);
+      url.searchParams.set('limit', limit);
 
-    const res = await fetch(url);
-    if (!res.ok) {
-      // 503 when Docker cannot be queried or the container does not exist.
-      const down = await unavailableFrom(res, { logs: [] });
-      if (down) return down;
-      throw new Error(await errorDetail(res, `Logs: ${res.status}`));
-    }
-    return res.json();
+      const res = await fetch(url, { signal });
+      if (!res.ok) {
+        // 503 when Docker cannot be queried or the container does not exist.
+        const down = await unavailableFrom(res, { logs: [] });
+        if (down) return down;
+        throw new Error(await errorDetail(res, `Logs: ${res.status}`));
+      }
+      return res.json();
+    }, DOCKER_READ_TIMEOUT_MS);
   },
 };
