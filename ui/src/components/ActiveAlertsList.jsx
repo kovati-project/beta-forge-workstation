@@ -13,7 +13,7 @@ export function ActiveAlertsList({ alerts }) {
   const seen = useSeen(alerts && !down);
   if (!alerts) return <div className="loading">Loading active alerts...</div>;
   const notice = down && (
-    <Unavailable what="active alerts" reason="Could not read /api/alerts (Alertmanager or the API is unreachable)" />
+    <Unavailable what="active alerts" reason={alerts.reason || 'Could not read /api/alerts'} />
   );
   return (
     <>

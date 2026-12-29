@@ -12,6 +12,8 @@ from typing import Annotated
 
 from pydantic import AfterValidator
 
+from .json_depth import well_formed
+
 MAX_ID = 256                    # a slot, voice, status or group name
 MAX_SEARCH_TEXT = 512           # a search query or filter value
 MAX_URL = 2048
@@ -39,13 +41,16 @@ MAX_SPEECH_CHARS = 100_000
 MAX_ALERT_ROUTING_CHARS = 1_000_000
 
 # One string of an Alertmanager notification. Cut, not refused: Alertmanager does
-# not send a notification again after a 4xx, so the alert would be lost.
+# not send a notification again after a 4xx, so the alert would be lost. Half a
+# surrogate pair ("\ud800") becomes U+FFFD, or no answer that shows it could be
+# encoded.
 MAX_ALERT_TEXT = 8192
 MAX_ALERT_LABELS = 256          # entries of one labels or annotations map
 MAX_ALERTS = 1000               # of one notification; the history keeps 500
 
 
 def _clip_alert_text(value: str) -> str:
+    value = well_formed(value)
     return value if len(value) <= MAX_ALERT_TEXT else value[:MAX_ALERT_TEXT - 1] + "…"
 
 
