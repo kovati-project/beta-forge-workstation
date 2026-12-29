@@ -5,9 +5,13 @@
 import { SLOW_POLL_TIMEOUT_MS, startDeadline } from './poll.js';
 
 export const READ_TIMEOUT_MS = SLOW_POLL_TIMEOUT_MS;
-// For routes that ask Docker. With a Docker that hangs they answer after 60 seconds
-// (docker-py's own limit) and say so: that answer must still get through.
-export const DOCKER_READ_TIMEOUT_MS = 90000;
+// For routes that ask Docker. With a Docker that hangs they say so after 10 seconds
+// (READ_TIMEOUT_S in api/runtime.py, for each call), and after about 22 when one call
+// hangs after others were answered: that answer must still get through.
+export const DOCKER_READ_TIMEOUT_MS = 35000;
+// For GET /api/network, which asks Docker, Caddy and `wg` one after the other: about 42
+// seconds when a call to Docker and the one to Caddy hang.
+export const NETWORK_READ_TIMEOUT_MS = 45000;
 // For routes that walk directories or buckets, or ask Qdrant about each collection:
 // on a large disk that takes minutes. Also for files that can be large.
 export const SCAN_TIMEOUT_MS = 300000;
