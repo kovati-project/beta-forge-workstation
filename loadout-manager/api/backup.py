@@ -344,9 +344,29 @@ async def _timer_state() -> Dict:
                                f"host with: systemctl list-timers {TIMER_UNIT}"}
 
 
+# GET /api/backup/config's `runs_error`: why no runs are listed, in words that name no
+# path and quote no exception (the cause goes to the log).
+RUNS_MISSING = ("The backup folder does not exist, so no backups can be listed. "
+                "The details are in the loadout-manager log.")
+RUNS_UNREADABLE = ("The backup folder cannot be read, so no backups can be listed. "
+                   "The details are in the loadout-manager log.")
+
+
+def _runs_or_error() -> Tuple[List[Dict], Optional[str]]:
+    """The runs, or none and why when the backup folder cannot be listed."""
+    try:
+        if not BACKUP_ROOT.is_dir():
+            logger.warning("The backup folder %s does not exist or is not a folder", BACKUP_ROOT)
+            return [], RUNS_MISSING
+        return _runs(), None
+    except OSError:
+        logger.warning("Cannot list the backup folder %s", BACKUP_ROOT, exc_info=True)
+        return [], RUNS_UNREADABLE
+
+
 @router.get("/backup/config")
 async def get_backup_config() -> Dict:
-    runs = await asyncio.to_thread(_runs)
+    runs, runs_error = await asyncio.to_thread(_runs_or_error)
     last = runs[0] if runs else None
     return {
         **await _timer_state(),
@@ -356,6 +376,7 @@ async def get_backup_config() -> Dict:
                          "failed": last["failed"], "skipped": last["skipped"]}
                         if last else None),
         "health": await asyncio.to_thread(health),
+        "runs_error": runs_error,
     }
 
 
