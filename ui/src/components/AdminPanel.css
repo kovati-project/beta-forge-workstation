@@ -69,6 +69,10 @@
   overflow-wrap: anywhere;
 }
 
+.admin-only + .key-reveal {
+  margin-top: 1rem;
+}
+
 .admin-section {
   margin-bottom: 2rem;
 }
