@@ -95,7 +95,7 @@ def test_write_over_an_unreadable_custom_loadouts_file(lm, caplog, method, path)
     with caplog.at_level(logging.DEBUG):
         r = lm.client.request(method.upper(), path,
                               **({} if method == "delete" else {"json": body}))
-    assert r.status_code == 500, r.text
+    assert r.status_code == 503, r.text
     _clean(caplog, r.text)
     assert "ScannerError in custom-profiles.yaml" in caplog.text
 

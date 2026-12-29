@@ -105,7 +105,7 @@ def test_unparsable_file_is_not_overwritten_by_a_create(lm, caplog):
         r = _post(lm)
     assert r.status_code == 503
     message = r.json()["detail"]["message"]
-    assert message.startswith("Nothing was saved: ") and lm.main.custom_loadouts.CUSTOM_PATH.name in message
+    assert message.startswith("Nothing was changed: ") and lm.main.custom_loadouts.CUSTOM_PATH.name in message
     assert lm.main.custom_loadouts.CUSTOM_PATH.read_text() == "loadouts: [unclosed\n"
 
 
@@ -134,7 +134,7 @@ def test_a_save_names_the_file_that_cannot_be_read(lm, monkeypatch, caplog, read
         r = lm.client.post("/loadouts", json={"name": "other", "description": "d", "services": ["comfyui"],
                                               "vram_required_gb": 1})
     assert (r.status_code, r.json()["detail"]["message"]) == (
-        503, f"Nothing was saved: {getattr(custom, reason)}")
+        503, f"Nothing was changed: {getattr(custom, reason)}")
     assert "SECRET-PATH-7731" in caplog.text and custom.CUSTOM_PATH.read_text() == before
 
 

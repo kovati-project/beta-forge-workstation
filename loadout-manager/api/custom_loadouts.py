@@ -584,7 +584,7 @@ def _needed(read, unreadable: str):
     try:
         return read()
     except Exception as e:
-        raise Unreadable(f"Nothing was saved: {e if _safe(e) else unreadable}") from e
+        raise Unreadable(f"Nothing was changed: {e if _safe(e) else unreadable}") from e
 
 
 def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
