@@ -939,8 +939,13 @@ async def list_oauth2_apps():
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             providers = await _fetch_paged(client, "/api/v3/providers/oauth2/")
+    except HTTPException:
+        raise
     except (AuthentikError, _HTTPError) as e:
         raise _read_unavailable(e)
+    except Exception:
+        logger.exception("Authentik application listing failed")
+        raise HTTPException(status_code=500, detail="Application listing failed; see the loadout-manager log")
 
     apps = [{
         "name": p.get("assigned_application_name") or p.get("name"),
@@ -1033,8 +1038,13 @@ async def get_auth_logs(limit: Annotated[int, Query(ge=1, le=MAX_AUTH_LOGS)] = 5
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             pages = await asyncio.gather(*(fetch(client, a) for a in AUTH_EVENT_ACTIONS))
+    except HTTPException:
+        raise
     except (AuthentikError, _HTTPError) as e:
         raise _read_unavailable(e)
+    except Exception:
+        logger.exception("Authentik sign-in log failed")
+        raise HTTPException(status_code=500, detail="Could not read the sign-in log; see the loadout-manager log")
 
     events = sorted((e for results, _ in pages for e in results),
                     key=lambda e: str(e.get("created") or ""), reverse=True)[:limit]

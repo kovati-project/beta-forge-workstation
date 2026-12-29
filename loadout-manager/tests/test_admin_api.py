@@ -1005,6 +1005,16 @@ def test_a_list_that_is_not_authentiks_is_not_empty_nor_unreachable(ak, caplog, 
     assert "HTTP 200" in caplog.text and SECRET not in caplog.text
 
 
+@pytest.mark.parametrize("path", [p for p, _ in _LISTS])
+def test_an_error_of_our_own_is_not_called_unreachable(ak, monkeypatch, path):
+    def bug(*_a, **_kw):
+        raise RuntimeError(SECRET)
+    monkeypatch.setattr(ak.admin, "_data", bug)
+    r = ak.client.get(path)
+    assert r.status_code == 500 and "see the loadout-manager log" in r.json()["detail"]["message"]
+    assert SECRET not in r.text
+
+
 @pytest.mark.parametrize("path, row", [
     ("/api/admin/groups", {"pk": DEV_PK}), ("/api/admin/users", {"username": "no pk"}),
     ("/api/admin/users", {"pk": 1, "groups_obj": ["x"]}), ("/api/admin/users", {"pk": 1, "groups": 5}),
