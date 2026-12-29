@@ -407,9 +407,13 @@ C=$SRC/recent-checkpoints.tar.gz
 [ ! -f "$C" ] || if tar tzf "$C" | grep -qv '^data/checkpoints/'; then
   echo "STOP: paths outside data/checkpoints in $C"
 else
-  tar xpzf "$C" -C /
+  tar xpPzf "$C" -C /     # P: also when /data/checkpoints is a symlink
 fi
 ```
+
+If `/data/models/vllm` or `/data/models/comfyui/loras` is a symlink to another disk, `tar` replaces
+the link with an ordinary folder on this disk. To keep the link, unpack in an empty folder on the
+other disk and move the contents to where the link leads.
 
 Set aside three things before anything starts: the old active loadout and schedule (else the GPUs
 start before the models are there), Authentik's database files (step 8 loads the dump) and

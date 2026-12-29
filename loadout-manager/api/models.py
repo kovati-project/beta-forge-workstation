@@ -821,9 +821,7 @@ def _container_serving(name: str) -> Optional[str]:
     """Name of a running container whose command serves /models/<name> (the
     huihui vLLM services name a model directory instead of a slot link), or None.
     Raises when Docker cannot be asked."""
-    client = services_api.docker_client
-    if client is None:  # unreachable when the manager started: unknown, not "nothing"
-        raise RuntimeError("Docker client not available")
+    client = services_api.get_client()
     path = f"/models/{name}"
     for c in client.containers.list():           # running only
         for arg in (c.attrs or {}).get("Args") or []:
