@@ -69,12 +69,14 @@ _MAX_PAGES = 50
 #   no AUTHENTIK_TOKEN                       503 on every route
 #   reads (GET users, user, groups):
 #     Authentik unreachable or erroring      503 with the reason
+#     an answer that is not Authentik's      503, says to check AUTHENTIK_URL
 #   writes (create, update, delete, promote, demote):
 #     Authentik unreachable                  502 "Authentik is unreachable"
 #     Authentik refuses the input (400)      400, its field errors in detail.errors
 #     the user does not exist                404
 #     any other Authentik error              502 with the HTTP status
-#     sent, but no answer, or a 5xx          502 "not known whether the change was made"
+#     sent, but no answer, a 5xx, or an
+#     answer that is not Authentik's         502 "not known whether the change was made"
 # A bug of ours stays a 500 with fixed text. Every body is {"detail": {"message", "errors"?}}.
 
 
@@ -83,6 +85,49 @@ def _auth_headers():
     if not token:
         raise unavailable(_NO_TOKEN)
     return {"Authorization": f"Bearer {token}"}
+
+
+def _data(resp: httpx.Response, what: str) -> Dict:
+    """The JSON object of a 2xx answer. Raises ``AuthentikError`` for anything else,
+    such as the page of a proxy that AUTHENTIK_URL leads to."""
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise _odd_answer(resp, what)
+    return data
+
+
+def _odd_answer(resp: httpx.Response, what: str) -> "AuthentikError":
+    logger.warning("Authentik returned no usable data %s: HTTP %s, content type %r, %d bytes",
+                   what, resp.status_code, resp.headers.get("content-type"), len(resp.content))
+    return AuthentikError(f"Authentik returned no usable data {what}; "
+                          "check that AUTHENTIK_URL leads to Authentik itself")
+
+
+def _rows(resp: httpx.Response, what: str, data: Dict, key: str = "results", needs: tuple = ()) -> List[Dict]:
+    """The list ``data[key]``: objects that have every field in ``needs``. A missing
+    list is not an empty one."""
+    rows = data.get(key)
+    if not isinstance(rows, list) or not all(
+            isinstance(r, dict) and all(r.get(f) is not None for f in needs) for r in rows):
+        raise _odd_answer(resp, what)
+    return rows
+
+
+def _user(resp: httpx.Response, what: str) -> Dict:
+    """The user in a 2xx answer."""
+    user = _data(resp, what)
+    if not _is_user(user):
+        raise _odd_answer(resp, what)
+    return user
+
+
+def _is_user(user: Dict) -> bool:
+    groups, objs = user.get("groups"), user.get("groups_obj")
+    return (user.get("pk") is not None and (groups is None or isinstance(groups, list))
+            and (objs is None or isinstance(objs, list) and all(isinstance(g, dict) for g in objs)))
 
 
 def _upstream_problem(resp: httpx.Response, action: str) -> str:
@@ -149,7 +194,8 @@ class UserUpdate(BaseModel):
 async def _fetch_groups(client: httpx.AsyncClient) -> List[Dict]:
     """Every Authentik group (all pages), without the member lists. Raises
     ``AuthentikError`` on an error answer."""
-    return await _fetch_paged(client, "/api/v3/core/groups/", {"include_users": "false", "ordering": "name"})
+    return await _fetch_paged(client, "/api/v3/core/groups/", {"include_users": "false", "ordering": "name"},
+                              needs=("pk", "name"))
 
 
 async def _resolve_groups(client: httpx.AsyncClient, refs: List[str],
@@ -184,7 +230,7 @@ async def _get_user(client: httpx.AsyncClient, user_id: int) -> Dict:
         raise HTTPException(status_code=404, detail=f"User {user_id} not found")
     if resp.status_code != 200:
         raise AuthentikError(_authentik_problem(resp, f"user {user_id}"))
-    return resp.json()
+    return _user(resp, f"reading user {user_id}")
 
 
 async def _set_user_groups(client: httpx.AsyncClient, user_id: int, current: List[str], wanted: List[str],
@@ -305,7 +351,7 @@ async def list_users():
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            users = await _fetch_paged(client, "/api/v3/core/users/", {"include_groups": "true"})
+            users = await _fetch_paged(client, "/api/v3/core/users/", {"include_groups": "true"}, valid=_is_user)
             users = await _annotate_users(client, users)
             return {"users": users, "count": len(users)}
     except HTTPException:
@@ -426,7 +472,12 @@ async def create_user(payload: UserCreate):
             if resp.status_code not in (200, 201):
                 raise HTTPException(status_code=502, detail=_upstream_problem(resp, "creating the user"))
 
-            created = resp.json()
+            try:
+                created = _user(resp, "creating the user")
+            except AuthentikError as e:
+                raise HTTPException(status_code=502, detail=(
+                    f"{e}. If it was Authentik, user {payload.username!r} may have been created without a "
+                    "password: look under Directory > Users in Authentik before trying again"))
             try:
                 await _finish_create(client, created["pk"], payload.password, group_pks)
             except HTTPException as e:
@@ -501,7 +552,10 @@ async def update_user(user_id: int, payload: UserUpdate):
                 if resp.status_code != 200:
                     raise _write_failed(_refused_write(resp, "updating the user"),
                                         tail="" if payload.groups is None else "; the groups were not changed")
-                user = resp.json()
+                try:
+                    user = _user(resp, "updating the user")
+                except AuthentikError as e:
+                    raise _write_failed(e, tail="" if payload.groups is None else "; the groups were not changed")
             else:
                 user = await _get_user(client, user_id)
 
@@ -516,8 +570,7 @@ async def update_user(user_id: int, payload: UserUpdate):
                 try:
                     user = await _get_user(client, user_id)
                     return (await _annotate_users(client, [user]))[0]
-                except (HTTPException, AuthentikError, _HTTPError, ValueError) as e:
-                    # ValueError: a 200 whose body is not JSON.
+                except (HTTPException, AuthentikError, _HTTPError) as e:
                     raise _saved_but_unread(list(update_body), e) from e
 
             return (await _annotate_users(client, [user]))[0]
@@ -542,8 +595,6 @@ def _failure_text(e: Exception) -> str:
         return normalize_detail(e.detail, e.status_code)["message"]
     if isinstance(e, AuthentikError):
         return str(e)
-    if isinstance(e, ValueError):
-        return "Authentik's answer was not JSON"
     if isinstance(e, _NOT_SENT):
         return _unreachable(e).detail
     # Sent, but no answer (a timeout, a dropped connection).
@@ -687,7 +738,9 @@ async def _active_admin_pks(client: httpx.AsyncClient, groups: List[Dict]) -> se
                                 headers=_auth_headers(), params={"include_users": "true"})
         if resp.status_code != 200:
             raise HTTPException(status_code=502, detail=f"Authentik group lookup failed: {resp.status_code}")
-        pks.update(u["pk"] for u in resp.json().get("users_obj") or [] if u.get("is_active", True))
+        what = f"reading the members of group {g['name']!r}"
+        members = _rows(resp, what, _data(resp, what), "users_obj", needs=("pk",))
+        pks.update(u["pk"] for u in members if u.get("is_active", True))
     return pks
 
 
@@ -756,7 +809,7 @@ async def _change_role_groups(client: httpx.AsyncClient, user_id: int, current: 
         raise _write_failed(e, done)
     try:
         return await _get_user(client, user_id)
-    except (HTTPException, AuthentikError, _HTTPError, ValueError) as e:
+    except (HTTPException, AuthentikError, _HTTPError) as e:
         raise HTTPException(status_code=502, detail=error_body(
             "The groups were changed, but the user could not be read back to check the role: "
             f"{_failure_text(e)}; reload the users", saved=["groups"], outcome_unknown=True)) from e
@@ -839,9 +892,11 @@ class AuthentikError(Exception):
     """Authentik answered, but not with data; str(exc) is the reason to show."""
 
 
-async def _fetch_paged(client: httpx.AsyncClient, path: str, params: Optional[Dict] = None) -> List[Dict]:
+async def _fetch_paged(client: httpx.AsyncClient, path: str, params: Optional[Dict] = None,
+                       needs: tuple = (), valid=None) -> List[Dict]:
     """Every result of a paginated Authentik list endpoint. Raises
-    ``AuthentikError`` (with a reason) on a non-200 answer."""
+    ``AuthentikError`` (with a reason) on a non-200 answer, and on one that is not a
+    list of objects with the fields in ``needs`` for which ``valid`` holds."""
     results: List[Dict] = []
     page = 1
     for _ in range(_MAX_PAGES):
@@ -849,12 +904,23 @@ async def _fetch_paged(client: httpx.AsyncClient, path: str, params: Optional[Di
                                 params={**(params or {}), "page": page, "page_size": 100})
         if resp.status_code != 200:
             raise AuthentikError(_authentik_problem(resp, path))
-        data = resp.json()
-        results.extend(data.get("results", []))
-        page = (data.get("pagination") or {}).get("next") or 0
+        data = _data(resp, f"reading {path}")
+        rows = _rows(resp, f"reading {path}", data, needs=needs)
+        if valid and not all(valid(r) for r in rows):
+            raise _odd_answer(resp, f"reading {path}")
+        results.extend(rows)
+        page = _pagination(data).get("next") or 0
         if not page:
             break
     return results
+
+
+def _pagination(data: Dict) -> Dict:
+    return _dict(data.get("pagination"))
+
+
+def _dict(value) -> Dict:
+    return value if isinstance(value, dict) else {}
 
 
 def _redirect_uris(raw) -> List[str]:
@@ -873,11 +939,8 @@ async def list_oauth2_apps():
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             providers = await _fetch_paged(client, "/api/v3/providers/oauth2/")
-    except AuthentikError as e:
-        raise unavailable(str(e))
-    except Exception as e:
-        logger.error("Authentik is unreachable: %s", e or type(e).__name__)
-        raise unavailable("Authentik is unreachable")
+    except (AuthentikError, _HTTPError) as e:
+        raise _read_unavailable(e)
 
     apps = [{
         "name": p.get("assigned_application_name") or p.get("name"),
@@ -931,11 +994,11 @@ AUTH_EVENT_ACTIONS = ("login", "login_failed", "logout", "authorize_application"
 
 
 def _auth_event(event: Dict) -> Dict:
-    ctx = event.get("context") or {}
-    authorized = ctx.get("authorized_application") or {}
+    ctx = _dict(event.get("context"))
+    authorized = _dict(ctx.get("authorized_application"))
     return {
         "timestamp": event.get("created"),
-        "user": (event.get("user") or {}).get("username") or ctx.get("username"),
+        "user": _dict(event.get("user")).get("username") or ctx.get("username"),
         "event": event.get("action"),
         "ip": event.get("client_ip"),
         "application": authorized.get("name") or event.get("app"),
@@ -961,19 +1024,19 @@ async def get_auth_logs(limit: Annotated[int, Query(ge=1, le=MAX_AUTH_LOGS)] = 5
                                 params={"action": action, "ordering": "-created", "page_size": limit})
         if resp.status_code != 200:
             raise AuthentikError(_authentik_problem(resp, "events"))
-        data = resp.json()
-        return data.get("results", []), (data.get("pagination") or {}).get("count", 0)
+        data = _data(resp, "reading events")
+        count = _pagination(data).get("count", 0)
+        if not isinstance(count, int):
+            raise _odd_answer(resp, "reading events")
+        return _rows(resp, "reading events", data), count
 
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             pages = await asyncio.gather(*(fetch(client, a) for a in AUTH_EVENT_ACTIONS))
-    except AuthentikError as e:
-        raise unavailable(str(e))
-    except Exception as e:
-        logger.error("Authentik is unreachable: %s", e or type(e).__name__)
-        raise unavailable("Authentik is unreachable")
+    except (AuthentikError, _HTTPError) as e:
+        raise _read_unavailable(e)
 
     events = sorted((e for results, _ in pages for e in results),
-                    key=lambda e: e.get("created") or "", reverse=True)[:limit]
+                    key=lambda e: str(e.get("created") or ""), reverse=True)[:limit]
     return {"available": True, "logs": [_auth_event(e) for e in events],
             "total": sum(count for _, count in pages)}

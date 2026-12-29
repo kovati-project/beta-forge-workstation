@@ -950,7 +950,7 @@ def test_update_reread_failure_says_everything_was_saved(ak):
     assert ak.fake.users[pk]["groups"] == [USER_PK]
 
 
-def test_update_reread_that_is_not_json_says_everything_was_saved(ak):
+def test_update_reread_that_is_not_authentiks_says_everything_was_saved(ak):
     pk = ak.fake.add_user("alice")
     group_calls = []
 
@@ -965,8 +965,103 @@ def test_update_reread_that_is_not_json_says_everything_was_saved(ak):
     assert r.status_code == 502, r.text
     detail = r.json()["detail"]
     assert detail["message"] == ("Saved the name and the groups, but could not read the user back: "
-                                 "Authentik's answer was not JSON; reload the users")
+                                 f"Authentik returned no usable data reading user {pk}; {_CHECK_URL}; reload the users")
     assert detail["saved"] == ["name", "groups"]
+
+
+# ── A 200 that is not Authentik's: AUTHENTIK_URL leads somewhere else ────────
+
+_CHECK_URL = "check that AUTHENTIK_URL leads to Authentik itself"
+_ODD_LISTS = {
+    "a page": {"text": f"<html>sign in at {SECRET}</html>"},
+    "a list": {"json": []},
+    "an empty object": {"json": {}},
+    "no list": {"json": {"results": {"a": 1}}},
+    "not objects": {"json": {"results": ["a", 1]}},
+}
+_LISTS = [("/api/admin/users", "/api/v3/core/users/"), ("/api/admin/groups", "/api/v3/core/groups/"),
+          ("/api/admin/oauth2-apps", "/api/v3/providers/oauth2/"), ("/api/admin/auth-logs", "/api/v3/events/events/")]
+
+
+def _answer(ak, method, suffix, **answer):
+    """Authentik's answer to these requests is replaced, after the fake has acted."""
+    def wrapper(request, handler):
+        if request.method == method and request.url.path.endswith(suffix):
+            handler(request)
+            return httpx.Response(200, **answer)
+        return handler(request)
+    _wrap_handler(ak, wrapper)
+
+
+@pytest.mark.parametrize("path, upstream", _LISTS, ids=[p for p, _ in _LISTS])
+@pytest.mark.parametrize("answer", _ODD_LISTS.values(), ids=_ODD_LISTS)
+def test_a_list_that_is_not_authentiks_is_not_empty_nor_unreachable(ak, caplog, path, upstream, answer):
+    _answer(ak, "GET", upstream, **answer)
+    with caplog.at_level(logging.WARNING, logger="api.admin"):
+        r = ak.client.get(path)
+    assert r.status_code == 503, r.text
+    message = r.json()["detail"]["message"]
+    assert message.startswith("Authentik returned no usable data reading ") and message.endswith(_CHECK_URL)
+    assert "HTTP 200" in caplog.text and SECRET not in caplog.text
+
+
+@pytest.mark.parametrize("path, row", [
+    ("/api/admin/groups", {"pk": DEV_PK}), ("/api/admin/users", {"username": "no pk"}),
+    ("/api/admin/users", {"pk": 1, "groups_obj": ["x"]}), ("/api/admin/users", {"pk": 1, "groups": 5}),
+])
+def test_a_row_without_what_is_needed_is_not_shown(ak, path, row):
+    _answer(ak, "GET", dict(_LISTS)[path], json={"results": [row]})
+    r = ak.client.get(path)
+    assert r.status_code == 503 and _CHECK_URL in r.json()["detail"]["message"]
+
+
+def test_auth_events_with_odd_fields_are_still_listed(ak):
+    _answer(ak, "GET", "/events/events/", json={"pagination": None, "results": [
+        {"created": 5, "action": "login", "context": "x", "user": "y"},
+        {"created": "2026-12-01", "context": {"authorized_application": "z", "username": "alice"}}]})
+    r = ak.client.get("/api/admin/auth-logs")
+    assert r.status_code == 200, r.text
+    assert {e["user"] for e in r.json()["logs"]} == {None, "alice"} and r.json()["total"] == 0
+    _answer(ak, "GET", "/events/events/", json={"pagination": {"count": "many"}, "results": []})
+    assert ak.client.get("/api/admin/auth-logs").status_code == 503
+
+
+@pytest.mark.parametrize("answer", [{"text": "<html>"}, {"json": {}}, {"json": [1]}], ids=["page", "{}", "list"])
+@pytest.mark.parametrize("method, path, status", [
+    ("GET", "", 503), ("DELETE", "", 502), ("POST", "/promote", 502), ("POST", "/demote", 502)])
+def test_a_user_that_is_not_authentiks_changes_nothing(ak, answer, method, path, status):
+    pk = ak.fake.add_user("alice")
+    _answer(ak, "GET", f"/core/users/{pk}/", **answer)
+    r = ak.client.request(method, f"/api/admin/users/{pk}{path}")
+    assert r.status_code == status, r.text
+    assert r.json()["detail"]["message"] == f"Authentik returned no usable data reading user {pk}; {_CHECK_URL}"
+    assert ak.fake.writes() == [] and pk in ak.fake.users
+
+
+@pytest.mark.parametrize("answer", [{"text": "<html>"}, {"json": {}}, {"json": [1]}], ids=["page", "{}", "list"])
+def test_junk_after_a_write_is_not_shown_as_the_user(ak, answer):
+    pk = ak.fake.add_user("alice")
+    _answer(ak, "PATCH", f"/core/users/{pk}/", **answer)
+    r = ak.client.patch(f"/api/admin/users/{pk}", json={"name": "Alice"})
+    detail = r.json()["detail"]
+    assert r.status_code == 502 and _CHECK_URL in detail["message"] and _UNKNOWN in detail["message"]
+    assert detail["outcome_unknown"] is True
+
+    _answer(ak, "POST", "/core/users/", **answer)
+    r = ak.client.post("/api/admin/users", json={
+        "username": "bob", "email": "bob@x.test", "password": "pw-long-enough"})
+    message = r.json()["detail"]["message"]
+    assert r.status_code == 502 and _CHECK_URL in message and "'bob' may have been created" in message
+
+
+def test_group_members_that_are_not_authentiks_are_not_called_the_last_admin(ak):
+    ak.fake.groups[ADMIN_PK]["is_superuser"] = True
+    pk = ak.fake.add_user("alice", [ADMIN_PK])
+    ak.fake.add_user("other", [ADMIN_PK])
+    _answer(ak, "GET", f"/core/groups/{ADMIN_PK}/", json={})
+    r = ak.client.post(f"/api/admin/users/{pk}/demote")
+    assert r.status_code == 502 and _CHECK_URL in r.json()["detail"]["message"]
+    assert ak.fake.users[pk]["groups"] == [ADMIN_PK]
 
 
 # ── A write that gets no answer: the change may have been made ───────────────
