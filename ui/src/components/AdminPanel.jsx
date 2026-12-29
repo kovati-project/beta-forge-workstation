@@ -14,6 +14,7 @@ import { AppsSection } from './admin/AppsSection';
 import { PoliciesSection } from './admin/PoliciesSection';
 import { LogsSection } from './admin/LogsSection';
 import { KeysSection } from './admin/KeysSection';
+import { KeyReveal } from './admin/KeyReveal';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { isAdminOnly } from '../utils/apiErrors';
 import { RefreshButton } from './RefreshButton';
@@ -67,23 +68,27 @@ export function AdminPanel() {
     );
   }
 
-  const header = (
-    <PageHeader title="Admin & Security" className="admin-header">
-      <RefreshButton onClick={reloadAndTell} refreshing={refreshing} what="admin data" />
-      {error && <div role="alert" className="error-banner">{error}</div>}
-    </PageHeader>
-  );
-
   // Not an admin: every read here is refused with the same sentence, and so would
   // every action be. Nothing is broken, so it is said once and in no warning colour.
   const adminOnly = [statusReason, usersReason, groupsReason, appsReason, policiesReason, logsReason, keysReason]
     .find(isAdminOnly);
+  // An action refused for that same reason has nothing to add to the note.
+  const banner = adminOnly && error?.includes(adminOnly) ? null : error;
+
+  const header = (
+    <PageHeader title="Admin & Security" className="admin-header">
+      <RefreshButton onClick={reloadAndTell} refreshing={refreshing} what="admin data" />
+      {banner && <div role="alert" className="error-banner">{banner}</div>}
+    </PageHeader>
+  );
+
   if (adminOnly) {
     return (
       <div className="admin-container">
         {header}
         <div className="admin-content">
           <p key={failed.key(tab)} role={failed.role(tab)} className="admin-only">{adminOnly}</p>
+          <KeyReveal createdKey={keyActions.createdKey} />
         </div>
       </div>
     );

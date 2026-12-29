@@ -47,6 +47,48 @@ describe('Admin for a non-admin', () => {
   });
 });
 
+describe('Admin when the role goes while the page is in use', () => {
+  const press = async (api, scope, name) => {
+    await act(async () => { fireEvent.click(within(scope).getByRole('button', { name })); });
+    await settle(api);
+  };
+  const demote = (api) => { window.fetch = api.fetch; globalThis.fetch = api.fetch; };
+
+  it('still shows a key that was just made, which is shown only once', async () => {
+    const view = await renderPage('/admin/keys');
+    fireEvent.change(within(view.container).getByLabelText('Key name'), { target: { value: 'ci' } });
+    await press(view.api, view.container, 'Generate');
+    const key = view.container.querySelector('.key-value').textContent;
+    expect(key).not.toBe('');
+    await refreshAgainst(view, createMockApi({ role: 'user' }));
+    expect(pageText(page(view.container))).toContain(ADMIN_ONLY);
+    expect(view.container.querySelector('.key-value').textContent).toBe(key);
+  });
+
+  it('does not repeat the refusal of an action above the note', async () => {
+    const view = await renderPage('/admin/keys');
+    const refused = createMockApi({ role: 'user' });
+    demote(refused);
+    await press(refused, view.container, 'Revoke API key ci-readonly');
+    await press(refused, document.querySelector('[role=dialog], [role=alertdialog]'), 'Revoke');
+    expect(view.container.querySelector('.error-banner').textContent).toContain(ADMIN_ONLY);
+    await refreshAgainst(view, refused);
+    expect(pageText(page(view.container)).split(ADMIN_ONLY)).toHaveLength(2);
+    expect(view.container.querySelector('.error-banner')).toBeNull();
+  });
+
+  it('keeps an error that says something else', async () => {
+    const view = await renderPage('/admin/keys', {
+      overrides: { 'DELETE /api/keys/ci-readonly': () => error(500, 'disk full') },
+    });
+    await press(view.api, view.container, 'Revoke API key ci-readonly');
+    await press(view.api, document.querySelector('[role=dialog], [role=alertdialog]'), 'Revoke');
+    await refreshAgainst(view, createMockApi({ role: 'user' }));
+    expect(view.container.querySelector('.error-banner').textContent).toContain('disk full');
+    expect(pageText(page(view.container))).toContain(ADMIN_ONLY);
+  });
+});
+
 describe('Admin when something is broken', () => {
   it('keeps the tabs and names the part that cannot be read', async () => {
     const { container } = await renderPage('/admin', {
