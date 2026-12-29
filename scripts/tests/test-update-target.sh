@@ -197,6 +197,63 @@ run STUB_DOCKER_VERSION=28.0.0 STUB_MCP="mcp-fetch mcp-browser"
 check "Docker 28: the update goes on"                       went_on
 check "...without a word about Docker"                      bash -c '! grep -q "Docker 28" "$0" "$1"' "$WORK/out" "$WORK/err"
 
+# The command healthcheck.sh gives for a checkout that is not all applied, run with the
+# real update.sh and git. It must apply what is checked out and pull nothing newer.
+echo "healthcheck.sh: its advice, run"
+HC_STUB="$WORK/hc-bin"
+mkdir -p "$HC_STUB"
+for c in nvidia-smi systemctl; do printf '#!/usr/bin/env bash\nexit 1\n' > "$HC_STUB/$c"; done
+chmod +x "$HC_STUB"/*
+cp "$REAL_ROOT/scripts/healthcheck.sh" "$HOST/scripts/"
+health() {
+    env PATH="$HC_STUB:$STUB:$PATH" UPDATE_STATE_FILE="$STATE" CADDYFILE="$WORK/no-Caddyfile" \
+        DISABLED_SERVICES= bash "$HOST/scripts/healthcheck.sh" > "$WORK/hc" 2>&1
+}
+# advice: the --to argument of the fix line, empty when there is none
+advice() { sed -n 's/^    fix: .*bash scripts\/update\.sh --to \([0-9a-f]*\).*/\1/p' "$WORK/hc"; }
+no_warning() { ! grep -qi "did not finish\|not all applied\|older than\|could not compare" "$WORK/hc"; }
+# follow WHAT: run the advised command; the checkout stays, and is then all applied
+follow() {
+    local head to
+    head=$(git -C "$HOST" rev-parse HEAD)
+    health
+    to=$(advice)
+    check "$1: advises the checked out commit"  test -n "$to" -a "$to" = "$(git -C "$HOST" rev-parse --short HEAD)"
+    run -- --to "$to"
+    check "$1: the command exits 0"             test "$RC" = 0
+    check "$1: HEAD is where it was, not the newest" head_is "$head"
+    check "$1: it is recorded, nothing left"    bash -c '[ "$(cat "$0")" = "$1" ] && [ ! -s "$0.running" ]' "$STATE" "$head"
+    check "$1: the stack was applied"           applied
+    health
+    check "$1: the health check is quiet then"  no_warning
+}
+# host RECORD HEAD: the clone there, with that record
+host() { git -C "$HOST" reset -q --hard "$2"; rm -f "$STATE" "$STATE.running"; echo "$1" > "$STATE"; }
+check "origin is ahead of what the cases check out" test "$(git -C "$ORIGIN" rev-parse main)" != "$C2"
+host "$C1" "$C1"
+run STUB_UP_FAIL=1 STUB_MCP_RUNNING=piper -- --to "$C2"
+check "a failed pinned update: exit non-zero, piper still to start" \
+    bash -c '[ "$1" != 0 ] && grep -q piper "$2"' _ "$RC" "$STATE.running"
+follow "after a failed pinned update"
+host "$C1" "$C2"
+follow "HEAD moved by hand"
+host "$C2" "$C2"
+echo "compose.voice.yml piper" > "$STATE.running"
+follow "only .running left, HEAD at the record"
+host "$C1" "$C2"
+git -C "$HOST" checkout -q --detach
+health
+check "detached HEAD: says to make a branch first"  grep -q "git switch -c <new-branch>, then bash scripts/update.sh --to" "$WORK/hc"
+run -- --to "$(advice)"
+check "detached HEAD: update.sh does refuse it"     bash -c '[ "$0" != 0 ] && grep -q "HEAD is detached" "$1"' "$RC" "$WORK/err"
+git -C "$HOST" switch -q -c from-detached
+follow "detached HEAD, after git switch -c"
+git -C "$HOST" switch -q main
+host "$C2" "$C1"
+health
+check "rolled back: says the checkout is older"     grep -qi "older than what update.sh last applied" "$WORK/hc"
+check "rolled back: no command to run"              bash -c '! grep -q "scripts/update.sh" "$0"' "$WORK/hc"
+
 echo ""
 echo "$PASSES passed, $FAILS failed"
 [[ "$FAILS" -eq 0 ]]

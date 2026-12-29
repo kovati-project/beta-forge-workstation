@@ -38,9 +38,13 @@
 #
 # It says when Docker is older than 28, which mcp-fetch and mcp-browser need (#68).
 #
+# It asks Docker once first. When a docker call gets no answer within
+# DOCKER_CALL_TIMEOUT seconds (default 30), it says NOT-CHECKED and stops there.
+#
 # Exit status: 0 if no vLLM container would be recreated, nothing is in MISMATCH
 # or NOT-CHECKED, no role a service logs in with is STALE, no write is unfinished
-# and Docker is new enough, 1 otherwise, 2 on usage errors.
+# and Docker is new enough, 1 otherwise (also when Docker does not answer), 2 on
+# usage errors.
 #
 # Usage: bash scripts/predeploy-check.sh [--env-file FILE] [--all]
 #   --env-file  env file for interpolation (default docker/.env; must be
@@ -60,7 +64,7 @@ while [[ $# -gt 0 ]]; do
             [[ -n "${2:-}" ]] || { echo "--env-file needs a file: --env-file FILE" >&2; exit 2; }
             ENV_FILE="$2"; shift 2 ;;
         --all)      SHOW_ALL=1; shift ;;
-        -h|--help)  sed -n '2,48p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '2,52p' "$0"; exit 0 ;;
         *)          echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -80,6 +84,13 @@ if [[ ! -r "$ENV_FILE" ]]; then
     exit 2
 fi
 command -v docker >/dev/null || { echo "docker not found" >&2; exit 2; }
+# shellcheck source=lib/docker-limit.sh
+source "$REPO_ROOT/scripts/lib/docker-limit.sh"    # a time limit on every docker call
+docker_gave_up() {   # $1: the docker command that got no answer
+    printf "\nNOT-CHECKED: Docker does not answer (no reply to 'docker %s' within %ss): stopped here, the rest was not checked. See: systemctl status docker\n" "$1" "$DOCKER_LIMIT"
+}
+# Ask once first: a hung Docker ends the run here.
+docker ps -q >/dev/null 2>&1 || true
 
 dc() { docker compose --env-file "$ENV_FILE" "$@"; }
 
