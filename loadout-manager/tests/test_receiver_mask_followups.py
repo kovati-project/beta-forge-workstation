@@ -1006,3 +1006,18 @@ def test_a_value_quoted_across_frames_is_blanked(api):
     view = receiver_mask.log_redactor("qdrant", "unused")
     shown = view(f'{STAMP}password="abc ', f'{STAMP}TAILxyz" refused\n')
     assert "abc" not in shown and "TAILxyz" not in shown and shown.endswith(" refused\n")
+
+
+def test_only_what_is_a_secret_is_shown_masked(am):
+    """Unset values stay what they are, so the form does not claim one is set,
+    and a secret that reads like a URL does not keep its host."""
+    am.path.write_text("route:\n  receiver: r\nreceivers:\n- name: r\n  email_configs:\n"
+                       "  - to: a@example.com\n    auth_password: ''\n    auth_secret:\n"
+                       "    auth_identity: x\n"
+                       "  pagerduty_configs:\n  - routing_key: http://fake-9f3a.example.com/\n")
+    r = am.client.get(URL)
+    assert r.status_code == 200, r.text
+    receiver = r.json()["receivers"][0]
+    email = receiver["email_configs"][0]
+    assert (email["auth_password"], email["auth_secret"]) == ("", None)
+    assert receiver["pagerduty_configs"][0]["routing_key"] == "••••••"

@@ -78,7 +78,7 @@ export function HelpSettings() {
             <li><strong>Run Backup Now</strong> — starts a full backup (not offered in appliance mode). It carries on if you leave the page</li>
             <li><strong>History</strong> — the last 10 runs with size, status and anything skipped; <strong>Show more</strong> lists older ones. A run can be deleted, and a failed one retried</li>
           </ul>
-          <p>There is no restore button: each run&apos;s <span className="help-code">MANIFEST.txt</span> has the manual restore steps. Retention is not a setting: a run that succeeds removes runs older than 30 days.</p>
+          <p>There is no restore button: each run&apos;s <span className="help-code">MANIFEST.txt</span> has the manual restore steps. Retention is not a setting: a run that succeeds removes runs older than 30 days, but always keeps the newest 7 full backups.</p>
           <div className="help-tip">
             <strong>Best practice:</strong> Run a backup before a major change (loadout switch, system update, new user setup), and check that it succeeded.
           </div>

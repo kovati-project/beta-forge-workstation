@@ -229,6 +229,19 @@ def test_run_streams_script_output_without_colour_codes(api):
     assert "[02:00:01] Backing up: open-webui..." in lines
 
 
+def test_run_goes_on_past_an_over_long_line(api):
+    """A line over the 64 KiB asyncio reads as one is cut and marked, and the run
+    goes on to its end (a real shell in test_long_output_line.py)."""
+    api.exec.on(lambda a: "backup.sh" in " ".join(a), lines=[
+        "before", "x" * (api.secrets.LINE_BYTES + 1), "after"])
+    lines = _sse(api.client.post("/api/backup/run"))
+    assert api.secrets.CUT_MARK + "x" * api.secrets.LOG_CHARS in lines
+    assert lines.index("before") < lines.index("after")
+    assert lines[-1] == "✓ Backup complete"
+    job = api.client.get("/api/backup/job").json()["job"]
+    assert job["status"] == "success" and job["rc"] == 0
+
+
 def test_failed_run_is_reported(api):
     api.exec.on(lambda a: "backup.sh" in " ".join(a), rc=1, lines=["=== Backup FAILED ==="])
     lines = _sse(api.client.post("/api/backup/run"))
@@ -264,8 +277,10 @@ class _GatedProc:
         self.gate, self._rc, self.returncode = gate, rc, None
         self.stdout = self
 
-    def __aiter__(self):
-        return self._iter()
+        self._chunks = self._iter()
+
+    async def read(self, n):
+        return await anext(self._chunks, b"")
 
     async def _iter(self):
         yield b"Backing up: open-webui...\n"
