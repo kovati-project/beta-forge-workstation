@@ -558,7 +558,8 @@ def _database_rollback_steps(container: str, compose_file: str, svc: str) -> str
                    f"directory, {readable}run the command, wait until `docker exec {container} "
                    f"pg_isready -h 127.0.0.1 -U {user}` says it accepts connections, check and load "
                    f"the dump with the commands in the MANIFEST.txt of its backup run, and only then "
-                   f"start what uses the database.")
+                   f"start what uses the database (if a service then rejects its password, see "
+                   f"Databases in docs/runbooks/restore-new-machine.md).")
         risks = ("upgrade the restored data one-way, find it incomplete if the restore failed, or "
                  "fill an empty data directory in its own format")
         again = " A dump that failed to load needs an empty database again."

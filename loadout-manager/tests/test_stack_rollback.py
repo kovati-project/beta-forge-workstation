@@ -913,6 +913,8 @@ def test_a_database_rollback_says_when_to_restore(stack, container):
     dump = said[said.index("A dump:"):]
     assert [dump.index(x) for x in steps] == sorted(dump.index(x) for x in steps)
     assert "fill an empty data directory" in dump and "needs an empty database again" in dump
+    assert "MANIFEST.txt" in dump and ("600 again" in dump) == (container == "postgres")
+    assert "## 8. Databases" in (DOCKER.parent / re.search(r"docs/[\w/-]+\.md", dump).group()).read_text()
     # an init script is run on empty data, by a user its mode 600 keeps out
     init = [v for v in spec["volumes"] if "/docker-entrypoint-initdb.d" in str(v)]
     assert ("chmod 644 configs/postgres/init.sql" in dump.split("run the command, wait")[0]) == bool(init)
