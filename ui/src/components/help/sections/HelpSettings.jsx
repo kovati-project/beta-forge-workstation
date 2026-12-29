@@ -17,6 +17,7 @@ export function HelpSettings() {
           <ul>
             <li><strong>Rotate</strong> — writes a new value and recreates the running services that use it. Some secrets cannot be rotated here.</li>
             <li><strong>Rotate All Secrets</strong> — rotates every secret that can be, after you type a confirmation</li>
+            <li>Both are refused as "Busy", with nothing changed, during a loadout switch, another rotation, an image or config update, a rollback, a restart from Operations, or a start, stop or automatic restart of a GPU service. The message says which: wait until it has finished, then try again.</li>
             <li><strong>Last Rotated</strong> — rotations made on this page or through the API. "Not recorded" does not mean never rotated.</li>
           </ul>
           <div className="help-warn">
