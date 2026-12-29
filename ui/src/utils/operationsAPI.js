@@ -6,7 +6,7 @@
 import { withBase } from './basePath.js';
 import { apiError, errorDetail, unavailableFrom } from './apiErrors';
 import { fetchWithProgress } from './progress.js';
-import { withReadLimit } from './readLimit.js';
+import { DOCKER_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
 
 export const operationsAPI = {
   async getHealth() {
@@ -14,7 +14,7 @@ export const operationsAPI = {
       const res = await fetch('/api/operations/health', { signal });
       if (!res.ok) throw new Error(await errorDetail(res, `Health: ${res.status}`));
       return res.json();
-    });
+    }, DOCKER_READ_TIMEOUT_MS);
   },
 
   async getServices() {
@@ -27,7 +27,7 @@ export const operationsAPI = {
         throw new Error(await errorDetail(res, `Services: ${res.status}`));
       }
       return res.json();
-    });
+    }, DOCKER_READ_TIMEOUT_MS);
   },
 
   // `service` is a compose service or container name; the container name is
@@ -49,7 +49,7 @@ export const operationsAPI = {
       const res = await fetch('/api/operations/diagnostics', { signal });
       if (!res.ok) throw new Error(await errorDetail(res, `Diagnostics: ${res.status}`));
       return res.json();
-    });
+    }, DOCKER_READ_TIMEOUT_MS);
   },
 
   async getRunbook() {
@@ -74,6 +74,6 @@ export const operationsAPI = {
         throw new Error(await errorDetail(res, `Logs: ${res.status}`));
       }
       return res.json();
-    });
+    }, DOCKER_READ_TIMEOUT_MS);
   },
 };

@@ -5,8 +5,9 @@
 import { SLOW_POLL_TIMEOUT_MS, startDeadline } from './poll.js';
 
 export const READ_TIMEOUT_MS = SLOW_POLL_TIMEOUT_MS;
-// Docker is asked about every container, one after another.
-export const IMAGE_LIST_TIMEOUT_MS = 60000;
+// For routes that ask Docker. With a Docker that hangs they answer after 60 seconds
+// (docker-py's own limit) and say so: that answer must still get through.
+export const DOCKER_READ_TIMEOUT_MS = 90000;
 
 // `read(signal)` sends the request and reads its answer; the limit covers both. With
 // no answer in time it rejects with "no answer within 30 seconds".

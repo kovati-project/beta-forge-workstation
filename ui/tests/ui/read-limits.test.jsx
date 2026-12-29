@@ -10,7 +10,8 @@ import { adminAPI } from '../../src/utils/adminAPI';
 import { operationsAPI } from '../../src/utils/operationsAPI';
 import { setupAPI } from '../../src/utils/setupAPI';
 import * as settingsAPI from '../../src/utils/settingsAPI';
-import { IMAGE_LIST_TIMEOUT_MS, READ_TIMEOUT_MS } from '../../src/utils/readLimit';
+import { getBackupJob, runBackup } from '../../src/utils/backupRun';
+import { DOCKER_READ_TIMEOUT_MS, READ_TIMEOUT_MS } from '../../src/utils/readLimit';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -29,11 +30,7 @@ const READS = {
   policies: () => adminAPI.getSecurityPolicies(),
   'auth logs': () => adminAPI.getAuthLogs(),
   'API keys': () => adminAPI.listKeys(),
-  health: () => operationsAPI.getHealth(),
-  services: () => operationsAPI.getServices(),
-  diagnostics: () => operationsAPI.runDiagnostics(),
   runbook: () => operationsAPI.getRunbook(),
-  logs: () => operationsAPI.getLogs('caddy'),
   'setup status': () => setupAPI.getStatus(),
   'network choice': () => setupAPI.getNetwork(),
   'loadout status': () => setupAPI.getLoadoutStatus(),
@@ -49,39 +46,68 @@ const TOLD = {
   'platform setup': [() => settingsAPI.getPlatformSetup(), 'unavailable'],
   config: [() => settingsAPI.getConfig(), 'error'],
 };
+// Through Docker, which gets longer.
+const DOCKER = {
+  health: [() => operationsAPI.getHealth()],
+  services: [() => operationsAPI.getServices()],
+  diagnostics: [() => operationsAPI.runDiagnostics()],
+  logs: [() => operationsAPI.getLogs('caddy')],
+  images: [() => settingsAPI.getStackImages(), 'error'],
+};
+// These say only that they could not be read.
+const QUIET = {
+  'update job': [() => settingsAPI.getUpdateJob(), undefined],
+  'backup job': [() => getBackupJob(), null],
+  'model warnings': [() => setupAPI.getModelWarnings('coder'), []],
+};
 const outcome = ([read, field]) => read().then((v) => (field ? v[field] : 'answered'), (e) => e.message);
 
-describe.each(['headers', 'body'])('a read whose %s never come', (part) => {
-  it.each([...Object.entries(READS).map(([n, read]) => [n, [read]]), ...Object.entries(TOLD)])(
-    '%s: gives up after 30 seconds and says so', async (_, read) => {
-      vi.useFakeTimers();
-      vi.spyOn(console, 'error').mockImplementation(() => {});
-      const server = hangingApi();
-      server.hang(undefined, part);
-      globalThis.fetch = server.api.fetch;
-      const said = vi.fn();
-      outcome(read).then(said);
-      await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS - 1000);
-      expect(said).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1001);
-      expect(said).toHaveBeenCalledExactlyOnceWith('no answer within 30 seconds');
-      expect(server.held.every((h) => h.signal.aborted)).toBe(true);
-    },
-  );
-});
+const LIMITED = [
+  ...Object.entries(READS).map(([name, read]) => [name, 30, [read]]),
+  ...Object.entries(TOLD).map(([name, read]) => [name, 30, read]),
+  ...Object.entries(DOCKER).map(([name, read]) => [name, 90, read]),
+];
 
-it('the image list has 60 seconds: Docker is asked about every container', async () => {
+// A server that never answers; `part` is what it keeps back.
+function hang(part, what) {
   vi.useFakeTimers();
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const server = hangingApi();
-  server.hang();
+  server.hang(what, part);
   globalThis.fetch = server.api.fetch;
-  const said = vi.fn();
-  settingsAPI.getStackImages().then(said);
-  await vi.advanceTimersByTimeAsync(IMAGE_LIST_TIMEOUT_MS - 1000);
-  expect(said).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1001);
-  expect(said).toHaveBeenCalledExactlyOnceWith({ images: [], error: 'no answer within 60 seconds' });
+  return server;
+}
+
+describe.each(['headers', 'body'])('a read whose %s never come', (part) => {
+  it.each(LIMITED)('%s: gives up after %i seconds and says so', async (_, seconds, read) => {
+    const server = hang(part);
+    const said = vi.fn();
+    outcome(read).then(said);
+    await vi.advanceTimersByTimeAsync((seconds - 1) * 1000);
+    expect(said).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(said).toHaveBeenCalledExactlyOnceWith(`no answer within ${seconds} seconds`);
+    expect(server.held.every((h) => h.signal.aborted)).toBe(true);
+  });
+
+  it.each(Object.entries(QUIET))('%s: gives up after 30 seconds', async (_, [read, value]) => {
+    hang(part);
+    const said = vi.fn();
+    read().then(said);
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS - 1000);
+    expect(said).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(said).toHaveBeenCalledExactlyOnceWith(value);
+  });
+});
+
+it('a backup that has ended is not "running" for ever when its result cannot be read', async () => {
+  hang('headers', ['/api/backup/history']);
+  const ended = vi.fn();
+  runBackup().then(ended);
+  await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS + 5000);
+  expect(ended).toHaveBeenCalledOnce();
+  expect(ended.mock.calls[0][0].notice.text).toMatch(/^Backup finished, but the run could not be read/);
 });
 
 it('an error whose body never ends is no answer either, not a bare status code', async () => {
@@ -90,7 +116,7 @@ it('an error whose body never ends is no answer either, not a bare status code',
     start(c) { signal.addEventListener('abort', () => c.error(signal.reason)); },
   }), { status: 500 }));
   const said = vi.fn();
-  outcome([READS.health]).then(said);
+  outcome([READS.users]).then(said);
   await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS + 1);
   expect(said).toHaveBeenCalledExactlyOnceWith('no answer within 30 seconds');
 });
@@ -115,13 +141,29 @@ describe('a server that never answers', () => {
     const { container } = await renderPage(route, { api: server.api, wait: false });
     // The page's own code is loaded first, in real time.
     await waitFor(() => expect(pageText(container)).toMatch(loading), { timeout: 5000 });
-    await advance(IMAGE_LIST_TIMEOUT_MS + 1000);
+    await advance(DOCKER_READ_TIMEOUT_MS + 1000);
     expect(pageText(container)).not.toMatch(loading);
-    expect(pageText(container)).toMatch(/no answer within 30 seconds/);
+    expect(pageText(container)).toMatch(/no answer within (30|90) seconds/);
   });
 });
 
 describe('Operations', () => {
+  it('shows what the API says about a Docker that hangs, which takes it 60 seconds', async () => {
+    fakePollTimers();
+    const late = (value) => async () => { await new Promise((r) => { setTimeout(r, 60000); }); return value; };
+    const { container } = await renderPage('/operations', {
+      wait: false,
+      overrides: {
+        'GET /api/operations/health': late({ status: 'degraded', reasons: ['Docker daemon unavailable: timed out'],
+          uptime_seconds: 86400, timestamp: '2026-12-29T12:00:00Z' }),
+      },
+    });
+    await waitFor(() => expect(pageText(container)).toMatch(/Loading operations data/), { timeout: 5000 });
+    await advance(61000);
+    expect(pageText(container)).toMatch(/Docker daemon unavailable: timed out/);
+    expect(pageText(container)).toMatch(/1d 0h/);
+  });
+
   const openTab = async (overrides, name) => {
     const view = await renderPage('/operations', { overrides });
     await act(async () => { fireEvent.click(within(view.container).getByRole('tab', { name })); });
@@ -142,6 +184,14 @@ describe('Operations', () => {
 
   it('an empty list has a sentence', async () => {
     expect(await openTab({ 'GET /api/operations/services': () => ({ services: [] }) }, /^Services/)).toMatch(/No services found/);
+  });
+
+  it('names the compose files that could not be read instead of "No services found"', async () => {
+    const text = await openTab({
+      'GET /api/operations/services': () => ({ services: [], unreadable_compose_files: ['compose.voice.yml'] }),
+    }, /^Services/);
+    expect(text).toMatch(/could not be read: compose\.voice\.yml/);
+    expect(text).not.toMatch(/No services found/);
   });
 
   it('an empty runbook has a sentence', async () => {

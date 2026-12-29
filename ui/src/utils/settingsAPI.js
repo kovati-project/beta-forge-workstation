@@ -1,7 +1,7 @@
 // Settings API utilities
 import { apiError, errorDetail } from './apiErrors';
 import { fetchWithProgress } from './progress.js';
-import { IMAGE_LIST_TIMEOUT_MS, withReadLimit } from './readLimit.js';
+import { DOCKER_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
 
 export async function getSecrets() {
   return withReadLimit(async (signal) => {
@@ -71,7 +71,7 @@ export async function getStackImages() {
       const response = await fetch('/api/stack/images', { signal });
       if (response.ok) return response.json();
       return { images: [], error: await errorDetail(response, `HTTP ${response.status}`) };
-    }, IMAGE_LIST_TIMEOUT_MS);
+    }, DOCKER_READ_TIMEOUT_MS);
   } catch (error) {
     console.error('Failed to fetch stack images:', error);
     return { images: [], error: error.message };
