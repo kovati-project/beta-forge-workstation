@@ -1417,3 +1417,60 @@ def test_a_tag_that_cannot_be_put_back_is_said_to_be_on_the_previous_image(stack
     message = _rollback(stack).json()["detail"]["message"]
     assert "Rollback failed" in message and said in message and REF in message
     assert stack.exec.find("tag") == [["docker", "tag", OLD, REF]]
+
+
+@pytest.mark.parametrize("entry", ['"x"', "7", "[1]", "null"])
+def test_a_record_that_is_not_an_object_is_reported_and_kept(stack, entry):
+    text = f'{{"{_key()}": {entry}}}'
+    stack.record_path.parent.mkdir(parents=True, exist_ok=True)
+    stack.record_path.write_text(text)
+    r = _rollback(stack)
+    assert r.status_code == 500
+    assert r.json()["detail"]["message"] == (
+        "Cannot read the recorded previous images; see the loadout-manager log")
+    assert stack.record_path.read_text() == text
+
+
+def test_a_records_file_nested_too_deeply_is_reported_and_kept(stack):
+    stack.record_path.parent.mkdir(parents=True, exist_ok=True)
+    stack.record_path.write_text("[" * 100_000)
+    r = _rollback(stack)
+    assert r.status_code == 500
+    assert "Cannot read the recorded previous images" in r.json()["detail"]["message"]
+    assert stack.record_path.read_text() == "[" * 100_000
+
+
+@pytest.mark.parametrize("entry", ["x", 7, [1]])
+def test_the_image_list_survives_a_record_that_is_not_an_object(stack, monkeypatch, entry):
+    stack.record_path.parent.mkdir(parents=True, exist_ok=True)
+    stack.record_path.write_text(json.dumps({_key(): entry}))
+    assert _list_images(stack, monkeypatch, "grafana") == {"grafana": None}
+
+
+# An object with a field that is not a string an answer can carry: every version
+# wrote both as strings.
+_BAD_FIELDS = [{"image_id": OLD, "image_ref": 7}, {"image_id": OLD, "image_ref": "\ud800"},
+               {"image_id": "\ud800", "image_ref": REF}, {"image_id": 7, "image_ref": REF},
+               {"image_id": [OLD], "image_ref": REF}, {"image_id": {"a": 1}, "image_ref": REF},
+               {"image_id": None, "image_ref": REF}]
+# Without one of the two there is nothing to roll back to.
+_LACKING = [{"image_id": OLD}, {"image_id": OLD, "image_ref": ""}, {"image_ref": REF}]
+
+
+@pytest.mark.parametrize("entry", _BAD_FIELDS)
+def test_a_record_with_a_wrong_field_is_reported_and_runs_nothing(stack, entry):
+    stack.record_path.parent.mkdir(parents=True, exist_ok=True)
+    stack.record_path.write_text(json.dumps({_key(): entry}))
+    r = _rollback(stack)
+    assert r.status_code == 500
+    assert r.json()["detail"]["message"] == (
+        "Cannot read the recorded previous images; see the loadout-manager log")
+    assert stack.exec.calls == []
+    assert _stored(stack) == {_key(): entry}
+
+
+@pytest.mark.parametrize("entry", _BAD_FIELDS + _LACKING)
+def test_the_image_list_offers_no_rollback_to_an_unusable_record(stack, monkeypatch, entry):
+    stack.record_path.parent.mkdir(parents=True, exist_ok=True)
+    stack.record_path.write_text(json.dumps({_key(): entry}))
+    assert _list_images(stack, monkeypatch, "grafana") == {"grafana": None}

@@ -86,3 +86,37 @@ export function fakePollTimers() {
     shouldAdvanceTime: true,
   });
 }
+
+// The mock API, with a switch that makes it hang. `headers`: not even a status
+// line. `body`: a 200 whose body never ends. As with a real fetch, giving the
+// signal up rejects the request, or the read of the body, with its reason.
+export function hangingApi(opts) {
+  const api = createMockApi(opts);
+  const answer = api.fetch;
+  const held = [];          // { path, signal } of every request left unanswered
+  let matches = () => false;
+  let kind = 'headers';
+  api.fetch = (input, init = {}) => {
+    const { pathname } = new URL(String(input), 'http://localhost');
+    if (!matches(pathname)) return answer(input, init);
+    const { signal } = init;
+    held.push({ path: pathname, signal });
+    const givenUp = (reject) => signal?.addEventListener('abort', () => reject(signal.reason));
+    if (kind === 'body') {
+      const body = new ReadableStream({ start(c) { givenUp((reason) => c.error(reason)); } });
+      return Promise.resolve(new Response(body, { status: 200 }));
+    }
+    return new Promise((_, reject) => givenUp(reject));
+  };
+  return {
+    api,
+    held,
+    hang(what = () => true, as = 'headers') {
+      matches = typeof what === 'function' ? what : (path) => what.includes(path);
+      kind = as;
+    },
+    recover() { matches = () => false; },
+    // Requests to `path` still waiting.
+    open: (path) => held.filter((h) => h.path === path && !h.signal?.aborted).length,
+  };
+}

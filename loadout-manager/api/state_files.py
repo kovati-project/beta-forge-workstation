@@ -18,6 +18,18 @@ MAX_COPIES = 3
 _create_lock = threading.Lock()
 
 
+def is_text(value) -> bool:
+    """A string that an answer can carry (no lone surrogate). For what is read
+    from a state file: damage or a hand edit can put anything there."""
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def set_aside(path: Path) -> Optional[Path]:
     """Rename ``path`` to the first free copy name and return that: atomic,
     content and mode kept, no earlier copy replaced. None, with nothing renamed,

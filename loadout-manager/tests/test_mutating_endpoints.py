@@ -756,3 +756,14 @@ def test_get_alert_routing_gives_up_on_a_file_that_does_not_answer(am, monkeypat
     assert r.json()["detail"]["message"] == (
         "Reading the Alertmanager config timed out; see the loadout-manager log")
     assert threads[0].startswith("alert-routing")   # not asyncio's pool
+
+
+@pytest.mark.parametrize("value", [".nan", "-.inf", "!!binary /w=="])
+def test_get_alert_routing_with_a_value_the_answer_cannot_carry(am, caplog, value):
+    am.path.write_text(f"route: {{receiver: a, x: {value}}}\nreceivers: [{{name: a}}]\n")
+    r = am.client.get("/api/operations/alert-routing")
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": "The Alertmanager config holds a value that cannot "
+                                              "be shown (such as .nan or .inf); see the "
+                                              "loadout-manager log"}}
+    assert str(am.path) in caplog.text

@@ -1,11 +1,14 @@
 // Settings API utilities
 import { apiError, errorDetail } from './apiErrors';
 import { fetchWithProgress } from './progress.js';
+import { DOCKER_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
 
 export async function getSecrets() {
-  const response = await fetch('/api/secrets');
-  if (!response.ok) throw new Error(await errorDetail(response, `HTTP ${response.status}`));
-  return response.json();
+  return withReadLimit(async (signal) => {
+    const response = await fetch('/api/secrets', { signal });
+    if (!response.ok) throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    return response.json();
+  });
 }
 
 export async function rotateSecret(key) {
@@ -50,9 +53,11 @@ export async function getNetwork({ signal } = {}) {
 // {running, port, ...}, or {unavailable: reason} when it cannot be read (not "stopped").
 export async function getAuthStatus() {
   try {
-    const response = await fetch('/api/auth/status');
-    if (response.ok) return await response.json();
-    return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
+    return await withReadLimit(async (signal) => {
+      const response = await fetch('/api/auth/status', { signal });
+      if (response.ok) return response.json();
+      return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
+    });
   } catch (error) {
     console.error('Failed to fetch auth status:', error);
     return { unavailable: error.message };
@@ -62,9 +67,11 @@ export async function getAuthStatus() {
 // {images: [...]}, or {images: [], error} when they could not be read.
 export async function getStackImages() {
   try {
-    const response = await fetch('/api/stack/images');
-    if (response.ok) return await response.json();
-    return { images: [], error: await errorDetail(response, `HTTP ${response.status}`) };
+    return await withReadLimit(async (signal) => {
+      const response = await fetch('/api/stack/images', { signal });
+      if (response.ok) return response.json();
+      return { images: [], error: await errorDetail(response, `HTTP ${response.status}`) };
+    }, DOCKER_READ_TIMEOUT_MS);
   } catch (error) {
     console.error('Failed to fetch stack images:', error);
     return { images: [], error: error.message };
@@ -90,9 +97,11 @@ export const UPDATE_JOB_HEADER = 'X-Job-Started';
 // cannot be asked.
 export async function getUpdateJob() {
   try {
-    const response = await fetch('/api/stack/update/job?n=5000');
-    if (!response.ok) return undefined;
-    return (await response.json()).job ?? null;
+    return await withReadLimit(async (signal) => {
+      const response = await fetch('/api/stack/update/job?n=5000', { signal });
+      if (!response.ok) return undefined;
+      return (await response.json()).job ?? null;
+    });
   } catch {
     return undefined;
   }
@@ -136,9 +145,11 @@ export async function rollbackService(serviceName, onProgress, signal) {
 // {unavailable: reason} when the config cannot be read; no invented schedule.
 export async function getBackupConfig() {
   try {
-    const response = await fetch('/api/backup/config');
-    if (response.ok) return await response.json();
-    return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
+    return await withReadLimit(async (signal) => {
+      const response = await fetch('/api/backup/config', { signal });
+      if (response.ok) return response.json();
+      return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
+    });
   } catch (error) {
     console.error('Failed to fetch backup config:', error);
     return { unavailable: error.message };
@@ -148,9 +159,11 @@ export async function getBackupConfig() {
 // Rejects when the history cannot be read: the page says so instead of "No backups yet".
 export async function getBackupHistory(n) {
   try {
-    const response = await fetch(`/api/backup/history?n=${n}`);
-    if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    return await withReadLimit(async (signal) => {
+      const response = await fetch(`/api/backup/history?n=${n}`, { signal });
+      if (response.ok) return response.json();
+      throw new Error(await errorDetail(response, `HTTP ${response.status}`));
+    });
   } catch (error) {
     console.error('Failed to fetch backup history:', error);
     throw error;
@@ -175,12 +188,14 @@ export async function deleteBackup(backupId) {
 // the caller shows the reason instead of a made-up "pending".
 export async function getPlatformSetup() {
   try {
-    const response = await fetch('/api/setup/status');
-    if (response.ok) {
-      const body = await response.json();
-      return { completed: Boolean(body.complete), source: body.source, flag_path: body.flag_path };
-    }
-    return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
+    return await withReadLimit(async (signal) => {
+      const response = await fetch('/api/setup/status', { signal });
+      if (response.ok) {
+        const body = await response.json();
+        return { completed: Boolean(body.complete), source: body.source, flag_path: body.flag_path };
+      }
+      return { unavailable: await errorDetail(response, `HTTP ${response.status}`) };
+    });
   } catch (error) {
     console.error('Failed to fetch platform setup:', error);
     return { unavailable: error.message };
@@ -190,9 +205,11 @@ export async function getPlatformSetup() {
 // {config: [...]}, or {config: [], error} when the settings could not be read.
 export async function getConfig() {
   try {
-    const response = await fetch('/api/config');
-    if (response.ok) return await response.json();
-    return { config: [], error: await errorDetail(response, `HTTP ${response.status}`) };
+    return await withReadLimit(async (signal) => {
+      const response = await fetch('/api/config', { signal });
+      if (response.ok) return response.json();
+      return { config: [], error: await errorDetail(response, `HTTP ${response.status}`) };
+    });
   } catch (error) {
     console.error('Failed to fetch config:', error);
     return { config: [], error: error.message };

@@ -4,6 +4,7 @@
  */
 
 import { errorDetail, formatDetail } from './apiErrors';
+import { withReadLimit } from './readLimit';
 import { withSaveLimit } from './saveLimit';
 
 // The error of a refused or failed user change. `unanswered` (as in saveLimit.js):
@@ -24,16 +25,18 @@ export const adminAPI = {
   // message, url}. The 503 detail is returned (not thrown) so the panel can say
   // which of the three it is; anything else is an error with the API's message.
   async getStatus() {
-    const res = await fetch('/api/admin/status');
-    if (res.ok) return res.json();
-    const body = await res.json().catch(() => null);
-    const detail = body?.detail;
-    if (res.status === 503 && detail && typeof detail === 'object' && detail.authentik) {
-      return detail;
-    }
-    throw new Error(
-      formatDetail(detail) || `Admin status: HTTP ${res.status}`
-    );
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/admin/status', { signal });
+      if (res.ok) return res.json();
+      const body = await res.json().catch(() => null);
+      const detail = body?.detail;
+      if (res.status === 503 && detail && typeof detail === 'object' && detail.authentik) {
+        return detail;
+      }
+      throw new Error(
+        formatDetail(detail) || `Admin status: HTTP ${res.status}`
+      );
+    });
   },
 
   // GET /api/admin/users, /groups, /oauth2-apps and /auth-logs answer 503 when
@@ -41,15 +44,19 @@ export const adminAPI = {
   // answered 200 {available: false, reason}). Every failure throws with the API's
   // message, which the panel shows as "Unavailable: <message>".
   async listUsers() {
-    const res = await fetch('/api/admin/users');
-    if (!res.ok) throw new Error(await errorDetail(res, `Users: HTTP ${res.status}`));
-    return res.json();
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/admin/users', { signal });
+      if (!res.ok) throw new Error(await errorDetail(res, `Users: HTTP ${res.status}`));
+      return res.json();
+    });
   },
 
   async listGroups() {
-    const res = await fetch('/api/admin/groups');
-    if (!res.ok) throw new Error(await errorDetail(res, `Groups: HTTP ${res.status}`));
-    return res.json();
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/admin/groups', { signal });
+      if (!res.ok) throw new Error(await errorDetail(res, `Groups: HTTP ${res.status}`));
+      return res.json();
+    });
   },
 
   async createUser(payload) {
@@ -95,28 +102,36 @@ export const adminAPI = {
   },
 
   async listOAuth2Apps() {
-    const res = await fetch('/api/admin/oauth2-apps');
-    if (!res.ok) throw new Error(await errorDetail(res, `OAuth2 apps: ${res.status}`));
-    return res.json();
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/admin/oauth2-apps', { signal });
+      if (!res.ok) throw new Error(await errorDetail(res, `OAuth2 apps: ${res.status}`));
+      return res.json();
+    });
   },
 
   async getSecurityPolicies() {
-    const res = await fetch('/api/admin/security-policies');
-    if (!res.ok) throw new Error(await errorDetail(res, `Policies: ${res.status}`));
-    return res.json();
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/admin/security-policies', { signal });
+      if (!res.ok) throw new Error(await errorDetail(res, `Policies: ${res.status}`));
+      return res.json();
+    });
   },
 
   async getAuthLogs(limit = 50) {
-    const res = await fetch(`/api/admin/auth-logs?limit=${limit}`);
-    if (!res.ok) throw new Error(await errorDetail(res, `Logs: ${res.status}`));
-    return res.json();
+    return withReadLimit(async (signal) => {
+      const res = await fetch(`/api/admin/auth-logs?limit=${limit}`, { signal });
+      if (!res.ok) throw new Error(await errorDetail(res, `Logs: ${res.status}`));
+      return res.json();
+    });
   },
 
   // API Key management
-  async listKeys({ signal } = {}) {
-    const res = await fetch('/api/keys', { signal });
-    if (!res.ok) throw new Error(await errorDetail(res, `API keys: HTTP ${res.status}`));
-    return res.json();
+  async listKeys(limitMs) {
+    return withReadLimit(async (signal) => {
+      const res = await fetch('/api/keys', { signal });
+      if (!res.ok) throw new Error(await errorDetail(res, `API keys: HTTP ${res.status}`));
+      return res.json();
+    }, limitMs);
   },
 
   // Always send a scope: the backend makes a key with no scope an admin key.
