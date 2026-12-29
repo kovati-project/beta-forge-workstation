@@ -69,6 +69,11 @@
 # step (or an invalid setting) still ends in exit 1 but does not stop the
 # pruning; in mode 'datasets', where it is the whole run, it does.
 #
+# Pruning removes runs older than 30 days, but never one of the newest 7 full
+# backups (mode 'all', nothing missing but the datasets or the MinIO copy), here
+# or in MinIO: after a long time without a good run, or a clock that jumped, the
+# next good run would otherwise remove every older backup.
+#
 # While files are being copied to MinIO, in any mode, the manifest reads as
 # "incomplete" too, so a run killed outright then is never a success.
 
@@ -1321,7 +1326,24 @@ fi
 
 echo ""
 
-# Cleanup old local backups (keep last 30 days). Only timestamped run
+# How many of the newest full backups are kept whatever their age (this run is one
+# of them in mode 'all'). Partial runs do not count: a few 'configs' runs must not
+# take the place of the full ones.
+KEEP_FULL_RUNS=7
+FULL_RUNS_NOW=0
+if [ "$BACKUP_MODE" = "all" ]; then FULL_RUNS_NOW=1; fi
+
+# run_is_full <names>: is the manifest on stdin that of a finished 'all' run in
+# which nothing failed, apart from <names>?
+run_is_full() {
+    awk -v allowed=" $1 " '
+        /^## / { section = $0; if ($0 == "## Restore Instructions") finished = 1; next }
+        section == "" && $0 == "Mode: all" { all = 1 }
+        section == "## FAILED" && NF && index(allowed, " " $0 " ") == 0 { failed = 1 }
+        END { exit !(all && finished && !failed) }'
+}
+
+# Cleanup old local backups (keep last 30 days, and the newest full ones). Only timestamped run
 # directories directly under BACKUP_ROOT are eligible, and nothing is pruned
 # when this run failed to back something up (don't trade good old backups for a
 # bad new one). The optional datasets of mode 'all' are not part of that, and
@@ -1346,6 +1368,29 @@ elif [ "$((local_failures - DATASETS_INVALID))" -eq 0 ]; then
     done < <(find "$BACKUP_ROOT/" -mindepth 1 -maxdepth 1 -type d -name "$RUN_DIR_GLOB" \
                  ! -name "$DATE" -mtime +30 -print0 || log_warn "Could not list $BACKUP_ROOT")
 
+    # Newest first, by name, until enough full backups are found
+    if [ "${#old_runs[@]}" -gt 0 ]; then
+        declare -A keep=()
+        full=$FULL_RUNS_NOW
+        while IFS= read -r r; do
+            [ "$full" -lt "$KEEP_FULL_RUNS" ] || break
+            if [ -f "$BACKUP_ROOT/$r/MANIFEST.txt" ] &&
+               run_is_full "datasets datasets-minio-sync minio-sync" < "$BACKUP_ROOT/$r/MANIFEST.txt"; then
+                keep[$r]=1
+                full=$((full + 1))
+            fi
+        done < <(find "$BACKUP_ROOT/" -mindepth 1 -maxdepth 1 -type d -name "$RUN_DIR_GLOB" \
+                     ! -name "$DATE" -printf '%f\n' | sort -r)
+        candidates=("${old_runs[@]}")
+        old_runs=()
+        for d in "${candidates[@]}"; do
+            [ -n "${keep[${d##*/}]:-}" ] || old_runs+=("$d")
+        done
+        if [ "${#old_runs[@]}" -lt "${#candidates[@]}" ]; then
+            log_step "  → Kept $((${#candidates[@]} - ${#old_runs[@]})) older backup(s): among the newest $KEEP_FULL_RUNS full ones"
+        fi
+    fi
+
     removed=0
     for d in "${old_runs[@]}"; do
         if rm -rf -- "$d"; then
@@ -1366,19 +1411,56 @@ elif [ "$((local_failures - DATASETS_INVALID))" -eq 0 ]; then
     if [ "$MINIO_SYNCED" -eq 1 ]; then
         cutoff=$(date -d '30 days ago' +%Y%m%d)
         minio_removed=0
+        minio_unread=""
         if minio_runs=$(docker exec "$MINIO_CONTAINER" mc ls local/backups/ 2>/dev/null); then
+            all_runs=()
+            old_runs=()
             while read -r r; do
                 r=${r%/}
                 # shellcheck disable=SC2053  # RUN_DIR_GLOB is a glob on purpose
                 [[ "$r" == $RUN_DIR_GLOB ]] || continue
                 [ "$r" != "$DATE" ] || continue
-                [ "${r%%-*}" -lt "$cutoff" ] || continue
-                if docker exec "$MINIO_CONTAINER" mc rm --recursive --force "local/backups/$r/" >/dev/null; then
+                all_runs+=("$r")
+                if [ "${r%%-*}" -lt "$cutoff" ]; then old_runs+=("$r"); fi
+            done < <(printf '%s\n' "$minio_runs" | awk 'NF {print $NF}' | sort -r)
+
+            # As above. A copy whose upload failed (minio-sync) is not a full one here.
+            # An answer MinIO does not give must not read as "not a full backup".
+            declare -A keep=()
+            full=$FULL_RUNS_NOW
+            for r in "${all_runs[@]}"; do
+                [ "${#old_runs[@]}" -gt 0 ] && [ "$full" -lt "$KEEP_FULL_RUNS" ] || break
+                if ! files=$(docker exec "$MINIO_CONTAINER" mc ls "local/backups/$r/" 2>/dev/null); then
+                    minio_unread=$r
+                    break
+                fi
+                awk '$NF == "MANIFEST.txt" {found = 1} END {exit !found}' <<< "$files" || continue
+                if ! copy=$(docker exec "$MINIO_CONTAINER" mc cat "local/backups/$r/MANIFEST.txt" 2>/dev/null); then
+                    minio_unread=$r
+                    break
+                fi
+                if run_is_full "datasets datasets-minio-sync" <<< "$copy"; then
+                    keep[$r]=1
+                    full=$((full + 1))
+                fi
+            done
+
+            minio_kept=0
+            for r in "${old_runs[@]}"; do
+                [ -z "$minio_unread" ] || break
+                if [ -n "${keep[$r]:-}" ]; then
+                    minio_kept=$((minio_kept + 1))
+                elif docker exec "$MINIO_CONTAINER" mc rm --recursive --force "local/backups/$r/" >/dev/null; then
                     minio_removed=$((minio_removed + 1))
                 else
                     log_warn "Could not remove old MinIO backup: $r"
                 fi
-            done < <(printf '%s\n' "$minio_runs" | awk 'NF {print $NF}')
+            done
+            if [ -n "$minio_unread" ]; then
+                log_warn "Old MinIO backups are kept: could not read local/backups/$minio_unread"
+            elif [ "$minio_kept" -gt 0 ]; then
+                log_step "  → Kept $minio_kept older MinIO backup(s): among the newest $KEEP_FULL_RUNS full ones"
+            fi
             log_step "  → Removed $minio_removed old MinIO backup(s)"
         else
             log_warn "Could not list local/backups in MinIO (skipping MinIO cleanup)"

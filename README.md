@@ -354,7 +354,7 @@ pruned: only a failure to back up one of the other sources stops that. So if the
 in its directory, which is not a usable archive. In mode `datasets`, where they are the whole run,
 a failure prunes nothing.
 
-The archive is a full gzip copy with nothing excluded, pruned after 30 days like every run and
+The archive is a full gzip copy with nothing excluded, pruned after 30 days like every run (the newest 7 full backups stay) and
 copied to MinIO like the other archives, so plan for up to 30 copies under `/data/backups` plus as
 many in MinIO; `BACKUP_MIN_FREE_GB` (default 20) is only checked before the run starts and does not
 estimate the dataset size. Its restore command is in the run's `MANIFEST.txt`.
@@ -371,6 +371,11 @@ read, encrypt any copy that leaves the host, and do not put a run in a shared lo
 ticket or a chat. Restore `docker-env` to `docker/.env` with mode 600. MinIO copies under
 `local/backups/` are pruned with the same 30-day retention as local runs, by a run whose own copy
 is complete.
+
+The newest 7 full backups are never pruned, however old they are, here and in MinIO. So the first
+good run after a long pause, or after a wrong clock, does not remove every older backup. A full
+backup is a finished run in mode `all` in which nothing failed but the datasets or, for the local
+run, its MinIO copy. Runs in the other modes are pruned by age alone.
 
 The UI (Settings → Backups, Storage → Run Backup Now) runs the same `backup.sh all` in a
 short-lived helper container and lists the runs found under `/data/backups/`. Restore is

@@ -200,7 +200,7 @@ Fewer GPUs, less memory or other NVLink pairs: see [GPUs](#gpus) before step 9.
 
 ## 3. Copy the runs to the new machine
 
-Use `/data/restore`, not `/data/backups`: a later backup run deletes runs in `/data/backups` that
+Use `/data/restore`, not `/data/backups`: a later backup run can delete runs in `/data/backups` that
 are more than 30 days old.
 
 ```bash
