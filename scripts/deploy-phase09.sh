@@ -322,12 +322,12 @@ else
 fi
 
 # A first start cut short after initdb leaves the data directory without (some of) what
-# init.sql creates, and no later start runs it. Only said, not repaired. Not n8n: it runs
-# on SQLite and an owner may have dropped that role.
+# init.sql creates, and no later start runs it. Only said, not repaired. Not n8n or dify:
+# no service uses those shared roles, and an owner may have dropped them.
 PG_MISSING=""
 if [ "$PG_UP" -eq 1 ]; then
     PG_MISSING=$(docker exec postgres psql -U admin -d postgres -tAc "SELECT string_agg(n, ' ')
-        FROM unnest(ARRAY['langfuse','dify']) AS n
+        FROM unnest(ARRAY['langfuse']) AS n
         WHERE n NOT IN (SELECT rolname FROM pg_roles) OR n NOT IN (SELECT datname FROM pg_database)" \
         2>/dev/null) || PG_MISSING=""
 fi

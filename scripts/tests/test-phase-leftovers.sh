@@ -685,7 +685,7 @@ check "...and the warning is collected"                     grep -q 'could not l
 rm -f "$WORK/warnings09"
 db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_PG_ABSENT="langfuse n8n dify" DEPLOY_WARNINGS_FILE="$WORK/warnings09"
 check "phase09, roles are missing: a warning, exit 0"       rc_is 0
-check "...which names them and the runbook"                 grep -q 'database of: langfuse dify\. See docs/troubleshooting-runbook.md' "$WORK/warnings09"
+check "...which names them and the runbook"                 grep -q 'database of: langfuse\. See docs/troubleshooting-runbook.md' "$WORK/warnings09"
 check "...the runbook has that entry"                       grep -qF '"has no role langfuse"' "$ROOT/docs/troubleshooting-runbook.md"
 check "...and no volume is removed"                         log_lacks '^docker volume rm'
 db deploy-phase09.sh STUB_HAVE="postgres qdrant"
