@@ -48,7 +48,8 @@ before Alertmanager's own.
 No alert is ended this way while Prometheus can't know: when it or Alertmanager doesn't
 answer, when the alert's rule is gone or can't be evaluated, or when the exporter the alert
 comes from doesn't answer (for an alert that names no `instance`: any exporter that every
-loadout needs). Such an alert stays "firing" in the history until its record is 7 days old.
+loadout needs). A vLLM server that isn't part of the running loadout doesn't answer either.
+Such an alert stays "firing" in the history until its record is 7 days old.
 An exporter that answers but no longer has the value, such as a GPU that has dropped out,
 looks like an alert that is over. If the disk is full and loadout-manager restarts, the
 message can come a second time.
@@ -256,8 +257,10 @@ recreate loadout-manager.
   or the server is off or has no network, no new alert arrives, and no message tells you
   so: the `ServiceDown` alert for loadout-manager itself waits for loadout-manager too.
   Only something outside this server could notice that, and the stack has no such check.
-- **"Resolved" can be wrong while Prometheus is down.** Alertmanager takes an alert that
-  Prometheus stops reporting for some minutes as ended, though nothing was fixed.
+- **"Resolved" can be wrong while Prometheus or an exporter is down.** Alertmanager takes an
+  alert that Prometheus stops reporting for some minutes as ended, though nothing was fixed.
+  When an exporter doesn't answer, Prometheus itself ends the alerts that come from its
+  values. If `ServiceDown` is on too, check the value itself.
 - After loadout-manager was down, Alertmanager sends it the alerts that began meanwhile and
   are still on, so those arrive late. One that began and ended meanwhile can arrive only as
   "resolved" (when another alert of its group is still on), or not at all; then it is not in
