@@ -66,7 +66,11 @@ ${YELLOW}Commands:${NC}
                          --all-profiles pulls every image, GPU ones included.
                          Removes no old images: Roll back in the UI needs them
   model-add <REPO> [NAME]  Download a Hugging Face model for vLLM
-  model-remove <NAME> [--force]  Remove a vLLM model directory (refuses if in use)
+  model-remove <NAME> [--force]
+                         Remove a vLLM model directory. Refuses if it is in use (a name
+                         with spaces needs --force while containers run), or if you may not
+                         delete all of it (files of root after a web download): nothing is
+                         deleted then, and for a plain path the sudo command is printed
   check                  Check for available updates (driver, and images of every stack)
   help                   Show this message
 
@@ -544,12 +548,16 @@ find_model_users() {
         if [[ "$resolved" == "$target" || "$resolved" == "$target"/* ]]; then
             MODEL_USERS_DEFINITE+=("symlink $link -> $(readlink "$link")")
         fi
-    done < <(find "$VLLM_MODELS" -maxdepth 1 -type l 2>/dev/null)
+    done < <(find -H "$VLLM_MODELS" -maxdepth 1 -type l 2>/dev/null)   # -H: may be a link
 
     local ids
     if ! command -v docker >/dev/null 2>&1 || ! ids=$(docker ps -q 2>/dev/null); then
         MODEL_USERS_UNSURE+=("cannot query docker, so running containers are unknown")
         return 0
+    fi
+    # the inspect line below is split at spaces and at "|": a path holding one is not found
+    if [[ -n "$ids" && "$1$target" == *[[:space:]\|]* ]]; then
+        MODEL_USERS_UNSURE+=("cannot tell for a name with spaces or '|' whether a running container uses it")
     fi
     local id line cname image mounts args m src dst tok host resolved_arg hit is_vllm names_model
     for id in $ids; do
@@ -596,8 +604,132 @@ find_model_users() {
     done
 }
 
+# Can the user delete all of the model folder $1 (its real path)? rm deletes what it may
+# and fails on the rest, which leaves half a model that still looks like one, so this is
+# asked first and only reads. Fills:
+#   MODEL_BLOCKED  what the user may not delete from, and why
+#   MODEL_MOUNTS   mount points at or inside it (rm would empty what is mounted there)
+# Fails, saying why, when it cannot tell.
+check_model_removable() {
+    local dir=$1 root=${1%/*} uid points point rec hit status=""
+    MODEL_BLOCKED=()
+    MODEL_MOUNTS=()
+    uid=$(id -u) || { log_error "Cannot tell which user this is"; return 1; }
+
+    if [ ! -r "$root" ]; then
+        log_error "The models folder cannot be listed, so a slot link in it would go unseen"
+        return 1
+    fi
+    if ! points=$(findmnt -rn -o TARGET); then
+        log_error "findmnt failed, so what is mounted is unknown"
+        return 1
+    fi
+    while IFS= read -r point; do
+        printf -v point '%b' "$point"   # findmnt -r writes a space as \x20
+        [[ "$point" != "$dir" && "$point" != "$dir"/* ]] || MODEL_MOUNTS+=("$point")
+    done <<< "$points"
+
+    if [ ! -w "$root" ] || [ ! -x "$root" ]; then
+        MODEL_BLOCKED+=("$(printf '%q' "$root") (the models folder): no permission to delete from it")
+    elif [ "$uid" -ne 0 ] && [ -k "$root" ]; then
+        # one x for each of the two that is another user's
+        if ! hit=$(find "$root" "$dir" -maxdepth 0 ! -uid "$uid" -printf x); then
+            log_error "Could not see who owns the model folder"
+            return 1
+        fi
+        [ "$hit" != xx ] ||
+            MODEL_BLOCKED+=("$(printf '%q' "$dir"): another user's, in a sticky models folder")
+    fi
+
+    # One pass over the folders: L cannot be listed, W holds entries that cannot be
+    # deleted, S is sticky and another user's. The last record is find's exit status.
+    while IFS= read -r -d '' rec; do
+        case $rec in
+            L*) MODEL_BLOCKED+=("$(printf '%q' "${rec:1}"): no permission to list it") ;;
+            W*) MODEL_BLOCKED+=("$(printf '%q' "${rec:1}"): no permission to delete what is in it") ;;
+            S*)
+                # there, only the owner of an entry may delete it (root: any)
+                [ "$uid" -ne 0 ] || continue
+                if ! hit=$(find "${rec:1}" -mindepth 1 -maxdepth 1 ! -uid "$uid" -print -quit); then
+                    log_error "Could not look through $(printf '%q' "${rec:1}")"
+                    return 1
+                fi
+                [ -z "$hit" ] ||
+                    MODEL_BLOCKED+=("$(printf '%q' "${rec:1}"): sticky, and holds another user's files") ;;
+            =*) status=${rec:1} ;;
+        esac
+    done < <(find "$dir" -type d \( \
+                 ! -readable -printf 'L%p\0' -prune \
+                 -o \( ! -writable -o ! -executable \) ! -empty -printf 'W%p\0' -prune \
+                 -o -perm -1000 ! -uid "$uid" -printf 'S%p\0' \)
+             printf '=%s\0' "$?")
+    if [ "$status" != 0 ]; then
+        log_error "Could not look through all of $(printf '%q' "$dir")"
+        return 1
+    fi
+}
+
+# A path that every shell reads the same without quoting, so it may stand in a command
+# that is printed to be pasted. %q is not enough: dash reads its $'...' form differently.
+plain_path() {
+    local LC_ALL=C
+    case $1 in *[!A-Za-z0-9._+/-]*) return 1 ;; esac
+}
+
+# All that must hold before model $1 (real path $2) is deleted; $3 is 1 with --force.
+# Only reads. Says why and exits when something does not hold.
+model_remove_checks() {
+    local name=$1 dir=$2 force=$3
+    find_model_users "$VLLM_MODELS/$name"
+    if [ "${#MODEL_USERS_DEFINITE[@]}" -gt 0 ]; then
+        log_error "'$name' is in use and cannot be removed (--force does not override this):"
+        printf '  - %s\n' "${MODEL_USERS_DEFINITE[@]}" >&2
+        log_error "Repoint the slot / stop the container first"
+        exit 1
+    fi
+    if [ "${#MODEL_USERS_UNSURE[@]}" -gt 0 ]; then
+        if [ "$force" -ne 1 ]; then
+            log_error "Cannot confirm '$name' is unused; refusing:"
+            printf '  - %s\n' "${MODEL_USERS_UNSURE[@]}" >&2
+            log_error "Re-run with --force once you have checked"
+            exit 1
+        fi
+        log_warn "--force: proceeding although use of '$name' is unconfirmed:"
+        printf '  - %s\n' "${MODEL_USERS_UNSURE[@]}"
+    fi
+
+    if ! check_model_removable "$dir"; then
+        log_error "Cannot confirm that all of this model can be deleted, so nothing was deleted"
+        exit 1
+    fi
+    if [ "${#MODEL_MOUNTS[@]}" -gt 0 ]; then
+        log_error "Something is mounted at or in this model folder, so nothing was deleted:"
+        printf '  - %q\n' "${MODEL_MOUNTS[@]}" >&2
+        log_error "Removing it would empty what is mounted there: unmount it first"
+        log_error "No sudo command is given while it is mounted"
+        exit 1
+    fi
+    if [ "${#MODEL_BLOCKED[@]}" -gt 0 ]; then
+        log_error "You may not delete all of this model, so nothing was deleted:"
+        printf '  - %s\n' "${MODEL_BLOCKED[@]:0:5}" >&2
+        [ "${#MODEL_BLOCKED[@]}" -le 5 ] || echo "  - and $((${#MODEL_BLOCKED[@]} - 5)) more" >&2
+        # --force got us here: what follows must not read as if use had been ruled out
+        [ "${#MODEL_USERS_UNSURE[@]}" -eq 0 ] ||
+            log_error "Its use is still unconfirmed (see above): check that before you remove it"
+        if plain_path "$dir"; then
+            log_error "To remove the whole model with root's rights (e.g. after a web download):"
+            printf '  sudo rm -rf -- %s\n' "$dir" >&2
+        else
+            log_error "The folder's name or path has unusual characters (not only letters, digits"
+            log_error "and . _ + -), so no sudo command is printed: rename it, or remove it by hand"
+        fi
+        exit 1
+    fi
+}
+
 # Remove a vLLM model directory. Refuses while a symlink points at it or a running
 # container mounts/serves it. When that cannot be determined, refuses unless --force.
+# Deletes nothing unless all of it can be deleted; never runs sudo itself.
 cmd_model_remove() {
     local name="" force=0 arg
     for arg in "$@"; do
@@ -617,23 +749,11 @@ cmd_model_remove() {
         exit 1
     fi
 
-    find_model_users "$VLLM_MODELS/$name"
-    if [ "${#MODEL_USERS_DEFINITE[@]}" -gt 0 ]; then
-        log_error "'$name' is in use and cannot be removed (--force does not override this):"
-        printf '  - %s\n' "${MODEL_USERS_DEFINITE[@]}" >&2
-        log_error "Repoint the slot / stop the container first"
-        exit 1
-    fi
-    if [ "${#MODEL_USERS_UNSURE[@]}" -gt 0 ]; then
-        if [ "$force" -ne 1 ]; then
-            log_error "Cannot confirm '$name' is unused; refusing:"
-            printf '  - %s\n' "${MODEL_USERS_UNSURE[@]}" >&2
-            log_error "Re-run with --force once you have checked"
-            exit 1
-        fi
-        log_warn "--force: proceeding although use of '$name' is unconfirmed:"
-        printf '  - %s\n' "${MODEL_USERS_UNSURE[@]}"
-    fi
+    # the real path: what is checked, what rm deletes and what a printed command names
+    local real_root dir
+    real_root=$(CDPATH='' cd -P -- "$VLLM_MODELS" && pwd -P) || exit 1
+    dir="${real_root%/}/$name"
+    model_remove_checks "$name" "$dir" "$force"
 
     echo -e "${BLUE}=== Removing Model: $VLLM_MODELS/$name ===${NC}"
     echo -n "Remove '$name' ($(du -sh "$VLLM_MODELS/$name" 2>/dev/null | cut -f1))? (yes/no): "
@@ -643,11 +763,22 @@ cmd_model_remove() {
         log_step "Cancelled"
         return 0
     fi
+    # the question may have waited for hours: look again before anything is deleted
+    model_remove_checks "$name" "$dir" "$force"
 
-    if rm -rf "${VLLM_MODELS:?}/$name"; then
+    if rm -rf -- "${dir:?}"; then
         log_step "${GREEN}✓${NC} Model '$name' removed"
     else
         log_error "Failed to remove model: $name"
+        log_error "It is now incomplete: do not serve it, and point no slot at it"
+        log_error "Fix what rm reports above, then remove the rest (download it again if you need it):"
+        if plain_path "$dir"; then
+            local again="bash scripts/update-system.sh model-remove $name"
+            [ "$VLLM_MODELS" = /data/models/vllm ] || again="VLLM_MODELS=$real_root $again"
+            printf '  %s\n' "$again" >&2
+        else
+            log_error "run model-remove for this model again"
+        fi
         return 1
     fi
 }
