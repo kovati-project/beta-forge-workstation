@@ -402,6 +402,8 @@ STUB_VOLUMES="$ALL_VOLUMES" STUB_CONTAINERS="0a1b2c3d4e5f_postgres" run_backup v
 check "exits 1" [ "$RC" -eq 1 ]
 check "manifest FAILED lists only postgres-dump" [ "$(manifest_failed)" = "postgres-dump" ]
 check "says where to look" grep -q "docker ps -a.*<hash>_postgres" <<<"$OUT"
+check "does not suggest starting it" bash -c '! grep -q "docker start" <<<"$1"' _ "$OUT"
+check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
 
 echo "backup.sh: other containers whose names end in _postgres are not a renamed postgres"
 new_env
@@ -409,8 +411,6 @@ stamp
 STUB_VOLUMES="$ALL_VOLUMES" STUB_CONTAINERS="other_postgres db_postgres 0a1b2c3d4e5f6_postgres" run_backup volumes
 check "exits 0" [ "$RC" -eq 0 ]
 check "postgres-dump is SKIPPED" grep -qx "SKIPPED postgres-dump: no container named postgres" "$RUN/MANIFEST.txt"
-check "does not suggest starting it" bash -c '! grep -q "docker start" <<<"$1"' _ "$OUT"
-check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
 
 echo "backup.sh: no database container -> dumps SKIPPED with that reason"
 new_env
@@ -677,7 +677,7 @@ stamp
 BACKUP_PROMETHEUS=1 STUB_CONTAINERS="$CORE_CONTAINERS" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
 # what it made, and what it skipped but would archive on another host
 { find "$RUN" -type f ! -name MANIFEST.txt -printf '%f\n' | sed 's/\.\(tar\|sql\)\.gz$//'
-  manifest_section "## Skipped" | grep -v "is not part of" | sed 's/^SKIPPED \([^:]*\):.*/\1/'; } | sort > "$WORK/case$N/seen"
+  manifest_section "## Skipped" | grep -v "is not part of\|^SKIPPED minio-sync" | sed 's/^SKIPPED \([^:]*\):.*/\1/'; } | sort > "$WORK/case$N/seen"
 check "no name is missing and none is too many" diff "$WORK/case$N/listed" "$WORK/case$N/seen"
 
 echo "backup.sh: MinIO sync through the container's mc"
@@ -1894,7 +1894,7 @@ RC=$?
 RUN=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" | head -1)
 check "exits 143" [ "$RC" -eq 143 ]
 check "kills the datasets container, by the name it gave it, while it still runs" \
-    bash -c 'name=$(sed -n "s/^docker run --rm --name \([^ ]*\) .*/\1/p" "$1"); [ -n "$name" ] && grep -qxF "ended $name" "$1"' _ "$LOG"
+    bash -c 'name=$(sed -n "s/^docker run --rm --name \([^ ]*-datasets-[^ ]*\) .*/\1/p" "$1"); [ -n "$name" ] && grep -qxF "ended $name" "$1"' _ "$LOG"
 check "removes the partial archive" bash -c '[ -z "$(find "$1" -name "datasets*")" ]' _ "$RUN"
 check "manifest FAILED lists datasets only" [ "$(manifest_failed)" = "datasets" ]
 check "manifest is complete, with the core archives" \
