@@ -24,6 +24,8 @@ Docker is asked first. When it cannot be asked (not allowed, not running, not
 installed), that is a failed check with Docker's reason, what needs Docker is "not
 checked", and the other checks still run. A Docker that does not answer within
 DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
+A tool that is not installed is a failed check too, and what needs it is "not
+checked".
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -65,6 +67,7 @@ echo "=== Phase 03 Validation ==="
 echo ""
 
 docker_ask || check "$DOCKER_WHY" false
+need_tools curl || check "$TOOLS_WHY" false
 
 LOADOUT_RC=0
 loadout_read_scope || LOADOUT_RC=$?
@@ -92,7 +95,7 @@ else
         skip "vllm-4gpu not checked: ${OTHER_CHAT%%$'\n'*} is using its GPUs"
     else
         docker_check "vllm-4gpu container running"      "container_running vllm-4gpu"
-        check "vllm-4gpu serving qwen3.8-27b"    "curl -sf --max-time 10 http://localhost:8002/v1/models | grep -q '\"qwen3.8-27b\"'"
+        http_check "vllm-4gpu serving qwen3.8-27b"    "curl -sf --max-time 10 http://localhost:8002/v1/models | grep -q '\"qwen3.8-27b\"'"
     fi
     # One that is broken is not fine for being unlisted (restarting, loading: unhealthy).
     for service in $OTHER_CHAT; do loadout_check_vllm_health "$service"; done
@@ -106,7 +109,7 @@ else
         skip "vllm-embed not checked: vllm-pair-b leaves no room for it on GPU 1"
     else
         docker_check "vllm-embed container running"     "container_running vllm-embed"
-        check "vllm-embed serving nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
+        http_check "vllm-embed serving nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
     fi
     (( LOADOUT_RC != 0 )) || loadout_check_other_vllm vllm-4gpu vllm-embed vllm-pair-a
 fi
@@ -118,7 +121,7 @@ docker_check "Ollama container removed"         "docker ps -aq >/dev/null && ! c
 echo ""
 if (( LOADOUT_RC != 2 )) && { { (( DOCKER_ANSWERS )) && container_running vllm-pair-a; } || { (( LOADOUT_RC == 0 )) && loadout_expects vllm-pair-a; }; }; then
     docker_check "vLLM pair A container running"  "container_running vllm-pair-a"
-    check "vLLM pair A API responding"     "curl -sf --max-time 10 http://localhost:8000/v1/models"
+    http_check "vLLM pair A API responding"     "curl -sf --max-time 10 http://localhost:8000/v1/models"
     docker_check "vLLM pair A using GPU 0+3"      "output_has '^0,3\$' reserved_gpus vllm-pair-a"
     warn "First-token latency <2s for 32B — test: curl -s http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{\"model\":\"current-model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":5}'"
     warn "GPU0+GPU3 VRAM consumed — check: nvidia-smi"

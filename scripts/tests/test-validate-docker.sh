@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Test harness for scripts/lib/validate-docker.sh in all validate-phase*.sh: a Docker
-# that hangs, Ctrl-C while the docker CLI catches it, and a Docker that cannot be
-# asked (not allowed, stopped, not installed).
+# that hangs, Ctrl-C while the docker CLI catches it, a Docker that cannot be asked
+# (not allowed, stopped, not installed), no compose plugin and missing tools. Also:
+# runs from another folder, validate-phase07.sh without docker/.env, and the reasons
+# validate-phase08.sh gives for an MCP server.
 #
 # The scripts run in a throwaway repo with /data and /etc rewritten, against stubs.
 # PATH holds the stubs and links to the system's tools without docker. Nothing
@@ -39,6 +41,7 @@ DATA="$WORK/data"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$WORK/etc" "$WORK/tmp" "$DATA"
 cp -R "$ROOT/configs" "$ROOT/loadout-manager" "$REPO/" 2>/dev/null
 cp "$ROOT"/docker/compose.*.yml "$REPO/docker/"
+cp "$ROOT"/scripts/*.py "$ROOT"/scripts/sync-checkpoints.sh "$REPO/scripts/"
 for f in "$ROOT"/scripts/validate-phase*.sh "$ROOT"/scripts/lib/*.sh; do
     sed -e "s#/data/#$DATA/#g" -e "s#/etc/docker#$WORK/etc#g" -e "s#/etc/ssh#$WORK/etc#g" \
         "$f" > "$REPO/${f#"$ROOT/"}"
@@ -49,14 +52,19 @@ done
 
 # ── stubs ─────────────────────────────────────────────────────────────────────
 STUB="$WORK/bin"
-TOOLS="$WORK/tools"      # the system's tools, without docker
+TOOLS="$WORK/tools"      # the system's tools, without docker, curl, jq and python3
+JQ_DIR="$WORK/jq"        # the real jq and python3, on their own to be left out
+PY_DIR="$WORK/python"
 MARK="$WORK/mark"        # there once a docker call that catches Ctrl-C waits
-mkdir -p "$STUB" "$TOOLS"
+mkdir -p "$STUB" "$TOOLS" "$JQ_DIR" "$PY_DIR"
 for d in /usr/bin /bin; do
     for f in "$d"/*; do
-        [[ "${f##*/}" == docker* || -e "$TOOLS/${f##*/}" ]] || ln -s "$f" "$TOOLS/${f##*/}"
+        case "${f##*/}" in docker*|curl|jq|python3) continue ;; esac
+        [[ -e "$TOOLS/${f##*/}" ]] || ln -s "$f" "$TOOLS/${f##*/}"
     done
 done
+ln -s "$(command -v jq)" "$JQ_DIR/jq"
+ln -s "$(command -v python3)" "$PY_DIR/python3"
 # docker: STUB_STATE = denied | stopped (not `compose`, which needs no daemon).
 # A call whose arguments match the regex STUB_HANG never answers; STUB_CATCH: nor
 # does it, and on Ctrl-C it exits by itself, as the docker CLI can; STUB_SLOW: it
@@ -72,16 +80,37 @@ if [[ -n "${STUB_CATCH:-}" && "$*" =~ $STUB_CATCH ]]; then
     exit 1
 fi
 [[ -z "${STUB_SLOW:-}" || ! "$*" =~ $STUB_SLOW ]] || sleep 5
+if [[ -n "${STUB_NO_COMPOSE:-}" && $1 == compose ]]; then
+    echo "docker: 'compose' is not a docker command." >&2
+    exit 1
+fi
 if [[ $1 != compose ]]; then
     case "${STUB_STATE:-}" in
         denied) echo "permission denied while trying to connect to the Docker daemon socket" >&2; exit 1 ;;
         stopped) echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1 ;;
     esac
 fi
+name=${!#}
 case "$1" in
-    ps) printf '%s\n' vllm-4gpu vllm-embed comfyui rembg open-webui searxng loadout-manager label-studio \
+    exec)
+        [[ " ${STUB_GONE:-} " != *" ${3:-} "* ]] || { echo "Error: No such container" >&2; exit 1; }
+        # STUB_MCP_PORT: the request of validate-phase08.sh runs here, against that port
+        if [[ "$2" == -i && "$3" == mcp-* && -n "${STUB_MCP_PORT:-}" ]]; then
+            [[ -z "${STUB_NO_INTERPRETER:-}" ]] || exit 126
+            MCP_AUTH_TOKEN=${STUB_MCP_TOKEN-not-a-real-token} exec "$4" - "$STUB_MCP_PORT" "$7"
+        fi ;;
+    inspect)
+        [[ " ${STUB_GONE:-} " != *" $name "* ]] || exit 1
+        case "$*" in
+            *'{{.State.Status}} {{if'*) echo "running healthy" ;;
+            *'{{.State.Status}}'*) if [[ " ${STUB_EXITED:-} " == *" $name "* ]]; then echo exited; else echo running; fi ;;
+            *'{{.State.Health.Status}}'*) echo "${STUB_HEALTH:-healthy}" ;;
+        esac ;;
+    ps) for c in vllm-4gpu vllm-embed comfyui rembg open-webui searxng loadout-manager label-studio \
             jupyterlab n8n mcp-filesystem postgres prometheus openhands whisper piper piper-openai \
-            authentik authentik-worker authentik-postgres authentik-redis caddy ;;
+            authentik authentik-worker authentik-postgres authentik-redis caddy mcp-fetch mcp-browser; do
+            [[ " ${STUB_NOT_RUNNING:-} " == *" $c "* ]] || echo "$c"
+        done ;;
     compose)
         services="kohya axolotl n8n mcp-filesystem minio qdrant postgres langfuse prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor"
         if [[ " $* " == *" --services "* ]]; then printf '%s\n' $services; else printf '%s:\n' $services; fi ;;
@@ -100,6 +129,7 @@ for c in sudo ufw ss sshd nvidia-smi systemctl getent; do
     printf '#!/bin/bash\nexit 1\n' > "$STUB/$c"
 done
 chmod +x "$STUB"/*
+BASE_PATH="$STUB:$TOOLS:$JQ_DIR:$PY_DIR"
 
 # int.py <script>: runs it in a session of its own behind a shell that would go on
 # (as deploy-all.sh --validate does), sends SIGINT to the group once docker waits.
@@ -134,9 +164,9 @@ plain() { sed 's/\x1b\[[0-9;]*m//g'; }
 run() {
     local n=$1 started=$SECONDS
     shift
-    OUT=$(cd "$REPO" && env -i HOME="$WORK" PATH="${RUN_PATH:-$STUB:$TOOLS}" TMPDIR="$WORK/tmp" \
+    OUT=$(cd "${RUN_DIR:-$REPO}" && env -i HOME="$WORK" PATH="${RUN_PATH:-$BASE_PATH}" TMPDIR="$WORK/tmp" \
         PHASE09_TIMEOUT=0 PHASE10_TIMEOUT=0 "$@" \
-        timeout 120 bash "scripts/validate-phase$n.sh" 2>&1 </dev/null)
+        timeout 120 bash "${RUN_REPO:-$REPO}/scripts/validate-phase$n.sh" 2>&1 </dev/null)
     RC=$?
     TOOK=$(( SECONDS - started ))
     OUT=$(plain <<<"$OUT")
@@ -145,7 +175,7 @@ interrupt() { # interrupt <phase> [VAR=value]...: sets OUT and RC
     local n=$1
     shift
     rm -f "$MARK"
-    OUT=$(cd "$REPO" && env -i HOME="$WORK" PATH="$STUB:$TOOLS" TMPDIR="$WORK/tmp" MARK="$MARK" \
+    OUT=$(cd "$REPO" && env -i HOME="$WORK" PATH="$BASE_PATH" TMPDIR="$WORK/tmp" MARK="$MARK" \
         DOCKER_CALL_TIMEOUT=300 PHASE09_TIMEOUT=0 PHASE10_TIMEOUT=0 "$@" \
         python3 "$WORK/int.py" "scripts/validate-phase$n.sh" 2>&1 </dev/null)
     RC=$?
@@ -181,7 +211,7 @@ for case in denied stopped missing; do
                      reason="permission denied while trying to connect"; step="sudo usermod -aG docker " ;;
             stopped) run "$n" STUB_STATE=stopped
                      reason="Cannot connect to the Docker daemon at"; step="sudo systemctl start docker" ;;
-            missing) RUN_PATH="$NODOCKER:$TOOLS" run "$n"
+            missing) RUN_PATH="$NODOCKER:$TOOLS:$JQ_DIR:$PY_DIR" run "$n"
                      reason="docker is not installed"; step="bash scripts/deploy-phase02.sh" ;;
         esac
         check "phase $n: says why, once, before any check" said_first
@@ -282,6 +312,155 @@ for n in 07 09 10 13; do
     check "phase $n: ...its caller does not go on" lacks 'CALLER WENT ON'
     check "phase $n: ...no syntax error is claimed" lacks 'syntax error'
 done
+
+# ── no compose plugin ─────────────────────────────────────────────────────────
+echo "docker compose does not answer"
+for n in 07 08 09 10 12; do
+    run "$n" STUB_NO_COMPOSE=1
+    check "phase $n: names the plugin" says 'sudo apt install docker-compose-plugin'
+    check "phase $n: ...no syntax error is claimed" lacks 'syntax error'
+    check "phase $n: ...nor a missing service" lacks 'Service not defined'
+    check "phase $n: ...exits non-zero" test "$RC" -ne 0
+done
+
+# ── missing tools ─────────────────────────────────────────────────────────────
+NOCURL="$WORK/nocurl-bin"
+cp -R "$STUB" "$NOCURL"
+rm "$NOCURL/curl"
+marked() { grep -E '✗|⊘' <<<"$1" | sort; }
+# Every failure or warning that a healthy run does not have says "not checked"
+only_not_checked() { # only_not_checked <healthy output>
+    local new
+    new=$(comm -13 <(marked "$1") <(marked "$OUT") | grep -vE 'not checked|Not installed:|not listed:|Round trip skipped')
+    [[ -z "$new" ]] || { echo "       new: $new"; return 1; }
+}
+without() { # without <tool> <phase>...
+    local tool=$1 n healthy path
+    shift
+    echo "$tool is not installed"
+    case $tool in
+        curl) path="$NOCURL:$TOOLS:$JQ_DIR:$PY_DIR" ;;
+        jq) path="$STUB:$TOOLS:$PY_DIR" ;;
+        python3) path="$STUB:$TOOLS:$JQ_DIR" ;;
+    esac
+    for n in "$@"; do
+        run "$n"
+        healthy=$OUT
+        RUN_PATH=$path run "$n"
+        check "phase $n: says so at the start" grep -q "Not installed: $tool\. " <<<"$(grep -m1 -E '✓|✗|⊘' <<<"$OUT")"
+        check "phase $n: ...with a next step" says "sudo apt install $tool"
+        check "phase $n: ...exits non-zero" test "$RC" -ne 0
+        check "phase $n: ...calls nothing broken for it" only_not_checked "$healthy"
+        check "phase $n: ...no shell error" lacks 'command not found'
+    done
+}
+without curl $PHASES
+without jq 06 10 11
+without python3 12 13
+
+# ── from another folder ───────────────────────────────────────────────────────
+echo "started from another folder"
+mkdir -p "$WORK/elsewhere/reltmp"
+for n in 07 08 09 10 12; do
+    run "$n"
+    here=$(marked "$OUT") here_rc=$RC
+    RUN_DIR="$WORK/elsewhere" RUN_REPO=../repo run "$n" TMPDIR=reltmp
+    check "phase $n: the same verdicts" test "$(marked "$OUT")" = "$here"
+    check "phase $n: ...and exit status" test "$RC" = "$here_rc"
+    RUN_REPO=. run "$n" CDPATH=.:/usr
+    check "phase $n: the same verdicts with CDPATH set" test "$(marked "$OUT")" = "$here"
+done
+check "phase 12: nothing left in a relative TMPDIR" test -z "$(ls -A "$WORK/elsewhere/reltmp")"
+printf '{"active_profile": "inference-4gpu"}\n' > "$WORK/elsewhere/state.json"
+RUN_DIR="$WORK/elsewhere" run 07 STUB_DOWN=8800 JUPYTER_TOKEN=not-a-real-token \
+    LOADOUT_STATE_FILE=state.json STUB_NOT_RUNNING=jupyterlab
+check "phase 07: a relative LOADOUT_STATE_FILE is still read" says "loadout 'inference-4gpu' holds GPU0"
+
+# ── phase 07 without docker/.env ──────────────────────────────────────────────
+echo "validate-phase07.sh without docker/.env"
+run 07 STUB_DOWN=8888
+check "says the file is missing" says '✗ JupyterLab not checked: there is no docker/.env (run: bash scripts/init-secrets.sh)'
+check "...not that the token is bad" lacks 'JUPYTER_TOKEN is empty'
+check "...not READY" says 'Phase 07 NOT READY'
+run 07
+check "a JupyterLab that answers is checked all the same" says '✓ JupyterLab HTTP responding'
+run 07 STUB_DOWN=8888 JUPYTER_TOKEN=changeme
+check "an exported token needs no file: skipped, no failure for it" says "-  JupyterLab not checked: JUPYTER_TOKEN is empty"
+echo 'JUPYTER_TOKEN=changeme' > "$REPO/docker/.env"
+run 07 STUB_DOWN=8888
+check "a token nobody set: skipped as before" says "-  JupyterLab not checked: JUPYTER_TOKEN is empty"
+if (( EUID != 0 )); then
+    chmod 000 "$REPO/docker/.env"
+    run 07 STUB_DOWN=8888
+    check "an unreadable docker/.env: named" says "✗ JupyterLab not checked: docker/.env is not readable by"
+fi
+rm -f "$REPO/docker/.env"
+
+# ── phase 08: why an MCP server fails ─────────────────────────────────────────
+echo "validate-phase08.sh: MCP servers"
+cat > "$WORK/mcp.py" <<'PY'
+import http.server, sys
+mode_file, port_file = sys.argv[1], sys.argv[2]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        mode = open(mode_file).read().strip()
+        sent = self.headers.get("Authorization")
+        code, body = 200, '{"result": {"serverInfo": {}}, "echo": "body-not-for-output"}'
+        if mode == "refuses" or (mode == "ok" and not sent): code = 401
+        elif mode == "500": code = 500
+        elif mode == "junk": body = "body-not-for-output"
+        self.send_response(code)
+        self.end_headers()
+        self.wfile.write(body.encode())
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+open(port_file, "w").write(str(s.server_port))
+s.serve_forever()
+PY
+echo ok > "$WORK/mcp.mode"
+python3 "$WORK/mcp.py" "$WORK/mcp.mode" "$WORK/mcp.port" &
+SERVER=$!
+trap 'kill "$SERVER" 2>/dev/null; rm -rf "$WORK"' EXIT
+for _ in $(seq 200); do [[ -s "$WORK/mcp.port" ]] && break; sleep 0.05; done
+PORT=$(cat "$WORK/mcp.port")
+mcp() { # mcp <server mode> [VAR=value]...
+    echo "$1" > "$WORK/mcp.mode"
+    shift
+    run 08 STUB_MCP_PORT="$PORT" no_proxy='*' "$@"
+    check "...no token or answer in the output" lacks 'not-a-real-token'
+    check "...nor a body" lacks 'body-not-for-output'
+}
+NODE=$(command -v node)
+[[ -z "$NODE" ]] || ln -s "$NODE" "$TOOLS/node" 2>/dev/null
+mcp ok
+check "healthy: initialize passes" says '✓ MCP filesystem: initialize'
+[[ -z "$NODE" ]] || check "healthy: ...also the browser's, in node" says '✓ MCP browser: initialize'
+mcp refuses
+check "token refused: both codes and the next step" says 'the server refuses its own token; with the token HTTP 401, without it HTTP 401 (recreate it: docker compose -f docker/compose.agentic.yml up -d --force-recreate mcp-filesystem)'
+[[ -z "$NODE" ]] || check "token refused: ...in node too" says '--force-recreate mcp-browser)'
+mcp open
+check "open without a token: said" says 'a request without the token is not refused with 401; with the token HTTP 200, without it HTTP 200'
+mcp 500
+check "HTTP 500: said" says 'with the token HTTP 500, without it HTTP 500 (check: docker logs --tail 50 mcp-filesystem)'
+mcp junk
+check "200 but no MCP answer: said" says 'HTTP 200 with the token, but the answer is no MCP initialize result'
+mcp ok STUB_MCP_PORT=1
+check "nothing listening: no answer" says 'no answer on :3100 inside the container; with the token no answer, without it no answer'
+[[ -z "$NODE" ]] || check "nothing listening: ...in node too" says 'no answer on :3101 inside the container'
+mcp ok STUB_MCP_TOKEN=
+check "no token in the container: said" says 'the container has no MCP_AUTH_TOKEN'
+mcp ok STUB_MCP_TOKEN=$'not-a-real\ntoken'
+check "a token that cannot be sent: said" says 'no answer to the request with the token, without it HTTP 401: is MCP_AUTH_TOKEN one line'
+check "a token that cannot be sent: ...and not shown" lacks 'not-a-real'
+mcp ok STUB_NO_INTERPRETER=1
+check "the request cannot run: said, with the exit status" says 'the request could not be made inside the container (docker exec exit 126'
+mcp ok STUB_GONE=mcp-filesystem
+check "container missing: said, with the deploy script" says 'there is no mcp-filesystem container (deploy it: bash scripts/deploy-phase08.sh)'
+mcp ok STUB_GONE=mcp-fetch STUB_EXITED=mcp-filesystem STUB_MCP_PORT=1
+check "container stopped: said" says 'the mcp-filesystem container is exited, not running'
+mcp ok STUB_HEALTH=starting
+check "relay not healthy: its health and the log" says 'its health is starting (check: docker logs --tail 50 mcp-relay)'
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

@@ -108,6 +108,7 @@ loadout_read_scope() {
     local rc=0
     LOADOUT_PROFILE=""
     LOADOUT_WHY="the Loadout Manager did not answer"
+    command -v curl > /dev/null || { LOADOUT_WHY="curl is not installed"; return 1; }
     loadout_read_metrics || rc=$?
     (( rc == 0 )) || return "$rc"
     LOADOUT_PROFILE=$(sed -n 's/^loadout_active_profile_info{profile="\([^"]*\)"}.*/\1/p' <<< "$LOADOUT_METRICS")
@@ -331,18 +332,19 @@ compose_config_drifted() {
 # _loadout_curl <max-time> <curl argument>...: curl's exit status. LOADOUT_API_KEY,
 # when set, goes as "Authorization: Bearer" in a curl config read from stdin (-K -):
 # printf is a builtin, so the key is never in any process's argv (`ps`). Inside
-# the quoted config value, backslash and double quote are escaped.
+# the quoted config value, backslash and double quote are escaped. Not through a proxy:
+# the manager is on this machine.
 _loadout_curl() {
     local max_time="$1" key
     shift
     if [[ -z "${LOADOUT_API_KEY:-}" ]]; then
-        curl --max-time "$max_time" "$@"
+        curl --max-time "$max_time" --noproxy '*' "$@"
         return
     fi
     key=${LOADOUT_API_KEY//\\/\\\\}
     key=${key//\"/\\\"}
     printf 'header = "Authorization: Bearer %s"\n' "$key" \
-        | curl --max-time "$max_time" -K - "$@"
+        | curl --max-time "$max_time" --noproxy '*' -K - "$@"
 }
 
 # _loadout_warn_if_refused: after a GET /status that curl -f failed (exit 22), say
