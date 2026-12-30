@@ -451,7 +451,7 @@ async def test_recreate_holds_the_service_while_it_waits_for_the_database(api, m
     waiting, release = asyncio.Event(), asyncio.Event()
     held = []
 
-    async def slow(containers, report=None):
+    async def slow(containers, report=None, **_kw):
         if containers:
             held.append(service_locks.current("langfuse"))
             waiting.set()
