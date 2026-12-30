@@ -368,6 +368,7 @@ def test_a_rollback_that_cannot_look_for_unfinished_writes_says_so(host, envfile
     assert host.docker.starts == []
     assert main.state["active_profile"] is None and not main.state["switching"]
     error = main.state["last_error"]
+    assert "Starting 'inference-pair-b' failed" in error
     assert "'inference-pair-a' was not restarted, as docker/.env cannot be read" in error
     assert "nothing is running now" in error and "Input/output" not in error
 
