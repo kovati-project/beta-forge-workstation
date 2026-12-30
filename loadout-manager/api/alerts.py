@@ -24,11 +24,13 @@ alert's fingerprint and start, so the retry updates the same record, and the
 next write that succeeds saves it.
 """
 
+import errno
 import hashlib
 import json
 import logging
 import os
 import re
+import time
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,7 +46,7 @@ from . import state_files
 from .activity import log_event
 from .env_number import env_number
 from .errors import DISK_FULL_ADVICE, disk_full, unavailable
-from .json_depth import well_formed
+from .json_depth import too_deep, well_formed
 from .limits import MAX_ALERT_LABELS, MAX_ALERTS, AlertText
 from .log_limit import warn_occasionally
 
@@ -74,9 +76,18 @@ FIRING_STALE_AFTER = timedelta(hours=env_number("ALERT_FIRING_STALE_HOURS", 8,
 _history: Dict[str, Dict] = {}
 _loaded = False     # the file has been read, or there is none: only then is it written
 # Digests of notifications passed on to the off-box channels (api/notify.py) whose
-# write to the file failed: Alertmanager's retry of one is not passed on again.
-_notified_unsaved: "OrderedDict[str, None]" = OrderedDict()
+# write to the file failed, with when (time.monotonic()) each was last passed on.
+_notified_unsaved: "OrderedDict[str, float]" = OrderedDict()
 _NOTIFIED_UNSAVED_MAX = 1000
+# A rate limit for repeats while saving fails: the same notification is passed
+# on at most once in this time while it cannot be saved. Time cannot tell a retry
+# from a reminder. Alertmanager logs no failed send, so every group_interval (5m
+# in configs/alertmanager/alertmanager.yml) it sends the same payload again for
+# as long as we answer 503, and a reminder (repeat_interval) carries the same
+# payload too. With an hour, the 30-minute training route gets half its
+# reminders through during such an outage, the others all of theirs.
+_UNSAVED_REPEAT_SECONDS = 60 * 60
+_clock = time.monotonic     # the tests set the time
 
 
 # ── Alertmanager webhook payload (version 4) ─────────────────────────────────
@@ -200,8 +211,19 @@ def _read_file() -> Tuple[List[Dict], bool]:
     if not isinstance(entries, list):
         return [], True
     # A lone surrogate written before intake replaced them would fail every answer.
-    records = [well_formed(r) for r in entries if _is_record(r)]
+    # well_formed() recurses: a record nested too deep for it (the app writes
+    # none) is damaged, like one that lacks a field.
+    records = [well_formed(r) for r in entries if _is_record(r) and not too_deep(r)]
     return records, len(records) < len(entries)
+
+
+def _os_error(e: Exception) -> str:
+    """What a log line says about a failed read or write: the error's type and,
+    for an OSError, its errno name (ENOSPC, EACCES...). Never the path."""
+    code = getattr(e, "errno", None)
+    if isinstance(code, int):
+        return f"{type(e).__name__} {errno.errorcode.get(code, code)}"
+    return type(e).__name__
 
 
 def _warn_unused(why: str) -> None:
@@ -219,7 +241,7 @@ def _load() -> None:
         records, damaged = _read_file()
         kept = state_files.set_aside(ALERT_HISTORY_PATH) if damaged else None
     except OSError as e:
-        _warn_unused(type(e).__name__)
+        _warn_unused(_os_error(e))
         return
     if damaged and kept is None:
         _warn_unused("damaged, and every name for a copy of it is taken")
@@ -255,7 +277,7 @@ def _save() -> None:
         _write()
     except Exception as e:
         logger.warning("Could not write alert history %s: %s", ALERT_HISTORY_PATH,
-                       type(e).__name__)
+                       _os_error(e))
 
 
 def _prune(now: datetime) -> None:
@@ -282,6 +304,13 @@ def _record(alert: WebhookAlert, receiver: str, now: datetime) -> None:
     # delivery of the alert (a retry, a repeat) would be another record.
     key = f"{fp}:{_iso(parsed)}" if parsed else f"{fp}:{alert.startsAt}"
     rec = _history.get(key)
+    if parsed is None and rec is not None and rec["status"] == "resolved" \
+            and alert.status != "resolved":
+        # It fires again after it was resolved: another occurrence, as a start
+        # that can be read would say. The old record keeps its end, under its own id.
+        old = f"{key}@{rec.get('resolved_at')}"
+        _history[old] = {**_history.pop(key), "id": old}
+        rec = None
     started = parsed or (_parse_ts(rec["fired_at"]) if rec else None) or now
     previous = rec["status"] if rec else None
     if rec is None:
@@ -449,7 +478,7 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     except OSError as e:
         logger.error("Could not save an Alertmanager notification to the alert history %s (%s); "
                      "answering 503 so that Alertmanager sends it again",
-                     ALERT_HISTORY_PATH, type(e).__name__)
+                     ALERT_HISTORY_PATH, _os_error(e))
         failure = e
     # Off-box channels (email / webhook, api/notify.py): off unless configured,
     # and never able to fail this call. Passed on even when the save failed (a
@@ -463,17 +492,22 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
 
 
 def _notify_once(payload: WebhookPayload, saved: bool) -> None:
-    """notify.schedule(), unless this notification was passed on before and could
-    not be saved then (Alertmanager's retry of it)."""
+    """notify.schedule(), unless this notification was passed on less than
+    _UNSAVED_REPEAT_SECONDS ago and could not be saved then (Alertmanager's retry
+    of it, or a reminder while saving still fails)."""
     body = payload.model_dump()
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
-    seen = digest in _notified_unsaved
+    now = _clock()
+    last = _notified_unsaved.get(digest)
+    repeat = last is not None and now - last < _UNSAVED_REPEAT_SECONDS
     if saved:
         _notified_unsaved.pop(digest, None)
     else:
-        _notified_unsaved[digest] = None
+        # From when it was passed on, not moved by each repeat: while the disk
+        # stays full, one goes out every _UNSAVED_REPEAT_SECONDS.
+        _notified_unsaved[digest] = last if repeat else now
         _notified_unsaved.move_to_end(digest)
         while len(_notified_unsaved) > _NOTIFIED_UNSAVED_MAX:
             _notified_unsaved.popitem(last=False)
-    if not seen:
+    if not repeat:
         notify.schedule(body)
