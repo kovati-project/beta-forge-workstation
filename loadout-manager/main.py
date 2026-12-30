@@ -2307,6 +2307,8 @@ async def _run_due_entry(entry: Dict) -> None:
     try:
         secrets_api.refuse_if_env_unreadable()      # else do_switch fails stack by stack
         reason = validate_activation(profile, profiles, telemetry)
+    except EnvPendingError as e:      # the 409 of an unfinished write is no HTTPException
+        reason = str(e)
     except HTTPException as e:
         reason = e.detail["message"]
     if reason:

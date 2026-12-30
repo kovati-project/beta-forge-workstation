@@ -193,6 +193,23 @@ def test_a_scheduled_switch_is_refused_with_the_one_reason(lm, broken, monkeypat
         assert leak not in caplog.text and leak not in json.dumps(entry)
 
 
+def test_a_scheduled_switch_names_the_unfinished_write_when_there_is_one_too(lm, broken, monkeypatch):
+    from api import activity
+    activity.activity_log.clear()
+    (broken.env_file.parent / ".env.bak-write-1").write_text("GHCR_USER=octocat\n")
+    entry = {"id": "s1", "profile": "inference-4gpu", "time": "03:00", "days": None}
+    monkeypatch.setattr(lm.main, "schedule", [entry])
+    lm.state["active_profile"] = "inference-4gpu"
+    asyncio.run(lm.main._run_due_entry(entry))
+    assert entry["last_status"] == "failed"
+    assert entry["last_error"].startswith("refused: A write of docker/.env did not finish")
+    [line] = _feed()
+    assert "was not started: A write of docker/.env did not finish" in line, line
+    assert "an error" not in line
+    _nothing_ran(lm, broken)
+    assert lm.state["active_profile"] == "inference-4gpu"
+
+
 # ── an image update that finds the file bad while it runs ───────────────────
 
 def _damage(api):
