@@ -33,7 +33,7 @@ USAGE
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(CDPATH="" cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"        # wait_seconds, wait_for_url

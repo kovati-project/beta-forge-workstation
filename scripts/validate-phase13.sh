@@ -35,7 +35,7 @@ USAGE
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(CDPATH="" cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/env-file.sh
 source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value

@@ -750,7 +750,7 @@ if [ -n "${LOADOUT_API_KEY:-}" ]; then
     auth_cfg=${auth_cfg//\"/\\\"}
     auth_cfg="header = \"X-API-Key: $auth_cfg\""
 fi
-if status_json=$(printf '%s\n' "$auth_cfg" | curl -sf --max-time 10 -K - http://localhost:8800/status 2>/dev/null) && [ -n "$status_json" ]; then
+if status_json=$(printf '%s\n' "$auth_cfg" | curl -sf --max-time 10 --noproxy '*' -K - http://localhost:8800/status 2>/dev/null) && [ -n "$status_json" ]; then
     LOADOUT_STATUS_OK=1
     ACTIVE_PROFILE=$(echo "$status_json" | sed -n 's/.*"active_profile":"\([^"]*\)".*/\1/p')
     # "last_error":null when the last switch/stop succeeded, else a JSON string.

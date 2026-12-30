@@ -24,7 +24,7 @@ USAGE
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # loadout_load_api_key reads docker/.env
+REPO_ROOT="$(CDPATH="" cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"   # loadout_load_api_key reads docker/.env
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
@@ -113,7 +113,7 @@ fi
 
 # Service
 docker_check "Loadout Manager container running" "container_running loadout-manager"
-http_check "API responding at :8800" "curl -sf --max-time 10 http://localhost:8800/health"
+http_check "API responding at :8800" "curl -sf --max-time 10 --noproxy '*' http://localhost:8800/health"
 
 # Endpoints
 api_check /loadouts "curl jq" "GET /loadouts lists all profiles" "_loadout_curl 10 -sf http://localhost:8800/loadouts | jq -e 'length > 1' > /dev/null"

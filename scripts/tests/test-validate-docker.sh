@@ -363,6 +363,8 @@ for n in 07 08 09 10 12; do
     RUN_DIR="$WORK/elsewhere" RUN_REPO=../repo run "$n" TMPDIR=reltmp
     check "phase $n: the same verdicts" test "$(marked "$OUT")" = "$here"
     check "phase $n: ...and exit status" test "$RC" = "$here_rc"
+    RUN_REPO=. run "$n" CDPATH=.:/usr
+    check "phase $n: the same verdicts with CDPATH set" test "$(marked "$OUT")" = "$here"
 done
 check "phase 12: nothing left in a relative TMPDIR" test -z "$(ls -A "$WORK/elsewhere/reltmp")"
 printf '{"active_profile": "inference-4gpu"}\n' > "$WORK/elsewhere/state.json"
@@ -444,6 +446,9 @@ check "nothing listening: no answer" says 'no answer on :3100 inside the contain
 [[ -z "$NODE" ]] || check "nothing listening: ...in node too" says 'no answer on :3101 inside the container'
 mcp ok STUB_MCP_TOKEN=
 check "no token in the container: said" says 'the container has no MCP_AUTH_TOKEN'
+mcp ok STUB_MCP_TOKEN=$'not-a-real\ntoken'
+check "a token that cannot be sent: said" says 'no answer to the request with the token, without it HTTP 401: is MCP_AUTH_TOKEN one line'
+check "a token that cannot be sent: ...and not shown" lacks 'not-a-real'
 mcp ok STUB_NO_INTERPRETER=1
 check "the request cannot run: said, with the exit status" says 'the request could not be made inside the container (docker exec exit 126'
 mcp ok STUB_GONE=mcp-filesystem

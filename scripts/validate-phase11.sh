@@ -57,7 +57,7 @@ USAGE
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(CDPATH="" cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running, loadout_read_scope
 source "$REPO_ROOT/scripts/lib/optional-services.sh" # DISABLED_SERVICES (#385)
