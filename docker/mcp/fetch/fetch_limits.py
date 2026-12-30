@@ -41,6 +41,7 @@ MAX_ROBOTS = 512 * 1024           # RFC 9309 asks for at least 500 KiB
 LARGE_BODY = 1024 * 1024          # an answer above this holds one of the LARGE_BODIES places
 LARGE_BODIES = 3
 ROBOTS_SECONDS = 10
+JUDGE_SECONDS = 10                # to apply a long robots.txt, and as long to wait for a place
 PAGE_SECONDS = 30                 # redirects and their robots.txt included
 SIMPLIFY_SECONDS = 25             # waiting for a place not included
 SIMPLIFY_WAIT_SECONDS = 25
@@ -76,6 +77,7 @@ class _Call:
         self.large_bodies, self.max_body = large_bodies, max_body
         self.judge, self.allowed = judge, None       # for a robots.txt: how to judge it, and the outcome
         self.holding = self.waiting = False
+        self.timeout = None                          # the asyncio.timeout() of this request
 
     async def hold(self):
         if not self.holding:
@@ -190,12 +192,16 @@ def limited_transport(httpx, inner, proxy_url=None):
                 # the proxy itself fails like this: what it says about a site is an answer.
                 raise Refused(f"the proxy for all outgoing requests cannot be reached ({exc}); "
                               "this is not the site's fault") from None
-            headers = [(k, v) for k, v in response.headers.multi_items()
-                       if k.lower() not in ("content-encoding", "content-length", "transfer-encoding", "content-type")]
+            # As bytes: a header value may have other characters than ASCII, which httpx reads but does not write.
+            headers = [(k, v) for k, v in response.headers.raw
+                       if k.lower() not in (b"content-encoding", b"content-length", b"transfer-encoding", b"content-type")]
             if "content-type" in response.headers:
-                headers.append(("content-type", _usable_content_type(response.headers["content-type"])))
+                kind = _usable_content_type(response.headers["content-type"])
+                headers.append((b"content-type", kind.encode(response.headers.encoding)))
             answer = httpx.Response(response.status_code, headers=headers, content=body, extensions=response.extensions)
             if call and call.judge and not unused:
+                if call.timeout:
+                    call.timeout.reschedule(None)       # the site has answered; judging has limits of its own
                 call.allowed = await call.judge(answer.text)
             return answer
 
@@ -261,7 +267,7 @@ async def robots_allow(protego, places, text, url, user_agent):
         return _robots_allow(protego, text, url, user_agent)
     data = json.dumps([text, url, user_agent]).encode()
     try:
-        out, code = await _process("--robots", data, places, ROBOTS_SECONDS, ROBOTS_SECONDS)
+        out, code = await _process("--robots", data, places, JUDGE_SECONDS, JUDGE_SECONDS)
     except TimeoutError:
         code = TOO_BIG
     if code != 0:
@@ -301,7 +307,7 @@ def install(server):
         """The time and size limits for one request with its redirects, and their messages."""
         token = _call.set(call)
         try:
-            async with asyncio.timeout(seconds):
+            async with asyncio.timeout(seconds) as call.timeout:
                 yield
         except TimeoutError:
             why = ("other large pages are still being worked on; try again in a moment" if call.waiting

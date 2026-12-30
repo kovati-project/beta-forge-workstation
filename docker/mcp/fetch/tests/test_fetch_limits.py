@@ -128,9 +128,18 @@ def test_what_follows_a_compressed_answer_is_not_read():
     async def endless():
         yield gzip.compress(PAGE) + b"more"
         while True:
+            await asyncio.sleep(0)
             yield bytes(1000)
     response = types.SimpleNamespace(headers={"content-encoding": "gzip"}, stream=endless())
     assert asyncio.run(asyncio.wait_for(fl._read(response, MB), 5)) == PAGE
+
+
+def test_headers_may_have_other_characters_than_ascii():
+    name = 'inline; filename="caf\u00e9.html"'
+    for coding in ("utf-8", "latin-1"):
+        answer = get(Answer([PAGE], [(b"Content-Disposition", name.encode(coding)), (b"Content-Type", b"text/html; x=\xc3\xa9")]))
+        assert (b"Content-Disposition", name.encode(coding)) in answer.headers.raw and answer.content == PAGE
+        assert (b"content-type", b"text/html; x=\xc3\xa9") in answer.headers.raw
 
 
 @pytest.mark.parametrize("status, headers", [(404, []), (500, []), (302, [("Location", "/x")])])
@@ -283,7 +292,7 @@ def test_a_long_robots_txt_is_judged_by_a_process(monkeypatch, tmp_path, code, o
     stand_in = tmp_path / "stand_in.py"
     stand_in.write_text(f"import json, sys, time\nassert json.load(sys.stdin)[1:] == ['http://a/', 'bot']\n{code}", encoding="utf-8")
     monkeypatch.setattr(fl, "__file__", str(stand_in))
-    monkeypatch.setattr(fl, "ROBOTS_SECONDS", 1 if "sleep" in code else 20)
+    monkeypatch.setattr(fl, "JUDGE_SECONDS", 1 if "sleep" in code else 20)
 
     async def run():
         return await fl.robots_allow(None, asyncio.Semaphore(1), "Disallow: /x\n" * (fl.ROBOTS_LINES + 1), "http://a/", "bot")
@@ -292,6 +301,23 @@ def test_a_long_robots_txt_is_judged_by_a_process(monkeypatch, tmp_path, code, o
             asyncio.run(run())
     else:
         assert asyncio.run(run()) is outcome
+
+
+def test_judging_a_robots_txt_does_not_use_up_the_time_of_the_site(monkeypatch):
+    async def slow(*args):
+        await asyncio.sleep(1)
+        return True
+
+    async def package(url, user_agent):
+        async with server.make_client(None) as client:
+            client._transport = fl.limited_transport(httpx, Answer([b"yes"]))
+            await client.get("http://a/robots.txt")
+        assert server.Protego.parse("").can_fetch(url, user_agent)
+    monkeypatch.setattr(fl, "ROBOTS_SECONDS", 0.5)
+    monkeypatch.setattr(fl, "robots_allow", slow)
+    server = fake_server(check_may_autonomously_fetch_url=package)
+    fl.install(server)
+    asyncio.run(server.check_may_autonomously_fetch_url("http://a/", "bot"))
 
 
 def simplify_with(monkeypatch, tmp_path, code, **limits):
@@ -378,6 +404,7 @@ def stand_ins(tmp_path):
         "        html = str(len(bytes(400 << 20)))\n"
         "    if html == 'limits':\n"
         "        import resource\n"
+        "        assert resource.getrlimit(resource.RLIMIT_DATA)[0] == 160 << 20\n"
         "        html = f'{resource.getrlimit(resource.RLIMIT_CPU)[0]} ' + open('/proc/self/oom_score_adj').read().strip()\n"
         "    return {'content': None if html == 'none' else html}\n")
     (tmp_path / "protego.py").write_text(
@@ -484,7 +511,7 @@ class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         with contextlib.suppress(OSError):
             if self.path == "/robots.txt":
-                self.answer(self.server.robots, "text/plain")
+                self.answer(self.server.robots, "text/plain", X_Title="caf\u00c3\u00a9")
             elif self.path == "/huge":
                 self.answer(PAGE * 20000)
             elif self.path == "/bomb":
@@ -503,6 +530,13 @@ class Site(http.server.BaseHTTPRequestHandler):
                 self.answer(b"<html><body></body></html>")
             elif self.path == "/hidden":
                 self.answer(b"<html><body><p>Loading</p><div style='display:none'><p>" + b"The real text. " * 50 + b"</p></div></body></html>")
+            elif self.path == "/named":
+                self.answer(PAGE, Content_Disposition="inline; filename=caf\u00c3\u00a9.html")        # UTF-8 on the wire
+            elif self.path == "/moved":
+                self.send_response(302)
+                self.send_header("Location", "/caf\u00c3\u00a9")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
             elif self.path == "/drip":
                 self.send_response(200)
                 self.end_headers()
@@ -547,11 +581,12 @@ def test_pages_come_out_as_the_package_makes_them(site):
     async def pages(entry=None):
         async with client(site, entry) as fetch:
             return [await fetch(path, **a) for path, a in (
-                ("/", {}), ("/", {"raw": True}), ("/nothing", {}), ("/hidden", {}), ("/private", {}), ("/", {"start_index": 100, "max_length": 50}))]
+                ("/", {}), ("/", {"raw": True}), ("/nothing", {}), ("/hidden", {}), ("/private", {}), ("/named", {}), ("/moved", {}), ("/", {"start_index": 100, "max_length": 50}))]
     # The image has no Node.js, which the package would use for this if it were there.
     limited, plain = asyncio.run(pages()), asyncio.run(pages(["-m", "mcp_server_fetch", "--no-readability-js"]))
     assert limited == plain
     assert "# Hello" in limited[0][1] and "The real text" in limited[3][1]
+    assert "# Hello" in limited[5][1] and "# Hello" in limited[6][1]
     assert limited[4][0] and "autonomous fetching of this page is not allowed" in limited[4][1]
 
 
