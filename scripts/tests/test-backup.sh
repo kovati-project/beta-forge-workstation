@@ -65,6 +65,8 @@ mkdir -p "$STUB"
 #   STUB_HANG_LS=1            the first `docker volume ls` takes 3 s (STUB_HANG_PIDFILE as above)
 #   STUB_RM_SIGNAL=1          `docker rm` sends SIGTERM to the script: a second signal
 #   STUB_CORRUPT_SOURCE=src   `docker run` for <src> succeeds, but its archive is not readable
+#   STUB_FULL_MANIFEST=src    `docker run` for <src> makes the first write of the manifest fail as
+#                             on a full disk
 #   STUB_BLOCK_UPDATE=src     `docker run` for <src> makes the manifest unreplaceable
 #   STUB_LOCK_LOG=file        each `docker run` and `mc pipe` appends whether the run
 #                             directory is locked at that moment
@@ -154,6 +156,9 @@ case "$1" in
     fi
     if [ -n "${STUB_CORRUPT_SOURCE:-}" ] && [ "$src" = "$STUB_CORRUPT_SOURCE" ]; then
       echo "not gzip" > "$out"; exit 0
+    fi
+    if [ -n "${STUB_FULL_MANIFEST:-}" ] && [ "$src" = "$STUB_FULL_MANIFEST" ]; then
+      ln -s /dev/full "$dst/MANIFEST.txt"
     fi
     if [ -n "${STUB_BLOCK_UPDATE:-}" ] && [ "$src" = "$STUB_BLOCK_UPDATE" ]; then
       mkdir "$dst/.MANIFEST.txt.new"
@@ -322,7 +327,7 @@ run_backup() {
     if [ -n "${DATASETS_FROM_FILE:-}" ]; then unset+=(-u BACKUP_INCLUDE_DATASETS)
     else set+=(BACKUP_INCLUDE_DATASETS="${BACKUP_INCLUDE_DATASETS:-}"); fi
     OUT=$(env ${unset[@]+"${unset[@]}"} ${set[@]+"${set[@]}"} \
-          PATH="$STUB:$PATH" DATA_ROOT="$DATA" BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 \
+          PATH="$STUB:$PATH" DATA_ROOT="$DATA" BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB="${BACKUP_MIN_FREE_GB:-0}" \
           bash "${BACKUP_SH:-$SCRIPT}" "$@" 2>&1)
     RC=$?
     RUN=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" 2>/dev/null | head -1)
@@ -355,6 +360,182 @@ echo "backup.sh: extra argument"
 new_env
 run_backup volumes extra
 check "exits 2" [ "$RC" -eq 2 ]
+
+# fake_run <run> <mode> <files> [<failed name>...]: a run of some days ago with its manifest;
+# mode "none": without one. <files>: names without .tar.gz, or with an ending of their own
+fake_run() {
+    local dir="$ROOT/$1" mode=$2 files=$3 f
+    shift 3
+    mkdir -p "$dir"
+    for f in $files; do case "$f" in *.*|docker-env) ;; *) f+=.tar.gz ;; esac; echo x > "$dir/$f"; done
+    if [ "$mode" != none ]; then
+        { echo "# Backup Manifest"; echo "Mode: $mode"; echo ""; echo "## Files"; echo "x.tar.gz"
+          if [ $# -gt 0 ]; then echo ""; echo "## FAILED"; printf '%s\n' "$@"; fi
+          echo ""; echo "## Restore Instructions"; echo "text"; } > "$dir/MANIFEST.txt"
+    fi
+    find "$dir" -exec touch -d '3 days ago' {} +
+}
+# disk_with <MB free>: a df that says so, for run_backup with PATH="$DF:$PATH"
+disk_with() {
+    DF="$WORK/case$N/df-bin"; mkdir -p "$DF"
+    printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted"\necho "/dev/x 1 1 %s 99%% /b"\n' "$(($1 * 1024))" > "$DF/df"
+    chmod +x "$DF/df"
+}
+listed() { sed -n "s|^  $ROOT/\([0-9-]*\) (.*|\1|p" <<<"$OUT" | tr '\n' ' '; }
+
+low_space() { BACKUP_MIN_FREE_GB=${LIMIT:-20} PATH="$DF:$PATH" run_backup volumes; }
+CORE="open-webui postgres qdrant postgres-dump.sql.gz"
+
+echo "backup.sh: too little space -> stops, says which runs could be deleted, deletes none"
+new_env
+disk_with 5120
+fake_run 20260101-000000 all "qdrant docker-env" open-webui postgres-dump
+fake_run 20260102-000000 none "open-webui postgres.tar.gz.partial"
+fake_run 20260103-000000 all "$CORE docker-env"
+fake_run 20260104-000000 none ""
+mkdir -p "$ROOT/keep-me"
+before=$(ls -R "$ROOT")
+low_space
+check "exits 2" [ "$RC" -eq 2 ]
+check "says why" grep -q "Less than 20 GB free on $ROOT (5 GB)" <<<"$OUT"
+check "lists the failed and the unfinished runs, not the good one" \
+    [ "$(listed)" = "20260104-000000 20260102-000000 20260101-000000 " ]
+check "says what failed in them" grep -q "20260101-000000 (.*, failed: open-webui, postgres-dump)" <<<"$OUT"
+check "or that they never finished" grep -q "20260102-000000 (.*, never finished)" <<<"$OUT"
+check "nothing is deleted or added" [ "$(ls -R "$ROOT")" = "$before" ]
+LIMIT=08 low_space
+check "a limit of 08 is 8" grep -q "Less than 8 GB free" <<<"$OUT"
+
+echo "backup.sh: ...a run that is still going on is only counted"
+exec 8< "$ROOT/20260102-000000"; flock -x 8
+low_space
+exec 8<&-
+check "not listed" [ "$(listed)" = "20260104-000000 20260101-000000 " ]
+check "counted" grep -q "1 backup(s) could not be judged" <<<"$OUT"
+touch "$ROOT/20260104-000000"
+low_space
+check "nor is an unfinished one that was written to in the last hours" [ "$(listed)" = "20260102-000000 20260101-000000 " ]
+
+if [ "$(id -u)" -ne 0 ]; then
+    chmod 000 "$ROOT/20260101-000000/MANIFEST.txt"
+    low_space
+    check "nor one whose manifest cannot be read" [ "$(listed)" = "20260102-000000 " ]
+    chmod 600 "$ROOT/20260101-000000/MANIFEST.txt"
+fi
+
+for mode in datasets models volumes configs all; do
+    echo "backup.sh: a run of mode '$mode' that only did not reach MinIO is a good one"
+    new_env
+    disk_with 5120
+    fake_run 20260101-000000 "$mode" x minio-sync
+    fake_run 20260102-000000 "$mode" x datasets-minio-sync
+    fake_run 20260103-000000 all "x $CORE"
+    low_space
+    check "names no run" [ -z "$(listed)" ]
+    check "and does not call them failed" bash -c '! grep -q "are not named" <<<"$1"' _ "$OUT"
+done
+
+echo "backup.sh: each night got less far -> the run with the most in it is not named"
+new_env
+disk_with 5120
+fake_run 20260101-000000 all "open-webui postgres-dump.sql.gz" qdrant
+fake_run 20260102-000000 all open-webui aborted
+fake_run 20260103-000000 configs project-configs docker-env
+fake_run 20260104-000000 all "" aborted
+low_space
+check "only the empty one is" [ "$(listed)" = "20260104-000000 " ]
+check "says that others hold something" grep -q "3 failed or unfinished backup(s) are not named" <<<"$OUT"
+
+echo "backup.sh: the newer full run has no datasets -> the failed one that has them is not named"
+new_env
+disk_with 5120
+fake_run 20260101-000000 all "open-webui datasets" qdrant
+fake_run 20260102-000000 all "open-webui qdrant" datasets
+low_space
+check "names no run" [ -z "$(listed)" ]
+check "says that nothing can go" grep -q "No older backup can be deleted without a loss" <<<"$OUT"
+
+echo "backup.sh: a newer run that was killed can hold half a dump -> it replaces nothing"
+new_env
+disk_with 5120
+fake_run 20260101-000000 all "open-webui postgres-dump.sql.gz" qdrant
+fake_run 20260102-000000 none "open-webui postgres-dump.sql.gz"
+low_space
+check "names no run" [ -z "$(listed)" ]
+
+echo "backup.sh: the only docker-env, and checkpoints of other days, are not in a newer run"
+for only in docker-env recent-checkpoints; do
+    new_env
+    disk_with 5120
+    fake_run 20260101-000000 all "open-webui $only" qdrant
+    fake_run 20260102-000000 volumes "$CORE recent-checkpoints"
+    low_space
+    check "names no run ($only)" [ -z "$(listed)" ]
+done
+
+echo "backup.sh: a run dated in the future, good or failed, does not count as newer"
+for failed in "" qdrant; do
+    new_env
+    disk_with 5120
+    fake_run 20260101-000000 all open-webui qdrant
+    # shellcheck disable=SC2086  # no argument when nothing failed
+    fake_run 20990101-000000 all "open-webui qdrant" $failed
+    low_space
+    check "names no run (future one: ${failed:-good})" [ -z "$(listed)" ]
+done
+
+echo "backup.sh: more than ten -> the rest is counted"
+new_env
+disk_with 5120
+for i in $(seq 10 21); do fake_run "202601$i-000000" none ""; done
+low_space
+check "ten are listed" [ "$(listed | wc -w)" -eq 10 ]
+check "and the number of the others" grep -q "and 2 older ones" <<<"$OUT"
+
+echo "backup.sh: a source fails and the disk is nearly full by then"
+new_env
+disk_with 300
+fake_run 20260101-000000 volumes "" qdrant
+fake_run 20260103-000000 all "$CORE"
+stamp
+PATH="$DF:$PATH" STUB_FAIL_SOURCES=ai-storage_postgres-data STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "says how little is left" grep -q "Only 300 MB free on $ROOT now" <<<"$OUT"
+check "lists the failed run, not this one" [ "$(listed)" = "20260101-000000 " ]
+check "which is still there" [ -e "$ROOT/20260101-000000/MANIFEST.txt" ]
+
+echo "backup.sh: a source fails with enough space -> nothing about the disk"
+new_env
+disk_with 50000
+fake_run 20260101-000000 volumes "" qdrant
+fake_run 20260103-000000 all "$CORE"
+stamp
+PATH="$DF:$PATH" STUB_FAIL_SOURCES=ai-storage_postgres-data STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "no word about space" bash -c '! grep -q "MB free\|older backup" <<<"$1"' _ "$OUT"
+
+echo "backup.sh: the disk is full when the manifest is written -> says so once"
+new_env
+disk_with 0
+stamp
+PATH="$DF:$PATH" STUB_FULL_MANIFEST=ai-storage_qdrant-data STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "says that the disk is full, once" [ "$(grep -c "The backup disk is full ($ROOT): could not write MANIFEST.txt" <<<"$OUT")" -eq 1 ]
+check "not one error for every line" bash -c '! grep -q "write error" <<<"$1"' _ "$OUT"
+# still the link to /dev/full if the script did not remove it: reading that never ends
+if [ -L "$RUN/MANIFEST.txt" ]; then rm -f "$RUN/MANIFEST.txt"; fi
+check "the run is not taken for a good one" [ "$(manifest_failed)" = aborted ]
+
+echo "backup.sh: the list of files for the manifest cannot be made -> not a good run"
+new_env
+NO_LS="$WORK/case$N/bin"; mkdir -p "$NO_LS"
+printf '#!/bin/sh\n[ "$1" != -lh ] || exit 1\nexec %s "$@"\n' "$(command -v ls)" > "$NO_LS/ls"
+chmod +x "$NO_LS/ls"
+stamp
+PATH="$NO_LS:$PATH" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "fails" [ "$RC" -ne 0 ]
+check "says why" grep -q "Could not list the files of this run" <<<"$OUT"
+check "leaves no manifest that says otherwise" bash -c '! grep -q "^## Restore" "$1"/MANIFEST.txt 2>/dev/null' _ "$RUN"
 
 echo "backup.sh: docker daemon down"
 new_env
