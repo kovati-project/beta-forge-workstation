@@ -10,7 +10,7 @@ import shutil
 import stat
 import threading
 from threading import Event, Lock
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Dict, List, Optional
 import httpx
 from fastapi import APIRouter, HTTPException, Query
@@ -191,12 +191,18 @@ def _warn_not_scanned(d: Path, error: OSError) -> None:
 
 def _model_format(d: Path) -> Optional[str]:
     """'hf' (config.json; vLLM can serve it), 'adapter' (LoRA), 'gguf' or
-    'safetensors'; None when the directory does not look like a model."""
+    'safetensors'; None when the directory does not look like a model, or
+    cannot be read (logged)."""
     try:
-        names = [f.name for f in d.iterdir() if f.is_file()]
+        return _format_of(d)
     except OSError as e:
         _warn_not_scanned(d, e)
         return None
+
+
+def _format_of(d: Path) -> Optional[str]:
+    """_model_format, raising OSError when ``d`` cannot be read."""
+    names = [f.name for f in d.iterdir() if f.is_file()]
     if "config.json" in names:
         return "hf"
     if "adapter_config.json" in names:
@@ -242,7 +248,12 @@ def discover_local_models(roots: List[Path], skipped: Optional[List[Dict]] = Non
             skipped.append({"name": _shown_name(d, root), "reason": SKIP_UNREADABLE})
 
     def walk(d: Path, root: Path, depth: int):
-        fmt = _model_format(d) if d != root else None
+        try:
+            fmt = _format_of(d) if d != root else None
+        except OSError as e:
+            # Here too at the depth limit, where the folder is not listed below.
+            not_scanned(d, root, e)
+            return
         if fmt:
             found.append({
                 "name": d.relative_to(root).as_posix().replace("/", "-"),
@@ -769,9 +780,10 @@ class ActivateRequest(BaseModel):
 async def activate_vllm_model(req: ActivateRequest) -> Dict:
     """Point a vLLM slot symlink at a model directory in VLLM_MODEL_DIR.
 
-    409 for an entry that leads out of it (a registered model): the vLLM
-    container would find nothing there, so the slot is left as it is. 503 when
-    the vLLM model folder cannot be read."""
+    409 for an entry that leads out of it (a registered model), or that cannot
+    be read (listed under ``skipped``): the vLLM container would find nothing
+    there, so the slot is left as it is. 503 when the vLLM model folder cannot
+    be read."""
     if req.slot not in VLLM_SLOTS:
         raise HTTPException(status_code=400, detail=f"Unknown slot: {req.slot}")
     _check_vllm_dir()
@@ -780,6 +792,12 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
     if (not _valid_local_name(req.model) or req.model in VLLM_SLOTS.values()
             or not target.is_dir()):
         raise HTTPException(status_code=404, detail=f"Model directory not found: {req.model}")
+    # One that GET /models/vllm/local lists under ``skipped``: vLLM could not
+    # read it either.
+    problem = _entry_problem(target)
+    if problem:
+        raise HTTPException(status_code=409, detail=(
+            f"{req.model} {problem}. The slot is left as it is"))
     # A finished model being overwritten has no marker until the repo answered.
     if _is_downloading(req.model):
         raise HTTPException(status_code=409, detail=f"{req.model} is being downloaded")
@@ -847,6 +865,68 @@ def _delete_partial(d: Path) -> None:
     d.rmdir()
 
 
+def _empty_file(path: Path) -> bool:
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(found.st_mode) and found.st_size == 0
+
+
+def _remove_new_folder(d: Path, repo_id: str, files=None) -> bool:
+    """Remove the folder ``d`` that a download made and downloaded nothing into,
+    removing only what the download wrote: the empty partial files of
+    ``files`` (the repo's list, None when not had yet) and the empty subfolders
+    they are in, then its bookkeeping files, the marker last, and then the
+    folder with rmdir. Anything else in it, also what is copied in while this
+    runs, stays: rmdir fails then, the marker is written back so that the
+    folder is still an incomplete download (never a model), and False is
+    returned. Raises OSError when something cannot be removed
+    (FileNotFoundError when ``d`` is not there)."""
+    subfolders = set()
+    for rf in files or ():
+        target = d.joinpath(*PurePosixPath(rf.path).parts)
+        above = list(target.relative_to(d).parents)[:-1]        # below d only
+        if any(p.is_symlink() for p in (d / q for q in above)):
+            continue                    # not this download's folder
+        part = hf_download.part_path(target)
+        if _empty_file(part):
+            part.unlink()
+        subfolders.update(d / q for q in above)
+    for sub in sorted(subfolders, key=lambda p: len(p.parts), reverse=True):
+        try:
+            sub.rmdir()
+        except OSError:
+            pass                        # not empty, or gone: the last rmdir tells
+    hf_download.forget_record(d)
+    marker = d / DOWNLOADING_MARKER
+    try:
+        marker.unlink()
+        had_marker = True
+    except FileNotFoundError:
+        had_marker = False
+    try:
+        d.rmdir()
+    except OSError as e:
+        if had_marker:
+            marker.write_text(repo_id + "\n")
+        if e.errno in (errno.ENOTEMPTY, errno.EEXIST):
+            return False
+        raise
+    return True
+
+
+# Why a download that did not finish left its folder; {name} is the local name.
+LEFT_OTHER_FILES = ("The folder {name} is kept: it holds files that this download did not "
+                    "write. It is listed under Incomplete downloads, where Delete removes "
+                    "those files too, so move them out first if you want to keep them")
+LEFT_WAS_THERE = ("The folder {name} was there before this download and is left as it was. "
+                  "It is listed under Incomplete downloads, where Delete removes everything "
+                  "in it, also files that this download did not write")
+LEFT_NOT_REMOVED = ("The folder {name} could not be removed (the details are in the "
+                    "loadout-manager log); it is listed under Incomplete downloads")
+
+
 @router.delete("/models/vllm/incomplete/{name}")
 async def delete_incomplete_download(name: str) -> Dict:
     """Delete a partial download from the vLLM model directory (#398). Only a
@@ -906,27 +986,57 @@ def _forget_ended_download(name: str) -> None:
             _download_state.clear()
 
 
-def _leave_cancelled(dest: Path, repo_id: str, created: bool) -> Dict:
+def _leave_cancelled(dest: Path, repo_id: str, created: bool, files=None) -> Dict:
     """What a cancelled download leaves: what an interrupted one does (marker,
     finished files, the partial one), so that the same download carries on from
-    there. Only a folder this run made with nothing downloaded into it goes.
-    Returns the status fields ``unfinished`` and ``kept_bytes``. Never raises
-    for a file system error: the download must still end."""
+    there. Only a folder this run made with nothing downloaded into it goes,
+    and only when nothing else is in it either (see _remove_new_folder).
+    Returns the status fields ``unfinished``, ``kept_bytes`` and
+    ``folder_note`` (why a folder made by this run is kept, or None). Never
+    raises for a file system error: the download must still end."""
     try:
         kept: Optional[int] = _downloaded_bytes(dest)
     except OSError as e:
         logger.warning("Cannot size what the cancelled download of %s left in %s (%s)",
                        repo_id, dest, type(e).__name__)
         kept = None
+    note = None
     if created and kept == 0 and not dest.is_symlink():
         try:
-            _delete_partial(dest)
+            if not _remove_new_folder(dest, repo_id, files):
+                note = LEFT_OTHER_FILES.format(name=dest.name)
         except OSError as e:
             # It keeps its marker, so it is listed and can be deleted there.
             logger.warning("Download of %s cancelled, but the empty folder %s could not be "
                            "removed: %s", repo_id, dest, e)
+            note = LEFT_NOT_REMOVED.format(name=dest.name)
     unfinished = _is_partial(dest)
-    return {"unfinished": unfinished, "kept_bytes": kept if unfinished else None}
+    return {"unfinished": unfinished, "kept_bytes": kept if unfinished else None,
+            "folder_note": note if unfinished else None}
+
+
+def _leave_failed(dest: Path, repo_id: str, created: bool) -> Optional[str]:
+    """Clean up after a download that failed before the repo was listed (so
+    nothing was fetched): a folder this run made goes while it holds nothing
+    but the download's own files. Returns why the folder is left, for the
+    error message, or None (removed, or never made). Never raises."""
+    if dest.is_symlink():
+        return None                     # swapped for a link meanwhile: not ours
+    if not created:
+        # Said only for one listed under Incomplete downloads, whose Delete
+        # removes all of it; any other is not touched and not offered for removal.
+        return LEFT_WAS_THERE.format(name=dest.name) if _is_partial(dest) else None
+    # No empty "incomplete" entry for a typo.
+    try:
+        if _holds_nothing(dest) and _remove_new_folder(dest, repo_id):
+            return None
+        return LEFT_OTHER_FILES.format(name=dest.name)
+    except FileNotFoundError:
+        return None                     # never made (mkdir failed), or gone already
+    except OSError as error:
+        logger.warning("Download of %s failed, and the empty folder %s could "
+                       "not be removed: %s", repo_id, dest, error)
+        return LEFT_NOT_REMOVED.format(name=dest.name)
 
 
 def _folder_notes(repo_id: str, removed: List[str], unlisted: List[str]) -> List[str]:
@@ -956,8 +1066,9 @@ class DownloadRequest(BaseModel):
 def _refuse_unusable_target(dest: Path, local_name: str, repo_id: str,
                             overwrite: bool) -> None:
     """409 when ``dest`` may not be downloaded into: a link (a registered
-    model, written through), a name being deleted, a file, another repo's
-    incomplete download, or a finished model without ``overwrite``."""
+    model, written through), a name being deleted, a file, a folder that
+    cannot be read, another repo's incomplete download, or a finished model
+    without ``overwrite``."""
     if dest.is_symlink():
         raise HTTPException(status_code=409,
                             detail=f"{local_name} is already a link; pick another name")
@@ -967,6 +1078,12 @@ def _refuse_unusable_target(dest: Path, local_name: str, repo_id: str,
         if not dest.is_dir():
             raise HTTPException(status_code=409,
                                 detail=f"{local_name} is a file; pick another name")
+        # Listed under ``skipped``: what is in it cannot be told (it was a 500).
+        problem = _entry_problem(dest)
+        if problem:
+            raise HTTPException(status_code=409, detail=(
+                f"{local_name} {problem}. Nothing can be downloaded into it until it "
+                "can be read; or pick another name"))
         if not _holds_nothing(dest):
             if _is_partial(dest):
                 # overwrite does not apply: two repos' files would be mixed.
@@ -1059,6 +1176,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
 
     def _run():
         listed = False
+        files = prelisted
         try:
             dest.mkdir(parents=True, exist_ok=True)
             # A new directory is marked at once. An existing one only once the
@@ -1067,7 +1185,6 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             if created:
                 (dest / DOWNLOADING_MARKER).write_text(repo_id + "\n")
             token = _hf_token()
-            files = prelisted
             if files is None:
                 # The list could not be had before the start: check the
                 # space now, before anything is written.
@@ -1106,27 +1223,22 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             _finish("done")
             log_event("model", " ".join([f"downloaded {repo_id} as {local_name}", *notes]))
         except hf_download.Cancelled:
-            left = _leave_cancelled(dest, repo_id, created)
+            left = _leave_cancelled(dest, repo_id, created, files)
             with _download_lock:
                 _download_state.update(left)
             _finish("cancelled")
             log_event("model", f"download of {repo_id} cancelled"
                       + (f"; the unfinished model is kept as {local_name}"
-                         if left["unfinished"] else ""))
+                         if left["unfinished"] else "")
+                      + (f". {left['folder_note']}" if left["folder_note"] else ""))
         except Exception as e:
             logger.exception("Download of %s failed", repo_id)
-            if created and not listed and not dest.is_symlink():
-                # Nothing was fetched: no empty "incomplete" entry for a typo.
-                # Only while it holds nothing but the download's own files.
-                try:
-                    if _holds_nothing(dest):
-                        _delete_partial(dest)
-                except FileNotFoundError:
-                    pass                # never made (mkdir failed), or gone already
-                except OSError as error:
-                    logger.warning("Download of %s failed, and the empty folder %s could "
-                                   "not be removed: %s", repo_id, dest, error)
             message = hf_download.describe_error(e)
+            if not listed:
+                # Once listed, the folder is a partial download kept to resume.
+                note = _leave_failed(dest, repo_id, created)
+                if note:
+                    message = f"{message.rstrip('.')}. {note}"
             _finish("error", error=message)
             log_event("model", f"download of {repo_id} failed: {message}")
 
@@ -1259,7 +1371,8 @@ async def cancel_vllm_download() -> Dict:
     /models/vllm/local ``incomplete``, cannot be activated, is carried on by
     the same download (repo and name) and is removed with DELETE
     /models/vllm/incomplete/{name}. A folder this download made with nothing
-    downloaded into it yet is removed."""
+    downloaded into it yet is removed, unless something else was put in it:
+    then the status's ``folder_note`` says it is kept and why."""
     with _download_lock:
         if _download_state.get("status") not in ("running", "cancelling"):
             raise HTTPException(status_code=409, detail="No download is in progress")
