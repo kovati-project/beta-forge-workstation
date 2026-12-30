@@ -404,6 +404,11 @@ def test_a_web_token_is_redacted_wherever_it_starts(before):
     assert redact(before + "eyJ.short.x") == before + "eyJ.short.x"
 
 
+@pytest.mark.parametrize("error", [ValueError("no 'x' here"), RuntimeError("two\nlines"), KeyError("k")])
+def test_an_error_is_written_as_repr_writes_it(error):
+    assert digest.redact_repr(error) == f"{type(error).__name__}({str(error)!r})"
+
+
 @pytest.mark.parametrize("lines_before", [0, 3, 40])
 def test_the_arguments_of_a_tool_call_are_masked_before_their_lines_are_joined(lines_before):
     content = '# a "note"\n' * lines_before + "machine host.example.com\nlogin me\npassword " + "Zx9" * 8 + "\n"

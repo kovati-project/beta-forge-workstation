@@ -587,6 +587,11 @@ def redact(text) -> str:
     return _redact("" if text is None else str(text), None)
 
 
+def redact_repr(e: BaseException) -> str:
+    """repr(e), made of the message once it is masked."""
+    return redact(f"{type(e).__name__}({redact(e)!r})")
+
+
 def _redact_command(cmd: str) -> tuple[str, bool]:
     """A command with its secrets masked, and whether a mask took more than a value:
     shell syntax, a line break, or lines of a key."""

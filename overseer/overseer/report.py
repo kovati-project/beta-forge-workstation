@@ -70,32 +70,40 @@ def _block(shown: str, text: str) -> str:
     return f"\n## {shown}\n```diff\n{text}\n```"
 
 
-class _Line(str):
-    """A line of one side of a diff: printed as this string, which is masked, and compared
-    as the file has it, so that a change of a masked value still shows."""
-
-    def __new__(cls, masked: str, held: str):
-        line = super().__new__(cls, masked)
-        line.held = held
-        return line
-
-    def __eq__(self, other):
-        return self.held == other.held
-
-    def __ne__(self, other):
-        return self.held != other.held
-
-    def __hash__(self):
-        return hash(self.held)
+def _blank(line: str, sign: int) -> str:
+    """`line` as [redacted] behind its first `sign` characters and its indentation."""
+    body = line.splitlines()[0]
+    rest = body[sign:].lstrip(" \t")
+    return f"{body[:len(body) - len(rest)]}[redacted]{line[len(body):]}" if rest else line
 
 
-def _masked_lines(side: str) -> list[str]:
-    """The lines of one side, masked while it is whole, before the diff is made."""
-    # Behind a line of its own: some masks want a blank before the first word of a line
-    held, masked = side.splitlines(keepends=True), redact("\n" + side)[1:].splitlines(keepends=True)
-    if len(masked) != len(held):  # a mask took a line break: compare what is printed
-        held = masked
-    return list(map(_Line, masked, held))
+def _most_hidden(text: str, one: str, other: str, sign: int = 0) -> str:
+    """What is printed for `text`, given two masked forms of it. If both change it, and not
+    alike, each of its lines is blanked."""
+    if other in (text, one):
+        return one
+    if one == text:
+        return other
+    return "".join(_blank(line, sign) for line in text.splitlines(keepends=True))
+
+
+def _hidden_by_file(*sides: str) -> dict[str, str]:
+    """What masking each side whole changes: the text of a line, without the space around
+    it, to what is printed in its place wherever it stands."""
+    hidden: dict[str, str] = {}
+    for side in sides:
+        # Behind a line of its own, so that the first line is masked like any other
+        for line, masked in zip(side.split("\n"), redact("\n" + side)[1:].split("\n"), strict=True):
+            if masked == line:
+                continue
+            parts, shown = line.splitlines(), masked.splitlines()
+            if len(parts) != len(shown):  # which is which is not known: all of them go
+                shown = ["[redacted]"] * len(parts)
+            for part, to in zip(parts, shown):
+                text, to = part.strip(), to.strip()
+                if text and to != text:
+                    hidden[text] = _most_hidden(text, hidden.get(text, text), to)
+    return hidden
 
 
 def _diff_text(diff: dict, shown: str) -> str:
@@ -103,12 +111,19 @@ def _diff_text(diff: dict, shown: str) -> str:
     if len(original) + len(modified) > DIFF_SOURCE_CHARS:
         return "(too large to compare here)"
     original, modified = mask_private_keys(original, modified)
-    old, new = _masked_lines(original), _masked_lines(modified)
-    # An unchanged line is printed from the old side: masked too if only the new side masks it
-    for i, j, size in difflib.SequenceMatcher(None, old, new).get_matching_blocks():
-        old[i:i + size] = [b if str(a) == a.held else a for a, b in zip(old[i:i + size], new[j:j + size])]
-    # Not masked again as a diff: a second pass takes what stands right behind a mask
-    return "".join(difflib.unified_diff(old, new, fromfile=f"a/{shown}", tofile=f"b/{shown}"))
+    lines = list(difflib.unified_diff(
+        original.splitlines(keepends=True), modified.splitlines(keepends=True),
+        fromfile=f"a/{shown}", tofile=f"b/{shown}"))
+    hidden = _hidden_by_file(original, modified)
+
+    def as_in_its_file(line: str) -> str:
+        text = line[1:].strip()
+        return line[:1] + line[1:].replace(text, hidden[text], 1) if text in hidden else line
+
+    # The diff as it is, masked as a text, and with what each whole file has masked. All three
+    # have the same number of "\n"; if not, strict= raises and the diff is left out.
+    forms = "".join(lines), redact("".join(lines)), "".join(map(as_in_its_file, lines))
+    return "\n".join(_most_hidden(*line, sign=1) for line in zip(*(f.split("\n") for f in forms), strict=True))
 
 
 async def read_changes(oh, got: Changes) -> None:

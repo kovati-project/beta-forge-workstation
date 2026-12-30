@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from overseer import api
 from overseer.api import create_app
 from overseer.runner import StaleDecision
 from overseer.store import Store
@@ -203,6 +204,38 @@ def test_the_task_list_shortens_a_task_only_after_it_was_masked(client, before):
     client.post("/tasks", json={"task": task}, headers=AUTH)
     listed = client.get("/tasks", headers=AUTH).json()[0]["task"]
     assert "Zx9" not in listed and f"{url}[redacted]@" in listed and len(listed) <= 120
+
+
+def test_the_task_list_is_made_off_the_event_loop(client, monkeypatch):
+    on_the_loop = []
+
+    def watched(call):
+        def run(*args):
+            try:
+                asyncio.get_running_loop()
+                on_the_loop.append(True)
+            except RuntimeError:
+                on_the_loop.append(False)
+            return call(*args)
+
+        return run
+
+    client.post("/tasks", json={"task": "y" * 200}, headers=AUTH)
+    monkeypatch.setattr(client.ov.store, "tasks", watched(client.ov.store.tasks))
+    monkeypatch.setattr(api, "redact", watched(api.redact))
+    assert client.get("/tasks", headers=AUTH).json()[0]["task"] == "y" * 120
+    assert len(on_the_loop) > 1 and not any(on_the_loop)
+
+
+def test_an_openhands_error_of_two_lines_is_redacted(client):
+    import httpx
+
+    async def fail(tid, text):
+        raise httpx.ConnectError("password: |\n  " + "Zx9" * 8)
+
+    client.ov.message = fail
+    r = client.post("/tasks/x/message", json={"text": "hi"}, headers=AUTH)
+    assert r.status_code == 502 and "Zx9" not in r.text and "[redacted]" in r.text
 
 
 def test_an_openhands_error_is_redacted(client):

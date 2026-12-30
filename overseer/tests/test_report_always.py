@@ -2,11 +2,14 @@
 flagged commands stays short, and nothing is left unstopped with nobody trying."""
 
 import asyncio
+import difflib
+import re
 
 import httpx
 import pytest
 
-from overseer import runner
+from overseer import report, runner
+from overseer.digest import mask_private_keys, redact
 from overseer.openhands import OpenHands
 from overseer.report import Changes, _diff_text, compose, file_line, read_changes
 from overseer.runner import START_KEY, UNSTOPPED_KEY
@@ -978,3 +981,123 @@ def test_a_long_reason_of_a_steer_is_masked_and_says_that_it_was_cut(before, aft
 
 def test_a_short_reason_of_a_steer_is_whole():
     assert steers_of("r" * 300).endswith("\n- decided: " + "r" * 300)
+
+
+def changed_lines(diff: str) -> list[str]:
+    return [line for line in diff.splitlines()[2:] if line[:1] in "+-"]
+
+
+# One line that the two files mask in two ways, or one masks and one does not
+ONE_LINE = [f"token=abc {FAKE}", f"api_key=q {FAKE}", f"https://u:pw@h.example {FAKE}"]
+
+
+@pytest.mark.parametrize("line", ONE_LINE)
+@pytest.mark.parametrize("plain, key", [("other:", "password: |"), ("notes: |", "secret: |"), ("x: |", "password: |"),
+                                        (None, "password: |")])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_an_unchanged_line_shows_no_more_than_either_file_does(line, plain, key, backwards):
+    sides = [f"{plain}\n  {line}\n" if plain else f"  {line}\n", f"{key}\n  {line}\n"]
+    original, modified = sides[::-1] if backwards else sides
+    diff = _diff_text({"original": original, "modified": modified}, "f")
+    assert "Zx9" not in diff and "\n   [redacted]\n" in diff and changed_lines(diff)
+
+
+@pytest.mark.parametrize("separator", ["\x0c", "\r", "\u2028", "\x0b", "\x1c", "\x85"])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_a_line_that_stands_in_both_files_shows_the_same_in_each(separator, backwards):
+    sides = [f"  {FAKE}\nq: 1\n", f'password: |\n  {FAKE}\nq: 2\npassword="x1x1x1x1{separator}y"\n']
+    original, modified = sides[::-1] if backwards else sides
+    assert "Zx9" not in _diff_text({"original": original, "modified": modified}, "f")
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_a_moved_line_shows_the_same_where_it_was_and_where_it_is(backwards):
+    sides = [f"  {FAKE}\nq: 1\nr: 2\ns: 3\nt: 4\n", f"q: 1\nr: 2\ns: 3\nt: 4\npassword: |\n  {FAKE}\n"]
+    original, modified = sides[::-1] if backwards else sides
+    diff = _diff_text({"original": original, "modified": modified}, "f")
+    assert "Zx9" not in diff and {line[0] for line in changed_lines(diff)} == {"-", "+"}
+
+
+@pytest.mark.parametrize("separator", ["\x0c", "\r", "\u2028", " "])
+@pytest.mark.parametrize("old, new", [("Zx9a{s}Zx9b", "Zx9c{s}Zx9b"), ("Zx9a{s}Zx9b", "Zx9a{s}Zx9c")])
+def test_a_change_within_a_masked_value_shows_as_a_change(separator, old, new):
+    old, new = (f'password="{value.format(s=separator) * 3}"\n' for value in (old, new))
+    diff = _diff_text({"original": old, "modified": new}, "f")
+    assert "Zx9" not in diff and {line[0] for line in changed_lines(diff)} == {"-", "+"}
+
+
+def test_a_blank_line_of_a_diff_stays_blank():
+    old = 'password="x1x1\x0c\x0cx2x2"\n\nq: 1\n'
+    diff = _diff_text({"original": old, "modified": old.replace("q: 1", "q: 2")}, "f")
+    assert "\n \n-q: 1\n+q: 2\n" in diff
+
+
+def test_an_added_first_line_is_masked_as_any_other():
+    diff = _diff_text({"original": "a\n", "modified": f"--password {FAKE}\na\n"}, "f")
+    assert "\n+--password [redacted]\n" in diff
+
+
+def test_a_diff_whose_lines_no_longer_match_is_left_out(monkeypatch):
+    monkeypatch.setattr(report, "redact", lambda text: text.replace("\n", "", 1))
+    with pytest.raises(ValueError):
+        _diff_text({"original": "a\nb\n", "modified": "a\nc\n"}, "f")
+
+
+# Every kind of value the masking knows, "@" standing for the value
+FORMS = [
+    "https://u:@@h.example/x", "git clone https://@@h.example/r", "Authorization: Bearer @",
+    "authorization: token @", "Cookie: sid=@; a=1", "machine h.example.com login u password @",
+    "machine h.example.com\nlogin u\npassword @", "login u\npassword @",
+    "echo @ |\n docker login -u u \\\n  -q \\\n  --password-stdin", "docker login --password-stdin <<< @",
+    "docker login -u u -p @", "redis-cli -a @ ping", "REDISCLI_AUTH=@ redis-cli", "openssl x -passin pass:@",
+    "t eyJ@.@.@", "ghp_@", "API_KEY=@", "password: @", '{"client_secret": "@"}', "PASS=@", "pass: @",
+    "sshpass -p @ ssh h", "--password @", "curl -u me:@ h", "mysql -p@ db", "password: |\n  @\n  more",
+    "-----BEGIN PRIVATE KEY-----\n@@\n-----END PRIVATE KEY-----", "token=abc @",
+    'echo "-----BEGIN PRIVATE KEY-----"\necho @@ >> key', "x basic @", "Set-Cookie: sid=@; Path=/",
+    "machine h.example.com password @", "machine host password @", "echo @ | docker login -u u --password-stdin",
+    "redis-cli --pass @", 'openssl x -passin "pass:@"', "openssl x -passout 'pass:@'", "sk-@", '"pass": "@"',
+    's = "{\\"token\\": \\"@\\"}"',
+]
+
+
+def generated():
+    """Each form added, removed, near a change, under a key that changes, beside a second
+    value, and with other line breaks."""
+    for form in FORMS:
+        whole = form.replace("@", FAKE)
+        block = "".join(f"  {line}\n" for line in whole.split("\n"))
+        for text in (whole, *(f"c{s}{whole}{s}c" for s in "\x0c\r\u2028"), whole.replace("\n", "\x0c"),
+                     form.replace("@", f'"{FAKE}\x0c{FAKE}"', 1).replace("@", FAKE), whole.replace("\n", "\r\n")):
+            yield "a: 1\n", f"a: 1\n{text}\n"
+            yield f"a: 1\n{text}\n", "a: 1\n"
+            for gap in ("", "c\nc\n"):
+                yield f"{text}\n{gap}before\n", f"{text}\n{gap}after\n"
+                yield f"before\n{gap}{text}\n", f"after\n{gap}{text}\n"
+        for plain, key in (("other:", "password: |"), ("notes: |", "secret: |")):
+            yield f"{plain}\n{block}z: 1\n", f"{key}\n{block}z: 2\n"
+            yield f"{key}\n{block}z: 1\n", f"{plain}\n{block}z: 2\n"
+        yield f"  {whole}\nq\n", f"q\npassword: |\n  {whole}\n"
+        yield "a\n" + whole, "b\n" + whole
+        for line in (f"  {whole} {FAKE}\n", f"  {FAKE} {whole}\n"):
+            yield line, "password: |\n" + line
+            yield "secret: |\n" + line, line
+
+
+def masked_as_one_text(original: str, modified: str) -> str:
+    original, modified = mask_private_keys(original, modified)
+    return redact("".join(difflib.unified_diff(original.splitlines(keepends=True), modified.splitlines(keepends=True),
+                                               fromfile="a/f", tofile="b/f")))
+
+
+def test_a_diff_shows_nothing_that_masking_it_as_one_text_hides():
+    for original, modified in generated():
+        diff = _diff_text({"original": original, "modified": modified}, "f")
+        allowed = [line.lstrip(" +-\t").rstrip() for line in masked_as_one_text(original, modified).splitlines()]
+        for line in diff.splitlines()[2:]:
+            if "Zx9" not in line:
+                continue
+            # what is shown of the line is in the other form too, mask for mask or in the clear
+            parts = re.split(r"\[redacted[^\]]*\]", line.lstrip(" +-\t").rstrip())
+            assert any(re.fullmatch(".*?".join(map(re.escape, parts)), other) for other in allowed), (
+                original, modified, line)
+        assert changed_lines(diff), (original, modified)
