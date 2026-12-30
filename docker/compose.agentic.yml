@@ -728,7 +728,7 @@ services:
     build:
       context: ./mcp
       dockerfile: fetch/Dockerfile
-    image: kovati/mcp-fetch:2026.10.28-auth2-egress4-locked-limits2
+    image: kovati/mcp-fetch:2026.10.28-auth2-egress4-locked-limits3
     container_name: mcp-fetch
     restart: unless-stopped
     depends_on: &mcp-gateway

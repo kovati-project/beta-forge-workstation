@@ -1,0 +1,1 @@
+- `mcp-fetch`: when a site cannot be reached, its name does not exist, or it is not a public address, the message now says so. Before, it said that the site does not allow automated fetching, or named a "connection issue". A refused private address no longer comes with the advice to switch that rule off.

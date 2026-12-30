@@ -20,6 +20,10 @@ memory or keep every other call waiting. This module replaces parts of
 * ``Protego``, the robots.txt parser: a file of more than a few lines is judged in
   such a process too (``--robots``), because rules times user agents can be a lot.
 
+Two messages of the package are corrected as well: an answer of the egress proxy
+(mcp-egress) is not passed off as one of the site, and a refused private address no
+longer comes with the advice to switch that rule off.
+
 A page that goes over a limit is a tool error that says so. The server stays up.
 Pinned to the package version in requirements.in: install() stops the start when
 one of these functions is gone, tests/test_fetch_limits.py runs the real package.
@@ -53,6 +57,8 @@ MAX_TEXT = 2 * MAX_BODY           # Markdown can be longer than its HTML, but no
 
 TOO_BIG, TOO_DEEP, TOO_LONG_TEXT = 3, 4, 5      # exit codes of the processes
 SIMPLIFIED_TO_NOTHING = "<error>Page failed to be simplified from HTML</error>"      # the package's words
+UNREACHABLE = "the site cannot be reached, or its answer is not valid HTTP"
+NOT_PUBLIC = "its name does not exist, or it is not a public internet address, and this server only fetches those"
 RAW_HINT = "Fetch it with raw=true to get the HTML itself."
 
 # Text codecs that Python knows but no page is written in. punycode takes minutes for
@@ -168,6 +174,21 @@ def _is_about_tls(exc):
     return exc is not None
 
 
+async def _egress_refusal(response):
+    """What is wrong when a 403 or 502 comes from the egress proxy itself, which it says in
+    its text (message() and badGateway() in browser/egress-proxy.mjs). None for the site's own."""
+    start = bytearray()
+    async for data in response.stream:
+        start += data
+        if len(start) > 100:
+            break
+    if response.status_code == 502 and b" egress proxy: upstream unreachable" in start[:100]:
+        return UNREACHABLE
+    if response.status_code == 403 and start.startswith(b"Blocked by the ") and b" egress policy" in start[:100]:
+        return NOT_PUBLIC
+    return None
+
+
 def limited_transport(httpx, inner, proxy_url=None):
     """An httpx transport around `inner` that hands on answers read by _read()."""
 
@@ -177,10 +198,16 @@ def limited_transport(httpx, inner, proxy_url=None):
             try:
                 response = await inner.handle_async_request(request)
                 try:
+                    if proxy_url and request.url.scheme == "http" and response.status_code in (403, 502):
+                        refusal = await _egress_refusal(response)
+                        if refusal:
+                            raise Refused(refusal)
                     unused = response.has_redirect_location or response.status_code >= 400
                     body = b"" if unused else await _read(response, call.max_body if call else MAX_BODY)
                 finally:
                     await response.aclose()
+            except httpx.ProxyError as exc:                 # the proxy opens no tunnel to an https site
+                raise Refused({"502": UNREACHABLE, "403": NOT_PUBLIC}.get(str(exc)[:3], f"the egress proxy answered {exc}")) from None
             except httpx.ConnectTimeout:
                 raise Refused("no connection in time") from None
             except httpx.TimeoutException:
@@ -280,7 +307,8 @@ def install(server):
     httpx, tool_error, protego = server.httpx, server.ToolError, server.Protego
     original_client, original_check = server.make_client, server.check_may_autonomously_fetch_url
     original_fetch, original_extract = server.fetch_url, server.extract_content_from_html
-    if not all(map(callable, (original_client, original_check, original_fetch, original_extract, protego.parse))):
+    original_refuse = server._refuse_private_destination
+    if not all(map(callable, (original_refuse, original_client, original_check, original_fetch, original_extract, protego.parse))):
         raise RuntimeError("mcp-server-fetch has changed; fetch_limits.py does not fit it")
     large_bodies = asyncio.Semaphore(LARGE_BODIES)
     places, robots_places = asyncio.Semaphore(SIMPLIFY_PROCESSES), asyncio.Semaphore(ROBOTS_PROCESSES)
@@ -338,6 +366,13 @@ def install(server):
             call.release()
         return content, prefix
 
+    async def refuse_private_destination(request):
+        try:
+            await original_refuse(request)
+        except tool_error as exc:
+            raise tool_error(str(exc).split(" Start the server with ")[0] + " This server only fetches public ones.") from None
+
+    server._refuse_private_destination = refuse_private_destination
     server.make_client, server.Protego = make_client, Judged
     server.check_may_autonomously_fetch_url = check
     server.fetch_url = fetch_url
