@@ -146,6 +146,7 @@ async def test_operator_stop(harness):
 
 async def test_external_supervisor_flags_the_run_and_applies_decisions(harness):
     ov, oh, _, _ = harness(None, scripts=[[WORK, ASK]])
+    oh.echo = False  # this is about the API, not about how a message comes back as an event
     tid = ov.submit("Create hello.py that prints hello, with a test.")
 
     d = await ov.digest(tid, wait=5)

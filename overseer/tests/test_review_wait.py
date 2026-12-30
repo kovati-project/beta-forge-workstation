@@ -622,10 +622,18 @@ async def test_a_decision_that_is_never_taken_is_not_bought_for_ever(setup):
     ov, oh, model, clock = setup(WORK, ASK)
     model.default = decision("steer", "Add a test.")
     oh.message_errors = 10**9
+    tried, send = [], oh.send_message
+
+    async def timed(cid, text):
+        tried.append(clock())
+        await send(cid, text)
+
+    oh.send_message = timed
     tid = ov.submit(TASK)
     [t] = await finish(ov, tid)
-    assert t["status"] == "failed" and "restarting" in t["outcome"] and len(model.reviews) == 5
-    gaps = [b - a for a, b in zip(model.times, model.times[1:])]
+    assert t["status"] == "failed" and "restarting" in t["outcome"] and len(model.reviews) == 1
+    assert actions(ov, tid).count("apply_failed") == 5  # sent five times, reviewed once
+    gaps = [b - a for a, b in zip(tried, tried[1:])]
     assert gaps == sorted(gaps) and gaps[-1] >= 240  # backed off as before
 
 
@@ -904,10 +912,11 @@ async def test_an_escalation_that_fails_during_a_pause_is_tried_again(setup):
 
     oh.stop, oh.create_conversation = stopping, once
     oh.next_scripts = [[[state(1, "running")], FINISH]]
-    model.answers, model.error = [decision("escalate", "Fix it."), decision("escalate", "Fix it.")], None
+    model.answers, model.error = [decision("escalate", "Fix it.")], None  # asked for once
     model.default = decision("done")
     [t] = await finish(ov, tid)
     assert t["status"] == "done" and t["conversations"] == ["c1", "c2"] and t["paused_since"] is None
+    assert actions(ov, tid).count("escalate") == 1
 
 
 @pytest.mark.asyncio

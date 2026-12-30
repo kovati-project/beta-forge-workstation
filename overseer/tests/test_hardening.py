@@ -453,16 +453,15 @@ async def test_settings_without_a_base_url_do_not_keep_the_bedrock_one(harness):
 
 # ── a decision that could not be carried out ────────────────────────────────
 
-async def test_a_steer_that_was_not_delivered_is_reviewed_again(harness):
-    ov, oh, sup, _ = harness([decision("steer", "Add a test."), decision("steer", "Add a test."), decision("done")],
-                             scripts=[[WORK, ASK, [], [state(6, "running")], [state(7, "awaiting_user_input")]]])
+async def test_a_steer_that_was_not_delivered_is_sent_again_without_a_new_review(harness):
+    ov, oh, sup, _ = harness([decision("steer", "Add a test."), decision("done")],
+                             scripts=[[WORK, ASK, [], [], [], [state(6, "running")], [state(7, "awaiting_user_input")]]])
     oh.message_errors = 1
     _, t = await run_task(ov)
-    assert t["status"] == "done"
+    assert t["status"] == "done" and t["steers"] == 1
     assert [m for _, m in oh.messages] == ["Add a test."]
-    assert sup.reviews[1].log == sup.reviews[0].log != "(no new activity)"
-    assert "apply_failed" in [d["action"] for d in ov.store.decisions(t["id"])]
-    assert t["reviews"] == 3
+    assert [d["action"] for d in ov.store.decisions(t["id"])] == ["steer", "apply_failed", "retry", "done", "end"]
+    assert len(sup.reviews) == t["reviews"] == 2
 
 
 async def test_an_external_decision_that_failed_can_be_repeated(harness):

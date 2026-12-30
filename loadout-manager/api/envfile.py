@@ -9,7 +9,6 @@ host scripts rather than compose (shell_value).
 
 import contextlib
 import errno
-import glob
 import logging
 import os
 import re
@@ -529,9 +528,15 @@ PENDING_DIR = "env-pending"
 
 
 def _copies(path: Path) -> Iterator[Path]:
-    """The ``path.bak-write-*`` files, those beside ``path`` first."""
+    """The ``path.bak-write-*`` files, those beside ``path`` first. OSError when a
+    directory that is there cannot be listed: Path.glob would say it is empty."""
     for directory in (path.parent, path.parent / PENDING_DIR):
-        yield from sorted(directory.glob(glob.escape(path.name) + ".bak-write-*"))
+        try:
+            names = os.listdir(directory)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        yield from sorted(directory / name for name in names
+                          if name.startswith(f"{path.name}.bak-write-"))
 
 
 def _same_content(copy: Path, path: Path) -> bool:
@@ -852,10 +857,15 @@ def _clear_finished_copies(path: Path) -> None:
     """Remove the copies that equal ``path``, left by a write stopped after it had
     finished: once ``path`` changes they would read as unfinished, and restoring
     one would undo the change. EnvLeftoverError when one cannot be removed (a
-    host script's, in the read-only /compose). Only for after refuse_pending, so
+    host script's, in the read-only /compose), EnvUncheckedError when they cannot
+    be looked for. Only for after refuse_pending, so
     that no copy differs."""
     kept = []
-    for copy in list(_copies(path)):
+    try:
+        copies = list(_copies(path))
+    except OSError as e:
+        raise EnvUncheckedError() from e
+    for copy in copies:
         if not (copy.is_file() and _same_content(copy, path)):
             continue
         try:

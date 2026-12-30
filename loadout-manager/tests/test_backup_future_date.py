@@ -84,3 +84,12 @@ def test_a_future_dated_failure_does_not_count_either(api):
     _run(api, "20261002-020000", -2, now=now, failed=["qdrant"])
     h = api.backup.health(now=now)
     assert (h["failed"], h["last_run_status"], h["future_dated_runs"]) == (False, "success", 1)
+
+
+def test_a_future_dated_run_without_a_manifest_counts_as_future_dated(api):
+    """Not taken for a run in progress: it is in the future, and counted as such."""
+    now = int(time.time())
+    _run(api, "20261001-020000", 1, now=now)
+    _run(api, "20261002-020000", -2, now=now, manifest=False)
+    h = api.backup.health(now=now)
+    assert (h["last_run_status"], h["future_dated_runs"]) == ("success", 1)

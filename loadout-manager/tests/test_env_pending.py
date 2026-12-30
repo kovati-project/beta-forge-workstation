@@ -169,6 +169,47 @@ def test_an_unreadable_copy_is_pending_for_both(envfile, tmp_path):
     assert [c.name for c in envfile.pending_copies(tmp_path / ".env")] == [f"docker/{COPY}"]
 
 
+@pytest.mark.parametrize("folder", ["", "env-pending"])
+def test_a_folder_that_cannot_be_listed_is_not_taken_for_empty(envfile, tmp_path, monkeypatch, folder):
+    """Then it is not known whether a write is unfinished: nothing is written or started."""
+    _case(CUT, write_abc123=WHOLE)(tmp_path)
+    (tmp_path / "env-pending").mkdir(exist_ok=True)
+    if folder:
+        (tmp_path / COPY).unlink()
+    listdir = os.listdir
+
+    def cannot_list(path):
+        if Path(path) == tmp_path / folder:
+            raise OSError(5, "Input/output error")
+        return listdir(path)
+    monkeypatch.setattr(os, "listdir", cannot_list)
+    with pytest.raises(envfile.EnvUncheckedError, match="docker/.env cannot be read"):
+        envfile.refuse_pending(tmp_path / ".env")
+    with pytest.raises(envfile.EnvUncheckedError):
+        envfile.set_env_values(tmp_path / ".env", {"GHCR_USER": "someone"})
+    assert (tmp_path / ".env").read_text() == CUT
+
+
+def test_a_folder_with_no_permission_to_list_it_is_not_taken_for_empty(envfile, tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root lists any folder")
+    _case(CUT, write_abc123=WHOLE)(tmp_path)
+    tmp_path.chmod(0o100)       # the file in it can still be opened
+    try:
+        assert (tmp_path / ".env").read_text() == CUT
+        with pytest.raises(envfile.EnvUncheckedError):
+            envfile.refuse_pending(tmp_path / ".env")
+    finally:
+        tmp_path.chmod(0o700)
+
+
+def test_no_folder_for_the_copies_is_no_unfinished_write(envfile, tmp_path):
+    (tmp_path / ".env").write_text(WHOLE)
+    assert not (tmp_path / "env-pending").exists()
+    envfile.refuse_pending(tmp_path / ".env")
+    envfile.refuse_pending(tmp_path / "missing" / ".env")
+
+
 def test_what_is_said_about_the_copies(envfile, tmp_path):
     _oldest_is_last_by_name(tmp_path)
     copies = envfile.pending_copies(tmp_path / ".env")
@@ -646,6 +687,32 @@ def test_a_write_that_fails_during_rotate_all_stops_there_and_says_so(host, monk
     body = r.json()
     assert len(body["rotated"]) == 1
     assert body["failed"] and all("did not finish" in f["detail"] for f in body["failed"])
+
+
+@pytest.mark.parametrize("looked", [0, 1])      # refuse_pending, then _clear_finished_copies
+def test_rotate_all_that_can_no_longer_look_for_copies_says_what_was_rotated(
+        host, envfile, monkeypatch, looked):
+    host.env_file.write_text(WHOLE)
+    from api import rotation_times
+    record, copies, left = rotation_times.record_rotated, envfile._copies, [looked]
+
+    def cannot_look(path):
+        if left[0]:
+            left[0] -= 1
+            return copies(path)
+        raise OSError(24, "Too many open files", str(path.parent))
+
+    def then_fail(key):
+        monkeypatch.setattr(envfile, "_copies", cannot_look)
+        return record(key)
+
+    monkeypatch.setattr(rotation_times, "record_rotated", then_fail)
+    r = host.client.post("/api/secrets/rotate-all")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert len(body["rotated"]) == 1 and body["status"] == "partial"
+    assert body["failed"] and {f["detail"] for f in body["failed"]} == {envfile.ENV_UNCHECKED}
+    assert "Too many" not in r.text and str(host.env_file.parent) not in r.text
 
 
 def test_a_settings_change_is_refused_and_not_saved(pending):

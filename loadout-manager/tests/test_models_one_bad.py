@@ -547,3 +547,163 @@ def test_a_failed_download_whose_folder_cannot_be_removed_says_so(m, monkeypatch
     assert m.client.get("/api/models/vllm/local").json()["incomplete"] == ["qwen3"]
     assert "could not be removed" in caplog.text
 
+
+
+# ── found unnoticed by mutation-pass-5 ───────────────────────────────────────
+
+def test_a_download_while_docker_env_cannot_be_read_is_a_503(m):
+    """The token may be in docker/.env: not started without it."""
+    from api.envfile import ENV_UNREADABLE
+    m.models.ENV_FILE.write_bytes(b"HUGGINGFACE_TOKEN=caf\xe9\n")
+    r = m.client.post("/api/models/vllm/download",
+                      json={"repo_id": "Qwen/Qwen3-8B", "local_name": "q"})
+    assert r.status_code == 503, r.text
+    assert r.json() == {"detail": {"message": ENV_UNREADABLE}}
+    assert m.started == [] and not (m.vllm / "q").exists()
+
+
+def test_a_folder_gone_while_it_is_listed_is_not_named_unreadable(m, monkeypatch):
+    _model(m.models_root / "run1")
+    gone = m.models_root / "extra" / "gone"
+    gone.mkdir(parents=True)
+    real = Path.iterdir
+
+    def iterdir(self):
+        if self == gone:
+            raise FileNotFoundError(2, "No such file or directory")
+        return real(self)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    r = m.client.get("/api/models/local")
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()["models"]] == ["run1"]
+    assert r.json()["skipped"] == []
+
+
+def test_a_root_that_cannot_be_looked_at_is_named_and_the_rest_listed(m, monkeypatch):
+    """A folder above the checkpoints root that cannot be searched."""
+    _model(m.models_root / "run1")
+    checkpoints = m.models.CHECKPOINTS_ROOT
+    real = Path.is_dir
+
+    def is_dir(self):
+        if self == checkpoints:
+            raise PermissionError(13, "Permission denied")
+        return real(self)
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    r = m.client.get("/api/models/local")
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()["models"]] == ["run1"]
+    assert r.json()["skipped"] == [{"name": "checkpoints", "reason": m.models.SKIP_UNREADABLE}]
+
+
+def test_models_vllm_that_can_be_listed_but_not_searched_is_a_503_on_every_route(m, monkeypatch):
+    """Read permission without search (chmod a-x): its names can be listed, the
+    entries cannot be reached. Every route says so, as for one that cannot be listed."""
+    _model(m.vllm / "qwen")
+    vllm = m.vllm
+
+    def denied(real):
+        def call(path, *args, **kwargs):
+            if Path(os.fspath(path)).parent == vllm:
+                raise PermissionError(13, "Permission denied")
+            return real(path, *args, **kwargs)
+        return call
+    monkeypatch.setattr(os, "lstat", denied(os.lstat))
+    monkeypatch.setattr(os, "stat", denied(os.stat))
+    _assert_unreadable_answers(m)
+
+
+def test_a_delete_makes_the_docker_client_when_there_is_none_yet(m, monkeypatch):
+    """Whether a container serves the download is asked of Docker on demand."""
+    from api import runtime, services
+    half = m.vllm / "half"
+    half.mkdir()
+    (half / m.models.DOWNLOADING_MARKER).write_text("Qwen/Qwen3-8B\n")
+    monkeypatch.setattr(services, "docker_client", None)
+    no_containers = types.SimpleNamespace(containers=types.SimpleNamespace(list=lambda: []))
+    monkeypatch.setattr(runtime, "shared_client", lambda: no_containers)
+
+    r = m.client.delete("/api/models/vllm/incomplete/half")
+
+    assert r.status_code == 200, r.text
+    assert not half.exists()
+
+
+def test_register_of_a_link_loop_says_so(m, symlinks):
+    m.models_root.mkdir(parents=True, exist_ok=True)
+    loop = m.models_root / "loop"
+    loop.symlink_to("loop", target_is_directory=True)
+
+    r = m.client.post("/api/models/local/register", json={"path": str(loop), "name": "loop"})
+
+    assert r.status_code == 400, r.text
+    assert r.json() == {"detail": {"message": f"The path {m.models.SKIP_LOOP}"}}
+
+
+def test_a_link_through_a_file_is_a_broken_link(m, symlinks):
+    """Not "cannot be read; check its permissions": nothing is there to read."""
+    _model(m.vllm / "qwen")
+    (m.tmp / "a-file").write_text("x")
+    (m.vllm / "through").symlink_to(m.tmp / "a-file" / "model", target_is_directory=True)
+
+    r = m.client.get("/api/models/vllm/local")
+
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()["models"]] == ["qwen"]
+    assert r.json()["skipped"] == [{"name": "through", "reason": m.models.SKIP_BROKEN}]
+
+
+def test_a_file_beside_the_models_is_neither_listed_nor_skipped(m):
+    _model(m.vllm / "qwen")
+    (m.vllm / "README.txt").write_text("notes")
+
+    r = m.client.get("/api/models/vllm/local")
+
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()["models"]] == ["qwen"]
+    assert r.json()["skipped"] == []
+
+
+def test_an_entry_that_fails_while_it_is_sized_is_skipped_and_the_rest_listed(m, monkeypatch):
+    _model(m.vllm / "qwen")
+    _model(m.vllm / "odd")
+    real = m.models._dir_size_gb
+
+    def size(d):
+        if d.name == "odd":
+            raise PermissionError(13, "Permission denied")
+        return real(d)
+    monkeypatch.setattr(m.models, "_dir_size_gb", size)
+
+    r = m.client.get("/api/models/vllm/local")
+
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()["models"]] == ["qwen"]
+    assert r.json()["skipped"] == [{"name": "odd", "reason": m.models.SKIP_UNREADABLE}]
+
+
+def test_the_clean_up_does_not_reach_through_a_link_to_a_folder_outside(m, symlinks):
+    """A sub-folder of the download swapped for a link: what is behind it stays."""
+    d = m.vllm / "new"
+    d.mkdir()
+    (d / m.models.DOWNLOADING_MARKER).write_text("Qwen/Qwen3-8B\n")
+    outside = m.tmp / "outside"
+    outside.mkdir()
+    (outside / "__init__.py").write_text("")
+    (d / "sub").symlink_to(outside, target_is_directory=True)
+
+    m.models._remove_new_folder(d, "Qwen/Qwen3-8B", [d / "sub", d / "sub" / "__init__.py"])
+
+    assert (outside / "__init__.py").exists()
+    assert (d / "sub").is_symlink()
+
+
+def test_a_failed_download_leaves_a_folder_swapped_for_a_link_alone(m, symlinks):
+    target = m.tmp / "elsewhere"
+    target.mkdir()
+    (target / m.models.DOWNLOADING_MARKER).write_text("Qwen/Qwen3-8B\n")
+    dest = m.vllm / "new"
+    dest.symlink_to(target, target_is_directory=True)
+
+    assert m.models._leave_failed(dest, "Qwen/Qwen3-8B", created=True) is None
+    assert dest.is_symlink() and (target / m.models.DOWNLOADING_MARKER).exists()

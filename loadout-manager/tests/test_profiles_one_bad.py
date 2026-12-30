@@ -196,6 +196,18 @@ def test_a_loadout_left_out_cannot_be_activated(lm, edit_profiles):
     assert lm.activate("inference-4gpu").status_code == 200      # the rest still switch
 
 
+def test_the_assistant_says_why_a_loadout_left_out_cannot_be_activated(lm, edit_profiles):
+    import asyncio
+    from api import assistant as assistant_api
+    edit_profiles(_without("training-unsloth", "services"))
+
+    with pytest.raises(assistant_api.ToolRefused) as refused:
+        asyncio.run(lm.main._AssistantOps().propose_activate("training-unsloth"))
+
+    assert "cannot be activated" in str(refused.value)
+    assert "'services' is missing" in str(refused.value)
+
+
 def test_a_new_loadout_cannot_take_the_name_of_one_left_out(lm, edit_profiles):
     edit_profiles(_put("broken", 5))
 
@@ -299,6 +311,31 @@ def test_start_up_still_adopts_when_nothing_is_left_over(lm, edit_profiles):
 
     assert lm.state["active_profile"] == "inference-4gpu"
 
+
+
+def test_start_up_adopts_past_a_service_left_over_that_uses_no_gpu(lm, edit_profiles):
+    """Only a GPU service left over can say that an unusable entry is what runs."""
+    _running(lm, "vllm-4gpu", "vllm-embed", "whisper", "label-studio")
+    edit_profiles(_put("broken", 5))
+
+    lm.main.reconcile_state()
+
+    assert lm.state["active_profile"] == "inference-4gpu"
+
+
+def test_start_up_does_not_adopt_when_the_compose_files_cannot_be_read(lm, edit_profiles,
+                                                                       monkeypatch):
+    from api import custom_loadouts
+    _running(lm, "vllm-4gpu", "vllm-embed", "whisper")
+    edit_profiles(_put("broken", 5))
+    lm.main.load_profiles()             # read while the compose files still can be
+
+    def cannot(*args, **kwargs):
+        raise OSError(5, "Input/output error")
+    monkeypatch.setattr(custom_loadouts, "compose_catalog", cannot)
+    lm.main.reconcile_state()
+
+    assert lm.state["active_profile"] is None
 
 # ── the whole file ───────────────────────────────────────────────────────────
 

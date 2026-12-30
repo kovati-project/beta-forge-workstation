@@ -92,6 +92,15 @@ def test_rewording_keeps_the_time(lm, main_module, monkeypatch):
     assert "resolved since" in text and after == at
 
 
+def test_it_is_not_reworded_while_the_write_cannot_be_looked_for(lm, main_module, monkeypatch):
+    """docker/.env's folder cannot be read: whether the write is over is not known."""
+    main_module._set_last_error(f"Not restarted, {main_module._ROLLBACK_PENDING}; see the log")
+    said = main_module.state["last_error"]
+    monkeypatch.setattr(main_module.switch_steps, "_env_write_pending_state", lambda: None)
+    monkeypatch.setattr(main_module.switch_steps, "_env_write_unchecked", lambda: True)
+    assert _said(lm)[0] == said
+
+
 def test_it_is_not_persisted(lm, main_module):
     main_module._set_last_error("Stop failed: earlier")
     main_module.save_state()
