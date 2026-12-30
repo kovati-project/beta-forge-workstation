@@ -18,7 +18,7 @@ from anthropic import BetaFallbackState
 
 from .config import Config
 from .digest import (IDLE_STATES, Flags, Signals, is_pause, is_sent_message, is_state, one_line, redact,
-                     render, scan, visible)
+                     redact_repr, render, scan, visible)
 from .openhands import UnusableAnswer
 from .report import UNREAD, Changes, compose, file_line, file_list, read_changes, short_report
 from .store import Store
@@ -364,7 +364,7 @@ class Overseer:
                 return
             except Exception as e:  # noqa: BLE001
                 log.error("OpenHands still has the cloud model saved; next attempt in %ss: %s",
-                          delay, redact(repr(e)))
+                          delay, redact_repr(e))
             await self.sleep(delay)
             delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
 
@@ -564,13 +564,13 @@ class Overseer:
                 left = sorted(left)
                 if left:
                     log.error("conversation of an ended task still running (%s); next attempt in %ss: %s",
-                              ", ".join(left), delay, redact(repr(e)))
+                              ", ".join(left), delay, redact_repr(e))
                 elif isinstance(e, sqlite3.Error):
                     log.warning("the database cannot be read; looking for leftover conversations again "
-                                "in %ss: %s", delay, redact(repr(e)))
+                                "in %ss: %s", delay, redact_repr(e))
                 else:
                     log.warning("a start request got no answer; looking for its conversation again in %ss: %s",
-                                delay, redact(repr(e)))
+                                delay, redact_repr(e))
             await self.sleep(delay)
             delay = min(delay * 2, OPENHANDS_BACKOFF_MAX)
 
@@ -1012,11 +1012,11 @@ class TaskRun:
                     raise RuntimeError(
                         f"OpenHands unavailable: could not start a conversation after {attempt} "
                         f"attempts over {self.ov.clock() - (deadline - CREATE_DEADLINE):.0f}s "
-                        f"(last error: {redact(repr(e))})") from e
+                        f"(last error: {redact_repr(e)})") from e
                 log.warning("task %s: OpenHands unavailable (attempt %d/%d), retrying in %ss: %s",
-                            self.tid, attempt, CREATE_ATTEMPTS, delay, redact(repr(e)))
+                            self.tid, attempt, CREATE_ATTEMPTS, delay, redact_repr(e))
                 await self.ov.db(self.store.add_decision, self.tid, None, "error", "start_retry",
-                                 reason=redact(f"attempt {attempt}: {e!r}")[:500])
+                                 reason=f"attempt {attempt}: {redact_repr(e)}"[:500])
                 await self._sleep_unless_stopped(delay)
                 delay = min(delay * 2, CREATE_BACKOFF_MAX)
         raise AssertionError("unreachable")
@@ -1144,7 +1144,7 @@ class TaskRun:
                     raise
                 delay = min(cfg.poll_seconds * 2 ** self.oh_errors, OPENHANDS_BACKOFF_MAX)
                 log.warning("task %s: OpenHands error %d/%d, next poll in %ss: %s",
-                            self.tid, self.oh_errors, MAX_OPENHANDS_ERRORS, delay, redact(repr(e)))
+                            self.tid, self.oh_errors, MAX_OPENHANDS_ERRORS, delay, redact_repr(e))
                 continue
             self.oh_errors, delay = 0, cfg.poll_seconds
             if not ov.db_waiting:
@@ -1411,7 +1411,7 @@ class TaskRun:
         dv.tries = self.undelivered
         await self._save(dv)
         log.warning("task %s: OpenHands did not take `%s`, try %d/%d: %s", self.tid, dv.decision["action"],
-                    self.undelivered, MAX_OPENHANDS_ERRORS, redact(repr(e)))
+                    self.undelivered, MAX_OPENHANDS_ERRORS, redact_repr(e))
         return False
 
     async def _refused(self, dv: Delivery, e: httpx.HTTPError) -> bool:
@@ -1594,7 +1594,7 @@ class TaskRun:
         try:
             await self.oh.pause(self.live)
         except httpx.HTTPError as e:  # it counts as asked: not seen to pause, it is stopped
-            log.warning("task %s: could not pause its agent: %s", self.tid, redact(repr(e)))
+            log.warning("task %s: could not pause its agent: %s", self.tid, redact_repr(e))
 
     def _pause_overdue(self, now: float) -> bool:
         return self.pause_polls >= 2 and now - self.pause_asked >= PAUSE_CONFIRM_SECONDS
@@ -1777,7 +1777,7 @@ class TaskRun:
             ended = await self._apply(dv, d, idle)
         except httpx.HTTPError as e:
             await self.ov.db(self.store.add_decision, self.tid, t["conversation"], "error", "apply_failed",
-                             reason=redact(f"{d.action}: {e!r}")[:500])
+                             reason=f"{d.action}: {redact_repr(e)}"[:500])
             if dv.count_review:  # it still cost a review
                 dv.count_review = False
                 await self.ov.db(self.store.update, self.tid, reviews=t["reviews"] + 1)
@@ -1946,7 +1946,7 @@ class TaskRun:
         try:
             changes = await self.oh.git_changes(cid)
         except httpx.HTTPError as e:
-            log.warning("task %s: the changed files could not be read: %s", self.tid, redact(repr(e)))
+            log.warning("task %s: the changed files could not be read: %s", self.tid, redact_repr(e))
             return None
         if changes is None:
             return None

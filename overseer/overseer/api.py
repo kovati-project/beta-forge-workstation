@@ -13,7 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .digest import redact
+from .digest import redact, redact_repr
 from .runner import Overseer, StaleDecision, TaskPaused
 
 HEALTH_TIMEOUT = 3.0  # seconds for the OpenHands check; the Docker healthcheck gives /health 5
@@ -78,7 +78,7 @@ def create_app(build_overseer) -> FastAPI:
 
     @app.exception_handler(httpx.HTTPError)
     async def openhands_error(request: Request, exc: httpx.HTTPError):
-        return JSONResponse({"detail": f"OpenHands request failed: {redact(repr(exc))}"}, status_code=502)
+        return JSONResponse({"detail": f"OpenHands request failed: {redact_repr(exc)}"}, status_code=502)
 
     @app.exception_handler(sqlite3.OperationalError)
     async def database_error(request: Request, exc: sqlite3.OperationalError):
@@ -123,8 +123,11 @@ def create_app(build_overseer) -> FastAPI:
 
     @app.get("/tasks")
     async def list_tasks(limit: int = 50, ov: Overseer = Depends(overseer)):
-        rows = _redacted(ov.store.tasks(min(max(limit, 1), 200)))
-        return [{**t, "task": t["task"][:120]} for t in rows]  # cut only once redacted
+        def rows():  # whole tasks are read and masked: off the event loop
+            tasks = _redacted(ov.store.tasks(min(max(limit, 1), 200)))
+            return [{**t, "task": t["task"][:120]} for t in tasks]  # cut only once redacted
+
+        return await asyncio.to_thread(rows)
 
     @app.get("/tasks/{tid}")
     async def show(tid: str, ov: Overseer = Depends(overseer)):

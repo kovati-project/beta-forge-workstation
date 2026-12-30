@@ -1,0 +1,1 @@
+- The overseer's test of a message during a pause no longer fails on a busy machine.

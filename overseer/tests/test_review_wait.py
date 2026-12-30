@@ -469,6 +469,13 @@ async def test_the_operator_can_call_a_paused_task_done(setup):
 
 def test_say_answers_409_during_a_pause(harness):
     ov, oh, _, clock = harness(None)
+
+    async def never(_seconds):
+        await asyncio.Event().wait()
+
+    # The app's start-up takes the task up again, in a thread of its own. Its run stays in its
+    # first wait: the fake clock would let it poll on to the end of the pause before the request.
+    ov.sleep = never
     tid = ov.store.create_task(TASK, None, None)
     ov.store.update(tid, status="running", conversation="c1", conversations=["c1"], started=clock(),
                     paused_since=clock())
@@ -477,6 +484,7 @@ def test_say_answers_409_during_a_pause(harness):
         r = client.post(f"/tasks/{tid}/message", json={"text": "hello"},
                         headers={"Authorization": "Bearer " + "t" * 32})
     assert r.status_code == 409 and "paused" in r.json()["detail"] and oh.messages == []
+    assert row(ov, tid)["status"] == "running" and row(ov, tid)["paused_since"] == clock()
 
 
 # ── a restart during a pause ────────────────────────────────────────────────
