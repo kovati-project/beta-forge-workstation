@@ -1,0 +1,1 @@
+- An unfinished write of `docker/.env` is treated like an unreadable file everywhere.

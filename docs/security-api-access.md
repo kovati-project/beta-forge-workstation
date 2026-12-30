@@ -375,15 +375,15 @@ does not use `/ws` today.
 
 The switches above live in `docker/.env`. If that file is there but cannot be
 read (no permission, an I/O error, bytes that are not UTF-8, something that is
-not a file, or a file that has lost every setting it had), the API cannot tell
-what they say and fails closed:
+not a file, a file that has lost every setting it had, or an unfinished write of
+it), the API cannot tell what they say and fails closed:
 
 | `docker/.env` | A request that needs sign-in |
 |---|---|
 | readable | as the settings in it say |
 | unreadable, sign-in was on when last read | 503 |
 | unreadable, sign-in was off when last read | allowed, as before |
-| unreadable, never read since loadout-manager started | 503 (but an emptied file is then allowed: sign-in off) |
+| unreadable, never read since loadout-manager started | 503 (but an emptied file with no unfinished write is then allowed: sign-in off) |
 | missing | allowed: no settings, the defaults apply (sign-in off) |
 
 * The 503 body is `{"detail": {"message": "Access settings are unavailable:
@@ -407,9 +407,16 @@ what they say and fails closed:
   that also makes the file unreadable, it is not on: check for the 401 below.
 * A missing file does not happen to a running container: compose will not start
   loadout-manager without `docker/.env`, and the mount keeps the file.
-* Not detected: a file that was cut short but still holds some settings, or that
-  is valid UTF-8 with wrong content, is read as it is. So is an empty file that
-  was never read with settings in it (defaults, sign-in off).
+* A write is unfinished by the same rule that makes a settings save answer 409:
+  a `.env.bak-write-*` in `docker/` or `docker/env-pending/` that does not hold
+  what `docker/.env` holds. For the first 10 seconds after that copy was written
+  the write counts as running: the settings as last read are used and nothing is
+  refused. A copy equal to `docker/.env`, and a copy under another name, change
+  nothing.
+* Not detected: a file with no unfinished write beside it that was cut short but
+  still holds some settings, or that is valid UTF-8 with wrong content, is read
+  as it is. So is an empty file that was never read with settings in it
+  (defaults, sign-in off).
 
 **Getting back in.** All on the host, from the repository root. Confirm the
 cause first; the log names the type of error once, when it starts, and never
@@ -428,7 +435,8 @@ bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'
 ```
 
 1. `PermissionError`: `ls -l docker/.env`. It must be a regular file that the
-   container's root user can read. Give it back to the user who runs the stack
+   container's root user can read (who must also be able to list `docker/` and
+   `docker/env-pending/`). Give it back to the user who runs the stack
    and keep it private: `sudo chown "$USER" docker/.env && chmod 600 docker/.env`.
    With Docker user namespaces or a network file system, root in the container
    may not be that owner; fix the mapping or the mount rather than making the
@@ -496,6 +504,9 @@ bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'
    line into it (the file then applies as written: without a sign-in line,
    sign-in is off), or by restarting loadout-manager (the empty file then reads
    as no settings: sign-in off).
+6. `UnfinishedWrite`: run the `env_file_complete` command above. It says where
+   the copy is and how to restore or remove it. Either one applies at the next
+   request, without a restart.
 
 **Restart or not.** A change of owner or mode, and an edit that writes into the
 same file, apply at the next request. loadout-manager mounts the file itself,
@@ -507,11 +518,11 @@ answers 503, and also if it was started while the file was unreadable: the CORS
 origins are built at start.
 
 **Do not restart before the file is fixed**: the settings as last read are lost.
-A file that cannot be read (permission, encoding, I/O error, a directory) then
-gets 503 for everything that needs sign-in. An emptied, comment-only or
-NUL-filled file is not refused: **it reads as sign-in off after a restart, and
-the API is open.** Restore it before restarting, and before anything else
-restarts loadout-manager (a reboot does).
+A file that cannot be read (permission, encoding, I/O error, a directory, an
+unfinished write) then gets 503 for everything that needs sign-in. An emptied,
+comment-only or NUL-filled file with no unfinished write is not refused: **it
+reads as sign-in off after a restart, and the API is open.** Restore it before
+restarting, and before anything else restarts loadout-manager (a reboot does).
 
 **Then check** that the API answers normally:
 `curl -i http://<host>:8800/api/secrets` answers 401 with sign-in on, not 503.

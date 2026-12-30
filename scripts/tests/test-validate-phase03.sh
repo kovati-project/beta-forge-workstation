@@ -87,7 +87,7 @@ for p in \${STUB_CURL_DOWN:-}; do [ "\$p" = "\$port" ] && exit 7; done
 case "\$port" in
   8002) echo "{\"object\":\"list\",\"data\":[{\"id\":\"\${STUB_MODEL_8002:-qwen3.8-27b}\",\"object\":\"model\"}]}" ;;
   8003) echo "{\"object\":\"list\",\"data\":[{\"id\":\"\${STUB_MODEL_8003:-nomic-embed-text}\",\"object\":\"model\"}]}" ;;
-  8000) echo '{"object":"list","data":[{"id":"current-model","object":"model"}]}' ;;
+  8000) echo "\${STUB_BODY_8000-{\"object\":\"list\",\"data\":[]\}}" ;;
   8800) [ "\${url##*/}" = metrics ] && [ -n "\${STUB_METRICS:-}" ] || exit 22; echo "\$STUB_METRICS" ;;
   *) exit 7 ;;
 esac
@@ -214,6 +214,8 @@ done
 
 run STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a" STUB_CURL_DOWN=8000
 check "pair A API down fails"                  says "✗ vLLM pair A API responding"
+run STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a" STUB_BODY_8000='<html>another program</html>'
+check "a web page on :8000 fails"              says "✗ vLLM pair A API responding"
 
 echo "validate-phase03.sh: the active loadout"
 metrics() { # metrics <loadout or ""> [service...]: /metrics, as the manager writes it

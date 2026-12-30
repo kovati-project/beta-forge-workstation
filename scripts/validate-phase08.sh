@@ -205,7 +205,7 @@ opted_out() {
 
 # Services running
 docker_check "n8n container running" "container_running n8n"
-http_check "n8n HTTP responding" "curl -sf --max-time 10 http://localhost:5678/"
+answer_check "n8n HTTP responding" http://localhost:5678/
 opted_out mcp-filesystem || mcp_check "MCP filesystem" "initialize with the token works, without it 401 (3100, not published)" mcp-filesystem 3100
 opted_out mcp-fetch || mcp_check "MCP fetch" "initialize with the token works, without it 401 (3103, not published)" mcp-fetch 3103
 opted_out mcp-browser || mcp_check "MCP browser" "initialize with the token works, without it 401 (3101, not published)" mcp-browser 3101 node

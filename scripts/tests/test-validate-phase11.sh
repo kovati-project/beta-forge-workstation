@@ -174,7 +174,7 @@ case "$url" in
   *:8002/v1/models) echo "{\"data\":[{\"id\":\"${STUB_CODER:-qwen3.8-27b}\",\"max_model_len\":1000}]}" ;;
   *:8003/v1/models) echo '{"data":[{"id":"nomic-embed-text","max_model_len":2048}]}' ;;
   *:8800/metrics) [ -n "${STUB_METRICS:-}" ] || exit 22; echo "$STUB_METRICS" ;;
-  *:3003) ;;
+  *:3003) echo '<html>OpenHands</html>' ;;
   *) exit 7 ;;
 esac
 EOF

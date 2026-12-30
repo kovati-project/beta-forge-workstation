@@ -1,0 +1,4 @@
+- The validate scripts no longer count every HTTP 200 as "responding". An empty body fails where the service always sends one, and where the answer has a fixed form (Loadout Manager, Open WebUI, vLLM, SearXNG, Qdrant, Langfuse, Prometheus metrics, Grafana, Piper, the overseer) another program's page on the port fails too.
+- `validate-phase05.sh` no longer passes SearXNG when its test search finds nothing: a warning when the search engines did not answer or refused (rate limit, CAPTCHA, no internet), a failure otherwise.
+- `validate-phase10.sh` waits up to 60 s for a DCGM exporter that has no metrics yet. `validate-phase09.sh` names Langfuse's health route when the page answers and that route does not.
+- `validate-phase13.sh` and `security-hardening-audit.sh` compare Caddy site addresses in their normal form.

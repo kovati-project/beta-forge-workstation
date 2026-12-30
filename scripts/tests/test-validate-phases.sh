@@ -163,7 +163,7 @@ if [[ -n "${STUB_KEY:-}" ]]; then
 fi
 case "$url" in
   *:6333/health) exit 22 ;;
-  *:6333/healthz) exit "${STUB_QDRANT_HEALTH_RC:-0}" ;;
+  *:6333/healthz) [[ "${STUB_QDRANT_HEALTH_RC:-0}" == 0 ]] || exit "$STUB_QDRANT_HEALTH_RC"; echo "healthz check passed" ;;
   *:8800/metrics)  cat "$WWW/metrics" ;;
   *:8800/loadouts) cat "$WWW/loadouts" ;;
   *:8800/status)   cat "$WWW/status" ;;
@@ -174,7 +174,21 @@ case "$url" in
     cat "$WWW/targets"
     [[ ! -f "$WWW/targets.later" ]] || cp "$WWW/targets.later" "$WWW/targets" ;;
   *:9091/api/v1/rules)   cat "$WWW/rules" ;;
+  # what the other services of a healthy workstation send
+  *:8800/health) echo '{"status":"ok","gpus":[]}' ;;
+  *:3000/api/config) echo '{"status":true,"name":"Open WebUI"}' ;;
+  *'/search?'*) echo '{"query": "test", "results": [{"url": "https://example.org"}], "unresponsive_engines": []}' ;;
+  *:8002/v1/models) echo '{"object":"list","data":[{"id":"qwen3.8-27b"}]}' ;;
+  *:6333/collections) echo '{"result":{"collections":[]},"status":"ok"}' ;;
+  *:3002/api/public/health) echo '{"status":"OK","version":"2"}' ;;
+  *:3001/api/health) printf '{\n  "database": "ok"\n}\n' ;;
+  *:9091/metrics|*:9100/metrics) echo '# TYPE up gauge' ;;
+  # STUB_DCGM_EMPTY=n: the exporter has nothing for its first n answers
+  *:9400/metrics)
+    (( $(grep -c ':9400/metrics' "$LOG") <= ${STUB_DCGM_EMPTY:-0} )) || echo '# TYPE up gauge' ;;
+  *) echo '<html>page</html>' ;;
 esac
+[[ "$*" != *'-w \n%{http_code}'* ]] || printf '\n200'
 exit 0
 STUBEOF
 # the host need not have the PostgreSQL client: using it fails here
@@ -753,6 +767,13 @@ check "a target not scraped yet: exits 0"                 rc_is 0
 targets
 run 10
 check "no targets at all: fails"                          says '✗ Prometheus has no active targets'
+healthy
+run 10 STUB_DCGM_EMPTY=3
+check "DCGM with no metrics yet: waited for"              says '✓ DCGM Exporter metrics on :9400'
+check "...and exits 0"                                    rc_is 0
+run 10 STUB_DCGM_EMPTY=1000
+check "DCGM that stays empty: fails"                      says '✗ http://localhost:9400/metrics answers HTTP 200 with an empty body'
+check "...after 60 s of looks, not the whole timeout"     test "$(grep -c ':9400/metrics' "$LOG")" -eq 13
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

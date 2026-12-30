@@ -68,12 +68,12 @@ COMFYUI=0
 if (( ! DOCKER_ANSWERS )); then
     warn "ComfyUI not checked: cannot query docker"
 elif (( COMFYUI )); then
-    http_check "ComfyUI API responding"     "curl -sf --max-time 10 http://localhost:8188/system_stats"
+    answer_check "ComfyUI API responding"   http://localhost:8188/system_stats
 else
     warn "ComfyUI is not running (activate the image-studio loadout, then run this again)"
 fi
 docker_check "Rembg container running"        "container_running rembg"
-http_check "Rembg API responding"           "curl -sf --max-time 10 -o /dev/null http://localhost:8190/api"  # as compose's healthcheck
+answer_check "Rembg API responding"         http://localhost:8190/api  # as compose's healthcheck
 check "Upscale model present (ComfyUI)" "output_has '.' ls /data/models/comfyui/upscale_models/"
 
 # Models
