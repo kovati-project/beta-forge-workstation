@@ -122,7 +122,38 @@ cat > "$STUB/curl" <<'STUB'
 #!/bin/bash
 [[ "$*" != */metrics* ]] || printf '%s\n' "${STUB_METRICS:-}"
 for port in ${STUB_DOWN:-}; do [[ "$*" != *":$port/"* ]] || exit 7; done
-[[ "$*" != *'%{http_code}'* ]] || printf 200
+out="" fmt="" prev=""
+for a in "$@"; do
+    case "$prev" in -o) out=$a ;; -w) fmt=$a ;; esac
+    prev=$a
+done
+# STUB_ANSWER: what every service sends instead, with HTTP 200
+body() {
+if [[ -n "${STUB_ANSWER+set}" ]]; then printf '%s' "$STUB_ANSWER"; return; fi
+# what a healthy service sends
+case "$*" in
+    *:8800/health*) echo '{"status":"ok"}' ;;
+    *:8800/status*) echo '{"gpus":[{"index":0}]}' ;;
+    *:8800/loadouts*) echo '{"inference-4gpu":{},"training-lora-text":{}}' ;;
+    *:3000/api/config*) echo '{"status":true}' ;;
+    *'/search?'*) echo '{"results": [{"url": "https://example.org"}], "unresponsive_engines": []}' ;;
+    */v1/models*) echo '{"object":"list","data":[{"id":"qwen3.8-27b"},{"id":"nomic-embed-text"}]}' ;;
+    *:6333/collections*) echo '{"result":{"collections":[]},"status":"ok"}' ;;
+    *:3002/api/public/health*) echo '{"status":"OK"}' ;;
+    *:3001/api/health*) echo '{"database": "ok"}' ;;
+    *:9091/metrics*|*:9100/metrics*|*:9400/metrics*) echo '# TYPE up gauge' ;;
+    *:3004/health*) echo '{"ok":true}' ;;
+    *:9099/health*) echo OK ;;
+    *:5000/health*) echo '{"status": "ok"}' ;;
+    *) echo '<html>page</html>' ;;
+esac
+}
+if [[ -z "$out" ]]; then body "$@"; elif [[ "$out" != /dev/null ]]; then body "$@" > "$out"; fi
+case "$fmt" in
+    '') ;;
+    '\n'*) printf '\n%s' "${STUB_CODE:-200}" ;;
+    *) printf 200 ;;
+esac
 exit 0
 STUB
 for c in sudo ufw ss sshd nvidia-smi systemctl getent; do
@@ -312,6 +343,66 @@ for n in 07 09 10 13; do
     check "phase $n: ...its caller does not go on" lacks 'CALLER WENT ON'
     check "phase $n: ...no syntax error is claimed" lacks 'syntax error'
 done
+
+# ── answers of another kind ───────────────────────────────────────────────────
+# fails <phase> <line>...: each line is a ✗ now and was a ✓ with healthy services
+fails() {
+    local n=$1 line healthy
+    shift
+    run "$n"
+    healthy=$OUT
+    run "$n" STUB_ANSWER="$answer"
+    for line in "$@"; do
+        check "phase $n, $kind: $line: passes when healthy" grep -qF "✓ $line" <<<"$healthy"
+        check "phase $n, $kind: $line: not with this answer" lacks "✓ $line"
+    done
+}
+echo "services answer 200 with an empty body"
+kind="empty body" answer=""
+fails 03 "vllm-4gpu serving qwen3.8-27b"
+fails 04 "ComfyUI API responding" "Rembg API responding"
+fails 05 "Open WebUI HTTP responding" "SearXNG API responding" "vllm-4gpu reachable at :8002"
+fails 06 "API responding at :8800" "GET /status returns GPU info" "inference-4gpu profile exists"
+fails 07 "Label Studio HTTP responding" "JupyterLab HTTP responding"
+fails 08 "n8n HTTP responding"
+fails 09 "MinIO Console responding on :9001" "Qdrant REST API responding" "Qdrant health check passing" "Langfuse responding"
+check "...and says what was wrong" says 'http://localhost:6333/collections answers HTTP 200 with an empty body'
+check "MinIO's health route sends nothing: still a pass" says '✓ MinIO API responding on :9000'
+fails 10 "Prometheus health check passing" "Prometheus /metrics endpoint available" "Alertmanager health check passing" \
+    "Grafana API responding" "DCGM Exporter metrics" "Node Exporter metrics"
+fails 11 "OpenHands responding on :3003"
+fails 12 "Whisper API responding" "Piper API responding"
+
+echo "another program's web page on the ports"
+kind="foreign page" answer='<html><body>body-not-for-output</body></html>'
+for case in "03|vllm-4gpu serving qwen3.8-27b" "05|Open WebUI HTTP responding" "05|SearXNG API responding" \
+    "05|vllm-4gpu reachable at :8002" "06|API responding at :8800" "09|Qdrant REST API responding" "09|Langfuse responding" \
+    "10|Prometheus /metrics endpoint available" "10|Grafana API responding" "10|DCGM Exporter metrics" \
+    "10|Node Exporter metrics" "12|Piper API responding"; do
+    fails "${case%%|*}" "${case#*|}"
+    check "...nothing of it is printed" lacks 'body-not-for-output'
+done
+run 09 STUB_ANSWER="$answer"
+check "a foreign page on :6333 is named as such" says 'http://localhost:6333/collections answers HTTP 200, but not as this service does'
+
+echo "SearXNG's search finds nothing"
+run 05 STUB_ANSWER='{"query": "test", "results": [], "unresponsive_engines": [["bing", "timeout"]]}'
+check "engines silent: not passed" lacks '✓ SearXNG API responding'
+check "engines silent: a warning" says '? SearXNG answers, but its test search found nothing: the search engines did not answer or refused (rate limit, CAPTCHA, no internet'
+check "engines silent: ...and no failure" lacks '✗ SearXNG API responding'
+run 05 STUB_ANSWER='{"query": "test", "results": [], "unresponsive_engines": []}'
+check "no engine fails: not passed" says '✗ SearXNG API responding'
+check "no engine fails: the settings are named" says 'reports no failing search engine'
+run 05 STUB_ANSWER='{"query": "test", "results": [{"url": "x", "content": "[]"}], "unresponsive_engines": [["bing", "timeout"]]}'
+check "results, though one engine fails: passed" says '✓ SearXNG API responding'
+
+echo "redirects and blank answers"
+run 07 STUB_ANSWER= STUB_CODE=302
+check "a page that redirects is an answer" says '✓ Label Studio HTTP responding'
+run 06 STUB_ANSWER= STUB_CODE=302
+check "...an API that does is not" says '✗ API responding at :8800'
+run 07 STUB_ANSWER=$' \n\t \n'
+check "a body of blanks only is empty" says 'http://localhost:8081/ answers HTTP 200 with an empty body'
 
 # ── no compose plugin ─────────────────────────────────────────────────────────
 echo "docker compose does not answer"

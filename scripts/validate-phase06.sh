@@ -113,11 +113,11 @@ fi
 
 # Service
 docker_check "Loadout Manager container running" "container_running loadout-manager"
-http_check "API responding at :8800" "curl -sf --max-time 10 --noproxy '*' http://localhost:8800/health"
+answer_check "API responding at :8800" http://localhost:8800/health '"status": ?"ok"'
 
 # Endpoints
-api_check /loadouts "curl jq" "GET /loadouts lists all profiles" "_loadout_curl 10 -sf http://localhost:8800/loadouts | jq -e 'length > 1' > /dev/null"
-api_check /status "curl jq" "GET /status returns GPU info" "_loadout_curl 10 -sf http://localhost:8800/status | jq -e '.gpus[0]' > /dev/null"
+api_check /loadouts "curl jq" "GET /loadouts lists all profiles" "_loadout_curl 10 -sf http://localhost:8800/loadouts | jq -es '.[0] | length > 1' > /dev/null"
+api_check /status "curl jq" "GET /status returns GPU info" "_loadout_curl 10 -sf http://localhost:8800/status | jq -es '.[0].gpus[0]' > /dev/null"
 # the root element is in the built UI only, not in the "not built yet" fallback page
 api_check / "curl" "Web UI loads" "output_has 'id=\"root\"' _loadout_curl 10 -sf http://localhost:8800/"
 
@@ -128,8 +128,8 @@ api_check /loadouts "curl jq" "Every profile in profiles.yaml is listed" "shippe
 if (( FAIL > FAIL_BEFORE )) && [[ -n "$PROFILES_DIFF" ]]; then
     printf '    %s\n' "$PROFILES_DIFF"
 fi
-api_check /loadouts "curl jq" "inference-4gpu profile exists" "_loadout_curl 10 -sf http://localhost:8800/loadouts | jq -e '.\"inference-4gpu\"' > /dev/null"
-api_check /loadouts "curl jq" "training-lora-text profile exists" "_loadout_curl 10 -sf http://localhost:8800/loadouts | jq -e '.\"training-lora-text\"' > /dev/null"
+api_check /loadouts "curl jq" "inference-4gpu profile exists" "_loadout_curl 10 -sf http://localhost:8800/loadouts | jq -es '.[0].\"inference-4gpu\"' > /dev/null"
+api_check /loadouts "curl jq" "training-lora-text profile exists" "_loadout_curl 10 -sf http://localhost:8800/loadouts | jq -es '.[0].\"training-lora-text\"' > /dev/null"
 
 # Docker socket access
 echo ""

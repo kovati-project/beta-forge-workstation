@@ -204,6 +204,8 @@ for f in main.py requirements.txt Dockerfile static/index.html; do
     touch "$REPO/loadout-manager/$f"
 done
 cp "$REAL_ROOT/loadout-manager/profiles.yaml" "$REPO/loadout-manager/"
+mkdir -p "$DATA/caddy"                                   # as deployed: phase 13 reads it
+cp "$REPO/configs/caddy/Caddyfile.security" "$DATA/caddy/Caddyfile"
 cat > "$REPO/docker/.env" <<'EOF'
 WORKSTATION_HOST=test.host
 MCP_AUTH_TOKEN=fake-mcp-token-for-test
@@ -303,7 +305,7 @@ run() {
     : > "$CURL_LOG"; : > "$CALL_LOG"
     (cd "$REPO" && env -i HOME="$WORK/home" PATH="$WORK/bin:/usr/bin:/bin" \
         CURL_HANG="$hang" CURL_LOG="$CURL_LOG" CALL_LOG="$CALL_LOG" \
-        LOADOUT_STATE_FILE="$WORK/no-state.json" "$@" \
+        LOADOUT_STATE_FILE="$WORK/no-state.json" CADDYFILE="$DATA/caddy/Caddyfile" "$@" \
         timeout -k 2 30 bash "scripts/$script" "${args[@]}") > "$WORK/out" 2>&1 < /dev/null
     RC=$?
     OUT=$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/out")
@@ -381,7 +383,8 @@ expect "phase 12, only transcription hangs" fail '✓ Piper TTS API working' \
 limit_was 600 :9099/v1/audio/transcriptions
 limit_was 120 :5000/v1/audio/speech
 run . validate-phase13.sh STUB_PS="authentik"
-expect "phase 13" fail '✗ Authentik API not responding on :9080' 'Phase 13 has '
+expect "phase 13" fail '✗ Authentik API not responding on :9080' \
+    "✓ $DATA/caddy/Caddyfile is the same as" 'Phase 13 has '
 
 echo "deploy scripts"
 run . deploy-phase05.sh

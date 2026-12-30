@@ -154,10 +154,10 @@ fi
 
 # 3. OpenHands responding
 if (( ! OPENHANDS_SKIP )) && ! lacks_tool "OpenHands on :3003" curl; then
-    if curl -sf --max-time 10 http://localhost:3003 > /dev/null 2>&1; then
+    if http_answer http://localhost:3003; then
         check_pass "OpenHands responding on :3003"
     else
-        check_fail "OpenHands not responding on :3003"
+        check_fail "${ANSWER_WHY:-OpenHands not responding on :3003}"
     fi
 fi
 
@@ -532,10 +532,10 @@ elif [ -n "$(env_file_value "$OVERSEER_ENV" OVERSEER_API_TOKEN 2>/dev/null)" ]; 
     fi
     if lacks_tool "Overseer API on :3004" curl; then
         :
-    elif curl -sf --max-time 5 http://localhost:3004/health > /dev/null 2>&1; then
+    elif http_answer http://localhost:3004/health '"ok": ?true' 5; then
         check_pass "Overseer API answering on :3004 (/health)"
     else
-        check_fail "Overseer API not answering on :3004 (/health)"
+        check_fail "${ANSWER_WHY:-Overseer API not answering on :3004 (/health)}"
     fi
 else
     check_warn "Overseer not configured (opt-in: bash scripts/init-secrets.sh --ensure-overseer-token)"
