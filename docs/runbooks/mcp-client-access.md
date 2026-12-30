@@ -158,7 +158,7 @@ covers every container name (`openhands`, `loadout-manager`, `qdrant`,
   failing "due to a connection issue").
   `docker/mcp/fetch/fetch_limits.py` limits what one page can take: 5 MB (after
   decompression; 512 KB for `robots.txt`), 30 seconds for the answer and 25 seconds to
-  turn HTML into text. A page above that is a fetch error that says so. For a page
+  turn HTML into text (enough for 1 to 2 MB of ordinary HTML). A page above that is a fetch error that says so. For a page
   that is too large or too odd to turn into text, `raw=true` returns the HTML.
 - `mcp-browser`: Chromium is forced through `docker/mcp/browser/egress-proxy.mjs`
   (loopback port 3104 inside the container; `--proxy-server` and
