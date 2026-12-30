@@ -155,7 +155,7 @@ async def test_the_request_is_recorded_while_it_is_open(harness):
 
 
 async def test_an_escalated_conversation_without_an_answer_is_stopped_before_the_next(harness):
-    ov, oh, _, _ = harness([decision("escalate", "Fix it."), decision("escalate", "Fix it."), decision("done")],
+    ov, oh, _, _ = harness([decision("escalate", "Fix it."), decision("done")],
                            scripts=[[WORK, ASK], [], [[state(1, "running")], FINISH]])
     lost = lose_first_answer(oh, httpx.ReadTimeout("slow"), message="Original task")
     _, t = await run_task(ov, TASK)
@@ -165,7 +165,7 @@ async def test_an_escalated_conversation_without_an_answer_is_stopped_before_the
 
 
 async def test_no_escalated_conversation_starts_while_an_earlier_one_is_not_found_yet(harness):
-    ov, oh, _, clock = harness([decision("escalate", "Fix it.")] * 3 + [decision("done")],
+    ov, oh, _, clock = harness([decision("escalate", "Fix it."), decision("done")],
                                scripts=[[WORK, ASK], [], [[state(1, "running")], FINISH]])
     create, listed, sent, stopped_at_create = oh.create_conversation, oh.conversations, [], []
 

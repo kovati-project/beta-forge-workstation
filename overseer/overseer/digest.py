@@ -805,6 +805,36 @@ def is_pause(e: dict) -> bool:
         kind == "obs:agent_state_changed" and (e.get("extras") or {}).get("agent_state") == "paused")
 
 
+def is_state(e: dict) -> bool:
+    """An event that only reports the agent's state."""
+    return _event_kind(e) == "obs:agent_state_changed"
+
+
+# What OpenHands 0.59 stores in place of a secret it knows, in the text of a message too
+_HIDDEN = "<secret_hidden>"
+
+
+def is_sent_message(e: dict, text: str) -> bool:
+    """Whether the event is the message `text` as OpenHands 0.59 stores one that was posted to
+    it: a `message` action of the user with the text in `args.content`, secrets it knows
+    replaced."""
+    content = (e.get("args") or {}).get("content")
+    if e.get("source") != "user" or _event_kind(e) != "message" or not isinstance(content, str):
+        return False
+    if content == text:
+        return True
+    head, *rest = content.split(_HIDDEN)
+    if not rest or not text.startswith(head):
+        return False
+    at = len(head)
+    for part in rest[:-1]:
+        at = text.find(part, at)
+        if at < 0:
+            return False
+        at += len(part)
+    return len(text) - len(rest[-1]) >= at and text.endswith(rest[-1])
+
+
 def visible(events: list[dict]) -> bool:
     """Whether a reviewer would see anything of these events."""
     return any(_line(e) for e in events)

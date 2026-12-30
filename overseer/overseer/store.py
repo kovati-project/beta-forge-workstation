@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     report TEXT,                    -- final summary + changed files + diffs
     unreviewed_since REAL,          -- start of the first review that failed since one worked
     paused_since REAL,              -- the agent is held until a review works
-    paused_total REAL NOT NULL DEFAULT 0  -- seconds of earlier pauses: not run time
+    paused_total REAL NOT NULL DEFAULT 0,  -- seconds of earlier pauses: not run time
+    delivery TEXT                   -- a decision being carried out (runner.Delivery)
 );
 CREATE TABLE IF NOT EXISTS decisions (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -58,7 +59,7 @@ BUSY_TIMEOUT = 0.5
 
 TASK_FIELDS = {"status", "started", "conversations", "conversation", "last_event_id", "escalated", "reviews",
                "steers", "escalations", "notes", "outcome", "report",
-               "unreviewed_since", "paused_since", "paused_total"}
+               "unreviewed_since", "paused_since", "paused_total", "delivery"}
 
 
 class Store:
@@ -74,7 +75,7 @@ class Store:
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(tasks)")}
             for name, kind in (("started", "REAL"),  # databases from before #276
                                ("unreviewed_since", "REAL"), ("paused_since", "REAL"),
-                               ("paused_total", "REAL NOT NULL DEFAULT 0")):
+                               ("paused_total", "REAL NOT NULL DEFAULT 0"), ("delivery", "TEXT")):
                 if name not in cols:
                     self._db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {kind}")
             self._db.commit()
@@ -106,6 +107,8 @@ class Store:
             raise ValueError(f"unknown task fields: {bad}")
         if "conversations" in fields and not isinstance(fields["conversations"], str):
             fields["conversations"] = json.dumps(fields["conversations"])
+        if fields.get("delivery") is not None:
+            fields["delivery"] = json.dumps(fields["delivery"])
         cols = ", ".join(f"{k} = ?" for k in fields)
         with self._lock, self._db:
             self._db.execute(f"UPDATE tasks SET {cols}, updated = ? WHERE id = ?",
@@ -118,6 +121,7 @@ class Store:
             return None
         t = dict(row)
         t["conversations"] = json.loads(t["conversations"])
+        t["delivery"] = json.loads(t["delivery"]) if t["delivery"] else None
         return t
 
     def tasks(self, limit: int = 50) -> list[dict]:

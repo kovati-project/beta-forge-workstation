@@ -73,6 +73,10 @@ class FakeOpenHands:
         self.pauses: list[str] = []
         self.paused: set[str] = set()  # no scripted batch is served while paused
         self.pause_works = True
+        # A message that was taken is an event of the conversation, as in OpenHands 0.59; the
+        # scripted ids that come behind it move up.
+        self.echo = True
+        self.echoed: dict[str, int] = {}
         self._ids = itertools.count(1)
 
     async def create_conversation(self, message, instructions=None, repository=None, branch=None):
@@ -103,7 +107,8 @@ class FakeOpenHands:
             raise httpx.ConnectError("OpenHands is restarting")
         script = self.scripts.get(cid, [])
         if script and cid not in self.paused:
-            self.served[cid].extend(script.pop(0))
+            moved = self.echoed.get(cid, 0)
+            self.served[cid].extend({**e, "id": e["id"] + moved} for e in script.pop(0))
         return [e for e in self.served[cid] if e["id"] > after_id]
 
     async def send_message(self, cid, text):
@@ -111,6 +116,10 @@ class FakeOpenHands:
             self.message_errors -= 1
             raise httpx.ConnectError("OpenHands is restarting")
         self.messages.append((cid, text))
+        if self.echo and cid in self.served:
+            last = max((e["id"] for e in self.served[cid]), default=0)
+            self.served[cid].append(ev(last + 1, "message", source="user", args={"content": text}))
+            self.echoed[cid] = self.echoed.get(cid, 0) + 1
         if cid in self.paused:  # a message makes a paused agent go on
             self.paused.discard(cid)
             self._emit(cid, "running")
