@@ -122,13 +122,13 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 
 #### Owners under `/data`
 
-`setup-storage.sh`, `setup-storage-phase04.sh` and `setup-storage-phase07.sh` can be run again, and `deploy-phase07.sh` runs the last one every time. A directory they list gets your user only while it still belongs to root: a new one, or one left by an interrupted run, by docker or by an earlier `sudo` command. A directory with another owner keeps it (Piper's, for example), and no file changes owner. Where root owns files or folders inside, at any depth (containers that run as root make them), the script names the listed folders and prints a `sudo find ... -exec chown` command; run it only if you need to change or delete them as yourself. To find them it reads through those folders and changes nothing, and `deploy-phase07.sh` shows the note again at its end. The one exception: phase 07 sets `/data/n8n` and `/data/n8n-files` themselves, not their content, to uid 1000, which n8n runs as; for files of root inside them it prints the same kind of command, for uid 1000.
+`setup-storage.sh`, `setup-storage-phase04.sh` and `setup-storage-phase07.sh` can be run again, and `deploy-phase07.sh` runs the last one every time. A directory they list gets your user only while it still belongs to root: a new one, or one left by an interrupted run, by docker or by an earlier `sudo` command. A directory with another owner keeps it (Piper's, for example), and no file changes owner. Where root owns files or folders inside, at any depth (containers that run as root make them), the script names the listed folders and prints a `sudo find ... -execdir chown` command; run it only if you need to change or delete them as yourself. To find them it reads through those folders and changes nothing, and `deploy-phase07.sh` shows the note again at its end. The one exception: phase 07 sets `/data/n8n` and `/data/n8n-files` themselves, not their content, to uid 1000, which n8n runs as; for files of root inside them it prints the same kind of command, for uid 1000.
 
 ### Run by hand
 
 | Script | Purpose |
 | ------ | ------- |
-| `pull-voice-models.sh` | Optional, before phase 12: download the Whisper model and Piper voices ahead of first use (names from `docker/.env`; uses sudo) |
+| `pull-voice-models.sh` | Optional, before phase 12: download the Whisper model and Piper voices ahead of first use (names from `docker/.env`; uses sudo). If `/data/models/piper` is a link, uid 911 (Piper's user) has to be able to write to the folder it leads to: start Piper once (`deploy-phase12.sh`) or give the folder to that user |
 | `migrate-network.sh` | Move containers still on the `docker_default` network to `ai-workstation`; `--check` only reports |
 
 ---
